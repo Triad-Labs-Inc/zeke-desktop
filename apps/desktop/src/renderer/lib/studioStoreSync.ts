@@ -75,6 +75,10 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
   // Records revisions observed while initial `loadSnapshot`/`loadChatPage` is still in flight.
   let pendingScopeHighestRev = 0;
   const pendingChatHighestRev = new Map<string, number>();
+  // Tracks hidden invalidations per chat (monotonic counter + optional minimum
+  // revision) so an older in-flight `fetchChatPage` cannot clear `dirtyChats[chatId]`.
+  const dirtyChatSeq = new Map<string, number>();
+  const dirtyChatMinRev = new Map<string, number>();
   // Tracks real (non-heartbeat) activity IDs per run so heartbeats never overwrite parents.
   const realActivityParentIdsByRun = new Map<string, Set<string>>();
   let capabilitiesRequestedForScope = false;
@@ -95,6 +99,8 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
   const clearChatCaches = (chatIds: ReadonlyArray<string>) => {
     for (const chatId of chatIds) {
       pendingChatHighestRev.delete(chatId);
+      dirtyChatSeq.delete(chatId);
+      dirtyChatMinRev.delete(chatId);
       chatFetchSeq.set(chatId, ++nextChatFetchSeq);
     }
   };
@@ -106,6 +112,8 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
     resyncInFlight.clear();
     pendingScopeHighestRev = 0;
     pendingChatHighestRev.clear();
+    dirtyChatSeq.clear();
+    dirtyChatMinRev.clear();
     realActivityParentIdsByRun.clear();
     chatFetchSeq.clear();
     capabilitiesRequestedForScope = false;
@@ -136,6 +144,14 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
       }
       if (latest.snapshotLoaded && !forceReset && snapshot.scopeRevision < latest.scopeRevision) {
         set({ loadingSnapshot: false });
+        const highestArrived = Math.max(
+          pendingScopeHighestRev,
+          resyncInFlight.get("scope")?.highestArrivedDuringFetch ?? 0,
+        );
+        pendingScopeHighestRev = 0;
+        if (highestArrived > latest.scopeRevision) {
+          resyncStream("scope", highestArrived, { rerunIfInFlight: true });
+        }
         return false;
       }
 
@@ -237,6 +253,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
     const gen = state.scopeGeneration;
     const selectionEpochAtStart = state.selectionEpoch;
     const expectedScope = state.scope;
+    const dirtySeqAtStart = dirtyChatSeq.get(chatId) ?? 0;
     const reqSeq = ++nextChatFetchSeq;
     chatFetchSeq.set(chatId, reqSeq);
     set((prev) => ({
@@ -272,12 +289,44 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
         set((prev) => ({
           chatLoading: { ...prev.chatLoading, [chatId]: false },
         }));
+        const stream = studioChatStream(chatId);
+        const currentDirtySeq = dirtyChatSeq.get(chatId) ?? 0;
+        const requiredDirtyRev = dirtyChatMinRev.get(chatId);
+        const pendingRev = Math.max(
+          pendingChatHighestRev.get(chatId) ?? 0,
+          resyncInFlight.get(stream)?.highestArrivedDuringFetch ?? 0,
+          requiredDirtyRev ?? 0,
+        );
+        pendingChatHighestRev.delete(chatId);
+        const currentRev = latest.chatRevisions[chatId] ?? page.chatRevision;
+        if (pendingRev > currentRev) {
+          resyncStream(stream, pendingRev, { rerunIfInFlight: true });
+        } else if (
+          currentDirtySeq !== dirtySeqAtStart &&
+          latest.visible &&
+          latest.selectedChatId === chatId
+        ) {
+          resyncStream(stream, requiredDirtyRev ?? 0, { rerunIfInFlight: true });
+        }
         return false;
+      }
+
+      const currentDirtySeq = dirtyChatSeq.get(chatId) ?? 0;
+      const requiredDirtyRev = dirtyChatMinRev.get(chatId);
+      const dirtySatisfied =
+        currentDirtySeq === dirtySeqAtStart ||
+        (requiredDirtyRev !== undefined && page.chatRevision >= requiredDirtyRev);
+      if (dirtySatisfied) {
+        dirtyChatMinRev.delete(chatId);
       }
 
       set((prev) => {
         const nextDirty = { ...prev.dirtyChats };
-        delete nextDirty[chatId];
+        if (dirtySatisfied) {
+          delete nextDirty[chatId];
+        } else {
+          nextDirty[chatId] = true;
+        }
         const nextDrafts =
           chatId in prev.draftsByChat
             ? prev.draftsByChat
@@ -301,8 +350,11 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
 
       const pendingRev = pendingChatHighestRev.get(chatId);
       pendingChatHighestRev.delete(chatId);
+      const afterSet = get();
       if (pendingRev !== undefined && pendingRev > page.chatRevision) {
-        resyncStream(studioChatStream(chatId), pendingRev);
+        resyncStream(studioChatStream(chatId), pendingRev, { rerunIfInFlight: true });
+      } else if (!dirtySatisfied && afterSet.visible && afterSet.selectedChatId === chatId) {
+        resyncStream(studioChatStream(chatId), requiredDirtyRev ?? 0, { rerunIfInFlight: true });
       }
       return true;
     } catch {
@@ -484,6 +536,13 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
         return;
       }
       if (event.baseRevision !== currentRev) {
+        if (state.chatLoading[chatId] === true) {
+          pendingChatHighestRev.set(
+            chatId,
+            Math.max(pendingChatHighestRev.get(chatId) ?? 0, event.nextRevision),
+          );
+          return;
+        }
         resyncStream(event.stream, event.nextRevision);
         return;
       }
@@ -520,6 +579,8 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           clearChatCaches(Array.from(trackedChatIds));
         }
         pendingChatHighestRev.clear();
+        dirtyChatSeq.clear();
+        dirtyChatMinRev.clear();
         realActivityParentIdsByRun.clear();
         set({
           snapshotLoaded: false,
@@ -548,6 +609,8 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
       if (state.visible && state.selectedChatId === chatId) {
         resyncStream(studioChatStream(chatId), event.nextRevision);
       } else {
+        dirtyChatSeq.set(chatId, (dirtyChatSeq.get(chatId) ?? 0) + 1);
+        dirtyChatMinRev.set(chatId, Math.max(dirtyChatMinRev.get(chatId) ?? 0, event.nextRevision));
         set((prev) =>
           prev.dirtyChats[chatId] === true
             ? prev
@@ -558,8 +621,24 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
     }
     if (event.stream === "scope") {
       const resyncingSelectedId = state.visible ? state.selectedChatId : null;
+      const trackedIds = new Set<string>([
+        ...Object.keys(state.chatPages),
+        ...Object.keys(state.chatLoading).filter((id) => state.chatLoading[id] === true),
+      ]);
+      if (resyncingSelectedId !== null) {
+        trackedIds.delete(resyncingSelectedId);
+      }
+      for (const id of trackedIds) {
+        dirtyChatSeq.set(id, (dirtyChatSeq.get(id) ?? 0) + 1);
+        dirtyChatMinRev.delete(id);
+      }
       set((prev) => {
-        const cachedIds = Object.keys(prev.chatPages).filter((id) => id !== resyncingSelectedId);
+        const cachedIds = Array.from(
+          new Set<string>([
+            ...Object.keys(prev.chatPages),
+            ...Object.keys(prev.chatLoading).filter((id) => prev.chatLoading[id] === true),
+          ]),
+        ).filter((id) => id !== resyncingSelectedId);
         if (cachedIds.length === 0) {
           return prev;
         }

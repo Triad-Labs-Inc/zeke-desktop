@@ -281,6 +281,7 @@ export const decodeProviderSessionRow = (dbPath: string, row: SqlRow): StudioPro
     providerInstanceId: row.provider_instance_id,
     nativeSessionRef: row.native_session_ref,
     configDir: row.config_dir,
+    accountFingerprint: row.account_fingerprint ?? null,
     credentialGeneration: row.credential_generation,
     status: row.status,
     createdAt: row.created_at,

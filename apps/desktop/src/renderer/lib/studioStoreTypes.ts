@@ -3,6 +3,7 @@ import type {
   RunTarget,
   StudioApproval,
   StudioApprovalDecision,
+  StudioHandoffPreview,
   StudioPermissionMode,
   StudioProvider,
   StudioReasoningEffort,
@@ -39,6 +40,14 @@ export const makeClientRequestId = (): string => {
   return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 };
 
+export interface StudioPendingHandoff {
+  readonly chatId: string;
+  readonly prompt: string;
+  readonly rawDraft: string;
+  readonly target: RunTarget;
+  readonly preview: StudioHandoffPreview;
+}
+
 export interface StudioStoreState {
   readonly scope: StudioScope | null;
   readonly scopeGeneration: number;
@@ -71,6 +80,8 @@ export interface StudioStoreState {
   readonly selectionEpoch: number;
   readonly busyAction: boolean;
   readonly sending: boolean;
+  readonly loadingHandoffPreview: boolean;
+  readonly pendingHandoff: StudioPendingHandoff | null;
   readonly actionError: string | null;
 }
 
@@ -93,7 +104,10 @@ export interface StudioStoreActions {
     action: StudioProviderActionKind,
     authUrl?: string | null,
   ) => Promise<StudioProviderActionResult | null>;
-  readonly sendPrompt: (prompt: string) => Promise<boolean>;
+  readonly sendPrompt: (prompt: string, targetOverride?: RunTarget) => Promise<boolean>;
+  readonly requestHandoffOrSend: (rawPrompt: string) => Promise<boolean>;
+  readonly confirmHandoff: () => Promise<boolean>;
+  readonly cancelHandoff: () => void;
   readonly cancelRun: (runId: string) => Promise<void>;
   readonly decideApproval: (
     runId: string,
@@ -143,6 +157,8 @@ export const initialScopedFields = (): Omit<
   selectionEpoch: 0,
   busyAction: false,
   sending: false,
+  loadingHandoffPreview: false,
+  pendingHandoff: null,
   actionError: null,
 });
 

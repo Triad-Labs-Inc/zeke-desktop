@@ -238,6 +238,11 @@ describe("Codex Session Resume Fallback, Auth Expiry & RunnerRuntime Conformance
               }
             } else if (m.method === "turn/interrupt") {
               send({ jsonrpc: "2.0", id: m.id, result: {} });
+              send({
+                jsonrpc: "2.0",
+                method: "turn/completed",
+                params: { threadId: m.params.threadId, turn: { id: m.params.turnId, status: "interrupted" } },
+              });
             }
           }
           nl = buf.indexOf("\\n");

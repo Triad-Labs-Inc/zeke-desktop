@@ -7,6 +7,7 @@ import {
   studioApprovalKinds,
   studioApprovalStatuses,
   studioChatStatuses,
+  studioHandoffReceiptKinds,
   studioLibraryFileFilters,
   studioLibraryFileOrigins,
   studioMessageRoles,
@@ -128,6 +129,9 @@ export type StudioLibraryFileOrigin = typeof StudioLibraryFileOrigin.Type;
 
 export const StudioLibraryFileFilter = Schema.Literals(studioLibraryFileFilters);
 export type StudioLibraryFileFilter = typeof StudioLibraryFileFilter.Type;
+
+export const StudioHandoffReceiptKind = Schema.Literals(studioHandoffReceiptKinds);
+export type StudioHandoffReceiptKind = typeof StudioHandoffReceiptKind.Type;
 
 /** Scoping key for an isolated Studio database (`(accountId, workspaceId)`). */
 export const StudioScope = Schema.Struct({
@@ -281,6 +285,9 @@ export const StudioProviderSession = Schema.Struct({
   providerInstanceId: StudioNonEmptyId,
   nativeSessionRef: Schema.NullOr(Schema.String),
   configDir: Schema.NullOr(Schema.String),
+  accountFingerprint: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))),
+  ),
   credentialGeneration: StudioNonNegativeInt,
   status: StudioProviderSessionStatus,
   createdAt: StudioIsoTimestamp,
@@ -335,3 +342,45 @@ export const StudioLibrarySearchMatch = Schema.Struct({
   snippet: Schema.String,
 });
 export type StudioLibrarySearchMatch = typeof StudioLibrarySearchMatch.Type;
+
+export const StudioHandoffPreview = Schema.Struct({
+  required: Schema.Boolean,
+  fromProvider: Schema.NullOr(StudioProvider),
+  fromModel: Schema.NullOr(Schema.String),
+  toProvider: StudioProvider,
+  toModel: Schema.String,
+  previousPermissionMode: Schema.NullOr(StudioPermissionMode),
+  requestedPermissionMode: StudioPermissionMode,
+  effectivePermissionMode: StudioPermissionMode,
+  permissionNarrowed: Schema.Boolean,
+  includedMessageCount: StudioNonNegativeInt,
+  totalMessageCount: StudioNonNegativeInt,
+  omittedMessageCount: StudioNonNegativeInt,
+  truncatedMessageCount: StudioNonNegativeInt,
+  includedCharCount: StudioNonNegativeInt,
+  charBudget: StudioNonNegativeInt,
+  includedActivityRunCount: StudioNonNegativeInt,
+  omittedDetails: Schema.Array(Schema.String),
+  summaryExcerpt: Schema.String,
+});
+export type StudioHandoffPreview = typeof StudioHandoffPreview.Type;
+
+export const StudioHandoffReceipt = Schema.Struct({
+  receiptId: StudioNonEmptyId,
+  runId: StudioRunId,
+  kind: StudioHandoffReceiptKind,
+  fromProvider: Schema.NullOr(StudioProvider),
+  fromModel: Schema.NullOr(Schema.String),
+  toProvider: StudioProvider,
+  toModel: Schema.String,
+  previousPermissionMode: Schema.NullOr(StudioPermissionMode),
+  effectivePermissionMode: StudioPermissionMode,
+  permissionNarrowed: Schema.Boolean,
+  includedMessageCount: StudioNonNegativeInt,
+  omittedMessageCount: StudioNonNegativeInt,
+  truncatedMessageCount: StudioNonNegativeInt,
+  includedCharCount: StudioNonNegativeInt,
+  omittedDetails: Schema.Array(Schema.String),
+  createdAt: StudioIsoTimestamp,
+});
+export type StudioHandoffReceipt = typeof StudioHandoffReceipt.Type;

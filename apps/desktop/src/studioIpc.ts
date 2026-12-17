@@ -6,6 +6,8 @@ import type {
   StudioApprovalDecision,
   StudioAttachmentRef,
   StudioChat,
+  StudioHandoffPreview,
+  StudioHandoffReceipt,
   StudioMessage,
   StudioProvider,
   StudioRun,
@@ -29,6 +31,7 @@ export const StudioIpcChannel = {
   archiveStudioChat: "studio:archive-chat",
   deleteStudioChat: "studio:delete-chat",
   setStudioVisibleChat: "studio:set-visible-chat",
+  previewStudioHandoff: "studio:preview-handoff",
   startStudioRun: "studio:start-run",
   cancelStudioRun: "studio:cancel-run",
   decideStudioApproval: "studio:decide-approval",
@@ -51,6 +54,7 @@ export const studioChannels = [
   StudioIpcChannel.archiveStudioChat,
   StudioIpcChannel.deleteStudioChat,
   StudioIpcChannel.setStudioVisibleChat,
+  StudioIpcChannel.previewStudioHandoff,
   StudioIpcChannel.startStudioRun,
   StudioIpcChannel.cancelStudioRun,
   StudioIpcChannel.decideStudioApproval,
@@ -138,6 +142,7 @@ export interface StudioChatPage {
   readonly runs: ReadonlyArray<StudioRun>;
   readonly approvals: ReadonlyArray<StudioApproval>;
   readonly activities: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
+  readonly handoffReceipts: Readonly<Record<string, StudioHandoffReceipt>>;
 }
 
 export type StudioPatch =
@@ -174,6 +179,11 @@ export type StudioPatch =
       readonly chatId: string;
       readonly runId: string;
       readonly item: StudioActivityItem;
+    }
+  | {
+      readonly kind: "handoff_receipt_recorded";
+      readonly chatId: string;
+      readonly receipt: StudioHandoffReceipt;
     }
   | {
       readonly kind: "runner_state_changed";
@@ -239,6 +249,12 @@ export interface StudioUpdateDraftRequest extends StudioExpectedScopeGuard {
   readonly lastTarget?: RunTarget | null;
 }
 
+export interface StudioHandoffPreviewRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  readonly target: RunTarget;
+  readonly prompt?: string;
+}
+
 export interface StudioStartRunRequest extends StudioExpectedScopeGuard {
   readonly chatId: string;
   readonly clientRequestId: string;
@@ -301,6 +317,9 @@ export interface StudioZekeApi {
     chatId: string | null,
     expectedScope?: StudioScope,
   ) => Promise<void>;
+  readonly previewStudioHandoff: (
+    request: StudioHandoffPreviewRequest,
+  ) => Promise<StudioAnswer<StudioHandoffPreview>>;
   readonly startStudioRun: (
     request: StudioStartRunRequest,
   ) => Promise<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;

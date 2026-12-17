@@ -42,10 +42,12 @@ import type { ProviderSessionPolicy } from "./studioSessionHandoff.ts";
 interface TrackedProviderCredential {
   readonly binaryPath: string | null;
   readonly version: string | null;
-  readonly configDir: string | null;
+  readonly configDir: string | null | undefined;
+  readonly accountFingerprint: string | null | undefined;
   readonly status: StudioProviderHealthStatus;
   readonly generation: number;
   readonly credentialChangedAt: string | null;
+  readonly retiredConfigDirs?: ReadonlyArray<string | null>;
 }
 
 export interface StudioCapabilitiesDeps {
@@ -92,10 +94,19 @@ export interface StudioCapabilitiesController {
   readonly clearAccountState: (accountId: string) => Effect.Effect<void>;
   readonly getPolicy: (provider: StudioProvider) => ProviderSessionPolicy;
   readonly ensureRunnerSynced: (provider: StudioProvider) => Effect.Effect<void>;
-  readonly resyncAllToRunner: () => Effect.Effect<void>;
+  readonly resyncAllToRunner: Effect.Effect<void>;
+  readonly retireProviderOnSessionRetired: (provider: StudioProvider) => Effect.Effect<void>;
 }
 
 const emptyProviderSet: ReadonlySet<StudioProvider> = new Set();
+
+const stripPrivateFields = (cap: RunnerProviderCapability): RunnerProviderCapability => {
+  if (!("accountFingerprint" in cap)) {
+    return cap;
+  }
+  const { accountFingerprint: _omitted, ...publicCap } = cap;
+  return publicCap;
+};
 
 export const makeStudioCapabilities = (
   deps: StudioCapabilitiesDeps,
@@ -127,6 +138,7 @@ export const makeStudioCapabilities = (
         binaryPath: cap.binaryPath,
         version: cap.version,
         configDir: cap.configDir,
+        accountFingerprint: cap.accountFingerprint,
         status: "ready",
         generation: 0,
         credentialChangedAt: null,
@@ -159,7 +171,9 @@ export const makeStudioCapabilities = (
     scope?: StudioScope | null,
   ): ReadonlyArray<RunnerProviderCapability> => {
     const disconnectedSet = disconnectedSetFor(scope);
-    const overlaid = applyDisconnectedOverlay(rawCapabilities, disconnectedSet);
+    const overlaid = applyDisconnectedOverlay(rawCapabilities, disconnectedSet).map(
+      stripPrivateFields,
+    );
     if (disconnectedSet.size === 0) {
       return overlaid;
     }
@@ -286,17 +300,21 @@ export const makeStudioCapabilities = (
       const changedAt = new Date().toISOString();
       const allConfigDirs = new Set<string | null>([
         null,
-        prev?.configDir ?? null,
-        currentCap?.configDir ?? null,
+        ...(prev?.configDir !== undefined ? [prev.configDir] : []),
+        ...(currentCap !== undefined ? [currentCap.configDir] : []),
+        ...(prev?.retiredConfigDirs ?? []),
         ...scanned.configDirs,
       ]);
+      const knownConfigDir = prev?.configDir !== undefined ? prev.configDir : currentCap?.configDir;
       providerCredentials.set(provider, {
         binaryPath: prev?.binaryPath ?? currentCap?.binaryPath ?? null,
         version: prev?.version ?? currentCap?.version ?? null,
-        configDir: prev?.configDir ?? currentCap?.configDir ?? null,
+        configDir: knownConfigDir,
+        accountFingerprint: undefined,
         status: prev?.status ?? currentCap?.status ?? "disconnected",
         generation: nextGeneration,
         credentialChangedAt: changedAt,
+        retiredConfigDirs: Array.from(allConfigDirs),
       });
       yield* retireProviderAcrossScopes(provider, Array.from(allConfigDirs), nextGeneration, {
         scopes: openScopes,
@@ -314,11 +332,19 @@ export const makeStudioCapabilities = (
       if (state.phase !== "ready" || syncedRunnerEpochs.get(provider) === state.epoch) {
         return;
       }
-      yield* deps.supervisor.retireSessions({
-        provider,
-        configDir: tracked.configDir,
-        credentialGeneration: tracked.generation,
-      });
+      const dirsToSync =
+        tracked.retiredConfigDirs !== undefined && tracked.retiredConfigDirs.length > 0
+          ? tracked.retiredConfigDirs
+          : tracked.configDir !== undefined
+            ? [tracked.configDir]
+            : [null];
+      for (const configDir of dirsToSync) {
+        yield* deps.supervisor.retireSessions({
+          provider,
+          configDir,
+          credentialGeneration: tracked.generation,
+        });
+      }
       syncedRunnerEpochs.set(provider, state.epoch);
     });
 
@@ -333,17 +359,38 @@ export const makeStudioCapabilities = (
             binaryPath: cap.binaryPath,
             version: cap.version,
             configDir: cap.configDir,
+            accountFingerprint: cap.accountFingerprint,
             status: cap.status,
             generation: 0,
             credentialChangedAt: null,
           });
           continue;
         }
-        const configChanged = prev.configDir !== cap.configDir;
+        const configChanged = prev.configDir !== undefined && prev.configDir !== cap.configDir;
         const binaryChanged = prev.binaryPath !== cap.binaryPath;
         const versionChanged = prev.version !== cap.version;
         const readinessChanged = (prev.status === "ready") !== (cap.status === "ready");
-        if (!configChanged && !binaryChanged && !versionChanged && !readinessChanged) {
+        // Detect same-profile CLI account switches: retire whenever the hashed
+        // account fingerprint changes OR a live ready probe explicitly reports
+        // `accountFingerprint: null` (identity continuity could not be verified).
+        const fingerprintChanged =
+          prev.status === "ready" &&
+          cap.status === "ready" &&
+          (prev.accountFingerprint !== cap.accountFingerprint || cap.accountFingerprint === null);
+        if (
+          !configChanged &&
+          !binaryChanged &&
+          !versionChanged &&
+          !readinessChanged &&
+          !fingerprintChanged
+        ) {
+          if (prev.configDir === undefined) {
+            providerCredentials.set(cap.provider, {
+              ...prev,
+              configDir: cap.configDir,
+              accountFingerprint: cap.accountFingerprint,
+            });
+          }
           continue;
         }
         const scanned = yield* scanPersistedSessions(
@@ -352,15 +399,23 @@ export const makeStudioCapabilities = (
         );
         const nextGeneration = scanned.maxGen + 1;
         const changedAt = new Date().toISOString();
+        const dirsToRetire = Array.from(
+          new Set<string | null>([
+            ...(prev.configDir !== undefined ? [prev.configDir] : []),
+            ...(prev.retiredConfigDirs ?? []),
+            cap.configDir,
+          ]),
+        );
         providerCredentials.set(cap.provider, {
           binaryPath: cap.binaryPath,
           version: cap.version,
           configDir: cap.configDir,
+          accountFingerprint: cap.accountFingerprint,
           status: cap.status,
           generation: nextGeneration,
           credentialChangedAt: changedAt,
+          retiredConfigDirs: dirsToRetire,
         });
-        const dirsToRetire = configChanged ? [prev.configDir, cap.configDir] : [prev.configDir];
         yield* retireProviderAcrossScopes(cap.provider, dirsToRetire, nextGeneration);
       }
     });
@@ -433,7 +488,7 @@ export const makeStudioCapabilities = (
               } else if (refresh || isTargetedMissingRetry) {
                 lastMissingRetryAt = now();
               }
-              yield* reconcileProviderCredentials(rawCapabilities);
+              yield* reconcileProviderCredentials(probed);
               yield* persistCache;
               const projected = projectedCapabilities(scope);
               if (probeSeq === capabilityProbeSeq) {
@@ -468,7 +523,7 @@ export const makeStudioCapabilities = (
         return { minCredentialGeneration: 0 };
       }
       return {
-        expectedConfigDir: tracked.configDir,
+        ...(tracked.configDir !== undefined ? { expectedConfigDir: tracked.configDir } : {}),
         minCredentialGeneration: tracked.generation,
         ...(tracked.credentialChangedAt !== null
           ? { minSessionUpdatedAt: tracked.credentialChangedAt }
@@ -478,11 +533,18 @@ export const makeStudioCapabilities = (
 
     ensureRunnerSynced,
 
-    resyncAllToRunner: () =>
+    resyncAllToRunner: Effect.gen(function* () {
+      for (const provider of Array.from(providerCredentials.keys())) {
+        yield* ensureRunnerSynced(provider);
+      }
+    }),
+
+    retireProviderOnSessionRetired: (provider) =>
       Effect.gen(function* () {
-        for (const provider of Array.from(providerCredentials.keys())) {
-          yield* ensureRunnerSynced(provider);
+        if (!deps.enabled) {
+          return;
         }
+        yield* retireProviderUnconditionally(provider);
       }),
 
     getCapabilities,

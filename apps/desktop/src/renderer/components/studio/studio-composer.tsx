@@ -31,6 +31,7 @@ export const StudioComposer = memo(function StudioComposer() {
   const favorites = useStudioStore((s) => s.favorites);
   const capabilities = useStudioStore((s) => s.capabilities);
   const sending = useStudioStore((s) => s.sending);
+  const loadingHandoffPreview = useStudioStore((s) => s.loadingHandoffPreview);
   const busyAction = useStudioStore((s) => s.busyAction);
   const activeRunId = useStudioStore((s) => {
     if (s.selectedChatId === null) {
@@ -112,6 +113,7 @@ export const StudioComposer = memo(function StudioComposer() {
     draft.trim().length > 0 &&
     providerReady &&
     !sending &&
+    !loadingHandoffPreview &&
     !busyAction &&
     !stopGuardActive &&
     activeRunId === null;
@@ -124,7 +126,7 @@ export const StudioComposer = memo(function StudioComposer() {
       clearTimeout(draftTimerRef.current);
       draftTimerRef.current = null;
     }
-    await actions.sendPrompt(draft);
+    await actions.requestHandoffOrSend(draft);
   };
 
   const handleStop = async () => {

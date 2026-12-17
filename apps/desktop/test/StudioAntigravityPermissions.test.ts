@@ -500,7 +500,8 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         },
       });
 
-      // 10. Unsandboxed `execute` & pathless `"other"` in `full_access` with `protectedRoots` -> MUST prompt (never auto-approve).
+      // 10. Unsandboxed `execute` with `protectedRoots` MUST be rejected outright (no OS write
+      // sandbox), while pathless `"other"` in `full_access` MUST prompt (never auto-approve).
       serverRef.current?.send({
         jsonrpc: "2.0",
         id: 411,
@@ -540,7 +541,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         ),
       );
 
-      for (const blockedId of [401, 402, 403, 404, 408, 409, 410]) {
+      for (const blockedId of [401, 402, 403, 404, 408, 409, 410, 411]) {
         assert.deepStrictEqual(responses.get(blockedId)?.result, {
           outcome: { outcome: "selected", optionId: "deny-1" },
         });
@@ -551,10 +552,10 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       );
       assert.strictEqual(
         promptCount,
-        3,
-        "only pathless write (#406), unsandboxed execute with protectedRoots (#411), and pathless other (#412) should prompt",
+        2,
+        "only pathless write (#406) and pathless other (#412) should prompt; unsandboxed execute (#411) is rejected",
       );
-      for (const promptedDeniedId of [406, 411, 412]) {
+      for (const promptedDeniedId of [406, 412]) {
         assert.deepStrictEqual(responses.get(promptedDeniedId)?.result, {
           outcome: { outcome: "selected", optionId: "deny-1" },
         });
@@ -601,7 +602,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         )
       ).done;
       assert.strictEqual(modeFailTerminal?.status, "failed");
-      assert.strictEqual(modeFailTerminal?.errorCode, "antigravity_acp_error");
+      assert.strictEqual(modeFailTerminal?.errorCode, "antigravity_supervised_mode_unavailable");
       yoloAdapter.dispose?.();
     } finally {
       adapter.dispose?.();

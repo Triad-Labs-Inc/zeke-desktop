@@ -176,6 +176,7 @@ const makeChatPage = (
   runs: [],
   approvals: [],
   activities: {},
+  handoffReceipts: {},
   ...overrides,
 });
 

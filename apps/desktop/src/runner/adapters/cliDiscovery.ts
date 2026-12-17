@@ -1,6 +1,15 @@
 import type { RunnerModelInfo, RunnerProviderCapability, StudioProvider } from "@zeke/shared";
 import { execFile } from "node:child_process";
-import { accessSync, constants as fsConstants, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  accessSync,
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import semver from "semver";
@@ -44,6 +53,7 @@ export interface CliExecResult {
 export interface ProviderCliAuthStatus {
   readonly signedIn: boolean;
   readonly detail: string;
+  readonly accountFingerprint?: string | null;
 }
 
 export interface ProviderCliSpec {
@@ -81,6 +91,358 @@ export interface CliDiscoveryDeps {
 const defaultProbeTimeoutMillis = 5_000;
 const defaultReadyCacheTtlMillis = 15_000;
 
+const hashAccountFingerprint = (provider: StudioProvider, material: string): string =>
+  `${provider}:${createHash("sha256").update(`${provider}\0${material}`).digest("hex").slice(0, 16)}`;
+
+const identityEmailPattern = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const identityFieldPattern =
+  /\b(account|user|username|org|organization|workspace|email|profile|subject|sub)(?:[_ -]?(id|uuid|uid|name|handle|email))?[ \t]*[:=][ \t]*([^\s,;]+)/gi;
+
+const genericIdentityPlaceholders = new Set([
+  "unknown",
+  "none",
+  "null",
+  "undefined",
+  "n/a",
+  "na",
+  "nil",
+  "empty",
+  "unset",
+  "anonymous",
+  "guest",
+  "default",
+  "local",
+  "active",
+  "inactive",
+  "authenticated",
+  "authorized",
+  "connected",
+  "disconnected",
+  "enabled",
+  "disabled",
+  "ok",
+  "okay",
+  "ready",
+  "logged",
+  "logged_in",
+  "logged-in",
+  "signed",
+  "signed_in",
+  "signed-in",
+  "success",
+  "successful",
+  "succeeded",
+  "true",
+  "false",
+  "valid",
+  "invalid",
+  "verified",
+  "unverified",
+  "yes",
+  "no",
+  "not",
+  "pending",
+  "expired",
+  "missing",
+  "unavailable",
+  "unassigned",
+  "unconfigured",
+  "blank",
+  "redacted",
+  "hidden",
+  "masked",
+  "placeholder",
+  "chatgpt",
+  "openai",
+  "claude",
+  "anthropic",
+  "google",
+  "antigravity",
+  "oauth",
+  "sso",
+  "api",
+  "api_key",
+  "apikey",
+  "token",
+  "cli",
+  "user",
+  "account",
+  "profile",
+  "workspace",
+  "organization",
+  "org",
+  "personal",
+  "individual",
+  "pro",
+  "plus",
+  "max",
+  "team",
+  "business",
+  "enterprise",
+  "free",
+  "plan",
+  "subscription",
+  "standard",
+  "basic",
+  "n_a",
+  "unknown_user",
+  "unknown_account",
+  "unknown_org",
+  "unknown_email",
+  "unknown_id",
+  "unknown_name",
+  "unknown_profile",
+  "unknown_value",
+  "not_available",
+  "not_set",
+  "not_provided",
+  "not_configured",
+  "not_assigned",
+  "not_found",
+  "not_specified",
+  "not_applicable",
+  "no_account",
+  "no_user",
+  "no_org",
+  "no_workspace",
+  "no_email",
+  "no_id",
+  "no_name",
+  "no_profile",
+  "no_value",
+  "no_identity",
+  "no_data",
+  "default_user",
+  "default_account",
+  "default_org",
+  "default_workspace",
+  "anonymous_user",
+  "anonymous_account",
+  "guest_user",
+  "guest_account",
+  "local_user",
+  "local_account",
+  "_",
+]);
+
+const negationPlaceholderPattern =
+  /^(?:not|no|none|unknown|unavailable|unassigned|missing|unset|unverified|unauthenticated)_[a-z_]+$/;
+
+const genericIdentityWords = new Set([
+  ...genericIdentityPlaceholders,
+  "id",
+  "uuid",
+  "uid",
+  "name",
+  "username",
+  "email",
+  "address",
+  "handle",
+  "value",
+  "info",
+  "data",
+  "identity",
+  "session",
+  "login",
+  "status",
+  "key",
+  "secret",
+  "provided",
+  "available",
+  "set",
+  "configured",
+  "assigned",
+  "found",
+  "specified",
+  "applicable",
+  "disclosed",
+  "known",
+  "yet",
+  "in",
+]);
+
+const isGenericIdentityToken = (token: string): boolean => {
+  if (genericIdentityPlaceholders.has(token)) {
+    return true;
+  }
+  const normalizedToken = token.replace(/[-_./]+/g, "_");
+  if (
+    genericIdentityPlaceholders.has(normalizedToken) ||
+    negationPlaceholderPattern.test(normalizedToken)
+  ) {
+    return true;
+  }
+  const segments = normalizedToken.split("_").filter((segment) => segment.length > 0);
+  return segments.every((segment) => genericIdentityWords.has(segment));
+};
+
+const sharedScopeOnlyKeys = new Set(["org", "organization", "workspace"]);
+
+/**
+ * Extracts explicit account-specific identity material (emails or non-generic
+ * account/user identifiers, optionally paired with org/workspace fields) from
+ * free-form CLI auth status text. Rejects complete placeholder tokens,
+ * purely-generic multi-word tokens (`unknown-user-id`, `no-account-id`,
+ * `api.key`), and alphabetic negation phrases (`not-known`, `not-yet-set`),
+ * while preserving distinct real identifiers such as `guest-123` vs `guest-456`.
+ */
+const extractIdentitySignature = (text: string): string | null => {
+  const parts = new Set<string>();
+  let hasAccountSpecificEvidence = false;
+  for (const match of text.matchAll(identityEmailPattern)) {
+    const token = match[0]?.trim().toLowerCase();
+    if (token !== undefined && token.length > 0) {
+      parts.add(`email:${token}`);
+      hasAccountSpecificEvidence = true;
+    }
+  }
+  for (const match of text.matchAll(identityFieldPattern)) {
+    const baseKey = match[1]?.trim().toLowerCase();
+    const suffix = match[2]?.trim().toLowerCase();
+    const token = match[3]
+      ?.trim()
+      .replace(/^['"([]+/, "")
+      .replace(/['")\].:]+$/, "")
+      .toLowerCase();
+    if (
+      baseKey !== undefined &&
+      token !== undefined &&
+      token.length >= 2 &&
+      !isGenericIdentityToken(token)
+    ) {
+      const normalizedKey =
+        suffix !== undefined && suffix.length > 0 ? `${baseKey}_${suffix}` : baseKey;
+      parts.add(`field:${normalizedKey}=${token}`);
+      if (!sharedScopeOnlyKeys.has(baseKey)) {
+        hasAccountSpecificEvidence = true;
+      }
+    }
+  }
+  if (parts.size === 0 || !hasAccountSpecificEvidence) {
+    return null;
+  }
+  return Array.from(parts).toSorted().join("\0");
+};
+
+const readSafeSmallFileText = (filePath: string): string | null => {
+  const flags =
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, flags);
+    const stats = fstatSync(fd);
+    if (!stats.isFile() || stats.size === 0 || stats.size > 64 * 1024) {
+      return null;
+    }
+    return readFileSync(fd, "utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors on read-only fd.
+      }
+    }
+  }
+};
+
+const decodeJwtPayload = (token: unknown): Record<string, unknown> | null => {
+  if (typeof token !== "string") {
+    return null;
+  }
+  const segments = token.split(".");
+  if (segments.length < 2 || segments[1] === undefined || segments[1].length === 0) {
+    return null;
+  }
+  try {
+    const decoded: unknown = JSON.parse(Buffer.from(segments[1], "base64url").toString("utf8"));
+    return isRecord(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Extracts a stable one-way account fingerprint from Codex `auth.json` using ONLY
+ * non-volatile identity fields (`auth_mode`, `tokens.account_id`, JWT `iss`/`sub`/
+ * `email`/`https://api.openai.com/auth.{chatgpt_account_id,chatgpt_user_id,user_id}`,
+ * or static `OPENAI_API_KEY` when in API-key mode). Deliberately ignores rotating
+ * `access_token`, `refresh_token`, `last_refresh`, and JWT `iat`/`exp`/`jti` so
+ * normal OAuth token refreshes never look like an account switch.
+ */
+export const extractCodexAuthFileFingerprint = (rawJson: string): string | null => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) {
+    return null;
+  }
+  const parts: Array<string> = [];
+  const pushStr = (label: string, val: unknown) => {
+    if (typeof val === "string" && val.trim().length > 0) {
+      parts.push(`${label}=${val.trim()}`);
+    }
+  };
+  const authMode =
+    typeof parsed.auth_mode === "string" && parsed.auth_mode.trim().length > 0
+      ? parsed.auth_mode.trim()
+      : null;
+
+  if (isRecord(parsed.tokens)) {
+    pushStr("account_id", parsed.tokens.account_id);
+    const idClaims = decodeJwtPayload(parsed.tokens.id_token);
+    if (idClaims !== null) {
+      pushStr("iss", idClaims.iss);
+      pushStr("sub", idClaims.sub);
+      pushStr("email", typeof idClaims.email === "string" ? idClaims.email.toLowerCase() : null);
+      const openaiAuth = idClaims["https://api.openai.com/auth"];
+      if (isRecord(openaiAuth)) {
+        pushStr("chatgpt_account_id", openaiAuth.chatgpt_account_id);
+        pushStr("chatgpt_user_id", openaiAuth.chatgpt_user_id);
+        pushStr("user_id", openaiAuth.user_id);
+      }
+    }
+  }
+
+  if (
+    parts.length === 0 &&
+    typeof parsed.OPENAI_API_KEY === "string" &&
+    parsed.OPENAI_API_KEY.trim().length > 0
+  ) {
+    const keyDigest = createHash("sha256")
+      .update(parsed.OPENAI_API_KEY.trim())
+      .digest("hex")
+      .slice(0, 16);
+    parts.push(`api_key=${keyDigest}`);
+  }
+
+  if (parts.length === 0) {
+    return null;
+  }
+  if (authMode !== null) {
+    parts.unshift(`auth_mode=${authMode}`);
+  }
+  return hashAccountFingerprint("codex", parts.join("\0"));
+};
+
+const claudeIdentityFields = [
+  "email",
+  "accountId",
+  "userId",
+  "orgId",
+  "organizationId",
+  "organizationUuid",
+  "orgName",
+  "authMethod",
+  "apiProvider",
+  "subscriptionType",
+] as const;
+
 export const parseClaudeAuthStatus = (result: CliExecResult): ProviderCliAuthStatus => {
   if (result.timedOut || result.exitCode !== 0) {
     return { signedIn: false, detail: "Sign in with `claude auth login`." };
@@ -88,7 +450,21 @@ export const parseClaudeAuthStatus = (result: CliExecResult): ProviderCliAuthSta
   try {
     const parsed: unknown = JSON.parse(result.stdout);
     if (isRecord(parsed) && parsed.loggedIn === true) {
-      return { signedIn: true, detail: "Signed in to Claude Code." };
+      const identityParts: Array<string> = [];
+      for (const field of claudeIdentityFields) {
+        const val = parsed[field];
+        if (typeof val === "string" && val.trim().length > 0) {
+          identityParts.push(`${field}=${val.trim()}`);
+        }
+      }
+      return {
+        signedIn: true,
+        detail: "Signed in to Claude Code.",
+        accountFingerprint:
+          identityParts.length > 0
+            ? hashAccountFingerprint("claude-code", identityParts.join("\0"))
+            : null,
+      };
     }
   } catch {
     // Non-JSON output is treated as signed out.
@@ -127,7 +503,14 @@ export const parseCodexAuthStatus = (result: CliExecResult): ProviderCliAuthStat
     return { signedIn: false, detail: "Sign in with `codex login`." };
   }
   if (combined.includes("logged in") || combined.includes("authenticated")) {
-    return { signedIn: true, detail: "Signed in to Codex." };
+    const rawCombined = `${result.stdout}\n${result.stderr}`;
+    const identitySignature = extractIdentitySignature(rawCombined);
+    return {
+      signedIn: true,
+      detail: "Signed in to Codex.",
+      accountFingerprint:
+        identitySignature !== null ? hashAccountFingerprint("codex", identitySignature) : null,
+    };
   }
   return { signedIn: false, detail: "Sign in with `codex login`." };
 };
@@ -258,6 +641,7 @@ const buildCapability = (
     readonly binaryPath: string | null;
     readonly version: string | null;
     readonly configDir: string | null;
+    readonly accountFingerprint?: string | null;
     readonly detail: string;
     readonly modelInfos?: ReadonlyArray<RunnerModelInfo> | null;
   },
@@ -275,6 +659,9 @@ const buildCapability = (
     version: overrides.version,
     minimumVersion: spec.minimumVersion,
     configDir: overrides.configDir,
+    ...(overrides.accountFingerprint !== undefined
+      ? { accountFingerprint: overrides.accountFingerprint }
+      : {}),
     models: discovered !== undefined ? discovered.map((m) => m.id) : spec.fallbackModels,
     ...(discovered !== undefined ? { modelInfos: discovered } : {}),
     authCommand: spec.authCommand,
@@ -372,11 +759,36 @@ export const probeProviderCapability = async (
       modelInfos = null;
     }
   }
+  const resolvedConfigDir = requestedConfigDir ?? baseEnv[spec.configDirEnvKey] ?? null;
+  let accountFingerprint: string | null | undefined = auth.accountFingerprint;
+  if (auth.signedIn && spec.provider === "codex" && deps.execProbe === undefined) {
+    // Augment Codex status fingerprint with stable account identity extracted from
+    // `auth.json` (ignoring rotating OAuth tokens/timestamps) so account switches
+    // retire sessions without false-positive retirement on routine token refreshes.
+    const codexDir = resolvedConfigDir ?? path.join(explicitHome ?? homedir(), ".codex");
+    const rawAuthJson = readSafeSmallFileText(path.join(codexDir, "auth.json"));
+    const authFileFingerprint =
+      rawAuthJson !== null ? extractCodexAuthFileFingerprint(rawAuthJson) : null;
+    if (authFileFingerprint !== null) {
+      accountFingerprint =
+        accountFingerprint !== null && accountFingerprint !== undefined
+          ? hashAccountFingerprint("codex", `${accountFingerprint}\0${authFileFingerprint}`)
+          : authFileFingerprint;
+    }
+  } else if (auth.signedIn && spec.provider === "antigravity" && accountFingerprint === undefined) {
+    const identitySignature = extractIdentitySignature(
+      `${authResult.stdout}\n${authResult.stderr}`,
+    );
+    accountFingerprint =
+      identitySignature !== null ? hashAccountFingerprint("antigravity", identitySignature) : null;
+  }
+
   return buildCapability(spec, {
     status: auth.signedIn ? "ready" : "signed_out",
     binaryPath,
     version,
-    configDir: requestedConfigDir ?? baseEnv[spec.configDirEnvKey] ?? null,
+    configDir: resolvedConfigDir,
+    ...(auth.signedIn && accountFingerprint !== undefined ? { accountFingerprint } : {}),
     detail: auth.detail,
     modelInfos,
   });
@@ -386,10 +798,11 @@ export interface ProbedCliIdentity {
   readonly binaryPath: string | null;
   readonly version: string | null;
   readonly configDir: string | null;
+  readonly accountFingerprint?: string | null;
 }
 
 const cliIdentityKeyOf = (identity: ProbedCliIdentity): string =>
-  `${identity.binaryPath ?? ""}\0${identity.version ?? ""}\0${identity.configDir ?? ""}`;
+  `${identity.binaryPath ?? ""}\0${identity.version ?? ""}\0${identity.configDir ?? ""}\0${identity.accountFingerprint ?? ""}`;
 
 const withModelInfos = (
   capability: RunnerProviderCapability,
@@ -399,6 +812,17 @@ const withModelInfos = (
   models: modelInfos.map((m) => m.id),
   modelInfos,
 });
+
+const readCodexAuthFileFingerprint = (
+  resolvedConfigDir: string | null,
+  baseEnv: NodeJS.ProcessEnv,
+): string | null => {
+  const explicitHome =
+    typeof baseEnv.HOME === "string" && baseEnv.HOME.trim().length > 0 ? baseEnv.HOME.trim() : null;
+  const codexDir = resolvedConfigDir ?? path.join(explicitHome ?? homedir(), ".codex");
+  const rawAuthJson = readSafeSmallFileText(path.join(codexDir, "auth.json"));
+  return rawAuthJson !== null ? extractCodexAuthFileFingerprint(rawAuthJson) : null;
+};
 
 /**
  * Short-lived `"ready"` capability cache so follow-up turns do not pay
@@ -418,7 +842,12 @@ export const createCapabilityProber = (options: {
   const readyTtlMillis = options.readyTtlMillis ?? defaultReadyCacheTtlMillis;
   let invalidationEpoch = 0;
   let cachedReady:
-    { readonly capability: RunnerProviderCapability; readonly expiresAt: number } | undefined;
+    | {
+        readonly capability: RunnerProviderCapability;
+        readonly expiresAt: number;
+        readonly codexAuthFileFp: string | null;
+      }
+    | undefined;
   let lastModels:
     { readonly identity: string; readonly modelInfos: ReadonlyArray<RunnerModelInfo> } | undefined;
 
@@ -435,10 +864,18 @@ export const createCapabilityProber = (options: {
       lastModels = undefined;
       return capability;
     }
+    const currentCodexAuthFileFp =
+      options.spec.provider === "codex" && options.deps?.execProbe === undefined
+        ? readCodexAuthFileFingerprint(capability.configDir, options.deps?.baseEnv ?? process.env)
+        : null;
     const identity = cliIdentityKeyOf(capability);
     if (capability.modelInfos !== undefined && capability.modelInfos.length > 0) {
       lastModels = { identity, modelInfos: capability.modelInfos };
-      cachedReady = { capability, expiresAt: Date.now() + readyTtlMillis };
+      cachedReady = {
+        capability,
+        expiresAt: Date.now() + readyTtlMillis,
+        codexAuthFileFp: currentCodexAuthFileFp,
+      };
       return capability;
     }
     if (lastModels !== undefined && lastModels.identity !== identity) {
@@ -449,7 +886,11 @@ export const createCapabilityProber = (options: {
       lastModels !== undefined && lastModels.modelInfos.length > 0
         ? withModelInfos(capability, lastModels.modelInfos)
         : capability;
-    cachedReady = { capability: merged, expiresAt: Date.now() + readyTtlMillis };
+    cachedReady = {
+      capability: merged,
+      expiresAt: Date.now() + readyTtlMillis,
+      codexAuthFileFp: currentCodexAuthFileFp,
+    };
     return merged;
   };
 
@@ -464,9 +905,25 @@ export const createCapabilityProber = (options: {
       });
       return commitProbeResult(startEpoch, capability);
     },
-    probeForRun: async (): Promise<RunnerProviderCapability> => {
-      if (cachedReady !== undefined && Date.now() < cachedReady.expiresAt) {
-        return cachedReady.capability;
+    probeForRun: async (probeOptions?: {
+      readonly bypassCache?: boolean;
+    }): Promise<RunnerProviderCapability> => {
+      if (
+        probeOptions?.bypassCache !== true &&
+        cachedReady !== undefined &&
+        Date.now() < cachedReady.expiresAt
+      ) {
+        const cachedCap = cachedReady.capability;
+        const liveCodexAuthFp =
+          options.spec.provider === "codex" && options.deps?.execProbe === undefined
+            ? readCodexAuthFileFingerprint(
+                cachedCap.configDir,
+                options.deps?.baseEnv ?? process.env,
+              )
+            : null;
+        if (liveCodexAuthFp === cachedReady.codexAuthFileFp) {
+          return cachedCap;
+        }
       }
       const startEpoch = invalidationEpoch;
       const capability = await probeProviderCapability(options.spec, {

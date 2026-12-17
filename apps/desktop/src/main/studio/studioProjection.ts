@@ -5,6 +5,7 @@ import {
   StudioActivityItem,
   type StudioApproval,
   type StudioChat,
+  StudioHandoffReceipt,
   type StudioRun,
   type StudioRunEvent,
   type StudioScope,
@@ -53,6 +54,31 @@ import {
  *   to a single `studioInvalidated` (`background_chat_changed`) so hidden chats
  *   refresh once when selected.
  */
+
+export const studioDisabledAnswer = () => ({
+  ok: false as const,
+  error: "disabled" as const,
+  message: "Agentic Studio is currently disabled.",
+});
+
+export const buildEmptyStudioSnapshot = (args: {
+  readonly enabled: boolean;
+  readonly scope: StudioScope | null;
+  readonly scopeRevision: number;
+  readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
+  readonly runnerPhase: RunnerSupervisorPhase;
+  readonly notice: string | null;
+}): StudioSnapshot => ({
+  enabled: args.enabled,
+  scope: args.scope,
+  scopeRevision: args.scopeRevision,
+  chats: [],
+  activeRuns: [],
+  pendingApprovals: [],
+  capabilities: args.capabilities,
+  runnerPhase: args.runnerPhase,
+  notice: args.notice,
+});
 
 export const scopeKeyOf = (scope: StudioScope): string =>
   studioScopeHash(scope.accountId, scope.workspaceId);
@@ -129,6 +155,23 @@ export const runStoreAnswer = <A>(
   );
 
 const decodeActivityOption = Schema.decodeUnknownOption(StudioActivityItem);
+const decodeHandoffReceiptOption = Schema.decodeUnknownOption(StudioHandoffReceipt);
+
+export const extractHandoffReceiptForRun = (
+  events: ReadonlyArray<StudioRunEvent>,
+): StudioHandoffReceipt | null => {
+  let latest: StudioHandoffReceipt | null = null;
+  for (const event of events) {
+    if (event.kind !== "handoff_receipt") {
+      continue;
+    }
+    const decoded = decodeHandoffReceiptOption(event.payload);
+    if (Option.isSome(decoded)) {
+      latest = decoded.value;
+    }
+  }
+  return latest;
+};
 
 export const extractActivitiesForRun = (
   events: ReadonlyArray<StudioRunEvent>,
@@ -239,9 +282,14 @@ export const buildStudioChatPage = (
       store.listApprovals(scope, { chatId }),
     ]);
     const activities: Record<string, ReadonlyArray<StudioActivityItem>> = {};
+    const handoffReceipts: Record<string, StudioHandoffReceipt> = {};
     for (const run of runs) {
       const events = yield* store.listRunEvents(scope, run.runId);
       activities[run.runId] = extractActivitiesForRun(events);
+      const receipt = extractHandoffReceiptForRun(events);
+      if (receipt !== null) {
+        handoffReceipts[run.runId] = receipt;
+      }
     }
     return {
       scope,
@@ -252,6 +300,7 @@ export const buildStudioChatPage = (
       runs,
       approvals,
       activities,
+      handoffReceipts,
     };
   });
 
@@ -472,6 +521,8 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
               item: detail.item,
             },
           ]);
+          return;
+        case "provider_session_bound":
           return;
         case "run_updated": {
           const runPatch: StudioPatch = { kind: "run_upserted", run: detail.run };

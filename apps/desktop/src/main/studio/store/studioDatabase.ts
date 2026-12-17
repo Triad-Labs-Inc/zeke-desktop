@@ -29,6 +29,7 @@ import {
   studioMigrations,
   studioSchemaVersion,
   studioV1ExpectedSchema,
+  studioV2ExpectedSchema,
 } from "./studioMigrations.ts";
 import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
 import { classifyStudioSqliteError, inStudioTransaction } from "./studioRows.ts";
@@ -166,6 +167,11 @@ const assertSupportedLayout = (
   }
   if (foundVersion === 1) {
     verifySchema(database, dbPath, studioV1ExpectedSchema);
+    verifyForeignKeys(database, dbPath);
+    return foundVersion;
+  }
+  if (foundVersion === 2) {
+    verifySchema(database, dbPath, studioV2ExpectedSchema);
     verifyForeignKeys(database, dbPath);
     return foundVersion;
   }

@@ -17,6 +17,7 @@ import {
   canonicalizePathWithMissingTail,
   isWithinDirectoryCaseInsensitive,
 } from "../../studio/pathContainment.ts";
+import type { AdapterRunInput, HarnessAdapterDescriptor } from "../HarnessAdapter.ts";
 import {
   appendActivityDetailSuffix,
   canonicalizeFsPath,
@@ -27,7 +28,10 @@ import {
   isRecord,
   maxStudioActivityInlineChars,
   normalizePlanStepStatus,
+  type SpawnedStdioTransport,
+  spawnTrackedStdioChild,
 } from "./adapterUtils.ts";
+import { canonicalizeConfigDir } from "./credentialLock.ts";
 import { maxEffortWireAliases } from "./modelDiscovery.ts";
 
 /**
@@ -51,6 +55,7 @@ export type CodexApprovalPolicy =
 
 export interface CodexPermissionPolicy {
   readonly approvalPolicy: CodexApprovalPolicy;
+  readonly approvalsReviewer: "user";
   readonly sandbox: "read-only" | "workspace-write" | "danger-full-access";
   readonly sandboxPolicy: Record<string, unknown>;
 }
@@ -136,12 +141,17 @@ export const mapCodexPermissionPolicy = (
     case "supervised":
       return {
         approvalPolicy: "untrusted",
+        approvalsReviewer: "user",
         sandbox: "read-only",
         sandboxPolicy: { type: "readOnly", networkAccess: false },
       };
     case "allow_edits":
+      // Use `untrusted` + `approvalsReviewer: "user"` so Codex routes approval prompts
+      // to Studio (never `auto_review`) while `handleFileChangeApproval` auto-approves
+      // verified writes inside `workDir` (and outside `protectedRoots`).
       return {
-        approvalPolicy: "on-request",
+        approvalPolicy: "untrusted",
+        approvalsReviewer: "user",
         sandbox: "workspace-write",
         sandboxPolicy: {
           type: "workspaceWrite",
@@ -164,6 +174,7 @@ export const mapCodexPermissionPolicy = (
       if (hasProtectedRoots) {
         return {
           approvalPolicy,
+          approvalsReviewer: "user",
           sandbox: "workspace-write",
           sandboxPolicy: {
             type: "workspaceWrite",
@@ -176,6 +187,7 @@ export const mapCodexPermissionPolicy = (
       }
       return {
         approvalPolicy,
+        approvalsReviewer: "user",
         sandbox: "danger-full-access",
         sandboxPolicy: { type: "dangerFullAccess" },
       };
@@ -457,7 +469,11 @@ export const validateCodexFileSystemPermissions = (
       if (typeof item !== "string" || item.trim().length === 0) {
         return { ok: false, reason: "invalid_read_entry" };
       }
-      readPaths.push(item.trim());
+      const checked = validateDirectoryWriteCandidate(item, options);
+      if (!checked.ok) {
+        return checked;
+      }
+      readPaths.push(checked.canonicalTarget);
     }
     sanitized.read = readPaths;
   }
@@ -504,13 +520,15 @@ export const validateCodexFileSystemPermissions = (
         return { ok: false, reason: "empty_entry_fields" };
       }
       const normalizedAccess = access.toLowerCase();
-      if (normalizedAccess !== "read" && normalizedAccess !== "none") {
+      if (normalizedAccess !== "none") {
         const checked = validateDirectoryWriteCandidate(trimmedPath, options);
         if (!checked.ok) {
           return checked;
         }
         sanitizedEntries.push({ path: checked.canonicalTarget, access });
-        writePaths.push(checked.canonicalTarget);
+        if (normalizedAccess !== "read") {
+          writePaths.push(checked.canonicalTarget);
+        }
       } else {
         sanitizedEntries.push({ path: trimmedPath, access });
       }
@@ -691,3 +709,42 @@ export const isCodexNonRetryableResumeError = (error: unknown): boolean => {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   return isCodexAuthError(undefined, message) || nonRetryableResumePattern.test(message);
 };
+
+export const codexDescriptor: HarnessAdapterDescriptor = {
+  provider: "codex",
+  displayName: "Codex",
+  supportsResume: true,
+  supportsReasoningEffort: true,
+  canEnforceNewFileOnly: false,
+  supportsAllowOnce: true,
+  supportsModelDiscovery: true,
+  installHint: "npm install -g @openai/codex",
+  authHint: "codex login",
+};
+
+export const defaultSpawnCodexServer = (options: {
+  readonly runId: string;
+  readonly binaryPath: string;
+  readonly cwd: string;
+  readonly codexHome: string | null;
+  readonly processHost: AdapterRunInput["processHost"];
+}): Promise<SpawnedStdioTransport> =>
+  spawnTrackedStdioChild({
+    configDirEnvKey: "CODEX_HOME",
+    runId: options.runId,
+    binaryPath: options.binaryPath,
+    args: ["app-server", "--stdio"],
+    cwd: options.cwd,
+    configDir: options.codexHome,
+    processHost: options.processHost,
+    sharedDaemon: true,
+    killGraceMillis: 1_000,
+  });
+
+export const codexServerKeyOf = (
+  binaryPath: string,
+  codexHome: string | null,
+  credentialGeneration: number,
+  accountFingerprint: string | null = null,
+): string =>
+  `${canonicalizeFsPath(binaryPath)}::${canonicalizeConfigDir(codexHome)}::${credentialGeneration}::${accountFingerprint ?? ""}`;

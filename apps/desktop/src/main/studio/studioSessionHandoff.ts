@@ -1,16 +1,38 @@
-import type {
-  StudioMessage,
-  StudioProvider,
-  StudioProviderSession,
-  StudioScope,
+import {
+  capPermissionMode,
+  type RunTarget,
+  type StudioActivityItem,
+  type StudioHandoffPreview,
+  type StudioHandoffReceipt,
+  type StudioMessage,
+  type StudioPermissionMode,
+  type StudioProvider,
+  type StudioProviderSession,
+  type StudioRun,
+  type StudioScope,
 } from "@zeke/shared";
 import { Effect } from "effect";
+import type { StudioAnswer, StudioHandoffPreviewRequest } from "../../studioIpc.ts";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
-import type { StudioStoreService } from "./store/StudioStore.ts";
+import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import {
+  buildStudioHandoffPackage,
+  buildStudioHandoffReceipt,
+  computeStudioHandoffPreview,
+  findLastEligibleRun,
+  wrapPromptWithHandoff,
+} from "./studioContextHandoff.ts";
+import {
+  extractActivitiesForRun,
+  runStoreAnswer,
+  scopeKeyOf,
+  type StudioProjection,
+} from "./studioProjection.ts";
 
 /**
- * Provider session compatibility checks, mismatched-session retirement, and
- * bounded conversation-history fallback prompts for Studio run dispatch.
+ * Provider session compatibility checks, mismatched-session retirement,
+ * handoff preview computation, and bounded conversation-history handoff /
+ * resume-fallback prompts for Studio run dispatch.
  */
 
 export interface ProviderSessionPolicy {
@@ -18,9 +40,6 @@ export interface ProviderSessionPolicy {
   readonly minCredentialGeneration: number;
   readonly minSessionUpdatedAt?: string | null;
 }
-
-const maxFallbackPromptChars = 16_000;
-const maxFallbackMessages = 24;
 
 export const isSessionCompatible = (
   session: StudioProviderSession,
@@ -72,57 +91,305 @@ export const selectCompatibleSessions = (
   return { reusable, mismatched };
 };
 
+export const loadActivitiesByRunChecked = (
+  store: StudioStoreService,
+  scope: StudioScope,
+  runs: ReadonlyArray<StudioRun>,
+): Effect.Effect<{
+  readonly ok: boolean;
+  readonly activitiesByRun: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
+}> =>
+  Effect.gen(function* () {
+    const map: Record<string, ReadonlyArray<StudioActivityItem>> = {};
+    let ok = true;
+    for (const run of runs) {
+      const evResult = yield* store.listRunEvents(scope, run.runId).pipe(
+        Effect.map((events) => ({ ok: true as const, events })),
+        Effect.orElseSucceed(() => ({ ok: false as const, events: [] as const })),
+      );
+      if (!evResult.ok) {
+        ok = false;
+        continue;
+      }
+      const activities = extractActivitiesForRun(evResult.events);
+      if (activities.length > 0) {
+        map[run.runId] = activities;
+      }
+    }
+    return { ok, activitiesByRun: map };
+  });
+
+export const loadActivitiesByRun = (
+  store: StudioStoreService,
+  scope: StudioScope,
+  runs: ReadonlyArray<StudioRun>,
+): Effect.Effect<Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>> =>
+  loadActivitiesByRunChecked(store, scope, runs).pipe(Effect.map((res) => res.activitiesByRun));
+
 /**
- * Builds a bounded, provider-agnostic conversation-history fallback prompt so
- * that if a native session resume fails (or an interrupted task had no native
- * session yet), the fresh session still receives prior conversation context.
+ * Authoritative admission-time permission ceiling enforcement: never widens
+ * permissions on a cross-provider handoff and fails closed to `supervised` if
+ * prior chat history cannot be read reliably.
+ */
+export const computeAdmissionEffectiveTarget = (deps: {
+  readonly store: StudioStoreService;
+  readonly scope: StudioScope;
+  readonly chatId: string;
+  readonly clientRequestId: string;
+  readonly target: RunTarget;
+}): Effect.Effect<RunTarget> =>
+  Effect.gen(function* () {
+    const requestedPermissionMode = deps.target.options.permissionMode;
+    let effectivePermissionMode = requestedPermissionMode;
+    const priorRunsResult = yield* deps.store.listRuns(deps.scope, deps.chatId).pipe(
+      Effect.map((runs) => ({ ok: true as const, runs })),
+      Effect.orElseSucceed(() => ({ ok: false as const, runs: [] as ReadonlyArray<StudioRun> })),
+    );
+    if (!priorRunsResult.ok) {
+      effectivePermissionMode = "supervised";
+    } else if (priorRunsResult.runs.some((r) => r.target.provider !== deps.target.provider)) {
+      const existingReplayRun = priorRunsResult.runs.find(
+        (r) => r.clientRequestId === deps.clientRequestId,
+      );
+      const [priorMessagesResult, activitiesResult] = yield* Effect.all([
+        deps.store.listMessages(deps.scope, deps.chatId).pipe(
+          Effect.map((messages) => ({ ok: true as const, messages })),
+          Effect.orElseSucceed(() => ({ ok: false as const, messages: [] as const })),
+        ),
+        loadActivitiesByRunChecked(deps.store, deps.scope, priorRunsResult.runs),
+      ]);
+      if (!priorMessagesResult.ok || !activitiesResult.ok) {
+        effectivePermissionMode = "supervised";
+      } else {
+        const previousEligibleRun = findLastEligibleRun(
+          priorRunsResult.runs,
+          priorMessagesResult.messages,
+          {
+            excludeRunId: existingReplayRun?.runId ?? null,
+            activitiesByRun: activitiesResult.activitiesByRun,
+            includeQueued: true,
+          },
+        );
+        if (
+          previousEligibleRun !== null &&
+          previousEligibleRun.target.provider !== deps.target.provider
+        ) {
+          effectivePermissionMode = capPermissionMode(
+            requestedPermissionMode,
+            previousEligibleRun.target.options.permissionMode,
+          );
+        }
+      }
+    }
+    return effectivePermissionMode === requestedPermissionMode
+      ? deps.target
+      : {
+          ...deps.target,
+          options: {
+            ...deps.target.options,
+            permissionMode: effectivePermissionMode,
+          },
+        };
+  });
+
+/**
+ * Pure wrapper kept for direct callers/tests that pass raw messages without run
+ * metadata; delegates to the canonical bounded `buildStudioHandoffPackage`.
  */
 export const buildResumeFallbackPrompt = (
   messages: ReadonlyArray<StudioMessage>,
   currentRunId: string,
   currentPrompt: string,
+  runs: ReadonlyArray<StudioRun> = [],
 ): string | null => {
-  const prior = messages.filter(
-    (msg) =>
-      msg.runId !== currentRunId &&
-      (msg.role === "user" || msg.role === "assistant") &&
-      msg.content.trim().length > 0,
-  );
-  if (prior.length === 0) {
-    return null;
-  }
-  const recent = prior.slice(-maxFallbackMessages);
-  const lines: Array<string> = [];
-  let usedChars = 0;
-  for (let i = recent.length - 1; i >= 0; i -= 1) {
-    const msg = recent[i];
-    if (msg === undefined) {
-      continue;
-    }
-    const speaker = msg.role === "user" ? "User" : "Assistant";
-    const entry = `${speaker}: ${msg.content.trim()}`;
-    if (usedChars + entry.length > maxFallbackPromptChars && lines.length > 0) {
-      break;
-    }
-    lines.unshift(entry.slice(0, maxFallbackPromptChars));
-    usedChars += entry.length;
-  }
-  if (lines.length === 0) {
-    return null;
-  }
-  return `Previous conversation context:\n${lines.join("\n\n")}\n\nCurrent user request:\n${currentPrompt}`;
+  const pkg = buildStudioHandoffPackage({
+    currentRunId,
+    reusableProviderSessionId: null,
+    runs,
+    messages,
+  });
+  return pkg.promptBlock !== null ? wrapPromptWithHandoff(pkg.promptBlock, currentPrompt) : null;
 };
+
+/**
+ * Computes a preview of what will transfer, what will be omitted, and whether
+ * permissions will be preserved or narrowed when switching providers mid-chat.
+ */
+export const previewChatHandoff = (deps: {
+  readonly store: Pick<
+    StudioStoreService,
+    "getChat" | "listRuns" | "listMessages" | "listProviderSessionsForChat" | "listRunEvents"
+  >;
+  readonly scope: StudioScope;
+  readonly request: StudioHandoffPreviewRequest;
+  readonly policy: ProviderSessionPolicy;
+  readonly onStoreError: (scope: StudioScope, error: StudioStoreError) => void;
+}): Effect.Effect<StudioAnswer<StudioHandoffPreview>> =>
+  Effect.gen(function* () {
+    const chatAnswer = yield* runStoreAnswer(
+      deps.store.getChat(deps.scope, deps.request.chatId),
+      (err) => deps.onStoreError(deps.scope, err),
+    );
+    if (!chatAnswer.ok) {
+      return chatAnswer;
+    }
+    const chat = chatAnswer.data;
+    if (chat === undefined || chat.deletedAt !== null || chat.status !== "active") {
+      return {
+        ok: false as const,
+        error: "not_found" as const,
+        message: "Studio conversation was not found.",
+      };
+    }
+
+    const historyAnswer = yield* runStoreAnswer(
+      Effect.gen(function* () {
+        const [runs, messages, sessions] = yield* Effect.all([
+          deps.store.listRuns(deps.scope, deps.request.chatId),
+          deps.store.listMessages(deps.scope, deps.request.chatId),
+          deps.store.listProviderSessionsForChat(deps.scope, deps.request.chatId),
+        ]);
+        const activitiesByRun: Record<string, ReadonlyArray<StudioActivityItem>> = {};
+        const eventLists = yield* Effect.all(
+          runs.map((run) => deps.store.listRunEvents(deps.scope, run.runId)),
+        );
+        for (let i = 0; i < runs.length; i += 1) {
+          const run = runs[i];
+          const events = eventLists[i];
+          if (run === undefined || events === undefined) {
+            continue;
+          }
+          const activities = extractActivitiesForRun(events);
+          if (activities.length > 0) {
+            activitiesByRun[run.runId] = activities;
+          }
+        }
+        return { runs, messages, sessions, activitiesByRun };
+      }),
+      (err) => deps.onStoreError(deps.scope, err),
+    );
+    if (!historyAnswer.ok) {
+      return historyAnswer;
+    }
+    const { runs, messages, sessions, activitiesByRun } = historyAnswer.data;
+    const { reusable } = selectCompatibleSessions(
+      sessions,
+      deps.request.target.provider,
+      deps.request.target.providerInstanceId,
+      deps.policy,
+    );
+
+    // Preview the MAXIMUM possible transfer (`reusableProviderSessionId: null`) so
+    // a runtime resume fallback can never transfer more history than the user approved.
+    const preview = computeStudioHandoffPreview({
+      target: deps.request.target,
+      runs,
+      messages,
+      activitiesByRun,
+      reusableProviderSessionId: null,
+    });
+    const finalPreview: StudioHandoffPreview =
+      reusable !== undefined && preview.required
+        ? {
+            ...preview,
+            omittedDetails: [
+              ...preview.omittedDetails,
+              "If the existing session resumes cleanly, only newer turns since its last reply will be sent",
+            ],
+          }
+        : preview;
+    return { ok: true as const, data: finalPreview };
+  });
+
+export const persistAndEmitHandoffReceipt = (deps: {
+  readonly store: Pick<StudioStoreService, "appendRunEvent">;
+  readonly projection: Pick<StudioProjection, "emitChatPatchesOrInvalidate" | "emitScopePatches">;
+  readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
+  readonly scope: StudioScope;
+  readonly chatId: string;
+  readonly receipt: StudioHandoffReceipt;
+}): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    const sKey = scopeKeyOf(deps.scope);
+    const retryDelaysMs = [25, 50, 100] as const;
+    let saved = false;
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+      if (!deps.knownOpenScopes.has(sKey)) {
+        return false;
+      }
+      const outcome = yield* deps.store
+        .appendRunEvent(deps.scope, {
+          runId: deps.receipt.runId,
+          kind: "handoff_receipt",
+          payload: deps.receipt,
+        })
+        .pipe(
+          Effect.as("saved" as const),
+          Effect.catch((error) =>
+            Effect.succeed(
+              error["_tag"] === "StudioStoreIOError"
+                ? ("retryable" as const)
+                : ("permanent" as const),
+            ),
+          ),
+        );
+      if (outcome === "saved") {
+        saved = true;
+        break;
+      }
+      if (outcome === "permanent") {
+        break;
+      }
+      const delay = retryDelaysMs[attempt];
+      if (delay !== undefined) {
+        yield* Effect.sleep(delay);
+      }
+    }
+    if (!saved) {
+      yield* Effect.logError(
+        `Studio failed to persist handoff receipt ${deps.receipt.receiptId} for run ${deps.receipt.runId}.`,
+      );
+      if (deps.knownOpenScopes.has(sKey)) {
+        const errorPatch = {
+          kind: "runner_error" as const,
+          chatId: deps.chatId,
+          runId: deps.receipt.runId,
+          code: "handoff_receipt_persist_failed",
+          message: "Could not save the context handoff receipt for this turn.",
+        };
+        yield* deps.projection.emitChatPatchesOrInvalidate(deps.scope, deps.chatId, [errorPatch]);
+        yield* deps.projection.emitScopePatches(deps.scope, [errorPatch]);
+      }
+      return false;
+    }
+    if (deps.knownOpenScopes.has(sKey)) {
+      yield* deps.projection.emitChatPatchesOrInvalidate(deps.scope, deps.chatId, [
+        { kind: "handoff_receipt_recorded", chatId: deps.chatId, receipt: deps.receipt },
+      ]);
+    }
+    return true;
+  });
+
+export interface PendingFallbackReceipt {
+  readonly expectedProviderSessionId: string;
+  readonly receipt: StudioHandoffReceipt;
+  readonly resumeReceipt?: StudioHandoffReceipt | null;
+}
 
 export interface ResolvedRunSessionAndPrompts {
   readonly reusable: StudioProviderSession | undefined;
+  readonly effectiveTarget: RunTarget;
+  readonly targetPersistFailed: boolean;
   readonly dispatchPrompt: string;
   readonly fallbackPrompt: string | null;
+  readonly immediateReceipt: StudioHandoffReceipt | null;
+  readonly pendingFallbackReceipt: PendingFallbackReceipt | null;
 }
 
 /**
  * Aligns runner credential generation if needed, selects any compatible saved
  * native session (retiring mismatched ones in SQLite and Runner), and computes
- * `dispatchPrompt` and `fallbackPrompt`.
+ * `dispatchPrompt`, `fallbackPrompt`, and durable handoff receipts.
  */
 export const resolveSessionAndPrompts = (deps: {
   readonly store: StudioStoreService;
@@ -131,15 +398,16 @@ export const resolveSessionAndPrompts = (deps: {
   readonly chatId: string;
   readonly runId: string;
   readonly prompt: string;
-  readonly provider: StudioProvider;
-  readonly providerInstanceId: string;
+  readonly target: RunTarget;
+  readonly requestedPermissionMode?: StudioPermissionMode;
   readonly resumeGeneration: number;
   readonly policy: ProviderSessionPolicy;
   readonly ensureRunnerSynced?: (provider: StudioProvider) => Effect.Effect<void>;
 }): Effect.Effect<ResolvedRunSessionAndPrompts> =>
   Effect.gen(function* () {
+    const { provider, providerInstanceId, model } = deps.target;
     if (deps.ensureRunnerSynced !== undefined) {
-      yield* deps.ensureRunnerSynced(deps.provider);
+      yield* deps.ensureRunnerSynced(provider);
     }
 
     const sessions = yield* deps.store
@@ -148,8 +416,8 @@ export const resolveSessionAndPrompts = (deps: {
 
     const { reusable, mismatched } = selectCompatibleSessions(
       sessions,
-      deps.provider,
-      deps.providerInstanceId,
+      provider,
+      providerInstanceId,
       deps.policy,
     );
 
@@ -167,7 +435,7 @@ export const resolveSessionAndPrompts = (deps: {
             retiredConfigDirs.add(stale.configDir);
             yield* deps.store
               .retireProviderSessions(deps.scope, {
-                provider: deps.provider,
+                provider,
                 configDir: stale.configDir,
               })
               .pipe(Effect.orElseSucceed(() => 0));
@@ -178,9 +446,6 @@ export const resolveSessionAndPrompts = (deps: {
             Math.max(prevGen, deps.policy.minCredentialGeneration, stale.credentialGeneration + 1),
           );
         } else {
-          // Retire timestamp- or generation-stale rows on the active `configDir`
-          // individually so valid post-relogin sessions in this or sibling chats
-          // are never clobbered.
           yield* deps.store
             .upsertProviderSession(deps.scope, {
               providerSessionId: stale.providerSessionId,
@@ -203,25 +468,207 @@ export const resolveSessionAndPrompts = (deps: {
 
       for (const [configDir, credentialGeneration] of supervisorRetireGens) {
         yield* deps.supervisor.retireSessions({
-          provider: deps.provider,
+          provider,
           configDir,
           credentialGeneration,
         });
       }
     }
 
-    const priorMessages =
-      reusable !== undefined || deps.resumeGeneration > 0
-        ? yield* deps.store
-            .listMessages(deps.scope, deps.chatId)
-            .pipe(Effect.orElseSucceed(() => [] as const))
-        : [];
-    const contextualFallback = buildResumeFallbackPrompt(priorMessages, deps.runId, deps.prompt);
-    const dispatchPrompt =
-      reusable === undefined && deps.resumeGeneration > 0 && contextualFallback !== null
-        ? contextualFallback
-        : deps.prompt;
-    const fallbackPrompt = reusable !== undefined ? contextualFallback : null;
+    const runsResult = yield* deps.store.listRuns(deps.scope, deps.chatId).pipe(
+      Effect.map((list) => ({ ok: true as const, list })),
+      Effect.orElseSucceed(() => ({ ok: false as const, list: [] as ReadonlyArray<StudioRun> })),
+    );
+    const runs = runsResult.list;
+    let historyReadFailed = !runsResult.ok;
 
-    return { reusable, dispatchPrompt, fallbackPrompt };
+    const priorRuns = runs.filter((r) => r.runId !== deps.runId);
+    if (!historyReadFailed && priorRuns.length === 0) {
+      return {
+        reusable,
+        effectiveTarget: deps.target,
+        targetPersistFailed: false,
+        dispatchPrompt: deps.prompt,
+        fallbackPrompt: null,
+        immediateReceipt: null,
+        pendingFallbackReceipt: null,
+      };
+    }
+
+    const [messagesResult, activitiesResult] = yield* Effect.all([
+      deps.store.listMessages(deps.scope, deps.chatId).pipe(
+        Effect.map((list) => ({ ok: true as const, list })),
+        Effect.orElseSucceed(() => ({
+          ok: false as const,
+          list: [] as ReadonlyArray<StudioMessage>,
+        })),
+      ),
+      loadActivitiesByRunChecked(deps.store, deps.scope, priorRuns),
+    ]);
+    if (!messagesResult.ok || !activitiesResult.ok) {
+      historyReadFailed = true;
+    }
+    const messages = messagesResult.list;
+    const activitiesByRun = activitiesResult.activitiesByRun;
+
+    const previousRun = findLastEligibleRun(runs, messages, {
+      excludeRunId: deps.runId,
+      activitiesByRun,
+    });
+    const isCrossProviderSwitch =
+      previousRun !== null && previousRun.target.provider !== deps.target.provider;
+    const previousPermissionMode = previousRun?.target.options.permissionMode ?? null;
+
+    // Authoritative dispatch-time permission ceiling recheck:
+    // - Fail closed to `supervised` if prior history could not be read reliably.
+    // - If queued work ahead of this run was cancelled/failed without output and
+    //   exposed an earlier cross-provider run with narrower access, narrow and
+    //   durably persist the effective target before dispatch.
+    const effectivePermissionMode: StudioPermissionMode = historyReadFailed
+      ? "supervised"
+      : isCrossProviderSwitch && previousPermissionMode !== null
+        ? capPermissionMode(deps.target.options.permissionMode, previousPermissionMode)
+        : deps.target.options.permissionMode;
+    const effectiveTarget: RunTarget =
+      effectivePermissionMode === deps.target.options.permissionMode
+        ? deps.target
+        : {
+            ...deps.target,
+            options: {
+              ...deps.target.options,
+              permissionMode: effectivePermissionMode,
+            },
+          };
+
+    let targetPersistFailed = false;
+    if (effectiveTarget !== deps.target) {
+      const persisted = yield* deps.store
+        .updateRunTarget(deps.scope, deps.runId, effectiveTarget)
+        .pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+      if (!persisted) {
+        targetPersistFailed = true;
+      }
+    }
+
+    const requestedMode = deps.requestedPermissionMode ?? deps.target.options.permissionMode;
+    const permissionNarrowed = effectivePermissionMode !== requestedMode;
+
+    const fullPackage = buildStudioHandoffPackage({
+      currentRunId: deps.runId,
+      reusableProviderSessionId: null,
+      runs,
+      messages,
+      activitiesByRun,
+    });
+
+    if (reusable !== undefined) {
+      const deltaPackage = buildStudioHandoffPackage({
+        currentRunId: deps.runId,
+        reusableProviderSessionId: reusable.providerSessionId,
+        runs,
+        messages,
+        activitiesByRun,
+      });
+      const dispatchPrompt =
+        deltaPackage.promptBlock !== null
+          ? wrapPromptWithHandoff(deltaPackage.promptBlock, deps.prompt)
+          : deps.prompt;
+      const fallbackPrompt =
+        fullPackage.promptBlock !== null
+          ? wrapPromptWithHandoff(fullPackage.promptBlock, deps.prompt)
+          : null;
+
+      const resumeReceipt =
+        isCrossProviderSwitch && deltaPackage.promptBlock !== null
+          ? buildStudioHandoffReceipt({
+              runId: deps.runId,
+              kind: "cross_provider_handoff",
+              fromProvider: previousRun.target.provider,
+              fromModel: previousRun.target.model,
+              toProvider: provider,
+              toModel: model,
+              previousPermissionMode,
+              effectivePermissionMode,
+              permissionNarrowed,
+              pkg: deltaPackage,
+            })
+          : null;
+
+      // Always classify runtime fallback receipts as `resume_fallback` so audit
+      // history distinguishes a failed-resume expansion from a normal delta handoff.
+      // Defer `resumeReceipt` until `ProviderSessionBound` confirms native resume succeeded
+      // so a fallback never leaves behind a stale `cross_provider_handoff` receipt.
+      const pendingFallbackReceipt: PendingFallbackReceipt | null =
+        fullPackage.promptBlock !== null
+          ? {
+              expectedProviderSessionId: reusable.providerSessionId,
+              receipt: buildStudioHandoffReceipt({
+                runId: deps.runId,
+                kind: "resume_fallback",
+                fromProvider: previousRun?.target.provider ?? null,
+                fromModel: previousRun?.target.model ?? null,
+                toProvider: provider,
+                toModel: model,
+                previousPermissionMode,
+                effectivePermissionMode,
+                permissionNarrowed,
+                pkg: fullPackage,
+              }),
+              ...(resumeReceipt !== null ? { resumeReceipt } : {}),
+            }
+          : null;
+
+      return {
+        reusable,
+        effectiveTarget,
+        targetPersistFailed,
+        dispatchPrompt,
+        fallbackPrompt,
+        immediateReceipt: pendingFallbackReceipt === null ? resumeReceipt : null,
+        pendingFallbackReceipt,
+      };
+    }
+
+    // Whenever no reusable native session exists (cross-provider switch, explicit
+    // recovery, retired session after recheck/disconnect/CLI upgrade, or prior turn
+    // without a bound session), pass bounded conversation history and record a receipt.
+    const shouldSendBoundedHandoff =
+      fullPackage.promptBlock !== null &&
+      (isCrossProviderSwitch ||
+        deps.resumeGeneration > 0 ||
+        mismatched.length > 0 ||
+        previousRun !== null);
+    const dispatchPrompt =
+      shouldSendBoundedHandoff && fullPackage.promptBlock !== null
+        ? wrapPromptWithHandoff(fullPackage.promptBlock, deps.prompt)
+        : deps.prompt;
+
+    const immediateReceipt =
+      shouldSendBoundedHandoff && fullPackage.promptBlock !== null
+        ? buildStudioHandoffReceipt({
+            runId: deps.runId,
+            kind: isCrossProviderSwitch ? "cross_provider_handoff" : "resume_fallback",
+            fromProvider: previousRun?.target.provider ?? null,
+            fromModel: previousRun?.target.model ?? null,
+            toProvider: provider,
+            toModel: model,
+            previousPermissionMode,
+            effectivePermissionMode,
+            permissionNarrowed,
+            pkg: fullPackage,
+          })
+        : null;
+
+    return {
+      reusable: undefined,
+      effectiveTarget,
+      targetPersistFailed,
+      dispatchPrompt,
+      fallbackPrompt: null,
+      immediateReceipt,
+      pendingFallbackReceipt: null,
+    };
   });

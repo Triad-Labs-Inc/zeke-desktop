@@ -43,6 +43,7 @@ import {
 import {
   canonicalizeConfigDir,
   type CredentialLockService,
+  makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
 import {
@@ -216,11 +217,16 @@ const handleAcpPermissionRequest = async (
     }
   }
 
+  // Because `agy acp` has no OS-level write sandbox to lock `library/`, `imports/`,
+  // `studio.sqlite`, or other accounts' scopes, reject unsandboxed `execute` commands
+  // whenever `protectedRoots` are active so containment can never be bypassed.
+  if (toolKind === "execute" && hasProtectedRoots) {
+    return rejectResult();
+  }
+
   // In `full_access`:
   // - Auto-approve read-only / network tools (`read`, `search`, `think`, `fetch`).
-  // - Only auto-approve unsandboxed `execute` commands when NO protected roots are active
-  //   (since `agy acp` has no OS-level write sandbox to lock `library/`, `imports/`, or
-  //   `studio.sqlite`).
+  // - Only auto-approve `execute` commands when NO protected roots are active.
   // - Never auto-approve pathless writes or unclassified `"other"`/unknown tools.
   // Still cancels if only `allow_always` exists.
   if (
@@ -366,11 +372,14 @@ const configureAcpSession = async (params: {
     if (signal.aborted || isJsonRpcTransportFailure(rpc, modeError)) {
       throw modeError;
     }
-    // Fail closed if `modes` were advertised and the session isn't already in the supervised mode.
+    // Fail closed whenever supervision cannot be verified — including when ACP omits
+    // `modes` metadata and rejects `session/set_mode` — unless the server explicitly
+    // advertised modes and is already in the verified supervised mode.
     const alreadySupervised =
+      modeInfo.advertisesModes &&
       modeInfo.currentModeId !== null &&
       modeInfo.currentModeId.toLowerCase() === targetModeId.toLowerCase();
-    if (modeInfo.advertisesModes && !alreadySupervised) {
+    if (!alreadySupervised) {
       throw new Error("antigravity_supervised_mode_unavailable", { cause: modeError });
     }
   }
@@ -438,6 +447,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
   const promptTimeoutMillis = options.promptTimeoutMillis ?? defaultPromptTimeoutMillis;
   const spawnAcp = options.spawnAcp ?? defaultSpawnAcp;
   const probeTracker = createProbeTracker();
+  const accountTracker = makeAccountSessionTracker();
   const activeRuns = new Set<ActiveAcpRun>();
   let disposeEpoch = 0;
 
@@ -460,6 +470,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         async (nextGeneration) => {
           prober.invalidate();
           const targetCanonical = canonicalizeConfigDir(configDir);
+          accountTracker.markRetired(targetCanonical, nextGeneration);
           const matchingRuns = Array.from(activeRuns).filter(
             (run) =>
               run.canonicalConfigDir === targetCanonical &&
@@ -497,7 +508,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         configDir: initialConfigDir,
       });
       const probeEpoch = prober.currentEpoch();
-      const capability = await prober.probeForRun();
+      const capability = await prober.probeForRun({ bypassCache: true });
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
@@ -538,6 +549,37 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
       const binaryPath = capability.binaryPath;
       const antigravityHome = capability.configDir;
       const canonicalConfigDir = canonicalizeConfigDir(antigravityHome);
+      const observedFingerprint = capability.accountFingerprint ?? null;
+      const reconciled = await accountTracker.reconcileRun({
+        credentialLock,
+        provider: "antigravity",
+        configDir: antigravityHome,
+        canonicalConfigDir,
+        startGeneration,
+        observedFingerprint,
+        nativeSessionRef: input.nativeSessionRef,
+        sessionCredentialGeneration: input.sessionCredentialGeneration ?? null,
+        ...(input.expectedAccountFingerprint !== undefined
+          ? { expectedAccountFingerprint: input.expectedAccountFingerprint }
+          : {}),
+        onAccountSwitch: async (nextGeneration) => {
+          const matchingRuns = Array.from(activeRuns).filter(
+            (run) =>
+              run.canonicalConfigDir === canonicalConfigDir &&
+              run.credentialGeneration < nextGeneration,
+          );
+          await Promise.all(matchingRuns.map((run) => run.retire()));
+        },
+      });
+      if (reconciled.retired) {
+        input.emitter.emitTerminal({
+          status: "failed",
+          errorCode: "antigravity_session_retired",
+          errorMessage: "Antigravity account changed before the session could resume.",
+        });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+      const runCredentialGeneration = reconciled.runCredentialGeneration;
       const cancelController = new AbortController();
       let userCancelled = false;
       let retiredByCredentials = false;
@@ -634,7 +676,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
               if (isUserCancelled() || startDisposeEpoch !== disposeEpoch) {
                 return null;
               }
-              if (gen !== startGeneration) {
+              if (gen !== runCredentialGeneration) {
                 retiredByCredentials = true;
                 return null;
               }
@@ -787,6 +829,9 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 binaryPath,
                 version: capability.version,
                 configDir: antigravityHome,
+                ...(capability.accountFingerprint !== undefined
+                  ? { accountFingerprint: capability.accountFingerprint }
+                  : {}),
               },
               probeEpoch,
             );
@@ -814,7 +859,14 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 providerSessionId,
                 nativeSessionRef: boundSessionId,
                 configDir: antigravityHome,
+                accountFingerprint: observedFingerprint,
                 credentialGeneration: setup.expectedGen,
+              });
+              accountTracker.recordBoundSession({
+                canonicalConfigDir,
+                nativeSessionRef: boundSessionId,
+                credentialGeneration: setup.expectedGen,
+                accountFingerprint: observedFingerprint,
               });
               return true;
             },
@@ -910,7 +962,11 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             const authExpired = isAntigravityAuthError(errMessage);
             emitTerminalOnce({
               status: "failed",
-              errorCode: authExpired ? "provider_signed_out" : "antigravity_acp_error",
+              errorCode: authExpired
+                ? "provider_signed_out"
+                : errMessage === "antigravity_supervised_mode_unavailable"
+                  ? "antigravity_supervised_mode_unavailable"
+                  : "antigravity_acp_error",
               errorMessage: errMessage,
             });
           }

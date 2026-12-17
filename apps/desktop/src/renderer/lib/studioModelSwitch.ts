@@ -1,6 +1,7 @@
 import type {
   RunnerProviderCapability,
   RunTarget,
+  StudioActivityItem,
   StudioMessage,
   StudioReasoningEffort,
   StudioRun,
@@ -80,28 +81,61 @@ export interface StudioTimelineSwitchState {
 const isEligibleSwitchBaselineRun = (
   run: StudioRun,
   runsWithAssistantOutput: ReadonlySet<string>,
+  activitiesByRun?: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>,
 ): boolean => {
   if (run.status === "queued") {
     return false;
   }
+  const hasActivities = (activitiesByRun?.[run.runId]?.length ?? 0) > 0;
+  const hasPlan = run.plan !== null && run.plan.steps.length > 0;
   if (
     isTerminalRunStatus(run.status) &&
     run.status !== "completed" &&
-    !runsWithAssistantOutput.has(run.runId)
+    !runsWithAssistantOutput.has(run.runId) &&
+    !hasActivities &&
+    !hasPlan
   ) {
     return false;
   }
   return true;
 };
 
+export const findLastEligibleBaselineRun = (
+  runs: ReadonlyArray<StudioRun>,
+  messages: ReadonlyArray<StudioMessage>,
+  activitiesByRun?: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>,
+): StudioRun | null => {
+  const runsWithAssistantOutput = new Set<string>();
+  for (const message of messages) {
+    if (
+      message.role === "assistant" &&
+      message.runId !== null &&
+      message.content.trim().length > 0
+    ) {
+      runsWithAssistantOutput.add(message.runId);
+    }
+  }
+  for (let i = runs.length - 1; i >= 0; i -= 1) {
+    const run = runs[i];
+    if (
+      run !== undefined &&
+      isEligibleSwitchBaselineRun(run, runsWithAssistantOutput, activitiesByRun)
+    ) {
+      return run;
+    }
+  }
+  return null;
+};
+
 export const computeStudioTimelineSwitches = (input: {
   readonly runs: ReadonlyArray<StudioRun>;
   readonly messages: ReadonlyArray<StudioMessage>;
+  readonly activitiesByRun?: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly composerTarget: RunTarget;
   readonly hasActiveRun: boolean;
 }): StudioTimelineSwitchState => {
-  const { runs, messages, capabilities, composerTarget, hasActiveRun } = input;
+  const { runs, messages, activitiesByRun, capabilities, composerTarget, hasActiveRun } = input;
   const runsWithAssistantOutput = new Set<string>();
   const firstMessageIdByRun = new Map<string, string>();
   const userMessageIdByRun = new Map<string, string>();
@@ -127,7 +161,7 @@ export const computeStudioTimelineSwitches = (input: {
   let previousTarget: RunTarget | null = null;
 
   for (const run of runs) {
-    if (!isEligibleSwitchBaselineRun(run, runsWithAssistantOutput)) {
+    if (!isEligibleSwitchBaselineRun(run, runsWithAssistantOutput, activitiesByRun)) {
       continue;
     }
     distinctTargetKeys.add(studioModelKey(run.target.provider, run.target.model));

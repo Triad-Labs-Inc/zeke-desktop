@@ -396,12 +396,15 @@ export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostSer
   ) => {
     const safeGrace = Math.max(0, graceMillis);
     const deadline = Date.now() + safeGrace;
+    const initialEntries = byRun.get(runId);
+    const hasPerRunChildren = initialEntries !== undefined && initialEntries.size > 0;
     const interrupt = nativeInterrupts.get(runId);
     if (interrupt !== undefined) {
-      const interruptBudgetMillis = Math.min(
-        defaultNativeInterruptTimeoutMillis,
-        Math.floor(safeGrace / 2),
-      );
+      // Reserve half the grace budget for OS escalation only when per-run child
+      // processes exist; pooled-daemon adapters own their full interrupt+retire path.
+      const interruptBudgetMillis = hasPerRunChildren
+        ? Math.min(defaultNativeInterruptTimeoutMillis, Math.floor(safeGrace / 2))
+        : safeGrace;
       try {
         await awaitWithDeadline(interrupt(reason), interruptBudgetMillis);
       } catch {

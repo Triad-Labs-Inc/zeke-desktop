@@ -5,6 +5,7 @@ import {
   type RunnerProviderCapability,
   RunnerToMainEnvelope,
   type RunnerToMainMessage,
+  type StudioProvider,
   studioRunnerProtocolVersion,
 } from "@zeke/shared";
 import { Context, Effect, Layer, Schema } from "effect";
@@ -14,6 +15,7 @@ import {
   type CommittedRunEventDetail,
   commitRunPayload,
   finalizeTracksAsInterrupted,
+  type ProviderSessionBindingPolicy,
 } from "./runnerEventCommitter.ts";
 import { makeRunnerPowerLifecycle } from "./runnerPowerLifecycle.ts";
 import {
@@ -202,10 +204,14 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     const capabilityProbes =
       makeProbeChannel<ReadonlyArray<RunnerProviderCapability>>(postToRunner);
 
+    let sessionPolicyProvider:
+      ((provider: StudioProvider) => ProviderSessionBindingPolicy) | undefined;
+
     const ackTracker = makeDurableAckTracker<ActiveRunTrack, CommittedRunEventDetail>({
       getCurrentEpoch: () => epoch,
       isStopped: isShuttingDownOrStopped,
-      commit: (track, payload) => runPromise(commitRunPayload(store, track, payload)),
+      commit: (track, payload) =>
+        runPromise(commitRunPayload(store, track, payload, sessionPolicyProvider)),
       onCommitted: (track, payload, detail) => {
         if (payload["_tag"] === "RunTerminal") {
           completeRun(payload.runId);
@@ -855,6 +861,10 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
             credentialGeneration: input.credentialGeneration,
           });
         }),
+
+      setSessionPolicyProvider: (provider) => {
+        sessionPolicyProvider = provider;
+      },
 
       onSuspend: Effect.promise(() => powerLifecycle.onSuspend()),
       onResume: Effect.promise(() => powerLifecycle.onResume()),

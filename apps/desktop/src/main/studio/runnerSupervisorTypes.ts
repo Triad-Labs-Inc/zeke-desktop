@@ -10,7 +10,10 @@ import {
   type StudioScope,
 } from "@zeke/shared";
 import type { Effect } from "effect";
-import type { CommittedRunEventDetail } from "./runnerEventCommitter.ts";
+import type {
+  CommittedRunEventDetail,
+  ProviderSessionBindingPolicy,
+} from "./runnerEventCommitter.ts";
 import type { StudioStoreError } from "./store/StudioStore.ts";
 
 /**
@@ -123,6 +126,9 @@ export interface RunnerSupervisorService {
     readonly configDir: string | null;
     readonly credentialGeneration: number;
   }) => Effect.Effect<void>;
+  readonly setSessionPolicyProvider?: (
+    provider: ((provider: StudioProvider) => ProviderSessionBindingPolicy) | undefined,
+  ) => void;
   readonly onSuspend: Effect.Effect<void>;
   readonly onResume: Effect.Effect<void>;
   readonly resetCircuitBreaker: Effect.Effect<void>;

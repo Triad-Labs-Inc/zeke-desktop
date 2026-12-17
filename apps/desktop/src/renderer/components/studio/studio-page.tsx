@@ -4,24 +4,29 @@ import type {
   StudioActivityItem,
   StudioApproval,
   StudioApprovalDecision,
+  StudioHandoffReceipt,
   StudioMessage,
   StudioRun,
   StudioRunStatus,
 } from "@zeke/shared";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
-import { ChevronRightIcon, Loader2Icon, SparklesIcon } from "lucide-react";
+import { ArrowDownIcon, Loader2Icon, SparklesIcon } from "lucide-react";
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { RunnerSupervisorPhase, StudioRecoverMode } from "../../../studioIpc.ts";
+import type {
+  RunnerSupervisorPhase,
+  StudioChatPage,
+  StudioRecoverMode,
+} from "../../../studioIpc.ts";
 import { buildRunTarget } from "../../lib/studioModels.ts";
 import { computeStudioTimelineSwitches } from "../../lib/studioModelSwitch.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
-import { cn } from "../../lib/utils.ts";
 import { Notice } from "../notice.tsx";
 import { PageHeader } from "../page-header.tsx";
 import { Button } from "../ui/button.tsx";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
+import { StudioActivityAndPlan } from "./studio-activity-and-plan.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
+import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-dialog.tsx";
 import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
 
 const autoScrollThresholdPx = 80;
@@ -54,75 +59,6 @@ const unusualStatusMeta = (
   }
 };
 
-function StudioTaskSummary({
-  run,
-  activities,
-}: {
-  readonly run: StudioRun;
-  readonly activities: ReadonlyArray<StudioActivityItem>;
-}) {
-  const [open, setOpen] = useState(false);
-  const planSteps = run.plan?.steps ?? [];
-  if (activities.length === 0 && planSteps.length === 0) {
-    return null;
-  }
-  const working = !isTerminalRunStatus(run.status);
-  const label = working ? "Working" : "Summary";
-  const count = activities.length > 0 ? activities.length : planSteps.length;
-  const countWord = count === 1 ? "1 step" : `${count} steps`;
-
-  return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <CollapsibleTrigger className="inline-flex items-center gap-1.5 self-start rounded-xs text-[12px]/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-        {working ? (
-          <Loader2Icon aria-hidden="true" className="size-3 animate-spin" />
-        ) : (
-          <ChevronRightIcon
-            aria-hidden="true"
-            className={cn("size-3 transition-transform", open && "rotate-90")}
-          />
-        )}
-        <span className="font-medium">{label}</span>
-        <span>· {countWord}</span>
-      </CollapsibleTrigger>
-      <CollapsiblePanel>
-        <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-muted/30 p-3 text-[12px]/4 text-muted-foreground">
-          {planSteps.length > 0 ? (
-            <ul className="flex flex-col gap-1">
-              {planSteps.map((step) => (
-                <li key={step.id} className="flex items-start gap-2">
-                  <span className="shrink-0 font-mono text-[11px]">
-                    {step.status === "completed"
-                      ? "✓"
-                      : step.status === "failed"
-                        ? "✕"
-                        : step.status === "in_progress"
-                          ? "…"
-                          : "·"}
-                  </span>
-                  <span className="min-w-0 wrap-anywhere">{step.label}</span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {activities.length > 0 ? (
-            <ul className="flex flex-col gap-1">
-              {activities.map((item) => (
-                <li key={item.id} className="flex flex-col gap-0.5">
-                  <span className="font-medium wrap-anywhere text-foreground">{item.title}</span>
-                  {item.detail !== null && item.detail.trim().length > 0 ? (
-                    <span className="wrap-anywhere text-muted-foreground">{item.detail}</span>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      </CollapsiblePanel>
-    </Collapsible>
-  );
-}
-
 function StudioRunOutcome({
   run,
   activities,
@@ -142,7 +78,7 @@ function StudioRunOutcome({
 }) {
   return (
     <>
-      {run !== undefined ? <StudioTaskSummary run={run} activities={activities} /> : null}
+      {run !== undefined ? <StudioActivityAndPlan run={run} activities={activities} /> : null}
       {approvals.map((approval) => (
         <StudioApprovalCard
           key={approval.approvalId}
@@ -151,11 +87,6 @@ function StudioRunOutcome({
         />
       ))}
       {children}
-      {run?.status === "failed" && run.errorMessage !== null ? (
-        <p role="alert" className="text-[13px]/5 wrap-anywhere text-destructive">
-          {run.errorMessage}
-        </p>
-      ) : null}
       {run?.status === "cancelled" ? (
         <p className="text-[12px]/4 text-muted-foreground">Task stopped.</p>
       ) : null}
@@ -168,6 +99,7 @@ function StudioMessageTimeline({
   runs,
   approvals,
   activitiesByRun,
+  handoffReceipts,
   capabilities,
   composerTarget,
   busyAction,
@@ -178,6 +110,7 @@ function StudioMessageTimeline({
   readonly runs: ReadonlyArray<StudioRun>;
   readonly approvals: ReadonlyArray<StudioApproval>;
   readonly activitiesByRun: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
+  readonly handoffReceipts: Readonly<Record<string, StudioHandoffReceipt>>;
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly composerTarget: RunTarget;
   readonly busyAction: boolean;
@@ -195,11 +128,12 @@ function StudioMessageTimeline({
       computeStudioTimelineSwitches({
         runs,
         messages,
+        activitiesByRun,
         capabilities,
         composerTarget,
         hasActiveRun,
       }),
-    [runs, messages, capabilities, composerTarget, hasActiveRun],
+    [runs, messages, activitiesByRun, capabilities, composerTarget, hasActiveRun],
   );
   const approvalsByRun = useMemo(() => {
     const grouped = new Map<string, Array<StudioApproval>>();
@@ -232,6 +166,7 @@ function StudioMessageTimeline({
         const run = message.runId !== null ? runsById.get(message.runId) : undefined;
         const handoff = switches.handoffByMessageId.get(message.messageId);
         const sameProviderSwitch = switches.sameProviderSwitchByMessageId.get(message.messageId);
+        const receipt = run !== undefined ? handoffReceipts[run.runId] : undefined;
         if (message.role === "user") {
           const runHasNoAssistantYet = run !== undefined && !assistantMessageRunIds.has(run.runId);
           const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
@@ -245,7 +180,7 @@ function StudioMessageTimeline({
                   className="flex items-center gap-2 text-[11px]/4 text-muted-foreground"
                 >
                   <span className="h-px flex-1 bg-border" />
-                  <span>
+                  <span className="min-w-0 truncate">
                     {handoff.fromLabel} → {handoff.toLabel}
                   </span>
                   <span className="h-px flex-1 bg-border" />
@@ -254,6 +189,9 @@ function StudioMessageTimeline({
                 <p className="text-center text-[11px]/4 text-muted-foreground">
                   Switched to {sameProviderSwitch}
                 </p>
+              ) : null}
+              {receipt !== undefined ? (
+                <StudioHandoffReceiptCard receipt={receipt} capabilities={capabilities} />
               ) : null}
               <div className="flex justify-end">
                 <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 whitespace-pre-wrap wrap-anywhere text-foreground">
@@ -268,18 +206,7 @@ function StudioMessageTimeline({
                     activities={runActivities}
                     approvals={runApprovals}
                     onDecideApproval={onDecideApproval}
-                  >
-                    {!isTerminalRunStatus(run.status) && runApprovals.length === 0 ? (
-                      <p className="inline-flex items-center gap-2 text-[13px]/5 text-muted-foreground">
-                        <Loader2Icon aria-hidden="true" className="size-3.5 animate-spin" />
-                        {run.status === "queued"
-                          ? "Waiting for a task slot…"
-                          : run.status === "cancelling"
-                            ? "Stopping task…"
-                            : "Working…"}
-                      </p>
-                    ) : null}
-                  </StudioRunOutcome>
+                  />
                 </div>
               ) : null}
             </div>
@@ -322,7 +249,7 @@ function StudioMessageTimeline({
           className="flex items-center gap-2 text-[11px]/4 text-muted-foreground"
         >
           <span className="h-px flex-1 bg-border" />
-          <span>
+          <span className="min-w-0 truncate">
             Next message switches {switches.pendingHandoff.fromLabel} →{" "}
             {switches.pendingHandoff.toLabel}
           </span>
@@ -338,9 +265,187 @@ function StudioMessageTimeline({
 }
 
 /**
+ * Scrolling conversation viewport keyed per chat so scroll anchoring,
+ * `showJumpToLatest`, and `ResizeObserver` state reset cleanly on chat switch
+ * without synchronous `setState` in `useEffect`.
+ */
+function StudioChatViewportInner({
+  selectedChatId,
+  page,
+  chatLoading,
+  loadingSnapshot,
+  snapshotLoaded,
+  busyAction,
+  capabilities,
+  composerTarget,
+  onDecideApproval,
+  onRecoverRun,
+}: {
+  readonly selectedChatId: string | null;
+  readonly page: StudioChatPage | undefined;
+  readonly chatLoading: boolean;
+  readonly loadingSnapshot: boolean;
+  readonly snapshotLoaded: boolean;
+  readonly busyAction: boolean;
+  readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
+  readonly composerTarget: RunTarget;
+  readonly onDecideApproval: (
+    runId: string,
+    approvalId: string,
+    decision: StudioApprovalDecision,
+  ) => Promise<void>;
+  readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const pinnedRef = useRef(true);
+  const lastObservedHeightRef = useRef<number | null>(null);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+
+  const lastMessageContentLength = page?.messages.at(-1)?.content.length ?? 0;
+  const messageCount = page?.messages.length ?? 0;
+  const approvalCount = page?.approvals.length ?? 0;
+  const activityCount = useMemo(() => {
+    if (page === undefined) {
+      return 0;
+    }
+    let count = 0;
+    for (const items of Object.values(page.activities)) {
+      count += items.length;
+    }
+    return count;
+  }, [page]);
+  const receiptCount = page !== undefined ? Object.keys(page.handoffReceipts).length : 0;
+  const scrollTrigger = `${messageCount}:${lastMessageContentLength}:${approvalCount}:${activityCount}:${receiptCount}`;
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el !== null && pinnedRef.current && scrollTrigger.length > 0) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [scrollTrigger]);
+
+  const hasMessages = messageCount > 0;
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!hasMessages || content === null || typeof ResizeObserver === "undefined") {
+      return undefined;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const nextHeight =
+        entries.at(-1)?.contentRect.height ?? content.getBoundingClientRect().height;
+      const previousHeight = lastObservedHeightRef.current;
+      lastObservedHeightRef.current = nextHeight;
+      const el = scrollRef.current;
+      if (
+        el !== null &&
+        previousHeight !== null &&
+        nextHeight > previousHeight &&
+        pinnedRef.current
+      ) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    observer.observe(content);
+    return () => {
+      lastObservedHeightRef.current = null;
+      observer.disconnect();
+    };
+  }, [hasMessages]);
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    // Hidden workspace columns under Settings measure 0px height; never unpin while hidden.
+    if (el === null || el.clientHeight === 0) {
+      return;
+    }
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const isNearBottom = distanceFromBottom <= autoScrollThresholdPx;
+    pinnedRef.current = isNearBottom;
+    setShowJumpToLatest((prev) => (prev === !isNearBottom ? prev : !isNearBottom));
+  };
+
+  const jumpToLatest = () => {
+    const el = scrollRef.current;
+    pinnedRef.current = true;
+    setShowJumpToLatest(false);
+    if (el !== null) {
+      el.scrollTop = el.scrollHeight;
+    }
+  };
+
+  return (
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <div
+        ref={scrollRef}
+        data-studio-scroll-viewport="true"
+        onScroll={handleScroll}
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-6 sm:px-6"
+      >
+        {loadingSnapshot && !snapshotLoaded ? (
+          <div className="flex flex-1 items-center justify-center text-[13px]/5 text-muted-foreground">
+            <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
+            Loading Studio…
+          </div>
+        ) : selectedChatId !== null && chatLoading && page === undefined ? (
+          <div className="flex flex-1 items-center justify-center text-[13px]/5 text-muted-foreground">
+            <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
+            Loading conversation…
+          </div>
+        ) : page === undefined || page.messages.length === 0 ? (
+          <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-2 text-center">
+            <SparklesIcon aria-hidden="true" className="size-6 text-muted-foreground" />
+            <h2 className="font-display text-[15px]/5 font-semibold text-foreground">
+              Private Studio
+            </h2>
+            <p className="text-[13px]/5 text-muted-foreground">
+              Start a private conversation with your local agent. Studio creates an isolated working
+              folder automatically—just describe your task below.
+            </p>
+          </div>
+        ) : (
+          <div ref={contentRef} className="min-w-0">
+            <StudioMessageTimeline
+              messages={page.messages}
+              runs={page.runs}
+              approvals={page.approvals}
+              activitiesByRun={page.activities}
+              handoffReceipts={page.handoffReceipts}
+              capabilities={capabilities}
+              composerTarget={composerTarget}
+              busyAction={busyAction}
+              onDecideApproval={onDecideApproval}
+              onRecoverRun={onRecoverRun}
+            />
+          </div>
+        )}
+      </div>
+
+      {showJumpToLatest ? (
+        <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex justify-center">
+          <Button
+            type="button"
+            variant="secondary"
+            size="md"
+            onClick={jumpToLatest}
+            className="pointer-events-auto h-7 gap-1.5 rounded-full border border-border px-3 text-[12px]/4 shadow-xs"
+          >
+            <ArrowDownIcon aria-hidden="true" className="size-3.5" />
+            Jump to latest
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * Scrolling conversation viewport that owns the per-chat streaming subscription
  * so `text_delta` updates re-render ONLY the message list, leaving `StudioPage`,
  * `PageHeader`, and `StudioComposer` untouched.
+ *
+ * Preserves scroll anchor whenever the user scrolls up to read earlier messages
+ * and reveals a calm "Jump to latest" button until they return to the bottom.
  */
 function StudioChatViewport() {
   const selectedChatId = useStudioStore((s) => s.selectedChatId);
@@ -373,77 +478,20 @@ function StudioChatViewport() {
     [selectedProvider, selectedModel, selectedReasoningEffort, selectedPermissionMode],
   );
 
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const pinnedRef = useRef(true);
-  const lastScrolledChatRef = useRef<string | null>(selectedChatId);
-
-  const lastMessageContentLength = page?.messages.at(-1)?.content.length ?? 0;
-  const messageCount = page?.messages.length ?? 0;
-  const approvalCount = page?.approvals.length ?? 0;
-  const scrollTrigger = `${selectedChatId ?? ""}:${messageCount}:${lastMessageContentLength}:${approvalCount}`;
-
-  useEffect(() => {
-    if (lastScrolledChatRef.current !== selectedChatId) {
-      lastScrolledChatRef.current = selectedChatId;
-      pinnedRef.current = true;
-    }
-    const el = scrollRef.current;
-    if (el !== null && pinnedRef.current && scrollTrigger.length > 0) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [selectedChatId, scrollTrigger]);
-
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    // Hidden workspace columns under Settings measure 0px height; never unpin while hidden.
-    if (el === null || el.clientHeight === 0) {
-      return;
-    }
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    pinnedRef.current = distanceFromBottom <= autoScrollThresholdPx;
-  };
-
   return (
-    <div
-      ref={scrollRef}
-      onScroll={handleScroll}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-6 sm:px-6"
-    >
-      {loadingSnapshot && !snapshotLoaded ? (
-        <div className="flex flex-1 items-center justify-center text-[13px]/5 text-muted-foreground">
-          <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
-          Loading Studio…
-        </div>
-      ) : selectedChatId !== null && chatLoading && page === undefined ? (
-        <div className="flex flex-1 items-center justify-center text-[13px]/5 text-muted-foreground">
-          <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
-          Loading conversation…
-        </div>
-      ) : page === undefined || page.messages.length === 0 ? (
-        <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-2 text-center">
-          <SparklesIcon aria-hidden="true" className="size-6 text-muted-foreground" />
-          <h2 className="font-display text-[15px]/5 font-semibold text-foreground">
-            Private Studio
-          </h2>
-          <p className="text-[13px]/5 text-muted-foreground">
-            Start a private conversation with your local agent. Studio creates an isolated working
-            folder automatically—just describe your task below.
-          </p>
-        </div>
-      ) : (
-        <StudioMessageTimeline
-          messages={page.messages}
-          runs={page.runs}
-          approvals={page.approvals}
-          activitiesByRun={page.activities}
-          capabilities={capabilities}
-          composerTarget={composerTarget}
-          busyAction={busyAction}
-          onDecideApproval={actions.decideApproval}
-          onRecoverRun={actions.recoverRun}
-        />
-      )}
-    </div>
+    <StudioChatViewportInner
+      key={selectedChatId ?? "__new__"}
+      selectedChatId={selectedChatId}
+      page={page}
+      chatLoading={chatLoading}
+      loadingSnapshot={loadingSnapshot}
+      snapshotLoaded={snapshotLoaded}
+      busyAction={busyAction}
+      capabilities={capabilities}
+      composerTarget={composerTarget}
+      onDecideApproval={actions.decideApproval}
+      onRecoverRun={actions.recoverRun}
+    />
   );
 }
 
@@ -550,6 +598,8 @@ export function StudioPage({ notices }: { readonly notices?: ReactNode }) {
       <StudioProviderSetupSlot />
 
       <StudioComposer />
+
+      <StudioHandoffDialog />
     </main>
   );
 }

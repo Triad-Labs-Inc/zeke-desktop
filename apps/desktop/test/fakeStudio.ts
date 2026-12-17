@@ -2,6 +2,7 @@ import type {
   RunnerProviderCapability,
   StudioApproval,
   StudioChat,
+  StudioHandoffPreview,
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
@@ -140,6 +141,33 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         return options.studioHandlers.setStudioVisibleChat(chatId, expectedScope);
       }
       return Promise.resolve();
+    },
+    previewStudioHandoff: (request) => {
+      record("previewStudioHandoff", request);
+      if (options.studioHandlers?.previewStudioHandoff !== undefined) {
+        return options.studioHandlers.previewStudioHandoff(request);
+      }
+      const preview: StudioHandoffPreview = {
+        required: false,
+        fromProvider: null,
+        fromModel: null,
+        toProvider: request.target.provider,
+        toModel: request.target.model,
+        previousPermissionMode: null,
+        requestedPermissionMode: request.target.options.permissionMode,
+        effectivePermissionMode: request.target.options.permissionMode,
+        permissionNarrowed: false,
+        includedMessageCount: 0,
+        totalMessageCount: 0,
+        omittedMessageCount: 0,
+        truncatedMessageCount: 0,
+        includedCharCount: 0,
+        charBudget: 24_000,
+        includedActivityRunCount: 0,
+        omittedDetails: [],
+        summaryExcerpt: "",
+      };
+      return Promise.resolve<StudioAnswer<StudioHandoffPreview>>({ ok: true, data: preview });
     },
     startStudioRun: (request) => {
       record("startStudioRun", request);

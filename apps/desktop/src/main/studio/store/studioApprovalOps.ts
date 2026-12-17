@@ -32,6 +32,7 @@ import {
   assertGuard,
   assertIsoTimestamp,
   assertNonEmptyId,
+  assertNullableBoundedString,
   assertNullableRecord,
   assertOptionalId,
   assertOptionalIsoTimestamp,
@@ -79,6 +80,7 @@ export interface UpsertProviderSessionInput {
   readonly providerInstanceId: string;
   readonly nativeSessionRef?: string | null;
   readonly configDir?: string | null;
+  readonly accountFingerprint?: string | null;
   readonly credentialGeneration?: number;
   readonly status: StudioProviderSessionStatus;
   readonly at?: string;
@@ -131,15 +133,16 @@ export const makeApprovalOps = (args: {
   const insertSessionStmt = db.prepare(
     `INSERT INTO provider_sessions (
        provider_session_id, chat_id, provider, provider_instance_id,
-       native_session_ref, config_dir, credential_generation, status,
+       native_session_ref, config_dir, account_fingerprint, credential_generation, status,
        created_at, updated_at, last_used_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING *`,
   );
   const updateSessionStmt = db.prepare(
     `UPDATE provider_sessions
         SET native_session_ref = ?,
             config_dir = ?,
+            account_fingerprint = ?,
             credential_generation = ?,
             status = ?,
             updated_at = ?,
@@ -314,6 +317,13 @@ export const makeApprovalOps = (args: {
           input.provider,
         );
         assertNonEmptyId("provider_session", "providerInstanceId", input.providerInstanceId);
+        assertNullableBoundedString(
+          "provider_session",
+          "accountFingerprint",
+          input.accountFingerprint,
+          0,
+          64,
+        );
         assertOptionalNonNegativeInt(
           "provider_session",
           "credentialGeneration",
@@ -343,6 +353,7 @@ export const makeApprovalOps = (args: {
               input.providerInstanceId,
               input.nativeSessionRef ?? null,
               input.configDir ?? null,
+              input.accountFingerprint ?? null,
               input.credentialGeneration ?? 0,
               input.status,
               at,
@@ -371,6 +382,9 @@ export const makeApprovalOps = (args: {
               ? decoded.nativeSessionRef
               : input.nativeSessionRef,
             input.configDir === undefined ? decoded.configDir : input.configDir,
+            input.accountFingerprint === undefined
+              ? (decoded.accountFingerprint ?? null)
+              : input.accountFingerprint,
             input.credentialGeneration ?? decoded.credentialGeneration,
             input.status,
             at,

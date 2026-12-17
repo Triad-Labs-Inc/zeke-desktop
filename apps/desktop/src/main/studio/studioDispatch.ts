@@ -37,7 +37,13 @@ import {
   type StudioProjection,
 } from "./studioProjection.ts";
 import type { ActiveRunEntry, QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
-import { type ProviderSessionPolicy, resolveSessionAndPrompts } from "./studioSessionHandoff.ts";
+import {
+  computeAdmissionEffectiveTarget,
+  type PendingFallbackReceipt,
+  persistAndEmitHandoffReceipt,
+  type ProviderSessionPolicy,
+  resolveSessionAndPrompts,
+} from "./studioSessionHandoff.ts";
 
 export type { ProviderSessionPolicy };
 
@@ -132,6 +138,50 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     });
 
   const pendingBackgroundFinalizations = new Set<string>();
+  const pendingFallbackReceipts = new Map<string, PendingFallbackReceipt>();
+
+  const onProviderSessionBound = (
+    scope: StudioScope,
+    chatId: string,
+    runId: string,
+    providerSessionId: string,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const pending = pendingFallbackReceipts.get(runId);
+      if (pending === undefined) {
+        return;
+      }
+      if (providerSessionId !== pending.expectedProviderSessionId) {
+        pendingFallbackReceipts.delete(runId);
+        yield* persistAndEmitHandoffReceipt({
+          store,
+          projection,
+          knownOpenScopes,
+          scope,
+          chatId,
+          receipt: pending.receipt,
+        });
+      } else if (pending.resumeReceipt !== undefined && pending.resumeReceipt !== null) {
+        // Record the delta handoff receipt once native resume is confirmed, while keeping
+        // the fallback entry armed in case a later retry within the same run falls back.
+        pendingFallbackReceipts.set(runId, {
+          expectedProviderSessionId: pending.expectedProviderSessionId,
+          receipt: pending.receipt,
+        });
+        yield* persistAndEmitHandoffReceipt({
+          store,
+          projection,
+          knownOpenScopes,
+          scope,
+          chatId,
+          receipt: pending.resumeReceipt,
+        });
+      }
+    });
+
+  const clearPendingFallbackReceipt = (runId: string): void => {
+    pendingFallbackReceipts.delete(runId);
+  };
 
   const scheduleBackgroundFinalizeRetry = (
     scope: StudioScope,
@@ -299,21 +349,43 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       const sessionPolicy = deps.getProviderSessionPolicy?.(entry.target.provider) ?? {
         minCredentialGeneration: 0,
       };
-      const { reusable, dispatchPrompt, fallbackPrompt } = yield* resolveSessionAndPrompts({
+      const {
+        reusable,
+        effectiveTarget,
+        targetPersistFailed,
+        dispatchPrompt,
+        fallbackPrompt,
+        immediateReceipt,
+        pendingFallbackReceipt,
+      } = yield* resolveSessionAndPrompts({
         store,
         supervisor,
         scope: entry.scope,
         chatId: entry.chatId,
         runId: entry.runId,
         prompt: entry.prompt,
-        provider: entry.target.provider,
-        providerInstanceId: entry.target.providerInstanceId,
+        target: entry.target,
+        ...(entry.requestedPermissionMode !== undefined
+          ? { requestedPermissionMode: entry.requestedPermissionMode }
+          : {}),
         resumeGeneration: entry.resumeGeneration,
         policy: sessionPolicy,
         ...(deps.ensureRunnerCredentialsSynced !== undefined
           ? { ensureRunnerSynced: deps.ensureRunnerCredentialsSynced }
           : {}),
       });
+
+      if (targetPersistFailed) {
+        if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
+            runId: entry.runId,
+            status: "interrupted",
+            errorCode: "storage_error",
+            errorMessage: "Could not save narrowed permissions before starting this task.",
+          });
+        }
+        return;
+      }
 
       if (shouldAbortStartup(entry)) {
         yield* finalizeAbortedStartup(entry);
@@ -368,6 +440,10 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return;
       }
 
+      if (pendingFallbackReceipt !== null) {
+        pendingFallbackReceipts.set(entry.runId, pendingFallbackReceipt);
+      }
+
       const didDispatch = yield* supervisor.dispatchRun(entry.scope, {
         runId: entry.runId,
         chatId: entry.chatId,
@@ -377,13 +453,16 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         protectedRoots: directories.protectedRootsForScope(entry.scope),
         inputsDir: null,
         attachments: entry.attachments,
-        target: entry.target,
+        target: effectiveTarget,
         providerSessionId: reusable?.providerSessionId ?? null,
         nativeSessionRef: reusable?.nativeSessionRef ?? null,
+        sessionCredentialGeneration: reusable?.credentialGeneration ?? null,
+        expectedAccountFingerprint: reusable?.accountFingerprint ?? null,
         resumeGeneration: entry.resumeGeneration,
       });
 
       if (shouldAbortStartup(entry)) {
+        pendingFallbackReceipts.delete(entry.runId);
         if (didDispatch) {
           yield* supervisor.forgetRun(
             entry.runId,
@@ -397,6 +476,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       }
 
       if (!didDispatch) {
+        pendingFallbackReceipts.delete(entry.runId);
         if (canFinalizeChat(entry)) {
           yield* finalizeWithRetry(entry.scope, entry.chatId, {
             runId: entry.runId,
@@ -408,6 +488,17 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return;
       }
 
+      if (immediateReceipt !== null && canFinalizeChat(entry)) {
+        yield* persistAndEmitHandoffReceipt({
+          store,
+          projection,
+          knownOpenScopes,
+          scope: entry.scope,
+          chatId: entry.chatId,
+          receipt: immediateReceipt,
+        });
+      }
+
       // Single happy path: clear starting state and unblock any startup-gate waiters.
       scheduler.markDispatched(entry.runId);
     }).pipe(
@@ -416,6 +507,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           // Any non-happy-path exit (abort, failure, or defect) still holds `starting`:
           // release the active slot (resolving the startup gate) and pump remaining work.
           if (scheduler.isStarting(entry.runId)) {
+            pendingFallbackReceipts.delete(entry.runId);
             scheduler.releaseActive(entry.runId);
             yield* pumpScheduler;
           }
@@ -531,13 +623,24 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           .pipe(Effect.orElseSucceed(() => undefined));
       }
 
+      // Never widen permissions during a cross-provider handoff (authoritative Main enforcement).
+      const requestedPermissionMode = request.target.options.permissionMode;
+      const effectiveTarget = yield* computeAdmissionEffectiveTarget({
+        store,
+        scope,
+        chatId: request.chatId,
+        clientRequestId: request.clientRequestId,
+        target: request.target,
+      });
+
       const startedAnswer = yield* runStoreAnswer(
         store.startRun(scope, {
           chatId: request.chatId,
           clientRequestId: request.clientRequestId,
           prompt: request.prompt,
           ...(request.attachments !== undefined ? { attachments: request.attachments } : {}),
-          target: request.target,
+          target: effectiveTarget,
+          requestTarget: request.target,
           origin: extra?.origin ?? "studio",
           ...(extra?.recoveryOfRunId !== undefined
             ? { recoveryOfRunId: extra.recoveryOfRunId }
@@ -577,7 +680,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         chatId: request.chatId,
         runId: run.runId,
         prompt: request.prompt,
-        target: request.target,
+        target: effectiveTarget,
+        requestedPermissionMode,
         attachments: request.attachments ?? [],
         workDir,
         resumeGeneration: extra?.resumeGeneration ?? 0,
@@ -838,7 +942,14 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         { concurrency: "unbounded", discard: true },
       );
 
+      for (const item of prepared.dispatchedToForget) {
+        pendingFallbackReceipts.delete(item.runId);
+      }
+      for (const runId of prepared.dispatchingToAwait) {
+        pendingFallbackReceipts.delete(runId);
+      }
       for (const item of prepared.toFinalize) {
+        pendingFallbackReceipts.delete(item.runId);
         yield* finalizeWithRetry(item.scope, item.chatId, {
           runId: item.runId,
           status: "cancelled",
@@ -870,6 +981,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     cancelRun,
     decideApproval,
     recoverRun,
+    onProviderSessionBound,
+    clearPendingFallbackReceipt,
     pumpScheduler,
     prepareCancelMatchingRuns,
     completeCancelMatchingRuns,

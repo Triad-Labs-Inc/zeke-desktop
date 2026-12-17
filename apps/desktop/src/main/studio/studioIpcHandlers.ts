@@ -9,6 +9,7 @@ import {
   type StudioChat,
   StudioChatId,
   StudioClientRequestId,
+  type StudioHandoffPreview,
   StudioProvider,
   type StudioRun,
   StudioRunId,
@@ -103,6 +104,15 @@ const SafeStudioAttachmentRef = StudioAttachmentRef.pipe(
   ),
 );
 
+const decodePreviewHandoff = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    target: RunTarget,
+    prompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(100_000))),
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+  }),
+);
+
 const decodeStartRun = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: SafeStudioChatId,
@@ -194,6 +204,9 @@ export type StudioIpcHandlers = {
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly deleted: boolean; readonly trashedFolder: boolean }>>;
   readonly [StudioIpcChannel.setStudioVisibleChat]: (input: unknown) => Effect.Effect<void>;
+  readonly [StudioIpcChannel.previewStudioHandoff]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioHandoffPreview>>;
   readonly [StudioIpcChannel.startStudioRun]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
@@ -256,6 +269,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       }
       return studio.setVisibleChat(req.value.chatId, req.value.expectedScope);
     },
+
+    [StudioIpcChannel.previewStudioHandoff]: onValid(
+      decodePreviewHandoff,
+      "handoff preview request",
+      (req) => studio.previewHandoff(req),
+    ),
 
     [StudioIpcChannel.startStudioRun]: onValid(decodeStartRun, "start run request", (req) =>
       studio.startRun(req),

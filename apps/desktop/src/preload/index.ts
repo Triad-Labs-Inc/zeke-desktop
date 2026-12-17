@@ -24,11 +24,11 @@ import type {
 } from "@zeke/shared";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
 import type { DocCommentsChangedEvent, DocSessionEvent } from "../docsIpc.ts";
-import type { StudioChangedEvent, StudioInvalidatedEvent } from "../studioIpc.ts";
 import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
 import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
 import { handedFilesOf } from "./handedFiles.ts";
+import { createStudioPreloadApi } from "./studioBridge.ts";
 import { customEmojiMaxBytes } from "@zeke/shared/customEmojiNames";
 import { workspaceIconMaxBytes } from "@zeke/shared/workspaceIcons";
 
@@ -899,55 +899,7 @@ const api: ZekeApi = {
       ipcRenderer.off(IpcChannel.openSettings, handler);
     };
   },
-  getStudioSnapshot: () => ipcRenderer.invoke(IpcChannel.getStudioSnapshot),
-  getStudioChatPage: (chatId, expectedScope) =>
-    ipcRenderer.invoke(IpcChannel.getStudioChatPage, {
-      chatId,
-      ...(expectedScope !== undefined ? { expectedScope } : {}),
-    }),
-  createStudioChat: (request) => ipcRenderer.invoke(IpcChannel.createStudioChat, request ?? {}),
-  updateStudioDraft: (request) => ipcRenderer.invoke(IpcChannel.updateStudioDraft, request),
-  archiveStudioChat: (chatId, expectedScope) =>
-    ipcRenderer.invoke(IpcChannel.archiveStudioChat, {
-      chatId,
-      ...(expectedScope !== undefined ? { expectedScope } : {}),
-    }),
-  deleteStudioChat: (chatId, expectedScope) =>
-    ipcRenderer.invoke(IpcChannel.deleteStudioChat, {
-      chatId,
-      ...(expectedScope !== undefined ? { expectedScope } : {}),
-    }),
-  setStudioVisibleChat: (chatId, expectedScope) =>
-    ipcRenderer.invoke(IpcChannel.setStudioVisibleChat, {
-      chatId,
-      ...(expectedScope !== undefined ? { expectedScope } : {}),
-    }),
-  startStudioRun: (request) => ipcRenderer.invoke(IpcChannel.startStudioRun, request),
-  cancelStudioRun: (request) => ipcRenderer.invoke(IpcChannel.cancelStudioRun, request),
-  decideStudioApproval: (request) => ipcRenderer.invoke(IpcChannel.decideStudioApproval, request),
-  recoverStudioRun: (request) => ipcRenderer.invoke(IpcChannel.recoverStudioRun, request),
-  getStudioCapabilities: (refresh) =>
-    ipcRenderer.invoke(IpcChannel.getStudioCapabilities, refresh === undefined ? {} : { refresh }),
-  triggerStudioProviderAction: (request) =>
-    ipcRenderer.invoke(IpcChannel.triggerStudioProviderAction, request),
-  hasStudioAccountData: (accountId) =>
-    ipcRenderer.invoke(IpcChannel.hasStudioAccountData, { accountId }),
-  deleteStudioAccountData: (accountId) =>
-    ipcRenderer.invoke(IpcChannel.deleteStudioAccountData, { accountId }),
-  onStudioChanged: (listener) => {
-    const handler = (_event: IpcRendererEvent, event: StudioChangedEvent) => listener(event);
-    ipcRenderer.on(IpcChannel.studioChanged, handler);
-    return () => {
-      ipcRenderer.off(IpcChannel.studioChanged, handler);
-    };
-  },
-  onStudioInvalidated: (listener) => {
-    const handler = (_event: IpcRendererEvent, event: StudioInvalidatedEvent) => listener(event);
-    ipcRenderer.on(IpcChannel.studioInvalidated, handler);
-    return () => {
-      ipcRenderer.off(IpcChannel.studioInvalidated, handler);
-    };
-  },
+  ...createStudioPreloadApi(ipcRenderer),
 };
 
 contextBridge.exposeInMainWorld("zeke", api);

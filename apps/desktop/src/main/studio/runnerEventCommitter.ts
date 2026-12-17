@@ -3,6 +3,7 @@ import type {
   StudioActivityItem,
   StudioApproval,
   StudioMessage,
+  StudioProvider,
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
@@ -54,6 +55,7 @@ export type CommittedRunEventDetail =
       readonly createdAt: string;
     }
   | { readonly kind: "activity_appended"; readonly item: StudioActivityItem }
+  | { readonly kind: "provider_session_bound"; readonly providerSessionId: string }
   | {
       readonly kind: "approval_updated";
       readonly approval: StudioApproval;
@@ -329,11 +331,17 @@ export const finalizeTracksAsInterrupted = (args: {
   );
 };
 
+export interface ProviderSessionBindingPolicy {
+  readonly minCredentialGeneration: number;
+  readonly expectedConfigDir?: string | null;
+}
+
 /** Commits a single run-scoped runner event durably to `StudioStore`. */
 export const commitRunPayload = (
   store: StudioStoreService,
   target: CommitTarget,
   payload: RunScopedRunnerPayload,
+  getSessionPolicy?: (provider: StudioProvider) => ProviderSessionBindingPolicy,
 ): Effect.Effect<CommitResult> => {
   switch (payload["_tag"]) {
     case "RunStarted":
@@ -532,7 +540,18 @@ export const commitRunPayload = (
         }
         return { outcome: transitioned.outcome };
       });
-    case "ProviderSessionBound":
+    case "ProviderSessionBound": {
+      // Defense-in-depth: reject stale or wrong-profile session bindings in Main even if
+      // an adapter raced credential retirement before emitting ProviderSessionBound.
+      const policy = getSessionPolicy?.(payload.provider);
+      if (
+        policy !== undefined &&
+        (payload.credentialGeneration < policy.minCredentialGeneration ||
+          (policy.expectedConfigDir !== undefined &&
+            payload.configDir !== policy.expectedConfigDir))
+      ) {
+        return Effect.succeed({ outcome: "committed" });
+      }
       return runChecked(
         "provider_session_bound",
         store
@@ -543,6 +562,7 @@ export const commitRunPayload = (
             providerInstanceId: payload.providerInstanceId,
             nativeSessionRef: payload.nativeSessionRef,
             configDir: payload.configDir,
+            accountFingerprint: payload.accountFingerprint ?? null,
             credentialGeneration: payload.credentialGeneration,
             status: "busy",
           })
@@ -551,7 +571,20 @@ export const commitRunPayload = (
               store.bindRunProviderSession(target.scope, target.runId, payload.providerSessionId),
             ),
           ),
-      ).pipe(Effect.map((outcome): CommitResult => ({ outcome })));
+      ).pipe(
+        Effect.map((outcome): CommitResult =>
+          outcome === "committed"
+            ? {
+                outcome,
+                detail: {
+                  kind: "provider_session_bound",
+                  providerSessionId: payload.providerSessionId,
+                },
+              }
+            : { outcome },
+        ),
+      );
+    }
     case "RunnerError":
       return runChecked(
         "runner_error",

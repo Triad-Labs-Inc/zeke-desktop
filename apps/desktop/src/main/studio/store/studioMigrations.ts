@@ -359,6 +359,23 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       throw new StudioStoreCorruptError({ dbPath, reason: "foreign_key_check_failed" });
     }
   },
+  // Migration 3 (user_version 2 -> 3): Persist verified account_fingerprint on
+  // provider_sessions so cold runners validate account continuity across restarts.
+  (database, dbPath) => {
+    const existingCols = new Set(
+      database
+        .prepare("PRAGMA table_info(provider_sessions)")
+        .all()
+        .map((row) => (typeof row.name === "string" ? row.name : "")),
+    );
+    if (!existingCols.has("account_fingerprint")) {
+      database.exec("ALTER TABLE provider_sessions ADD COLUMN account_fingerprint TEXT;");
+    }
+    const fkViolations = database.prepare("PRAGMA foreign_key_check").all();
+    if (fkViolations.length > 0) {
+      throw new StudioStoreCorruptError({ dbPath, reason: "foreign_key_check_failed" });
+    }
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -477,7 +494,7 @@ export const studioV1ExpectedSchema: StudioExpectedSchema = {
   artifact_search_fts: ["artifact_id", "chat_id", "display_name", "relative_path", "content"],
 };
 
-export const studioExpectedSchema: StudioExpectedSchema = {
+export const studioV2ExpectedSchema: StudioExpectedSchema = {
   ...studioSharedExpectedSchema,
   runs: [...studioV1RunColumns, "request_hash"],
   library_files: [
@@ -508,6 +525,14 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "created_at",
   ],
   library_file_search_fts: ["file_id", "display_name", "relative_path", "content"],
+};
+
+export const studioExpectedSchema: StudioExpectedSchema = {
+  ...studioV2ExpectedSchema,
+  provider_sessions: [
+    ...(studioSharedExpectedSchema.provider_sessions ?? []),
+    "account_fingerprint",
+  ],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);

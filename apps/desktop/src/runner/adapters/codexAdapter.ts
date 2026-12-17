@@ -1,25 +1,22 @@
 import type { RunnerProviderCapability } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
-import type {
-  AdapterRunHandle,
-  AdapterRunInput,
-  HarnessAdapter,
-  HarnessAdapterDescriptor,
-} from "../HarnessAdapter.ts";
+import type { AdapterRunHandle, AdapterRunInput, HarnessAdapter } from "../HarnessAdapter.ts";
 import {
-  canonicalizeFsPath,
   clampStudioId,
   clampStudioTitle,
   raceWithAbort,
+  raceWithTimeout,
   resolveEffectivePrompt,
   type SpawnedStdioTransport,
-  spawnTrackedStdioChild,
   studioClientVersion,
 } from "./adapterUtils.ts";
 import { type CliDiscoveryDeps, createCapabilityProber, makeCodexCliSpec } from "./cliDiscovery.ts";
 import {
+  codexDescriptor,
   type CodexPermissionPolicy,
+  codexServerKeyOf,
+  defaultSpawnCodexServer,
   isCodexAuthError,
   isCodexNonRetryableResumeError,
   mapCodexPermissionPolicy,
@@ -36,6 +33,7 @@ import {
 import {
   canonicalizeConfigDir,
   type CredentialLockService,
+  makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
 import {
@@ -63,23 +61,14 @@ import { createProbeTracker, probeCodexModelCatalog } from "./modelDiscovery.ts"
  *   before emitting `ProviderSessionBound`.
  */
 
-export const codexDescriptor: HarnessAdapterDescriptor = {
-  provider: "codex",
-  displayName: "Codex",
-  supportsResume: true,
-  supportsReasoningEffort: true,
-  canEnforceNewFileOnly: false,
-  supportsAllowOnce: true,
-  supportsModelDiscovery: true,
-  installHint: "npm install -g @openai/codex",
-  authHint: "codex login",
-};
+export { codexDescriptor };
 
 export interface CodexAdapterOptions {
   readonly discoveryDeps?: CliDiscoveryDeps;
   readonly credentialLock?: CredentialLockService;
   readonly configDir?: string | null;
   readonly rpcTimeoutMillis?: number;
+  readonly cancelConfirmTimeoutMillis?: number;
   readonly spawnServer?: (options: {
     readonly runId: string;
     readonly binaryPath: string;
@@ -97,7 +86,7 @@ interface PooledCodexServer {
   readonly terminate: (graceMillis?: number) => Promise<void>;
   readonly router: CodexTurnRouter;
   poolEntry: PoolEntry | undefined;
-  retired: boolean;
+  retirePromise: Promise<void> | undefined;
 }
 
 interface PoolEntry {
@@ -106,38 +95,17 @@ interface PoolEntry {
   readonly promise: Promise<PooledCodexServer>;
 }
 
-const defaultSpawnCodexServer = (options: {
-  readonly runId: string;
-  readonly binaryPath: string;
-  readonly cwd: string;
-  readonly codexHome: string | null;
-  readonly processHost: AdapterRunInput["processHost"];
-}): Promise<SpawnedStdioTransport> =>
-  spawnTrackedStdioChild({
-    configDirEnvKey: "CODEX_HOME",
-    runId: options.runId,
-    binaryPath: options.binaryPath,
-    args: ["app-server", "--stdio"],
-    cwd: options.cwd,
-    configDir: options.codexHome,
-    processHost: options.processHost,
-    sharedDaemon: true,
-    killGraceMillis: 1_000,
-  });
-
-const codexServerKeyOf = (
-  binaryPath: string,
-  codexHome: string | null,
-  credentialGeneration: number,
-): string =>
-  `${canonicalizeFsPath(binaryPath)}::${canonicalizeConfigDir(codexHome)}::${credentialGeneration}`;
-
 export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdapter => {
   const credentialLock = options.credentialLock ?? makeCredentialLock();
   const rpcTimeoutMillis = options.rpcTimeoutMillis ?? 30_000;
+  // Fits comfortably inside ProcessHost's cancel grace budget alongside `cancelRetireGraceMillis`
+  // so verified interruption or pooled-daemon termination finishes before RunTerminal(cancelled).
+  const cancelConfirmTimeoutMillis = options.cancelConfirmTimeoutMillis ?? 400;
+  const cancelRetireGraceMillis = 250;
   const spawnServer = options.spawnServer ?? defaultSpawnCodexServer;
   const probeTracker = createProbeTracker();
   const rawWireEffortsByModel = new Map<string, ReadonlyArray<string>>();
+  const accountTracker = makeAccountSessionTracker();
   const pool = new Map<string, PoolEntry>();
   const liveServers = new Set<PooledCodexServer>();
   let disposeEpoch = 0;
@@ -175,14 +143,26 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
     if (effectiveEntry !== undefined && pool.get(key) === effectiveEntry) {
       pool.delete(key);
     }
-    if (server === undefined || server.retired) {
+    if (server === undefined) {
       return;
     }
-    server.retired = true;
+    if (server.retirePromise !== undefined) {
+      await server.retirePromise;
+      return;
+    }
     liveServers.delete(server);
-    server.transport.close(reason);
-    server.router.failAllTurns(reason);
-    await server.terminate(graceMillis).catch(() => undefined);
+    let resolveRetire!: () => void;
+    server.retirePromise = new Promise<void>((resolve) => {
+      resolveRetire = resolve;
+    });
+    try {
+      server.transport.close(reason);
+      // Finish OS reaping BEFORE failing turns so RunTerminal never outruns daemon termination.
+      await server.terminate(graceMillis).catch(() => undefined);
+      server.router.failAllTurns(reason);
+    } finally {
+      resolveRetire();
+    }
   };
 
   const getOrCreateServer = (
@@ -190,8 +170,9 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
     binaryPath: string,
     codexHome: string | null,
     credentialGeneration: number,
+    accountFingerprint: string | null,
   ): Promise<PooledCodexServer> => {
-    const key = codexServerKeyOf(binaryPath, codexHome, credentialGeneration);
+    const key = codexServerKeyOf(binaryPath, codexHome, credentialGeneration, accountFingerprint);
     const existing = pool.get(key);
     if (existing !== undefined) {
       return existing.promise;
@@ -237,7 +218,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         terminate: proc.terminate,
         router,
         poolEntry: entryRef,
-        retired: false,
+        retirePromise: undefined,
       };
       serverInstance = server;
       liveServers.add(server);
@@ -301,6 +282,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
               model: input.target.model,
               cwd: input.workDir,
               approvalPolicy: policy.approvalPolicy,
+              approvalsReviewer: policy.approvalsReviewer,
               sandbox: policy.sandbox,
             },
             rpcTimeoutMillis,
@@ -331,6 +313,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             model: input.target.model,
             cwd: input.workDir,
             approvalPolicy: policy.approvalPolicy,
+            approvalsReviewer: policy.approvalsReviewer,
             sandbox: policy.sandbox,
           },
           rpcTimeoutMillis,
@@ -354,12 +337,17 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
     readonly server: PooledCodexServer;
     readonly codexHome: string | null;
     readonly expectedGen: number;
+    readonly observedFingerprint: string | null;
     readonly threadId: string;
     readonly fellBackToFreshSession: boolean;
     readonly isCancelled: () => boolean;
   }): Promise<boolean> =>
     credentialLock.withReadLock({ provider: "codex", configDir: params.codexHome }, async (gen) => {
-      if (gen !== params.expectedGen || params.server.retired || params.isCancelled()) {
+      if (
+        gen !== params.expectedGen ||
+        params.server.retirePromise !== undefined ||
+        params.isCancelled()
+      ) {
         return false;
       }
       const providerSessionId =
@@ -370,10 +358,105 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         providerSessionId,
         nativeSessionRef: params.threadId,
         configDir: params.codexHome,
+        accountFingerprint: params.observedFingerprint,
         credentialGeneration: params.expectedGen,
+      });
+      accountTracker.recordBoundSession({
+        canonicalConfigDir: canonicalizeConfigDir(params.codexHome),
+        nativeSessionRef: params.threadId,
+        credentialGeneration: params.expectedGen,
+        accountFingerprint: params.observedFingerprint,
       });
       return true;
     });
+
+  const retireMatchingServers = async (
+    targetCanonical: string,
+    nextGeneration: number,
+    reason: string,
+  ) => {
+    const matchingEntries = Array.from(pool.entries()).filter(
+      ([, entry]) =>
+        entry.canonicalCodexHome === targetCanonical && entry.credentialGeneration < nextGeneration,
+    );
+    const matchingLiveServers = Array.from(liveServers).filter(
+      (server) =>
+        server.canonicalCodexHome === targetCanonical &&
+        server.credentialGeneration < nextGeneration,
+    );
+    await Promise.all([
+      ...matchingEntries.map(async ([key, entry]) => {
+        const server = await entry.promise.catch(() => undefined);
+        if (server === undefined) {
+          if (pool.get(key) === entry) {
+            pool.delete(key);
+          }
+          return;
+        }
+        await retireServer(key, server, entry, reason);
+      }),
+      ...matchingLiveServers.map((server) =>
+        retireServer(server.key, server, server.poolEntry, reason),
+      ),
+    ]);
+  };
+
+  const interruptOrRetireTurn = async (params: {
+    readonly server: PooledCodexServer;
+    readonly controller: ActiveTurnController;
+    readonly turnFinished: Promise<TurnTerminalResult>;
+    readonly turnId: string;
+    readonly unconfirmedReason: string;
+    readonly rejectedReason: string;
+    readonly deadlineMs?: number;
+  }) => {
+    const { server, controller, turnFinished, turnId, unconfirmedReason, rejectedReason } = params;
+    if (controller.settled) {
+      return;
+    }
+    if (server.retirePromise !== undefined) {
+      await server.retirePromise;
+      return;
+    }
+    if (server.transport.isClosed()) {
+      await retireServer(
+        server.key,
+        server,
+        server.poolEntry,
+        rejectedReason,
+        cancelRetireGraceMillis,
+      );
+      return;
+    }
+    const deadlineMs = params.deadlineMs ?? Date.now() + cancelConfirmTimeoutMillis;
+    const rpcBudgetMillis = deadlineMs - Date.now();
+    let interruptAccepted = false;
+    if (rpcBudgetMillis > 0) {
+      try {
+        await server.transport.request(
+          "turn/interrupt",
+          { threadId: controller.threadId, turnId },
+          rpcBudgetMillis,
+        );
+        interruptAccepted = true;
+      } catch {
+        interruptAccepted = false;
+      }
+    }
+    const confirmBudgetMillis = deadlineMs - Date.now();
+    if (interruptAccepted && !controller.settled && confirmBudgetMillis > 0) {
+      await raceWithTimeout(turnFinished, confirmBudgetMillis).catch(() => undefined);
+    }
+    if (!controller.settled) {
+      await retireServer(
+        server.key,
+        server,
+        server.poolEntry,
+        interruptAccepted ? unconfirmedReason : rejectedReason,
+        cancelRetireGraceMillis,
+      );
+    }
+  };
 
   return {
     kind: "local_cli",
@@ -390,33 +473,8 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           prober.invalidate();
           rawWireEffortsByModel.clear();
           const targetCanonical = canonicalizeConfigDir(configDir);
-          // Filter synchronously by `(canonicalCodexHome, credentialGeneration < nextGeneration)`
-          // so unrelated profiles are never awaited and healthy gen >= nextGeneration daemons survive.
-          const matchingEntries = Array.from(pool.entries()).filter(
-            ([, entry]) =>
-              entry.canonicalCodexHome === targetCanonical &&
-              entry.credentialGeneration < nextGeneration,
-          );
-          const matchingLiveServers = Array.from(liveServers).filter(
-            (server) =>
-              server.canonicalCodexHome === targetCanonical &&
-              server.credentialGeneration < nextGeneration,
-          );
-          await Promise.all([
-            ...matchingEntries.map(async ([key, entry]) => {
-              const server = await entry.promise.catch(() => undefined);
-              if (server === undefined) {
-                if (pool.get(key) === entry) {
-                  pool.delete(key);
-                }
-                return;
-              }
-              await retireServer(key, server, entry, "sessions_retired");
-            }),
-            ...matchingLiveServers.map((server) =>
-              retireServer(server.key, server, server.poolEntry, "sessions_retired"),
-            ),
-          ]);
+          accountTracker.markRetired(targetCanonical, nextGeneration);
+          await retireMatchingServers(targetCanonical, nextGeneration, "sessions_retired");
         },
         credentialGeneration,
       );
@@ -441,9 +499,31 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 
-      const capability = await prober.probeForRun();
+      const baseEnv = options.discoveryDeps?.baseEnv ?? process.env;
+      const initialConfigDir =
+        options.configDir ??
+        (typeof baseEnv.CODEX_HOME === "string" && baseEnv.CODEX_HOME.trim().length > 0
+          ? baseEnv.CODEX_HOME.trim()
+          : null);
+      const initialCanonicalConfigDir = canonicalizeConfigDir(initialConfigDir);
+      const startGeneration = credentialLock.generationOf({
+        provider: "codex",
+        configDir: initialConfigDir,
+      });
+      const startDisposeEpoch = disposeEpoch;
+
+      const capability = await prober.probeForRun({ bypassCache: true });
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
+      if (startDisposeEpoch !== disposeEpoch) {
+        input.emitter.emitTerminal({
+          status: "failed",
+          errorCode: "codex_adapter_disposed",
+          errorMessage: "Codex runner stopped.",
+        });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 
@@ -458,13 +538,64 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 
+      if (
+        canonicalizeConfigDir(capability.configDir) !== initialCanonicalConfigDir ||
+        credentialLock.generationOf({
+          provider: "codex",
+          configDir: capability.configDir,
+        }) !== startGeneration
+      ) {
+        input.emitter.emitTerminal({
+          status: "failed",
+          errorCode: "codex_session_retired",
+          errorMessage: "Codex credentials changed before the turn could start.",
+        });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
       const binaryPath = capability.binaryPath;
       const codexHome = capability.configDir;
+      const canonicalCodexHome = canonicalizeConfigDir(codexHome);
+      const observedFingerprint = capability.accountFingerprint ?? null;
+      const reconciled = await accountTracker.reconcileRun({
+        credentialLock,
+        provider: "codex",
+        configDir: codexHome,
+        canonicalConfigDir: canonicalCodexHome,
+        startGeneration,
+        observedFingerprint,
+        nativeSessionRef: input.nativeSessionRef,
+        sessionCredentialGeneration: input.sessionCredentialGeneration ?? null,
+        ...(input.expectedAccountFingerprint !== undefined
+          ? { expectedAccountFingerprint: input.expectedAccountFingerprint }
+          : {}),
+        onAccountSwitch: async (nextGeneration) => {
+          catalogEpoch += 1;
+          rawWireEffortsByModel.clear();
+          await retireMatchingServers(
+            canonicalCodexHome,
+            nextGeneration,
+            "account_fingerprint_changed",
+          );
+        },
+      });
+      if (reconciled.retired) {
+        input.emitter.emitTerminal({
+          status: "failed",
+          errorCode: "codex_session_retired",
+          errorMessage: "Codex account changed before the session could resume.",
+        });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+      const runCredentialGeneration = reconciled.runCredentialGeneration;
+
       const cancelController = new AbortController();
       let userCancelled = false;
       const isCancelled = () => userCancelled || input.abortSignal.aborted;
       let activeServer: PooledCodexServer | undefined;
       let activeController: ActiveTurnController | undefined;
+      let activeTurnFinished: Promise<TurnTerminalResult> | undefined;
+      let turnStartGatePromise: Promise<void> | undefined;
       let cancelPromise: Promise<void> | undefined;
       let terminalEmitted = false;
 
@@ -488,21 +619,29 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           cancelController.abort("cancelled");
         }
         cancelPromise = (async () => {
+          // Await any in-flight `turn/start` gate first so either `done` completes the
+          // pre-ack interrupt/retire path OR `confirmTurnId` populates `activeController.turnId`
+          // before we evaluate post-ack interruption.
+          if (turnStartGatePromise !== undefined) {
+            await turnStartGatePromise;
+          }
           if (
             activeServer !== undefined &&
             activeController !== undefined &&
-            activeController.turnId !== undefined &&
-            !activeServer.transport.isClosed()
+            activeTurnFinished !== undefined &&
+            !activeController.settled &&
+            activeController.turnId !== undefined
           ) {
-            try {
-              await activeServer.transport.request(
-                "turn/interrupt",
-                { threadId: activeController.threadId, turnId: activeController.turnId },
-                3_000,
-              );
-            } catch {
-              // Best-effort interrupt before settling locally.
-            }
+            await interruptOrRetireTurn({
+              server: activeServer,
+              controller: activeController,
+              turnFinished: activeTurnFinished,
+              turnId: activeController.turnId,
+              unconfirmedReason: "cancel_unconfirmed",
+              rejectedReason: "cancel_interrupt_rejected",
+            });
+          } else if (activeServer?.retirePromise !== undefined) {
+            await activeServer.retirePromise;
           }
           activeController?.settle({ status: "cancelled" });
         })();
@@ -530,15 +669,32 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             { provider: "codex", configDir: codexHome },
             async (gen) => {
               if (isCancelled()) {
-                return null;
+                return { kind: "cancelled" as const };
+              }
+              if (gen !== runCredentialGeneration) {
+                return { kind: "retired" as const };
               }
               input.emitter.emitStarted();
-              const serverPromise = getOrCreateServer(input, binaryPath, codexHome, gen);
-              return { gen, serverPromise };
+              const serverPromise = getOrCreateServer(
+                input,
+                binaryPath,
+                codexHome,
+                gen,
+                observedFingerprint,
+              );
+              return { kind: "ready" as const, gen, serverPromise };
             },
           );
 
-          if (setup === null || isCancelled()) {
+          if (setup.kind === "retired") {
+            emitTerminalOnce({
+              status: "failed",
+              errorCode: "codex_session_retired",
+              errorMessage: "Codex credentials changed before the turn could start.",
+            });
+            return;
+          }
+          if (setup.kind === "cancelled" || isCancelled()) {
             emitTerminalOnce({ status: "cancelled" });
             return;
           }
@@ -558,6 +714,9 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             abortSignal: cancelController.signal,
           });
           if (opened === null || isCancelled()) {
+            if (server.retirePromise !== undefined) {
+              await server.retirePromise;
+            }
             emitTerminalOnce({ status: "cancelled" });
             return;
           }
@@ -567,11 +726,15 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             server,
             codexHome,
             expectedGen: setup.gen,
+            observedFingerprint,
             threadId: opened.threadId,
             fellBackToFreshSession: opened.fellBackToFreshSession,
             isCancelled,
           });
           if (!sessionStillValid) {
+            if (server.retirePromise !== undefined) {
+              await server.retirePromise;
+            }
             emitTerminalOnce(
               isCancelled()
                 ? { status: "cancelled" }
@@ -608,6 +771,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           const turnFinished = new Promise<TurnTerminalResult>((resolve) => {
             resolveTurnFinished = resolve;
           });
+          activeTurnFinished = turnFinished;
           const controller: ActiveTurnController = {
             input,
             threadId: opened.threadId,
@@ -636,10 +800,18 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           );
           if (releaseTurnStart === null || isCancelled()) {
             releaseTurnStart?.();
+            if (server.retirePromise !== undefined) {
+              await server.retirePromise;
+            }
             controller.settle({ status: "cancelled" });
             emitTerminalOnce({ status: "cancelled" });
             return;
           }
+
+          let resolveTurnStartGate!: () => void;
+          turnStartGatePromise = new Promise<void>((resolve) => {
+            resolveTurnStartGate = resolve;
+          });
 
           const startRpcPromise = server.transport.request(
             "turn/start",
@@ -649,6 +821,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
               cwd: input.workDir,
               model: input.target.model,
               approvalPolicy: policy.approvalPolicy,
+              approvalsReviewer: policy.approvalsReviewer,
               sandboxPolicy: policy.sandboxPolicy,
               ...(resolvedEffort.wireEffort !== undefined
                 ? { effort: resolvedEffort.wireEffort }
@@ -660,57 +833,89 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           try {
             const racedStart = await raceWithAbort(startRpcPromise, cancelController.signal);
             if (racedStart.aborted) {
-              // Keep the per-thread start gate held until the in-flight RPC completes so
-              // its returned `turnId` is recorded in `retiredTurnIds` before a next turn starts.
-              void startRpcPromise
-                .then(
-                  async (resp) => {
-                    const lateTurnId = extractTurnId(resp) ?? controller.turnId;
-                    if (lateTurnId === undefined) {
-                      if (!server.transport.isClosed()) {
-                        await retireServer(
-                          server.key,
-                          server,
-                          server.poolEntry,
-                          "cancelled_turn_start_missing_id",
-                        );
-                      }
-                      return;
-                    }
-                    server.router.recordRetiredTurnId(lateTurnId);
-                    if (!server.transport.isClosed()) {
-                      try {
-                        await server.transport.request(
-                          "turn/interrupt",
-                          { threadId: opened.threadId, turnId: lateTurnId },
-                          3_000,
-                        );
-                      } catch (interruptError) {
-                        if (isJsonRpcTransportFailure(server.transport, interruptError)) {
-                          await retireServer(
-                            server.key,
-                            server,
-                            server.poolEntry,
-                            "cancelled_turn_interrupt_failed",
-                          );
-                        }
-                      }
-                    }
-                  },
-                  async (startError) => {
-                    if (isJsonRpcTransportFailure(server.transport, startError)) {
-                      await retireServer(
-                        server.key,
-                        server,
-                        server.poolEntry,
-                        "cancelled_turn_start_failed",
-                      );
-                    }
-                  },
-                )
-                .catch(() => undefined)
-                .finally(releaseTurnStart);
+              // Keep the per-thread start gate held and await bounded interrupt +
+              // completion confirmation (retiring the pooled daemon if unconfirmed)
+              // before settling cancellation so no live untracked turn outlives cancel.
+              const cancelDeadlineMs = Date.now() + cancelConfirmTimeoutMillis;
+              const startWaitMillis = Math.max(1, Math.floor(cancelConfirmTimeoutMillis / 2));
+              try {
+                const lateResp = await raceWithTimeout(startRpcPromise, startWaitMillis);
+                if (controller.settled) {
+                  // Already settled cleanly before pre-ack teardown ran.
+                } else if (lateResp.timedOut) {
+                  if (controller.turnId !== undefined) {
+                    await interruptOrRetireTurn({
+                      server,
+                      controller,
+                      turnFinished,
+                      turnId: controller.turnId,
+                      deadlineMs: cancelDeadlineMs,
+                      unconfirmedReason: "cancelled_turn_unconfirmed",
+                      rejectedReason: "cancelled_turn_interrupt_failed",
+                    });
+                    server.router.unregisterTurn(controller);
+                  } else {
+                    await retireServer(
+                      server.key,
+                      server,
+                      server.poolEntry,
+                      "cancelled_turn_start_timeout",
+                      cancelRetireGraceMillis,
+                    );
+                  }
+                } else {
+                  const lateTurnId = extractTurnId(lateResp.value) ?? controller.turnId;
+                  if (lateTurnId === undefined) {
+                    await retireServer(
+                      server.key,
+                      server,
+                      server.poolEntry,
+                      "cancelled_turn_start_missing_id",
+                      cancelRetireGraceMillis,
+                    );
+                  } else {
+                    // Bind temporarily so `turn/completed` can confirm interruption before retiring.
+                    server.router.confirmTurnId(opened.threadId, controller, lateTurnId);
+                    await interruptOrRetireTurn({
+                      server,
+                      controller,
+                      turnFinished,
+                      turnId: lateTurnId,
+                      deadlineMs: cancelDeadlineMs,
+                      unconfirmedReason: "cancelled_turn_unconfirmed",
+                      rejectedReason: "cancelled_turn_interrupt_failed",
+                    });
+                    server.router.unregisterTurn(controller);
+                  }
+                }
+              } catch (startError) {
+                if (!controller.settled && controller.turnId !== undefined) {
+                  await interruptOrRetireTurn({
+                    server,
+                    controller,
+                    turnFinished,
+                    turnId: controller.turnId,
+                    deadlineMs: cancelDeadlineMs,
+                    unconfirmedReason: "cancelled_turn_unconfirmed",
+                    rejectedReason: "cancelled_turn_interrupt_failed",
+                  });
+                  server.router.unregisterTurn(controller);
+                } else if (isJsonRpcTransportFailure(server.transport, startError)) {
+                  await retireServer(
+                    server.key,
+                    server,
+                    server.poolEntry,
+                    "cancelled_turn_start_failed",
+                    cancelRetireGraceMillis,
+                  );
+                }
+              } finally {
+                releaseTurnStart();
+              }
 
+              if (server.retirePromise !== undefined) {
+                await server.retirePromise;
+              }
               if (isCancelled()) {
                 controller.settle({ status: "cancelled" });
                 emitTerminalOnce({ status: "cancelled" });
@@ -729,20 +934,35 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             }
             releaseTurnStart();
           } catch (error) {
+            if (!controller.settled && controller.turnId !== undefined) {
+              await interruptOrRetireTurn({
+                server,
+                controller,
+                turnFinished,
+                turnId: controller.turnId,
+                unconfirmedReason: "failed_turn_start_unconfirmed",
+                rejectedReason: "failed_turn_start_interrupt_failed",
+              });
+              server.router.unregisterTurn(controller);
+            }
             releaseTurnStart();
             if (!controller.settled) {
               controller.settle({ status: isCancelled() ? "cancelled" : "failed" });
             }
             throw error;
+          } finally {
+            turnStartGatePromise = undefined;
+            resolveTurnStartGate();
           }
 
           const finalResult = await turnFinished;
           emitTerminalOnce(finalResult);
         } catch (error) {
-          if (
-            activeServer !== undefined &&
-            isJsonRpcTransportFailure(activeServer.transport, error)
-          ) {
+          const transportFailed =
+            activeServer !== undefined && isJsonRpcTransportFailure(activeServer.transport, error);
+          if (activeServer?.retirePromise !== undefined) {
+            await activeServer.retirePromise;
+          } else if (transportFailed && activeServer !== undefined) {
             await retireServer(
               activeServer.key,
               activeServer,
@@ -757,7 +977,11 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             const authExpired = isCodexAuthError(undefined, errMessage);
             emitTerminalOnce({
               status: "failed",
-              errorCode: authExpired ? "provider_signed_out" : "codex_adapter_error",
+              errorCode: authExpired
+                ? "provider_signed_out"
+                : transportFailed
+                  ? "codex_server_exited"
+                  : "codex_adapter_error",
               errorMessage: errMessage,
             });
           }

@@ -6,6 +6,7 @@ import type {
   StudioPermissionMode,
   StudioRun,
 } from "@zeke/shared";
+import type { StudioPendingHandoff } from "./studioStoreTypes.ts";
 import { isTerminalRunStatus, upsertStudioActivity } from "@zeke/shared/studioState";
 import type {
   RunnerSupervisorPhase,
@@ -129,6 +130,7 @@ export const applyScopePatches = (
       case "text_delta":
       case "message_upserted":
       case "activity_appended":
+      case "handoff_receipt_recorded":
         break;
     }
   }
@@ -227,6 +229,8 @@ export interface RemovableChatSlice {
   readonly chatErrors: Readonly<Record<string, string | null>>;
   readonly dirtyChats: Readonly<Record<string, boolean>>;
   readonly draftsByChat: Readonly<Record<string, string>>;
+  readonly pendingHandoff: StudioPendingHandoff | null;
+  readonly loadingHandoffPreview: boolean;
 }
 
 /**
@@ -263,6 +267,8 @@ export const removeChatsFromState = (
   }
 
   const selectionCleared = prev.selectedChatId !== null && idSet.has(prev.selectedChatId);
+  const handoffCleared =
+    selectionCleared || (prev.pendingHandoff != null && idSet.has(prev.pendingHandoff.chatId));
   return {
     selectionCleared,
     patch: {
@@ -277,6 +283,7 @@ export const removeChatsFromState = (
       draftsByChat: nextDrafts,
       selectedChatId: selectionCleared ? null : prev.selectedChatId,
       ...(selectionCleared ? { selectedPermissionMode: "supervised" as const } : {}),
+      ...(handoffCleared ? { pendingHandoff: null, loadingHandoffPreview: false } : {}),
     },
   };
 };
@@ -309,6 +316,7 @@ export const applyChatPatches = (
   let runs = page.runs;
   let approvals = page.approvals;
   let activities = page.activities;
+  let handoffReceipts = page.handoffReceipts;
 
   for (const patch of patches) {
     switch (patch.kind) {
@@ -336,6 +344,9 @@ export const applyChatPatches = (
         activities = upsertActivity(activities, patch.runId, patch.item, parentIds);
         break;
       }
+      case "handoff_receipt_recorded":
+        handoffReceipts = { ...handoffReceipts, [patch.receipt.runId]: patch.receipt };
+        break;
       case "chat_upserted":
         if (patch.summary.chat.chatId === page.chatId) {
           chat = patch.summary.chat;
@@ -357,5 +368,6 @@ export const applyChatPatches = (
     runs,
     approvals,
     activities,
+    handoffReceipts,
   };
 };

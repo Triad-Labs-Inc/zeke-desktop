@@ -395,7 +395,7 @@ describe("Codex Sandbox, Protected Roots & Approval Mediation", () => {
     assert.deepStrictEqual(supervised.sandboxPolicy, { type: "readOnly", networkAccess: false });
 
     const allowEdits = mapCodexPermissionPolicy("allow_edits", workDir, [scopeDir, libraryDir]);
-    assert.strictEqual(allowEdits.approvalPolicy, "on-request");
+    assert.strictEqual(allowEdits.approvalPolicy, "untrusted");
     assert.strictEqual(allowEdits.sandbox, "workspace-write");
     assert.deepStrictEqual(allowEdits.sandboxPolicy.writableRoots, [canonicalWork]);
     assert.strictEqual(allowEdits.sandboxPolicy.networkAccess, false);

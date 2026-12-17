@@ -27,7 +27,12 @@ import {
   createCapabilityProber,
   makeClaudeCliSpec,
 } from "./cliDiscovery.ts";
-import { type CredentialLockService, makeCredentialLock } from "./credentialLock.ts";
+import {
+  canonicalizeConfigDir,
+  type CredentialLockService,
+  makeAccountSessionTracker,
+  makeCredentialLock,
+} from "./credentialLock.ts";
 import { createProbeTracker } from "./modelDiscovery.ts";
 
 /**
@@ -92,7 +97,7 @@ const isClaudeResumeSessionMissingError = (message: string): boolean => {
   ) {
     return false;
   }
-  return /no conversation found|session\b[^\n]*\bnot found|could not (?:find|resume) (?:conversation|session)|invalid session|unknown session|failed to resume/i.test(
+  return /no conversation found|session(?:\s+id)?\b[^\n]*\bnot found|could not (?:find|resume) (?:conversation|session)|invalid session|unknown session/i.test(
     message,
   );
 };
@@ -102,6 +107,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
   const queryRunner = options.queryRunner ?? defaultQueryRunner;
   const configuredDir = options.configDir ?? null;
   const probeTracker = createProbeTracker();
+  const accountTracker = makeAccountSessionTracker();
   const prober = createCapabilityProber({
     spec: makeClaudeCliSpec(probeTracker),
     configDir: configuredDir,
@@ -118,8 +124,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(
         { provider: "claude-code", configDir },
-        async () => {
+        async (nextGeneration) => {
           prober.invalidate();
+          accountTracker.markRetired(canonicalizeConfigDir(configDir), nextGeneration);
         },
         credentialGeneration,
       );
@@ -135,7 +142,20 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 
-      const capability = await prober.probeForRun();
+      const baseEnv = options.discoveryDeps?.baseEnv ?? process.env;
+      const initialConfigDir =
+        configuredDir ??
+        (typeof baseEnv.CLAUDE_CONFIG_DIR === "string" &&
+        baseEnv.CLAUDE_CONFIG_DIR.trim().length > 0
+          ? baseEnv.CLAUDE_CONFIG_DIR.trim()
+          : null);
+      const initialCanonicalConfigDir = canonicalizeConfigDir(initialConfigDir);
+      const startGeneration = credentialLock.generationOf({
+        provider: "claude-code",
+        configDir: initialConfigDir,
+      });
+
+      const capability = await prober.probeForRun({ bypassCache: true });
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
@@ -152,8 +172,48 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 
+      if (
+        canonicalizeConfigDir(capability.configDir) !== initialCanonicalConfigDir ||
+        credentialLock.generationOf({
+          provider: "claude-code",
+          configDir: capability.configDir,
+        }) !== startGeneration
+      ) {
+        input.emitter.emitTerminal({
+          status: "failed",
+          errorCode: "claude_session_retired",
+          errorMessage: "Claude Code credentials changed before the turn could start.",
+        });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
       const binaryPath = capability.binaryPath;
       const configDir = capability.configDir;
+      const canonicalConfigDir = canonicalizeConfigDir(configDir);
+      const observedFingerprint = capability.accountFingerprint ?? null;
+      const reconciled = await accountTracker.reconcileRun({
+        credentialLock,
+        provider: "claude-code",
+        configDir,
+        canonicalConfigDir,
+        startGeneration,
+        observedFingerprint,
+        nativeSessionRef: input.nativeSessionRef,
+        sessionCredentialGeneration: input.sessionCredentialGeneration ?? null,
+        ...(input.expectedAccountFingerprint !== undefined
+          ? { expectedAccountFingerprint: input.expectedAccountFingerprint }
+          : {}),
+        onAccountSwitch: async () => {},
+      });
+      if (reconciled.retired) {
+        input.emitter.emitTerminal({
+          status: "failed",
+          errorCode: "claude_session_retired",
+          errorMessage: "Claude Code account changed before the session could resume.",
+        });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+      const runCredentialGeneration = reconciled.runCredentialGeneration;
       const sdkAbort = new AbortController();
       const isCancelled = () => sdkAbort.signal.aborted || input.abortSignal.aborted;
       let activeQuery:
@@ -183,6 +243,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
 
       const done = (async () => {
         let emittedAnyOutput = false;
+        let hadToolOrApprovalInteraction = false;
+        let receivedSuccessResult = false;
+        let emittedSessionBinding = false;
         let startedEmitted = false;
         let terminalEmitted = false;
         let currentPlanSteps: ReadonlyArray<StudioPlanStep> = [];
@@ -205,6 +268,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         const canRetryFresh = (resumeSessionRef: string | null, errMessage: string): boolean =>
           resumeSessionRef !== null &&
           !emittedAnyOutput &&
+          !hadToolOrApprovalInteraction &&
+          !receivedSuccessResult &&
+          !emittedSessionBinding &&
           !isCancelled() &&
           isClaudeResumeSessionMissingError(errMessage);
 
@@ -218,7 +284,10 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
           let sessionBindingSuppressed = false;
           const streamTracker = createClaudeAttemptStreamTracker({
             emitTextDelta: (delta) => input.emitter.emitTextDelta(delta),
-            emitActivity: (item) => input.emitter.emitActivity(item),
+            emitActivity: (item) => {
+              hadToolOrApprovalInteraction = true;
+              input.emitter.emitActivity(item);
+            },
           });
 
           try {
@@ -228,15 +297,25 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
               { provider: "claude-code", configDir },
               async (gen) => {
                 if (isCancelled()) {
-                  return null;
+                  return { kind: "cancelled" as const };
+                }
+                if (gen !== runCredentialGeneration) {
+                  return { kind: "retired" as const };
                 }
                 if (!startedEmitted) {
                   startedEmitted = true;
                   input.emitter.emitStarted();
                 }
 
-                const canUseTool: CanUseTool = (toolName, toolInput, toolOptions) =>
-                  evaluateClaudeToolPermission(input, toolName, toolInput, toolOptions.signal);
+                const canUseTool: CanUseTool = (toolName, toolInput, toolOptions) => {
+                  hadToolOrApprovalInteraction = true;
+                  return evaluateClaudeToolPermission(
+                    input,
+                    toolName,
+                    toolInput,
+                    toolOptions.signal,
+                  );
+                };
 
                 const effort = mapReasoningEffort(input.target.options.reasoningEffort);
                 const sandbox = buildClaudeSandboxSettings(input.workDir, input.protectedRoots);
@@ -268,11 +347,19 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
 
                 const stream = queryRunner({ prompt: promptText, options: sdkOptions });
                 activeQuery = stream;
-                return { stream, gen };
+                return { kind: "ready" as const, stream, gen };
               },
             );
 
-            if (setup === null || isCancelled()) {
+            if (setup.kind === "retired") {
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: "claude_session_retired",
+                errorMessage: "Claude Code credentials changed before the turn could start.",
+              });
+              return "done";
+            }
+            if (setup.kind === "cancelled" || isCancelled()) {
               emitTerminalOnce({ status: "cancelled" });
               return "done";
             }
@@ -298,6 +385,42 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
               },
             };
 
+            let pendingInitSessionId: string | null = null;
+            const emitBoundSessionIfValid = async (incomingSessionId: string) => {
+              if (sessionBindingSuppressed || incomingSessionId === emittedSessionRef) {
+                return;
+              }
+              // Re-check credential generation under a brief read lock so a delayed
+              // first message can never resurrect a session retired after `queryRunner` returned.
+              await credentialLock.withReadLock(
+                { provider: "claude-code", configDir },
+                async (currentGen) => {
+                  if (currentGen !== setup.gen) {
+                    sessionBindingSuppressed = true;
+                    return;
+                  }
+                  if (isCancelled()) {
+                    return;
+                  }
+                  emittedSessionRef = incomingSessionId;
+                  emittedSessionBinding = true;
+                  input.emitter.emitProviderSessionBound({
+                    providerSessionId: attemptProviderSessionId,
+                    nativeSessionRef: incomingSessionId,
+                    configDir,
+                    accountFingerprint: observedFingerprint,
+                    credentialGeneration: setup.gen,
+                  });
+                  accountTracker.recordBoundSession({
+                    canonicalConfigDir,
+                    nativeSessionRef: incomingSessionId,
+                    credentialGeneration: setup.gen,
+                    accountFingerprint: observedFingerprint,
+                  });
+                },
+              );
+            };
+
             for await (const rawMessage of setup.stream) {
               if (isCancelled()) {
                 break;
@@ -309,6 +432,10 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
               const isErrorResultMessage =
                 rawMessage.type === "result" &&
                 (rawMessage.is_error === true || rawMessage.subtype !== "success");
+              const isSuccessResultMessage = rawMessage.type === "result" && !isErrorResultMessage;
+              if (isSuccessResultMessage) {
+                receivedSuccessResult = true;
+              }
 
               if (
                 !isErrorResultMessage &&
@@ -317,36 +444,29 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 rawMessage.session_id.length > 0 &&
                 rawMessage.session_id !== emittedSessionRef
               ) {
-                const incomingSessionId = rawMessage.session_id;
-                // Re-check credential generation under a brief read lock so a delayed
-                // first message can never resurrect a session retired after `queryRunner` returned.
-                await credentialLock.withReadLock(
-                  { provider: "claude-code", configDir },
-                  async (currentGen) => {
-                    if (currentGen !== setup.gen) {
-                      sessionBindingSuppressed = true;
-                      return;
-                    }
-                    if (isCancelled()) {
-                      return;
-                    }
-                    emittedSessionRef = incomingSessionId;
-                    input.emitter.emitProviderSessionBound({
-                      providerSessionId: attemptProviderSessionId,
-                      nativeSessionRef: incomingSessionId,
-                      configDir,
-                      credentialGeneration: setup.gen,
-                    });
-                  },
-                );
-                if (isCancelled()) {
-                  break;
+                // While a resumable attempt is still eligible for fresh retry (no output,
+                // tool/approval interaction, or success result yet), hold the incoming
+                // `session_id` so a failed resume never emits a premature bind before retry.
+                const canStillRetryResume =
+                  resumeSessionRef !== null &&
+                  !emittedAnyOutput &&
+                  !hadToolOrApprovalInteraction &&
+                  !isSuccessResultMessage;
+                if (canStillRetryResume) {
+                  pendingInitSessionId = rawMessage.session_id;
+                } else {
+                  pendingInitSessionId = null;
+                  await emitBoundSessionIfValid(rawMessage.session_id);
+                  if (isCancelled()) {
+                    break;
+                  }
                 }
               }
 
               const routed = routeClaudeSdkMessage(rawMessage, routeContext);
               if (routed.kind === "result_error") {
                 if (canRetryFresh(resumeSessionRef, routed.errorMessage)) {
+                  pendingInitSessionId = null;
                   return "retry_fresh";
                 }
                 const cancelled = isCancelled();
@@ -360,6 +480,24 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 });
                 return "done";
               }
+
+              if (
+                pendingInitSessionId !== null &&
+                (emittedAnyOutput || hadToolOrApprovalInteraction || isSuccessResultMessage)
+              ) {
+                const toBind = pendingInitSessionId;
+                pendingInitSessionId = null;
+                await emitBoundSessionIfValid(toBind);
+                if (isCancelled()) {
+                  break;
+                }
+              }
+            }
+
+            if (!isCancelled() && pendingInitSessionId !== null) {
+              const toBind = pendingInitSessionId;
+              pendingInitSessionId = null;
+              await emitBoundSessionIfValid(toBind);
             }
 
             if (isCancelled()) {

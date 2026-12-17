@@ -67,6 +67,14 @@ export const RunnerProviderCapability = Schema.Struct({
   version: Schema.NullOr(Schema.String),
   minimumVersion: Schema.NullOr(Schema.String),
   configDir: Schema.NullOr(Schema.String),
+  /**
+   * Private, one-way hashed CLI account fingerprint (never raw email/token/org)
+   * used strictly by Main to detect same-profile account switches; stripped before
+   * projecting capabilities to the renderer.
+   */
+  accountFingerprint: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))),
+  ),
   models: Schema.Array(Schema.String),
   modelInfos: Schema.optionalKey(Schema.Array(RunnerModelInfo)),
   authCommand: Schema.NullOr(Schema.String),
@@ -102,6 +110,10 @@ export const StartRunCommand = Schema.TaggedStruct("StartRun", {
   target: RunTarget,
   providerSessionId: Schema.NullOr(StudioProviderSessionId),
   nativeSessionRef: Schema.NullOr(Schema.String),
+  sessionCredentialGeneration: Schema.optionalKey(Schema.NullOr(StudioNonNegativeInt)),
+  expectedAccountFingerprint: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))),
+  ),
   resumeGeneration: StudioNonNegativeInt,
 });
 
@@ -228,6 +240,9 @@ export const ProviderSessionBoundEvent = Schema.TaggedStruct("ProviderSessionBou
   providerInstanceId: StudioNonEmptyId,
   nativeSessionRef: Schema.String.check(Schema.isMinLength(1)),
   configDir: Schema.NullOr(Schema.String),
+  accountFingerprint: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))),
+  ),
   credentialGeneration: StudioNonNegativeInt,
 });
 
