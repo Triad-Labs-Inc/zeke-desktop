@@ -392,7 +392,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       start: point,
       handle,
       frame,
-      minSize: selected.length === 1 ? minElementSize(selected[0]!) : 1,
+      minSize: startBoxes.size === 1 ? minElementSize(selected[0]!) : 1,
       startBoxes,
     });
   };
@@ -564,17 +564,19 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   };
 
   /**
-   * While a drag runs, no key reaches the stage, the editor or the clipboard
-   * (undo, Tab, cut and paste included), so nothing changes what is being
-   * dragged. Escape puts everything back and saves nothing.
+   * While a drag runs, no key or clipboard event reaches the stage, the editor
+   * or the clipboard (undo, Tab, cut and paste included), so nothing changes
+   * what is being dragged. Escape puts everything back and saves nothing.
    */
-  const onKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
+  const holdDuringDrag = (
+    event: KeyboardEvent<HTMLDivElement> | ClipboardEvent<HTMLDivElement>,
+  ) => {
     if (gestureRef.current === null) {
       return;
     }
     event.preventDefault();
     event.stopPropagation();
-    if (event.key === "Escape") {
+    if ("key" in event && event.key === "Escape") {
       cancelGesture();
     }
   };
@@ -628,10 +630,6 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   };
 
   const onCut = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (gestureRef.current !== null) {
-      event.preventDefault();
-      return;
-    }
     if (canEdit) {
       onCopy(event);
       removeSelection();
@@ -639,10 +637,6 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   };
 
   const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (gestureRef.current !== null) {
-      event.preventDefault();
-      return;
-    }
     if (!canEdit) {
       return;
     }
@@ -677,7 +671,10 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       onPointerMove={onPointerMove}
       onPointerUp={(event) => endGesture(event, false)}
       onPointerCancel={(event) => endGesture(event, true)}
-      onKeyDownCapture={onKeyDownCapture}
+      onKeyDownCapture={holdDuringDrag}
+      onCopyCapture={holdDuringDrag}
+      onCutCapture={holdDuringDrag}
+      onPasteCapture={holdDuringDrag}
       onKeyDown={onKeyDown}
       onCopy={onCopy}
       onCut={onCut}

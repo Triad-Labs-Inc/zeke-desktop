@@ -7,6 +7,10 @@ import {
   studioSlidesSchemaVersion,
   studioSlideWidth,
 } from "@zeke/shared/studioSlides";
+import {
+  serializeSlideClipboard,
+  studioSlidesClipboardType,
+} from "@zeke/shared/studioSlidesClipboard";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
@@ -360,12 +364,18 @@ describe("editing objects on the slide", () => {
     fireEvent.keyDown(stage, { key: "Delete" });
     fireEvent.keyDown(stage, { key: "Tab" });
     fireEvent.keyDown(stage, { key: "z", metaKey: true });
-    const clipboardData = { setData: () => undefined, getData: () => "" };
+    // A real payload, so a paste that got through would add an object.
+    const payload = serializeSlideClipboard([text("p", "Pasted", 600, 500)]);
+    const clipboardData = {
+      setData: () => undefined,
+      getData: (type: string) => (type === studioSlidesClipboardType ? payload : ""),
+    };
     fireEvent.cut(stage, { clipboardData });
     fireEvent.paste(stage, { clipboardData });
     fireEvent.pointerUp(stage, { pointerId: 1, ...at(1, 171, 160) });
 
     expect(elementOf(session, "a")).toMatchObject({ x: 121, y: 110 });
+    expect(session.getSnapshot().deck.slides[0]!.elements).toHaveLength(2);
     expect(selectionStatus()?.textContent).toBe("Text box, Alpha selected");
   });
 
