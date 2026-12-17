@@ -147,33 +147,24 @@ export const grownBoxes = (
   selected: ReadonlyArray<StudioSlideElement>,
   dw: number,
   dh: number,
-): ReadonlyMap<string, SlideBox> =>
-  new Map(
+): ReadonlyMap<string, SlideBox> => {
+  const grow = (box: SlideBox, min: number): SlideBox => ({
+    ...box,
+    width: Math.max(min, box.width + dw),
+    height: Math.max(min, box.height + dh),
+  });
+  return new Map(
     unitsOf(selected).flatMap((unit) => {
       if (unit.length === 1) {
         const el = unit[0]!;
-        const box = elementBox(el);
-        const min = minElementSize(el);
-        return [
-          [
-            el.id,
-            {
-              ...box,
-              width: Math.max(min, box.width + dw),
-              height: Math.max(min, box.height + dh),
-            },
-          ] as const,
-        ];
+        return [[el.id, grow(elementBox(el), minElementSize(el))] as const];
       }
       const frame = unitFrame(unit);
-      const to = {
-        ...frame,
-        width: Math.max(1, frame.width + dw),
-        height: Math.max(1, frame.height + dh),
-      };
+      const to = grow(frame, 1);
       return unit.map((el) => [el.id, scaleBoxInto(elementBox(el), frame, to)] as const);
     }),
   );
+};
 
 /** Two or more objects that are not already one group can be grouped. */
 export const canGroup = (selected: ReadonlyArray<StudioSlideElement>): boolean =>

@@ -93,12 +93,12 @@ const click = (stage: HTMLElement, x: number, y: number, shiftKey = false) => {
 const status = (index = 0) =>
   screen.getAllByTestId("slides-stage")[index]!.querySelector('[role="status"]')?.textContent;
 
+const elementsOf = (session: StudioSlidesSession) => session.getSnapshot().deck.slides[0]!.elements;
+
 const box = (session: StudioSlidesSession, id: string) => {
-  const el = session.getSnapshot().deck.slides[0]!.elements.find((e) => e.id === id)!;
+  const el = elementsOf(session).find((e) => e.id === id)!;
   return { x: el.x, y: el.y, width: el.width, height: el.height, rotation: el.rotation ?? 0 };
 };
-
-const elementsOf = (session: StudioSlidesSession) => session.getSnapshot().deck.slides[0]!.elements;
 
 describe("groups", () => {
   it("groups, transforms the members together, ungroups, and undoes each step", () => {
@@ -110,9 +110,9 @@ describe("groups", () => {
     click(stage, 150, 150);
     click(stage, 350, 150, true);
     fireEvent.keyDown(stage, { key: "g", metaKey: true });
-    const groupId = session.getSnapshot().deck.slides[0]!.elements[0]!.groupId;
+    const groupId = elementsOf(session)[0]!.groupId;
     expect(groupId).toBeDefined();
-    expect(session.getSnapshot().deck.slides[0]!.elements[1]!.groupId).toBe(groupId);
+    expect(elementsOf(session)[1]!.groupId).toBe(groupId);
 
     // Clicking one member selects the whole group.
     click(stage, 1000, 650);
@@ -141,14 +141,12 @@ describe("groups", () => {
 
     // Ungroup: each object is its own again.
     fireEvent.keyDown(stage, { key: "g", metaKey: true, shiftKey: true });
-    expect(
-      session.getSnapshot().deck.slides[0]!.elements.every((el) => el.groupId === undefined),
-    ).toBe(true);
+    expect(elementsOf(session).every((el) => el.groupId === undefined)).toBe(true);
 
     // Undo each step back to the start.
     act(() => session.undo());
     expect(box(session, "a").rotation).toBe(90);
-    expect(session.getSnapshot().deck.slides[0]!.elements[0]!.groupId).toBe(groupId);
+    expect(elementsOf(session)[0]!.groupId).toBe(groupId);
     act(() => session.undo());
     expect(box(session, "a")).toMatchObject({ rotation: 0, width: 200 });
     act(() => session.undo());
@@ -156,7 +154,7 @@ describe("groups", () => {
     act(() => session.undo());
     expect(box(session, "a")).toMatchObject({ x: 100, y: 100 });
     act(() => session.undo());
-    expect(session.getSnapshot().deck.slides[0]!.elements[0]!.groupId).toBeUndefined();
+    expect(elementsOf(session)[0]!.groupId).toBeUndefined();
   });
 
   it("makes one group when the selection holds a group: no groups inside groups", () => {
@@ -171,7 +169,7 @@ describe("groups", () => {
     click(stage, 150, 150);
     click(stage, 750, 550, true);
     fireEvent.keyDown(stage, { key: "g", metaKey: true });
-    const ids = new Set(session.getSnapshot().deck.slides[0]!.elements.map((el) => el.groupId));
+    const ids = new Set(elementsOf(session).map((el) => el.groupId));
     expect(ids.size).toBe(1);
     expect([...ids][0]).toBeDefined();
   });
@@ -201,13 +199,13 @@ describe("groups", () => {
     expect(status(0)).toBe("Group of 2 objects selected");
     fireEvent.copy(stageA, { clipboardData });
     fireEvent.paste(stageB, { clipboardData });
-    const pasted = deckB.getSnapshot().deck.slides[0]!.elements;
+    const pasted = elementsOf(deckB);
     expect(pasted).toHaveLength(2);
     expect(pasted[0]!.groupId).toBeDefined();
     expect(pasted[0]!.groupId).toBe(pasted[1]!.groupId);
     expect(pasted[0]!.groupId).not.toBe("g1");
     act(() => deckB.undo());
-    expect(deckB.getSnapshot().deck.slides[0]!.elements).toHaveLength(0);
+    expect(elementsOf(deckB)).toHaveLength(0);
   });
 
   it("keeps the copies selected after ⌘D and ⌘V, so → moves the copies", () => {
@@ -253,8 +251,9 @@ describe("groups", () => {
     expect(elementsOf(deckB).map((el) => el.x)).toEqual(pasted.map((el) => el.x + 1));
   });
 
-  it("grows one turned object along its own sides, keeping its shape", () => {
-    for (const rotation of [90, 45]) {
+  it.each([90, 45])(
+    "grows one object turned %i° along its own sides, keeping its shape",
+    (rotation) => {
       const session = makeSession(
         deckWith([{ ...shape("a", 500, 300), width: 200, height: 50, rotation }]),
       );
@@ -265,9 +264,8 @@ describe("groups", () => {
       fireEvent.keyDown(stage, { key: "ArrowRight", altKey: true, shiftKey: true });
       fireEvent.keyDown(stage, { key: "ArrowUp", altKey: true });
       expect(box(session, "a")).toMatchObject({ width: 210, height: 49, rotation });
-      cleanup();
-    }
-  });
+    },
+  );
 
   it("aligns, turns and grows a group as one object, keeping its layout", () => {
     const session = makeSession(
