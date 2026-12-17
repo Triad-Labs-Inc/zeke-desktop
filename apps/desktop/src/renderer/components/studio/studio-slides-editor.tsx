@@ -345,7 +345,6 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               size="md"
               aria-label="Close"
               aria-busy={leaving}
-              disabled={leaving}
               onClick={() => leave(onClose)}
               className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
             >
