@@ -23,8 +23,8 @@ import {
   runsFormatState,
   sameSlideText,
   type SlideTextFormatState,
-  slideTextChangeCommands,
   slideTextDoc,
+  slideTextChangeCommands,
   slideTextParagraphs,
   slideTextPlainCopy,
   slideTextSchema,
@@ -34,6 +34,7 @@ import {
 } from "../../lib/slideText.ts";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
 import { type SlideTextShortcut, slideTextShortcut } from "./studio-slides-text-actions.ts";
+import { createSlideTextComposition } from "./studio-slides-text-composition.ts";
 
 /** What the toolbar does to the selected text while a box is edited. */
 export interface SlideTextControls {
@@ -331,16 +332,25 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
       };
     // Set by each paste or drop: only a copy from a slide text box keeps its formatting.
     let pasteIsOurs = false;
-    // While an input method composes, as for Chinese or Japanese, nothing
-    // reaches the deck and the editor never takes the deck's text: the
-    // composed text is sent as one step when the composition ends, as the
-    // change from the document before it began, kept here.
-    let beforeComposition: Node | null = null;
-    // Whether the composition sent a change: the deck's next render shows it.
-    let compositionSent = false;
-    // The line layout held while composing: a line break drawn into the text
-    // being composed ends or repeats the composition in Chromium.
-    let composingLayout: DecorationSet | null = null;
+    const composition = createSlideTextComposition({
+      layout: (doc) => layoutDecorations(doc, latest.current.element),
+      sendChange: (startDoc, composedDoc) => {
+        const commands = slideTextChangeCommands(
+          slideTextParagraphs(startDoc),
+          slideTextParagraphs(composedDoc),
+          target(),
+        );
+        send(commands, true);
+        return commands.length > 0;
+      },
+      showDeckText: () => {
+        if (
+          !sameSlideText(slideTextParagraphs(view.state.doc), latest.current.element.paragraphs)
+        ) {
+          takeDeckText(view, latest.current.element.paragraphs);
+        }
+      },
+    });
     const textKeymap = keymap({
       Enter: splitParagraph,
       Escape: () => {
@@ -367,8 +377,7 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
           ),
         ),
       }),
-      decorations: (state) =>
-        composingLayout ?? layoutDecorations(state.doc, latest.current.element),
+      decorations: composition.decorations,
       handleKeyDown: (_view, event) => {
         const shortcut = slideTextShortcut(event);
         if (shortcut === null) {
@@ -388,12 +397,11 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
           return false;
         },
         compositionstart: () => {
-          compositionSent = false;
+          composition.start();
           return false;
         },
-        // Runs before ProseMirror reads the composition's last change; finish after it.
-        compositionend: () => {
-          setTimeout(finishComposition, 0);
+        compositionend: (endedView) => {
+          composition.end(endedView);
           return false;
         },
       },
@@ -404,27 +412,15 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
       // A line break inside pasted HTML ends a paragraph, as typing Enter would.
       transformPastedHTML: (html) => html.replaceAll(/<br\b[^>]*>/gi, "</p><p>"),
       dispatchTransaction: (tr) => {
-        const before = view.state;
-        const next = before.apply(tr);
-        composingLayout = view.composing
-          ? (composingLayout ?? layoutDecorations(before.doc, latest.current.element)).map(
-              tr.mapping,
-              next.doc,
-            )
-          : null;
+        const next = view.state.apply(tr);
+        composition.beforeUpdate(view, tr, next);
         // The view shows the change first, so a deck update it causes finds them equal.
         view.updateState(next);
-        if (tr.docChanged && tr.getMeta(fromDeck) !== true) {
-          if (view.composing) {
-            beforeComposition ??= before.doc;
-          } else if (beforeComposition !== null) {
-            sendComposition();
-          } else {
-            const { commands, typing } = slideTextTransactionCommands(tr, target());
-            // A paste, cut or drop is its own undo step, as formatting is.
-            const pasted = ["paste", "drop", "cut"].includes(String(tr.getMeta("uiEvent")));
-            send(commands, typing && !pasted);
-          }
+        if (tr.docChanged && tr.getMeta(fromDeck) !== true && !composition.takesChange(view, tr)) {
+          const { commands, typing } = slideTextTransactionCommands(tr, target());
+          // A paste, cut or drop is its own undo step, as formatting is.
+          const pasted = ["paste", "drop", "cut"].includes(String(tr.getMeta("uiEvent")));
+          send(commands, typing && !pasted);
         }
         latest.current.onFormatChange(selectionFormat(view.state));
       },
@@ -448,42 +444,6 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
       }
     };
 
-    /** Sends what a finished composition changed, as typing. */
-    const sendComposition = () => {
-      const startDoc = beforeComposition;
-      beforeComposition = null;
-      if (startDoc !== null) {
-        const commands = slideTextChangeCommands(
-          slideTextParagraphs(startDoc),
-          slideTextParagraphs(view.state.doc),
-          target(),
-        );
-        compositionSent = commands.length > 0;
-        send(commands, true);
-      }
-    };
-
-    /**
-     * After a composition: sends its text if ProseMirror's last read had none
-     * to add, lays the lines out again, and takes a deck version that came
-     * while it ran.
-     */
-    const finishComposition = () => {
-      if (view.isDestroyed || view.composing) {
-        return;
-      }
-      sendComposition();
-      if (composingLayout !== null) {
-        composingLayout = null;
-        view.setProps({});
-      }
-      if (
-        !compositionSent &&
-        !sameSlideText(slideTextParagraphs(view.state.doc), latest.current.element.paragraphs)
-      ) {
-        takeDeckText(view, latest.current.element.paragraphs);
-      }
-    };
     viewRef.current = view;
 
     if (first.start.kind === "point") {
@@ -510,6 +470,8 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
     return () => {
       first.onControls(null);
       viewRef.current = null;
+      // Editing can end before a composition's text was sent: a press elsewhere, a slide switch.
+      composition.flush(view);
       view.destroy();
     };
   }, []);

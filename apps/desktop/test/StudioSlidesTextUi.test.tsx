@@ -459,6 +459,7 @@ describe("inline text editing on a slide", () => {
     composing.data = `Hello${composed}`;
     document.getSelection()!.collapse(composing, composing.data.length);
     fireEvent.compositionEnd(editor, { data: composed.trim() });
+    // Once for ProseMirror to read the last change, once for the composition's end, which waits on it.
     await settle();
     await settle();
     expect(paragraphsNow()).toEqual(plain(`Hello${composed}`, "World"));
@@ -499,10 +500,35 @@ describe("inline text editing on a slide", () => {
 
     composing.data = "Draft 画";
     fireEvent.compositionEnd(editor, { data: "画" });
+    // Once for ProseMirror to read the last change, once for the composition's end, which waits on it.
     await settle();
     await settle();
     expect(paragraphsNow()).toEqual(plain("Draft 画, v2"));
     expect(textEditor().textContent).toBe("Draft 画, v2");
+  });
+
+  it("sends a composition's text when editing ends before the composition is sent", async () => {
+    const { session, applied, paragraphsNow } = renderBox(plain("Draft"));
+    vi.spyOn(stage(), "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, studioSlideWidth, studioSlideHeight),
+    );
+    stage().setPointerCapture = () => undefined;
+    const editor = startEditing();
+    const before = applied.length;
+    fireEvent.compositionStart(editor, { data: "" });
+    const composing = textIn(0);
+    composing.data = "Draft 画";
+    document.getSelection()!.collapse(composing, composing.data.length);
+    await settle();
+    // A press on the slide right after the composition ends, before its text is sent.
+    fireEvent.compositionEnd(editor, { data: "画" });
+    fireEvent.pointerDown(stage(), { button: 0, clientX: 900, clientY: 600, pointerId: 1 });
+    expect(screen.queryByRole("textbox", { name: "Text box" })).toBeNull();
+    await settle();
+    expect(paragraphsNow()).toEqual(plain("Draft 画"));
+    expect(applied).toHaveLength(before + 1);
+    act(() => session.undo());
+    expect(paragraphsNow()).toEqual(plain("Draft"));
   });
 
   it("formats a range, with undo and redo, and the toolbar shows it", async () => {
