@@ -537,22 +537,28 @@ export const rebasedChangeCommands = (
   const editedStarts = paragraphStartTokens(editedTokens);
   const removed = ours.to - ours.from;
   const added = ours.inserted.length;
+  /** Where token `editedAt` of the edited text is in the rebased text. */
+  const rebasedTokenOf = (editedAt: number): number => {
+    // Before our change: it moves with the deck's text.
+    if (editedAt <= ours.from) {
+      return mapThroughHunks(hunks, editedAt);
+    }
+    // Inside our insert: it keeps its place in the inserted text.
+    if (editedAt < ours.from + added) {
+      return from + (editedAt - ours.from);
+    }
+    // After our change: it moves with the deck's text, then by what our change removed and added.
+    const deckAt = mapThroughHunks(hunks, editedAt - added + removed);
+    return deckAt >= to ? deckAt - (to - from) + added : deckAt;
+  };
   const bullets = edited.flatMap((paragraph, index) => {
     const bullet = paragraph.bullet === true;
     if (index >= own.length || (own[index]!.bullet === true) === bullet) {
       return [];
     }
-    const editedAt = editedStarts[index]!;
-    let rebasedAt: number;
-    if (editedAt <= ours.from) {
-      rebasedAt = mapThroughHunks(hunks, editedAt);
-    } else if (editedAt < ours.from + added) {
-      rebasedAt = from + (editedAt - ours.from);
-    } else {
-      const deckAt = mapThroughHunks(hunks, editedAt - added + removed);
-      rebasedAt = deckAt >= to ? deckAt - (to - from) + added : deckAt;
-    }
-    return [{ index: paragraphOfToken(rebasedTokens, rebasedAt), bullet }];
+    return [
+      { index: paragraphOfToken(rebasedTokens, rebasedTokenOf(editedStarts[index]!)), bullet },
+    ];
   });
   return [...commands, ...bulletCommands(paragraphs, bullets, target)];
 };
