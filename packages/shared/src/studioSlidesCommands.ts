@@ -181,60 +181,44 @@ const clampGeometry = <E extends StudioSlideElement>(element: E): E => {
 const findSlide = (deck: StudioSlidesDeck, slideId: string): StudioSlide | undefined =>
   deck.slides.find((slide) => slide.id === slideId);
 
-const addInlineChartIds = (ids: Set<string>, elements: ReadonlyArray<StudioSlideElement>) => {
+const inlineChartIds = (elements: ReadonlyArray<StudioSlideElement>): Set<string> => {
+  const ids = new Set<string>();
   for (const el of elements) {
     if (el.kind === "chart" && el.chart !== undefined) {
       ids.add(el.chart.id);
     }
   }
+  return ids;
 };
 
-/** The slide and object ids in a deck, and its inline chart ids; each must be unique. */
-const deckIds = (
+/**
+ * Whether any of `chartIds` is already an inline chart id on a slide other
+ * than the one at `skipIndex`. Inline chart ids must be unique in a deck.
+ */
+const chartIdTaken = (
   deck: StudioSlidesDeck,
-): { readonly ids: Set<string>; readonly chartIds: Set<string> } => {
+  skipIndex: number | null,
+  chartIds: ReadonlySet<string>,
+): boolean =>
+  chartIds.size > 0 &&
+  deck.slides.some(
+    (slide, i) =>
+      i !== skipIndex &&
+      slide.elements.some(
+        (el) => el.kind === "chart" && el.chart !== undefined && chartIds.has(el.chart.id),
+      ),
+  );
+
+/** The slide and object ids in a deck; each must be unique. */
+const deckIds = (deck: StudioSlidesDeck): Set<string> => {
   const ids = new Set<string>();
-  const chartIds = new Set<string>();
   for (const slide of deck.slides) {
     ids.add(slide.id);
     for (const el of slide.elements) {
       ids.add(el.id);
     }
-    addInlineChartIds(chartIds, slide.elements);
   }
-  return { ids, chartIds };
-};
-
-const reusesChartId = (
-  taken: ReadonlySet<string>,
-  elements: ReadonlyArray<StudioSlideElement>,
-): boolean => {
-  const own = new Set<string>();
-  addInlineChartIds(own, elements);
-  return [...own].some((id) => taken.has(id));
-};
-
-/** Whether `updated` brings a chart id that another slide of the deck already uses. */
-const takesAnotherSlidesChartId = (
-  deck: StudioSlidesDeck,
-  index: number,
-  updated: StudioSlide,
-): boolean => {
-  const before = new Set<string>();
-  addInlineChartIds(before, deck.slides[index]!.elements);
-  const after = new Set<string>();
-  addInlineChartIds(after, updated.elements);
-  const added = [...after].filter((id) => !before.has(id));
-  if (added.length === 0) {
-    return false;
-  }
-  const taken = new Set<string>();
-  for (const [i, slide] of deck.slides.entries()) {
-    if (i !== index) {
-      addInlineChartIds(taken, slide.elements);
-    }
-  }
-  return added.some((id) => taken.has(id));
+  return ids;
 };
 
 /** Replaces one slide after checking it, keeping every other slide by reference. */
@@ -247,15 +231,18 @@ const withSlide = (
   if (index < 0) {
     return refuse("That slide no longer exists.");
   }
-  const updated = update(deck.slides[index]!);
+  const current = deck.slides[index]!;
+  const updated = update(current);
   if (typeof updated === "string") {
     return refuse(updated);
   }
-  if (updated === deck.slides[index]) {
+  if (updated === current) {
     return { ok: true, deck };
   }
-  // Checked only when the slide's chart ids change, so typing stays cheap.
-  if (takesAnotherSlidesChartId(deck, index, updated)) {
+  // Only chart ids new to this slide can clash with another slide's.
+  const before = inlineChartIds(current.elements);
+  const added = new Set([...inlineChartIds(updated.elements)].filter((id) => !before.has(id)));
+  if (chartIdTaken(deck, index, added)) {
     return refuse("That chart id is already used in this deck.");
   }
   const checked = validateSlideAlone(updated);
@@ -561,10 +548,10 @@ const addSlide = (
     return refuse(`A deck holds at most ${studioMaxSlides} slides.`);
   }
   const taken = deckIds(deck);
-  if (taken.ids.has(slide.id) || slide.elements.some((el) => taken.ids.has(el.id))) {
+  if (taken.has(slide.id) || slide.elements.some((el) => taken.has(el.id))) {
     return refuse("That slide reuses an id already in the deck.");
   }
-  if (reusesChartId(taken.chartIds, slide.elements)) {
+  if (chartIdTaken(deck, null, inlineChartIds(slide.elements))) {
     return refuse("That chart id is already used in this deck.");
   }
   const checked = validateSlideAlone(slide);
@@ -657,7 +644,7 @@ export const applyStudioSlidesCommand = (
         if (slide.elements.length >= studioMaxElementsPerSlide) {
           return `A slide holds at most ${studioMaxElementsPerSlide} objects.`;
         }
-        if (deckIds(deck).ids.has(command.element.id)) {
+        if (deckIds(deck).has(command.element.id)) {
           return "That object id is already in use.";
         }
         const element = clampGeometry(command.element);

@@ -332,6 +332,44 @@ describe("Studio slides session", () => {
     }),
   );
 
+  it.effect("ignores a reapply from a conflict that has already cleared", () =>
+    Effect.gen(function* () {
+      const deck = makeRichDeck();
+      let requests = 0;
+      const session = createStudioSlidesSession({
+        deck,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: async () => ({
+          ok: false,
+          conflict: true,
+          message: "Moved.",
+          latestVersionNumber: 2,
+        }),
+        requestLatest: () => {
+          requests += 1;
+        },
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]);
+      yield* Effect.promise(settle);
+      const stale = session.getSnapshot().problem;
+      assert.strictEqual(stale?.kind, "conflict");
+      const reapply = stale?.kind === "conflict" ? stale.reapply : null;
+      assert.isNotNull(reapply);
+      session.receiveVersion({ deck, versionId: "agent-v2", versionNumber: 2 });
+      if (stale?.kind === "conflict") {
+        stale.reload();
+      }
+      assert.isNull(session.getSnapshot().problem);
+      const requestsBefore = requests;
+      // A late click on the old banner does nothing, so a later agent version is not reapplied onto.
+      reapply?.();
+      assert.strictEqual(requests, requestsBefore);
+    }),
+  );
+
   it("keeps editor components on the slides session alone, never Studio IPC", () => {
     const editorFiles = [
       "components/studio/studio-slides-editor.tsx",

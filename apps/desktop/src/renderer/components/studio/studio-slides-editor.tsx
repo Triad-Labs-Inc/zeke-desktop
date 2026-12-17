@@ -164,6 +164,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       return undefined;
     }
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      // Unlike other previews, the editor has its own text fields, where Escape is for the text.
       if (escapeClosesPreview(event) && !isEditableTarget(event.target)) {
         leave(onClose);
       }
