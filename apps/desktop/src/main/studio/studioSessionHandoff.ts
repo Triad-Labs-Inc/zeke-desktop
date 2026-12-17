@@ -1,5 +1,6 @@
 import {
   capPermissionMode,
+  isTerminalRunStatus,
   type RunTarget,
   type StudioActivityItem,
   type StudioHandoffPreview,
@@ -129,7 +130,6 @@ export const loadActivitiesByRun = (
 ): Effect.Effect<Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>> =>
   loadActivitiesByRunChecked(store, scope, runs).pipe(Effect.map((res) => res.activitiesByRun));
 
-const maxHandoffLibraryFilesInspect = 12;
 const maxHandoffDocumentsList = 8;
 
 const isNativeStudioDocumentFile = (file: StudioLibraryFile): boolean => {
@@ -140,12 +140,14 @@ const isNativeStudioDocumentFile = (file: StudioLibraryFile): boolean => {
 const loadHandoffDocumentsAndArtifacts = (
   store: Pick<
     Partial<StudioStoreService>,
-    "getLibraryFile" | "listLibraryFiles" | "listLibraryFileVersions"
+    "getLibraryFile" | "listActiveLibraryFilesTouchedByRuns" | "listLibraryFiles"
   >,
   scope: StudioScope,
   chatId: string,
   runs: ReadonlyArray<StudioRun>,
   messages: ReadonlyArray<StudioMessage>,
+  activitiesByRun: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>,
+  currentRunId: string | null = null,
 ): Effect.Effect<{
   readonly artifactsByRun: Readonly<Record<string, ReadonlyArray<StudioHandoffArtifactRef>>>;
   readonly studioDocuments: ReadonlyArray<StudioHandoffDocumentRef>;
@@ -154,40 +156,148 @@ const loadHandoffDocumentsAndArtifacts = (
     if (store.listLibraryFiles === undefined) {
       return { artifactsByRun: {}, studioDocuments: [] };
     }
-    const runIdSet = new Set(runs.map((run) => run.runId));
-    const [chatFilesRaw, scopeFilesRaw] = yield* Effect.all([
+    const currentRunIdx =
+      currentRunId !== null ? runs.findIndex((run) => run.runId === currentRunId) : -1;
+    const priorRuns =
+      currentRunIdx >= 0
+        ? runs.slice(0, currentRunIdx)
+        : currentRunId !== null
+          ? runs.filter((run) => run.runId !== currentRunId)
+          : runs;
+    const terminalPriorRuns = priorRuns.filter((run) => isTerminalRunStatus(run.status));
+    const terminalPriorRunIds = new Set(terminalPriorRuns.map((run) => run.runId));
+
+    const cutoffIndex =
+      currentRunId !== null ? messages.findIndex((msg) => msg.runId === currentRunId) : -1;
+    const candidateMessages = cutoffIndex >= 0 ? messages.slice(0, cutoffIndex) : messages;
+
+    const runsWithAssistantOutput = new Set<string>();
+    for (const msg of candidateMessages) {
+      if (msg.role === "assistant" && msg.runId !== null && msg.content.trim().length > 0) {
+        runsWithAssistantOutput.add(msg.runId);
+      }
+    }
+
+    const [chatFilesRaw, runTouchedEntries] = yield* Effect.all([
       store
         .listLibraryFiles(scope, { sourceChatId: chatId, includeDeleted: false, limit: 16 })
         .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioLibraryFile>)),
-      runIdSet.size > 0
+      terminalPriorRunIds.size > 0 && store.listActiveLibraryFilesTouchedByRuns !== undefined
         ? store
-            .listLibraryFiles(scope, { includeDeleted: false, limit: 24 })
-            .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioLibraryFile>))
-        : Effect.succeed([] as ReadonlyArray<StudioLibraryFile>),
+            .listActiveLibraryFilesTouchedByRuns(scope, Array.from(terminalPriorRunIds), 64)
+            .pipe(
+              Effect.orElseSucceed(
+                () =>
+                  [] as ReadonlyArray<{
+                    readonly runId: string;
+                    readonly file: StudioLibraryFile;
+                  }>,
+              ),
+            )
+        : Effect.succeed(
+            [] as ReadonlyArray<{ readonly runId: string; readonly file: StudioLibraryFile }>,
+          ),
     ]);
 
-    const chatOwnedIds = new Set<string>();
-    const conversationFilesById = new Map<string, StudioLibraryFile>();
-    const otherScopeCandidates: Array<StudioLibraryFile> = [];
-    for (const file of chatFilesRaw) {
-      if (file.deletedAt === null && !conversationFilesById.has(file.fileId)) {
-        chatOwnedIds.add(file.fileId);
-        conversationFilesById.set(file.fileId, file);
+    const runsWithArtifacts = new Set<string>();
+    for (const entry of runTouchedEntries) {
+      if (entry.file.deletedAt === null && terminalPriorRunIds.has(entry.runId)) {
+        runsWithArtifacts.add(entry.runId);
       }
     }
 
-    // Include files explicitly attached in this conversation's messages.
-    const attachedIds = new Set<string>();
-    for (const msg of messages) {
+    // Match `buildStudioHandoffPackage`'s exact run-eligibility rules so cancelled/failed
+    // turns without assistant output or recorded work never leak their attachments.
+    const eligibleRunIds = new Set<string>();
+    for (const run of terminalPriorRuns) {
+      const hasWork =
+        (activitiesByRun[run.runId]?.length ?? 0) > 0 ||
+        runsWithArtifacts.has(run.runId) ||
+        (run.plan !== null && run.plan.steps.length > 0);
+      if (run.status === "completed" || runsWithAssistantOutput.has(run.runId) || hasWork) {
+        eligibleRunIds.add(run.runId);
+      }
+    }
+
+    const eligibleMessages = candidateMessages.filter(
+      (msg) => msg.runId === null || eligibleRunIds.has(msg.runId),
+    );
+    const eligibleMessageSet = new Set(eligibleMessages);
+    const eligibleAttachedIds = new Set<string>();
+    for (const msg of eligibleMessages) {
       for (const att of msg.attachments) {
         if (typeof att.fileId === "string" && att.fileId.length > 0) {
-          attachedIds.add(att.fileId);
+          eligibleAttachedIds.add(att.fileId);
         }
       }
     }
-    if (attachedIds.size > 0 && store.getLibraryFile !== undefined) {
-      for (const fileId of attachedIds) {
-        if (conversationFilesById.has(fileId)) {
+    const excludedIneligibleAttachmentIds = new Set<string>();
+    for (const msg of messages) {
+      if (eligibleMessageSet.has(msg)) {
+        continue;
+      }
+      for (const att of msg.attachments) {
+        if (
+          typeof att.fileId === "string" &&
+          att.fileId.length > 0 &&
+          !eligibleAttachedIds.has(att.fileId)
+        ) {
+          excludedIneligibleAttachmentIds.add(att.fileId);
+        }
+      }
+    }
+
+    const artifactsByRun: Record<string, Array<StudioHandoffArtifactRef>> = {};
+    const runTouchedFilesById = new Map<string, StudioLibraryFile>();
+    const seenArtifactKeys = new Set<string>();
+    for (const entry of runTouchedEntries) {
+      if (entry.file.deletedAt !== null || !eligibleRunIds.has(entry.runId)) {
+        continue;
+      }
+      const dedupeKey = `${entry.runId}:${entry.file.fileId}`;
+      if (!seenArtifactKeys.has(dedupeKey)) {
+        seenArtifactKeys.add(dedupeKey);
+        const list = artifactsByRun[entry.runId] ?? [];
+        list.push({
+          label: entry.file.relativePath || entry.file.displayName,
+          fileId: entry.file.fileId,
+        });
+        artifactsByRun[entry.runId] = list;
+      }
+      if (!runTouchedFilesById.has(entry.file.fileId)) {
+        runTouchedFilesById.set(entry.file.fileId, entry.file);
+      }
+    }
+
+    const chatOwnedIds = new Set<string>();
+    const conversationFilesById = new Map<string, StudioLibraryFile>();
+    for (const file of chatFilesRaw) {
+      if (file.deletedAt !== null || conversationFilesById.has(file.fileId)) {
+        continue;
+      }
+      // Unsent composer attachments and attachments from cancelled/future turns must never
+      // enter `[Studio documents: ...]` unless sent in an eligible message or touched by a run.
+      if (
+        file.origin === "attachment" &&
+        !eligibleAttachedIds.has(file.fileId) &&
+        !runTouchedFilesById.has(file.fileId)
+      ) {
+        continue;
+      }
+      if (
+        excludedIneligibleAttachmentIds.has(file.fileId) &&
+        !runTouchedFilesById.has(file.fileId)
+      ) {
+        continue;
+      }
+      chatOwnedIds.add(file.fileId);
+      conversationFilesById.set(file.fileId, file);
+    }
+
+    // Include files explicitly attached in eligible prior messages of this conversation.
+    if (eligibleAttachedIds.size > 0 && store.getLibraryFile !== undefined) {
+      for (const fileId of eligibleAttachedIds) {
+        if (conversationFilesById.has(fileId) || runTouchedFilesById.has(fileId)) {
           continue;
         }
         const attached = yield* store
@@ -199,66 +309,42 @@ const loadHandoffDocumentsAndArtifacts = (
       }
     }
 
-    for (const file of scopeFilesRaw) {
-      if (file.deletedAt === null && !conversationFilesById.has(file.fileId)) {
-        otherScopeCandidates.push(file);
+    const allConversationDocs: Array<StudioLibraryFile> = [];
+    const seenDocIds = new Set<string>();
+    for (const file of [...runTouchedFilesById.values(), ...conversationFilesById.values()]) {
+      if (!seenDocIds.has(file.fileId)) {
+        seenDocIds.add(file.fileId);
+        allConversationDocs.push(file);
       }
     }
-
-    // Inspect versions on conversation-owned files plus recent scope files so
-    // standalone/cross-chat files edited by a run in THIS chat appear in artifacts
-    // and `[Studio documents: ...]`, without ever leaking untouched files from other chats.
-    const artifactsByRun: Record<string, Array<StudioHandoffArtifactRef>> = {};
-    const runTouchedOtherFiles: Array<StudioLibraryFile> = [];
-    if (store.listLibraryFileVersions !== undefined && runIdSet.size > 0) {
-      const filesToInspect = [...conversationFilesById.values(), ...otherScopeCandidates].slice(
-        0,
-        maxHandoffLibraryFilesInspect,
-      );
-      for (const file of filesToInspect) {
-        const versions = yield* store
-          .listLibraryFileVersions(scope, file.fileId)
-          .pipe(Effect.orElseSucceed(() => [] as const));
-        const seenRunsForFile = new Set<string>();
-        for (const version of versions) {
-          if (
-            version.runId !== null &&
-            runIdSet.has(version.runId) &&
-            !seenRunsForFile.has(version.runId)
-          ) {
-            seenRunsForFile.add(version.runId);
-            const list = artifactsByRun[version.runId] ?? [];
-            list.push({
-              label: file.relativePath || file.displayName,
-              fileId: file.fileId,
-            });
-            artifactsByRun[version.runId] = list;
-          }
-        }
-        if (seenRunsForFile.size > 0 && !conversationFilesById.has(file.fileId)) {
-          runTouchedOtherFiles.push(file);
-        }
-      }
-    }
-
-    const conversationDocs = [...conversationFilesById.values(), ...runTouchedOtherFiles];
-    if (conversationDocs.length === 0) {
+    if (allConversationDocs.length === 0) {
       return { artifactsByRun, studioDocuments: [] };
     }
-    const chatNativeDocs = conversationDocs.filter(
-      (file) => chatOwnedIds.has(file.fileId) && isNativeStudioDocumentFile(file),
+
+    // Prioritize documents touched by eligible runs first (including standalone docs edited
+    // in this chat even when the chat owns 12+ other files), then chat-owned/attached native docs.
+    const runTouchedNativeDocs = allConversationDocs.filter(
+      (file) => runTouchedFilesById.has(file.fileId) && isNativeStudioDocumentFile(file),
     );
-    const otherConversationNativeDocs = conversationDocs.filter(
-      (file) => !chatOwnedIds.has(file.fileId) && isNativeStudioDocumentFile(file),
+    const otherChatNativeDocs = allConversationDocs.filter(
+      (file) =>
+        !runTouchedFilesById.has(file.fileId) &&
+        chatOwnedIds.has(file.fileId) &&
+        isNativeStudioDocumentFile(file),
     );
-    const otherConversationFiles = conversationDocs.filter(
-      (file) => !isNativeStudioDocumentFile(file),
+    const attachedNativeDocs = allConversationDocs.filter(
+      (file) =>
+        !runTouchedFilesById.has(file.fileId) &&
+        !chatOwnedIds.has(file.fileId) &&
+        isNativeStudioDocumentFile(file),
     );
+    const nonNativeDocs = allConversationDocs.filter((file) => !isNativeStudioDocumentFile(file));
 
     const studioDocuments: ReadonlyArray<StudioHandoffDocumentRef> = [
-      ...chatNativeDocs,
-      ...otherConversationNativeDocs,
-      ...otherConversationFiles,
+      ...runTouchedNativeDocs,
+      ...otherChatNativeDocs,
+      ...attachedNativeDocs,
+      ...nonNativeDocs,
     ]
       .slice(0, maxHandoffDocumentsList)
       .map((file) => ({
@@ -364,7 +450,12 @@ export const previewChatHandoff = (deps: {
     StudioStoreService,
     "getChat" | "listRuns" | "listMessages" | "listProviderSessionsForChat" | "listRunEvents"
   > &
-    Partial<Pick<StudioStoreService, "listLibraryFiles" | "listLibraryFileVersions">>;
+    Partial<
+      Pick<
+        StudioStoreService,
+        "getLibraryFile" | "listActiveLibraryFilesTouchedByRuns" | "listLibraryFiles"
+      >
+    >;
   readonly scope: StudioScope;
   readonly request: StudioHandoffPreviewRequest;
   readonly policy: ProviderSessionPolicy;
@@ -430,6 +521,7 @@ export const previewChatHandoff = (deps: {
       deps.request.chatId,
       runs,
       messages,
+      activitiesByRun,
     );
 
     // Preview the MAXIMUM possible transfer (`reusableProviderSessionId: null`) so
@@ -664,8 +756,10 @@ export const resolveSessionAndPrompts = (deps: {
       deps.store,
       deps.scope,
       deps.chatId,
-      priorRuns,
+      runs,
       messagesResult.list,
+      activitiesResult.activitiesByRun,
+      deps.runId,
     );
     if (!messagesResult.ok || !activitiesResult.ok) {
       historyReadFailed = true;

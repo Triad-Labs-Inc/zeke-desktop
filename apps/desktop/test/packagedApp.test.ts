@@ -11,6 +11,8 @@ import packageJson from "../package.json" with { type: "json" };
 import {
   forbiddenArchiveFileReason,
   forbiddenResourceFileReason,
+  ironcalcWasmArchivePath,
+  requiredArchiveFiles,
 } from "../scripts/packaged-app-rules.ts";
 import { installedAppName } from "../src/main/appIdentity.ts";
 import { installedAppMenu } from "../src/main/appMenu.ts";
@@ -171,14 +173,34 @@ describe("The packager settings", () => {
       /^\d+\.\d+\.\d+$/,
     );
 
-    expect(forbiddenArchiveFileReason("package.json")).toBeUndefined();
-    expect(forbiddenArchiveFileReason("out/main/runner.js")).toBeUndefined();
+    expect(requiredArchiveFiles).toEqual([
+      "package.json",
+      "out/main/index.js",
+      "out/main/runner.js",
+      "out/main/studioIndexWorker.js",
+      "out/main/studioSheetsWorker.js",
+      ironcalcWasmArchivePath,
+      "out/preload/index.cjs",
+      "out/renderer/index.html",
+    ]);
+    for (const required of requiredArchiveFiles) {
+      expect(forbiddenArchiveFileReason(required)).toBeUndefined();
+    }
+    expect(forbiddenArchiveFileReason("vendor/ironcalc_wasm_bg.wasm")).toBeDefined();
+    expect(forbiddenArchiveFileReason("out/main/unexpected.wasm")).toBeDefined();
+    expect(forbiddenArchiveFileReason("out/main/native.node")).toBeDefined();
+    expect(forbiddenArchiveFileReason("out/main/libfoo.dylib")).toBeDefined();
+    expect(forbiddenArchiveFileReason("out/main/agy")).toBeDefined();
+    expect(forbiddenArchiveFileReason("out/main/codex")).toBeDefined();
     expect(
       forbiddenArchiveFileReason("node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude"),
     ).toBeDefined();
     expect(forbiddenArchiveFileReason("out/main/cli.js")).toBeDefined();
     expect(forbiddenArchiveFileReason("out/main/claude")).toBeDefined();
     expect(forbiddenArchiveFileReason("out/main/vendor/ripgrep/rg")).toBeDefined();
+    expect(forbiddenArchiveFileReason("out/main/index.js.MAP")).toBeDefined();
+    expect(forbiddenArchiveFileReason("out/main/helper.TS")).toBeDefined();
+    expect(forbiddenArchiveFileReason("out/main/.ENV.local")).toBeDefined();
 
     expect(forbiddenResourceFileReason("app.asar")).toBeUndefined();
     expect(forbiddenResourceFileReason("icon.icns")).toBeUndefined();
@@ -188,6 +210,14 @@ describe("The packager settings", () => {
         "app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
       ),
     ).toBeDefined();
+    expect(
+      forbiddenResourceFileReason("app.asar.unpacked/out/main/ironcalc_wasm_bg.wasm"),
+    ).toBeDefined();
+    expect(forbiddenResourceFileReason("App.asar.unpacked/native.node")).toBeDefined();
+    expect(forbiddenResourceFileReason("vendor/extra.WASM")).toBeDefined();
+    expect(forbiddenResourceFileReason("libfoo.dylib")).toBeDefined();
+    expect(forbiddenResourceFileReason("en.lproj/unexpected.wasm")).toBeDefined();
+    expect(forbiddenResourceFileReason("en.lproj/claude")).toBeDefined();
     expect(forbiddenResourceFileReason("bin/claude")).toBeDefined();
     expect(forbiddenResourceFileReason("vendor/ripgrep/rg")).toBeDefined();
   });

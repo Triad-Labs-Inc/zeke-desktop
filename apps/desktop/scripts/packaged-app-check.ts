@@ -53,7 +53,12 @@ import { packagerConfigFor } from "../electron-builder.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { installedServerAddress } from "../src/main/accounts/serverAddress.ts";
 import { installedAppName } from "../src/main/appIdentity.ts";
-import { forbiddenArchiveFileReason, forbiddenResourceFileReason } from "./packaged-app-rules.ts";
+import {
+  forbiddenArchiveFileReason,
+  forbiddenResourceFileReason,
+  ironcalcWasmArchivePath,
+  requiredArchiveFiles,
+} from "./packaged-app-rules.ts";
 
 /**
  * The settings every build shares. Signing is the only part that depends
@@ -66,14 +71,8 @@ const entitlementsFile = path.join(import.meta.dirname, "..", "build", "entitlem
 /** The icon `scripts/make-icon.ts` generated, which the bundle must hold. */
 const iconFile = path.join(import.meta.dirname, "..", "build", "icon.icns");
 
-/** The files the app cannot start without. */
-const requiredFiles = [
-  "package.json",
-  "out/main/index.js",
-  "out/main/runner.js",
-  "out/preload/index.cjs",
-  "out/renderer/index.html",
-];
+/** WebAssembly binary magic header (`\0asm`). */
+const wasmMagicHeader = Buffer.from([0x00, 0x61, 0x73, 0x6d]);
 
 /** The archive's key in `ElectronAsarIntegrity`. */
 const asarKey = "Resources/app.asar";
@@ -233,12 +232,30 @@ const checkApp = async (appPath: string, signed: boolean): Promise<boolean> => {
   );
 
   // `listPackage` lists folders too, each path from the root: `/out/main`.
-  const files = listPackage(asarPath, { isPack: false })
+  const archiveFileEntries = listPackage(asarPath, { isPack: false })
     .map((entry) => entry.slice(1))
-    .filter((entry) => !("files" in statFile(asarPath, entry)));
-  for (const file of requiredFiles) {
+    .flatMap((entry) => {
+      const stat = statFile(asarPath, entry);
+      return "files" in stat ? [] : [{ entry, stat }];
+    });
+  const files = archiveFileEntries.map(({ entry }) => entry);
+  const unpackedEntries = archiveFileEntries
+    .filter(({ stat }) => "unpacked" in stat && stat.unpacked)
+    .map(({ entry }) => entry);
+  check(
+    unpackedEntries.length === 0,
+    `app.asar keeps every entry inside ASAR integrity validation${unpackedEntries.length === 0 ? "" : `: unpacked ${unpackedEntries.join(", ")}`}`,
+  );
+  for (const file of requiredArchiveFiles) {
     check(files.includes(file), `app.asar holds ${file}`);
   }
+  const wasmBytes = files.includes(ironcalcWasmArchivePath)
+    ? extractFile(asarPath, ironcalcWasmArchivePath)
+    : Buffer.alloc(0);
+  check(
+    wasmBytes.length >= 4 && wasmBytes.subarray(0, 4).equals(wasmMagicHeader),
+    `${ironcalcWasmArchivePath} starts with valid WebAssembly magic bytes (${wasmBytes.length} bytes)`,
+  );
   const forbidden = files.flatMap((file) => {
     const reason = forbiddenArchiveFileReason(file);
     return reason === undefined ? [] : [`${file} ${reason}`];
