@@ -720,6 +720,20 @@ describe("inline text editing on a slide", () => {
     expectEditorMatchesCanvas();
   });
 
+  it("keeps a bullet turned on in an empty box, while editing it or with the box selected", async () => {
+    const editing = renderBox([]);
+    startEditing();
+    fireEvent.click(screen.getByRole("button", { name: "Bullets" }));
+    expect(editing.paragraphsNow()).toEqual([{ runs: [], bullet: true }]);
+    cleanup();
+
+    const selected = renderBox([]);
+    stage().focus();
+    key(stage(), { key: "Tab" });
+    key(stage(), { key: "L", metaKey: true, shiftKey: true });
+    expect(selected.paragraphsNow()).toEqual([{ runs: [], bullet: true }]);
+  });
+
   it("keeps paragraphs and line breaks from an outside paste and drops all its formatting", async () => {
     const { paragraphsNow } = renderBox(plain("Start"));
     const editor = startEditing();

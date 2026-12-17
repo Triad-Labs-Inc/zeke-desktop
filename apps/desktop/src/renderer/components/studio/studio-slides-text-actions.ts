@@ -5,7 +5,12 @@ import type {
   StudioSlideTextAlign,
   StudioSlideTextElement,
 } from "@zeke/shared/studioSlides";
-import { boxFormatState, type SlideTextFormatState, wholeTextRange } from "../../lib/slideText.ts";
+import {
+  boxFormatState,
+  firstParagraphCommands,
+  type SlideTextFormatState,
+  wholeTextRange,
+} from "../../lib/slideText.ts";
 
 /**
  * Text formatting for a whole text box, from the toolbar or the keyboard
@@ -108,14 +113,17 @@ export const toggleBoxMark = (
 export const toggleBoxBullets = (
   slideId: string,
   box: StudioSlideTextElement,
-): StudioSlidesCommand => ({
-  type: "set_bullets",
-  slideId,
-  elementId: box.id,
-  fromParagraph: 0,
-  toParagraph: Math.max(0, box.paragraphs.length - 1),
-  bullet: !boxFormatState(box.paragraphs).bullets,
-});
+): ReadonlyArray<StudioSlidesCommand> => [
+  ...firstParagraphCommands(box.paragraphs, { slideId, elementId: box.id }),
+  {
+    type: "set_bullets",
+    slideId,
+    elementId: box.id,
+    fromParagraph: 0,
+    toParagraph: Math.max(0, box.paragraphs.length - 1),
+    bullet: !boxFormatState(box.paragraphs).bullets,
+  },
+];
 
 /** The box's own colour for all its text: runs drop their colours. */
 export const setBoxColor = (

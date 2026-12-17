@@ -672,6 +672,27 @@ export const boxFormatState = (
     paragraphs.length > 0 && paragraphs.every((paragraph) => paragraph.bullet === true),
   );
 
+/**
+ * The commands that give a box with no paragraphs the one empty paragraph the
+ * editor shows; none for a box that has paragraphs. The editor reads its
+ * changes against that paragraph, so a bullet set on it needs it in the deck.
+ */
+export const firstParagraphCommands = (
+  paragraphs: ReadonlyArray<StudioSlideTextParagraph>,
+  target: { readonly slideId: string; readonly elementId: string },
+): ReadonlyArray<StudioSlidesCommand> =>
+  paragraphs.length > 0
+    ? []
+    : [
+        // A line break makes two empty paragraphs, and deleting it joins them into one.
+        { type: "insert_text", ...target, at: { paragraph: 0, offset: 0 }, text: "\n" },
+        {
+          type: "delete_text",
+          ...target,
+          range: { start: { paragraph: 0, offset: 0 }, end: { paragraph: 1, offset: 0 } },
+        },
+      ];
+
 /** The whole text of a box, as one range. */
 export const wholeTextRange = (
   paragraphs: ReadonlyArray<StudioSlideTextParagraph>,

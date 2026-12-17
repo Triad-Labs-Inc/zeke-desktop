@@ -110,7 +110,7 @@ export const useSlideTextTools = ({
     if (controls !== null) {
       controls.toggleBullets();
     } else if (box !== null && slide !== undefined) {
-      apply([toggleBoxBullets(slide.id, box)]);
+      apply(toggleBoxBullets(slide.id, box));
     }
   };
 
