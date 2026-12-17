@@ -388,7 +388,7 @@ describe("<StudioSlidesEditor>", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
-  it("folds the toolbar to fit a narrow pane: Align inside Arrange, the overflow count alone", () => {
+  it("folds the toolbar to fit a narrow pane: Align inside Arrange, zoom in ⋯, the overflow count alone", () => {
     // The editor is 380 px wide, as the preview pane can be in the smallest window.
     vi.stubGlobal(
       "ResizeObserver",
@@ -421,6 +421,19 @@ describe("<StudioSlidesEditor>", () => {
       fireEvent.click(screen.getByRole("button", { name: "Arrange" }));
       expect(screen.getByRole("menuitem", { name: "Align left" })).toBeTruthy();
       expect(screen.getByRole("menuitem", { name: /^Bring to front/ })).toBeTruthy();
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+
+      // Zoom moves into ⋯, and Format sits with the status, outside the scrolling tools.
+      expect(screen.queryByRole("button", { name: /^Zoom/ })).toBeNull();
+      expect(
+        within(screen.getByRole("toolbar", { name: "Edit" })).queryByRole("button", {
+          name: "Format",
+        }),
+      ).toBeNull();
+      expect(screen.getByRole("button", { name: "Format" })).toBeTruthy();
+      openMoreMenu();
+      fireEvent.click(screen.getByRole("menuitemradio", { name: "200%" }));
+      expect(screen.getByTestId("slides-stage").style.width).toBe("2560px");
     } finally {
       vi.unstubAllGlobals();
     }

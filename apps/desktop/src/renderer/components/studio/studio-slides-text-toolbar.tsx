@@ -179,7 +179,7 @@ export function StudioSlidesTextToolbar({
 
   return (
     <>
-      <ToolbarSeparator />
+      {compact ? null : <ToolbarSeparator />}
       {compact ? (
         <DropdownMenu>
           <DropdownMenuTrigger
@@ -328,7 +328,7 @@ export function StudioSlidesTextToolbar({
           </DropdownMenu>
         </>
       )}
-      <ToolbarSeparator />
+      {compact ? null : <ToolbarSeparator />}
     </>
   );
 }

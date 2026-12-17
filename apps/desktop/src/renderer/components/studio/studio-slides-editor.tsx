@@ -55,6 +55,8 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
@@ -481,6 +483,29 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               >
                 Export as PowerPoint
               </DropdownMenuItem>
+              {compact ? (
+                // A narrow pane's toolbar has no room for zoom, as in the design.
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuRadioGroup
+                    value={zoomLabel(zoom)}
+                    onValueChange={(label) =>
+                      setZoom(zoomChoices.find((choice) => zoomLabel(choice) === label) ?? "fit")
+                    }
+                  >
+                    <DropdownMenuLabel>Zoom</DropdownMenuLabel>
+                    {zoomChoices.map((choice) => (
+                      <DropdownMenuRadioItem
+                        key={zoomLabel(choice)}
+                        value={zoomLabel(choice)}
+                        closeOnSelect
+                      >
+                        {zoomLabel(choice)}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </>
+              ) : null}
               {menuGroups.map((group, groupIndex) => (
                 <DropdownMenuGroup key={group.label ?? groupIndex}>
                   <DropdownMenuSeparator />
@@ -556,7 +581,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           >
             <Redo2Icon aria-hidden="true" />
           </ToolbarButton>
-          <ZoomMenu zoom={zoom} onZoomChange={setZoom} />
+          {compact ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />}
           {canEdit && currentSlide !== undefined ? (
             <StudioSlidesTextToolbar
               box={textBox}
@@ -583,23 +608,6 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               apply={apply}
             />
           ) : null}
-          {compact ? (
-            <ToolbarButton
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="md"
-                  aria-pressed={formatShown}
-                  disabled={selectedElements.length === 0}
-                  onClick={() => setFormatOpen((open) => !open)}
-                  className="h-[30px] shrink-0 px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
-                />
-              }
-            >
-              Format
-            </ToolbarButton>
-          ) : null}
         </Toolbar>
         <div className="flex shrink-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
           {!canEdit ? <span>Read-only</span> : null}
@@ -618,6 +626,20 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           ) : null}
           {overflow.length > 0 ? (
             <OverflowBadge slideNumber={safeIndex + 1} issues={overflow} compact={compact} />
+          ) : null}
+          {compact ? (
+            // At the end, as in the narrow design, where the tools' scrolling never hides it.
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-pressed={formatShown}
+              disabled={selectedElements.length === 0}
+              onClick={() => setFormatOpen((open) => !open)}
+              className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+            >
+              Format
+            </Button>
           ) : null}
         </div>
       </div>
