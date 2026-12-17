@@ -332,7 +332,7 @@ describe("Studio slides session", () => {
     }),
   );
 
-  it.effect("ignores a reapply from a conflict that has already cleared", () =>
+  it.effect("ignores a reload or reapply from a conflict that has already cleared", () =>
     Effect.gen(function* () {
       const deck = makeRichDeck();
       let requests = 0;
@@ -364,8 +364,12 @@ describe("Studio slides session", () => {
       }
       assert.isNull(session.getSnapshot().problem);
       const requestsBefore = requests;
-      // A late click on the old banner does nothing, so a later agent version is not reapplied onto.
+      // A late click on the old banner does nothing, so a later agent version is
+      // neither reapplied onto nor adopted over the person's next edits.
       reapply?.();
+      if (stale?.kind === "conflict") {
+        stale.reload();
+      }
       assert.strictEqual(requests, requestsBefore);
     }),
   );

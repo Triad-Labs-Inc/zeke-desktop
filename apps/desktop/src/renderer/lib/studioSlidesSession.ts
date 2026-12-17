@@ -277,6 +277,9 @@ export const createStudioSlidesSession = (
   };
 
   function reloadLatest(): void {
+    if (problem?.kind !== "conflict") {
+      return;
+    }
     cancelSave();
     if (latest !== null) {
       adopt(latest);
