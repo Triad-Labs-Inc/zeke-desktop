@@ -1,5 +1,4 @@
 import { useCallback, useRef, useState } from "react";
-import type { SlidesSession } from "./slidesSession.ts";
 import { useMounted } from "./useMounted.ts";
 
 export interface LeaveAfterSave {
@@ -13,48 +12,64 @@ export interface LeaveAfterSave {
   readonly cancelLeave: () => void;
 }
 
+type LeaveState =
+  | { readonly kind: "idle" }
+  | { readonly kind: "saving" }
+  | { readonly kind: "asking"; readonly run: () => void };
+
 /**
  * Leaving an editor saves what is pending first. If a change cannot be saved,
  * the person is asked, since leaving would lose it with no editor left to say
  * so. One leave runs at a time, and none acts once the editor is gone: the
  * host may have opened another file by then.
  */
-export const useLeaveAfterSave = (session: SlidesSession): LeaveAfterSave => {
+export const useLeaveAfterSave = (whenSaved: () => Promise<boolean>): LeaveAfterSave => {
   const mounted = useMounted();
-  const leavingRef = useRef(false);
-  const [leaving, setLeaving] = useState(false);
-  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
+  // Blocks a second leave at once, before React has re-rendered with "saving".
+  const busy = useRef(false);
+  const [state, setState] = useState<LeaveState>({ kind: "idle" });
 
   const leave = useCallback(
     (run: () => void) => {
-      if (leavingRef.current) {
+      if (busy.current) {
         return;
       }
-      leavingRef.current = true;
-      setLeaving(true);
-      void session.whenSaved().then((saved) => {
-        leavingRef.current = false;
+      busy.current = true;
+      setState({ kind: "saving" });
+      void whenSaved().then((saved) => {
         if (!mounted.current) {
           return;
         }
-        setLeaving(false);
         if (saved) {
+          busy.current = false;
+          setState({ kind: "idle" });
           run();
         } else {
-          setPendingLeave(() => run);
+          setState({ kind: "asking", run });
         }
       });
     },
-    [mounted, session],
+    [mounted, whenSaved],
   );
 
   const confirmLeave = useCallback(() => {
-    const run = pendingLeave;
-    setPendingLeave(null);
-    run?.();
-  }, [pendingLeave]);
+    if (state.kind === "asking") {
+      busy.current = false;
+      setState({ kind: "idle" });
+      state.run();
+    }
+  }, [state]);
 
-  const cancelLeave = useCallback(() => setPendingLeave(null), []);
+  const cancelLeave = useCallback(() => {
+    busy.current = false;
+    setState({ kind: "idle" });
+  }, []);
 
-  return { leave, leaving, asking: pendingLeave !== null, confirmLeave, cancelLeave };
+  return {
+    leave,
+    leaving: state.kind === "saving",
+    asking: state.kind === "asking",
+    confirmLeave,
+    cancelLeave,
+  };
 };

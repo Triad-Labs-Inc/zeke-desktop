@@ -26,13 +26,13 @@ import {
   useState,
 } from "react";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
-import { useLeaveAfterSave } from "../../lib/useLeaveAfterSave.ts";
 import { escapeClosesPreview } from "../../lib/previewEscape.ts";
 import {
   type SlidesSession,
   type SlidesSessionProblem,
   useSlidesSession,
 } from "../../lib/slidesSession.ts";
+import { useLeaveAfterSave } from "../../lib/useLeaveAfterSave.ts";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -120,7 +120,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   // The problem whose banner the person closed; a new problem shows again.
   const [closedProblem, setClosedProblem] = useState<SlidesSessionProblem | null>(null);
   const bannerProblem = problem !== null && problem !== closedProblem ? problem : null;
-  const { leave, leaving, asking, confirmLeave, cancelLeave } = useLeaveAfterSave(session);
+  const { leave, leaving, asking, confirmLeave, cancelLeave } = useLeaveAfterSave(
+    session.whenSaved,
+  );
   const [currentIndex, setCurrentIndex] = useState(0);
   const [presentingFrom, setPresentingFrom] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -326,7 +328,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   {group.items.map((item) => (
                     <DropdownMenuItem
                       key={item.label}
-                      disabled={item.disabled === true || (item.leavesEditor === true && leaving)}
+                      disabled={item.disabled === true}
                       onClick={() =>
                         item.leavesEditor === true ? leave(item.onSelect) : item.onSelect()
                       }

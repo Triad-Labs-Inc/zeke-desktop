@@ -18,9 +18,9 @@ import {
   useState,
 } from "react";
 import { type ChannelEntry, type ChannelsController, toChannelName } from "../lib/useChannels.ts";
+import { useMounted } from "../lib/useMounted.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
-import { useMounted } from "../lib/useMounted.ts";
 import { Notice } from "./notice.tsx";
 import { SlackMark } from "./slack-mark.tsx";
 import { Badge } from "./ui/badge.tsx";

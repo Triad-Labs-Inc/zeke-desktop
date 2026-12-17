@@ -1,7 +1,7 @@
-import { useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 
-/** False once the component is gone, so a late answer does not close a newer dialog. */
-export function useMounted() {
+/** A ref that is true while the component is mounted and false once it is gone. */
+export function useMounted(): RefObject<boolean> {
   const mounted = useRef(true);
   useEffect(() => {
     // Set again because React's StrictMode runs effects twice in
