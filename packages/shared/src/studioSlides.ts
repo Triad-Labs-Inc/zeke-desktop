@@ -7,6 +7,7 @@ import {
   isXmlSafeString,
   validateSlideElement,
 } from "./studioSlidesElementValidation.ts";
+import { migrateStudioSlidesDeck } from "./studioSlidesMigration.ts";
 import {
   defaultStudioSlideTheme,
   studioMaxElementsPerSlide,
@@ -29,6 +30,11 @@ import {
 } from "./studioSlidesTypes.ts";
 
 export {
+  migrateStudioSlidesDeck,
+  type StudioSlidesDeckV1,
+  type StudioSlideTextElementV1,
+} from "./studioSlidesMigration.ts";
+export {
   canonicalSlideJson,
   checkStudioDeckOverflow,
   checkStudioSlideOverflow,
@@ -37,17 +43,18 @@ export {
   defaultStudioSlideTheme,
   estimateStudioSlideTextWidth,
   hashStudioSlide,
+  layoutStudioSlideText,
   replaceSlideInDeck,
   resolveStudioTableColumnWidths,
   studioMaxElementsPerSlide,
   studioMaxSlideAltLength,
-  studioMaxSlideBullets,
   studioMaxSlideCellLength,
   studioMaxSlideFontFamilyLength,
   studioMaxSlideIdLength,
   studioMaxSlideNotesLength,
   studioMaxSlides,
   studioMaxSlideTextLength,
+  studioMaxSlideTextParagraphs,
   studioMaxSlideTitleLength,
   studioMaxTableCols,
   studioMaxTableRows,
@@ -82,9 +89,15 @@ export {
   type StudioSlideTextAlign,
   studioSlideTextAligns,
   type StudioSlideTextElement,
+  type StudioSlideTextLayout,
+  type StudioSlideTextLayoutLine,
+  type StudioSlideTextParagraph,
+  type StudioSlideTextRun,
+  type StudioSlideTextSegment,
   type StudioSlideTheme,
   type StudioSlideVerticalAlign,
   studioSlideVerticalAligns,
+  studioSlideParagraphsFromPlainText,
   studioSlideWidth,
   type ValidateStudioSlidesOptions,
   wrapStudioSlideText,
@@ -119,9 +132,10 @@ export {
  * `#RRGGBB` colors, scoped `assetId` / `chartId` references, and inline charts.
  */
 export const validateStudioSlidesDeck = (
-  input: unknown,
+  untrustedInput: unknown,
   options?: ValidateStudioSlidesOptions,
 ): StudioSlidesValidationResult => {
+  const input = migrateStudioSlidesDeck(untrustedInput);
   const issues: Array<StudioSlidesValidationIssue> = [];
   const push = (path: string, code: StudioSlidesValidationIssueCode, message: string) => {
     issues.push({ path, code, message });
@@ -138,7 +152,7 @@ export const validateStudioSlidesDeck = (
     push(
       "schemaVersion",
       "invalid_payload",
-      `Slides deck schemaVersion must be ${studioSlidesSchemaVersion}.`,
+      `Slides deck schemaVersion must be ${studioSlidesSchemaVersion} (version 1 decks are migrated).`,
     );
   }
   if (input.width !== studioSlideWidth) {

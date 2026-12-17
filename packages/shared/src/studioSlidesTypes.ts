@@ -10,7 +10,12 @@ import { canonicalJsonStringify } from "./studioState.ts";
  * the renderer bundle.
  */
 
-export const studioSlidesSchemaVersion = 1 as const;
+/**
+ * Version 2 holds rich text: a text box is a list of paragraphs, each a list of
+ * formatted runs. Version 1 decks (one string plus a bullet list) are migrated
+ * on read by `migrateStudioSlidesDeck`.
+ */
+export const studioSlidesSchemaVersion = 2 as const;
 export const studioSlideWidth = 1280 as const;
 export const studioSlideHeight = 720 as const;
 
@@ -22,7 +27,7 @@ export const studioMaxSlideNotesLength = 10_000;
 export const studioMaxSlideTextLength = 20_000;
 export const studioMaxSlideTitleLength = 200;
 export const studioMaxSlideIdLength = 128;
-export const studioMaxSlideBullets = 100;
+export const studioMaxSlideTextParagraphs = 1_000;
 export const studioMaxSlideCellLength = 2_000;
 export const studioMaxSlideAltLength = 500;
 export const studioMaxSlideFontFamilyLength = 120;
@@ -89,10 +94,24 @@ export interface StudioSlideElementBase {
   readonly zIndex?: number;
 }
 
+/** A stretch of text with one format. Text never contains a line break. */
+export interface StudioSlideTextRun {
+  readonly text: string;
+  readonly bold?: true;
+  readonly italic?: true;
+  readonly underline?: true;
+  readonly color?: string;
+}
+
+/** One line-broken paragraph. An empty paragraph has no runs. */
+export interface StudioSlideTextParagraph {
+  readonly runs: ReadonlyArray<StudioSlideTextRun>;
+  readonly bullet?: true;
+}
+
 export interface StudioSlideTextElement extends StudioSlideElementBase {
   readonly kind: "text";
-  readonly text: string;
-  readonly bullets?: ReadonlyArray<string>;
+  readonly paragraphs: ReadonlyArray<StudioSlideTextParagraph>;
   readonly fontSize?: number;
   readonly fontWeight?: StudioSlideFontWeight;
   readonly align?: StudioSlideTextAlign;
@@ -373,6 +392,211 @@ export const wrapStudioSlideText = (
   return lines;
 };
 
+/**
+ * Plain text as unformatted paragraphs, one per line. Whitespace-only text has
+ * no paragraphs, matching how a version 1 text box drew it.
+ */
+export const studioSlideParagraphsFromPlainText = (
+  text: string,
+): ReadonlyArray<StudioSlideTextParagraph> => {
+  const normalized = text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  if (normalized.trim().length === 0) {
+    return [];
+  }
+  return normalized
+    .split("\n")
+    .map((line) => (line.length > 0 ? { runs: [{ text: line }] } : { runs: [] }));
+};
+
+/** One piece of a laid-out line drawn with a single format. */
+export interface StudioSlideTextSegment {
+  readonly text: string;
+  readonly bold: boolean;
+  readonly italic: boolean;
+  readonly underline: boolean;
+  /** `undefined` draws in the text box's own colour. */
+  readonly color: string | undefined;
+}
+
+export interface StudioSlideTextLayoutLine {
+  /** Baseline position in slide units. */
+  readonly x: number;
+  readonly y: number;
+  readonly anchor: "start" | "middle" | "end";
+  readonly segments: ReadonlyArray<StudioSlideTextSegment>;
+  /** Where to draw the bullet glyph, on the first line of a bullet paragraph. */
+  readonly bulletAt: { readonly x: number; readonly y: number } | null;
+  /** True for every line of a bullet paragraph. */
+  readonly inBullet: boolean;
+}
+
+export interface StudioSlideTextLayout {
+  readonly fontSize: number;
+  readonly bulletSize: number;
+  readonly lines: ReadonlyArray<StudioSlideTextLayoutLine>;
+  /** Height of all lines and paragraph gaps, before vertical alignment. */
+  readonly contentHeight: number;
+}
+
+const whitespacePattern = /\s/;
+
+const segmentStyleKey = (run: StudioSlideTextRun): string =>
+  `${run.bold === true ? "b" : ""}${run.italic === true ? "i" : ""}${run.underline === true ? "u" : ""}|${run.color ?? ""}`;
+
+/**
+ * Wraps one paragraph exactly as `wrapStudioSlideText` wraps its plain text,
+ * then gives each character of each line the format of the run it came from.
+ * Wrapping only drops and collapses whitespace, so the characters of the lines
+ * appear in the same order as in the runs; a space takes the format of the
+ * first whitespace it replaced.
+ */
+const wrapStudioSlideParagraph = (
+  paragraph: StudioSlideTextParagraph,
+  maxWidthPx: number,
+  fontSize: number,
+  fontFamily: StudioSlideFontFamily,
+): ReadonlyArray<ReadonlyArray<StudioSlideTextSegment>> => {
+  const source: Array<{ readonly isSpace: boolean; readonly run: StudioSlideTextRun }> = [];
+  let plain = "";
+  for (const run of paragraph.runs) {
+    plain += run.text;
+    for (const ch of run.text) {
+      source.push({ isSpace: whitespacePattern.test(ch), run });
+    }
+  }
+  const wrapped = wrapStudioSlideText(plain, maxWidthPx, fontSize, fontFamily);
+  const lines = wrapped.length > 0 ? wrapped : [""];
+  let pos = 0;
+  let previous: StudioSlideTextRun | undefined;
+  return lines.map((line) => {
+    const segments: Array<StudioSlideTextSegment> = [];
+    let currentKey = "";
+    for (const ch of line) {
+      let style = previous;
+      if (whitespacePattern.test(ch)) {
+        if (source[pos]?.isSpace === true) {
+          style = source[pos]!.run;
+        }
+      } else {
+        while (source[pos]?.isSpace === true) {
+          pos += 1;
+        }
+        style = source[pos]?.run;
+        pos += 1;
+      }
+      previous = style;
+      const key = style === undefined ? "|" : segmentStyleKey(style);
+      const last = segments.at(-1);
+      if (last !== undefined && key === currentKey) {
+        segments[segments.length - 1] = { ...last, text: last.text + ch };
+      } else {
+        segments.push({
+          text: ch,
+          bold: style?.bold === true,
+          italic: style?.italic === true,
+          underline: style?.underline === true,
+          color: style?.color,
+        });
+        currentKey = key;
+      }
+    }
+    return segments.length > 0
+      ? segments
+      : [{ text: "", bold: false, italic: false, underline: false, color: undefined }];
+  });
+};
+
+/**
+ * Lays out a text box's paragraphs into positioned lines. Shared by the React
+ * canvas, the SVG and print renderer, and the overflow check, so all of them
+ * break lines and place bullets identically.
+ */
+export const layoutStudioSlideText = (el: StudioSlideTextElement): StudioSlideTextLayout => {
+  const padding = el.padding ?? 8;
+  const fontSize = el.fontSize ?? 20;
+  const lineStep = fontSize * (el.lineHeight ?? 1.35);
+  const fontFamily = el.fontFamily ?? "sans";
+  const align = el.align ?? "left";
+  const innerWidth = Math.max(fontSize, el.width - padding * 2);
+  const bulletIndent = Math.round(fontSize * 1.15);
+  const bulletWidth = Math.max(fontSize, innerWidth - bulletIndent);
+  const gapPx = Math.round(fontSize * 0.3);
+
+  const placed: Array<{
+    readonly segments: ReadonlyArray<StudioSlideTextSegment>;
+    readonly yOffset: number;
+    readonly bullet: "start" | "continuation" | null;
+  }> = [];
+  let cursorY = 0;
+  for (let p = 0; p < el.paragraphs.length; p += 1) {
+    const paragraph = el.paragraphs[p]!;
+    const isBullet = paragraph.bullet === true;
+    // A bullet keeps a small gap from whatever paragraph sits next to it.
+    if (p > 0 && (isBullet || el.paragraphs[p - 1]!.bullet === true)) {
+      cursorY += gapPx;
+    }
+    const lines = wrapStudioSlideParagraph(
+      paragraph,
+      isBullet ? bulletWidth : innerWidth,
+      fontSize,
+      fontFamily,
+    );
+    for (let i = 0; i < lines.length; i += 1) {
+      placed.push({
+        segments: lines[i]!,
+        yOffset: cursorY,
+        bullet: isBullet ? (i === 0 ? "start" : "continuation") : null,
+      });
+      cursorY += lineStep;
+    }
+  }
+
+  const contentHeight = cursorY;
+  const availableHeight = Math.max(0, el.height - padding * 2);
+  let startY = el.y + padding + fontSize * 0.85;
+  if (el.verticalAlign === "middle") {
+    startY = el.y + padding + Math.max(0, (availableHeight - contentHeight) / 2) + fontSize * 0.85;
+  } else if (el.verticalAlign === "bottom") {
+    startY = el.y + padding + Math.max(0, availableHeight - contentHeight) + fontSize * 0.85;
+  }
+  const baseTextX =
+    align === "center"
+      ? el.x + el.width / 2
+      : align === "right"
+        ? el.x + el.width - padding
+        : el.x + padding;
+  const anchor = align === "center" ? "middle" : align === "right" ? "end" : "start";
+  const bulletX = el.x + padding;
+
+  return {
+    fontSize,
+    bulletSize: Math.max(8, Math.round(fontSize * 0.55)),
+    contentHeight,
+    lines: placed.map((item) => {
+      const y = startY + item.yOffset;
+      if (item.bullet === null) {
+        return {
+          x: baseTextX,
+          y,
+          anchor,
+          segments: item.segments,
+          bulletAt: null,
+          inBullet: false,
+        };
+      }
+      return {
+        x: bulletX + bulletIndent,
+        y,
+        anchor: "start",
+        segments: item.segments,
+        bulletAt:
+          item.bullet === "start" ? { x: bulletX + fontSize * 0.25, y: y - fontSize * 0.08 } : null,
+        inBullet: true,
+      };
+    }),
+  };
+};
+
 export const resolveStudioTableColumnWidths = (
   table: StudioSlideTableElement,
 ): ReadonlyArray<number> => {
@@ -482,40 +706,8 @@ export const checkStudioSlideOverflow = (
         typeof el.fontSize === "number" && Number.isFinite(el.fontSize)
           ? Math.max(4, el.fontSize)
           : 20;
-      const lineHeight =
-        typeof el.lineHeight === "number" && Number.isFinite(el.lineHeight)
-          ? Math.max(0.8, el.lineHeight)
-          : 1.35;
-      const fontFamily = el.fontFamily ?? "sans";
-      const lineStep = fontSize * lineHeight;
-      const innerWidth = Math.max(fontSize, el.width - padding * 2);
       const availableHeight = round2(Math.max(0, el.height - padding * 2));
-
-      let totalLines = 0;
-      let extraGaps = 0;
-      const mainLines =
-        el.text.trim().length > 0
-          ? wrapStudioSlideText(el.text, innerWidth, fontSize, fontFamily)
-          : [];
-      totalLines += mainLines.length;
-
-      if (el.bullets !== undefined && el.bullets.length > 0) {
-        const bulletIndent = Math.round(fontSize * 1.15);
-        const bulletWidth = Math.max(fontSize, innerWidth - bulletIndent);
-        const gapPx = Math.round(fontSize * 0.3);
-        if (mainLines.length > 0) {
-          extraGaps += gapPx;
-        }
-        for (let b = 0; b < el.bullets.length; b += 1) {
-          const bLines = wrapStudioSlideText(el.bullets[b]!, bulletWidth, fontSize, fontFamily);
-          totalLines += Math.max(1, bLines.length);
-          if (b > 0) {
-            extraGaps += gapPx;
-          }
-        }
-      }
-
-      const estimatedHeight = round2(totalLines * lineStep + extraGaps);
+      const estimatedHeight = round2(layoutStudioSlideText(el).contentHeight);
       if (estimatedHeight > availableHeight + 2) {
         const overflowPx = round2(estimatedHeight - availableHeight);
         issues.push({
@@ -703,7 +895,7 @@ export const createDefaultStudioSlidesDeck = (title: string): StudioSlidesDeck =
             y: 260,
             width: 1088,
             height: 160,
-            text: safeTitle,
+            paragraphs: studioSlideParagraphsFromPlainText(safeTitle),
             fontSize: 48,
             fontWeight: "bold",
             align: "center",

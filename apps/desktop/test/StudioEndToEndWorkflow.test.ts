@@ -84,7 +84,7 @@ const makeSlidesFixture = (libraryFileId: string, title: string, token: string) 
             y: 48,
             width: 1152,
             height: 80,
-            text: `${title} (${token})`,
+            paragraphs: [{ runs: [{ text: `${title} (${token})` }] }],
             fontSize: 40,
             fontWeight: "bold",
           },

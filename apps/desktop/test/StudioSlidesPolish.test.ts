@@ -557,7 +557,7 @@ describe("Studio Slides P2 Polish (Companion PDF E2E & PPTX Fidelity)", () => {
                   y: 80,
                   width: 600,
                   height: 80,
-                  text: "Foreground over cover background",
+                  paragraphs: [{ runs: [{ text: "Foreground over cover background" }] }],
                 },
               ],
             },

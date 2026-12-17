@@ -9,6 +9,7 @@ import {
 } from "./studioCharts.ts";
 import {
   computeStudioTableRowHeights,
+  layoutStudioSlideText,
   resolveStudioTableColumnWidths,
   type StudioSlide,
   type StudioSlideChartElement,
@@ -21,6 +22,7 @@ import {
   type StudioSlideTableElement,
   type StudioSlideTextAlign,
   type StudioSlideTextElement,
+  type StudioSlideTextSegment,
   type StudioSlideTheme,
   studioSlideWidth,
   wrapStudioSlideText,
@@ -125,82 +127,35 @@ const resolveAssetHref = (
     : undefined;
 };
 
+const textSegmentsSvg = (
+  segments: ReadonlyArray<StudioSlideTextSegment>,
+  theme: StudioSlideTheme,
+): string =>
+  segments
+    .map((segment) => {
+      const text = escapeSvgText(segment.text);
+      const attrs = [
+        segment.bold ? ` font-weight="700"` : "",
+        segment.italic ? ` font-style="italic"` : "",
+        segment.underline ? ` text-decoration="underline"` : "",
+        segment.color !== undefined
+          ? ` fill="${safeSvgColor(segment.color, theme.foreground)}"`
+          : "",
+      ].join("");
+      return attrs.length > 0 ? `<tspan${attrs}>${text}</tspan>` : text;
+    })
+    .join("");
+
 const renderTextElementSvg = (
   el: StudioSlideTextElement,
   theme: StudioSlideTheme,
   clipId: string,
 ): string => {
-  const padding = el.padding ?? 8;
-  const fontSize = el.fontSize ?? 20;
-  const lineHeight = el.lineHeight ?? 1.35;
-  const lineStep = fontSize * lineHeight;
-  const fontFamily = el.fontFamily ?? "sans";
-  const fontCss = escapeSvgText(resolveFontCss(fontFamily, theme));
+  const layout = layoutStudioSlideText(el);
+  const fontSize = layout.fontSize;
+  const fontCss = escapeSvgText(resolveFontCss(el.fontFamily ?? "sans", theme));
   const weight = fontWeightNumber[el.fontWeight ?? "normal"];
-  const align = el.align ?? "left";
-  const anchor = textAnchorFor(align);
   const fill = safeSvgColor(el.color, theme.foreground);
-  const innerWidth = Math.max(fontSize, el.width - padding * 2);
-
-  const mainLines =
-    el.text.trim().length > 0 ? wrapStudioSlideText(el.text, innerWidth, fontSize, fontFamily) : [];
-  const bulletIndent = Math.round(fontSize * 1.15);
-  const bulletWidth = Math.max(fontSize, innerWidth - bulletIndent);
-  const gapPx = Math.round(fontSize * 0.3);
-
-  interface LaidOutLine {
-    readonly text: string;
-    readonly yOffset: number;
-    readonly isBulletStart: boolean;
-    readonly indented: boolean;
-  }
-
-  const laidOut: Array<LaidOutLine> = [];
-  let cursorY = 0;
-
-  for (const line of mainLines) {
-    laidOut.push({ text: line, yOffset: cursorY, isBulletStart: false, indented: false });
-    cursorY += lineStep;
-  }
-
-  if (el.bullets !== undefined && el.bullets.length > 0) {
-    if (mainLines.length > 0) {
-      cursorY += gapPx;
-    }
-    for (let b = 0; b < el.bullets.length; b += 1) {
-      if (b > 0) {
-        cursorY += gapPx;
-      }
-      const bLines = wrapStudioSlideText(el.bullets[b]!, bulletWidth, fontSize, fontFamily);
-      const effectiveLines = bLines.length > 0 ? bLines : [""];
-      for (let i = 0; i < effectiveLines.length; i += 1) {
-        laidOut.push({
-          text: effectiveLines[i]!,
-          yOffset: cursorY,
-          isBulletStart: i === 0,
-          indented: true,
-        });
-        cursorY += lineStep;
-      }
-    }
-  }
-
-  const contentHeight = cursorY;
-  const availableHeight = Math.max(0, el.height - padding * 2);
-  let startY = el.y + padding + fontSize * 0.85;
-  if (el.verticalAlign === "middle") {
-    startY = el.y + padding + Math.max(0, (availableHeight - contentHeight) / 2) + fontSize * 0.85;
-  } else if (el.verticalAlign === "bottom") {
-    startY = el.y + padding + Math.max(0, availableHeight - contentHeight) + fontSize * 0.85;
-  }
-
-  const baseTextX =
-    align === "center"
-      ? el.x + el.width / 2
-      : align === "right"
-        ? el.x + el.width - padding
-        : el.x + padding;
-
   const radius = el.borderRadius ?? 0;
   const parts: Array<string> = [
     `<g>`,
@@ -218,27 +173,19 @@ const renderTextElementSvg = (
 
   parts.push(`<g clip-path="url(#${clipId})">`);
   const accentColor = safeSvgColor(theme.accent, "#2563EB");
-  const bulletSize = Math.max(8, Math.round(fontSize * 0.55));
-  for (const item of laidOut) {
-    const yPos = round2(startY + item.yOffset);
-    if (item.indented) {
-      const bulletX = el.x + padding;
-      const textX = round2(bulletX + bulletIndent);
-      parts.push(`<g>`);
-      if (item.isBulletStart) {
-        parts.push(
-          `<text x="${round2(bulletX + fontSize * 0.25)}" y="${round2(yPos - fontSize * 0.08)}" fill="${accentColor}" font-family="${fontCss}" font-size="${bulletSize}">&#x25CF;</text>`,
-        );
-      }
+  for (const line of layout.lines) {
+    const textNode = `<text x="${round2(line.x)}" y="${round2(line.y)}" text-anchor="${line.anchor}" fill="${fill}" font-family="${fontCss}" font-size="${round2(fontSize)}" font-weight="${weight}">${textSegmentsSvg(line.segments, theme)}</text>`;
+    if (!line.inBullet) {
+      parts.push(textNode);
+      continue;
+    }
+    parts.push(`<g>`);
+    if (line.bulletAt !== null) {
       parts.push(
-        `<text x="${textX}" y="${yPos}" text-anchor="start" fill="${fill}" font-family="${fontCss}" font-size="${round2(fontSize)}" font-weight="${weight}">${escapeSvgText(item.text)}</text>`,
-      );
-      parts.push(`</g>`);
-    } else {
-      parts.push(
-        `<text x="${round2(baseTextX)}" y="${yPos}" text-anchor="${anchor}" fill="${fill}" font-family="${fontCss}" font-size="${round2(fontSize)}" font-weight="${weight}">${escapeSvgText(item.text)}</text>`,
+        `<text x="${round2(line.bulletAt.x)}" y="${round2(line.bulletAt.y)}" fill="${accentColor}" font-family="${fontCss}" font-size="${layout.bulletSize}">&#x25CF;</text>`,
       );
     }
+    parts.push(textNode, `</g>`);
   }
   parts.push(`</g></g>`);
   return parts.join("");

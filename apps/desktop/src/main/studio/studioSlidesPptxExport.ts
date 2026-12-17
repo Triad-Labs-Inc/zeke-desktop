@@ -15,6 +15,7 @@ import {
   type StudioSlideShapeElement,
   type StudioSlideTableElement,
   type StudioSlideTextElement,
+  type StudioSlideTextRun,
   type StudioSlideTheme,
   studioSlideWidth,
   validateStudioChartSpec,
@@ -36,7 +37,7 @@ import {
   sanitizeXmlText,
   toPptxBase64Data,
 } from "./studioPptxHelpers.ts";
-import { patchPptxGraphicFrameRotations } from "./studioPptxPostProcess.ts";
+import { patchPptxSlides } from "./studioPptxPostProcess.ts";
 import { probeRasterDimensions } from "./studioRasterDimensions.ts";
 
 /**
@@ -78,41 +79,34 @@ const addTextElement = (
   const rotation = safeRotation(el.rotation);
 
   const runs: Array<PptxGenJS.TextProps> = [];
-  const cleanedText = sanitizeXmlText(el.text);
-  const mainLines = cleanedText.trim().length > 0 ? cleanedText.split("\n") : [];
-  const bullets = (el.bullets ?? []).map(sanitizeXmlText);
-
-  for (let i = 0; i < mainLines.length; i += 1) {
-    const isLastOverall = i === mainLines.length - 1 && bullets.length === 0;
-    runs.push({
-      text: mainLines[i]!,
-      options: {
-        fontFace,
-        fontSize,
-        bold,
-        color,
-        ...(transparency !== undefined ? { transparency } : {}),
-        ...(!isLastOverall ? { breakLine: true } : {}),
-      },
-    });
-  }
-
-  for (let b = 0; b < bullets.length; b += 1) {
-    const isLast = b === bullets.length - 1;
-    runs.push({
-      text: bullets[b]!,
-      options: {
-        fontFace,
-        fontSize,
-        bold,
-        color,
-        align: "left",
-        bullet: true,
-        paraSpaceAfter: Math.max(2, Math.round(fontSize * 0.25)),
-        ...(transparency !== undefined ? { transparency } : {}),
-        ...(!isLast ? { breakLine: true } : {}),
-      },
-    });
+  for (let p = 0; p < el.paragraphs.length; p += 1) {
+    const paragraph = el.paragraphs[p]!;
+    const isLastParagraph = p === el.paragraphs.length - 1;
+    const isBullet = paragraph.bullet === true;
+    const paragraphRuns: ReadonlyArray<StudioSlideTextRun> =
+      paragraph.runs.length > 0 ? paragraph.runs : [{ text: "" }];
+    for (let r = 0; r < paragraphRuns.length; r += 1) {
+      const run = paragraphRuns[r]!;
+      runs.push({
+        text: sanitizeXmlText(run.text),
+        options: {
+          fontFace,
+          fontSize,
+          bold: bold || run.bold === true,
+          ...(run.italic === true ? { italic: true } : {}),
+          ...(run.underline === true ? { underline: { style: "sng" } } : {}),
+          color: run.color !== undefined ? safeHex6(run.color, color) : color,
+          align: isBullet ? "left" : (el.align ?? "left"),
+          ...(transparency !== undefined ? { transparency } : {}),
+          // PptxGenJS starts a new paragraph at every run that has `bullet`,
+          // so only a bullet paragraph's first run carries it.
+          ...(isBullet && r === 0
+            ? { bullet: true, paraSpaceAfter: Math.max(2, Math.round(fontSize * 0.25)) }
+            : {}),
+          ...(r === paragraphRuns.length - 1 && !isLastParagraph ? { breakLine: true } : {}),
+        },
+      });
+    }
   }
 
   if (runs.length === 0) {
@@ -918,9 +912,7 @@ export const exportSlidesToPptxEffect = (args: {
         if (generated === null) {
           throw new Error("Unexpected PptxGenJS output type.");
         }
-        return rotationsBySlidePath.size > 0
-          ? patchPptxGraphicFrameRotations(generated, rotationsBySlidePath)
-          : generated;
+        return patchPptxSlides(generated, rotationsBySlidePath);
       },
       catch: () =>
         new StudioSlidesPptxExportError({
