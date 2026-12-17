@@ -370,6 +370,22 @@ describe("editing objects on the slide", () => {
     expect(session.getSnapshot().canUndo).toBe(false);
   });
 
+  it("keeps a drag when someone else changes only another slide", () => {
+    const session = makeSession(twoBoxes);
+    renderEditor(session);
+    const stage = stageAt(1);
+    fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(1, 150, 150) });
+    fireEvent.pointerMove(stage, { pointerId: 1, ...at(1, 300, 300) });
+    const agentDeck: StudioSlidesDeck = {
+      ...twoBoxes,
+      slides: [twoBoxes.slides[0]!, { id: "slide-2", elements: [text("n", "New", 0, 0)] }],
+    };
+    act(() => session.receiveVersion({ deck: agentDeck, versionId: "agent-2", versionNumber: 2 }));
+    fireEvent.pointerUp(stageAt(1), { pointerId: 1, ...at(1, 300, 300) });
+    expect(elementOf(session, "a")).toMatchObject({ x: 250, y: 250 });
+    expect(session.getSnapshot().deck.slides[1]!.elements).toHaveLength(1);
+  });
+
   it("copies and duplicates in drawing order, so copies overlap as the originals do", () => {
     const overlapping = deckWith([
       text("back", "Back", 100, 100),
