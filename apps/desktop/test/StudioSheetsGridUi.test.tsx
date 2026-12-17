@@ -871,6 +871,12 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
     fireEvent.change(ed3, { target: { value: "100" } });
     fireEvent.keyDown(ed3, { key: "Enter" });
 
+    // Also clear unformatted B4 (`B4: null`) then click Bold during the conflict:
+    // Reapply must keep B4 cleared (`""`) with bold: true instead of restoring "200".
+    fireEvent.pointerDown(getCell("B4"), { button: 0 });
+    fireEvent.keyDown(grid, { key: "Delete" });
+    fireEvent.click(screen.getByRole("button", { name: "Bold" }));
+
     releaseFirst();
     await screen.findByTestId("sheets-conflict-banner");
     fireEvent.click(screen.getByRole("button", { name: "Reapply edit" }));
@@ -878,6 +884,8 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
       expect(screen.queryByTestId("sheets-conflict-banner")).toBeNull();
       expect(getWorkbook().sheets[0]!.cells.B2!.input).toBe("100");
       expect(getWorkbook().sheets[0]!.cells.B3!.input).toBe("888");
+      expect(getWorkbook().sheets[0]!.cells.B4!.input).toBe("");
+      expect(getWorkbook().sheets[0]!.cells.B4!.style?.bold).toBe(true);
       expect(getWorkbook().sheets[0]!.cells.B5!.input).toBe("999");
     });
 

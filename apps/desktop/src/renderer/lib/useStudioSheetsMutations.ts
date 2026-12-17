@@ -90,8 +90,12 @@ const mergeCellPatchRecord = (
   const merged: Record<string, StudioSheetCellPatch | null> = { ...prevCells };
   for (const [addr, nextPatch] of Object.entries(nextCells)) {
     const prevPatch = merged[addr];
-    if (nextPatch === null || prevPatch === undefined || prevPatch === null) {
+    if (nextPatch === null || prevPatch === undefined) {
       merged[addr] = nextPatch;
+    } else if (prevPatch === null || prevPatch.input === null) {
+      // Preserve a prior cell deletion's field resets when folding a later partial patch
+      // (e.g., clearing an unformatted cell and then toggling Bold).
+      merged[addr] = { input: "", numberFormat: null, style: null, ...nextPatch };
     } else {
       merged[addr] = { ...prevPatch, ...nextPatch };
     }
