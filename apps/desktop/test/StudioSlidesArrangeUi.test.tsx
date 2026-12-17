@@ -237,6 +237,25 @@ describe("the Format panel's edge cases", () => {
   });
 });
 
+describe("undo from a Format field", () => {
+  it("undoes the deck once the typed value is applied, but not while typing", () => {
+    const session = makeSession(deckWith([shape("a", 100, 100)]));
+    renderEditor(session);
+    click(stageAt(1), 1, 120, 120);
+    typeInto("X position", "500");
+    expect(elementOf(session, "a")).toMatchObject({ x: 500 });
+    const x = screen.getByRole("textbox", { name: "X position" });
+    // Something typed and not applied: undo stays in the field.
+    fireEvent.change(x, { target: { value: "7" } });
+    fireEvent.keyDown(x, { key: "z", metaKey: true });
+    expect(elementOf(session, "a")).toMatchObject({ x: 500 });
+    fireEvent.keyDown(x, { key: "Escape" });
+    // Nothing pending: undo reaches the deck.
+    fireEvent.keyDown(x, { key: "z", metaKey: true });
+    expect(elementOf(session, "a")).toMatchObject({ x: 100 });
+  });
+});
+
 describe("arranging layers", () => {
   it("brings forward, sends backward and goes to the front and back, as drawn", () => {
     const session = makeSession(

@@ -365,8 +365,12 @@ function NumberField({
       event.preventDefault();
       event.stopPropagation();
       setDraft(null);
-    } else if ((event.metaKey || event.ctrlKey) && ["z", "y"].includes(event.key.toLowerCase())) {
-      // Undo in a field undoes the typing, not the deck.
+    } else if (
+      draft !== null &&
+      (event.metaKey || event.ctrlKey) &&
+      ["z", "y"].includes(event.key.toLowerCase())
+    ) {
+      // While something is typed and not yet applied, undo is the field's own.
       event.stopPropagation();
     }
   };
