@@ -3,7 +3,10 @@ import { keymap } from "@tiptap/pm/keymap";
 import { type Node, Slice } from "@tiptap/pm/model";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, EditorView } from "@tiptap/pm/view";
-import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import {
+  findStudioSlideElement,
+  type StudioSlidesCommand,
+} from "@zeke/shared/studioSlidesCommands";
 import {
   layoutStudioSlideText,
   studioSlideFontCss,
@@ -346,10 +349,11 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
         // The deck may have taken a new version while the composition ran, and
         // when editing ends with that version the last render's box is older.
         const where = target();
-        const box = latest.current
-          .readDeck()
-          .slides.find((slide) => slide.id === where.slideId)
-          ?.elements.find((el) => el.id === where.elementId);
+        const box = findStudioSlideElement(
+          latest.current.readDeck(),
+          where.slideId,
+          where.elementId,
+        );
         if (box?.kind !== "text") {
           return false;
         }

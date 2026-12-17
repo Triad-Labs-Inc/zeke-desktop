@@ -244,6 +244,14 @@ const clampGeometry = <E extends StudioSlideElement>(element: E): E => {
 const findSlide = (deck: StudioSlidesDeck, slideId: string): StudioSlide | undefined =>
   deck.slides.find((slide) => slide.id === slideId);
 
+/** The element `elementId` on slide `slideId` of the deck, if both are still there. */
+export const findStudioSlideElement = (
+  deck: StudioSlidesDeck,
+  slideId: string,
+  elementId: string,
+): StudioSlideElement | undefined =>
+  findSlide(deck, slideId)?.elements.find((element) => element.id === elementId);
+
 const inlineChartIds = (elements: ReadonlyArray<StudioSlideElement>): Set<string> => {
   const ids = new Set<string>();
   for (const el of elements) {
