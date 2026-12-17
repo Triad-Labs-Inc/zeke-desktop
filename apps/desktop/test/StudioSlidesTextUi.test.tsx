@@ -421,4 +421,39 @@ describe("inline text editing on a slide", () => {
     const el = session.getSnapshot().deck.slides[0]!.elements[0]!;
     expect(el.kind === "text" ? el.fontSize : null).toBe(48);
   });
+
+  it("shows the overflow warning as typing fills the box", async () => {
+    renderBox(plain("Short"));
+    startEditing();
+    expect(screen.queryByTestId("slides-overflow-badge")).toBeNull();
+    await typeInto(0, 5, " and then many more words ".repeat(40));
+    expect(screen.getByTestId("slides-overflow-badge").textContent).toContain("1 overflow");
+    expectEditorMatchesCanvas();
+  });
+
+  it("takes an agent's newer version while nothing is unsaved, and never replaces unsaved typing", async () => {
+    const { session, paragraphsNow } = renderBox(plain("Draft"));
+    startEditing();
+    act(() => {
+      session.receiveVersion({
+        deck: deckWith(plain("Agent text")),
+        versionId: "ver-2",
+        versionNumber: 2,
+      });
+    });
+    expect(textEditor().textContent).toBe("Agent text");
+
+    await typeInto(0, 10, "!");
+    expect(paragraphsNow()).toEqual(plain("Agent text!"));
+    act(() => {
+      session.receiveVersion({
+        deck: deckWith(plain("Newer")),
+        versionId: "ver-3",
+        versionNumber: 3,
+      });
+    });
+    // The person's change stays; the conflict banner asks what to do.
+    expect(textEditor().textContent).toBe("Agent text!");
+    expect(screen.getByTestId("decks-conflict-banner")).toBeTruthy();
+  });
 });
