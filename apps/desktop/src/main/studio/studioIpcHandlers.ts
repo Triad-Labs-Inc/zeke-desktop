@@ -277,6 +277,8 @@ const decodeCreateDocumentIpc = Schema.decodeUnknownOption(
   }),
 );
 
+// Renderer IPC intentionally requires canonical `SafeStudioFileId` (the renderer always
+// addresses documents by SQLite `fileId`), whereas agent MCP/direct ops accept `StudioDocumentFileRef`.
 const decodeReadDocumentIpc = Schema.decodeUnknownOption(
   Schema.Struct({
     ...StudioDocumentReadRequestSchema.fields,

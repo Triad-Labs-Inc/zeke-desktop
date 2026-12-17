@@ -35,6 +35,7 @@ import {
 } from "../../studio/fsHelpers.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
+import { resolveScopedDocumentFileId } from "./studioDocumentRef.ts";
 import {
   applyDocumentPatchOps,
   authorizeDocumentAssets,
@@ -617,6 +618,15 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       );
     });
 
+  const resolveTargetFileId = (ctx: StudioDocumentExecutionContext, rawRef: string) =>
+    resolveScopedDocumentFileId({
+      store,
+      scope: ctx.scope,
+      ...(ctx.chatId !== undefined ? { chatId: ctx.chatId } : {}),
+      rawRef,
+      ...(onStoreError !== undefined ? { onStoreError } : {}),
+    });
+
   const readDocument: StudioDocumentOpsService["readDocument"] = (ctx, rawRequest) =>
     Effect.gen(function* () {
       const parsed = decodeReadRequest(rawRequest);
@@ -624,13 +634,17 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         return failDocOp("invalid_payload", "Invalid document read request.");
       }
       const req = parsed.value;
-      if (!isSafeIdSegment(req.fileId)) {
-        return failDocOp("invalid_payload", "Invalid Studio file identifier.");
+      if (!isContextActive(ctx)) {
+        return failDocOp("storage_error", "Studio session or scope is no longer active.");
+      }
+      const resolvedRef = yield* resolveTargetFileId(ctx, req.fileId);
+      if (!resolvedRef.ok) {
+        return resolvedRef;
       }
       return yield* fileLock(
         ctx.scope,
-        req.fileId,
-        readDocumentUnlocked(ctx, req.fileId, req.versionNumber),
+        resolvedRef.fileId,
+        readDocumentUnlocked(ctx, resolvedRef.fileId, req.versionNumber),
       );
     });
 
@@ -641,9 +655,6 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         return classifyRawDocumentValidationFailure(rawRequest);
       }
       const req = parsed.value;
-      if (!isSafeIdSegment(req.fileId)) {
-        return failDocOp("invalid_payload", "Invalid Studio file identifier.");
-      }
       if (req.expectedBaseVersionId === undefined && req.expectedBaseVersionNumber === undefined) {
         return failDocOp(
           "invalid_payload",
@@ -659,12 +670,20 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           `Patch exceeds maximum of ${studioMaxDocumentPatchOps} operations.`,
         );
       }
+      if (!isContextActive(ctx)) {
+        return failDocOp("storage_error", "Studio session or scope is no longer active.");
+      }
+      const resolvedRef = yield* resolveTargetFileId(ctx, req.fileId);
+      if (!resolvedRef.ok) {
+        return resolvedRef;
+      }
+      const targetFileId = resolvedRef.fileId;
 
       return yield* fileLock(
         ctx.scope,
-        req.fileId,
+        targetFileId,
         Effect.gen(function* () {
-          const reconciled = yield* reconcileLiveExternalEditUnlocked(ctx, req.fileId);
+          const reconciled = yield* reconcileLiveExternalEditUnlocked(ctx, targetFileId);
           if (!reconciled.ok) {
             return reconciled;
           }
@@ -685,7 +704,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             );
           }
 
-          const currentRead = yield* readDocumentUnlocked(ctx, req.fileId, latest.versionNumber);
+          const currentRead = yield* readDocumentUnlocked(ctx, targetFileId, latest.versionNumber);
           if (!currentRead.ok) {
             return currentRead;
           }
@@ -735,7 +754,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
 
           const committed = yield* commitDocumentUnlocked({
             scope: ctx.scope,
-            fileId: req.fileId,
+            fileId: targetFileId,
             document: nextDocument,
             canonicalJson: validated.canonicalJson,
             displayName: existingFile.displayName,
@@ -767,15 +786,20 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         return failDocOp("invalid_payload", "Invalid document export request.");
       }
       const req = parsed.value;
-      if (!isSafeIdSegment(req.fileId)) {
-        return failDocOp("invalid_payload", "Invalid Studio file identifier.");
+      if (!isContextActive(ctx)) {
+        return failDocOp("storage_error", "Studio session or scope is no longer active.");
       }
+      const resolvedRef = yield* resolveTargetFileId(ctx, req.fileId);
+      if (!resolvedRef.ok) {
+        return resolvedRef;
+      }
+      const targetFileId = resolvedRef.fileId;
 
       return yield* fileLock(
         ctx.scope,
-        req.fileId,
+        targetFileId,
         Effect.gen(function* () {
-          const loaded = yield* readDocumentUnlocked(ctx, req.fileId, req.versionNumber);
+          const loaded = yield* readDocumentUnlocked(ctx, targetFileId, req.versionNumber);
           if (!loaded.ok) {
             return loaded;
           }

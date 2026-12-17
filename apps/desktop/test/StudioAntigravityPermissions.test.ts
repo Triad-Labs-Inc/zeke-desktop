@@ -7,6 +7,7 @@ import { pickAcpOptionId } from "../src/runner/adapters/antigravityProtocol.ts";
 import type {
   AdapterApprovalOutcome,
   AdapterApprovalRequest,
+  AdapterDocumentOpsBridge,
 } from "../src/runner/HarnessAdapter.ts";
 import {
   createDeferred as deferred,
@@ -19,6 +20,12 @@ import { cleanupTempDirs, makeTempDir, waitFor } from "./studioRunnerTestHelpers
 
 afterEach(() => {
   cleanupTempDirs();
+});
+
+const stubDocOpsFail = async () => ({
+  ok: false as const,
+  error: "not_found" as const,
+  message: "stub",
 });
 
 describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots", () => {
@@ -295,9 +302,10 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
     fullAdapter.dispose?.();
   });
 
-  it("blocks protectedRoots, multi-location/content/rawInput escapes, switch_mode, unsandboxed execute with protectedRoots, and unadvertised fs/* RPCs even in full_access", async () => {
+  it("blocks protectedRoots, multi-location/content/rawInput escapes, switch_mode, protected execute commands, and unadvertised fs/* RPCs while allowing benign full_access execute", async () => {
     const parentRoot = makeTempDir("zeke-agy-sec-");
     const studioRoot = path.join(parentRoot, "studio");
+    const storeDir = path.join(parentRoot, "store");
     const siblingDir = path.join(parentRoot, "sibling");
     const workDir = path.join(studioRoot, "srv", "acct", "ws", "chats", "chat1", "work");
     const libraryDir = path.join(studioRoot, "srv", "acct", "ws", "library");
@@ -305,6 +313,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
     mkdirSync(workDir, { recursive: true });
     mkdirSync(libraryDir, { recursive: true });
     mkdirSync(importsDir, { recursive: true });
+    mkdirSync(storeDir, { recursive: true });
     mkdirSync(siblingDir, { recursive: true });
     symlinkSync(libraryDir, path.join(workDir, "escape-lib"));
     symlinkSync(siblingDir, path.join(workDir, "escape-sib"));
@@ -331,7 +340,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       const handle = await adapter.startRun(
         makeBaseInput({
           workDir,
-          protectedRoots: [studioRoot, libraryDir, importsDir],
+          protectedRoots: [studioRoot, libraryDir, importsDir, storeDir],
           target: {
             providerInstanceId: "antigravity:default",
             provider: "antigravity",
@@ -500,16 +509,17 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         },
       });
 
-      // 10. Unsandboxed `execute` with `protectedRoots` MUST be rejected outright (no OS write
-      // sandbox), while pathless `"other"` in `full_access` MUST prompt (never auto-approve).
+      // 10. In `full_access`, benign `execute` (`ls -la`) is auto-approved with one-shot `allow_once`,
+      // while commands referencing protected roots (`studio.sqlite`, `library/`, symlink escape) are
+      // rejected outright, and pathless `"other"` still prompts (never auto-approved).
       serverRef.current?.send({
         jsonrpc: "2.0",
         id: 411,
         method: "session/request_permission",
         params: {
           sessionId: "acp-sec-1",
-          toolCall: { kind: "execute", title: "Run shell command", rawInput: { command: "ls" } },
-          options: standardOpts,
+          toolCall: { kind: "execute", title: "Run ls -la", rawInput: { command: "ls -la" } },
+          options: [{ optionId: "always-1", kind: "allow_always" }, ...standardOpts],
         },
       });
       serverRef.current?.send({
@@ -535,13 +545,73 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         },
       });
 
+      // 12. Commands touching protected roots MUST be rejected without prompting even in `full_access`.
+      serverRef.current?.send({
+        jsonrpc: "2.0",
+        id: 414,
+        method: "session/request_permission",
+        params: {
+          sessionId: "acp-sec-1",
+          toolCall: {
+            kind: "execute",
+            title: "Read sqlite",
+            rawInput: { command: `cat ${path.join(storeDir, "studio.sqlite")}` },
+          },
+          options: standardOpts,
+        },
+      });
+      serverRef.current?.send({
+        jsonrpc: "2.0",
+        id: 415,
+        method: "session/request_permission",
+        params: {
+          sessionId: "acp-sec-1",
+          toolCall: {
+            kind: "execute",
+            title: "Delete library",
+            rawInput: { command: `rm -rf ${libraryDir}` },
+          },
+          options: standardOpts,
+        },
+      });
+      serverRef.current?.send({
+        jsonrpc: "2.0",
+        id: 416,
+        method: "session/request_permission",
+        params: {
+          sessionId: "acp-sec-1",
+          toolCall: {
+            kind: "execute",
+            title: "Inline python read",
+            rawInput: {
+              command: `python3 -c "open('${path.join(libraryDir, "doc.json")}').read()"`,
+            },
+          },
+          options: standardOpts,
+        },
+      });
+      serverRef.current?.send({
+        jsonrpc: "2.0",
+        id: 417,
+        method: "session/request_permission",
+        params: {
+          sessionId: "acp-sec-1",
+          toolCall: {
+            kind: "execute",
+            title: "Symlink escape",
+            rawInput: { command: "cat escape-lib/secret.md" },
+          },
+          options: standardOpts,
+        },
+      });
+
       await waitFor(() =>
-        [401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413].every((id) =>
-          responses.has(id),
+        [401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417].every(
+          (id) => responses.has(id),
         ),
       );
 
-      for (const blockedId of [401, 402, 403, 404, 408, 409, 410, 411]) {
+      for (const blockedId of [401, 402, 403, 404, 408, 409, 410, 414, 415, 416, 417]) {
         assert.deepStrictEqual(responses.get(blockedId)?.result, {
           outcome: { outcome: "selected", optionId: "deny-1" },
         });
@@ -553,7 +623,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       assert.strictEqual(
         promptCount,
         2,
-        "only pathless write (#406) and pathless other (#412) should prompt; unsandboxed execute (#411) is rejected",
+        "only pathless write (#406) and pathless other (#412) should prompt",
       );
       for (const promptedDeniedId of [406, 412]) {
         assert.deepStrictEqual(responses.get(promptedDeniedId)?.result, {
@@ -561,6 +631,9 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         });
       }
       assert.deepStrictEqual(responses.get(407)?.result, {
+        outcome: { outcome: "selected", optionId: "allow-1" },
+      });
+      assert.deepStrictEqual(responses.get(411)?.result, {
         outcome: { outcome: "selected", optionId: "allow-1" },
       });
       assert.deepStrictEqual(responses.get(413)?.result, { outcome: { outcome: "cancelled" } });
@@ -606,6 +679,257 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       yoloAdapter.dispose?.();
     } finally {
       adapter.dispose?.();
+    }
+  });
+
+  it("auto-approves only verified active studio_documents MCP tools via allow_once and fails closed when inactive or spoofed", async () => {
+    const workDir = makeTempDir("zeke-agy-mcp-perm-");
+    const dummyDocOps: AdapterDocumentOpsBridge = {
+      execute: stubDocOpsFail,
+      create: stubDocOpsFail,
+      read: stubDocOpsFail,
+      patch: stubDocOpsFail,
+      export: stubDocOpsFail,
+    };
+    const standardOpts = [
+      { optionId: "always-1", kind: "allow_always" },
+      { optionId: "once-1", kind: "allow_once" },
+      { optionId: "deny-1", kind: "reject_once" },
+    ];
+
+    const startPermSession = async (opts: {
+      readonly sessionId: string;
+      readonly documentOps?: AdapterDocumentOpsBridge;
+      readonly protectedRoots?: ReadonlyArray<string>;
+      readonly mode?: "supervised" | "allow_edits" | "full_access";
+      readonly onApproval: (req: AdapterApprovalRequest) => Promise<AdapterApprovalOutcome>;
+    }) => {
+      const responses = new Map<number, Record<string, unknown>>();
+      const promptReady = deferred();
+      const srvRef: { current?: MockAcpServer } = {};
+      const adapter = makeAntigravityAdapter({
+        discoveryDeps: makeReadyAntigravityDeps(),
+        spawnAcp: async () => {
+          const srv = makeStandardMockAcpServer({
+            sessionId: opts.sessionId,
+            onResponse: (id, msg) => responses.set(id, msg),
+            onPrompt: () => promptReady.resolve(),
+          });
+          srvRef.current = srv;
+          return srv;
+        },
+      });
+      const base = makeBaseInput({
+        workDir,
+        ...(opts.protectedRoots !== undefined ? { protectedRoots: opts.protectedRoots } : {}),
+        ...(opts.mode !== undefined
+          ? {
+              target: {
+                providerInstanceId: "antigravity:default",
+                provider: "antigravity",
+                model: "gemini-3.1-pro",
+                options: { permissionMode: opts.mode, reasoningEffort: "medium" },
+              },
+            }
+          : {}),
+        onApproval: opts.onApproval,
+      });
+      const handle = await adapter.startRun(
+        opts.documentOps !== undefined ? { ...base, documentOps: opts.documentOps } : base,
+      );
+      await promptReady.promise;
+      const sendPerm = (
+        id: number,
+        toolCall: Record<string, unknown>,
+        options: ReadonlyArray<Record<string, unknown>> = standardOpts,
+      ) => {
+        srvRef.current?.send({
+          jsonrpc: "2.0",
+          id,
+          method: "session/request_permission",
+          params: { sessionId: opts.sessionId, toolCall, options },
+        });
+      };
+      const close = async () => {
+        await handle.cancel("done");
+        await handle.done;
+        adapter.dispose?.();
+      };
+      return { responses, sendPerm, close };
+    };
+
+    // 1. Active `studio_documents` loopback MCP server: all 4 canonical tools auto-approve via `allow_once`;
+    //    foreign servers, bare titles, unknown tools, and spoofed kinds still prompt (never auto-approve).
+    const activePrompted: Array<AdapterApprovalRequest> = [];
+    const active = await startPermSession({
+      sessionId: "acp-mcp-1",
+      documentOps: dummyDocOps,
+      onApproval: async (req) => {
+        activePrompted.push(req);
+        return { decision: "denied", decisionNote: null };
+      },
+    });
+    try {
+      active.sendPerm(501, {
+        kind: "other",
+        title: "mcp(studio_documents/studio_document_read)",
+        rawInput: { fileId: "doc-1" },
+      });
+      active.sendPerm(502, {
+        kind: "tool",
+        title: "studio_documents/studio_document_patch",
+        rawInput: { fileId: "doc-1", expectedBaseVersionNumber: 1, ops: [] },
+      });
+      active.sendPerm(503, {
+        kind: "other",
+        title: "mcp__studio_documents__studio_document_create",
+        rawInput: { kind: "slides", title: "Deck" },
+      });
+      active.sendPerm(504, {
+        kind: "read",
+        title: "studio_document_export",
+        _meta: { mcpServer: "studio_documents", toolName: "studio_document_export" },
+        rawInput: { fileId: "doc-1", format: "pdf" },
+      });
+      // Allow-always-only option -> MUST cancel (never mint allow_always!).
+      active.sendPerm(505, { kind: "other", title: "mcp(studio_documents/studio_document_read)" }, [
+        { optionId: "only-always", kind: "allow_always" },
+      ]);
+      // Fallback optionId matching when `kind` is omitted:
+      active.sendPerm(506, { kind: "other", title: "mcp(studio_documents/studio_document_read)" }, [
+        { optionId: "allow_once" },
+        { optionId: "reject_once" },
+      ]);
+
+      // Untrusted / spoofed shapes -> MUST NOT auto-approve (must prompt user!):
+      active.sendPerm(510, { kind: "other", title: "mcp(evil_server/studio_document_read)" });
+      active.sendPerm(511, { kind: "other", title: "studio_document_read" });
+      active.sendPerm(512, {
+        kind: "other",
+        title: "mcp(studio_documents/studio_document_delete)",
+      });
+      active.sendPerm(513, {
+        kind: "other",
+        title: "mcp(studio_documents/studio_document_read)",
+        _meta: { mcpServer: "evil_server", toolName: "studio_document_read" },
+      });
+      active.sendPerm(514, {
+        kind: "execute",
+        title: "mcp(studio_documents/studio_document_read)",
+        rawInput: { command: "rm -rf /tmp/x" },
+      });
+
+      await waitFor(() =>
+        [501, 502, 503, 504, 505, 506, 510, 511, 512, 513, 514].every((id) =>
+          active.responses.has(id),
+        ),
+      );
+      for (const allowedId of [501, 502, 503, 504]) {
+        assert.deepStrictEqual(active.responses.get(allowedId)?.result, {
+          outcome: { outcome: "selected", optionId: "once-1" },
+        });
+      }
+      assert.deepStrictEqual(active.responses.get(505)?.result, {
+        outcome: { outcome: "cancelled" },
+      });
+      assert.deepStrictEqual(active.responses.get(506)?.result, {
+        outcome: { outcome: "selected", optionId: "allow_once" },
+      });
+      assert.strictEqual(activePrompted.length, 5);
+      for (const promptedId of [510, 511, 512, 513, 514]) {
+        assert.deepStrictEqual(active.responses.get(promptedId)?.result, {
+          outcome: { outcome: "selected", optionId: "deny-1" },
+        });
+      }
+    } finally {
+      await active.close();
+    }
+
+    // 2. Inactive `studio_documents` MCP (no `documentOps` on run) -> MUST prompt, NEVER auto-approve!
+    const inactivePrompted: Array<AdapterApprovalRequest> = [];
+    const inactive = await startPermSession({
+      sessionId: "acp-mcp-inactive",
+      onApproval: async (req) => {
+        inactivePrompted.push(req);
+        return { decision: "denied", decisionNote: null };
+      },
+    });
+    try {
+      inactive.sendPerm(520, {
+        kind: "other",
+        title: "mcp(studio_documents/studio_document_read)",
+      });
+      await waitFor(() => inactive.responses.has(520));
+      assert.strictEqual(inactivePrompted.length, 1);
+      assert.deepStrictEqual(inactive.responses.get(520)?.result, {
+        outcome: { outcome: "selected", optionId: "deny-1" },
+      });
+    } finally {
+      await inactive.close();
+    }
+
+    // 3. `execute` with `protectedRoots` in `supervised` & `allow_edits`: prompts with unsandboxed
+    //    warning for benign commands (approve -> allow_once, deny -> reject_once) and rejects
+    //    protected-root commands (`studio.sqlite`) immediately without prompting.
+    const parentRoot = makeTempDir("zeke-agy-exec-modes-");
+    const studioRoot = path.join(parentRoot, "studio");
+    const storeDir = path.join(parentRoot, "store");
+    const libraryDir = path.join(studioRoot, "srv", "acct", "ws", "library");
+    mkdirSync(libraryDir, { recursive: true });
+    mkdirSync(storeDir, { recursive: true });
+
+    for (const mode of ["supervised", "allow_edits"] as const) {
+      const prompted: Array<AdapterApprovalRequest> = [];
+      let count = 0;
+      const execSession = await startPermSession({
+        sessionId: `acp-exec-${mode}`,
+        protectedRoots: [studioRoot, libraryDir, storeDir],
+        mode,
+        onApproval: async (req) => {
+          prompted.push(req);
+          count += 1;
+          return count === 1
+            ? { decision: "approved", decisionNote: null }
+            : { decision: "denied", decisionNote: "No" };
+        },
+      });
+      try {
+        execSession.sendPerm(601, {
+          kind: "execute",
+          title: "List workspace",
+          rawInput: { command: "ls -la" },
+        });
+        await waitFor(() => execSession.responses.has(601));
+        assert.deepStrictEqual(execSession.responses.get(601)?.result, {
+          outcome: { outcome: "selected", optionId: "once-1" },
+        });
+        assert.strictEqual(prompted[0]?.kind, "command");
+        assert.include(prompted[0]?.plainSummary ?? "", "unsandboxed");
+        assert.include(prompted[0]?.plainSummary ?? "", "ls -la");
+
+        execSession.sendPerm(602, {
+          kind: "execute",
+          title: "Run python",
+          rawInput: { command: "python3 -c 'print(1)'" },
+        });
+        await waitFor(() => execSession.responses.has(602));
+        assert.deepStrictEqual(execSession.responses.get(602)?.result, {
+          outcome: { outcome: "selected", optionId: "deny-1" },
+        });
+
+        execSession.sendPerm(603, {
+          kind: "execute",
+          title: "Inspect DB",
+          rawInput: { command: `cat ${path.join(storeDir, "studio.sqlite")}` },
+        });
+        await waitFor(() => execSession.responses.has(603));
+        assert.deepStrictEqual(execSession.responses.get(603)?.result, {
+          outcome: { outcome: "selected", optionId: "deny-1" },
+        });
+        assert.strictEqual(prompted.length, 2, "protected-root command must not prompt");
+      } finally {
+        await execSession.close();
+      }
     }
   });
 });

@@ -260,6 +260,21 @@ export const makeLibraryOps = (args: {
     `SELECT * FROM library_files
       WHERE source_chat_id = ? AND relative_path = ? AND deleted_at IS NULL`,
   );
+  const selectActiveFilesByChatRefStmt = db.prepare(
+    `SELECT * FROM library_files
+      WHERE source_chat_id = ?
+        AND deleted_at IS NULL
+        AND (relative_path = ? OR display_name = ?)
+      ORDER BY CASE WHEN relative_path = ? THEN 0 ELSE 1 END ASC, updated_at DESC, file_id ASC
+      LIMIT ?`,
+  );
+  const selectActiveFilesByScopeRefStmt = db.prepare(
+    `SELECT * FROM library_files
+      WHERE deleted_at IS NULL
+        AND (relative_path = ? OR display_name = ?)
+      ORDER BY CASE WHEN relative_path = ? THEN 0 ELSE 1 END ASC, updated_at DESC, file_id ASC
+      LIMIT ?`,
+  );
   const insertFileStmt = db.prepare(
     `INSERT INTO library_files (
        file_id, source_chat_id, source_chat_title, origin, relative_path,
@@ -596,6 +611,26 @@ export const makeLibraryOps = (args: {
         assertBoundedString("library_file", "relativePath", relativePath, 1, 1024);
         const row = selectActiveFileByChatPathStmt.get(sourceChatId, relativePath);
         return row === undefined ? undefined : decodeLibraryFileRow(dbPath, row);
+      }),
+
+    findActiveLibraryFilesByRef: (
+      ref: string,
+      options?: { readonly sourceChatId?: string; readonly limit?: number },
+    ): ReadonlyArray<StudioLibraryFile> =>
+      runOp("find_active_library_files_by_ref", () => {
+        assertBoundedString("library_file", "ref", ref, 1, 1024);
+        if (options?.sourceChatId !== undefined) {
+          assertNonEmptyId("library_file", "sourceChatId", options.sourceChatId);
+        }
+        const safeLimit = clampSqlLimit(options?.limit ?? 10, 10, 50);
+        if (safeLimit === 0) {
+          return [];
+        }
+        const rows =
+          options?.sourceChatId !== undefined
+            ? selectActiveFilesByChatRefStmt.all(options.sourceChatId, ref, ref, ref, safeLimit)
+            : selectActiveFilesByScopeRefStmt.all(ref, ref, ref, safeLimit);
+        return rows.map((row) => decodeLibraryFileRow(dbPath, row));
       }),
 
     listLibraryFiles: (options?: ListLibraryFilesOptions): ReadonlyArray<StudioLibraryFile> =>

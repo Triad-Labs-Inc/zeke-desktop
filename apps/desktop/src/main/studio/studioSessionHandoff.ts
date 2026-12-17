@@ -4,6 +4,7 @@ import {
   type StudioActivityItem,
   type StudioHandoffPreview,
   type StudioHandoffReceipt,
+  type StudioLibraryFile,
   type StudioMessage,
   type StudioPermissionMode,
   type StudioProvider,
@@ -20,6 +21,8 @@ import {
   buildStudioHandoffReceipt,
   computeStudioHandoffPreview,
   findLastEligibleRun,
+  type StudioHandoffArtifactRef,
+  type StudioHandoffDocumentRef,
   wrapPromptWithHandoff,
 } from "./studioContextHandoff.ts";
 import {
@@ -126,6 +129,147 @@ export const loadActivitiesByRun = (
 ): Effect.Effect<Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>> =>
   loadActivitiesByRunChecked(store, scope, runs).pipe(Effect.map((res) => res.activitiesByRun));
 
+const maxHandoffLibraryFilesInspect = 12;
+const maxHandoffDocumentsList = 8;
+
+const isNativeStudioDocumentFile = (file: StudioLibraryFile): boolean => {
+  const lower = file.relativePath.toLowerCase();
+  return lower.endsWith(".slides.json") || lower.endsWith(".sheets.json");
+};
+
+const loadHandoffDocumentsAndArtifacts = (
+  store: Pick<
+    Partial<StudioStoreService>,
+    "getLibraryFile" | "listLibraryFiles" | "listLibraryFileVersions"
+  >,
+  scope: StudioScope,
+  chatId: string,
+  runs: ReadonlyArray<StudioRun>,
+  messages: ReadonlyArray<StudioMessage>,
+): Effect.Effect<{
+  readonly artifactsByRun: Readonly<Record<string, ReadonlyArray<StudioHandoffArtifactRef>>>;
+  readonly studioDocuments: ReadonlyArray<StudioHandoffDocumentRef>;
+}> =>
+  Effect.gen(function* () {
+    if (store.listLibraryFiles === undefined) {
+      return { artifactsByRun: {}, studioDocuments: [] };
+    }
+    const runIdSet = new Set(runs.map((run) => run.runId));
+    const [chatFilesRaw, scopeFilesRaw] = yield* Effect.all([
+      store
+        .listLibraryFiles(scope, { sourceChatId: chatId, includeDeleted: false, limit: 16 })
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioLibraryFile>)),
+      runIdSet.size > 0
+        ? store
+            .listLibraryFiles(scope, { includeDeleted: false, limit: 24 })
+            .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioLibraryFile>))
+        : Effect.succeed([] as ReadonlyArray<StudioLibraryFile>),
+    ]);
+
+    const chatOwnedIds = new Set<string>();
+    const conversationFilesById = new Map<string, StudioLibraryFile>();
+    const otherScopeCandidates: Array<StudioLibraryFile> = [];
+    for (const file of chatFilesRaw) {
+      if (file.deletedAt === null && !conversationFilesById.has(file.fileId)) {
+        chatOwnedIds.add(file.fileId);
+        conversationFilesById.set(file.fileId, file);
+      }
+    }
+
+    // Include files explicitly attached in this conversation's messages.
+    const attachedIds = new Set<string>();
+    for (const msg of messages) {
+      for (const att of msg.attachments) {
+        if (typeof att.fileId === "string" && att.fileId.length > 0) {
+          attachedIds.add(att.fileId);
+        }
+      }
+    }
+    if (attachedIds.size > 0 && store.getLibraryFile !== undefined) {
+      for (const fileId of attachedIds) {
+        if (conversationFilesById.has(fileId)) {
+          continue;
+        }
+        const attached = yield* store
+          .getLibraryFile(scope, fileId)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (attached !== undefined && attached.deletedAt === null) {
+          conversationFilesById.set(attached.fileId, attached);
+        }
+      }
+    }
+
+    for (const file of scopeFilesRaw) {
+      if (file.deletedAt === null && !conversationFilesById.has(file.fileId)) {
+        otherScopeCandidates.push(file);
+      }
+    }
+
+    // Inspect versions on conversation-owned files plus recent scope files so
+    // standalone/cross-chat files edited by a run in THIS chat appear in artifacts
+    // and `[Studio documents: ...]`, without ever leaking untouched files from other chats.
+    const artifactsByRun: Record<string, Array<StudioHandoffArtifactRef>> = {};
+    const runTouchedOtherFiles: Array<StudioLibraryFile> = [];
+    if (store.listLibraryFileVersions !== undefined && runIdSet.size > 0) {
+      const filesToInspect = [...conversationFilesById.values(), ...otherScopeCandidates].slice(
+        0,
+        maxHandoffLibraryFilesInspect,
+      );
+      for (const file of filesToInspect) {
+        const versions = yield* store
+          .listLibraryFileVersions(scope, file.fileId)
+          .pipe(Effect.orElseSucceed(() => [] as const));
+        const seenRunsForFile = new Set<string>();
+        for (const version of versions) {
+          if (
+            version.runId !== null &&
+            runIdSet.has(version.runId) &&
+            !seenRunsForFile.has(version.runId)
+          ) {
+            seenRunsForFile.add(version.runId);
+            const list = artifactsByRun[version.runId] ?? [];
+            list.push({
+              label: file.relativePath || file.displayName,
+              fileId: file.fileId,
+            });
+            artifactsByRun[version.runId] = list;
+          }
+        }
+        if (seenRunsForFile.size > 0 && !conversationFilesById.has(file.fileId)) {
+          runTouchedOtherFiles.push(file);
+        }
+      }
+    }
+
+    const conversationDocs = [...conversationFilesById.values(), ...runTouchedOtherFiles];
+    if (conversationDocs.length === 0) {
+      return { artifactsByRun, studioDocuments: [] };
+    }
+    const chatNativeDocs = conversationDocs.filter(
+      (file) => chatOwnedIds.has(file.fileId) && isNativeStudioDocumentFile(file),
+    );
+    const otherConversationNativeDocs = conversationDocs.filter(
+      (file) => !chatOwnedIds.has(file.fileId) && isNativeStudioDocumentFile(file),
+    );
+    const otherConversationFiles = conversationDocs.filter(
+      (file) => !isNativeStudioDocumentFile(file),
+    );
+
+    const studioDocuments: ReadonlyArray<StudioHandoffDocumentRef> = [
+      ...chatNativeDocs,
+      ...otherConversationNativeDocs,
+      ...otherConversationFiles,
+    ]
+      .slice(0, maxHandoffDocumentsList)
+      .map((file) => ({
+        fileId: file.fileId,
+        displayName: file.displayName,
+        relativePath: file.relativePath,
+      }));
+
+    return { artifactsByRun, studioDocuments };
+  });
+
 /**
  * Authoritative admission-time permission ceiling enforcement: never widens
  * permissions on a cross-provider handoff and fails closed to `supervised` if
@@ -219,7 +363,8 @@ export const previewChatHandoff = (deps: {
   readonly store: Pick<
     StudioStoreService,
     "getChat" | "listRuns" | "listMessages" | "listProviderSessionsForChat" | "listRunEvents"
-  >;
+  > &
+    Partial<Pick<StudioStoreService, "listLibraryFiles" | "listLibraryFileVersions">>;
   readonly scope: StudioScope;
   readonly request: StudioHandoffPreviewRequest;
   readonly policy: ProviderSessionPolicy;
@@ -279,6 +424,14 @@ export const previewChatHandoff = (deps: {
       deps.policy,
     );
 
+    const { artifactsByRun, studioDocuments } = yield* loadHandoffDocumentsAndArtifacts(
+      deps.store,
+      deps.scope,
+      deps.request.chatId,
+      runs,
+      messages,
+    );
+
     // Preview the MAXIMUM possible transfer (`reusableProviderSessionId: null`) so
     // a runtime resume fallback can never transfer more history than the user approved.
     const preview = computeStudioHandoffPreview({
@@ -286,6 +439,8 @@ export const previewChatHandoff = (deps: {
       runs,
       messages,
       activitiesByRun,
+      artifactsByRun,
+      studioDocuments,
       reusableProviderSessionId: null,
     });
     const finalPreview: StudioHandoffPreview =
@@ -505,11 +660,19 @@ export const resolveSessionAndPrompts = (deps: {
       ),
       loadActivitiesByRunChecked(deps.store, deps.scope, priorRuns),
     ]);
+    const handoffDocs = yield* loadHandoffDocumentsAndArtifacts(
+      deps.store,
+      deps.scope,
+      deps.chatId,
+      priorRuns,
+      messagesResult.list,
+    );
     if (!messagesResult.ok || !activitiesResult.ok) {
       historyReadFailed = true;
     }
     const messages = messagesResult.list;
     const activitiesByRun = activitiesResult.activitiesByRun;
+    const { artifactsByRun, studioDocuments } = handoffDocs;
 
     const previousRun = findLastEligibleRun(runs, messages, {
       excludeRunId: deps.runId,
@@ -562,6 +725,8 @@ export const resolveSessionAndPrompts = (deps: {
       runs,
       messages,
       activitiesByRun,
+      artifactsByRun,
+      studioDocuments,
     });
 
     if (reusable !== undefined) {
@@ -571,6 +736,8 @@ export const resolveSessionAndPrompts = (deps: {
         runs,
         messages,
         activitiesByRun,
+        artifactsByRun,
+        studioDocuments,
       });
       const dispatchPrompt =
         deltaPackage.promptBlock !== null

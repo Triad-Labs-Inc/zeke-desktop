@@ -787,4 +787,131 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
         }).pipe(Effect.provide(harness.layer));
       }),
   );
+
+  it.effect(
+    "resolves unique scoped relativePath/displayName across read/patch/export and rejects ambiguous, deleted, cross-scope, traversal, and prototype-polluting refs",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+
+          const chatA = yield* studio.createChat({ title: "Chat A" });
+          const chatB = yield* studio.createChat({ title: "Chat B" });
+          assert.isTrue(chatA.ok && chatB.ok);
+          if (!chatA.ok || !chatB.ok) return;
+
+          // 1. Unique scoped `relativePath` and `displayName` resolve cleanly for read, patch, and export.
+          const uniqueDoc = yield* studio.createDocument({
+            kind: "slides",
+            title: "Q1 Review",
+            relativePath: "decks/Q1-Review.slides.json",
+            chatId: chatA.data.chatId,
+          });
+          assert.isTrue(uniqueDoc.ok);
+          if (!uniqueDoc.ok) return;
+          const uniqueId = uniqueDoc.data.file.fileId;
+
+          const readByRelPath = yield* studio.readDocument({
+            fileId: "decks/Q1-Review.slides.json",
+          });
+          assert.isTrue(readByRelPath.ok);
+          if (!readByRelPath.ok) return;
+          assert.strictEqual(readByRelPath.data.file.fileId, uniqueId);
+
+          const patchByDisplayName = yield* studio.patchDocument({
+            fileId: "Q1-Review.slides.json",
+            expectedBaseVersionNumber: 1,
+            ops: [{ op: "set_title", title: "Q1 Review Updated" }],
+          });
+          assert.isTrue(patchByDisplayName.ok);
+          if (!patchByDisplayName.ok) return;
+          assert.strictEqual(patchByDisplayName.data.file.fileId, uniqueId);
+          assert.strictEqual(patchByDisplayName.data.version.versionNumber, 2);
+
+          const exportByDisplayName = yield* studio.exportDocument({
+            fileId: "Q1-Review.slides.json",
+            format: "json",
+          });
+          assert.isTrue(exportByDisplayName.ok);
+          if (!exportByDisplayName.ok) return;
+          assert.strictEqual(exportByDisplayName.data.fileId, uniqueId);
+          assert.include(exportByDisplayName.data.contentUtf8 ?? "", "Q1 Review Updated");
+
+          // 2. Ambiguous `displayName` (>1 active doc in scope) fails closed listing candidate fileIds;
+          //    exact `relativePath` still resolves uniquely without guessing.
+          const dupA = yield* studio.createDocument({
+            kind: "slides",
+            title: "Shared",
+            relativePath: "alpha/Shared.slides.json",
+            chatId: chatA.data.chatId,
+          });
+          const dupB = yield* studio.createDocument({
+            kind: "slides",
+            title: "Shared",
+            relativePath: "beta/Shared.slides.json",
+            chatId: chatB.data.chatId,
+          });
+          assert.isTrue(dupA.ok && dupB.ok);
+          if (!dupA.ok || !dupB.ok) return;
+
+          const ambiguous = yield* studio.readDocument({ fileId: "Shared.slides.json" });
+          assert.isFalse(ambiguous.ok);
+          if (!ambiguous.ok) {
+            assert.strictEqual(ambiguous.error, "invalid_payload");
+            assert.include(ambiguous.message, dupA.data.file.fileId);
+            assert.include(ambiguous.message, dupB.data.file.fileId);
+          }
+          const exactAlpha = yield* studio.readDocument({ fileId: "alpha/Shared.slides.json" });
+          assert.isTrue(exactAlpha.ok);
+          if (exactAlpha.ok) {
+            assert.strictEqual(exactAlpha.data.file.fileId, dupA.data.file.fileId);
+          }
+
+          // 3. Soft-deleted document is NEVER matched by relativePath or displayName.
+          yield* store.deleteLibraryFile(scopeA, uniqueId);
+          const readDeleted = yield* studio.readDocument({ fileId: "Q1-Review.slides.json" });
+          assert.isFalse(readDeleted.ok);
+          if (!readDeleted.ok) {
+            assert.strictEqual(readDeleted.error, "not_found");
+          }
+
+          // 4. Cross-scope document is NEVER matched from scopeA.
+          yield* harness.selectWorkspace(scopeB.accountId, scopeB.workspaceId);
+          const docB = yield* studio.createDocument({
+            kind: "sheets",
+            title: "Secret Budget",
+            relativePath: "Secret-Budget.sheets.json",
+          });
+          assert.isTrue(docB.ok);
+          yield* harness.selectWorkspace(scopeA.accountId, scopeA.workspaceId);
+          const crossScope = yield* studio.readDocument({ fileId: "Secret-Budget.sheets.json" });
+          assert.isFalse(crossScope.ok);
+          if (!crossScope.ok) {
+            assert.strictEqual(crossScope.error, "not_found");
+          }
+
+          // 5. Traversal, host paths, URI schemes, backslashes, and prototype-polluting keys fail closed.
+          for (const badRef of [
+            "../secret.slides.json",
+            "decks/../secret.slides.json",
+            "/etc/passwd",
+            "file:///etc/passwd",
+            "~/secret.slides.json",
+            "decks\\Q1.slides.json",
+            "__proto__",
+            "constructor",
+            "prototype",
+          ]) {
+            const bad = yield* studio.readDocument({ fileId: badRef });
+            assert.isFalse(bad.ok, `expected "${badRef}" to fail closed`);
+            if (!bad.ok) {
+              assert.strictEqual(bad.error, "invalid_payload");
+            }
+          }
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
 });
