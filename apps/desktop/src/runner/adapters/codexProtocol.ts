@@ -9,13 +9,13 @@ import type {
 import { isStudioReasoningEffort, studioReasoningEfforts } from "@zeke/shared/studioState";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { evaluateStudioFileWritePolicy } from "../../studio/fileWritePolicy.ts";
+import {
+  doesDirectoryGrantEncloseProtectedRoot,
+  evaluateStudioFileWritePolicy,
+} from "../../studio/fileWritePolicy.ts";
 import {
   canonicalizePathWithMissingTail,
-  collectAllowedAncestorSymlinks,
   isWithinDirectoryCaseInsensitive,
-  resolveExistingDirectory,
-  walkPathResolvingSymlinks,
 } from "../../studio/pathContainment.ts";
 import {
   appendActivityDetailSuffix,
@@ -91,36 +91,6 @@ const isCanonicalDirEnclosingProtectedRoot = (
     }
   }
   return false;
-};
-
-/**
- * Returns `true` (fail closed) when a recursive directory write grant
- * (`grantRoot`, `permissions.fileSystem.write`, or `additionalPermissions`)
- * cannot be canonicalized, traverses a dangling symlink, or encloses any
- * protected Studio root (including via `symlink/..` VFS traversal).
- */
-export const doesDirectoryGrantEncloseProtectedRoot = (
-  candidatePath: string,
-  workDir: string,
-  protectedRoots: ReadonlyArray<string>,
-): boolean => {
-  if (protectedRoots.length === 0) {
-    return false;
-  }
-  const trimmedCandidate = candidatePath.trim();
-  if (trimmedCandidate.length === 0) {
-    return true;
-  }
-  const canonicalWorkDir = resolveExistingDirectory(workDir);
-  if (canonicalWorkDir === null) {
-    return true;
-  }
-  const allowedAncestors = collectAllowedAncestorSymlinks(workDir, canonicalWorkDir);
-  const walked = walkPathResolvingSymlinks(canonicalWorkDir, trimmedCandidate, allowedAncestors);
-  if (!walked.ok || walked.danglingSymlink) {
-    return true;
-  }
-  return isCanonicalDirEnclosingProtectedRoot(walked.resolvedPath, protectedRoots);
 };
 
 const hasProtectedRootInsideDir = (

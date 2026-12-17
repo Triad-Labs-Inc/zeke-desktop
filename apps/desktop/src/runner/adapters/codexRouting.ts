@@ -1,4 +1,7 @@
-import { evaluateStudioFileWritePolicy } from "../../studio/fileWritePolicy.ts";
+import {
+  doesDirectoryGrantEncloseProtectedRoot,
+  evaluateStudioFileWritePolicy,
+} from "../../studio/fileWritePolicy.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampStudioTitle,
@@ -7,7 +10,6 @@ import {
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import {
-  doesDirectoryGrantEncloseProtectedRoot,
   extractCodexFileChangePaths,
   isCodexAuthError,
   mapCodexItemActivity,
