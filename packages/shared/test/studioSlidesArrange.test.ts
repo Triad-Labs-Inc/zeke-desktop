@@ -79,6 +79,14 @@ describe("equal gaps", () => {
     expect(snapMove(box(457, 400), moveSnapTargets(pair, slide), 4).gaps).toEqual([]);
   });
 
+  it("offers no gap that another object sits in", () => {
+    // A 20-wide box at 400 stands inside the 80 gap that would end at 460.
+    const crowded = [...pair, box(400, 100, 20, 100)];
+    const result = snapMove(box(457, 110), moveSnapTargets(crowded, slide), 4);
+    expect(result.gaps).toEqual([]);
+    expect(result.dx).toBe(0);
+  });
+
   it("only matches gaps between neighbours, not across an object between them", () => {
     // A, B and C in a row 50 apart; A to C across B is 200, which is no gap.
     const row = [box(0, 300), box(150, 300), box(300, 300)];

@@ -584,7 +584,11 @@ export const moveSnapTargets = (
   };
 };
 
-/** The smallest shift along `axis` that makes the gap to a facing neighbour one of `gaps`. */
+/**
+ * The smallest shift along `axis` that makes the gap to a facing neighbour one
+ * of `gaps`. A gap counts only when no other object facing the moving one sits
+ * in it, so the neighbour is the nearest one on that side.
+ */
 const gapSnapOnAxis = (
   moving: SlideRect,
   targets: MoveSnapTargets,
@@ -615,7 +619,15 @@ const gapSnapOnAxis = (
         },
       ];
       for (const candidate of candidates) {
+        const { from, to } = candidate.mark;
+        const blocked = targets.neighbours.some(
+          (n) =>
+            n !== other &&
+            facing(n, moving, axis) &&
+            overlap(span(n, axis).start, span(n, axis).end, from, to) > 0,
+        );
         if (
+          !blocked &&
           Math.abs(candidate.shift) <= threshold &&
           (best === null || Math.abs(candidate.shift) < Math.abs(best.shift))
         ) {
