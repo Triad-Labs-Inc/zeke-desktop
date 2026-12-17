@@ -347,29 +347,153 @@ export const slideTextChangeCommands = (
 ): ReadonlyArray<StudioSlidesCommand> => {
   const { from, to, inserted } = changedSpan(tokensOf(before).tokens, tokensOf(after).tokens);
   const { commands, paragraphs } = replaceCommands(before, from, to, inserted, target);
-
   // New paragraphs take the bullet of the one they split from; set the rest.
-  for (let i = 0; i < after.length; i += 1) {
-    const bullet = after[i]!.bullet === true;
-    if (i < paragraphs.length && (paragraphs[i]!.bullet === true) !== bullet) {
-      commands.push({
-        type: "set_bullets",
-        ...target,
-        fromParagraph: i,
-        toParagraph: i,
-        bullet,
-      });
+  const bullets = after.map((paragraph, index) => ({ index, bullet: paragraph.bullet === true }));
+  return [...commands, ...bulletCommands(paragraphs, bullets, target)];
+};
+
+/** A `set_bullets` for each paragraph whose bullet is not the one wanted. */
+const bulletCommands = (
+  paragraphs: ReadonlyArray<StudioSlideTextParagraph>,
+  wanted: ReadonlyArray<{ readonly index: number; readonly bullet: boolean }>,
+  target: { readonly slideId: string; readonly elementId: string },
+): ReadonlyArray<StudioSlidesCommand> =>
+  wanted
+    .filter(
+      ({ index, bullet }) =>
+        index < paragraphs.length && (paragraphs[index]!.bullet === true) !== bullet,
+    )
+    .map(({ index, bullet }) => ({
+      type: "set_bullets",
+      ...target,
+      fromParagraph: index,
+      toParagraph: index,
+      bullet,
+    }));
+
+/** A stretch the deck changed: tokens `from` to `to` of the old text became `nextFrom` to `nextTo` of the new. */
+interface TextHunk {
+  readonly from: number;
+  readonly to: number;
+  readonly nextFrom: number;
+  readonly nextTo: number;
+}
+
+/** Past this many compared pairs, what lies between the common start and end is one stretch. */
+const maxComparedPairs = 1_000_000;
+
+/**
+ * The stretches where two token lists differ by their characters and
+ * paragraph breaks, formats ignored: a format change moves no text. The
+ * common start and end are skipped, and the rest compared by their longest
+ * common subsequence.
+ */
+const textHunks = (
+  old: ReadonlyArray<TextToken>,
+  next: ReadonlyArray<TextToken>,
+): ReadonlyArray<TextHunk> => {
+  const key = (token: TextToken) => (token.kind === "char" ? token.ch : "\n");
+  let prefix = 0;
+  while (prefix < old.length && prefix < next.length && key(old[prefix]!) === key(next[prefix]!)) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < old.length - prefix &&
+    suffix < next.length - prefix &&
+    key(old[old.length - 1 - suffix]!) === key(next[next.length - 1 - suffix]!)
+  ) {
+    suffix += 1;
+  }
+  const a = old.slice(prefix, old.length - suffix).map(key);
+  const b = next.slice(prefix, next.length - suffix).map(key);
+  if (a.length === 0 && b.length === 0) {
+    return [];
+  }
+  if (a.length * b.length > maxComparedPairs) {
+    return [{ from: prefix, to: prefix + a.length, nextFrom: prefix, nextTo: prefix + b.length }];
+  }
+
+  // common[i][j]: the longest common subsequence of a[i..] and b[j..], row by row.
+  const width = b.length + 1;
+  const common = new Uint32Array((a.length + 1) * width);
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    for (let j = b.length - 1; j >= 0; j -= 1) {
+      common[i * width + j] =
+        a[i] === b[j]
+          ? common[(i + 1) * width + j + 1]! + 1
+          : Math.max(common[(i + 1) * width + j]!, common[i * width + j + 1]!);
     }
   }
-  return commands;
+
+  const matches = (i: number, j: number) => i < a.length && j < b.length && a[i] === b[j];
+  const hunks: Array<TextHunk> = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (matches(i, j)) {
+      i += 1;
+      j += 1;
+      continue;
+    }
+    const from = i;
+    const nextFrom = j;
+    while ((i < a.length || j < b.length) && !matches(i, j)) {
+      // Step past the token whose skipping keeps the longer common subsequence.
+      const skipOld = i < a.length && common[(i + 1) * width + j]! >= common[i * width + j + 1]!;
+      if (j >= b.length || skipOld) {
+        i += 1;
+      } else {
+        j += 1;
+      }
+    }
+    hunks.push({
+      from: prefix + from,
+      to: prefix + i,
+      nextFrom: prefix + nextFrom,
+      nextTo: prefix + j,
+    });
+  }
+  return hunks;
 };
+
+/**
+ * Where token `at` of the old text is in the new: a place where the new text
+ * inserted keeps before the insert, and a place inside changed text moves
+ * after the change.
+ */
+const mapThroughHunks = (hunks: ReadonlyArray<TextHunk>, at: number): number => {
+  let shift = 0;
+  for (const hunk of hunks) {
+    if (at <= hunk.from) {
+      return at === hunk.from ? hunk.nextFrom : at + shift;
+    }
+    if (at < hunk.to) {
+      return hunk.nextTo;
+    }
+    shift = hunk.nextTo - hunk.to;
+  }
+  return at + shift;
+};
+
+/** The paragraph token `at` sits in. */
+const paragraphOfToken = (tokens: ReadonlyArray<TextToken>, at: number): number =>
+  tokens.slice(0, at).filter((token) => token.kind === "break").length;
+
+/** The token each paragraph starts at. */
+const paragraphStartTokens = (tokens: ReadonlyArray<TextToken>): ReadonlyArray<number> => [
+  0,
+  ...tokens.flatMap((token, index) => (token.kind === "break" ? [index + 1] : [])),
+];
 
 /**
  * The commands that make in `deck` the change `edited` made to `start`, for
  * a change held while the deck moved on, as an input method's composition
- * is: the changed range moves with the deck's text around it. Where both
- * changed the same text, the edited text goes after the deck's change and
- * deletes nothing.
+ * is: its text and its bullets. The changed range moves with the deck's text
+ * by characters: what the deck changed before or after it shifts it, and a
+ * format the deck changed moves nothing. Where the deck changed text the held
+ * change deleted or typed inside, the deck's change stays: the typed text goes
+ * after it and the overlapping deletion is dropped.
  */
 export const rebasedChangeCommands = (
   start: ReadonlyArray<StudioSlideTextParagraph>,
@@ -381,16 +505,48 @@ export const rebasedChangeCommands = (
     return slideTextChangeCommands(start, edited, target);
   }
   const startTokens = tokensOf(start).tokens;
-  const deckTokens = tokensOf(deck).tokens;
-  const ours = changedSpan(startTokens, tokensOf(edited).tokens);
-  const theirs = changedSpan(startTokens, deckTokens);
-  const shift = deckTokens.length - startTokens.length;
-  // Typing at the very place the deck inserted text goes before it.
-  const isBefore = ours.from === ours.to ? ours.from <= theirs.from : ours.to <= theirs.from;
-  const isAfter = !isBefore && ours.from >= theirs.to;
-  const from = isBefore ? ours.from : isAfter ? ours.from + shift : theirs.to + shift;
-  const to = isBefore ? ours.to : isAfter ? ours.to + shift : from;
-  return replaceCommands(deck, from, to, ours.inserted, target).commands;
+  const editedTokens = tokensOf(edited).tokens;
+  const ours = changedSpan(startTokens, editedTokens);
+  const hunks = textHunks(startTokens, tokensOf(deck).tokens);
+  const overlapping = hunks.filter((hunk) => hunk.from < ours.to && hunk.to > ours.from);
+
+  let from: number;
+  let to: number;
+  if (overlapping.length > 0) {
+    // The deck changed text the held change touches: type after the deck's change, delete nothing.
+    from = overlapping.at(-1)!.nextTo;
+    to = from;
+  } else {
+    // Otherwise each end moves with the deck's text before it.
+    from = mapThroughHunks(hunks, ours.from);
+    to = mapThroughHunks(hunks, ours.to);
+  }
+  const { commands, paragraphs } = replaceCommands(deck, from, to, ours.inserted, target);
+
+  // The bullets the held change set, on the paragraphs they moved to.
+  const own = replaceCommands(start, ours.from, ours.to, ours.inserted, target).paragraphs;
+  const rebasedTokens = tokensOf(paragraphs).tokens;
+  const editedStarts = paragraphStartTokens(editedTokens);
+  const removed = ours.to - ours.from;
+  const added = ours.inserted.length;
+  const bullets = edited.flatMap((paragraph, index) => {
+    const bullet = paragraph.bullet === true;
+    if (index >= own.length || (own[index]!.bullet === true) === bullet) {
+      return [];
+    }
+    const editedAt = editedStarts[index]!;
+    let rebasedAt: number;
+    if (editedAt <= ours.from) {
+      rebasedAt = mapThroughHunks(hunks, editedAt);
+    } else if (editedAt < ours.from + added) {
+      rebasedAt = from + (editedAt - ours.from);
+    } else {
+      const deckAt = mapThroughHunks(hunks, editedAt - added + removed);
+      rebasedAt = deckAt >= to ? deckAt - (to - from) + added : deckAt;
+    }
+    return [{ index: paragraphOfToken(rebasedTokens, rebasedAt), bullet }];
+  });
+  return [...commands, ...bulletCommands(paragraphs, bullets, target)];
 };
 
 const formatChangeOf = (mark: Mark, on: boolean): StudioSlideTextFormatChange | null => {

@@ -118,6 +118,40 @@ describe("slide text as a ProseMirror document", () => {
     }
   });
 
+  it("moves a held change by the characters the deck changed, not its formats", () => {
+    // The deck bolded the whole box while 你 was composed after "Hello".
+    const bolded = [{ runs: [{ text: "Hello world", bold: true }] }];
+    const commands = rebasedChangeCommands(
+      plain("Hello world"),
+      plain("Hello你 world"),
+      bolded,
+      target,
+    );
+    expect(applied(bolded, commands)).toEqual([
+      {
+        runs: [{ text: "Hello", bold: true }, { text: "你" }, { text: " world", bold: true }],
+      },
+    ]);
+
+    // The deck changed one letter on each side of the composed X.
+    const twoEdits = rebasedChangeCommands(
+      plain("aaa bbb ccc"),
+      plain("aaa bXbb ccc"),
+      plain("Aaa bbb ccC"),
+      target,
+    );
+    expect(applied(plain("Aaa bbb ccC"), twoEdits)).toEqual(plain("Aaa bXbb ccC"));
+  });
+
+  it("keeps the bullets a held change set when the deck moved on", () => {
+    const edited = [{ runs: [{ text: "abx" }] }, { runs: [{ text: "cd" }], bullet: true }];
+    const commands = rebasedChangeCommands(plain("ab", "cd"), edited, plain("ab", "cdZ"), target);
+    expect(applied(plain("ab", "cdZ"), commands)).toEqual([
+      { runs: [{ text: "abx" }] },
+      { runs: [{ text: "cdZ" }], bullet: true },
+    ]);
+  });
+
   it("never splits a character made of two code units", () => {
     const commands = slideTextChangeCommands(plain("a😀b"), plain("a😁b"), target);
     expect(commands).toEqual([
