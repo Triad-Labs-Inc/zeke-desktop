@@ -458,15 +458,22 @@ const textHunks = (
 };
 
 /**
- * Where token `at` of the old text is in the new: a place where the new text
- * inserted keeps before the insert, and a place inside changed text moves
- * after the change.
+ * Where token `at` of the old text is in the new. A place where the new text
+ * inserted stays before the insert, or goes after it when `side` is "after";
+ * a place inside changed text moves after the change.
  */
-const mapThroughHunks = (hunks: ReadonlyArray<TextHunk>, at: number): number => {
+const mapThroughHunks = (
+  hunks: ReadonlyArray<TextHunk>,
+  at: number,
+  side: "before" | "after" = "before",
+): number => {
   let shift = 0;
   for (const hunk of hunks) {
-    if (at <= hunk.from) {
-      return at === hunk.from ? hunk.nextFrom : at + shift;
+    if (at < hunk.from) {
+      return at + shift;
+    }
+    if (at === hunk.from) {
+      return side === "after" ? hunk.nextTo : hunk.nextFrom;
     }
     if (at < hunk.to) {
       return hunk.nextTo;
@@ -517,8 +524,9 @@ export const rebasedChangeCommands = (
     from = overlapping.at(-1)!.nextTo;
     to = from;
   } else {
-    // Otherwise each end moves with the deck's text before it.
-    from = mapThroughHunks(hunks, ours.from);
+    // Otherwise each end moves with the deck's text before it. A deletion
+    // starts after text the deck inserted where it starts, so it keeps that text.
+    from = mapThroughHunks(hunks, ours.from, ours.from < ours.to ? "after" : "before");
     to = mapThroughHunks(hunks, ours.to);
   }
   const { commands, paragraphs } = replaceCommands(deck, from, to, ours.inserted, target);

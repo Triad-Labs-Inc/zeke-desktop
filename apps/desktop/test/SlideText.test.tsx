@@ -111,6 +111,8 @@ describe("slide text as a ProseMirror document", () => {
       ["Hello world, all", "Hello 世界, all", "Hello world, everyone", "Hello 世界, everyone"],
       // Both changed the same word: the deck's stays, the typed text goes after it.
       ["Hello world", "Hello 世界", "Hello there", "Hello there世界"],
+      // A selection replaced; the deck added text where it starts, which stays.
+      ["abcd", "aXd", "aZbcd", "aZXd"],
     ];
     for (const [start, edited, deck, result] of cases) {
       const commands = rebasedChangeCommands(plain(start), plain(edited), plain(deck), target);
