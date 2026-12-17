@@ -543,6 +543,20 @@ const cross = (r: SlideRect, axis: Axis) => span(r, axis === "x" ? "y" : "x");
 const facing = (a: SlideRect, b: SlideRect, axis: Axis) =>
   overlap(cross(a, axis).start, cross(a, axis).end, cross(b, axis).start, cross(b, axis).end) > 0;
 
+/** No object but `other` that faces `moving` sits between `from` and `to` along `axis`. */
+const gapIsClear = (
+  objects: ReadonlyArray<SlideRect>,
+  moving: SlideRect,
+  other: SlideRect,
+  axis: Axis,
+  from: number,
+  to: number,
+) =>
+  !objects.some((n) => {
+    const s = span(n, axis);
+    return n !== other && facing(n, moving, axis) && overlap(s.start, s.end, from, to) > 0;
+  });
+
 /**
  * The gaps between neighbours along `axis`: from each object to the nearest
  * one after it that faces it. Objects with another between them are no pair.
@@ -620,14 +634,8 @@ const gapSnapOnAxis = (
       ];
       for (const candidate of candidates) {
         const { from, to } = candidate.mark;
-        const blocked = targets.neighbours.some(
-          (n) =>
-            n !== other &&
-            facing(n, moving, axis) &&
-            overlap(span(n, axis).start, span(n, axis).end, from, to) > 0,
-        );
         if (
-          !blocked &&
+          gapIsClear(targets.neighbours, moving, other, axis, from, to) &&
           Math.abs(candidate.shift) <= threshold &&
           (best === null || Math.abs(candidate.shift) < Math.abs(best.shift))
         ) {
