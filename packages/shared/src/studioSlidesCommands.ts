@@ -58,6 +58,16 @@ interface ElementChangesByKind {
   readonly chart: Partial<Omit<StudioSlideChartElement, "id" | "kind">>;
 }
 
+/** Where one object sits: its position, size and rotation. */
+export interface StudioSlideElementGeometry {
+  readonly elementId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly rotation: number;
+}
+
 /** Changes for one element, named by the kind they apply to. */
 export type StudioSlideElementUpdate = {
   readonly [K in keyof ElementChangesByKind]: {
@@ -88,6 +98,12 @@ export type StudioSlidesCommand =
       readonly type: "remove_elements";
       readonly slideId: string;
       readonly elementIds: ReadonlyArray<string>;
+    }
+  | {
+      /** Moves, resizes or turns several objects at once, as one gesture. */
+      readonly type: "set_geometry";
+      readonly slideId: string;
+      readonly boxes: ReadonlyArray<StudioSlideElementGeometry>;
     }
   | ({
       readonly type: "update_element";
@@ -672,6 +688,41 @@ export const applyStudioSlidesCommand = (
         const removing = new Set(command.elementIds);
         const elements = slide.elements.filter((el) => !removing.has(el.id));
         return elements.length === slide.elements.length ? slide : { ...slide, elements };
+      });
+    case "set_geometry":
+      return withSlide(deck, command.slideId, (slide) => {
+        const byId = new Map(command.boxes.map((box) => [box.elementId, box]));
+        if ([...byId.keys()].some((id) => !slide.elements.some((el) => el.id === id))) {
+          return "That object no longer exists.";
+        }
+        let changed = false;
+        const elements = slide.elements.map((el) => {
+          const box = byId.get(el.id);
+          if (box === undefined) {
+            return el;
+          }
+          const { rotation: _old, ...rest } = el;
+          const moved = clampGeometry({
+            ...rest,
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            height: box.height,
+            ...(box.rotation !== 0 ? { rotation: box.rotation } : {}),
+          });
+          if (
+            moved.x === el.x &&
+            moved.y === el.y &&
+            moved.width === el.width &&
+            moved.height === el.height &&
+            (moved.rotation ?? 0) === (el.rotation ?? 0)
+          ) {
+            return el;
+          }
+          changed = true;
+          return moved;
+        });
+        return changed ? { ...slide, elements } : slide;
       });
     case "update_element":
       return withSlide(deck, command.slideId, (slide) => {

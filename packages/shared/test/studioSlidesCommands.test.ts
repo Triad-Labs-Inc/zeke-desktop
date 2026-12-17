@@ -180,6 +180,72 @@ describe("element commands", () => {
     );
   });
 
+  it("moves, resizes and turns several objects at once, clamped, in one change", () => {
+    const two = applied(
+      run({
+        type: "add_element",
+        slideId: "s1",
+        element: { ...textBox("t2", []), x: 0, y: 0 },
+      }),
+    );
+    const moved = applied(
+      run(
+        {
+          type: "set_geometry",
+          slideId: "s1",
+          boxes: [
+            { elementId: "t1", x: 120, y: 140, width: 640, height: 210, rotation: 15 },
+            { elementId: "t2", x: -99_999, y: 10, width: 0, height: 50, rotation: 0 },
+          ],
+        },
+        two,
+      ),
+    );
+    expect(moved.slides[0]!.elements[0]).toMatchObject({
+      x: 120,
+      y: 140,
+      width: 640,
+      height: 210,
+      rotation: 15,
+    });
+    expect(moved.slides[0]!.elements[1]).toMatchObject({ x: -1280, width: 1 });
+    expect(moved.slides[1]).toBe(two.slides[1]);
+    // Turning back to 0 drops the rotation; an unchanged box changes nothing.
+    const straight = applied(
+      run(
+        {
+          type: "set_geometry",
+          slideId: "s1",
+          boxes: [{ elementId: "t1", x: 120, y: 140, width: 640, height: 210, rotation: 0 }],
+        },
+        moved,
+      ),
+    );
+    expect(straight.slides[0]!.elements[0]).not.toHaveProperty("rotation");
+    expect(
+      run(
+        {
+          type: "set_geometry",
+          slideId: "s1",
+          boxes: [{ elementId: "t1", x: 120, y: 140, width: 640, height: 210, rotation: 0 }],
+        },
+        straight,
+      ),
+    ).toEqual({ ok: true, deck: straight });
+    expect(
+      refusal(
+        run(
+          {
+            type: "set_geometry",
+            slideId: "s1",
+            boxes: [{ elementId: "gone", x: 0, y: 0, width: 10, height: 10, rotation: 0 }],
+          },
+          straight,
+        ),
+      ),
+    ).toBe("That object no longer exists.");
+  });
+
   it("removes elements", () => {
     const deck = applied(
       run({ type: "remove_elements", slideId: "s1", elementIds: ["t1", "missing"] }),
