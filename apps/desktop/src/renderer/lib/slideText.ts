@@ -265,22 +265,35 @@ const positionAfter = (at: StudioSlideTextPosition, text: string): StudioSlideTe
 };
 
 /**
- * Where two token lists differ: `old` keeps `prefix` tokens at the start and
- * `suffix` at the end, and what lies between is replaced.
+ * How many tokens two lists share at their start (`prefix`) and, after that,
+ * at their end (`suffix`), compared by `same`.
  */
-const changedSpan = (old: ReadonlyArray<TextToken>, next: ReadonlyArray<TextToken>) => {
+const commonEnds = (
+  old: ReadonlyArray<TextToken>,
+  next: ReadonlyArray<TextToken>,
+  same: (a: TextToken, b: TextToken) => boolean,
+): { readonly prefix: number; readonly suffix: number } => {
   let prefix = 0;
-  while (prefix < old.length && prefix < next.length && sameToken(old[prefix]!, next[prefix]!)) {
+  while (prefix < old.length && prefix < next.length && same(old[prefix]!, next[prefix]!)) {
     prefix += 1;
   }
   let suffix = 0;
   while (
     suffix < old.length - prefix &&
     suffix < next.length - prefix &&
-    sameToken(old[old.length - 1 - suffix]!, next[next.length - 1 - suffix]!)
+    same(old[old.length - 1 - suffix]!, next[next.length - 1 - suffix]!)
   ) {
     suffix += 1;
   }
+  return { prefix, suffix };
+};
+
+/**
+ * Where two token lists differ: `old` keeps `prefix` tokens at the start and
+ * `suffix` at the end, and what lies between is replaced.
+ */
+const changedSpan = (old: ReadonlyArray<TextToken>, next: ReadonlyArray<TextToken>) => {
+  const { prefix, suffix } = commonEnds(old, next, sameToken);
   return {
     from: prefix,
     to: old.length - suffix,
@@ -393,18 +406,7 @@ const textHunks = (
   next: ReadonlyArray<TextToken>,
 ): ReadonlyArray<TextHunk> => {
   const key = (token: TextToken) => (token.kind === "char" ? token.ch : "\n");
-  let prefix = 0;
-  while (prefix < old.length && prefix < next.length && key(old[prefix]!) === key(next[prefix]!)) {
-    prefix += 1;
-  }
-  let suffix = 0;
-  while (
-    suffix < old.length - prefix &&
-    suffix < next.length - prefix &&
-    key(old[old.length - 1 - suffix]!) === key(next[next.length - 1 - suffix]!)
-  ) {
-    suffix += 1;
-  }
+  const { prefix, suffix } = commonEnds(old, next, (a, b) => key(a) === key(b));
   const a = old.slice(prefix, old.length - suffix).map(key);
   const b = next.slice(prefix, next.length - suffix).map(key);
   if (a.length === 0 && b.length === 0) {
