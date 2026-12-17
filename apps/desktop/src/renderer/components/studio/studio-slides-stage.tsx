@@ -82,7 +82,7 @@ export interface StudioSlidesStageProps {
   readonly zoom: SlidesZoom;
   /** The selected objects' ids, whole groups only; the editor keeps them, for its Format panel. */
   readonly selection: ReadonlyArray<string>;
-  /** Sets the chosen objects, given as whole groups on this slide. */
+  /** Sets the chosen objects: whole groups on this slide, or copies just added. */
   readonly onChosenChange: (ids: ReadonlyArray<string>) => void;
   /** Applies one gesture's commands as one undo step; false if refused. */
   readonly apply: (
@@ -156,16 +156,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
 }: StudioSlidesStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
-  // Whatever picks objects, it picks every member of their groups. Objects
-  // just added, as copies are, are not on this render's slide yet; they come
-  // as whole groups already and stay chosen as given.
-  const select = (ids: ReadonlyArray<string>) => {
-    const onSlide = new Set(slide.elements.map((el) => el.id));
-    onChosenChange([
-      ...withWholeGroups(slide.elements, ids),
-      ...ids.filter((id) => !onSlide.has(id)),
-    ]);
-  };
+  // Whatever picks objects, it picks every member of their groups.
+  const select = (ids: ReadonlyArray<string>) =>
+    onChosenChange(withWholeGroups(slide.elements, ids));
   // What a running drag shows: where its objects are, the guides it snapped
   // to, and the outline of where it began. The ref holds the same, for the
   // drag's end, which may come before it renders.
@@ -455,7 +448,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       plan.elements.length > 0 &&
       apply(plan.elements.map((element) => ({ type: "add_element", slideId: slide.id, element })))
     ) {
-      select(plan.elements.map((el) => el.id));
+      // The copies are not on this render's slide yet, and a paste always
+      // holds whole groups, so they are chosen as they are.
+      onChosenChange(plan.elements.map((el) => el.id));
     }
     if (plan.skipped > 0) {
       onNotice(
