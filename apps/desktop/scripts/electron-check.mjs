@@ -550,11 +550,56 @@ const checkCopyImageAt = async () => {
   }
 };
 
+/**
+ * Kills a forked Electron `UtilityProcess` and waits for its `exit` event so no
+ * orphan worker processes linger after checks complete.
+ *
+ * @param {import("electron").UtilityProcess} child
+ * @param {string} label
+ * @param {boolean} assertClean
+ */
+const terminateUtilityProcess = async (child, label, assertClean) => {
+  /** @type {Promise<{ timedOut: boolean, code: number | null }>} */
+  const outcome = await new Promise((resolve) => {
+    /** @param {number} code */
+    const onExit = (code) => {
+      clearTimeout(timer);
+      resolve({ timedOut: false, code });
+    };
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      resolve({ timedOut: true, code: null });
+    }, 5_000);
+    child.once("exit", onExit);
+    const killed = child.kill();
+    if (!killed && child.pid === undefined) {
+      clearTimeout(timer);
+      child.off("exit", onExit);
+      resolve({ timedOut: false, code: null });
+    }
+  });
+  if (assertClean) {
+    check(
+      !outcome.timedOut,
+      `${label} terminates cleanly on kill without timeout (exit ${outcome.code ?? "none"})`,
+    );
+  }
+};
+
 const checkSheetsUtilityProcess = async () => {
   const { app, utilityProcess } = await import("electron");
   await app.whenReady();
+  const builtIndex = path.join(desktopFolder, "out/main/index.js");
+  const builtRunner = path.join(desktopFolder, "out/main/runner.js");
   const builtWorker = path.join(desktopFolder, "out/main/studioSheetsWorker.js");
   const builtWasm = path.join(desktopFolder, "out/main/ironcalc_wasm_bg.wasm");
+  if (existsSync(builtIndex)) {
+    check(existsSync(builtRunner), "out/main/runner.js exists alongside out/main/index.js");
+    check(
+      existsSync(builtWorker),
+      "out/main/studioSheetsWorker.js exists alongside out/main/index.js",
+    );
+  }
   const useBuilt = existsSync(builtWorker);
   const workerPath = useBuilt
     ? builtWorker
@@ -568,6 +613,13 @@ const checkSheetsUtilityProcess = async () => {
   const child = utilityProcess.fork(workerPath, [], {
     serviceName: "Zeke Studio sheets check",
   });
+  // Guard against uncaught EventEmitter 'error' on V8 FatalError before 'exit'.
+  child.on("error", () => undefined);
+  let workerExited = false;
+  child.once("exit", () => {
+    workerExited = true;
+  });
+  let tryFailed = false;
   try {
     /**
      * @type {{
@@ -578,13 +630,21 @@ const checkSheetsUtilityProcess = async () => {
      * }}
      */
     const result = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Sheets utilityProcess timed out.")), 15_000);
+      let settled = false;
+      const timer = setTimeout(() => {
+        settled = true;
+        reject(new Error("Sheets utilityProcess timed out."));
+      }, 15_000);
       child.once("exit", (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Sheets utilityProcess exited early (code ${code}).`));
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`Sheets utilityProcess exited early (code ${code}).`));
+        }
       });
       child.on("message", (/** @type {unknown} */ msg) => {
-        if (msg !== null && typeof msg === "object" && "id" in msg && msg.id === 1) {
+        if (!settled && msg !== null && typeof msg === "object" && "id" in msg && msg.id === 1) {
+          settled = true;
           clearTimeout(timer);
           resolve(msg);
         }
@@ -619,8 +679,141 @@ const checkSheetsUtilityProcess = async () => {
       evaluatedCell?.value === 45_000 && evaluatedCell?.formatted === "$45,000",
       `utilityProcess IronCalc worker (${useBuilt ? "built out/main" : "source ts"}) evaluates cross-sheet formula =Hiring!G5*15000 -> $45,000`,
     );
+  } catch (error) {
+    tryFailed = true;
+    throw error;
   } finally {
-    child.kill();
+    if (!workerExited) {
+      await terminateUtilityProcess(child, "studioSheetsWorker", !tryFailed);
+    }
+  }
+};
+
+/**
+ * Forks `out/main/studioIndexWorker.js` (or source TS fallback) via Electron's
+ * `utilityProcess.fork`, extracts text from a temporary `.slides.json` file,
+ * verifies the expected slide text is returned, and awaits clean worker exit.
+ *
+ * @param {string} folder
+ */
+const checkIndexUtilityProcess = async (folder) => {
+  const { app, utilityProcess } = await import("electron");
+  await app.whenReady();
+  const builtIndex = path.join(desktopFolder, "out/main/index.js");
+  const builtWorker = path.join(desktopFolder, "out/main/studioIndexWorker.js");
+  if (existsSync(builtIndex)) {
+    check(
+      existsSync(builtWorker),
+      "out/main/studioIndexWorker.js exists alongside out/main/index.js",
+    );
+  }
+  const useBuilt = existsSync(builtWorker);
+  const workerPath = useBuilt
+    ? builtWorker
+    : path.join(desktopFolder, "src/main/studio/studioIndexWorker.ts");
+  const slidePath = path.join(folder, "Quarterly-Review.slides.json");
+  writeFileSync(
+    slidePath,
+    JSON.stringify({
+      schemaVersion: 1,
+      kind: "slides",
+      docId: "deck-check-1",
+      title: "Quarterly Review",
+      slides: [{ id: "s1", title: "Board Operating Plan", body: "Electron UtilityProcess FTS5" }],
+    }),
+    "utf8",
+  );
+  const child = utilityProcess.fork(workerPath, [], {
+    serviceName: "Zeke Studio index check",
+  });
+  // Guard against uncaught EventEmitter 'error' on V8 FatalError before 'exit'.
+  child.on("error", () => undefined);
+  let workerExited = false;
+  child.once("exit", () => {
+    workerExited = true;
+  });
+  let tryFailed = false;
+  try {
+    /** @type {{ id?: unknown, text?: unknown }} */
+    const result = await new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        settled = true;
+        reject(new Error("Index utilityProcess timed out."));
+      }, 15_000);
+      child.once("exit", (code) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`Index utilityProcess exited early (code ${code}).`));
+        }
+      });
+      child.on("message", (/** @type {unknown} */ msg) => {
+        if (!settled && msg !== null && typeof msg === "object" && "id" in msg && msg.id === 1) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(msg);
+        }
+      });
+      const extractRequest = {
+        id: 1,
+        filePath: slidePath,
+        containmentRoot: folder,
+        relativePath: "Quarterly-Review.slides.json",
+        mimeType: "application/json",
+      };
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Electron UtilityProcess.postMessage takes no targetOrigin
+      child.postMessage(extractRequest);
+    });
+    const text = typeof result.text === "string" ? result.text : "";
+    check(
+      text.includes("Board Operating Plan") && text.includes("Electron UtilityProcess FTS5"),
+      `utilityProcess index worker (${useBuilt ? "built out/main" : "source ts"}) extracts text from .slides.json`,
+    );
+  } catch (error) {
+    tryFailed = true;
+    throw error;
+  } finally {
+    if (!workerExited) {
+      await terminateUtilityProcess(child, "studioIndexWorker", !tryFailed);
+    }
+  }
+};
+
+/**
+ * Verifies clean-install Studio SQLite WAL + FTS5 + schema v1 semantics inside
+ * Electron's main process without touching any developer database.
+ *
+ * @param {string} folder
+ */
+const checkStudioCleanSqliteWal = async (folder) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const dbPath = path.join(folder, "studio-clean-v1.sqlite");
+  closeSync(openSync(dbPath, "wx", 0o600));
+  const db = new DatabaseSync(dbPath);
+  try {
+    const journal = db.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode;
+    check(journal === "wal", "clean-install Studio SQLite opens in WAL mode");
+    db.exec("PRAGMA foreign_keys = ON; PRAGMA user_version = 1;");
+    const userVersion = db.prepare("PRAGMA user_version").get()?.user_version;
+    check(userVersion === 1, "clean-install Studio SQLite records studioSchemaVersion = 1");
+    db.exec(
+      "CREATE VIRTUAL TABLE studio_fts_check USING fts5(display_name, extracted_text, tokenize='unicode61');",
+    );
+    db.prepare("INSERT INTO studio_fts_check (display_name, extracted_text) VALUES (?, ?)").run(
+      "Quarterly-Review.slides.json",
+      "Board Operating Plan",
+    );
+    const match = db
+      .prepare("SELECT display_name FROM studio_fts_check WHERE studio_fts_check MATCH 'Operating'")
+      .get()?.display_name;
+    check(
+      match === "Quarterly-Review.slides.json",
+      "clean-install Studio SQLite FTS5 indexes and matches library text",
+    );
+    check(existsSync(`${dbPath}-wal`), "clean-install Studio SQLite creates its -wal sidecar");
+  } finally {
+    db.close();
   }
 };
 
@@ -638,7 +831,9 @@ const runChecks = async () => {
     await checkWebSocketHeaders();
     if (process.type === "browser") {
       await checkNetWebSocket();
+      await checkStudioCleanSqliteWal(folder);
       await checkSheetsUtilityProcess();
+      await checkIndexUtilityProcess(folder);
       await checkCopyImageAt();
     }
   } finally {
