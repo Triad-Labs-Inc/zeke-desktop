@@ -47,6 +47,18 @@ export const StudioDocumentId = Schema.String.check(
 );
 export type StudioDocumentId = typeof StudioDocumentId.Type;
 
+/**
+ * Accepts either a canonical `fileId` or a unique scoped `relativePath` /
+ * `displayName` (up to 512 chars); `studioDocumentOps` strictly validates
+ * containment and rejects traversal, host paths, and ambiguous matches.
+ */
+export const StudioDocumentFileRef = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(512),
+  Schema.makeFilter((value) => value.isWellFormed(), { title: "WellFormedUnicode" }),
+);
+export type StudioDocumentFileRef = typeof StudioDocumentFileRef.Type;
+
 export const StudioDocumentKindSchema = Schema.Literals(studioDocumentKinds);
 export type StudioDocumentKind = typeof StudioDocumentKindSchema.Type;
 
@@ -215,19 +227,19 @@ export const StudioDocumentCreateRequestSchema = Schema.Struct({
 });
 
 export const StudioDocumentReadRequestSchema = Schema.Struct({
-  fileId: StudioFileId,
+  fileId: StudioDocumentFileRef,
   versionNumber: Schema.optionalKey(PositiveInt),
 });
 
 export const StudioDocumentPatchRequestSchema = Schema.Struct({
-  fileId: StudioFileId,
+  fileId: StudioDocumentFileRef,
   expectedBaseVersionId: Schema.optionalKey(StudioVersionId),
   expectedBaseVersionNumber: Schema.optionalKey(PositiveInt),
   ops: Schema.Array(StudioDocumentPatchOpSchema),
 });
 
 export const StudioDocumentExportRequestSchema = Schema.Struct({
-  fileId: StudioFileId,
+  fileId: StudioDocumentFileRef,
   format: StudioDocumentExportFormatSchema,
   versionNumber: Schema.optionalKey(PositiveInt),
   chartId: Schema.optionalKey(StudioDocumentId),

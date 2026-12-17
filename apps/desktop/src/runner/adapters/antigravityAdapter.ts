@@ -1,9 +1,5 @@
-import type { RunnerProviderCapability, StudioApprovalKind } from "@zeke/shared";
+import type { RunnerProviderCapability } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
-import {
-  doesDirectoryGrantEncloseProtectedRoot,
-  evaluateStudioFileWritePolicy,
-} from "../../studio/fileWritePolicy.ts";
 import type {
   AdapterRunHandle,
   AdapterRunInput,
@@ -11,26 +7,23 @@ import type {
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
 import {
-  clampStudioTitle,
   isRecord,
   raceWithAbort,
-  requestMediatedApproval,
   resolveEffectivePrompt,
   type SpawnedStdioTransport,
   spawnTrackedStdioChild,
   studioClientVersion,
 } from "./adapterUtils.ts";
+import { handleAcpPermissionRequest } from "./antigravityPermissions.ts";
 import {
   agentDisallowsHttpMcp,
   antigravityColdStartGraceMillis,
   extractAcpConfigInfo,
   extractAcpModeInfo,
-  extractAcpTargetPaths,
   handleAcpNotification,
   isAntigravityAuthError,
   isAntigravityNonRetryableResumeError,
   parseAcpModelDiscovery,
-  pickAcpOptionId,
   resolveAcpEffortValue,
   resolveLoadedAcpSessionId,
   type TrackedAcpToolCall,
@@ -50,7 +43,6 @@ import {
 import {
   createJsonRpcTransport,
   isJsonRpcTransportFailure,
-  type JsonRpcServerRequest,
   type JsonRpcTransport,
 } from "./jsonRpcTransport.ts";
 import { createProbeTracker } from "./modelDiscovery.ts";
@@ -136,143 +128,6 @@ const defaultSpawnAcp = (options: {
     processHost: options.processHost,
     killGraceMillis: 1_500,
   });
-
-const mapAcpApprovalKind = (toolKind: string, isFileWrite: boolean): StudioApprovalKind => {
-  if (toolKind === "execute") {
-    return "command";
-  }
-  if (toolKind === "delete") {
-    return "file_delete";
-  }
-  if (isFileWrite) {
-    return "file_write";
-  }
-  if (toolKind === "fetch") {
-    return "network";
-  }
-  if (toolKind === "read" || toolKind === "search" || toolKind === "think" || toolKind === "tool") {
-    return "tool";
-  }
-  return "other";
-};
-
-const handleAcpPermissionRequest = async (
-  input: AdapterRunInput,
-  signal: AbortSignal,
-  request: JsonRpcServerRequest,
-): Promise<unknown> => {
-  const params = isRecord(request.params) ? request.params : {};
-  const acpOptions = Array.isArray(params.options) ? params.options : [];
-  const toolCall = isRecord(params.toolCall) ? params.toolCall : {};
-  const toolKind = typeof toolCall.kind === "string" ? toolCall.kind.trim().toLowerCase() : "other";
-  const title = clampStudioTitle(toolCall.title, "Approve action");
-  const targetPaths = extractAcpTargetPaths(params);
-  const primaryPath = targetPaths[0] ?? null;
-  const isFileWrite =
-    toolKind === "edit" || toolKind === "write" || toolKind === "delete" || toolKind === "move";
-
-  const rejectResult = () => {
-    const denyId = pickAcpOptionId(acpOptions, "denied");
-    return denyId !== null
-      ? { outcome: { outcome: "selected", optionId: denyId } }
-      : { outcome: { outcome: "cancelled" } };
-  };
-  const allowResult = () => {
-    // Strictly one-shot (`allow_once` / `allow`); NEVER falls back to `allow_always`.
-    const allowId = pickAcpOptionId(acpOptions, "approved");
-    return allowId !== null
-      ? { outcome: { outcome: "selected", optionId: allowId } }
-      : { outcome: { outcome: "cancelled" } };
-  };
-
-  if (signal.aborted || input.abortSignal.aborted) {
-    return { outcome: { outcome: "cancelled" } };
-  }
-
-  // Never allow the agent to switch out of supervised mode (e.g. into `yolo`/`auto`).
-  if (toolKind === "switch_mode") {
-    return rejectResult();
-  }
-
-  const mode = input.target.options.permissionMode;
-  const isReadOnlyOrNetwork =
-    toolKind === "read" || toolKind === "search" || toolKind === "think" || toolKind === "fetch";
-  const hasProtectedRoots = input.protectedRoots.some((root) => root.trim().length > 0);
-
-  // Enforce protected-root & directory-grant containment on EVERY non-read-only tool
-  // that exposes target paths (`edit`, `write`, `delete`, `move`, `execute`, `other`, etc.).
-  if (!isReadOnlyOrNetwork && targetPaths.length > 0) {
-    let allAllowed = true;
-    for (const candidate of targetPaths) {
-      const policy = evaluateStudioFileWritePolicy({
-        workDir: input.workDir,
-        targetPath: candidate,
-        mode,
-        protectedRoots: input.protectedRoots,
-        allowCreateInSupervised: false,
-        canEnforceNewFileOnly: false,
-      });
-      if (
-        policy.decision === "deny" ||
-        doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
-      ) {
-        return rejectResult();
-      }
-      if (policy.decision !== "allow") {
-        allAllowed = false;
-      }
-    }
-    if (isFileWrite && allAllowed) {
-      return allowResult();
-    }
-  }
-
-  // Because `agy acp` has no OS-level write sandbox to lock `library/`, `imports/`,
-  // `studio.sqlite`, or other accounts' scopes, reject unsandboxed `execute` commands
-  // whenever `protectedRoots` are active so containment can never be bypassed.
-  if (toolKind === "execute" && hasProtectedRoots) {
-    return rejectResult();
-  }
-
-  // In `full_access`:
-  // - Auto-approve read-only / network tools (`read`, `search`, `think`, `fetch`).
-  // - Only auto-approve `execute` commands when NO protected roots are active.
-  // - Never auto-approve pathless writes or unclassified `"other"`/unknown tools.
-  // Still cancels if only `allow_always` exists.
-  if (
-    mode === "full_access" &&
-    (isReadOnlyOrNetwork || (toolKind === "execute" && !hasProtectedRoots))
-  ) {
-    return allowResult();
-  }
-
-  // Reject persistent-only permission requests before prompting so a one-shot
-  // "Allow once" button can never fail closed silently or mint an `allow_always` grant.
-  if (pickAcpOptionId(acpOptions, "approved") === null) {
-    return { outcome: { outcome: "cancelled" } };
-  }
-
-  const mediated = await requestMediatedApproval({
-    input,
-    signal,
-    kind: mapAcpApprovalKind(toolKind, isFileWrite),
-    title,
-    plainSummary:
-      primaryPath !== null
-        ? `Antigravity wants permission to ${title.toLowerCase()} (${primaryPath}).`
-        : `Antigravity wants permission: ${title}.`,
-    technicalDetails: params,
-    targetPath: primaryPath,
-  });
-
-  if (mediated.outcome === "approved") {
-    return allowResult();
-  }
-  if (mediated.outcome === "denied") {
-    return rejectResult();
-  }
-  return { outcome: { outcome: "cancelled" } };
-};
 
 interface OpenedAcpSession {
   readonly sessionId: string;
@@ -772,7 +627,11 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 if (!isTurnActiveForParams(request.params)) {
                   return { outcome: { outcome: "cancelled" } };
                 }
-                return handleAcpPermissionRequest(input, cancelController.signal, request);
+                return handleAcpPermissionRequest(input, cancelController.signal, request, {
+                  studioDocumentMcpActive:
+                    docMcpServer !== undefined && input.documentOps !== undefined,
+                  registeredMcpServerName: docMcpServer?.mcpServerConfig.name ?? null,
+                });
               }
               if (isTurnActiveForParams(request.params)) {
                 const docOp = tryHandleStudioDocumentRpcRequest(input, request);

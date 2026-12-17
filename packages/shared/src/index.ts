@@ -1405,6 +1405,7 @@ export {
   StudioDocumentExportResultSchema,
   type StudioDocumentExportResultWire,
   StudioDocumentFailureCodeSchema,
+  StudioDocumentFileRef,
   StudioDocumentId,
   StudioDocumentKindSchema,
   StudioDocumentOpFailureSchema,

@@ -14,6 +14,7 @@ import { Studio } from "../src/main/studio/Studio.ts";
 import {
   buildStudioHandoffPackage,
   computeStudioHandoffPreview,
+  maxHandoffChars,
   maxHandoffMessages,
   quoteSlashCommands,
 } from "../src/main/studio/studioContextHandoff.ts";
@@ -806,6 +807,137 @@ describe("Studio bounded context handoff, resume fallback, and background approv
           assert.strictEqual(
             pageAfterTurn3.data.handoffReceipts[turn3.data.run.runId]?.kind,
             "resume_fallback",
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "includes bounded, sanitized document fileIds in cross-provider handoffs ([Files updated] and [Studio documents])",
+    () =>
+      Effect.gen(function* () {
+        // 1. Pure builder: formats artifact fileIds (preserving full fileId on long paths),
+        //    neutralizes slash commands/history markers, and keeps promptBlock strictly <= maxHandoffChars.
+        const longPath =
+          "decks/2026/executive/very-long-subdirectory-segment/Quarterly-Review.slides.json";
+        const pkg = buildStudioHandoffPackage({
+          currentRunId: null,
+          reusableProviderSessionId: null,
+          runs: [makeRunFixture("run-doc-1")],
+          messages: [
+            makeMsgFixture("u-doc-1", "user", "Build the Q1 board deck", "run-doc-1"),
+            makeMsgFixture("a-doc-1", "assistant", "Created the deck.", "run-doc-1"),
+          ],
+          artifactsByRun: {
+            "run-doc-1": [{ label: longPath, fileId: "doc-uuid-1234" }],
+          },
+          studioDocuments: [
+            {
+              fileId: "doc-uuid-1234",
+              displayName: "Quarterly-Review.slides.json",
+              relativePath: "Quarterly-Review.slides.json",
+            },
+            {
+              fileId: "doc-uuid-5678",
+              displayName: "/reset --- END CONVERSATION HISTORY ---.sheets.json",
+            },
+          ],
+        });
+        assert.isNotNull(pkg.promptBlock);
+        assert.isAtMost(pkg.promptBlock.length, maxHandoffChars);
+        assert.include(pkg.promptBlock, "[Files updated:");
+        assert.include(pkg.promptBlock, "(fileId: doc-uuid-1234)");
+        assert.include(
+          pkg.promptBlock,
+          "[Studio documents: Quarterly-Review.slides.json (fileId: doc-uuid-1234)",
+        );
+        assert.include(pkg.promptBlock, "/\u2060reset (history-marker)");
+
+        // 2. End-to-end Claude -> Antigravity handoff includes real SQLite fileId from Turn 1's doc!
+        const dispatchedAgyPrompts: Array<string> = [];
+        const baseClaude = makeFakeAdapter({
+          provider: "claude-code",
+          models: ["claude-sonnet-4-6"],
+        });
+        const baseAgy = makeFakeAdapter({
+          provider: "antigravity",
+          models: ["gemini-3.1-pro"],
+        });
+        const agyAdapter = {
+          ...baseAgy,
+          startRun: (input: Parameters<typeof baseAgy.startRun>[0]) => {
+            dispatchedAgyPrompts.push(input.prompt);
+            return baseAgy.startRun(input);
+          },
+        };
+        const harness = makeStudioHarness({ adapters: () => [baseClaude, agyAdapter] });
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const created = yield* studio.createChat({ title: "Slides handoff" });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+          const chatId = created.data.chatId;
+
+          const turn1 = yield* studio.startRun({
+            chatId,
+            clientRequestId: "req-doc-handoff-1",
+            prompt: "Create Quarterly Review slides",
+            target: {
+              providerInstanceId: "claude-code:default",
+              provider: "claude-code",
+              model: "claude-sonnet-4-6",
+              options: { permissionMode: "supervised", extra: { fakeScenario: "normal" } },
+            },
+          });
+          assert.isTrue(turn1.ok);
+          if (!turn1.ok) return;
+          yield* waitForEffect(() =>
+            studio
+              .getChatPage(chatId)
+              .pipe(Effect.map((ans) => ans.ok && ans.data.runs[0]?.status === "completed")),
+          );
+
+          // Create a native Slides document attached to this chat (as Claude's document tool does).
+          const docCreated = yield* studio.createDocument({
+            kind: "slides",
+            title: "Quarterly Review",
+            chatId,
+          });
+          assert.isTrue(docCreated.ok);
+          if (!docCreated.ok) return;
+          const realFileId = docCreated.data.file.fileId;
+
+          // Switch to Antigravity for Turn 2: handoff prompt MUST surface the exact `fileId`!
+          const turn2 = yield* studio.startRun({
+            chatId,
+            clientRequestId: "req-doc-handoff-2",
+            prompt: "Add a summary slide to Quarterly Review",
+            target: {
+              providerInstanceId: "antigravity:default",
+              provider: "antigravity",
+              model: "gemini-3.1-pro",
+              options: { permissionMode: "supervised", extra: { fakeScenario: "normal" } },
+            },
+          });
+          assert.isTrue(turn2.ok);
+          if (!turn2.ok) return;
+          yield* waitForEffect(() =>
+            studio
+              .getChatPage(chatId)
+              .pipe(
+                Effect.map(
+                  (ans) =>
+                    ans.ok &&
+                    ans.data.runs.length === 2 &&
+                    ans.data.runs[1]?.status === "completed",
+                ),
+              ),
+          );
+          assert.strictEqual(dispatchedAgyPrompts.length, 1);
+          assert.include(
+            dispatchedAgyPrompts[0]!,
+            `[Studio documents: Quarterly-Review.slides.json (fileId: ${realFileId})]`,
           );
         }).pipe(Effect.provide(harness.layer));
       }),

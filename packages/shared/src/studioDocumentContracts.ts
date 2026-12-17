@@ -452,7 +452,13 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
       required: ["fileId"],
       additionalProperties: false,
       properties: {
-        fileId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
+        fileId: {
+          type: "string",
+          minLength: 1,
+          maxLength: 512,
+          description:
+            "Canonical Studio document fileId (preferred) or unique scoped relativePath / displayName within the current workspace.",
+        },
         versionNumber: { type: "integer", minimum: 1 },
       },
     },
@@ -467,7 +473,13 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
       required: ["fileId", "ops"],
       additionalProperties: false,
       properties: {
-        fileId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
+        fileId: {
+          type: "string",
+          minLength: 1,
+          maxLength: 512,
+          description:
+            "Canonical Studio document fileId (preferred) or unique scoped relativePath / displayName within the current workspace.",
+        },
         expectedBaseVersionId: {
           type: "string",
           minLength: 1,
@@ -493,7 +505,13 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
       required: ["fileId", "format"],
       additionalProperties: false,
       properties: {
-        fileId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
+        fileId: {
+          type: "string",
+          minLength: 1,
+          maxLength: 512,
+          description:
+            "Canonical Studio document fileId (preferred) or unique scoped relativePath / displayName within the current workspace.",
+        },
         format: { type: "string", enum: [...studioDocumentExportFormats] },
         versionNumber: { type: "integer", minimum: 1 },
         chartId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },

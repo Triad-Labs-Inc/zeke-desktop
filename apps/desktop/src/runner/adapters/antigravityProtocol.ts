@@ -526,25 +526,51 @@ export const extractAcpConfigInfo = (payload: unknown): AcpSessionConfigInfo => 
  * the caller cancels `{ outcome: { outcome: "cancelled" } }` instead of creating
  * a persistent grant or rule.
  */
+const normalizeOptionToken = (value: string): string =>
+  value.trim().toLowerCase().replaceAll("-", "_");
+
+const isPersistentOptionToken = (normalized: string): boolean =>
+  /(?:^|_)always(?:$|_)/.test(normalized);
+
 export const pickAcpOptionId = (
   options: ReadonlyArray<unknown>,
   decision: "approved" | "denied",
 ): string | null => {
   const priority =
-    decision === "approved" ? ["allow_once", "allow"] : ["reject_once", "reject", "deny"];
+    decision === "approved"
+      ? ["allow_once", "approve_once", "allow"]
+      : ["reject_once", "deny_once", "reject", "deny"];
   const byKind = new Map<string, string>();
+  const byOptionIdFallback = new Map<string, string>();
   for (const opt of options) {
     if (!isRecord(opt)) {
       continue;
     }
-    const kind = typeof opt.kind === "string" ? opt.kind.trim().toLowerCase() : "";
+    const kind = typeof opt.kind === "string" ? normalizeOptionToken(opt.kind) : "";
     const optionId = typeof opt.optionId === "string" ? opt.optionId.trim() : "";
-    if (optionId.length > 0 && kind.length > 0 && !byKind.has(kind)) {
-      byKind.set(kind, optionId);
+    if (optionId.length === 0) {
+      continue;
+    }
+    const normalizedId = normalizeOptionToken(optionId);
+    if (isPersistentOptionToken(kind) || isPersistentOptionToken(normalizedId)) {
+      continue;
+    }
+    if (kind.length > 0) {
+      if (!byKind.has(kind)) {
+        byKind.set(kind, optionId);
+      }
+    } else if (!byOptionIdFallback.has(normalizedId)) {
+      byOptionIdFallback.set(normalizedId, optionId);
     }
   }
   for (const kind of priority) {
     const matched = byKind.get(kind);
+    if (matched !== undefined) {
+      return matched;
+    }
+  }
+  for (const idKey of priority) {
+    const matched = byOptionIdFallback.get(idKey);
     if (matched !== undefined) {
       return matched;
     }
@@ -743,7 +769,17 @@ export const handleAcpNotification = (
 
     let detail: string | null = null;
     if (isRecord(update.rawInput)) {
-      for (const key of ["command", "file_path", "path", "query", "url", "pattern"]) {
+      for (const key of [
+        "command",
+        "CommandLine",
+        "file_path",
+        "TargetFile",
+        "AbsolutePath",
+        "path",
+        "query",
+        "url",
+        "pattern",
+      ]) {
         const value = update.rawInput[key];
         if (typeof value === "string" && value.trim().length > 0) {
           detail = clampActivityDetail(value);
