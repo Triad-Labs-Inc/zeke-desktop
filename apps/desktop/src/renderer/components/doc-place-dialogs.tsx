@@ -1,0 +1,454 @@
+import { GlobeIcon, HashIcon } from "lucide-react";
+import { type ReactNode, useId, useState } from "react";
+import type { DocEncoded } from "../../docsIpc.ts";
+import { docTitleOf } from "../lib/docsSidebar.ts";
+import {
+  lossesBetweenSpaces,
+  lossesIntoSpace,
+  lossesOfMakingPrivate,
+  type MoveLoss,
+  membersCount,
+  moveTargetsOf,
+  peopleCount,
+  peopleLoseAccess,
+} from "../lib/spaceAccess.ts";
+import { memberCountLabel } from "../lib/spaces.ts";
+import type { DocsController } from "../lib/useDocs.ts";
+import { type SpaceMember, useSpaceMembers } from "../lib/useSpaceMembers.ts";
+import { cn } from "../lib/utils.ts";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { SpaceIcon } from "./doc-kind-mark.tsx";
+import { docDetailsVersion, useDocDetails } from "./doc-share-menu.tsx";
+import { Notice } from "./notice.tsx";
+import { InitialAvatar } from "./person-avatar.tsx";
+import { Button } from "./ui/button.tsx";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog.tsx";
+import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
+
+/**
+ * Moving a document into a Space or between Spaces (board A6a), and
+ * making a Space document private (A6b): its owner only, from its ⋯.
+ * Each says by name who loses access before anything changes. Moving
+ * replaces who can open it: from outside a Space, its channels and people
+ * not in the chosen Space lose it and its public link stops working; from
+ * another Space, the old Space's members who are not in the new one. The
+ * Spaces' members come from their homes, read here when not held yet.
+ * Move and Make private wait until every list they need is read: until
+ * then nobody can say who loses access, and a list that fails to read
+ * says so instead.
+ */
+
+/** Who loses access, once every list it needs is read; or why that cannot be said. */
+type Losses<A> =
+  | { readonly status: "checking" }
+  | { readonly status: "failed"; readonly message: string }
+  | { readonly status: "known"; readonly value: A };
+
+const checking = { status: "checking" } as const;
+
+/** The first failure among `reads`, else `known` once each is read. */
+function lossesOf<A>(
+  reads: ReadonlyArray<{ readonly failure: string | null; readonly read: boolean }>,
+  value: () => A,
+): Losses<A> {
+  const failed = reads.find((read) => read.failure !== null);
+  if (failed?.failure != null) {
+    return { status: "failed", message: failed.failure };
+  }
+  return reads.every((read) => read.read) ? { status: "known", value: value() } : checking;
+}
+
+/** A document's place to change: which, and how. */
+export type DocPlaceRequest =
+  | { readonly kind: "move-to-space"; readonly docId: string }
+  | { readonly kind: "make-private"; readonly docId: string };
+
+export function DocPlaceDialogs({
+  request,
+  docs,
+  onClose,
+}: {
+  request: DocPlaceRequest | null;
+  docs: DocsController;
+  onClose: () => void;
+}) {
+  const doc =
+    request === null ? undefined : docs.workspace?.docs.find((each) => each.id === request.docId);
+  const moving = request?.kind === "move-to-space" && doc !== undefined ? doc : null;
+  return (
+    <>
+      <Dialog
+        open={moving !== null}
+        onOpenChange={(open) => {
+          if (!open) onClose();
+        }}
+      >
+        {moving === null ? null : (
+          <MoveForm key={moving.id} doc={moving} docs={docs} onDone={onClose} />
+        )}
+      </Dialog>
+      <MakePrivateDialog
+        doc={request?.kind === "make-private" && doc !== undefined ? doc : null}
+        docs={docs}
+        onClose={onClose}
+      />
+    </>
+  );
+}
+
+function MoveForm({
+  doc,
+  docs,
+  onDone,
+}: {
+  doc: DocEncoded;
+  docs: DocsController;
+  onDone: () => void;
+}) {
+  const targets = moveTargetsOf(docs.spaces.workspace?.spaces ?? [], doc);
+  const [chosenId, setChosenId] = useState<string | null>(targets[0]?.id ?? null);
+  const chosen = targets.find((space) => space.id === chosenId) ?? null;
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const labelId = useId();
+  const sourceId = doc.spaceId ?? null;
+  const source = docs.spaces.summaryOf(sourceId);
+  const sourceRead = useSpaceMembers(docs.spaces, sourceId);
+  const targetRead = useSpaceMembers(docs.spaces, chosen?.id ?? null);
+  const accountId = docs.workspace?.accountId;
+  const workspaceId = docs.workspace?.workspaceId;
+  // Only a doc from outside a Space has an access list of its own to replace.
+  const [details, , , detailsFailure] = useDocDetails(
+    accountId ?? "",
+    workspaceId ?? "",
+    doc.id,
+    sourceId === null && accountId !== undefined ? docDetailsVersion(doc) : null,
+  );
+  const targetMembers = targetRead.members;
+  const sourceMembers = sourceRead.members;
+  const targetReadable = { failure: targetRead.failure, read: targetMembers !== undefined };
+  const intoSpace = lossesOf(
+    [{ failure: details === null ? detailsFailure : null, read: details !== null }, targetReadable],
+    () =>
+      details === null || targetMembers === undefined
+        ? []
+        : lossesIntoSpace(details, targetMembers),
+  );
+  const betweenSpaces = lossesOf(
+    [{ failure: sourceRead.failure, read: sourceMembers !== undefined }, targetReadable],
+    () =>
+      sourceMembers === undefined || targetMembers === undefined
+        ? []
+        : lossesBetweenSpaces(sourceMembers, targetMembers, doc.ownerId).map(
+            (member) => member.name,
+          ),
+  );
+  const known = (sourceId === null ? intoSpace : betweenSpaces).status === "known";
+  const title = docTitleOf(doc.title);
+
+  const move = async () => {
+    if (chosen === null || pending || !known) {
+      return;
+    }
+    setPending(true);
+    setFailure(null);
+    const error = await docs.moveDocToSpace(doc.id, chosen.id);
+    setPending(false);
+    if (error === null) {
+      onDone();
+    } else {
+      setFailure(error);
+    }
+  };
+
+  return (
+    <DialogContent className="gap-0 p-0 sm:max-w-[540px]">
+      <DialogHeader className="gap-1 px-6 pt-5 pb-3">
+        <DialogTitle className="font-display text-xl/7 font-bold tracking-[-0.01em]">
+          {sourceId === null ? `Move “${title}” to a Space` : `Move “${title}” to another Space`}
+        </DialogTitle>
+        <DialogDescription id={labelId} className="text-sm/5">
+          Choose the Space. You can only pick Spaces where you can edit.
+        </DialogDescription>
+      </DialogHeader>
+      <RadioGroup
+        aria-labelledby={labelId}
+        value={chosenId}
+        onValueChange={(value) => setChosenId(typeof value === "string" ? value : null)}
+        className="flex flex-col gap-0 px-4"
+      >
+        {targets.map((space) => (
+          <label
+            key={space.id}
+            className={cn(
+              "flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2.5",
+              space.id === chosenId && "bg-accent",
+            )}
+          >
+            <RadioGroupItem value={space.id} />
+            <SpaceIcon
+              aria-hidden="true"
+              className={cn(
+                "size-[15px] shrink-0",
+                space.id === chosenId ? "text-foreground" : "text-muted-foreground",
+              )}
+            />
+            <span className="min-w-0 flex-1 truncate text-sm/5 font-medium text-foreground">
+              {space.name}
+            </span>
+            <span className="text-[13px]/[18px] text-muted-foreground">
+              {memberCountLabel(space.memberCount)}
+            </span>
+          </label>
+        ))}
+      </RadioGroup>
+      {chosen === null ? null : (
+        <div className="px-6 pt-4 pb-1">
+          <section
+            aria-label="Who can open it after the move"
+            className="flex flex-col gap-2.5 rounded-lg border border-border bg-muted/50 px-4 py-3.5"
+          >
+            <h3 className="text-sm/5 font-semibold text-foreground">
+              Who can open it after the move
+            </h3>
+            {sourceId === null ? (
+              <IntoSpaceBox target={chosen} losses={intoSpace} />
+            ) : (
+              <BetweenSpacesBox source={source?.name ?? ""} target={chosen} lost={betweenSpaces} />
+            )}
+          </section>
+        </div>
+      )}
+      <div className="px-6 pt-2 text-[13px]/5">
+        <Notice text={failure} />
+      </div>
+      <DialogFooter className="px-6 pt-3 pb-5">
+        <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
+        <Button disabled={chosen === null || pending || !known} onClick={() => void move()}>
+          {chosen === null ? "Move" : `Move to ${chosen.name}`}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  );
+}
+
+const boxText = "text-sm/[21px] text-foreground/85";
+
+/** A document from outside a Space (A6a): who has it now and loses it, and the public link. */
+function IntoSpaceBox({
+  target,
+  losses,
+}: {
+  target: { readonly name: string; readonly memberCount: number };
+  losses: Losses<ReadonlyArray<MoveLoss>>;
+}) {
+  const opening = `Only ${membersCount(target.memberCount)} of ${target.name}, each with their Space role.`;
+  if (losses.status === "checking") {
+    return (
+      <p role="status" className={boxText}>
+        {opening} Checking who has it now…
+      </p>
+    );
+  }
+  if (losses.status === "failed") {
+    return (
+      <>
+        <p className={boxText}>{opening}</p>
+        <LossesFailed message={losses.message} />
+      </>
+    );
+  }
+  if (losses.value.length === 0) {
+    return <p className={boxText}>{opening}</p>;
+  }
+  return (
+    <>
+      <p className={boxText}>{opening} Its current sharing is replaced:</p>
+      <ul aria-label="Who loses access" className="flex flex-col gap-1.5">
+        {losses.value.map((loss) => (
+          <LossRow key={lossKey(loss)} loss={loss} />
+        ))}
+      </ul>
+    </>
+  );
+}
+
+const lossKey = (loss: MoveLoss) =>
+  loss.kind === "channel"
+    ? `channel ${loss.channelId}`
+    : loss.kind === "person"
+      ? `person ${loss.userId}`
+      : "public-link";
+
+function LossRow({ loss }: { loss: MoveLoss }) {
+  let icon: ReactNode;
+  let text: string;
+  let note: string | null = null;
+  if (loss.kind === "channel") {
+    icon = (
+      <span
+        aria-hidden="true"
+        className="flex size-5 shrink-0 items-center justify-center rounded-sm border border-border bg-background text-muted-foreground"
+      >
+        <HashIcon className="size-3" />
+      </span>
+    );
+    text = `#${loss.name} loses access`;
+  } else if (loss.kind === "person") {
+    icon = (
+      <span aria-hidden="true" className="contents">
+        <InitialAvatar userId={loss.userId} name={loss.name} size="xs" />
+      </span>
+    );
+    text = `${loss.name} loses access`;
+    note = "not in the Space";
+  } else {
+    icon = (
+      <GlobeIcon
+        aria-hidden="true"
+        strokeWidth={1.8}
+        className="size-5 shrink-0 text-muted-foreground"
+      />
+    );
+    text = "The public link stops working";
+  }
+  return (
+    <li className="flex items-center gap-2 text-sm/5">
+      {icon}
+      <span className="text-foreground/85">{text}</span>
+      {note === null ? null : <span className="text-muted-foreground">· {note}</span>}
+    </li>
+  );
+}
+
+/** A document from another Space (A6a, second state): who gains it, and who loses it by name. */
+function BetweenSpacesBox({
+  source,
+  target,
+  lost,
+}: {
+  source: string;
+  target: { readonly name: string; readonly memberCount: number };
+  lost: Losses<ReadonlyArray<string>>;
+}) {
+  const gain = `The ${memberCountLabel(target.memberCount)} of ${target.name} gain access, each with their ${target.name} role.`;
+  if (lost.status === "failed") {
+    return (
+      <>
+        <p className={boxText}>{gain}</p>
+        <LossesFailed message={lost.message} />
+      </>
+    );
+  }
+  const names = lost.status === "known" ? lost.value : null;
+  return (
+    <>
+      <p className={boxText}>{gain}</p>
+      <p role={names === null ? "status" : undefined} className={boxText}>
+        {names === null
+          ? "Checking who loses access…"
+          : names.length === 0
+            ? `Everyone in ${source} is also in ${target.name}: nobody loses access.`
+            : `${peopleCount(names.length)} in ${source} who ${
+                names.length === 1 ? "isn't" : "aren't"
+              } in ${target.name} lose${names.length === 1 ? "s" : ""} access: ${names.join(", ")}.`}
+      </p>
+    </>
+  );
+}
+
+/** Who loses access could not be read: the change waits until it can. */
+function LossesFailed({ message }: { message: string }) {
+  return (
+    <div className="flex flex-col gap-1 text-[13px]/5">
+      <Notice text={message} />
+      <p className="text-muted-foreground">
+        Zeke needs to know who loses access first. Close this and try again.
+      </p>
+    </div>
+  );
+}
+
+/** Make private (A6b): names each member of the Space, besides the owner, who loses access. */
+function MakePrivateDialog({
+  doc,
+  docs,
+  onClose,
+}: {
+  doc: DocEncoded | null;
+  docs: DocsController;
+  onClose: () => void;
+}) {
+  const spaceId = doc?.spaceId ?? null;
+  const { members, failure } = useSpaceMembers(docs.spaces, spaceId);
+  const space = docs.spaces.summaryOf(spaceId);
+  const lost = lossesOf<ReadonlyArray<SpaceMember>>(
+    [{ failure, read: members !== undefined }],
+    () =>
+      doc === null || members === undefined ? [] : lossesOfMakingPrivate(members, doc.ownerId),
+  );
+  return (
+    <ConfirmDialog
+      confirmation={
+        doc === null
+          ? null
+          : {
+              title: `Make “${docTitleOf(doc.title)}” private?`,
+              description: `You made this doc. It moves out of ${
+                space?.name ?? "its Space"
+              } into your Private docs, and only you will be able to open it.`,
+              body: <PrivateLosses lost={lost} />,
+              confirmLabel: "Make private",
+              disabled: lost.status !== "known",
+              onConfirm: () => docs.makeDocPrivate(doc.id),
+            }
+      }
+      onClose={onClose}
+    />
+  );
+}
+
+function PrivateLosses({ lost: losses }: { lost: Losses<ReadonlyArray<SpaceMember>> }) {
+  if (losses.status === "checking") {
+    return (
+      <p role="status" className="text-[13px]/5 text-muted-foreground">
+        Checking who loses access…
+      </p>
+    );
+  }
+  if (losses.status === "failed") {
+    return <LossesFailed message={losses.message} />;
+  }
+  const lost = losses.value;
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="text-[13px]/[18px] font-semibold text-foreground">
+        {lost.length === 0 ? "Nobody else loses access" : peopleLoseAccess(lost.length)}
+      </h3>
+      {lost.length === 0 ? null : (
+        <ul aria-label="Who loses access" className="flex flex-col gap-1.5">
+          {lost.map((member) => (
+            <li key={member.userId} className="flex items-center gap-2 text-sm/5">
+              <span aria-hidden="true" className="contents">
+                <InitialAvatar userId={member.userId} name={member.name} size="xs" />
+              </span>
+              <span className="text-foreground/85">{member.name}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="pt-1 text-[13px]/[19px] text-muted-foreground">
+        Anyone who has it open is told straight away. Comments and version history stay with the
+        doc.
+      </p>
+    </div>
+  );
+}

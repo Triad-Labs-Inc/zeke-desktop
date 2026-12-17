@@ -137,7 +137,7 @@ export function DocsSidebar({
       unsent={unsent.has(doc.id)}
       onOpen={() => openDoc(doc.id)}
       menu={
-        hasDocActions(doc, role) ? (
+        hasDocActions(doc, role, docs) ? (
           <RowMenu label={`Options for ${docTitleOf(doc.title)}`}>
             {(then) => (
               <DocMenuItems

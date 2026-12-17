@@ -2,10 +2,11 @@ import type { WorkspaceRole } from "@zeke/shared";
 import { ChevronRightIcon, EllipsisIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { DocEncoded, DocFolderEncoded } from "../../docsIpc.ts";
-import { docActionsOf, docTitleOf } from "../lib/docsSidebar.ts";
+import { docMenuOf, docTitleOf, spaceIdOf } from "../lib/docsSidebar.ts";
 import { docKindOf } from "../lib/spaces.ts";
 import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
 import type { DocsController } from "../lib/useDocs.ts";
+import { useSpaceMembers } from "../lib/useSpaceMembers.ts";
 import { cn } from "../lib/utils.ts";
 import type { DocDialogRequest } from "./doc-dialogs.tsx";
 import { KindIcon } from "./doc-kind-mark.tsx";
@@ -89,9 +90,11 @@ export function RowMenu({
 
 /**
  * A doc's actions, in its row's menu and the page bar's: Rename, Move to
- * folder (a Private doc: its owner's folders, and out of its own), and
+ * folder (a Private doc: its owner's folders, and out of its own), Move
+ * to a Space and Make private (its owner, boards A6a and A6b), and
  * Delete, each only for who may. The page bar's adds Version history,
- * for who may edit the doc.
+ * for who may edit the doc. A doc in a Space whose members are not held
+ * yet reads them, for the Space's delete rule.
  */
 export function DocMenuItems({
   doc,
@@ -114,8 +117,11 @@ export function DocMenuItems({
   onHistory?: (() => void) | null;
   ask: (request: DocDialogRequest) => void;
 }) {
-  const actions = docActionsOf(doc, workspaceRole);
-  const { canMove, canDelete } = actions;
+  const actions = docMenuOf(doc, workspaceRole, docs.spaces);
+  const { canMove, canDelete, canMoveToSpace, canMakePrivate } = actions;
+  const spaceId = spaceIdOf(doc);
+  // Read for the Space's delete rule.
+  useSpaceMembers(docs.spaces, spaceId);
   const rename = actions.canRename ? onRename : null;
   const canRename = rename !== null;
   const otherFolders = folders.filter((folder) => folder.id !== doc.folderId);
@@ -148,12 +154,26 @@ export function DocMenuItems({
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       ) : null}
+      {canMoveToSpace ? (
+        <DropdownMenuItem
+          onSelect={() => then(() => ask({ kind: "move-to-space", docId: doc.id }))}
+        >
+          {spaceId === null ? "Move to a Space…" : "Move to another Space…"}
+        </DropdownMenuItem>
+      ) : null}
+      {canMakePrivate ? (
+        <DropdownMenuItem onSelect={() => then(() => ask({ kind: "make-private", docId: doc.id }))}>
+          Make private
+        </DropdownMenuItem>
+      ) : null}
       {onHistory === null ? null : (
         <DropdownMenuItem onSelect={() => then(onHistory)}>Version history</DropdownMenuItem>
       )}
       {canDelete ? (
         <>
-          {canRename || movable || onHistory !== null ? <DropdownMenuSeparator /> : null}
+          {canRename || movable || canMoveToSpace || canMakePrivate || onHistory !== null ? (
+            <DropdownMenuSeparator />
+          ) : null}
           <DropdownMenuItem
             variant="destructive"
             onSelect={() =>
@@ -171,9 +191,18 @@ export function DocMenuItems({
 }
 
 /** Whether a doc has any action its menus would offer (Rename only where `renamable`). */
-export const hasDocActions = (doc: DocEncoded, workspaceRole: WorkspaceRole, renamable = true) => {
-  const { canRename, canMove, canDelete } = docActionsOf(doc, workspaceRole);
-  return (canRename && renamable) || canMove || canDelete;
+export const hasDocActions = (
+  doc: DocEncoded,
+  workspaceRole: WorkspaceRole,
+  docs: DocsController,
+  renamable = true,
+) => {
+  const { canRename, canMove, canDelete, canMoveToSpace, canMakePrivate } = docMenuOf(
+    doc,
+    workspaceRole,
+    docs.spaces,
+  );
+  return (canRename && renamable) || canMove || canDelete || canMoveToSpace || canMakePrivate;
 };
 
 /**

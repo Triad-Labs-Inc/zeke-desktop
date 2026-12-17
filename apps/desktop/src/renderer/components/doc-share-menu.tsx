@@ -8,7 +8,12 @@ import {
   SearchIcon,
 } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useId, useRef, useState } from "react";
-import type { DocDetailsEncoded, DocShareSlackPerson, DocsAnswer } from "../../docsIpc.ts";
+import type {
+  DocDetailsEncoded,
+  DocEncoded,
+  DocShareSlackPerson,
+  DocsAnswer,
+} from "../../docsIpc.ts";
 import {
   candidateKey,
   type DocShareSources,
@@ -54,23 +59,37 @@ const slackSearchDelayMs = 200;
 
 /**
  * The doc's details (its access list) as the owner sees them, read again
- * whenever `version` changes (the list heard the doc changed) and when
- * `readAgain` is called (the Share menu opened: another device may have
- * changed the list without changing the doc's row). A read answered after
- * the menu set newer details (`setDetails`) is dropped.
+ * whenever `version` changes (the list heard the doc changed; see
+ * {@link docDetailsVersion}) and when `readAgain` is called (the Share
+ * menu opened: another device may have changed the list without changing
+ * the doc's row). A read answered after a newer one started, or after the
+ * menu set newer details (`setDetails`), is dropped. `failure` is why the
+ * latest read failed, or `null`; details read before stay.
  */
-export function useDocDetails(entry: AccountWorkspace, docId: string, version: string | null) {
+export function useDocDetails(
+  accountId: string,
+  workspaceId: string,
+  docId: string,
+  version: string | null,
+) {
   const [details, setDetailsState] = useState<DocDetailsEncoded | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   // Counts every read and every write: only the latest one's answer is kept.
   const latest = useRef(0);
-  const { accountId } = entry;
-  const workspaceId = entry.workspace.id;
   const readAgain = useCallback(() => {
     const turn = ++latest.current;
-    void window.zeke.getDocDetails(accountId, workspaceId, docId).then((answer) => {
-      if (latest.current === turn && answer.status === "done") {
+    const answered = (answer: DocsAnswer<DocDetailsEncoded>) => {
+      if (latest.current !== turn) return;
+      if (answer.status === "done") {
         setDetailsState(answer.value);
+        setFailure(null);
+      } else {
+        setFailure(answer.message);
       }
+    };
+    window.zeke.getDocDetails(accountId, workspaceId, docId).then(answered, (cause: unknown) => {
+      console.error("Reading a doc's sharing failed", cause);
+      answered({ status: "error", message: detailsNotRead });
     });
   }, [accountId, workspaceId, docId]);
   useEffect(() => {
@@ -85,9 +104,18 @@ export function useDocDetails(entry: AccountWorkspace, docId: string, version: s
   const setDetails = useCallback((next: DocDetailsEncoded) => {
     latest.current += 1;
     setDetailsState(next);
+    setFailure(null);
   }, []);
-  return [details, setDetails, readAgain] as const;
+  return [details, setDetails, readAgain, failure] as const;
 }
+
+const detailsNotRead = "Zeke could not read who has this doc. Try again.";
+
+/** What, in a doc's row, changes when its access list may have: its details are read again. */
+export const docDetailsVersion = (
+  doc: Pick<DocEncoded, "updatedAt" | "isShared" | "hasPublicLink" | "sharedChannelIds">,
+) =>
+  `${doc.updatedAt} ${String(doc.isShared)} ${String(doc.hasPublicLink)} ${doc.sharedChannelIds.join(" ")}`;
 
 export function DocShareButton({
   entry,
@@ -572,7 +600,16 @@ function ChannelTile({ isPrivate = false }: { isPrivate?: boolean }) {
 }
 
 /** The role new entries get: "Can edit ▾". */
-export function RoleSelect({ role, onRole }: { role: DocRole; onRole: (role: DocRole) => void }) {
+export function RoleSelect({
+  role,
+  onRole,
+  lines,
+}: {
+  role: DocRole;
+  onRole: (role: DocRole) => void;
+  /** Each role explained in one line under its name (a Space's roles, board A5). */
+  lines?: Readonly<Record<DocRole, string>>;
+}) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -590,9 +627,15 @@ export function RoleSelect({ role, onRole }: { role: DocRole; onRole: (role: Doc
           className="size-3! text-muted-foreground"
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent size="sm" className="w-44">
+      <DropdownMenuContent size="sm" className={lines === undefined ? "w-44" : "w-[296px] p-1.5"}>
         {shareRoles.map((each) => (
-          <RoleItem key={each} role={each} selected={each === role} onRole={onRole} />
+          <RoleItem
+            key={each}
+            role={each}
+            selected={each === role}
+            onRole={onRole}
+            line={lines?.[each]}
+          />
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -651,13 +694,19 @@ function RoleItem({
   role,
   selected,
   onRole,
+  line,
 }: {
   role: DocRole;
   selected: boolean;
   onRole: (role: DocRole) => void;
+  line?: string | undefined;
 }) {
   return (
-    <DropdownMenuItem onClick={() => onRole(role)} className={cn(selected && "font-semibold")}>
+    <DropdownMenuItem
+      onClick={() => onRole(role)}
+      {...(line === undefined ? {} : { label: roleWords[role], description: line })}
+      className={cn(selected && "font-semibold", line !== undefined && "py-[7px]")}
+    >
       <span className="flex-1">{roleWords[role]}</span>
       {selected ? <CheckIcon aria-hidden="true" strokeWidth={2.4} /> : <span className="size-4" />}
     </DropdownMenuItem>

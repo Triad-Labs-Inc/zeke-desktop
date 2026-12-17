@@ -1,5 +1,7 @@
 import {
+  type DocRole,
   InvalidWorkspaceRequest,
+  SpaceActionNotAllowed,
   type SpaceDetails,
   SpaceNotFound,
   type SpacesView,
@@ -12,7 +14,7 @@ import {
 } from "@zeke/shared/docRules";
 import { Context, Duration, Effect, Layer, Result } from "effect";
 import type { DocsAnswer } from "../../docsIpc.ts";
-import type { NewSpace } from "../../spacesIpc.ts";
+import type { NewSpace, SpaceEdit } from "../../spacesIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -36,7 +38,9 @@ import {
   withHomeLoaded,
   withHomeLoadFailed,
   withHomeLoadStarted,
+  withoutSpace,
   withSpace,
+  withSpaceChanged,
   withSpacesLoaded,
   withSpacesLoadFailed,
   withSpacesLoadStarted,
@@ -60,6 +64,16 @@ import {
  *   again, coalesced and a moment later.
  * - Creating a Space adds its first members in the same request: the
  *   server makes all of it or nothing.
+ * - Managing a Space (renaming or describing it, its members and roles,
+ *   leaving or deleting it) applies the server's answer to its home and
+ *   the list at once, numbered as a load so a read that was out before it
+ *   cannot put back what it changed. A Space the server answers
+ *   `SpaceNotFound` for leaves the list, and off this computer, as one the
+ *   person left or deleted does; `SpaceActionNotAllowed` reads the list
+ *   and homes again, as the person's role has changed. The docs list hears
+ *   of the Space's documents from the server (`DocsChanged`, a moment
+ *   later); the window reloads it at once after leaving or deleting, so
+ *   the sidebar does not wait for that notice.
  *
  * Nothing here logs an id, a name or a title: fixed sentences, with at most
  * a failure's name.
@@ -102,6 +116,11 @@ const makeSpaces = Effect.gen(function* () {
   const cache = yield* Cache;
   const listener = yield* SpacesListener;
   let lastLoad = 0;
+  /** A new number for a load, or an action applied as one: later than every one before. */
+  const nextLoad = Effect.sync(() => {
+    lastLoad += 1;
+    return lastLoad;
+  });
 
   const list = yield* makeSelectedWorkspaceCore<SpacesState>({
     name: "the Spaces",
@@ -148,8 +167,7 @@ const makeSpaces = Effect.gen(function* () {
   const load = (held: SpacesState, session: SignedInSession): Effect.Effect<void> =>
     Effect.gen(function* () {
       const { accountId, workspaceId } = held;
-      lastLoad += 1;
-      const number = lastLoad;
+      const number = yield* nextLoad;
       yield* updateFor(
         accountId,
         workspaceId,
@@ -209,8 +227,7 @@ const makeSpaces = Effect.gen(function* () {
     session: SignedInSession,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      lastLoad += 1;
-      const number = lastLoad;
+      const number = yield* nextLoad;
       yield* updateFor(
         accountId,
         workspaceId,
@@ -332,11 +349,148 @@ const makeSpaces = Effect.gen(function* () {
       return { status: "done", value: space } as const;
     });
 
+  /**
+   * Runs one call on a Space with the account's token, and applies its
+   * answer (`apply`) to the list held; a refusal answers its sentence, and
+   * `SpaceNotFound` takes the Space out of the list.
+   */
+  const change = <A, B>(
+    accountId: string,
+    workspaceId: string,
+    spaceId: string,
+    what: string,
+    call: (token: string) => Effect.Effect<A, SpacesCallFailure>,
+    apply: (
+      answer: A,
+      load: number,
+    ) => {
+      readonly update: (latest: SpacesState) => SpacesState;
+      readonly keep: Effect.Effect<void>;
+      readonly value: B;
+    },
+  ): Effect.Effect<DocsAnswer<B>> =>
+    Effect.gen(function* () {
+      const lookup = yield* findSession(accounts, accountId);
+      if (!lookup.found) {
+        return refused(lookup.notice);
+      }
+      const answer = yield* call(lookup.session.token).pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        yield* Effect.logWarning(`${what} failed: ${describeFailure(answer.failure)}`);
+        yield* list.noteRefusal(answer.failure, lookup.session);
+        if (answer.failure instanceof SpaceNotFound) {
+          yield* forget(accountId, workspaceId, spaceId);
+          yield* list.reloadSoon(accountId, workspaceId);
+        }
+        if (answer.failure instanceof SpaceActionNotAllowed) {
+          // The person's role changed since the window last read it.
+          yield* list.reloadSoon(accountId, workspaceId);
+        }
+        return refused(spacesNoticeOf(answer.failure));
+      }
+      const applied = apply(answer.success, yield* nextLoad);
+      yield* updateFor(accountId, workspaceId, applied.update);
+      yield* applied.keep;
+      return { status: "done", value: applied.value } as const;
+    });
+
+  /** The Space is not the person's any more: out of the list, and off this computer. */
+  const forget = (accountId: string, workspaceId: string, spaceId: string) =>
+    Effect.gen(function* () {
+      const number = yield* nextLoad;
+      yield* updateFor(accountId, workspaceId, (latest) => withoutSpace(latest, number, spaceId));
+      yield* forgetOnDisk(accountId, workspaceId, spaceId);
+    });
+
+  /**
+   * The Space off this computer: its home, and its place in the list
+   * saved, even while the list shown is the cache's (which `updateFor`
+   * does not save), so it is never kept until the next server read.
+   */
+  const forgetOnDisk = (accountId: string, workspaceId: string, spaceId: string) =>
+    Effect.gen(function* () {
+      yield* cache.forgetSpaceHome(accountId, workspaceId, spaceId);
+      const saved = yield* cache.spaceList(accountId, workspaceId);
+      if (saved?.spaces.some((space) => space.id === spaceId)) {
+        yield* cache.saveSpaceList(accountId, workspaceId, {
+          spaces: saved.spaces.filter((space) => space.id !== spaceId),
+        });
+      }
+    });
+
+  /** {@link change} for a call that answers the Space's details. */
+  const changeDetails = (
+    accountId: string,
+    workspaceId: string,
+    spaceId: string,
+    what: string,
+    call: (token: string) => Effect.Effect<SpaceDetails, SpacesCallFailure>,
+  ) =>
+    change(accountId, workspaceId, spaceId, what, call, (details, number) => ({
+      update: (latest) => withSpaceChanged(latest, number, details),
+      keep: cache.saveSpaceHome(accountId, workspaceId, details.id, details),
+      value: details,
+    }));
+
+  /** {@link change} for a call after which the person is not in the Space. */
+  const changeAway = (
+    accountId: string,
+    workspaceId: string,
+    spaceId: string,
+    what: string,
+    call: (token: string) => Effect.Effect<unknown, SpacesCallFailure>,
+  ) =>
+    change(accountId, workspaceId, spaceId, what, call, (_answer, number) => ({
+      update: (latest) => withoutSpace(latest, number, spaceId),
+      keep: forgetOnDisk(accountId, workspaceId, spaceId),
+      value: null,
+    }));
+
+  const updateSpace = (
+    accountId: string,
+    workspaceId: string,
+    spaceId: string,
+    edit: SpaceEdit,
+  ): Effect.Effect<DocsAnswer<SpaceDetails>> => {
+    const name = edit.name === undefined ? undefined : normalizeSpaceName(edit.name);
+    if (name === null) {
+      return Effect.succeed(refused(spaceNotices.badName));
+    }
+    const description =
+      edit.description === undefined ? undefined : normalizeSpaceDescription(edit.description);
+    if (edit.description !== undefined && description === undefined) {
+      return Effect.succeed(refused(spaceNotices.badDescription));
+    }
+    return changeDetails(accountId, workspaceId, spaceId, "Changing a Space", (token) =>
+      server.updateSpace(token, workspaceId, spaceId, {
+        ...(name === undefined ? {} : { name }),
+        ...(description === undefined ? {} : { description }),
+      }),
+    );
+  };
+
   return Spaces.of({
     view: Effect.map(list.current, spacesViewOf),
     refresh: (accountId, workspaceId) => list.refresh(accountId, workspaceId),
     openHome,
     createSpace,
+    updateSpace,
+    deleteSpace: (accountId, workspaceId, spaceId) =>
+      changeAway(accountId, workspaceId, spaceId, "Deleting a Space", (token) =>
+        server.deleteSpace(token, workspaceId, spaceId),
+      ),
+    setSpaceMember: (accountId, workspaceId, spaceId, userId, role) =>
+      changeDetails(accountId, workspaceId, spaceId, "Setting a Space member's role", (token) =>
+        server.setSpaceMember(token, workspaceId, spaceId, { userId, role }),
+      ),
+    removeSpaceMember: (accountId, workspaceId, spaceId, userId) =>
+      changeDetails(accountId, workspaceId, spaceId, "Removing a Space member", (token) =>
+        server.removeSpaceMember(token, workspaceId, spaceId, userId),
+      ),
+    leaveSpace: (accountId, workspaceId, spaceId) =>
+      changeAway(accountId, workspaceId, spaceId, "Leaving a Space", (token) =>
+        server.leaveSpace(token, workspaceId, spaceId),
+      ),
   });
 });
 
@@ -355,6 +509,40 @@ export class Spaces extends Context.Service<
       workspaceId: string,
       request: NewSpace,
     ): Effect.Effect<DocsAnswer<SpaceDetails>>;
+    /** Renames or describes a Space (its editors); a field left out stays. */
+    updateSpace(
+      accountId: string,
+      workspaceId: string,
+      spaceId: string,
+      edit: SpaceEdit,
+    ): Effect.Effect<DocsAnswer<SpaceDetails>>;
+    /** Deletes a Space; its documents go back to their owners' Private docs. */
+    deleteSpace(
+      accountId: string,
+      workspaceId: string,
+      spaceId: string,
+    ): Effect.Effect<DocsAnswer<null>>;
+    /** Adds a member with `role`, or changes a member's role (its editors). */
+    setSpaceMember(
+      accountId: string,
+      workspaceId: string,
+      spaceId: string,
+      userId: string,
+      role: DocRole,
+    ): Effect.Effect<DocsAnswer<SpaceDetails>>;
+    /** Removes another member (its editors). */
+    removeSpaceMember(
+      accountId: string,
+      workspaceId: string,
+      spaceId: string,
+      userId: string,
+    ): Effect.Effect<DocsAnswer<SpaceDetails>>;
+    /** Leaves a Space; refused for its last editor. */
+    leaveSpace(
+      accountId: string,
+      workspaceId: string,
+      spaceId: string,
+    ): Effect.Effect<DocsAnswer<null>>;
   }
 >()("@zeke/desktop/Spaces") {
   static readonly layer = Layer.effect(Spaces, makeSpaces);

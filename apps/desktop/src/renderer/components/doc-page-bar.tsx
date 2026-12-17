@@ -8,17 +8,20 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { DocEncoded, DocSessionState } from "../../docsIpc.ts";
-import { docTitleOf, isPrivateDoc } from "../lib/docsSidebar.ts";
+import { docTitleOf, isPrivateDoc, spaceIdOf } from "../lib/docsSidebar.ts";
+import { docKindOf } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { docCapabilitiesOf, isEnded } from "../lib/docCapabilities.ts";
 import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
+import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { DocPresence } from "./doc-presence.tsx";
 import { DocMenuItems, hasDocActions, RowMenu } from "./docs-sidebar-rows.tsx";
 import { audienceSummary, type DocShareSources } from "../lib/docShare.ts";
-import { DocShareButton, useDocDetails } from "./doc-share-menu.tsx";
+import { DocShareButton, docDetailsVersion, useDocDetails } from "./doc-share-menu.tsx";
+import { Button } from "./ui/button.tsx";
 
 /**
  * The bar over an open doc, 44 high, from the board "A4 · Opened by
@@ -28,8 +31,11 @@ import { DocShareButton, useDocDetails } from "./doc-share-menu.tsx";
  * "You can view" (or "You can comment") for who may not edit, for who
  * may edit who has it (its owner) or whether its public link is on
  * (another editor) and Share (`doc-share-menu.tsx`), and the doc's ⋯
- * (Rename, Move to folder, Delete, as the person may, and Version
- * history for who may edit it).
+ * (Rename, Move to folder, Move to a Space, Make private, Delete, as the
+ * person may, and Version history for who may edit it). A doc in a Space
+ * names its Space, and its Share opens the Space's Members for everyone
+ * in it (board A5): a Space gives one role for all of its documents. A
+ * deck or a sheet outside a Space is its owner's alone, with no Share.
  */
 export function DocPageBar({
   entry,
@@ -60,8 +66,11 @@ export function DocPageBar({
   } | null;
 }) {
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
+  const spaceId = doc === undefined ? null : spaceIdOf(doc);
+  const space = docs.spaces.summaryOf(spaceId);
   const isPrivate = doc === undefined || isPrivateDoc(doc);
-  const SectionIcon = isPrivate ? LockIcon : UsersIcon;
+  const SectionIcon = space !== undefined ? SpaceIcon : isPrivate ? LockIcon : UsersIcon;
+  const sectionName = space?.name ?? (isPrivate ? "Private" : "Shared");
   const role = entry.workspace.role;
   const capabilitiesOf = (state: DocSessionState | null) => docCapabilitiesOf(state, doc?.role);
   const titleEditable = useDocSessionValue(
@@ -75,14 +84,14 @@ export function DocPageBar({
   );
   const isOwner = doc?.isOwner === true;
   // Who may edit may share: the owner everything, another editor only the public link.
-  const canShare = doc?.role === "edit";
+  // A Space's documents share through its members; decks and sheets only through a Space.
+  const canShare = doc?.role === "edit" && spaceId === null && docKindOf(doc) === "doc";
   // Read again when the list hears the doc changed.
   const [details, setDetails, readDetailsAgain] = useDocDetails(
-    entry,
+    entry.accountId,
+    entry.workspace.id,
     doc?.id ?? "",
-    canShare && doc !== undefined
-      ? `${doc.updatedAt} ${String(doc.isShared)} ${String(doc.hasPublicLink)} ${doc.sharedChannelIds.join(" ")}`
-      : null,
+    canShare && doc !== undefined ? docDetailsVersion(doc) : null,
   );
   // Another editor sees only whether the link is on, never the owner's list.
   const audience = isOwner
@@ -100,8 +109,8 @@ export function DocPageBar({
           className="size-[15px] shrink-0 text-muted-foreground"
           strokeWidth={2}
         />
-        <span className="shrink-0 text-sm/5 text-muted-foreground">
-          {isPrivate ? "Private" : "Shared"}
+        <span className="max-w-48 shrink-0 truncate text-sm/5 text-muted-foreground">
+          {sectionName}
         </span>
         <ChevronRightIcon
           aria-hidden="true"
@@ -132,8 +141,18 @@ export function DocPageBar({
             />
           </>
         ) : null}
+        {spaceId !== null ? (
+          <Button
+            className="h-7 rounded-[7px] px-3 text-sm/5 font-semibold"
+            aria-haspopup="dialog"
+            onClick={() => docs.showSpaceMembers(spaceId)}
+          >
+            Share
+          </Button>
+        ) : null}
         {comments === null || !canComment ? null : <CommentsButton {...comments} />}
-        {doc !== undefined && (hasDocActions(doc, role, titleEditable) || onHistory !== null) ? (
+        {doc !== undefined &&
+        (hasDocActions(doc, role, docs, titleEditable) || onHistory !== null) ? (
           <RowMenu label="Doc options" className="size-7 text-muted-foreground [&_svg]:size-4">
             {(then) => (
               <DocMenuItems

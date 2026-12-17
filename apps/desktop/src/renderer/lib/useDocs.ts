@@ -60,6 +60,10 @@ export interface DocsController {
    * Docs page, closing the doc open.
    */
   readonly showSpaces: (page: SpacesPage | null) => void;
+  /** The Space whose Members dialog (board A5) is open, or `null`. */
+  readonly spaceMembersOf: string | null;
+  /** Opens a Space's Members dialog, or with `null` closes it. */
+  readonly showSpaceMembers: (spaceId: string | null) => void;
   /** Whether Create a Space (board A4) is open. */
   readonly createSpaceOpen: boolean;
   readonly setCreateSpaceOpen: (open: boolean) => void;
@@ -88,6 +92,10 @@ export interface DocsController {
     options?: DocsActionOptions,
   ) => Promise<ActionError>;
   readonly moveDoc: (docId: string, folderId: string | null) => Promise<boolean>;
+  /** Moves a doc of the person's own into a Space, or between Spaces (board A6a). */
+  readonly moveDocToSpace: (docId: string, spaceId: string) => Promise<ActionError>;
+  /** Takes a doc of the person's own out of its Space, into their Private docs (A6b). */
+  readonly makeDocPrivate: (docId: string) => Promise<ActionError>;
   readonly deleteDoc: (docId: string, options?: DocsActionOptions) => Promise<ActionError>;
   readonly createFolder: (name: string, options?: DocsActionOptions) => Promise<ActionError>;
   readonly renameFolder: (
@@ -167,6 +175,7 @@ interface DocsState {
   /** How many `createDoc` calls are on their way. */
   readonly creating: number;
   readonly createSpaceOpen: boolean;
+  readonly spaceMembersOf: string | null;
 }
 
 /**
@@ -190,6 +199,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     openRequest: 0,
     creating: 0,
     createSpaceOpen: false,
+    spaceMembersOf: null,
   });
   // Another workspace: its own notice, React's way to follow a value without an effect.
   if (state.key !== key) {
@@ -200,6 +210,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
       titleFocus: null,
       commentFocus: null,
       createSpaceOpen: false,
+      spaceMembersOf: null,
     }));
   }
   /** The notice of workspace `about`: dropped once another workspace is on screen. */
@@ -289,6 +300,11 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     },
     spaces,
     spacesPage,
+    spaceMembersOf: state.key === key ? state.spaceMembersOf : null,
+    showSpaceMembers: (spaceId) =>
+      setState((previous) =>
+        previous.spaceMembersOf === spaceId ? previous : { ...previous, spaceMembersOf: spaceId },
+      ),
     createSpaceOpen: state.createSpaceOpen,
     setCreateSpaceOpen: (open) =>
       setState((previous) =>
@@ -346,6 +362,16 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
       (await act((accountId, workspaceId) =>
         window.zeke.moveDoc(accountId, workspaceId, docId, folderId),
       )) === null,
+    moveDocToSpace: (docId, spaceId) =>
+      act(
+        (accountId, workspaceId) =>
+          window.zeke.moveDocToSpace(accountId, workspaceId, docId, spaceId),
+        { showsOwnError: true },
+      ),
+    makeDocPrivate: (docId) =>
+      act((accountId, workspaceId) => window.zeke.makeDocPrivate(accountId, workspaceId, docId), {
+        showsOwnError: true,
+      }),
     deleteDoc: async (docId, options) => {
       const deleted = await run(
         (accountId, workspaceId) => window.zeke.deleteDoc(accountId, workspaceId, docId),

@@ -154,7 +154,7 @@ export const withSpacesLoaded = (
 export const withSpacesLoadFailed = (state: SpacesState, load: number, error: string) =>
   loadFailed(state, load, error);
 
-/** The person created a Space: list loads started before now answer stale lists. */
+/** The person changed the Spaces: list loads started before now answer stale lists. */
 export const withActionApplied = (state: SpacesState): SpacesState => ({
   ...state,
   changedDuring: state.load,
@@ -230,6 +230,40 @@ export const withHomeAnswer = (
     summaryOf(details),
   );
 };
+
+/**
+ * An action's answer (rename, describe, a member added, changed or
+ * removed), numbered `load` as a load taken when it answered: the Space's
+ * details, in its home and the list. A home load that started before it
+ * answers too late (`withHomeAnswer` drops it), so it never puts back what
+ * the action changed.
+ */
+export const withSpaceChanged = (
+  state: SpacesState,
+  load: number,
+  details: SpaceDetails,
+): SpacesState =>
+  withActionApplied(
+    withSpace(
+      withHome(state, details.id, (home) => withHomeLoaded({ ...home, load }, load, details)),
+      summaryOf(details),
+    ),
+  );
+
+/**
+ * The person is not in the Space any more (they left it, deleted it, or
+ * the server says it is gone), numbered `load` as in
+ * {@link withSpaceChanged}: out of the list, its home gone, and a home
+ * load that started before it never brings it back.
+ */
+export const withoutSpace = (state: SpacesState, load: number, spaceId: string): SpacesState =>
+  withActionApplied({
+    ...state,
+    spaces: state.spaces.filter((space) => space.id !== spaceId),
+    homes: state.homes.map((home) =>
+      home.spaceId === spaceId ? { ...home, load, gone: true, reloading: false } : home,
+    ),
+  });
 
 /** Load `load` of the home failed; when `gone`, the Space is not the person's any more. */
 export const withHomeLoadFailed = (

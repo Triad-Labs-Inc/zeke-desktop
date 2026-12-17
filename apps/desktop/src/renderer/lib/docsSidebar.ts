@@ -1,8 +1,9 @@
-import type { DocRole, WorkspaceRole } from "@zeke/shared";
+import type { DocRole, SpacesViewEncoded, WorkspaceRole } from "@zeke/shared";
 import { byNameThenId } from "@zeke/shared/docRules";
 import { canDeleteOthersSharedDoc } from "@zeke/shared/workspacePermissions";
 import type { DocEncoded, DocFolderEncoded } from "../../docsIpc.ts";
 import { roleWords } from "./docShare.ts";
+import { canDeleteSpaceDoc, docPlaceActionsOf, type SpaceOfDoc } from "./spaceAccess.ts";
 
 /**
  * What the Docs sidebar lists, from the workspace's docs as the main
@@ -194,16 +195,68 @@ export function shownRows<A>(
 /** A doc's title as people read it: "Untitled" for an empty one. */
 export const docTitleOf = (title: string) => (title.trim() === "" ? "Untitled" : title);
 
+/** A doc's Space as its delete rule sees it, with the person looking. */
+export interface DocSpaceContext extends SpaceOfDoc {
+  readonly viewerId: string;
+}
+
 /**
  * What the person may do with a doc from its menus (the server decides):
  * rename it with `edit`; move a Private doc of theirs between their
  * folders; delete their own, or (an owner or admin) a Shared one of
- * someone else's.
+ * someone else's. A doc in a Space follows the Space's rule instead
+ * (`canDeleteSpaceDoc`), never the workspace role: `space` is what the
+ * Spaces list knows of it, or `null` while it knows nothing (only the
+ * owner then).
  */
-export function docActionsOf(doc: DocEncoded, workspaceRole: WorkspaceRole) {
+export function docActionsOf(
+  doc: DocEncoded,
+  workspaceRole: WorkspaceRole,
+  space: DocSpaceContext | null = null,
+) {
+  const inSpace = spaceIdOf(doc) !== null;
   return {
     canRename: doc.role === "edit",
     canMove: isPrivateDoc(doc),
-    canDelete: doc.isOwner || (doc.isShared && canDeleteOthersSharedDoc(workspaceRole)),
+    canDelete: inSpace
+      ? space === null
+        ? doc.isOwner
+        : canDeleteSpaceDoc(doc, space, space.viewerId)
+      : doc.isOwner || (doc.isShared && canDeleteOthersSharedDoc(workspaceRole)),
+  };
+}
+
+type WorkspaceSpaces = NonNullable<SpacesViewEncoded["workspace"]>;
+
+/** What a doc's menus read of the Spaces list (`SpacesController` has both). */
+export interface SpacesKnown {
+  readonly workspace: WorkspaceSpaces | undefined;
+  readonly homeOf: (spaceId: string) => WorkspaceSpaces["homes"][number] | undefined;
+}
+
+/**
+ * What the Spaces list knows of a doc's Space, for its delete rule, or
+ * `null` for a doc outside a Space or a Space the list does not hold.
+ */
+export function docSpaceContextOf(spaces: SpacesKnown, doc: DocEncoded): DocSpaceContext | null {
+  const spaceId = spaceIdOf(doc);
+  const listed = spaces.workspace;
+  const summary = listed?.spaces.find((space) => space.id === spaceId);
+  if (spaceId === null || listed === undefined || summary === undefined) {
+    return null;
+  }
+  return {
+    viewerId: listed.accountId,
+    createdBy: summary.createdBy,
+    role: summary.role,
+    members: spaces.homeOf(spaceId)?.details?.members ?? null,
+  };
+}
+
+/** Every action a doc's menus may offer the person, from what the lists know. */
+export function docMenuOf(doc: DocEncoded, workspaceRole: WorkspaceRole, spaces: SpacesKnown) {
+  return {
+    ...docActionsOf(doc, workspaceRole, docSpaceContextOf(spaces, doc)),
+    ...docPlaceActionsOf(doc, spaces.workspace?.spaces ?? []),
   };
 }

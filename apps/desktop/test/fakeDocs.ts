@@ -56,6 +56,8 @@ export interface DocsCallRecord {
 
 export interface FakeDocsOptions {
   readonly docs?: DocsViewEncoded;
+  /** What `moveDocToSpace` and `makeDocPrivate` answer instead of moving the doc. */
+  readonly placeAnswer?: DocsAnswer<DocDetailsEncoded>;
   /** What `createSpaceDoc` answers instead of making a doc in the Space. */
   readonly createSpaceDocAnswer?: Awaited<ReturnType<DocsZekeApi["createSpaceDoc"]>>;
   /** The state a doc opens with; by default its listed role, live and synced. */
@@ -325,6 +327,29 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     } as const;
   };
 
+  /** The doc moved into a Space or out of one: its access list and public link end. */
+  const placed = (
+    docId: string,
+    place: { readonly spaceId: string | null; readonly isShared: boolean },
+  ): DocsAnswer<DocDetailsEncoded> => {
+    const moved = (doc: DocEncoded): DocEncoded => ({
+      ...doc,
+      ...place,
+      hasPublicLink: false,
+      sharedChannelIds: [],
+      sharedChannels: [],
+      sharedPeople: [],
+    });
+    change((docs) => ({ docs: docs.map((doc) => (doc.id === docId ? moved(doc) : doc)) }));
+    const doc = findDoc(docId);
+    return doc === undefined
+      ? refused
+      : {
+          status: "done",
+          value: { ...doc, _tag: "DocDetails", ownerImage: null, entries: [], publicLink: null },
+        };
+  };
+
   const publicLinksAnswer = (): DocsAnswer<WorkspacePublicDocLinksEncoded> =>
     publicLinksFailure === null
       ? { status: "done", value: workspaceLinks }
@@ -411,7 +436,19 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     },
     makeDocPrivate: (...args) => {
       record("makeDocPrivate", args);
-      return Promise.resolve(detailsAnswer(args[2]));
+      if (options.placeAnswer !== undefined) return Promise.resolve(options.placeAnswer);
+      const docId = args[2];
+      if ((findDoc(docId)?.spaceId ?? null) !== null) {
+        // A Space doc goes back to its owner's Private docs, as main applies the answer.
+        return Promise.resolve(placed(docId, { spaceId: null, isShared: false }));
+      }
+      return Promise.resolve(detailsAnswer(docId));
+    },
+    moveDocToSpace: (...args) => {
+      record("moveDocToSpace", args);
+      if (options.placeAnswer !== undefined) return Promise.resolve(options.placeAnswer);
+      const [, , docId, spaceId] = args;
+      return Promise.resolve(placed(docId, { spaceId, isShared: true }));
     },
     setDocPublicLink: (...args) => {
       record("setDocPublicLink", args);

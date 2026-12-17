@@ -39,6 +39,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
+import { SpaceMenu } from "./space-dialogs.tsx";
 import { SearchInput } from "./ui/search-input.tsx";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
 
@@ -48,7 +49,9 @@ import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
  * Tabs filter by kind with counts; Sort and the search box order and
  * narrow the list within the Space. New makes a doc in it (Doc only at
  * this stage; Slides and Sheet join the menu with the PRs that open them).
- * A Space with nothing in it offers New doc as its next step (A3).
+ * A Space with nothing in it offers New doc as its next step (A3). The
+ * page bar's faces and Members open its Members (A5), and its ⋯ renames,
+ * describes or deletes it (`space-dialogs.tsx`), as the person may.
  *
  * Its details come from the Spaces the main process keeps, its documents
  * from the docs list (the sidebar's and ⌘T's too), each from this
@@ -70,7 +73,7 @@ export function SpaceHome({
 }) {
   const spaces = docs.spaces.workspace;
   const home = docs.spaces.homeOf(spaceId);
-  const space = home?.details ?? spaces?.spaces.find((each) => each.id === spaceId);
+  const space = home?.details ?? docs.spaces.summaryOf(spaceId);
   const name = space?.name ?? "";
   const spaceDocs = docsOfSpace(docs.workspace?.docs ?? [], spaceId);
   const [tab, setTab] = useState<SpaceTab>("all");
@@ -136,7 +139,33 @@ export function SpaceHome({
       docs={docs}
       faces={
         home?.details === null || home?.details === undefined ? null : (
-          <Faces members={home.details.members} count={home.details.memberCount} />
+          <div className="flex shrink-0 items-center gap-2.5">
+            <button
+              type="button"
+              aria-label={`Members, ${memberCountLabel(home.details.memberCount)}`}
+              onClick={() => docs.showSpaceMembers(spaceId)}
+              className="rounded-md focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <Faces members={home.details.members} count={home.details.memberCount} />
+            </button>
+            <Button
+              variant="outline"
+              className="h-[30px] rounded-md px-3 text-sm/5 font-medium @max-[760px]:hidden"
+              onClick={() => docs.showSpaceMembers(spaceId)}
+            >
+              Members
+            </Button>
+            <SpaceMenu
+              docs={docs}
+              space={{
+                id: spaceId,
+                name: home.details.name,
+                description: home.details.description,
+                canEdit: home.details.role === "edit",
+                canDelete: home.details.canDelete,
+              }}
+            />
+          </div>
         )
       }
     >
@@ -301,8 +330,8 @@ function Faces({
 }) {
   const first = members[0];
   return (
-    <div className="flex shrink-0 items-center gap-2">
-      <span aria-hidden="true" className="flex @max-[760px]:hidden">
+    <div aria-hidden="true" className="flex shrink-0 items-center gap-2">
+      <span className="flex @max-[760px]:hidden">
         {members.slice(0, 4).map((member, index) => (
           <span
             key={member.userId}

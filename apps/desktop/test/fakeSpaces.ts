@@ -5,7 +5,9 @@ import type { SpaceDetailsEncoded, SpacesZekeApi } from "../src/spacesIpc.ts";
  * Spaces' part of the fake `window.zeke` (`stubZeke`): a small in-memory
  * main process over `spaces` (none by default). `openSpaceHome` shows the
  * Space's home from `spaceHomes` (or leaves it loading when it has none),
- * and `createSpace` adds a Space (or answers `createSpaceAnswer`); each
+ * and `createSpace` adds a Space (or answers `createSpaceAnswer`); the
+ * Space actions change the held details and the list as main would (or
+ * answer `spaceActionAnswer`); each
  * records itself in `spaceCalls` and pushes the new view as main would. A
  * Space's documents are the fake docs list's (`fakeDocs.ts`).
  */
@@ -23,6 +25,8 @@ export interface FakeSpacesOptions {
   readonly spaceHomes?: Readonly<Record<string, SpaceDetailsEncoded>>;
   /** What `createSpace` answers instead of making one. */
   readonly createSpaceAnswer?: Awaited<ReturnType<SpacesZekeApi["createSpace"]>>;
+  /** What every Space action (update, delete, members, leave) answers instead of doing it. */
+  readonly spaceActionAnswer?: { readonly status: "error"; readonly message: string };
   /** `createSpace` answers only once this settles (a slow server). */
   readonly createSpaceWaitsFor?: Promise<unknown>;
 }
@@ -116,6 +120,44 @@ export function fakeSpacesApi(options: FakeSpacesOptions) {
   const record = (name: SpacesCall, args: ReadonlyArray<unknown>) =>
     spaceCalls.push({ name, args });
 
+  /** The Space's details changed by `edit`, in its home and the list. */
+  const changeDetails = (
+    spaceId: string,
+    edit: (details: SpaceDetailsEncoded) => SpaceDetailsEncoded,
+  ): Awaited<ReturnType<SpacesZekeApi["updateSpace"]>> => {
+    if (options.spaceActionAnswer !== undefined) return options.spaceActionAnswer;
+    const held = homes.get(spaceId);
+    if (held === undefined)
+      return { status: "error", message: "This Space is not available any more." };
+    const edited = edit(held);
+    const details = { ...edited, memberCount: edited.members.length };
+    homes.set(spaceId, details);
+    const { members: _members, _tag, ...summary } = details;
+    change((workspace) => ({
+      ...workspace,
+      spaces: workspace.spaces.map((space) =>
+        space.id === spaceId ? { _tag: "SpaceSummary", ...summary } : space,
+      ),
+      homes: workspace.homes.map((home) =>
+        home.spaceId === spaceId ? { ...home, details } : home,
+      ),
+    }));
+    return { status: "done", value: details };
+  };
+  /** The person is not in the Space any more: out of the list, its home gone. */
+  const goAway = (spaceId: string): Awaited<ReturnType<SpacesZekeApi["leaveSpace"]>> => {
+    if (options.spaceActionAnswer !== undefined) return options.spaceActionAnswer;
+    homes.delete(spaceId);
+    change((workspace) => ({
+      ...workspace,
+      spaces: workspace.spaces.filter((space) => space.id !== spaceId),
+      homes: workspace.homes.map((home) =>
+        home.spaceId === spaceId ? { ...home, gone: true } : home,
+      ),
+    }));
+    return { status: "done", value: null };
+  };
+
   const api: SpacesZekeApi = {
     spaces: () => Promise.resolve(view),
     onSpacesChanged: (listener) => {
@@ -150,6 +192,43 @@ export function fakeSpacesApi(options: FakeSpacesOptions) {
         spaces: [...workspace.spaces, fakeSpaceSummary(id, request.name)],
       }));
       return Promise.resolve({ status: "done", value: details });
+    },
+    updateSpace: (...args) => {
+      record("updateSpace", args);
+      const [, , spaceId, edit] = args;
+      return Promise.resolve(changeDetails(spaceId, (details) => ({ ...details, ...edit })));
+    },
+    deleteSpace: (...args) => {
+      record("deleteSpace", args);
+      return Promise.resolve(goAway(args[2]));
+    },
+    setSpaceMember: (...args) => {
+      record("setSpaceMember", args);
+      const [, , spaceId, userId, role] = args;
+      return Promise.resolve(
+        changeDetails(spaceId, (details) => ({
+          ...details,
+          members: details.members.some((member) => member.userId === userId)
+            ? details.members.map((member) =>
+                member.userId === userId ? { ...member, role } : member,
+              )
+            : [...details.members, { userId, name: userId, image: null, role }],
+        })),
+      );
+    },
+    removeSpaceMember: (...args) => {
+      record("removeSpaceMember", args);
+      const [, , spaceId, userId] = args;
+      return Promise.resolve(
+        changeDetails(spaceId, (details) => ({
+          ...details,
+          members: details.members.filter((member) => member.userId !== userId),
+        })),
+      );
+    },
+    leaveSpace: (...args) => {
+      record("leaveSpace", args);
+      return Promise.resolve(goAway(args[2]));
     },
   };
   return { api, spaceCalls, pushSpaces };

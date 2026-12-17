@@ -1,6 +1,7 @@
-import type { SpacesViewEncoded } from "@zeke/shared";
+import type { DocRole, SpacesViewEncoded } from "@zeke/shared";
 import { useCallback } from "react";
-import type { NewSpace, SpaceDetailsEncoded } from "../../spacesIpc.ts";
+import type { DocsAnswer } from "../../docsIpc.ts";
+import type { NewSpace, SpaceDetailsEncoded, SpaceEdit } from "../../spacesIpc.ts";
 import { useMainProcessView } from "./useMainProcessView.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
 
@@ -25,12 +26,23 @@ export interface SpacesController {
   readonly workspace: WorkspaceSpaces | undefined;
   /** The Space's home as main holds it, once opened. */
   readonly homeOf: (spaceId: string) => SpaceHomeEncoded | undefined;
+  /** The Space as the list has it, or `undefined` when the list does not (or `spaceId` is `null`). */
+  readonly summaryOf: (spaceId: string | null) => SpaceSummaryEncoded | undefined;
   /** Asks main to show the Space's home (cache first) and read it again. */
   readonly openHome: (spaceId: string) => void;
   /** A new Space with its first members, all or nothing; the window opens it on success. */
   readonly createSpace: (request: NewSpace) => Promise<SpaceCreateAnswer>;
   /** Reads the Spaces and the homes opened again (Try again). */
   readonly reload: () => void;
+  /** Renames or describes a Space: `null` once done, else the sentence that says why not. */
+  readonly updateSpace: (spaceId: string, edit: SpaceEdit) => Promise<string | null>;
+  /** Deletes a Space; its documents go back to their owners. */
+  readonly deleteSpace: (spaceId: string) => Promise<string | null>;
+  /** Adds a member with a role, or changes a member's role. */
+  readonly setMember: (spaceId: string, userId: string, role: DocRole) => Promise<string | null>;
+  readonly removeMember: (spaceId: string, userId: string) => Promise<string | null>;
+  /** Leaves a Space; refused for its last editor. */
+  readonly leave: (spaceId: string) => Promise<string | null>;
 }
 
 const getSpaces = () => window.zeke.spaces();
@@ -76,9 +88,28 @@ export function useSpaces(entry: AccountWorkspace | undefined): SpacesController
     [accountId, workspaceId],
   );
 
+  /** One Space action for the workspace on screen: `null` once done, else why not. */
+  const act = async (
+    what: string,
+    call: (account: string, workspace: string) => Promise<DocsAnswer<unknown>>,
+  ): Promise<string | null> => {
+    if (entry === undefined) {
+      return noAnswer;
+    }
+    try {
+      const answer = await call(entry.accountId, entry.workspace.id);
+      return answer.status === "done" ? null : answer.message;
+    } catch (cause) {
+      console.error(`${what} failed`, cause);
+      return noAnswer;
+    }
+  };
+
   return {
     workspace,
     homeOf: (spaceId) => workspace?.homes.find((home) => home.spaceId === spaceId),
+    summaryOf: (spaceId) =>
+      spaceId === null ? undefined : workspace?.spaces.find((space) => space.id === spaceId),
     openHome,
     createSpace: async (request) => {
       if (entry === undefined) {
@@ -101,5 +132,25 @@ export function useSpaces(entry: AccountWorkspace | undefined): SpacesController
           .catch((error: unknown) => console.error("Could not load the Spaces again", error));
       }
     },
+    updateSpace: (spaceId, edit) =>
+      act("Changing a Space", (account, inWorkspace) =>
+        window.zeke.updateSpace(account, inWorkspace, spaceId, edit),
+      ),
+    deleteSpace: (spaceId) =>
+      act("Deleting a Space", (account, inWorkspace) =>
+        window.zeke.deleteSpace(account, inWorkspace, spaceId),
+      ),
+    setMember: (spaceId, userId, role) =>
+      act("Setting a Space member", (account, inWorkspace) =>
+        window.zeke.setSpaceMember(account, inWorkspace, spaceId, userId, role),
+      ),
+    removeMember: (spaceId, userId) =>
+      act("Removing a Space member", (account, inWorkspace) =>
+        window.zeke.removeSpaceMember(account, inWorkspace, spaceId, userId),
+      ),
+    leave: (spaceId) =>
+      act("Leaving a Space", (account, inWorkspace) =>
+        window.zeke.leaveSpace(account, inWorkspace, spaceId),
+      ),
   };
 }

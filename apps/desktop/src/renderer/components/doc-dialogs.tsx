@@ -2,17 +2,9 @@ import { docFolderNameMaxLength, docTitleMaxLength } from "@zeke/shared/docRules
 import { type FormEvent, useId, useState } from "react";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import type { DocsController } from "../lib/useDocs.ts";
+import { type Confirmation, ConfirmDialog } from "./confirm-dialog.tsx";
+import { DocPlaceDialogs, type DocPlaceRequest } from "./doc-place-dialogs.tsx";
 import { Notice } from "./notice.tsx";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "./ui/alert-dialog.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   Dialog,
@@ -37,11 +29,13 @@ export type DocDialogRequest =
       readonly docId: string;
       readonly title: string;
       readonly shared: boolean;
-    };
+    }
+  | DocPlaceRequest;
 
 /**
  * The one dialog open, as `request` says, over the Docs sidebar or the
- * page bar: naming a folder or a doc, or confirming a delete. It closes
+ * page bar: naming a folder or a doc, confirming a delete, or moving a doc
+ * into a Space or out of one (`doc-place-dialogs.tsx`). It closes
  * itself (`onClose`) once the action is done; a failure keeps it open with
  * the sentence that says why.
  */
@@ -65,6 +59,13 @@ export function DocDialogs({
         onClose={onClose}
       />
       <DeleteDialog request={request} docs={docs} onClose={onClose} />
+      <DocPlaceDialogs
+        request={
+          request?.kind === "move-to-space" || request?.kind === "make-private" ? request : null
+        }
+        docs={docs}
+        onClose={onClose}
+      />
     </>
   );
 }
@@ -202,66 +203,30 @@ function DeleteDialog({
 }) {
   const asked: DeleteRequest | null =
     request?.kind === "delete-doc" || request?.kind === "delete-folder" ? request : null;
-  // Kept while the dialog closes, so its words never change under the animation.
-  const [shown, setShown] = useState(asked);
-  if (asked !== null && asked !== shown) {
-    setShown(asked);
-  }
-  const target = asked ?? shown;
-  const [failure, setFailure] = useState<{
-    readonly for: DeleteRequest;
-    readonly text: string;
-  } | null>(null);
   return (
-    <AlertDialog
-      open={asked !== null}
-      onOpenChange={(open) => {
-        if (!open) {
-          onClose();
-        }
-      }}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>
-            {target?.kind === "delete-folder"
-              ? `Delete the folder “${target.name}”?`
-              : `Delete “${docTitleOf(target?.title ?? "")}”?`}
-          </AlertDialogTitle>
-          <AlertDialogDescription>
-            {target?.kind === "delete-folder"
-              ? "Its docs move to Private. No doc is deleted."
-              : target?.shared === true
-                ? "It is deleted for everyone who has it. This can't be undone."
-                : "It is deleted for good. This can't be undone."}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <Notice text={failure !== null && failure.for === target ? failure.text : null} />
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            action={async () => {
-              if (target === null) {
-                return;
-              }
-              setFailure(null);
-              const options = { showsOwnError: true };
-              const error =
-                target.kind === "delete-folder"
-                  ? await docs.deleteFolder(target.folderId, options)
-                  : await docs.deleteDoc(target.docId, options);
-              if (error !== null) {
-                setFailure({ for: target, text: error });
-                // A rejected action keeps the dialog open, its sentence showing.
-                throw new Error(error);
-              }
-            }}
-          >
-            {target?.kind === "delete-folder" ? "Delete folder" : "Delete doc"}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmDialog
+      confirmation={asked === null ? null : deleteConfirmationOf(asked, docs)}
+      onClose={onClose}
+    />
   );
+}
+
+function deleteConfirmationOf(target: DeleteRequest, docs: DocsController): Confirmation {
+  const options = { showsOwnError: true };
+  if (target.kind === "delete-folder") {
+    return {
+      title: `Delete the folder “${target.name}”?`,
+      description: "Its docs move to Private. No doc is deleted.",
+      confirmLabel: "Delete folder",
+      onConfirm: () => docs.deleteFolder(target.folderId, options),
+    };
+  }
+  return {
+    title: `Delete “${docTitleOf(target.title)}”?`,
+    description: target.shared
+      ? "It is deleted for everyone who has it. This can't be undone."
+      : "It is deleted for good. This can't be undone.",
+    confirmLabel: "Delete doc",
+    onConfirm: () => docs.deleteDoc(target.docId, options),
+  };
 }

@@ -9,7 +9,13 @@ import { Effect, Option, Schema } from "effect";
 import type { DocsAnswer } from "../../docsIpc.ts";
 import { IpcChannel } from "../../ipc.ts";
 import type { SpaceDetailsEncoded } from "../../spacesIpc.ts";
-import { decodeSpaceCall, decodeWorkspace, notValidSentence, Workspace } from "../docs/docsIpc.ts";
+import {
+  decodeSpaceCall,
+  decodeWorkspace,
+  notValidSentence,
+  Uuid,
+  Workspace,
+} from "../docs/docsIpc.ts";
 import { Spaces } from "./Spaces.ts";
 
 /**
@@ -37,12 +43,49 @@ const decodeCreate = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeUpdate = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Workspace,
+    spaceId: Uuid,
+    edit: Schema.Struct({
+      name: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2_000))),
+      description: Schema.optionalKey(
+        Schema.NullOr(Schema.String.check(Schema.isMaxLength(10_000))),
+      ),
+    }),
+  }),
+);
+const decodeSetMember = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Workspace,
+    spaceId: Uuid,
+    userId: Schema.String.check(Schema.isMaxLength(100)),
+    role: DocRole,
+  }),
+);
+const decodeRemoveMember = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Workspace,
+    spaceId: Uuid,
+    userId: Schema.String.check(Schema.isMaxLength(100)),
+  }),
+);
+
+/** An answer carrying a Space's details, encoded for the window. */
+const encodedDetails = (answer: DocsAnswer<SpaceDetails>): DocsAnswer<SpaceDetailsEncoded> =>
+  answer.status === "error" ? answer : { status: "done", value: encodeDetails(answer.value) };
+
 /** What each Space channel answers the window. */
 interface SpacesIpcAnswers {
   readonly [IpcChannel.getSpaces]: SpacesViewEncoded;
   readonly [IpcChannel.refreshSpaces]: SpacesViewEncoded;
   readonly [IpcChannel.openSpaceHome]: void;
   readonly [IpcChannel.createSpace]: DocsAnswer<SpaceDetailsEncoded>;
+  readonly [IpcChannel.updateSpace]: DocsAnswer<SpaceDetailsEncoded>;
+  readonly [IpcChannel.deleteSpace]: DocsAnswer<null>;
+  readonly [IpcChannel.setSpaceMember]: DocsAnswer<SpaceDetailsEncoded>;
+  readonly [IpcChannel.removeSpaceMember]: DocsAnswer<SpaceDetailsEncoded>;
+  readonly [IpcChannel.leaveSpace]: DocsAnswer<null>;
 }
 
 export type SpacesIpcHandlers = {
@@ -74,11 +117,43 @@ export const makeSpacesIpcHandlers = Effect.gen(function* () {
       Option.match(decodeCreate(input), {
         onNone: () => Effect.succeed(notValid),
         onSome: ({ accountId, workspaceId, request }) =>
-          Effect.map(spaces.createSpace(accountId, workspaceId, request), (answer) =>
-            answer.status === "error"
-              ? answer
-              : { status: "done" as const, value: encodeDetails(answer.value) },
+          Effect.map(spaces.createSpace(accountId, workspaceId, request), encodedDetails),
+      }),
+    [IpcChannel.updateSpace]: (input) =>
+      Option.match(decodeUpdate(input), {
+        onNone: () => Effect.succeed(notValid),
+        onSome: ({ accountId, workspaceId, spaceId, edit }) =>
+          Effect.map(spaces.updateSpace(accountId, workspaceId, spaceId, edit), encodedDetails),
+      }),
+    [IpcChannel.deleteSpace]: (input) =>
+      Option.match(decodeSpaceCall(input), {
+        onNone: () => Effect.succeed(notValid),
+        onSome: ({ accountId, workspaceId, spaceId }) =>
+          spaces.deleteSpace(accountId, workspaceId, spaceId),
+      }),
+    [IpcChannel.setSpaceMember]: (input) =>
+      Option.match(decodeSetMember(input), {
+        onNone: () => Effect.succeed(notValid),
+        onSome: ({ accountId, workspaceId, spaceId, userId, role }) =>
+          Effect.map(
+            spaces.setSpaceMember(accountId, workspaceId, spaceId, userId, role),
+            encodedDetails,
           ),
+      }),
+    [IpcChannel.removeSpaceMember]: (input) =>
+      Option.match(decodeRemoveMember(input), {
+        onNone: () => Effect.succeed(notValid),
+        onSome: ({ accountId, workspaceId, spaceId, userId }) =>
+          Effect.map(
+            spaces.removeSpaceMember(accountId, workspaceId, spaceId, userId),
+            encodedDetails,
+          ),
+      }),
+    [IpcChannel.leaveSpace]: (input) =>
+      Option.match(decodeSpaceCall(input), {
+        onNone: () => Effect.succeed(notValid),
+        onSome: ({ accountId, workspaceId, spaceId }) =>
+          spaces.leaveSpace(accountId, workspaceId, spaceId),
       }),
   };
   return handlers;
