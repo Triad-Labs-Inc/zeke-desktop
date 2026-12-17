@@ -1149,16 +1149,20 @@ describe("the doc queries", () => {
           const bram = yield* team.add("Bram");
           const cleo = yield* team.add("Cleo");
           const drizzle = drizzleOf(yield* Database);
-          // Many Private docs of Ada's, many shared with Cleo, a few with Bram
-          // directly and a few with "general", which Bram is in.
+          // Many docs of Ada's, every one shared with Cleo, a few with Bram
+          // directly and a few with "general", which Bram is in. Cleo's
+          // entries make reading all of `doc_access` cost several times the
+          // per-doc probes of Bram's ~20 docs: with 3,000, a hashed SubPlan
+          // that read it all came out within a few percent of them, and
+          // Postgres chose it on some runs.
           yield* drizzle.execute(
             sql`insert into ${docs} (workspace_id, owner_id, title)
-                select ${team.workspaceId}::uuid, ${ada}, 'Doc ' || n from generate_series(1, 6000) as n`,
+                select ${team.workspaceId}::uuid, ${ada}, 'Doc ' || n from generate_series(1, 12000) as n`,
           );
           yield* drizzle.execute(
             sql`insert into ${docAccess} (workspace_id, doc_id, user_id, role)
                 select workspace_id, id, ${cleo}, 'view' from ${docs}
-                where workspace_id = ${team.workspaceId}::uuid order by id limit 3000`,
+                where workspace_id = ${team.workspaceId}::uuid`,
           );
           yield* drizzle.execute(
             sql`insert into ${docAccess} (workspace_id, doc_id, user_id, role)
