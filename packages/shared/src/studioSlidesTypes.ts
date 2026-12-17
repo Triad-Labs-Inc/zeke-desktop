@@ -441,10 +441,16 @@ export const checkStudioSlideOverflow = (
       const hw = el.width / 2;
       const hh = el.height / 2;
       const rad = (el.rotation * Math.PI) / 180;
-      const absCos = Math.abs(Math.cos(rad));
-      const absSin = Math.abs(Math.sin(rad));
-      const rotHw = hw * absCos + hh * absSin;
-      const rotHh = hw * absSin + hh * absCos;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const rotHw =
+        el.kind === "shape" && el.shape === "ellipse"
+          ? Math.hypot(hw * cos, hh * sin)
+          : hw * Math.abs(cos) + hh * Math.abs(sin);
+      const rotHh =
+        el.kind === "shape" && el.shape === "ellipse"
+          ? Math.hypot(hw * sin, hh * cos)
+          : hw * Math.abs(sin) + hh * Math.abs(cos);
       minX = cx - rotHw;
       maxX = cx + rotHw;
       minY = cy - rotHh;

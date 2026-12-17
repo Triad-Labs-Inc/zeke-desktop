@@ -2,7 +2,6 @@ import {
   canonicalJsonStringify,
   defaultMimeTypeForDocumentKind,
   defaultRelativePathForDocument,
-  isSafeLibraryAssetFileId,
   renderStudioChartSvg,
   sanitizeDocumentFileStem,
   StudioDocumentCreateRequestSchema,
@@ -29,11 +28,16 @@ import { Effect, Option, Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import path from "node:path";
-import { isSafeIdSegment, lstatIfExists } from "../../studio/fsHelpers.ts";
+import {
+  isSafeIdSegment,
+  sha256FileNoFollowAsync,
+  studioMaxFileBytes,
+} from "../../studio/fsHelpers.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
   applyDocumentPatchOps,
+  authorizeDocumentAssets,
   classifyRawDocumentValidationFailure,
   failDocOp,
   findChartInDocument,
@@ -113,6 +117,16 @@ export interface StudioDocumentOpsService {
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
   ) => Effect.Effect<StudioDocumentOpResult<StudioDocumentPatchResult>>;
+  readonly prepareExport: (
+    ctx: StudioDocumentExecutionContext,
+    rawRequest: unknown,
+  ) => Effect.Effect<
+    | {
+        readonly ok: true;
+        readonly render: () => Effect.Effect<StudioDocumentOpResult<StudioDocumentExportResult>>;
+      }
+    | StudioDocumentOpFailureWire
+  >;
   readonly exportDocument: (
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
@@ -129,87 +143,8 @@ const decodePatchRequest = Schema.decodeUnknownOption(StudioDocumentPatchRequest
 const decodeExportRequest = Schema.decodeUnknownOption(StudioDocumentExportRequestSchema);
 const decodeEnvelope = Schema.decodeUnknownOption(StudioDocumentEnvelopeSchema);
 
-const authorizeDocumentAssets = (args: {
-  readonly store: StudioStoreService;
-  readonly directories: StudioDirectoriesService;
-  readonly scope: StudioScope;
-  readonly doc: StudioDocumentEnvelope;
-  readonly extraLibraryFileIds: ReadonlySet<string>;
-  readonly onStoreError?: (scope: StudioScope, error: StudioStoreError) => void;
-}): Effect.Effect<{ readonly ok: true } | StudioDocumentOpFailureWire> =>
-  Effect.gen(function* () {
-    const { store, directories, scope, doc, extraLibraryFileIds, onStoreError } = args;
-    const assetIds = new Set<string>();
-    const verifiedLibraryFileIds = new Set<string>();
-
-    const verifyLibraryFile = (
-      libraryFileId: string,
-      label: string,
-    ): Effect.Effect<{ readonly ok: true } | StudioDocumentOpFailureWire> =>
-      Effect.gen(function* () {
-        if (!isSafeLibraryAssetFileId(libraryFileId)) {
-          return failDocOp(
-            "unauthorized_asset",
-            "Document assets must reference a verified workspace library file ID.",
-          );
-        }
-        if (verifiedLibraryFileIds.has(libraryFileId)) {
-          return { ok: true as const };
-        }
-        const resolved = yield* resolveContainedLibraryFile({
-          store,
-          directories,
-          scope,
-          fileId: libraryFileId,
-          ...(onStoreError !== undefined
-            ? { onStoreError: (err) => onStoreError(scope, err) }
-            : {}),
-        });
-        if (!resolved.ok) {
-          if (resolved.error === "not_found" || resolved.error === "invalid_request") {
-            return failDocOp(
-              "unauthorized_asset",
-              `${label} references a missing, deleted, escaped, or out-of-scope library file.`,
-            );
-          }
-          return failDocOp("storage_error", "Could not verify document asset authorization.");
-        }
-        const stat = lstatIfExists(resolved.data.absolutePath);
-        if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) {
-          return failDocOp(
-            "unauthorized_asset",
-            `${label} failed on-disk regular-file containment verification.`,
-          );
-        }
-        verifiedLibraryFileIds.add(libraryFileId);
-        return { ok: true as const };
-      });
-
-    for (const asset of doc.assets) {
-      const check = yield* verifyLibraryFile(asset.libraryFileId, `Asset "${asset.assetId}"`);
-      if (!check.ok) {
-        return check;
-      }
-      assetIds.add(asset.assetId);
-    }
-
-    for (const extraId of extraLibraryFileIds) {
-      const check = yield* verifyLibraryFile(extraId, `Embedded library reference "${extraId}"`);
-      if (!check.ok) {
-        return check;
-      }
-    }
-
-    for (const element of doc.elements) {
-      if (element.assetId !== undefined && !assetIds.has(element.assetId)) {
-        return failDocOp(
-          "unauthorized_asset",
-          `Element "${element.id}" references an unauthorized or missing asset.`,
-        );
-      }
-    }
-    return { ok: true as const };
-  });
+const inactiveCtxError = () =>
+  failDocOp("storage_error", "Studio session or scope is no longer active.");
 
 export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocumentOpsService => {
   const { store, directories, projection, isScopeActive, onStoreError, onVersionCommitted } = deps;
@@ -226,18 +161,151 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     return true;
   };
 
+  const reconcileLiveExternalEditUnlocked = (
+    ctx: StudioDocumentExecutionContext,
+    fileId: string,
+  ): Effect.Effect<
+    | {
+        readonly ok: true;
+        readonly file: StudioLibraryFile;
+        readonly version: StudioLibraryFileVersion;
+      }
+    | StudioDocumentOpFailureWire
+  > =>
+    Effect.gen(function* () {
+      const { scope } = ctx;
+      if (!isContextActive(ctx)) {
+        return inactiveCtxError();
+      }
+      const fileLookup = yield* store.getLibraryFile(scope, fileId).pipe(
+        Effect.map((file) => ({ ok: true as const, file })),
+        Effect.catch((err) => {
+          onStoreError?.(scope, err);
+          return Effect.succeed({ ok: false as const });
+        }),
+      );
+      if (!fileLookup.ok) {
+        return failDocOp("storage_error", "Could not read Studio document metadata.");
+      }
+      const existingFile = fileLookup.file;
+      if (existingFile === undefined || existingFile.deletedAt !== null) {
+        return failDocOp("not_found", "Studio document was not found.");
+      }
+
+      const versionsLookup = yield* store.listLibraryFileVersions(scope, fileId).pipe(
+        Effect.map((versions) => ({ ok: true as const, versions })),
+        Effect.catch((err) => {
+          onStoreError?.(scope, err);
+          return Effect.succeed({ ok: false as const });
+        }),
+      );
+      if (!versionsLookup.ok) {
+        return failDocOp("storage_error", "Could not inspect document version history.");
+      }
+      const latest =
+        (existingFile.latestVersionId !== null
+          ? versionsLookup.versions.find((v) => v.versionId === existingFile.latestVersionId)
+          : undefined) ?? versionsLookup.versions[0];
+      if (latest === undefined) {
+        return failDocOp("not_found", "Studio document has no committed version.");
+      }
+
+      const liveResolved = yield* resolveContainedLibraryFile({
+        store,
+        directories,
+        scope,
+        fileId,
+        ...(onStoreError !== undefined ? { onStoreError: (err) => onStoreError(scope, err) } : {}),
+      });
+      if (!liveResolved.ok) {
+        return { ok: true as const, file: existingFile, version: latest };
+      }
+
+      const liveHash = yield* Effect.tryPromise({
+        try: () =>
+          sha256FileNoFollowAsync(liveResolved.data.absolutePath, studioMaxFileBytes, {
+            containmentRoot: directories.studioRoot,
+          }),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (liveHash === null || liveHash.sha256 === latest.sha256) {
+        return { ok: true as const, file: existingFile, version: latest };
+      }
+      if (!isContextActive(ctx)) {
+        return inactiveCtxError();
+      }
+
+      // Live `current/` holds an unrecorded external edit (e.g., saved before the
+      // filesystem watcher's debounce elapsed). Archive it immediately as the new
+      // latest committed version so optimistic locking and export provenance stay exact.
+      const promoted = yield* promoteFileVersionToLibrary({
+        store,
+        directories,
+        scope,
+        fileId,
+        sourceAbsPath: liveResolved.data.absolutePath,
+        sourceContainmentRoot: directories.studioRoot,
+        sourceExpectedIdentity: { dev: liveHash.dev, ino: liveHash.ino },
+        expectedSha256: liveHash.sha256,
+        expectedSizeBytes: liveHash.sizeBytes,
+        displayName: existingFile.displayName,
+        relativePath: existingFile.relativePath,
+        origin: existingFile.origin,
+        mimeType: existingFile.mimeType,
+        sourceChatId: existingFile.sourceChatId,
+        runId: null,
+        skipIfLatestMatches: false,
+        publishCurrent: false,
+        pruneMaxVersions: studioMaxLibraryVersions,
+      }).pipe(
+        Effect.tap((res) =>
+          Effect.gen(function* () {
+            yield* projection.emitScopePatches(scope, [
+              { kind: "library_file_upserted", file: res.file },
+            ]);
+            onVersionCommitted?.(scope, res.file, res.version);
+          }),
+        ),
+        Effect.map((res) => ({ ok: true as const, file: res.file, version: res.version })),
+        Effect.catch((err) => {
+          if (err["_tag"] !== "StudioPromotionError") {
+            onStoreError?.(scope, err);
+          }
+          return Effect.succeed(
+            failDocOp("storage_error", "Could not reconcile external Studio document edit."),
+          );
+        }),
+      );
+      return promoted;
+    });
+
   const readDocumentUnlocked = (
-    scope: StudioScope,
+    ctx: StudioDocumentExecutionContext,
     fileId: string,
     versionNumber?: number,
   ): Effect.Effect<StudioDocumentOpResult<StudioDocumentReadResult>> =>
     Effect.gen(function* () {
+      const { scope } = ctx;
+      if (!isContextActive(ctx)) {
+        return inactiveCtxError();
+      }
+      let targetVersionNumber = versionNumber;
+      if (targetVersionNumber === undefined) {
+        const reconciled = yield* reconcileLiveExternalEditUnlocked(ctx, fileId);
+        if (!reconciled.ok) {
+          return reconciled;
+        }
+        // Read the reconciled immutable snapshot so decoded content and returned
+        // `(versionId, versionNumber, sha256)` provenance are cryptographically bound.
+        targetVersionNumber = reconciled.version.versionNumber;
+      }
+
       const resolved = yield* resolveContainedLibraryFile({
         store,
         directories,
         scope,
         fileId,
-        ...(versionNumber !== undefined ? { versionNumber } : {}),
+        versionNumber: targetVersionNumber,
         ...(onStoreError !== undefined ? { onStoreError: (err) => onStoreError(scope, err) } : {}),
       });
       if (!resolved.ok) {
@@ -312,6 +380,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     readonly sourceChatId: string | null;
     readonly sourceChatTitle?: string | null;
     readonly runId: string | null;
+    readonly expectedLiveSha256?: string;
   }): Effect.Effect<
     StudioDocumentOpResult<{
       readonly file: StudioLibraryFile;
@@ -360,6 +429,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         runId: args.runId,
         skipIfLatestMatches: false,
         pruneMaxVersions: studioMaxLibraryVersions,
+        ...(args.expectedLiveSha256 !== undefined
+          ? { expectedLiveSha256: args.expectedLiveSha256 }
+          : {}),
       }).pipe(
         Effect.tap((promoted) =>
           Effect.gen(function* () {
@@ -373,14 +445,43 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           ok: true as const,
           data: { file: promoted.file, version: promoted.version },
         })),
-        Effect.catch((err) => {
-          if (err["_tag"] !== "StudioPromotionError") {
-            onStoreError?.(args.scope, err);
-          }
-          return Effect.succeed(
-            failDocOp("storage_error", "Could not commit Studio document version to library."),
-          );
-        }),
+        Effect.catch((err) =>
+          Effect.gen(function* () {
+            if (err["_tag"] === "StudioPromotionError" && err.code === "version_conflict") {
+              const latestVersions = yield* store
+                .listLibraryFileVersions(args.scope, args.fileId)
+                .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioLibraryFileVersion>));
+              const latestAfter = latestVersions[0];
+              if (latestAfter !== undefined) {
+                const latestFile = yield* store
+                  .getLibraryFile(args.scope, args.fileId)
+                  .pipe(Effect.orElseSucceed(() => undefined));
+                if (latestFile !== undefined) {
+                  yield* projection.emitScopePatches(args.scope, [
+                    { kind: "library_file_upserted", file: latestFile },
+                  ]);
+                  onVersionCommitted?.(args.scope, latestFile, latestAfter);
+                }
+                return failDocOp(
+                  "version_conflict",
+                  `Document changed externally to version v${latestAfter.versionNumber}; reload before patching.`,
+                  { versionId: latestAfter.versionId, versionNumber: latestAfter.versionNumber },
+                );
+              }
+              return failDocOp(
+                "version_conflict",
+                "Document changed externally before commit; reload before patching.",
+              );
+            }
+            if (err["_tag"] !== "StudioPromotionError") {
+              onStoreError?.(args.scope, err);
+            }
+            return failDocOp(
+              "storage_error",
+              "Could not commit Studio document version to library.",
+            );
+          }),
+        ),
         Effect.ensuring(
           Effect.promise(() => rm(staged.tmpAbs, { force: true }).catch(() => undefined)),
         ),
@@ -529,7 +630,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       return yield* fileLock(
         ctx.scope,
         req.fileId,
-        readDocumentUnlocked(ctx.scope, req.fileId, req.versionNumber),
+        readDocumentUnlocked(ctx, req.fileId, req.versionNumber),
       );
     });
 
@@ -563,35 +664,12 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         ctx.scope,
         req.fileId,
         Effect.gen(function* () {
-          const versionsLookup = yield* store.listLibraryFileVersions(ctx.scope, req.fileId).pipe(
-            Effect.map((versions) => ({ ok: true as const, versions })),
-            Effect.catch((err) => {
-              onStoreError?.(ctx.scope, err);
-              return Effect.succeed({ ok: false as const });
-            }),
-          );
-          if (!versionsLookup.ok) {
-            return failDocOp("storage_error", "Could not inspect document version history.");
+          const reconciled = yield* reconcileLiveExternalEditUnlocked(ctx, req.fileId);
+          if (!reconciled.ok) {
+            return reconciled;
           }
-          const latest = versionsLookup.versions[0];
-          const fileLookup = yield* store.getLibraryFile(ctx.scope, req.fileId).pipe(
-            Effect.map((file) => ({ ok: true as const, file })),
-            Effect.catch((err) => {
-              onStoreError?.(ctx.scope, err);
-              return Effect.succeed({ ok: false as const });
-            }),
-          );
-          if (!fileLookup.ok) {
-            return failDocOp("storage_error", "Could not read Studio document metadata.");
-          }
-          const existingFile = fileLookup.file;
-          if (
-            existingFile === undefined ||
-            existingFile.deletedAt !== null ||
-            latest === undefined
-          ) {
-            return failDocOp("not_found", "Studio document was not found.");
-          }
+          const existingFile = reconciled.file;
+          const latest = reconciled.version;
 
           const idMismatch =
             req.expectedBaseVersionId !== undefined &&
@@ -607,11 +685,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             );
           }
 
-          const currentRead = yield* readDocumentUnlocked(
-            ctx.scope,
-            req.fileId,
-            latest.versionNumber,
-          );
+          const currentRead = yield* readDocumentUnlocked(ctx, req.fileId, latest.versionNumber);
           if (!currentRead.ok) {
             return currentRead;
           }
@@ -668,6 +742,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             relativePath: existingFile.relativePath,
             sourceChatId: existingFile.sourceChatId,
             runId: ctx.runId ?? null,
+            expectedLiveSha256: latest.sha256,
           });
           if (!committed.ok) {
             return committed;
@@ -685,7 +760,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       );
     });
 
-  const exportDocument: StudioDocumentOpsService["exportDocument"] = (ctx, rawRequest) =>
+  const prepareExport: StudioDocumentOpsService["prepareExport"] = (ctx, rawRequest) =>
     Effect.gen(function* () {
       const parsed = decodeExportRequest(rawRequest);
       if (Option.isNone(parsed)) {
@@ -700,13 +775,29 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         ctx.scope,
         req.fileId,
         Effect.gen(function* () {
-          const loaded = yield* readDocumentUnlocked(ctx.scope, req.fileId, req.versionNumber);
+          const loaded = yield* readDocumentUnlocked(ctx, req.fileId, req.versionNumber);
           if (!loaded.ok) {
             return loaded;
           }
           const { file, version, document } = loaded.data;
 
           const handler = registry.get(document.kind);
+          if (handler?.prepareExport !== undefined) {
+            const renderThunk = yield* handler.prepareExport({
+              scope: ctx.scope,
+              document,
+              file,
+              version,
+              format: req.format,
+              ...(req.chartId !== undefined ? { chartId: req.chartId } : {}),
+              store,
+              directories,
+            });
+            if (renderThunk !== undefined) {
+              return { ok: true as const, render: renderThunk };
+            }
+          }
+
           if (handler?.exportDocument !== undefined) {
             const custom = yield* handler.exportDocument({
               scope: ctx.scope,
@@ -719,14 +810,14 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
               directories,
             });
             if (custom !== undefined) {
-              return custom;
+              return { ok: true as const, render: () => Effect.succeed(custom) };
             }
           }
 
           const stem = sanitizeDocumentFileStem(document.title);
           if (req.format === "json") {
             const contentUtf8 = canonicalJsonStringify(document);
-            return {
+            const result: StudioDocumentOpResult<StudioDocumentExportResult> = {
               ok: true as const,
               data: {
                 fileId: file.fileId,
@@ -740,6 +831,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
                 byteLength: Buffer.byteLength(contentUtf8, "utf8"),
               },
             };
+            return { ok: true as const, render: () => Effect.succeed(result) };
           }
 
           if (req.format === "svg") {
@@ -754,7 +846,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             }
             const svg = renderStudioChartSvg(chart);
             const safeChartStem = sanitizeDocumentFileStem(chart.id);
-            return {
+            const result: StudioDocumentOpResult<StudioDocumentExportResult> = {
               ok: true as const,
               data: {
                 fileId: file.fileId,
@@ -768,6 +860,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
                 byteLength: Buffer.byteLength(svg, "utf8"),
               },
             };
+            return { ok: true as const, render: () => Effect.succeed(result) };
           }
 
           return failDocOp(
@@ -776,6 +869,20 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           );
         }),
       );
+    });
+
+  const exportDocument: StudioDocumentOpsService["exportDocument"] = (ctx, rawRequest) =>
+    Effect.gen(function* () {
+      const prepared = yield* prepareExport(ctx, rawRequest);
+      if (!prepared.ok) {
+        return prepared;
+      }
+      // Execute potentially slow rendering (e.g., Chromium PDF / PPTX zip) outside `fileLock`.
+      const rendered = yield* prepared.render();
+      if (!isContextActive(ctx)) {
+        return failDocOp("storage_error", "Studio session or scope is no longer active.");
+      }
+      return rendered;
     });
 
   const execute: StudioDocumentOpsService["execute"] = (ctx, rawRequest) =>
@@ -806,5 +913,13 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       }
     });
 
-  return { registry, createDocument, readDocument, patchDocument, exportDocument, execute };
+  return {
+    registry,
+    createDocument,
+    readDocument,
+    patchDocument,
+    prepareExport,
+    exportDocument,
+    execute,
+  };
 };

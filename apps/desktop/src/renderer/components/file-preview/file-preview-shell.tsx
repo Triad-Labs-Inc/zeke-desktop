@@ -38,6 +38,7 @@ import {
   viewerSupportsZoom,
 } from "./file-preview-types.ts";
 import { PdfPreview } from "./pdf-preview.tsx";
+import { PptxViewer } from "./pptx-viewer.tsx";
 import { TextPreview } from "./text-preview.tsx";
 
 const minPaneWidthPx = 360;
@@ -598,6 +599,13 @@ export function FilePreviewShell({
           />
         ) : viewer === "pdf" ? (
           <PdfPreview
+            key={`${source.id}:${activeVersionNumber ?? "latest"}:${source.loaded.versionId ?? "live"}`}
+            bytes={source.loaded.bytes}
+            zoom={zoom}
+            onOpenExternal={actions.onOpenExternal}
+          />
+        ) : viewer === "pptx" ? (
+          <PptxViewer
             key={`${source.id}:${activeVersionNumber ?? "latest"}:${source.loaded.versionId ?? "live"}`}
             bytes={source.loaded.bytes}
             zoom={zoom}

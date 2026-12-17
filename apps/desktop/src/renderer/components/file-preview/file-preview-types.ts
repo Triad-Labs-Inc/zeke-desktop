@@ -55,7 +55,7 @@ export interface FilePreviewActions {
 }
 
 export type RegisteredViewerKind =
-  "pdf" | "image" | "markdown" | "csv" | "code" | "text" | "unsupported";
+  "pdf" | "pptx" | "image" | "markdown" | "csv" | "code" | "text" | "unsupported";
 
 const extensionOf = (filePath: string): string => {
   const base = filePath.split(/[\\/]/).at(-1) ?? "";
@@ -115,6 +115,12 @@ export const resolveRegisteredViewer = (
   if (ext === "pdf" || normalizedMime === "application/pdf") {
     return "pdf";
   }
+  if (
+    ext === "pptx" ||
+    normalizedMime === "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+  ) {
+    return "pptx";
+  }
   if (safeImageExtensions.has(ext) || safeImageMimes.has(normalizedMime)) {
     return "image";
   }
@@ -139,4 +145,4 @@ export const resolveRegisteredViewer = (
 };
 
 export const viewerSupportsZoom = (viewer: RegisteredViewerKind): boolean =>
-  viewer === "pdf" || viewer === "image";
+  viewer === "pdf" || viewer === "pptx" || viewer === "image";

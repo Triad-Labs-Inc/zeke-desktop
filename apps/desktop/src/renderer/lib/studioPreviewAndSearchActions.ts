@@ -95,6 +95,7 @@ export const createStudioPreviewAndSearchActions = (
     | "closeFilePreview"
     | "revealLibraryFile"
     | "saveLibraryFileCopy"
+    | "saveDocumentExport"
     | "openSourceChat"
     | "setFileSearchQuery"
     | "setFileSearchFilter"
@@ -546,6 +547,41 @@ export const createStudioPreviewAndSearchActions = (
             set({
               busyAction: false,
               actionError: "Could not save a copy of this file.",
+            });
+          }
+          return false;
+        }
+      },
+
+      saveDocumentExport: async (fileId, format, versionNumber) => {
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null) {
+          return false;
+        }
+        const gen = state.scopeGeneration;
+        set({ busyAction: true, actionError: null });
+        try {
+          const answer = await api.saveStudioDocumentExport({
+            fileId,
+            format,
+            ...(versionNumber !== undefined ? { versionNumber } : {}),
+            expectedScope: state.scope,
+          });
+          if (get().scopeGeneration !== gen) {
+            return false;
+          }
+          if (!answer.ok) {
+            set({ busyAction: false, actionError: answer.message });
+            return false;
+          }
+          set({ busyAction: false, actionError: null });
+          return answer.data.saved;
+        } catch {
+          if (get().scopeGeneration === gen) {
+            set({
+              busyAction: false,
+              actionError: `Could not export this file as ${format.toUpperCase()}.`,
             });
           }
           return false;

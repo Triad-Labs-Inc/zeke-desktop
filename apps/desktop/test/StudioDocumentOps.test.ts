@@ -85,6 +85,7 @@ const buildWorkflowSteps = (harnessName: string): ReadonlyArray<Record<string, u
   { operation: "export", fileId: "$lastFileId", format: "json" },
   { operation: "export", fileId: "$lastFileId", format: "svg", chartId: "q-revenue" },
   { operation: "export", fileId: "$lastFileId", format: "pptx" },
+  { operation: "export", fileId: "$lastFileId", format: "xlsx" },
 ];
 
 const substituteStepVars = (
@@ -111,8 +112,8 @@ const assertWorkflowResponses = (
   harnessName: string,
   responses: ReadonlyArray<StudioDocumentOpResponse>,
 ) => {
-  assert.strictEqual(responses.length, 6, `${harnessName}: expected 6 workflow step results`);
-  const [created, readRes, patched, jsonExport, svgExport, pptxExport] = responses;
+  assert.strictEqual(responses.length, 7, `${harnessName}: expected 7 workflow step results`);
+  const [created, readRes, patched, jsonExport, svgExport, pptxExport, xlsxExport] = responses;
 
   assert.isTrue(created?.ok && created.operation === "create");
   if (!created?.ok || created.operation !== "create") return;
@@ -149,9 +150,19 @@ const assertWorkflowResponses = (
   assert.include(svgExport.data.contentUtf8 ?? "", `data-chart-id="q-revenue"`);
   assert.include(svgExport.data.contentUtf8 ?? "", `data-value="260"`);
 
-  assert.isFalse(pptxExport?.ok);
-  if (pptxExport !== undefined && !pptxExport.ok) {
-    assert.strictEqual(pptxExport.error, "unsupported_format");
+  assert.isTrue(pptxExport?.ok && pptxExport.operation === "export");
+  if (pptxExport?.ok && pptxExport.operation === "export") {
+    assert.strictEqual(
+      pptxExport.data.mimeType,
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    );
+    assert.strictEqual(pptxExport.data.encoding, "base64");
+    assert.isTrue((pptxExport.data.contentBase64 ?? "").length > 0);
+  }
+
+  assert.isFalse(xlsxExport?.ok);
+  if (xlsxExport !== undefined && !xlsxExport.ok) {
+    assert.strictEqual(xlsxExport.error, "unsupported_format");
   }
 };
 

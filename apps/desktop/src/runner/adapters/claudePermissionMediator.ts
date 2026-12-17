@@ -597,13 +597,15 @@ export const evaluateClaudeToolPermission = async (
 
   // Studio's in-process MCP document tools (`strictMcpConfig: true`, `settingSources: []`)
   // execute strictly in Main's scoped, versioned `studioDocumentOps` service.
-  // Key trust on `mcpServer.source === "sdk"` when provenance is provided so a
-  // managed/dynamic server with the same name can never spoof auto-approval.
+  // Require affirmative SDK provenance (`mcpServer.source === "sdk"` and exact
+  // server name); if an older CLI omits `mcpServer`, fail closed and route
+  // through ordinary permission approval.
   const isVerifiedStudioDocMcp =
     input.documentOps !== undefined &&
     isStudioDocumentMcpToolName(toolName) &&
-    (mcpServer === undefined ||
-      (mcpServer.source === "sdk" && mcpServer.name === studioDocumentMcpServerName));
+    mcpServer !== undefined &&
+    mcpServer.source === "sdk" &&
+    mcpServer.name === studioDocumentMcpServerName;
   if (isVerifiedStudioDocMcp) {
     return { behavior: "allow", updatedInput: toolInput };
   }

@@ -3,6 +3,7 @@ import {
   type StudioAttachmentRef,
   type StudioDocumentCreateResult,
   type StudioDocumentExportResult,
+  type StudioDocumentOpFailureWire,
   type StudioDocumentOpResponse,
   type StudioDocumentOpResult,
   type StudioDocumentPatchResult,
@@ -32,6 +33,7 @@ import type {
   StudioRestoreLibraryFileVersionResult,
   StudioRevealLibraryFileRequest,
   StudioRevealLibraryFileResult,
+  StudioSaveDocumentExportIpcRequest,
   StudioSaveLibraryFileCopyRequest,
   StudioSaveLibraryFileCopyResult,
   StudioSearchLibraryFilesRequest,
@@ -41,7 +43,9 @@ import type {
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { makeStudioDocumentOps, type StudioDocumentHandlerRegistry } from "./studioDocumentOps.ts";
+import { writeExportedBytesToPath } from "./studioContainedFile.ts";
 import { makeStudioSlidesHandler } from "./studioSlidesHandler.ts";
+import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
 import { makeStudioExternalWatchController } from "./studioExternalWatch.ts";
 import {
   importAttachmentsToLibrary,
@@ -117,6 +121,9 @@ export interface StudioFileOperationsService {
   readonly exportDocument: (
     request: StudioExportDocumentIpcRequest,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
+  readonly saveDocumentExport: (
+    request: StudioSaveDocumentExportIpcRequest,
+  ) => Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
   readonly documentRegistry: StudioDocumentHandlerRegistry;
   readonly whenIndexIdle: () => Promise<void>;
 }
@@ -130,6 +137,7 @@ export interface StudioFileOperationsDeps {
   readonly serviceScope: Scope.Scope;
   readonly fileLock?: StudioLibraryFileLock;
   readonly indexWorkerFactory?: ExtractionWorkerFactory;
+  readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
   readonly isScopeOpen: (scopeKey: string) => boolean;
   readonly runPromise: <A>(effect: Effect.Effect<A>) => Promise<A>;
   readonly runFork: (effect: Effect.Effect<void>) => void;
@@ -140,6 +148,33 @@ export interface StudioFileOperationsDeps {
   ) => Effect.Effect<StudioAnswer<A>>;
   readonly recordScopeError: (scope: StudioScope, error: StudioStoreError) => void;
 }
+
+const mapDocFailureToAnswer = (res: {
+  readonly error: string;
+  readonly message: string;
+}): StudioAnswer<never> => ({
+  ok: false as const,
+  error:
+    res.error === "not_found"
+      ? ("not_found" as const)
+      : res.error === "invalid_payload" ||
+          res.error === "unsupported_format" ||
+          res.error === "unauthorized_asset"
+        ? ("invalid_request" as const)
+        : ("storage_error" as const),
+  message: res.message,
+});
+
+type PreparedExportOutcome =
+  | {
+      readonly kind: "ready";
+      readonly scope: StudioScope;
+      readonly render: () => Effect.Effect<StudioDocumentOpResult<StudioDocumentExportResult>>;
+    }
+  | {
+      readonly kind: "failed";
+      readonly failure: StudioDocumentOpFailureWire;
+    };
 
 export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
   const {
@@ -191,7 +226,11 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
       indexer.enqueue(scope, file, version);
     },
   });
-  docOps.registry.register(makeStudioSlidesHandler());
+  docOps.registry.register(
+    makeStudioSlidesHandler(
+      deps.slidesPdfPrinter !== undefined ? { pdfPrinter: deps.slidesPdfPrinter } : undefined,
+    ),
+  );
 
   const runScopedDocumentOp = <T>(
     expectedScope: StudioScope | undefined,
@@ -618,9 +657,135 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
       ),
 
     exportDocument: (request: StudioExportDocumentIpcRequest) =>
-      runScopedDocumentOp(request.expectedScope, (scope) =>
-        docOps.exportDocument({ scope }, request),
-      ),
+      Effect.gen(function* () {
+        // Phase 1: Load document + assets inside `scopeSyncMutex` and `fileLock`.
+        const prepared = yield* withActiveScope(request.expectedScope, (scope) =>
+          docOps
+            .prepareExport({ scope }, request)
+            .pipe(
+              Effect.map((res): StudioAnswer<PreparedExportOutcome> =>
+                res.ok
+                  ? { ok: true as const, data: { kind: "ready", scope, render: res.render } }
+                  : { ok: true as const, data: { kind: "failed", failure: res } },
+              ),
+            ),
+        );
+        if (!prepared.ok) {
+          return prepared;
+        }
+        if (prepared.data.kind === "failed") {
+          return prepared.data.failure;
+        }
+        // Phase 2: Render PDF / PPTX OUTSIDE `scopeSyncMutex` so sign-out / workspace
+        // switches and other IPC requests are never blocked by slow rendering.
+        const rendered = yield* prepared.data.render();
+        // Phase 3: Re-verify the scope remained active before returning exported bytes.
+        const stillActive = yield* withActiveScope(prepared.data.scope, () =>
+          Effect.succeed({ ok: true as const, data: true as const }),
+        );
+        if (!stillActive.ok) {
+          return stillActive;
+        }
+        return rendered;
+      }),
+
+    saveDocumentExport: (
+      request: StudioSaveDocumentExportIpcRequest,
+    ): Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>> =>
+      Effect.gen(function* () {
+        if (!enabled) {
+          return studioDisabledAnswer();
+        }
+        const preScope = yield* resolveActiveScope;
+        if (preScope === null) {
+          return {
+            ok: false as const,
+            error: "not_signed_in" as const,
+            message: "Sign in and select a workspace to use Studio.",
+          };
+        }
+        if (
+          request.expectedScope !== undefined &&
+          !sameStudioScope(preScope, request.expectedScope)
+        ) {
+          return {
+            ok: false as const,
+            error: "scope_mismatch" as const,
+            message: "Active workspace changed. Please try again.",
+          };
+        }
+
+        const targetScope = request.expectedScope ?? preScope;
+        // Phase 1: Load document + resolve scoped assets inside `scopeSyncMutex`.
+        const prepared = yield* withActiveScope(targetScope, (scope) =>
+          docOps
+            .prepareExport({ scope }, request)
+            .pipe(
+              Effect.map(
+                (
+                  res,
+                ): StudioAnswer<
+                  () => Effect.Effect<StudioDocumentOpResult<StudioDocumentExportResult>>
+                > =>
+                  res.ok ? { ok: true as const, data: res.render } : mapDocFailureToAnswer(res),
+              ),
+            ),
+        );
+        if (!prepared.ok) {
+          return prepared;
+        }
+
+        // Phase 2: Render PDF / PPTX OUTSIDE `scopeSyncMutex`.
+        const rendered = yield* prepared.data();
+        if (!rendered.ok) {
+          return mapDocFailureToAnswer(rendered);
+        }
+
+        // Re-verify active scope before prompting the OS Save dialog.
+        const postRenderScopeCheck = yield* withActiveScope(targetScope, () =>
+          Effect.succeed({ ok: true as const, data: true as const }),
+        );
+        if (!postRenderScopeCheck.ok) {
+          return postRenderScopeCheck;
+        }
+
+        // Phase 3: Open native OS save dialog OUTSIDE `scopeSyncMutex`, preserving `-vN`
+        // suffixes for historical versions just like `saveLibraryFileCopy`.
+        const defaultName = defaultSaveFileNameFor(rendered.data.fileName, request.versionNumber);
+        const picked = yield* directories.pickSavePath(defaultName).pipe(
+          Effect.map((dest) => ({ ok: true as const, dest })),
+          Effect.catch((error) =>
+            Effect.succeed({
+              ok: false as const,
+              error: "storage_error" as const,
+              message: error.message,
+            }),
+          ),
+        );
+        if (!picked.ok) {
+          return picked;
+        }
+        if (picked.dest === null) {
+          return { ok: true as const, data: { saved: false, fileName: null } };
+        }
+        const destinationPath = picked.dest;
+
+        const bytes =
+          rendered.data.encoding === "base64" && rendered.data.contentBase64 !== undefined
+            ? new Uint8Array(Buffer.from(rendered.data.contentBase64, "base64"))
+            : rendered.data.contentUtf8 !== undefined
+              ? new Uint8Array(Buffer.from(rendered.data.contentUtf8, "utf8"))
+              : new Uint8Array(0);
+
+        // Phase 4: Re-verify active scope after save dialog closes before writing to disk.
+        return yield* withActiveScope(targetScope, () =>
+          writeExportedBytesToPath({
+            directories,
+            bytes,
+            destinationPath,
+          }),
+        );
+      }),
 
     documentRegistry: docOps.registry,
 

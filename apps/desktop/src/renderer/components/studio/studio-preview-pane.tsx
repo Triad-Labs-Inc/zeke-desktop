@@ -160,6 +160,21 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
         overflowIssues={readyPayload.overflowIssues}
         resolvedAssets={readyPayload.resolvedAssets}
         title={source.displayName}
+        exporting={busyAction}
+        onExportPdf={async () => {
+          await actions.saveDocumentExport(
+            source.id,
+            "pdf",
+            previewTarget?.versionNumber ?? undefined,
+          );
+        }}
+        onExportPptx={async () => {
+          await actions.saveDocumentExport(
+            source.id,
+            "pptx",
+            previewTarget?.versionNumber ?? undefined,
+          );
+        }}
       />
     ) : undefined;
 

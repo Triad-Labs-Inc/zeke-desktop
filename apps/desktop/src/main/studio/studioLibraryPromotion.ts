@@ -331,6 +331,14 @@ export interface PromoteFileVersionArgs {
    */
   readonly preferCoWFromSource?: boolean;
   readonly pruneMaxVersions?: number;
+  /**
+   * Optional optimistic live-file guard: when set, verifies live `current/`
+   * still hashes to `expectedLiveSha256` before committing. If live `current/`
+   * diverged (e.g., an external edit saved right before commit), preserves any
+   * unrecorded bytes in history and fails with `StudioPromotionError({ code: "version_conflict" })`
+   * instead of overwriting the external edit.
+   */
+  readonly expectedLiveSha256?: string;
   readonly fileLock?: StudioLibraryFileLock;
   /** Invoked after staging verified files and immediately before SQLite commits. */
   readonly beforeCommit?: () => Effect.Effect<void, StudioPromotionError>;
@@ -501,6 +509,37 @@ export const promoteFileVersionToLibrary = (
       rejectSymlinks: true,
     });
 
+    const archiveDivergedLiveFile = (
+      sourceAbs: string,
+      liveHash: {
+        readonly dev: number;
+        readonly ino: number;
+        readonly sha256: string;
+        readonly sizeBytes: number;
+      },
+      archiveOnly: boolean,
+    ) =>
+      promoteFileVersionToLibrary({
+        store,
+        directories,
+        scope,
+        fileId,
+        sourceAbsPath: sourceAbs,
+        sourceContainmentRoot: directories.studioRoot,
+        sourceExpectedIdentity: { dev: liveHash.dev, ino: liveHash.ino },
+        expectedSha256: liveHash.sha256,
+        expectedSizeBytes: liveHash.sizeBytes,
+        displayName: existingFile?.displayName ?? safeName,
+        relativePath: existingFile?.relativePath ?? args.relativePath,
+        origin: existingFile?.origin ?? args.origin,
+        mimeType: existingFile?.mimeType ?? args.mimeType,
+        sourceChatId: existingFile?.sourceChatId ?? args.sourceChatId,
+        runId: null,
+        skipIfLatestMatches: false,
+        publishCurrent: false,
+        ...(archiveOnly ? { preserveExistingLatest: true } : {}),
+      });
+
     // Invariant: before ANY ordinary promotion replaces an existing live `current/` file,
     // preserve any unrecorded external edit sitting in `current/` as a committed version
     // so ordinary capture/promotion can never overwrite user edits made outside Zeke.
@@ -537,29 +576,24 @@ export const promoteFileVersionToLibrary = (
         const isKnownCommitted =
           liveHash.sha256 === args.expectedSha256 ||
           existingVersions.some((v) => v.sha256 === liveHash.sha256);
-        if (!isKnownCommitted) {
-          const preserved = yield* promoteFileVersionToLibrary({
-            store,
-            directories,
-            scope,
-            fileId,
-            sourceAbsPath: currentAbs,
-            sourceContainmentRoot: directories.studioRoot,
-            sourceExpectedIdentity: { dev: liveHash.dev, ino: liveHash.ino },
-            expectedSha256: liveHash.sha256,
-            expectedSizeBytes: liveHash.sizeBytes,
-            displayName: existingFile.displayName,
-            relativePath: existingFile.relativePath,
-            origin: existingFile.origin,
-            mimeType: existingFile.mimeType,
-            sourceChatId: existingFile.sourceChatId,
-            runId: null,
-            skipIfLatestMatches: false,
-            publishCurrent: false,
-          });
+        const liveDivergedFromExpected =
+          args.expectedLiveSha256 !== undefined && liveHash.sha256 !== args.expectedLiveSha256;
+        if (
+          !isKnownCommitted ||
+          (liveDivergedFromExpected && liveHash.sha256 !== latestVersion?.sha256)
+        ) {
+          const preserved = yield* archiveDivergedLiveFile(currentAbs, liveHash, false);
           existingFile = preserved.file;
           existingVersions = [preserved.version, ...existingVersions];
           latestVersion = preserved.version;
+        }
+        if (liveDivergedFromExpected) {
+          return yield* Effect.fail(
+            new StudioPromotionError({
+              code: "version_conflict",
+              message: "Live Studio library file changed externally before commit.",
+            }),
+          );
         }
       }
     }
@@ -660,6 +694,48 @@ export const promoteFileVersionToLibrary = (
 
       if (args.beforeCommit !== undefined) {
         yield* args.beforeCommit();
+      }
+
+      // Re-verify live `current/` after async staging and immediately before SQLite commit
+      // so an external edit saved during staging aborts with `version_conflict` before
+      // any stale patch row is committed.
+      if (shouldPublishCurrent && args.expectedLiveSha256 !== undefined) {
+        const preCommitStat = yield* safeLstatEffect(
+          currentAbs,
+          "Could not verify live Studio library file before commit.",
+        );
+        if (preCommitStat !== undefined) {
+          if (preCommitStat.isSymbolicLink() || !preCommitStat.isFile()) {
+            return yield* Effect.fail(
+              new StudioPromotionError({
+                code: "containment",
+                message: "Live Studio library file is not a regular file.",
+              }),
+            );
+          }
+          const preCommitHash = yield* Effect.tryPromise({
+            try: () =>
+              sha256FileNoFollowAsync(currentAbs, studioMaxFileBytes, {
+                containmentRoot: directories.studioRoot,
+              }),
+            catch: () =>
+              new StudioPromotionError({
+                code: "io_error",
+                message: "Could not verify live Studio library file before commit.",
+              }),
+          });
+          if (preCommitHash.sha256 !== args.expectedLiveSha256) {
+            if (preCommitHash.sha256 !== latestVersion?.sha256) {
+              yield* archiveDivergedLiveFile(currentAbs, preCommitHash, false);
+            }
+            return yield* Effect.fail(
+              new StudioPromotionError({
+                code: "version_conflict",
+                message: "Live Studio library file changed externally during staging.",
+              }),
+            );
+          }
+        }
       }
 
       const dbCommitted = yield* store.commitLibraryFileWithVersion(scope, {
@@ -766,6 +842,29 @@ export const promoteFileVersionToLibrary = (
                 }),
               catch: () => undefined,
             }).pipe(Effect.orElseSucceed(() => null));
+
+            // Optimistic live-file guard: if an external save landed between SQLite commit
+            // and `publishCurrentGuardedAsync`, restore the external edit as live `current/`,
+            // promote it as the new SQLite latest, and fail with `version_conflict`.
+            if (
+              args.expectedLiveSha256 !== undefined &&
+              guarded.outcome === "published" &&
+              (backupHash === null || backupHash.sha256 !== args.expectedLiveSha256)
+            ) {
+              if (backupHash !== null) {
+                yield* archiveDivergedLiveFile(backupAbs, backupHash, false).pipe(
+                  Effect.catch(() => Effect.succeed(null)),
+                );
+              }
+              yield* Effect.promise(() => guarded.restoreBackupToCurrent(backupAbs));
+              return yield* Effect.fail(
+                new StudioPromotionError({
+                  code: "version_conflict",
+                  message: "Live Studio library file changed externally before publication.",
+                }),
+              );
+            }
+
             if (backupHash !== null) {
               // Verify actual protected snapshot bytes on disk — never unlink the last
               // surviving copy solely because a SQLite row recorded a matching hash.
@@ -783,26 +882,11 @@ export const promoteFileVersionToLibrary = (
               if (hasProtectedCopyOnDisk) {
                 backupSafeToUnlink = true;
               } else {
-                const preservedConcurrent = yield* promoteFileVersionToLibrary({
-                  store,
-                  directories,
-                  scope,
-                  fileId,
-                  sourceAbsPath: backupAbs,
-                  sourceContainmentRoot: directories.studioRoot,
-                  sourceExpectedIdentity: { dev: backupHash.dev, ino: backupHash.ino },
-                  expectedSha256: backupHash.sha256,
-                  expectedSizeBytes: backupHash.sizeBytes,
-                  displayName: finalFile.displayName,
-                  relativePath: finalFile.relativePath,
-                  origin: finalFile.origin,
-                  mimeType: finalFile.mimeType,
-                  sourceChatId: finalFile.sourceChatId,
-                  runId: null,
-                  skipIfLatestMatches: false,
-                  publishCurrent: false,
-                  preserveExistingLatest: guarded.outcome === "published",
-                }).pipe(Effect.catch(() => Effect.succeed(null)));
+                const preservedConcurrent = yield* archiveDivergedLiveFile(
+                  backupAbs,
+                  backupHash,
+                  guarded.outcome === "published",
+                ).pipe(Effect.catch(() => Effect.succeed(null)));
                 if (preservedConcurrent !== null) {
                   backupSafeToUnlink = true;
                   preservedConcurrentBackup = true;
@@ -811,6 +895,26 @@ export const promoteFileVersionToLibrary = (
             }
           }
           if (guarded.outcome === "concurrent_create") {
+            if (args.expectedLiveSha256 !== undefined) {
+              const concurrentLiveHash = yield* Effect.tryPromise({
+                try: () =>
+                  sha256FileNoFollowAsync(currentAbs, studioMaxFileBytes, {
+                    containmentRoot: directories.studioRoot,
+                  }),
+                catch: () => undefined,
+              }).pipe(Effect.orElseSucceed(() => null));
+              if (concurrentLiveHash !== null) {
+                yield* archiveDivergedLiveFile(currentAbs, concurrentLiveHash, false).pipe(
+                  Effect.catch(() => Effect.succeed(null)),
+                );
+              }
+              return yield* Effect.fail(
+                new StudioPromotionError({
+                  code: "version_conflict",
+                  message: "External atomic save detected while publishing Studio file.",
+                }),
+              );
+            }
             return yield* Effect.fail(
               new StudioPromotionError({
                 code: "concurrent_change",

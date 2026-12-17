@@ -13,9 +13,14 @@ import {
   createDefaultStudioSlidesDeck,
   defaultStudioSlideTheme,
   extractSlidesDeckFromEnvelope,
+  formatStudioCompanionPdfMarker,
   hashStudioSlide,
+  parseStudioCompanionPdfMarker,
+  renderStudioSlidesPrintHtml,
+  renderStudioSlideSvg,
   replaceSlideInDeck,
   resolveStudioTableColumnWidths,
+  type StudioCompanionPdfProvenance,
   studioMaxElementsPerSlide,
   studioMaxSlides,
   studioMaxTableCols,
@@ -25,6 +30,7 @@ import {
   studioSlidesSchemaVersion,
   studioSlideWidth,
   validateStudioSlidesDeck,
+  verifyCompanionPdfProvenance,
   wrapStudioSlideText,
 } from "../src/studioSlides.ts";
 
@@ -730,5 +736,139 @@ describe("studioSlides IR, validation, hashing, and overflow detection", () => {
     expect(boundsIssue).toBeDefined();
     expect(boundsIssue!.severity).toBe("error");
     expect(boundsIssue!.overflowPx).toBeGreaterThan(55);
+
+    // Rotated circle touching (0, 0) has exact half-extent = radius -> zero false overflow.
+    const rotatedCircleIssues = checkStudioSlideOverflow({
+      id: "slide-circle-45",
+      elements: [
+        {
+          id: "circle-45",
+          kind: "shape",
+          shape: "ellipse",
+          x: 0,
+          y: 0,
+          width: 120,
+          height: 120,
+          rotation: 45,
+        },
+      ],
+    });
+    expect(rotatedCircleIssues).toHaveLength(0);
+
+    // Rotated eccentric ellipse extending past top edge DOES trigger bounds_overflow.
+    const rotatedEllipseIssues = checkStudioSlideOverflow({
+      id: "slide-ellipse-90",
+      elements: [
+        {
+          id: "ellipse-90",
+          kind: "shape",
+          shape: "ellipse",
+          x: 100,
+          y: 0,
+          width: 240,
+          height: 80,
+          rotation: 90,
+        },
+      ],
+    });
+    expect(
+      rotatedEllipseIssues.some(
+        (i) => i.elementId === "ellipse-90" && i.kind === "bounds_overflow",
+      ),
+    ).toBe(true);
+  });
+
+  it("renders single-layout slide SVGs and CSP-locked print HTML with strict XML escaping and raster-only assets", () => {
+    const deck = makeFiveSlideFixture();
+    const safePng =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    const provenance: StudioCompanionPdfProvenance = {
+      schemaVersion: 1,
+      sourceFileId: "file-deck-1",
+      sourceVersionId: "ver-2",
+      sourceVersionNumber: 2,
+      sourceSha256: "a".repeat(64),
+    };
+
+    const html = renderStudioSlidesPrintHtml({
+      title: 'Q4 <Review> & "Board"',
+      deck,
+      charts: [sampleRevenueChart],
+      resolvedAssets: {
+        "asset-logo": { dataUrl: safePng, mimeType: "image/png" },
+      },
+      provenance,
+    });
+
+    expect(html).toContain("<!DOCTYPE html>");
+    expect(html).toContain(
+      "default-src 'none'; img-src data: zeke-slides-print:; style-src 'unsafe-inline';",
+    );
+    expect(html).toContain("@page { size: 13.333333in 7.5in; margin: 0; }");
+    expect(html).toContain("Q4 &lt;Review&gt; &amp; &quot;Board&quot;");
+    expect(html).toContain(formatStudioCompanionPdfMarker(provenance));
+    expect(html).not.toContain("<script");
+    expect(html).not.toContain("<foreignObject");
+    expect(html).toContain(safePng);
+    expect(html).toContain(`data-chart-id="${sampleRevenueChart.id}"`);
+    expect(html).toContain("North America");
+
+    // Unsafe data:image/svg+xml asset URLs are rejected and render fallback placeholder.
+    const unsafeSvg = renderStudioSlideSvg({
+      slide: deck.slides[1]!,
+      theme: deck.theme,
+      charts: [sampleRevenueChart],
+      resolvedAssets: {
+        "asset-logo": {
+          dataUrl: "data:image/svg+xml;base64,PHN2Zy8+",
+          mimeType: "image/svg+xml",
+        },
+      },
+      slideIndex: 1,
+    });
+    expect(unsafeSvg).not.toContain("data:image/svg+xml");
+    expect(unsafeSvg).toContain("Image unavailable");
+  });
+
+  it("round-trips and strictly verifies companion PDF version provenance", () => {
+    const expected: StudioCompanionPdfProvenance = {
+      schemaVersion: 1,
+      sourceFileId: "file-123",
+      sourceVersionId: "ver-004",
+      sourceVersionNumber: 4,
+      sourceSha256: "0123456789abcdef".repeat(4),
+      pdfSha256: "fedcba9876543210".repeat(4),
+    };
+
+    const marker = formatStudioCompanionPdfMarker(expected);
+    const parsed = parseStudioCompanionPdfMarker(marker);
+    expect(parsed).toEqual({
+      schemaVersion: 1,
+      sourceFileId: expected.sourceFileId,
+      sourceVersionId: expected.sourceVersionId,
+      sourceVersionNumber: expected.sourceVersionNumber,
+      sourceSha256: expected.sourceSha256,
+    });
+
+    expect(verifyCompanionPdfProvenance(expected, expected)).toEqual({ ok: true });
+    expect(verifyCompanionPdfProvenance(null, expected)).toEqual({
+      ok: false,
+      reason: "missing_provenance",
+    });
+    expect(
+      verifyCompanionPdfProvenance({ ...expected, sourceFileId: "other-file" }, expected),
+    ).toEqual({ ok: false, reason: "file_id_mismatch" });
+    expect(
+      verifyCompanionPdfProvenance({ ...expected, sourceVersionId: "ver-003" }, expected),
+    ).toEqual({ ok: false, reason: "version_id_mismatch" });
+    expect(verifyCompanionPdfProvenance({ ...expected, sourceVersionNumber: 3 }, expected)).toEqual(
+      { ok: false, reason: "version_number_mismatch" },
+    );
+    expect(
+      verifyCompanionPdfProvenance({ ...expected, sourceSha256: "f".repeat(64) }, expected),
+    ).toEqual({ ok: false, reason: "source_sha256_mismatch" });
+    expect(
+      verifyCompanionPdfProvenance({ ...expected, pdfSha256: "0".repeat(64) }, expected),
+    ).toEqual({ ok: false, reason: "pdf_sha256_mismatch" });
   });
 });

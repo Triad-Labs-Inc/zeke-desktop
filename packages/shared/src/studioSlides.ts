@@ -90,6 +90,29 @@ export {
   wrapStudioSlideText,
 } from "./studioSlidesTypes.ts";
 
+export {
+  checkStudioSlidesExportBudget,
+  formatStudioCompanionPdfMarker,
+  isSafeStudioRasterDataUrl,
+  parseStudioCompanionPdfMarker,
+  renderStudioSlidesPrintHtml,
+  type RenderStudioSlidesPrintHtmlArgs,
+  renderStudioSlideSvg,
+  type RenderStudioSlideSvgArgs,
+  safeStudioRasterDataUrlPattern,
+  type StudioCompanionPdfProvenance,
+  studioCompanionPdfProvenanceVersion,
+  type StudioCompanionPdfVerificationFailureReason,
+  type StudioCompanionPdfVerificationResult,
+  type StudioSlideResolvedAsset,
+  studioMaxSlidesExportChartDataPoints,
+  studioMaxSlidesExportChartInstances,
+  studioMaxSlidesExportTableCells,
+  type StudioSlidesExportBudgetResult,
+  StudioSlidesPrintLimitError,
+  verifyCompanionPdfProvenance,
+} from "./studioSlidesSvg.ts";
+
 /**
  * Strictly validates an untrusted Native Slides deck IR with bounded limits,
  * canonical 1280×720 canvas, unique slide/element IDs, XML-safe strings, valid

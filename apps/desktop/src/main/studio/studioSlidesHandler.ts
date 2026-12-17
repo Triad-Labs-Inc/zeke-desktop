@@ -1,4 +1,5 @@
 import {
+  collectEnvelopeAndDeckCharts,
   createDefaultStudioSlidesDeck,
   extractSlidesDeckFromEnvelope,
   renderStudioChartSvg,
@@ -10,6 +11,9 @@ import {
 } from "@zeke/shared";
 import { Effect } from "effect";
 import { failDocOp, type StudioDocumentKindHandler } from "./studioDocumentValidation.ts";
+import { resolveStudioSlidesAssets } from "./studioSlidesAssets.ts";
+import { exportSlidesToPdfEffect, type StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
+import { exportSlidesToPptxEffect } from "./studioSlidesPptxExport.ts";
 
 /**
  * Main-process `StudioDocumentKindHandler` for Native Slides (`.slides.json`).
@@ -73,7 +77,13 @@ const normalizeSlidesBodyIfValid = (document: StudioDocumentEnvelope): StudioDoc
   };
 };
 
-export const makeStudioSlidesHandler = (): StudioDocumentKindHandler => ({
+export interface StudioSlidesHandlerOptions {
+  readonly pdfPrinter?: StudioSlidesPdfPrinter;
+}
+
+export const makeStudioSlidesHandler = (
+  options?: StudioSlidesHandlerOptions,
+): StudioDocumentKindHandler => ({
   kind: "slides",
 
   prepareEnvelope: ({ document }) => {
@@ -161,6 +171,89 @@ export const makeStudioSlidesHandler = (): StudioDocumentKindHandler => ({
     }
 
     return { ok: true as const };
+  },
+
+  prepareExport: ({ scope, document, file, version, format, store, directories }) => {
+    if (format !== "pdf" && format !== "pptx") {
+      return Effect.succeed(undefined);
+    }
+    return Effect.gen(function* () {
+      const deck = extractSlidesDeckFromEnvelope(document);
+      if (deck === null) {
+        return () =>
+          Effect.succeed(
+            failDocOp("invalid_payload", "Slides document does not contain a valid deck."),
+          );
+      }
+      const charts = collectEnvelopeAndDeckCharts(document, deck);
+      const resolvedAssets = yield* resolveStudioSlidesAssets({
+        store,
+        directories,
+        scope,
+        envelope: document,
+        deck,
+      });
+
+      if (format === "pptx") {
+        return () =>
+          exportSlidesToPptxEffect({
+            title: document.title,
+            deck,
+            charts,
+            resolvedAssets,
+          }).pipe(
+            Effect.map((data) => {
+              const contentBase64 = Buffer.from(data.bytes).toString("base64");
+              return {
+                ok: true as const,
+                data: {
+                  fileId: file.fileId,
+                  versionId: version.versionId,
+                  versionNumber: version.versionNumber,
+                  format: "pptx" as const,
+                  mimeType:
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                  fileName: data.fileName,
+                  encoding: "base64" as const,
+                  contentBase64,
+                  byteLength: data.bytes.byteLength,
+                },
+              };
+            }),
+            Effect.catch((error) => Effect.succeed(failDocOp(error.code, error.message))),
+          );
+      }
+
+      return () =>
+        exportSlidesToPdfEffect({
+          title: document.title,
+          file,
+          version,
+          deck,
+          charts,
+          resolvedAssets,
+          ...(options?.pdfPrinter !== undefined ? { printer: options.pdfPrinter } : {}),
+        }).pipe(
+          Effect.map((data) => {
+            const contentBase64 = Buffer.from(data.bytes).toString("base64");
+            return {
+              ok: true as const,
+              data: {
+                fileId: file.fileId,
+                versionId: version.versionId,
+                versionNumber: version.versionNumber,
+                format: "pdf" as const,
+                mimeType: "application/pdf",
+                fileName: data.fileName,
+                encoding: "base64" as const,
+                contentBase64,
+                byteLength: data.bytes.byteLength,
+              },
+            };
+          }),
+          Effect.catch((error) => Effect.succeed(failDocOp(error.code, error.message))),
+        );
+    });
   },
 
   exportDocument: ({ document, file, version, format, chartId }) => {

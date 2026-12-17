@@ -4,6 +4,7 @@ import {
   AlertTriangleIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  DownloadIcon,
   Maximize2Icon,
   Minimize2Icon,
   StickyNoteIcon,
@@ -21,6 +22,9 @@ export interface StudioSlidesViewerProps {
   readonly overflowIssues: ReadonlyArray<StudioSlideOverflowIssue>;
   readonly resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>>;
   readonly title?: string;
+  readonly exporting?: boolean;
+  readonly onExportPdf?: (() => Promise<void>) | undefined;
+  readonly onExportPptx?: (() => Promise<void>) | undefined;
 }
 
 const isEditableTarget = (target: EventTarget | null): boolean =>
@@ -56,6 +60,9 @@ export const StudioSlidesViewer = memo(function StudioSlidesViewer({
   overflowIssues,
   resolvedAssets,
   title,
+  exporting = false,
+  onExportPdf,
+  onExportPptx,
 }: StudioSlidesViewerProps) {
   const [slideIdx, setSlideIdx] = useState(0);
   const [showNotes, setShowNotes] = useState(true);
@@ -461,6 +468,40 @@ export const StudioSlidesViewer = memo(function StudioSlidesViewer({
             <StickyNoteIcon aria-hidden="true" className="size-3.5" />
             Notes
           </Button>
+
+          {onExportPdf !== undefined ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-label="Export PDF"
+              disabled={exporting}
+              onClick={() => {
+                void onExportPdf();
+              }}
+              className="h-7 gap-1 px-2 text-[12px]"
+            >
+              <DownloadIcon aria-hidden="true" className="size-3.5" />
+              Export PDF
+            </Button>
+          ) : null}
+
+          {onExportPptx !== undefined ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-label="Export PPTX"
+              disabled={exporting}
+              onClick={() => {
+                void onExportPptx();
+              }}
+              className="h-7 gap-1 px-2 text-[12px]"
+            >
+              <DownloadIcon aria-hidden="true" className="size-3.5" />
+              Export PPTX
+            </Button>
+          ) : null}
 
           <Button
             ref={presentButtonRef}
