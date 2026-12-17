@@ -24,11 +24,10 @@ import {
   type WorkspaceRole,
   workspaceMembers,
 } from "./schema.ts";
-import { unionOf } from "./shareTargets.ts";
+import { isShareablePerson, unionOf } from "./shareTargets.ts";
 import {
   activeMember,
   findWorkspaceMember,
-  lockActor,
   lockActorAmong,
   makeWorkspaceMember,
   NotAWorkspaceMember,
@@ -523,25 +522,63 @@ export const lockSpaceForEdit = (
     return locked;
   });
 
+/** What {@link createSpace} answers: the Space, and everyone now in it. */
+export interface SpaceCreated {
+  readonly space: SpaceDetails;
+  /** The creator and every first member, sorted: their Space lists changed. */
+  readonly affectedUserIds: ReadonlyArray<string>;
+}
+
 /**
- * Creates a Space in `member`'s workspace and adds `member` as its initial
- * `edit` member in the same transaction.
+ * Creates a Space in `member`'s workspace with `member` as its `edit` member
+ * and, in the same transaction, `members.userIds` (each once, the creator
+ * left out) with `members.role`. Each first member must be someone the
+ * creator may share with (`isShareablePerson`, the guest rule included),
+ * checked under the locks of their member rows: one who is not fails the
+ * whole write with {@link SpaceMemberTargetInvalid}, so nothing is made.
  */
 export const createSpace = (
   member: WorkspaceMember,
-  input: { readonly name: string; readonly description?: string | null },
+  input: {
+    readonly name: string;
+    readonly description?: string | null;
+    readonly members?: {
+      readonly userIds: ReadonlyArray<string>;
+      readonly role: DocAccessRole;
+    };
+  },
 ): Effect.Effect<
-  SpaceDetails,
-  SpaceNameNotValid | SpaceDescriptionNotValid | NotAWorkspaceMember | DatabaseError,
+  SpaceCreated,
+  | SpaceNameNotValid
+  | SpaceDescriptionNotValid
+  | SpaceMemberTargetInvalid
+  | NotAWorkspaceMember
+  | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
     const name = yield* spaceNameOrFail(input.name);
     const description = yield* spaceDescriptionOrFail(input.description ?? null);
+    const firstIds = [...new Set(input.members?.userIds ?? [])].filter(
+      (userId) => userId !== member.userId,
+    );
+    if (firstIds.some((userId) => userId.includes("\u0000"))) {
+      return yield* new SpaceMemberTargetInvalid();
+    }
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        yield* lockActor(tx, member);
+        const { actor, memberRows } = yield* lockActorAmong(
+          tx,
+          member.workspaceId,
+          member.userId,
+          firstIds,
+        );
+        for (const userId of firstIds) {
+          if (!(yield* isShareablePerson(tx, member.workspaceId, actor, memberRows, userId))) {
+            return yield* new SpaceMemberTargetInvalid();
+          }
+        }
         const [created] = yield* tx
           .insert(spaces)
           .values({ workspaceId: member.workspaceId, createdBy: member.userId, name, description })
@@ -550,17 +587,21 @@ export const createSpace = (
         if (created === undefined) {
           return yield* Effect.die(new Error("Creating a space returned no row."));
         }
+        const firstRole = input.members?.role ?? "edit";
         yield* tx
           .insert(spaceMembers)
-          .values({
-            spaceId: created.id,
-            workspaceId: member.workspaceId,
-            userId: member.userId,
-            role: "edit",
-          })
+          .values(
+            [
+              { userId: member.userId, role: "edit" as const },
+              ...firstIds.map((userId) => ({ userId, role: firstRole })),
+            ].map((row) => ({ ...row, spaceId: created.id, workspaceId: member.workspaceId })),
+          )
           .pipe(Effect.mapError(toDatabaseError));
         const members = yield* readSpaceMembers(tx, member.workspaceId, created.id);
-        return buildSpaceDetails(created, member.userId, "edit", members);
+        return {
+          space: buildSpaceDetails(created, member.userId, "edit", members),
+          affectedUserIds: members.map((each) => each.userId).toSorted(),
+        };
       }),
     );
   }).pipe(Effect.withSpan("createSpace"));

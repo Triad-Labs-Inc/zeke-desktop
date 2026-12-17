@@ -44,6 +44,7 @@ import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { DocsIpcChannel, type DocsZekeApi } from "./docsIpc.ts";
 import { InboxIpcChannel, type InboxZekeApi } from "./inboxIpc.ts";
 import { SearchIpcChannel, type SearchZekeApi } from "./searchIpc.ts";
+import { SpacesIpcChannel, type SpacesZekeApi } from "./spacesIpc.ts";
 import { StudioIpcChannel, type StudioZekeApi } from "./studioIpc.ts";
 import { ThreadsIpcChannel, type ThreadsZekeApi } from "./threadsIpc.ts";
 
@@ -55,6 +56,7 @@ export {
 } from "./docsIpc.ts";
 export { inboxChannels, type InboxChannel } from "./inboxIpc.ts";
 export { searchChannels, type SearchChannel } from "./searchIpc.ts";
+export { spacesChannels, type SpacesChannel } from "./spacesIpc.ts";
 export { studioChannels, type StudioChannel } from "./studioIpc.ts";
 export { threadsChannels, type ThreadsChannel } from "./threadsIpc.ts";
 import type { TitleBar } from "./titleBar.ts";
@@ -292,6 +294,7 @@ export const IpcChannel = {
   ...InboxIpcChannel,
   ...SearchIpcChannel,
   ...DocsIpcChannel,
+  ...SpacesIpcChannel,
   ...StudioIpcChannel,
 } as const;
 
@@ -675,7 +678,7 @@ export interface SlackInviteInput {
  * another.
  */
 export interface ZekeApi
-  extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi, DocsZekeApi, StudioZekeApi {
+  extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi, DocsZekeApi, SpacesZekeApi, StudioZekeApi {
   getAccounts(): Promise<AccountsViewEncoded>;
   /** Opens the system browser at the sign-in page. */
   startSignIn(): Promise<AccountsViewEncoded>;

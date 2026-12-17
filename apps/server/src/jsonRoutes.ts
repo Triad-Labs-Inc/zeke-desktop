@@ -79,6 +79,7 @@ import {
   PublicDocLinksDisabled,
   SpaceActionNotAllowed,
   SpaceLastEditor,
+  SpaceMemberNotAddable,
   SpaceNotFound,
 } from "@zeke/shared";
 import { ByteSize, Effect, Schema } from "effect";
@@ -312,6 +313,7 @@ const routeFailures = [
   routeFailure(SpaceNotFound, refusalStatuses.SpaceNotFound),
   routeFailure(SpaceActionNotAllowed, refusalStatuses.SpaceActionNotAllowed),
   routeFailure(SpaceLastEditor, refusalStatuses.SpaceLastEditor),
+  routeFailure(SpaceMemberNotAddable, refusalStatuses.SpaceMemberNotAddable),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

@@ -1,6 +1,8 @@
-import type { WorkspaceRole } from "@zeke/shared";
+import type { DocRole, WorkspaceRole } from "@zeke/shared";
+import { byNameThenId } from "@zeke/shared/docRules";
 import { canDeleteOthersSharedDoc } from "@zeke/shared/workspacePermissions";
 import type { DocEncoded, DocFolderEncoded } from "../../docsIpc.ts";
+import { roleWords } from "./docShare.ts";
 
 /**
  * What the Docs sidebar lists, from the workspace's docs as the main
@@ -9,10 +11,17 @@ import type { DocEncoded, DocFolderEncoded } from "../../docsIpc.ts";
  * - Private: the person's own docs on nobody's access list. Those in one
  *   of their folders show under it; the rest (and any whose folder is
  *   gone) at the section's top. Folders are Private-only and one level.
- * - Shared: every other doc. Those on no channel the person can see in
- *   their channel list sit right under the heading; the others show under
- *   each such channel, so a doc shared with two channels shows twice.
- *   Channel groups come in the order of their newest doc.
+ * - Spaces (board A1): one group per Space the person is in, by name,
+ *   each with its documents, most recently changed first. A document in a
+ *   Space shows there only, never under Private or Shared in channels.
+ *   A Space where the person can only view or comment says so. A document
+ *   whose Space the Spaces list does not have (yet: it failed offline, or
+ *   the docs heard of the Space first) shows under Shared in channels
+ *   until it does, so it stays reachable.
+ * - Shared in channels: every other doc. Those on no channel the person
+ *   can see in their channel list sit right under the heading; the others
+ *   show under each such channel, so a doc shared with two channels shows
+ *   twice. Channel groups come in the order of their newest doc.
  */
 
 /** How many rows a list shows before its quiet "N more" row. */
@@ -30,6 +39,23 @@ export interface DocsFolderGroup {
   readonly docs: ReadonlyArray<DocEncoded>;
 }
 
+/** A Space as the sidebar lists it: what the Spaces list says of it. */
+export interface DocsSpace {
+  readonly id: string;
+  readonly name: string;
+  readonly role: DocRole;
+}
+
+export interface DocsSpaceGroup {
+  readonly space: DocsSpace;
+  readonly docs: ReadonlyArray<DocEncoded>;
+  /** "Can view" or "Can comment" in grey on its row; `null` for an editor. */
+  readonly roleHint: string | null;
+}
+
+/** How many documents an open Space shows before its quiet "N more" (board A2). */
+export const spaceDocsShownBeforeMore = 3;
+
 export interface DocsChannelGroup {
   readonly channel: DocsChannel;
   readonly docs: ReadonlyArray<DocEncoded>;
@@ -43,23 +69,49 @@ export interface DocsTree {
   /** Shared docs on no channel the person sees: shared with people only. */
   readonly peopleDocs: ReadonlyArray<DocEncoded>;
   readonly channelGroups: ReadonlyArray<DocsChannelGroup>;
+  /** The person's Spaces, by name, each with its documents. */
+  readonly spaceGroups: ReadonlyArray<DocsSpaceGroup>;
   /** What the Private heading opens. */
   readonly newestPrivate: DocEncoded | undefined;
   /** What the Shared heading opens. */
   readonly newestShared: DocEncoded | undefined;
 }
 
-/** A doc only its owner has. Everything else in the list is Shared. */
+/** A doc only its owner has. Everything else in the list is in a Space or Shared. */
 export const isPrivateDoc = (doc: DocEncoded) => doc.isOwner && !doc.isShared;
 
-const byName = (a: DocFolderEncoded, b: DocFolderEncoded) =>
-  a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id);
+/** The Space a doc is in, or `null` (a list cached before Spaces has none). */
+export const spaceIdOf = (doc: DocEncoded) => doc.spaceId ?? null;
+
+/** The sidebar section a doc shows in. */
+export type DocSection = "space" | "private" | "shared";
+
+/**
+ * Where a doc shows: under its Space when `spaces` lists it, else Private
+ * for the person's own unshared doc, else Shared in channels.
+ */
+export function docSectionOf(
+  doc: DocEncoded,
+  spaces: ReadonlyArray<{ readonly id: string }>,
+): DocSection {
+  const spaceId = spaceIdOf(doc);
+  if (spaceId !== null) {
+    return spaces.some((space) => space.id === spaceId) ? "space" : "shared";
+  }
+  return isPrivateDoc(doc) ? "private" : "shared";
+}
+
+/** The role a Space's sidebar row says in grey: only for who cannot edit (A1). */
+export const roleHintOf = (role: DocRole): string | null =>
+  role === "edit" ? null : roleWords[role];
 
 export function docsTree(
   docs: ReadonlyArray<DocEncoded>,
   folders: ReadonlyArray<DocFolderEncoded>,
   channels: ReadonlyArray<DocsChannel>,
+  spaces: ReadonlyArray<DocsSpace>,
 ): DocsTree {
+  const spaceDocs = new Map<string, Array<DocEncoded>>(spaces.map((space) => [space.id, []]));
   const folderDocs = new Map<string, Array<DocEncoded>>(folders.map((folder) => [folder.id, []]));
   const channelById = new Map(channels.map((channel) => [channel.id, channel]));
   const channelDocs = new Map<string, Array<DocEncoded>>();
@@ -68,7 +120,12 @@ export function docsTree(
   let newestPrivate: DocEncoded | undefined;
   let newestShared: DocEncoded | undefined;
   for (const doc of docs) {
-    if (isPrivateDoc(doc)) {
+    const section = docSectionOf(doc, spaces);
+    if (section === "space") {
+      spaceDocs.get(spaceIdOf(doc) ?? "")?.push(doc);
+      continue;
+    }
+    if (section === "private") {
       newestPrivate ??= doc;
       const inFolder = doc.folderId === null ? undefined : folderDocs.get(doc.folderId);
       (inFolder ?? privateDocs).push(doc);
@@ -91,7 +148,7 @@ export function docsTree(
   return {
     privateDocs,
     folders: folders
-      .toSorted(byName)
+      .toSorted(byNameThenId)
       .map((folder) => ({ folder, docs: folderDocs.get(folder.id) ?? [] })),
     peopleDocs,
     // A Map keeps insertion order: the channel of the newest doc first.
@@ -99,6 +156,11 @@ export function docsTree(
       const channel = channelById.get(channelId);
       return channel === undefined ? [] : [{ channel, docs: grouped }];
     }),
+    spaceGroups: spaces.toSorted(byNameThenId).map((space) => ({
+      space,
+      docs: spaceDocs.get(space.id) ?? [],
+      roleHint: roleHintOf(space.role),
+    })),
     newestPrivate,
     newestShared,
   };
@@ -121,11 +183,12 @@ export function unsentMissingDocIds(
 export function shownRows<A>(
   rows: ReadonlyArray<A>,
   expanded: boolean,
+  shownBeforeMore: number = docsShownBeforeMore,
 ): { readonly shown: ReadonlyArray<A>; readonly more: number } {
-  if (expanded || rows.length <= docsShownBeforeMore) {
+  if (expanded || rows.length <= shownBeforeMore) {
     return { shown: rows, more: 0 };
   }
-  return { shown: rows.slice(0, docsShownBeforeMore), more: rows.length - docsShownBeforeMore };
+  return { shown: rows.slice(0, shownBeforeMore), more: rows.length - shownBeforeMore };
 }
 
 /** A doc's title as people read it: "Untitled" for an empty one. */

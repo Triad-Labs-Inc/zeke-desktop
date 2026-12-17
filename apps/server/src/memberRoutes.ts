@@ -125,7 +125,7 @@ export const removeMember = (rawWorkspaceId: string, targetUserId: string) =>
     yield* (yield* Slack).revokeQueuedSoon(departure.slackTokens);
     yield* tellAccessEnded(member, targetUserId);
     yield* tellDocRolesOfUser(member, targetUserId, docIds);
-    yield* tellSpacesSettled(member, departure.spaces);
+    yield* tellSpacesSettled(member, departure.spaces, departure.spaceMemberUserIds);
     return yield* memberListResponse(yield* members.list(member));
   });
 
@@ -141,7 +141,7 @@ export const leave = (rawWorkspaceId: string) =>
     yield* (yield* Slack).revokeQueuedSoon(departure.slackTokens);
     yield* tellAccessEnded(member, member.userId);
     yield* tellDocRolesOfUser(member, member.userId, docIds);
-    yield* tellSpacesSettled(member, departure.spaces);
+    yield* tellSpacesSettled(member, departure.spaces, departure.spaceMemberUserIds);
     const remaining = yield* workspaces.list(user);
     return yield* encodeWorkspaceList(
       { _tag: "WorkspaceList", workspaces: remaining.map(toWorkspace) },

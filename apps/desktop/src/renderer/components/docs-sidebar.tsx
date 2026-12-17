@@ -12,13 +12,16 @@ import type { DocEncoded } from "../../docsIpc.ts";
 import { isConversation } from "../lib/conversations.ts";
 import {
   type DocsChannel,
+  type DocsSpaceGroup,
+  docSectionOf,
   docsTree,
   docTitleOf,
-  isPrivateDoc,
   shownRows,
+  spaceDocsShownBeforeMore,
   unsentMissingDocIds,
 } from "../lib/docsSidebar.ts";
 import { useDocsSidebarOpenState } from "../lib/docsSidebarPreferences.ts";
+import { spacesListViewOf } from "../lib/spaces.ts";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
@@ -34,19 +37,26 @@ import {
   MoreRow,
   RowMenu,
 } from "./docs-sidebar-rows.tsx";
+import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { Notice } from "./notice.tsx";
+import { SpaceGroupRow } from "./space-sidebar-rows.tsx";
 import { Button } from "./ui/button.tsx";
 import { DropdownMenuItem } from "./ui/dropdown-menu.tsx";
 
 /**
- * The Docs place's sidebar, from the boards "1 · Private: only you" and
- * "3 · Shared: everything the workspace can see": Private (its docs, then
- * the person's folders, each opening onto its docs), then Shared (the docs
- * shared with people only, then one group per channel), Not synced (only
- * while a doc the list lost still has unsent edits), and New doc pinned at
- * the foot. Each heading opens its section's newest doc. Long lists end
- * in a quiet "N more". Which folders and channel groups are closed is
- * remembered on this computer (`docsSidebarPreferences.ts`).
+ * The Docs place's sidebar, from the boards "1 · Private: only you",
+ * "3 · Shared: everything the workspace can see" and A1 "Where Spaces
+ * live": Private (its docs, then the person's folders, each opening onto
+ * its docs), then Spaces (one group per Space, its documents under it; a
+ * Space where the person can only view or comment says so in grey), then
+ * Shared in channels (the docs shared with people only, then one group
+ * per channel), Not synced (only while a doc the list lost still has
+ * unsent edits), and New doc pinned at the foot. The Private and Shared
+ * in channels headings open their section's newest doc; the Spaces
+ * heading opens the Spaces overview, and + beside it Create a Space; a
+ * Space opens its home and its group. Long lists end in a quiet "N more".
+ * Which folders and channel groups are closed is remembered on this
+ * computer (`docsSidebarPreferences.ts`).
  */
 export function DocsSidebar({
   entry,
@@ -63,17 +73,40 @@ export function DocsSidebar({
   const visibleChannels: Array<DocsChannel> = (channelsOf(channels, entry)?.channels ?? [])
     .filter((channel) => !isConversation(channel))
     .map((channel) => ({ id: channel.id, name: channel.name, visibility: channel.visibility }));
-  const tree = docsTree(workspace?.docs ?? [], workspace?.folders ?? [], visibleChannels);
+  const spaceList = docs.spaces.workspace;
+  const tree = docsTree(
+    workspace?.docs ?? [],
+    workspace?.folders ?? [],
+    visibleChannels,
+    (spaceList?.spaces ?? []).map((space) => ({
+      id: space.id,
+      name: space.name,
+      role: space.role,
+    })),
+  );
+  // Spaces start closed; the one shown and those the person opened show their docs.
+  const [openSpaces, setOpenSpaces] = useState<ReadonlyArray<string>>([]);
   const openState = useDocsSidebarOpenState(entry.accountId, entry.workspace.id);
   const [expanded, setExpanded] = useState<ReadonlyArray<string>>([]);
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
   const privateHeading = useId();
   const sharedHeading = useId();
+  const spacesHeading = useId();
   const unsentHeading = useId();
   const unsent = new Set(workspace?.unsentDocIds ?? []);
   const unsentMissing = unsentMissingDocIds(workspace?.docs ?? [], workspace?.unsentDocIds ?? []);
   const role = entry.workspace.role;
   const currentId = pages.page === "docs" ? docs.openDocId : null;
+  const shownSpacesPage = pages.page === "docs" && docs.openDocId === null ? docs.spacesPage : null;
+  const currentSpaceId = shownSpacesPage?.kind === "space" ? shownSpacesPage.spaceId : null;
+  // The Space shown opens when it comes to be shown; the person may still close it there.
+  const [openedFor, setOpenedFor] = useState<string | null>(null);
+  if (currentSpaceId !== openedFor) {
+    setOpenedFor(currentSpaceId);
+    if (currentSpaceId !== null && !openSpaces.includes(currentSpaceId)) {
+      setOpenSpaces([...openSpaces, currentSpaceId]);
+    }
+  }
   const current = workspace?.docs.find((doc) => doc.id === docs.openDocId);
   const folders = workspace?.folders ?? [];
   // Search results cover the main column: opening or creating a doc leaves them.
@@ -85,6 +118,11 @@ export function DocsSidebar({
   const openDoc = (docId: string) => {
     leaveSearch();
     docs.open(docId);
+  };
+  const openSpace = (spaceId: string) => {
+    leaveSearch();
+    setOpenSpaces((ids) => (ids.includes(spaceId) ? ids : [...ids, spaceId]));
+    docs.showSpaces({ kind: "space", spaceId });
   };
   const createDoc = (folderId: string | null) => {
     leaveSearch();
@@ -118,8 +156,12 @@ export function DocsSidebar({
     />
   );
   /** A list's rows, then "N more" until it is expanded. */
-  const rows = (listKey: string, docsInList: ReadonlyArray<DocEncoded>) => {
-    const { shown, more } = shownRows(docsInList, expanded.includes(listKey));
+  const rows = (
+    listKey: string,
+    docsInList: ReadonlyArray<DocEncoded>,
+    shownBeforeMore?: number,
+  ) => {
+    const { shown, more } = shownRows(docsInList, expanded.includes(listKey), shownBeforeMore);
     return (
       <>
         {shown.map(docRow)}
@@ -133,6 +175,37 @@ export function DocsSidebar({
   const failed = workspace?.status === "error" && workspace.docs.length === 0;
   const privateEmpty = tree.privateDocs.length === 0 && tree.folders.length === 0;
   const sharedEmpty = tree.peopleDocs.length === 0 && tree.channelGroups.length === 0;
+  const { loading: spacesLoading, failed: spacesFailed } = spacesListViewOf(spaceList);
+  const currentSection =
+    current === undefined ? undefined : docSectionOf(current, spaceList?.spaces ?? []);
+  const spaceGroup = ({ space, docs: inSpace, roleHint }: DocsSpaceGroup) => {
+    const open = openSpaces.includes(space.id);
+    return (
+      <SpaceGroupRow
+        key={space.id}
+        name={space.name}
+        roleHint={roleHint}
+        open={open}
+        current={space.id === currentSpaceId}
+        onOpenChange={(next) =>
+          setOpenSpaces((ids) =>
+            next ? [...ids, space.id] : ids.filter((each) => each !== space.id),
+          )
+        }
+        onOpenSpace={() => openSpace(space.id)}
+      >
+        <ul aria-label={space.name} className="flex flex-col gap-px pt-px">
+          {inSpace.length === 0 ? (
+            <li className="flex h-7 items-center pr-2 pl-[26px] text-[13px]/5 text-muted-foreground">
+              No documents yet
+            </li>
+          ) : (
+            rows(`space ${space.id}`, inSpace, spaceDocsShownBeforeMore)
+          )}
+        </ul>
+      </SpaceGroupRow>
+    );
+  };
 
   return (
     <>
@@ -165,7 +238,7 @@ export function DocsSidebar({
             id={privateHeading}
             icon={<LockIcon aria-hidden="true" className="size-3" strokeWidth={2.2} />}
             label="Private"
-            active={current !== undefined && isPrivateDoc(current)}
+            active={currentSection === "private"}
             onOpen={() => {
               if (tree.newestPrivate !== undefined) {
                 openDoc(tree.newestPrivate.id);
@@ -211,12 +284,54 @@ export function DocsSidebar({
           {privateEmpty && !loading ? <QuietLine>Only you can see the docs here.</QuietLine> : null}
           {loading ? <QuietLine status>Loading docs…</QuietLine> : null}
         </section>
+        <section aria-labelledby={spacesHeading} className="flex flex-col pt-3">
+          <SectionHeading
+            id={spacesHeading}
+            icon={<SpaceIcon className="size-3" strokeWidth={2.2} />}
+            label="Spaces"
+            active={shownSpacesPage !== null || currentSection === "space"}
+            selected={shownSpacesPage?.kind === "overview"}
+            onOpen={() => {
+              leaveSearch();
+              docs.showSpaces({ kind: "overview" });
+            }}
+            actions={
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Create a Space"
+                className="size-6 shrink-0 text-muted-foreground [&_svg]:size-3.5"
+                onClick={() => {
+                  leaveSearch();
+                  docs.setCreateSpaceOpen(true);
+                }}
+              >
+                <PlusIcon aria-hidden="true" strokeWidth={2.2} />
+              </Button>
+            }
+          />
+          {spacesFailed ? (
+            <div className="flex flex-wrap items-center gap-x-2 py-1.5 pr-2 pl-[26px] text-[13px]/4">
+              <p className="text-muted-foreground">{spaceList?.error}</p>
+              <Button variant="link" className="h-auto p-0" onClick={docs.spaces.reload}>
+                Try again
+              </Button>
+            </div>
+          ) : null}
+          <ul aria-labelledby={spacesHeading} className="flex flex-col gap-px">
+            {tree.spaceGroups.map(spaceGroup)}
+          </ul>
+          {tree.spaceGroups.length === 0 && !spacesLoading && !spacesFailed ? (
+            <QuietLine>Spaces you are in show here.</QuietLine>
+          ) : null}
+          {spacesLoading && !loading ? <QuietLine status>Loading Spaces…</QuietLine> : null}
+        </section>
         <section aria-labelledby={sharedHeading} className="flex flex-col pt-3">
           <SectionHeading
             id={sharedHeading}
             icon={<UsersIcon aria-hidden="true" className="size-3" strokeWidth={2.2} />}
-            label="Shared"
-            active={current !== undefined && !isPrivateDoc(current)}
+            label="Shared in channels"
+            active={currentSection === "shared"}
             onOpen={() => {
               if (tree.newestShared !== undefined) {
                 openDoc(tree.newestShared.id);
@@ -285,6 +400,7 @@ function SectionHeading({
   icon,
   label,
   active,
+  selected = false,
   onOpen,
   actions,
 }: {
@@ -292,15 +408,23 @@ function SectionHeading({
   icon: ReactNode;
   label: string;
   active: boolean;
+  /** The page the heading opens is on screen (the Spaces overview): it takes the selection. */
+  selected?: boolean;
   onOpen: () => void;
   actions?: ReactNode;
 }) {
   return (
-    <div className="flex h-7 shrink-0 items-center gap-1 pr-1">
+    <div
+      className={cn(
+        "flex h-7 shrink-0 items-center gap-1 rounded-sm pr-1",
+        selected && "bg-sidebar-accent",
+      )}
+    >
       <h3 id={id} className="flex min-w-0 flex-1">
         <button
           type="button"
           onClick={onOpen}
+          aria-current={selected ? "page" : undefined}
           className={cn(
             "flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2.5 text-left text-xs/4 font-semibold",
             "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",

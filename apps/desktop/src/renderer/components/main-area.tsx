@@ -18,7 +18,10 @@ import { findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelBrowsePage } from "./channel-browse.tsx";
 import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
 import { OpenDocContext } from "./doc-message-card.tsx";
+import { CreateSpaceDialog } from "./create-space-dialog.tsx";
 import { DocPage, DocsHome } from "./doc-page.tsx";
+import { SpaceHome } from "./space-home.tsx";
+import { SpacesOverview } from "./spaces-overview.tsx";
 import type { DocsController } from "../lib/useDocs.ts";
 import { InvitePage } from "./invite-hub.tsx";
 import { MembersPage } from "./members.tsx";
@@ -244,23 +247,47 @@ export function MainArea({
           },
         });
       }
-      case "docs":
-        return docs.openDocId === null ? (
-          <DocsHome docs={docs} notices={notices} />
-        ) : (
-          <DocPage
-            // A doc of its own each time: the last one closes, this one opens.
-            key={`${accountId} ${workspaceId} ${docs.openDocId}`}
-            entry={selected}
-            docs={docs}
-            docId={docs.openDocId}
-            notices={notices}
-            shareSources={{
-              people: membersOf(members, selected)?.members ?? [],
-              channels: channelsOf(channels, selected)?.channels ?? [],
-            }}
-          />
+      case "docs": {
+        const people = membersOf(members, selected)?.members ?? [];
+        const page =
+          docs.openDocId !== null ? (
+            <DocPage
+              // A doc of its own each time: the last one closes, this one opens.
+              key={`${accountId} ${workspaceId} ${docs.openDocId}`}
+              entry={selected}
+              docs={docs}
+              docId={docs.openDocId}
+              notices={notices}
+              shareSources={{
+                people,
+                channels: channelsOf(channels, selected)?.channels ?? [],
+              }}
+            />
+          ) : docs.spacesPage?.kind === "space" ? (
+            <SpaceHome
+              // Afresh for each Space: its tab, sort and search start over.
+              key={`${accountId} ${workspaceId} ${docs.spacesPage.spaceId}`}
+              docs={docs}
+              spaceId={docs.spacesPage.spaceId}
+              viewerId={accountId}
+              notices={notices}
+            />
+          ) : docs.spacesPage?.kind === "overview" ? (
+            <SpacesOverview docs={docs} notices={notices} />
+          ) : (
+            <DocsHome docs={docs} notices={notices} />
+          );
+        return (
+          <>
+            {page}
+            <CreateSpaceDialog
+              docs={docs}
+              people={people}
+              workspaceName={selected.workspace.name}
+            />
+          </>
         );
+      }
       case "studio":
         return studioEnabled ? (
           <StudioPage key={`${accountId} ${workspaceId}`} notices={notices} />

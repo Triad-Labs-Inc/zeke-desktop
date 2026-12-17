@@ -43,6 +43,7 @@ import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
 import type { TitleBar } from "../src/titleBar.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { type FakeDocsOptions, fakeDocsApi } from "./fakeDocs.ts";
+import { type FakeSpacesOptions, fakeSpacesApi } from "./fakeSpaces.ts";
 import { type FakeInboxOptions, fakeInboxApi } from "./fakeInbox.ts";
 import { type FakeSearchOptions, fakeSearchApi } from "./fakeSearch.ts";
 import { type FakeStudioOptions, fakeStudioApi } from "./fakeStudio.ts";
@@ -517,6 +518,7 @@ export function stubZeke(
     FakeInboxOptions &
     FakeSearchOptions &
     FakeDocsOptions &
+    FakeSpacesOptions &
     FakeStudioOptions & {
       view?: AccountsViewEncoded;
       /** Answers the first ask for the accounts; defaults to the current view. */
@@ -763,6 +765,7 @@ export function stubZeke(
   const inbox = fakeInboxApi(options);
   const search = fakeSearchApi(options);
   const docs = fakeDocsApi(options);
+  const spaces = fakeSpacesApi(options);
   const studio = fakeStudioApi(options);
   studioStore.getState().actions.resetForTests();
   /** Every `setChannelNotify` call, as the window passed it. */
@@ -873,6 +876,7 @@ export function stubZeke(
     ...inbox.api,
     ...search.api,
     ...docs.api,
+    ...spaces.api,
     ...studio.api,
     getAccounts: options.getAccounts ?? (() => Promise.resolve(current)),
     startSignIn: () => respond("startSignIn"),
@@ -1636,6 +1640,8 @@ export function stubZeke(
     holdDocVersionReads: docs.holdVersionReads,
     heldDocVersionReads: docs.heldVersionReads,
     pushDocCommentsChanged: docs.pushDocCommentsChanged,
+    spaceCalls: spaces.spaceCalls,
+    pushSpaces: spaces.pushSpaces,
     searchCalls: search.searchCalls,
     openSearchResultCalls: search.openSearchResultCalls,
     stopOpeningSearch: search.stopOpening,

@@ -31,7 +31,7 @@ import { requestedDocKinds, signedInMember, signedInMemberAndDoc } from "./signe
 import { Spaces } from "./Spaces.ts";
 import { tellDocAccessChanged, tellSpaceChanged } from "./tellDocRooms.ts";
 import { tellInboxChanged } from "./tellOwnRooms.ts";
-import { tellDocsChanged } from "./tellRooms.ts";
+import { tellDocsChanged, tellSpacesChanged } from "./tellRooms.ts";
 
 /**
  * The routes of a workspace's Spaces, under `/api/workspaces/<id>` (the
@@ -58,7 +58,11 @@ import { tellDocsChanged } from "./tellRooms.ts";
  * A write that changes who has the Space's documents tells the room
  * `DocsChanged` for the people whose lists changed, and the documents'
  * rooms everyone's role now (`tellDocRooms.ts`); the rooms' check
- * deadline remains the guarantee.
+ * deadline remains the guarantee. Every write that changes a Space or its
+ * members also tells `SpacesChanged` to the people in it (or just taken
+ * out of it), never to a workspace owner or admin who is not; a change of
+ * its documents only changes docs lists (`DocsChanged`), which the desktop
+ * reads a Space's documents from.
  */
 
 const encodeSpaceList = HttpServerResponse.schemaJson(SpaceList);
@@ -70,7 +74,8 @@ const encodeDoc = HttpServerResponse.schemaJson(Doc);
 const encodeDocDetails = HttpServerResponse.schemaJson(DocDetails);
 
 const invalidCreateRequest = new InvalidWorkspaceRequest({
-  message: 'Send JSON like { "name": "…", "description": "…" }; the description is optional.',
+  message:
+    'Send JSON like { "name": "…", "description": "…", "members": { "userIds": ["…"], "role": "edit" } }; the description and members are optional.',
 });
 
 const invalidUpdateRequest = new InvalidWorkspaceRequest({
@@ -136,8 +141,10 @@ const createSpace = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
     const body = yield* decodeJsonBody(CreateSpaceRequest, invalidCreateRequest);
-    const space = yield* (yield* Spaces).create(member, body);
-    return yield* encodeSpaceDetails(toSpaceDetails(space), privateResponse);
+    const created = yield* (yield* Spaces).create(member, body);
+    // Its creator's other devices and its first members list it.
+    yield* tellSpacesChanged(member.workspaceId, created.affectedUserIds);
+    return yield* encodeSpaceDetails(toSpaceDetails(created.space), privateResponse);
   });
 
 /** `GET /api/workspaces/<id>/spaces/<spaceId>`. */
@@ -151,9 +158,11 @@ const readSpace = (rawWorkspaceId: string, rawSpaceId: string) =>
 /** `PATCH /api/workspaces/<id>/spaces/<spaceId>`. */
 const updateSpace = (rawWorkspaceId: string, rawSpaceId: string) =>
   Effect.gen(function* () {
-    const { access } = yield* signedInMemberAndSpace(rawWorkspaceId, rawSpaceId);
+    const { member, access } = yield* signedInMemberAndSpace(rawWorkspaceId, rawSpaceId);
     const body = yield* decodeJsonBody(UpdateSpaceRequest, invalidUpdateRequest);
     const updated = yield* (yield* Spaces).update(access, body);
+    // Its members, and nobody else: who has its documents did not change.
+    yield* tellSpacesChanged(member.workspaceId, updated.affectedUserIds);
     return yield* encodeSpaceDetails(toSpaceDetails(updated.space), privateResponse);
   });
 

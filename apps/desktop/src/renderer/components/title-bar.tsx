@@ -6,7 +6,10 @@ import { placeName } from "../lib/conversations.ts";
 import { modalDialogIsOpen } from "../lib/modalDialog.ts";
 import { type Location, type Place, sameLocation } from "../lib/navigationHistory.ts";
 import { useMessagePerson } from "../lib/useMessagePerson.ts";
-import { useRecordChannelVisits } from "../lib/quickSwitcherRecents.ts";
+import { useRecordChannelVisits, useRecordDocVisits } from "../lib/quickSwitcherRecents.ts";
+import type { SwitcherDoc } from "../lib/quickSwitcher.ts";
+import { docKindOf } from "../lib/spaces.ts";
+import type { DocsController } from "../lib/useDocs.ts";
 import {
   type ChannelsController,
   channelsOf,
@@ -99,12 +102,15 @@ export function TitleBar({
   channels,
   unread,
   pages,
+  docs,
   onSearchWorkspace,
 }: {
   workspaces: WorkspacesController;
   channels: ChannelsController;
   unread: UnreadViewEncoded | undefined;
   pages: WorkspacePageController;
+  /** The workspace's docs, for ⌘T's Docs and Recent docs. */
+  docs: DocsController;
   onSearchWorkspace: (query: string) => void;
 }) {
   const selected = findSelectedEntry(workspaces.view);
@@ -127,6 +133,7 @@ export function TitleBar({
           channels={channels}
           unread={unread}
           pages={pages}
+          docs={docs}
           onSearchWorkspace={onSearchWorkspace}
         />
       )}
@@ -140,16 +147,32 @@ function WorkspaceTitleBar({
   channels,
   unread,
   pages,
+  docs,
   onSearchWorkspace,
 }: {
   selected: AccountWorkspace;
   channels: ChannelsController;
   unread: UnreadViewEncoded | undefined;
   pages: WorkspacePageController;
+  docs: DocsController;
   onSearchWorkspace: (query: string) => void;
 }) {
   const { accountId } = selected;
   const workspaceId = selected.workspace.id;
+  const openDocId = pages.page === "docs" ? docs.openDocId : null;
+  useRecordDocVisits(accountId, workspaceId, openDocId);
+  const spaceNames = new Map(
+    (docs.spaces.workspace?.spaces ?? []).map((space) => [space.id, space.name]),
+  );
+  const switcherDocs: ReadonlyArray<SwitcherDoc> = (docs.workspace?.docs ?? []).map((doc) => ({
+    id: doc.id,
+    title: doc.title,
+    kind: docKindOf(doc),
+    spaceName:
+      doc.spaceId === undefined || doc.spaceId === null
+        ? null
+        : (spaceNames.get(doc.spaceId) ?? null),
+  }));
   const shown = channelsOf(channels, selected);
   const candidates = candidatesOf(channels, selected);
   useRecordChannelVisits(accountId, workspaceId, pages.location.channelId);
@@ -263,6 +286,13 @@ function WorkspaceTitleBar({
         people={candidates?.people ?? []}
         currentChannelId={pages.location.channelId}
         badgeOf={(channel) => badgeCountOf(channel, rowUnread(channel.id))}
+        docs={switcherDocs}
+        currentDocId={openDocId}
+        onOpenDoc={(docId) => {
+          dismissSearch();
+          pages.go("docs");
+          docs.open(docId);
+        }}
         pending={dm.pending}
         onOpenChannel={(channelId) => {
           dismissSearch();

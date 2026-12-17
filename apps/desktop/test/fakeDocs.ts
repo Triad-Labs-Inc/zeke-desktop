@@ -56,6 +56,8 @@ export interface DocsCallRecord {
 
 export interface FakeDocsOptions {
   readonly docs?: DocsViewEncoded;
+  /** What `createSpaceDoc` answers instead of making a doc in the Space. */
+  readonly createSpaceDocAnswer?: Awaited<ReturnType<DocsZekeApi["createSpaceDoc"]>>;
   /** The state a doc opens with; by default its listed role, live and synced. */
   readonly openState?: (base: DocSessionState) => DocSessionState;
   /** What `openDoc` answers instead of opening. */
@@ -340,6 +342,16 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       const doc = fakeDoc(`d-new-${created}`, args[2].title ?? "", {
         folderId: args[2].folderId ?? null,
       });
+      change((docs) => ({ docs: [doc, ...docs] }));
+      return Promise.resolve({ status: "done", value: doc });
+    },
+    createSpaceDoc: (...args) => {
+      record("createSpaceDoc", args);
+      if (options.createSpaceDocAnswer !== undefined) {
+        return Promise.resolve(options.createSpaceDocAnswer);
+      }
+      created += 1;
+      const doc = fakeDoc(`d-new-${created}`, "", { spaceId: args[2], isShared: true });
       change((docs) => ({ docs: [doc, ...docs] }));
       return Promise.resolve({ status: "done", value: doc });
     },

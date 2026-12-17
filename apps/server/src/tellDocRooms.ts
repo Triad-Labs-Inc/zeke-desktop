@@ -3,7 +3,7 @@ import { docMediaFormatVersion } from "@zeke/shared/docRules";
 import { Effect } from "effect";
 import { DocRooms, docRoomsAtOnce } from "./DocRooms.ts";
 import { Docs, docRoomsToldPerPerson } from "./Docs.ts";
-import { tellDocsChanged } from "./tellRooms.ts";
+import { tellDocsChanged, tellSpacesChanged } from "./tellRooms.ts";
 
 /**
  * What a write that changes who has a doc tells the docs' rooms, so an
@@ -147,7 +147,7 @@ export const tellChannelDocsChanged = (access: ChannelAccess, userId: string) =>
 /** What a Space change names: who to tell, whose roles changed, and the Space's documents. */
 interface SpaceChange {
   readonly docIds: ReadonlyArray<string>;
-  /** Everyone whose view of the Space changed: they hear `DocsChanged`. */
+  /** Everyone whose view of the Space changed: they hear `DocsChanged` and `SpacesChanged`. */
   readonly affectedUserIds: ReadonlyArray<string>;
   /** Everyone whose role on `docIds` changed: the rooms hear their roles now. */
   readonly changedUserIds: ReadonlyArray<string>;
@@ -179,7 +179,7 @@ const tellRolesOnSpaceDocs = (
 /**
  * After a Space write that changes who has its documents (a member added,
  * changed, removed or gone, the Space deleted): `affectedUserIds` hear
- * `DocsChanged`, and each of `docIds`' rooms the roles now of
+ * `DocsChanged` and `SpacesChanged`, and each of `docIds`' rooms the roles now of
  * `changedUserIds`. A member removed from Space A keeps no role there, and
  * someone in the Space a document moved to gets that Space's role, because
  * every role is read again from Postgres (`roleFor`). At most
@@ -189,6 +189,7 @@ const tellRolesOnSpaceDocs = (
 export const tellSpaceChanged = (member: WorkspaceMember, change: SpaceChange) =>
   Effect.gen(function* () {
     yield* tellDocsChanged(member.workspaceId, change.affectedUserIds);
+    yield* tellSpacesChanged(member.workspaceId, change.affectedUserIds);
     if (change.changedUserIds.length === 0 || change.docIds.length === 0) {
       return;
     }
@@ -206,14 +207,22 @@ export const tellSpaceChanged = (member: WorkspaceMember, change: SpaceChange) =
 /**
  * After a departure from the workspace (`Members.remove`, `Members.leave`)
  * settled Spaces, each one deleted or given a new editor: one `DocsChanged`
- * for everyone affected, then each Space's rooms the roles of that Space's
+ * for everyone affected, one `SpacesChanged` for them and everyone still in
+ * one of the person's Spaces (`spaceMemberUserIds`), then each Space's rooms the roles of that Space's
  * `changedUserIds` only, Space by Space from one shared cap of
  * {@link docRoomsToldPerPerson} rooms however many Spaces the person was in.
  */
-export const tellSpacesSettled = (member: WorkspaceMember, settled: ReadonlyArray<SpaceChange>) =>
+export const tellSpacesSettled = (
+  member: WorkspaceMember,
+  settled: ReadonlyArray<SpaceChange>,
+  spaceMemberUserIds: ReadonlyArray<string>,
+) =>
   Effect.gen(function* () {
-    yield* tellDocsChanged(member.workspaceId, [
-      ...new Set(settled.flatMap((space) => space.affectedUserIds)),
+    const affectedUserIds = [...new Set(settled.flatMap((space) => space.affectedUserIds))];
+    yield* tellDocsChanged(member.workspaceId, affectedUserIds);
+    // Everyone still in one of the person's Spaces sees a member fewer.
+    yield* tellSpacesChanged(member.workspaceId, [
+      ...new Set([...affectedUserIds, ...spaceMemberUserIds]),
     ]);
     const services = { docs: yield* Docs, docRooms: yield* DocRooms };
     let roomsLeft = docRoomsToldPerPerson;

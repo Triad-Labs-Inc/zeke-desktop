@@ -53,10 +53,24 @@ export const spaceLeavePath = (workspaceId: string, spaceId: string) =>
 export const docSpacePlacePath = (workspaceId: string, docId: string) =>
   `${docPath(workspaceId, docId)}/space`;
 
-/** `POST` to {@link workspaceSpacesPath}; a missing or blank description is none. */
+/** How many first members a new Space may be created with at once. */
+export const spaceFirstMembersMax = 200;
+
+/**
+ * `POST` to {@link workspaceSpacesPath}; a missing or blank description is
+ * none. `members` adds the first members in the same write, each with
+ * `role` (the creator is always an editor, and named here changes nothing);
+ * one who may not be added refuses the whole request, so nothing is made.
+ */
 export const CreateSpaceRequest = Schema.Struct({
   name: Schema.String,
   description: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  members: Schema.optionalKey(
+    Schema.Struct({
+      userIds: Schema.Array(Schema.String).check(Schema.isMaxLength(spaceFirstMembersMax)),
+      role: DocRole,
+    }),
+  ),
 });
 
 /** `PATCH` to {@link spacePath}: a field left out stays; a `null` or blank description clears it. */
@@ -161,3 +175,12 @@ export class SpaceLastEditor extends Schema.TaggedError<
   SpaceLastEditor,
   { readonly brand: unique symbol }
 >()("SpaceLastEditor", { message: Schema.String }) {}
+
+/**
+ * The person cannot be added to the Space: not a member of its workspace,
+ * or a guest.
+ */
+export class SpaceMemberNotAddable extends Schema.TaggedError<
+  SpaceMemberNotAddable,
+  { readonly brand: unique symbol }
+>()("SpaceMemberNotAddable", { message: Schema.String }) {}

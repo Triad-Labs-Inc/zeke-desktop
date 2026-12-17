@@ -60,6 +60,7 @@ describe("docsTree", () => {
         { id: "c-b", name: "b", visibility: "public" },
         { id: "c-a", name: "a", visibility: "private" },
       ],
+      [],
     );
     expect(tree.privateDocs.map((doc) => doc.id)).toEqual(["p-top", "p-gone-folder"]);
     expect(
@@ -93,6 +94,7 @@ describe("docsTree", () => {
       ],
       [],
       [{ id: "c-a", name: "a", visibility: "public" }],
+      [],
     );
     expect(tree.peopleDocs.map((doc) => doc.id)).toEqual(["person-only"]);
     expect(

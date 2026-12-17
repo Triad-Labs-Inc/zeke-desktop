@@ -1087,6 +1087,33 @@ describe("a change of someone's docs", () => {
   });
 });
 
+describe("a change of someone's Spaces", () => {
+  it("reaches only the connections of the people named, and changes nothing", () => {
+    const state = withSecondAda();
+    const outcome = applyCommand(state, { kind: "SpacesChanged", userIds: ["ada"] }, now);
+    assert.strictEqual(outcome.state, state);
+    assert.deepStrictEqual(outcome.closings, []);
+    assert.deepStrictEqual(outcome.deliveries.map((delivery) => delivery.connectionId).toSorted(), [
+      "ada-1",
+      "ada-2",
+    ]);
+    for (const delivery of outcome.deliveries) {
+      assert.deepStrictEqual(delivery.notice, { _tag: "SpacesChanged" });
+    }
+  });
+
+  it("reaches nobody when nobody named has a live connection", () => {
+    assert.deepStrictEqual(
+      applyCommand(fullRoom(), { kind: "SpacesChanged", userIds: [] }, now).deliveries,
+      [],
+    );
+    assert.deepStrictEqual(
+      applyCommand(fullRoom(), { kind: "SpacesChanged", userIds: ["eve"] }, now).deliveries,
+      [],
+    );
+  });
+});
+
 describe("a change of a doc's comments", () => {
   it("reaches only the connections of the people named, with the doc's id", () => {
     const state = withSecondAda();

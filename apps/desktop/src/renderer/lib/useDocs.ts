@@ -1,7 +1,8 @@
 import type { DocsViewEncoded } from "@zeke/shared";
 import { useState } from "react";
-import type { DocsAnswer } from "../../docsIpc.ts";
+import type { DocEncoded, DocsAnswer } from "../../docsIpc.ts";
 import { useMainProcessView } from "./useMainProcessView.ts";
+import { type SpacesController, type SpacesPage, useSpaces } from "./useSpaces.ts";
 import { type AccountWorkspace, entryKey } from "./workspaces.ts";
 
 /** The docs of one workspace, as the main process keeps them. */
@@ -47,6 +48,21 @@ export interface DocsController {
   readonly openRequest: number;
   /** Opens a doc in Docs (closing the one open), or none. */
   readonly open: (docId: string | null) => void;
+  /** The workspace's Spaces and the homes opened (`useSpaces`). */
+  readonly spaces: SpacesController;
+  /**
+   * What the main column shows with no doc open: the Spaces overview, a
+   * Space's home, or `null` for the plain Docs page.
+   */
+  readonly spacesPage: SpacesPage | null;
+  /**
+   * Shows the Spaces overview or a Space's home, or with `null` the plain
+   * Docs page, closing the doc open.
+   */
+  readonly showSpaces: (page: SpacesPage | null) => void;
+  /** Whether Create a Space (board A4) is open. */
+  readonly createSpaceOpen: boolean;
+  readonly setCreateSpaceOpen: (open: boolean) => void;
   /** Opens a doc in Docs with comment `commentId` selected (an Inbox doc comment). */
   readonly openComment: (docId: string, commentId: string) => void;
   /**
@@ -59,7 +75,12 @@ export interface DocsController {
     folderId?: string | null,
     options?: DocsActionOptions,
   ) => Promise<ActionError>;
-  /** Whether a `createDoc` is on its way: New doc waits for it. */
+  /**
+   * A new, untitled doc in a Space, opened with its title focused; its
+   * sentence when it fails is the caller's to show.
+   */
+  readonly createSpaceDoc: (spaceId: string) => Promise<ActionError>;
+  /** Whether a `createDoc` or `createSpaceDoc` is on its way: New doc waits for it. */
   readonly creating: boolean;
   readonly renameDoc: (
     docId: string,
@@ -138,11 +159,14 @@ interface DocsState {
    * one entry per workspace visited this run, dropped once none is open.
    */
   readonly open: Readonly<Record<string, string>>;
+  /** The Spaces page of each workspace visited this run, while no doc covers it. */
+  readonly spacesPages: Readonly<Record<string, SpacesPage>>;
   readonly titleFocus: DocsController["titleFocus"];
   readonly commentFocus: CommentFocus | null;
   readonly openRequest: number;
   /** How many `createDoc` calls are on their way. */
   readonly creating: number;
+  readonly createSpaceOpen: boolean;
 }
 
 /**
@@ -154,15 +178,18 @@ interface DocsState {
  */
 export function useDocs(entry: AccountWorkspace | undefined): DocsController {
   const { view } = useMainProcessView("docs", getDocs, onDocsChanged);
+  const spaces = useSpaces(entry);
   const key = entry === undefined ? null : entryKey(entry);
   const [state, setState] = useState<DocsState>({
     key,
     notice: null,
     open: {},
+    spacesPages: {},
     titleFocus: null,
     commentFocus: null,
     openRequest: 0,
     creating: 0,
+    createSpaceOpen: false,
   });
   // Another workspace: its own notice, React's way to follow a value without an effect.
   if (state.key !== key) {
@@ -172,6 +199,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
       notice: null,
       titleFocus: null,
       commentFocus: null,
+      createSpaceOpen: false,
     }));
   }
   /** The notice of workspace `about`: dropped once another workspace is on screen. */
@@ -221,7 +249,30 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     const answer = await run(call, options);
     return answer.ok ? null : answer.error;
   };
+  /** `run` for a call that makes a doc, which then opens with its title focused. */
+  const createAndOpen = async (
+    call: (accountId: string, workspaceId: string) => Promise<DocsAnswer<DocEncoded>>,
+    options?: DocsActionOptions,
+  ): Promise<ActionError> => {
+    setState((previous) => ({ ...previous, creating: previous.creating + 1 }));
+    const created = await run(call, options);
+    setState((previous) => {
+      const creating = previous.creating - 1;
+      if (!created.ok) {
+        return { ...previous, creating };
+      }
+      const docId = created.value.id;
+      return {
+        ...previous,
+        creating,
+        open: withOpen(previous.open, created.key, docId),
+        titleFocus: { docId, request: (previous.titleFocus?.request ?? 0) + 1 },
+      };
+    });
+    return created.ok ? null : created.error;
+  };
   const openDocId = key === null ? null : (state.open[key] ?? null);
+  const spacesPage = key === null ? null : (state.spacesPages[key] ?? null);
 
   return {
     workspace: docsOf(view, entry),
@@ -235,6 +286,26 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
         openIn(key, docId);
         setState((previous) => ({ ...previous, openRequest: previous.openRequest + 1 }));
       }
+    },
+    spaces,
+    spacesPage,
+    createSpaceOpen: state.createSpaceOpen,
+    setCreateSpaceOpen: (open) =>
+      setState((previous) =>
+        previous.createSpaceOpen === open ? previous : { ...previous, createSpaceOpen: open },
+      ),
+    showSpaces: (page) => {
+      if (key === null) {
+        return;
+      }
+      setState((previous) => {
+        const { [key]: _shown, ...rest } = previous.spacesPages;
+        return {
+          ...previous,
+          open: withOpen(previous.open, key, null),
+          spacesPages: page === null ? rest : { ...rest, [key]: page },
+        };
+      });
     },
     openComment: (docId, commentId) => {
       if (key !== null) {
@@ -254,28 +325,17 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
       setState((previous) =>
         previous.commentFocus?.request === request ? { ...previous, commentFocus: null } : previous,
       ),
-    createDoc: async (folderId = null, options) => {
-      setState((previous) => ({ ...previous, creating: previous.creating + 1 }));
-      const created = await run(
+    createDoc: (folderId = null, options) =>
+      createAndOpen(
         (accountId, workspaceId) =>
           window.zeke.createDoc(accountId, workspaceId, folderId === null ? {} : { folderId }),
         options,
-      );
-      setState((previous) => {
-        const creating = previous.creating - 1;
-        if (!created.ok) {
-          return { ...previous, creating };
-        }
-        const docId = created.value.id;
-        return {
-          ...previous,
-          creating,
-          open: withOpen(previous.open, created.key, docId),
-          titleFocus: { docId, request: (previous.titleFocus?.request ?? 0) + 1 },
-        };
-      });
-      return created.ok ? null : created.error;
-    },
+      ),
+    createSpaceDoc: (spaceId) =>
+      createAndOpen(
+        (accountId, workspaceId) => window.zeke.createSpaceDoc(accountId, workspaceId, spaceId),
+        { showsOwnError: true },
+      ),
     creating: state.creating > 0,
     renameDoc: (docId, title, options) =>
       act(

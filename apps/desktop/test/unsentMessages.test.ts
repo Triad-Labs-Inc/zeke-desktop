@@ -2114,8 +2114,9 @@ describe("the queue and recovery", () => {
             return [failed, yield* cache.unsentMessages(ada), keptNow] as const;
           }),
         [],
-        // The tables take a page each (the doc tables twelve of them).
-        41,
+        // The tables take a page each (the doc tables twelve of them, the
+        // Space tables about ten more).
+        52,
       );
       assert.strictEqual(afterFailure.length, 2);
       // Kept while its queue was nowhere else on the disk.

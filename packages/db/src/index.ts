@@ -222,6 +222,7 @@ export {
   listSpaces,
   NoSpaceAccess,
   type SpaceAccess,
+  type SpaceCreated,
   SpaceDescriptionNotValid,
   type SpaceDetails,
   SpaceLastEditor,

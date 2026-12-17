@@ -50,7 +50,7 @@ const spaceWithGuestEditor = (
     const channelAccess = yield* findChannelAccess(yield* team.memberOf(team.owner), channel.id);
     yield* addChannelMember(channelAccess, creator);
     yield* addChannelMember(channelAccess, guest);
-    const space = yield* createSpace(yield* team.memberOf(creator), { name: "Guests" });
+    const { space } = yield* createSpace(yield* team.memberOf(creator), { name: "Guests" });
     const creatorSpace = yield* team.spaceOf(creator, space.id);
     yield* setSpaceMember(creatorSpace, { userId: guest, role: "edit" });
     for (const other of others) {
@@ -78,7 +78,7 @@ describe("Space document delete when its owner or the Space's creator is gone", 
           /** A Space by `creator` with everyone in it, and two docs of `docOwner`. */
           const scenario = (name: string) =>
             Effect.gen(function* () {
-              const space = yield* createSpace(yield* team.memberOf(creator), { name });
+              const { space } = yield* createSpace(yield* team.memberOf(creator), { name });
               const creatorSpace = yield* team.spaceOf(creator, space.id);
               yield* setSpaceMember(creatorSpace, { userId: docOwner, role: "edit" });
               yield* setSpaceMember(creatorSpace, { userId: editor, role: "edit" });
@@ -162,7 +162,7 @@ describe("Spaces after a departure from the workspace, and the hourly sweep", ()
             const editor = yield* team.add("Editor");
             const earlier = yield* team.add("Earlier");
             const later = yield* team.add("Later");
-            const space = yield* createSpace(yield* team.memberOf(editor), { name: "Ops" });
+            const { space } = yield* createSpace(yield* team.memberOf(editor), { name: "Ops" });
             const editorSpace = yield* team.spaceOf(editor, space.id);
             yield* setSpaceMember(editorSpace, { userId: earlier, role: earlierRole });
             yield* setSpaceMember(editorSpace, { userId: later, role: laterRole });
@@ -195,7 +195,7 @@ describe("Spaces after a departure from the workspace, and the hourly sweep", ()
           const team = yield* makeSpaceTeam("Fernhill");
           const writer = yield* team.add("Writer");
           const leaver = yield* team.add("Leaver");
-          const space = yield* createSpace(yield* team.memberOf(leaver), { name: "Solo" });
+          const { space } = yield* createSpace(yield* team.memberOf(leaver), { name: "Solo" });
           yield* setSpaceMember(yield* team.spaceOf(leaver, space.id), {
             userId: writer,
             role: "edit",
@@ -247,7 +247,7 @@ describe("Spaces after a departure from the workspace, and the hourly sweep", ()
           for (const withViewer of [true, false, true, false]) {
             const first = yield* team.add("First");
             const second = yield* team.add("Second");
-            const space = yield* createSpace(yield* team.memberOf(first), { name: "Pair" });
+            const { space } = yield* createSpace(yield* team.memberOf(first), { name: "Pair" });
             const firstSpace = yield* team.spaceOf(first, space.id);
             yield* setSpaceMember(firstSpace, { userId: second, role: "edit" });
             const viewer = withViewer ? yield* team.add("Viewer") : undefined;

@@ -37,6 +37,7 @@ export const DocsIpcChannel = {
   getDocs: "docs:get",
   refreshDocs: "docs:refresh",
   createDoc: "docs:create",
+  createSpaceDoc: "docs:create-space-doc",
   renameDoc: "docs:rename",
   moveDoc: "docs:move",
   deleteDoc: "docs:delete",
@@ -85,6 +86,7 @@ export const docsChannels = [
   DocsIpcChannel.getDocs,
   DocsIpcChannel.refreshDocs,
   DocsIpcChannel.createDoc,
+  DocsIpcChannel.createSpaceDoc,
   DocsIpcChannel.renameDoc,
   DocsIpcChannel.moveDoc,
   DocsIpcChannel.deleteDoc,
@@ -248,6 +250,12 @@ export interface DocsZekeApi {
     accountId: string,
     workspaceId: string,
     request: { readonly title?: string; readonly folderId?: string | null },
+  ): Promise<DocsAnswer<DocEncoded>>;
+  /** A new, untitled prose doc in a Space (its editors only). */
+  createSpaceDoc(
+    accountId: string,
+    workspaceId: string,
+    spaceId: string,
   ): Promise<DocsAnswer<DocEncoded>>;
   renameDoc(
     accountId: string,

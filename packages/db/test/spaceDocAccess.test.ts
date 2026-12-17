@@ -112,7 +112,7 @@ const setupSpaceMatrix = () =>
     const nonMember = yield* add("NonMember");
     const removedMember = yield* add("Removed");
 
-    const space = yield* createSpace(yield* memberOf(spaceCreator), { name: "Engineering" });
+    const { space } = yield* createSpace(yield* memberOf(spaceCreator), { name: "Engineering" });
     const creatorSpace = yield* spaceOf(spaceCreator, space.id);
     yield* setSpaceMember(creatorSpace, { userId: editor, role: "edit" });
     yield* setSpaceMember(creatorSpace, { userId: secondEditor, role: "edit" });
@@ -622,7 +622,7 @@ describe("Moving docs into Spaces, making Space docs private, and document kinds
           const owner = yield* insertUser("Owner");
           const workspace = yield* createWorkspace({ name: "Studio", userId: owner });
           const member = yield* findWorkspaceMember({ workspaceId: workspace.id, userId: owner });
-          const space = yield* createSpace(member, { name: "Decks" });
+          const { space } = yield* createSpace(member, { name: "Decks" });
           const spaceAccess = yield* findSpaceAccess(member, space.id);
 
           const prose = yield* createDoc(member, { title: "Alpha Note" });
@@ -672,9 +672,15 @@ describe("Moving docs into Spaces, making Space docs private, and document kinds
           const onlyA = yield* t.add("OnlyA");
           const nonOwner = yield* t.add("NonOwner");
 
-          const spaceA = yield* createSpace(yield* t.memberOf(creatorA), { name: "Alpha" });
-          const spaceB = yield* createSpace(yield* t.memberOf(creatorB), { name: "Beta" });
-          const viewOnly = yield* createSpace(yield* t.memberOf(creatorB), { name: "Gamma" });
+          const { space: spaceA } = yield* createSpace(yield* t.memberOf(creatorA), {
+            name: "Alpha",
+          });
+          const { space: spaceB } = yield* createSpace(yield* t.memberOf(creatorB), {
+            name: "Beta",
+          });
+          const { space: viewOnly } = yield* createSpace(yield* t.memberOf(creatorB), {
+            name: "Gamma",
+          });
           const asCreatorA = yield* t.spaceOf(creatorA, spaceA.id);
           const asCreatorB = yield* t.spaceOf(creatorB, spaceB.id);
           yield* setSpaceMember(asCreatorA, { userId: docOwner, role: "edit" });
@@ -766,7 +772,7 @@ describe("Moving docs into Spaces, making Space docs private, and document kinds
             visibility: "public",
           });
           const folder = yield* createDocFolder(ownerMember, { name: "Studio" });
-          const space = yield* createSpace(ownerMember, { name: "Studio Space" });
+          const { space } = yield* createSpace(ownerMember, { name: "Studio Space" });
           yield* setSpaceMember(yield* t.spaceOf(owner, space.id), {
             userId: peer,
             role: "comment",
@@ -842,8 +848,8 @@ describe("The doc kinds a client can open, and roles read for Space rooms", () =
           const ada = yield* memberOf(owner);
           const bea = yield* add("Bea");
           const cal = yield* add("Cal");
-          const spaceA = yield* createSpace(ada, { name: "A" });
-          const spaceB = yield* createSpace(ada, { name: "B" });
+          const { space: spaceA } = yield* createSpace(ada, { name: "A" });
+          const { space: spaceB } = yield* createSpace(ada, { name: "B" });
           const inA = yield* spaceOf(owner, spaceA.id);
           const inB = yield* spaceOf(owner, spaceB.id);
           yield* setSpaceMember(inA, { userId: bea, role: "edit" });

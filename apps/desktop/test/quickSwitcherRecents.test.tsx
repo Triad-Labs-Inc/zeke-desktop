@@ -35,6 +35,7 @@ describe("parseQuickSwitcherRecents", () => {
       JSON.stringify({
         channelIds: ["c-1", "c-1", 7, ...many],
         searches: ["deploy", " ", "deploy"],
+        docIds: [],
       }),
     );
     expect(parsed.channelIds[0]).toBe("c-1");
@@ -53,11 +54,13 @@ describe("The switcher's recents", () => {
     expect(readQuickSwitcherRecents("u-ada", "w-engine")).toEqual({
       channelIds: ["c-design"],
       searches: ["deploy"],
+      docIds: [],
     });
     expect(readQuickSwitcherRecents("u-ada", "w-compilers").channelIds).toEqual(["c-lexers"]);
     expect(readQuickSwitcherRecents("u-grace", "w-engine")).toEqual({
       channelIds: ["c-ideas"],
       searches: [],
+      docIds: [],
     });
   });
 
@@ -90,6 +93,7 @@ describe("The switcher's recents", () => {
     expect(clearRecentSearches("u-ada", "w-engine")).toEqual({
       channelIds: ["c-design"],
       searches: [],
+      docIds: [],
     });
     expect(readQuickSwitcherRecents("u-ada", "w-engine").searches).toEqual([]);
   });
@@ -141,6 +145,7 @@ describe("The switcher's recents", () => {
     expect(readQuickSwitcherRecents("u-ada", "w-engine")).toEqual({
       channelIds: ["c-design"],
       searches: ["deploy"],
+      docIds: [],
     });
     expect(readQuickSwitcherRecents("u-ada", "w-left")).toEqual(noRecents);
     expect(readQuickSwitcherRecents("u-gone", "w-other")).toEqual(noRecents);

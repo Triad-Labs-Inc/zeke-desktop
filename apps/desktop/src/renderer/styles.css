@@ -237,10 +237,27 @@
   --onboarding-canvas: #f7f6f3;
   --onboarding-surface: #ffffff;
   --onboarding-border: #e9e9e7;
+  /*
+   * A document's kind tile (doc-kind-mark.tsx), as Studio's file tiles:
+   * a Doc grey, Slides clay, a Sheet green, each on its own tint. Dark
+   * uses the dark tokens, each tint the colour at 18% (board F32a).
+   */
+  --kind-doc: #72716e;
+  --kind-doc-tile: #f1f1ef;
+  --kind-slides: #c2603f;
+  --kind-slides-tile: #f6e6df;
+  --kind-sheets: #2f7d4f;
+  --kind-sheets-tile: #e9f4ec;
   color-scheme: light;
 }
 
 .dark {
+  --kind-doc: #a39f9a;
+  --kind-doc-tile: #2a2927;
+  --kind-slides: #d9795a;
+  --kind-slides-tile: #d9795a2e;
+  --kind-sheets: #8fae8a;
+  --kind-sheets-tile: #8fae8a2e;
   --online: #4cc47e;
   --away: #e3a83a;
   /* The same hues, dark enough for the light text to read at 4.5:1 or more. */
@@ -322,6 +339,12 @@
 @theme inline {
   --font-display: var(--font-display);
   --color-online: var(--online);
+  --color-kind-doc: var(--kind-doc);
+  --color-kind-doc-tile: var(--kind-doc-tile);
+  --color-kind-slides: var(--kind-slides);
+  --color-kind-slides-tile: var(--kind-slides-tile);
+  --color-kind-sheets: var(--kind-sheets);
+  --color-kind-sheets-tile: var(--kind-sheets-tile);
   --color-connected: var(--connected);
   --color-pill-connected: var(--pill-connected);
   --color-pill-connected-foreground: var(--pill-connected-foreground);

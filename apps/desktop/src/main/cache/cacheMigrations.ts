@@ -632,6 +632,30 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       CREATE INDEX unsent_doc_updates_doc_idx ON unsent_doc_updates (workspace_id, doc_id, seq);
     `);
   },
+  (database) => {
+    // Spaces (`cacheSpaces.ts`). `space_lists` holds a workspace's encoded
+    // `SpaceSummary`s as one JSON array in the server's order, once its
+    // list was read (so an empty list reads apart from none);
+    // `space_homes` a Space's encoded `SpaceDetails` once its home was
+    // read, so a start offline shows both at once. A Space's documents are
+    // the docs list's. All of it is a copy the next answer of the server
+    // replaces.
+    //
+    // Everything else is kept: every table starts empty.
+    database.exec(`
+      CREATE TABLE space_lists (
+        workspace_id TEXT PRIMARY KEY,
+        spaces TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE space_homes (
+        workspace_id TEXT NOT NULL,
+        space_id TEXT NOT NULL,
+        details TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, space_id)
+      ) STRICT;
+    `);
+  },
 ];
 
 /** The first layout with the doc tables (`cacheDocs.ts`), for reading a kept or reduced file. */

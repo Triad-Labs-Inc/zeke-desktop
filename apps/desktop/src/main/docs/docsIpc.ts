@@ -60,9 +60,13 @@ const encodeVersionDetail = Schema.encodeSync(DocVersionDetail);
 const encodePublicLinks = Schema.encodeSync(WorkspacePublicDocLinks);
 
 const Uuid = Schema.String.check(Schema.isUUID());
-const Workspace = { accountId: AccountId, workspaceId: WorkspaceId };
-const decodeWorkspace = Schema.decodeUnknownOption(Schema.Struct(Workspace));
+/** The fields of every call about one workspace; `spaces/spacesIpc.ts` shares them. */
+export const Workspace = { accountId: AccountId, workspaceId: WorkspaceId };
+export const decodeWorkspace = Schema.decodeUnknownOption(Schema.Struct(Workspace));
 const decodeDocCall = Schema.decodeUnknownOption(Schema.Struct({ ...Workspace, docId: Uuid }));
+export const decodeSpaceCall = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, spaceId: Uuid }),
+);
 const decodeShareSlackSearch = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, query: Schema.String.check(Schema.isMaxLength(100)) }),
 );
@@ -158,6 +162,7 @@ interface DocsIpcAnswers {
   readonly [IpcChannel.getDocs]: DocsViewEncoded;
   readonly [IpcChannel.refreshDocs]: DocsViewEncoded;
   readonly [IpcChannel.createDoc]: DocsAnswer<DocEncoded>;
+  readonly [IpcChannel.createSpaceDoc]: DocsAnswer<DocEncoded>;
   readonly [IpcChannel.renameDoc]: DocsAnswer<DocEncoded>;
   readonly [IpcChannel.moveDoc]: DocsAnswer<DocEncoded>;
   readonly [IpcChannel.deleteDoc]: DocsAnswer<null>;
@@ -242,6 +247,10 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
     [IpcChannel.createDoc]: (input) =>
       onValid(decodeCreate(input), "a doc to create", ({ accountId, workspaceId, request }) =>
         docs.createDoc(accountId, workspaceId, request).pipe(Effect.map(encoded(encodeDoc))),
+      ),
+    [IpcChannel.createSpaceDoc]: (input) =>
+      onValid(decodeSpaceCall(input), "a doc to create", ({ accountId, workspaceId, spaceId }) =>
+        docs.createSpaceDoc(accountId, workspaceId, spaceId).pipe(Effect.map(encoded(encodeDoc))),
       ),
     [IpcChannel.renameDoc]: (input) =>
       onValid(decodeTitled(input), "a doc to rename", ({ accountId, workspaceId, docId, title }) =>

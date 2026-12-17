@@ -1587,8 +1587,9 @@ describe("a full disk", () => {
     assert.strictEqual(classifyCacheFailure(firstOpen), "passing");
 
     // A transaction that fills the file: SQLite rolls it back itself. (The
-    // tables and indexes take a page each: the doc tables take twelve.)
-    const database = openCacheDatabase(filePath, { maxPageCount: 42 });
+    // tables and indexes take a page each: the doc tables take twelve, the
+    // Space tables ten.)
+    const database = openCacheDatabase(filePath, { maxPageCount: 52 });
     database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
     database.replaceChannels(engine, [channel(generalId, "general")], []);
     let full: unknown;

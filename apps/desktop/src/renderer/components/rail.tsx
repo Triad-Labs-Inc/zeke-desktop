@@ -58,6 +58,7 @@ export function Rail({
   inboxUnread,
   onJoinWithCode,
   onWorkspaceChosen,
+  onDocsAgain,
 }: {
   accounts: AccountsController;
   /** For the unsent messages, which signing out deletes, and "Messages not sent". */
@@ -79,6 +80,8 @@ export function Rail({
   onJoinWithCode: () => void;
   /** Ends the fresh-sign-in launcher when a workspace is picked or created from the rail. */
   onWorkspaceChosen?: () => void;
+  /** Docs chosen while Docs is on screen: back to its own page, out of a doc or the Spaces. */
+  onDocsAgain: () => void;
 }) {
   const [creating, setCreating] = useState(false);
   const studioEnabled = useStudioStore((s) => s.enabled);
@@ -133,7 +136,12 @@ export function Rail({
                 icon={FolderIcon}
                 label="Docs"
                 active={pages.place === "docs"}
-                onClick={() => pages.go("docs")}
+                onClick={() => {
+                  if (pages.page === "docs" && settings.section === undefined) {
+                    onDocsAgain();
+                  }
+                  pages.go("docs");
+                }}
               />
               {studioEnabled ? (
                 <RailPlace

@@ -7,6 +7,8 @@ import {
   searchTextParts,
 } from "@zeke/shared/searchQuery";
 import { isConversation, otherOfOneToOne, placeName } from "./conversations.ts";
+import type { DocKind } from "@zeke/shared";
+import { docTitleOf } from "./docsSidebar.ts";
 import type { ChannelEntry } from "./useChannels.ts";
 
 /**
@@ -43,6 +45,21 @@ export interface SwitcherSource {
   readonly currentChannelId: string | null;
   /** The count a row's pill shows (0 for none): `badgeCountOf` from `sidebarSections.ts`. */
   readonly badgeOf: (channel: ChannelEntry) => number;
+  /** The workspace's docs as the docs list has them, a Space's among them. */
+  readonly docs: ReadonlyArray<SwitcherDoc>;
+  /** Newest first (`QuickSwitcherRecents.docIds`). */
+  readonly recentDocIds: ReadonlyArray<string>;
+  /** The doc open in Docs, left out of Recent docs. */
+  readonly currentDocId: string | null;
+}
+
+/** A doc the switcher can open: its kind gives its mark, its Space names where it lives. */
+export interface SwitcherDoc {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: DocKind;
+  /** The name of the Space it is in, or `null` outside one. */
+  readonly spaceName: string | null;
 }
 
 /** A channel or conversation to open. `name` is what the row shows and matches. */
@@ -69,10 +86,28 @@ export interface SwitcherRecentSearchItem {
   readonly query: string;
 }
 
-export type SwitcherItem = SwitcherChannelItem | SwitcherPersonItem | SwitcherRecentSearchItem;
+/** A doc to open in Docs. `name` is its title as people read it. */
+export interface SwitcherDocItem {
+  readonly kind: "doc";
+  readonly key: string;
+  readonly docId: string;
+  readonly name: string;
+  readonly docKind: DocKind;
+  readonly spaceName: string | null;
+}
+
+export type SwitcherItem =
+  SwitcherChannelItem | SwitcherPersonItem | SwitcherRecentSearchItem | SwitcherDocItem;
 
 export type SwitcherSectionId =
-  "recent" | "workspace" | "recent-searches" | "channels" | "dms" | "people";
+  | "recent"
+  | "workspace"
+  | "recent-docs"
+  | "recent-searches"
+  | "channels"
+  | "dms"
+  | "people"
+  | "docs";
 
 export interface SwitcherSection {
   readonly id: SwitcherSectionId;
@@ -165,7 +200,19 @@ const channelItem = (
   badge: source.badgeOf(channel),
 });
 
-/** The sections while the box is empty: Recent (or the workspace's list), then Recent searches. */
+const docItem = (doc: SwitcherDoc): SwitcherDocItem => ({
+  kind: "doc",
+  key: `doc:${doc.id}`,
+  docId: doc.id,
+  name: docTitleOf(doc.title),
+  docKind: doc.kind,
+  spaceName: doc.spaceName,
+});
+
+/**
+ * The sections while the box is empty: Recent (or the workspace's list),
+ * Recent docs, then Recent searches.
+ */
 function emptySections(source: SwitcherSource): Array<SwitcherSection> {
   const byId = new Map(source.channels.map((channel) => [channel.id, channel]));
   const recent = source.recentChannelIds
@@ -188,6 +235,17 @@ function emptySections(source: SwitcherSource): Array<SwitcherSection> {
               .map((channel) => channelItem(source, channel)),
           },
         ];
+  const docsById = new Map(source.docs.map((doc) => [doc.id, doc]));
+  const recentDocs = source.recentDocIds
+    .filter((id) => id !== source.currentDocId)
+    .flatMap((id) => {
+      const doc = docsById.get(id);
+      return doc === undefined ? [] : [docItem(doc)];
+    })
+    .slice(0, recentRowsLimit);
+  if (recentDocs.length > 0) {
+    sections.push({ id: "recent-docs", title: "Recent docs", items: recentDocs });
+  }
   if (source.recentSearches.length > 0) {
     sections.push({
       id: "recent-searches",
@@ -278,10 +336,30 @@ function matchSections(source: SwitcherSource, needle: SwitcherNeedle): Array<Sw
       .toSorted(byRank)
       .slice(0, matchRowsLimit)
       .map((row) => row.item);
+  const docRecency = new Map(source.recentDocIds.map((id, index) => [id, index]));
+  const docRows: Array<Ranked<SwitcherDocItem>> =
+    needle.scope !== "all"
+      ? []
+      : source.docs.flatMap((doc) => {
+          const item = docItem(doc);
+          const rank = matchRank(item.name, needle.text);
+          return rank === 0
+            ? []
+            : [
+                {
+                  item,
+                  rank,
+                  recency: docRecency.get(doc.id) ?? Number.POSITIVE_INFINITY,
+                  badge: 0,
+                  name: item.name,
+                },
+              ];
+        });
   const sections: Array<SwitcherSection> = [
     { id: "channels", title: "Channels", items: top(channelRows) },
     { id: "dms", title: "Direct messages", items: top(conversationRows) },
     { id: "people", title: "People", items: top(peopleRows) },
+    { id: "docs", title: "Docs", items: top(docRows) },
   ];
   return sections.filter((section) => section.items.length > 0);
 }

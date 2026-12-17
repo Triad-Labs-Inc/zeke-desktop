@@ -7,6 +7,7 @@ import { makeInboxApi, type InboxApi } from "./serverApi/inboxApi.ts";
 import { makeMessagesApi, type MessagesApi } from "./serverApi/messagesApi.ts";
 import { makeSearchApi, type SearchApi } from "./serverApi/searchApi.ts";
 import { makeSlackApi, type SlackApi } from "./serverApi/slackApi.ts";
+import { makeSpacesApi, type SpacesApi } from "./serverApi/spacesApi.ts";
 import { makeThreadsApi, type ThreadsApi } from "./serverApi/threadsApi.ts";
 import { makeServerApiTransport } from "./serverApi/transport.ts";
 import type { ServerApiOptions } from "./serverApi/types.ts";
@@ -16,7 +17,7 @@ export * from "./serverApi/types.ts";
 
 /**
  * The server calls the main process makes for accounts, their workspaces,
- * the members, invite links, channels, messages, Inbox, search and docs of a
+ * the members, invite links, channels, messages, Inbox, search, docs and Spaces of a
  * workspace, the live connections' checks, and joining with an invite.
  * Each carries at most one account's session token, as
  * `Authorization: Bearer`, and no cookies, so several accounts never share
@@ -38,7 +39,8 @@ export class ServerApi extends Context.Service<
     FilesApi &
     SearchApi &
     DocsApi &
-    DocMediaApi
+    DocMediaApi &
+    SpacesApi
 >()("@zeke/desktop/ServerApi") {
   /**
    * Calls the server at `serverAddress`. `scheme` is the app's link scheme:
@@ -62,5 +64,6 @@ const makeServerApi = (options: ServerApiOptions): ServerApi["Service"] => {
     ...makeSearchApi(transport),
     ...makeDocsApi(transport),
     ...makeDocMediaApi(transport),
+    ...makeSpacesApi(transport),
   });
 };
