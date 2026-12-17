@@ -1,4 +1,5 @@
 import type {
+  McpServerProvenance,
   PermissionResult,
   SandboxSettings,
   SpawnedProcess,
@@ -18,6 +19,7 @@ import {
   clampStudioTitle,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
+import { isStudioDocumentMcpToolName, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
   claudeFileCreateOrWriteTools,
   claudeFileEditTools,
@@ -587,9 +589,23 @@ export const evaluateClaudeToolPermission = async (
   toolName: string,
   toolInput: Record<string, unknown>,
   signal: AbortSignal,
+  mcpServer?: McpServerProvenance,
 ): Promise<PermissionResult> => {
   if (signal.aborted || input.abortSignal.aborted) {
     return { behavior: "deny", message: "Task was stopped.", interrupt: true };
+  }
+
+  // Studio's in-process MCP document tools (`strictMcpConfig: true`, `settingSources: []`)
+  // execute strictly in Main's scoped, versioned `studioDocumentOps` service.
+  // Key trust on `mcpServer.source === "sdk"` when provenance is provided so a
+  // managed/dynamic server with the same name can never spoof auto-approval.
+  const isVerifiedStudioDocMcp =
+    input.documentOps !== undefined &&
+    isStudioDocumentMcpToolName(toolName) &&
+    (mcpServer === undefined ||
+      (mcpServer.source === "sdk" && mcpServer.name === studioDocumentMcpServerName));
+  if (isVerifiedStudioDocMcp) {
+    return { behavior: "allow", updatedInput: toolInput };
   }
 
   const mode = input.target.options.permissionMode;

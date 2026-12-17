@@ -28,10 +28,14 @@ import {
   isRecord,
   maxStudioActivityInlineChars,
   normalizePlanStepStatus,
+  raceWithAbort,
   type SpawnedStdioTransport,
   spawnTrackedStdioChild,
 } from "./adapterUtils.ts";
+import { extractThreadId } from "./codexRouting.ts";
 import { canonicalizeConfigDir } from "./credentialLock.ts";
+import { buildCodexDynamicDocumentTools } from "./documentOpsTools.ts";
+import { isJsonRpcTransportFailure, type JsonRpcTransport } from "./jsonRpcTransport.ts";
 import { maxEffortWireAliases } from "./modelDiscovery.ts";
 
 /**
@@ -748,3 +752,97 @@ export const codexServerKeyOf = (
   accountFingerprint: string | null = null,
 ): string =>
   `${canonicalizeFsPath(binaryPath)}::${canonicalizeConfigDir(codexHome)}::${credentialGeneration}::${accountFingerprint ?? ""}`;
+
+export const buildCodexThreadParams = (
+  input: AdapterRunInput,
+  policy: CodexPermissionPolicy,
+  extras?: Readonly<Record<string, unknown>>,
+): Record<string, unknown> => ({
+  model: input.target.model,
+  cwd: input.workDir,
+  approvalPolicy: policy.approvalPolicy,
+  approvalsReviewer: policy.approvalsReviewer,
+  sandbox: policy.sandbox,
+  ...extras,
+});
+
+export const buildCodexMcpServerConfig = (
+  serverName: string,
+  url: string,
+  token: string,
+): Readonly<Record<string, unknown>> => ({
+  mcp_servers: {
+    [serverName]: {
+      url,
+      http_headers: { Authorization: `Bearer ${token}` },
+    },
+  },
+});
+
+export const openOrResumeCodexThread = async (params: {
+  readonly transport: JsonRpcTransport;
+  readonly input: AdapterRunInput;
+  readonly policy: CodexPermissionPolicy;
+  readonly abortSignal: AbortSignal;
+  readonly rpcTimeoutMillis: number;
+  readonly resumeConfig?: Readonly<Record<string, unknown>>;
+}): Promise<{ readonly threadId: string; readonly fellBackToFreshSession: boolean } | null> => {
+  const { transport, input, policy, abortSignal, rpcTimeoutMillis, resumeConfig } = params;
+  let threadId: string | undefined;
+  let fellBackToFreshSession = false;
+
+  if (input.nativeSessionRef !== null) {
+    try {
+      const racedResume = await raceWithAbort(
+        transport.request(
+          "thread/resume",
+          buildCodexThreadParams(input, policy, {
+            threadId: input.nativeSessionRef,
+            ...(resumeConfig !== undefined ? { config: resumeConfig } : {}),
+          }),
+          rpcTimeoutMillis,
+        ),
+        abortSignal,
+      );
+      if (racedResume.aborted) {
+        return null;
+      }
+      threadId = extractThreadId(racedResume.value) ?? input.nativeSessionRef;
+    } catch (resumeError) {
+      if (
+        isJsonRpcTransportFailure(transport, resumeError) ||
+        isCodexNonRetryableResumeError(resumeError)
+      ) {
+        throw resumeError;
+      }
+      threadId = undefined;
+      fellBackToFreshSession = true;
+    }
+  }
+
+  if (threadId === undefined) {
+    const dynamicTools =
+      input.documentOps !== undefined ? buildCodexDynamicDocumentTools(input) : undefined;
+    const racedStart = await raceWithAbort(
+      transport.request(
+        "thread/start",
+        buildCodexThreadParams(
+          input,
+          policy,
+          dynamicTools !== undefined ? { dynamicTools } : undefined,
+        ),
+        rpcTimeoutMillis,
+      ),
+      abortSignal,
+    );
+    if (racedStart.aborted) {
+      return null;
+    }
+    threadId = extractThreadId(racedStart.value);
+  }
+
+  if (threadId === undefined) {
+    throw new Error("codex_thread_id_missing");
+  }
+  return { threadId, fellBackToFreshSession };
+};

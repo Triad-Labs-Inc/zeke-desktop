@@ -1,6 +1,12 @@
 import {
   sameStudioScope,
   type StudioAttachmentRef,
+  type StudioDocumentCreateResult,
+  type StudioDocumentExportResult,
+  type StudioDocumentOpResponse,
+  type StudioDocumentOpResult,
+  type StudioDocumentPatchResult,
+  type StudioDocumentReadResult,
   type StudioLibraryFile,
   type StudioLibraryFileVersion,
   type StudioLibrarySearchMatch,
@@ -9,13 +15,18 @@ import {
 import { Effect, type Scope } from "effect";
 import type {
   StudioAnswer,
+  StudioCreateDocumentIpcRequest,
+  StudioDocumentIpcAnswer,
+  StudioExportDocumentIpcRequest,
   StudioImportAttachmentsRequest,
   StudioLibraryFilePreviewPayload,
   StudioListLibraryFilesRequest,
   StudioListLibraryFileVersionsRequest,
   StudioOpenLibraryFileRequest,
   StudioOpenLibraryFileResult,
+  StudioPatchDocumentIpcRequest,
   StudioPickAttachmentsRequest,
+  StudioReadDocumentIpcRequest,
   StudioReadLibraryFilePreviewRequest,
   StudioRestoreLibraryFileVersionRequest,
   StudioRestoreLibraryFileVersionResult,
@@ -29,6 +40,7 @@ import type {
 } from "../../studioIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import { makeStudioDocumentOps, type StudioDocumentHandlerRegistry } from "./studioDocumentOps.ts";
 import { makeStudioExternalWatchController } from "./studioExternalWatch.ts";
 import {
   importAttachmentsToLibrary,
@@ -44,7 +56,12 @@ import {
   resolveContainedLibraryFile,
   stageReadOnlyHistoricalPreviewCopy,
 } from "./studioPreviewReader.ts";
-import { runStoreAnswer, studioDisabledAnswer, type StudioProjection } from "./studioProjection.ts";
+import {
+  runStoreAnswer,
+  scopeKeyOf,
+  studioDisabledAnswer,
+  type StudioProjection,
+} from "./studioProjection.ts";
 import { listLibraryFileVersions, restoreLibraryFileVersion } from "./studioVersionHistory.ts";
 
 /**
@@ -87,6 +104,19 @@ export interface StudioFileOperationsService {
   readonly saveLibraryFileCopy: (
     request: StudioSaveLibraryFileCopyRequest,
   ) => Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
+  readonly createDocument: (
+    request: StudioCreateDocumentIpcRequest,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentCreateResult>>;
+  readonly readDocument: (
+    request: StudioReadDocumentIpcRequest,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentReadResult>>;
+  readonly patchDocument: (
+    request: StudioPatchDocumentIpcRequest,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  readonly exportDocument: (
+    request: StudioExportDocumentIpcRequest,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
+  readonly documentRegistry: StudioDocumentHandlerRegistry;
   readonly whenIndexIdle: () => Promise<void>;
 }
 
@@ -148,6 +178,26 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
       indexer.enqueue(scope, file, version);
     },
   });
+
+  const docOps = makeStudioDocumentOps({
+    store,
+    directories,
+    projection,
+    fileLock,
+    isScopeActive: (scope) => enabled && isScopeOpen(scopeKeyOf(scope)),
+    onStoreError: recordScopeError,
+    onVersionCommitted: (scope, file, version) => {
+      indexer.enqueue(scope, file, version);
+    },
+  });
+
+  const runScopedDocumentOp = <T>(
+    expectedScope: StudioScope | undefined,
+    work: (scope: StudioScope) => Effect.Effect<StudioDocumentOpResult<T>>,
+  ): Effect.Effect<StudioDocumentIpcAnswer<T>> =>
+    withActiveScope(expectedScope, (scope) =>
+      work(scope).pipe(Effect.map((result) => ({ ok: true as const, data: result }))),
+    ).pipe(Effect.map((outer): StudioDocumentIpcAnswer<T> => (outer.ok ? outer.data : outer)));
 
   const publicApi: StudioFileOperationsService = {
     pickAttachments: (
@@ -550,12 +600,60 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
         );
       }),
 
+    createDocument: (request: StudioCreateDocumentIpcRequest) =>
+      runScopedDocumentOp(request.expectedScope, (scope) =>
+        docOps.createDocument({ scope }, request),
+      ),
+
+    readDocument: (request: StudioReadDocumentIpcRequest) =>
+      runScopedDocumentOp(request.expectedScope, (scope) =>
+        docOps.readDocument({ scope }, request),
+      ),
+
+    patchDocument: (request: StudioPatchDocumentIpcRequest) =>
+      runScopedDocumentOp(request.expectedScope, (scope) =>
+        docOps.patchDocument({ scope }, request),
+      ),
+
+    exportDocument: (request: StudioExportDocumentIpcRequest) =>
+      runScopedDocumentOp(request.expectedScope, (scope) =>
+        docOps.exportDocument({ scope }, request),
+      ),
+
+    documentRegistry: docOps.registry,
+
     whenIndexIdle: () => indexer.whenIdle(),
   };
 
   return {
     ...publicApi,
     publicApi,
+    docOps,
+    executeDocumentOpForRun: (args: {
+      readonly scope: StudioScope;
+      readonly chatId: string;
+      readonly runId: string;
+      readonly request: unknown;
+      readonly isActive?: () => boolean;
+    }): Effect.Effect<StudioDocumentOpResponse> =>
+      Effect.suspend((): Effect.Effect<StudioDocumentOpResponse> => {
+        if (!enabled || !isScopeOpen(scopeKeyOf(args.scope))) {
+          return Effect.succeed({
+            ok: false as const,
+            error: "not_found" as const,
+            message: "Studio workspace scope is not currently open.",
+          });
+        }
+        return docOps.execute(
+          {
+            scope: args.scope,
+            chatId: args.chatId,
+            runId: args.runId,
+            ...(args.isActive !== undefined ? { isActive: args.isActive } : {}),
+          },
+          args.request,
+        );
+      }),
     externalWatcher,
     indexer,
     enqueueIndex: (

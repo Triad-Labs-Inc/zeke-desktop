@@ -1,0 +1,326 @@
+import { Schema } from "effect";
+import {
+  StudioFileId,
+  StudioLibraryFile,
+  StudioLibraryFileVersion,
+  StudioNonEmptyId,
+  StudioNonNegativeInt,
+  StudioVersionId,
+} from "./DesktopStudio.ts";
+import {
+  studioChartKinds,
+  studioChartLegendPositions,
+  studioChartMaxCategories,
+  studioChartMaxIdLength,
+  studioChartMaxLabelLength,
+  studioChartMaxSeries,
+  studioChartMaxTitleLength,
+  studioChartMaxUnitLength,
+  studioChartValueFormats,
+  validateStudioChartSpec,
+} from "./studioCharts.ts";
+import {
+  isSafeDocumentId,
+  studioDocumentElementKinds,
+  studioDocumentExportFormats,
+  studioDocumentFailureCodes,
+  studioDocumentKinds,
+  studioDocumentSchemaVersion,
+  studioMaxDocumentTitleLength,
+} from "./studioDocumentContracts.ts";
+
+/**
+ * Effect 4 `Schema` wire contracts for Agentic Studio's shared document
+ * operations (`create`, `read`, `patch`, `export`) and canonical chart specs.
+ *
+ * Pure Effect-free types, limits, and JSON-Schema tool definitions live in
+ * `studioDocumentContracts.ts` and `studioCharts.ts` so Electron's renderer
+ * can import them without bundling Effect.
+ */
+
+const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+
+export const StudioDocumentId = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(128),
+  Schema.makeFilter((value) => isSafeDocumentId(value), { title: "StudioDocumentId" }),
+);
+export type StudioDocumentId = typeof StudioDocumentId.Type;
+
+export const StudioDocumentKindSchema = Schema.Literals(studioDocumentKinds);
+export type StudioDocumentKind = typeof StudioDocumentKindSchema.Type;
+
+export const StudioDocumentElementKindSchema = Schema.Literals(studioDocumentElementKinds);
+export type StudioDocumentElementKind = typeof StudioDocumentElementKindSchema.Type;
+
+export const StudioDocumentExportFormatSchema = Schema.Literals(studioDocumentExportFormats);
+export type StudioDocumentExportFormat = typeof StudioDocumentExportFormatSchema.Type;
+
+export const StudioDocumentFailureCodeSchema = Schema.Literals(studioDocumentFailureCodes);
+export type StudioDocumentFailureCode = typeof StudioDocumentFailureCodeSchema.Type;
+
+export const StudioChartValueAxisSchema = Schema.Struct({
+  min: Schema.optionalKey(Schema.Finite),
+  max: Schema.optionalKey(Schema.Finite),
+  step: Schema.optionalKey(Schema.Finite),
+  unit: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(studioChartMaxUnitLength))),
+  format: Schema.optionalKey(Schema.Literals(studioChartValueFormats)),
+});
+
+export const StudioChartSeriesSchema = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(studioChartMaxIdLength)),
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(studioChartMaxLabelLength)),
+  values: Schema.Array(Schema.NullOr(Schema.Finite)).check(
+    Schema.isMaxLength(studioChartMaxCategories),
+  ),
+  color: Schema.optionalKey(Schema.String.check(Schema.isMinLength(7), Schema.isMaxLength(7))),
+});
+
+export const StudioChartSpecSchema = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(studioChartMaxIdLength)),
+  kind: Schema.Literals(studioChartKinds),
+  title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(studioChartMaxTitleLength))),
+  subtitle: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(studioChartMaxTitleLength))),
+  categories: Schema.Array(
+    Schema.String.check(Schema.isMaxLength(studioChartMaxLabelLength)),
+  ).check(Schema.isMaxLength(studioChartMaxCategories)),
+  series: Schema.Array(StudioChartSeriesSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(studioChartMaxSeries),
+  ),
+  xValues: Schema.optionalKey(
+    Schema.Array(Schema.Finite).check(Schema.isMaxLength(studioChartMaxCategories)),
+  ),
+  valueAxis: Schema.optionalKey(StudioChartValueAxisSchema),
+  legendPosition: Schema.optionalKey(Schema.Literals(studioChartLegendPositions)),
+  showDataLabels: Schema.optionalKey(Schema.Boolean),
+  showGridlines: Schema.optionalKey(Schema.Boolean),
+  stacked: Schema.optionalKey(Schema.Boolean),
+  palette: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMinLength(7), Schema.isMaxLength(7))).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(studioChartMaxSeries),
+    ),
+  ),
+}).pipe(
+  Schema.check(
+    Schema.makeFilter((spec) => validateStudioChartSpec(spec).ok, {
+      title: "ValidStudioChartSpec",
+    }),
+  ),
+);
+
+/**
+ * Wire asset reference. `libraryFileId` is kept length-bounded on the wire so
+ * `studioDocumentOps` can explicitly classify host paths, URLs, traversal, and
+ * cross-scope IDs as `unauthorized_asset` rather than silently dropping frames.
+ */
+export const StudioDocumentAssetRefSchema = Schema.Struct({
+  assetId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  libraryFileId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)),
+  mimeType: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))),
+  alt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type StudioDocumentAssetRefWire = typeof StudioDocumentAssetRefSchema.Type;
+
+export const StudioDocumentElementSchema = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  kind: StudioDocumentElementKindSchema,
+  assetId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
+  chartId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
+  chart: Schema.optionalKey(StudioChartSpecSchema),
+  content: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200_000))),
+  props: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type StudioDocumentElementWire = typeof StudioDocumentElementSchema.Type;
+
+export const StudioDocumentEnvelopeSchema = Schema.Struct({
+  schemaVersion: Schema.Literal(studioDocumentSchemaVersion),
+  kind: StudioDocumentKindSchema,
+  docId: StudioDocumentId,
+  title: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(studioMaxDocumentTitleLength),
+  ),
+  elements: Schema.Array(StudioDocumentElementSchema),
+  assets: Schema.Array(StudioDocumentAssetRefSchema),
+  charts: Schema.Array(StudioChartSpecSchema),
+  metadata: Schema.Record(Schema.String, Schema.Unknown),
+  body: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type StudioDocumentEnvelopeWire = typeof StudioDocumentEnvelopeSchema.Type;
+
+export const StudioDocumentPatchOpSchema = Schema.Union([
+  Schema.Struct({
+    op: Schema.Literal("set_title"),
+    title: Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(studioMaxDocumentTitleLength),
+    ),
+  }),
+  Schema.Struct({
+    op: Schema.Literal("upsert_element"),
+    element: StudioDocumentElementSchema,
+    index: Schema.optionalKey(StudioNonNegativeInt),
+  }),
+  Schema.Struct({
+    op: Schema.Literal("remove_element"),
+    elementId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  }),
+  Schema.Struct({
+    op: Schema.Literal("reorder_elements"),
+    elementIds: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
+  }),
+  Schema.Struct({
+    op: Schema.Literal("upsert_chart"),
+    chart: StudioChartSpecSchema,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("remove_chart"),
+    chartId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  }),
+  Schema.Struct({
+    op: Schema.Literal("upsert_asset"),
+    asset: StudioDocumentAssetRefSchema,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("remove_asset"),
+    assetId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  }),
+  Schema.Struct({
+    op: Schema.Literal("replace_body"),
+    body: Schema.Record(Schema.String, Schema.Unknown),
+  }),
+]);
+export type StudioDocumentPatchOpWire = typeof StudioDocumentPatchOpSchema.Type;
+
+export const StudioDocumentVersionMetaSchema = Schema.Struct({
+  versionId: StudioVersionId,
+  versionNumber: PositiveInt,
+});
+export type StudioDocumentVersionMetaWire = typeof StudioDocumentVersionMetaSchema.Type;
+
+export const StudioDocumentCreateRequestSchema = Schema.Struct({
+  kind: StudioDocumentKindSchema,
+  title: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(studioMaxDocumentTitleLength),
+  ),
+  relativePath: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),
+  ),
+  initialDocument: Schema.optionalKey(StudioDocumentEnvelopeSchema),
+  initialBody: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  chatId: Schema.optionalKey(StudioNonEmptyId),
+});
+
+export const StudioDocumentReadRequestSchema = Schema.Struct({
+  fileId: StudioFileId,
+  versionNumber: Schema.optionalKey(PositiveInt),
+});
+
+export const StudioDocumentPatchRequestSchema = Schema.Struct({
+  fileId: StudioFileId,
+  expectedBaseVersionId: Schema.optionalKey(StudioVersionId),
+  expectedBaseVersionNumber: Schema.optionalKey(PositiveInt),
+  ops: Schema.Array(StudioDocumentPatchOpSchema),
+});
+
+export const StudioDocumentExportRequestSchema = Schema.Struct({
+  fileId: StudioFileId,
+  format: StudioDocumentExportFormatSchema,
+  versionNumber: Schema.optionalKey(PositiveInt),
+  chartId: Schema.optionalKey(StudioDocumentId),
+});
+
+export const StudioDocumentOpRequestSchema = Schema.Union([
+  Schema.Struct({
+    operation: Schema.Literal("create"),
+    ...StudioDocumentCreateRequestSchema.fields,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("read"),
+    ...StudioDocumentReadRequestSchema.fields,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("patch"),
+    ...StudioDocumentPatchRequestSchema.fields,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("export"),
+    ...StudioDocumentExportRequestSchema.fields,
+  }),
+]);
+export type StudioDocumentOpRequestWire = typeof StudioDocumentOpRequestSchema.Type;
+
+export const StudioDocumentCreateResultSchema = Schema.Struct({
+  file: StudioLibraryFile,
+  version: StudioLibraryFileVersion,
+  document: StudioDocumentEnvelopeSchema,
+});
+export type StudioDocumentCreateResult = typeof StudioDocumentCreateResultSchema.Type;
+
+export const StudioDocumentReadResultSchema = Schema.Struct({
+  file: StudioLibraryFile,
+  version: StudioLibraryFileVersion,
+  document: StudioDocumentEnvelopeSchema,
+});
+export type StudioDocumentReadResult = typeof StudioDocumentReadResultSchema.Type;
+
+export const StudioDocumentPatchResultSchema = Schema.Struct({
+  file: StudioLibraryFile,
+  version: StudioLibraryFileVersion,
+  document: StudioDocumentEnvelopeSchema,
+  previousVersionNumber: PositiveInt,
+});
+export type StudioDocumentPatchResult = typeof StudioDocumentPatchResultSchema.Type;
+
+export const StudioDocumentExportResultSchema = Schema.Struct({
+  fileId: StudioFileId,
+  versionId: StudioVersionId,
+  versionNumber: PositiveInt,
+  format: StudioDocumentExportFormatSchema,
+  mimeType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  fileName: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  encoding: Schema.optionalKey(Schema.Literals(["utf8", "base64"])),
+  contentUtf8: Schema.optionalKey(Schema.String),
+  contentBase64: Schema.optionalKey(Schema.String),
+  byteLength: StudioNonNegativeInt,
+});
+export type StudioDocumentExportResultWire = typeof StudioDocumentExportResultSchema.Type;
+
+export const StudioDocumentOpFailureSchema = Schema.Struct({
+  ok: Schema.Literal(false),
+  error: StudioDocumentFailureCodeSchema,
+  message: Schema.String,
+  latestVersion: Schema.optionalKey(StudioDocumentVersionMetaSchema),
+});
+export type StudioDocumentOpFailureWire = typeof StudioDocumentOpFailureSchema.Type;
+
+export const StudioDocumentOpResponseSchema = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    operation: Schema.Literal("create"),
+    data: StudioDocumentCreateResultSchema,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    operation: Schema.Literal("read"),
+    data: StudioDocumentReadResultSchema,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    operation: Schema.Literal("patch"),
+    data: StudioDocumentPatchResultSchema,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    operation: Schema.Literal("export"),
+    data: StudioDocumentExportResultSchema,
+  }),
+  StudioDocumentOpFailureSchema,
+]);
+export type StudioDocumentOpResponse = typeof StudioDocumentOpResponseSchema.Type;
+
+export type StudioDocumentOpResult<T> =
+  { readonly ok: true; readonly data: T } | StudioDocumentOpFailureWire;

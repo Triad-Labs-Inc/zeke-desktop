@@ -410,6 +410,50 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         data: { saved: true, fileName: "copy.txt" },
       });
     },
+    createStudioDocument: (request) => {
+      record("createStudioDocument", request);
+      if (options.studioHandlers?.createStudioDocument !== undefined) {
+        return options.studioHandlers.createStudioDocument(request);
+      }
+      return Promise.resolve({
+        ok: false,
+        error: "not_found",
+        message: "Document creation not mocked.",
+      });
+    },
+    readStudioDocument: (request) => {
+      record("readStudioDocument", request);
+      if (options.studioHandlers?.readStudioDocument !== undefined) {
+        return options.studioHandlers.readStudioDocument(request);
+      }
+      return Promise.resolve({
+        ok: false,
+        error: "not_found",
+        message: "Document read not mocked.",
+      });
+    },
+    patchStudioDocument: (request) => {
+      record("patchStudioDocument", request);
+      if (options.studioHandlers?.patchStudioDocument !== undefined) {
+        return options.studioHandlers.patchStudioDocument(request);
+      }
+      return Promise.resolve({
+        ok: false,
+        error: "not_found",
+        message: "Document patch not mocked.",
+      });
+    },
+    exportStudioDocument: (request) => {
+      record("exportStudioDocument", request);
+      if (options.studioHandlers?.exportStudioDocument !== undefined) {
+        return options.studioHandlers.exportStudioDocument(request);
+      }
+      return Promise.resolve({
+        ok: false,
+        error: "not_found",
+        message: "Document export not mocked.",
+      });
+    },
     onStudioChanged: (listener) => {
       changedListeners.add(listener);
       return () => {

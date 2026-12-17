@@ -1,7 +1,15 @@
-import { ApprovalRequestedEvent, MainToRunnerEnvelope } from "@zeke/shared";
+import {
+  ApprovalRequestedEvent,
+  MainToRunnerEnvelope,
+  type StudioDocumentOpResponse,
+  studioDocumentToolSchemas,
+  studioMaxDocumentBytes,
+} from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
+import { randomUUID } from "node:crypto";
 import type {
   AdapterApprovalOutcome,
+  AdapterDocumentOpsBridge,
   AdapterRunEmitter,
   HarnessAdapter,
   HarnessRegistryService,
@@ -87,6 +95,14 @@ interface ActiveRunEntry {
       readonly reject: (reason: Error) => void;
     }
   >;
+  readonly pendingDocumentOps: Map<
+    string,
+    {
+      readonly resolve: (response: StudioDocumentOpResponse) => void;
+      readonly reject: (reason: Error) => void;
+      readonly timer: ReturnType<typeof setTimeout>;
+    }
+  >;
   readonly emittedApprovalIds: Set<string>;
   readonly emitTerminalOnce: AdapterRunEmitter["emitTerminal"];
   readonly settledPromise: Promise<void>;
@@ -101,7 +117,23 @@ const rejectPendingApprovals = (entry: ActiveRunEntry, reason: string) => {
     pending.reject(new Error(reason));
   }
   entry.pendingApprovals.clear();
+  for (const pending of entry.pendingDocumentOps.values()) {
+    clearTimeout(pending.timer);
+    pending.reject(new Error(reason));
+  }
+  entry.pendingDocumentOps.clear();
 };
+
+const documentOpTimeoutMillis = 30_000;
+const studioMaxPendingDocumentOpsPerRun = 8;
+const studioMaxPendingDocumentOpsGlobal = 16;
+const studioMaxDocumentOpWireBytes = studioMaxDocumentBytes + 64 * 1024;
+
+const unexpectedDocOpResponse = (operation: string) => ({
+  ok: false as const,
+  error: "storage_error" as const,
+  message: `Unexpected document operation response "${operation}".`,
+});
 
 const startAdapterRun = (args: {
   readonly command: StartRunEnvelopePayload;
@@ -172,6 +204,7 @@ const startAdapterRun = (args: {
     runId: command.runId,
     abortController,
     pendingApprovals: new Map(),
+    pendingDocumentOps: new Map(),
     emittedApprovalIds: new Set(),
     emitTerminalOnce,
     settledPromise,
@@ -181,6 +214,111 @@ const startAdapterRun = (args: {
     terminalEmitted: false,
   };
   activeRuns.set(command.runId, runEntry);
+
+  const executeDocumentOp = (request: Record<string, unknown>): Promise<StudioDocumentOpResponse> =>
+    new Promise<StudioDocumentOpResponse>((resolve, reject) => {
+      if (runEntry.terminalEmitted || abortController.signal.aborted || isClosed()) {
+        reject(new Error("run_already_ended"));
+        return;
+      }
+      let totalPendingGlobal = 0;
+      for (const entry of activeRuns.values()) {
+        totalPendingGlobal += entry.pendingDocumentOps.size;
+      }
+      if (
+        runEntry.pendingDocumentOps.size >= studioMaxPendingDocumentOpsPerRun ||
+        totalPendingGlobal >= studioMaxPendingDocumentOpsGlobal
+      ) {
+        resolve({
+          ok: false,
+          error: "limit_exceeded",
+          message: "Too many concurrent document operations are already in flight.",
+        });
+        return;
+      }
+      let serializedBytes: number;
+      try {
+        serializedBytes = Buffer.byteLength(JSON.stringify(request), "utf8");
+      } catch {
+        resolve({
+          ok: false,
+          error: "invalid_payload",
+          message: "Document operation request could not be serialized as JSON.",
+        });
+        return;
+      }
+      if (serializedBytes > studioMaxDocumentOpWireBytes) {
+        resolve({
+          ok: false,
+          error: "limit_exceeded",
+          message: "Document operation request exceeds maximum wire size.",
+        });
+        return;
+      }
+      const requestId = randomUUID();
+      const timer = setTimeout(() => {
+        runEntry.pendingDocumentOps.delete(requestId);
+        resolve({
+          ok: false,
+          error: "storage_error",
+          message: "Timed out waiting for Main document operation response.",
+        });
+      }, documentOpTimeoutMillis);
+      coalescer.flush(command.runId);
+      runEntry.pendingDocumentOps.set(requestId, { resolve, reject, timer });
+      let accepted = false;
+      try {
+        accepted = queue.emit({
+          _tag: "document_op_request",
+          requestId,
+          runId: command.runId,
+          request,
+        });
+      } catch {
+        accepted = false;
+      }
+      if (!accepted) {
+        clearTimeout(timer);
+        runEntry.pendingDocumentOps.delete(requestId);
+        resolve({
+          ok: false,
+          error: "storage_error",
+          message: "Could not deliver document operation request to Main.",
+        });
+      }
+    });
+
+  const documentOps: AdapterDocumentOpsBridge = {
+    create: async (req) => {
+      const res = await executeDocumentOp({ ...req, operation: "create" });
+      if (!res.ok) return res;
+      return res.operation === "create"
+        ? { ok: true, data: res.data }
+        : unexpectedDocOpResponse(res.operation);
+    },
+    read: async (req) => {
+      const res = await executeDocumentOp({ ...req, operation: "read" });
+      if (!res.ok) return res;
+      return res.operation === "read"
+        ? { ok: true, data: res.data }
+        : unexpectedDocOpResponse(res.operation);
+    },
+    patch: async (req) => {
+      const res = await executeDocumentOp({ ...req, operation: "patch" });
+      if (!res.ok) return res;
+      return res.operation === "patch"
+        ? { ok: true, data: res.data }
+        : unexpectedDocOpResponse(res.operation);
+    },
+    export: async (req) => {
+      const res = await executeDocumentOp({ ...req, operation: "export" });
+      if (!res.ok) return res;
+      return res.operation === "export"
+        ? { ok: true, data: res.data }
+        : unexpectedDocOpResponse(res.operation);
+    },
+    execute: executeDocumentOp,
+  };
 
   const emitter: AdapterRunEmitter = {
     emitStarted: () => {
@@ -337,6 +475,8 @@ const startAdapterRun = (args: {
         resumeGeneration: command.resumeGeneration,
         processHost,
         emitter,
+        documentOps,
+        documentToolSchemas: studioDocumentToolSchemas,
         abortSignal: abortController.signal,
       }),
     )
@@ -648,6 +788,16 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
             decision: payload.decision,
             decisionNote: payload.decisionNote,
           });
+        }
+        return;
+      }
+      case "document_op_response": {
+        const entry = activeRuns.get(payload.runId);
+        const pending = entry?.pendingDocumentOps.get(payload.requestId);
+        if (pending !== undefined) {
+          clearTimeout(pending.timer);
+          entry?.pendingDocumentOps.delete(payload.requestId);
+          pending.resolve(payload.response);
         }
         return;
       }

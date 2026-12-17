@@ -791,3 +791,9 @@ export const isAntigravityNonRetryableResumeError = (error: unknown): boolean =>
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   return isAntigravityAuthError(message) || nonRetryableResumePattern.test(message);
 };
+
+export const agentDisallowsHttpMcp = (initResp: unknown): boolean =>
+  isRecord(initResp) &&
+  isRecord(initResp.agentCapabilities) &&
+  isRecord(initResp.agentCapabilities.mcpCapabilities) &&
+  initResp.agentCapabilities.mcpCapabilities.http === false;
