@@ -761,6 +761,11 @@ describe("inline text editing on a slide", () => {
     };
     fireEvent.copy(editor, { clipboardData });
     expect(clipboard.get("text/plain")).toBe("Bold red\nnext");
+    // Every paragraph of the copy is marked as ours, not only the first.
+    const copiedHtml = new DOMParser().parseFromString(clipboard.get("text/html")!, "text/html");
+    const tops = [...copiedHtml.body.children];
+    expect(tops.map((top) => top.tagName)).toEqual(["P", "P"]);
+    expect(tops.every((top) => top.hasAttribute("data-zeke-slide-text"))).toBe(true);
 
     await selectText([2, 3], [2, 3]);
     fireEvent.paste(editor, { clipboardData });

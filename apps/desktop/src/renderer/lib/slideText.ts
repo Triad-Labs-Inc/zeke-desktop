@@ -689,7 +689,8 @@ class SlideTextClipboardSerializer extends DOMSerializer {
     target?: HTMLElement | DocumentFragment,
   ): HTMLElement | DocumentFragment {
     const dom = super.serializeFragment(fragment, options, target);
-    // Without a target it is the copy's top level, its paragraphs.
+    // ProseMirror's clipboard passes no target only for a copy's top level;
+    // a node's content is serialized into the node, its target. So these are the paragraphs.
     if (target === undefined) {
       for (const child of dom.children) {
         child.setAttribute(slideTextCopyAttribute, "");
