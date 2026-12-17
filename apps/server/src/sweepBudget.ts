@@ -12,13 +12,14 @@
  * always keeps at least the difference.
  *
  * The doc images sweep (`DocMedia.sweep`) takes its few store calls from
- * the same budget, between the two. The other sweeps (custom emoji,
- * Slack, link previews) are bounded by
- * their own limits (their batches, time budgets and `revokesPerClaim`-like
- * caps) and are not counted here: they make few calls an hour beside these
- * two, and threading a budget through Slack's reads would touch every one
- * of them. The 100 calls of the limit this leaves are theirs and the
- * database connections'.
+ * the same budget, between the two, and the Spaces sweep's room notices
+ * (`tellSweepSpacesPromoted` in `spacesSweep.ts`) take what is left after both. The other
+ * sweeps (custom emoji, Slack, link previews) are bounded by their own
+ * limits (their batches, time budgets and `revokesPerClaim`-like caps) and
+ * are not counted here: they make few calls an hour beside these, and
+ * threading a budget through Slack's reads would touch every one of them.
+ * The 100 calls of the limit this leaves are theirs and the database
+ * connections'.
  *
  * Plain mutable state, made afresh for each run ({@link makeSweepBudget}).
  */

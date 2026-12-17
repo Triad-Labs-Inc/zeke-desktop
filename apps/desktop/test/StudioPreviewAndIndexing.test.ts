@@ -31,7 +31,7 @@ import { studioMaxTextPreviewBytes } from "../src/main/studio/studioPreviewReade
 import { scopeKeyOf } from "../src/main/studio/studioProjection.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import { StudioIpcChannel } from "../src/studioIpc.ts";
-import { makeTempDir } from "./studioRunnerTestHelpers.ts";
+import { makeTempDir, waitForEffect } from "./studioRunnerTestHelpers.ts";
 import {
   makeStudioHarness,
   scopeA,
@@ -961,15 +961,17 @@ describe("Studio M1 PR 12 · Sandboxed preview, off-thread FTS5 indexing & compl
           });
           assert.isTrue(runAns.ok);
 
-          // Wait for post-run file capture to commit the PDF, then await off-thread FTS5 indexing.
-          for (let attempt = 0; attempt < 40; attempt += 1) {
-            const filesAns = yield* studio.listLibraryFiles({ expectedScope: scopeA });
-            if (filesAns.ok && filesAns.data.some((f) => f.displayName === "agent-brief.pdf")) {
-              break;
-            }
-            yield* Effect.promise(() => new Promise((r) => setTimeout(r, 25)));
-          }
-          yield* Effect.promise(() => studio.whenIndexIdle());
+          // Capture commits the PDF and only then queues it for indexing, so
+          // neither the file list nor an idle indexer says the text is
+          // searchable yet. Wait for the search itself to find it.
+          const searchCaptured = studio.searchLibraryFiles({
+            query: "AgentCapturedQuantumToken",
+            filter: "pdf",
+            expectedScope: scopeA,
+          });
+          yield* waitForEffect(() =>
+            searchCaptured.pipe(Effect.map((answer) => answer.ok && answer.data.length > 0)),
+          );
 
           const hits = yield* studio.searchLibraryFiles({
             query: "AgentCapturedQuantumToken",

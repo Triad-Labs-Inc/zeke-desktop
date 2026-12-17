@@ -614,8 +614,18 @@ describe("Spaces lifecycle, editors, and creator delete rule", () => {
           assert.instanceOf(yield* team.docOf(docOwner, doc.id).pipe(Effect.flip), NoDocAccess);
 
           // 2. Last editor leaves workspace: removal is not blocked, space_members row cascades
-          //    away, viewer keeps read access, non-member workspace owner still gets NoSpaceAccess.
-          yield* removeWorkspaceMember(yield* team.memberOf(team.owner), creator);
+          //    away, the remaining viewer becomes its editor, non-member workspace owner still
+          //    gets NoSpaceAccess.
+          const removed = yield* removeWorkspaceMember(yield* team.memberOf(team.owner), creator);
+          assert.deepStrictEqual(
+            removed.spaces.map((settled) => ({
+              kind: settled.kind,
+              spaceId: settled.spaceId,
+              docIds: settled.docIds,
+              affectedUserIds: settled.affectedUserIds,
+            })),
+            [{ kind: "promoted", spaceId: space.id, docIds: [doc.id], affectedUserIds: [viewer] }],
+          );
           assert.instanceOf(
             yield* findSpaceAccessForUser({
               workspaceId: team.workspaceId,
@@ -627,16 +637,16 @@ describe("Spaces lifecycle, editors, and creator delete rule", () => {
           const viewerDetails = yield* getSpace(yield* team.spaceOf(viewer, space.id));
           assert.deepStrictEqual(
             viewerDetails.members.map((m) => ({ userId: m.userId, role: m.role })),
-            [{ userId: viewer, role: "view" }],
+            [{ userId: viewer, role: "edit" }],
           );
-          assert.isFalse(viewerDetails.canDelete);
-          assert.strictEqual((yield* team.docOf(viewer, doc.id)).docRole, "view");
+          assert.isTrue(viewerDetails.canDelete);
+          assert.strictEqual((yield* team.docOf(viewer, doc.id)).docRole, "edit");
           assert.deepStrictEqual(
             (yield* readDocRolesForUsers(yield* team.docOf(viewer, doc.id), [creator, viewer]))
               .roles,
             [
               { userId: creator, role: null },
-              { userId: viewer, role: "view" },
+              { userId: viewer, role: "edit" },
             ],
           );
           assert.instanceOf(

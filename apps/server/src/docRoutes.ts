@@ -1,5 +1,4 @@
 import type {
-  DocDetails as DocDetailsRow,
   DocFolder as DocFolderRow,
   DocSharedEvent,
   DocShareTarget,
@@ -33,7 +32,7 @@ import { routeDocComments } from "./docCommentRoutes.ts";
 import { routeDocImages } from "./docImageRoutes.ts";
 import { routeDocLinkPreviews } from "./docLinkPreviewRoutes.ts";
 import { routeDocVersions } from "./docVersionRoutes.ts";
-import { summaryFields, toDoc } from "./docWire.ts";
+import { toDoc, toDocDetails } from "./docWire.ts";
 import { Docs } from "./Docs.ts";
 import {
   answerFailures,
@@ -45,10 +44,12 @@ import {
 import { Push } from "./Push.ts";
 import {
   bearerDocAccessWithSession,
+  requestedDocKinds,
   requireWebSocketUpgrade,
   signedInMember,
   signedInMemberAndDoc,
 } from "./signedInRequests.ts";
+import { moveDocToSpace } from "./spaceRoutes.ts";
 import { tellDocAccessChanged, tellDocsDeleted } from "./tellDocRooms.ts";
 import { tellInboxChanged } from "./tellOwnRooms.ts";
 import { tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
@@ -61,11 +62,13 @@ import { tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
  * - `GET`, `PATCH` and `DELETE docs/<docId>`: one doc with its access
  *   list; renaming it; deleting it.
  * - `PUT docs/<docId>/folder`: moving it into or out of a folder.
+ * - `PUT docs/<docId>/space`: moving it into a Space, or between Spaces
+ *   (`spaceRoutes.ts`).
  * - `POST docs/<docId>/share` and `…/unshare`: its access list. A new
  *   entry also posts a doc card in the channel, or in the one-to-one with
  *   the person ({@link postCardFor}).
- * - `POST docs/<docId>/make-private`: every entry removed at once, and the
- *   public link turned off.
+ * - `POST docs/<docId>/make-private`: every entry removed at once, the doc
+ *   taken out of its Space, and the public link turned off.
  * - `POST docs/<docId>/public-link`: the doc's public link on or off (its
  *   owner and editors). When someone other than the owner turns it on, or
  *   a link they turned on goes (off, Private, deleted), the owner's Inbox
@@ -84,11 +87,13 @@ import { tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
  *
  * Every route checks in the order of `workspaceRoutes.ts`: sign-in, then
  * membership, then (for a route that names one doc) the doc check
- * (`Docs.accessOf`), then the body. So someone who may not see a doc gets
- * 404 `DocNotFound` whatever their body holds. Deleting skips the doc
- * check: an owner or admin may delete a Shared doc they have no role on,
- * and `Docs.delete` answers `DocNotFound` for a Private doc of someone
- * else itself.
+ * (`Docs.accessOf`) and that the client can open the doc's kind
+ * (`requestedDocKinds`), then the body. A list, like an open, holds
+ * `slides` and `sheets` only for a client that names them. So someone who
+ * may not see a doc gets 404 `DocNotFound` whatever their body holds.
+ * Deleting skips the doc check: an owner or admin may delete a Shared doc
+ * they have no role on, and `Docs.delete` answers `DocNotFound` itself for
+ * a Private doc of someone else and a doc of a kind the client did not name.
  *
  * Each write then tells the room `DocsChanged` for exactly the people who
  * had or have the doc; a folder, and a doc while it is Private, are its
@@ -106,7 +111,7 @@ const encodeDocFolderDeleted = HttpServerResponse.schemaJson(DocFolderDeleted);
 const encodeDocLiveChecked = HttpServerResponse.schemaJson(DocLiveChecked);
 
 const invalidCreateRequest = new InvalidWorkspaceRequest({
-  message: 'Send JSON like { "title": "…", "folderId": null }; both are optional.',
+  message: 'Send JSON like { "title": "…", "folderId": null, "kind": "doc" }; each is optional.',
 });
 
 const invalidRenameRequest = new InvalidWorkspaceRequest({
@@ -134,33 +139,6 @@ const invalidPublicLinkRequest = new InvalidWorkspaceRequest({
   message: 'Send JSON like { "enabled": true }.',
 });
 
-/** A doc's details as the wire carries them; `publicDocUrl` is `Docs.publicDocUrl`. */
-const toDocDetails = (doc: DocDetailsRow, publicDocUrl: (token: string) => string): DocDetails => ({
-  _tag: "DocDetails",
-  ...summaryFields(doc),
-  ownerImage: doc.ownerImage,
-  publicLink:
-    doc.publicLink === null
-      ? null
-      : {
-          url: publicDocUrl(doc.publicLink.token),
-          enabledByUserId: doc.publicLink.enabledByUserId,
-          enabledByName: doc.publicLink.enabledByName,
-          enabledAt: DateTime.fromDateUnsafe(doc.publicLink.enabledAt),
-        },
-  entries: doc.entries.map((entry) =>
-    entry.kind === "user"
-      ? {
-          kind: "user",
-          userId: entry.userId,
-          name: entry.name,
-          image: entry.image,
-          role: entry.role,
-        }
-      : { kind: "channel", channelId: entry.channelId, name: entry.name, role: entry.role },
-  ),
-});
-
 const toDocFolder = (folder: DocFolderRow): DocFolder => ({
   _tag: "DocFolder",
   id: folder.id,
@@ -173,7 +151,7 @@ const toDocFolder = (folder: DocFolderRow): DocFolder => ({
 const listDocs = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
-    const listed = yield* (yield* Docs).list(member);
+    const listed = yield* (yield* Docs).list(member, yield* requestedDocKinds);
     return yield* encodeDocList(
       {
         _tag: "DocList",
@@ -229,7 +207,8 @@ const deleteDoc = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
     yield* requireJsonContentType;
-    const deleted = yield* (yield* Docs).delete(member, rawDocId);
+    const kinds = yield* requestedDocKinds;
+    const deleted = yield* (yield* Docs).delete(member, rawDocId, kinds);
     // An admin deleting a Shared doc may not have had it themselves.
     yield* tellDocsChanged(member.workspaceId, [
       ...new Set([...deleted.affectedUserIds, member.userId]),
@@ -464,6 +443,9 @@ export const routeDocs = (method: string, workspaceId: string, segments: Readonl
     }
     if (action === "folder") {
       return method === "PUT" ? answerFailures(moveDoc(workspaceId, item)) : undefined;
+    }
+    if (action === "space") {
+      return method === "PUT" ? answerFailures(moveDocToSpace(workspaceId, item)) : undefined;
     }
     if (action === "share") {
       return method === "POST" ? answerFailures(shareDoc(workspaceId, item)) : undefined;

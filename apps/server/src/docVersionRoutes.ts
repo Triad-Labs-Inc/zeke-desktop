@@ -12,7 +12,7 @@ import {
   type DocVersionSummary,
   InvalidWorkspaceRequest,
 } from "@zeke/shared";
-import { docFormatVersion, docTitleMaxLength } from "@zeke/shared/docRules";
+import { docFormatVersion, docKinds, docTitleMaxLength } from "@zeke/shared/docRules";
 import { DateTime, Effect } from "effect";
 import { Base64 } from "effect/encoding";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -133,7 +133,7 @@ const readVersion = (rawWorkspaceId: string, rawDocId: string, rawVersionId: str
  */
 const removeCopy = (member: WorkspaceMember, docId: string) =>
   Effect.gen(function* () {
-    const deleted = yield* (yield* Docs).delete(member, docId).pipe(
+    const deleted = yield* (yield* Docs).delete(member, docId, docKinds).pipe(
       Effect.as(true),
       Effect.catch(() =>
         Effect.logWarning("A version copy could not be removed after it failed.").pipe(
@@ -175,7 +175,7 @@ const copyMedia = (
       return { update: read.stripped, formatVersion: copy.formatVersion };
     }
     const docs = yield* Docs;
-    const target = yield* docs.accessOf(member, copy.id);
+    const target = yield* docs.accessOf(member, copy.id, docKinds);
     const docMedia = yield* DocMedia;
     const images =
       read.imageIds.length === 0
@@ -224,6 +224,7 @@ const copyVersion = (rawWorkspaceId: string, rawDocId: string, rawVersionId: str
     const created = yield* docs.create(member, {
       title: copyTitleOf(version.title),
       folderId: null,
+      kind: access.docKind,
     });
     const media = yield* copyMedia(member, access, created, {
       ...read,

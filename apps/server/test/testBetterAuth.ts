@@ -21,6 +21,7 @@ import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { DocMedia } from "../src/DocMedia.ts";
 import { DocRooms } from "../src/DocRooms.ts";
 import { Docs } from "../src/Docs.ts";
+import { Spaces } from "../src/Spaces.ts";
 import { Downloads } from "../src/Downloads.ts";
 import { CustomEmoji } from "../src/CustomEmoji.ts";
 import { FileStore } from "../src/FileStore.ts";
@@ -98,6 +99,7 @@ export interface TestServices {
   readonly channels?: Channels["Service"];
   readonly conversations?: Conversations["Service"];
   readonly docs?: Docs["Service"];
+  readonly spaces?: Spaces["Service"];
   readonly docMedia?: DocMedia["Service"];
   readonly docRooms?: DocRooms["Service"];
   readonly messages?: Messages["Service"];
@@ -137,6 +139,7 @@ export const makeTestHandler = (
     withLogs(
       handleRequest.pipe(
         Effect.provideService(Docs, services.docs ?? Docs.unavailable),
+        Effect.provideService(Spaces, services.spaces ?? Spaces.unavailable),
         Effect.provideService(DocMedia, services.docMedia ?? DocMedia.unavailable),
         Effect.provideService(DocRooms, services.docRooms ?? DocRooms.none),
         Effect.provideService(
@@ -286,6 +289,7 @@ export const makeSignInServer = Effect.gen(function* () {
     channels: Channels.fromDatabase(database),
     conversations: Conversations.fromDatabase(database),
     docs: Docs.fromDatabase(database, localServerOrigin),
+    spaces: Spaces.fromDatabase(database),
     docMedia: DocMedia.fromDatabase(database, fileStore.store),
     docRooms: recordedDocRooms.docRooms,
     messages: Messages.fromDatabase(database),

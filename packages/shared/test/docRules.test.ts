@@ -18,11 +18,43 @@ import {
   normalizeDocCommentQuote,
   normalizeDocTitle,
   normalizeSpaceDescription,
+  olderClientDocKinds,
+  parseDocKinds,
+  withDocKinds,
   publicDocPath,
   publicDocStylePath,
   spaceDescriptionMaxLength,
   truncateDocCommentQuote,
 } from "../src/docRules.ts";
+
+describe("the doc kinds a client can open", () => {
+  it("are prose docs only when the client names none, as older desktop builds and mobile", () => {
+    expect(parseDocKinds([])).toEqual(["doc"]);
+    expect(olderClientDocKinds).toEqual(["doc"]);
+  });
+
+  it("read a comma-separated list in the canonical order, once each", () => {
+    expect(parseDocKinds(["sheets,doc"])).toEqual(["doc", "sheets"]);
+    expect(parseDocKinds(["slides,slides"])).toEqual(["slides"]);
+    expect(parseDocKinds(["doc,slides,sheets"])).toEqual(["doc", "slides", "sheets"]);
+  });
+
+  it("refuse an empty list, an empty entry and a kind this code does not know", () => {
+    for (const value of ["", ",", "doc,", "doc,,slides", "video", "Doc", " doc"]) {
+      expect(parseDocKinds([value])).toBeUndefined();
+    }
+  });
+
+  it("refuse the parameter named more than once, even with the same value", () => {
+    expect(parseDocKinds(["doc", "slides"])).toBeUndefined();
+    expect(parseDocKinds(["doc", "doc"])).toBeUndefined();
+  });
+
+  it("go on a path's query, after any query it already has", () => {
+    expect(withDocKinds("/api/x/docs", ["doc", "slides"])).toBe("/api/x/docs?kinds=doc,slides");
+    expect(withDocKinds("/api/x/search?q=a", ["sheets"])).toBe("/api/x/search?q=a&kinds=sheets");
+  });
+});
 
 describe("doc roles", () => {
   it("are listed lowest first", () => {

@@ -69,6 +69,8 @@ const at = DateTime.makeUnsafe(Date.UTC(2026, 11, 1, 12, 0, 0));
 const doc = (id: string, title: string): Doc => ({
   _tag: "Doc",
   id,
+  kind: "doc",
+  spaceId: null,
   title,
   ownerId: ada,
   ownerName: "Ada",

@@ -5,6 +5,7 @@ import {
   listWorkspaceMembers,
   removeWorkspaceMember,
   setGuestAccessEnd,
+  type WorkspaceDeparture,
   type WorkspaceMember,
   type WorkspaceMemberDetails,
 } from "@zeke/db";
@@ -76,18 +77,19 @@ export class Members extends Context.Service<
     /**
      * Removes another person from the workspace. Answers the revocation
      * queue's rows of the Slack tokens that left with them, for
-     * `Slack.revokeQueuedSoon`.
+     * `Slack.revokeQueuedSoon`, and the Spaces the departure deleted or gave
+     * a new editor, for `tellSpacesAfterDeparture`.
      */
     readonly remove: (
       member: WorkspaceMember,
       targetUserId: string,
-    ) => Effect.Effect<ReadonlyArray<string>, ChangeFailure>;
+    ) => Effect.Effect<WorkspaceDeparture, ChangeFailure>;
 
     /** The member leaves the workspace. The owner cannot. Answers as {@link remove} does. */
     readonly leave: (
       member: WorkspaceMember,
     ) => Effect.Effect<
-      ReadonlyArray<string>,
+      WorkspaceDeparture,
       WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
     >;
   }

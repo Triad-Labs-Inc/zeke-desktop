@@ -45,6 +45,8 @@ export interface SpaceMembershipChanged {
   /** Every doc currently in the Space, for notifying open doc rooms. */
   readonly docIds: ReadonlyArray<string>;
   readonly affectedUserIds: ReadonlyArray<string>;
+  /** Whose role on `docIds` changed: the one member set or removed, none for a no-op. */
+  readonly changedUserIds: ReadonlyArray<string>;
 }
 
 /** What {@link setSpaceMember} answers. */
@@ -108,11 +110,14 @@ const removeMemberLocked = (
       .pipe(Effect.mapError(toDatabaseError));
     const docIds = yield* readSpaceDocIds(tx, workspaceId, spaceId);
     const remaining = members.filter((member) => member.userId !== targetUserId);
+    const removed = deleted.length > 0;
     return {
-      removed: deleted.length > 0,
+      removed,
       remaining,
       docIds,
-      affectedUserIds: members.map((member) => member.userId).toSorted(),
+      // Nobody's view changed when there was no one to remove.
+      changedUserIds: removed ? [targetUserId] : [],
+      affectedUserIds: removed ? members.map((member) => member.userId).toSorted() : [],
     };
   });
 
@@ -181,6 +186,7 @@ export const setSpaceMember = (
           space: buildSpaceDetails(locked.space, access.userId, actorRole, nextMembers),
           added: existingActive === undefined,
           docIds,
+          changedUserIds: [input.userId],
           affectedUserIds: unionOf(
             members.map((member) => member.userId),
             [input.userId],
@@ -196,7 +202,7 @@ export const setSpaceMember = (
  * editor ({@link SpaceLastEditor}, enforced under `spaces ... FOR UPDATE`).
  * Removing oneself always fails with {@link SpaceRoleNotAllowed} (use
  * {@link leaveSpace}). Someone who is not a member changes nothing
- * (`removed: false`).
+ * (`removed: false`, no `affectedUserIds`).
  */
 export const removeSpaceMember = (
   access: SpaceAccess,
@@ -267,6 +273,7 @@ export const leaveSpace = (
           spaceId: access.spaceId,
           docIds: result.docIds,
           affectedUserIds: result.affectedUserIds,
+          changedUserIds: result.changedUserIds,
         };
       }),
     );

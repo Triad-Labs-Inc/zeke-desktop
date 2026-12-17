@@ -18,6 +18,7 @@ import {
   type DocPublicLinkChanged,
   type DocRoleNow,
   type DocRoleOnDoc,
+  type DocRolesOnDoc,
   type DocRolesRead,
   type DocShared,
   type DocSharedEvent,
@@ -46,6 +47,7 @@ import {
   raiseDocFormat,
   readDocRolesForUsers,
   readDocRolesOfUser,
+  readDocRolesOnDocs,
   readPublicDocBlocksByToken,
   readPublicDocByToken,
   type RenamedDoc,
@@ -68,6 +70,7 @@ import {
   DocActionNotAllowed,
   DocCommentNotFound,
   DocFolderNotFound,
+  type DocKind,
   DocNotFound,
   type DocRole,
   DocVersionNotFound,
@@ -228,12 +231,14 @@ export class Docs extends Context.Service<
      * Checks that the signed-in person is an active member of `rawWorkspaceId`
      * and may open `rawDocId`, in a single database query. Fails with
      * `WorkspaceNotFound` before `DocNotFound`, matching `Workspaces.memberOf`
-     * followed by `Docs.accessOf`.
+     * followed by `Docs.accessOf`. A doc of a kind not in `kinds`, the
+     * kinds the request's client can open, is `DocNotFound`.
      */
     readonly accessForUser: (
       user: SignedInUser,
       rawWorkspaceId: string,
       rawDocId: string,
+      kinds: ReadonlyArray<DocKind>,
     ) => Effect.Effect<
       { readonly member: WorkspaceMember; readonly access: DocAccess },
       DocNotFound | Unavailable
@@ -242,20 +247,28 @@ export class Docs extends Context.Service<
     /**
      * Checks that the member may open the doc `rawDocId` names, the id
      * exactly as the request path gave it. Fails with `DocNotFound` for
-     * every doc they may not see.
+     * every doc they may not see, and for a doc of a kind not in `kinds`.
      */
     readonly accessOf: (
       member: WorkspaceMember,
       rawDocId: string,
+      kinds: ReadonlyArray<DocKind>,
     ) => Effect.Effect<DocAccess, DocNotFound | Unavailable>;
 
-    /** The member's docs, and their own folders. */
-    readonly list: (member: WorkspaceMember) => Effect.Effect<DocList, WorkspacesUnavailable>;
+    /** The member's docs of `kinds`, and their own folders. */
+    readonly list: (
+      member: WorkspaceMember,
+      kinds: ReadonlyArray<DocKind>,
+    ) => Effect.Effect<DocList, WorkspacesUnavailable>;
 
     /** Creates a Private doc of the member's own, optionally in one of their folders. */
     readonly create: (
       member: WorkspaceMember,
-      input: { readonly title?: string; readonly folderId?: string | null },
+      input: {
+        readonly title?: string;
+        readonly folderId?: string | null;
+        readonly kind?: DocKind;
+      },
     ) => Effect.Effect<DocSummary, InvalidWorkspaceRequest | DocFolderNotFound | Unavailable>;
 
     /** The doc with its owner and access list. */
@@ -292,11 +305,12 @@ export class Docs extends Context.Service<
     /**
      * Deletes the doc `rawDocId` names: its owner may, and an owner or
      * admin of the workspace may when it is Shared. A Private doc of
-     * someone else is `DocNotFound`.
+     * someone else is `DocNotFound`, and so is a doc of a kind not in `kinds`.
      */
     readonly delete: (
       member: WorkspaceMember,
       rawDocId: string,
+      kinds: ReadonlyArray<DocKind>,
     ) => Effect.Effect<DeletedDoc, WorkspaceActionNotAllowed | DocNotFound | Unavailable>;
 
     /**
@@ -433,6 +447,16 @@ export class Docs extends Context.Service<
       docIds: ReadonlyArray<string>,
     ) => Effect.Effect<DocRolesRead<DocRoleOnDoc>, WorkspacesUnavailable>;
 
+    /**
+     * The roles `userIds` have now on each of `docIds` (`readDocRolesOnDocs`),
+     * for the documents' rooms after a Space write.
+     */
+    readonly rolesOfUsersOnDocs: (
+      member: WorkspaceMember,
+      userIds: ReadonlyArray<string>,
+      docIds: ReadonlyArray<string>,
+    ) => Effect.Effect<DocRolesRead<DocRolesOnDoc>, WorkspacesUnavailable>;
+
     /** The docs shared with the channel `access` names (`listDocIdsSharedWithChannel`). */
     readonly docIdsSharedWith: (
       access: ChannelAccess,
@@ -530,6 +554,7 @@ export class Docs extends Context.Service<
     rolesOf: () => Effect.fail(workspacesUnavailable),
     docIdsOf: () => Effect.fail(workspacesUnavailable),
     rolesOnDocs: () => Effect.fail(workspacesUnavailable),
+    rolesOfUsersOnDocs: () => Effect.fail(workspacesUnavailable),
     docIdsSharedWith: () => Effect.fail(workspacesUnavailable),
     listComments: () => Effect.fail(workspacesUnavailable),
     createComment: () => Effect.fail(workspacesUnavailable),
@@ -547,21 +572,23 @@ export class Docs extends Context.Service<
     const run = runOn(database);
 
     return Docs.of({
-      accessForUser: (user, rawWorkspaceId, rawDocId) =>
+      accessForUser: (user, rawWorkspaceId, rawDocId, kinds) =>
         run(
           findDocAccessForUser({
             workspaceId: rawWorkspaceId,
             userId: user.id,
             docId: rawDocId,
+            kinds,
           }),
         ).pipe(Effect.catchTags({ ...memberFailures, ...noDocAccess })),
 
-      accessOf: (member, rawDocId) =>
-        run(findDocAccess(member, rawDocId)).pipe(
+      accessOf: (member, rawDocId, kinds) =>
+        run(findDocAccess(member, rawDocId, { kinds })).pipe(
           Effect.catchTags({ ...memberFailures, ...noDocAccess }),
         ),
 
-      list: (member) => run(listDocs(member)).pipe(Effect.catchTags(databaseFailures)),
+      list: (member, kinds) =>
+        run(listDocs(member, { kinds })).pipe(Effect.catchTags(databaseFailures)),
 
       create: (member, input) =>
         run(createDoc(member, input)).pipe(
@@ -601,8 +628,8 @@ export class Docs extends Context.Service<
           }),
         ),
 
-      delete: (member, rawDocId) =>
-        run(deleteDoc(member, rawDocId)).pipe(
+      delete: (member, rawDocId, kinds) =>
+        run(deleteDoc(member, rawDocId, { kinds })).pipe(
           Effect.catchTags({
             ...memberFailures,
             ...noDocAccess,
@@ -715,6 +742,9 @@ export class Docs extends Context.Service<
 
       rolesOnDocs: (scope, userId, docIds) =>
         run(readDocRolesOfUser(scope, userId, docIds)).pipe(Effect.catchTags(databaseFailures)),
+
+      rolesOfUsersOnDocs: (member, userIds, docIds) =>
+        run(readDocRolesOnDocs(member, userIds, docIds)).pipe(Effect.catchTags(databaseFailures)),
 
       docIdsSharedWith: (access) =>
         run(listDocIdsSharedWithChannel(access)).pipe(Effect.catchTags(databaseFailures)),

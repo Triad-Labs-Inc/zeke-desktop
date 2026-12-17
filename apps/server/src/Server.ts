@@ -41,6 +41,7 @@ import { MessageFiles } from "./MessageFiles.ts";
 import { Messages } from "./Messages.ts";
 import { Inbox } from "./Inbox.ts";
 import { Search } from "./Search.ts";
+import { Spaces } from "./Spaces.ts";
 import { NotificationSettings } from "./NotificationSettings.ts";
 import { readPublicOrigin } from "./publicOrigin.ts";
 import { Push } from "./Push.ts";
@@ -54,6 +55,7 @@ import { makePushDelivery, type PushResult } from "./push/pushService.ts";
 import { PushDevices } from "./PushDevices.ts";
 import { Rooms } from "./Rooms.ts";
 import { RoutingNotes } from "./RoutingNotes.ts";
+import { spacesSweep } from "./spacesSweep.ts";
 import { tellSlackChange } from "./tellRooms.ts";
 import {
   type ConnectedServerDatabase,
@@ -183,6 +185,7 @@ const makeDatabaseServices = (
       channels: Channels.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
       conversations: Conversations.fromDatabase(database),
       docs: Docs.fromDatabase(database, publicOrigin),
+      spaces: Spaces.fromDatabase(database),
       docMedia: DocMedia.fromDatabase(database, fileStore),
       messages: Messages.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
       messageFiles: MessageFiles.fromDatabase(database),
@@ -240,6 +243,7 @@ const servicesWithoutDatabase = {
   channels: Channels.unavailable,
   conversations: Conversations.unavailable,
   docs: Docs.unavailable,
+  spaces: Spaces.unavailable,
   docMedia: DocMedia.unavailable,
   messages: Messages.unavailable,
   messageFiles: MessageFiles.unavailable,
@@ -362,6 +366,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       channels,
       conversations,
       docs,
+      spaces,
       docMedia,
       messages,
       messageFiles,
@@ -460,6 +465,13 @@ export default class Server extends Cloudflare.Worker<Server>()(
             // "Keep messages" (`messageRetentionSweep.ts`): after the files
             // sweep, so the bytes it leaves wait for the next run's.
             retentionSweep(store, messageFiles, budget).pipe(Effect.provideService(Rooms, rooms)),
+            // Spaces left with members but no editor, as when an editor's
+            // guest access ended, get one; their rooms hear of it from what
+            // the run has left, last, so they never crowd out the above.
+            spacesSweep(spaces, budget).pipe(
+              Effect.provideService(Rooms, rooms),
+              Effect.provideService(DocRooms, docRooms),
+            ),
           ]);
         }),
       );
@@ -478,6 +490,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       fetch: handleRequest
         .pipe(
           Effect.provideService(Docs, docs),
+          Effect.provideService(Spaces, spaces),
           Effect.provideService(DocMedia, docMedia),
           Effect.provideService(DocRooms, docRooms),
           Effect.provideService(AndroidAssetLinks, androidAssetLinks),

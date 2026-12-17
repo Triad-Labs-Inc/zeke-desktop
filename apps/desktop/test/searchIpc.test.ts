@@ -244,6 +244,8 @@ describe("Searching from the window", () => {
       const docHit: SearchHitEncoded = {
         _tag: "SearchDocHit",
         docId: "50000000-0000-4000-8000-000000000001",
+        docKind: "doc",
+        spaceId: null,
         title: "Board update",
         ownerId: grace.id,
         ownerName: grace.name,

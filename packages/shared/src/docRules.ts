@@ -27,6 +27,49 @@ export const docKinds = ["doc", "slides", "sheets"] as const;
 
 export type DocKind = (typeof docKinds)[number];
 
+/**
+ * The query parameter a client names the kinds it can open with, as a
+ * comma-separated list (`?kinds=doc,slides,sheets`), on every route that
+ * lists, searches or opens docs, the doc room's included. A client that
+ * leaves it out is an older desktop build or the mobile app, which open
+ * prose docs only ({@link olderClientDocKinds}).
+ */
+export const docKindsQueryName = "kinds";
+
+/** What a client that does not name its kinds can open: prose docs only. */
+export const olderClientDocKinds: ReadonlyArray<DocKind> = ["doc"];
+
+const isDocKind = (value: string): value is DocKind =>
+  (docKinds as ReadonlyArray<string>).includes(value);
+
+/**
+ * The kinds a client can open, from every {@link docKindsQueryName} value
+ * of its query (`URLSearchParams.getAll`): {@link olderClientDocKinds} when
+ * it sent none; `undefined` when it sent the parameter more than once, or a
+ * value that is empty or names a kind this server does not know, which the
+ * server refuses as a bad request.
+ */
+export const parseDocKinds = (
+  values: ReadonlyArray<string>,
+): ReadonlyArray<DocKind> | undefined => {
+  const [value, ...more] = values;
+  if (value === undefined) {
+    return olderClientDocKinds;
+  }
+  if (more.length > 0) {
+    return undefined;
+  }
+  const parts = value.split(",");
+  if (!parts.every(isDocKind)) {
+    return undefined;
+  }
+  return docKinds.filter((kind) => parts.includes(kind));
+};
+
+/** `path` with the query that tells the server a client opens `kinds`. */
+export const withDocKinds = (path: string, kinds: ReadonlyArray<DocKind>) =>
+  `${path}${path.includes("?") ? "&" : "?"}${docKindsQueryName}=${kinds.join(",")}`;
+
 const rankOf = (role: DocAccessRole) => docAccessRoles.indexOf(role);
 
 /** Whether `role` may change the doc's text and title. */

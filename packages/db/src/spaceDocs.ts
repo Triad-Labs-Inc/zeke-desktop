@@ -1,4 +1,4 @@
-import type { DocKind } from "@zeke/shared/docRules";
+import { type DocKind, olderClientDocKinds } from "@zeke/shared/docRules";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import {
@@ -54,17 +54,22 @@ export interface DocCreatedInSpace {
 export interface DocMovedToSpace {
   readonly doc: DocDetails;
   readonly affectedUserIds: ReadonlyArray<string>;
+  /** Whose role on the doc may have changed: all of `affectedUserIds`. */
+  readonly changedUserIds: ReadonlyArray<string>;
   /** Whether the owner's Inbox lost the item of a public link someone else turned on. */
   readonly ownerInboxChanged: boolean;
 }
 
 /**
- * Lists the documents in the Space, most recently changed first. Re-checks
- * Space membership in the same snapshot so a member removed since `access` was
- * read fails with {@link NoSpaceAccess}.
+ * Lists the documents in the Space of `kinds` (prose docs only when left
+ * out, `olderClientDocKinds`),
+ * most recently changed first. Re-checks Space membership in the same
+ * snapshot so a member removed since `access` was read fails with
+ * {@link NoSpaceAccess}.
  */
 export const listSpaceDocs = (
   access: SpaceAccess,
+  options: { readonly kinds?: ReadonlyArray<DocKind> } = {},
 ): Effect.Effect<ReadonlyArray<DocSummary>, NoSpaceAccess | DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -86,6 +91,7 @@ export const listSpaceDocs = (
             access.workspaceId,
             access.userId,
             docsInSpace(access.workspaceId, access.spaceId),
+            options.kinds ?? olderClientDocKinds,
           );
         }),
       { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -174,6 +180,7 @@ export const moveDocToSpace = (
           return {
             doc: doc ?? (yield* docVanished),
             affectedUserIds: [],
+            changedUserIds: [],
             ownerInboxChanged: false,
           };
         }
@@ -189,9 +196,11 @@ export const moveDocToSpace = (
           .pipe(Effect.mapError(toDatabaseError));
         const after = yield* readAudience(tx, access.workspaceId, access.docId);
         const doc = yield* readDetails(tx, access.workspaceId, access.userId, access.docId);
+        const affectedUserIds = unionOf(before, after);
         return {
           doc: doc ?? (yield* docVanished),
-          affectedUserIds: unionOf(before, after),
+          affectedUserIds,
+          changedUserIds: affectedUserIds,
           ownerInboxChanged: link.ownerInboxChanged,
         };
       }),

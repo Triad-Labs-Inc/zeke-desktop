@@ -29,7 +29,7 @@ import {
   requireJsonContentType,
 } from "./jsonRoutes.ts";
 import { onlyKnownNamesOnce, readListQuery } from "./listQueries.ts";
-import { signedInMember } from "./signedInRequests.ts";
+import { requestedDocKinds, signedInMember } from "./signedInRequests.ts";
 import { tellInboxChanged, tellThreadRead } from "./tellOwnRooms.ts";
 import { wirePersonOf, wireThreadOf } from "./threadRoutes.ts";
 
@@ -222,7 +222,7 @@ const listInbox = (rawWorkspaceId: string) =>
 /** `POST /api/workspaces/<id>/inbox/read` for a doc comment item. */
 const markDocCommentRead = (member: WorkspaceMember, body: MarkInboxDocCommentReadRequest) =>
   Effect.gen(function* () {
-    const access = yield* (yield* Docs).accessOf(member, body.docId);
+    const access = yield* (yield* Docs).accessOf(member, body.docId, yield* requestedDocKinds);
     const inbox = yield* Inbox;
     const marked = yield* inbox.markDocCommentRead(access, body.commentId);
     yield* tellInboxChanged(member);
@@ -246,7 +246,7 @@ const markDocCommentRead = (member: WorkspaceMember, body: MarkInboxDocCommentRe
 /** `POST /api/workspaces/<id>/inbox/read` for a doc public link item. */
 const markDocPublicLinkRead = (member: WorkspaceMember, body: MarkInboxDocPublicLinkReadRequest) =>
   Effect.gen(function* () {
-    const access = yield* (yield* Docs).accessOf(member, body.docId);
+    const access = yield* (yield* Docs).accessOf(member, body.docId, yield* requestedDocKinds);
     const inbox = yield* Inbox;
     const marked = yield* inbox.markDocPublicLinkRead(access);
     yield* tellInboxChanged(member);

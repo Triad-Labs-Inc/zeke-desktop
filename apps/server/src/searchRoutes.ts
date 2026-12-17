@@ -9,6 +9,7 @@ import {
   searchMaxQueryLength,
   searchPageSize,
 } from "@zeke/shared/searchQuery";
+import { docKindsQueryName, parseDocKinds } from "@zeke/shared/docRules";
 import { uuidPattern } from "@zeke/shared/uuids";
 import { DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -34,7 +35,10 @@ import { wirePersonOf } from "./threadRoutes.ts";
  *   (docs read only `channelId` and `authorUserId`);
  * - `limit`: 1 to `searchMaxLimit` (`searchPageSize` by default);
  * - `afterKey` with `afterId`, both or neither, and `afterRank` exactly
- *   for `relevant` messages, docs or files: the `nextCursor` of the page before.
+ *   for `relevant` messages, docs or files: the `nextCursor` of the page before;
+ * - `kinds`: the doc kinds the client can open (`parseDocKinds`); without
+ *   it the Docs tab finds prose docs only, as older desktop builds and the
+ *   mobile app expect.
  *
  * Any other or repeated name, or a value not of its form, is 400
  * `InvalidWorkspaceRequest`. Nothing here logs the words searched.
@@ -44,7 +48,7 @@ const encodeSearchResults = HttpServerResponse.schemaJson(SearchResults);
 
 const invalidSearchRequest = new InvalidWorkspaceRequest({
   message:
-    "Search with q, tab, channelId, authorUserId, hasFile=1, hasLink=1, fileType, sort, limit, and afterKey with afterId (and afterRank) as the page before answered them.",
+    "Search with q, tab, channelId, authorUserId, hasFile=1, hasLink=1, fileType, sort, limit, kinds, and afterKey with afterId (and afterRank) as the page before answered them.",
 });
 
 const knownNames = new Set([
@@ -60,6 +64,7 @@ const knownNames = new Set([
   "afterKey",
   "afterId",
   "afterRank",
+  docKindsQueryName,
 ]);
 
 /** A text Postgres can take as a parameter: no NUL. */
@@ -118,6 +123,10 @@ const readSearchQuery = (query: URLSearchParams): WorkspaceSearchQuery | undefin
   if (cursor !== undefined && !isSearchCursorOf(tab, sort, cursor)) {
     return undefined;
   }
+  const docKinds = parseDocKinds(query.getAll(docKindsQueryName));
+  if (docKinds === undefined) {
+    return undefined;
+  }
   return {
     tab,
     text,
@@ -129,6 +138,7 @@ const readSearchQuery = (query: URLSearchParams): WorkspaceSearchQuery | undefin
     sort,
     limit,
     cursor,
+    docKinds,
   };
 };
 

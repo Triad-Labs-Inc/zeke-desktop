@@ -1,3 +1,4 @@
+import { type DocKind, olderClientDocKinds } from "@zeke/shared/docRules";
 import { mediaFamilies, type MediaFamily } from "@zeke/shared/messageFileRules";
 import {
   type SearchFileType,
@@ -116,6 +117,11 @@ export interface WorkspaceSearchQuery {
   readonly sort: SearchSort;
   readonly limit: number;
   readonly cursor?: SearchCursorDetails | undefined;
+  /**
+   * The doc kinds the Docs tab finds (`parseDocKinds`); prose docs only when
+   * left out (`olderClientDocKinds`).
+   */
+  readonly docKinds?: ReadonlyArray<DocKind> | undefined;
 }
 
 /** A cursor's rank as `real::text` writes one, bounded to Postgres float4. */
@@ -515,7 +521,9 @@ export const searchWorkspace = (
     }
     if (query.tab === "docs") {
       const parts = searchTextParts(query.text);
-      const rows = yield* rowsOf<DocHitRow>(searchDocsStatement(member, query, parts));
+      const rows = yield* rowsOf<DocHitRow>(
+        searchDocsStatement(member, query, parts, query.docKinds ?? olderClientDocKinds),
+      );
       return pageOf(query, rows, (row) => toDocHit(row, member.userId, parts));
     }
     if (query.tab === "files") {

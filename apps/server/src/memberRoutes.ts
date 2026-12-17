@@ -18,7 +18,7 @@ import {
 } from "./jsonRoutes.ts";
 import { Members } from "./Members.ts";
 import { Slack } from "./Slack.ts";
-import { docIdsBeforeChange, tellDocRolesOfUser } from "./tellDocRooms.ts";
+import { docIdsBeforeChange, tellDocRolesOfUser, tellSpacesSettled } from "./tellDocRooms.ts";
 import { tellAccessEnded, tellNotesChanged } from "./tellRooms.ts";
 import { Workspaces } from "./Workspaces.ts";
 
@@ -43,7 +43,9 @@ import { Workspaces } from "./Workspaces.ts";
  * Slack in the background (`Slack.revokeQueuedSoon`); the hourly sweep
  * tries again whatever that misses. The docs the person had are read
  * before the write, and each doc's room hears their role after it
- * (`tellDocRooms.ts`), so an open doc closes at once.
+ * (`tellDocRooms.ts`), so an open doc closes at once. A Space the
+ * departure deleted or gave a new editor tells its people and its
+ * documents' rooms too (`tellSpacesSettled`).
  */
 
 const encodeMember = HttpServerResponse.schemaJson(Member);
@@ -119,10 +121,11 @@ export const removeMember = (rawWorkspaceId: string, targetUserId: string) =>
     yield* requireJsonContentType;
     const members = yield* Members;
     const docIds = yield* docIdsBeforeManaging(member, targetUserId);
-    const queuedRevokes = yield* members.remove(member, targetUserId);
-    yield* (yield* Slack).revokeQueuedSoon(queuedRevokes);
+    const departure = yield* members.remove(member, targetUserId);
+    yield* (yield* Slack).revokeQueuedSoon(departure.slackTokens);
     yield* tellAccessEnded(member, targetUserId);
     yield* tellDocRolesOfUser(member, targetUserId, docIds);
+    yield* tellSpacesSettled(member, departure.spaces);
     return yield* memberListResponse(yield* members.list(member));
   });
 
@@ -134,10 +137,11 @@ export const leave = (rawWorkspaceId: string) =>
     const member = yield* workspaces.memberOf(user, rawWorkspaceId);
     yield* requireJsonContentType;
     const docIds = yield* docIdsBeforeChange(member, member.userId);
-    const queuedRevokes = yield* (yield* Members).leave(member);
-    yield* (yield* Slack).revokeQueuedSoon(queuedRevokes);
+    const departure = yield* (yield* Members).leave(member);
+    yield* (yield* Slack).revokeQueuedSoon(departure.slackTokens);
     yield* tellAccessEnded(member, member.userId);
     yield* tellDocRolesOfUser(member, member.userId, docIds);
+    yield* tellSpacesSettled(member, departure.spaces);
     const remaining = yield* workspaces.list(user);
     return yield* encodeWorkspaceList(
       { _tag: "WorkspaceList", workspaces: remaining.map(toWorkspace) },

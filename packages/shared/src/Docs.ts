@@ -1,5 +1,5 @@
-import { Schema } from "effect";
-import { docAccessRoles } from "./docRules.ts";
+import { Effect, Schema } from "effect";
+import { docAccessRoles, docKinds } from "./docRules.ts";
 import {
   docLiveCheckPath,
   docLiveSocketPath,
@@ -67,6 +67,11 @@ export const DocRole = Schema.Literals(docAccessRoles);
 
 export type DocRole = typeof DocRole.Type;
 
+/** A document's kind: a prose doc, a slide deck or a workbook (`docKinds`). */
+export const DocKind = Schema.Literals(docKinds);
+
+export type DocKind = typeof DocKind.Type;
+
 /** Who an access list entry names: one member of the workspace, or everyone in one named channel. */
 export const DocShareTarget = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("user"), userId: Schema.String }),
@@ -78,11 +83,12 @@ export type DocShareTarget = typeof DocShareTarget.Type;
 /**
  * `POST` to {@link workspaceDocsPath}: a Private doc of the person's own,
  * optionally in one of their folders. A missing title is an empty one,
- * which the apps show as "Untitled".
+ * which the apps show as "Untitled"; a missing kind is a prose doc.
  */
 export const CreateDocRequest = Schema.Struct({
   title: Schema.optionalKey(Schema.String),
   folderId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  kind: Schema.optionalKey(DocKind),
 });
 
 /** `PATCH` to {@link docPath}. */
@@ -126,11 +132,22 @@ export type DocSharedPerson = typeof DocSharedPerson.Type;
 
 const docFields = {
   id: Schema.String,
+  /**
+   * Its kind. A client sees `slides` and `sheets` only when it asked for
+   * them (`docKindsQueryName`). Missing from a server from before kinds (a
+   * rollback) and from a copy cached before them, which reads as `doc`.
+   */
+  kind: DocKind.pipe(Schema.withDecodingDefaultKey(Effect.succeed("doc" as const))),
+  /**
+   * The Space it is in, whose members have it with their Space role;
+   * `null` outside a Space. Missing as `kind` is, which reads as `null`.
+   */
+  spaceId: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
   title: Schema.String,
   ownerId: Schema.String,
   ownerName: Schema.String,
   isOwner: Schema.Boolean,
-  /** Whether the doc has any access list entry; Private when not. */
+  /** Whether the doc is in a Space or has any access list entry; Private when not. */
   isShared: Schema.Boolean,
   /** Whether anyone with the doc's public link can read it now, signed in or not. */
   hasPublicLink: Schema.Boolean,

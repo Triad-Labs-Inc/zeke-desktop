@@ -79,6 +79,9 @@ export const refusalStatuses = {
   PublicDocLinkNotFound: 404,
   DocImageNotFound: 404,
   DocLinkPreviewNotFound: 404,
+  SpaceNotFound: 404,
+  SpaceActionNotAllowed: 403,
+  SpaceLastEditor: 409,
 } as const;
 
 /** The tag of a refusal the server answers with (see {@link refusalStatuses}). */

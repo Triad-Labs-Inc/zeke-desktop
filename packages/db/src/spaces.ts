@@ -4,7 +4,7 @@ import {
   normalizeSpaceDescription,
   normalizeSpaceName,
 } from "@zeke/shared/docRules";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { alias } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
@@ -24,6 +24,7 @@ import {
   type WorkspaceRole,
   workspaceMembers,
 } from "./schema.ts";
+import { unionOf } from "./shareTargets.ts";
 import {
   activeMember,
   findWorkspaceMember,
@@ -34,7 +35,6 @@ import {
   uuidShape,
   type WorkspaceMember,
 } from "./workspaces.ts";
-import { unionOf } from "./shareTargets.ts";
 
 /**
  * Spaces: shared collections of documents inside one workspace.
@@ -186,6 +186,8 @@ export interface DeletedSpace {
   readonly id: string;
   readonly docIds: ReadonlyArray<string>;
   readonly affectedUserIds: ReadonlyArray<string>;
+  /** Everyone whose role on `docIds` changed: all of `affectedUserIds`. */
+  readonly changedUserIds: ReadonlyArray<string>;
 }
 
 /** Metadata of a `spaces` row needed to build {@link SpaceDetails}. */
@@ -223,15 +225,18 @@ const spaceDescriptionOrFail = (description: string | null) => {
 };
 
 /**
- * Whether `userId` with `role` may delete a Space created by `createdBy`:
- * the creator while they are an active member, else anyone with `edit`.
+ * The one deletion rule of a Space and of a document in one: the caller may
+ * delete when they are privileged (the Space's creator; for a document, its
+ * owner too), and otherwise only with `edit` once no privileged person is an
+ * active member of the Space any more (`privilegedStillIn`), so nothing is
+ * left that nobody can delete. The caller is always an active member of the
+ * Space.
  */
-const mayDeleteSpace = (input: {
-  readonly createdBy: string | null;
-  readonly creatorIsMember: boolean;
-  readonly userId: string;
+export const mayDeleteInSpace = (input: {
+  readonly isPrivileged: boolean;
+  readonly privilegedStillIn: boolean;
   readonly role: DocAccessRole;
-}) => (input.creatorIsMember ? input.createdBy === input.userId : canEditWithDocRole(input.role));
+}) => input.isPrivileged || (!input.privilegedStillIn && canEditWithDocRole(input.role));
 
 const byMemberName = (first: SpaceMemberDetails, second: SpaceMemberDetails) => {
   if (first.name !== second.name) return first.name < second.name ? -1 : 1;
@@ -250,10 +255,9 @@ export const buildSpaceDetails = (
 ): SpaceDetails => ({
   ...space,
   role,
-  canDelete: mayDeleteSpace({
-    createdBy: space.createdBy,
-    creatorIsMember: members.some((member) => member.userId === space.createdBy),
-    userId,
+  canDelete: mayDeleteInSpace({
+    isPrivileged: space.createdBy === userId,
+    privilegedStillIn: members.some((member) => member.userId === space.createdBy),
     role,
   }),
   memberCount: members.length,
@@ -362,15 +366,44 @@ export const readSpaceAccess = (
     };
   });
 
-/** Who created `spaceId`, or `null` when nobody (the creator's account is gone) or no such Space. */
-export const readSpaceCreatedBy = (db: Db, workspaceId: string, spaceId: string) =>
+/**
+ * What deleting a document in `spaceId` owned by `ownerId` needs, in one
+ * query: who created the Space (`null` when nobody, or no such Space), and
+ * whether the owner or the creator is an active member of it now
+ * ({@link mayDeleteInSpace}).
+ */
+export const readSpaceDeleteContext = (
+  db: Db,
+  workspaceId: string,
+  spaceId: string,
+  ownerId: string,
+) =>
   db
-    .select({ createdBy: spaces.createdBy })
+    .select({ createdBy: spaces.createdBy, activeUserId: workspaceMembers.userId })
     .from(spaces)
+    .leftJoin(
+      spaceMembers,
+      and(
+        eq(spaceMembers.workspaceId, spaces.workspaceId),
+        eq(spaceMembers.spaceId, spaces.id),
+        or(eq(spaceMembers.userId, ownerId), eq(spaceMembers.userId, spaces.createdBy)),
+      ),
+    )
+    .leftJoin(
+      workspaceMembers,
+      and(
+        eq(workspaceMembers.workspaceId, spaceMembers.workspaceId),
+        eq(workspaceMembers.userId, spaceMembers.userId),
+        activeMember,
+      ),
+    )
     .where(and(eq(spaces.workspaceId, workspaceId), eq(spaces.id, spaceId)))
     .pipe(
       Effect.mapError(toDatabaseError),
-      Effect.map(([row]) => row?.createdBy ?? null),
+      Effect.map((rows) => ({
+        createdBy: rows[0]?.createdBy ?? null,
+        privilegedStillIn: rows.some((row) => row.activeUserId !== null),
+      })),
     );
 
 /**
@@ -574,10 +607,9 @@ export const listSpaces = (
       .pipe(Effect.mapError(toDatabaseError));
     return rows.map(({ creatorIsMember, ...row }): SpaceSummary => ({
       ...row,
-      canDelete: mayDeleteSpace({
-        createdBy: row.createdBy,
-        creatorIsMember,
-        userId: member.userId,
+      canDelete: mayDeleteInSpace({
+        isPrivileged: row.createdBy === member.userId,
+        privilegedStillIn: creatorIsMember,
         role: row.role,
       }),
     }));
@@ -665,6 +697,58 @@ export const updateSpace = (
   }).pipe(Effect.withSpan("updateSpace"));
 
 /**
+ * Deletes `spaceId` under its `spaces` row lock: its documents move out
+ * (`space_id = null`) first, each Private to its owner again. Answers the
+ * detached doc ids and everyone affected: the Space's active members plus the
+ * active owners of its documents (who may no longer have been in it).
+ * `members` are the Space's active members, already read under the lock
+ * ({@link readSpaceMembers}). Shared by {@link deleteSpace} and a departure
+ * that leaves the Space with no rows (`spaceSettling.ts`).
+ */
+export const deleteSpaceLocked = (
+  tx: Transaction,
+  workspaceId: string,
+  spaceId: string,
+  members: ReadonlyArray<Pick<SpaceMemberDetails, "userId">>,
+): Effect.Effect<Omit<DeletedSpace, "id">, DatabaseError> =>
+  Effect.gen(function* () {
+    const movedOut = yield* tx
+      .update(docs)
+      .set({ spaceId: null })
+      .where(and(eq(docs.workspaceId, workspaceId), eq(docs.spaceId, spaceId)))
+      .returning({ id: docs.id, ownerId: docs.ownerId })
+      .pipe(Effect.mapError(toDatabaseError));
+    const detachedOwnerIds = [...new Set(movedOut.map((doc) => doc.ownerId))];
+    const activeDetachedOwners =
+      detachedOwnerIds.length === 0
+        ? []
+        : (yield* tx
+            .select({ userId: workspaceMembers.userId })
+            .from(workspaceMembers)
+            .where(
+              and(
+                eq(workspaceMembers.workspaceId, workspaceId),
+                inArray(workspaceMembers.userId, detachedOwnerIds),
+                activeMember,
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError))).map((row) => row.userId);
+    yield* tx
+      .delete(spaces)
+      .where(and(eq(spaces.workspaceId, workspaceId), eq(spaces.id, spaceId)))
+      .pipe(Effect.mapError(toDatabaseError));
+    const affectedUserIds = unionOf(
+      members.map((member) => member.userId),
+      activeDetachedOwners,
+    );
+    return {
+      docIds: movedOut.map((doc) => doc.id).toSorted(),
+      affectedUserIds,
+      changedUserIds: affectedUserIds,
+    };
+  });
+
+/**
  * Deletes the Space. Only its creator may delete it while they remain an
  * active member; once they are not, anyone in the Space with `edit` may.
  * Documents in the Space are moved out (`space_id = null`) in the same write
@@ -686,48 +770,16 @@ export const deleteSpace = (
         const locked = yield* lockSpace(tx, access, "update");
         const members = yield* readSpaceMembers(tx, access.workspaceId, access.spaceId);
         if (
-          !mayDeleteSpace({
-            createdBy: locked.space.createdBy,
-            creatorIsMember: members.some((member) => member.userId === locked.space.createdBy),
-            userId: access.userId,
+          !mayDeleteInSpace({
+            isPrivileged: locked.space.createdBy === access.userId,
+            privilegedStillIn: members.some((member) => member.userId === locked.space.createdBy),
             role: locked.access.spaceRole,
           })
         ) {
           return yield* new SpaceRoleNotAllowed();
         }
-        const movedOut = yield* tx
-          .update(docs)
-          .set({ spaceId: null })
-          .where(and(eq(docs.workspaceId, access.workspaceId), eq(docs.spaceId, access.spaceId)))
-          .returning({ id: docs.id, ownerId: docs.ownerId })
-          .pipe(Effect.mapError(toDatabaseError));
-        const detachedOwnerIds = [...new Set(movedOut.map((doc) => doc.ownerId))];
-        const activeDetachedOwners =
-          detachedOwnerIds.length === 0
-            ? []
-            : (yield* tx
-                .select({ userId: workspaceMembers.userId })
-                .from(workspaceMembers)
-                .where(
-                  and(
-                    eq(workspaceMembers.workspaceId, access.workspaceId),
-                    inArray(workspaceMembers.userId, detachedOwnerIds),
-                    activeMember,
-                  ),
-                )
-                .pipe(Effect.mapError(toDatabaseError))).map((row) => row.userId);
-        yield* tx
-          .delete(spaces)
-          .where(and(eq(spaces.workspaceId, access.workspaceId), eq(spaces.id, access.spaceId)))
-          .pipe(Effect.mapError(toDatabaseError));
-        return {
-          id: access.spaceId,
-          docIds: movedOut.map((doc) => doc.id).toSorted(),
-          affectedUserIds: unionOf(
-            members.map((member) => member.userId),
-            activeDetachedOwners,
-          ),
-        };
+        const deleted = yield* deleteSpaceLocked(tx, access.workspaceId, access.spaceId, members);
+        return { id: access.spaceId, ...deleted };
       }),
     );
   }).pipe(Effect.withSpan("deleteSpace"));

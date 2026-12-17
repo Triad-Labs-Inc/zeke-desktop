@@ -777,12 +777,15 @@ describe("the revocation queue", () => {
           assert.isNull(yield* tokenOfAttempt(pending.attemptId));
 
           // Someone with no Slack account leaves with nothing to revoke.
-          assert.deepStrictEqual(yield* leaveWorkspace(yield* team.memberOf(member)), []);
+          assert.deepStrictEqual(
+            (yield* leaveWorkspace(yield* team.memberOf(member))).slackTokens,
+            [],
+          );
 
           const removed = yield* removeWorkspaceMember(yield* team.memberOf(team.owner), admin);
-          assert.deepStrictEqual(yield* queuedTokens(removed), [[admin, 3]]);
+          assert.deepStrictEqual(yield* queuedTokens(removed.slackTokens), [[admin, 3]]);
           const leaving = yield* leaveWorkspace(yield* team.memberOf(otherAdmin));
-          assert.deepStrictEqual(yield* queuedTokens(leaving), [[otherAdmin, 4]]);
+          assert.deepStrictEqual(yield* queuedTokens(leaving.slackTokens), [[otherAdmin, 4]]);
           const accounts = yield* drizzleOf(yield* Database)
             .select({ userId: slackAccounts.userId })
             .from(slackAccounts)

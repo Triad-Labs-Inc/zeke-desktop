@@ -88,6 +88,8 @@ const listInCache = (setup: Setup, docs: ReadonlyArray<FakeDoc>) =>
       docs: docs.map((doc) => ({
         _tag: "Doc" as const,
         id: doc.id,
+        kind: "doc" as const,
+        spaceId: null,
         title: doc.title,
         ownerId: doc.ownerId,
         ownerName: "Owner",

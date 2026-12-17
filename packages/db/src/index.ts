@@ -234,6 +234,11 @@ export {
   updateSpace,
 } from "./spaces.ts";
 export {
+  type SpaceAfterDeparture,
+  type SpaceEditorPromoted,
+  sweepSpacesWithoutEditor,
+} from "./spaceSettling.ts";
+export {
   leaveSpace,
   type LeftSpace,
   removeSpaceMember,
@@ -315,11 +320,13 @@ export type { DocSharedEvent } from "./schema.ts";
 export {
   type DocRoleNow,
   type DocRoleOnDoc,
+  type DocRolesOnDoc,
   type DocRolesRead,
   listDocIdsForWorkspaceMember,
   listDocIdsSharedWithChannel,
   readDocRolesForUsers,
   readDocRolesOfUser,
+  readDocRolesOnDocs,
 } from "./docLiveAccess.ts";
 export {
   addChannelMember,
@@ -927,6 +934,7 @@ export {
   listWorkspaceMembers,
   removeWorkspaceMember,
   setGuestAccessEnd,
+  type WorkspaceDeparture,
   type WorkspaceMemberDetails,
   WorkspaceMemberNotFound,
 } from "./members.ts";
