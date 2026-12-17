@@ -1,0 +1,328 @@
+import type { StudioPermissionMode } from "@zeke/shared/studioState";
+import path from "node:path";
+import {
+  canonicalizePathWithMissingTail,
+  collectAllowedAncestorSymlinks,
+  foldPathSegment,
+  isWithinDirectory,
+  isWithinDirectoryCaseInsensitive,
+  resolveExistingDirectory,
+  walkPathResolvingSymlinks,
+} from "./pathContainment.ts";
+
+/**
+ * Shared Studio file-write policy evaluator and protected-root guards for
+ * Electron main and all runner adapters (`claude-code`, `codex`, `antigravity`).
+ *
+ * Plain Node/TypeScript with zero Electron, Effect, or `node:sqlite` imports.
+ */
+
+export type PathContainmentDenialReason =
+  | "invalid_target_path"
+  | "work_dir_unavailable"
+  | "path_escapes_work_dir"
+  | "protected_studio_root"
+  | "protected_versions_dir"
+  | "protected_inputs_dir"
+  | "symlink_target_forbidden"
+  | "dangling_symlink_ancestor"
+  | "symlink_loop_or_unreadable"
+  | "existing_file_requires_approval"
+  | "stat_failed";
+
+export type StudioFileWritePromptReason =
+  | "existing_file_requires_approval"
+  | "new_file_enforcement_unavailable"
+  | "supervised_requires_approval";
+
+export interface PathContainmentCheck {
+  readonly allowed: boolean;
+  readonly canonicalWorkDir: string | null;
+  readonly canonicalTarget: string | null;
+  readonly reason: PathContainmentDenialReason | null;
+}
+
+export interface StudioFileWritePolicyOptions {
+  readonly workDir: string;
+  readonly targetPath: string;
+  readonly mode: StudioPermissionMode;
+  readonly protectedRoots?: ReadonlyArray<string> | null;
+  readonly allowCreateInSupervised: boolean;
+  /**
+   * Whether the caller/tool can enforce new-file-only creation atomically.
+   * When `false`, nonexistent targets in `supervised` mode fall back to
+   * approval (`prompt`, `new_file_enforcement_unavailable`).
+   */
+  readonly canEnforceNewFileOnly?: boolean;
+}
+
+export type StudioFileWritePolicyDecision =
+  | { readonly decision: "allow"; readonly canonicalTarget: string }
+  | {
+      readonly decision: "prompt";
+      readonly canonicalTarget: string;
+      readonly reason: StudioFileWritePromptReason;
+    }
+  | { readonly decision: "deny"; readonly reason: PathContainmentDenialReason };
+
+type ProtectedFolderReason =
+  "protected_studio_root" | "protected_versions_dir" | "protected_inputs_dir";
+
+type InspectedWorkDirTarget =
+  | {
+      readonly ok: false;
+      readonly canonicalWorkDir: string | null;
+      readonly reason: PathContainmentDenialReason;
+    }
+  | {
+      readonly ok: true;
+      readonly canonicalWorkDir: string;
+      readonly canonicalTarget: string;
+      readonly exists: boolean;
+      readonly protectedReason: ProtectedFolderReason | null;
+      readonly containmentDenial: PathContainmentDenialReason | null;
+    };
+
+const canonicalizeProtectedRoots = (
+  protectedRoots?: ReadonlyArray<string> | null,
+): ReadonlyArray<string> | null => {
+  if (protectedRoots === null || protectedRoots === undefined || protectedRoots.length === 0) {
+    return [];
+  }
+  const result: Array<string> = [];
+  for (const entry of protectedRoots) {
+    if (entry.includes("\0")) {
+      return null;
+    }
+    if (entry.trim().length === 0) {
+      continue;
+    }
+    const canonical = canonicalizePathWithMissingTail(entry);
+    if (canonical === null) {
+      return null;
+    }
+    result.push(canonical);
+  }
+  return result;
+};
+
+/** Returns the case-folded first path segment of `resolvedPath` inside `baseDir`, or `null` if outside. */
+export const firstRelativeSegment = (baseDir: string, resolvedPath: string): string | null => {
+  if (!isWithinDirectoryCaseInsensitive(baseDir, resolvedPath)) {
+    return null;
+  }
+  const rel = path.relative(foldPathSegment(baseDir), foldPathSegment(resolvedPath));
+  return rel.split(path.sep)[0] ?? "";
+};
+
+export const checkProtectedStudioFolder = (
+  resolvedPath: string,
+  canonicalWorkDir: string,
+  canonicalProtectedRoots: ReadonlyArray<string>,
+): ProtectedFolderReason | null => {
+  for (const root of canonicalProtectedRoots) {
+    if (!isWithinDirectoryCaseInsensitive(root, resolvedPath)) {
+      continue;
+    }
+    // When a protected root encloses `workDir` (e.g. `~/.zeke/studio`), allow
+    // writes strictly inside the active `workDir` while protecting every other
+    // account, workspace, chat, `imports/`, and `library/` under that root.
+    if (
+      isWithinDirectory(root, canonicalWorkDir) &&
+      root !== canonicalWorkDir &&
+      isWithinDirectory(canonicalWorkDir, resolvedPath)
+    ) {
+      continue;
+    }
+    return "protected_studio_root";
+  }
+
+  const chatRoot = path.dirname(canonicalWorkDir);
+  const firstChatSegment = firstRelativeSegment(chatRoot, resolvedPath);
+  if (firstChatSegment === ".zeke-versions") {
+    return "protected_versions_dir";
+  }
+  if (firstChatSegment === "inputs") {
+    return "protected_inputs_dir";
+  }
+
+  if (firstRelativeSegment(canonicalWorkDir, resolvedPath) === ".zeke-versions") {
+    return "protected_versions_dir";
+  }
+
+  // Defense-in-depth for managed `<scopeDir>/chats/<chatId>/work` layout:
+  // protect sibling `<scopeDir>/imports` and `<scopeDir>/library` even when
+  // `protectedRoots` was omitted by a caller.
+  if (foldPathSegment(path.basename(canonicalWorkDir)) === "work") {
+    const chatsDir = path.dirname(chatRoot);
+    if (foldPathSegment(path.basename(chatsDir)) === "chats") {
+      const scopeDir = path.dirname(chatsDir);
+      const firstScopeSegment = firstRelativeSegment(scopeDir, resolvedPath);
+      if (firstScopeSegment === "imports" || firstScopeSegment === "library") {
+        return "protected_studio_root";
+      }
+    }
+  }
+
+  return null;
+};
+
+const inspectWorkDirTarget = (
+  workDir: string,
+  targetPath: string,
+  protectedRoots?: ReadonlyArray<string> | null,
+): InspectedWorkDirTarget => {
+  const canonicalWorkDir = resolveExistingDirectory(workDir);
+  if (canonicalWorkDir === null) {
+    return { ok: false, canonicalWorkDir: null, reason: "work_dir_unavailable" };
+  }
+
+  const canonicalProtectedRoots = canonicalizeProtectedRoots(protectedRoots);
+  if (canonicalProtectedRoots === null) {
+    return { ok: false, canonicalWorkDir, reason: "invalid_target_path" };
+  }
+
+  const allowedAncestors = collectAllowedAncestorSymlinks(workDir, canonicalWorkDir);
+  const walked = walkPathResolvingSymlinks(canonicalWorkDir, targetPath, allowedAncestors);
+  if (!walked.ok) {
+    return { ok: false, canonicalWorkDir, reason: walked.reason };
+  }
+
+  const protectedReason = checkProtectedStudioFolder(
+    walked.resolvedPath,
+    canonicalWorkDir,
+    canonicalProtectedRoots,
+  );
+  const insideWorkDir = isWithinDirectory(canonicalWorkDir, walked.resolvedPath);
+  const containmentDenial: PathContainmentDenialReason | null = walked.danglingSymlink
+    ? "dangling_symlink_ancestor"
+    : !insideWorkDir
+      ? "path_escapes_work_dir"
+      : walked.sawSymlink
+        ? "symlink_target_forbidden"
+        : null;
+
+  return {
+    ok: true,
+    canonicalWorkDir,
+    canonicalTarget: walked.resolvedPath,
+    exists: walked.exists,
+    protectedReason,
+    containmentDenial,
+  };
+};
+
+/**
+ * Verifies that `targetPath` is strictly contained within `workDir` for writes,
+ * defeating symlinks, dangling symlinks, `symlink/../escape` VFS traversal, and
+ * protected Studio roots (`imports/`, `library/`, SQLite store dir, legacy
+ * `.zeke-versions/` and `inputs/`).
+ */
+export const verifyPathContainedInWorkDir = (
+  workDir: string,
+  targetPath: string,
+  options?: {
+    readonly createOnly?: boolean;
+    readonly protectedRoots?: ReadonlyArray<string> | null;
+  },
+): PathContainmentCheck => {
+  const inspected = inspectWorkDirTarget(workDir, targetPath, options?.protectedRoots);
+  if (!inspected.ok) {
+    return {
+      allowed: false,
+      canonicalWorkDir: inspected.canonicalWorkDir,
+      canonicalTarget: null,
+      reason: inspected.reason,
+    };
+  }
+  const denial = inspected.protectedReason ?? inspected.containmentDenial;
+  if (denial !== null) {
+    return {
+      allowed: false,
+      canonicalWorkDir: inspected.canonicalWorkDir,
+      canonicalTarget: inspected.canonicalTarget,
+      reason: denial,
+    };
+  }
+  if (options?.createOnly === true && inspected.exists) {
+    return {
+      allowed: false,
+      canonicalWorkDir: inspected.canonicalWorkDir,
+      canonicalTarget: inspected.canonicalTarget,
+      reason: "existing_file_requires_approval",
+    };
+  }
+  return {
+    allowed: true,
+    canonicalWorkDir: inspected.canonicalWorkDir,
+    canonicalTarget: inspected.canonicalTarget,
+    reason: null,
+  };
+};
+
+/**
+ * Hard invariant across ALL permission modes (including `full_access`):
+ * returns `true` if `targetPath` resolves (including via dangling symlinks or
+ * `symlink/../` traversal) into any protected root (`imports/`, `library/`,
+ * SQLite store dir, legacy `.zeke-versions/` or `inputs/`), or fails closed
+ * (`true`) on NUL bytes, symlink loops, missing `workDir`, or stat errors.
+ */
+export const isProtectedStudioWritePath = (
+  workDir: string,
+  targetPath: string,
+  protectedRoots?: ReadonlyArray<string> | null,
+): boolean => {
+  const inspected = inspectWorkDirTarget(workDir, targetPath, protectedRoots);
+  return !inspected.ok || inspected.protectedReason !== null;
+};
+
+/**
+ * Single centralized fail-closed file-write policy evaluator shared by Main
+ * and all runner adapters (`claude-code`, `codex`, `antigravity`).
+ */
+export const evaluateStudioFileWritePolicy = (
+  options: StudioFileWritePolicyOptions,
+): StudioFileWritePolicyDecision => {
+  const inspected = inspectWorkDirTarget(
+    options.workDir,
+    options.targetPath,
+    options.protectedRoots,
+  );
+  if (!inspected.ok) {
+    return { decision: "deny", reason: inspected.reason };
+  }
+  if (inspected.protectedReason !== null) {
+    return { decision: "deny", reason: inspected.protectedReason };
+  }
+  if (options.mode === "full_access") {
+    return { decision: "allow", canonicalTarget: inspected.canonicalTarget };
+  }
+  if (inspected.containmentDenial !== null) {
+    return { decision: "deny", reason: inspected.containmentDenial };
+  }
+  if (options.mode === "allow_edits") {
+    return { decision: "allow", canonicalTarget: inspected.canonicalTarget };
+  }
+  if (inspected.exists) {
+    return {
+      decision: "prompt",
+      canonicalTarget: inspected.canonicalTarget,
+      reason: "existing_file_requires_approval",
+    };
+  }
+  if (options.allowCreateInSupervised) {
+    if (options.canEnforceNewFileOnly === false) {
+      return {
+        decision: "prompt",
+        canonicalTarget: inspected.canonicalTarget,
+        reason: "new_file_enforcement_unavailable",
+      };
+    }
+    return { decision: "allow", canonicalTarget: inspected.canonicalTarget };
+  }
+  return {
+    decision: "prompt",
+    canonicalTarget: inspected.canonicalTarget,
+    reason: "supervised_requires_approval",
+  };
+};

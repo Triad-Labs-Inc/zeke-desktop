@@ -1,0 +1,552 @@
+import { type StudioAttachmentRef, studioMimeTypeForPath, type StudioScope } from "@zeke/shared";
+import { Context, Data, Effect, Layer } from "effect";
+import { lstatSync, mkdirSync, realpathSync, type Stats } from "node:fs";
+import path from "node:path";
+import {
+  assertSafeIdSegment,
+  chmodDirNoFollow,
+  copyFileUniqueAsync,
+  type ExpectedFileIdentity,
+  lstatIfExists,
+  StudioFileTooLargeError,
+  studioMaxFileBytes,
+} from "../../studio/fsHelpers.ts";
+import {
+  assertContainedPath,
+  canonicalizePathWithMissingTail,
+  isWithinDirectoryCaseInsensitive,
+  StudioPathContainmentError,
+} from "../../studio/pathContainment.ts";
+import {
+  buildAccountDir,
+  buildChatPaths,
+  buildImportPaths,
+  buildLibraryFilePaths,
+  buildScopeBase,
+  buildScopeRoots,
+  computeBuildServerHash,
+  sanitizeAttachmentName,
+  type StudioChatPaths,
+  type StudioImportPaths,
+  type StudioLibraryFilePaths,
+  type StudioScopeRoots,
+} from "./studioDirectoryPaths.ts";
+
+export {
+  assertNonEmptyId,
+  buildChatPaths,
+  buildImportPaths,
+  buildLibraryFilePaths,
+  buildScopeBase,
+  buildScopeRoots,
+  computeAccountHash,
+  computeBuildServerHash,
+  sanitizeAttachmentName,
+  studioRootForBuild,
+  type StudioChatPaths,
+  type StudioImportPaths,
+  type StudioLibraryFilePaths,
+  type StudioScopeRoots,
+} from "./studioDirectoryPaths.ts";
+
+/**
+ * Scope-partitioned managed folder manager for Agentic Studio (`Effect 4`).
+ *
+ * Layout:
+ *   <studioRoot>/<buildServerHash>/<accountHash>/<scopeHash>/  (0700)
+ *     ├── chats/<chatId>/work/                                 (0700 — ONLY disposable agent-writable cwd)
+ *     ├── imports/<importId>/                                  (0700 — immutable attachment copies)
+ *     └── library/<fileId>/                                    (0700 — scope-owned private library)
+ *           ├── current/                                       (0700 — live library copy)
+ *           ├── original/                                      (0700 — immutable preserved original)
+ *           └── versions/                                      (0700 — immutable APFS CoW snapshots)
+ *
+ * Security & lifecycle invariants:
+ * - Only `chats/<chatId>/work/` is disposable and agent-writable. `imports/`,
+ *   `library/`, and the authoritative SQLite store directory stay strictly
+ *   outside `work/`.
+ * - Every directory creation verifies each segment from `studioRoot` downward
+ *   is a non-symlink directory (`0700`), refusing symlinks and dangling symlinks.
+ * - Chat deletion trashes ONLY `chats/<chatId>/` after proving `studioRoot` is
+ *   a real directory and `chats/<chatId>/` is contained under `<scopeDir>/chats`
+ *   — never touching `imports/` or `library/`.
+ * - Partitioning by `<accountHash>` lets explicit account removal trash an
+ *   account's Studio folders without touching other accounts or sign-out state.
+ */
+
+export class StudioDirectoryError extends Data.TaggedError("StudioDirectoryError")<{
+  readonly code: "invalid_attachment" | "too_large" | "containment" | "io_error";
+  readonly message: string;
+}> {}
+
+export interface StudioFileShellService {
+  readonly trashItem: (filePath: string) => Effect.Effect<void, StudioDirectoryError>;
+  readonly showItemInFolder: (filePath: string) => Effect.Effect<void>;
+  readonly openPath: (filePath: string) => Effect.Effect<string, StudioDirectoryError>;
+  readonly pickFiles: Effect.Effect<ReadonlyArray<string>, StudioDirectoryError>;
+  readonly pickSavePath: (
+    defaultName: string,
+  ) => Effect.Effect<string | null, StudioDirectoryError>;
+}
+
+export class StudioFileShell extends Context.Service<StudioFileShell, StudioFileShellService>()(
+  "@zeke/desktop/StudioFileShell",
+) {}
+
+export interface StudioDirectoriesConfigValue {
+  /** Base root (`~/.zeke-dev/studio` in dev, `~/.zeke/studio` in installed builds). */
+  readonly studioRoot: string;
+  /** Stable per-build + server-folder identifier hashed into `<buildServerHash>`. */
+  readonly buildServerKey: string;
+  /** Optional authoritative SQLite store directory to include in `protectedRootsForScope`. */
+  readonly storeDir?: string;
+}
+
+export class StudioDirectoriesConfig extends Context.Service<
+  StudioDirectoriesConfig,
+  StudioDirectoriesConfigValue
+>()("@zeke/desktop/StudioDirectoriesConfig") {}
+
+export interface StudioDirectoriesService {
+  readonly buildServerHash: string;
+  readonly accountDir: (accountId: string) => string;
+  readonly scopeDir: (scope: StudioScope) => string;
+  readonly chatsRootDir: (scope: StudioScope) => string;
+  readonly importsRootDir: (scope: StudioScope) => string;
+  readonly libraryRootDir: (scope: StudioScope) => string;
+  readonly chatPaths: (scope: StudioScope, chatId: string) => StudioChatPaths;
+  readonly importPaths: (scope: StudioScope, importId: string) => StudioImportPaths;
+  readonly libraryFilePaths: (scope: StudioScope, fileId: string) => StudioLibraryFilePaths;
+  readonly protectedRootsForScope: (
+    scope: StudioScope,
+    extraProtectedRoots?: ReadonlyArray<string>,
+  ) => ReadonlyArray<string>;
+  readonly ensureScopeRoots: (
+    scope: StudioScope,
+  ) => Effect.Effect<StudioScopeRoots, StudioDirectoryError>;
+  readonly ensureChatWorkDir: (
+    scope: StudioScope,
+    chatId: string,
+  ) => Effect.Effect<StudioChatPaths, StudioDirectoryError>;
+  readonly ensureLibraryFileDirectories: (
+    scope: StudioScope,
+    fileId: string,
+  ) => Effect.Effect<StudioLibraryFilePaths, StudioDirectoryError>;
+  readonly copyAttachmentToImports: (
+    scope: StudioScope,
+    importId: string,
+    sourcePath: string,
+  ) => Effect.Effect<StudioAttachmentRef, StudioDirectoryError>;
+  readonly trashChatWorkDir: (
+    scope: StudioScope,
+    chatId: string,
+  ) => Effect.Effect<boolean, StudioDirectoryError>;
+  readonly hasAccountDirectories: (accountId: string) => Effect.Effect<boolean>;
+  readonly trashAccountDirectories: (
+    accountId: string,
+  ) => Effect.Effect<boolean, StudioDirectoryError>;
+}
+
+const attachmentTooLargeMessage = "Attached files must be 256 MB or smaller.";
+
+const isRealDirectory = (stat: Stats | undefined): boolean =>
+  stat !== undefined && !stat.isSymbolicLink() && stat.isDirectory();
+
+const isEexist = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && "code" in error && error.code === "EEXIST";
+
+const assertRealDirectoryStat = (stat: Stats | undefined): void => {
+  if (!isRealDirectory(stat)) {
+    throw new StudioPathContainmentError({
+      reason: "symlink_rejected",
+      message: "Expected a real directory inside managed Studio storage.",
+    });
+  }
+};
+
+const ensurePrivateDir = (dirPath: string, recursive = false): string => {
+  const existing = lstatIfExists(dirPath);
+  if (existing !== undefined) {
+    assertRealDirectoryStat(existing);
+  } else {
+    try {
+      mkdirSync(dirPath, { recursive, mode: 0o700 });
+    } catch (error) {
+      if (!isEexist(error)) {
+        throw error;
+      }
+    }
+    assertRealDirectoryStat(lstatIfExists(dirPath));
+  }
+  chmodDirNoFollow(dirPath, 0o700);
+  return dirPath;
+};
+
+const isInsideManagedRoot = (managedRoot: string, canonicalCandidate: string): boolean => {
+  const canonicalRoot = canonicalizePathWithMissingTail(managedRoot);
+  return (
+    canonicalRoot === null || isWithinDirectoryCaseInsensitive(canonicalRoot, canonicalCandidate)
+  );
+};
+
+const validateAttachmentSource = (
+  sourcePath: string,
+  studioRoot: string,
+  configuredStoreDir: string | undefined,
+): { readonly canonicalSrc: string; readonly identity: ExpectedFileIdentity } => {
+  if (sourcePath.length === 0 || sourcePath.includes("\0") || !path.isAbsolute(sourcePath)) {
+    throw new StudioDirectoryError({
+      code: "invalid_attachment",
+      message: "Attachment path must be an absolute path.",
+    });
+  }
+  const leafStat = lstatSync(sourcePath);
+  if (leafStat.isSymbolicLink()) {
+    throw new StudioDirectoryError({
+      code: "containment",
+      message: "Symlinks cannot be attached to Studio.",
+    });
+  }
+  if (!leafStat.isFile()) {
+    throw new StudioDirectoryError({
+      code: "invalid_attachment",
+      message: "Only regular files can be attached to Studio.",
+    });
+  }
+  if (leafStat.size > studioMaxFileBytes) {
+    throw new StudioDirectoryError({
+      code: "too_large",
+      message: attachmentTooLargeMessage,
+    });
+  }
+  const canonicalSrc = realpathSync.native(sourcePath);
+  // Never copy files out of Zeke's own managed Studio storage or SQLite store (cross-account defense).
+  if (isInsideManagedRoot(studioRoot, canonicalSrc)) {
+    throw new StudioDirectoryError({
+      code: "containment",
+      message: "Managed Studio storage files cannot be re-attached directly.",
+    });
+  }
+  if (configuredStoreDir !== undefined && isInsideManagedRoot(configuredStoreDir, canonicalSrc)) {
+    throw new StudioDirectoryError({
+      code: "containment",
+      message: "Managed Studio database files cannot be attached.",
+    });
+  }
+  return {
+    canonicalSrc,
+    identity: { dev: leafStat.dev, ino: leafStat.ino },
+  };
+};
+
+const toDirectoryError = (error: unknown, fallbackMessage: string): StudioDirectoryError => {
+  if (error instanceof StudioDirectoryError) {
+    return error;
+  }
+  if (error instanceof StudioFileTooLargeError) {
+    return new StudioDirectoryError({
+      code: "too_large",
+      message: attachmentTooLargeMessage,
+    });
+  }
+  if (error instanceof StudioPathContainmentError) {
+    return new StudioDirectoryError({ code: "containment", message: error.message });
+  }
+  return new StudioDirectoryError({
+    code: "io_error",
+    message: error instanceof Error ? error.message : fallbackMessage,
+  });
+};
+
+const makeStudioDirectories = Effect.gen(function* () {
+  const config = yield* StudioDirectoriesConfig;
+  const fileShell = yield* StudioFileShell;
+  const buildServerHash = computeBuildServerHash(config.buildServerKey);
+  const buildRoot = path.join(config.studioRoot, buildServerHash);
+  const configuredStoreDir =
+    config.storeDir !== undefined && config.storeDir.trim().length > 0
+      ? config.storeDir
+      : undefined;
+
+  const protectedRootsForScope = (
+    scope: StudioScope,
+    extraProtectedRoots?: ReadonlyArray<string>,
+  ): ReadonlyArray<string> => {
+    const { importsRootDir, libraryRootDir } = buildScopeRoots(buildRoot, scope);
+    // Include `config.studioRoot` so every other account's, workspace's, and
+    // chat's managed directories stay protected even in `full_access` mode
+    // while `fileWritePolicy` keeps only the active chat's `workDir` writable.
+    const roots = [config.studioRoot, importsRootDir, libraryRootDir];
+    if (configuredStoreDir !== undefined) {
+      roots.push(configuredStoreDir);
+    }
+    if (extraProtectedRoots !== undefined) {
+      for (const extra of extraProtectedRoots) {
+        if (extra.trim().length > 0) {
+          roots.push(extra);
+        }
+      }
+    }
+    return roots;
+  };
+
+  const ensureScopeBaseChain = (scope: StudioScope): { readonly scopeDir: string } => {
+    const { accountDir, scopeDir } = buildScopeBase(buildRoot, scope);
+    ensurePrivateDir(config.studioRoot, true);
+    ensurePrivateDir(buildRoot);
+    ensurePrivateDir(accountDir);
+    ensurePrivateDir(scopeDir);
+    return { scopeDir };
+  };
+
+  const ensureScopeRoots = (
+    scope: StudioScope,
+  ): Effect.Effect<StudioScopeRoots, StudioDirectoryError> =>
+    Effect.try({
+      try: () => {
+        const { scopeDir } = ensureScopeBaseChain(scope);
+        const chatsRootDir = assertContainedPath(
+          config.studioRoot,
+          ensurePrivateDir(path.join(scopeDir, "chats")),
+        );
+        const importsRootDir = assertContainedPath(
+          config.studioRoot,
+          ensurePrivateDir(path.join(scopeDir, "imports")),
+        );
+        const libraryRootDir = assertContainedPath(
+          config.studioRoot,
+          ensurePrivateDir(path.join(scopeDir, "library")),
+        );
+        const canonicalScopeDir = path.dirname(chatsRootDir);
+        return {
+          accountDir: path.dirname(canonicalScopeDir),
+          scopeDir: canonicalScopeDir,
+          chatsRootDir,
+          importsRootDir,
+          libraryRootDir,
+        };
+      },
+      catch: (error) => toDirectoryError(error, "Failed to prepare Studio scope directories."),
+    });
+
+  const ensureChatWorkDir = (
+    scope: StudioScope,
+    chatId: string,
+  ): Effect.Effect<StudioChatPaths, StudioDirectoryError> =>
+    Effect.try({
+      try: () => {
+        const safeChatId = assertSafeIdSegment(chatId, "chat");
+        const { scopeDir } = ensureScopeBaseChain(scope);
+        const chatsRootDir = ensurePrivateDir(path.join(scopeDir, "chats"));
+        const chatDir = ensurePrivateDir(path.join(chatsRootDir, safeChatId));
+        const workDir = assertContainedPath(
+          config.studioRoot,
+          ensurePrivateDir(path.join(chatDir, "work")),
+        );
+        const canonicalChatDir = path.dirname(workDir);
+        const canonicalChatsRootDir = path.dirname(canonicalChatDir);
+        const canonicalScopeDir = path.dirname(canonicalChatsRootDir);
+        return {
+          accountDir: path.dirname(canonicalScopeDir),
+          scopeDir: canonicalScopeDir,
+          chatsRootDir: canonicalChatsRootDir,
+          chatDir: canonicalChatDir,
+          workDir,
+        };
+      },
+      catch: (error) => toDirectoryError(error, "Failed to prepare Studio chat working directory."),
+    });
+
+  const ensureLibraryFileDirectories = (
+    scope: StudioScope,
+    fileId: string,
+  ): Effect.Effect<StudioLibraryFilePaths, StudioDirectoryError> =>
+    Effect.try({
+      try: () => {
+        const safeFileId = assertSafeIdSegment(fileId, "file");
+        const { scopeDir } = ensureScopeBaseChain(scope);
+        const libraryRootDir = ensurePrivateDir(path.join(scopeDir, "library"));
+        const fileDir = ensurePrivateDir(path.join(libraryRootDir, safeFileId));
+        const currentDir = assertContainedPath(
+          config.studioRoot,
+          ensurePrivateDir(path.join(fileDir, "current")),
+        );
+        const originalDir = assertContainedPath(
+          fileDir,
+          ensurePrivateDir(path.join(fileDir, "original")),
+        );
+        const versionsDir = assertContainedPath(
+          fileDir,
+          ensurePrivateDir(path.join(fileDir, "versions")),
+        );
+        const canonicalFileDir = path.dirname(currentDir);
+        const canonicalLibraryRootDir = path.dirname(canonicalFileDir);
+        const canonicalScopeDir = path.dirname(canonicalLibraryRootDir);
+        return {
+          accountDir: path.dirname(canonicalScopeDir),
+          scopeDir: canonicalScopeDir,
+          libraryRootDir: canonicalLibraryRootDir,
+          fileDir: canonicalFileDir,
+          currentDir,
+          originalDir,
+          versionsDir,
+        };
+      },
+      catch: (error) => toDirectoryError(error, "Failed to prepare Studio library directories."),
+    });
+
+  const copyAttachmentToImports = (
+    scope: StudioScope,
+    importId: string,
+    sourcePath: string,
+  ): Effect.Effect<StudioAttachmentRef, StudioDirectoryError> =>
+    Effect.gen(function* () {
+      const safeImportId = yield* Effect.try({
+        try: () => assertSafeIdSegment(importId, "import"),
+        catch: (error) => toDirectoryError(error, "Invalid Studio import identifier."),
+      });
+
+      const validated = yield* Effect.try({
+        try: () => validateAttachmentSource(sourcePath, config.studioRoot, configuredStoreDir),
+        catch: (error) =>
+          error instanceof StudioDirectoryError
+            ? error
+            : new StudioDirectoryError({
+                code: "invalid_attachment",
+                message: "Could not read the selected attachment file.",
+              }),
+      });
+
+      const prepared = yield* Effect.try({
+        try: () => {
+          const { scopeDir } = ensureScopeBaseChain(scope);
+          const importsRootDir = ensurePrivateDir(path.join(scopeDir, "imports"));
+          const importDir = assertContainedPath(
+            config.studioRoot,
+            ensurePrivateDir(path.join(importsRootDir, safeImportId)),
+          );
+          return {
+            importDir,
+            sanitizedName: sanitizeAttachmentName(sourcePath),
+          };
+        },
+        catch: (error) => toDirectoryError(error, "Failed to prepare Studio imports directory."),
+      });
+
+      const copied = yield* Effect.tryPromise({
+        try: () =>
+          copyFileUniqueAsync(validated.canonicalSrc, prepared.importDir, prepared.sanitizedName, {
+            mode: 0o600,
+            maxBytes: studioMaxFileBytes,
+            expectedIdentity: validated.identity,
+          }),
+        catch: (error) => toDirectoryError(error, "Failed to copy attachment into Studio imports."),
+      });
+
+      return {
+        name: copied.fileName,
+        relativePath: `imports/${safeImportId}/${copied.fileName}`,
+        mimeType: studioMimeTypeForPath(copied.fileName),
+        sizeBytes: copied.sizeBytes,
+      } satisfies StudioAttachmentRef;
+    });
+
+  const trashManagedDirectory = (
+    resolveTarget: () => { readonly parentRoot: string; readonly targetDir: string },
+    label: string,
+  ): Effect.Effect<boolean, StudioDirectoryError> =>
+    Effect.gen(function* () {
+      const target = yield* Effect.try({
+        try: () => {
+          const { parentRoot, targetDir } = resolveTarget();
+          const rootStat = lstatIfExists(config.studioRoot);
+          if (rootStat === undefined) {
+            return null;
+          }
+          if (!isRealDirectory(rootStat)) {
+            throw new StudioPathContainmentError({
+              reason: "symlink_rejected",
+              message: "Refusing to trash inside a symlinked or non-directory Studio root.",
+            });
+          }
+          const stat = lstatIfExists(targetDir);
+          if (stat === undefined) {
+            return null;
+          }
+          if (!isRealDirectory(stat)) {
+            throw new StudioPathContainmentError({
+              reason: "symlink_rejected",
+              message: `Refusing to trash non-directory or symlink ${label} path.`,
+            });
+          }
+          assertContainedPath(config.studioRoot, targetDir);
+          return assertContainedPath(parentRoot, targetDir);
+        },
+        catch: (error) => toDirectoryError(error, `Failed to validate Studio ${label} folder.`),
+      });
+      if (target === null) {
+        return false;
+      }
+      yield* fileShell.trashItem(target);
+      return true;
+    });
+
+  const trashChatWorkDir = (
+    scope: StudioScope,
+    chatId: string,
+  ): Effect.Effect<boolean, StudioDirectoryError> =>
+    trashManagedDirectory(() => {
+      const paths = buildChatPaths(buildRoot, scope, chatId);
+      return { parentRoot: paths.chatsRootDir, targetDir: paths.chatDir };
+    }, "chat");
+
+  const hasAccountDirectories = (accountId: string): Effect.Effect<boolean> =>
+    Effect.sync(() => {
+      try {
+        return (
+          isRealDirectory(lstatIfExists(config.studioRoot)) &&
+          isRealDirectory(lstatIfExists(buildRoot)) &&
+          isRealDirectory(lstatIfExists(buildAccountDir(buildRoot, accountId)))
+        );
+      } catch {
+        return false;
+      }
+    });
+
+  const trashAccountDirectories = (
+    accountId: string,
+  ): Effect.Effect<boolean, StudioDirectoryError> =>
+    trashManagedDirectory(
+      () => ({ parentRoot: buildRoot, targetDir: buildAccountDir(buildRoot, accountId) }),
+      "account",
+    );
+
+  const service: StudioDirectoriesService = {
+    buildServerHash,
+    accountDir: (accountId) => buildAccountDir(buildRoot, accountId),
+    scopeDir: (scope) => buildScopeBase(buildRoot, scope).scopeDir,
+    chatsRootDir: (scope) => buildScopeRoots(buildRoot, scope).chatsRootDir,
+    importsRootDir: (scope) => buildScopeRoots(buildRoot, scope).importsRootDir,
+    libraryRootDir: (scope) => buildScopeRoots(buildRoot, scope).libraryRootDir,
+    chatPaths: (scope, chatId) => buildChatPaths(buildRoot, scope, chatId),
+    importPaths: (scope, importId) => buildImportPaths(buildRoot, scope, importId),
+    libraryFilePaths: (scope, fileId) => buildLibraryFilePaths(buildRoot, scope, fileId),
+    protectedRootsForScope,
+    ensureScopeRoots,
+    ensureChatWorkDir,
+    ensureLibraryFileDirectories,
+    copyAttachmentToImports,
+    trashChatWorkDir,
+    hasAccountDirectories,
+    trashAccountDirectories,
+  };
+
+  return service;
+});
+
+export class StudioDirectories extends Context.Service<
+  StudioDirectories,
+  StudioDirectoriesService
+>()("@zeke/desktop/StudioDirectories") {
+  static readonly layer = Layer.effect(StudioDirectories, makeStudioDirectories);
+}

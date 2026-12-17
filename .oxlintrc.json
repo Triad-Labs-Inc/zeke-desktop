@@ -118,6 +118,46 @@
       }
     },
     {
+      // Shared Studio security & filesystem helpers run in both Electron main
+      // and the Studio runner, staying plain Node + Effect-free @zeke/shared.
+      "files": ["apps/desktop/src/studio/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:sqlite",
+                "message": "Only apps/desktop/src/main/cache (disposable server cache) and apps/desktop/src/main/studio/store (authoritative local Studio DB) may import node:sqlite. Use the Cache or StudioStore service."
+              },
+              {
+                "name": "electron",
+                "message": "apps/desktop/src/studio stays plain Node so both Electron main and the Studio runner can import it."
+              },
+              {
+                "name": "effect",
+                "message": "apps/desktop/src/studio stays plain Node without Effect. Import Effect-free helpers from @zeke/shared/<lowercase module>."
+              },
+              {
+                "name": "@zeke/shared",
+                "message": "@zeke/shared's entry brings Effect. Import the Effect-free module, such as @zeke/shared/studioState."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["effect/*", "@effect/*"],
+                "message": "apps/desktop/src/studio stays plain Node without Effect."
+              },
+              {
+                "regex": "^@zeke/shared/[A-Z]",
+                "message": "PascalCase @zeke/shared modules pull in Effect. Import only Effect-free lowercase modules."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       // Disposable server cache (`Cache` service). May import `node:sqlite`,
       // but stays strictly separate from `studio/store/`.
       "files": ["apps/desktop/src/main/cache/**"],
