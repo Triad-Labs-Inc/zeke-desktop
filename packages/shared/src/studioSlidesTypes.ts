@@ -18,7 +18,7 @@ import { canonicalJsonStringify } from "./studioState.ts";
 /**
  * Version 2 holds rich text: a text box is a list of paragraphs, each a list of
  * formatted runs. Version 1 decks (one string plus a bullet list) are migrated
- * on read by `migrateStudioSlideTextV1`.
+ * on read by `validateStudioSlidesDeck`.
  */
 export const studioSlidesSchemaVersion = 2 as const;
 export const studioSlideWidth = 1280 as const;

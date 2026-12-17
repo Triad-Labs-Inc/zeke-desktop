@@ -38,12 +38,7 @@ export {
   type StudioSlideTextSegment,
   wrapStudioSlideText,
 } from "./studioSlidesTextLayout.ts";
-export {
-  migrateStudioSlideTextV1,
-  type StudioSlidesDeckV1,
-  type StudioSlideTextElementV1,
-  type StudioSlideTextV1Migration,
-} from "./studioSlidesMigration.ts";
+export { type StudioSlidesDeckV1, type StudioSlideTextElementV1 } from "./studioSlidesMigration.ts";
 export {
   canonicalSlideJson,
   checkStudioDeckOverflow,
@@ -56,7 +51,6 @@ export {
   resolveStudioTableColumnWidths,
   studioMaxElementsPerSlide,
   studioMaxSlideAltLength,
-  studioMaxSlideBulletsV1,
   studioMaxSlideCellLength,
   studioMaxSlideFontFamilyLength,
   studioMaxSlideIdLength,

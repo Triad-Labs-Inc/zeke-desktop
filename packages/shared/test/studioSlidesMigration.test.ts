@@ -1,15 +1,14 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { studioDocumentToolSchemas } from "../src/studioDocumentContracts.ts";
+import { studioSlideParagraphsFromTextV1 } from "../src/studioSlidesMigration.ts";
 import {
   checkStudioSlideOverflow,
   defaultStudioSlideTheme,
   layoutStudioSlideText,
-  migrateStudioSlideTextV1,
   renderStudioSlidesPrintHtml,
   renderStudioSlideSvg,
   type StudioSlide,
-  studioMaxSlideBulletsV1,
   studioMaxSlideTextLength,
   studioMaxSlideTextParagraphs,
   studioMaxSlideTextRuns,
@@ -146,17 +145,16 @@ describe("deck format 2 migration", () => {
     });
   });
 
-  it("migrates text with a pure function and refuses unknown deck versions", () => {
-    const box = version1Box("t1", "Lead", ["One"]);
-    const snapshot = JSON.stringify(box);
-    expect(migrateStudioSlideTextV1(box)).toEqual({
-      kind: "migrated",
-      paragraphs: [{ runs: [{ text: "Lead" }] }, { bullet: true, runs: [{ text: "One" }] }],
-    });
-    expect(JSON.stringify(box)).toBe(snapshot);
-    expect(migrateStudioSlideTextV1({ kind: "text", paragraphs: [] })).toEqual({
-      kind: "not_version1",
-    });
+  it("migrates version 1 text with a pure function", () => {
+    const bullets = ["One"];
+    expect(studioSlideParagraphsFromTextV1("Lead", bullets)).toEqual([
+      { runs: [{ text: "Lead" }] },
+      { bullet: true, runs: [{ text: "One" }] },
+    ]);
+    expect(bullets).toEqual(["One"]);
+  });
+
+  it("refuses a deck of an unknown version", () => {
     expect(
       issuesOf(validateStudioSlidesDeck({ ...makeFiveSlideFixtureV1(), schemaVersion: 3 })),
     ).toEqual([
@@ -245,24 +243,13 @@ describe("deck format 2 migration", () => {
     expect(issuesOf(unversioned).map((issue) => issue.path)).toEqual(["schemaVersion"]);
   });
 
-  it("refuses oversized version 1 text without splitting it", () => {
+  it("refuses oversized version 1 text at the field that caused it", () => {
     const tooLong = version1Box("t1", "\n".repeat(studioMaxSlideTextLength + 1));
-    expect(migrateStudioSlideTextV1(tooLong)).toEqual({
-      kind: "refused",
-      field: "text",
-      code: "limit_exceeded",
-      message: `Combined text and bullets exceed ${studioMaxSlideTextLength} characters.`,
-    });
     const tooManyBullets = version1Box(
       "t2",
       "a",
-      Array.from({ length: studioMaxSlideBulletsV1 + 1 }, () => "b"),
+      Array.from({ length: 101 }, () => "b"),
     );
-    expect(migrateStudioSlideTextV1(tooManyBullets)).toMatchObject({
-      kind: "refused",
-      field: "bullets",
-      code: "limit_exceeded",
-    });
     expect(
       issuesOf(
         validateStudioSlidesDeck({
@@ -273,10 +260,18 @@ describe("deck format 2 migration", () => {
             { id: "s2", elements: [tooManyBullets] },
           ],
         }),
-      ).map((issue) => [issue.path, issue.code]),
+      ),
     ).toEqual([
-      ["slides[0].elements[0].text", "limit_exceeded"],
-      ["slides[1].elements[0].bullets", "limit_exceeded"],
+      {
+        path: "slides[0].elements[0].text",
+        code: "limit_exceeded",
+        message: `Combined text and bullets exceed ${studioMaxSlideTextLength} characters.`,
+      },
+      {
+        path: "slides[1].elements[0].bullets",
+        code: "limit_exceeded",
+        message: "Text element exceeds maximum of 100 bullets.",
+      },
     ]);
   });
 
