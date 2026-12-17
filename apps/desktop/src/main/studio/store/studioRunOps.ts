@@ -1,0 +1,533 @@
+import {
+  isTerminalRunStatus,
+  type RunTarget,
+  type StudioAttachmentRef,
+  type StudioChat,
+  type StudioChatStatus,
+  type StudioMessage,
+  type StudioPlan,
+  type StudioRun,
+  type StudioRunOrigin,
+  type StudioRunStatus,
+  type StudioTerminalRunStatus,
+  transitionRunStatus,
+} from "@zeke/shared";
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import type { FinalizeAssistantMessageResult } from "./studioChatOps.ts";
+import {
+  computeStartRunRequestHash,
+  decodeMessageRow,
+  decodeRunRow,
+  decodeRunStatus,
+  inStudioTransaction,
+  nonTerminalRunSql,
+  nowIso,
+  readTextColumn,
+  requireRow,
+} from "./studioRows.ts";
+import {
+  StudioIdempotencyConflictError,
+  StudioInvalidTransitionError,
+  StudioNotFoundError,
+  StudioStoreCorruptError,
+} from "./studioStoreErrors.ts";
+import {
+  assertAttachments,
+  assertGuard,
+  assertNonEmptyId,
+  assertNullableId,
+  assertNullableIsoTimestamp,
+  assertOptionalId,
+  assertOptionalIsoTimestamp,
+  isRunTarget,
+  isStudioChatStatus,
+  isStudioPlan,
+  isStudioRunOrigin,
+  isStudioRunStatus,
+  isStudioTerminalRunStatus,
+} from "./studioValidation.ts";
+
+/**
+ * Run lifecycle, idempotent start, atomic completion + chunk compaction, and
+ * run metadata updates for one scoped Studio SQLite database.
+ */
+
+export interface StartRunInput {
+  readonly chatId: string;
+  readonly clientRequestId: string;
+  readonly prompt: string;
+  readonly attachments?: ReadonlyArray<StudioAttachmentRef>;
+  readonly target: RunTarget;
+  readonly origin?: StudioRunOrigin;
+  readonly parentRunId?: string | null;
+  readonly recoveryOfRunId?: string | null;
+  readonly clearDraft?: boolean;
+  readonly runId?: string;
+  readonly userMessageId?: string;
+  readonly createdAt?: string;
+}
+
+export interface StartRunResult {
+  readonly run: StudioRun;
+  readonly userMessage: StudioMessage;
+  readonly replayed: boolean;
+}
+
+export interface TransitionRunInput {
+  readonly runId: string;
+  readonly to: StudioRunStatus;
+  readonly errorCode?: string | null;
+  readonly errorMessage?: string | null;
+  readonly at?: string;
+}
+
+export interface FinishRunInput {
+  readonly runId: string;
+  readonly status: StudioTerminalRunStatus;
+  readonly assistantContent?: string;
+  readonly assistantMessageId?: string;
+  readonly plan?: StudioPlan | null;
+  readonly errorCode?: string | null;
+  readonly errorMessage?: string | null;
+  readonly chatStatus?: StudioChatStatus;
+  readonly at?: string;
+}
+
+export interface FinishRunResult {
+  readonly run: StudioRun;
+  readonly assistantMessage: StudioMessage | null;
+  readonly compactedChunkCount: number;
+}
+
+export const makeRunOps = (args: {
+  readonly db: DatabaseSync;
+  readonly dbPath: string;
+  readonly runOp: <A>(operation: string, work: () => A) => A;
+  readonly getChat: (chatId: string) => StudioChat | undefined;
+  readonly getMessage: (messageId: string) => StudioMessage | undefined;
+  readonly nextMessageSeq: (chatId: string) => number;
+  readonly finalizeAssistantMessageInTx: (
+    existing: StudioMessage,
+    options: { readonly content?: string | undefined; readonly at: string },
+  ) => FinalizeAssistantMessageResult;
+}) => {
+  const { db, dbPath, runOp, getChat, getMessage, nextMessageSeq, finalizeAssistantMessageInTx } =
+    args;
+
+  const selectRunStmt = db.prepare("SELECT * FROM runs WHERE run_id = ?");
+  const selectRunSummaryStmt = db.prepare("SELECT chat_id, status FROM runs WHERE run_id = ?");
+  const selectRunByClientReqStmt = db.prepare("SELECT * FROM runs WHERE client_request_id = ?");
+  const listRunsStmt = db.prepare(
+    "SELECT * FROM runs WHERE chat_id = ? ORDER BY created_at ASC, run_id ASC",
+  );
+  const listActiveRunsStmt = db.prepare(
+    `SELECT * FROM runs
+      WHERE status IN (${nonTerminalRunSql})
+      ORDER BY created_at ASC, run_id ASC`,
+  );
+  const insertUserMessageStmt = db.prepare(
+    `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'user', ?, ?, 1, ?, ?)
+     RETURNING *`,
+  );
+  const insertRunStmt = db.prepare(
+    `INSERT INTO runs (
+       run_id, chat_id, user_message_id, assistant_message_id, client_request_id,
+       request_hash, target_json, origin, parent_run_id, recovery_of_run_id,
+       provider_session_id, status, plan_json, error_code, error_message,
+       created_at, started_at, finished_at, suspended_at
+     ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, 'queued', NULL, NULL, NULL, ?, NULL, NULL, NULL)
+     RETURNING *`,
+  );
+  const updateChatOnStartStmt = db.prepare(
+    "UPDATE chats SET last_target_json = ?, draft_text = ?, updated_at = ? WHERE chat_id = ?",
+  );
+  const transitionRunStmt = db.prepare(
+    `UPDATE runs
+        SET status = ?, started_at = ?, finished_at = ?, error_code = ?, error_message = ?
+      WHERE run_id = ?
+      RETURNING *`,
+  );
+  const insertFinalizedAssistantMsgStmt = db.prepare(
+    `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'assistant', ?, '[]', 1, ?, ?)
+     RETURNING *`,
+  );
+  const finishRunStmt = db.prepare(
+    `UPDATE runs
+        SET status = ?,
+            assistant_message_id = ?,
+            plan_json = ?,
+            error_code = ?,
+            error_message = ?,
+            finished_at = ?
+      WHERE run_id = ?
+      RETURNING *`,
+  );
+  const updateChatOnFinishStmt = db.prepare(
+    `UPDATE chats
+        SET updated_at = ?,
+            status = COALESCE(?, status)
+      WHERE chat_id = ?`,
+  );
+  const updateRunPlanStmt = db.prepare(
+    "UPDATE runs SET plan_json = ? WHERE run_id = ? RETURNING *",
+  );
+  const updateRunSuspendedAtStmt = db.prepare(
+    "UPDATE runs SET suspended_at = ? WHERE run_id = ? RETURNING *",
+  );
+  const selectSessionChatStmt = db.prepare(
+    "SELECT chat_id FROM provider_sessions WHERE provider_session_id = ?",
+  );
+  const bindRunSessionStmt = db.prepare(
+    "UPDATE runs SET provider_session_id = ? WHERE run_id = ? RETURNING *",
+  );
+
+  const getRunSync = (runId: string): StudioRun | undefined => {
+    const row = selectRunStmt.get(runId);
+    return row === undefined ? undefined : decodeRunRow(dbPath, row);
+  };
+
+  const runSummaryOf = (
+    runId: string,
+  ): { readonly chatId: string; readonly status: StudioRunStatus } | undefined => {
+    const row = selectRunSummaryStmt.get(runId);
+    if (row === undefined) {
+      return undefined;
+    }
+    return {
+      chatId: readTextColumn(dbPath, row.chat_id, "corrupt_run_chat_id"),
+      status: decodeRunStatus(dbPath, row.status),
+    };
+  };
+
+  const resolveFinishAssistantMessage = (
+    existing: StudioRun,
+    input: FinishRunInput,
+    at: string,
+  ): {
+    readonly assistantMessage: StudioMessage | null;
+    readonly nextAssistantMessageId: string | null;
+    readonly compactedChunkCount: number;
+  } => {
+    if (existing.assistantMessageId !== null) {
+      const existingMsg = getMessage(existing.assistantMessageId);
+      if (existingMsg === undefined) {
+        throw new StudioStoreCorruptError({ dbPath, reason: "dangling_assistant_message" });
+      }
+      const finalized = finalizeAssistantMessageInTx(existingMsg, {
+        content: input.assistantContent,
+        at,
+      });
+      return {
+        assistantMessage: finalized.message,
+        nextAssistantMessageId: existing.assistantMessageId,
+        compactedChunkCount: finalized.compactedChunkCount,
+      };
+    }
+    if (input.assistantContent === undefined) {
+      return { assistantMessage: null, nextAssistantMessageId: null, compactedChunkCount: 0 };
+    }
+    const messageId = input.assistantMessageId ?? randomUUID();
+    const msgRow = insertFinalizedAssistantMsgStmt.get(
+      messageId,
+      existing.chatId,
+      nextMessageSeq(existing.chatId),
+      existing.runId,
+      input.assistantContent,
+      at,
+      at,
+    );
+    return {
+      assistantMessage: decodeMessageRow(
+        dbPath,
+        requireRow(dbPath, msgRow, "missing_message_after_finish_insert"),
+      ),
+      nextAssistantMessageId: messageId,
+      compactedChunkCount: 0,
+    };
+  };
+
+  return {
+    helpers: {
+      getRun: getRunSync,
+      runSummaryOf,
+    },
+
+    ops: {
+      startRun: (input: StartRunInput): StartRunResult =>
+        runOp("start_run", () => {
+          assertNonEmptyId("run", "chatId", input.chatId);
+          assertNonEmptyId("run", "clientRequestId", input.clientRequestId);
+          assertOptionalId("run", "runId", input.runId);
+          assertOptionalId("run", "userMessageId", input.userMessageId);
+          assertNullableId("run", "parentRunId", input.parentRunId);
+          assertNullableId("run", "recoveryOfRunId", input.recoveryOfRunId);
+          assertOptionalIsoTimestamp("run", "createdAt", input.createdAt);
+          assertGuard("run", "target", "invalid_run_target", isRunTarget, input.target);
+          if (input.origin !== undefined) {
+            assertGuard("run", "origin", "invalid_run_origin", isStudioRunOrigin, input.origin);
+          }
+          if (input.attachments !== undefined) {
+            assertAttachments("run", "attachments", input.attachments);
+          }
+          return inStudioTransaction(db, () => {
+            const attachments = input.attachments ?? [];
+            const origin = input.origin ?? "studio";
+            const parentRunId = input.parentRunId ?? null;
+            const recoveryOfRunId = input.recoveryOfRunId ?? null;
+            const requestHash = computeStartRunRequestHash({
+              chatId: input.chatId,
+              prompt: input.prompt,
+              attachments,
+              target: input.target,
+              origin,
+              parentRunId,
+              recoveryOfRunId,
+            });
+
+            const existingRunRow = selectRunByClientReqStmt.get(input.clientRequestId);
+            if (existingRunRow !== undefined) {
+              const existingRun = decodeRunRow(dbPath, existingRunRow);
+              if (existingRun.requestHash !== requestHash) {
+                throw new StudioIdempotencyConflictError({
+                  clientRequestId: input.clientRequestId,
+                });
+              }
+              const userMessage = getMessage(existingRun.userMessageId);
+              if (userMessage === undefined) {
+                throw new StudioStoreCorruptError({
+                  dbPath,
+                  reason: "dangling_run_user_message",
+                });
+              }
+              return { run: existingRun, userMessage, replayed: true };
+            }
+
+            const chat = getChat(input.chatId);
+            if (chat === undefined || chat.deletedAt !== null) {
+              throw new StudioNotFoundError({ entity: "chat", id: input.chatId });
+            }
+            if (parentRunId !== null && runSummaryOf(parentRunId) === undefined) {
+              throw new StudioNotFoundError({ entity: "run", id: parentRunId });
+            }
+            if (recoveryOfRunId !== null && runSummaryOf(recoveryOfRunId) === undefined) {
+              throw new StudioNotFoundError({ entity: "run", id: recoveryOfRunId });
+            }
+
+            const createdAt = input.createdAt ?? nowIso();
+            const runId = input.runId ?? randomUUID();
+            const userMessageId = input.userMessageId ?? randomUUID();
+            const targetJson = JSON.stringify(input.target);
+
+            const messageRow = insertUserMessageStmt.get(
+              userMessageId,
+              input.chatId,
+              nextMessageSeq(input.chatId),
+              runId,
+              input.prompt,
+              JSON.stringify(attachments),
+              createdAt,
+              createdAt,
+            );
+            const runRow = insertRunStmt.get(
+              runId,
+              input.chatId,
+              userMessageId,
+              input.clientRequestId,
+              requestHash,
+              targetJson,
+              origin,
+              parentRunId,
+              recoveryOfRunId,
+              createdAt,
+            );
+            updateChatOnStartStmt.run(
+              targetJson,
+              input.clearDraft ? "" : chat.draftText,
+              createdAt,
+              input.chatId,
+            );
+
+            return {
+              run: decodeRunRow(dbPath, requireRow(dbPath, runRow, "missing_run_after_insert")),
+              userMessage: decodeMessageRow(
+                dbPath,
+                requireRow(dbPath, messageRow, "missing_message_after_insert"),
+              ),
+              replayed: false,
+            };
+          });
+        }),
+
+      getRun: (runId: string): StudioRun | undefined => runOp("get_run", () => getRunSync(runId)),
+
+      listRuns: (chatId: string): ReadonlyArray<StudioRun> =>
+        runOp("list_runs", () => listRunsStmt.all(chatId).map((row) => decodeRunRow(dbPath, row))),
+
+      listActiveRuns: (): ReadonlyArray<StudioRun> =>
+        runOp("list_active_runs", () =>
+          listActiveRunsStmt.all().map((row) => decodeRunRow(dbPath, row)),
+        ),
+
+      transitionRun: (input: TransitionRunInput): StudioRun =>
+        runOp("transition_run", () => {
+          assertNonEmptyId("run", "runId", input.runId);
+          assertGuard("run", "to", "invalid_run_status", isStudioRunStatus, input.to);
+          assertOptionalIsoTimestamp("run", "at", input.at);
+          return inStudioTransaction(db, () => {
+            const existing = getRunSync(input.runId);
+            if (existing === undefined) {
+              throw new StudioNotFoundError({ entity: "run", id: input.runId });
+            }
+            const result = transitionRunStatus(existing.status, input.to);
+            if (!result.ok) {
+              throw new StudioInvalidTransitionError({
+                entity: "run",
+                id: input.runId,
+                from: result.from,
+                to: result.to,
+                reason: result.reason,
+              });
+            }
+            const at = input.at ?? nowIso();
+            const startedAt =
+              existing.startedAt ?? (input.to === "starting" || input.to === "running" ? at : null);
+            const finishedAt = isTerminalRunStatus(input.to) ? (existing.finishedAt ?? at) : null;
+            const row = transitionRunStmt.get(
+              input.to,
+              startedAt,
+              finishedAt,
+              input.errorCode === undefined ? existing.errorCode : input.errorCode,
+              input.errorMessage === undefined ? existing.errorMessage : input.errorMessage,
+              input.runId,
+            );
+            return decodeRunRow(dbPath, requireRow(dbPath, row, "missing_run_after_update"));
+          });
+        }),
+
+      /**
+       * Atomically commits terminal run status, creates or finalizes the
+       * assistant message, compacts temporary `message_chunks`, and updates the
+       * chat in one SQLite transaction.
+       */
+      finishRun: (input: FinishRunInput): FinishRunResult =>
+        runOp("finish_run", () => {
+          assertNonEmptyId("run", "runId", input.runId);
+          assertGuard(
+            "run",
+            "status",
+            "invalid_terminal_run_status",
+            isStudioTerminalRunStatus,
+            input.status,
+          );
+          assertOptionalId("run", "assistantMessageId", input.assistantMessageId);
+          assertOptionalIsoTimestamp("run", "at", input.at);
+          if (input.plan !== undefined && input.plan !== null) {
+            assertGuard("run", "plan", "invalid_plan", isStudioPlan, input.plan);
+          }
+          if (input.chatStatus !== undefined) {
+            assertGuard(
+              "run",
+              "chatStatus",
+              "invalid_chat_status",
+              isStudioChatStatus,
+              input.chatStatus,
+            );
+          }
+          return inStudioTransaction(db, () => {
+            const existing = getRunSync(input.runId);
+            if (existing === undefined) {
+              throw new StudioNotFoundError({ entity: "run", id: input.runId });
+            }
+            const transition = transitionRunStatus(existing.status, input.status);
+            if (!transition.ok) {
+              throw new StudioInvalidTransitionError({
+                entity: "run",
+                id: input.runId,
+                from: transition.from,
+                to: transition.to,
+                reason: transition.reason,
+              });
+            }
+
+            const at = input.at ?? nowIso();
+            const { assistantMessage, nextAssistantMessageId, compactedChunkCount } =
+              resolveFinishAssistantMessage(existing, input, at);
+            const nextPlan = input.plan === undefined ? existing.plan : input.plan;
+            const planJson = nextPlan === null ? null : JSON.stringify(nextPlan);
+
+            const runRow = finishRunStmt.get(
+              input.status,
+              nextAssistantMessageId,
+              planJson,
+              input.errorCode === undefined ? existing.errorCode : input.errorCode,
+              input.errorMessage === undefined ? existing.errorMessage : input.errorMessage,
+              existing.finishedAt ?? at,
+              input.runId,
+            );
+            updateChatOnFinishStmt.run(at, input.chatStatus ?? null, existing.chatId);
+
+            return {
+              run: decodeRunRow(dbPath, requireRow(dbPath, runRow, "missing_run_after_finish")),
+              assistantMessage,
+              compactedChunkCount,
+            };
+          });
+        }),
+
+      updateRunPlan: (runId: string, plan: StudioPlan | null): StudioRun =>
+        runOp("update_run_plan", () => {
+          assertNonEmptyId("run", "runId", runId);
+          if (plan !== null) {
+            assertGuard("run", "plan", "invalid_plan", isStudioPlan, plan);
+          }
+          return inStudioTransaction(db, () => {
+            const row = updateRunPlanStmt.get(plan === null ? null : JSON.stringify(plan), runId);
+            if (row === undefined) {
+              throw new StudioNotFoundError({ entity: "run", id: runId });
+            }
+            return decodeRunRow(dbPath, row);
+          });
+        }),
+
+      updateRunSuspendedAt: (runId: string, suspendedAt: string | null): StudioRun =>
+        runOp("update_run_suspended_at", () => {
+          assertNonEmptyId("run", "runId", runId);
+          assertNullableIsoTimestamp("run", "suspendedAt", suspendedAt);
+          return inStudioTransaction(db, () => {
+            const row = updateRunSuspendedAtStmt.get(suspendedAt, runId);
+            if (row === undefined) {
+              throw new StudioNotFoundError({ entity: "run", id: runId });
+            }
+            return decodeRunRow(dbPath, row);
+          });
+        }),
+
+      bindRunProviderSession: (runId: string, providerSessionId: string): StudioRun =>
+        runOp("bind_run_provider_session", () => {
+          assertNonEmptyId("run", "runId", runId);
+          assertNonEmptyId("run", "providerSessionId", providerSessionId);
+          return inStudioTransaction(db, () => {
+            const run = runSummaryOf(runId);
+            if (run === undefined) {
+              throw new StudioNotFoundError({ entity: "run", id: runId });
+            }
+            const session = selectSessionChatStmt.get(providerSessionId);
+            if (
+              session === undefined ||
+              readTextColumn(dbPath, session.chat_id, "corrupt_session_chat_id") !== run.chatId
+            ) {
+              throw new StudioNotFoundError({
+                entity: "provider_session",
+                id: providerSessionId,
+              });
+            }
+            const row = bindRunSessionStmt.get(providerSessionId, runId);
+            return decodeRunRow(dbPath, requireRow(dbPath, row, "missing_run_after_bind"));
+          });
+        }),
+    },
+  };
+};

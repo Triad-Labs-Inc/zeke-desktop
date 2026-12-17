@@ -23,7 +23,8 @@
 ## Local SQLite cache (`apps/desktop/src/main/cache`)
 
 - Uses Electron's built-in `node:sqlite`. A lint rule restricts `node:sqlite` imports strictly to
-  `src/main/cache/`, which imports from no feature folder.
+  `src/main/cache/` (disposable server cache) and `src/main/studio/store/` (authoritative local
+  Studio store), and neither imports from the other.
 - **Per-account file:** Unencrypted owner-only file (`privateFile.ts`), deleted on sign-out,
   workspace leave, or removal. Only image/PDF previews (not full files) are cached beside it.
 - **Message runs (`messageRuns.ts`):** Tracks contiguous cached spans per channel and thread so
@@ -34,6 +35,23 @@
   order when back online (or on "Retry all"); sign-out warns about unsent messages.
 - **Schema migrations (`cacheMigrations.ts`):** Forward-only numbered layouts. Any cache query
   change should be verified against `pnpm --filter @zeke/desktop cache-benchmark`.
+
+## Local Studio store (`apps/desktop/src/main/studio/store`)
+
+- **Authoritative & isolated from `Cache`:** Each `(accountId, workspaceId)` scope has its own
+  owner-only local SQLite database ([studioStoreFiles.ts](../../apps/desktop/src/main/studio/store/studioStoreFiles.ts),
+  [studioDatabase.ts](../../apps/desktop/src/main/studio/store/studioDatabase.ts)). It is never
+  registered with `Cache.forgetAccount` or cache clean-ups; sign-out retains local Studio data and
+  only explicit account removal deletes it.
+- **Scope-owned private library:** Library files, originals, versions, and search entries belong to
+  the scope rather than individual chats ([studioLibraryOps.ts](../../apps/desktop/src/main/studio/store/studioLibraryOps.ts)).
+  Deleting a chat removes transient chat history and clears the source link while preserving library
+  files; explicit file deletion is a separate action that leaves chats intact.
+- **No silent wipes & safe crash recovery:** Corrupt, foreign, or future-version databases are
+  refused non-destructively via typed recovery errors naming the intact file path
+  ([studioDatabase.ts](../../apps/desktop/src/main/studio/store/studioDatabase.ts)). First scope
+  open reconciles unfinished runs, partial streamed text, unsettled approvals, and active sessions
+  without replaying side effects ([studioReconcile.ts](../../apps/desktop/src/main/studio/store/studioReconcile.ts)).
 
 ## macOS shell, updates, and releases
 

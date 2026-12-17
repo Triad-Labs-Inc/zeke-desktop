@@ -1,0 +1,620 @@
+import {
+  type StudioLibraryFile,
+  type StudioLibraryFileFilter,
+  type StudioLibraryFileOrigin,
+  type StudioLibraryFileVersion,
+  type StudioLibrarySearchMatch,
+  type StudioRunStatus,
+  studioSnippetCloseSentinel,
+  studioSnippetOpenSentinel,
+} from "@zeke/shared";
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  clampSqlLimit,
+  decodeLibraryFileRow,
+  decodeLibraryFileVersionRow,
+  inStudioTransaction,
+  nowIso,
+  readNullableTextColumn,
+  readTextColumn,
+  requireRow,
+  stripSearchSentinels,
+} from "./studioRows.ts";
+import { StudioNotFoundError } from "./studioStoreErrors.ts";
+import {
+  assertBoundedString,
+  assertGuard,
+  assertIsoTimestamp,
+  assertNonEmptyId,
+  assertNonNegativeInt,
+  assertNullableBoundedString,
+  assertNullableId,
+  assertOptionalBoundedString,
+  assertOptionalId,
+  assertOptionalIsoTimestamp,
+  assertPositiveInt,
+  isStudioLibraryFileFilter,
+  isStudioLibraryFileOrigin,
+} from "./studioValidation.ts";
+
+/**
+ * Scope-owned private library file, version history, and FTS5 search operations
+ * for one Studio SQLite database. Library files exist independently of chats so
+ * deleting a chat detaches `source_chat_id` without removing files or search
+ * index entries.
+ */
+
+export interface UpsertLibraryFileInput {
+  readonly fileId?: string;
+  readonly sourceChatId?: string | null;
+  readonly sourceChatTitle?: string | null;
+  readonly origin: StudioLibraryFileOrigin;
+  readonly relativePath: string;
+  readonly storagePath: string;
+  readonly originalPath?: string | null;
+  readonly displayName: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly at?: string;
+}
+
+export interface ListLibraryFilesOptions {
+  /** String matches a specific source chat, `null` matches detached/standalone files, `undefined` returns all files in the scope. */
+  readonly sourceChatId?: string | null;
+  readonly origin?: StudioLibraryFileOrigin;
+  readonly filter?: StudioLibraryFileFilter;
+  readonly includeDeleted?: boolean;
+  readonly limit?: number;
+}
+
+export interface RecordLibraryFileVersionInput {
+  readonly versionId?: string;
+  readonly fileId: string;
+  readonly versionNumber: number;
+  readonly runId?: string | null;
+  readonly snapshotPath: string;
+  readonly sha256: string;
+  readonly sizeBytes: number;
+  readonly pinned?: boolean;
+  readonly createdAt?: string;
+}
+
+export interface IndexLibraryFileContentInput {
+  readonly fileId: string;
+  readonly displayName?: string;
+  readonly relativePath?: string;
+  readonly content: string;
+  /** When provided, refuses to write if a newer version has already superseded this one. */
+  readonly expectedVersionId?: string;
+}
+
+export interface SearchLibraryFilesOptions {
+  readonly limit?: number;
+  readonly filter?: StudioLibraryFileFilter;
+  /** String matches a specific source chat, `null` matches detached/standalone files, `undefined` searches all files in the scope. */
+  readonly sourceChatId?: string | null;
+}
+
+const maxFtsQueryTokens = 16;
+
+/**
+ * Turns arbitrary user search text into safe quoted FTS5 literal phrase tokens
+ * so punctuation (`.`, `-`, `/`, `"`, `:`, `(`, `*`), NUL bytes, or bare
+ * boolean operators can never trigger FTS5 syntax errors or column injection.
+ */
+const sanitizeFtsQuery = (raw: string): string | undefined => {
+  const tokens = raw
+    .replaceAll("\0", " ")
+    .trim()
+    .split(/\s+/)
+    .filter((token) => /[\p{L}\p{N}]/u.test(token))
+    .slice(0, maxFtsQueryTokens)
+    .map((token) => `"${token.replaceAll('"', '""')}"*`);
+  return tokens.length === 0 ? undefined : tokens.join(" ");
+};
+
+const sqlExtMatch = (alias: string, exts: ReadonlyArray<string>): string =>
+  `(${exts
+    .map(
+      (ext) =>
+        `(lower(${alias}.relative_path) LIKE '%_.${ext}' AND lower(${alias}.relative_path) NOT LIKE '%/.${ext}')`,
+    )
+    .join(" OR ")})`;
+
+const filterExtensionsByCategory: Readonly<
+  Record<Exclude<StudioLibraryFileFilter, "all" | "other">, ReadonlyArray<string>>
+> = {
+  pdf: ["pdf"],
+  spreadsheet: ["xlsx", "xls", "csv", "tsv"],
+  presentation: ["pptx", "ppt"],
+  markdown: ["md", "markdown"],
+  image: ["png", "jpg", "jpeg", "gif", "webp"],
+};
+
+const knownNonOtherExts: ReadonlyArray<string> = Object.values(filterExtensionsByCategory).flat();
+
+const sqlFilterClause = (filter: StudioLibraryFileFilter, alias = "f"): string => {
+  assertGuard(
+    "library_file",
+    "filter",
+    "invalid_library_file_filter",
+    isStudioLibraryFileFilter,
+    filter,
+  );
+  if (filter === "all") {
+    return "1 = 1";
+  }
+  if (filter === "other") {
+    return `NOT ${sqlExtMatch(alias, knownNonOtherExts)}`;
+  }
+  return sqlExtMatch(alias, filterExtensionsByCategory[filter]);
+};
+
+export const makeLibraryOps = (args: {
+  readonly db: DatabaseSync;
+  readonly dbPath: string;
+  readonly runOp: <A>(operation: string, work: () => A) => A;
+  readonly runSummaryOf: (
+    runId: string,
+  ) => { readonly chatId: string; readonly status: StudioRunStatus } | undefined;
+}) => {
+  const { db, dbPath, runOp, runSummaryOf } = args;
+
+  const selectChatTitleStmt = db.prepare("SELECT title FROM chats WHERE chat_id = ?");
+  const selectFileByIdStmt = db.prepare("SELECT * FROM library_files WHERE file_id = ?");
+  const selectActiveFileByIdStmt = db.prepare(
+    "SELECT * FROM library_files WHERE file_id = ? AND deleted_at IS NULL",
+  );
+  const selectActiveFileByChatPathStmt = db.prepare(
+    `SELECT * FROM library_files
+      WHERE source_chat_id = ? AND relative_path = ? AND deleted_at IS NULL`,
+  );
+  const insertFileStmt = db.prepare(
+    `INSERT INTO library_files (
+       file_id, source_chat_id, source_chat_title, origin, relative_path,
+       storage_path, original_path, display_name, mime_type, size_bytes,
+       latest_version_id, created_at, updated_at, deleted_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)
+     RETURNING *`,
+  );
+  const updateFileStmt = db.prepare(
+    `UPDATE library_files
+        SET source_chat_id = ?,
+            source_chat_title = ?,
+            origin = ?,
+            relative_path = ?,
+            storage_path = ?,
+            original_path = ?,
+            display_name = ?,
+            mime_type = ?,
+            size_bytes = ?,
+            updated_at = ?,
+            deleted_at = NULL
+      WHERE file_id = ?
+      RETURNING *`,
+  );
+  const hasFileStmt = db.prepare("SELECT 1 FROM library_files WHERE file_id = ?");
+  const selectFileLatestVersionStmt = db.prepare(
+    "SELECT latest_version_id FROM library_files WHERE file_id = ?",
+  );
+  const maxVersionNumStmt = db.prepare(
+    "SELECT MAX(version_number) AS max_version FROM library_file_versions WHERE file_id = ?",
+  );
+  const insertVersionStmt = db.prepare(
+    `INSERT INTO library_file_versions (
+       version_id, file_id, version_number, run_id, snapshot_path,
+       sha256, size_bytes, pinned, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     RETURNING *`,
+  );
+  const updateFileLatestVersionStmt = db.prepare(
+    `UPDATE library_files
+        SET latest_version_id = ?, size_bytes = ?, updated_at = ?
+      WHERE file_id = ?`,
+  );
+  const selectVersionStmt = db.prepare(
+    "SELECT * FROM library_file_versions WHERE file_id = ? AND version_number = ?",
+  );
+  const listVersionsStmt = db.prepare(
+    "SELECT * FROM library_file_versions WHERE file_id = ? ORDER BY version_number DESC",
+  );
+  const deleteVersionStmt = db.prepare(
+    `DELETE FROM library_file_versions
+      WHERE file_id = ? AND version_id = ? AND version_number > 1 AND pinned = 0
+      RETURNING *`,
+  );
+  const softDeleteFileStmt = db.prepare(
+    `UPDATE library_files
+        SET deleted_at = ?, updated_at = ?
+      WHERE file_id = ?
+      RETURNING *`,
+  );
+  const selectIndexableFileStmt = db.prepare(
+    `SELECT display_name, relative_path
+       FROM library_files
+      WHERE file_id = ?
+        AND deleted_at IS NULL
+        AND (? IS NULL OR latest_version_id = ?)`,
+  );
+  const deleteFtsStmt = db.prepare("DELETE FROM library_file_search_fts WHERE file_id = ?");
+  const insertFtsStmt = db.prepare(
+    `INSERT INTO library_file_search_fts (file_id, display_name, relative_path, content)
+     VALUES (?, ?, ?, ?)`,
+  );
+  const updateFtsMetadataStmt = db.prepare(
+    `UPDATE library_file_search_fts
+        SET display_name = ?, relative_path = ?
+      WHERE file_id = ?`,
+  );
+
+  const lookupChatTitle = (chatId: string): string => {
+    const row = selectChatTitleStmt.get(chatId);
+    if (row === undefined) throw new StudioNotFoundError({ entity: "chat", id: chatId });
+    return readTextColumn(dbPath, row.title, "corrupt_chat_title");
+  };
+
+  return {
+    upsertLibraryFile: (input: UpsertLibraryFileInput): StudioLibraryFile =>
+      runOp("upsert_library_file", () => {
+        assertOptionalId("library_file", "fileId", input.fileId);
+        assertNullableId("library_file", "sourceChatId", input.sourceChatId);
+        assertGuard(
+          "library_file",
+          "origin",
+          "invalid_library_file_origin",
+          isStudioLibraryFileOrigin,
+          input.origin,
+        );
+        assertBoundedString("library_file", "relativePath", input.relativePath, 1, 1024);
+        assertBoundedString("library_file", "storagePath", input.storagePath, 1, 1024);
+        assertNullableBoundedString("library_file", "originalPath", input.originalPath, 1, 1024);
+        assertBoundedString("library_file", "displayName", input.displayName, 1, 255);
+        assertBoundedString("library_file", "mimeType", input.mimeType, 1, 255);
+        assertNonNegativeInt("library_file", "sizeBytes", input.sizeBytes);
+        assertOptionalIsoTimestamp("library_file", "at", input.at);
+        return inStudioTransaction(db, () => {
+          const at = input.at ?? nowIso();
+          const sourceChatId = input.sourceChatId ?? null;
+
+          let existingRow =
+            input.fileId !== undefined ? selectFileByIdStmt.get(input.fileId) : undefined;
+          if (existingRow === undefined && sourceChatId !== null) {
+            existingRow = selectActiveFileByChatPathStmt.get(sourceChatId, input.relativePath);
+          }
+
+          if (existingRow === undefined) {
+            const chatTitle = sourceChatId !== null ? lookupChatTitle(sourceChatId) : null;
+            const sourceChatTitle =
+              input.sourceChatTitle !== undefined ? input.sourceChatTitle : chatTitle;
+            const fileId = input.fileId ?? randomUUID();
+            const row = insertFileStmt.get(
+              fileId,
+              sourceChatId,
+              sourceChatTitle,
+              input.origin,
+              input.relativePath,
+              input.storagePath,
+              input.originalPath ?? null,
+              input.displayName,
+              input.mimeType,
+              input.sizeBytes,
+              at,
+              at,
+            );
+            return decodeLibraryFileRow(
+              dbPath,
+              requireRow(dbPath, row, "missing_library_file_after_insert"),
+            );
+          }
+
+          const existing = decodeLibraryFileRow(dbPath, existingRow);
+          const nextSourceChatId =
+            input.sourceChatId === undefined ? existing.sourceChatId : input.sourceChatId;
+          const chatTitle = nextSourceChatId !== null ? lookupChatTitle(nextSourceChatId) : null;
+          const nextSourceChatTitle =
+            input.sourceChatTitle !== undefined
+              ? input.sourceChatTitle
+              : nextSourceChatId !== null &&
+                  (nextSourceChatId !== existing.sourceChatId || existing.sourceChatTitle === null)
+                ? chatTitle
+                : existing.sourceChatTitle;
+          const nextOriginalPath =
+            input.originalPath === undefined ? existing.originalPath : input.originalPath;
+
+          const row = updateFileStmt.get(
+            nextSourceChatId,
+            nextSourceChatTitle,
+            input.origin,
+            input.relativePath,
+            input.storagePath,
+            nextOriginalPath,
+            input.displayName,
+            input.mimeType,
+            input.sizeBytes,
+            at,
+            existing.fileId,
+          );
+          if (
+            existing.displayName !== input.displayName ||
+            existing.relativePath !== input.relativePath
+          ) {
+            updateFtsMetadataStmt.run(
+              stripSearchSentinels(input.displayName),
+              stripSearchSentinels(input.relativePath),
+              existing.fileId,
+            );
+          }
+          return decodeLibraryFileRow(
+            dbPath,
+            requireRow(dbPath, row, "missing_library_file_after_update"),
+          );
+        });
+      }),
+
+    getLibraryFile: (
+      fileId: string,
+      options?: { readonly includeDeleted?: boolean },
+    ): StudioLibraryFile | undefined =>
+      runOp("get_library_file", () => {
+        const row = (options?.includeDeleted ? selectFileByIdStmt : selectActiveFileByIdStmt).get(
+          fileId,
+        );
+        return row === undefined ? undefined : decodeLibraryFileRow(dbPath, row);
+      }),
+
+    listLibraryFiles: (options?: ListLibraryFilesOptions): ReadonlyArray<StudioLibraryFile> =>
+      runOp("list_library_files", () => {
+        const safeLimit = clampSqlLimit(options?.limit ?? 500, 500, 1_000);
+        if (safeLimit === 0) {
+          return [];
+        }
+        const conditions: Array<string> = [];
+        const params: Array<string | number> = [];
+
+        if (!options?.includeDeleted) {
+          conditions.push("f.deleted_at IS NULL");
+        }
+        if (options?.sourceChatId === null) {
+          conditions.push("f.source_chat_id IS NULL");
+        } else if (options?.sourceChatId !== undefined) {
+          conditions.push("f.source_chat_id = ?");
+          params.push(options.sourceChatId);
+        }
+        if (options?.origin !== undefined) {
+          conditions.push("f.origin = ?");
+          params.push(options.origin);
+        }
+        const filter = options?.filter ?? "all";
+        if (filter !== "all") {
+          conditions.push(sqlFilterClause(filter));
+        }
+
+        const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+        return db
+          .prepare(
+            `SELECT f.*
+               FROM library_files AS f
+              ${where}
+              ORDER BY f.updated_at DESC, f.file_id ASC
+              LIMIT ?`,
+          )
+          .all(...params, safeLimit)
+          .map((row) => decodeLibraryFileRow(dbPath, row));
+      }),
+
+    recordLibraryFileVersion: (input: RecordLibraryFileVersionInput): StudioLibraryFileVersion =>
+      runOp("record_library_file_version", () => {
+        assertOptionalId("library_file_version", "versionId", input.versionId);
+        assertNonEmptyId("library_file_version", "fileId", input.fileId);
+        assertPositiveInt("library_file_version", "versionNumber", input.versionNumber);
+        assertNullableId("library_file_version", "runId", input.runId);
+        assertBoundedString("library_file_version", "snapshotPath", input.snapshotPath, 1, 1024);
+        assertNonEmptyId("library_file_version", "sha256", input.sha256);
+        assertNonNegativeInt("library_file_version", "sizeBytes", input.sizeBytes);
+        assertOptionalIsoTimestamp("library_file_version", "createdAt", input.createdAt);
+        return inStudioTransaction(db, () => {
+          if (hasFileStmt.get(input.fileId) === undefined) {
+            throw new StudioNotFoundError({ entity: "library_file", id: input.fileId });
+          }
+          if (
+            input.runId !== undefined &&
+            input.runId !== null &&
+            runSummaryOf(input.runId) === undefined
+          ) {
+            throw new StudioNotFoundError({ entity: "run", id: input.runId });
+          }
+          const maxVersionRow = maxVersionNumStmt.get(input.fileId);
+          const currentMaxVersion =
+            typeof maxVersionRow?.max_version === "number" ? maxVersionRow.max_version : 0;
+
+          const versionId = input.versionId ?? randomUUID();
+          const createdAt = input.createdAt ?? nowIso();
+          const row = insertVersionStmt.get(
+            versionId,
+            input.fileId,
+            input.versionNumber,
+            input.runId ?? null,
+            input.snapshotPath,
+            input.sha256,
+            input.sizeBytes,
+            input.pinned ? 1 : 0,
+            createdAt,
+          );
+
+          if (input.versionNumber > currentMaxVersion) {
+            updateFileLatestVersionStmt.run(versionId, input.sizeBytes, createdAt, input.fileId);
+            // Invalidate any stale FTS5 row from an older version atomically.
+            deleteFtsStmt.run(input.fileId);
+          }
+
+          return decodeLibraryFileVersionRow(
+            dbPath,
+            requireRow(dbPath, row, "missing_library_file_version_after_insert"),
+          );
+        });
+      }),
+
+    getLibraryFileVersion: (
+      fileId: string,
+      versionNumber: number,
+    ): StudioLibraryFileVersion | undefined =>
+      runOp("get_library_file_version", () => {
+        const row = selectVersionStmt.get(fileId, versionNumber);
+        return row === undefined ? undefined : decodeLibraryFileVersionRow(dbPath, row);
+      }),
+
+    listLibraryFileVersions: (fileId: string): ReadonlyArray<StudioLibraryFileVersion> =>
+      runOp("list_library_file_versions", () =>
+        listVersionsStmt.all(fileId).map((row) => decodeLibraryFileVersionRow(dbPath, row)),
+      ),
+
+    deleteLibraryFileVersions: (
+      fileId: string,
+      versionIds: ReadonlyArray<string>,
+    ): ReadonlyArray<StudioLibraryFileVersion> =>
+      runOp("delete_library_file_versions", () => {
+        assertNonEmptyId("library_file_version", "fileId", fileId);
+        for (const versionId of versionIds) {
+          assertNonEmptyId("library_file_version", "versionIds", versionId);
+        }
+        return inStudioTransaction(db, () => {
+          if (versionIds.length === 0) {
+            return [];
+          }
+          const fileRow = selectFileLatestVersionStmt.get(fileId);
+          const latestVersionId =
+            fileRow !== undefined && typeof fileRow.latest_version_id === "string"
+              ? fileRow.latest_version_id
+              : null;
+          const deleted: Array<StudioLibraryFileVersion> = [];
+          for (const versionId of versionIds) {
+            if (versionId === latestVersionId) {
+              continue;
+            }
+            const row = deleteVersionStmt.get(fileId, versionId);
+            if (row !== undefined) {
+              deleted.push(decodeLibraryFileVersionRow(dbPath, row));
+            }
+          }
+          return deleted;
+        });
+      }),
+
+    /**
+     * Explicitly soft-deletes a library file and removes it from private FTS5
+     * search without affecting its source chat.
+     */
+    deleteLibraryFile: (fileId: string, deletedAt = nowIso()): StudioLibraryFile =>
+      runOp("delete_library_file", () => {
+        assertNonEmptyId("library_file", "fileId", fileId);
+        assertIsoTimestamp("library_file", "deletedAt", deletedAt);
+        return inStudioTransaction(db, () => {
+          if (hasFileStmt.get(fileId) === undefined) {
+            throw new StudioNotFoundError({ entity: "library_file", id: fileId });
+          }
+          deleteFtsStmt.run(fileId);
+          const row = softDeleteFileStmt.get(deletedAt, deletedAt, fileId);
+          return decodeLibraryFileRow(
+            dbPath,
+            requireRow(dbPath, row, "missing_library_file_after_delete"),
+          );
+        });
+      }),
+
+    indexLibraryFileContent: (input: IndexLibraryFileContentInput): void =>
+      runOp("index_library_file_content", () => {
+        assertNonEmptyId("library_file", "fileId", input.fileId);
+        assertOptionalBoundedString("library_file", "displayName", input.displayName, 1, 255);
+        assertOptionalBoundedString("library_file", "relativePath", input.relativePath, 1, 1024);
+        assertOptionalId("library_file", "expectedVersionId", input.expectedVersionId);
+        return inStudioTransaction(db, () => {
+          const expectedVersionId = input.expectedVersionId ?? null;
+          const active = selectIndexableFileStmt.get(
+            input.fileId,
+            expectedVersionId,
+            expectedVersionId,
+          );
+          if (active === undefined) {
+            return;
+          }
+          const displayName =
+            input.displayName ??
+            readTextColumn(dbPath, active.display_name, "corrupt_library_display_name");
+          const relativePath =
+            input.relativePath ??
+            readTextColumn(dbPath, active.relative_path, "corrupt_library_relative_path");
+
+          deleteFtsStmt.run(input.fileId);
+          insertFtsStmt.run(
+            input.fileId,
+            stripSearchSentinels(displayName),
+            stripSearchSentinels(relativePath),
+            stripSearchSentinels(input.content),
+          );
+        });
+      }),
+
+    searchLibraryFiles: (
+      query: string,
+      options?: SearchLibraryFilesOptions,
+    ): ReadonlyArray<StudioLibrarySearchMatch> =>
+      runOp("search_library_files", () => {
+        const sanitized = sanitizeFtsQuery(query);
+        const safeLimit = clampSqlLimit(options?.limit ?? 50, 50, 500);
+        if (sanitized === undefined || safeLimit === 0) {
+          return [];
+        }
+        const filter = options?.filter ?? "all";
+        const conditions = [
+          "library_file_search_fts MATCH ?",
+          "f.deleted_at IS NULL",
+          sqlFilterClause(filter),
+        ];
+        const params: Array<string | number> = [
+          studioSnippetOpenSentinel,
+          studioSnippetCloseSentinel,
+          sanitized,
+        ];
+        if (options?.sourceChatId === null) {
+          conditions.push("f.source_chat_id IS NULL");
+        } else if (options?.sourceChatId !== undefined) {
+          conditions.push("f.source_chat_id = ?");
+          params.push(options.sourceChatId);
+        }
+        params.push(safeLimit);
+
+        return db
+          .prepare(
+            `SELECT fts.file_id,
+                    f.source_chat_id,
+                    f.source_chat_title,
+                    f.display_name,
+                    f.relative_path,
+                    snippet(library_file_search_fts, 3, ?, ?, '...', 18) AS snippet
+               FROM library_file_search_fts AS fts
+               INNER JOIN library_files AS f ON f.file_id = fts.file_id
+              WHERE ${conditions.join(" AND ")}
+              ORDER BY bm25(library_file_search_fts)
+              LIMIT ?`,
+          )
+          .all(...params)
+          .map((row) => ({
+            fileId: readTextColumn(dbPath, row.file_id, "corrupt_fts_file_id"),
+            sourceChatId: readNullableTextColumn(
+              dbPath,
+              row.source_chat_id,
+              "corrupt_fts_source_chat_id",
+            ),
+            sourceChatTitle: readNullableTextColumn(
+              dbPath,
+              row.source_chat_title,
+              "corrupt_fts_source_chat_title",
+            ),
+            displayName: readTextColumn(dbPath, row.display_name, "corrupt_fts_display_name"),
+            relativePath: readTextColumn(dbPath, row.relative_path, "corrupt_fts_relative_path"),
+            snippet: typeof row.snippet === "string" ? row.snippet : "",
+          }));
+      }),
+  };
+};

@@ -1,0 +1,326 @@
+import type { StudioScope } from "@zeke/shared";
+import { DatabaseSync } from "node:sqlite";
+import {
+  type CreateApprovalInput,
+  type DecideApprovalInput,
+  type ListApprovalsFilter,
+  makeApprovalOps,
+  type RetireProviderSessionsFilter,
+  type UpsertProviderSessionInput,
+} from "./studioApprovalOps.ts";
+import {
+  type AppendUserMessageInput,
+  type CreateChatInput,
+  type FinalizeMessageOptions,
+  makeChatOps,
+  type UpdateChatInput,
+} from "./studioChatOps.ts";
+import {
+  type IndexLibraryFileContentInput,
+  type ListLibraryFilesOptions,
+  makeLibraryOps,
+  type RecordLibraryFileVersionInput,
+  type SearchLibraryFilesOptions,
+  type UpsertLibraryFileInput,
+} from "./studioLibraryOps.ts";
+import {
+  studioExpectedSchema,
+  type StudioExpectedSchema,
+  studioMigrations,
+  studioSchemaVersion,
+  studioV1ExpectedSchema,
+} from "./studioMigrations.ts";
+import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
+import { classifyStudioSqliteError, inStudioTransaction } from "./studioRows.ts";
+import {
+  type FinishRunInput,
+  type FinishRunResult,
+  makeRunOps,
+  type StartRunInput,
+  type StartRunResult,
+  type TransitionRunInput,
+} from "./studioRunOps.ts";
+import {
+  type AppendMessageChunkInput,
+  type AppendMessageChunkResult,
+  type AppendRunEventInput,
+  makeRunStreamOps,
+} from "./studioRunStreamOps.ts";
+import { StudioStoreCorruptError, StudioStoreVersionError } from "./studioStoreErrors.ts";
+import { prepareStudioDbFile, tightenStudioSideFiles } from "./studioStoreFiles.ts";
+import { assertStudioScope } from "./studioValidation.ts";
+
+/**
+ * Synchronous, transactional SQLite engine for one `(accountId, workspaceId)`
+ * Studio database. Opens, preflights non-destructively, runs forward-only
+ * schema migrations, and composes focused domain operations.
+ */
+
+export type {
+  AppendMessageChunkInput,
+  AppendMessageChunkResult,
+  AppendRunEventInput,
+  AppendUserMessageInput,
+  CreateApprovalInput,
+  CreateChatInput,
+  DecideApprovalInput,
+  FinalizeMessageOptions,
+  FinishRunInput,
+  FinishRunResult,
+  IndexLibraryFileContentInput,
+  ListApprovalsFilter,
+  ListLibraryFilesOptions,
+  RecordLibraryFileVersionInput,
+  RetireProviderSessionsFilter,
+  SearchLibraryFilesOptions,
+  StartRunInput,
+  StartRunResult,
+  StartupReconciliationReport,
+  TransitionRunInput,
+  UpdateChatInput,
+  UpsertLibraryFileInput,
+  UpsertProviderSessionInput,
+};
+
+const readUserVersion = (database: DatabaseSync, dbPath: string): number => {
+  const row = database.prepare("PRAGMA user_version").get();
+  const version = row?.user_version;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 0) {
+    throw new StudioStoreCorruptError({ dbPath, reason: "invalid_user_version" });
+  }
+  return version;
+};
+
+const verifyQuickCheck = (database: DatabaseSync, dbPath: string): void => {
+  const row = database.prepare("PRAGMA quick_check(1)").get();
+  if (row?.quick_check !== "ok") {
+    throw new StudioStoreCorruptError({ dbPath, reason: "quick_check_failed" });
+  }
+};
+
+const verifySchema = (
+  database: DatabaseSync,
+  dbPath: string,
+  expectedSchema: StudioExpectedSchema,
+): void => {
+  const existingTables = new Set(
+    database
+      .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+      .all()
+      .map((row) => (typeof row.name === "string" ? row.name : "")),
+  );
+  for (const tableName of Object.keys(expectedSchema)) {
+    if (!existingTables.has(tableName)) {
+      throw new StudioStoreCorruptError({ dbPath, reason: "missing_expected_tables" });
+    }
+  }
+  for (const [tableName, expectedColumns] of Object.entries(expectedSchema)) {
+    const existingColumns = new Set(
+      database
+        .prepare(`PRAGMA table_info("${tableName}")`)
+        .all()
+        .map((row) => (typeof row.name === "string" ? row.name : "")),
+    );
+    for (const columnName of expectedColumns) {
+      if (!existingColumns.has(columnName)) {
+        throw new StudioStoreCorruptError({ dbPath, reason: "missing_expected_columns" });
+      }
+    }
+  }
+};
+
+const verifyForeignKeys = (database: DatabaseSync, dbPath: string): void => {
+  if (database.prepare("PRAGMA foreign_key_check").all().length > 0) {
+    throw new StudioStoreCorruptError({ dbPath, reason: "foreign_key_check_failed" });
+  }
+};
+
+/**
+ * Validates `user_version` and schema layout for both read-only preflight and
+ * read-write open. For legacy v1 databases, verifies v1 tables and foreign keys
+ * before enabling WAL or migrating so foreign/damaged files stay untouched.
+ */
+const assertSupportedLayout = (
+  database: DatabaseSync,
+  dbPath: string,
+  options?: { readonly quickCheck?: boolean },
+): number => {
+  const foundVersion = readUserVersion(database, dbPath);
+  if (foundVersion > studioSchemaVersion) {
+    throw new StudioStoreVersionError({
+      dbPath,
+      foundVersion,
+      supportedVersion: studioSchemaVersion,
+    });
+  }
+  if (options?.quickCheck) {
+    // Catches mid-file page corruption non-destructively before opening read-write.
+    verifyQuickCheck(database, dbPath);
+  }
+  if (foundVersion === 0) {
+    const countRow = database.prepare("SELECT count(*) AS count FROM sqlite_schema").get();
+    if (typeof countRow?.count === "number" && countRow.count > 0) {
+      throw new StudioStoreCorruptError({ dbPath, reason: "unknown_layout" });
+    }
+    return foundVersion;
+  }
+  if (foundVersion === 1) {
+    verifySchema(database, dbPath, studioV1ExpectedSchema);
+    verifyForeignKeys(database, dbPath);
+    return foundVersion;
+  }
+  verifySchema(database, dbPath, studioExpectedSchema);
+  return foundVersion;
+};
+
+/**
+ * Inspects an existing non-empty database file in read-only mode so corrupt,
+ * foreign (`user_version = 0` with existing tables), damaged v1, or
+ * future-version WAL databases are never modified or checkpointed on disk.
+ */
+const preflightExistingDatabase = (dbPath: string): void => {
+  const probe = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    probe.exec("PRAGMA busy_timeout = 5000;");
+    assertSupportedLayout(probe, dbPath, { quickCheck: true });
+  } finally {
+    if (probe.isOpen) {
+      probe.close();
+    }
+  }
+};
+
+export type StudioDatabase = ReturnType<typeof openStudioDatabase>;
+
+/**
+ * Opens an authoritative local Studio SQLite database. Never deletes, renames,
+ * or overwrites a corrupt or future-schema database file.
+ */
+export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
+  assertStudioScope(scope);
+  const { dbPath, existingSize } = prepareStudioDbFile(storageRoot, scope);
+  let db: DatabaseSync | undefined;
+
+  try {
+    if (existingSize > 0) {
+      preflightExistingDatabase(dbPath);
+    }
+
+    const opened = new DatabaseSync(dbPath);
+    db = opened;
+    opened.exec("PRAGMA busy_timeout = 5000;");
+
+    const foundVersion = assertSupportedLayout(opened, dbPath);
+
+    opened.exec("PRAGMA journal_mode = WAL;");
+    opened.exec("PRAGMA synchronous = FULL;");
+    opened.exec("PRAGMA checkpoint_fullfsync = ON;");
+    opened.exec("PRAGMA foreign_keys = ON;");
+
+    for (let version = foundVersion; version < studioSchemaVersion; version += 1) {
+      const migrate = studioMigrations[version];
+      if (migrate === undefined) {
+        throw new StudioStoreCorruptError({ dbPath, reason: "missing_migration" });
+      }
+      const nextVersion = version + 1;
+      inStudioTransaction(opened, () => {
+        const currentVersion = readUserVersion(opened, dbPath);
+        if (currentVersion > studioSchemaVersion) {
+          throw new StudioStoreVersionError({
+            dbPath,
+            foundVersion: currentVersion,
+            supportedVersion: studioSchemaVersion,
+          });
+        }
+        if (currentVersion >= nextVersion) {
+          return;
+        }
+        migrate(opened, dbPath);
+        opened.exec(`PRAGMA user_version = ${nextVersion};`);
+      });
+    }
+
+    verifySchema(opened, dbPath, studioExpectedSchema);
+    tightenStudioSideFiles(dbPath);
+
+    const database = opened;
+    const runOp = <A>(operation: string, work: () => A): A => {
+      try {
+        return work();
+      } catch (error) {
+        throw classifyStudioSqliteError(dbPath, operation, error);
+      }
+    };
+
+    const chat = makeChatOps({ db: database, dbPath, runOp });
+    const reconcile = makeReconcileOps({
+      db: database,
+      dbPath,
+      runOp,
+      readChunksText: chat.helpers.readChunksText,
+    });
+    const run = makeRunOps({
+      db: database,
+      dbPath,
+      runOp,
+      getChat: chat.helpers.getChat,
+      getMessage: chat.helpers.getMessage,
+      nextMessageSeq: chat.helpers.nextMessageSeq,
+      finalizeAssistantMessageInTx: chat.helpers.finalizeAssistantMessageInTx,
+    });
+    const runStream = makeRunStreamOps({
+      db: database,
+      dbPath,
+      runOp,
+      getRun: run.helpers.getRun,
+      runSummaryOf: run.helpers.runSummaryOf,
+      getMessage: chat.helpers.getMessage,
+      nextMessageSeq: chat.helpers.nextMessageSeq,
+    });
+    const approval = makeApprovalOps({
+      db: database,
+      dbPath,
+      runOp,
+      hasChat: chat.helpers.hasChat,
+      runSummaryOf: run.helpers.runSummaryOf,
+    });
+    const library = makeLibraryOps({
+      db: database,
+      dbPath,
+      runOp,
+      runSummaryOf: run.helpers.runSummaryOf,
+    });
+
+    return {
+      dbPath,
+      isOpen: () => database.isOpen,
+      close: () => {
+        if (database.isOpen) {
+          database.close();
+        }
+      },
+      checkpoint: () =>
+        runOp("checkpoint", () => {
+          if (!database.isOpen) {
+            return;
+          }
+          database.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+        }),
+      ...reconcile,
+      ...chat.ops,
+      ...run.ops,
+      ...runStream,
+      ...approval,
+      ...library,
+    };
+  } catch (error) {
+    if (db !== undefined && db.isOpen) {
+      try {
+        db.close();
+      } catch {
+        // Keep the original error.
+      }
+    }
+    throw classifyStudioSqliteError(dbPath, "open", error);
+  }
+};
