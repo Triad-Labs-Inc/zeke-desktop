@@ -64,13 +64,15 @@ const slackSearchDelayMs = 200;
  * menu opened: another device may have changed the list without changing
  * the doc's row). A read answered after a newer one started, or after the
  * menu set newer details (`setDetails`), is dropped. `failure` is why the
- * latest read failed, or `null`; details read before stay.
+ * latest read failed, or `null`; details read before stay. Channel entries
+ * carry `memberIds` only with `channelMembers` (the move dialog's counts).
  */
 export function useDocDetails(
   accountId: string,
   workspaceId: string,
   docId: string,
   version: string | null,
+  { channelMembers = false }: { readonly channelMembers?: boolean } = {},
 ) {
   const [details, setDetailsState] = useState<DocDetailsEncoded | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -87,11 +89,13 @@ export function useDocDetails(
         setFailure(answer.message);
       }
     };
-    window.zeke.getDocDetails(accountId, workspaceId, docId).then(answered, (cause: unknown) => {
-      console.error("Reading a doc's sharing failed", cause);
-      answered({ status: "error", message: detailsNotRead });
-    });
-  }, [accountId, workspaceId, docId]);
+    window.zeke
+      .getDocDetails(accountId, workspaceId, docId, { channelMembers })
+      .then(answered, (cause: unknown) => {
+        console.error("Reading a doc's sharing failed", cause);
+        answered({ status: "error", message: detailsNotRead });
+      });
+  }, [accountId, workspaceId, docId, channelMembers]);
   useEffect(() => {
     if (version === null) {
       return undefined;

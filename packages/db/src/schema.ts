@@ -4545,7 +4545,10 @@ export const spaceMembers = pgTable(
  * column before deleting the parent row.
  *
  * `updated_at` moves with any change of the row; `edited_at` with a change
- * of the text.
+ * of the text. `edited_by_user_id` is who made the latest edit the doc's
+ * room recorded, set with `edited_at` by the projection; `null` until a
+ * room records one (docs edited before it did, and new docs nobody edited
+ * yet), and when that person's account is deleted. Never a guess.
  */
 export const docs = pgTable(
   "docs",
@@ -4568,6 +4571,7 @@ export const docs = pgTable(
       .$onUpdate(() => new Date())
       .notNull(),
     editedAt: timestamp("edited_at", { withTimezone: true }).defaultNow().notNull(),
+    editedByUserId: text("edited_by_user_id").references(() => users.id, { onDelete: "set null" }),
   },
   (table) => [
     foreignKey({

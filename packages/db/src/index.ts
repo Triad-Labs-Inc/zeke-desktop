@@ -183,8 +183,10 @@ export {
 export {
   type DocAccessEntry,
   type DocDetails,
+  type DocDetailsOptions,
   type DocList,
   type DocPublicLinkDetails,
+  type DocEditor,
   type DocSummary,
   listDocAudienceUserIds,
   listDocs,

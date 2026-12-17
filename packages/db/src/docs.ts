@@ -15,6 +15,7 @@ import { deletePublicLinkLocked } from "./docPublicLinkRows.ts";
 import {
   type DocAccessFields,
   type DocDetails,
+  type DocDetailsOptions,
   type DocRow,
   type DocSummary,
   readAudience,
@@ -520,16 +521,16 @@ export const createDoc = (
  */
 export const getDoc = (
   access: DocAccess,
+  options: DocDetailsOptions = {},
 ): Effect.Effect<DocDetails, NoDocAccess | DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     // One snapshot for the caller's role and the access list, so a person
     // removed between the two reads never sees entries added after.
-    const details = yield* inTransaction(
-      drizzle,
-      (tx) => readDetails(tx, access.workspaceId, access.userId, access.docId),
-      { isolationLevel: "repeatable read", accessMode: "read only" },
-    );
+    const details = yield* inTransaction(drizzle, (tx) => readDetails(tx, access, options), {
+      isolationLevel: "repeatable read",
+      accessMode: "read only",
+    });
     if (details === undefined) {
       return yield* new NoDocAccess();
     }

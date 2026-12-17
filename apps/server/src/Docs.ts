@@ -272,7 +272,10 @@ export class Docs extends Context.Service<
     ) => Effect.Effect<DocSummary, InvalidWorkspaceRequest | DocFolderNotFound | Unavailable>;
 
     /** The doc with its owner and access list. */
-    readonly get: (access: DocAccess) => Effect.Effect<DocDetails, DocNotFound | Unavailable>;
+    readonly get: (
+      access: DocAccess,
+      options?: { readonly includeChannelMembers?: boolean },
+    ) => Effect.Effect<DocDetails, DocNotFound | Unavailable>;
 
     /** Renames the doc; its owner and editors only. */
     readonly rename: (
@@ -600,8 +603,10 @@ export class Docs extends Context.Service<
           }),
         ),
 
-      get: (access) =>
-        run(getDoc(access)).pipe(Effect.catchTags({ ...databaseFailures, ...noDocAccess })),
+      get: (access, options) =>
+        run(getDoc(access, options)).pipe(
+          Effect.catchTags({ ...databaseFailures, ...noDocAccess }),
+        ),
 
       rename: (access, title) =>
         run(renameDoc(access, { title })).pipe(

@@ -603,8 +603,13 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.renameDocFolder, { accountId, workspaceId, folderId, name }),
   deleteDocFolder: (accountId, workspaceId, folderId) =>
     ipcRenderer.invoke(IpcChannel.deleteDocFolder, { accountId, workspaceId, folderId }),
-  getDocDetails: (accountId, workspaceId, docId) =>
-    ipcRenderer.invoke(IpcChannel.getDocDetails, { accountId, workspaceId, docId }),
+  getDocDetails: (accountId, workspaceId, docId, options) =>
+    ipcRenderer.invoke(IpcChannel.getDocDetails, {
+      accountId,
+      workspaceId,
+      docId,
+      channelMembers: options?.channelMembers === true,
+    }),
   shareDoc: (accountId, workspaceId, docId, target, role) =>
     ipcRenderer.invoke(IpcChannel.shareDoc, { accountId, workspaceId, docId, target, role }),
   unshareDoc: (accountId, workspaceId, docId, target) =>

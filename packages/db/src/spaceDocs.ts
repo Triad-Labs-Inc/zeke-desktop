@@ -176,7 +176,7 @@ export const moveDocToSpace = (
           return yield* new DocRoleNotAllowed();
         }
         if (lockedDoc.access.spaceId === space.spaceId) {
-          const doc = yield* readDetails(tx, access.workspaceId, access.userId, access.docId);
+          const doc = yield* readDetails(tx, access);
           return {
             doc: doc ?? (yield* docVanished),
             affectedUserIds: [],
@@ -195,7 +195,7 @@ export const moveDocToSpace = (
           .where(and(eq(docs.workspaceId, access.workspaceId), eq(docs.id, access.docId)))
           .pipe(Effect.mapError(toDatabaseError));
         const after = yield* readAudience(tx, access.workspaceId, access.docId);
-        const doc = yield* readDetails(tx, access.workspaceId, access.userId, access.docId);
+        const doc = yield* readDetails(tx, access);
         const affectedUserIds = unionOf(before, after);
         return {
           doc: doc ?? (yield* docVanished),

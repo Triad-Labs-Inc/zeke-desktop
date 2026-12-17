@@ -64,6 +64,9 @@ export const Uuid = Schema.String.check(Schema.isUUID());
 export const Workspace = { accountId: AccountId, workspaceId: WorkspaceId };
 export const decodeWorkspace = Schema.decodeUnknownOption(Schema.Struct(Workspace));
 const decodeDocCall = Schema.decodeUnknownOption(Schema.Struct({ ...Workspace, docId: Uuid }));
+const decodeDetailsCall = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, docId: Uuid, channelMembers: Schema.optionalKey(Schema.Boolean) }),
+);
 export const decodeSpaceCall = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, spaceId: Uuid }),
 );
@@ -292,8 +295,15 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
           docs.deleteFolder(accountId, workspaceId, folderId),
       ),
     [IpcChannel.getDocDetails]: (input) =>
-      onValid(decodeDocCall(input), "a doc to read", ({ accountId, workspaceId, docId }) =>
-        docs.getDocDetails(accountId, workspaceId, docId).pipe(Effect.map(encoded(encodeDetails))),
+      onValid(
+        decodeDetailsCall(input),
+        "a doc to read",
+        ({ accountId, workspaceId, docId, channelMembers }) =>
+          docs
+            .getDocDetails(accountId, workspaceId, docId, {
+              channelMembers: channelMembers === true,
+            })
+            .pipe(Effect.map(encoded(encodeDetails))),
       ),
     [IpcChannel.shareDoc]: (input) =>
       onValid(

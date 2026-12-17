@@ -11,12 +11,14 @@ import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import {
-  accessLine,
+  accessNote,
+  editedByName,
   docKindOf,
   docsOfSpace,
   editedWhen,
   kindLabel,
   memberCountLabel,
+  roleLine,
   spaceHomeRows,
   spaceHomeViewOf,
   type SpaceSort,
@@ -46,7 +48,9 @@ import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
 
 /**
  * A Space's home (boards A2, A3, F31b, F32a): a flat list of everything in
- * it, with a kind tile, name, kind, owner and when it was last edited.
+ * it, with a kind tile, name, kind, who made its latest edit and when.
+ * A document whose latest editor is not recorded leaves that cell empty,
+ * never its owner.
  * Tabs filter by kind with counts; Sort and the search box order and
  * narrow the list within the Space. New makes a doc in it (Doc only at
  * this stage; Slides and Sheet join the menu with the PRs that open them).
@@ -57,7 +61,8 @@ import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
  * Its details come from the Spaces the main process keeps, its documents
  * from the docs list (the sidebar's and ⌘T's too), each from this
  * computer's cache first, so it shows offline. Below 760 pixels of column (F31b) each row becomes
- * two lines and the faces collapse to one with the count. The arrow keys
+ * two lines, the faces collapse to one with the count, the access line
+ * keeps only the role and Sort folds away. The arrow keys
  * move between the rows, Enter opens one.
  */
 export function SpaceHome({
@@ -151,7 +156,7 @@ export function SpaceHome({
             </button>
             <Button
               variant="outline"
-              className="h-[30px] rounded-md px-3 text-sm/5 font-medium @max-[760px]:hidden"
+              className="h-[30px] rounded-md px-3 text-sm/5 font-medium"
               onClick={() => docs.showSpaceMembers(spaceId)}
             >
               Members
@@ -189,7 +194,13 @@ export function SpaceHome({
         {space === undefined ? null : (
           <p className="flex items-center gap-2 pt-0.5 text-[13px]/5 text-muted-foreground">
             <RoleIcon role={space.role} />
-            {accessLine(space.role, space.createdBy === viewerId)}
+            <span>
+              {roleLine(space.role)}
+              <span className="@max-[760px]:hidden">
+                {" · "}
+                {accessNote(space.createdBy === viewerId)}
+              </span>
+            </span>
           </p>
         )}
       </header>
@@ -243,7 +254,9 @@ export function SpaceHome({
                   className="w-48"
                 />
               ) : null}
-              <SortMenu sort={sort} onSort={setSort} />
+              <span className="contents @max-[760px]:hidden">
+                <SortMenu sort={sort} onSort={setSort} />
+              </span>
               {searching ? null : (
                 <Button
                   variant="ghost"
@@ -501,7 +514,7 @@ function DocRows({
       >
         <span className="flex-1 pl-2">Name</span>
         <span className="w-[110px] shrink-0">Kind</span>
-        <span className="w-[200px] shrink-0">Owner</span>
+        <span className="w-[200px] shrink-0">Last edited by</span>
         <span className="w-[110px] shrink-0">Edited</span>
       </div>
       {rows.length === 0 ? (
@@ -554,7 +567,8 @@ function DocListRow({
   onOpen: () => void;
 }) {
   const kind = docKindOf(doc);
-  const owner = doc.ownerId === viewerId ? "You" : doc.ownerName;
+  const editor = doc.editedBy ?? null;
+  const editorName = editedByName(doc, viewerId);
   const when = editedWhen(doc.editedAt, new Date(now));
   return (
     <li className="border-b border-border">
@@ -575,10 +589,14 @@ function DocListRow({
           {kindLabel(kind)}
         </span>
         <span className="flex w-[200px] shrink-0 items-center gap-2 @max-[760px]:hidden">
-          <span aria-hidden="true" className="contents">
-            <InitialAvatar userId={doc.ownerId} name={doc.ownerName} size="xs" />
-          </span>
-          <span className="truncate text-sm/5 text-foreground">{owner}</span>
+          {editor === null ? null : (
+            <>
+              <span aria-hidden="true" className="contents">
+                <InitialAvatar userId={editor.userId} name={editor.name} size="xs" />
+              </span>
+              <span className="truncate text-sm/5 text-foreground">{editorName}</span>
+            </>
+          )}
         </span>
         <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden">
           {when}
@@ -594,7 +612,9 @@ function DocListRow({
               <HereNowBadge count={hereNow} size="home" />
             </span>
             <span className="truncate text-xs/4 text-muted-foreground">
-              {kindLabel(kind)} · {owner} · {when}
+              {[kindLabel(kind), editorName, when]
+                .filter((part) => part !== null && part !== "")
+                .join(" · ")}
             </span>
           </span>
         </span>

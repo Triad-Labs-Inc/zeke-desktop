@@ -112,6 +112,12 @@ export interface DocRoomSnapshot {
   readonly update: Uint8Array;
   /** When the doc was last edited (epoch milliseconds). */
   readonly updatedAt: number;
+  /**
+   * The user id of who made that edit, `null` while none is recorded.
+   * Missing from a room still on code from before it (a rolling deploy):
+   * the projection then leaves `docs.edited_by_user_id` as it was.
+   */
+  readonly lastEditedBy?: string | null;
 }
 
 const errorMessages: Record<DocSyncErrorCode, string> = {
@@ -338,7 +344,7 @@ export const makeDocRoomCore = (input: {
       return;
     }
     if (!read.empty) {
-      const stored = storage.append(update, now);
+      const stored = storage.append(update, now, { editedBy: open.attachment.userId });
       if (stored.kind !== "stored") {
         refuse(
           open.socket,
@@ -853,6 +859,7 @@ export const makeDocRoomCore = (input: {
         formatVersion: meta.formatVersion,
         update: storage.readSnapshot(),
         updatedAt: meta.updatedAt,
+        lastEditedBy: meta.lastEditedBy,
       };
     },
 

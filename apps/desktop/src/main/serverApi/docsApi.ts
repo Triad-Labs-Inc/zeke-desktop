@@ -10,6 +10,7 @@ import {
   docCommentRepliesPath,
   docCommentResolvePath,
   docCommentsPath,
+  docChannelMembersQueryName,
   DocDeleted,
   DocDetails,
   DocFolder,
@@ -61,6 +62,7 @@ import {
   jsonRequest,
   type ServerApiTransport,
 } from "./transport.ts";
+import type { DocDetailsReadOptions } from "../../docsIpc.ts";
 import type { DocsCallFailure } from "./types.ts";
 
 const decodeDoc = Schema.decodeUnknownEffect(Doc);
@@ -113,6 +115,7 @@ export interface DocsApi {
     token: string,
     workspaceId: string,
     docId: string,
+    options?: DocDetailsReadOptions,
   ): Effect.Effect<DocDetails, DocsCallFailure>;
   /** A new Private doc of the person's own. */
   createDoc(
@@ -275,9 +278,11 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
       decodeDocList,
     ),
 
-  getDoc: (token, workspaceId, docId) =>
+  getDoc: (token, workspaceId, docId, options) =>
     sendReadingRefusals(
-      docPath(workspaceId, docId),
+      options?.channelMembers === true
+        ? `${docPath(workspaceId, docId)}?${docChannelMembersQueryName}=1`
+        : docPath(workspaceId, docId),
       { method: "GET", headers: bearer(token) },
       docRefusals,
       decodeDocDetails,

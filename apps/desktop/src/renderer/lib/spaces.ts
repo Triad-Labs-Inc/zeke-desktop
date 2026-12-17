@@ -158,11 +158,29 @@ export function editedWhen(iso: string, now: Date): string {
   return editedDay.format(at);
 }
 
-/** The home's access line under its description (A2, A3). */
-export function accessLine(role: DocRole, madeByYou: boolean): string {
-  return `You ${roleWords[role].toLowerCase()} · ${
-    madeByYou ? "You made this Space" : "Every member's role applies to every document here"
-  }`;
+/**
+ * The access line's role ("You can edit"). The home's access line under
+ * its description (A2, A3) is the role, then " · " and a note; a narrow
+ * column (F31b) shows the role alone.
+ */
+export const roleLine = (role: DocRole) => `You ${roleWords[role].toLowerCase()}`;
+
+/** The access line's note after the role. */
+export const accessNote = (madeByYou: boolean) =>
+  madeByYou ? "You made this Space" : "Every member's role applies to every document here";
+
+/**
+ * Who made a document's latest edit, as the home's "Last edited by" says
+ * it: "You" for the person looking, else their name; `null` while none is
+ * recorded (an older server, a doc nobody edited since editors were
+ * recorded, or a deleted account), never its owner in their place.
+ */
+export function editedByName(doc: Pick<DocEncoded, "editedBy">, viewerId: string): string | null {
+  const editor = doc.editedBy ?? null;
+  if (editor === null) {
+    return null;
+  }
+  return editor.userId === viewerId ? "You" : editor.name;
 }
 
 /** "6 members", "1 member". */

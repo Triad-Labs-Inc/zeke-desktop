@@ -3,6 +3,7 @@ import { type ReactNode, useId, useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import {
+  channelPeopleNote,
   lossesBetweenSpaces,
   lossesIntoSpace,
   lossesOfMakingPrivate,
@@ -131,6 +132,7 @@ function MoveForm({
     workspaceId ?? "",
     doc.id,
     sourceId === null && accountId !== undefined ? docDetailsVersion(doc) : null,
+    { channelMembers: true },
   );
   const targetMembers = targetRead.members;
   const sourceMembers = sourceRead.members;
@@ -173,7 +175,9 @@ function MoveForm({
     <DialogContent className="gap-0 p-0 sm:max-w-[540px]">
       <DialogHeader className="gap-1 px-6 pt-5 pb-3">
         <DialogTitle className="font-display text-xl/7 font-bold tracking-[-0.01em]">
-          {sourceId === null ? `Move “${title}” to a Space` : `Move “${title}” to another Space`}
+          {sourceId === null
+            ? `Move “${title}” to a Space`
+            : `Move “${title}” to ${chosen === null ? "another Space" : chosen.name}`}
         </DialogTitle>
         <DialogDescription id={labelId} className="text-sm/5">
           Choose the Space. You can only pick Spaces where you can edit.
@@ -302,6 +306,7 @@ function LossRow({ loss }: { loss: MoveLoss }) {
       </span>
     );
     text = `#${loss.name} loses access`;
+    note = loss.people === null ? null : channelPeopleNote(loss.people);
   } else if (loss.kind === "person") {
     icon = (
       <span aria-hidden="true" className="contents">

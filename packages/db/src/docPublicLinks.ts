@@ -244,7 +244,7 @@ export const setDocPublicLink = (
           changed = removed.deleted;
           notifyOwner = removed.ownerInboxChanged;
         }
-        const doc = yield* readDetails(tx, access.workspaceId, access.userId, access.docId);
+        const doc = yield* readDetails(tx, access);
         return {
           doc: doc ?? (yield* docVanished),
           changed,

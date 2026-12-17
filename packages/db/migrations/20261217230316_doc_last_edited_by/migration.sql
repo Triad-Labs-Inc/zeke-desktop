@@ -1,0 +1,2 @@
+ALTER TABLE "docs" ADD COLUMN "edited_by_user_id" text;--> statement-breakpoint
+ALTER TABLE "docs" ADD CONSTRAINT "docs_edited_by_user_id_users_id_fkey" FOREIGN KEY ("edited_by_user_id") REFERENCES "users"("id") ON DELETE SET NULL;

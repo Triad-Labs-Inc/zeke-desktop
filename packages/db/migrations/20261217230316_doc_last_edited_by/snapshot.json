@@ -1,0 +1,90 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "056bed5c-fb36-4a44-b4a1-83ff802f1d87",
+  "prevIds": [
+    "29554c92-9c7d-4ff5-bd20-94ea015122dc"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "docs",
+        "edited_by_user_id"
+      ],
+      "writes": [
+        "s|col|public.docs.edited_by_user_id",
+        "n|col|public.docs.edited_by_user_id",
+        "e|col|public.docs.edited_by_user_id"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "docs"
+      ],
+      "writes": [
+        "s|fk|public.docs.docs_edited_by_user_id_users_id_fkey",
+        "n|fk|public.docs.docs_edited_by_user_id_users_id_fkey",
+        "e|fk|public.docs.docs_edited_by_user_id_users_id_fkey",
+        "n|con|public.docs.docs_edited_by_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.docs.edited_by_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "edited_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_edited_by_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "edited_by_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

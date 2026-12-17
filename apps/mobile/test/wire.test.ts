@@ -4062,6 +4062,22 @@ describe("doc wire contracts", () => {
     ]);
   });
 
+  it("reads a doc from a server that names its latest editor and channel members, ignoring both", () => {
+    const editedBy = { userId: "bramUser02", name: "Bram" };
+    const newerDoc = { ...doc, editedBy };
+    const newerDetails = {
+      ...details,
+      editedBy: null,
+      entries: details.entries.map((entry) =>
+        entry.kind === "channel" ? { ...entry, memberIds: ["adaUser01", "bramUser02"] } : entry,
+      ),
+    };
+    expect(sharedDecodes(SharedDoc, newerDoc)).toBe(true);
+    expect(sharedDecodes(SharedDocDetails, newerDetails)).toBe(true);
+    expect(readDoc(newerDoc)).toEqual(doc);
+    expect(readDocDetails(newerDetails)).toEqual(details);
+  });
+
   it("reads a comment from a server before block comments as one on text", () => {
     const { targetBlockId: _left, ...older } = comment;
     expect(readDocComment(older)?.targetBlockId).toBeNull();

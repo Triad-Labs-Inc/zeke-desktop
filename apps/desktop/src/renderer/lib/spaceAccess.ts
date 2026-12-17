@@ -146,7 +146,17 @@ export function docPlaceActionsOf(
 
 /** One line of the move box: who or what loses access (A6a). */
 export type MoveLoss =
-  | { readonly kind: "channel"; readonly channelId: string; readonly name: string }
+  | {
+      readonly kind: "channel";
+      readonly channelId: string;
+      readonly name: string;
+      /**
+       * How many people are in the channel and how many of them are not in
+       * the Space; `null` when the person may not see who is in it (the
+       * server leaves its members out), so the row names the channel only.
+       */
+      readonly people: { readonly total: number; readonly outside: number } | null;
+    }
   | { readonly kind: "person"; readonly userId: string; readonly name: string }
   | { readonly kind: "public-link" };
 
@@ -164,7 +174,21 @@ export function lossesIntoSpace(
   const inTarget = new Set(targetMembers.map((member) => member.userId));
   const losses: Array<MoveLoss> = details.entries.flatMap((entry): ReadonlyArray<MoveLoss> => {
     if (entry.kind === "channel") {
-      return [{ kind: "channel", channelId: entry.channelId, name: entry.name }];
+      const memberIds = entry.memberIds;
+      return [
+        {
+          kind: "channel",
+          channelId: entry.channelId,
+          name: entry.name,
+          people:
+            memberIds === undefined
+              ? null
+              : {
+                  total: memberIds.length,
+                  outside: memberIds.filter((userId) => !inTarget.has(userId)).length,
+                },
+        },
+      ];
     }
     if (entry.userId === details.ownerId || inTarget.has(entry.userId)) {
       return [];
@@ -196,6 +220,28 @@ export const lossesOfMakingPrivate = (members: ReadonlyArray<Member>, ownerId: s
     members.filter((member) => member.userId !== ownerId),
     ownerId,
   );
+
+/**
+ * What a channel's row adds after "#launch loses access" (A6a): "9 people,
+ * 4 of them not in the Space", "9 people, all in the Space", "9 people,
+ * none of them in the Space", "1 person, not in the Space", "nobody in it".
+ */
+export function channelPeopleNote(people: { readonly total: number; readonly outside: number }) {
+  const { total, outside } = people;
+  if (total === 0) {
+    return "nobody in it";
+  }
+  if (total === 1) {
+    return outside === 1 ? "1 person, not in the Space" : "1 person, in the Space";
+  }
+  if (outside === 0) {
+    return `${total} people, all in the Space`;
+  }
+  if (outside === total) {
+    return `${total} people, none of them in the Space`;
+  }
+  return `${total} people, ${outside} of them not in the Space`;
+}
 
 /** "5 people", "1 person". */
 export const peopleCount = (count: number) => (count === 1 ? "1 person" : `${count} people`);

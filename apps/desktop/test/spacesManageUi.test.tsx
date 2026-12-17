@@ -655,6 +655,57 @@ describe("Moving a document into a Space (A6a)", () => {
     );
   });
 
+  it("counts each channel's people and those not in the Space, or names the channel only", async () => {
+    const tomasAndOthers = ["u-tomas", "u-x1", "u-x2", "u-x3"];
+    launchEngine({
+      details: () => ({
+        ...launchDetails,
+        hasPublicLink: false,
+        publicLink: null,
+        entries: [
+          {
+            kind: "channel",
+            channelId: "c-launch",
+            name: "launch",
+            role: "view",
+            memberIds: [ada, "u-priya", "u-dev", ...tomasAndOthers],
+          },
+          {
+            kind: "channel",
+            channelId: "c-design",
+            name: "design",
+            role: "view",
+            memberIds: [ada, "u-priya"],
+          },
+          { kind: "channel", channelId: "c-board", name: "board", role: "view" },
+          {
+            kind: "channel",
+            channelId: "c-solo",
+            name: "solo",
+            role: "view",
+            memberIds: ["u-x1"],
+          },
+        ],
+      }),
+    });
+    const events = user();
+    await rowMenu(events, "Launch checklist");
+    await events.click(screen.getByRole("menuitem", { name: "Move to a Space…" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Move “Launch checklist” to a Space",
+    });
+    await events.click(within(dialog).getByText("Q1 planning"));
+    const box = within(dialog).getByRole("region", { name: "Who can open it after the move" });
+    const losses = await within(box).findByRole("list", { name: "Who loses access" });
+    expect(within(losses).getAllByRole("listitem").map(readText)).toEqual([
+      "#launch loses access· 7 people, 4 of them not in the Space",
+      "#design loses access· 2 people, all in the Space",
+      // Ada may not see who is in #board: its name only, no count.
+      "#board loses access",
+      "#solo loses access· 1 person, not in the Space",
+    ]);
+  });
+
   it("names the members of the old Space who are not in the new one", async () => {
     const zeke = launchEngine();
     const events = user();
@@ -662,7 +713,7 @@ describe("Moving a document into a Space (A6a)", () => {
     expect(items).toContain("Move to another Space…");
     await events.click(screen.getByRole("menuitem", { name: "Move to another Space…" }));
     const dialog = await screen.findByRole("dialog", {
-      name: "Move “Planning offsite notes” to another Space",
+      name: "Move “Planning offsite notes” to Design crit",
     });
     // Its own Space is never offered; Design crit is the only other Space Ada edits.
     expect(within(dialog).getAllByRole("radio").length).toBe(1);
@@ -705,7 +756,7 @@ describe("Moving a document into a Space (A6a)", () => {
     await rowMenu(events, "Planning offsite notes");
     await events.click(screen.getByRole("menuitem", { name: "Move to another Space…" }));
     const dialog = await screen.findByRole("dialog", {
-      name: "Move “Planning offsite notes” to another Space",
+      name: "Move “Planning offsite notes” to Design crit",
     });
     // Design crit's home never answers: nobody can say who loses access yet.
     const move = within(dialog).getByRole("button", { name: "Move to Design crit" });
