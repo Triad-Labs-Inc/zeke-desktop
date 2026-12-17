@@ -391,22 +391,55 @@ describe("inline text editing on a slide", () => {
     expectEditorMatchesCanvas();
   });
 
-  it("keeps paragraphs, bold, italic and underline from a paste and drops outside formatting", async () => {
+  it("keeps paragraphs and line breaks from an outside paste and drops all its formatting", async () => {
     const { paragraphsNow } = renderBox(plain("Start"));
     const editor = startEditing();
     const clipboardData = {
       types: ["text/html", "text/plain"],
       getData: (type: string) =>
         type === "text/html"
-          ? '<p style="color: red; font-family: Papyrus"><b>Bold</b> and <span style="color: red">red</span><br>next</p><ul><li><u>item</u></li></ul>'
+          ? '<p style="color: red; font-family: Papyrus"><b>Bold</b> and <span style="color: red" data-color="#ff0000">red</span><br>next</p><ul><li><u>item</u></li></ul><p data-bullet><i>last</i></p>'
           : "",
     };
     fireEvent.paste(editor, { clipboardData });
     await settle();
+    expect(paragraphsNow()).toEqual(plain("StartBold and red", "next", "item", "last"));
+    expect(textEditor().querySelector("strong, em, u, span[data-color]")).toBeNull();
+    expectEditorMatchesCanvas();
+  });
+
+  it("copies plain text a line per paragraph, and a copy from a slide text box keeps its formatting", async () => {
+    const copied: ReadonlyArray<StudioSlideTextParagraph> = [
+      {
+        runs: [
+          { text: "Bold", bold: true },
+          { text: " red", color: "#112233" },
+        ],
+      },
+      { runs: [{ text: "next", italic: true }], bullet: true },
+    ];
+    const { paragraphsNow } = renderBox([...copied, ...plain("End")]);
+    const editor = startEditing();
+    await selectText([0, 0], [1, 4]);
+    const clipboard = new Map<string, string>();
+    const clipboardData = {
+      get types() {
+        return [...clipboard.keys()];
+      },
+      clearData: () => clipboard.clear(),
+      setData: (type: string, value: string) => clipboard.set(type, value),
+      getData: (type: string) => clipboard.get(type) ?? "",
+    };
+    fireEvent.copy(editor, { clipboardData });
+    expect(clipboard.get("text/plain")).toBe("Bold red\nnext");
+
+    await selectText([2, 3], [2, 3]);
+    fireEvent.paste(editor, { clipboardData });
+    await settle();
     expect(paragraphsNow()).toEqual([
-      { runs: [{ text: "Start" }, { text: "Bold", bold: true }, { text: " and red" }] },
-      { runs: [{ text: "next" }] },
-      { runs: [{ text: "item", underline: true }] },
+      ...copied,
+      { runs: [{ text: "End" }, { text: "Bold", bold: true }, { text: " red", color: "#112233" }] },
+      { runs: [{ text: "next", italic: true }], bullet: true },
     ]);
     expectEditorMatchesCanvas();
   });

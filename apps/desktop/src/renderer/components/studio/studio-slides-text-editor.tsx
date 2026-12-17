@@ -18,15 +18,18 @@ import {
   docPositionOf,
   droppedSpaces,
   formatOfMarks,
+  isSlideTextCopy,
   pastedTextDoc,
   runsFormatState,
   sameSlideText,
   type SlideTextFormatState,
   slideTextDoc,
   slideTextParagraphs,
+  slideTextPlainCopy,
   slideTextSchema,
   slideTextTransactionCommands,
   textPositionAt,
+  withoutFormatting,
 } from "../../lib/slideText.ts";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
 
@@ -315,6 +318,8 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
           view.focus();
         }
       };
+    // Set by each paste or drop: only a copy from a slide text box keeps its formatting.
+    let pasteIsOurs = false;
     const textKeymap = keymap({
       Enter: splitParagraph,
       "Mod-b": toggleMark(slideTextSchema.marks.bold),
@@ -361,8 +366,20 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
         }
         return false;
       },
+      handleDOMEvents: {
+        paste: (_view, event) => {
+          pasteIsOurs = isSlideTextCopy(event.clipboardData);
+          return false;
+        },
+        drop: (_view, event) => {
+          pasteIsOurs = isSlideTextCopy(event.dataTransfer);
+          return false;
+        },
+      },
+      transformPasted: (slice) => (pasteIsOurs ? slice : withoutFormatting(slice)),
       // Each line of plain text is a paragraph; blank lines stay.
       clipboardTextParser: (text) => new Slice(pastedTextDoc(text), 1, 1),
+      clipboardTextSerializer: slideTextPlainCopy,
       // A line break inside pasted HTML ends a paragraph, as typing Enter would.
       transformPastedHTML: (html) => html.replaceAll(/<br\b[^>]*>/gi, "</p><p>"),
       dispatchTransaction: (tr) => {

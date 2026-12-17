@@ -1,4 +1,4 @@
-import { Fragment, type Mark, type Node, Schema } from "@tiptap/pm/model";
+import { Fragment, type Mark, type Node, Schema, Slice } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
 import { AddMarkStep, AttrStep, RemoveMarkStep, type Step } from "@tiptap/pm/transform";
 import {
@@ -20,10 +20,10 @@ import type { StudioSlideTextParagraph, StudioSlideTextRun } from "@zeke/shared/
  * bullets, and bold, italic, underline and colour on runs.
  */
 
+const boldWeight = /^(?:bold(?:er)?|[6-9]00)$/;
+
 /** A colour the deck accepts on a run: `#rgb`, `#rrggbb` or with alpha. */
 const runColorPattern = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
-
-const boldWeight = /^(?:bold(?:er)?|[6-9]00)$/;
 
 export const slideTextSchema = new Schema({
   nodes: {
@@ -474,3 +474,23 @@ export const pastedTextDoc = (text: string): Fragment =>
         ),
       ),
   );
+
+/** Whether a clipboard holds a copy from a slide text box: ProseMirror marks its own copies. */
+export const isSlideTextCopy = (data: DataTransfer | null): boolean =>
+  data?.getData("text/html").includes("data-pm-slice") === true;
+
+const plainFragment = (fragment: Fragment): Fragment => {
+  const nodes: Array<Node> = [];
+  fragment.forEach((node) => {
+    nodes.push(node.isText ? node.mark([]) : node.type.create(null, plainFragment(node.content)));
+  });
+  return Fragment.fromArray(nodes);
+};
+
+/** A paste from elsewhere keeps its paragraphs and line breaks; its formatting and bullets go. */
+export const withoutFormatting = (slice: Slice): Slice =>
+  new Slice(plainFragment(slice.content), slice.openStart, slice.openEnd);
+
+/** A copy as plain text: one line per paragraph, without the blank line ProseMirror puts between. */
+export const slideTextPlainCopy = (slice: Slice): string =>
+  slice.content.textBetween(0, slice.content.size, "\n");
