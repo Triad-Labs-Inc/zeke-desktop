@@ -175,7 +175,7 @@ const changeSharing = <A, E>(
         const before = yield* readAudience(tx, access.workspaceId, access.docId);
         const result = yield* change(tx, locked);
         const after = yield* readAudience(tx, access.workspaceId, access.docId);
-        const doc = yield* readDetails(tx, access.workspaceId, access.userId, access.docId);
+        const doc = yield* readDetails(tx, access);
         const changed: DocSharingChanged = {
           doc: doc ?? (yield* docVanished),
           affectedUserIds: unionOf(before, after),

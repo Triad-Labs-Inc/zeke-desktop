@@ -6,6 +6,7 @@ import {
   docKinds,
   olderClientDocKinds,
 } from "@zeke/shared/docRules";
+import { canSeeChannel } from "@zeke/shared/workspacePermissions";
 import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
@@ -21,6 +22,7 @@ import {
 import { type DocFolder, selectFoldersOf } from "./docFolders.ts";
 import type { DocAccess } from "./docs.ts";
 import {
+  type ChannelVisibility,
   channelMembers,
   channels,
   docAccess,
@@ -87,6 +89,18 @@ export interface DocSummary {
   readonly createdAt: Date;
   readonly updatedAt: Date;
   readonly editedAt: Date;
+  /**
+   * Who made its latest edit, as its room recorded it; `null` when none is
+   * recorded (edited before rooms recorded editors, nobody edited it yet, or
+   * that person's account was deleted). Never its owner by default.
+   */
+  readonly editedBy: DocEditor | null;
+}
+
+/** Who made a doc's latest edit. */
+export interface DocEditor {
+  readonly userId: string;
+  readonly name: string;
 }
 
 /** One entry of an access list, as {@link DocDetails} shows it. */
@@ -103,6 +117,15 @@ export type DocAccessEntry =
       readonly channelId: string;
       readonly name: string;
       readonly role: DocAccessRole;
+      /**
+       * The channel's active members, by user id, only when asked for
+       * (`includeChannelMembers`) and the reader may see who is in it
+       * (`canSeeChannel`, as the channel's members route asks): a public
+       * channel to anyone but a guest, a private one only to someone in it.
+       * Missing otherwise, so neither the people nor their count reaches a
+       * doc owner outside a private channel.
+       */
+      readonly memberIds?: ReadonlyArray<string>;
     };
 
 /** A doc's public link as its owner and editors see it. */
@@ -242,6 +265,7 @@ interface EntryRow {
   readonly role: DocAccessRole;
   readonly userName: string | null;
   readonly channelName: string | null;
+  readonly channelVisibility: ChannelVisibility | null;
   readonly isInChannel: boolean;
 }
 
@@ -493,6 +517,10 @@ const docColumns = (workspaceId: string, userId: string) => ({
   createdAt: docs.createdAt,
   updatedAt: docs.updatedAt,
   editedAt: docs.editedAt,
+  editedByUserId: docs.editedByUserId,
+  editedByName: sql<
+    string | null
+  >`(select ${users.name} from ${users} where ${users.id} = ${docs.editedByUserId})`,
   isShared: isSharedDoc,
   hasPublicLink: hasPublicLinkOf,
 });
@@ -522,6 +550,8 @@ type DocColumnsRow = {
   readonly createdAt: Date;
   readonly updatedAt: Date;
   readonly editedAt: Date;
+  readonly editedByUserId: string | null;
+  readonly editedByName: string | null;
   readonly isShared: boolean;
   readonly hasPublicLink: boolean;
   readonly spaceMemberRole: DocAccessRole | null;
@@ -567,6 +597,10 @@ const summaryOf = (
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     editedAt: row.editedAt,
+    editedBy:
+      row.editedByUserId === null || row.editedByName === null
+        ? null
+        : { userId: row.editedByUserId, name: row.editedByName },
   };
 };
 
@@ -584,6 +618,7 @@ const entriesQuery = (db: Db, workspaceId: string, userId: string, where: SQL) =
       userName: users.name,
       userImage: users.image,
       channelName: channels.name,
+      channelVisibility: channels.visibility,
       isInChannel: isInChannelOf(workspaceId, userId),
     })
     .from(docAccess)
@@ -679,11 +714,85 @@ const readPublicLink = (db: Db, workspaceId: string, docId: string) =>
   });
 
 /**
+ * The active members of each channel in `channelIds` whose members the
+ * reader may see (`canSeeChannel` with their workspace role, as
+ * `findChannelAccess` and the channel's members route ask), by channel id,
+ * each sorted. A channel they may not see members of is missing. Reads
+ * nothing when no channel qualifies.
+ */
+const readVisibleChannelMembers = (
+  db: Db,
+  workspaceId: string,
+  workspaceRole: WorkspaceRole,
+  entries: ReadonlyArray<EntryRow>,
+) =>
+  Effect.gen(function* () {
+    const membersOf = new Map<string, Array<string>>();
+    const visible = entries.flatMap((entry) =>
+      entry.channelId !== null &&
+      entry.channelVisibility !== null &&
+      canSeeChannel({
+        role: workspaceRole,
+        visibility: entry.channelVisibility,
+        isInChannel: entry.isInChannel,
+      })
+        ? [entry.channelId]
+        : [],
+    );
+    if (visible.length === 0) {
+      return membersOf;
+    }
+    for (const channelId of visible) {
+      membersOf.set(channelId, []);
+    }
+    const members = yield* db
+      .select({ channelId: channelMembers.channelId, userId: channelMembers.userId })
+      .from(channelMembers)
+      .innerJoin(
+        workspaceMembers,
+        and(
+          eq(workspaceMembers.workspaceId, channelMembers.workspaceId),
+          eq(workspaceMembers.userId, channelMembers.userId),
+        ),
+      )
+      .where(
+        and(
+          eq(channelMembers.workspaceId, workspaceId),
+          inArray(channelMembers.channelId, visible),
+          activeMember,
+        ),
+      )
+      .orderBy(asc(channelMembers.userId))
+      .pipe(Effect.mapError(toDatabaseError));
+    for (const member of members) {
+      membersOf.get(member.channelId)?.push(member.userId);
+    }
+    return membersOf;
+  });
+
+/** Who reads a doc's details: the fields of their `DocAccess` the read needs. */
+export type DocDetailsReader = Pick<
+  DocAccessFields,
+  "workspaceId" | "userId" | "docId" | "workspaceRole"
+>;
+
+/** What {@link readDetails} adds on request. */
+export interface DocDetailsOptions {
+  /**
+   * Whether channel entries carry `memberIds` (the move dialog's counts).
+   * Off by default, so the share menu and every write's answer never read
+   * or send who is in a channel.
+   */
+  readonly includeChannelMembers?: boolean;
+}
+
+/**
  * One doc with its owner and the entries `userId` may see (see
  * {@link DocDetails}); `undefined` when they have no role on it.
  */
-export const readDetails = (db: Db, workspaceId: string, userId: string, docId: string) =>
+export const readDetails = (db: Db, reader: DocDetailsReader, options: DocDetailsOptions = {}) =>
   Effect.gen(function* () {
+    const { workspaceId, userId, docId } = reader;
     const [row] = yield* db
       .select({
         ...docColumns(workspaceId, userId),
@@ -702,6 +811,17 @@ export const readDetails = (db: Db, workspaceId: string, userId: string, docId: 
     );
     const people: Array<DocAccessEntry> = [];
     const channelEntries: Array<DocAccessEntry & { readonly kind: "channel" }> = [];
+    const membersOf =
+      options.includeChannelMembers === true
+        ? yield* readVisibleChannelMembers(
+            db,
+            workspaceId,
+            reader.workspaceRole,
+            rows.filter(
+              (entry) => entry.channelId !== null && canSeeChannelEntry(isOwner, entry.isInChannel),
+            ),
+          )
+        : undefined;
     for (const entry of rows) {
       if (entry.userId !== null && entry.userName !== null) {
         people.push({
@@ -716,11 +836,13 @@ export const readDetails = (db: Db, workspaceId: string, userId: string, docId: 
         entry.channelName !== null &&
         canSeeChannelEntry(isOwner, entry.isInChannel)
       ) {
+        const memberIds = membersOf?.get(entry.channelId);
         channelEntries.push({
           kind: "channel",
           channelId: entry.channelId,
           name: entry.channelName,
           role: entry.role,
+          ...(memberIds === undefined ? {} : { memberIds }),
         });
       }
     }

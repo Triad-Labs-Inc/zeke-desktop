@@ -56,6 +56,15 @@ export const makeDocProjection = (deps: {
   readonly docDeleted: (docId: string) => Effect.Effect<void, unknown>;
   /** Runs a Postgres operation: `runOn(database)` in `Server.ts`. */
   readonly run: <A>(query: Effect.Effect<A, DatabaseError, Database>) => Effect.Effect<A, unknown>;
+  /**
+   * Tells `userIds`' connections `DocsChanged`; never fails. Told when a
+   * projection changed who made a doc's latest edit, so everyone who has
+   * it sees "Last edited by" change (not on every edit of one person).
+   */
+  readonly docsChanged: (
+    workspaceId: string,
+    userIds: ReadonlyArray<string>,
+  ) => Effect.Effect<void>;
 }) => {
   const wipe = (docId: string): Effect.Effect<DocProjectionOutcome> =>
     deps.docDeleted(docId).pipe(
@@ -99,6 +108,7 @@ export const makeDocProjection = (deps: {
             formatVersion: snapshot.formatVersion,
             blocks,
             editedAt: new Date(snapshot.updatedAt),
+            editedByUserId: snapshot.lastEditedBy,
             // Keeps a version of the doc when one is due.
             snapshot: snapshot.update,
           }),
@@ -113,7 +123,14 @@ export const makeDocProjection = (deps: {
         yield* Effect.logWarning("A doc projection could not reach Postgres; it will retry.");
         return "retry";
       }
-      switch (projected.success.kind) {
+      const result = projected.success;
+      if (
+        (result.kind === "updated" || result.kind === "unchanged") &&
+        result.editorChangedFor.length > 0
+      ) {
+        yield* deps.docsChanged(snapshot.workspaceId, result.editorChangedFor);
+      }
+      switch (result.kind) {
         case "shrink_blocked":
           yield* Effect.logWarning("The shrink guard kept a doc's readable copy.");
           break;

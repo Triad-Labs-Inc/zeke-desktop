@@ -8,9 +8,11 @@ import {
 } from "../src/renderer/lib/docsSidebar.ts";
 import { switcherSections } from "../src/renderer/lib/quickSwitcher.ts";
 import {
-  accessLine,
+  accessNote,
   contentsLine,
+  editedByName,
   editedWhen,
+  roleLine,
   spaceHomeRows,
   spaceMemberCandidates,
   tabCounts,
@@ -143,11 +145,19 @@ describe("the Spaces words", () => {
     expect(roleHintOf("edit")).toBeNull();
     expect(roleHintOf("comment")).toBe("Can comment");
     expect(roleHintOf("view")).toBe("Can view");
-    expect(accessLine("edit", false)).toBe(
-      "You can edit · Every member's role applies to every document here",
-    );
-    expect(accessLine("edit", true)).toBe("You can edit · You made this Space");
-    expect(accessLine("view", false)).toMatch(/^You can view · /);
+    expect(roleLine("edit")).toBe("You can edit");
+    expect(roleLine("view")).toBe("You can view");
+    expect(accessNote(false)).toBe("Every member's role applies to every document here");
+    expect(accessNote(true)).toBe("You made this Space");
+  });
+
+  it("says who made a doc's latest edit, You for the person, and nobody when none is recorded", () => {
+    const priya = { userId: "priya", name: "Priya Raman" };
+    expect(editedByName({ editedBy: priya }, "maya")).toBe("Priya Raman");
+    expect(editedByName({ editedBy: priya }, "priya")).toBe("You");
+    expect(editedByName({ editedBy: null }, "maya")).toBeNull();
+    // From an older server or cache: nobody, never the owner.
+    expect(editedByName({}, "maya")).toBeNull();
   });
 
   it("says when a doc was last edited as the home's Edited column does", () => {

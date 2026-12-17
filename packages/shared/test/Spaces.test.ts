@@ -1,6 +1,6 @@
 import { Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { Doc } from "../src/Docs.ts";
+import { Doc, DocDetails } from "../src/Docs.ts";
 import { SearchDocHit, workspaceSearchPath } from "../src/Search.ts";
 import {
   CreateSpaceRequest,
@@ -52,6 +52,51 @@ describe("doc kinds and Spaces on the wire", () => {
     expect(
       Option.isNone(Schema.decodeUnknownOption(Doc)({ ...docBeforeKinds, kind: "video" })),
     ).toBe(true);
+  });
+
+  it("read a doc from before its latest editor was sent as naming nobody", () => {
+    const doc = Schema.decodeUnknownSync(Doc)(docBeforeKinds);
+    expect("editedBy" in doc).toBe(false);
+    expect(Schema.encodeSync(Doc)(doc)).not.toHaveProperty("editedBy");
+    const edited = Schema.decodeUnknownSync(Doc)({
+      ...docBeforeKinds,
+      editedBy: { userId: "bram", name: "Bram" },
+    });
+    expect(edited.editedBy).toEqual({ userId: "bram", name: "Bram" });
+    expect(
+      Schema.decodeUnknownSync(Doc)({ ...docBeforeKinds, editedBy: null }).editedBy,
+    ).toBeNull();
+    expect(
+      Option.isNone(Schema.decodeUnknownOption(Doc)({ ...docBeforeKinds, editedBy: "bram" })),
+    ).toBe(true);
+  });
+
+  it("read a channel entry with or without who is in the channel", () => {
+    const details = {
+      ...docBeforeKinds,
+      _tag: "DocDetails",
+      ownerImage: null,
+      publicLink: null,
+      entries: [{ kind: "channel", channelId: "c1", name: "launch", role: "view" }],
+    };
+    const older = Schema.decodeUnknownSync(DocDetails)(details);
+    expect(older.entries[0]).toEqual({
+      kind: "channel",
+      channelId: "c1",
+      name: "launch",
+      role: "view",
+    });
+    const newer = Schema.decodeUnknownSync(DocDetails)({
+      ...details,
+      entries: [{ ...details.entries[0], memberIds: ["ada", "bram"] }],
+    });
+    expect(newer.entries[0]).toEqual({
+      kind: "channel",
+      channelId: "c1",
+      name: "launch",
+      role: "view",
+      memberIds: ["ada", "bram"],
+    });
   });
 
   it("read a search hit from before kinds as a prose doc", () => {

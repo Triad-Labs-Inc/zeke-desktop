@@ -23,6 +23,7 @@ export const summaryFields = (doc: DocSummary) => ({
   createdAt: DateTime.fromDateUnsafe(doc.createdAt),
   updatedAt: DateTime.fromDateUnsafe(doc.updatedAt),
   editedAt: DateTime.fromDateUnsafe(doc.editedAt),
+  editedBy: doc.editedBy === null ? null : { ...doc.editedBy },
 });
 
 export const toDoc = (doc: DocSummary): Doc => ({ _tag: "Doc", ...summaryFields(doc) });
@@ -53,6 +54,12 @@ export const toDocDetails = (
           image: entry.image,
           role: entry.role,
         }
-      : { kind: "channel", channelId: entry.channelId, name: entry.name, role: entry.role },
+      : {
+          kind: "channel",
+          channelId: entry.channelId,
+          name: entry.name,
+          role: entry.role,
+          ...(entry.memberIds === undefined ? {} : { memberIds: [...entry.memberIds] }),
+        },
   ),
 });

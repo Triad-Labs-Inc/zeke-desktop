@@ -14,7 +14,8 @@ import {
   silentAfterMs,
 } from "../src/docs/docRoomCore.ts";
 import { projectionDebounceMs } from "../src/docs/docProjectionSchedule.ts";
-import { compactAfterRows } from "../src/docs/docRoomStorage.ts";
+import { compactAfterRows, makeDocRoomStorage } from "../src/docs/docRoomStorage.ts";
+import { makeSql } from "./testDocRoomSql.ts";
 import {
   docId,
   frame,
@@ -53,6 +54,7 @@ describe("connecting to a doc's room", () => {
       docId,
       formatVersion: 1,
       updatedAt: start,
+      lastEditedBy: null,
     });
   });
 
@@ -147,6 +149,72 @@ describe("two editors", () => {
     Y.applyUpdate(lateDoc, none.update);
     expect(lateDoc.getText("body").toJSON()).toBe("Shared text");
     expect(Y.decodeUpdate(none.update).structs).toHaveLength(0);
+  });
+});
+
+describe("who made the latest edit", () => {
+  it("is each edit's editor, kept by the snapshot, and an empty update or a viewer changes nothing", () => {
+    const room = makeRoom();
+    const ada = room.connect("edit", { userId: "ada", sessionId: "s-ada" });
+    const bram = room.connect("edit", { userId: "bram", sessionId: "s-bram" });
+    const cleo = room.connect("view", { userId: "cleo", sessionId: "s-cleo" });
+    expect(room.core.readSnapshot()?.lastEditedBy).toBeNull();
+
+    const { doc, update } = typed("Hello");
+    room.core.receive(ada, frame({ kind: "Update", clientSeq: 1, update }), start + 1);
+    expect(room.core.readSnapshot()?.lastEditedBy).toBe("ada");
+
+    const second = typed(" world", doc).update;
+    room.core.receive(bram, frame({ kind: "Update", clientSeq: 1, update: second }), start + 2);
+    expect(room.core.readSnapshot()?.lastEditedBy).toBe("bram");
+    expect(room.storage.readMeta()?.lastEditedBy).toBe("bram");
+
+    // Nothing Ada sends that changes nothing, and nothing a viewer sends, names them.
+    const empty = Y.encodeStateAsUpdate(doc, Y.encodeStateVector(doc));
+    room.core.receive(ada, frame({ kind: "Update", clientSeq: 2, update: empty }), start + 3);
+    room.core.receive(
+      cleo,
+      frame({ kind: "Update", clientSeq: 1, update: typed("!").update }),
+      start + 4,
+    );
+    expect(room.core.readSnapshot()?.lastEditedBy).toBe("bram");
+
+    // Compaction keeps it.
+    room.core.alarm(start + 10 * idleCompactionMs);
+    expect(room.core.readSnapshot()?.lastEditedBy).toBe("bram");
+  });
+
+  it("a room made before it was recorded gains the column and names nobody until an edit", () => {
+    const { sql } = makeSql();
+    sql.exec(
+      `create table doc_meta (
+        id integer primary key check (id = 1),
+        workspace_id text not null,
+        doc_id text not null,
+        format_version integer not null,
+        updated_at integer not null
+      )`,
+    );
+    sql.exec(
+      "insert into doc_meta (id, workspace_id, doc_id, format_version, updated_at) values (1, ?, ?, 1, ?)",
+      workspaceId,
+      docId,
+      start,
+    );
+    const storage = makeDocRoomStorage(sql);
+    expect(storage.readMeta()).toEqual({
+      workspaceId,
+      docId,
+      formatVersion: 1,
+      updatedAt: start,
+      lastEditedBy: null,
+    });
+    expect(storage.append(typed("Hi").update, start + 1, { editedBy: "ada" })).toEqual({
+      kind: "stored",
+    });
+    expect(storage.readMeta()?.lastEditedBy).toBe("ada");
+    // Opening it again adds nothing twice.
+    expect(makeDocRoomStorage(sql).readMeta()?.lastEditedBy).toBe("ada");
   });
 });
 

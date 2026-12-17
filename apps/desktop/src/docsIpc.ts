@@ -195,6 +195,15 @@ export interface DocShareSlackPerson {
   readonly name: string;
 }
 
+/** What a doc's details read asks for beyond the doc and its access list. */
+export interface DocDetailsReadOptions {
+  /**
+   * Each visible channel entry's `memberIds` (the move dialog's counts).
+   * Off by default, so the share menu never reads who is in a channel.
+   */
+  readonly channelMembers?: boolean;
+}
+
 /** What an action answers: its value, or one calm sentence saying why not. Never a thrown error. */
 export type DocsAnswer<A> =
   | { readonly status: "done"; readonly value: A }
@@ -294,6 +303,7 @@ export interface DocsZekeApi {
     accountId: string,
     workspaceId: string,
     docId: string,
+    options?: DocDetailsReadOptions,
   ): Promise<DocsAnswer<DocDetailsEncoded>>;
   shareDoc(
     accountId: string,

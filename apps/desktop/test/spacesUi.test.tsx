@@ -58,15 +58,21 @@ const review = fakeDoc("d-review", "Q4 business review", {
   ownerId: "u-priya",
   ownerName: "Priya Raman",
   editedAt: "2026-12-17T10:00:00.000Z",
+  editedBy: { userId: "u-priya", name: "Priya Raman" },
 });
 const offsite = fakeDoc("d-offsite", "Planning offsite notes", {
   spaceId: q1,
   isShared: true,
   editedAt: "2026-12-16T10:00:00.000Z",
+  editedBy: { userId: adaAccount.id, name: "Ada Lovelace" },
 });
+// Edited before editors were recorded: from an older server, with no `editedBy`.
 const agenda = fakeDoc("d-agenda", "Agenda", {
   spaceId: q1,
   isShared: true,
+  isOwner: false,
+  ownerId: "u-jonah",
+  ownerName: "Jonah Okafor",
   editedAt: "2026-12-10T10:00:00.000Z",
 });
 const notes = fakeDoc("d-notes", "My notes");
@@ -207,20 +213,31 @@ describe("A Space's home (A2)", () => {
       q1,
     ]);
     const main = await homeOf("Q1 planning");
-    expect(
-      within(main).getByText("You can edit · Every member's role applies to every document here"),
-    ).toBeTruthy();
+    expect(within(main).getByText("You can edit").closest("p")?.textContent).toBe(
+      "You can edit · Every member's role applies to every document here",
+    );
     expect(within(main).getByText("6 members")).toBeTruthy();
     const tabs = within(main)
       .getAllByRole("tab")
       .map((tab) => tab.textContent);
     expect(tabs).toEqual(["All 3", "Docs 2", "Slides 1", "Sheets 0"]);
     expect(rowsOf(main)).toEqual(["Q4 business review", "Planning offsite notes", "Agenda"]);
-    // A row's kind, owner ("You" for Ada's own) and its kind tile.
-    const first = within(main).getAllByRole("button", { name: /Q4 business review/ })[0];
-    expect(first?.textContent).toContain("Slides");
-    expect(first?.textContent).toContain("Priya Raman");
-    expect(first?.querySelector('svg[data-kind="slides"]')).not.toBeNull();
+    // A row's kind, who made its latest edit ("You" for Ada) and its kind tile.
+    expect(within(main).getByText("Last edited by")).toBeTruthy();
+    expect(within(main).queryByText("Owner")).toBeNull();
+    const rowOf = (name: string) =>
+      within(within(main).getByRole("list", { name: "Documents" })).getByRole("button", {
+        name: new RegExp(name),
+      });
+    const first = rowOf("Q4 business review");
+    expect(first.textContent).toContain("Slides");
+    expect(first.textContent).toContain("Priya Raman");
+    expect(first.querySelector('svg[data-kind="slides"]')).not.toBeNull();
+    expect(rowOf("Planning offsite notes").textContent).toContain("You");
+    // Nobody recorded: the cell is empty, never its owner.
+    expect(rowOf("Agenda").textContent).not.toContain("Jonah Okafor");
+    expect(rowOf("Agenda").textContent).not.toContain("You");
+    expect(rowOf("Agenda").querySelector('[data-slot="avatar"], .rounded-full')).toBeNull();
 
     await user.click(within(main).getByRole("tab", { name: "Docs 2" }));
     expect(rowsOf(main)).toEqual(["Planning offsite notes", "Agenda"]);
@@ -363,6 +380,48 @@ describe("A Space's home (A2)", () => {
   });
 });
 
+describe("Last edited by on a Space's home (A2)", () => {
+  it("changes for everyone when a second person edits, and names nobody where none is recorded", async () => {
+    const zeke = launchEngine();
+    const user = userEvent.setup();
+    await openDocsPlace(user);
+    await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
+    const main = await homeOf("Q1 planning");
+    const rowOf = (name: string) =>
+      within(within(main).getByRole("list", { name: "Documents" })).getByRole("button", {
+        name: new RegExp(name),
+      });
+    expect(rowOf("Planning offsite notes").textContent).toContain("You");
+
+    // Priya edits Ada's offsite notes: the list read after DocsChanged names her.
+    act(() =>
+      zeke.pushDocs(
+        engineDocs([
+          notes,
+          review,
+          {
+            ...offsite,
+            editedAt: "2026-12-17T11:00:00.000Z",
+            editedBy: { userId: "u-priya", name: "Priya Raman" },
+          },
+          agenda,
+        ]),
+      ),
+    );
+    await waitFor(() =>
+      expect(rowOf("Planning offsite notes").textContent).toContain("Priya Raman"),
+    );
+    expect(rowOf("Planning offsite notes").textContent).not.toContain("You");
+
+    // An editor whose account is gone is sent as nobody: the cell empties.
+    act(() => zeke.pushDocs(engineDocs([notes, review, { ...offsite, editedBy: null }, agenda])));
+    await waitFor(() =>
+      expect(rowOf("Planning offsite notes").textContent).not.toContain("Priya Raman"),
+    );
+    expect(rowOf("Planning offsite notes").textContent).not.toContain("Ada Lovelace");
+  });
+});
+
 describe("A Space's home across workspaces", () => {
   const mill = "w-mill";
   /** Ada in the Engine and the Mill, with `selected` on screen. */
@@ -450,7 +509,9 @@ describe("Create a Space (A4)", () => {
     expect(
       await within(main).findByText("Nothing here yet. Start with one of these."),
     ).toBeTruthy();
-    expect(within(main).getByText("You can edit · You made this Space")).toBeTruthy();
+    expect(within(main).getByText("You can edit").closest("p")?.textContent).toBe(
+      "You can edit · You made this Space",
+    );
     expect(screen.queryByRole("dialog", { name: "Create a Space" })).toBeNull();
   });
 

@@ -197,6 +197,10 @@ const makeDatabaseServices = (
         readSnapshot: docRooms.readSnapshot,
         docDeleted: docRooms.wipeDeletedDoc,
         run: runOn(database),
+        // In the background, like `tellDocsChanged`: a slow room never
+        // holds up the projection job.
+        docsChanged: (workspaceId, userIds) =>
+          rooms.inBackground(rooms.tell(workspaceId, { kind: "DocsChanged", userIds })),
       }).handle,
       deliverPush: makePushDelivery({
         run: runOn(database),

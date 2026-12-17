@@ -143,6 +143,7 @@ export const docOfDetails = (details: DocDetails): Doc => ({
   createdAt: details.createdAt,
   updatedAt: details.updatedAt,
   editedAt: details.editedAt,
+  ...(details.editedBy === undefined ? {} : { editedBy: details.editedBy }),
 });
 
 /** A doc's fresh details, for a doc the list holds (a doc it does not hold is not added). */

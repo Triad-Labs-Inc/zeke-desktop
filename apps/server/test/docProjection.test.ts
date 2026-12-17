@@ -23,7 +23,7 @@ import { makeDocProjection } from "../src/docs/docProjectionService.ts";
 import { type DocRoomSnapshot, type DocSocket, makeDocRoomCore } from "../src/docs/docRoomCore.ts";
 import type { DocRoomAttachment } from "../src/docs/docRoomProtocol.ts";
 import { makeDocRoomStorage } from "../src/docs/docRoomStorage.ts";
-import { createDoc } from "./testDocRoutes.ts";
+import { createDoc, detailsOf, listOf, shared, user } from "./testDocRoutes.ts";
 import { makeSql } from "./testDocRoomSql.ts";
 import { onDatabase, type Team, timeout, withTeam } from "./testRoutes.ts";
 
@@ -112,6 +112,8 @@ const makeEditedDoc = (team: Team) =>
       ).pipe(Effect.map((version) => version.snapshot));
 
     const job: DocProjectionJob = { kind: "project", workspaceId: team.workspaceId, docId: doc.id };
+    /** Each `DocsChanged` the projection told: the workspace and who. */
+    const told: Array<{ workspaceId: string; userIds: ReadonlyArray<string> }> = [];
     const projectionWith = (
       read: (docId: string) => Effect.Effect<DocRoomSnapshot | null, unknown>,
     ) =>
@@ -119,14 +121,36 @@ const makeEditedDoc = (team: Team) =>
         readSnapshot: read,
         docDeleted: () => Effect.void,
         run: (query) => onDatabase(team.database, query),
+        docsChanged: (workspaceId, userIds) =>
+          Effect.sync(() => void told.push({ workspaceId, userIds })),
       });
     const projection = projectionWith((docId) =>
       Effect.sync(() => (docId === doc.id ? core.readSnapshot() : null)),
     );
+    /** Connects `session` to the room to edit; what it returns types as them. */
+    const connect = (session: Team["ada"], name: string) => {
+      const other = { ...request, userId: session.user.id, userName: name, sessionId: name };
+      assert.deepStrictEqual(core.admit(other, start), { kind: "admitted" });
+      const otherSocket = makeSocket();
+      sockets.push(otherSocket);
+      core.open(otherSocket, other, start);
+      return (change: () => void, now: number) => {
+        const before = Y.encodeStateVector(ydoc);
+        change();
+        const update = Y.encodeStateAsUpdate(ydoc, before);
+        core.receive(
+          otherSocket,
+          encodeDocSyncFrame({ kind: "Update", clientSeq: 0, update }),
+          now,
+        );
+      };
+    };
     return {
       doc,
       core,
       storage,
+      connect,
+      told,
       statements,
       fragment,
       edit,
@@ -418,6 +442,80 @@ describe("a batch of projection jobs", () => {
   );
 });
 
+describe("who made a doc's latest edit", () => {
+  it.live(
+    "records the editor, and an edit by a second person changes it for everyone who has the doc",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const room = yield* makeEditedDoc(team);
+          yield* shared(team, team.ada, room.doc.id, user(team.linus), "edit");
+          // Nobody edited it yet: no editor, never its owner.
+          assert.isNull((yield* detailsOf(team, team.linus, room.doc.id)).editedBy);
+
+          room.edit(() => room.fragment.insert(0, [element("paragraph", "p1", "One")]));
+          assert.strictEqual(yield* room.projection.handle(room.job), "ack");
+          const ada = { userId: team.ada.user.id, name: team.ada.user.name };
+          const everyone = [team.ada.user.id, team.linus.user.id].toSorted();
+          assert.deepStrictEqual((yield* detailsOf(team, team.linus, room.doc.id)).editedBy, ada);
+          assert.deepStrictEqual(room.told, [{ workspaceId: team.workspaceId, userIds: everyone }]);
+
+          // Ada again: the same editor tells nobody.
+          room.edit(() => room.fragment.insert(1, [element("paragraph", "p2", "Two")]), start + 2);
+          assert.strictEqual(yield* room.projection.handle(room.job), "ack");
+          assert.strictEqual(room.told.length, 1);
+
+          // Linus edits: everyone who has it reads him as the editor.
+          const linusEdits = room.connect(team.linus, "Linus");
+          linusEdits(
+            () => room.fragment.insert(2, [element("paragraph", "p3", "Three")]),
+            start + 3,
+          );
+          assert.strictEqual(room.core.readSnapshot()?.lastEditedBy, team.linus.user.id);
+          assert.strictEqual(yield* room.projection.handle(room.job), "ack");
+          const linus = { userId: team.linus.user.id, name: team.linus.user.name };
+          for (const session of [team.ada, team.linus]) {
+            const listed = (yield* listOf(team, session)).docs.find(
+              (each) => each.id === room.doc.id,
+            );
+            assert.deepStrictEqual(listed?.editedBy, linus);
+            assert.deepStrictEqual((yield* detailsOf(team, session, room.doc.id)).editedBy, linus);
+          }
+          assert.deepStrictEqual(room.told, [
+            { workspaceId: team.workspaceId, userIds: everyone },
+            { workspaceId: team.workspaceId, userIds: everyone },
+          ]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a snapshot from a room from before editors were recorded leaves the editor as it was",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const room = yield* makeEditedDoc(team);
+          room.edit(() => room.fragment.insert(0, [element("paragraph", "p1", "One")]));
+          const older = room.projectionWith(() =>
+            Effect.sync(() => {
+              const snapshot = room.core.readSnapshot();
+              if (snapshot === null) {
+                return null;
+              }
+              const { lastEditedBy: _dropped, ...withoutEditor } = snapshot;
+              return withoutEditor;
+            }),
+          );
+          assert.strictEqual(yield* older.handle(room.job), "ack");
+          assert.isNull((yield* detailsOf(team, team.ada, room.doc.id)).editedBy);
+          assert.deepStrictEqual(room.told, []);
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("wiping a deleted doc's room", () => {
   it.effect("acknowledges a delete job once the room confirms, and retries while it cannot", () =>
     Effect.gen(function* () {
@@ -428,6 +526,7 @@ describe("wiping a deleted doc's room", () => {
         docDeleted: (docId) =>
           reachable ? Effect.sync(() => void wiped.push(docId)) : Effect.fail("unreachable"),
         run: () => Effect.die("no Postgres for a delete job"),
+        docsChanged: () => Effect.die("no DocsChanged for a delete job"),
       });
       const job: DocProjectionJob = { kind: "delete", docId: "d1" };
       assert.strictEqual(yield* projection.handle(job), "retry");

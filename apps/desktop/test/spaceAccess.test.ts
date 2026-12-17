@@ -6,6 +6,7 @@ import {
   lastEditorNotices,
   leaveBlockedReason,
   lossesBetweenSpaces,
+  channelPeopleNote,
   lossesIntoSpace,
   lossesOfMakingPrivate,
   memberControlsOf,
@@ -160,12 +161,64 @@ describe("moving a document and making it private (A6a, A6b)", () => {
       ],
     };
     expect(lossesIntoSpace(details, [ada, priya])).toEqual([
-      { kind: "channel", channelId: "c", name: "launch" },
+      { kind: "channel", channelId: "c", name: "launch", people: null },
       { kind: "person", userId: "u-tomas", name: "Tomás" },
       { kind: "public-link" },
     ]);
     // Nobody on the list is in the target: each loses it.
     expect(lossesIntoSpace({ ...details, hasPublicLink: false }, [ada])).toHaveLength(3);
+  });
+
+  it("counts a channel's people and those not in the Space, only when its members are sent", () => {
+    const withChannel = (memberIds?: ReadonlyArray<string>) => ({
+      ownerId: ada.userId,
+      hasPublicLink: false,
+      entries: [
+        {
+          kind: "channel" as const,
+          channelId: "c",
+          name: "launch",
+          role: "view" as const,
+          ...(memberIds === undefined ? {} : { memberIds }),
+        },
+      ],
+    });
+    const nine = [ada, priya, dev, varun].map((each) => each.userId);
+    const others = ["u-1", "u-2", "u-3", "u-4", "u-5"];
+    const [loss] = lossesIntoSpace(withChannel([...nine, ...others]), [
+      ada,
+      priya,
+      dev,
+      varun,
+      member("u-1", "One", "view"),
+    ]);
+    expect(loss).toEqual({
+      kind: "channel",
+      channelId: "c",
+      name: "launch",
+      people: { total: 9, outside: 4 },
+    });
+    // Members the person may not see: the channel's name only.
+    expect(lossesIntoSpace(withChannel(), [ada])[0]).toEqual({
+      kind: "channel",
+      channelId: "c",
+      name: "launch",
+      people: null,
+    });
+  });
+
+  it("says a channel's counts in A6a's words", () => {
+    expect(channelPeopleNote({ total: 9, outside: 4 })).toBe(
+      "9 people, 4 of them not in the Space",
+    );
+    expect(channelPeopleNote({ total: 9, outside: 1 })).toBe(
+      "9 people, 1 of them not in the Space",
+    );
+    expect(channelPeopleNote({ total: 9, outside: 0 })).toBe("9 people, all in the Space");
+    expect(channelPeopleNote({ total: 9, outside: 9 })).toBe("9 people, none of them in the Space");
+    expect(channelPeopleNote({ total: 1, outside: 1 })).toBe("1 person, not in the Space");
+    expect(channelPeopleNote({ total: 1, outside: 0 })).toBe("1 person, in the Space");
+    expect(channelPeopleNote({ total: 0, outside: 0 })).toBe("nobody in it");
   });
 
   it("names the old Space's members missing from the new one, and everyone but the owner on Make private", () => {

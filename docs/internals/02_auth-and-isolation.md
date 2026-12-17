@@ -38,6 +38,11 @@ off, or turn public links off for the whole workspace.
   with a guest only on the same condition (`canShareDocWithPerson`), as for conversations. Owners
   and admins share with any active member. Every refusal is the same `DocShareTargetInvalid`, so a
   guest cannot probe for people outside their channels.
+- A doc's owner sees every channel entry, even for a channel they are not in, but a channel entry
+  carries who is in the channel (`memberIds`, for the move dialog's counts) only when
+  `canSeeChannel` allows it, as the channel's members route does. Only the doc owner outside a
+  private channel gets its name only, never its people or their count; anyone else outside it, a
+  workspace owner or admin included, gets no entry for that channel at all.
 - Only the owner changes the access list or the folder. Removing the last entry (or every entry at
   once, "Move to Private") makes the doc Private again.
 - A new entry posts a doc card (`doc-shared` message) in the channel, or in the owner's one-to-one

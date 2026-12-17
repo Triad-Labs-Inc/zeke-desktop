@@ -17,7 +17,8 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import type { DocAccess } from "./docs.ts";
-import { docBlocks, docChangeMaxBlockIds, docChanges, docs, docVersions } from "./schema.ts";
+import { readAudience } from "./docReads.ts";
+import { docBlocks, docChangeMaxBlockIds, docChanges, docs, docVersions, users } from "./schema.ts";
 import { uuidShape } from "./workspaces.ts";
 
 /**
@@ -61,16 +62,28 @@ export interface DocChange {
   readonly createdAt: Date;
 }
 
+/**
+ * Who has the doc now when the projection changed who made its latest edit
+ * (`docs.edited_by_user_id`): their lists show it, so they hear
+ * `DocsChanged`. Empty while the same person keeps editing, so a burst of
+ * edits tells nobody.
+ */
+interface EditorChange {
+  readonly editorChangedFor: ReadonlyArray<string>;
+}
+
+const noEditorChange: EditorChange = { editorChangedFor: [] };
+
 /** What {@link projectDocBlocks} did. */
 export type DocProjectionResult =
-  | {
+  | ({
       readonly kind: "updated";
       readonly seq: number;
       readonly blocksAdded: number;
       readonly blocksUpdated: number;
       readonly blocksRemoved: number;
-    }
-  | { readonly kind: "unchanged" }
+    } & EditorChange)
+  | ({ readonly kind: "unchanged" } & EditorChange)
   | { readonly kind: "stale" }
   | { readonly kind: "missing" }
   | { readonly kind: "unsupported_format" }
@@ -186,6 +199,15 @@ const diffBlocks = (previous: ReadonlyArray<DocBlock>, next: ReadonlyArray<DocBl
 const sameBytes = (left: Uint8Array, right: Uint8Array) =>
   left.byteLength === right.byteLength && left.every((value, index) => value === right[index]);
 
+/**
+ * `docs.edited_by_user_id` for `userId`: the id while the account exists,
+ * else `null`, so an account deleted since the edit never fails the update.
+ */
+const editorOf = (userId: string | null) =>
+  userId === null
+    ? sql<string | null>`null`
+    : sql<string | null>`(select ${users.id} from ${users} where ${users.id} = ${userId})`;
+
 /** Rows per insert: five values each, far under Postgres' 65535 bound parameters. */
 const insertChunk = 1000;
 
@@ -213,6 +235,10 @@ const insertChunk = 1000;
  *
  * With `unchanged` and `updated`, `docs.edited_at` moves to `editedAt`
  * when later: an edit that leaves the text as it was is still an edit.
+ * `docs.edited_by_user_id` moves with it to `editedByUserId` when that is
+ * given (`undefined` from a room from before it recorded editors leaves it
+ * as it was): `null` when the room recorded nobody, and `null` too for an
+ * account deleted since, so a projection never fails on it.
  *
  * With `unchanged` or `updated` and a `snapshot` (the room's whole Yjs
  * state the blocks were read from, 1 to `docMaxEncodedBytes` bytes), it
@@ -230,6 +256,8 @@ export const projectDocBlocks = (input: {
   readonly formatVersion: number;
   readonly blocks: ReadonlyArray<DocBlockInput>;
   readonly editedAt: Date;
+  /** Who made the edit at `editedAt`, as the room recorded it (see above). */
+  readonly editedByUserId?: string | null | undefined;
   readonly snapshot?: Uint8Array | undefined;
   /** Defaults to `docVersionMinIntervalMs`. */
   readonly versionMinIntervalMs?: number | undefined;
@@ -249,7 +277,12 @@ export const projectDocBlocks = (input: {
           eq(docBlocks.docId, input.docId),
         );
         const [doc] = yield* tx
-          .select({ formatVersion: docs.formatVersion, editedAt: docs.editedAt, title: docs.title })
+          .select({
+            formatVersion: docs.formatVersion,
+            editedAt: docs.editedAt,
+            editedByUserId: docs.editedByUserId,
+            title: docs.title,
+          })
           .from(docs)
           .where(and(eq(docs.workspaceId, input.workspaceId), eq(docs.id, input.docId)))
           .for("update")
@@ -403,18 +436,30 @@ export const projectDocBlocks = (input: {
         });
 
         const { added, updated, removed } = diffBlocks(previous, next);
-        const moveEditedAt = tx
-          .update(docs)
-          .set({ editedAt: input.editedAt })
-          .where(and(eq(docs.workspaceId, input.workspaceId), eq(docs.id, input.docId)))
-          .pipe(Effect.mapError(toDatabaseError));
+        const editedBy = input.editedByUserId;
+        const moveEditedAt = Effect.gen(function* () {
+          const [moved] = yield* tx
+            .update(docs)
+            .set(
+              editedBy === undefined
+                ? { editedAt: input.editedAt }
+                : { editedAt: input.editedAt, editedByUserId: editorOf(editedBy) },
+            )
+            .where(and(eq(docs.workspaceId, input.workspaceId), eq(docs.id, input.docId)))
+            .returning({ editedByUserId: docs.editedByUserId })
+            .pipe(Effect.mapError(toDatabaseError));
+          if (moved === undefined || moved.editedByUserId === doc.editedByUserId) {
+            return noEditorChange;
+          }
+          return {
+            editorChangedFor: yield* readAudience(tx, input.workspaceId, input.docId),
+          } satisfies EditorChange;
+        });
         const later = input.editedAt.getTime() > doc.editedAt.getTime();
         if (added.length === 0 && updated.length === 0 && removed.length === 0) {
-          if (later) {
-            yield* moveEditedAt;
-          }
+          const editor = later ? yield* moveEditedAt : noEditorChange;
           yield* keepVersion;
-          return { kind: "unchanged" };
+          return { kind: "unchanged", ...editor };
         }
 
         // Unchanged rows keep their positions; every other row is deleted,
@@ -461,9 +506,7 @@ export const projectDocBlocks = (input: {
             changedBlockIds,
           })
           .pipe(Effect.mapError(toDatabaseError));
-        if (later) {
-          yield* moveEditedAt;
-        }
+        const editor = later ? yield* moveEditedAt : noEditorChange;
         yield* keepVersion;
         return {
           kind: "updated",
@@ -471,6 +514,7 @@ export const projectDocBlocks = (input: {
           blocksAdded: added.length,
           blocksUpdated: updated.length,
           blocksRemoved: removed.length,
+          ...editor,
         };
       }),
     );

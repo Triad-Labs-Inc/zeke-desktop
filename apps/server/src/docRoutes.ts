@@ -8,6 +8,7 @@ import {
   CreateDocFolderRequest,
   CreateDocRequest,
   Doc,
+  docChannelMembersQueryName,
   DocDeleted,
   DocDetails,
   DocFolder,
@@ -24,6 +25,7 @@ import {
 } from "@zeke/shared";
 import { docMaxPresenceNameLength } from "@zeke/shared/docSyncProtocol";
 import { DateTime, Effect } from "effect";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Channels } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
@@ -176,8 +178,12 @@ const createDoc = (rawWorkspaceId: string) =>
 const readDoc = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const { access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const query = new URL(request.originalUrl).searchParams;
     const docs = yield* Docs;
-    const details = yield* docs.get(access);
+    const details = yield* docs.get(access, {
+      includeChannelMembers: query.get(docChannelMembersQueryName) === "1",
+    });
     return yield* encodeDocDetails(toDocDetails(details, docs.publicDocUrl), privateResponse);
   });
 

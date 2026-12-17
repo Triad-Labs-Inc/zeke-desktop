@@ -75,10 +75,14 @@ describe("a doc room's comment mark", () => {
   it("stores and relays only the mark to everyone, and still refuses the commenter's own update", () => {
     const { room, editor, commenter, viewer, doc, text } = roomWithDoc();
     const rowsBefore = room.storage.totals().rows;
+    const editorBefore = room.core.readSnapshot()?.lastEditedBy;
 
     expect(room.core.addCommentMark(request(text, 8, 15), start + 2)).toBe(true);
 
     expect(room.storage.totals().rows).toBe(rowsBefore + 1);
+    // A comment's mark is no edit: who made the latest edit stays.
+    expect(room.core.readSnapshot()?.lastEditedBy).toBe(editorBefore);
+    expect(editorBefore).not.toBeNull();
     for (const socket of [editor, commenter, viewer]) {
       expect(socket.frames.map((sent) => sent.kind)).toEqual(["Update"]);
     }

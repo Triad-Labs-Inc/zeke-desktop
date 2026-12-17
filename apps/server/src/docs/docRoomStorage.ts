@@ -9,7 +9,9 @@ import * as Y from "yjs";
  * Postgres; this keeps only the Yjs updates.
  *
  * - `doc_meta`: one row (`id = 1`): which doc this room holds, so a room
- *   can never serve another workspace's doc under the same name.
+ *   can never serve another workspace's doc under the same name, and who
+ *   made its latest edit (`last_edited_by`, `null` until a person edits;
+ *   added to rooms made before it when they wake).
  * - `doc_projection`: one row (`id = 1`): how many edits the room stored
  *   (`edits`), how many of them a doc projection job already covers
  *   (`enqueued`), and when the oldest uncovered one came, so the readable
@@ -55,6 +57,8 @@ export interface DocMeta {
   readonly docId: string;
   readonly formatVersion: number;
   readonly updatedAt: number;
+  /** The user id of who made the latest edit, or `null` while none is recorded. */
+  readonly lastEditedBy: string | null;
 }
 
 /**
@@ -132,6 +136,9 @@ const toNumber = (value: DocSqlValue | undefined): number => {
   throw new Error("A doc row holds no number where one belongs.");
 };
 
+const nullableText = (value: DocSqlValue | undefined): string | null =>
+  typeof value === "string" ? value : null;
+
 const toText = (value: DocSqlValue | undefined): string => {
   if (typeof value === "string") {
     return value;
@@ -161,9 +168,17 @@ export const makeDocRoomStorage = (sql: DocSql) => {
       workspace_id text not null,
       doc_id text not null,
       format_version integer not null,
-      updated_at integer not null
+      updated_at integer not null,
+      last_edited_by text
     )`,
   );
+  // A room made before `last_edited_by` existed gains it empty: nobody is
+  // named until the next edit.
+  if (
+    !sql.exec("pragma table_info(doc_meta)").some((column) => column["name"] === "last_edited_by")
+  ) {
+    sql.exec("alter table doc_meta add column last_edited_by text");
+  }
   sql.exec(
     `create table if not exists doc_updates (
       seq integer primary key autoincrement,
@@ -255,7 +270,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
   const readMeta = (): DocMeta | undefined => {
     if (meta === undefined) {
       const [row] = sql.exec(
-        "select workspace_id, doc_id, format_version, updated_at from doc_meta where id = 1",
+        "select workspace_id, doc_id, format_version, updated_at, last_edited_by from doc_meta where id = 1",
       );
       meta =
         row === undefined
@@ -265,6 +280,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
               docId: toText(row["doc_id"]),
               formatVersion: toNumber(row["format_version"]),
               updatedAt: toNumber(row["updated_at"]),
+              lastEditedBy: nullableText(row["last_edited_by"]),
             };
     }
     return meta ?? undefined;
@@ -303,10 +319,17 @@ export const makeDocRoomStorage = (sql: DocSql) => {
    * state is dropped by {@link noteEdited} once it commits. `updated_at`
    * grows strictly with every edit, even when the clock stands still or
    * steps back, so `projectDocBlocks` can tell an older snapshot from a
-   * newer one by it alone.
+   * newer one by it alone. `editedBy` names who made the edit; without
+   * one (a seeded copy) who made the last one stays as it was.
    */
-  const touchMeta = (now: number) => {
-    sql.exec("update doc_meta set updated_at = max(?, updated_at + 1) where id = 1", now);
+  const touchMeta = (now: number, editedBy: string | undefined) => {
+    sql.exec(
+      `update doc_meta set updated_at = max(?, updated_at + 1),
+         last_edited_by = coalesce(?, last_edited_by)
+       where id = 1`,
+      now,
+      editedBy ?? null,
+    );
     sql.exec(
       `insert into doc_projection (id, edits, enqueued, last_edit_at, first_uncovered_at)
        values (1, 1, 0, ?, ?)
@@ -334,12 +357,13 @@ export const makeDocRoomStorage = (sql: DocSql) => {
     now: number,
     edited: boolean,
     keepLiveDoc: boolean,
+    editedBy?: string,
   ) => {
     sql.transaction(() => {
       sql.exec("delete from doc_updates");
       insertRow(compacted, now);
       if (edited) {
-        touchMeta(now);
+        touchMeta(now, editedBy);
       }
     });
     totals = { rows: 1, bytes: compacted.length, baseBytes: compacted.length, lastWriteAt: now };
@@ -369,8 +393,8 @@ export const makeDocRoomStorage = (sql: DocSql) => {
   return {
     readMeta,
 
-    /** Records which doc this room holds, on its first connection. */
-    writeMeta: (nextMeta: DocMeta) => {
+    /** Records which doc this room holds, on its first connection (nobody has edited it here yet). */
+    writeMeta: (nextMeta: Omit<DocMeta, "lastEditedBy">) => {
       sql.exec(
         `insert into doc_meta (id, workspace_id, doc_id, format_version, updated_at)
          values (1, ?, ?, ?, ?)
@@ -381,7 +405,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
         nextMeta.updatedAt,
       );
       if (meta === null) {
-        meta = nextMeta;
+        meta = { ...nextMeta, lastEditedBy: null };
       } else if (meta !== undefined) {
         meta = { ...meta, formatVersion: nextMeta.formatVersion };
       }
@@ -457,12 +481,16 @@ export const makeDocRoomStorage = (sql: DocSql) => {
      * is stored compacted with the rest. Compacts when enough updates
      * wait. `edit: false` stores an update that changes no block (a
      * comment's mark): the doc's `updated_at` stays and no projection is
-     * owed for it.
+     * owed for it. `editedBy` is the user id of who made an edit.
      */
     append: (
       update: Uint8Array,
       now: number,
-      options: { readonly maxBytes?: number; readonly edit?: boolean } = {},
+      options: {
+        readonly maxBytes?: number;
+        readonly edit?: boolean;
+        readonly editedBy?: string;
+      } = {},
     ): AppendResult => {
       const maxBytes = options.maxBytes ?? docMaxEncodedBytes;
       const edit = options.edit ?? true;
@@ -483,13 +511,13 @@ export const makeDocRoomStorage = (sql: DocSql) => {
         if (compacted.length > maxBytes) {
           return { kind: "too_large" };
         }
-        replaceRows(compacted, now, edit, false);
+        replaceRows(compacted, now, edit, false, options.editedBy);
         return { kind: "stored" };
       }
       sql.transaction(() => {
         insertRow(update, now);
         if (edit) {
-          touchMeta(now);
+          touchMeta(now, options.editedBy);
         }
       });
       if (edit) {

@@ -29,7 +29,7 @@ import {
   truncateDocCommentQuote,
 } from "@zeke/shared/docRules";
 import { Context, Duration, Effect, Layer, Predicate, Result } from "effect";
-import type { DocsAnswer, DocShareSlackPerson } from "../../docsIpc.ts";
+import type { DocDetailsReadOptions, DocsAnswer, DocShareSlackPerson } from "../../docsIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -453,12 +453,12 @@ const makeDocs = Effect.gen(function* () {
         (answer) =>
           answer.status === "error" ? answer : ({ status: "done", value: null } as const),
       ),
-    getDocDetails: (accountId, workspaceId, docId) =>
+    getDocDetails: (accountId, workspaceId, docId, options) =>
       act(
         accountId,
         workspaceId,
         "Reading a doc's details",
-        (token) => server.getDoc(token, workspaceId, docId),
+        (token) => server.getDoc(token, workspaceId, docId, options),
         withDetails,
       ),
     shareDoc: (accountId, workspaceId, docId, target, role) =>
@@ -691,6 +691,7 @@ export class Docs extends Context.Service<
       accountId: string,
       workspaceId: string,
       docId: string,
+      options?: DocDetailsReadOptions,
     ): Effect.Effect<DocsAnswer<DocDetails>>;
     shareDoc(
       accountId: string,

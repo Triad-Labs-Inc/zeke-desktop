@@ -97,6 +97,7 @@ describe("projecting a doc's readable copy", () => {
             blocksAdded: 3,
             blocksUpdated: 0,
             blocksRemoved: 0,
+            editorChangedFor: [],
           });
           assert.deepStrictEqual(yield* listDocBlocks(doc.access), [
             { blockId: "h", kind: "heading1", position: 0, text: "Kestrel Freight plan" },
@@ -156,6 +157,7 @@ describe("projecting a doc's readable copy", () => {
             blocksAdded: 1,
             blocksUpdated: 3,
             blocksRemoved: 0,
+            editorChangedFor: [],
           });
           // Remove a.
           const third = new Date("2030-01-03T00:00:00Z");
@@ -254,7 +256,7 @@ describe("projecting a doc's readable copy", () => {
 
           const later = new Date("2030-01-05T00:00:00Z");
           const result = yield* doc.project([block("a", "One")], later);
-          assert.deepStrictEqual(result, { kind: "unchanged" });
+          assert.deepStrictEqual(result, { kind: "unchanged", editorChangedFor: [] });
           assert.deepStrictEqual(yield* editedAtOf(doc.docId), later);
           assert.strictEqual((yield* listDocChanges(doc.access)).length, 1);
         }),
@@ -271,6 +273,7 @@ describe("projecting a doc's readable copy", () => {
           yield* doc.project([block("a", "One"), block("b", "Two")]);
           assert.deepStrictEqual(yield* doc.project([block("a", "One"), block("b", "Two")]), {
             kind: "unchanged",
+            editorChangedFor: [],
           });
           assert.strictEqual((yield* listDocChanges(doc.access)).length, 1);
         }),

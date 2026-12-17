@@ -51,7 +51,7 @@ import { DropdownMenuItem } from "./ui/dropdown-menu.tsx";
  * Space where the person can only view or comment says so in grey), then
  * Shared in channels (the docs shared with people only, then one group
  * per channel), Not synced (only while a doc the list lost still has
- * unsent edits), and New doc pinned at the foot. The Private and Shared
+ * unsent edits), and New (a doc) pinned at the foot. The Private and Shared
  * in channels headings open their section's newest doc; the Spaces
  * heading opens the Spaces overview, and + beside it Create a Space; a
  * Space opens its home and its group. Long lists end in a quiet "N more".
@@ -468,11 +468,15 @@ function UnsentRow({ current, onOpen }: { current: boolean; onOpen: () => void }
   );
 }
 
-/** New doc, pinned under the lists: a Private doc, opened with its title focused. */
+/**
+ * New, pinned under the lists (A1): a Private doc, opened with its title
+ * focused. Its name says what it makes until it offers other kinds.
+ */
 function NewDocButton({ pending, onCreate }: { pending: boolean; onCreate: () => void }) {
   return (
     <button
       type="button"
+      aria-label="New doc"
       disabled={pending}
       onClick={onCreate}
       className={cn(
@@ -485,7 +489,7 @@ function NewDocButton({ pending, onCreate }: { pending: boolean; onCreate: () =>
         strokeWidth={2.2}
         className="size-[15px] text-muted-foreground"
       />
-      New doc
+      New
     </button>
   );
 }

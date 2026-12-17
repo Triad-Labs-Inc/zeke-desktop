@@ -22,6 +22,14 @@ import { workspacePath } from "./Workspaces.ts";
 
 export { docLiveCheckPath, docLiveSocketPath, docLiveSocketUrl, docPath, workspaceDocsPath };
 
+/**
+ * The query parameter (`?channelMembers=1`) that asks `GET` {@link docPath}
+ * for each visible channel entry's `memberIds`. Only the move dialog asks;
+ * without it, and on every write's answer, no channel's members are read
+ * or sent.
+ */
+export const docChannelMembersQueryName = "channelMembers";
+
 /** `PUT` with {@link MoveDocRequest} moves the doc into one of its owner's folders, or out. */
 export const docFolderPlacePath = (workspaceId: string, docId: string) =>
   `${docPath(workspaceId, docId)}/folder`;
@@ -130,6 +138,14 @@ export const DocSharedPerson = Schema.Struct({
 
 export type DocSharedPerson = typeof DocSharedPerson.Type;
 
+/** Who made a doc's latest edit. */
+export const DocEditor = Schema.Struct({
+  userId: Schema.String,
+  name: Schema.String,
+});
+
+export type DocEditor = typeof DocEditor.Type;
+
 const docFields = {
   id: Schema.String,
   /**
@@ -169,6 +185,13 @@ const docFields = {
   createdAt: Schema.DateTimeUtcFromString,
   updatedAt: Schema.DateTimeUtcFromString,
   editedAt: Schema.DateTimeUtcFromString,
+  /**
+   * Who made its latest edit, as its room recorded it; `null` when none is
+   * recorded (edited before rooms recorded it, or that person's account is
+   * gone). Missing from a server from before it, and from a copy cached
+   * before it: shown as nobody, never as the owner.
+   */
+  editedBy: Schema.optionalKey(Schema.NullOr(DocEditor)),
 };
 
 /** A doc as the signed-in person sees it in their list. */
@@ -190,6 +213,12 @@ export const DocAccessEntry = Schema.Union([
     channelId: Schema.String,
     name: Schema.String,
     role: DocRole,
+    /**
+     * The channel's active members, only when the person may see who is in
+     * it (a public channel, or a private one they are in); missing
+     * otherwise, and from a server from before it.
+     */
+    memberIds: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
 ]);
 
