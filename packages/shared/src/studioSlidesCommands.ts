@@ -1,5 +1,11 @@
 import { validateStudioSlide } from "./studioSlides.ts";
-import { elementBox, minElementSize, sameBox, withElementBox } from "./studioSlidesGeometry.ts";
+import {
+  elementBox,
+  elementsBottomUp,
+  minElementSize,
+  sameBox,
+  withElementBox,
+} from "./studioSlidesGeometry.ts";
 import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
 import {
   type StudioSlide,
@@ -57,6 +63,47 @@ interface ElementChangesByKind {
   readonly chart: Partial<Omit<StudioSlideChartElement, "id" | "kind">>;
 }
 
+/** Where objects go in the stack: one step, or all the way. */
+export type StudioSlideArrangement = "forward" | "backward" | "front" | "back";
+
+/**
+ * The objects in their new drawing order, bottom first. One step forward or
+ * backward passes the next object that is not moving; several selected
+ * objects keep their order among themselves.
+ */
+export const arrangeStudioSlideElements = (
+  elements: ReadonlyArray<StudioSlideElement>,
+  ids: ReadonlySet<string>,
+  to: StudioSlideArrangement,
+): ReadonlyArray<StudioSlideElement> => {
+  const order = [...elementsBottomUp(elements)];
+  const moving = (el: StudioSlideElement | undefined) => el !== undefined && ids.has(el.id);
+  switch (to) {
+    case "front":
+      return [...order.filter((el) => !moving(el)), ...order.filter(moving)];
+    case "back":
+      return [...order.filter(moving), ...order.filter((el) => !moving(el))];
+    case "forward":
+      for (let i = order.length - 2; i >= 0; i -= 1) {
+        if (moving(order[i]) && !moving(order[i + 1])) {
+          [order[i], order[i + 1]] = [order[i + 1]!, order[i]!];
+        }
+      }
+      return order;
+    case "backward":
+      for (let i = 1; i < order.length; i += 1) {
+        if (moving(order[i]) && !moving(order[i - 1])) {
+          [order[i], order[i - 1]] = [order[i - 1]!, order[i]!];
+        }
+      }
+      return order;
+    default: {
+      const exhaustive: never = to;
+      return exhaustive;
+    }
+  }
+};
+
 /** Where one object sits: its position, size and rotation. */
 export interface StudioSlideElementGeometry {
   readonly elementId: string;
@@ -97,6 +144,13 @@ export type StudioSlidesCommand =
       readonly type: "remove_elements";
       readonly slideId: string;
       readonly elementIds: ReadonlyArray<string>;
+    }
+  | {
+      /** Moves objects up or down the stack. */
+      readonly type: "arrange_elements";
+      readonly slideId: string;
+      readonly elementIds: ReadonlyArray<string>;
+      readonly to: StudioSlideArrangement;
     }
   | {
       /** Moves, resizes or turns several objects at once, as one gesture. */
@@ -662,6 +716,28 @@ export const applyStudioSlidesCommand = (
         const removing = new Set(command.elementIds);
         const elements = slide.elements.filter((el) => !removing.has(el.id));
         return elements.length === slide.elements.length ? slide : { ...slide, elements };
+      });
+    case "arrange_elements":
+      return withSlide(deck, command.slideId, (slide) => {
+        const arranged = arrangeStudioSlideElements(
+          slide.elements,
+          new Set(command.elementIds),
+          command.to,
+        );
+        const unchanged =
+          arranged.every((el, i) => el === slide.elements[i]) &&
+          slide.elements.every((el) => el.zIndex === undefined);
+        if (unchanged) {
+          return slide;
+        }
+        // The list order becomes the stacking order in every renderer.
+        return {
+          ...slide,
+          elements: arranged.map((el) => {
+            const { zIndex: _zIndex, ...rest } = el;
+            return rest;
+          }),
+        };
       });
     case "set_geometry":
       return withSlide(deck, command.slideId, (slide) => {

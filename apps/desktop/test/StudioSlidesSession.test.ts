@@ -397,6 +397,8 @@ describe("Studio slides session", () => {
       "components/studio/studio-slides-rail.tsx",
       "components/studio/studio-slides-notes.tsx",
       "components/studio/studio-slides-present.tsx",
+      "components/studio/studio-slides-format-panel.tsx",
+      "components/studio/studio-slides-object-actions.ts",
       "components/studio/studio-slides-selection-frame.tsx",
       "components/studio/studio-slides-stage.tsx",
       "components/studio/studio-slide-canvas.tsx",
