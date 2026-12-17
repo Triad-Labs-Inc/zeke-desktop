@@ -25,6 +25,7 @@ import {
   sameSlideText,
   type SlideTextFormatState,
   slideTextDoc,
+  slideTextClipboardSerializer,
   slideTextParagraphs,
   slideTextPlainCopy,
   slideTextSchema,
@@ -408,6 +409,7 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
         },
       },
       transformPasted: (slice) => (pasteIsOurs ? slice : withoutFormatting(slice)),
+      clipboardSerializer: slideTextClipboardSerializer,
       // Each line of plain text is a paragraph; blank lines stay.
       clipboardTextParser: (text) => new Slice(pastedTextDoc(text), 1, 1),
       clipboardTextSerializer: slideTextPlainCopy,

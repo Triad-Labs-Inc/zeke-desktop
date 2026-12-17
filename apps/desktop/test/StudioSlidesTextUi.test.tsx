@@ -9,6 +9,7 @@ import {
   studioSlideWidth,
 } from "@zeke/shared/studioSlides";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { EditorView } from "@tiptap/pm/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
 import {
@@ -728,6 +729,49 @@ describe("inline text editing on a slide", () => {
     expectEditorMatchesCanvas();
   });
 
+  it("drops the formatting of a copy from another ProseMirror editor, as the chat composer's", async () => {
+    const { paragraphsNow } = renderBox(plain("Start"));
+    const editor = startEditing();
+    const clipboardData = {
+      types: ["text/html", "text/plain"],
+      getData: (type: string) =>
+        type === "text/html"
+          ? '<p data-pm-slice="1 1 []"><strong>Bold</strong> <em>slanted</em></p>'
+          : "",
+    };
+    fireEvent.paste(editor, { clipboardData });
+    await settle();
+    expect(paragraphsNow()).toEqual(plain("StartBold slanted"));
+  });
+
+  it("keeps the formatting of text dragged within the box", async () => {
+    const { paragraphsNow } = renderBox([
+      { runs: [{ text: "Bold", bold: true }, { text: " end" }] },
+    ]);
+    const editor = startEditing();
+    await selectText([0, 0], [0, 4]);
+    const dragged = new Map<string, string>();
+    const dataTransfer = {
+      files: [],
+      get types() {
+        return [...dragged.keys()];
+      },
+      clearData: () => dragged.clear(),
+      setData: (type: string, value: string) => dragged.set(type, value),
+      getData: (type: string) => dragged.get(type) ?? "",
+    };
+    fireEvent.dragStart(editor, { dataTransfer });
+    // jsdom has no layout: the drop lands at the end of the text.
+    vi.spyOn(EditorView.prototype, "posAtCoords").mockReturnValue({
+      pos: 9,
+      inside: -1,
+      affinity: 0,
+    });
+    fireEvent.drop(editor, { dataTransfer });
+    await settle();
+    expect(paragraphsNow()).toEqual([{ runs: [{ text: " end" }, { text: "Bold", bold: true }] }]);
+  });
+
   it("pastes the text of a copy whose colour the deck does not take, without that colour", async () => {
     const { paragraphsNow } = renderBox(plain("Start"));
     const editor = startEditing();
@@ -735,7 +779,7 @@ describe("inline text editing on a slide", () => {
       types: ["text/html", "text/plain"],
       getData: (type: string) =>
         type === "text/html"
-          ? '<p data-pm-slice="1 1 []"> <span data-color="#abc">short</span> <span data-color="#11223344">alpha</span></p>'
+          ? '<p data-pm-slice="1 1 []" data-zeke-slide-text> <span data-color="#abc">short</span> <span data-color="#11223344">alpha</span></p>'
           : "",
     };
     fireEvent.paste(editor, { clipboardData });

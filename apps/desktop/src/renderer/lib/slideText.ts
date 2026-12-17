@@ -1,4 +1,4 @@
-import { Fragment, type Mark, type Node, Schema, Slice } from "@tiptap/pm/model";
+import { DOMSerializer, Fragment, type Mark, type Node, Schema, Slice } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
 import { AddMarkStep, AttrStep, RemoveMarkStep, type Step } from "@tiptap/pm/transform";
 import { isValidStudioChartHexColor } from "@zeke/shared/studioCharts";
@@ -522,9 +522,35 @@ export const pastedTextDoc = (text: string): Fragment =>
       ),
   );
 
-/** Whether a clipboard holds a copy from a slide text box: ProseMirror marks its own copies. */
+/** Set on the HTML of each copy from a slide text box, which is what keeps its formatting. */
+const slideTextCopyAttribute = "data-zeke-slide-text";
+
+/** Writes a copy or drag from a slide text box as HTML marked as ours. */
+class SlideTextClipboardSerializer extends DOMSerializer {
+  override serializeFragment(
+    fragment: Fragment,
+    options?: { document?: Document },
+    target?: HTMLElement | DocumentFragment,
+  ): HTMLElement | DocumentFragment {
+    const dom = super.serializeFragment(fragment, options, target);
+    // Without a target it is the copy's top level, its paragraphs.
+    if (target === undefined) {
+      for (const child of dom.children) {
+        child.setAttribute(slideTextCopyAttribute, "");
+      }
+    }
+    return dom;
+  }
+}
+
+export const slideTextClipboardSerializer = new SlideTextClipboardSerializer(
+  DOMSerializer.nodesFromSchema(slideTextSchema),
+  DOMSerializer.marksFromSchema(slideTextSchema),
+);
+
+/** Whether a clipboard or drag holds a copy from a slide text box. */
 export const isSlideTextCopy = (data: DataTransfer | null): boolean =>
-  data?.getData("text/html").includes("data-pm-slice") === true;
+  data?.getData("text/html").includes(slideTextCopyAttribute) === true;
 
 const plainFragment = (fragment: Fragment): Fragment => {
   const nodes: Array<Node> = [];
