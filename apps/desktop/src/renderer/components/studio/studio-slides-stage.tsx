@@ -130,8 +130,6 @@ type DragGesture = {
   | {
       readonly kind: "resize";
       readonly handle: SlideResizeHandle;
-      /** One object resizing itself, rather than several scaling together. */
-      readonly single: boolean;
       /** The frame being dragged: the object itself, or the bounds of several. */
       readonly frame: SlideBox;
       /** The smallest width and height: 0 for a single line. */
@@ -162,6 +160,15 @@ type Gesture = { readonly pointerId: number } & (
       readonly before: ReadonlyArray<string>;
     }
 );
+
+/** The frame drawn and dragged: one object's own box, or the upright bounds of several. */
+const selectionFrame = (boxes: ReadonlyArray<SlideBox>): SlideBox | null => {
+  if (boxes.length <= 1) {
+    return boxes[0] ?? null;
+  }
+  const bounds = boundsOfBoxes(boxes);
+  return bounds === null ? null : { ...bounds, rotation: 0 };
+};
 
 /** What a press on `hitId` selects. */
 const pressSelection = (
@@ -205,7 +212,7 @@ const dragPreview = (
         minWidth: gesture.minSize,
         minHeight: gesture.minSize,
       });
-      return gesture.single
+      return gesture.startBoxes.size === 1
         ? place(() => frame)
         : place((box) => scaleBoxInto(box, gesture.frame, frame));
     }
@@ -375,18 +382,17 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     }
     event.stopPropagation();
     const startBoxes = boxesOf(selectedIds);
-    const boxes = [...startBoxes.values()];
-    // One object resizes itself; several scale inside their upright bounds.
-    const only = boxes.length === 1 ? elementsById.get([...startBoxes.keys()][0]!) : undefined;
+    const frame = selectionFrame([...startBoxes.values()]);
+    if (frame === null) {
+      return;
+    }
     begin(event, {
       kind: "resize",
       pointerId: event.pointerId,
       start: point,
       handle,
-      single: only !== undefined,
-      frame:
-        only !== undefined ? boxes[0]! : { ...(boundsOfBoxes(boxes) ?? boxes[0]!), rotation: 0 },
-      minSize: only !== undefined ? minElementSize(only) : 1,
+      frame,
+      minSize: selected.length === 1 ? minElementSize(selected[0]!) : 1,
       startBoxes,
     });
   };
@@ -557,6 +563,22 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     select([order[next]!]);
   };
 
+  /**
+   * While a drag runs, no key reaches the stage, the editor or the clipboard
+   * (undo, Tab, cut and paste included), so nothing changes what is being
+   * dragged. Escape puts everything back and saves nothing.
+   */
+  const onKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (gestureRef.current === null) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") {
+      cancelGesture();
+    }
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) {
       return;
@@ -565,15 +587,6 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     const key = event.key.toLowerCase();
     if (event.key === "Tab" && !mod && !event.altKey) {
       stepThroughObjects(event);
-      return;
-    }
-    if (gestureRef.current !== null) {
-      // Escape during a drag puts everything back and saves nothing; other
-      // keys wait, so they cannot change what is being dragged.
-      if (event.key === "Escape") {
-        event.preventDefault();
-        cancelGesture();
-      }
       return;
     }
     if (event.key === "Escape" && selectedIds.length > 0) {
@@ -615,6 +628,10 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   };
 
   const onCut = (event: ClipboardEvent<HTMLDivElement>) => {
+    if (gestureRef.current !== null) {
+      event.preventDefault();
+      return;
+    }
     if (canEdit) {
       onCopy(event);
       removeSelection();
@@ -622,6 +639,10 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   };
 
   const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
+    if (gestureRef.current !== null) {
+      event.preventDefault();
+      return;
+    }
     if (!canEdit) {
       return;
     }
@@ -635,12 +656,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   // ---- Drawing ---------------------------------------------------------------
 
   const single = selected.length === 1 ? selected[0] : undefined;
-  const frame: SlideBox | null =
-    single !== undefined
-      ? shownBox(single)
-      : selected.length > 1
-        ? { ...(boundsOfBoxes(selected.map(shownBox)) ?? shownBox(selected[0]!)), rotation: 0 }
-        : null;
+  const frame = selectionFrame(selected.map(shownBox));
   const announcement =
     selected.length === 0
       ? ""
@@ -661,6 +677,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       onPointerMove={onPointerMove}
       onPointerUp={(event) => endGesture(event, false)}
       onPointerCancel={(event) => endGesture(event, true)}
+      onKeyDownCapture={onKeyDownCapture}
       onKeyDown={onKeyDown}
       onCopy={onCopy}
       onCut={onCut}

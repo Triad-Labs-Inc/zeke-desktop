@@ -344,18 +344,29 @@ describe("editing objects on the slide", () => {
     expect(selectionStatus()?.textContent).toBe("Text box, Alpha selected");
   });
 
-  it("ignores editing keys during a drag, so the drag is still kept", () => {
+  it("ignores every other key during a drag, so the drag is still kept", () => {
     const session = makeSession(twoBoxes);
     renderEditor(session);
     const stage = stageAt(1);
-    fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(1, 150, 150) });
-    fireEvent.pointerMove(stage, { pointerId: 1, ...at(1, 170, 160) });
+    stage.focus();
+    // A nudge first, so an undo during the drag would have something to undo.
+    fireEvent.keyDown(stage, { key: "Tab" });
+    fireEvent.keyDown(stage, { key: "ArrowRight" });
+    expect(elementOf(session, "a")).toMatchObject({ x: 101 });
+
+    fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(1, 151, 150) });
+    fireEvent.pointerMove(stage, { pointerId: 1, ...at(1, 171, 160) });
     fireEvent.keyDown(stage, { key: "ArrowRight" });
     fireEvent.keyDown(stage, { key: "Delete" });
-    fireEvent.pointerUp(stage, { pointerId: 1, ...at(1, 170, 160) });
-    expect(elementOf(session, "a")).toMatchObject({ x: 120, y: 110 });
-    act(() => session.undo());
-    expect(elementOf(session, "a")).toMatchObject({ x: 100, y: 100 });
+    fireEvent.keyDown(stage, { key: "Tab" });
+    fireEvent.keyDown(stage, { key: "z", metaKey: true });
+    const clipboardData = { setData: () => undefined, getData: () => "" };
+    fireEvent.cut(stage, { clipboardData });
+    fireEvent.paste(stage, { clipboardData });
+    fireEvent.pointerUp(stage, { pointerId: 1, ...at(1, 171, 160) });
+
+    expect(elementOf(session, "a")).toMatchObject({ x: 121, y: 110 });
+    expect(selectionStatus()?.textContent).toBe("Text box, Alpha selected");
   });
 
   it("selects in a read-only deck, for copying, but moves nothing", () => {
