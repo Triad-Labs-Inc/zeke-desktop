@@ -168,7 +168,7 @@ describe("the Format panel", () => {
     renderEditor(session);
     fireEvent.keyDown(stageAt(1), { key: "a", metaKey: true });
     const panel = screen.getByRole("complementary", { name: "Format" });
-    fireEvent.click(within(panel).getByRole("button", { name: /Align to selection; switch/ }));
+    fireEvent.click(within(panel).getByRole("button", { name: "Align to the slide" }));
     expect(within(panel).getByText("to slide")).toBeTruthy();
     fireEvent.click(within(panel).getByRole("button", { name: "Align right" }));
     expect(elementOf(session, "a")).toMatchObject({ x: 1180 });
@@ -216,7 +216,15 @@ describe("the Format panel", () => {
 
 describe("the Format panel's edge cases", () => {
   it("stays in place with nothing selected, and keeps a line flat with Lock ratio", () => {
-    const line: StudioSlideElement = { ...shape("l", 100, 300, 400, 0), shape: "line" };
+    const line: StudioSlideElement = {
+      id: "l",
+      kind: "shape",
+      shape: "line",
+      x: 100,
+      y: 300,
+      width: 400,
+      height: 0,
+    };
     const session = makeSession(deckWith([line]));
     renderEditor(session);
     expect(screen.getByRole("complementary", { name: "Format" }).textContent).toContain(

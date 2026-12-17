@@ -9,7 +9,7 @@ import {
   type SlideBox,
 } from "@zeke/shared/studioSlidesGeometry";
 import type { StudioSlide, StudioSlideElement } from "@zeke/shared/studioSlides";
-import { type KeyboardEvent, memo, useState } from "react";
+import { type KeyboardEvent, memo, type ReactNode, useState } from "react";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -86,17 +86,11 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   if (frame === null) {
     // Kept in place with nothing selected, so the slide beside it never moves.
     return (
-      <aside
-        aria-label="Format"
-        className="flex w-[296px] shrink-0 flex-col border-l border-border bg-background text-[12px]/4"
-      >
-        <div className="flex h-11 shrink-0 items-center border-b border-border px-4">
-          <span className="text-[13px] font-semibold text-foreground">Format</span>
-        </div>
+      <FormatPanelShell>
         <p className="px-4 py-4 text-muted-foreground">
           Select an object to set its position, size and place in the stack.
         </p>
-      </aside>
+      </FormatPanelShell>
     );
   }
   const rotations = new Set(boxes.map((b) => b.rotation));
@@ -106,7 +100,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
     apply([
       setGeometryCommand(
         slide.id,
-        new Map(selected.map((el, i) => [el.id, next[i] ?? boxes[i]!] as const)),
+        next.map((box, i) => [selected[i]!.id, box] as const),
       ),
     ]);
 
@@ -133,15 +127,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   };
 
   return (
-    <aside
-      aria-label="Format"
-      className="flex w-[296px] shrink-0 flex-col overflow-y-auto border-l border-border bg-background text-[12px]/4"
-    >
-      <div className="flex h-11 shrink-0 items-center border-b border-border px-4">
-        <span className="flex h-11 items-center border-b-2 border-foreground text-[13px] font-semibold text-foreground">
-          Format
-        </span>
-      </div>
+    <FormatPanelShell>
       <div className="flex flex-col py-1.5">
         <h3 className="px-4 pb-1.5 pt-2.5 text-[14px]/5 font-semibold text-foreground">
           {titleOf(selected)}
@@ -218,7 +204,8 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
                 type="button"
                 variant="ghost"
                 size="md"
-                aria-label={`Align to ${alignTarget(selected, alignToSlide)}; switch`}
+                aria-pressed={alignToSlide}
+                aria-label="Align to the slide"
                 disabled={!canEdit}
                 onClick={() => onAlignToSlideChange(!alignToSlide)}
                 className="h-auto px-1 py-0 text-[12px] font-normal text-muted-foreground"
@@ -226,7 +213,9 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
                 to {alignTarget(selected, alignToSlide)}
               </Button>
             ) : (
-              <span className="text-muted-foreground">to slide</span>
+              <span className="text-muted-foreground">
+                to {alignTarget(selected, alignToSlide)}
+              </span>
             )}
           </div>
           <div className="flex gap-1">
@@ -290,9 +279,26 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
           </div>
         </section>
       </div>
-    </aside>
+    </FormatPanelShell>
   );
 });
+
+/** The panel's frame and Format heading, the same whether or not anything is selected. */
+function FormatPanelShell({ children }: { readonly children: ReactNode }) {
+  return (
+    <aside
+      aria-label="Format"
+      className="flex w-[296px] shrink-0 flex-col overflow-y-auto border-l border-border bg-background text-[12px]/4"
+    >
+      <div className="flex h-11 shrink-0 items-center border-b border-border px-4">
+        <span className="flex h-11 items-center border-b-2 border-foreground text-[13px] font-semibold text-foreground">
+          Format
+        </span>
+      </div>
+      {children}
+    </aside>
+  );
+}
 
 function PanelButton({
   disabled,
@@ -345,7 +351,8 @@ function NumberField({
     }
     setDraft(null);
     const parsed = Number.parseFloat(draft.replaceAll(unit, "").trim());
-    if (Number.isFinite(parsed) && parsed !== value) {
+    // Retyping the value shown (rounded to tenths) changes nothing.
+    if (Number.isFinite(parsed) && (value === null || String(parsed) !== shown(value))) {
       onCommit(parsed);
     }
   };

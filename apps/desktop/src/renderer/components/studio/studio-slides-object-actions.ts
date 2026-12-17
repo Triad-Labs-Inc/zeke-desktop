@@ -23,20 +23,19 @@ import type { StudioSlide, StudioSlideElement } from "@zeke/shared/studioSlides"
 /** Places objects in new boxes, rounded as the deck stores them. */
 export const setGeometryCommand = (
   slideId: string,
-  boxes: ReadonlyMap<string, SlideBox>,
+  boxes: Iterable<readonly [string, SlideBox]>,
 ): StudioSlidesCommand => ({
   type: "set_geometry",
   slideId,
   boxes: [...boxes].map(([elementId, box]) => ({ elementId, ...roundBox(box) })),
 });
 
-const boxesById = (
+/** Each selected object paired with its new box. */
+const paired = (
   selected: ReadonlyArray<StudioSlideElement>,
   boxes: ReadonlyArray<SlideBox>,
-): ReadonlyMap<string, SlideBox> =>
-  new Map(
-    selected.flatMap((el, i) => (boxes[i] === undefined ? [] : [[el.id, boxes[i]] as const])),
-  );
+): ReadonlyArray<readonly [string, SlideBox]> =>
+  boxes.map((box, i) => [selected[i]!.id, box] as const);
 
 /** What objects align to: one always to the slide; several to their bounds, unless asked. */
 export const alignTarget = (
@@ -55,7 +54,7 @@ export const alignCommand = (
     alignTarget(selected, toSlide) === "slide"
       ? studioSlideRect
       : (boundsOfBoxes(boxes) ?? studioSlideRect);
-  return setGeometryCommand(slide.id, boxesById(selected, alignBoxes(boxes, alignment, to)));
+  return setGeometryCommand(slide.id, paired(selected, alignBoxes(boxes, alignment, to)));
 };
 
 /** Spacing needs three or more objects. */
@@ -66,10 +65,7 @@ export const distributeCommand = (
   selected: ReadonlyArray<StudioSlideElement>,
   axis: "across" | "down",
 ): StudioSlidesCommand =>
-  setGeometryCommand(
-    slide.id,
-    boxesById(selected, distributeBoxes(selected.map(elementBox), axis)),
-  );
+  setGeometryCommand(slide.id, paired(selected, distributeBoxes(selected.map(elementBox), axis)));
 
 export const arrangeCommand = (
   slide: StudioSlide,
@@ -102,47 +98,27 @@ export const distributions: ReadonlyArray<{
   { axis: "down", label: "Distribute down" },
 ];
 
-/** The arrange actions and their shortcuts: ⌘] and ⌘[, with Shift for all the way. */
+/** The arrange actions and their keys: ⌘] and ⌘[, with Shift for all the way. */
 export const arrangements: ReadonlyArray<{
   readonly to: StudioSlideArrangement;
   readonly label: string;
   readonly code: "BracketRight" | "BracketLeft";
   readonly shiftKey: boolean;
-  /** For `aria-keyshortcuts`. */
-  readonly keys: string;
-  /** As shown in menus. */
-  readonly shortcut: string;
 }> = [
-  {
-    to: "front",
-    label: "Bring to front",
-    code: "BracketRight",
-    shiftKey: true,
-    keys: "Shift+Meta+]",
-    shortcut: "⇧⌘]",
-  },
-  {
-    to: "forward",
-    label: "Bring forward",
-    code: "BracketRight",
-    shiftKey: false,
-    keys: "Meta+]",
-    shortcut: "⌘]",
-  },
-  {
-    to: "backward",
-    label: "Send backward",
-    code: "BracketLeft",
-    shiftKey: false,
-    keys: "Meta+[",
-    shortcut: "⌘[",
-  },
-  {
-    to: "back",
-    label: "Send to back",
-    code: "BracketLeft",
-    shiftKey: true,
-    keys: "Shift+Meta+[",
-    shortcut: "⇧⌘[",
-  },
+  { to: "front", label: "Bring to front", code: "BracketRight", shiftKey: true },
+  { to: "forward", label: "Bring forward", code: "BracketRight", shiftKey: false },
+  { to: "backward", label: "Send backward", code: "BracketLeft", shiftKey: false },
+  { to: "back", label: "Send to back", code: "BracketLeft", shiftKey: true },
 ];
+
+/** An arrange shortcut for `aria-keyshortcuts` and as shown in menus. */
+export const arrangeShortcut = (
+  code: "BracketRight" | "BracketLeft",
+  shiftKey: boolean,
+): { readonly keys: string; readonly shown: string } => {
+  const bracket = code === "BracketRight" ? "]" : "[";
+  return {
+    keys: `${shiftKey ? "Shift+" : ""}Meta+${bracket}`,
+    shown: `${shiftKey ? "⇧" : ""}⌘${bracket}`,
+  };
+};

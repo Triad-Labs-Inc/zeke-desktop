@@ -69,6 +69,7 @@ import {
   alignTarget,
   arrangeCommand,
   arrangements,
+  arrangeShortcut,
   canDistribute,
   distributeCommand,
   distributions,
@@ -575,8 +576,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               />
             ) : null}
           </div>
-          {currentSlide !== undefined &&
-          (compact ? formatOpen && selectedElements.length > 0 : true) ? (
+          {currentSlide !== undefined && (!compact || formatOpen) ? (
             // Beside the slide when there is room; over its right side in a narrow pane.
             <div className={compact ? "absolute inset-y-0 right-0 z-10 flex shadow-lg" : "flex"}>
               <StudioSlidesFormatPanel
@@ -702,16 +702,19 @@ function ObjectMenus({
           <ChevronDownIcon aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-52">
-          {arrangements.map(({ to, label, keys, shortcut }) => (
-            <DropdownMenuItem
-              key={to}
-              aria-keyshortcuts={keys}
-              onClick={() => apply([arrangeCommand(slide, selected, to)])}
-            >
-              <span className="flex-1">{label}</span>
-              <span className="text-muted-foreground">{shortcut}</span>
-            </DropdownMenuItem>
-          ))}
+          {arrangements.map(({ to, label, code, shiftKey }) => {
+            const shortcut = arrangeShortcut(code, shiftKey);
+            return (
+              <DropdownMenuItem
+                key={to}
+                aria-keyshortcuts={shortcut.keys}
+                onClick={() => apply([arrangeCommand(slide, selected, to)])}
+              >
+                <span className="flex-1">{label}</span>
+                <span className="text-muted-foreground">{shortcut.shown}</span>
+              </DropdownMenuItem>
+            );
+          })}
         </DropdownMenuContent>
       </DropdownMenu>
     </>

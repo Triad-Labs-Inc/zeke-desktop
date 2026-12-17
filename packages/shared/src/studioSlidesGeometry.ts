@@ -182,7 +182,6 @@ export const boxCorners = (box: SlideBox): ReadonlyArray<SlidePoint> => {
   });
 };
 
-/** The smallest upright rectangle around every box. */
 /** The smallest upright rectangle around one turned box. */
 export const boxBounds = (box: SlideBox): SlideRect => {
   const corners = boxCorners(box);
@@ -201,6 +200,7 @@ export const studioSlideRect: SlideRect = {
   height: studioSlideHeight,
 };
 
+/** The smallest upright rectangle around every box. */
 export const boundsOfBoxes = (boxes: ReadonlyArray<SlideBox>): SlideRect | null => {
   if (boxes.length === 0) {
     return null;
