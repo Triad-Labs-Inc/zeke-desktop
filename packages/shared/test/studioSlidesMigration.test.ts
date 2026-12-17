@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { studioDocumentToolSchemas } from "../src/studioDocumentContracts.ts";
 import { studioSlideParagraphsFromTextV1 } from "../src/studioSlidesMigration.ts";
+import { studioMaxSlideBulletsV1 } from "../src/studioSlidesTypes.ts";
 import {
   checkStudioSlideOverflow,
   defaultStudioSlideTheme,
@@ -248,7 +249,7 @@ describe("deck format 2 migration", () => {
     const tooManyBullets = version1Box(
       "t2",
       "a",
-      Array.from({ length: 101 }, () => "b"),
+      Array.from({ length: studioMaxSlideBulletsV1 + 1 }, () => "b"),
     );
     expect(
       issuesOf(
@@ -270,7 +271,7 @@ describe("deck format 2 migration", () => {
       {
         path: "slides[1].elements[0].bullets",
         code: "limit_exceeded",
-        message: "Text element exceeds maximum of 100 bullets.",
+        message: `Text element exceeds maximum of ${studioMaxSlideBulletsV1} bullets.`,
       },
     ]);
   });

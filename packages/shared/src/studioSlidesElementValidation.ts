@@ -214,15 +214,15 @@ const validateElementBase = (
 
 const lineBreakPattern = /[\r\n]/;
 
-/**
- * Checks a version 1 text box against version 1's types and limits before it is
- * migrated, so oversized text is refused without being split into paragraphs.
- */
-const validateVersion1Text = (
+const isStringArray = (value: unknown): value is ReadonlyArray<string> =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+
+/** Checks version 1 text against version 1's types and limits, then migrates it. */
+const migrateCheckedVersion1Text = (
   rawEl: Record<string, unknown>,
   elPath: string,
   push: ElementValidationContext["push"],
-): { readonly text: string; readonly bullets: ReadonlyArray<string> } | null => {
+): ReadonlyArray<StudioSlideTextParagraph> | null => {
   const { text, bullets = [] } = rawEl;
   if (rawEl.paragraphs !== undefined) {
     push(
@@ -236,15 +236,8 @@ const validateVersion1Text = (
     push(`${elPath}.text`, "invalid_payload", "Text element text must be a string.");
     return null;
   }
-  if (!Array.isArray(bullets)) {
-    push(
-      `${elPath}.bullets`,
-      "invalid_payload",
-      "Text element bullets must be an array of strings.",
-    );
-    return null;
-  }
-  if (bullets.length > studioMaxSlideBulletsV1) {
+  // The count comes first so the scan below stays bounded.
+  if (Array.isArray(bullets) && bullets.length > studioMaxSlideBulletsV1) {
     push(
       `${elPath}.bullets`,
       "limit_exceeded",
@@ -252,21 +245,15 @@ const validateVersion1Text = (
     );
     return null;
   }
-  const items: ReadonlyArray<unknown> = bullets;
-  const bulletList: Array<string> = [];
-  let chars = text.length;
-  for (const bullet of items) {
-    if (typeof bullet !== "string") {
-      push(
-        `${elPath}.bullets`,
-        "invalid_payload",
-        "Text element bullets must be an array of strings.",
-      );
-      return null;
-    }
-    bulletList.push(bullet);
-    chars += bullet.length;
+  if (!isStringArray(bullets)) {
+    push(
+      `${elPath}.bullets`,
+      "invalid_payload",
+      "Text element bullets must be an array of strings.",
+    );
+    return null;
   }
+  const chars = bullets.reduce((total, bullet) => total + bullet.length, text.length);
   if (chars > studioMaxSlideTextLength) {
     push(
       `${elPath}.text`,
@@ -275,7 +262,7 @@ const validateVersion1Text = (
     );
     return null;
   }
-  return { text, bullets: bulletList };
+  return studioSlideParagraphsFromTextV1(text, bullets);
 };
 
 /**
@@ -287,14 +274,12 @@ const validateTextParagraphs = (
   elPath: string,
   push: ElementValidationContext["push"],
 ): ReadonlyArray<StudioSlideTextParagraph> => {
-  let rawParagraphs = rawEl.paragraphs;
-  if (rawEl.text !== undefined || rawEl.bullets !== undefined) {
-    const version1 = validateVersion1Text(rawEl, elPath, push);
-    if (version1 === null) {
-      return [];
-    }
-    rawParagraphs = studioSlideParagraphsFromTextV1(version1.text, version1.bullets);
+  const isVersion1 = rawEl.text !== undefined || rawEl.bullets !== undefined;
+  const version1 = isVersion1 ? migrateCheckedVersion1Text(rawEl, elPath, push) : undefined;
+  if (version1 === null) {
+    return [];
   }
+  const rawParagraphs = version1 ?? rawEl.paragraphs;
   if (!Array.isArray(rawParagraphs)) {
     push(
       `${elPath}.paragraphs`,
