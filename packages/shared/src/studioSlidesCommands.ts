@@ -214,6 +214,29 @@ const reusesChartId = (
   return [...own].some((id) => taken.has(id));
 };
 
+/** Whether `updated` brings a chart id that another slide of the deck already uses. */
+const takesAnotherSlidesChartId = (
+  deck: StudioSlidesDeck,
+  index: number,
+  updated: StudioSlide,
+): boolean => {
+  const before = new Set<string>();
+  addInlineChartIds(before, deck.slides[index]!.elements);
+  const after = new Set<string>();
+  addInlineChartIds(after, updated.elements);
+  const added = [...after].filter((id) => !before.has(id));
+  if (added.length === 0) {
+    return false;
+  }
+  const taken = new Set<string>();
+  for (const [i, slide] of deck.slides.entries()) {
+    if (i !== index) {
+      addInlineChartIds(taken, slide.elements);
+    }
+  }
+  return added.some((id) => taken.has(id));
+};
+
 /** Replaces one slide after checking it, keeping every other slide by reference. */
 const withSlide = (
   deck: StudioSlidesDeck,
@@ -230,6 +253,10 @@ const withSlide = (
   }
   if (updated === deck.slides[index]) {
     return { ok: true, deck };
+  }
+  // Checked only when the slide's chart ids change, so typing stays cheap.
+  if (takesAnotherSlidesChartId(deck, index, updated)) {
+    return refuse("That chart id is already used in this deck.");
   }
   const checked = validateSlideAlone(updated);
   if (!checked.ok) {
@@ -630,12 +657,8 @@ export const applyStudioSlidesCommand = (
         if (slide.elements.length >= studioMaxElementsPerSlide) {
           return `A slide holds at most ${studioMaxElementsPerSlide} objects.`;
         }
-        const taken = deckIds(deck);
-        if (taken.ids.has(command.element.id)) {
+        if (deckIds(deck).ids.has(command.element.id)) {
           return "That object id is already in use.";
-        }
-        if (reusesChartId(taken.chartIds, [command.element])) {
-          return "That chart id is already used in this deck.";
         }
         const element = clampGeometry(command.element);
         const index = clampIndex(command.index ?? slide.elements.length, slide.elements.length);
@@ -659,15 +682,6 @@ export const applyStudioSlidesCommand = (
         const merged = mergeElementChanges(el, command);
         if (merged === null) {
           return "That change does not fit this object.";
-        }
-        const oldChartId = el.kind === "chart" ? el.chart?.id : undefined;
-        const newChartId = merged.kind === "chart" ? merged.chart?.id : undefined;
-        if (
-          newChartId !== undefined &&
-          newChartId !== oldChartId &&
-          deckIds(deck).chartIds.has(newChartId)
-        ) {
-          return "That chart id is already used in this deck.";
         }
         return {
           ...slide,

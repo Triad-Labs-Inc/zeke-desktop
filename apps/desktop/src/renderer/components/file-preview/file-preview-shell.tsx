@@ -14,6 +14,7 @@ import {
   useState,
 } from "react";
 import { Button } from "../ui/button.tsx";
+import { escapeClosesPreview } from "../../lib/previewEscape.ts";
 import {
   type FilePreviewActions,
   type FilePreviewSource,
@@ -280,23 +281,9 @@ export function FilePreviewShell({
       return undefined;
     }
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.keyCode === 229
-      ) {
-        return;
+      if (escapeClosesPreview(event)) {
+        onClose();
       }
-      if (
-        typeof document !== "undefined" &&
-        document.querySelector(
-          '[role="menu"], [role="dialog"], [role="alertdialog"], [data-state="open"]',
-        ) !== null
-      ) {
-        return;
-      }
-      onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

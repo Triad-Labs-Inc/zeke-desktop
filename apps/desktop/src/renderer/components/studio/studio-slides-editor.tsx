@@ -26,6 +26,7 @@ import {
   useState,
 } from "react";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
+import { escapeClosesPreview } from "../../lib/previewEscape.ts";
 import {
   type SlidesSession,
   type SlidesSessionProblem,
@@ -120,13 +121,16 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const bannerProblem = problem !== null && problem !== closedProblem ? problem : null;
   // Leaving while a change cannot be saved may lose it, so ask first.
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
-  const leave = (run: () => void) => {
-    if (problem === null) {
-      run();
-    } else {
-      setPendingLeave(() => run);
-    }
-  };
+  const leave = useCallback(
+    (run: () => void) => {
+      if (problem === null) {
+        run();
+      } else {
+        setPendingLeave(() => run);
+      }
+    },
+    [problem],
+  );
   const [currentIndex, setCurrentIndex] = useState(0);
   const [presentingFrom, setPresentingFrom] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -160,24 +164,13 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       return undefined;
     }
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        isEditableTarget(event.target) ||
-        document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"]') !== null
-      ) {
-        return;
-      }
-      if (problem === null) {
-        onClose();
-      } else {
-        setPendingLeave(() => onClose);
+      if (escapeClosesPreview(event) && !isEditableTarget(event.target)) {
+        leave(onClose);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, problem]);
+  }, [leave, onClose]);
 
   const apply = useCallback(
     (...args: Parameters<SlidesSession["apply"]>) => {

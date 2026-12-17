@@ -288,6 +288,9 @@ export const createStudioSlidesSession = (
   }
 
   function reapplyEdits(): void {
+    if (problem?.kind !== "conflict") {
+      return;
+    }
     if (latest !== null) {
       reapplyOnto(latest);
       changed();
