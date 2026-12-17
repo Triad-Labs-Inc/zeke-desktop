@@ -196,27 +196,24 @@ const chartIdTaken = (deck: StudioSlidesDeck, chartIds: ReadonlySet<string>): bo
   chartIds.size > 0 &&
   deck.slides.some((slide) => [...inlineChartIds(slide.elements)].some((id) => chartIds.has(id)));
 
-const deckInlineChartIds = (deck: StudioSlidesDeck): Set<string> =>
-  new Set(deck.slides.flatMap((slide) => [...inlineChartIds(slide.elements)]));
-
-/**
- * Whether `after` lost an inline chart that a chart element still points to by
- * `chartId` alone; such a deck could not be saved.
- */
-const dropsReferencedChart = (before: StudioSlidesDeck, after: StudioSlidesDeck): boolean => {
-  const had = deckInlineChartIds(before);
-  const has = deckInlineChartIds(after);
-  return after.slides.some((slide) =>
+/** Whether a chart element among `slides` shows one of `chartIds` by `chartId` alone. */
+const pointsToChart = (
+  slides: ReadonlyArray<StudioSlide>,
+  chartIds: ReadonlySet<string>,
+): boolean =>
+  chartIds.size > 0 &&
+  slides.some((slide) =>
     slide.elements.some(
       (el) =>
         el.kind === "chart" &&
         el.chart === undefined &&
         el.chartId !== undefined &&
-        had.has(el.chartId) &&
-        !has.has(el.chartId),
+        chartIds.has(el.chartId),
     ),
   );
-};
+
+const sharedChartMessage =
+  "Another chart in this deck shows this chart's data. Remove that chart first.";
 
 /** The slide and object ids in a deck; each must be unique. */
 const deckIds = (deck: StudioSlidesDeck): Set<string> => {
@@ -248,17 +245,23 @@ const withSlide = (
   if (updated === current) {
     return { ok: true, deck };
   }
-  // Only chart ids new to this slide can clash with another slide's.
+  // Only chart ids new to this slide can clash with another slide's, and
+  // only ones it no longer has can leave another chart pointing at nothing.
   const before = inlineChartIds(current.elements);
-  const added = new Set([...inlineChartIds(updated.elements)].filter((id) => !before.has(id)));
+  const after = inlineChartIds(updated.elements);
+  const added = new Set([...after].filter((id) => !before.has(id)));
   if (chartIdTaken(deck, added)) {
     return refuse("That chart id is already used in this deck.");
+  }
+  const slides = [...deck.slides];
+  slides[index] = updated;
+  if (pointsToChart(slides, new Set([...before].filter((id) => !after.has(id))))) {
+    return refuse(sharedChartMessage);
   }
   const checked = validateSlideAlone(updated);
   if (!checked.ok) {
     return refuse(checked.message);
   }
-  const slides = [...deck.slides];
   slides[index] = checked.slide;
   return { ok: true, deck: { ...deck, slides } };
 };
@@ -604,7 +607,7 @@ const duplicateSlide = (
   return addSlide(deck, index + 1, { ...original, id: newSlideId, elements });
 };
 
-const applyCommand = (
+export const applyStudioSlidesCommand = (
   deck: StudioSlidesDeck,
   command: StudioSlidesCommand,
 ): StudioSlidesCommandResult => {
@@ -614,16 +617,18 @@ const applyCommand = (
     case "duplicate_slide":
       return duplicateSlide(deck, command.slideId, command.newSlideId);
     case "remove_slide": {
-      if (findSlide(deck, command.slideId) === undefined) {
+      const removing = findSlide(deck, command.slideId);
+      if (removing === undefined) {
         return refuse("That slide no longer exists.");
       }
       if (deck.slides.length <= 1) {
         return refuse("A deck keeps at least one slide.");
       }
-      return {
-        ok: true,
-        deck: { ...deck, slides: deck.slides.filter((s) => s.id !== command.slideId) },
-      };
+      const slides = deck.slides.filter((s) => s.id !== command.slideId);
+      if (pointsToChart(slides, inlineChartIds(removing.elements))) {
+        return refuse(sharedChartMessage);
+      }
+      return { ok: true, deck: { ...deck, slides } };
     }
     case "move_slide": {
       const from = deck.slides.findIndex((slide) => slide.id === command.slideId);
@@ -712,27 +717,6 @@ const applyCommand = (
       return exhaustive;
     }
   }
-};
-
-/** Applies one command, or says why it cannot apply. */
-export const applyStudioSlidesCommand = (
-  deck: StudioSlidesDeck,
-  command: StudioSlidesCommand,
-): StudioSlidesCommandResult => {
-  const result = applyCommand(deck, command);
-  const mayDropChart =
-    command.type === "remove_slide" ||
-    command.type === "remove_elements" ||
-    command.type === "update_element";
-  if (
-    result.ok &&
-    mayDropChart &&
-    result.deck !== deck &&
-    dropsReferencedChart(deck, result.deck)
-  ) {
-    return refuse("Another chart in this deck shows this chart's data. Remove that chart first.");
-  }
-  return result;
 };
 
 /** Applies commands in order, stopping at the first one that cannot apply. */

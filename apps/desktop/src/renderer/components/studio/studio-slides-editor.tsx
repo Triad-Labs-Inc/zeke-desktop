@@ -121,10 +121,31 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const bannerProblem = problem !== null && problem !== closedProblem ? problem : null;
   // Leaving saves what is pending first; if a change cannot be saved, the
   // person is asked, since leaving would lose it with no editor to say so.
+  // One leave runs at a time, and none acts once the editor is gone: the host
+  // may have opened another file by then.
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  const leavingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const leave = useCallback(
     (run: () => void) => {
+      if (leavingRef.current) {
+        return;
+      }
+      leavingRef.current = true;
+      setLeaving(true);
       void session.whenSaved().then((saved) => {
+        leavingRef.current = false;
+        if (!mountedRef.current) {
+          return;
+        }
+        setLeaving(false);
         if (saved) {
           run();
         } else {
@@ -357,6 +378,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               variant="ghost"
               size="md"
               aria-label="Close"
+              aria-busy={leaving}
+              disabled={leaving}
               onClick={() => leave(onClose)}
               className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
             >

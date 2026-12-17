@@ -392,6 +392,8 @@ describe("<StudioSlidesEditor>", () => {
     renderEditor(session, { onClose });
     fireEvent.change(notesField(), { target: { value: "Last words" } });
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    // A second close while the save runs does not close twice.
+    fireEvent.keyDown(document.body, { key: "Escape" });
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(onClose).not.toHaveBeenCalled();
 
@@ -419,6 +421,27 @@ describe("<StudioSlidesEditor>", () => {
     expect(await screen.findByRole("alertdialog", { name: "Leave without saving?" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Leave without saving" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not close anything once the editor is gone before its save ends", async () => {
+    const answers: Array<(answer: Awaited<ReturnType<StudioSlidesSave>>) => void> = [];
+    const save = vi.fn<StudioSlidesSave>(
+      () =>
+        new Promise((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const { session } = makeSession({ save });
+    const onClose = vi.fn<() => void>();
+    const { unmount } = renderEditor(session, { onClose });
+    fireEvent.change(notesField(), { target: { value: "Last words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    unmount();
+    await act(async () => {
+      answers[0]!({ ok: true, versionId: "ver-2", versionNumber: 2 });
+    });
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("waits for saves before exporting and refuses to edit a read-only deck", async () => {
