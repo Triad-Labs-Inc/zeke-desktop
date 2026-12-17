@@ -99,6 +99,8 @@ export const createStudioPreviewAndSearchActions = (
     | "revealLibraryFile"
     | "saveLibraryFileCopy"
     | "saveDocumentExport"
+    | "importSpreadsheetCopy"
+    | "dismissPreviewDisclosure"
     | "patchDocument"
     | "openSourceChat"
     | "setFileSearchQuery"
@@ -141,10 +143,15 @@ export const createStudioPreviewAndSearchActions = (
       loadingLivePreviewTarget = null;
     }
     if (!silent) {
-      set({
+      set((prev) => ({
         previewTarget: { fileId, versionNumber: targetVersion },
         previewState: { status: "loading", fileId, versionNumber: targetVersion },
-      });
+        ...(prev.previewDisclosure !== null &&
+        (prev.previewDisclosure.fileId !== fileId ||
+          prev.previewDisclosure.versionNumber !== targetVersion)
+          ? { previewDisclosure: null }
+          : {}),
+      }));
     }
 
     if (!(fileId in state.fileVersionsById)) {
@@ -326,12 +333,17 @@ export const createStudioPreviewAndSearchActions = (
 
       let nextPreviewTarget = prev.previewTarget;
       let nextPreviewState = prev.previewState;
+      let nextPreviewDisclosure = prev.previewDisclosure;
+      if (nextPreviewDisclosure !== null && !activeById.has(nextPreviewDisclosure.fileId)) {
+        nextPreviewDisclosure = null;
+      }
       if (prev.previewTarget !== null) {
         const active = activeById.get(prev.previewTarget.fileId);
         if (active === undefined) {
           closedPreview = true;
           nextPreviewTarget = null;
           nextPreviewState = { status: "idle" };
+          nextPreviewDisclosure = null;
         } else {
           if (!(prev.previewTarget.fileId in prev.fileVersionsById)) {
             reloadVersionsFileId = prev.previewTarget.fileId;
@@ -359,7 +371,8 @@ export const createStudioPreviewAndSearchActions = (
       if (
         nextSearchResults === prev.fileSearchResults &&
         nextPreviewTarget === prev.previewTarget &&
-        nextPreviewState === prev.previewState
+        nextPreviewState === prev.previewState &&
+        nextPreviewDisclosure === prev.previewDisclosure
       ) {
         return prev;
       }
@@ -370,6 +383,9 @@ export const createStudioPreviewAndSearchActions = (
           : {}),
         ...(nextPreviewTarget !== prev.previewTarget ? { previewTarget: nextPreviewTarget } : {}),
         ...(nextPreviewState !== prev.previewState ? { previewState: nextPreviewState } : {}),
+        ...(nextPreviewDisclosure !== prev.previewDisclosure
+          ? { previewDisclosure: nextPreviewDisclosure }
+          : {}),
       };
     });
 
@@ -426,11 +442,16 @@ export const createStudioPreviewAndSearchActions = (
 
       let nextPreviewTarget = prev.previewTarget;
       let nextPreviewState = prev.previewState;
+      let nextPreviewDisclosure = prev.previewDisclosure;
+      if (nextPreviewDisclosure !== null && deletedIds.has(nextPreviewDisclosure.fileId)) {
+        nextPreviewDisclosure = null;
+      }
       if (prev.previewTarget !== null) {
         if (deletedIds.has(prev.previewTarget.fileId)) {
           closedPreview = true;
           nextPreviewTarget = null;
           nextPreviewState = { status: "idle" };
+          nextPreviewDisclosure = null;
         } else {
           const active = activeById.get(prev.previewTarget.fileId);
           if (active !== undefined) {
@@ -461,7 +482,8 @@ export const createStudioPreviewAndSearchActions = (
       if (
         nextSearchResults === prev.fileSearchResults &&
         nextPreviewTarget === prev.previewTarget &&
-        nextPreviewState === prev.previewState
+        nextPreviewState === prev.previewState &&
+        nextPreviewDisclosure === prev.previewDisclosure
       ) {
         return prev;
       }
@@ -472,6 +494,9 @@ export const createStudioPreviewAndSearchActions = (
           : {}),
         ...(nextPreviewTarget !== prev.previewTarget ? { previewTarget: nextPreviewTarget } : {}),
         ...(nextPreviewState !== prev.previewState ? { previewState: nextPreviewState } : {}),
+        ...(nextPreviewDisclosure !== prev.previewDisclosure
+          ? { previewDisclosure: nextPreviewDisclosure }
+          : {}),
       };
     });
 
@@ -518,7 +543,12 @@ export const createStudioPreviewAndSearchActions = (
         set({
           previewTarget: null,
           previewState: { status: "idle" },
+          previewDisclosure: null,
         });
+      },
+
+      dismissPreviewDisclosure: () => {
+        set({ previewDisclosure: null });
       },
 
       revealLibraryFile: async (fileId, versionNumber) => {
@@ -584,7 +614,7 @@ export const createStudioPreviewAndSearchActions = (
         }
       },
 
-      saveDocumentExport: async (fileId, format, versionNumber) => {
+      saveDocumentExport: async (fileId, format, versionNumber, sheetId) => {
         const api = getApi();
         const state = get();
         if (api === undefined || state.scope === null) {
@@ -597,6 +627,7 @@ export const createStudioPreviewAndSearchActions = (
             fileId,
             format,
             ...(versionNumber !== undefined ? { versionNumber } : {}),
+            ...(sheetId !== undefined ? { sheetId } : {}),
             expectedScope: state.scope,
           });
           if (get().scopeGeneration !== gen) {
@@ -606,14 +637,39 @@ export const createStudioPreviewAndSearchActions = (
             set({ busyAction: false, actionError: answer.message });
             return false;
           }
-          set({ busyAction: false, actionError: null });
+          const warnings = answer.data.warnings;
+          const targetVersion = versionNumber ?? null;
+          set((prev) => {
+            const sameOpenPreview =
+              prev.previewTarget !== null &&
+              prev.previewTarget.fileId === fileId &&
+              prev.previewTarget.versionNumber === targetVersion;
+            if (answer.data.saved && sameOpenPreview) {
+              return {
+                busyAction: false,
+                actionError: null,
+                previewDisclosure:
+                  warnings !== undefined && warnings.length > 0
+                    ? {
+                        fileId,
+                        versionNumber: targetVersion,
+                        title: `Exported ${answer.data.fileName ?? format.toUpperCase()}`,
+                        warnings,
+                      }
+                    : null,
+              };
+            }
+            return {
+              busyAction: false,
+              actionError: null,
+            };
+          });
           // Native slides PDF export caches a verified companion PDF for this version;
           // silently refresh the ready preview in place (without flashing a loader) so
           // the `Slides | PDF` switcher appears immediately while preserving slide state.
           if (format === "pdf") {
             const openState = get();
             const openTarget = openState.previewTarget;
-            const targetVersion = versionNumber ?? null;
             if (
               openTarget !== null &&
               openTarget.fileId === fileId &&
@@ -665,6 +721,79 @@ export const createStudioPreviewAndSearchActions = (
             });
           }
           return false;
+        }
+      },
+
+      importSpreadsheetCopy: async (fileId, versionNumber) => {
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null) {
+          return null;
+        }
+        const gen = state.scopeGeneration;
+        const startedTarget = state.previewTarget;
+        set({ busyAction: true, actionError: null });
+        try {
+          const answer = await api.importStudioSpreadsheetCopy({
+            fileId,
+            ...(versionNumber !== undefined ? { versionNumber } : {}),
+            expectedScope: state.scope,
+          });
+          if (get().scopeGeneration !== gen) {
+            return null;
+          }
+          if (!answer.ok) {
+            set({ busyAction: false, actionError: answer.message });
+            return null;
+          }
+          const { file, version, warnings } = answer.data;
+          let shouldOpenImportedCopy = false;
+          set((prev) => {
+            const exists = prev.libraryFiles.some((f) => f.fileId === file.fileId);
+            const nextLibraryFiles = exists
+              ? prev.libraryFiles.map((f) => (f.fileId === file.fileId ? file : f))
+              : [file, ...prev.libraryFiles];
+            const previewUnchanged =
+              startedTarget !== null &&
+              prev.previewTarget !== null &&
+              prev.previewTarget.fileId === startedTarget.fileId &&
+              prev.previewTarget.versionNumber === startedTarget.versionNumber;
+            shouldOpenImportedCopy = previewUnchanged;
+            return {
+              busyAction: false,
+              actionError: null,
+              libraryFiles: nextLibraryFiles,
+              fileVersionsById: {
+                ...prev.fileVersionsById,
+                [file.fileId]: [version],
+              },
+              ...(previewUnchanged
+                ? {
+                    previewDisclosure: {
+                      fileId: file.fileId,
+                      versionNumber: null,
+                      title: `Created editable copy ${file.displayName}`,
+                      warnings:
+                        warnings.length > 0
+                          ? warnings
+                          : ["The original spreadsheet file was preserved untouched."],
+                    },
+                  }
+                : {}),
+            };
+          });
+          if (shouldOpenImportedCopy) {
+            void openFilePreview(file.fileId, null);
+          }
+          return file;
+        } catch {
+          if (get().scopeGeneration === gen) {
+            set({
+              busyAction: false,
+              actionError: "Could not import an editable Studio Sheet copy.",
+            });
+          }
+          return null;
         }
       },
 

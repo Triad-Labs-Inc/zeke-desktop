@@ -28,7 +28,7 @@ import {
   generateNextSheetName,
   mergeCellStyle,
   normalizeSelectionRange,
-  parseTsvClipboard,
+  parseTsvClipboardDetailed,
   pushUndoEntry,
   singleCellSelection,
   type SheetSelectionRange,
@@ -168,6 +168,7 @@ export function useStudioSheetsMutations({
   const selfParentsRef = useRef<Map<string, string | null>>(new Map());
   const inFlightSelfCommitsRef = useRef(0);
   const reloadPendingRef = useRef(false);
+  const lastCommitFailedRef = useRef(false);
 
   const setUndo = useCallback((next: ReadonlyArray<SheetUndoEntry>) => {
     undoStackRef.current = next;
@@ -201,6 +202,7 @@ export function useStudioSheetsMutations({
       lastFileIdRef.current = fileId;
       selfParentsRef.current.clear();
       reloadPendingRef.current = false;
+      lastCommitFailedRef.current = false;
       versionRef.current = { versionId, versionNumber };
       workbookRef.current = workbook;
       setUndo([]);
@@ -275,6 +277,23 @@ export function useStudioSheetsMutations({
     return nextPromise;
   }, []);
 
+  /**
+   * Awaits every already-queued sheet save (including any edits added while
+   * awaiting) before starting an export. Returns `false` if a version conflict
+   * is active or the most recent queued save failed.
+   */
+  const flushPendingSaves = useCallback(async (): Promise<boolean> => {
+    let tail = patchChainRef.current;
+    while (true) {
+      await tail;
+      if (patchChainRef.current === tail) {
+        break;
+      }
+      tail = patchChainRef.current;
+    }
+    return conflictRef.current === null && !lastCommitFailedRef.current;
+  }, []);
+
   const commitBuiltOps = useCallback(
     async (options: {
       readonly ops: ReadonlyArray<StudioSheetPatchOp>;
@@ -294,6 +313,7 @@ export function useStudioSheetsMutations({
         return false;
       }
       const mode = options.historyMode ?? "record";
+      lastCommitFailedRef.current = false;
       setSavingCount((c) => c + 1);
       setErrorMessage(null);
 
@@ -328,6 +348,7 @@ export function useStudioSheetsMutations({
         });
 
         if (!answer.ok) {
+          lastCommitFailedRef.current = true;
           if (answer.error === "version_conflict") {
             setConflictBoth({
               message: answer.message,
@@ -394,15 +415,16 @@ export function useStudioSheetsMutations({
       return enqueueSerialized(async () => {
         const activeConflict = conflictRef.current;
         if (!options.allowDuringConflict && activeConflict !== null) {
-          // Preserve subsequent queued edits in conflict recovery instead of silently dropping
-          // them. Evaluate deferred builders against the virtual workbook with prior pending
-          // ops already applied so reverting a cell back to its original value or chaining
-          // style toggles (e.g. Bold then Italic) preserves the user's final intent.
+          // Preserve subsequent manual edits in conflict recovery instead of silently
+          // dropping them — even when the triggering conflict was a non-reapplicable
+          // Undo/Redo (`canReapply: false`). For Undo/Redo conflicts, discard the
+          // unsafe history op and retain only the subsequent manual edits.
           const mode = options.historyMode ?? "record";
-          if (activeConflict.canReapply && (mode === "record" || mode === "none")) {
+          if (mode === "record" || mode === "none") {
+            const basePendingOps = activeConflict.canReapply ? activeConflict.pendingOps : [];
             let effectiveWb = workbookRef.current;
-            if (options.build !== undefined && activeConflict.pendingOps.length > 0) {
-              const simulated = applyStudioSheetPatchOps(effectiveWb, activeConflict.pendingOps);
+            if (options.build !== undefined && basePendingOps.length > 0) {
+              const simulated = applyStudioSheetPatchOps(effectiveWb, basePendingOps);
               if (simulated.ok) {
                 effectiveWb = simulated.workbook;
               }
@@ -414,7 +436,14 @@ export function useStudioSheetsMutations({
             if (deferredOps.length > 0) {
               setConflictBoth({
                 ...activeConflict,
-                pendingOps: appendCoalescedOps(activeConflict.pendingOps, deferredOps),
+                ...(activeConflict.canReapply
+                  ? {}
+                  : {
+                      message:
+                        "This workbook changed elsewhere. Your earlier undo/redo could not be replayed, but your subsequent edits can be reapplied.",
+                    }),
+                pendingOps: appendCoalescedOps(basePendingOps, deferredOps),
+                canReapply: true,
               });
             }
           }
@@ -718,7 +747,8 @@ export function useStudioSheetsMutations({
   const pasteTsvText = useCallback(
     (rawText: string) => {
       if (readOnly || activeSheetId === undefined || rawText.length === 0) return;
-      const matrix = parseTsvClipboard(rawText);
+      const parsed = parseTsvClipboardDetailed(rawText);
+      const matrix = parsed.rows;
       if (matrix.length === 0) return;
       const norm = normalizeSelectionRange(selection);
       const built = buildPasteCellsMap(
@@ -726,6 +756,12 @@ export function useStudioSheetsMutations({
         matrix,
         visibleRowOrder,
       );
+      if (parsed.truncated || built.truncated) {
+        setErrorMessage(
+          "Pasted data exceeds the maximum paste limit (10,000 cells, sheet bounds, or 8,192 characters per cell) and was not applied.",
+        );
+        return;
+      }
       if (built.cellCount === 0) return;
       onSelectRange(
         built.endRow === norm.startRow && built.endCol === norm.startCol
@@ -757,6 +793,7 @@ export function useStudioSheetsMutations({
 
   const handleReloadLatest = useCallback(() => {
     reloadPendingRef.current = true;
+    lastCommitFailedRef.current = false;
     selfParentsRef.current.clear();
     setConflictBoth(null);
     setErrorMessage(null);
@@ -795,9 +832,16 @@ export function useStudioSheetsMutations({
     canRedo: redoStack.length > 0,
     conflict,
     errorMessage,
-    dismissConflict: () => setConflictBoth(null),
-    dismissError: () => setErrorMessage(null),
+    dismissConflict: () => {
+      lastCommitFailedRef.current = false;
+      setConflictBoth(null);
+    },
+    dismissError: () => {
+      lastCommitFailedRef.current = false;
+      setErrorMessage(null);
+    },
     getVersionSnapshot,
+    flushPendingSaves,
     enqueueSheetOps,
     handleUndo,
     handleRedo,

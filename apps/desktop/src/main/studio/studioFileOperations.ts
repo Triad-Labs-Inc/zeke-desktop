@@ -1,6 +1,9 @@
 import {
+  resolveStudioSheetChartSpec,
   sameStudioScope,
+  studioMaxDocumentCharts,
   type StudioAttachmentRef,
+  type StudioChartSpec,
   type StudioDocumentCreateResult,
   type StudioDocumentExportResult,
   type StudioDocumentOpFailureWire,
@@ -20,6 +23,8 @@ import type {
   StudioDocumentIpcAnswer,
   StudioExportDocumentIpcRequest,
   StudioImportAttachmentsRequest,
+  StudioImportSpreadsheetCopyRequest,
+  StudioImportSpreadsheetCopyResult,
   StudioLibraryFilePreviewPayload,
   StudioListLibraryFilesRequest,
   StudioListLibraryFileVersionsRequest,
@@ -48,6 +53,11 @@ import { makeStudioSlidesHandler } from "./studioSlidesHandler.ts";
 import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
 import { makeStudioSheetsEngine, type SheetsWorkerFactory } from "./studioSheetsEngine.ts";
 import { makeStudioSheetsHandler } from "./studioSheetsHandler.ts";
+import {
+  commitImportedSheetsCopy,
+  convertSpreadsheetToWorkbook,
+  prepareSpreadsheetImport,
+} from "./studioSheetsImport.ts";
 import { makeStudioExternalWatchController } from "./studioExternalWatch.ts";
 import {
   importAttachmentsToLibrary,
@@ -126,6 +136,9 @@ export interface StudioFileOperationsService {
   readonly saveDocumentExport: (
     request: StudioSaveDocumentExportIpcRequest,
   ) => Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
+  readonly importSpreadsheetCopy: (
+    request: StudioImportSpreadsheetCopyRequest,
+  ) => Effect.Effect<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
   readonly documentRegistry: StudioDocumentHandlerRegistry;
   readonly whenIndexIdle: () => Promise<void>;
 }
@@ -513,16 +526,81 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     readLibraryFilePreview: (
       request: StudioReadLibraryFilePreviewRequest,
     ): Effect.Effect<StudioAnswer<StudioLibraryFilePreviewPayload>> =>
-      withActiveScope(request.expectedScope, (scope) =>
-        readStudioLibraryFilePreview({
-          store,
-          directories,
-          scope,
-          fileId: request.fileId,
-          ...(request.versionNumber !== undefined ? { versionNumber: request.versionNumber } : {}),
-          onStoreError: (err) => recordScopeError(scope, err),
-        }),
-      ),
+      Effect.gen(function* () {
+        const readOutcome = yield* withActiveScope(request.expectedScope, (scope) =>
+          readStudioLibraryFilePreview({
+            store,
+            directories,
+            scope,
+            fileId: request.fileId,
+            ...(request.versionNumber !== undefined
+              ? { versionNumber: request.versionNumber }
+              : {}),
+            onStoreError: (err) => recordScopeError(scope, err),
+          }).pipe(
+            Effect.map((res) =>
+              res.ok ? { ok: true as const, data: { scope, payload: res.data } } : res,
+            ),
+          ),
+        );
+        if (!readOutcome.ok) {
+          return readOutcome;
+        }
+        const { scope, payload } = readOutcome.data;
+        if (
+          payload.kind !== "sheets" ||
+          sheetsEngine.isEvaluatedWorkbookTrusted(payload.workbook)
+        ) {
+          return { ok: true as const, data: payload };
+        }
+        // Recalculate externally edited or untrusted `.sheets.json` previews
+        // OUTSIDE `scopeSyncMutex` so stale cached values/charts are never shown.
+        const evaluated = yield* sheetsEngine
+          .evaluateWorkbook({
+            workbook: payload.workbook,
+            verifySnapshot: false,
+            includeSnapshot: false,
+          })
+          .pipe(
+            Effect.map((res) => ({ ok: true as const, workbook: res.workbook })),
+            Effect.catch((err) =>
+              Effect.succeed({
+                ok: false as const,
+                error: "invalid_request" as const,
+                message: err.message,
+              }),
+            ),
+          );
+        const stillActive = yield* withActiveScope(scope, () =>
+          Effect.succeed({ ok: true as const, data: true as const }),
+        );
+        if (!stillActive.ok) {
+          return stillActive;
+        }
+        if (!evaluated.ok) {
+          return evaluated;
+        }
+        const chartMap = new Map<string, StudioChartSpec>();
+        for (const chart of payload.charts) {
+          chartMap.set(chart.id, chart);
+        }
+        for (const binding of evaluated.workbook.charts) {
+          const resolved = resolveStudioSheetChartSpec(evaluated.workbook, binding);
+          if (resolved !== null) {
+            chartMap.set(binding.id, resolved);
+          } else {
+            chartMap.delete(binding.id);
+          }
+        }
+        return {
+          ok: true as const,
+          data: {
+            ...payload,
+            workbook: evaluated.workbook,
+            charts: Array.from(chartMap.values()).slice(0, studioMaxDocumentCharts),
+          },
+        };
+      }),
 
     revealLibraryFile: (
       request: StudioRevealLibraryFileRequest,
@@ -788,11 +866,65 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
               : new Uint8Array(0);
 
         // Phase 4: Re-verify active scope after save dialog closes before writing to disk.
+        const exportWarnings = rendered.data.warnings;
         return yield* withActiveScope(targetScope, () =>
           writeExportedBytesToPath({
             directories,
             bytes,
             destinationPath,
+          }).pipe(
+            Effect.map((res) =>
+              res.ok && exportWarnings !== undefined && exportWarnings.length > 0
+                ? { ok: true as const, data: { ...res.data, warnings: exportWarnings } }
+                : res,
+            ),
+          ),
+        );
+      }),
+
+    importSpreadsheetCopy: (
+      request: StudioImportSpreadsheetCopyRequest,
+    ): Effect.Effect<StudioAnswer<StudioImportSpreadsheetCopyResult>> =>
+      Effect.gen(function* () {
+        if (!enabled) {
+          return studioDisabledAnswer();
+        }
+        // Phase 1: Read scoped source `.xlsx` / `.csv` bytes read-only inside `scopeSyncMutex`.
+        const prepared = yield* withActiveScope(request.expectedScope, (scope) =>
+          prepareSpreadsheetImport({
+            store,
+            directories,
+            scope,
+            fileId: request.fileId,
+            ...(request.versionNumber !== undefined
+              ? { versionNumber: request.versionNumber }
+              : {}),
+            onStoreError: (err) => recordScopeError(scope, err),
+          }),
+        );
+        if (!prepared.ok) {
+          return prepared;
+        }
+
+        // Phase 2: Inspect OOXML fidelity and recalculate/parse OUTSIDE `scopeSyncMutex`.
+        const converted = yield* convertSpreadsheetToWorkbook({
+          prepared: prepared.data,
+          sheetsEngine,
+        });
+        if (!converted.ok) {
+          return converted;
+        }
+
+        // Phase 3: Re-verify active scope and commit brand-new `.sheets.json` copy
+        // without ever modifying the original `.xlsx` / `.csv` file.
+        return yield* withActiveScope(prepared.data.scope, (scope) =>
+          commitImportedSheetsCopy({
+            store,
+            docOps,
+            scope,
+            sourceFile: prepared.data.sourceFile,
+            converted: converted.data,
+            onStoreError: (err) => recordScopeError(scope, err),
           }),
         );
       }),

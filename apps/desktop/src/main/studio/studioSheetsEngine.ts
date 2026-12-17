@@ -7,6 +7,7 @@ import {
   type StudioSheetsWorkbook,
 } from "@zeke/shared";
 import { Data, Effect } from "effect";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -35,6 +36,7 @@ export type StudioSheetsEngineErrorCode =
   | "worker_crashed"
   | "timeout"
   | "corrupt_snapshot"
+  | "limit_exceeded"
   | "evaluation_failed"
   | "queue_full"
   | "disposed";
@@ -66,11 +68,44 @@ export interface EvaluateWorkbookResult {
   readonly timingMs: SheetsWorkerEvaluateSuccess["timingMs"];
 }
 
+export interface ImportXlsxOptions {
+  readonly name: string;
+  readonly xlsxBytes: Uint8Array;
+}
+
+export interface ImportXlsxResult {
+  readonly workbook: StudioSheetsWorkbook;
+  readonly warnings: ReadonlyArray<string>;
+}
+
+export interface ExportXlsxOptions {
+  readonly name: string;
+  readonly workbook: StudioSheetsWorkbook;
+}
+
+export interface ExportXlsxResult {
+  readonly xlsxBytes: Uint8Array;
+  readonly warnings: ReadonlyArray<string>;
+}
+
 export interface StudioSheetsEngineService {
   readonly evaluateWorkbook: (
     options: EvaluateWorkbookOptions,
   ) => Effect.Effect<EvaluateWorkbookResult, StudioSheetsEngineError>;
+  readonly importXlsx: (
+    options: ImportXlsxOptions,
+  ) => Effect.Effect<ImportXlsxResult, StudioSheetsEngineError>;
+  readonly exportXlsx: (
+    options: ExportXlsxOptions,
+  ) => Effect.Effect<ExportXlsxResult, StudioSheetsEngineError>;
   readonly ping: () => Effect.Effect<{ readonly wasmReady: boolean }, StudioSheetsEngineError>;
+  /**
+   * Returns true only when `workbook`'s authoritative inputs AND cached
+   * calculated outputs (`value`, `formatted`, `error`, `evaluationSummary`)
+   * match a digest produced by this IronCalc engine in the current process.
+   * Externally edited `.sheets.json` files therefore miss and re-evaluate.
+   */
+  readonly isEvaluatedWorkbookTrusted: (workbook: StudioSheetsWorkbook) => boolean;
   readonly restart: () => void;
   readonly dispose: () => void;
 }
@@ -135,9 +170,76 @@ export const makeNodeSheetsWorkerFactory = (): SheetsWorkerFactory => () => {
   };
 };
 
+const maxTrustedEvaluatedDigests = 512;
+
+/**
+ * Computes a deterministic digest binding both the authoritative inputs/layout
+ * AND the cached calculated outputs (`value`, `formatted`, `error`,
+ * `evaluationSummary`) of an evaluated `StudioSheetsWorkbook`.
+ */
+const computeTrustedEvaluatedWorkbookDigest = (workbook: StudioSheetsWorkbook): string => {
+  const hash = createHash("sha256");
+  hash.update(
+    JSON.stringify({
+      schemaVersion: workbook.schemaVersion,
+      sheets: workbook.sheets.map((s) => ({
+        sheetId: s.sheetId,
+        name: s.name,
+        index: s.index,
+        frozenRows: s.frozenRows ?? null,
+        frozenCols: s.frozenCols ?? null,
+        columnWidths:
+          s.columnWidths !== undefined
+            ? Object.keys(s.columnWidths)
+                .toSorted()
+                .map((k) => [k, s.columnWidths![k]] as const)
+            : [],
+        rowHeights:
+          s.rowHeights !== undefined
+            ? Object.keys(s.rowHeights)
+                .toSorted()
+                .map((k) => [k, s.rowHeights![k]] as const)
+            : [],
+        cells: Object.keys(s.cells)
+          .toSorted()
+          .map((addr) => {
+            const c = s.cells[addr]!;
+            return [
+              addr,
+              c.input,
+              c.value ?? null,
+              c.formatted ?? null,
+              c.error ?? null,
+              c.numberFormat ?? null,
+              c.style ?? null,
+            ] as const;
+          }),
+      })),
+      namedRanges: workbook.namedRanges ?? [],
+      charts: workbook.charts,
+      ironCalcSnapshotBase64: workbook.ironCalcSnapshotBase64 ?? null,
+      evaluationSummary: workbook.evaluationSummary ?? null,
+    }),
+  );
+  return hash.digest("hex");
+};
+
 export const makeStudioSheetsEngine = (
   options?: StudioSheetsEngineOptions,
 ): StudioSheetsEngineService => {
+  const trustedEvaluatedDigests = new Set<string>();
+  const rememberTrustedEvaluated = (workbook: StudioSheetsWorkbook): void => {
+    const digest = computeTrustedEvaluatedWorkbookDigest(workbook);
+    if (trustedEvaluatedDigests.has(digest)) {
+      trustedEvaluatedDigests.delete(digest);
+    } else if (trustedEvaluatedDigests.size >= maxTrustedEvaluatedDigests) {
+      const oldest = trustedEvaluatedDigests.values().next().value;
+      if (oldest !== undefined) {
+        trustedEvaluatedDigests.delete(oldest);
+      }
+    }
+    trustedEvaluatedDigests.add(digest);
+  };
   const factory = options?.workerFactory ?? makeNodeSheetsWorkerFactory();
   const timeoutMs = Math.max(50, options?.timeoutMs ?? defaultSheetsWorkerTimeoutMs);
   const idleShutdownMs = Math.max(100, options?.idleShutdownMs ?? defaultSheetsWorkerIdleMs);
@@ -380,7 +482,11 @@ export const makeStudioSheetsEngine = (
             return Effect.fail(
               new StudioSheetsEngineError({
                 code:
-                  response.code === "corrupt_snapshot" ? "corrupt_snapshot" : "evaluation_failed",
+                  response.code === "corrupt_snapshot"
+                    ? "corrupt_snapshot"
+                    : response.code === "limit_exceeded"
+                      ? "limit_exceeded"
+                      : "evaluation_failed",
                 message: response.message,
               }),
             );
@@ -393,9 +499,72 @@ export const makeStudioSheetsEngine = (
               }),
             );
           }
+          rememberTrustedEvaluated(response.workbook);
           return Effect.succeed({
             workbook: response.workbook,
             timingMs: response.timingMs,
+          });
+        }),
+      ),
+
+    importXlsx: (importOptions) =>
+      sendRequest((id) => ({
+        id,
+        op: "import_xlsx",
+        name: importOptions.name,
+        xlsxBytes: importOptions.xlsxBytes,
+      })).pipe(
+        Effect.flatMap((response) => {
+          if (!response.ok) {
+            return Effect.fail(
+              new StudioSheetsEngineError({
+                code: response.code === "limit_exceeded" ? "limit_exceeded" : "evaluation_failed",
+                message: response.message,
+              }),
+            );
+          }
+          if (response.op !== "import_xlsx") {
+            return Effect.fail(
+              new StudioSheetsEngineError({
+                code: "evaluation_failed",
+                message: "Unexpected worker response type for import_xlsx.",
+              }),
+            );
+          }
+          return Effect.succeed({
+            workbook: response.workbook,
+            warnings: response.warnings,
+          });
+        }),
+      ),
+
+    exportXlsx: (exportOptions) =>
+      sendRequest((id) => ({
+        id,
+        op: "export_xlsx",
+        name: exportOptions.name,
+        workbook: exportOptions.workbook,
+      })).pipe(
+        Effect.flatMap((response) => {
+          if (!response.ok) {
+            return Effect.fail(
+              new StudioSheetsEngineError({
+                code: response.code === "limit_exceeded" ? "limit_exceeded" : "evaluation_failed",
+                message: response.message,
+              }),
+            );
+          }
+          if (response.op !== "export_xlsx") {
+            return Effect.fail(
+              new StudioSheetsEngineError({
+                code: "evaluation_failed",
+                message: "Unexpected worker response type for export_xlsx.",
+              }),
+            );
+          }
+          return Effect.succeed({
+            xlsxBytes: response.xlsxBytes,
+            warnings: response.warnings,
           });
         }),
       ),
@@ -422,6 +591,10 @@ export const makeStudioSheetsEngine = (
           return Effect.succeed({ wasmReady: response.wasmReady });
         }),
       ),
+
+    isEvaluatedWorkbookTrusted: (workbook) =>
+      workbook.evaluationSummary !== undefined &&
+      trustedEvaluatedDigests.has(computeTrustedEvaluatedWorkbookDigest(workbook)),
 
     restart: () => {
       if (!disposed) {

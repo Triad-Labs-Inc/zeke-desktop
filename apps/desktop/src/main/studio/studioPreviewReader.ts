@@ -108,6 +108,7 @@ const isPptxLibraryFile = (
 const inlinePreviewableMimes = new Set([
   "application/pdf",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   "image/png",
   "image/jpeg",
   "image/gif",
@@ -136,7 +137,8 @@ const isInlinePreviewableFile = (
     kind === "code" ||
     kind === "text" ||
     ext === ".svg" ||
-    ext === ".pptx"
+    ext === ".pptx" ||
+    ext === ".xlsx"
   ) {
     return true;
   }

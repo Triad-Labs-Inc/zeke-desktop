@@ -288,12 +288,13 @@ export const rewriteSheetReferencesInFormula = (
         unescaped += formula[j]!;
         j += 1;
       }
-      if (closed && formula[j] === "!") {
+      const bangIdx = closed ? skipInlineWs(formula, j) : -1;
+      if (closed && formula[bangIdx] === "!") {
         // External workbook refs (`'[Book.xlsx]Sheet1'!` or `'C:\[Book.xlsx]A:B'!`)
         // always contain `[` or `]` (which `isValidSheetName` forbids locally).
         if (unescaped.includes("[") || unescaped.includes("]")) {
-          out += formula.slice(start, j + 1);
-          i = j + 1;
+          out += formula.slice(start, bangIdx + 1);
+          i = bangIdx + 1;
           continue;
         }
         const colonIdx = unescaped.indexOf(":");
@@ -311,14 +312,14 @@ export const rewriteSheetReferencesInFormula = (
               out += `${nextLeft}:${nextRight}!`;
             }
           } else {
-            out += formula.slice(start, j + 1);
+            out += formula.slice(start, bangIdx + 1);
           }
         } else if (unescaped.toLowerCase() === oldLower) {
           out += `${formatSheetPrefix(newName)}!`;
         } else {
-          out += formula.slice(start, j + 1);
+          out += formula.slice(start, bangIdx + 1);
         }
-        i = j + 1;
+        i = bangIdx + 1;
         continue;
       }
       out += ch;
@@ -372,13 +373,14 @@ export const rewriteSheetReferencesInFormula = (
         j += 1;
       }
       const ident1 = formula.slice(i, j);
-      if (formula[j] === "!") {
+      const bang1 = skipInlineWs(formula, j);
+      if (formula[bang1] === "!") {
         if (ident1.toLowerCase() === oldLower) {
           out += `${formatSheetPrefix(newName)}!`;
         } else {
-          out += `${ident1}!`;
+          out += formula.slice(i, bang1 + 1);
         }
-        i = j + 1;
+        i = bang1 + 1;
         continue;
       }
       const canBeUnquotedSheet =
@@ -394,7 +396,8 @@ export const rewriteSheetReferencesInFormula = (
           k += 1;
         }
         const ident2 = formula.slice(j + 1, k);
-        if (formula[k] === "!") {
+        const bang2 = skipInlineWs(formula, k);
+        if (formula[bang2] === "!") {
           const match1 = ident1.toLowerCase() === oldLower;
           const match2 = ident2.toLowerCase() === oldLower;
           if (match1 || match2) {
@@ -406,9 +409,9 @@ export const rewriteSheetReferencesInFormula = (
               out += `${nextLeft}:${nextRight}!`;
             }
           } else {
-            out += `${ident1}:${ident2}!`;
+            out += formula.slice(i, bang2 + 1);
           }
-          i = k + 1;
+          i = bang2 + 1;
           continue;
         }
       }
@@ -422,6 +425,297 @@ export const rewriteSheetReferencesInFormula = (
   }
 
   return out;
+};
+
+const plainSignedNumberPattern =
+  /^[+-](?:(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
+
+const isFormulaInput = (input: string): boolean => {
+  const trimmed = input.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  if (trimmed.startsWith("=")) {
+    return true;
+  }
+  if (trimmed.startsWith("+") || trimmed.startsWith("-")) {
+    return !(plainSignedNumberPattern.test(trimmed) && Number.isFinite(Number(trimmed)));
+  }
+  return false;
+};
+
+const skipInlineWs = (formula: string, pos: number): number => {
+  let p = pos;
+  while (p < formula.length && (formula[p] === " " || formula[p] === "\t")) {
+    p += 1;
+  }
+  return p;
+};
+
+const consumeSheetTargetRef = (formula: string, startAfterBang: number): number => {
+  const len = formula.length;
+  const start = skipInlineWs(formula, startAfterBang);
+  const readToken = (pos: number): number => {
+    let p = pos;
+    if (p < len && formula[p] === "$") {
+      p += 1;
+    }
+    if (p >= len) {
+      return pos;
+    }
+    if (/[A-Za-z_]/.test(formula[p]!)) {
+      while (p < len && /[A-Za-z0-9_.$]/.test(formula[p]!)) {
+        p += 1;
+      }
+      return p;
+    }
+    if (/[0-9]/.test(formula[p]!)) {
+      while (p < len && /[0-9]/.test(formula[p]!)) {
+        p += 1;
+      }
+      return p;
+    }
+    return pos;
+  };
+
+  let end = readToken(start);
+  if (end === start) {
+    return startAfterBang;
+  }
+  if (end < len && formula[end] === ":") {
+    const secondEnd = readToken(end + 1);
+    if (secondEnd > end + 1) {
+      end = secondEnd;
+    }
+  }
+  return end;
+};
+
+/**
+ * Permanently rewrites every reference to a deleted worksheet inside a formula
+ * (e.g. `Sheet2!A1`, `'Sheet 2'!$A$1:$B$5`, `Sheet1:Sheet2!A1`) to `#REF!` so
+ * recreating a worksheet with the same name can never silently rebind stale
+ * formulas to the new sheet.
+ */
+export const invalidateDeletedSheetReferencesInFormula = (
+  formula: string,
+  deletedName: string,
+): string => {
+  if (deletedName.length === 0 || formula.length === 0) {
+    return formula;
+  }
+  const deletedLower = deletedName.toLowerCase();
+  let out = "";
+  let i = 0;
+
+  while (i < formula.length) {
+    const ch = formula[i]!;
+
+    // 1. Skip double-quoted string literals (`"..."`, with `""` escapes).
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < formula.length) {
+        if (formula[i] === '"') {
+          if (formula[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += formula.slice(start, i);
+      continue;
+    }
+
+    // 2. Single-quoted sheet reference (`'Sheet Name'!Ref` or `'Sheet 1:Sheet 3'!Ref`).
+    if (ch === "'") {
+      const start = i;
+      let j = i + 1;
+      let unescaped = "";
+      let closed = false;
+      while (j < formula.length) {
+        if (formula[j] === "'") {
+          if (formula[j + 1] === "'") {
+            unescaped += "'";
+            j += 2;
+            continue;
+          }
+          closed = true;
+          j += 1;
+          break;
+        }
+        unescaped += formula[j]!;
+        j += 1;
+      }
+      const bangIdx = closed ? skipInlineWs(formula, j) : -1;
+      if (closed && formula[bangIdx] === "!") {
+        if (unescaped.includes("[") || unescaped.includes("]")) {
+          out += formula.slice(start, bangIdx + 1);
+          i = bangIdx + 1;
+          continue;
+        }
+        const colonIdx = unescaped.indexOf(":");
+        const matchesDeleted =
+          colonIdx >= 0
+            ? unescaped.slice(0, colonIdx).toLowerCase() === deletedLower ||
+              unescaped.slice(colonIdx + 1).toLowerCase() === deletedLower
+            : unescaped.toLowerCase() === deletedLower;
+        if (matchesDeleted) {
+          out += "#REF!";
+          i = consumeSheetTargetRef(formula, bangIdx + 1);
+          continue;
+        }
+        out += formula.slice(start, bangIdx + 1);
+        i = bangIdx + 1;
+        continue;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    // 3. Unquoted external workbook sheet prefix (`[Book.xlsx]Sheet2!`) — copy verbatim.
+    const prev = i > 0 ? formula[i - 1]! : "";
+    if (prev === "]" && isUnquotedSheetIdentChar(ch)) {
+      let j = i;
+      while (j < formula.length && isUnquotedSheetIdentChar(formula[j]!)) {
+        j += 1;
+      }
+      if (formula[j] === "!") {
+        out += formula.slice(i, j + 1);
+        i = j + 1;
+        continue;
+      }
+      if (
+        formula[j] === ":" &&
+        j + 1 < formula.length &&
+        isUnquotedSheetIdentChar(formula[j + 1]!)
+      ) {
+        let k = j + 1;
+        while (k < formula.length && isUnquotedSheetIdentChar(formula[k]!)) {
+          k += 1;
+        }
+        if (formula[k] === "!") {
+          out += formula.slice(i, k + 1);
+          i = k + 1;
+          continue;
+        }
+      }
+      out += formula.slice(i, j);
+      i = j;
+      continue;
+    }
+
+    // 4. Unquoted sheet reference (`Sheet2!Ref` or `Sheet1:Sheet2!Ref`).
+    const atBoundary =
+      i === 0 ||
+      (!isUnquotedSheetIdentChar(prev) &&
+        prev !== "'" &&
+        prev !== "]" &&
+        prev !== "!" &&
+        prev !== "$");
+    if (atBoundary && isUnquotedSheetIdentChar(ch)) {
+      let j = i;
+      while (j < formula.length && isUnquotedSheetIdentChar(formula[j]!)) {
+        j += 1;
+      }
+      const ident1 = formula.slice(i, j);
+      const bang1 = skipInlineWs(formula, j);
+      if (formula[bang1] === "!") {
+        if (ident1.toLowerCase() === deletedLower) {
+          out += "#REF!";
+          i = consumeSheetTargetRef(formula, bang1 + 1);
+          continue;
+        }
+        out += formula.slice(i, bang1 + 1);
+        i = bang1 + 1;
+        continue;
+      }
+      const canBeUnquotedSheet =
+        !/^[0-9]/.test(ident1) && !a1RefLikePattern.test(ident1) && !r1c1LikePattern.test(ident1);
+      if (
+        canBeUnquotedSheet &&
+        formula[j] === ":" &&
+        j + 1 < formula.length &&
+        isUnquotedSheetIdentChar(formula[j + 1]!)
+      ) {
+        let k = j + 1;
+        while (k < formula.length && isUnquotedSheetIdentChar(formula[k]!)) {
+          k += 1;
+        }
+        const ident2 = formula.slice(j + 1, k);
+        const bang2 = skipInlineWs(formula, k);
+        if (formula[bang2] === "!") {
+          if (ident1.toLowerCase() === deletedLower || ident2.toLowerCase() === deletedLower) {
+            out += "#REF!";
+            i = consumeSheetTargetRef(formula, bang2 + 1);
+            continue;
+          }
+          out += formula.slice(i, bang2 + 1);
+          i = bang2 + 1;
+          continue;
+        }
+      }
+      out += ident1;
+      i = j;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+};
+
+const invalidateDeletedSheetInWorkbook = (
+  sheets: ReadonlyArray<RenameableSheet>,
+  namedRanges: Array<StudioSheetNamedRange>,
+  deletedName: string,
+): { readonly ok: true } | { readonly ok: false; readonly message: string } => {
+  const cellUpdates: Array<{
+    readonly sheet: RenameableSheet;
+    readonly addr: string;
+    readonly input: string;
+  }> = [];
+  for (const sheet of sheets) {
+    for (const [addr, cell] of Object.entries(sheet.cells)) {
+      if (!isFormulaInput(cell.input)) {
+        continue;
+      }
+      const rewritten = invalidateDeletedSheetReferencesInFormula(cell.input, deletedName);
+      if (rewritten !== cell.input) {
+        if (rewritten.length > studioMaxSheetFormulaLength) {
+          return {
+            ok: false,
+            message: `Deleting sheet "${deletedName}" caused formula in ${sheet.name}!${addr} to exceed ${studioMaxSheetFormulaLength} characters.`,
+          };
+        }
+        cellUpdates.push({ sheet, addr, input: rewritten });
+      }
+    }
+  }
+  for (const upd of cellUpdates) {
+    const prev = upd.sheet.cells[upd.addr]!;
+    upd.sheet.cells[upd.addr] = {
+      input: upd.input,
+      ...(prev.numberFormat !== undefined ? { numberFormat: prev.numberFormat } : {}),
+      ...(prev.style !== undefined ? { style: prev.style } : {}),
+    };
+  }
+  // Drop surviving named ranges whose formula referenced the deleted sheet
+  // (IronCalc rejects `#REF!` in `newDefinedName`, and leaving the old name
+  // would silently rebind if a new sheet with the same name is created later).
+  for (let i = namedRanges.length - 1; i >= 0; i -= 1) {
+    const nr = namedRanges[i]!;
+    if (invalidateDeletedSheetReferencesInFormula(nr.formula, deletedName) !== nr.formula) {
+      namedRanges.splice(i, 1);
+    }
+  }
+  return { ok: true };
 };
 
 interface RenameableSheet {
@@ -445,7 +739,7 @@ const normalizeSheetRenameInWorkbook = (
   }> = [];
   for (const sheet of sheets) {
     for (const [addr, cell] of Object.entries(sheet.cells)) {
-      if (!cell.input.startsWith("=")) {
+      if (!isFormulaInput(cell.input)) {
         continue;
       }
       const rewritten = rewriteSheetReferencesInFormula(cell.input, oldName, newName);
@@ -834,6 +1128,10 @@ export const applyStudioSheetPatchOps = (
           if (namedRanges[i]!.scopeSheetId === removed!.sheetId) {
             namedRanges.splice(i, 1);
           }
+        }
+        const invalidated = invalidateDeletedSheetInWorkbook(sheets, namedRanges, removed!.name);
+        if (!invalidated.ok) {
+          return fail("limit_exceeded", invalidated.message);
         }
         structuralChange = true;
         break;

@@ -178,6 +178,7 @@ export interface StudioDocumentExportRequest {
   readonly format: StudioDocumentExportFormat;
   readonly versionNumber?: number;
   readonly chartId?: string;
+  readonly sheetId?: string;
 }
 
 export type StudioDocumentOpRequest =
@@ -197,6 +198,7 @@ export interface StudioDocumentExportResult {
   readonly contentUtf8?: string;
   readonly contentBase64?: string;
   readonly byteLength: number;
+  readonly warnings?: ReadonlyArray<string>;
 }
 
 export interface StudioDocumentOpFailure {
@@ -484,7 +486,8 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
   {
     name: studioDocumentToolNames.export,
     operation: "export",
-    description: "Export a scoped Studio document or embedded chart in a supported format.",
+    description:
+      "Export a scoped Studio document or embedded chart in a supported format (json, svg, pdf, pptx, xlsx, csv).",
     inputSchema: {
       type: "object",
       required: ["fileId", "format"],
@@ -494,6 +497,12 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
         format: { type: "string", enum: [...studioDocumentExportFormats] },
         versionNumber: { type: "integer", minimum: 1 },
         chartId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
+        sheetId: {
+          type: "string",
+          minLength: 1,
+          maxLength: studioMaxDocumentIdLength,
+          description: "Optional worksheet ID when exporting a single sheet (for example CSV).",
+        },
       },
     },
   },

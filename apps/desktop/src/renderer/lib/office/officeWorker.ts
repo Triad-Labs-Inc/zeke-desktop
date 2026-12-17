@@ -1,13 +1,14 @@
-// The Office (`.pptx`) parser worker entry, built inline (`?worker&inline`)
+// The Office (`.pptx` and `.xlsx`) parser worker entry, built inline (`?worker&inline`)
 // and started from a `blob:` URL so it inherits the window's Content Security Policy
 // (`script-src 'self'; connect-src 'self'`).
 //
 // Import order is load-bearing: `pdfWorkerNetwork.ts` strips every network API
 // (`fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `importScripts`, etc.)
-// from `globalThis` BEFORE any ZIP/XML/PPTX parser module runs.
+// from `globalThis` BEFORE any ZIP/XML/Office parser module runs.
 import { networkLeft } from "../pdfWorkerNetwork.ts";
 import { OfficeParseError, type OfficeParseErrorCode } from "../../../office/ooxmlZip.ts";
 import { parsePptxDeck, type ParsedPptxDeck } from "../../../office/parsePptx.ts";
+import { parseXlsxWorkbook } from "../../../office/parseXlsx.ts";
 import {
   officeWorkerRefused,
   type OfficeWorkerRequest,
@@ -38,6 +39,17 @@ if (networkLeft.length > 0) {
 
     const handle = async () => {
       try {
+        if (request.kind === "xlsx") {
+          const workbook = await parseXlsxWorkbook(request.bytes);
+          const response: OfficeWorkerResponse = {
+            id: request.id,
+            ok: true,
+            kind: "xlsx",
+            workbook,
+          };
+          postMessage(response);
+          return;
+        }
         const deck = await parsePptxDeck(request.bytes);
         const response: OfficeWorkerResponse = {
           id: request.id,

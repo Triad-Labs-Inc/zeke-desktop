@@ -7,6 +7,7 @@ import {
   renderStudioChartSvg,
   resolveStudioSheetChartSpec,
   sanitizeDocumentFileStem,
+  serializeStudioSheetToCsv,
   type StudioChartSpec,
   type StudioDocumentEnvelope,
   type StudioDocumentOpFailureWire,
@@ -60,6 +61,9 @@ const mapValidationFailure = (
 };
 
 const mapEngineFailure = (error: StudioSheetsEngineError): StudioDocumentOpFailureWire => {
+  if (error.code === "limit_exceeded") {
+    return failDocOp("limit_exceeded", error.message);
+  }
   if (error.code === "corrupt_snapshot" || error.code === "evaluation_failed") {
     return failDocOp("invalid_payload", error.message);
   }
@@ -253,20 +257,27 @@ export const makeStudioSheetsHandler = (
           workbook = createDefaultStudioSheetsWorkbook(document.title);
         }
 
-        const evaluated = yield* engine.evaluateWorkbook({ workbook, verifySnapshot }).pipe(
-          Effect.map((res) => ({ ok: true as const, workbook: res.workbook })),
-          Effect.catch((err) => Effect.succeed(mapEngineFailure(err))),
-        );
-        if (!evaluated.ok) {
-          return evaluated;
+        // If the workbook was already evaluated by this IronCalc engine (e.g.
+        // during off-lock Phase 2 of `importSpreadsheetCopy`), reuse it directly
+        // without repeating WASM evaluation under `scopeSyncMutex`. The digest
+        // binds both inputs/outputs AND `ironCalcSnapshotBase64` (including `null`
+        // for large snapshot-omitted workbooks), so untrusted inputs cannot bypass it.
+        let evaluatedWorkbook: StudioSheetsWorkbook;
+        if (hasWorkbook && engine.isEvaluatedWorkbookTrusted(workbook)) {
+          evaluatedWorkbook = workbook;
+        } else {
+          const evaluated = yield* engine.evaluateWorkbook({ workbook, verifySnapshot }).pipe(
+            Effect.map((res) => ({ ok: true as const, workbook: res.workbook })),
+            Effect.catch((err) => Effect.succeed(mapEngineFailure(err))),
+          );
+          if (!evaluated.ok) {
+            return evaluated;
+          }
+          evaluatedWorkbook = evaluated.workbook;
         }
-        rememberTrustedSnapshot(evaluated.workbook);
+        rememberTrustedSnapshot(evaluatedWorkbook);
 
-        const syncedCharts = syncWorkbookChartsIntoEnvelope(
-          document,
-          evaluated.workbook,
-          new Set(),
-        );
+        const syncedCharts = syncWorkbookChartsIntoEnvelope(document, evaluatedWorkbook, new Set());
         if (!syncedCharts.ok) {
           return syncedCharts;
         }
@@ -278,7 +289,7 @@ export const makeStudioSheetsHandler = (
             charts: syncedCharts.charts,
             body: {
               ...document.body,
-              workbook: evaluated.workbook,
+              workbook: evaluatedWorkbook,
             },
           },
         };
@@ -488,6 +499,105 @@ export const makeStudioSheetsHandler = (
       }
 
       return { ok: true as const };
+    },
+
+    prepareExport: ({ document, file, version, format, sheetId }) => {
+      if (format !== "xlsx" && format !== "csv") {
+        return Effect.succeed(undefined);
+      }
+      const workbook = extractSheetsWorkbookFromEnvelope(document);
+      if (workbook === null) {
+        return Effect.succeed(() =>
+          Effect.succeed(
+            failDocOp("invalid_payload", "Sheets document does not contain a valid workbook."),
+          ),
+        );
+      }
+      const stem = sanitizeDocumentFileStem(document.title);
+      const totalChartCount = Math.max(workbook.charts.length, document.charts.length);
+
+      if (format === "csv") {
+        return Effect.succeed(() =>
+          Effect.gen(function* () {
+            // Re-evaluate externally edited or otherwise untrusted `.sheets.json`
+            // workbooks before CSV export so stale cached values are never exported.
+            let exportWorkbook = workbook;
+            if (!engine.isEvaluatedWorkbookTrusted(workbook)) {
+              const evaluated = yield* engine
+                .evaluateWorkbook({
+                  workbook,
+                  verifySnapshot: false,
+                  includeSnapshot: false,
+                })
+                .pipe(
+                  Effect.map((res) => ({ ok: true as const, workbook: res.workbook })),
+                  Effect.catch((err) => Effect.succeed(mapEngineFailure(err))),
+                );
+              if (!evaluated.ok) {
+                return evaluated;
+              }
+              exportWorkbook = evaluated.workbook;
+            }
+            const serialized = serializeStudioSheetToCsv(exportWorkbook, {
+              ...(sheetId !== undefined ? { sheetId } : {}),
+              extraChartCount: totalChartCount,
+            });
+            if (!serialized.ok) {
+              return failDocOp(serialized.code, serialized.message);
+            }
+            const sheetStem = sanitizeDocumentFileStem(serialized.sheet.name);
+            const fileName =
+              exportWorkbook.sheets.length > 1 ? `${stem}-${sheetStem}.csv` : `${stem}.csv`;
+            return {
+              ok: true as const,
+              data: {
+                fileId: file.fileId,
+                versionId: version.versionId,
+                versionNumber: version.versionNumber,
+                format: "csv" as const,
+                mimeType: "text/csv; charset=utf-8",
+                fileName,
+                encoding: "utf8" as const,
+                contentUtf8: serialized.csv,
+                byteLength: Buffer.byteLength(serialized.csv, "utf8"),
+                warnings: serialized.warnings,
+              },
+            };
+          }),
+        );
+      }
+
+      return Effect.succeed(() =>
+        engine.exportXlsx({ name: document.title, workbook }).pipe(
+          Effect.map((exported) => {
+            const warnings = exported.warnings.filter(
+              (w) => !w.includes("Studio-native") || totalChartCount <= workbook.charts.length,
+            );
+            if (totalChartCount > workbook.charts.length) {
+              warnings.push(
+                `${totalChartCount} Studio-native ${totalChartCount === 1 ? "chart" : "charts"} cannot be embedded as OOXML charts in .xlsx exports and ${totalChartCount === 1 ? "was" : "were"} not included.`,
+              );
+            }
+            const contentBase64 = Buffer.from(exported.xlsxBytes).toString("base64");
+            return {
+              ok: true as const,
+              data: {
+                fileId: file.fileId,
+                versionId: version.versionId,
+                versionNumber: version.versionNumber,
+                format: "xlsx" as const,
+                mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                fileName: `${stem}.xlsx`,
+                encoding: "base64" as const,
+                contentBase64,
+                byteLength: exported.xlsxBytes.byteLength,
+                ...(warnings.length > 0 ? { warnings } : {}),
+              },
+            };
+          }),
+          Effect.catch((err) => Effect.succeed(mapEngineFailure(err))),
+        ),
+      );
     },
 
     exportDocument: ({ document, file, version, format, chartId }) => {

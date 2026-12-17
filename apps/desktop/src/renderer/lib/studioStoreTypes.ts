@@ -72,6 +72,13 @@ export type StudioActiveView = "chats" | "files";
 export type StudioFilesUiFilter =
   "all" | "docs" | "slides" | "sheets" | "images" | "code" | "pdf" | "recent";
 
+export interface StudioPreviewDisclosure {
+  readonly fileId: string;
+  readonly versionNumber: number | null;
+  readonly title: string;
+  readonly warnings: ReadonlyArray<string>;
+}
+
 export interface StudioPreviewTarget {
   readonly fileId: string;
   /** `null` tracks live `current/`; positive integer previews that historical version snapshot. */
@@ -126,6 +133,7 @@ export interface StudioStoreState {
   readonly activeView: StudioActiveView;
   readonly previewTarget: StudioPreviewTarget | null;
   readonly previewState: StudioPreviewLoadState;
+  readonly previewDisclosure: StudioPreviewDisclosure | null;
   readonly fileSearchQuery: string;
   readonly fileSearchFilter: StudioFilesUiFilter;
   readonly fileSearchResults: ReadonlyArray<StudioLibrarySearchMatch> | null;
@@ -197,7 +205,13 @@ export interface StudioStoreActions {
     fileId: string,
     format: StudioDocumentExportFormat,
     versionNumber?: number,
+    sheetId?: string,
   ) => Promise<boolean>;
+  readonly importSpreadsheetCopy: (
+    fileId: string,
+    versionNumber?: number,
+  ) => Promise<StudioLibraryFile | null>;
+  readonly dismissPreviewDisclosure: () => void;
   readonly patchDocument: (
     request: StudioDocumentPatchRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
@@ -251,6 +265,7 @@ export const initialScopedFields = (): Omit<
   activeView: "chats",
   previewTarget: null,
   previewState: { status: "idle" },
+  previewDisclosure: null,
   fileSearchQuery: "",
   fileSearchFilter: "all",
   fileSearchResults: null,

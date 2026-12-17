@@ -464,6 +464,17 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         data: { saved: true, fileName: `export.${request.format}` },
       });
     },
+    importStudioSpreadsheetCopy: (request) => {
+      record("importStudioSpreadsheetCopy", request);
+      if (options.studioHandlers?.importStudioSpreadsheetCopy !== undefined) {
+        return options.studioHandlers.importStudioSpreadsheetCopy(request);
+      }
+      return Promise.resolve({
+        ok: false,
+        error: "not_found",
+        message: "Spreadsheet import not mocked.",
+      });
+    },
     onStudioChanged: (listener) => {
       changedListeners.add(listener);
       return () => {

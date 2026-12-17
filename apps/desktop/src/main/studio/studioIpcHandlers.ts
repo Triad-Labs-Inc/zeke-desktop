@@ -35,6 +35,7 @@ import {
   type StudioChannel,
   type StudioChatPage,
   type StudioDocumentIpcAnswer,
+  type StudioImportSpreadsheetCopyResult,
   StudioIpcChannel,
   type StudioLibraryFilePreviewPayload,
   type StudioOpenLibraryFileResult,
@@ -409,6 +410,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.saveStudioDocumentExport]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
+  readonly [StudioIpcChannel.importStudioSpreadsheetCopy]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
 } & Record<StudioChannel, (input: unknown) => Effect.Effect<unknown>>;
 
 export const makeStudioIpcHandlers = Effect.gen(function* () {
@@ -596,6 +600,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeExportDocumentIpc,
       "save document export request",
       (req) => studio.saveDocumentExport(req),
+    ),
+
+    [StudioIpcChannel.importStudioSpreadsheetCopy]: onValid(
+      decodeLibraryFileOptionalVersion,
+      "import spreadsheet copy request",
+      (req) => studio.importSpreadsheetCopy(req),
     ),
   };
   return handlers;

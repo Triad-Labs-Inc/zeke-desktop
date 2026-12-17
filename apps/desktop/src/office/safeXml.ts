@@ -31,6 +31,140 @@ interface MutableXmlNode {
 export const defaultMaxXmlDepth = 64;
 export const defaultMaxXmlNodes = 250_000;
 
+export interface SharedXmlNodeCounter {
+  count: number;
+  readonly maxNodes: number;
+}
+
+export const assertNoXmlEntitiesOrDoctype = (source: string): void => {
+  if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(source)) {
+    throw new OfficeParseError(
+      "xxe_rejected",
+      "XML document contains a forbidden DOCTYPE or ENTITY declaration.",
+    );
+  }
+};
+
+/**
+ * Allocation-free streaming validator that enforces XXE/DOCTYPE rejection,
+ * per-file and workbook-wide cumulative XML node budgets, and nesting depth
+ * caps on XML parts that do not need a materialized DOM tree (e.g.
+ * `xl/sharedStrings.xml` and `xl/styles.xml` during pre-import inspection).
+ */
+export const scanSafeXmlLimits = (
+  source: string,
+  options?: {
+    readonly maxDepth?: number;
+    readonly maxNodes?: number;
+    readonly sharedNodeCounter?: SharedXmlNodeCounter;
+  },
+): void => {
+  assertNoXmlEntitiesOrDoctype(source);
+  const maxDepth = options?.maxDepth ?? defaultMaxXmlDepth;
+  const maxNodes = options?.maxNodes ?? defaultMaxXmlNodes;
+  const sharedCounter = options?.sharedNodeCounter;
+
+  const len = source.length;
+  let pos = source.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let nodeCount = 0;
+  let depth = 0;
+
+  while (pos < len) {
+    const lt = source.indexOf("<", pos);
+    if (lt < 0) {
+      break;
+    }
+    if (source.startsWith("<!--", lt)) {
+      const end = source.indexOf("-->", lt + 4);
+      if (end < 0) {
+        throw new OfficeParseError("malformed_xml", "Unterminated XML comment.");
+      }
+      pos = end + 3;
+      continue;
+    }
+    if (source.startsWith("<![CDATA[", lt)) {
+      const end = source.indexOf("]]>", lt + 9);
+      if (end < 0) {
+        throw new OfficeParseError("malformed_xml", "Unterminated CDATA section.");
+      }
+      pos = end + 3;
+      continue;
+    }
+    if (source.startsWith("<?", lt)) {
+      const end = source.indexOf("?>", lt + 2);
+      if (end < 0) {
+        throw new OfficeParseError("malformed_xml", "Unterminated XML processing instruction.");
+      }
+      pos = end + 2;
+      continue;
+    }
+    if (source.startsWith("</", lt)) {
+      const gt = source.indexOf(">", lt + 2);
+      if (gt < 0) {
+        throw new OfficeParseError("malformed_xml", "Unterminated XML closing tag.");
+      }
+      depth = Math.max(0, depth - 1);
+      pos = gt + 1;
+      continue;
+    }
+
+    let i = lt + 1;
+    let inQuote = 0;
+    let selfClosing = false;
+    while (i < len) {
+      const c = source.charCodeAt(i);
+      if (inQuote !== 0) {
+        if (c === inQuote) {
+          inQuote = 0;
+        }
+        i += 1;
+        continue;
+      }
+      if (c === 34 || c === 39) {
+        inQuote = c;
+        i += 1;
+        continue;
+      }
+      if (c === 62) {
+        selfClosing = i > lt + 1 && source.charCodeAt(i - 1) === 47;
+        i += 1;
+        break;
+      }
+      i += 1;
+    }
+    if (inQuote !== 0) {
+      throw new OfficeParseError("malformed_xml", "Unterminated XML attribute value.");
+    }
+
+    nodeCount += 1;
+    if (nodeCount > maxNodes) {
+      throw new OfficeParseError(
+        "malformed_xml",
+        `XML document exceeds maximum node limit (${maxNodes}).`,
+      );
+    }
+    if (sharedCounter !== undefined) {
+      sharedCounter.count += 1;
+      if (sharedCounter.count > sharedCounter.maxNodes) {
+        throw new OfficeParseError(
+          "malformed_xml",
+          `Workbook XML exceeds maximum cumulative node limit (${sharedCounter.maxNodes}).`,
+        );
+      }
+    }
+    if (!selfClosing) {
+      depth += 1;
+      if (depth > maxDepth) {
+        throw new OfficeParseError(
+          "malformed_xml",
+          `XML nesting exceeds maximum depth (${maxDepth}).`,
+        );
+      }
+    }
+    pos = i;
+  }
+};
+
 export const xmlLocalName = (tag: string): string => {
   const colon = tag.indexOf(":");
   return colon >= 0 ? tag.slice(colon + 1) : tag;
@@ -81,18 +215,18 @@ const finalizeNode = (node: MutableXmlNode): XmlNode => ({
 
 export const parseSafeXml = (
   source: string,
-  options?: { readonly maxDepth?: number; readonly maxNodes?: number },
+  options?: {
+    readonly maxDepth?: number;
+    readonly maxNodes?: number;
+    readonly sharedNodeCounter?: SharedXmlNodeCounter;
+  },
 ): XmlNode => {
   const maxDepth = options?.maxDepth ?? defaultMaxXmlDepth;
   const maxNodes = options?.maxNodes ?? defaultMaxXmlNodes;
+  const sharedCounter = options?.sharedNodeCounter;
 
   // Reject any DOCTYPE / ENTITY declaration up front (defense against XXE & entity expansion).
-  if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(source)) {
-    throw new OfficeParseError(
-      "xxe_rejected",
-      "XML document contains a forbidden DOCTYPE or ENTITY declaration.",
-    );
-  }
+  assertNoXmlEntitiesOrDoctype(source);
 
   const len = source.length;
   let pos = source.charCodeAt(0) === 0xfeff ? 1 : 0;
@@ -232,6 +366,15 @@ export const parseSafeXml = (
         "malformed_xml",
         `XML document exceeds maximum node limit (${maxNodes}).`,
       );
+    }
+    if (sharedCounter !== undefined) {
+      sharedCounter.count += 1;
+      if (sharedCounter.count > sharedCounter.maxNodes) {
+        throw new OfficeParseError(
+          "malformed_xml",
+          `Workbook XML exceeds maximum cumulative node limit (${sharedCounter.maxNodes}).`,
+        );
+      }
     }
 
     const node: MutableXmlNode = {
