@@ -1,0 +1,997 @@
+import type { StudioChartSpec } from "@zeke/shared/studioCharts";
+import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
+import {
+  formatA1Ref,
+  studioMaxSheetCols,
+  studioMaxSheetRows,
+  type StudioSheetsWorkbook,
+} from "@zeke/shared/studioSheets";
+import {
+  type ClipboardEvent,
+  type KeyboardEvent,
+  type PointerEvent,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../../studioIpc.ts";
+import { copyToClipboard } from "../../lib/clipboard.ts";
+import {
+  buildCellPatchesUndoEntry,
+  clampColumnWidthPx,
+  clampCoord,
+  computeColumnWindow,
+  computeSelectionStats,
+  computeSheetGridDimensions,
+  computeVisibleDataRows,
+  getColumnWidthPx,
+  normalizeSelectionRange,
+  selectionToA1,
+  serializeRangeToTsv,
+  sheetRowHeaderWidthPx,
+  singleCellSelection,
+  type SheetColumnFilter,
+  type SheetSelectionRange,
+} from "../../lib/studioSheetsGridModel.ts";
+import { useStudioSheetsMutations } from "../../lib/useStudioSheetsMutations.ts";
+import {
+  StudioSheetsConflictBanner,
+  StudioSheetsErrorBanner,
+  StudioSheetsFilterBar,
+  StudioSheetsFormulaBar,
+} from "./studio-sheets-bars.tsx";
+import { StudioSheetsChartsPanel } from "./studio-sheets-charts-panel.tsx";
+import { computeScrollOffsetsForCell, StudioSheetsGridTable } from "./studio-sheets-grid-table.tsx";
+import { StudioSheetsTabs } from "./studio-sheets-tabs.tsx";
+import { StudioSheetsToolbar } from "./studio-sheets-toolbar.tsx";
+
+const overscanCols = 4;
+
+interface ActiveCellEdit {
+  readonly sheetId: string;
+  readonly row: number;
+  readonly col: number;
+  readonly draft: string;
+  readonly source: "cell" | "formula-bar";
+  readonly baseVersionId: string | null;
+  readonly baseVersionNumber: number | null;
+}
+
+export interface StudioSheetsViewerProps {
+  readonly fileId: string;
+  readonly versionId: string | null;
+  readonly versionNumber: number | null;
+  readonly workbook: StudioSheetsWorkbook;
+  readonly charts: ReadonlyArray<StudioChartSpec>;
+  readonly title?: string;
+  readonly readOnly?: boolean;
+  readonly onPatchDocument: (
+    request: StudioDocumentPatchRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  readonly onReloadLatest: () => Promise<void>;
+}
+
+export const StudioSheetsViewer = memo(function StudioSheetsViewer({
+  fileId,
+  versionId,
+  versionNumber,
+  workbook,
+  charts,
+  title,
+  readOnly = false,
+  onPatchDocument,
+  onReloadLatest,
+}: StudioSheetsViewerProps) {
+  const [activeSheetId, setActiveSheetId] = useState<string>(
+    () => workbook.sheets[0]?.sheetId ?? "",
+  );
+  const [selection, setSelection] = useState<SheetSelectionRange>(() => singleCellSelection(1, 1));
+  const [editing, setEditing] = useState<ActiveCellEdit | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [columnFilter, setColumnFilter] = useState<SheetColumnFilter>({ col: 1, query: "" });
+  const [chartsOpen, setChartsOpen] = useState<boolean>(() => workbook.charts.length > 0);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [scrollLeft, setScrollLeft] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(480);
+  const [viewportWidth, setViewportWidth] = useState(640);
+  const [colWidthOverrides, setColWidthOverrides] = useState<Readonly<Record<number, number>>>({});
+
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const cellEditorRef = useRef<HTMLInputElement | null>(null);
+  const formulaInputRef = useRef<HTMLInputElement | null>(null);
+  const editingRef = useRef<ActiveCellEdit | null>(null);
+  const isComposingRef = useRef(false);
+  const cancelOnBlurRef = useRef(false);
+  const draggingSelectionRef = useRef(false);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  const setEditingSync = useCallback(
+    (next: ActiveCellEdit | null | ((prev: ActiveCellEdit | null) => ActiveCellEdit | null)) => {
+      if (typeof next === "function") {
+        const computed = next(editingRef.current);
+        editingRef.current = computed;
+        setEditing(computed);
+      } else {
+        editingRef.current = next;
+        setEditing(next);
+      }
+    },
+    [],
+  );
+
+  const activeSheet = useMemo(
+    () => workbook.sheets.find((s) => s.sheetId === activeSheetId) ?? workbook.sheets[0],
+    [workbook.sheets, activeSheetId],
+  );
+
+  const resetScrollTop = useCallback(() => {
+    setScrollTop(0);
+    if (scrollerRef.current !== null) scrollerRef.current.scrollTop = 0;
+  }, []);
+
+  const switchToSheet = useCallback((nextId: string) => {
+    setActiveSheetId(nextId);
+    setSelection(singleCellSelection(1, 1));
+    setColumnFilter({ col: 1, query: "" });
+    setColWidthOverrides({});
+    setScrollTop(0);
+    setScrollLeft(0);
+    if (scrollerRef.current !== null) {
+      scrollerRef.current.scrollTop = 0;
+      scrollerRef.current.scrollLeft = 0;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeSheet !== undefined && activeSheet.sheetId !== activeSheetId) {
+      setActiveSheetId(activeSheet.sheetId);
+      setSelection(singleCellSelection(1, 1));
+      setEditingSync(null);
+      setColWidthOverrides({});
+    }
+  }, [activeSheet, activeSheetId, setEditingSync]);
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (el === null) return undefined;
+    const measure = () => {
+      if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
+      if (el.clientWidth > 0) setViewportWidth(el.clientWidth);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const endDrag = () => {
+      draggingSelectionRef.current = false;
+    };
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
+    window.addEventListener("blur", endDrag);
+    return () => {
+      window.removeEventListener("pointerup", endDrag);
+      window.removeEventListener("pointercancel", endDrag);
+      window.removeEventListener("blur", endDrag);
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
+  }, []);
+
+  const isCellEditing = editing !== null && editing.source === "cell";
+  const editingRow = editing?.row ?? null;
+  const editingCol = editing?.col ?? null;
+  useEffect(() => {
+    if (isCellEditing && cellEditorRef.current !== null) {
+      cellEditorRef.current.focus();
+      const len = cellEditorRef.current.value.length;
+      cellEditorRef.current.setSelectionRange?.(len, len);
+    }
+  }, [isCellEditing, editingRow, editingCol]);
+
+  const dimensions = useMemo(() => {
+    if (activeSheet === undefined) {
+      return { maxPopulatedRow: 1, maxPopulatedCol: 1, rowCount: 50, colCount: 20 };
+    }
+    const norm = normalizeSelectionRange(selection);
+    return computeSheetGridDimensions(activeSheet, norm.endRow + 10, norm.endCol + 4);
+  }, [activeSheet, selection]);
+
+  const frozenRows = Math.min(dimensions.rowCount, activeSheet?.frozenRows ?? 0);
+  const frozenCols = Math.min(dimensions.colCount, activeSheet?.frozenCols ?? 0);
+  const activeFilter: SheetColumnFilter | null =
+    columnFilter.query.trim().length > 0 ? columnFilter : null;
+
+  const visibleDataRows = useMemo(() => {
+    if (activeSheet === undefined) {
+      return {
+        filtered: false,
+        frozenRows: 0,
+        totalDataRows: 0,
+        visibleCount: 0,
+        matchedRows: null,
+      };
+    }
+    return computeVisibleDataRows(
+      activeSheet,
+      dimensions.rowCount,
+      frozenRows,
+      dimensions.maxPopulatedRow,
+      activeFilter,
+    );
+  }, [activeSheet, dimensions.rowCount, dimensions.maxPopulatedRow, frozenRows, activeFilter]);
+
+  const { visibleRowOrder, visibleRowSet } = useMemo(() => {
+    if (!visibleDataRows.filtered) {
+      return {
+        visibleRowOrder: undefined as ReadonlyArray<number> | undefined,
+        visibleRowSet: undefined as ReadonlySet<number> | undefined,
+      };
+    }
+    const order: Array<number> = [];
+    for (let r = 1; r <= frozenRows; r += 1) {
+      order.push(r);
+    }
+    if (visibleDataRows.matchedRows !== null) {
+      for (const r of visibleDataRows.matchedRows) {
+        order.push(r);
+      }
+    }
+    return { visibleRowOrder: order, visibleRowSet: new Set(order) };
+  }, [frozenRows, visibleDataRows]);
+
+  const mutations = useStudioSheetsMutations({
+    fileId,
+    versionId,
+    versionNumber,
+    workbook,
+    activeSheetId: activeSheet?.sheetId,
+    selection,
+    visibleRowSet,
+    visibleRowOrder,
+    readOnly,
+    onPatchDocument,
+    onReloadLatest,
+    onSelectRange: setSelection,
+    onSwitchSheet: switchToSheet,
+  });
+
+  const colWindow = useMemo(() => {
+    if (activeSheet === undefined) {
+      return {
+        frozenOffsets: {},
+        startScrollCol: 1,
+        endScrollCol: 0,
+        leftSpacerWidth: 0,
+        rightSpacerWidth: 0,
+        totalWidth: sheetRowHeaderWidthPx,
+      };
+    }
+    return computeColumnWindow({
+      sheet: activeSheet,
+      colCount: dimensions.colCount,
+      frozenCols,
+      widthOverrides: colWidthOverrides,
+      scrollLeft,
+      viewportWidth,
+      overscanCols,
+    });
+  }, [activeSheet, dimensions.colCount, frozenCols, colWidthOverrides, scrollLeft, viewportWidth]);
+
+  const normSelection = useMemo(() => normalizeSelectionRange(selection), [selection]);
+  const activeCoord = selection.anchor;
+  const activeCellRef = formatA1Ref(activeCoord.row, activeCoord.col);
+  const selectionLabel = selectionToA1(selection);
+  const activeCell = activeSheet?.cells[activeCellRef];
+
+  const selectionStats = useMemo(
+    () =>
+      activeSheet !== undefined
+        ? computeSelectionStats(activeSheet, selection, visibleRowSet)
+        : { count: 0, numericCount: 0, sum: 0, average: null },
+    [activeSheet, selection, visibleRowSet],
+  );
+
+  const scrollCellIntoView = useCallback(
+    (targetRow: number, targetCol: number) => {
+      const el = scrollerRef.current;
+      if (el === null || activeSheet === undefined) return;
+      const { nextScrollTop, nextScrollLeft } = computeScrollOffsetsForCell({
+        sheet: activeSheet,
+        targetRow,
+        targetCol,
+        frozenRows,
+        frozenCols,
+        visibleDataRows,
+        colWidthOverrides,
+        scrollTop: el.scrollTop,
+        scrollLeft: el.scrollLeft,
+        viewportHeight,
+        viewportWidth,
+      });
+      if (nextScrollTop !== null) {
+        el.scrollTop = nextScrollTop;
+        setScrollTop(nextScrollTop);
+      }
+      if (nextScrollLeft !== null) {
+        el.scrollLeft = nextScrollLeft;
+        setScrollLeft(nextScrollLeft);
+      }
+    },
+    [
+      activeSheet,
+      colWidthOverrides,
+      frozenCols,
+      frozenRows,
+      viewportHeight,
+      viewportWidth,
+      visibleDataRows,
+    ],
+  );
+
+  // When a column filter hides the currently selected row, move selection onto
+  // the first visible row so keyboard/typing edits never target an unmounted cell.
+  useEffect(() => {
+    if (visibleRowSet === undefined || visibleRowSet.has(selection.anchor.row)) return;
+    const fallbackRow = visibleDataRows.matchedRows?.[0] ?? visibleRowOrder?.[0];
+    if (fallbackRow !== undefined) {
+      setSelection((prev) => singleCellSelection(fallbackRow, prev.anchor.col));
+    }
+  }, [selection.anchor.row, visibleDataRows.matchedRows, visibleRowOrder, visibleRowSet]);
+
+  const stepVerticalRow = useCallback(
+    (currentRow: number, delta: number): number => {
+      if (visibleRowOrder === undefined) {
+        return clampCoord(currentRow + delta, 1, dimensions.rowCount, dimensions.colCount).row;
+      }
+      if (visibleRowOrder.length === 0) return currentRow;
+      const idx = visibleRowOrder.indexOf(currentRow);
+      if (idx < 0)
+        return delta > 0 ? visibleRowOrder[0]! : visibleRowOrder[visibleRowOrder.length - 1]!;
+      return visibleRowOrder[Math.max(0, Math.min(visibleRowOrder.length - 1, idx + delta))]!;
+    },
+    [dimensions.colCount, dimensions.rowCount, visibleRowOrder],
+  );
+
+  const commitActiveEdit = useCallback(
+    (
+      editToCommit: ActiveCellEdit | null,
+      moveAfter?: { readonly dRow: number; readonly dCol: number },
+      focusGrid = true,
+    ) => {
+      const active = editingRef.current ?? editToCommit;
+      if (active === null || editingRef.current === null) return;
+      // Clear ref synchronously before focusing the scroller so any synchronous
+      // `blur` event on the cell editor or formula bar cannot double-commit.
+      cancelOnBlurRef.current = true;
+      isComposingRef.current = false;
+      setEditingSync(null);
+      if (activeSheet !== undefined && !readOnly) {
+        const ref = formatA1Ref(active.row, active.col);
+        const sheetId = active.sheetId;
+        const nextDraft = active.draft;
+        void mutations.enqueueSheetOps({
+          build: (wb) => {
+            const targetSheet = wb.sheets.find((s) => s.sheetId === sheetId);
+            if (targetSheet === undefined) return null;
+            const prevInput = targetSheet.cells[ref]?.input ?? "";
+            if (nextDraft === prevInput) return null;
+            // Preserve existing numberFormat/style when clearing to ""; unstyled empty
+            // cells are cleaned up automatically by `applyStudioSheetPatchOps`.
+            const undoEntry = buildCellPatchesUndoEntry(targetSheet, `Edit ${ref}`, {
+              [ref]: { input: nextDraft },
+            });
+            return { ops: undoEntry.redoOps, undoEntry };
+          },
+          explicitBaseVersion: {
+            versionId: active.baseVersionId,
+            versionNumber: active.baseVersionNumber,
+          },
+        });
+      }
+      if (moveAfter !== undefined) {
+        setSelection((prev) => {
+          const nextRow =
+            moveAfter.dRow !== 0
+              ? stepVerticalRow(prev.anchor.row, moveAfter.dRow)
+              : prev.anchor.row;
+          const nextCol = clampCoord(
+            nextRow,
+            prev.anchor.col + moveAfter.dCol,
+            studioMaxSheetRows,
+            studioMaxSheetCols,
+          ).col;
+          scrollCellIntoView(nextRow, nextCol);
+          return singleCellSelection(nextRow, nextCol);
+        });
+      }
+      if (focusGrid) {
+        scrollerRef.current?.focus();
+      }
+      queueMicrotask(() => {
+        cancelOnBlurRef.current = false;
+      });
+    },
+    [activeSheet, mutations, readOnly, scrollCellIntoView, setEditingSync, stepVerticalRow],
+  );
+
+  const cancelActiveEdit = useCallback(() => {
+    cancelOnBlurRef.current = true;
+    isComposingRef.current = false;
+    setEditingSync(null);
+    scrollerRef.current?.focus();
+    queueMicrotask(() => {
+      cancelOnBlurRef.current = false;
+    });
+  }, [setEditingSync]);
+
+  const beginEdit = useCallback(
+    (row: number, col: number, source: "cell" | "formula-bar", initialDraft?: string) => {
+      if (readOnly || activeSheet === undefined) return;
+      if (source === "cell" && visibleRowSet !== undefined && !visibleRowSet.has(row)) return;
+      scrollCellIntoView(row, col);
+      const ref = formatA1Ref(row, col);
+      const existingInput = activeSheet.cells[ref]?.input ?? "";
+      const snap = mutations.getVersionSnapshot();
+      setEditingSync({
+        sheetId: activeSheet.sheetId,
+        row,
+        col,
+        draft: initialDraft ?? existingInput,
+        source,
+        baseVersionId: snap.versionId,
+        baseVersionNumber: snap.versionNumber,
+      });
+    },
+    [activeSheet, mutations, readOnly, scrollCellIntoView, setEditingSync, visibleRowSet],
+  );
+
+  const handleGridCopy = useCallback(
+    (event: ClipboardEvent<HTMLDivElement>) => {
+      if (editingRef.current !== null || activeSheet === undefined) return;
+      const tsv = serializeRangeToTsv(activeSheet, selection, "input", visibleRowSet);
+      event.preventDefault();
+      event.clipboardData?.setData("text/plain", tsv);
+      void copyToClipboard(tsv, "Could not copy selected spreadsheet cells.");
+    },
+    [activeSheet, selection, visibleRowSet],
+  );
+
+  const handleGridCut = useCallback(
+    (event: ClipboardEvent<HTMLDivElement>) => {
+      if (editingRef.current !== null || activeSheet === undefined) return;
+      const tsv = serializeRangeToTsv(activeSheet, selection, "input", visibleRowSet);
+      event.preventDefault();
+      event.clipboardData?.setData("text/plain", tsv);
+      void copyToClipboard(tsv, "Could not cut selected spreadsheet cells.");
+      if (!readOnly) mutations.handleClearSelection();
+    },
+    [activeSheet, mutations, readOnly, selection, visibleRowSet],
+  );
+
+  const handleGridPaste = useCallback(
+    (event: ClipboardEvent<HTMLDivElement>) => {
+      if (editingRef.current !== null || readOnly) return;
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      if (text.length === 0) return;
+      event.preventDefault();
+      mutations.pasteTsvText(text);
+    },
+    [mutations, readOnly],
+  );
+
+  const moveSelection = useCallback(
+    (dRow: number, dCol: number, extend: boolean) => {
+      setSelection((prev) => {
+        const base = extend ? prev.focus : prev.anchor;
+        const nextRow = dRow !== 0 ? stepVerticalRow(base.row, dRow) : base.row;
+        const nextCol = clampCoord(
+          base.row,
+          base.col + dCol,
+          dimensions.rowCount,
+          dimensions.colCount,
+        ).col;
+        scrollCellIntoView(nextRow, nextCol);
+        return extend
+          ? { anchor: prev.anchor, focus: { row: nextRow, col: nextCol } }
+          : singleCellSelection(nextRow, nextCol);
+      });
+    },
+    [dimensions.colCount, dimensions.rowCount, scrollCellIntoView, stepVerticalRow],
+  );
+
+  const handleGridKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (editingRef.current !== null || activeSheet === undefined) return;
+      const mod = event.metaKey || event.ctrlKey;
+      const lowerKey = event.key.toLowerCase();
+
+      if (mod && !event.altKey) {
+        if (lowerKey === "z" && !event.shiftKey) {
+          event.preventDefault();
+          mutations.handleUndo();
+          return;
+        }
+        if ((lowerKey === "z" && event.shiftKey) || lowerKey === "y") {
+          event.preventDefault();
+          mutations.handleRedo();
+          return;
+        }
+        if (lowerKey === "c" && !event.shiftKey) {
+          // Prevent default so native `copy` does not double-fire alongside this shortcut.
+          event.preventDefault();
+          void copyToClipboard(
+            serializeRangeToTsv(activeSheet, selection, "input", visibleRowSet),
+            "Could not copy selected spreadsheet cells.",
+          );
+          return;
+        }
+        if (lowerKey === "x" && !event.shiftKey) {
+          // Prevent default so native `cut` does not double-clear cells and duplicate undo entries.
+          event.preventDefault();
+          void copyToClipboard(
+            serializeRangeToTsv(activeSheet, selection, "input", visibleRowSet),
+            "Could not cut selected spreadsheet cells.",
+          );
+          if (!readOnly) mutations.handleClearSelection();
+          return;
+        }
+        if (lowerKey === "v") {
+          // Let native `paste` (`handleGridPaste`) handle clipboardData directly without
+          // triggering clipboard-read permissions or double-pasting via Electron editMenu.
+          return;
+        }
+        if (event.key === "Home") {
+          event.preventDefault();
+          const topRow = visibleRowOrder?.[0] ?? 1;
+          scrollCellIntoView(topRow, 1);
+          setSelection(singleCellSelection(topRow, 1));
+        }
+        return;
+      }
+
+      if (event.altKey) return;
+
+      switch (event.key) {
+        case "ArrowUp":
+          event.preventDefault();
+          return moveSelection(-1, 0, event.shiftKey);
+        case "ArrowDown":
+          event.preventDefault();
+          return moveSelection(1, 0, event.shiftKey);
+        case "ArrowLeft":
+          event.preventDefault();
+          return moveSelection(0, -1, event.shiftKey);
+        case "ArrowRight":
+          event.preventDefault();
+          return moveSelection(0, 1, event.shiftKey);
+        case "Tab":
+          event.preventDefault();
+          return moveSelection(0, event.shiftKey ? -1 : 1, false);
+        case "Home":
+          event.preventDefault();
+          setSelection((prev) => {
+            scrollCellIntoView(event.shiftKey ? prev.focus.row : prev.anchor.row, 1);
+            return event.shiftKey
+              ? { anchor: prev.anchor, focus: { row: prev.focus.row, col: 1 } }
+              : singleCellSelection(prev.anchor.row, 1);
+          });
+          return;
+        case "End":
+          event.preventDefault();
+          setSelection((prev) => {
+            const endCol = Math.max(1, dimensions.maxPopulatedCol);
+            scrollCellIntoView(event.shiftKey ? prev.focus.row : prev.anchor.row, endCol);
+            return event.shiftKey
+              ? { anchor: prev.anchor, focus: { row: prev.focus.row, col: endCol } }
+              : singleCellSelection(prev.anchor.row, endCol);
+          });
+          return;
+        case "PageUp":
+          event.preventDefault();
+          return moveSelection(-15, 0, event.shiftKey);
+        case "PageDown":
+          event.preventDefault();
+          return moveSelection(15, 0, event.shiftKey);
+        case "F2":
+          event.preventDefault();
+          return beginEdit(activeCoord.row, activeCoord.col, "cell");
+        case "Enter":
+          event.preventDefault();
+          return readOnly
+            ? moveSelection(event.shiftKey ? -1 : 1, 0, false)
+            : beginEdit(activeCoord.row, activeCoord.col, "cell");
+        case "Delete":
+        case "Backspace":
+          if (!readOnly) {
+            event.preventDefault();
+            mutations.handleClearSelection();
+          }
+          return;
+        default:
+          break;
+      }
+
+      if (!readOnly && (event.key === "Process" || event.keyCode === 229)) {
+        beginEdit(activeCoord.row, activeCoord.col, "cell", "");
+        return;
+      }
+
+      if (
+        !readOnly &&
+        !event.nativeEvent.isComposing &&
+        event.key.length === 1 &&
+        event.key >= " "
+      ) {
+        event.preventDefault();
+        beginEdit(activeCoord.row, activeCoord.col, "cell", event.key);
+      }
+    },
+    [
+      activeCoord.col,
+      activeCoord.row,
+      activeSheet,
+      beginEdit,
+      dimensions.maxPopulatedCol,
+      moveSelection,
+      mutations,
+      readOnly,
+      scrollCellIntoView,
+      selection,
+      visibleRowOrder,
+      visibleRowSet,
+    ],
+  );
+
+  const handleCellEditorKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLInputElement>) => {
+      const current = editingRef.current;
+      if (current === null) return;
+      if (isComposingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) {
+        if (event.key === "Escape") event.stopPropagation();
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        commitActiveEdit(current, { dRow: event.shiftKey ? -1 : 1, dCol: 0 });
+      } else if (event.key === "Tab") {
+        event.preventDefault();
+        event.stopPropagation();
+        commitActiveEdit(current, { dRow: 0, dCol: event.shiftKey ? -1 : 1 });
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelActiveEdit();
+      }
+    },
+    [cancelActiveEdit, commitActiveEdit],
+  );
+
+  const handleFormulaKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLInputElement>) => {
+      if (isComposingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) {
+        if (event.key === "Escape") event.stopPropagation();
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (editingRef.current !== null) commitActiveEdit(editingRef.current);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelActiveEdit();
+      }
+    },
+    [cancelActiveEdit, commitActiveEdit],
+  );
+
+  const startColumnResize = useCallback(
+    (event: PointerEvent<HTMLDivElement>, col: number) => {
+      if (readOnly || activeSheet === undefined) return;
+      event.preventDefault();
+      event.stopPropagation();
+      resizeCleanupRef.current?.();
+      const startX = event.clientX;
+      const startWidth = colWidthOverrides[col] ?? getColumnWidthPx(activeSheet, col);
+      let latestWidth = startWidth;
+      let active = true;
+      const clearOverride = () =>
+        setColWidthOverrides((prev) => {
+          if (prev[col] !== latestWidth) return prev;
+          const next = { ...prev };
+          delete next[col];
+          return next;
+        });
+      const onMove = (moveEvent: globalThis.PointerEvent) => {
+        if (!active) return;
+        latestWidth = clampColumnWidthPx(startWidth + (moveEvent.clientX - startX));
+        setColWidthOverrides((prev) => ({ ...prev, [col]: latestWidth }));
+      };
+      const detach = () => {
+        active = false;
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        if (resizeCleanupRef.current === detach) resizeCleanupRef.current = null;
+      };
+      const onCancel = () => {
+        detach();
+        clearOverride();
+      };
+      const onUp = () => {
+        detach();
+        if (latestWidth !== startWidth) {
+          void mutations.handleCommitColumnWidth(col, latestWidth).finally(clearOverride);
+        } else clearOverride();
+      };
+      resizeCleanupRef.current = detach;
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+    },
+    [activeSheet, colWidthOverrides, mutations, readOnly],
+  );
+
+  if (activeSheet === undefined) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-6 text-[13px] text-muted-foreground">
+        This workbook contains no worksheets.
+      </div>
+    );
+  }
+
+  const formulaBarValue = editing !== null ? editing.draft : (activeCell?.input ?? "");
+  const isMultiCellSelection =
+    normSelection.startRow !== normSelection.endRow ||
+    normSelection.startCol !== normSelection.endCol;
+
+  return (
+    <div
+      data-testid="studio-sheets-viewer"
+      aria-label={`${title ?? activeSheet.name} spreadsheet`}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+    >
+      {mutations.conflict !== null ? (
+        <StudioSheetsConflictBanner
+          message={mutations.conflict.message}
+          latestVersion={mutations.conflict.latestVersion}
+          canReapply={mutations.conflict.canReapply}
+          onReloadLatest={() => {
+            setEditingSync(null);
+            mutations.handleReloadLatest();
+          }}
+          onReapplyEdit={mutations.handleReapplyConflict}
+          onDismiss={mutations.dismissConflict}
+        />
+      ) : null}
+
+      {mutations.errorMessage !== null ? (
+        <StudioSheetsErrorBanner
+          message={mutations.errorMessage}
+          onDismiss={mutations.dismissError}
+        />
+      ) : null}
+
+      <StudioSheetsToolbar
+        readOnly={readOnly}
+        saving={mutations.saving}
+        activeCell={activeCell}
+        frozenRows={frozenRows}
+        frozenCols={frozenCols}
+        activeRow={activeCoord.row}
+        activeCol={activeCoord.col}
+        canUndo={mutations.canUndo}
+        canRedo={mutations.canRedo}
+        filterOpen={filterOpen}
+        filterActive={activeFilter !== null}
+        chartsOpen={chartsOpen}
+        chartCount={workbook.charts.length}
+        formulaErrorCount={workbook.evaluationSummary?.formulaErrorCount ?? 0}
+        onUndo={mutations.handleUndo}
+        onRedo={mutations.handleRedo}
+        onApplyNumberFormat={mutations.handleApplyNumberFormat}
+        onToggleBold={mutations.handleToggleBold}
+        onToggleItalic={mutations.handleToggleItalic}
+        onSetAlign={mutations.handleSetAlign}
+        onSetFreeze={mutations.handleSetFreeze}
+        onToggleFilter={() => setFilterOpen((prev) => !prev)}
+        onToggleCharts={() => setChartsOpen((prev) => !prev)}
+      />
+
+      <StudioSheetsFormulaBar
+        inputRef={formulaInputRef}
+        selectionLabel={selectionLabel}
+        value={formulaBarValue}
+        readOnly={readOnly}
+        isMultiCellSelection={isMultiCellSelection}
+        selectionStats={selectionStats}
+        onFocus={() => {
+          if (!readOnly && editingRef.current === null) {
+            beginEdit(activeCoord.row, activeCoord.col, "formula-bar");
+          }
+        }}
+        onChange={(nextVal) => {
+          if (readOnly) return;
+          const snap = mutations.getVersionSnapshot();
+          setEditingSync((prev) =>
+            prev !== null
+              ? { ...prev, draft: nextVal, source: "formula-bar" }
+              : {
+                  sheetId: activeSheet.sheetId,
+                  row: activeCoord.row,
+                  col: activeCoord.col,
+                  draft: nextVal,
+                  source: "formula-bar",
+                  baseVersionId: snap.versionId,
+                  baseVersionNumber: snap.versionNumber,
+                },
+          );
+        }}
+        onCompositionStart={() => {
+          isComposingRef.current = true;
+        }}
+        onCompositionEnd={(val) => {
+          isComposingRef.current = false;
+          setEditingSync((prev) => (prev !== null ? { ...prev, draft: val } : null));
+        }}
+        onKeyDown={handleFormulaKeyDown}
+        onBlur={() => {
+          const current = editingRef.current;
+          if (!cancelOnBlurRef.current && current !== null && current.source === "formula-bar") {
+            commitActiveEdit(current, undefined, false);
+          }
+        }}
+      />
+
+      {filterOpen || activeFilter !== null ? (
+        <StudioSheetsFilterBar
+          columnFilter={columnFilter}
+          filterColCount={Math.max(dimensions.maxPopulatedCol, 10)}
+          filterActive={activeFilter !== null}
+          visibleDataRows={visibleDataRows}
+          onChangeColumn={(col) => {
+            setColumnFilter((prev) => ({ ...prev, col }));
+            resetScrollTop();
+          }}
+          onChangeQuery={(query) => {
+            setColumnFilter((prev) => ({ ...prev, query }));
+            resetScrollTop();
+          }}
+          onClearAndClose={() => {
+            setColumnFilter((prev) => ({ ...prev, query: "" }));
+            setFilterOpen(false);
+            resetScrollTop();
+          }}
+          onClear={() => {
+            setColumnFilter((prev) => ({ ...prev, query: "" }));
+            resetScrollTop();
+          }}
+        />
+      ) : null}
+
+      {chartsOpen ? (
+        <StudioSheetsChartsPanel
+          workbook={workbook}
+          activeSheet={activeSheet}
+          selection={selection}
+          envelopeCharts={charts}
+          readOnly={readOnly}
+          onUpsertChart={mutations.handleUpsertChart}
+          onRemoveChart={mutations.handleRemoveChart}
+          onClose={() => setChartsOpen(false)}
+        />
+      ) : null}
+
+      <StudioSheetsGridTable
+        scrollerRef={scrollerRef}
+        cellEditorRef={cellEditorRef}
+        activeSheet={activeSheet}
+        readOnly={readOnly}
+        dimensions={dimensions}
+        frozenRows={frozenRows}
+        frozenCols={frozenCols}
+        visibleDataRows={visibleDataRows}
+        colWindow={colWindow}
+        colWidthOverrides={colWidthOverrides}
+        scrollTop={scrollTop}
+        viewportHeight={viewportHeight}
+        activeCoord={activeCoord}
+        normSelection={normSelection}
+        editing={editing}
+        onScroll={(top, left) => {
+          setScrollTop(top);
+          setScrollLeft(left);
+        }}
+        onGridKeyDown={handleGridKeyDown}
+        onGridCopy={handleGridCopy}
+        onGridCut={handleGridCut}
+        onGridPaste={handleGridPaste}
+        onSelectAll={() => {
+          const startRow = visibleRowOrder?.[0] ?? 1;
+          const endRow = visibleRowOrder?.at(-1) ?? Math.max(1, dimensions.maxPopulatedRow);
+          setSelection({
+            anchor: { row: startRow, col: 1 },
+            focus: { row: endRow, col: Math.max(1, dimensions.maxPopulatedCol) },
+          });
+          scrollerRef.current?.focus();
+        }}
+        onSelectColumn={(col, shiftKey) => {
+          const startRow = visibleRowOrder?.[0] ?? 1;
+          const endRow = visibleRowOrder?.at(-1) ?? Math.max(1, dimensions.maxPopulatedRow);
+          setSelection((prev) => ({
+            anchor: { row: startRow, col: shiftKey ? prev.anchor.col : col },
+            focus: { row: endRow, col },
+          }));
+          scrollerRef.current?.focus();
+        }}
+        onSelectRow={(sheetRow, shiftKey) => {
+          const endCol = Math.max(1, dimensions.maxPopulatedCol);
+          setSelection((prev) => ({
+            anchor: { row: shiftKey ? prev.anchor.row : sheetRow, col: 1 },
+            focus: { row: sheetRow, col: endCol },
+          }));
+          scrollerRef.current?.focus();
+        }}
+        onStartColumnResize={startColumnResize}
+        onCellPointerDown={(event, sheetRow, col, isEditingThis) => {
+          if (event.button !== 0) return;
+          if (editingRef.current !== null && !isEditingThis) commitActiveEdit(editingRef.current);
+          if (event.shiftKey) {
+            setSelection((prev) => ({ anchor: prev.anchor, focus: { row: sheetRow, col } }));
+          } else {
+            draggingSelectionRef.current = true;
+            setSelection(singleCellSelection(sheetRow, col));
+          }
+          if (!isEditingThis) scrollerRef.current?.focus();
+        }}
+        onCellPointerEnter={(sheetRow, col) => {
+          if (draggingSelectionRef.current) {
+            setSelection((prev) => ({ anchor: prev.anchor, focus: { row: sheetRow, col } }));
+          }
+        }}
+        onCellDoubleClick={(sheetRow, col) => {
+          setSelection(singleCellSelection(sheetRow, col));
+          beginEdit(sheetRow, col, "cell");
+        }}
+        onCellEditorChange={(nextDraft) =>
+          setEditingSync((prev) => (prev !== null ? { ...prev, draft: nextDraft } : null))
+        }
+        onCellEditorCompositionStart={() => {
+          isComposingRef.current = true;
+        }}
+        onCellEditorCompositionEnd={(nextDraft) => {
+          isComposingRef.current = false;
+          setEditingSync((prev) => (prev !== null ? { ...prev, draft: nextDraft } : null));
+        }}
+        onCellEditorKeyDown={handleCellEditorKeyDown}
+        onCellEditorBlur={() => {
+          const current = editingRef.current;
+          if (!cancelOnBlurRef.current && current !== null && current.source === "cell") {
+            commitActiveEdit(current, undefined, false);
+          }
+        }}
+      />
+
+      <StudioSheetsTabs
+        sheets={workbook.sheets}
+        activeSheetId={activeSheet.sheetId}
+        readOnly={readOnly}
+        onSelectSheet={(nextId) => {
+          if (editingRef.current !== null) commitActiveEdit(editingRef.current);
+          switchToSheet(nextId);
+        }}
+        onAddSheet={mutations.handleAddSheet}
+        onRenameSheet={mutations.handleRenameSheet}
+        onDeleteSheet={mutations.handleDeleteSheet}
+      />
+    </div>
+  );
+});

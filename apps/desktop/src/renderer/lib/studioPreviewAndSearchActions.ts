@@ -1,6 +1,9 @@
 import type { StudioLibraryFile, StudioLibraryFileFilter } from "@zeke/shared";
+import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
+import { extractSheetsWorkbookFromEnvelope } from "@zeke/shared/studioSheets";
 import type { StoreApi } from "zustand/vanilla";
+import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
 import type {
   StudioApiProvider,
   StudioFilesUiFilter,
@@ -96,6 +99,7 @@ export const createStudioPreviewAndSearchActions = (
     | "revealLibraryFile"
     | "saveLibraryFileCopy"
     | "saveDocumentExport"
+    | "patchDocument"
     | "openSourceChat"
     | "setFileSearchQuery"
     | "setFileSearchFilter"
@@ -117,6 +121,7 @@ export const createStudioPreviewAndSearchActions = (
     fileId: string,
     versionNumber: number | null,
     retriedForVersionId: string | null,
+    silent = false,
   ): Promise<void> => {
     const api = getApi();
     const state = get();
@@ -135,10 +140,12 @@ export const createStudioPreviewAndSearchActions = (
     } else {
       loadingLivePreviewTarget = null;
     }
-    set({
-      previewTarget: { fileId, versionNumber: targetVersion },
-      previewState: { status: "loading", fileId, versionNumber: targetVersion },
-    });
+    if (!silent) {
+      set({
+        previewTarget: { fileId, versionNumber: targetVersion },
+        previewState: { status: "loading", fileId, versionNumber: targetVersion },
+      });
+    }
 
     if (!(fileId in state.fileVersionsById)) {
       void listFileVersions(fileId);
@@ -161,15 +168,17 @@ export const createStudioPreviewAndSearchActions = (
       }
       if (!answer.ok) {
         loadingLivePreviewTarget = null;
-        set({
-          previewState: {
-            status: "error",
-            fileId,
-            versionNumber: targetVersion,
-            code: answer.error,
-            message: answer.message,
-          },
-        });
+        if (!silent) {
+          set({
+            previewState: {
+              status: "error",
+              fileId,
+              versionNumber: targetVersion,
+              code: answer.error,
+              message: answer.message,
+            },
+          });
+        }
         return;
       }
       if (targetVersion === null) {
@@ -192,7 +201,7 @@ export const createStudioPreviewAndSearchActions = (
           // A newer version committed while this live preview read was in flight — reload
           // once for that `latestVersionId` instead of publishing stale bytes (bounded so
           // a metadata/payload mismatch can never loop).
-          void openFilePreviewInternal(fileId, null, activeMeta.latestVersionId);
+          void openFilePreviewInternal(fileId, null, activeMeta.latestVersionId, silent);
           return;
         }
       }
@@ -212,15 +221,17 @@ export const createStudioPreviewAndSearchActions = (
         latest.previewTarget?.versionNumber === targetVersion
       ) {
         loadingLivePreviewTarget = null;
-        set({
-          previewState: {
-            status: "error",
-            fileId,
-            versionNumber: targetVersion,
-            code: "internal_error",
-            message: "Preview could not be loaded right now.",
-          },
-        });
+        if (!silent) {
+          set({
+            previewState: {
+              status: "error",
+              fileId,
+              versionNumber: targetVersion,
+              code: "internal_error",
+              message: "Preview could not be loaded right now.",
+            },
+          });
+        }
       }
     }
   };
@@ -301,6 +312,7 @@ export const createStudioPreviewAndSearchActions = (
 
     let closedPreview = false;
     let refreshLivePreviewFileId: string | null = null;
+    let refreshLivePreviewSilent = false;
     let reloadVersionsFileId: string | null = null;
 
     set((prev) => {
@@ -335,6 +347,10 @@ export const createStudioPreviewAndSearchActions = (
               loadingLivePreviewTarget.startedVersionId !== active.latestVersionId;
             if (readyAdvanced || loadingAdvanced) {
               refreshLivePreviewFileId = prev.previewTarget.fileId;
+              refreshLivePreviewSilent =
+                readyAdvanced &&
+                prev.previewState.status === "ready" &&
+                prev.previewState.payload.kind === "sheets";
             }
           }
         }
@@ -362,7 +378,12 @@ export const createStudioPreviewAndSearchActions = (
       previewRequestSeq += 1;
     } else {
       if (refreshLivePreviewFileId !== null) {
-        void openFilePreview(refreshLivePreviewFileId, null);
+        void openFilePreviewInternal(
+          refreshLivePreviewFileId,
+          null,
+          null,
+          refreshLivePreviewSilent,
+        );
       } else if (reloadVersionsFileId !== null) {
         void listFileVersions(reloadVersionsFileId);
       }
@@ -387,6 +408,7 @@ export const createStudioPreviewAndSearchActions = (
 
     let closedPreview = false;
     let refreshLivePreviewFileId: string | null = null;
+    let refreshLivePreviewSilent = false;
     let reloadVersionsFileId: string | null = null;
 
     set((prev) => {
@@ -426,6 +448,10 @@ export const createStudioPreviewAndSearchActions = (
                 loadingLivePreviewTarget.startedVersionId !== active.latestVersionId;
               if (readyAdvanced || loadingAdvanced) {
                 refreshLivePreviewFileId = prev.previewTarget.fileId;
+                refreshLivePreviewSilent =
+                  readyAdvanced &&
+                  prev.previewState.status === "ready" &&
+                  prev.previewState.payload.kind === "sheets";
               }
             }
           }
@@ -454,7 +480,12 @@ export const createStudioPreviewAndSearchActions = (
       previewRequestSeq += 1;
     } else {
       if (refreshLivePreviewFileId !== null) {
-        void openFilePreview(refreshLivePreviewFileId, null);
+        void openFilePreviewInternal(
+          refreshLivePreviewFileId,
+          null,
+          null,
+          refreshLivePreviewSilent,
+        );
       } else if (reloadVersionsFileId !== null) {
         void listFileVersions(reloadVersionsFileId);
       }
@@ -634,6 +665,144 @@ export const createStudioPreviewAndSearchActions = (
             });
           }
           return false;
+        }
+      },
+
+      patchDocument: async (
+        request: StudioDocumentPatchRequest,
+      ): Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>> => {
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null) {
+          return {
+            ok: false,
+            error: "not_signed_in",
+            message: "Studio is not ready to save edits right now.",
+          };
+        }
+        const gen = state.scopeGeneration;
+        try {
+          const answer = await api.patchStudioDocument({
+            ...request,
+            expectedScope: state.scope,
+          });
+          if (get().scopeGeneration !== gen) {
+            return {
+              ok: false,
+              error: "scope_mismatch",
+              message: "Active workspace changed while saving.",
+            };
+          }
+          if (!answer.ok) {
+            return answer;
+          }
+          const { file, version, document } = answer.data;
+          const nextWorkbook = extractSheetsWorkbookFromEnvelope(document);
+          const encodedBytes =
+            nextWorkbook !== null ? new TextEncoder().encode(JSON.stringify(document)) : null;
+          // Update library metadata + live sheets preview monotonically without flashing
+          // a loading state and without ever touching `draftsByChat` or attachments.
+          let updatedLivePreview = false;
+          set((prev) => {
+            const existingFile = prev.libraryFiles.find((f) => f.fileId === file.fileId);
+            const existingVersions = prev.fileVersionsById[file.fileId];
+            const currentPayload =
+              prev.previewState.status === "ready" ? prev.previewState.payload : null;
+            const highestKnownVersionNumber = existingVersions?.reduce(
+              (max, v) => (v.versionNumber > max ? v.versionNumber : max),
+              0,
+            );
+            const loadingNewerExternalVersion =
+              loadingLivePreviewTarget?.fileId === file.fileId &&
+              loadingLivePreviewTarget.startedVersionId !== null &&
+              loadingLivePreviewTarget.startedVersionId !== file.latestVersionId &&
+              loadingLivePreviewTarget.startedVersionId !== request.expectedBaseVersionId &&
+              loadingLivePreviewTarget.startedVersionId !== currentPayload?.versionId;
+            const libraryMovedAheadExternally =
+              existingFile !== undefined &&
+              existingFile.latestVersionId !== null &&
+              existingFile.latestVersionId !== file.latestVersionId &&
+              existingFile.latestVersionId !== request.expectedBaseVersionId &&
+              existingFile.latestVersionId !== currentPayload?.versionId;
+            const isStaleLibraryUpdate =
+              libraryMovedAheadExternally ||
+              loadingNewerExternalVersion ||
+              (existingFile !== undefined &&
+                existingFile.latestVersionId !== file.latestVersionId &&
+                highestKnownVersionNumber !== undefined &&
+                version.versionNumber < highestKnownVersionNumber);
+            // Do not resurrect a file deleted mid-flight and do not regress a newer version.
+            const nextLibraryFiles =
+              existingFile === undefined || isStaleLibraryUpdate
+                ? prev.libraryFiles
+                : prev.libraryFiles.map((f) => (f.fileId === file.fileId ? file : f));
+            const nextFileVersionsById =
+              existingVersions !== undefined
+                ? {
+                    ...prev.fileVersionsById,
+                    [file.fileId]: existingVersions.some((v) => v.versionId === version.versionId)
+                      ? existingVersions
+                      : [version, ...existingVersions].toSorted(
+                          (a, b) => b.versionNumber - a.versionNumber,
+                        ),
+                  }
+                : prev.fileVersionsById;
+            const currentVersionNum = currentPayload?.versionNumber ?? 0;
+            const shouldUpdateSheetsPreview =
+              !isStaleLibraryUpdate &&
+              existingFile !== undefined &&
+              nextWorkbook !== null &&
+              prev.previewTarget?.fileId === file.fileId &&
+              prev.previewTarget.versionNumber === null &&
+              currentPayload !== null &&
+              currentPayload.kind === "sheets" &&
+              currentPayload.fileId === file.fileId &&
+              version.versionNumber >= currentVersionNum;
+            if (!shouldUpdateSheetsPreview) {
+              return {
+                libraryFiles: nextLibraryFiles,
+                fileVersionsById: nextFileVersionsById,
+              };
+            }
+            updatedLivePreview = true;
+            return {
+              libraryFiles: nextLibraryFiles,
+              fileVersionsById: nextFileVersionsById,
+              previewState: {
+                status: "ready",
+                payload: {
+                  kind: "sheets",
+                  fileId: file.fileId,
+                  versionId: version.versionId,
+                  versionNumber: version.versionNumber,
+                  isLatest: true,
+                  displayName: file.displayName,
+                  relativePath: file.relativePath,
+                  mimeType: file.mimeType,
+                  sizeBytes: file.sizeBytes,
+                  bytes: encodedBytes ?? currentPayload.bytes,
+                  file,
+                  version,
+                  workbook: nextWorkbook,
+                  charts: document.charts,
+                },
+              },
+            };
+          });
+          if (updatedLivePreview) {
+            // Invalidate any stale in-flight preview read triggered by `library_file_upserted`.
+            previewRequestSeq += 1;
+            if (loadingLivePreviewTarget?.fileId === file.fileId) {
+              loadingLivePreviewTarget = null;
+            }
+          }
+          return answer;
+        } catch {
+          return {
+            ok: false,
+            error: "internal_error",
+            message: "Could not save changes to this document right now.",
+          };
         }
       },
 
