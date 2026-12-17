@@ -550,6 +550,80 @@ const checkCopyImageAt = async () => {
   }
 };
 
+const checkSheetsUtilityProcess = async () => {
+  const { app, utilityProcess } = await import("electron");
+  await app.whenReady();
+  const builtWorker = path.join(desktopFolder, "out/main/studioSheetsWorker.js");
+  const builtWasm = path.join(desktopFolder, "out/main/ironcalc_wasm_bg.wasm");
+  const useBuilt = existsSync(builtWorker);
+  const workerPath = useBuilt
+    ? builtWorker
+    : path.join(desktopFolder, "src/main/studio/studioSheetsWorker.ts");
+  if (useBuilt) {
+    check(
+      existsSync(builtWasm),
+      "out/main/ironcalc_wasm_bg.wasm exists beside studioSheetsWorker.js",
+    );
+  }
+  const child = utilityProcess.fork(workerPath, [], {
+    serviceName: "Zeke Studio sheets check",
+  });
+  try {
+    /**
+     * @type {{
+     *   ok?: boolean,
+     *   workbook?: {
+     *     sheets?: Array<{ cells?: Record<string, { value?: unknown, formatted?: unknown }> }>,
+     *   },
+     * }}
+     */
+    const result = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Sheets utilityProcess timed out.")), 15_000);
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Sheets utilityProcess exited early (code ${code}).`));
+      });
+      child.on("message", (/** @type {unknown} */ msg) => {
+        if (msg !== null && typeof msg === "object" && "id" in msg && msg.id === 1) {
+          clearTimeout(timer);
+          resolve(msg);
+        }
+      });
+      const evalRequest = {
+        id: 1,
+        op: "evaluate_workbook",
+        workbook: {
+          schemaVersion: 1,
+          sheets: [
+            {
+              sheetId: "s-summary",
+              name: "Summary",
+              index: 0,
+              cells: { A1: { input: "=Hiring!G5*15000", numberFormat: "$#,##0" } },
+            },
+            {
+              sheetId: "s-hiring",
+              name: "Hiring",
+              index: 1,
+              cells: { G5: { input: "3" } },
+            },
+          ],
+          charts: [],
+        },
+      };
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Electron UtilityProcess.postMessage takes no targetOrigin
+      child.postMessage(evalRequest);
+    });
+    const evaluatedCell = result.ok ? result.workbook?.sheets?.[0]?.cells?.A1 : undefined;
+    check(
+      evaluatedCell?.value === 45_000 && evaluatedCell?.formatted === "$45,000",
+      `utilityProcess IronCalc worker (${useBuilt ? "built out/main" : "source ts"}) evaluates cross-sheet formula =Hiring!G5*15000 -> $45,000`,
+    );
+  } finally {
+    child.kill();
+  }
+};
+
 /** Inside Electron: runs every check, and exits with their outcome. */
 const runChecks = async () => {
   if (process.versions.electron === undefined) {
@@ -564,6 +638,7 @@ const runChecks = async () => {
     await checkWebSocketHeaders();
     if (process.type === "browser") {
       await checkNetWebSocket();
+      await checkSheetsUtilityProcess();
       await checkCopyImageAt();
     }
   } finally {

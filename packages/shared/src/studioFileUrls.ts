@@ -160,6 +160,7 @@ const codeExtensions = new Set([
 export const studioFileKindForPath = (filePath: string): StudioFileKind => {
   const lower = filePath.toLowerCase();
   if (lower.endsWith(".slides.json")) return "presentation";
+  if (lower.endsWith(".sheets.json")) return "spreadsheet";
   const ext = extensionOf(filePath);
   if (ext === "pdf") return "pdf";
   if (ext === "xlsx" || ext === "xls") return "spreadsheet";

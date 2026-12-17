@@ -46,6 +46,7 @@ import {
   type StudioFileOperationsService,
 } from "./studioFileOperations.ts";
 import type { ExtractionWorkerFactory } from "./studioLibraryIndexer.ts";
+import type { SheetsWorkerFactory } from "./studioSheetsEngine.ts";
 import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
 import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
 import { runScopedStudioProviderAction } from "./studioProviderActions.ts";
@@ -97,6 +98,7 @@ export class StudioConfig extends Context.Service<
     readonly enabled: boolean;
     readonly modelCache?: StudioModelCacheStore;
     readonly indexWorkerFactory?: ExtractionWorkerFactory;
+    readonly sheetsWorkerFactory?: SheetsWorkerFactory;
     readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
   }
 >()("@zeke/desktop/StudioConfig") {}
@@ -474,6 +476,9 @@ const makeStudio = Effect.gen(function* () {
     ...(config.indexWorkerFactory !== undefined
       ? { indexWorkerFactory: config.indexWorkerFactory }
       : {}),
+    ...(config.sheetsWorkerFactory !== undefined
+      ? { sheetsWorkerFactory: config.sheetsWorkerFactory }
+      : {}),
     ...(config.slidesPdfPrinter !== undefined ? { slidesPdfPrinter: config.slidesPdfPrinter } : {}),
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
     runPromise,
@@ -544,6 +549,7 @@ const makeStudio = Effect.gen(function* () {
       supervisor.setDocumentOpHandler?.(undefined);
       unsubscribeSupervisor();
       fileOps.disposeIndexer();
+      fileOps.disposeSheetsEngine();
       yield* fileOps.closeAllWatchersAndAwait();
       yield* Effect.promise(() => supervisorEventChain);
       for (const sKey of Array.from(knownOpenScopes.keys())) {

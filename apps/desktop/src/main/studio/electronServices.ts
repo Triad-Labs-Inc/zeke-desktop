@@ -10,6 +10,7 @@ import {
   electronStudioListener,
   makeElectronIndexWorkerFactory,
   makeElectronRunnerFactory,
+  makeElectronSheetsWorkerFactory,
 } from "./electronRunner.ts";
 import { electronStudioFileShell } from "./electronStudioFileShell.ts";
 import { RunnerSupervisor, type RunnerSupervisorService } from "./RunnerSupervisor.ts";
@@ -162,6 +163,7 @@ export const studioServiceLayer = (options: {
     path.join(options.storageRoot, "studio-model-cache.json"),
   );
   const indexWorkerPath = path.join(import.meta.dirname, "studioIndexWorker.js");
+  const sheetsWorkerPath = path.join(import.meta.dirname, "studioSheetsWorker.js");
   return Studio.layer.pipe(
     Layer.provide([
       Layer.succeed(StudioStore, options.bootstrap.store),
@@ -172,6 +174,7 @@ export const studioServiceLayer = (options: {
           enabled: options.bootstrap.enabled,
           modelCache,
           indexWorkerFactory: makeElectronIndexWorkerFactory(indexWorkerPath),
+          sheetsWorkerFactory: makeElectronSheetsWorkerFactory(sheetsWorkerPath),
         }),
       ),
       electronStudioListener(options.appPageUrl),

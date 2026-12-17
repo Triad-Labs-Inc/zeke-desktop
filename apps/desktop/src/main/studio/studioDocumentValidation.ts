@@ -472,7 +472,39 @@ export const validateDocumentStructureAndSerialize = (
     return metaScan;
   }
   if (doc.body !== undefined) {
-    const bodyScan = scanUntrustedJsonTree(doc.body, seenAssetIds, extraLibraryFileIds, scanState);
+    // For Native Sheets, `body.workbook` is strictly schema-validated by
+    // `validateStudioSheetsWorkbook` (bounded cells/sheets/bytes, no asset refs,
+    // strict key allowlists), so scan all OTHER keys of `body` here to catch
+    // smuggled URLs/paths/assets without tripping the 20k arbitrary-JSON-node cap
+    // on large 40k-cell workbooks.
+    let bodyToScan: unknown = doc.body;
+    if (doc.kind === "sheets" && isPlainRecord(doc.body) && "workbook" in doc.body) {
+      if (Object.prototype.hasOwnProperty.call(doc.body, "__proto__")) {
+        return failDocOp(
+          "invalid_payload",
+          "Sheets document body contains a forbidden property name.",
+        );
+      }
+      const rest: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(doc.body)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") {
+          return failDocOp(
+            "invalid_payload",
+            "Sheets document body contains a forbidden property name.",
+          );
+        }
+        if (k !== "workbook") {
+          rest[k] = v;
+        }
+      }
+      bodyToScan = rest;
+    }
+    const bodyScan = scanUntrustedJsonTree(
+      bodyToScan,
+      seenAssetIds,
+      extraLibraryFileIds,
+      scanState,
+    );
     if (!bodyScan.ok) {
       return bodyScan;
     }

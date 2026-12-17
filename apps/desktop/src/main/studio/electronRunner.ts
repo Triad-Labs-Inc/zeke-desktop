@@ -6,6 +6,7 @@ import type { RunnerProcessFactory } from "./RunnerSupervisor.ts";
 import type { ShutdownIntent } from "./ShutdownCoordinator.ts";
 import { StudioListener } from "./Studio.ts";
 import type { ExtractionWorkerFactory } from "./studioLibraryIndexer.ts";
+import type { SheetsWorkerFactory } from "./studioSheetsEngine.ts";
 
 /**
  * Electron-specific adapters for Studio's supervised runner utility process
@@ -57,6 +58,33 @@ export const makeElectronIndexWorkerFactory =
   () => {
     const child = utilityProcess.fork(workerScriptPath, [], {
       serviceName: "Zeke Studio indexer",
+    });
+    child.on("error", () => undefined);
+    return {
+      send: (message) => {
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Electron UtilityProcess.postMessage takes no targetOrigin
+        child.postMessage(message);
+      },
+      onMessage: (handler) => {
+        child.on("message", handler);
+        return () => child.off("message", handler);
+      },
+      onExit: (handler) => {
+        child.on("exit", handler);
+        return () => child.off("exit", handler);
+      },
+      terminate: () => {
+        child.kill();
+      },
+    };
+  };
+
+/** Spawns Studio's isolated IronCalc WASM worker inside an Electron utility process (asar-safe). */
+export const makeElectronSheetsWorkerFactory =
+  (workerScriptPath: string): SheetsWorkerFactory =>
+  () => {
+    const child = utilityProcess.fork(workerScriptPath, [], {
+      serviceName: "Zeke Studio sheets engine",
     });
     child.on("error", () => undefined);
     return {

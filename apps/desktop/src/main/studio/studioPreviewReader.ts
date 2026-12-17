@@ -85,6 +85,13 @@ const isSlidesLibraryFile = (
   file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
 ): boolean => isSlidesDocumentPath(file.relativePath) || isSlidesDocumentPath(file.displayName);
 
+const isSheetsDocumentPath = (filePath: string): boolean =>
+  filePath.toLowerCase().endsWith(".sheets.json");
+
+const isSheetsLibraryFile = (
+  file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
+): boolean => isSheetsDocumentPath(file.relativePath) || isSheetsDocumentPath(file.displayName);
+
 const pptxMimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
 const isPptxLibraryFile = (
@@ -138,6 +145,9 @@ const previewByteLimitForFile = (
 ): number => {
   if (isSlidesLibraryFile(file)) {
     return studioMaxDocumentBytes;
+  }
+  if (isSheetsLibraryFile(file)) {
+    return studioMaxTextPreviewBytes;
   }
   const kind = studioFileKindForPath(file.relativePath);
   const ext = path.extname(file.relativePath).toLowerCase();
