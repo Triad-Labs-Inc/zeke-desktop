@@ -5,14 +5,20 @@ import type {
 import {
   alignBoxes,
   boundsOfBoxes,
+  boxCentre,
   distributeBoxes,
   elementBox,
+  minElementSize,
+  moveBox,
+  normalizeRotation,
+  rotateBoxAbout,
   roundBox,
+  scaleBoxInto,
   type SlideAlignment,
   type SlideBox,
   studioSlideRect,
 } from "@zeke/shared/studioSlidesGeometry";
-import { isOneGroup } from "@zeke/shared/studioSlidesGroups";
+import { isOneGroup, selectionUnits } from "@zeke/shared/studioSlidesGroups";
 import type { StudioSlide, StudioSlideElement } from "@zeke/shared/studioSlides";
 
 /**
@@ -39,11 +45,46 @@ export const placeCommand = (
 ): StudioSlidesCommand =>
   setGeometryCommand(slide.id, new Map(boxes.map((box, i) => [selected[i]!.id, box] as const)));
 
-/** What objects align to: one always to the slide; several to their bounds, unless asked. */
+/**
+ * The selection as units: each loose object, or each group as one. Align,
+ * distribute, turn and grow work on units, so a group keeps its own layout.
+ */
+const unitsOf = (
+  selected: ReadonlyArray<StudioSlideElement>,
+): ReadonlyArray<ReadonlyArray<StudioSlideElement>> => {
+  const byId = new Map(selected.map((el) => [el.id, el]));
+  return selectionUnits(selected).map((ids) => ids.map((id) => byId.get(id)!));
+};
+
+/** A unit's upright bounds, as a box. */
+const unitFrame = (unit: ReadonlyArray<StudioSlideElement>): SlideBox => ({
+  ...(boundsOfBoxes(unit.map(elementBox)) ?? elementBox(unit[0]!)),
+  rotation: 0,
+});
+
+/** Moves every member of each unit by the shift its frame took. */
+const shiftUnits = (
+  slide: StudioSlide,
+  units: ReadonlyArray<ReadonlyArray<StudioSlideElement>>,
+  frames: ReadonlyArray<SlideBox>,
+  moved: ReadonlyArray<SlideBox>,
+): StudioSlidesCommand =>
+  setGeometryCommand(
+    slide.id,
+    new Map(
+      units.flatMap((unit, i) => {
+        const dx = moved[i]!.x - frames[i]!.x;
+        const dy = moved[i]!.y - frames[i]!.y;
+        return unit.map((el) => [el.id, moveBox(elementBox(el), dx, dy)] as const);
+      }),
+    ),
+  );
+
+/** What objects align to: one object or group always to the slide; several to their bounds, unless asked. */
 export const alignTarget = (
   selected: ReadonlyArray<StudioSlideElement>,
   toSlide: boolean,
-): "slide" | "selection" => (selected.length <= 1 || toSlide ? "slide" : "selection");
+): "slide" | "selection" => (unitsOf(selected).length <= 1 || toSlide ? "slide" : "selection");
 
 export const alignCommand = (
   slide: StudioSlide,
@@ -51,23 +92,75 @@ export const alignCommand = (
   alignment: SlideAlignment,
   toSlide: boolean,
 ): StudioSlidesCommand => {
-  const boxes = selected.map(elementBox);
+  const units = unitsOf(selected);
+  const frames = units.map(unitFrame);
   const to =
     alignTarget(selected, toSlide) === "slide"
       ? studioSlideRect
-      : (boundsOfBoxes(boxes) ?? studioSlideRect);
-  return placeCommand(slide, selected, alignBoxes(boxes, alignment, to));
+      : (boundsOfBoxes(frames) ?? studioSlideRect);
+  return shiftUnits(slide, units, frames, alignBoxes(frames, alignment, to));
 };
 
-/** Spacing needs three or more objects. */
-export const canDistribute = (selected: ReadonlyArray<StudioSlideElement>) => selected.length >= 3;
+/** Spacing needs three or more objects or groups. */
+export const canDistribute = (selected: ReadonlyArray<StudioSlideElement>) =>
+  unitsOf(selected).length >= 3;
 
 export const distributeCommand = (
   slide: StudioSlide,
   selected: ReadonlyArray<StudioSlideElement>,
   axis: "across" | "down",
+): StudioSlidesCommand => {
+  const units = unitsOf(selected);
+  const frames = units.map(unitFrame);
+  return shiftUnits(slide, units, frames, distributeBoxes(frames, axis));
+};
+
+/**
+ * Turns each unit to `deg`: an object in place, and a group about its centre
+ * by the change from its first member's angle, so its layout holds.
+ */
+export const turnCommand = (
+  slide: StudioSlide,
+  selected: ReadonlyArray<StudioSlideElement>,
+  deg: number,
 ): StudioSlidesCommand =>
-  placeCommand(slide, selected, distributeBoxes(selected.map(elementBox), axis));
+  setGeometryCommand(
+    slide.id,
+    new Map(
+      unitsOf(selected).flatMap((unit) => {
+        const turn = normalizeRotation(deg) - (unit[0]!.rotation ?? 0);
+        const pivot = boxCentre(unitFrame(unit));
+        return unit.map((el) => [el.id, rotateBoxAbout(elementBox(el), pivot, turn)] as const);
+      }),
+    ),
+  );
+
+/** Grows each unit by `dw` and `dh`: an object on its own, a group scaled within its bounds. */
+export const grownBoxes = (
+  selected: ReadonlyArray<StudioSlideElement>,
+  dw: number,
+  dh: number,
+): ReadonlyMap<string, SlideBox> =>
+  new Map(
+    unitsOf(selected).flatMap((unit) => {
+      const frame = unitFrame(unit);
+      const min = unit.length === 1 ? minElementSize(unit[0]!) : 1;
+      const to = {
+        ...frame,
+        width: Math.max(min, frame.width + dw),
+        height: Math.max(min, frame.height + dh),
+      };
+      return unit.map((el) => {
+        const box = elementBox(el);
+        return [
+          el.id,
+          unit.length === 1
+            ? { ...box, width: to.width, height: to.height }
+            : scaleBoxInto(box, frame, to),
+        ] as const;
+      });
+    }),
+  );
 
 /** Two or more objects that are not already one group can be grouped. */
 export const canGroup = (selected: ReadonlyArray<StudioSlideElement>): boolean =>

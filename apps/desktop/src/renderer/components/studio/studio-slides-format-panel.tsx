@@ -2,7 +2,6 @@ import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import {
   elementBox,
   minElementSize,
-  normalizeRotation,
   roundTenth,
   scaleBoxInto,
   selectionFrame,
@@ -28,6 +27,7 @@ import {
   distributeCommand,
   distributions,
   placeCommand,
+  turnCommand,
 } from "./studio-slides-object-actions.ts";
 
 export interface StudioSlidesFormatPanelProps {
@@ -157,9 +157,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
               unit="°"
               value={sharedRotation}
               disabled={!canEdit}
-              onCommit={(deg) =>
-                setBoxes(boxes.map((box) => ({ ...box, rotation: normalizeRotation(deg) })))
-              }
+              onCommit={(deg) => apply([turnCommand(slide, selected, deg)])}
             />
           </div>
           <div className="flex gap-2">

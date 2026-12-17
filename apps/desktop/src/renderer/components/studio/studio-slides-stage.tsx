@@ -55,6 +55,7 @@ import {
   arrangements,
   canGroup,
   groupCommand,
+  grownBoxes,
   setGeometryCommand,
   ungroupCommand,
 } from "./studio-slides-object-actions.ts";
@@ -481,23 +482,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
 
   /** Grows or shrinks the selection; a run of presses is one undo step. */
   const growBy = (dw: number, dh: number) =>
-    commitBoxes(
-      new Map(
-        selected.map((el) => {
-          const box = elementBox(el);
-          const min = minElementSize(el);
-          return [
-            el.id,
-            {
-              ...box,
-              width: Math.max(min, box.width + dw),
-              height: Math.max(min, box.height + dh),
-            },
-          ];
-        }),
-      ),
-      { mergeKey: `size:${slide.id}:${selectedIds.join(",")}` },
-    );
+    commitBoxes(grownBoxes(selected, dw, dh), {
+      mergeKey: `size:${slide.id}:${selectedIds.join(",")}`,
+    });
 
   const stepThroughObjects = (event: KeyboardEvent<HTMLDivElement>) => {
     // Each object on its own, or each group as one, in list order.

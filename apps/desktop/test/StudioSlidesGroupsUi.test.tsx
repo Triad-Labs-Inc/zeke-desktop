@@ -207,4 +207,38 @@ describe("groups", () => {
     act(() => deckB.undo());
     expect(deckB.getSnapshot().deck.slides[0]!.elements).toHaveLength(0);
   });
+
+  it("aligns, turns and grows a group as one object, keeping its layout", () => {
+    const session = makeSession(
+      deckWith([
+        { ...shape("a", 100, 100), groupId: "g1" },
+        { ...shape("b", 300, 100), groupId: "g1" },
+      ]),
+    );
+    render(editor(session, "Deck"));
+    const stage = stageAt();
+    click(stage, 150, 150);
+    expect(status()).toBe("Group of 2 objects selected");
+
+    // Align left: the group, not each member, goes to the slide's left edge.
+    fireEvent.click(screen.getByRole("button", { name: "Align left" }));
+    expect(box(session, "a")).toMatchObject({ x: 0 });
+    expect(box(session, "b")).toMatchObject({ x: 200 });
+
+    // Rotation 90 turns the group about its centre (150, 150).
+    const rotation = screen.getByRole("textbox", { name: "Rotation" });
+    fireEvent.change(rotation, { target: { value: "90" } });
+    fireEvent.keyDown(rotation, { key: "Enter" });
+    const a = box(session, "a");
+    expect(a.rotation).toBe(90);
+    expect(a.x + a.width / 2).toBeCloseTo(150, 0);
+    expect(a.y + a.height / 2).toBeCloseTo(50, 0);
+
+    // ⌥→ grows the group's box, scaling its members together.
+    act(() => session.undo());
+    stage.focus();
+    fireEvent.keyDown(stage, { key: "ArrowRight", altKey: true, shiftKey: true });
+    expect(box(session, "a").width).toBeCloseTo(103.3, 1);
+    expect(box(session, "b").x).toBeCloseTo(206.7, 1);
+  });
 });
