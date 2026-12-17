@@ -55,8 +55,18 @@ export const packagerConfigFor = (env: NodeJS.ProcessEnv): Configuration => {
     },
     // electron-vite bundles every dependency into `out/` (see
     // `electron.vite.config.ts`), so the app is `out/` and `package.json`,
-    // which tells Electron where `out/main/index.js` is. No `node_modules`.
-    files: ["out/**", "!**/*.map", "package.json"],
+    // which tells Electron where `out/main/index.js` is. No `node_modules`
+    // and no duplicate bundled CLI binaries (such as `@anthropic-ai/claude-agent-sdk-*`
+    // native `claude` binaries or vendor `ripgrep`): Studio invokes the user's
+    // installed CLI directly via `pathToClaudeCodeExecutable`.
+    files: [
+      "out/**",
+      "!**/*.map",
+      "!**/node_modules/**",
+      "!**/claude-agent-sdk-*/**",
+      "!**/vendor/ripgrep/**",
+      "package.json",
+    ],
     // Nothing to rebuild: the app has no native module of its own.
     npmRebuild: false,
     // The installed app ignores the switches that would run its executable as

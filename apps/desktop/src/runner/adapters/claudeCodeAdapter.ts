@@ -1,0 +1,420 @@
+import {
+  type CanUseTool,
+  type Options as ClaudeSdkOptions,
+  query as defaultClaudeQuery,
+  type Query,
+} from "@anthropic-ai/claude-agent-sdk";
+import type { RunnerProviderCapability, StudioPlanStep } from "@zeke/shared";
+import { isStudioReasoningEffort } from "@zeke/shared/studioState";
+import { randomUUID } from "node:crypto";
+import semver from "semver";
+import type {
+  AdapterRunHandle,
+  AdapterRunInput,
+  HarnessAdapter,
+  HarnessAdapterDescriptor,
+} from "../HarnessAdapter.ts";
+import { isRecord, resolveEffectivePrompt } from "./adapterUtils.ts";
+import {
+  buildClaudeChildEnv,
+  buildClaudeSandboxSettings,
+  createTrackedSdkProcessProxy,
+  evaluateClaudeToolPermission,
+} from "./claudePermissionMediator.ts";
+import { createClaudeAttemptStreamTracker, routeClaudeSdkMessage } from "./claudeStreamHelpers.ts";
+import {
+  type CliDiscoveryDeps,
+  createCapabilityProber,
+  makeClaudeCliSpec,
+} from "./cliDiscovery.ts";
+import { type CredentialLockService, makeCredentialLock } from "./credentialLock.ts";
+import { createProbeTracker } from "./modelDiscovery.ts";
+
+/**
+ * Claude Code adapter backed by `@anthropic-ai/claude-agent-sdk`.
+ *
+ * Security & ToS invariants:
+ * - Always passes `pathToClaudeCodeExecutable` pointing at the user's installed
+ *   native `claude` binary (never a bundled CLI inside `app.asar`).
+ * - Enables SDK isolation (`settingSources: []`, `strictMcpConfig: true`) so
+ *   project/user `.claude/settings*.json` hooks, MCP configs, or `permissions.allow`
+ *   rules can never bypass Studio's `canUseTool` or `protectedRoots` enforcement.
+ * - Routes spawning through `ProcessHost.spawnTracked` via `spawnClaudeCodeProcess`
+ *   with strict env allowlisting (only SDK plumbing keys + optional `CLAUDE_CONFIG_DIR`),
+ *   continuous `stderr` draining, and `EPIPE`-safe pipe handlers.
+ * - Enforces symlink-safe `evaluateStudioFileWritePolicy` (`canEnforceNewFileOnly: false`)
+ *   and rewrites allowed write targets in `updatedInput` to their verified canonical path.
+ * - Keeps the stream open across background tasks (`run_in_background`) until the SDK
+ *   reaches idle, and supports clean fresh-session retry using `fallbackPrompt` if a
+ *   saved native session is no longer resumable.
+ */
+
+export const claudeCodeDescriptor: HarnessAdapterDescriptor = {
+  provider: "claude-code",
+  displayName: "Claude Code",
+  supportsResume: true,
+  supportsReasoningEffort: true,
+  canEnforceNewFileOnly: false,
+  supportsAllowOnce: true,
+  supportsModelDiscovery: true,
+  installHint: "curl -fsSL https://claude.ai/install.sh | bash",
+  authHint: "claude auth login",
+};
+
+export type ClaudeQueryRunner = (params: {
+  readonly prompt: string;
+  readonly options: ClaudeSdkOptions;
+}) => AsyncIterable<unknown> & {
+  readonly interrupt?: () => Promise<unknown>;
+  readonly close?: () => void;
+};
+
+const defaultQueryRunner: ClaudeQueryRunner = ({ prompt, options: sdkOptions }): Query =>
+  defaultClaudeQuery({ prompt, options: sdkOptions });
+
+export interface ClaudeCodeAdapterOptions {
+  readonly discoveryDeps?: CliDiscoveryDeps;
+  readonly credentialLock?: CredentialLockService;
+  readonly queryRunner?: ClaudeQueryRunner;
+  readonly configDir?: string | null;
+}
+
+const mapReasoningEffort = (
+  effort: AdapterRunInput["target"]["options"]["reasoningEffort"],
+): "low" | "medium" | "high" | "max" | undefined =>
+  isStudioReasoningEffort(effort) ? effort : undefined;
+
+const isClaudeResumeSessionMissingError = (message: string): boolean => {
+  if (
+    /authentication_failed|oauth_org_not_allowed|billing_error|rate_limit|account_on_hold|not logged in|login required|unauthorized/i.test(
+      message,
+    )
+  ) {
+    return false;
+  }
+  return /no conversation found|session\b[^\n]*\bnot found|could not (?:find|resume) (?:conversation|session)|invalid session|unknown session|failed to resume/i.test(
+    message,
+  );
+};
+
+export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): HarnessAdapter => {
+  const credentialLock = options.credentialLock ?? makeCredentialLock();
+  const queryRunner = options.queryRunner ?? defaultQueryRunner;
+  const configuredDir = options.configDir ?? null;
+  const probeTracker = createProbeTracker();
+  const prober = createCapabilityProber({
+    spec: makeClaudeCliSpec(probeTracker),
+    configDir: configuredDir,
+    ...(options.discoveryDeps !== undefined ? { deps: options.discoveryDeps } : {}),
+  });
+
+  return {
+    kind: "local_cli",
+    provider: "claude-code",
+    descriptor: claudeCodeDescriptor,
+
+    probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
+
+    retireSessions: async ({ configDir, credentialGeneration }) => {
+      await credentialLock.withWriteLock(
+        { provider: "claude-code", configDir },
+        async () => {
+          prober.invalidate();
+        },
+        credentialGeneration,
+      );
+    },
+
+    dispose: () => {
+      probeTracker.terminateAll();
+    },
+
+    startRun: async (input: AdapterRunInput): Promise<AdapterRunHandle> => {
+      if (input.abortSignal.aborted) {
+        input.emitter.emitTerminal({ status: "cancelled" });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
+      const capability = await prober.probeForRun();
+      if (input.abortSignal.aborted) {
+        input.emitter.emitTerminal({ status: "cancelled" });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
+      if (capability.status !== "ready" || capability.binaryPath === null) {
+        input.emitter.emitTerminal({
+          status: "failed",
+          errorCode: `provider_${capability.status}`,
+          errorMessage:
+            capability.detail ??
+            "Claude Code is not ready. Check that it is installed and signed in.",
+        });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
+      const binaryPath = capability.binaryPath;
+      const configDir = capability.configDir;
+      const sdkAbort = new AbortController();
+      const isCancelled = () => sdkAbort.signal.aborted || input.abortSignal.aborted;
+      let activeQuery:
+        { readonly interrupt?: () => Promise<unknown>; readonly close?: () => void } | undefined;
+
+      const cancel = async () => {
+        if (sdkAbort.signal.aborted) {
+          return;
+        }
+        sdkAbort.abort("cancelled");
+        try {
+          await activeQuery?.interrupt?.();
+        } catch {
+          // ProcessHost escalation follows in RunnerRuntime.
+        }
+        activeQuery?.close?.();
+      };
+
+      const onOuterAbort = () => {
+        void cancel();
+      };
+      if (input.abortSignal.aborted) {
+        onOuterAbort();
+      } else {
+        input.abortSignal.addEventListener("abort", onOuterAbort, { once: true });
+      }
+
+      const done = (async () => {
+        let emittedAnyOutput = false;
+        let startedEmitted = false;
+        let terminalEmitted = false;
+        let currentPlanSteps: ReadonlyArray<StudioPlanStep> = [];
+
+        const emitTerminalOnce = (info: {
+          readonly status: "completed" | "cancelled" | "failed";
+          readonly errorCode?: string | null;
+          readonly errorMessage?: string | null;
+        }) => {
+          if (terminalEmitted) {
+            return;
+          }
+          terminalEmitted = true;
+          if (info.status === "failed") {
+            prober.invalidate();
+          }
+          input.emitter.emitTerminal(info);
+        };
+
+        const canRetryFresh = (resumeSessionRef: string | null, errMessage: string): boolean =>
+          resumeSessionRef !== null &&
+          !emittedAnyOutput &&
+          !isCancelled() &&
+          isClaudeResumeSessionMissingError(errMessage);
+
+        const runAttempt = async (
+          resumeSessionRef: string | null,
+          promptText: string,
+          attemptProviderSessionId: string,
+        ): Promise<"done" | "retry_fresh"> => {
+          let emittedDeltaThisTurn = false;
+          let emittedSessionRef: string | null = null;
+          let sessionBindingSuppressed = false;
+          const streamTracker = createClaudeAttemptStreamTracker({
+            emitTextDelta: (delta) => input.emitter.emitTextDelta(delta),
+            emitActivity: (item) => input.emitter.emitActivity(item),
+          });
+
+          try {
+            // Hold the credential read lock only during setup/spawn handshake, never across
+            // multi-minute streaming or interactive approval waits.
+            const setup = await credentialLock.withReadLock(
+              { provider: "claude-code", configDir },
+              async (gen) => {
+                if (isCancelled()) {
+                  return null;
+                }
+                if (!startedEmitted) {
+                  startedEmitted = true;
+                  input.emitter.emitStarted();
+                }
+
+                const canUseTool: CanUseTool = (toolName, toolInput, toolOptions) =>
+                  evaluateClaudeToolPermission(input, toolName, toolInput, toolOptions.signal);
+
+                const effort = mapReasoningEffort(input.target.options.reasoningEffort);
+                const sandbox = buildClaudeSandboxSettings(input.workDir, input.protectedRoots);
+                const settingsDelivery: "initialize" | "argv" | undefined =
+                  sandbox !== undefined
+                    ? capability.version !== null && semver.gte(capability.version, "2.1.327")
+                      ? "initialize"
+                      : "argv"
+                    : undefined;
+                const sdkOptions: ClaudeSdkOptions = {
+                  abortController: sdkAbort,
+                  cwd: input.workDir,
+                  env: buildClaudeChildEnv(configDir),
+                  model: input.target.model,
+                  pathToClaudeCodeExecutable: binaryPath,
+                  permissionMode: "default",
+                  settingSources: [],
+                  strictMcpConfig: true,
+                  includePartialMessages: true,
+                  persistSession: true,
+                  canUseTool,
+                  spawnClaudeCodeProcess: (spawnOpts) =>
+                    createTrackedSdkProcessProxy(input, spawnOpts, configDir),
+                  ...(sandbox !== undefined ? { sandbox } : {}),
+                  ...(settingsDelivery !== undefined ? { settingsDelivery } : {}),
+                  ...(effort !== undefined ? { effort } : {}),
+                  ...(resumeSessionRef !== null ? { resume: resumeSessionRef } : {}),
+                };
+
+                const stream = queryRunner({ prompt: promptText, options: sdkOptions });
+                activeQuery = stream;
+                return { stream, gen };
+              },
+            );
+
+            if (setup === null || isCancelled()) {
+              emitTerminalOnce({ status: "cancelled" });
+              return "done";
+            }
+
+            const pendingTaskCreates = new Map<string, string>();
+            const routeContext = {
+              streamTracker,
+              pendingTaskCreates,
+              getPlanSteps: () => currentPlanSteps,
+              emitPlan: (plan: {
+                readonly updatedAt: string;
+                readonly steps: ReadonlyArray<StudioPlanStep>;
+              }) => {
+                currentPlanSteps = plan.steps;
+                input.emitter.emitPlan(plan);
+              },
+              markOutput: () => {
+                emittedAnyOutput = true;
+              },
+              getEmittedDeltaThisTurn: () => emittedDeltaThisTurn,
+              setEmittedDeltaThisTurn: (value: boolean) => {
+                emittedDeltaThisTurn = value;
+              },
+            };
+
+            for await (const rawMessage of setup.stream) {
+              if (isCancelled()) {
+                break;
+              }
+              if (!isRecord(rawMessage)) {
+                continue;
+              }
+
+              const isErrorResultMessage =
+                rawMessage.type === "result" &&
+                (rawMessage.is_error === true || rawMessage.subtype !== "success");
+
+              if (
+                !isErrorResultMessage &&
+                !sessionBindingSuppressed &&
+                typeof rawMessage.session_id === "string" &&
+                rawMessage.session_id.length > 0 &&
+                rawMessage.session_id !== emittedSessionRef
+              ) {
+                const incomingSessionId = rawMessage.session_id;
+                // Re-check credential generation under a brief read lock so a delayed
+                // first message can never resurrect a session retired after `queryRunner` returned.
+                await credentialLock.withReadLock(
+                  { provider: "claude-code", configDir },
+                  async (currentGen) => {
+                    if (currentGen !== setup.gen) {
+                      sessionBindingSuppressed = true;
+                      return;
+                    }
+                    if (isCancelled()) {
+                      return;
+                    }
+                    emittedSessionRef = incomingSessionId;
+                    input.emitter.emitProviderSessionBound({
+                      providerSessionId: attemptProviderSessionId,
+                      nativeSessionRef: incomingSessionId,
+                      configDir,
+                      credentialGeneration: setup.gen,
+                    });
+                  },
+                );
+                if (isCancelled()) {
+                  break;
+                }
+              }
+
+              const routed = routeClaudeSdkMessage(rawMessage, routeContext);
+              if (routed.kind === "result_error") {
+                if (canRetryFresh(resumeSessionRef, routed.errorMessage)) {
+                  return "retry_fresh";
+                }
+                const cancelled = isCancelled();
+                if (!cancelled) {
+                  streamTracker.finalizeRunningActivities("failed");
+                }
+                emitTerminalOnce({
+                  status: cancelled ? "cancelled" : "failed",
+                  errorCode: routed.errorCode,
+                  errorMessage: routed.errorMessage,
+                });
+                return "done";
+              }
+            }
+
+            if (isCancelled()) {
+              emitTerminalOnce({ status: "cancelled" });
+            } else {
+              streamTracker.finalizeRunningActivities("completed");
+              emitTerminalOnce({ status: "completed" });
+            }
+            return "done";
+          } catch (error) {
+            const errMessage =
+              error instanceof Error ? error.message : "Claude Code stopped unexpectedly.";
+            if (canRetryFresh(resumeSessionRef, errMessage)) {
+              return "retry_fresh";
+            }
+            if (isCancelled()) {
+              emitTerminalOnce({ status: "cancelled" });
+            } else {
+              streamTracker.finalizeRunningActivities("failed");
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: "claude_sdk_error",
+                errorMessage: errMessage,
+              });
+            }
+            return "done";
+          }
+        };
+
+        try {
+          const outcome = await runAttempt(
+            input.nativeSessionRef,
+            input.prompt,
+            input.providerSessionId ?? randomUUID(),
+          );
+          if (outcome === "retry_fresh") {
+            activeQuery?.close?.();
+            activeQuery = undefined;
+            if (isCancelled()) {
+              emitTerminalOnce({ status: "cancelled" });
+            } else {
+              // Mint a fresh `providerSessionId` on fresh retry so a failed/cancelled retry
+              // never overwrites the old session row with an empty native session.
+              await runAttempt(null, resolveEffectivePrompt(input, true), randomUUID());
+            }
+          } else if (!terminalEmitted && isCancelled()) {
+            emitTerminalOnce({ status: "cancelled" });
+          }
+        } finally {
+          input.abortSignal.removeEventListener("abort", onOuterAbort);
+          activeQuery?.close?.();
+        }
+      })();
+
+      return { cancel, done };
+    },
+  };
+};

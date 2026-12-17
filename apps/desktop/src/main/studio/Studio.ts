@@ -27,6 +27,7 @@ import { RunnerSupervisor, type SupervisedStudioEvent } from "./RunnerSupervisor
 import { finalizeTracksAsInterrupted } from "./runnerEventCommitter.ts";
 import { StudioStore, type StudioStoreError } from "./store/StudioStore.ts";
 import { StudioDirectories } from "./StudioDirectories.ts";
+import { makeStudioCapabilities } from "./studioCapabilities.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
 import {
   formatStudioStoreError,
@@ -153,8 +154,6 @@ const makeStudio = Effect.gen(function* () {
 
   let currentScope: StudioScope | null = null;
   let visibleChatId: string | null = null;
-  let cachedCapabilities: ReadonlyArray<RunnerProviderCapability> = [];
-  let capabilitiesInFlight: Promise<ReadonlyArray<RunnerProviderCapability>> | undefined;
   let supervisorEventChain: Promise<void> = Promise.resolve();
   let serviceClosed = false;
 
@@ -164,6 +163,16 @@ const makeStudio = Effect.gen(function* () {
     getCurrentScope: () => currentScope,
     getVisibleChatId: () => visibleChatId,
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+  });
+
+  const capabilities = makeStudioCapabilities({
+    enabled: config.enabled,
+    store,
+    supervisor,
+    projection,
+    knownOpenScopes,
+    getCurrentScope: () => currentScope,
+    runPromise,
   });
 
   const recordScopeError = (scope: StudioScope, error: StudioStoreError) => {
@@ -193,6 +202,8 @@ const makeStudio = Effect.gen(function* () {
     knownOpenScopes,
     isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
     onStoreError: recordScopeError,
+    getProviderSessionPolicy: (provider) => capabilities.getPolicy(provider),
+    ensureRunnerCredentialsSynced: (provider) => capabilities.ensureRunnerSynced(provider),
   });
 
   /**
@@ -435,6 +446,9 @@ const makeStudio = Effect.gen(function* () {
           return;
         }
         case "state_changed": {
+          if (event.state.phase === "ready") {
+            yield* capabilities.resyncAllToRunner();
+          }
           if (
             drainedShutdown !== undefined &&
             (event.state.phase === "shutting_down" || event.state.phase === "stopped")
@@ -545,43 +559,6 @@ const makeStudio = Effect.gen(function* () {
   // Initialize active scope once on startup.
   yield* syncActiveScope;
 
-  const getCapabilities = (
-    refresh = false,
-  ): Effect.Effect<ReadonlyArray<RunnerProviderCapability>> =>
-    Effect.gen(function* () {
-      if (!config.enabled) {
-        return [];
-      }
-      if (!refresh && cachedCapabilities.length > 0) {
-        return cachedCapabilities;
-      }
-      let inFlight = capabilitiesInFlight;
-      if (inFlight === undefined) {
-        const nextInFlight = runPromise(
-          supervisor.probeCapabilities().pipe(
-            Effect.tap((caps) =>
-              Effect.gen(function* () {
-                cachedCapabilities = caps;
-                if (currentScope !== null && knownOpenScopes.has(scopeKeyOf(currentScope))) {
-                  yield* projection.emitScopePatches(currentScope, [
-                    { kind: "capabilities_updated", capabilities: caps },
-                  ]);
-                }
-              }),
-            ),
-            Effect.orElseSucceed(() => cachedCapabilities),
-          ),
-        ).finally(() => {
-          if (capabilitiesInFlight === nextInFlight) {
-            capabilitiesInFlight = undefined;
-          }
-        });
-        capabilitiesInFlight = nextInFlight;
-        inFlight = nextInFlight;
-      }
-      return yield* Effect.promise(() => inFlight);
-    });
-
   const emptySnapshot = (
     enabled: boolean,
     scope: StudioScope | null,
@@ -594,7 +571,7 @@ const makeStudio = Effect.gen(function* () {
     chats: [],
     activeRuns: [],
     pendingApprovals: [],
-    capabilities: enabled ? cachedCapabilities : [],
+    capabilities: enabled ? capabilities.cached() : [],
     runnerPhase,
     notice,
   });
@@ -628,7 +605,7 @@ const makeStudio = Effect.gen(function* () {
         return yield* projection
           .buildSnapshot({
             scope: activeScope,
-            capabilities: cachedCapabilities,
+            capabilities: capabilities.cached(),
             runnerPhase,
             notice: scopeNoticeFor(activeScope, runnerPhase),
           })
@@ -792,7 +769,7 @@ const makeStudio = Effect.gen(function* () {
     recoverRun: (request) =>
       withActiveScope(request.expectedScope, (scope) => dispatcher.recoverRun(scope, request)),
 
-    getCapabilities,
+    getCapabilities: capabilities.getCapabilities,
 
     hasAccountData: (accountId) =>
       Effect.gen(function* () {

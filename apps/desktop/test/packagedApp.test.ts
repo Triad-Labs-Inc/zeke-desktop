@@ -8,6 +8,10 @@ import plist from "plist";
 import { describe, expect, it } from "vitest";
 import packagerConfig, { packagerConfigFor } from "../electron-builder.ts";
 import packageJson from "../package.json" with { type: "json" };
+import {
+  forbiddenArchiveFileReason,
+  forbiddenResourceFileReason,
+} from "../scripts/packaged-app-rules.ts";
 import { installedAppName } from "../src/main/appIdentity.ts";
 import { installedAppMenu } from "../src/main/appMenu.ts";
 
@@ -156,6 +160,36 @@ describe("The packager settings", () => {
     expect(plist.parse(readFileSync(file, "utf8"))).toEqual({
       "com.apple.security.cs.allow-jit": true,
     });
+  });
+
+  it("omit node_modules and duplicate bundled Claude CLI binaries from packaged builds", () => {
+    const files = [packagerConfig.files ?? []].flat();
+    expect(files).toContain("!**/node_modules/**");
+    expect(files).toContain("!**/claude-agent-sdk-*/**");
+    expect(files).toContain("!**/vendor/ripgrep/**");
+    expect(packageJson.devDependencies["@anthropic-ai/claude-agent-sdk"]).toMatch(
+      /^\d+\.\d+\.\d+$/,
+    );
+
+    expect(forbiddenArchiveFileReason("package.json")).toBeUndefined();
+    expect(forbiddenArchiveFileReason("out/main/runner.js")).toBeUndefined();
+    expect(
+      forbiddenArchiveFileReason("node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude"),
+    ).toBeDefined();
+    expect(forbiddenArchiveFileReason("out/main/cli.js")).toBeDefined();
+    expect(forbiddenArchiveFileReason("out/main/claude")).toBeDefined();
+    expect(forbiddenArchiveFileReason("out/main/vendor/ripgrep/rg")).toBeDefined();
+
+    expect(forbiddenResourceFileReason("app.asar")).toBeUndefined();
+    expect(forbiddenResourceFileReason("icon.icns")).toBeUndefined();
+    expect(forbiddenResourceFileReason("en.lproj/InfoPlist.strings")).toBeUndefined();
+    expect(
+      forbiddenResourceFileReason(
+        "app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
+      ),
+    ).toBeDefined();
+    expect(forbiddenResourceFileReason("bin/claude")).toBeDefined();
+    expect(forbiddenResourceFileReason("vendor/ripgrep/rg")).toBeDefined();
   });
 });
 

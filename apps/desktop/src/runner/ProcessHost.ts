@@ -1,5 +1,8 @@
 import { Effect, Schema } from "effect";
 import { type ChildProcess, spawn, type StdioOptions } from "node:child_process";
+import { buildSanitizedChildEnv } from "./pathResolver.ts";
+
+export { buildSanitizedChildEnv };
 
 /**
  * Supervises detached OS child processes spawned by Studio harness adapters.
@@ -32,11 +35,6 @@ export interface ChildRegistrationInfo {
   readonly pid: number;
   readonly pgid: number;
   readonly binary: string;
-  /**
-   * Set to `true` for long-lived pooled provider daemons whose lifecycle spans
-   * multiple turns rather than a single `StartRunCommand.runId`.
-   */
-  readonly sharedDaemon?: boolean;
 }
 
 export interface ChildExitInfo {
@@ -54,7 +52,12 @@ export interface SpawnTrackedOptions {
   readonly cwd: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly stdio?: StdioOptions;
-  readonly sharedDaemon?: boolean;
+  /**
+   * Synchronous hook invoked immediately after `spawn()` (before `ChildRegisteredAck`),
+   * allowing adapters to attach `stdout`/`stderr` listeners before a fast-exiting child
+   * closes its stdio pipes. Never write prompt input to `stdin` until `spawnTracked` resolves.
+   */
+  readonly onSpawned?: (child: ChildProcess) => void;
   readonly onExit?: (info: ChildExitInfo) => void;
 }
 
@@ -109,64 +112,6 @@ export const defaultKillGraceMillis = 1_500;
 const defaultNativeInterruptTimeoutMillis = 1_000;
 const survivorCleanupGraceMillis = 250;
 const ackFailureKillGraceMillis = 500;
-
-const allowlistedChildEnvKeys = [
-  "HOME",
-  "USER",
-  "LOGNAME",
-  "SHELL",
-  "PATH",
-  "LANG",
-  "LC_ALL",
-  "LC_CTYPE",
-  "TMPDIR",
-  "TERM",
-  "XDG_CONFIG_HOME",
-  "XDG_DATA_HOME",
-  "XDG_CACHE_HOME",
-  "XDG_STATE_HOME",
-  "HTTP_PROXY",
-  "HTTPS_PROXY",
-  "NO_PROXY",
-  "http_proxy",
-  "https_proxy",
-  "no_proxy",
-  "SSL_CERT_FILE",
-  "SSL_CERT_DIR",
-  "NODE_EXTRA_CA_CERTS",
-] as const;
-
-/**
- * Builds an allowlisted child environment that strips `ELECTRON_RUN_AS_NODE`
- * and unrelated secrets; adapters opt in to provider-specific vars via `extraEnv`.
- */
-export const buildSanitizedChildEnv = (options?: {
-  readonly baseEnv?: Readonly<Record<string, string | undefined>>;
-  readonly extraEnv?: Readonly<Record<string, string | undefined>>;
-}): Record<string, string> => {
-  const source = options?.baseEnv ?? process.env;
-  const env: Record<string, string> = {};
-  for (const key of allowlistedChildEnvKeys) {
-    const value = source[key];
-    if (value !== undefined) {
-      env[key] = value;
-    }
-  }
-  if (options?.extraEnv !== undefined) {
-    for (const [key, value] of Object.entries(options.extraEnv)) {
-      if (key === "ELECTRON_RUN_AS_NODE") {
-        continue;
-      }
-      if (value === undefined) {
-        delete env[key];
-      } else {
-        env[key] = value;
-      }
-    }
-  }
-  delete env.ELECTRON_RUN_AS_NODE;
-  return env;
-};
 
 const awaitWithDeadline = async (
   result: Promise<void> | void,
@@ -475,6 +420,7 @@ export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostSer
           });
 
           const lifecycle = attachLifecycle(child, options);
+          options.onSpawned?.(child);
           const pid = await awaitSpawnedPid(child, lifecycle.getSpawnError);
           const pgid = pid;
           const entry: TrackedEntry = {
@@ -494,7 +440,6 @@ export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostSer
               pid,
               pgid,
               binary: options.command,
-              ...(options.sharedDaemon === true ? { sharedDaemon: true } : {}),
             });
           } catch (error) {
             await lifecycle.abortAfterAckFailure(entry);

@@ -20,6 +20,7 @@ import {
 } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore, type StudioStoreService } from "../src/main/studio/store/StudioStore.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
+import type { CliDiscoveryDeps } from "../src/runner/adapters/cliDiscovery.ts";
 import {
   type HarnessAdapter,
   makeHarnessRegistry,
@@ -48,6 +49,30 @@ export const cleanupTempDirs = (): void => {
     }
   }
 };
+
+export const makeReadyClaudeDiscoveryDeps = (modelId = "claude-sonnet-4-6"): CliDiscoveryDeps => ({
+  resolvedPath: () => "/Users/test/.local/bin",
+  findBinary: () => "/Users/test/.local/bin/claude",
+  execProbe: async (_bin, args) =>
+    args[0] === "--version"
+      ? { exitCode: 0, stdout: "2.1.346 (Claude Code)", stderr: "", timedOut: false }
+      : {
+          exitCode: 0,
+          stdout: JSON.stringify({ loggedIn: true }),
+          stderr: "",
+          timedOut: false,
+        },
+  discoverModels: async () => [
+    {
+      id: modelId,
+      label: modelId === "claude-opus-4-6" ? "Opus 4.6" : "Sonnet 4.6",
+      description: "Test model",
+      isDefault: true,
+      supportsEffort: true,
+      supportedEfforts: ["low", "medium", "high", "max"],
+    },
+  ],
+});
 
 export const waitFor = async (
   predicate: () => Promise<boolean> | boolean,
