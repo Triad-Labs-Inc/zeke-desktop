@@ -29,6 +29,7 @@ import {
   slideLineSpacings,
   slideTextAligns,
   type SlideTextMark,
+  slideTextShortcutKeys,
 } from "./studio-slides-text-actions.ts";
 
 export interface StudioSlidesTextToolbarProps {
@@ -61,20 +62,18 @@ const themeColors = (theme: StudioSlideTheme) => [
   { name: "Background", color: theme.background },
 ];
 
-/** The Bold, Italic and Underline buttons: name, shortcut, and how the letter on each is drawn. */
+/** The Bold, Italic and Underline buttons: name, and how the letter on each is drawn. */
 const markTools: Readonly<
-  Record<SlideTextMark, { label: string; keys: string; glyph: string; glyphClass: string }>
+  Record<SlideTextMark, { label: string; glyph: string; glyphClass: string }>
 > = {
-  bold: { label: "Bold", keys: "Meta+B", glyph: "B", glyphClass: "font-bold" },
+  bold: { label: "Bold", glyph: "B", glyphClass: "font-bold" },
   italic: {
     label: "Italic",
-    keys: "Meta+I",
     glyph: "I",
     glyphClass: "font-[Georgia,serif] italic",
   },
   underline: {
     label: "Underline",
-    keys: "Meta+U",
     glyph: "U",
     glyphClass: "underline underline-offset-2",
   },
@@ -169,7 +168,7 @@ export function StudioSlidesTextToolbar({
   );
 
   const markButton = (mark: SlideTextMark) => {
-    const { label, keys, glyph, glyphClass } = markTools[mark];
+    const { label, glyph, glyphClass } = markTools[mark];
     return (
       <ToolbarButton
         render={
@@ -178,7 +177,7 @@ export function StudioSlidesTextToolbar({
             variant="ghost"
             size="md"
             aria-label={label}
-            aria-keyshortcuts={keys}
+            aria-keyshortcuts={slideTextShortcutKeys[mark]}
             aria-pressed={!disabled && format[mark]}
             disabled={disabled}
             onMouseDown={keepTextFocus}
@@ -288,7 +287,7 @@ export function StudioSlidesTextToolbar({
                 variant="ghost"
                 size="md"
                 aria-label={bulletsLabel}
-                aria-keyshortcuts="Shift+Meta+L"
+                aria-keyshortcuts={slideTextShortcutKeys.bullets}
                 aria-pressed={!disabled && format.bullets}
                 disabled={disabled}
                 onMouseDown={keepTextFocus}

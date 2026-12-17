@@ -24,6 +24,14 @@ const markKeys: ReadonlyMap<string, SlideTextMark> = new Map([
   ["u", "underline"],
 ]);
 
+/** The shortcuts `slideTextShortcut` reads, as the toolbar's `aria-keyshortcuts` names them. */
+export const slideTextShortcutKeys = {
+  bold: "Meta+B",
+  italic: "Meta+I",
+  underline: "Meta+U",
+  bullets: "Shift+Meta+L",
+} as const satisfies Record<SlideTextMark | "bullets", string>;
+
 /**
  * The text shortcut a key press is, the same while a box is selected or
  * edited: ⌘B, ⌘I, ⌘U, ⇧⌘L for bullets, and ⇧⌘. or ⇧⌘, for a size larger or
