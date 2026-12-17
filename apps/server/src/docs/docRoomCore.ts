@@ -475,13 +475,17 @@ export const makeDocRoomCore = (input: {
      * with what the room lacks. The app's own `SyncStep1` gets what it lacks.
      * A stale connect closes `checkAgain` at once instead. Otherwise the
      * newest read among the connect's and the person's other connections'
-     * goes to all of them. A connect is not remembered as the newest read:
-     * that would close a concurrent connect of theirs read a moment
-     * earlier, for nothing.
+     * goes to all of them, and the newest Space read among all connections'
+     * goes to every connection, so a close never brings back an older Space.
+     * A connect is not remembered as the newest role read: that would close
+     * a concurrent connect of theirs read a moment earlier, for nothing.
      */
     open: (socket: DocSocket, request: DocRoomConnectRequest, now: number) => {
       let role = request.role;
       let roleReadAtMicros = request.readAtMicros;
+      // A connect from a Worker before Spaces reads no Space (`0`), so any real read wins.
+      let spaceId = request.spaceId ?? null;
+      let spaceReadAtMicros = request.spaceId === undefined ? 0 : request.readAtMicros;
       for (const other of openSockets()) {
         if (
           other.attachment.userId === request.userId &&
@@ -489,6 +493,10 @@ export const makeDocRoomCore = (input: {
         ) {
           role = other.attachment.role;
           roleReadAtMicros = other.attachment.roleReadAtMicros;
+        }
+        if (other.attachment.spaceReadAtMicros > spaceReadAtMicros) {
+          spaceId = other.attachment.spaceId;
+          spaceReadAtMicros = other.attachment.spaceReadAtMicros;
         }
       }
       const attachment: DocRoomAttachment = {
@@ -507,8 +515,8 @@ export const makeDocRoomCore = (input: {
         checkedAt: now,
         roleReadAtMicros,
         userName: request.userName,
-        spaceId: request.spaceId ?? null,
-        spaceReadAtMicros: request.spaceId === undefined ? 0 : request.readAtMicros,
+        spaceId,
+        spaceReadAtMicros,
       };
       socket.setAttachment(attachment);
       if (isStale(request.userId, request.readAtMicros, now)) {
@@ -516,6 +524,7 @@ export const makeDocRoomCore = (input: {
         return attachment;
       }
       applyUserRole(request.userId, role, roleReadAtMicros);
+      applySpace(spaceId, spaceReadAtMicros);
       send(socket, hello(attachment));
       if (attachment.formatVersion > docStartFormatVersion) {
         raiseFormat(attachment.formatVersion);

@@ -591,9 +591,58 @@ describe("here now on Space lists", () => {
     const socket = makeSocket();
     room.sockets.push(socket);
     room.core.open(socket, request, start + 10);
-    assert.strictEqual(socket.current()?.spaceReadAtMicros, 0);
+    // It takes the Space Ada's connect read, so it can never stand for an older one.
+    assert.strictEqual(socket.current()?.spaceId, spaceA);
+    assert.notStrictEqual(socket.current()?.spaceReadAtMicros, 0);
     assert.isTrue(pump(room, workspace, start + spaceCountCoalesceMs));
     assert.deepStrictEqual(workspace.counts("bob"), ["A:1", "A:2"]);
+  });
+
+  it("never brings back the old Space when a connect after a missed move closes", () => {
+    const workspace = makeWorkspace([
+      noteOf("ada", "member", [spaceA, spaceB]),
+      noteOf("bob", "member", [spaceA]),
+      noteOf("cyd", "member", [spaceB]),
+      noteOf("olive", "owner", []),
+    ]);
+    const room = makeRoom();
+    room.connect("edit", { userId: "ada", spaceId: spaceA, readAtMicros: 100 });
+    pump(room, workspace, start);
+    // Moved to Space B, but the move notice never reached this room.
+    const cyd = room.connect("view", {
+      userId: "cyd",
+      spaceId: spaceB,
+      readAtMicros: 200,
+      now: start + 10,
+    });
+    assert.isTrue(pump(room, workspace, start + spaceCountCoalesceMs));
+    close(room, cyd, start + 2 * spaceCountCoalesceMs);
+    assert.isTrue(pump(room, workspace, start + 2 * spaceCountCoalesceMs));
+    assert.isFalse(pump(room, workspace, start + 3 * spaceCountCoalesceMs));
+    assert.deepStrictEqual(workspace.counts("bob"), ["A:1", "A:0"]);
+    assert.deepStrictEqual(workspace.counts("cyd"), ["B:2", "B:1"]);
+    assert.deepStrictEqual(workspace.all("olive"), []);
+  });
+
+  it("never lets a connect with an older Space read bring back the old Space", () => {
+    const workspace = makeWorkspace([
+      noteOf("ada", "member", [spaceA, spaceB]),
+      noteOf("bob", "member", [spaceA]),
+      noteOf("cyd", "member", [spaceB]),
+      noteOf("olive", "owner", []),
+    ]);
+    const room = makeRoom();
+    const cyd = room.connect("edit", { userId: "cyd", spaceId: spaceB, readAtMicros: 200 });
+    pump(room, workspace, start);
+    // Read before the move to Space B, connected after it.
+    room.connect("edit", { userId: "ada", spaceId: spaceA, readAtMicros: 100, now: start + 10 });
+    assert.isTrue(pump(room, workspace, start + spaceCountCoalesceMs));
+    close(room, cyd, start + 2 * spaceCountCoalesceMs);
+    assert.isTrue(pump(room, workspace, start + 2 * spaceCountCoalesceMs));
+    assert.isFalse(pump(room, workspace, start + 3 * spaceCountCoalesceMs));
+    assert.deepStrictEqual(workspace.all("bob"), []);
+    assert.deepStrictEqual(workspace.counts("cyd"), ["B:1", "B:2", "B:1"]);
+    assert.deepStrictEqual(workspace.all("olive"), []);
   });
 
   it("tells 0 at once for a doc deleted as the first event after a wake", () => {
