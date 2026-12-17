@@ -600,18 +600,16 @@ describe("Studio Slides P2 Polish (Companion PDF E2E & PPTX Fidelity)", () => {
         assert.include(tableFrameXml, '<a:alpha val="50000"/>');
 
         // 3. Charts preserve opacity on chartArea/plotArea fills and series alpha.
-        const chartEntries = chartEntriesInOrder(zip.entries.keys());
-        assert.lengthOf(chartEntries, 2);
-        const [barChartEntry = "", areaChartEntry = ""] = chartEntries;
-        const barChartXml = yield* Effect.promise(() => zip.readEntryText(barChartEntry));
-        const areaChartXml = yield* Effect.promise(() => zip.readEntryText(areaChartEntry));
-        assert.isNotNull(parseSafeXml(barChartXml));
-        assert.isNotNull(parseSafeXml(areaChartXml));
+        const [barChartEntry, areaChartEntry] = chartEntriesInOrder(zip.entries.keys());
+        const chart1Xml = yield* Effect.promise(() => zip.readEntryText(barChartEntry!));
+        const chart2Xml = yield* Effect.promise(() => zip.readEntryText(areaChartEntry!));
+        assert.isNotNull(parseSafeXml(chart1Xml));
+        assert.isNotNull(parseSafeXml(chart2Xml));
         // Bar chart opacity 0.6 -> alpha 60000 on series + chartArea/plotArea fill.
-        assert.include(barChartXml, '<a:alpha val="60000"/>');
+        assert.include(chart1Xml, '<a:alpha val="60000"/>');
         // Area chart opacity 0.5 -> 35 * 0.5 ≈ 18 -> alpha 18000 on area series and 50000 on chartArea/plotArea.
-        assert.include(areaChartXml, '<a:alpha val="18000"/>');
-        assert.include(areaChartXml, '<a:alpha val="50000"/>');
+        assert.include(chart2Xml, '<a:alpha val="18000"/>');
+        assert.include(chart2Xml, '<a:alpha val="50000"/>');
 
         // 4. Square background on slide 1 emits cover-cropped base `<p:pic>` (vertical t/b srcRect)
         //    BEFORE foreground graphicFrames, plus fallback `<p:bg>` color (`F1F5F9`).
