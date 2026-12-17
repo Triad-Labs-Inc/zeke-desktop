@@ -6,6 +6,7 @@ import {
   roundTenth,
   scaleBoxInto,
   selectionFrame,
+  sizeKeepingRatio,
   type SlideAlignment,
   type SlideBox,
 } from "@zeke/shared/studioSlidesGeometry";
@@ -110,13 +111,12 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   };
 
   const setSize = (field: "width" | "height", value: number) => {
-    // A flat side (a line, say) has no ratio to keep.
-    const keep = lockRatio && frame.width > 0 && frame.height > 0;
-    const ratio = keep ? frame.width / frame.height : 1;
-    if (field === "width") {
-      reframe({ ...frame, width: value, height: keep ? value / ratio : frame.height });
+    if (lockRatio) {
+      // One factor for both sides, so the ratio holds at the smallest and largest sizes too.
+      const min = only !== undefined ? minElementSize(selected[0]!) : 1;
+      reframe({ ...frame, ...sizeKeepingRatio(frame, field, value, min) });
     } else {
-      reframe({ ...frame, height: value, width: keep ? value * ratio : frame.width });
+      reframe({ ...frame, [field]: value });
     }
   };
 

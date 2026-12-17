@@ -4,6 +4,7 @@ import {
   elementsBottomUp,
   minElementSize,
   sameBox,
+  studioMaxObjectSize,
   withElementBox,
 } from "./studioSlidesGeometry.ts";
 import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
@@ -215,8 +216,8 @@ const clampGeometry = <E extends StudioSlideElement>(element: E): E => {
     ...element,
     x: clamp(element.x, -studioSlideWidth, studioSlideWidth * 2),
     y: clamp(element.y, -studioSlideHeight, studioSlideHeight * 2),
-    width: clamp(element.width, minSize, studioSlideWidth * 2),
-    height: clamp(element.height, minSize, studioSlideHeight * 2),
+    width: clamp(element.width, minSize, studioMaxObjectSize.width),
+    height: clamp(element.height, minSize, studioMaxObjectSize.height),
     ...(element.rotation !== undefined ? { rotation: clamp(element.rotation, -360, 360) } : {}),
     ...(element.opacity !== undefined ? { opacity: clamp(element.opacity, 0, 1) } : {}),
   };

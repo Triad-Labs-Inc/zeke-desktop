@@ -483,3 +483,35 @@ export const distributeBoxes = (
   }
   return result;
 };
+
+/** The largest width and height a deck keeps for an object, as validation allows. */
+export const studioMaxObjectSize = {
+  width: studioSlideWidth * 2,
+  height: studioSlideHeight * 2,
+} as const;
+
+/**
+ * The size a box takes when one side is set to `value` with its ratio kept.
+ * Both sides scale by one factor, held between the smallest size (`minSize`
+ * on either side) and the largest a deck keeps, so the ratio always holds.
+ */
+export const sizeKeepingRatio = (
+  box: SlideRect,
+  side: "width" | "height",
+  value: number,
+  minSize: number,
+): { readonly width: number; readonly height: number } => {
+  if (box.width <= 0 || box.height <= 0) {
+    return side === "width"
+      ? { width: value, height: box.height }
+      : { width: box.width, height: value };
+  }
+  const requested = side === "width" ? value / box.width : value / box.height;
+  const lowest = Math.max(minSize / box.width, minSize / box.height);
+  const highest = Math.min(
+    studioMaxObjectSize.width / box.width,
+    studioMaxObjectSize.height / box.height,
+  );
+  const scale = Math.min(highest, Math.max(lowest, requested));
+  return { width: box.width * scale, height: box.height * scale };
+};

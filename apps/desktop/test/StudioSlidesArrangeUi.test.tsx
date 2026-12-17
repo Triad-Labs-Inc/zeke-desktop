@@ -209,6 +209,9 @@ describe("the Format panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Lock ratio" }));
     typeInto("Height", "200");
     expect(elementOf(session, "a")).toMatchObject({ width: 600, height: 200 });
+    // At the smallest size the ratio still holds.
+    typeInto("Width", "1");
+    expect(elementOf(session, "a")).toMatchObject({ width: 3, height: 1 });
 
     // Escape puts a half-typed value back, and something that is not a number changes nothing.
     const x = screen.getByRole("textbox", { name: "X position" });

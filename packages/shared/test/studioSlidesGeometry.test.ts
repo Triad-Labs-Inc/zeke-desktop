@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   boundsOfBoxes,
   boxesStillAt,
+  sizeKeepingRatio,
   boxContainsPoint,
   boxCorners,
   moveBox,
@@ -255,5 +256,19 @@ describe("hit tests, bounds and group scaling", () => {
     expect(boxesStillAt(start, new Map([["a", { ...box, x: 101 }]]))).toBe(false);
     // A removed object counts as unchanged; setting geometry skips it.
     expect(boxesStillAt(start, new Map())).toBe(true);
+  });
+
+  it("keeps the ratio at the smallest and largest sizes too", () => {
+    const shape = { x: 0, y: 0, width: 200, height: 100 };
+    expect(sizeKeepingRatio(shape, "width", 400, 1)).toEqual({ width: 400, height: 200 });
+    // Width 1 would make the height 0.5; the smallest side stops at 1.
+    expect(sizeKeepingRatio(shape, "width", 1, 1)).toEqual({ width: 2, height: 1 });
+    // The largest a deck keeps is 2560 × 1440; the height reaches it first.
+    expect(sizeKeepingRatio(shape, "height", 5000, 1)).toEqual({ width: 2560, height: 1280 });
+    // A flat line has no ratio: only the side typed changes.
+    expect(sizeKeepingRatio({ ...shape, height: 0 }, "width", 300, 0)).toEqual({
+      width: 300,
+      height: 0,
+    });
   });
 });
