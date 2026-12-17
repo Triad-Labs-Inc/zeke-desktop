@@ -4,7 +4,7 @@ import type {
   StudioSlideTextAlign,
   StudioSlideTextElement,
 } from "@zeke/shared/studioSlides";
-import { boxFormatState, wholeTextRange } from "../../lib/slideText.ts";
+import { boxFormatState, type SlideTextFormatState, wholeTextRange } from "../../lib/slideText.ts";
 
 /**
  * Text formatting for a whole text box, from the toolbar or the keyboard
@@ -22,18 +22,41 @@ export const selectedTextBox = (
   return only?.kind === "text" ? only : null;
 };
 
-/** Turns a mark on for all of the box's text, or off if all of it has it. */
+/** A box drawn bold by its own weight: all its text is bold, and Bold shows on. */
+export const isBoldBox = (box: StudioSlideTextElement): boolean => box.fontWeight === "bold";
+
+/** The format the toolbar shows, with a bold box's text bold. */
+export const shownTextFormat = (
+  format: SlideTextFormatState,
+  box: StudioSlideTextElement | null,
+): SlideTextFormatState => (box !== null && isBoldBox(box) ? { ...format, bold: true } : format);
+
+/**
+ * Turns a mark on for all of the box's text, or off if all of it has it.
+ * Bold off in a bold box makes the box regular.
+ */
 export const toggleBoxMark = (
   slideId: string,
   box: StudioSlideTextElement,
   mark: SlideTextMark,
-): StudioSlidesCommand => ({
-  type: "format_text",
-  slideId,
-  elementId: box.id,
-  range: wholeTextRange(box.paragraphs),
-  format: { [mark]: !boxFormatState(box.paragraphs)[mark] },
-});
+): ReadonlyArray<StudioSlidesCommand> => {
+  const range = wholeTextRange(box.paragraphs);
+  if (mark === "bold" && isBoldBox(box)) {
+    return [
+      setBoxText(slideId, box, { fontWeight: "normal" }),
+      { type: "format_text", slideId, elementId: box.id, range, format: { bold: false } },
+    ];
+  }
+  return [
+    {
+      type: "format_text",
+      slideId,
+      elementId: box.id,
+      range,
+      format: { [mark]: !boxFormatState(box.paragraphs)[mark] },
+    },
+  ];
+};
 
 /** Makes every paragraph a bullet, or none if they all are. */
 export const toggleBoxBullets = (
@@ -71,7 +94,7 @@ export const setBoxColor = (
 ];
 
 export type SlideBoxTextChanges = Partial<
-  Pick<StudioSlideTextElement, "fontFamily" | "fontSize" | "align" | "lineHeight">
+  Pick<StudioSlideTextElement, "fontFamily" | "fontSize" | "fontWeight" | "align" | "lineHeight">
 >;
 
 export const setBoxText = (

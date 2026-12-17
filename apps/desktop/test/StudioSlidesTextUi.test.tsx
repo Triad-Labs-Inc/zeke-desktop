@@ -47,21 +47,27 @@ const box = (paragraphs: ReadonlyArray<StudioSlideTextParagraph>): StudioSlideTe
   paragraphs,
 });
 
-const deckWith = (paragraphs: ReadonlyArray<StudioSlideTextParagraph>): StudioSlidesDeck => ({
+const deckWith = (
+  paragraphs: ReadonlyArray<StudioSlideTextParagraph>,
+  changes: Partial<StudioSlideTextElement> = {},
+): StudioSlidesDeck => ({
   schemaVersion: studioSlidesSchemaVersion,
   width: studioSlideWidth,
   height: studioSlideHeight,
   theme: { ...defaultStudioSlideTheme },
-  slides: [{ id: "slide-1", elements: [box(paragraphs)] }],
+  slides: [{ id: "slide-1", elements: [{ ...box(paragraphs), ...changes }] }],
 });
 
 const plain = (...lines: ReadonlyArray<string>): ReadonlyArray<StudioSlideTextParagraph> =>
   lines.map((text) => ({ runs: [{ text }] }));
 
 /** Renders the editor on a deck with one text box, with every command it applies recorded. */
-const renderBox = (paragraphs: ReadonlyArray<StudioSlideTextParagraph>) => {
+const renderBox = (
+  paragraphs: ReadonlyArray<StudioSlideTextParagraph>,
+  changes: Partial<StudioSlideTextElement> = {},
+) => {
   const session = createStudioSlidesSession({
-    deck: deckWith(paragraphs),
+    deck: deckWith(paragraphs, changes),
     versionId: "ver-1",
     versionNumber: 1,
     canEdit: true,
@@ -455,5 +461,16 @@ describe("inline text editing on a slide", () => {
     // The person's change stays; the conflict banner asks what to do.
     expect(textEditor().textContent).toBe("Agent text!");
     expect(screen.getByTestId("decks-conflict-banner")).toBeTruthy();
+  });
+
+  it("shows Bold on for a bold box, and Bold off makes the box regular", () => {
+    const { session } = renderBox(plain("Revenue grew"), { fontWeight: "bold" });
+    startEditing();
+    const bold = screen.getByRole("button", { name: "Bold" });
+    expect(bold.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(bold);
+    const el = session.getSnapshot().deck.slides[0]!.elements[0]!;
+    expect(el.kind === "text" ? el.fontWeight : null).toBe("normal");
+    expect(screen.getByRole("button", { name: "Bold" }).getAttribute("aria-pressed")).toBe("false");
   });
 });

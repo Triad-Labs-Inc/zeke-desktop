@@ -600,7 +600,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     }
     if (!event.shiftKey && (key === "b" || key === "i" || key === "u")) {
       const mark = key === "b" ? "bold" : key === "i" ? "italic" : "underline";
-      apply([toggleBoxMark(slide.id, box, mark)]);
+      apply(toggleBoxMark(slide.id, box, mark));
       return true;
     }
     if (event.shiftKey && key === "l") {

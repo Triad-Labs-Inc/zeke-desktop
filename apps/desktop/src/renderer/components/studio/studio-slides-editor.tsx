@@ -87,11 +87,13 @@ import {
   StudioSlidesStage,
 } from "./studio-slides-stage.tsx";
 import {
+  isBoldBox,
   selectedTextBox,
   setBoxColor,
   setBoxText,
   type SlideBoxTextChanges,
   type SlideTextMark,
+  shownTextFormat,
   toggleBoxBullets,
   toggleBoxMark,
 } from "./studio-slides-text-actions.ts";
@@ -364,10 +366,13 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   }, [session]);
 
   const toggleTextMark = (mark: SlideTextMark) => {
-    if (textEditing !== null) {
+    // A bold box is bold throughout, so Bold off is for the whole box, even while editing.
+    const wholeBox = textBox !== null && mark === "bold" && isBoldBox(textBox);
+    if (textEditing !== null && !wholeBox) {
       textEditing.toggleMark(mark);
     } else if (textBox !== null && currentSlide !== undefined) {
-      apply([toggleBoxMark(currentSlide.id, textBox, mark)]);
+      apply(toggleBoxMark(currentSlide.id, textBox, mark));
+      textEditing?.focus();
     }
   };
 
@@ -586,11 +591,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             <StudioSlidesTextToolbar
               box={textBox}
               theme={deck.theme}
-              format={
+              format={shownTextFormat(
                 textEditing !== null && editedFormat !== null
                   ? editedFormat
-                  : boxFormatState(textBox?.paragraphs ?? [])
-              }
+                  : boxFormatState(textBox?.paragraphs ?? []),
+                textBox,
+              )}
               compact={compact}
               onToggleMark={toggleTextMark}
               onColor={setTextColor}
