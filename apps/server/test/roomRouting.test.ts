@@ -64,6 +64,7 @@ const members: Record<string, RoomMember> = {
     accessEndsAt: null,
     channelIds: [general, secret, news],
     conversationIds: [adaAndMary],
+    spaceIds: [],
     readAtMicros,
   },
   grace: {
@@ -72,6 +73,7 @@ const members: Record<string, RoomMember> = {
     accessEndsAt: null,
     channelIds: [general, secret],
     conversationIds: [],
+    spaceIds: [],
     readAtMicros,
   },
   linus: {
@@ -80,6 +82,7 @@ const members: Record<string, RoomMember> = {
     accessEndsAt: null,
     channelIds: [general, guests],
     conversationIds: [],
+    spaceIds: [],
     readAtMicros,
   },
   mary: {
@@ -88,6 +91,7 @@ const members: Record<string, RoomMember> = {
     accessEndsAt: now + hour,
     channelIds: [guests],
     conversationIds: [adaAndMary],
+    spaceIds: [],
     readAtMicros,
   },
   quinn: {
@@ -96,6 +100,7 @@ const members: Record<string, RoomMember> = {
     accessEndsAt: null,
     channelIds: [],
     conversationIds: [],
+    spaceIds: [],
     readAtMicros,
   },
 };
@@ -209,6 +214,7 @@ describe("connecting", () => {
           { userId: "grace", presence: "online" },
           { userId: "ada", presence: "online" },
         ],
+        hereNow: [],
       },
     });
     assert.deepStrictEqual(presenceSeenBy(outcome, "grace-1"), ["ada:online"]);

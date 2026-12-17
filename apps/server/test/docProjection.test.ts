@@ -81,6 +81,7 @@ const makeEditedDoc = (team: Team) =>
       role: "edit" as const,
       formatVersion: 1,
       readAtMicros: start * 1000,
+      spaceId: null,
     };
     assert.deepStrictEqual(core.admit(request, start), { kind: "admitted" });
     const socket = makeSocket();

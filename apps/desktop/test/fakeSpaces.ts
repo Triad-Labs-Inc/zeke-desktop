@@ -80,6 +80,7 @@ export const adaSpaces = (
     reloading: false,
     error: null,
     homes: [],
+    hereNow: [],
     ...extra,
   },
 });

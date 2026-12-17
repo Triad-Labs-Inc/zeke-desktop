@@ -29,6 +29,7 @@ import type { DocsController } from "../lib/useDocs.ts";
 import { useNow } from "../lib/useNow.ts";
 import { cn } from "../lib/utils.ts";
 import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
+import { HereNowBadge } from "./here-now-badge.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { Button } from "./ui/button.tsx";
 import {
@@ -262,6 +263,7 @@ export function SpaceHome({
           <DocRows
             rows={rows}
             viewerId={viewerId}
+            hereNowOf={docs.spaces.hereNowOf}
             onOpen={(docId) => docs.open(docId)}
             emptyLine={
               query.trim() === ""
@@ -468,11 +470,14 @@ function EmptySpace({
 function DocRows({
   rows,
   viewerId,
+  hereNowOf,
   onOpen,
   emptyLine,
 }: {
   rows: ReadonlyArray<DocEncoded>;
   viewerId: string;
+  /** How many people have a doc open now ("here now"). */
+  hereNowOf: (doc: DocEncoded) => number;
   onOpen: (docId: string) => void;
   emptyLine: string;
 }) {
@@ -509,6 +514,7 @@ function DocRows({
               doc={doc}
               viewerId={viewerId}
               now={now}
+              hereNow={hereNowOf(doc)}
               onOpen={() => onOpen(doc.id)}
             />
           ))}
@@ -538,11 +544,13 @@ function DocListRow({
   doc,
   viewerId,
   now,
+  hereNow,
   onOpen,
 }: {
   doc: DocEncoded;
   viewerId: string;
   now: number;
+  hereNow: number;
   onOpen: () => void;
 }) {
   const kind = docKindOf(doc);
@@ -561,6 +569,7 @@ function DocListRow({
           <span className="truncate text-sm/5 font-medium text-foreground">
             {docTitleOf(doc.title)}
           </span>
+          <HereNowBadge count={hereNow} size="home" />
         </span>
         <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden">
           {kindLabel(kind)}
@@ -578,8 +587,11 @@ function DocListRow({
         <span className="hidden @max-[760px]:contents">
           <KindTile kind={kind} size="narrow" />
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-sm/5 font-medium text-foreground">
-              {docTitleOf(doc.title)}
+            <span className="flex min-w-0 items-center gap-2.5">
+              <span className="truncate text-sm/5 font-medium text-foreground">
+                {docTitleOf(doc.title)}
+              </span>
+              <HereNowBadge count={hereNow} size="home" />
             </span>
             <span className="truncate text-xs/4 text-muted-foreground">
               {kindLabel(kind)} · {owner} · {when}

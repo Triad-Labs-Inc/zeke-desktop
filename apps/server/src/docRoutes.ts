@@ -342,6 +342,7 @@ const openDocLive = (rawWorkspaceId: string, rawDocId: string) =>
       role: access.docRole,
       formatVersion: access.formatVersion,
       readAtMicros: access.readAtMicros,
+      spaceId: access.spaceId,
     });
   });
 
@@ -357,6 +358,7 @@ const checkDocLive = (rawWorkspaceId: string, rawDocId: string) =>
       role: access.docRole,
       readAtMicros: access.readAtMicros,
       formatVersion: access.formatVersion,
+      spaceId: access.spaceId,
     });
     return yield* encodeDocLiveChecked(
       { _tag: "DocLiveChecked", role: access.docRole, formatVersion: access.formatVersion },

@@ -51,10 +51,15 @@ const readClock = (drizzle: ReturnType<typeof drizzleOf>) =>
       Effect.map((clock) => Number(clock.rows[0]?.read_at_micros)),
     );
 
-/** Several people's roles on one doc now, for its room. */
+/**
+ * Several people's roles on one doc now, for its room, and the doc's Space
+ * read by the same select as the roles, after the clock read that gives
+ * their `readAtMicros`; no `spaceId` when the doc is gone.
+ */
 export interface DocRolesOnDoc {
   readonly docId: string;
   readonly roles: ReadonlyArray<DocRoleNow>;
+  readonly spaceId?: string | null;
 }
 
 /**
@@ -69,11 +74,13 @@ const readRolesOnDocs = (
   Effect.gen(function* () {
     const uniqueUsers = [...new Set(userIds)];
     const uniqueDocs = [...new Set(docIds.filter((docId) => uuidShape.test(docId)))];
-    if (uniqueUsers.length === 0 || uniqueDocs.length === 0) {
+    if (uniqueDocs.length === 0) {
       return { readAtMicros: 0, roles: [] };
     }
     const drizzle = drizzleOf(yield* Database);
     const readAtMicros = yield* readClock(drizzle);
+    // A left join: each doc that exists is read, with its Space, even when
+    // none of `userIds` is an active member (or none is asked about).
     const rows = yield* drizzle
       .select({
         docId: docs.id,
@@ -81,7 +88,7 @@ const readRolesOnDocs = (
         ...docRoleColumns(workspaceId, workspaceMembers.userId),
       })
       .from(docs)
-      .innerJoin(
+      .leftJoin(
         workspaceMembers,
         and(
           eq(workspaceMembers.workspaceId, docs.workspaceId),
@@ -91,31 +98,52 @@ const readRolesOnDocs = (
       )
       .where(and(eq(docs.workspaceId, workspaceId), inArray(docs.id, uniqueDocs)))
       .pipe(Effect.mapError(toDatabaseError));
-    const roles = new Map(rows.map((row) => [`${row.docId} ${row.userId}`, roleFor(row)]));
+    const roles = new Map<string, DocAccessRole | null>();
+    const spaces = new Map<string, string | null>();
+    for (const row of rows) {
+      spaces.set(row.docId, row.spaceId);
+      if (row.userId !== null) {
+        roles.set(`${row.docId} ${row.userId}`, roleFor({ ...row, userId: row.userId }));
+      }
+    }
     return {
       readAtMicros,
-      roles: uniqueDocs.map((docId) => ({
-        docId,
-        roles: uniqueUsers.map((userId) => ({
-          userId,
-          role: roles.get(`${docId} ${userId}`) ?? null,
-        })),
-      })),
+      roles: uniqueDocs.map((docId) => {
+        const spaceId = spaces.get(docId);
+        return {
+          docId,
+          roles: uniqueUsers.map((userId) => ({
+            userId,
+            role: roles.get(`${docId} ${userId}`) ?? null,
+          })),
+          ...(spaceId === undefined ? {} : { spaceId }),
+        };
+      }),
     };
   });
+
+/**
+ * Roles on one doc ({@link DocRolesRead}) and the doc's Space from the
+ * same read; no `spaceId` when the doc is gone.
+ */
+export type DocRolesWithSpace = DocRolesRead<DocRoleNow> & { readonly spaceId?: string | null };
 
 /**
  * The role each of `userIds` has on the doc `access` names, read now: its
  * owner's `edit`, the highest of their entries, or `null` (no entry, not an
  * active member any more, or the doc is gone). Each id once, in the order
- * given.
+ * given. With the doc's Space from the same read; none when it is gone.
  */
 export const readDocRolesForUsers = (
   access: DocAccess,
   userIds: ReadonlyArray<string>,
-): Effect.Effect<DocRolesRead<DocRoleNow>, DatabaseError, Database> =>
+): Effect.Effect<DocRolesWithSpace, DatabaseError, Database> =>
   readRolesOnDocs(access.workspaceId, userIds, [access.docId]).pipe(
-    Effect.map(({ readAtMicros, roles }) => ({ readAtMicros, roles: roles[0]?.roles ?? [] })),
+    Effect.map(({ readAtMicros, roles: [onDoc] }) => ({
+      readAtMicros,
+      roles: onDoc?.roles ?? [],
+      ...(onDoc?.spaceId === undefined ? {} : { spaceId: onDoc.spaceId }),
+    })),
     Effect.withSpan("readDocRolesForUsers"),
   );
 

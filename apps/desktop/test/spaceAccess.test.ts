@@ -195,6 +195,7 @@ const listed = (
     reloading: false,
     error: null,
     homes: [],
+    hereNow: [],
   },
   homeOf: (spaceId: string) => {
     const details = homes[spaceId];

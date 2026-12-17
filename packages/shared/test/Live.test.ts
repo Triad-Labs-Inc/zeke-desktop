@@ -39,6 +39,40 @@ describe("the live routes", () => {
   });
 });
 
+describe("here now on the wire", () => {
+  const spaceId = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+  const docId = "6f5e4d3c-2b1a-4c0d-9e8f-7a6b5c4d3e2f";
+
+  it("reads a Space doc's head count, 0 included", () => {
+    for (const count of [2, 0]) {
+      const notice = { _tag: "SpaceDocHereNow", spaceId, docId, count } as const;
+      assert.deepStrictEqual(readLiveNotice(writeLiveNotice(notice)), notice);
+    }
+  });
+
+  it("refuses a count that is not a whole number, and every field missing", () => {
+    for (const bad of [
+      { _tag: "SpaceDocHereNow", spaceId, docId, count: 1.5 },
+      { _tag: "SpaceDocHereNow", spaceId, docId },
+      { _tag: "SpaceDocHereNow", docId, count: 1 },
+    ]) {
+      assert.isUndefined(readLiveNotice(JSON.stringify(bad)));
+    }
+  });
+
+  it("reads the counts in Hello, and a Hello from before them as none said", () => {
+    const hello = {
+      _tag: "Hello",
+      protocolVersion: 1,
+      people: [],
+      hereNow: [{ spaceId, docId, count: 3 }],
+    } as const;
+    assert.deepStrictEqual(readLiveNotice(writeLiveNotice(hello)), hello);
+    const older = readLiveNotice(JSON.stringify({ _tag: "Hello", protocolVersion: 1, people: [] }));
+    assert.deepStrictEqual(older, { _tag: "Hello", protocolVersion: 1, people: [] });
+  });
+});
+
 describe("readLiveNotice", () => {
   it("reads every notice the room writes", () => {
     const notices = [

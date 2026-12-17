@@ -1,10 +1,10 @@
-import type { DocRoleNow, DocRolesRead } from "@zeke/db";
 import type { WorkspacesUnavailable } from "@zeke/shared";
 import { Context, Duration, Effect, Option } from "effect";
 import * as Headers from "effect/http/Headers";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import type * as HttpServerResponse from "effect/http/HttpServerResponse";
 import {
+  type DocRoomAccessChange,
   type DocRoomCheck,
   type DocRoomConnectRequest,
   docConnectionHeader,
@@ -58,7 +58,7 @@ export interface DocRoomTransport {
   readonly check: (docId: string, input: DocRoomCheck) => Effect.Effect<void, unknown>;
   readonly accessChanged: (
     docId: string,
-    changes: DocRolesRead<DocRoleNow>,
+    changes: DocRoomAccessChange,
   ) => Effect.Effect<void, unknown>;
   readonly docDeleted: (docId: string) => Effect.Effect<void, unknown>;
   readonly formatVersionChanged: (change: DocFormatChange) => Effect.Effect<boolean, unknown>;
@@ -150,10 +150,7 @@ export class DocRooms extends Context.Service<
      * Tells the room these people's roles now; never fails (two seconds,
      * then logged and dropped: the room's check deadline catches up).
      */
-    readonly accessChanged: (
-      docId: string,
-      changes: DocRolesRead<DocRoleNow>,
-    ) => Effect.Effect<void>;
+    readonly accessChanged: (docId: string, changes: DocRoomAccessChange) => Effect.Effect<void>;
 
     /**
      * Tells the room its doc's stored format rose (a first image or link

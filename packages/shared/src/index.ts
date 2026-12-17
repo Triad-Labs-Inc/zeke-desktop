@@ -384,6 +384,8 @@ export {
   LiveNotificationSettingsChanged,
   LivePersonPresence,
   LiveSlackChanged,
+  LiveSpaceDocCount,
+  LiveSpaceDocHereNow,
   LiveSpacesChanged,
   LiveCustomEmojiChanged,
   LiveDocCommentsChanged,

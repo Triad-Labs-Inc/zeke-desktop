@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { DocsStatus } from "./DesktopDocs.ts";
+import { LiveSpaceDocCount } from "./Live.ts";
 import { SpaceDetails, SpaceSummary } from "./Spaces.ts";
 
 /**
@@ -38,6 +39,11 @@ export const SpacesWorkspaceView = Schema.Struct({
   reloading: Schema.Boolean,
   error: Schema.NullOr(Schema.String),
   homes: Schema.Array(SpaceHomeView),
+  /**
+   * How many people have each of these Spaces' documents open now ("here
+   * now"): live, never cached, and only counts above `0`.
+   */
+  hereNow: Schema.Array(LiveSpaceDocCount),
 });
 
 export type SpacesWorkspaceView = typeof SpacesWorkspaceView.Type;

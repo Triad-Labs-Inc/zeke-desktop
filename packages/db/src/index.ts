@@ -323,6 +323,7 @@ export {
   type DocRoleOnDoc,
   type DocRolesOnDoc,
   type DocRolesRead,
+  type DocRolesWithSpace,
   listDocIdsForWorkspaceMember,
   listDocIdsSharedWithChannel,
   readDocRolesForUsers,

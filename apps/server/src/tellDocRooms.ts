@@ -3,7 +3,7 @@ import { docMediaFormatVersion } from "@zeke/shared/docRules";
 import { Effect } from "effect";
 import { DocRooms, docRoomsAtOnce } from "./DocRooms.ts";
 import { Docs, docRoomsToldPerPerson } from "./Docs.ts";
-import { tellDocsChanged, tellSpacesChanged } from "./tellRooms.ts";
+import { tellDocsChanged, tellSpaceMembershipChanged } from "./tellRooms.ts";
 
 /**
  * What a write that changes who has a doc tells the docs' rooms, so an
@@ -18,18 +18,28 @@ import { tellDocsChanged, tellSpacesChanged } from "./tellRooms.ts";
  * and any other connection of the session closes at its check deadline.
  */
 
-/** After the access list of `access`'s doc changed: the roles of `userIds` now. */
-export const tellDocAccessChanged = (access: DocAccess, userIds: ReadonlyArray<string>) =>
+/**
+ * After the access list of `access`'s doc changed, or it moved into, out
+ * of or between Spaces (`moved`): the roles of `userIds` now, and the doc's
+ * Space from the same read, so the room tells the right Space's members
+ * how many people have it open. A move is read even with nobody named, as
+ * it may change no one's role; any other change with nobody named tells
+ * nothing.
+ */
+export const tellDocAccessChanged = (
+  access: DocAccess,
+  userIds: ReadonlyArray<string>,
+  options: { readonly moved?: boolean } = {},
+) =>
   Effect.gen(function* () {
-    if (userIds.length === 0) {
+    if (userIds.length === 0 && options.moved !== true) {
       return;
     }
     const docs = yield* Docs;
     const docRooms = yield* DocRooms;
     yield* docRooms.inBackground(
       Effect.gen(function* () {
-        const roles = yield* docs.rolesOf(access, userIds);
-        yield* docRooms.accessChanged(access.docId, roles);
+        yield* docRooms.accessChanged(access.docId, yield* docs.rolesOf(access, userIds));
       }),
     );
   });
@@ -153,7 +163,10 @@ interface SpaceChange {
   readonly changedUserIds: ReadonlyArray<string>;
 }
 
-/** Reads the roles of `userIds` on `docIds` now and tells each document's room. */
+/**
+ * Reads the roles of `userIds` on `docIds` now and tells each document's
+ * room, with the document's Space from the same read.
+ */
 const tellRolesOnSpaceDocs = (
   services: { readonly docs: Docs["Service"]; readonly docRooms: DocRooms["Service"] },
   member: WorkspaceMember,
@@ -170,6 +183,7 @@ const tellRolesOnSpaceDocs = (
               services.docRooms.accessChanged(onDoc.docId, {
                 readAtMicros: read.readAtMicros,
                 roles: onDoc.roles,
+                ...(onDoc.spaceId === undefined ? {} : { spaceId: onDoc.spaceId }),
               }),
             { concurrency: docRoomsAtOnce, discard: true },
           ),
@@ -182,14 +196,15 @@ const tellRolesOnSpaceDocs = (
  * `DocsChanged` and `SpacesChanged`, and each of `docIds`' rooms the roles now of
  * `changedUserIds`. A member removed from Space A keeps no role there, and
  * someone in the Space a document moved to gets that Space's role, because
- * every role is read again from Postgres (`roleFor`). At most
+ * every role is read again from Postgres (`roleFor`), with each
+ * document's Space now (none, once the Space was deleted). At most
  * {@link docRoomsToldPerPerson} rooms, as for a person leaving a workspace;
  * the rooms' check deadline closes the rest.
  */
 export const tellSpaceChanged = (member: WorkspaceMember, change: SpaceChange) =>
   Effect.gen(function* () {
     yield* tellDocsChanged(member.workspaceId, change.affectedUserIds);
-    yield* tellSpacesChanged(member.workspaceId, change.affectedUserIds);
+    yield* tellSpaceMembershipChanged(member, change.affectedUserIds);
     if (change.changedUserIds.length === 0 || change.docIds.length === 0) {
       return;
     }
@@ -221,7 +236,7 @@ export const tellSpacesSettled = (
     const affectedUserIds = [...new Set(settled.flatMap((space) => space.affectedUserIds))];
     yield* tellDocsChanged(member.workspaceId, affectedUserIds);
     // Everyone still in one of the person's Spaces sees a member fewer.
-    yield* tellSpacesChanged(member.workspaceId, [
+    yield* tellSpaceMembershipChanged(member, [
       ...new Set([...affectedUserIds, ...spaceMemberUserIds]),
     ]);
     const services = { docs: yield* Docs, docRooms: yield* DocRooms };

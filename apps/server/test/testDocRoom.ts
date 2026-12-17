@@ -71,10 +71,17 @@ export const makeSocket = (): FakeSocket => {
   return socket;
 };
 
-export const makeRoom = () => {
+export const makeRoom = (
+  ids: {
+    readonly docId?: string;
+    /** The sockets a room that woke from hibernation already holds. */
+    readonly woke?: ReadonlyArray<FakeSocket>;
+  } = {},
+) => {
+  const roomDocId = ids.docId ?? docId;
   const { sql, statements } = makeSql();
   const storage = makeDocRoomStorage(sql);
-  const sockets: Array<FakeSocket> = [];
+  const sockets: Array<FakeSocket> = [...(ids.woke ?? [])];
   const core = makeDocRoomCore({
     storage,
     sockets: () => sockets.filter((socket) => socket.closedWith === undefined),
@@ -89,12 +96,13 @@ export const makeRoom = () => {
       sessionExpiresAt?: number;
       readAtMicros?: number;
       formatVersion?: number;
+      spaceId?: string | null;
     } = {},
   ) => {
     const now = options.now ?? start;
     const request: DocRoomConnectRequest = {
       workspaceId,
-      docId,
+      docId: roomDocId,
       userId: options.userId ?? `user-${role}`,
       userName: options.userName ?? `Name ${options.userId ?? role}`,
       sessionId: options.sessionId ?? `session-${role}`,
@@ -102,6 +110,7 @@ export const makeRoom = () => {
       role,
       formatVersion: options.formatVersion ?? 1,
       readAtMicros: options.readAtMicros ?? now,
+      spaceId: options.spaceId ?? null,
     };
     expect(core.admit(request, now)).toEqual({ kind: "admitted" });
     const socket = makeSocket();

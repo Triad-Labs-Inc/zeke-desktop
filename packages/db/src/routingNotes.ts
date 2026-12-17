@@ -14,6 +14,7 @@ import {
   channelMembers,
   channels,
   conversationPeople,
+  spaceMembers,
   type WorkspaceRole,
   workspaceMembers,
 } from "./schema.ts";
@@ -58,6 +59,11 @@ export interface RoutingNote {
    * widen that.
    */
   readonly conversationIds: ReadonlyArray<string>;
+  /**
+   * The Spaces the person is a member of: the room tells only them how
+   * many people have a Space's document open ("here now").
+   */
+  readonly spaceIds: ReadonlyArray<string>;
   /** When the read that made this note was taken (see {@link RoutingNotesRead}). */
   readonly readAtMicros: number;
 }
@@ -162,12 +168,28 @@ const readNotes = (scope: { readonly workspaceId: string }, readUserIds: ReadUse
               )
               .pipe(Effect.mapError(toDatabaseError))
           );
+          const spaceRows = yield* tx
+            .select({ userId: spaceMembers.userId, spaceId: spaceMembers.spaceId })
+            .from(spaceMembers)
+            .where(
+              and(
+                eq(spaceMembers.workspaceId, scope.workspaceId),
+                inArray(
+                  spaceMembers.userId,
+                  memberRows.map((row) => row.userId),
+                ),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
           const idsByUser = new Map<
             string,
-            { channel: Array<string>; conversation: Array<string> }
-          >(memberRows.map((row) => [row.userId, { channel: [], conversation: [] }]));
+            { channel: Array<string>; conversation: Array<string>; space: Array<string> }
+          >(memberRows.map((row) => [row.userId, { channel: [], conversation: [], space: [] }]));
           for (const channelRow of channelRows) {
             idsByUser.get(channelRow.userId)?.[channelRow.kind].push(channelRow.channelId);
+          }
+          for (const spaceRow of spaceRows) {
+            idsByUser.get(spaceRow.userId)?.space.push(spaceRow.spaceId);
           }
           const notes = memberRows.map((row) => ({
             userId: row.userId,
@@ -175,6 +197,7 @@ const readNotes = (scope: { readonly workspaceId: string }, readUserIds: ReadUse
             accessEndsAt: row.accessEndsAt,
             channelIds: idsByUser.get(row.userId)?.channel ?? [],
             conversationIds: idsByUser.get(row.userId)?.conversation ?? [],
+            spaceIds: idsByUser.get(row.userId)?.space ?? [],
             readAtMicros,
           }));
           return { readAtMicros, notes };

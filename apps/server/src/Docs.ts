@@ -16,10 +16,10 @@ import {
   type DocList,
   type DocMadePrivate,
   type DocPublicLinkChanged,
-  type DocRoleNow,
   type DocRoleOnDoc,
   type DocRolesOnDoc,
   type DocRolesRead,
+  type DocRolesWithSpace,
   type DocShared,
   type DocSharedEvent,
   type DocShareTarget,
@@ -422,13 +422,14 @@ export class Docs extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<string>, DocFolderNotFound | Unavailable>;
 
     /**
-     * The roles `userIds` have on the doc `access` names now, for its room
-     * after a write to its access list (`readDocRolesForUsers`).
+     * The roles `userIds` have on the doc `access` names now, and its Space
+     * from the same read, for its room after a write to its access list
+     * (`readDocRolesForUsers`).
      */
     readonly rolesOf: (
       access: DocAccess,
       userIds: ReadonlyArray<string>,
-    ) => Effect.Effect<DocRolesRead<DocRoleNow>, WorkspacesUnavailable>;
+    ) => Effect.Effect<DocRolesWithSpace, WorkspacesUnavailable>;
 
     /**
      * The docs `userId` has in `member`'s workspace, at most

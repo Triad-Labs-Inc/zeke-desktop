@@ -15,11 +15,16 @@ import {
 } from "@zeke/shared/docSyncProtocol";
 import { applyCommentMarkToYDoc, decodeYDocFromUpdate } from "@zeke/doc-format";
 import * as Y from "yjs";
-import type { DocRoleNow, DocRolesRead } from "@zeke/db";
-import type { DocRoomAttachment, DocRoomCheck, DocRoomConnectRequest } from "./docRoomProtocol.ts";
+import type {
+  DocRoomAccessChange,
+  DocRoomAttachment,
+  DocRoomCheck,
+  DocRoomConnectRequest,
+} from "./docRoomProtocol.ts";
 import { type DocProjectionDue, makeDocProjectionSchedule } from "./docProjectionSchedule.ts";
 import { admitFrame, type FrameWindow } from "./docRoomFrameWindow.ts";
 import { makeDocRoomPresence } from "./docRoomPresence.ts";
+import { makeDocRoomSpaceCount, type SpaceCountReport } from "./docRoomSpaceCount.ts";
 import { type DocRoomStorage, readYjsUpdate } from "./docRoomStorage.ts";
 
 /**
@@ -45,7 +50,9 @@ import { type DocRoomStorage, readYjsUpdate } from "./docRoomStorage.ts";
  *   `accessEnded` when a check or a write finds the person lost the doc;
  *   `docDeleted` when the doc is deleted.
  * - Presence (who is here, and their cursors) is memory only, never
- *   stored: see `docRoomPresence.ts`.
+ *   stored: see `docRoomPresence.ts`. For a doc in a Space, how many people
+ *   are here also goes to the workspace's room, for the Space's members
+ *   (`docRoomSpaceCount.ts`).
  * - After an edit the room sends a doc projection job (ids only) so the
  *   readable copy in Postgres catches up, when `docProjectionSchedule.ts`
  *   says it is due.
@@ -238,6 +245,19 @@ export const makeDocRoomCore = (input: {
     return false;
   };
   const presence = makeDocRoomPresence({ openSockets, send, sendEncoded });
+  const spaceCount = makeDocRoomSpaceCount(() => openSockets().map((open) => open.attachment));
+
+  /**
+   * The doc's Space as Postgres read it at `readAtMicros`, on every open
+   * connection that holds an older read of it.
+   */
+  const applySpace = (spaceId: string | null, readAtMicros: number) => {
+    for (const open of openSockets()) {
+      if (open.attachment.spaceReadAtMicros < readAtMicros) {
+        open.socket.setAttachment({ ...open.attachment, spaceId, spaceReadAtMicros: readAtMicros });
+      }
+    }
+  };
 
   /** Drops what memory holds for a connection that is closing or closed. */
   const forget = (connectionId: string) => {
@@ -487,6 +507,8 @@ export const makeDocRoomCore = (input: {
         checkedAt: now,
         roleReadAtMicros,
         userName: request.userName,
+        spaceId: request.spaceId ?? null,
+        spaceReadAtMicros: request.spaceId === undefined ? 0 : request.readAtMicros,
       };
       socket.setAttachment(attachment);
       if (isStale(request.userId, request.readAtMicros, now)) {
@@ -610,6 +632,9 @@ export const makeDocRoomCore = (input: {
       if (check.role !== null && check.formatVersion !== undefined && !deleted) {
         raiseFormat(check.formatVersion);
       }
+      if (check.role !== null && check.spaceId !== undefined) {
+        applySpace(check.spaceId, check.readAtMicros);
+      }
       presence.settle();
     },
 
@@ -638,13 +663,16 @@ export const makeDocRoomCore = (input: {
     },
 
     /** A write changed who has the doc: each person's role, read after it. */
-    accessChanged: (changes: DocRolesRead<DocRoleNow>, now: number) => {
+    accessChanged: (changes: DocRoomAccessChange, now: number) => {
       const { readAtMicros } = changes;
       for (const change of changes.roles) {
         if (!isStale(change.userId, readAtMicros, now)) {
           heardRead(change.userId, readAtMicros, now);
           applyUserRole(change.userId, change.role, readAtMicros);
         }
+      }
+      if (changes.spaceId !== undefined) {
+        applySpace(changes.spaceId, readAtMicros);
       }
       presence.settle();
     },
@@ -789,6 +817,18 @@ export const makeDocRoomCore = (input: {
     projectionDone: (due: DocProjectionDue, ok: boolean, now: number) =>
       projection.done(due, ok, now),
 
+    /**
+     * The head count to tell the workspace's room now, or `null` when none
+     * is due (`docRoomSpaceCount.ts`); `immediate` skips the wait between
+     * changes. The caller sends it, then reports {@link spaceCountDone}.
+     */
+    takeSpaceCount: (now: number, immediate = false): SpaceCountReport | null =>
+      spaceCount.take(now, immediate),
+
+    /** The report {@link takeSpaceCount} gave was told (`ok`) or could not be. */
+    spaceCountDone: (report: SpaceCountReport, ok: boolean, now: number) =>
+      spaceCount.done(report, ok, now),
+
     /** The editing copy, read only: `null` before the first connection or after a delete. */
     readSnapshot: (): DocRoomSnapshot | null => {
       if (deleted) {
@@ -809,7 +849,8 @@ export const makeDocRoomCore = (input: {
 
     /**
      * When the alarm should fire next, or `null` when nothing is due: no
-     * open connection, nothing to compact and no projection job waiting,
+     * open connection, nothing to compact, no projection job and no head
+     * count waiting,
      * so the room can stay asleep.
      */
     nextAlarmAt: (): number | null => {
@@ -821,6 +862,10 @@ export const makeDocRoomCore = (input: {
       const projectAt = projectionAt();
       if (projectAt !== undefined) {
         due.push(projectAt);
+      }
+      const countAt = spaceCount.dueAt();
+      if (countAt !== undefined) {
+        due.push(countAt);
       }
       return due.length === 0 ? null : Math.min(...due);
     },

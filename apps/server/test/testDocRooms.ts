@@ -1,14 +1,13 @@
 import { Effect } from "effect";
 import type * as Headers from "effect/http/Headers";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import type { DocRoleNow, DocRolesRead } from "@zeke/db";
 import type {
   DocCommentMarkRequest,
   DocFormatChange,
   DocRoomSnapshot,
   DocSeedRequest,
 } from "../src/docs/docRoomCore.ts";
-import type { DocRoomCheck } from "../src/docs/docRoomProtocol.ts";
+import type { DocRoomAccessChange, DocRoomCheck } from "../src/docs/docRoomProtocol.ts";
 import { DocRooms, type DocRoomTransport } from "../src/DocRooms.ts";
 import { fakeRoomStatus } from "./testRooms.ts";
 
@@ -25,7 +24,7 @@ export interface RecordedDocRooms {
   readonly checks: Array<{ readonly docId: string; readonly input: DocRoomCheck }>;
   readonly accessChanges: Array<{
     readonly docId: string;
-    readonly changes: DocRolesRead<DocRoleNow>;
+    readonly changes: DocRoomAccessChange;
   }>;
   readonly deleted: Array<string>;
   readonly formatChanges: Array<DocFormatChange>;

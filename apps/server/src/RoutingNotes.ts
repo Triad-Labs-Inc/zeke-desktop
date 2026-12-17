@@ -25,6 +25,7 @@ const toRoomMember = (note: RoutingNote): RoomMember => ({
   accessEndsAt: note.accessEndsAt === null ? null : note.accessEndsAt.getTime(),
   channelIds: note.channelIds,
   conversationIds: note.conversationIds,
+  spaceIds: note.spaceIds,
   readAtMicros: note.readAtMicros,
 });
 
