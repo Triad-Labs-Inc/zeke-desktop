@@ -146,6 +146,7 @@ const loadHandoffDocumentsAndArtifacts = (
   chatId: string,
   runs: ReadonlyArray<StudioRun>,
   messages: ReadonlyArray<StudioMessage>,
+  activitiesByRun: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>,
   currentRunId: string | null = null,
 ): Effect.Effect<{
   readonly artifactsByRun: Readonly<Record<string, ReadonlyArray<StudioHandoffArtifactRef>>>;
@@ -163,17 +164,65 @@ const loadHandoffDocumentsAndArtifacts = (
         : currentRunId !== null
           ? runs.filter((run) => run.runId !== currentRunId)
           : runs;
-    const eligibleRuns = priorRuns.filter((run) => isTerminalRunStatus(run.status));
-    const eligibleRunIds = new Set(eligibleRuns.map((run) => run.runId));
+    const terminalPriorRuns = priorRuns.filter((run) => isTerminalRunStatus(run.status));
+    const terminalPriorRunIds = new Set(terminalPriorRuns.map((run) => run.runId));
 
     const cutoffIndex =
       currentRunId !== null ? messages.findIndex((msg) => msg.runId === currentRunId) : -1;
     const candidateMessages = cutoffIndex >= 0 ? messages.slice(0, cutoffIndex) : messages;
-    const futureMessages = cutoffIndex >= 0 ? messages.slice(cutoffIndex) : [];
+
+    const runsWithAssistantOutput = new Set<string>();
+    for (const msg of candidateMessages) {
+      if (msg.role === "assistant" && msg.runId !== null && msg.content.trim().length > 0) {
+        runsWithAssistantOutput.add(msg.runId);
+      }
+    }
+
+    const [chatFilesRaw, runTouchedEntries] = yield* Effect.all([
+      store
+        .listLibraryFiles(scope, { sourceChatId: chatId, includeDeleted: false, limit: 16 })
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioLibraryFile>)),
+      terminalPriorRunIds.size > 0 && store.listActiveLibraryFilesTouchedByRuns !== undefined
+        ? store
+            .listActiveLibraryFilesTouchedByRuns(scope, Array.from(terminalPriorRunIds), 64)
+            .pipe(
+              Effect.orElseSucceed(
+                () =>
+                  [] as ReadonlyArray<{
+                    readonly runId: string;
+                    readonly file: StudioLibraryFile;
+                  }>,
+              ),
+            )
+        : Effect.succeed(
+            [] as ReadonlyArray<{ readonly runId: string; readonly file: StudioLibraryFile }>,
+          ),
+    ]);
+
+    const runsWithArtifacts = new Set<string>();
+    for (const entry of runTouchedEntries) {
+      if (entry.file.deletedAt === null && terminalPriorRunIds.has(entry.runId)) {
+        runsWithArtifacts.add(entry.runId);
+      }
+    }
+
+    // Match `buildStudioHandoffPackage`'s exact run-eligibility rules so cancelled/failed
+    // turns without assistant output or recorded work never leak their attachments.
+    const eligibleRunIds = new Set<string>();
+    for (const run of terminalPriorRuns) {
+      const hasWork =
+        (activitiesByRun[run.runId]?.length ?? 0) > 0 ||
+        runsWithArtifacts.has(run.runId) ||
+        (run.plan !== null && run.plan.steps.length > 0);
+      if (run.status === "completed" || runsWithAssistantOutput.has(run.runId) || hasWork) {
+        eligibleRunIds.add(run.runId);
+      }
+    }
+
     const eligibleMessages = candidateMessages.filter(
       (msg) => msg.runId === null || eligibleRunIds.has(msg.runId),
     );
-
+    const eligibleMessageSet = new Set(eligibleMessages);
     const eligibleAttachedIds = new Set<string>();
     for (const msg of eligibleMessages) {
       for (const att of msg.attachments) {
@@ -182,37 +231,21 @@ const loadHandoffDocumentsAndArtifacts = (
         }
       }
     }
-    const excludedFutureAttachmentIds = new Set<string>();
-    for (const msg of futureMessages) {
+    const excludedIneligibleAttachmentIds = new Set<string>();
+    for (const msg of messages) {
+      if (eligibleMessageSet.has(msg)) {
+        continue;
+      }
       for (const att of msg.attachments) {
         if (
           typeof att.fileId === "string" &&
           att.fileId.length > 0 &&
           !eligibleAttachedIds.has(att.fileId)
         ) {
-          excludedFutureAttachmentIds.add(att.fileId);
+          excludedIneligibleAttachmentIds.add(att.fileId);
         }
       }
     }
-
-    const [chatFilesRaw, runTouchedEntries] = yield* Effect.all([
-      store
-        .listLibraryFiles(scope, { sourceChatId: chatId, includeDeleted: false, limit: 16 })
-        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioLibraryFile>)),
-      eligibleRunIds.size > 0 && store.listActiveLibraryFilesTouchedByRuns !== undefined
-        ? store.listActiveLibraryFilesTouchedByRuns(scope, Array.from(eligibleRunIds), 64).pipe(
-            Effect.orElseSucceed(
-              () =>
-                [] as ReadonlyArray<{
-                  readonly runId: string;
-                  readonly file: StudioLibraryFile;
-                }>,
-            ),
-          )
-        : Effect.succeed(
-            [] as ReadonlyArray<{ readonly runId: string; readonly file: StudioLibraryFile }>,
-          ),
-    ]);
 
     const artifactsByRun: Record<string, Array<StudioHandoffArtifactRef>> = {};
     const runTouchedFilesById = new Map<string, StudioLibraryFile>();
@@ -239,14 +272,26 @@ const loadHandoffDocumentsAndArtifacts = (
     const chatOwnedIds = new Set<string>();
     const conversationFilesById = new Map<string, StudioLibraryFile>();
     for (const file of chatFilesRaw) {
-      if (
-        file.deletedAt === null &&
-        (!excludedFutureAttachmentIds.has(file.fileId) || runTouchedFilesById.has(file.fileId)) &&
-        !conversationFilesById.has(file.fileId)
-      ) {
-        chatOwnedIds.add(file.fileId);
-        conversationFilesById.set(file.fileId, file);
+      if (file.deletedAt !== null || conversationFilesById.has(file.fileId)) {
+        continue;
       }
+      // Unsent composer attachments and attachments from cancelled/future turns must never
+      // enter `[Studio documents: ...]` unless sent in an eligible message or touched by a run.
+      if (
+        file.origin === "attachment" &&
+        !eligibleAttachedIds.has(file.fileId) &&
+        !runTouchedFilesById.has(file.fileId)
+      ) {
+        continue;
+      }
+      if (
+        excludedIneligibleAttachmentIds.has(file.fileId) &&
+        !runTouchedFilesById.has(file.fileId)
+      ) {
+        continue;
+      }
+      chatOwnedIds.add(file.fileId);
+      conversationFilesById.set(file.fileId, file);
     }
 
     // Include files explicitly attached in eligible prior messages of this conversation.
@@ -476,6 +521,7 @@ export const previewChatHandoff = (deps: {
       deps.request.chatId,
       runs,
       messages,
+      activitiesByRun,
     );
 
     // Preview the MAXIMUM possible transfer (`reusableProviderSessionId: null`) so
@@ -712,6 +758,7 @@ export const resolveSessionAndPrompts = (deps: {
       deps.chatId,
       runs,
       messagesResult.list,
+      activitiesResult.activitiesByRun,
       deps.runId,
     );
     if (!messagesResult.ok || !activitiesResult.ok) {

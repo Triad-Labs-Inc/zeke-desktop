@@ -141,12 +141,15 @@ describe("PR 18.5 Antigravity Permissions, Handoff Isolation & Scoped Ref Harden
       ),
     );
 
-    // Contradictory MCP-qualified titles across ALL notations (mcp(...), slash, colon, dot) are rejected.
+    // Contradictory MCP-qualified titles across ALL notations (including dotted server names & whitespace) are rejected.
     for (const badTitle of [
       "mcp(evil_server/studio_document_read)",
       "evil_server/studio_document_read",
       "evil_server:studio_document_read",
       "evil_server.studio_document_read",
+      "org.evil/studio_document_read",
+      "evil_server/ studio_document_read",
+      "evil.server: studio_document_read",
     ]) {
       assert.isFalse(
         isVerifiedStudioDocumentMcpCall(
@@ -641,6 +644,110 @@ describe("PR 18.5 Antigravity Permissions, Handoff Isolation & Scoped Ref Harden
           );
           assert.notInclude(resolvedC2.dispatchPrompt, "Future-Turn3-Secret.slides.json");
           assert.notInclude(resolvedC2.dispatchPrompt, futureAttachment.file.fileId);
+
+          // 4. Cancelled turn with no output/work AND unsent composer attachments MUST NOT leak.
+          const chatD = yield* store.createChat(scopeA, { title: "Cancelled & Unsent Chat" });
+          const unsentAtt = yield* store.commitLibraryFileWithVersion(scopeA, {
+            file: {
+              sourceChatId: chatD.chatId,
+              origin: "attachment",
+              relativePath: "Unsent-Draft-Secret.pdf",
+              storagePath: "library/current/unsent-draft.pdf",
+              displayName: "Unsent-Draft-Secret.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 32,
+            },
+            version: {
+              versionNumber: 1,
+              snapshotPath: "library/versions/unsent-draft/v1.pdf",
+              sha256: createHash("sha256").update("unsent-draft").digest("hex"),
+              sizeBytes: 32,
+            },
+          });
+          const runD1 = yield* store.startRun(scopeA, {
+            chatId: chatD.chatId,
+            prompt: "Initial completed turn.",
+            clientRequestId: "req-d-1",
+            target: {
+              provider: "claude-code",
+              providerInstanceId: "default",
+              model: "claude-sonnet-4-6",
+              options: { permissionMode: "supervised" },
+            },
+          });
+          yield* store.transitionRun(scopeA, { runId: runD1.run.runId, to: "running" });
+          const chunkD1 = yield* store.appendMessageChunk(scopeA, {
+            runId: runD1.run.runId,
+            delta: "Completed reply.",
+          });
+          yield* store.finalizeMessage(scopeA, chunkD1.messageId);
+          yield* store.finishRun(scopeA, { runId: runD1.run.runId, status: "completed" });
+
+          const cancelledAtt = yield* store.commitLibraryFileWithVersion(scopeA, {
+            file: {
+              sourceChatId: chatD.chatId,
+              origin: "attachment",
+              relativePath: "Cancelled-Turn-Secret.pdf",
+              storagePath: "library/current/cancelled-turn.pdf",
+              displayName: "Cancelled-Turn-Secret.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 32,
+            },
+            version: {
+              versionNumber: 1,
+              snapshotPath: "library/versions/cancelled-turn/v1.pdf",
+              sha256: createHash("sha256").update("cancelled-turn").digest("hex"),
+              sizeBytes: 32,
+            },
+          });
+          const runD2 = yield* store.startRun(scopeA, {
+            chatId: chatD.chatId,
+            prompt: "Cancelled turn before output.",
+            attachments: [
+              {
+                fileId: cancelledAtt.file.fileId,
+                name: "Cancelled-Turn-Secret.pdf",
+                relativePath: "Cancelled-Turn-Secret.pdf",
+                mimeType: "application/pdf",
+                sizeBytes: 32,
+              },
+            ],
+            clientRequestId: "req-d-2",
+            target: {
+              provider: "claude-code",
+              providerInstanceId: "default",
+              model: "claude-sonnet-4-6",
+              options: { permissionMode: "supervised" },
+            },
+          });
+          yield* store.finishRun(scopeA, { runId: runD2.run.runId, status: "cancelled" });
+
+          const runD3 = yield* store.startRun(scopeA, {
+            chatId: chatD.chatId,
+            prompt: "Continue on Antigravity.",
+            clientRequestId: "req-d-3",
+            target: {
+              provider: "antigravity",
+              providerInstanceId: "default",
+              model: "gemini-4-neon-high",
+              options: { permissionMode: "supervised" },
+            },
+          });
+          const resolvedD3 = yield* resolveSessionAndPrompts({
+            store,
+            supervisor: { retireSessions: () => Effect.void },
+            scope: scopeA,
+            chatId: chatD.chatId,
+            runId: runD3.run.runId,
+            prompt: "Continue on Antigravity.",
+            target: runD3.run.target,
+            resumeGeneration: 0,
+            policy: { minCredentialGeneration: 0 },
+          });
+          assert.notInclude(resolvedD3.dispatchPrompt, "Unsent-Draft-Secret.pdf");
+          assert.notInclude(resolvedD3.dispatchPrompt, unsentAtt.file.fileId);
+          assert.notInclude(resolvedD3.dispatchPrompt, "Cancelled-Turn-Secret.pdf");
+          assert.notInclude(resolvedD3.dispatchPrompt, cancelledAtt.file.fileId);
         }).pipe(Effect.provide(harness.layer)),
       ),
     );

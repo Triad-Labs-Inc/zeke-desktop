@@ -80,7 +80,9 @@ const executeCwdKeys: ReadonlySet<string> = new Set([
 
 const looksLikeMcpQualifiedTitle = (raw: string): boolean => {
   const trimmed = raw.trim();
-  return /^(?:mcp\(|mcp__)/i.test(trimmed) || /^[A-Za-z0-9_-]+[/:.][A-Za-z0-9_-]+$/.test(trimmed);
+  return (
+    /^(?:mcp\(|mcp__)/i.test(trimmed) || /^[A-Za-z0-9_.-]+\s*[/:.]\s*[A-Za-z0-9_-]+$/.test(trimmed)
+  );
 };
 
 const normalizeKey = (key: string): string => key.toLowerCase().replace(/[_-]/g, "");
