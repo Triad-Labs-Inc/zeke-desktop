@@ -541,8 +541,12 @@ export const rebasedChangeCommands = (
   const added = ours.inserted.length;
   /** Where token `editedAt` of the edited text is in the rebased text. */
   const rebasedTokenOf = (editedAt: number): number => {
+    // Where our change starts: where the rebased change starts.
+    if (editedAt === ours.from) {
+      return from;
+    }
     // Before our change: it moves with the deck's text.
-    if (editedAt <= ours.from) {
+    if (editedAt < ours.from) {
       return mapThroughHunks(hunks, editedAt);
     }
     // Inside our insert: it keeps its place in the inserted text.

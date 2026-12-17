@@ -159,6 +159,27 @@ describe("slide text as a ProseMirror document", () => {
     ]);
   });
 
+  it("keeps a held bullet change on its own paragraph when the deck adds a paragraph where it starts", () => {
+    const commands = rebasedChangeCommands(
+      [{ runs: [{ text: "a" }], bullet: true }],
+      [{ runs: [{ text: "一丁" }] }],
+      [
+        { runs: [{ text: "A" }], bullet: true },
+        { runs: [{ text: "a" }], bullet: true },
+      ],
+      target,
+    );
+    expect(
+      applied(
+        [
+          { runs: [{ text: "A" }], bullet: true },
+          { runs: [{ text: "a" }], bullet: true },
+        ],
+        commands,
+      ),
+    ).toEqual([{ runs: [{ text: "A" }], bullet: true }, { runs: [{ text: "一丁" }] }]);
+  });
+
   it("never splits a character made of two code units", () => {
     const commands = slideTextChangeCommands(plain("a😀b"), plain("a😁b"), target);
     expect(commands).toEqual([
