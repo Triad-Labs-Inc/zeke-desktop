@@ -55,15 +55,15 @@ const migrateTextElement = (el: Record<string, unknown>): Record<string, unknown
     return el;
   }
   const { text, bullets, ...rest } = el;
-  // A line break inside a version 1 bullet drew a continuation line; version 2
-  // has no line break inside a paragraph, so each line becomes its own bullet.
-  const bulletParagraphs = (bullets ?? []).flatMap((bullet) =>
-    bullet
-      .split(/\r\n|\r|\n/)
-      .map((line) =>
-        line.length > 0 ? { bullet: true, runs: [{ text: line }] } : { bullet: true, runs: [] },
-      ),
-  );
+  // Version 2 has no line break inside a paragraph, so each line of a
+  // version 1 bullet becomes its own bullet. Blank lines drew nothing, so they
+  // are dropped, but a bullet that was empty still drew its dot.
+  const bulletParagraphs = (bullets ?? []).flatMap((bullet) => {
+    const lines = bullet.split(/\r\n|\r|\n/).filter((line) => line.length > 0);
+    return lines.length > 0
+      ? lines.map((line) => ({ bullet: true, runs: [{ text: line }] }))
+      : [{ bullet: true, runs: [] }];
+  });
   return {
     ...rest,
     paragraphs: [...studioSlideParagraphsFromPlainText(text), ...bulletParagraphs],

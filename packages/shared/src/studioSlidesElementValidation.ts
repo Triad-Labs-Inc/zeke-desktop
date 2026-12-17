@@ -221,12 +221,24 @@ const validateTextParagraphs = (
   elPath: string,
   push: ElementValidationContext["push"],
 ): ReadonlyArray<StudioSlideTextParagraph> => {
+  // Well-formed version 1 text was migrated before validation; what is left
+  // here was sent malformed or beside paragraphs.
   if (rawEl.text !== undefined || rawEl.bullets !== undefined) {
-    push(
-      `${elPath}.paragraphs`,
-      "invalid_payload",
-      "Text element must use paragraphs. Version 1 text is accepted only as a string text with an optional array of string bullets, and never beside paragraphs.",
-    );
+    if (rawEl.paragraphs !== undefined) {
+      push(
+        `${elPath}.paragraphs`,
+        "invalid_payload",
+        "Use paragraphs, or text and bullets, not both.",
+      );
+    } else if (typeof rawEl.text !== "string") {
+      push(`${elPath}.text`, "invalid_payload", "Text element text must be a string.");
+    } else {
+      push(
+        `${elPath}.bullets`,
+        "invalid_payload",
+        "Text element bullets must be an array of strings.",
+      );
+    }
     return [];
   }
   const rawParagraphs = rawEl.paragraphs;

@@ -64,34 +64,29 @@ export const estimateStudioSlideTextWidth = (
   return width;
 };
 
-/** One character of a paragraph with the format it is drawn in. */
-interface StyledChar<S> {
+/** One character of a paragraph with the run it is drawn from. */
+interface StyledChar {
   readonly ch: string;
-  readonly style: S;
+  readonly style: StudioSlideTextRun;
 }
 
 const whitespacePattern = /\s/;
 
-const widthOf = <S>(
-  chars: ReadonlyArray<StyledChar<S>>,
+const widthOf = (
+  chars: ReadonlyArray<StyledChar>,
   fontSize: number,
   fontFamily: StudioSlideFontFamily,
-): number => {
-  let width = 0;
-  for (const { ch } of chars) {
-    width += estimateCharWidthFactor(ch, fontFamily) * fontSize;
-  }
-  return width;
-};
+): number =>
+  estimateStudioSlideTextWidth(chars.map((char) => char.ch).join(""), fontSize, fontFamily);
 
-const breakLongWord = <S>(
-  word: ReadonlyArray<StyledChar<S>>,
+const breakLongWord = (
+  word: ReadonlyArray<StyledChar>,
   maxWidthPx: number,
   fontSize: number,
   fontFamily: StudioSlideFontFamily,
-): ReadonlyArray<ReadonlyArray<StyledChar<S>>> => {
-  const parts: Array<Array<StyledChar<S>>> = [];
-  let current: Array<StyledChar<S>> = [];
+): ReadonlyArray<ReadonlyArray<StyledChar>> => {
+  const parts: Array<Array<StyledChar>> = [];
+  let current: Array<StyledChar> = [];
   let currentWidth = 0;
   for (const char of word) {
     const chWidth = estimateCharWidthFactor(char.ch, fontFamily) * fontSize;
@@ -117,12 +112,12 @@ const breakLongWord = <S>(
  * replaced. A word wider than the line is broken between characters. A
  * whitespace-only paragraph is one empty line.
  */
-const wrapStyledParagraph = <S>(
-  chars: ReadonlyArray<StyledChar<S>>,
+const wrapStyledParagraph = (
+  chars: ReadonlyArray<StyledChar>,
   maxWidthPx: number,
   fontSize: number,
   fontFamily: StudioSlideFontFamily,
-): ReadonlyArray<ReadonlyArray<StyledChar<S>>> => {
+): ReadonlyArray<ReadonlyArray<StyledChar>> => {
   const safeFontSize = Number.isFinite(fontSize) && fontSize > 0 ? fontSize : 16;
   const safeMaxWidth = Math.max(
     safeFontSize,
@@ -130,8 +125,11 @@ const wrapStyledParagraph = <S>(
   );
   const spaceWidth = estimateCharWidthFactor(" ", fontFamily) * safeFontSize;
 
-  const words: Array<{ readonly chars: Array<StyledChar<S>>; readonly spaceStyle: S }> = [];
-  let pendingSpace: { readonly style: S } | null = null;
+  const words: Array<{
+    readonly chars: Array<StyledChar>;
+    readonly spaceStyle: StudioSlideTextRun;
+  }> = [];
+  let pendingSpace: { readonly style: StudioSlideTextRun } | null = null;
   for (const char of chars) {
     if (whitespacePattern.test(char.ch)) {
       pendingSpace ??= { style: char.style };
@@ -149,10 +147,10 @@ const wrapStyledParagraph = <S>(
     return [[]];
   }
 
-  const lines: Array<ReadonlyArray<StyledChar<S>>> = [];
-  let currentLine: Array<StyledChar<S>> = [];
+  const lines: Array<ReadonlyArray<StyledChar>> = [];
+  let currentLine: Array<StyledChar> = [];
   let currentWidth = 0;
-  const startLine = (word: ReadonlyArray<StyledChar<S>>, wordWidth: number) => {
+  const startLine = (word: ReadonlyArray<StyledChar>, wordWidth: number) => {
     if (wordWidth <= safeMaxWidth) {
       currentLine = [...word];
       currentWidth = wordWidth;
@@ -193,14 +191,13 @@ export const wrapStudioSlideText = (
   if (normalized.length === 0) {
     return [];
   }
-  return normalized.split("\n").flatMap((paragraph) =>
-    wrapStyledParagraph(
-      Array.from(paragraph, (ch) => ({ ch, style: null })),
-      maxWidthPx,
-      fontSize,
-      fontFamily,
-    ).map((line) => line.map((char) => char.ch).join("")),
-  );
+  return normalized
+    .split("\n")
+    .flatMap((paragraph) =>
+      wrapRichParagraph({ runs: [{ text: paragraph }] }, maxWidthPx, fontSize, fontFamily).map(
+        (segments) => segments.map((segment) => segment.text).join(""),
+      ),
+    );
 };
 
 /**
@@ -260,29 +257,28 @@ export interface StudioSlideTextLayout {
   readonly availableHeight: number;
 }
 
-const segmentsOf = (
-  line: ReadonlyArray<StyledChar<StudioSlideTextRun>>,
-): ReadonlyArray<StudioSlideTextSegment> => {
+const segmentOf = (text: string, run: StudioSlideTextRun): StudioSlideTextSegment => ({
+  text,
+  bold: run.bold === true,
+  italic: run.italic === true,
+  underline: run.underline === true,
+  color: run.color,
+});
+
+const segmentsOf = (line: ReadonlyArray<StyledChar>): ReadonlyArray<StudioSlideTextSegment> => {
   const segments: Array<StudioSlideTextSegment> = [];
-  let currentRun: StudioSlideTextRun | undefined;
-  for (const { ch, style } of line) {
-    const last = segments.at(-1);
-    if (
-      last !== undefined &&
-      currentRun !== undefined &&
-      sameStudioSlideTextFormat(currentRun, style)
-    ) {
-      segments[segments.length - 1] = { ...last, text: last.text + ch };
-      continue;
+  let text = "";
+  let run: StudioSlideTextRun | undefined;
+  for (const char of line) {
+    if (run !== undefined && !sameStudioSlideTextFormat(run, char.style)) {
+      segments.push(segmentOf(text, run));
+      text = "";
     }
-    segments.push({
-      text: ch,
-      bold: style.bold === true,
-      italic: style.italic === true,
-      underline: style.underline === true,
-      color: style.color,
-    });
-    currentRun = style;
+    text += char.ch;
+    run = char.style;
+  }
+  if (run !== undefined) {
+    segments.push(segmentOf(text, run));
   }
   return segments.length > 0
     ? segments

@@ -32,7 +32,6 @@ import {
 export {
   estimateStudioSlideTextWidth,
   layoutStudioSlideText,
-  sameStudioSlideTextFormat,
   studioSlideParagraphsFromPlainText,
   studioSlideTextAnchor,
   type StudioSlideTextLayout,

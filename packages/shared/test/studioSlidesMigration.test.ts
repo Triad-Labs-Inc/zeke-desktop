@@ -187,9 +187,10 @@ describe("deck format 2 migration", () => {
         },
       ],
     });
-    const refusedMessage =
-      "Text element must use paragraphs. Version 1 text is accepted only as a string text with an optional array of string bullets, and never beside paragraphs.";
-    expect(issuesOf(both)[0]!.message).toBe(refusedMessage);
+    expect(issuesOf(both)[0]).toMatchObject({
+      path: "slides[0].elements[0].paragraphs",
+      message: "Use paragraphs, or text and bullets, not both.",
+    });
 
     // Malformed version 1 text is left as sent, so the error names what was sent.
     const malformed = validateStudioSlidesDeck({
@@ -205,8 +206,8 @@ describe("deck format 2 migration", () => {
       ],
     });
     expect(issuesOf(malformed).map((issue) => [issue.path, issue.message])).toEqual([
-      ["slides[0].elements[0].paragraphs", refusedMessage],
-      ["slides[0].elements[1].paragraphs", refusedMessage],
+      ["slides[0].elements[0].text", "Text element text must be a string."],
+      ["slides[0].elements[1].bullets", "Text element bullets must be an array of strings."],
     ]);
   });
 
@@ -226,7 +227,7 @@ describe("deck format 2 migration", () => {
               width: 400,
               height: 200,
               text: "Lead",
-              bullets: ["A\nB", "C"],
+              bullets: ["A\nB", "C\n", "D\r\n\r\nE", ""],
             },
           ],
         },
@@ -238,6 +239,9 @@ describe("deck format 2 migration", () => {
         { bullet: true, runs: [{ text: "A" }] },
         { bullet: true, runs: [{ text: "B" }] },
         { bullet: true, runs: [{ text: "C" }] },
+        { bullet: true, runs: [{ text: "D" }] },
+        { bullet: true, runs: [{ text: "E" }] },
+        { bullet: true, runs: [] },
       ],
     });
   });
@@ -269,6 +273,10 @@ describe("deck format 2 migration", () => {
     });
     expect(deck.slides[0]!.elements[0]).toMatchObject({
       paragraphs: { length: studioMaxSlideTextParagraphs },
+    });
+    // 10,000 lines of "x" and the empty line after the last break.
+    expect(deck.slides[0]!.elements[1]).toMatchObject({
+      paragraphs: { length: studioMaxSlideTextLength / 2 + 1 },
     });
   });
 });

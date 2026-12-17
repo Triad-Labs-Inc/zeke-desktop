@@ -1487,7 +1487,6 @@ export {
   renderStudioSlideSvg,
   type RenderStudioSlideSvgArgs,
   replaceSlideInDeck,
-  sameStudioSlideTextFormat,
   resolveStudioTableColumnWidths,
   safeStudioRasterDataUrlPattern,
   type StudioCompanionPdfProvenance,

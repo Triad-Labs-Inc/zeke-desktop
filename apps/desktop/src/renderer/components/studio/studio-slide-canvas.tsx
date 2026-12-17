@@ -24,7 +24,7 @@ import {
   studioSlideWidth,
   wrapStudioSlideText,
 } from "@zeke/shared/studioSlides";
-import { Fragment, memo, useId, useMemo } from "react";
+import { memo, useId, useMemo } from "react";
 import type { StudioResolvedPreviewAsset } from "../../../studioIpc.ts";
 import { cn } from "../../lib/utils.ts";
 import { StudioChartSvgPrimitives } from "./studio-chart-svg.tsx";
@@ -123,6 +123,7 @@ function TextElementSvg({
         {layout.lines.map((line, idx) => {
           const textNode = (
             <text
+              key={idx}
               x={line.x}
               y={line.y}
               textAnchor={line.anchor}
@@ -135,7 +136,7 @@ function TextElementSvg({
             </text>
           );
           if (!line.inBullet) {
-            return <Fragment key={idx}>{textNode}</Fragment>;
+            return textNode;
           }
           return (
             <g key={idx}>

@@ -32,10 +32,13 @@ export const studioMaxSlideNotesLength = 10_000;
 export const studioMaxSlideTextLength = 20_000;
 export const studioMaxSlideTitleLength = 200;
 export const studioMaxSlideIdLength = 128;
-// A version 1 box could hold 20,000 lines and 100 empty bullets, and every one
-// of them must still migrate.
-export const studioMaxSlideTextParagraphs = 20_100;
-export const studioMaxSlideTextRuns = 20_100;
+/** Version 1's bullet cap, kept so every version 1 text box still migrates. */
+const studioMaxSlideBulletsV1 = 100;
+// Version 1 limited only characters, so a box could hold one line per
+// character plus its bullets. Version 2 keeps that ceiling for everyone.
+export const studioMaxSlideTextParagraphs = studioMaxSlideTextLength + studioMaxSlideBulletsV1;
+// Migration writes at most one run per paragraph.
+export const studioMaxSlideTextRuns = studioMaxSlideTextParagraphs;
 export const studioMaxSlideCellLength = 2_000;
 export const studioMaxSlideAltLength = 500;
 export const studioMaxSlideFontFamilyLength = 120;
