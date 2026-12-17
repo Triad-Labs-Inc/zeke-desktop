@@ -355,22 +355,31 @@ describe("Studio slides session", () => {
       session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]);
       yield* Effect.promise(settle);
       const stale = session.getSnapshot().problem;
-      assert.strictEqual(stale?.kind, "conflict");
-      const reapply = stale?.kind === "conflict" ? stale.reapply : null;
-      assert.isNotNull(reapply);
+      assert.isTrue(stale?.kind === "conflict" && stale.reapply !== null);
+      if (stale?.kind !== "conflict" || stale.reapply === null) {
+        return;
+      }
       session.receiveVersion({ deck, versionId: "agent-v2", versionNumber: 2 });
-      if (stale?.kind === "conflict") {
-        stale.reload();
-      }
+      stale.reload();
       assert.isNull(session.getSnapshot().problem);
+
+      // Late clicks on the old banner do nothing.
       const requestsBefore = requests;
-      // A late click on the old banner does nothing, so a later agent version is
-      // neither reapplied onto nor adopted over the person's next edits.
-      reapply?.();
-      if (stale?.kind === "conflict") {
-        stale.reload();
-      }
+      stale.reapply();
+      stale.reload();
       assert.strictEqual(requests, requestsBefore);
+
+      // So the person's next edit is still theirs to keep when an agent saves
+      // v3: it is neither dropped by a reload nor replayed without asking.
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Later" }]);
+      session.receiveVersion({
+        deck: { ...deck, slides: deck.slides.slice(0, 1) },
+        versionId: "agent-v3",
+        versionNumber: 3,
+      });
+      const after = session.getSnapshot();
+      assert.strictEqual(after.problem?.kind, "conflict");
+      assert.strictEqual(after.deck.slides[1]?.notes, "Later");
     }),
   );
 

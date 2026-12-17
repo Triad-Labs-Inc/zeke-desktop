@@ -191,23 +191,10 @@ const inlineChartIds = (elements: ReadonlyArray<StudioSlideElement>): Set<string
   return ids;
 };
 
-/**
- * Whether any of `chartIds` is already an inline chart id on a slide other
- * than the one at `skipIndex`. Inline chart ids must be unique in a deck.
- */
-const chartIdTaken = (
-  deck: StudioSlidesDeck,
-  skipIndex: number | null,
-  chartIds: ReadonlySet<string>,
-): boolean =>
+/** Whether any of `chartIds` is already an inline chart id in the deck, where each must be unique. */
+const chartIdTaken = (deck: StudioSlidesDeck, chartIds: ReadonlySet<string>): boolean =>
   chartIds.size > 0 &&
-  deck.slides.some(
-    (slide, i) =>
-      i !== skipIndex &&
-      slide.elements.some(
-        (el) => el.kind === "chart" && el.chart !== undefined && chartIds.has(el.chart.id),
-      ),
-  );
+  deck.slides.some((slide) => [...inlineChartIds(slide.elements)].some((id) => chartIds.has(id)));
 
 /** The slide and object ids in a deck; each must be unique. */
 const deckIds = (deck: StudioSlidesDeck): Set<string> => {
@@ -242,7 +229,7 @@ const withSlide = (
   // Only chart ids new to this slide can clash with another slide's.
   const before = inlineChartIds(current.elements);
   const added = new Set([...inlineChartIds(updated.elements)].filter((id) => !before.has(id)));
-  if (chartIdTaken(deck, index, added)) {
+  if (chartIdTaken(deck, added)) {
     return refuse("That chart id is already used in this deck.");
   }
   const checked = validateSlideAlone(updated);
@@ -551,7 +538,7 @@ const addSlide = (
   if (taken.has(slide.id) || slide.elements.some((el) => taken.has(el.id))) {
     return refuse("That slide reuses an id already in the deck.");
   }
-  if (chartIdTaken(deck, null, inlineChartIds(slide.elements))) {
+  if (chartIdTaken(deck, inlineChartIds(slide.elements))) {
     return refuse("That chart id is already used in this deck.");
   }
   const checked = validateSlideAlone(slide);
