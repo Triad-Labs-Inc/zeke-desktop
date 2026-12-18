@@ -1,5 +1,6 @@
 import type { UnsentDocUpdate } from "@zeke/doc-sync";
 import { Doc, DocFolder } from "@zeke/shared";
+import { type DocKind, isDocKind } from "@zeke/shared/docRules";
 import { Schema } from "effect";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import * as Y from "yjs";
@@ -11,6 +12,7 @@ import {
   textOf,
   unusableOnFailure,
 } from "./cacheSql.ts";
+import { docKindsLayoutVersion } from "./cacheMigrations.ts";
 
 /**
  * The statements on a cache file's doc tables (layout 27, in
@@ -23,7 +25,8 @@ import {
  * - A doc's snapshot (`doc_snapshots`): the merged Yjs state of a doc
  *   opened on this computer, server copy and local edits together.
  * - The unsent edits (`unsent_doc_updates`): Yjs updates the person made
- *   that the doc's room has not stored yet. Only this computer has them,
+ *   that the doc's room has not stored yet, each with its doc's kind, so a
+ *   rescue copy of a doc no longer listed is of the same kind. Only this computer has them,
  *   so every write of them is durable (`durably`), as the send queue's is;
  *   a reduction to the queue keeps them (`queueFiles.ts`), with the
  *   snapshots of their docs: a Yjs update may build on items that only the
@@ -49,12 +52,15 @@ export interface CachedDoc {
  * An unsent edit as a reduction carries it to another file (`queueFiles.ts`).
  * Its `seq` goes with it: an open doc may have sent it with that number as
  * its `clientSeq`, and takes it out by that number when the room stores it.
+ * Its `kind` is carried as the file holds it, even one this app does not
+ * know: only `unsentKind` reads it as a `DocKind`.
  */
 export interface CarriedDocUpdate {
   readonly seq: number;
   readonly workspaceId: string;
   readonly docId: string;
   readonly update: Uint8Array;
+  readonly kind: string;
   readonly createdAt: number;
 }
 
@@ -108,9 +114,15 @@ const bytesOf = (value: SQLOutputValue | undefined): Uint8Array => {
 const updateOf = (value: SQLOutputValue | undefined): Uint8Array | undefined =>
   value instanceof Uint8Array && value.length > 0 ? Uint8Array.from(value) : undefined;
 
-/** Every unsent edit of a file, oldest first: for a reduction, which may read any file of layout 27 or later. */
-export const allUnsentDocUpdatesSql = `SELECT seq, workspace_id, doc_id, update_bytes, created_at
-  FROM unsent_doc_updates ORDER BY seq`;
+/**
+ * Every unsent edit of a file of layout `version`, oldest first: for a
+ * reduction, which may read any file of layout 27 or later. The edits of a
+ * file from before kinds are of prose docs, as `cacheMigrations.ts` says.
+ */
+export const allUnsentDocUpdatesSqlFor = (version: number) =>
+  `SELECT seq, workspace_id, doc_id, update_bytes, created_at, ${
+    version >= docKindsLayoutVersion ? "kind" : "'doc' AS kind"
+  } FROM unsent_doc_updates ORDER BY seq`;
 
 /**
  * The snapshots of the docs with unsent edits, for a reduction: only
@@ -136,13 +148,15 @@ export const toCarriedDocUpdates = (
     const workspaceId = row["workspace_id"];
     const docId = row["doc_id"];
     const update = updateOf(row["update_bytes"]);
+    const kind = row["kind"];
     const createdAt = row["created_at"];
     return typeof seq === "number" &&
       typeof workspaceId === "string" &&
       typeof docId === "string" &&
       update !== undefined &&
+      typeof kind === "string" &&
       typeof createdAt === "number"
-      ? [{ seq, workspaceId, docId, update, createdAt }]
+      ? [{ seq, workspaceId, docId, update, kind, createdAt }]
       : [];
   });
 
@@ -229,16 +243,28 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
       `SELECT seq, update_bytes FROM unsent_doc_updates
        WHERE workspace_id = ? AND doc_id = ? ORDER BY seq`,
     ),
+    // Every edit of a doc names its kind; the latest is the one that counts.
+    unsentKind: database.prepare(
+      `SELECT kind FROM unsent_doc_updates
+       WHERE workspace_id = ? AND doc_id = ? ORDER BY seq DESC LIMIT 1`,
+    ),
+    unsentKinds: database.prepare(
+      "SELECT DISTINCT doc_id, kind FROM unsent_doc_updates WHERE workspace_id = ?",
+    ),
+    setUnsentKind: database.prepare(
+      `UPDATE unsent_doc_updates SET kind = ?
+       WHERE workspace_id = ? AND doc_id = ? AND kind <> ?`,
+    ),
     unsentDocIds: database.prepare(
       "SELECT DISTINCT doc_id FROM unsent_doc_updates WHERE workspace_id = ? ORDER BY doc_id",
     ),
     insertUnsent: database.prepare(
-      `INSERT INTO unsent_doc_updates (workspace_id, doc_id, update_bytes, created_at)
-       VALUES (?, ?, ?, ?)`,
+      `INSERT INTO unsent_doc_updates (workspace_id, doc_id, update_bytes, kind, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
     ),
     insertUnsentAt: database.prepare(
-      `INSERT INTO unsent_doc_updates (seq, workspace_id, doc_id, update_bytes, created_at)
-       VALUES (?, ?, ?, ?, ?) ON CONFLICT (seq) DO NOTHING`,
+      `INSERT INTO unsent_doc_updates (seq, workspace_id, doc_id, update_bytes, kind, created_at)
+       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (seq) DO NOTHING`,
     ),
     unsentAt: database.prepare(
       "SELECT workspace_id, doc_id, update_bytes FROM unsent_doc_updates WHERE seq = ?",
@@ -269,6 +295,7 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
       each.workspaceId,
       each.docId,
       each.update,
+      each.kind,
       each.createdAt,
     );
     if (Number(inserted.changes) > 0) {
@@ -284,7 +311,13 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
     ) {
       return;
     }
-    statements.insertUnsent.run(each.workspaceId, each.docId, each.update, each.createdAt);
+    statements.insertUnsent.run(
+      each.workspaceId,
+      each.docId,
+      each.update,
+      each.kind,
+      each.createdAt,
+    );
   };
 
   /** Adds a carried snapshot, merged with the one the file holds of that doc. */
@@ -365,6 +398,38 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
       };
     },
 
+    /** The kind of the doc its unsent edits are of; `undefined` when it has none. */
+    unsentKind: (workspaceId: string, docId: string): DocKind | undefined => {
+      const kind = statements.unsentKind.get(workspaceId, docId)?.["kind"];
+      return typeof kind === "string" && isDocKind(kind) ? kind : undefined;
+    },
+
+    /**
+     * Names each listed doc's kind (`kinds`, by doc id) on its unsent edits,
+     * in one durable write, as they are. None of another kind: nothing is
+     * written, so a list load takes no write lock.
+     */
+    setUnsentKinds: (workspaceId: string, kinds: ReadonlyMap<string, DocKind>) => {
+      const stale = new Map<string, DocKind>();
+      for (const row of statements.unsentKinds.all(workspaceId)) {
+        const docId = textOf(row["doc_id"]);
+        const listed = kinds.get(docId);
+        if (listed !== undefined && row["kind"] !== listed) {
+          stale.set(docId, listed);
+        }
+      }
+      if (stale.size === 0) {
+        return;
+      }
+      durably(() =>
+        inTransaction(database, () => {
+          for (const [docId, kind] of stale) {
+            statements.setUnsentKind.run(kind, workspaceId, docId, kind);
+          }
+        }),
+      );
+    },
+
     /** The docs of the workspace with unsent edits. */
     docIdsWithUnsent: (workspaceId: string): ReadonlyArray<string> =>
       statements.unsentDocIds.all(workspaceId).map((row) => textOf(row["doc_id"])),
@@ -375,8 +440,13 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
      * schedules a debounced `checkpoint_fullfsync` truncation (`truncateSoon`,
      * flushed at quit) to make the burst durable on disk.
      */
-    appendUnsent: (workspaceId: string, docId: string, update: Uint8Array, now: number) =>
-      Number(statements.insertUnsent.run(workspaceId, docId, update, now).lastInsertRowid),
+    appendUnsent: (
+      workspaceId: string,
+      docId: string,
+      update: Uint8Array,
+      now: number,
+      kind: DocKind,
+    ) => Number(statements.insertUnsent.run(workspaceId, docId, update, kind, now).lastInsertRowid),
 
     /**
      * Takes out the doc's unsent edits `seqs` (the room stored them, or

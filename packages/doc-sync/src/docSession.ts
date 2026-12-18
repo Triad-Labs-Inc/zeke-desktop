@@ -176,7 +176,8 @@ export interface DocSessionInit {
   readonly listed: { readonly role: DocAccessRole; readonly formatVersion: number } | undefined;
   /**
    * The document's kind, whose formats decide whether this app may edit it
-   * (`isKnownDocFormat`); a prose doc when left out.
+   * (`isKnownDocFormat`); a prose doc when left out. A guess for a doc
+   * opened unlisted, until the list names it ({@link DocSession.setKind}).
    */
   readonly kind?: DocKind;
   /** The sentences `problem` uses; {@link docSyncNotices} (this computer's) when left out. */
@@ -247,11 +248,11 @@ export const makeDocSession = (init: DocSessionInit) => {
   let presence: DocPresenceNow = nobody;
   /** The window's own cursor, sent again on each new connection; `null` when it has none. */
   let localCursor: { readonly anchor: string; readonly head: string } | null = null;
+  let docKind: DocKind = init.kind ?? "doc";
 
   const role = (): DocAccessRole | null => roomRole ?? init.listed?.role ?? null;
   const unsupportedFormat = () =>
-    roomProtocolNewer ||
-    !isKnownDocFormat(roomFormat ?? init.listed?.formatVersion ?? 0, init.kind);
+    roomProtocolNewer || !isKnownDocFormat(roomFormat ?? init.listed?.formatVersion ?? 0, docKind);
   const ended = () => status === "access-ended" || status === "deleted" || status === "closed";
   const canEdit = () => !ended() && !unsupportedFormat() && role() === "edit";
   const canSend = () => live && canEdit() && !tooLarge && unsentConflict === null;
@@ -368,6 +369,25 @@ export const makeDocSession = (init: DocSessionInit) => {
     }
   };
 
+  /** Judges unsent edits again on a live connection, after whether the person may edit could have changed. */
+  const rejudgeEditing = (couldEdit: boolean) => {
+    if (!canEdit()) {
+      // No edit can follow to clear it.
+      editTooLarge = false;
+      if (pending.length > 0) {
+        unsentConflict = "read-only";
+      }
+      return;
+    }
+    unsentConflict = null;
+    if (!couldEdit) {
+      // Edit access came back on this connection: edits the room
+      // refused as `read_only` go again.
+      sent = new Set();
+      frames = [];
+    }
+  };
+
   const receiveFrame = (frame: DocSyncFrame): DocStep => {
     switch (frame.kind) {
       case "Hello": {
@@ -380,21 +400,7 @@ export const makeDocSession = (init: DocSessionInit) => {
           live = true;
           status = "live";
         }
-        if (!canEdit()) {
-          // No edit can follow to clear it.
-          editTooLarge = false;
-        }
-        if (canEdit()) {
-          unsentConflict = null;
-          if (!couldEdit) {
-            // Edit access came back on this connection: edits the room
-            // refused as `read_only` go again.
-            sent = new Set();
-            frames = [];
-          }
-        } else if (pending.length > 0) {
-          unsentConflict = "read-only";
-        }
+        rejudgeEditing(couldEdit);
         // A fresh connection has no cursor to clear: send only a real one.
         return step({
           frames: localCursor === null ? flush() : [...flush(), ...cursorFrames()],
@@ -500,6 +506,26 @@ export const makeDocSession = (init: DocSessionInit) => {
 
     /** Whether the person may edit the doc now: `edit`, a format this app knows, access not ended. */
     canEdit,
+
+    /** The doc's kind: each unsent edit is kept under it, and a rescue copy is of it. */
+    kind: (): DocKind => docKind,
+
+    /**
+     * The list named the doc's kind (it opened unlisted, as a guess): its
+     * format is judged under it from now on, and edits it may now send go.
+     */
+    setKind: (listed: DocKind): DocStep => {
+      if (listed === docKind) {
+        return nothing;
+      }
+      const couldEdit = canEdit();
+      docKind = listed;
+      if (live) {
+        // As the room's `Hello` would have judged it under this kind.
+        rejudgeEditing(couldEdit);
+      }
+      return step({ frames: flush(), stateChanged: true });
+    },
 
     /**
      * Takes the unsent edits `seqs` out (saved elsewhere, as a copy);

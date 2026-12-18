@@ -22,6 +22,7 @@ import {
   writeWorkbookToYDoc,
 } from "../src/workbook.ts";
 import { workbookCellsMapName, workbookSheetMapName } from "../src/workbookYjsLayout.ts";
+import { workbookRootTypes } from "../src/workbookEditing.ts";
 import { readWorkbookFromYDocWithin, workbookReadLimits } from "../src/workbookYjsRead.ts";
 
 /**
@@ -864,5 +865,26 @@ describe("a sheet renamed while someone types a formula near the length limit ov
       formulaOver("A", studioMaxSheetFormulaLength).replaceAll("A!A1", "Data!A1"),
     );
     expect(read.namedRanges?.map((named) => named.name)).not.toContain("Huge");
+  });
+});
+
+describe("the root types a workbook edit writes", () => {
+  it("are every workbook root of the doc and the maps of sheets about to be added, nothing else", () => {
+    const ydoc = new Y.Doc();
+    writeWorkbookToYDoc(ydoc, typedWorkbook);
+    ydoc.getText("prose");
+    const types = workbookRootTypes(ydoc, [{ op: "add_sheet", sheetId: "new", name: "New" }]);
+    const names = new Set(
+      types.map((type) => [...ydoc.share].find(([, shared]) => shared === type)?.[0]),
+    );
+    expect(names).toContain(workbookRootNames.sheetOrder);
+    expect(names).toContain(workbookSheetMapName("sheet-1"));
+    expect(names).toContain(workbookCellsMapName("sheet-1"));
+    expect(names).toContain(workbookSheetMapName("new"));
+    expect(names).toContain(workbookCellsMapName("new"));
+    expect(names).not.toContain("prose");
+    expect(types.find((type) => type instanceof Y.Array)).toBe(
+      ydoc.getArray(workbookRootNames.sheetOrder),
+    );
   });
 });

@@ -19,6 +19,7 @@ import {
 } from "./studioCharts.ts";
 import { studioChartMaxMagnitude } from "./studioChartSpec.ts";
 import type { StudioDocumentEnvelope } from "./studioDocumentContracts.ts";
+import { makeLongFormulaGuard, type StudioSheetsLongFormulas } from "./studioSheetsLongFormulas.ts";
 import {
   colLettersToIndex,
   expandA1Range,
@@ -245,10 +246,16 @@ export const validateCellStyle = (
   };
 };
 
+/**
+ * `longFormulaAllowed` is asked only about a valid input past
+ * {@link studioMaxSheetFormulaLength}, and lets it through when it answers
+ * `true`: for a caller that checks such text its own way.
+ */
 export const validateSheetCell = (
   raw: unknown,
   path: string,
   push: (path: string, code: StudioSheetsValidationIssueCode, message: string) => void,
+  longFormulaAllowed?: (text: string) => boolean,
 ): StudioSheetCell | null => {
   if (!isPlainSheetRecord(raw)) {
     push(path, "invalid_payload", "Cell entry must be an object.");
@@ -261,7 +268,7 @@ export const validateSheetCell = (
     push(`${path}.input`, "invalid_payload", "Cell input must be a valid string.");
     return null;
   }
-  if (raw.input.length > studioMaxSheetFormulaLength) {
+  if (raw.input.length > studioMaxSheetFormulaLength && longFormulaAllowed?.(raw.input) !== true) {
     push(
       `${path}.input`,
       "limit_exceeded",
@@ -451,15 +458,14 @@ export const validateRowHeightEntry = (
 /**
  * One named range, its scope among `sheetIds`, or `null` (with an issue
  * pushed). Duplicates across ranges are the caller's to find.
- * `allowLongFormula` skips only the formula length limit, for a reader that
- * has checked the length its own way.
+ * `longFormulaAllowed` is as for {@link validateSheetCell}, for the formula.
  */
 export const validateNamedRange = (
   raw: unknown,
   path: string,
   sheetIds: ReadonlySet<string>,
   push: IssuePush,
-  options?: { readonly allowLongFormula?: boolean },
+  longFormulaAllowed?: (text: string) => boolean,
 ): StudioSheetNamedRange | null => {
   if (!isPlainSheetRecord(raw)) {
     push(path, "invalid_payload", "Named range must be an object.");
@@ -477,7 +483,7 @@ export const validateNamedRange = (
     !raw.formula.isWellFormed() ||
     hasControlChars(raw.formula) ||
     raw.formula.trim().length === 0 ||
-    (options?.allowLongFormula !== true && raw.formula.length > studioMaxSheetFormulaLength)
+    (raw.formula.length > studioMaxSheetFormulaLength && longFormulaAllowed?.(raw.formula) !== true)
   ) {
     push(`${path}.formula`, "invalid_payload", "Named range formula is invalid.");
     return null;
@@ -871,8 +877,16 @@ export const validateChartBinding = (
  * prototype-pollution guards, unique stable `sheetId`s and case-insensitive
  * Excel-valid sheet names, bounded A1 cell coordinates, valid `#RRGGBB` styles,
  * and chart `sheetId` integrity.
+ *
+ * `longFormulas` lets a cell input or named range formula past
+ * {@link studioMaxSheetFormulaLength} through, given the workbook's valid
+ * sheet names. It is asked only within the sheet count limit, and about
+ * a bounded amount of text ({@link makeLongFormulaGuard}).
  */
-export const validateStudioSheetsWorkbook = (input: unknown): StudioSheetsValidationResult => {
+export const validateStudioSheetsWorkbook = (
+  input: unknown,
+  options?: { readonly longFormulas?: StudioSheetsLongFormulas },
+): StudioSheetsValidationResult => {
   const issues: Array<StudioSheetsValidationIssue> = [];
   const push = (path: string, code: StudioSheetsValidationIssueCode, message: string) => {
     issues.push({ path, code, message });
@@ -902,6 +916,12 @@ export const validateStudioSheetsWorkbook = (input: unknown): StudioSheetsValida
   const seenSheetNamesLower = new Set<string>();
   let totalCellCount = 0;
   let totalRowHeightCount = 0;
+  // Made once the sheet count is within its limit.
+  let longFormulaGuard: ReturnType<typeof makeLongFormulaGuard> | undefined;
+  const longCellInputAllowed = (text: string): boolean =>
+    longFormulaGuard?.allows(text, "cellInput") === true;
+  const longNamedRangeAllowed = (text: string): boolean =>
+    longFormulaGuard?.allows(text, "namedRange") === true;
 
   if (!Array.isArray(rawSheets)) {
     push("sheets", "invalid_payload", "Sheets workbook must contain a sheets array.");
@@ -910,6 +930,12 @@ export const validateStudioSheetsWorkbook = (input: unknown): StudioSheetsValida
   } else if (rawSheets.length > studioMaxSheets) {
     push("sheets", "limit_exceeded", `Workbook exceeds maximum of ${studioMaxSheets} sheets.`);
   } else {
+    if (options?.longFormulas !== undefined) {
+      const sheetNames = rawSheets.flatMap((sheet: unknown) =>
+        isPlainSheetRecord(sheet) && isValidSheetName(sheet.name) ? [sheet.name] : [],
+      );
+      longFormulaGuard = makeLongFormulaGuard(options.longFormulas, sheetNames);
+    }
     for (let sIdx = 0; sIdx < rawSheets.length; sIdx += 1) {
       const rawSheet: unknown = rawSheets[sIdx];
       const sPath = `sheets[${sIdx}]`;
@@ -1060,6 +1086,7 @@ export const validateStudioSheetsWorkbook = (input: unknown): StudioSheetsValida
               rawSheet.cells[rawAddr],
               `${sPath}.cells.${rawAddr}`,
               push,
+              longCellInputAllowed,
             );
             if (validatedCell !== null) {
               cells[parsedAddr.canonical] = validatedCell;
@@ -1096,7 +1123,13 @@ export const validateStudioSheetsWorkbook = (input: unknown): StudioSheetsValida
       const seenNames = new Set<string>();
       for (let i = 0; i < input.namedRanges.length; i += 1) {
         const nrPath = `namedRanges[${i}]`;
-        const nr = validateNamedRange(input.namedRanges[i], nrPath, seenSheetIds, push);
+        const nr = validateNamedRange(
+          input.namedRanges[i],
+          nrPath,
+          seenSheetIds,
+          push,
+          longNamedRangeAllowed,
+        );
         if (nr === null) {
           continue;
         }
@@ -1352,10 +1385,18 @@ export const extractSheetsWorkbookFromEnvelope = (
 
 export {
   applyStudioSheetPatchOps,
+  renameSheetsInFormula,
   rewriteSheetReferencesInFormula,
   type StudioSheetCellDelta,
   type StudioSheetPatchApplyResult,
 } from "./studioSheetsPatch.ts";
+
+export {
+  type StudioSheetsFormulaPlace,
+  type StudioSheetsLongFormulas,
+  studioMaxLongFormulaTotalLength,
+  studioMaxRenamedFormulaLength,
+} from "./studioSheetsLongFormulas.ts";
 
 export {
   colIndexToLetters,

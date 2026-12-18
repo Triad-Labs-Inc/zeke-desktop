@@ -1,5 +1,5 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
-import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
+import type { SheetsSessionSource } from "../../lib/sheetsSession.ts";
 import {
   formatA1Ref,
   studioMaxSheetCols,
@@ -17,7 +17,6 @@ import {
   useRef,
   useState,
 } from "react";
-import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../../studioIpc.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import {
   buildCellPatchesUndoEntry,
@@ -61,21 +60,18 @@ interface ActiveCellEdit {
   readonly baseVersionNumber: number | null;
 }
 
-export interface StudioSheetsViewerProps {
+interface SheetsViewerOwnProps {
   readonly fileId: string;
-  readonly versionId: string | null;
-  readonly versionNumber: number | null;
   readonly workbook: StudioSheetsWorkbook;
   readonly charts: ReadonlyArray<StudioChartSpec>;
   readonly title?: string;
   readonly readOnly?: boolean;
   readonly exporting?: boolean;
   readonly onExportSheet?: (format: "xlsx" | "csv", sheetId: string) => Promise<void>;
-  readonly onPatchDocument: (
-    request: StudioDocumentPatchRequest,
-  ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
-  readonly onReloadLatest: () => Promise<void>;
 }
+
+/** Studio's saving, or what the grid edits through (`sheetsSession.ts`). */
+export type StudioSheetsViewerProps = SheetsViewerOwnProps & SheetsSessionSource;
 
 export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   fileId,
@@ -89,6 +85,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   onExportSheet,
   onPatchDocument,
   onReloadLatest,
+  useSheetsSession = useStudioSheetsMutations,
 }: StudioSheetsViewerProps) {
   const [activeSheetId, setActiveSheetId] = useState<string>(
     () => workbook.sheets[0]?.sheetId ?? "",
@@ -232,7 +229,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
     [frozenRows, visibleDataRows],
   );
 
-  const mutations = useStudioSheetsMutations({
+  const mutations = useSheetsSession({
     fileId,
     versionId,
     versionNumber,

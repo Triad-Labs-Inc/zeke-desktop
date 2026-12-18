@@ -243,9 +243,9 @@ describe("the doc tables", () => {
 
   it("number unsent edits in the order written, and take out only those acknowledged", () => {
     const { database } = openFresh();
-    const first = database.docs.appendUnsent(engine, notesId, bytes(1, 2), 10);
-    const second = database.docs.appendUnsent(engine, notesId, bytes(3), 11);
-    const other = database.docs.appendUnsent(engine, planId, bytes(4), 12);
+    const first = database.docs.appendUnsent(engine, notesId, bytes(1, 2), 10, "doc");
+    const second = database.docs.appendUnsent(engine, notesId, bytes(3), 11, "doc");
+    const other = database.docs.appendUnsent(engine, planId, bytes(4), 12, "doc");
     assert.isTrue(first < second && second < other);
     database.docs.saveSnapshot(engine, notesId, bytes(9, 9), 13);
     assert.deepStrictEqual(database.docs.cachedDoc(engine, notesId), {
@@ -286,7 +286,7 @@ describe("the doc tables", () => {
     assert.strictEqual(durable.length, 2);
     // High-frequency keystroke appends and idempotent Acks write at NORMAL;
     // `Cache.ts` coalesces their disk sync via `truncateSoon` (`checkpoint_fullfsync`).
-    const seq = rows.appendUnsent(engine, notesId, bytes(1), 1);
+    const seq = rows.appendUnsent(engine, notesId, bytes(1), 1, "doc");
     rows.deleteUnsent(engine, notesId, [seq]);
     rows.saveSnapshot(engine, notesId, bytes(2), 2);
     rows.saveDocList(engine, { docs: [], folders: [] }, 3);
@@ -299,8 +299,8 @@ describe("the doc tables", () => {
     database.replaceWorkspaces([workspace(engine, "Engine"), workspace(compilers, "Compilers")]);
     database.docs.saveDocList(engine, { docs: [doc(notesId, "Notes")], folders: [] }, 1);
     database.docs.saveSnapshot(engine, notesId, bytes(5), 1);
-    database.docs.appendUnsent(engine, notesId, bytes(6), 1);
-    database.docs.appendUnsent(compilers, planId, bytes(7), 1);
+    database.docs.appendUnsent(engine, notesId, bytes(6), 1, "doc");
+    database.docs.appendUnsent(compilers, planId, bytes(7), 1, "doc");
     database.forgetWorkspace(engine);
     assert.isUndefined(database.docs.docList(engine));
     assert.deepStrictEqual(database.docs.cachedDoc(engine, notesId), {
@@ -324,8 +324,8 @@ describe("the doc cache, through Cache", () => {
           yield* seed(cache);
           yield* cache.saveDocList(ada, engine, { docs: [doc(notesId, "Notes")], folders: [] });
           yield* cache.saveDocSnapshot(ada, engine, notesId, bytes(1, 1));
-          const first = yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(2));
-          const second = yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(3));
+          const first = yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(2), "doc");
+          const second = yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(3), "doc");
           return [first, second] as const;
         }),
       );
@@ -365,7 +365,7 @@ describe("the doc cache, through Cache", () => {
         Effect.gen(function* () {
           yield* seed(cache);
           yield* cache.saveDocList(ada, engine, { docs: [doc(notesId, "Notes")], folders: [] });
-          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(2));
+          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(2), "doc");
           yield* cache.forgetWorkspace(ada, engine);
           return {
             list: yield* cache.docList(ada, engine),
@@ -384,7 +384,7 @@ describe("the doc cache, through Cache", () => {
       yield* withCache(folderPath, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
-          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(2));
+          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(2), "doc");
           yield* cache.forgetAccount(ada);
         }),
       );
@@ -406,8 +406,8 @@ describe("the doc cache, through Cache", () => {
             });
             yield* cache.saveDocSnapshot(ada, engine, notesId, bytes(1));
             yield* cache.saveDocSnapshot(ada, engine, otherId, bytes(5));
-            yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(2, 2));
-            yield* cache.appendUnsentDocUpdate(ada, compilers, planId, bytes(3));
+            yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(2, 2), "doc");
+            yield* cache.appendUnsentDocUpdate(ada, compilers, planId, bytes(3), "doc");
             // A 401: server copies go, the person's own writing stays.
             yield* cache.forgetAccount(ada, { keepUnsent: true });
           }),
@@ -449,9 +449,9 @@ describe("the doc cache, through Cache", () => {
         Effect.gen(function* () {
           yield* seed(cache);
           // An open doc holds seqs 2 and 3, sent; 1 was stored by the room.
-          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(1));
-          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(2, 2));
-          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(3, 3));
+          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(1), "doc");
+          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(2, 2), "doc");
+          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(3, 3), "doc");
           yield* cache.deleteUnsentDocUpdates(ada, engine, notesId, [1]);
           // Memory holds the file's whole queue, so the file kept aside is held.
           yield* cache.unsentMessages(ada);
@@ -463,7 +463,7 @@ describe("the doc cache, through Cache", () => {
           const carried = yield* cache.cachedDoc(ada, engine, notesId);
           return {
             ...carried,
-            next: yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(4, 4)),
+            next: yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(4, 4), "doc"),
           };
         }),
       );
@@ -491,8 +491,8 @@ describe("the doc cache, through Cache", () => {
       yield* withCache(folderPath, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
-          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(3));
-          yield* cache.appendUnsentDocUpdate(ada, compilers, planId, bytes(4, 4));
+          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(3), "doc");
+          yield* cache.appendUnsentDocUpdate(ada, compilers, planId, bytes(4, 4), "doc");
         }),
       );
       const raw = new DatabaseSync(path.join(folderPath, cacheFileName(ada)));
@@ -541,7 +541,7 @@ describe("the doc cache, through Cache", () => {
           const kept = keptFileName(fileName, 1_000, n);
           const database = openCacheDatabase(prepareCacheFile(folderPath, kept));
           database.saveUnsent(message);
-          database.docs.appendUnsent(engine, notesId, edit, 1);
+          database.docs.appendUnsent(engine, notesId, edit, 1, "doc");
           database.close();
           return kept;
         };
@@ -606,7 +606,7 @@ describe("the doc cache, through Cache", () => {
         Effect.gen(function* () {
           yield* seed(cache);
           yield* cache.saveDocSnapshot(ada, engine, notesId, state);
-          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, typedB);
+          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, typedB, "doc");
           // Another doc's copy, with nothing unsent: a server copy.
           yield* cache.saveDocSnapshot(ada, engine, otherId, textState("Secret").state);
           // A 401: the file is reduced to the queue (`reduceToQueue`).
@@ -637,9 +637,9 @@ describe("the doc cache, through Cache", () => {
 
   it("carry unsent edits over under their own seqs, once, and the next edit after them", () => {
     const from = openFresh();
-    from.database.docs.appendUnsent(engine, notesId, bytes(1), 1);
-    const second = from.database.docs.appendUnsent(engine, notesId, bytes(2), 2);
-    const third = from.database.docs.appendUnsent(engine, notesId, bytes(3), 3);
+    from.database.docs.appendUnsent(engine, notesId, bytes(1), 1, "doc");
+    const second = from.database.docs.appendUnsent(engine, notesId, bytes(2), 2, "doc");
+    const third = from.database.docs.appendUnsent(engine, notesId, bytes(3), 3, "doc");
     from.database.docs.deleteUnsent(engine, notesId, [1]);
     from.database.close();
     assert.deepStrictEqual([second, third], [2, 3]);
@@ -653,12 +653,12 @@ describe("the doc cache, through Cache", () => {
       { seq: 2, update: bytes(2) },
       { seq: 3, update: bytes(3) },
     ]);
-    assert.strictEqual(to.database.docs.appendUnsent(engine, notesId, bytes(4), 4), 4);
+    assert.strictEqual(to.database.docs.appendUnsent(engine, notesId, bytes(4), 4, "doc"), 4);
 
     // Into a file that holds another edit under seq 2: that one keeps it.
     const busy = openFresh();
-    busy.database.docs.appendUnsent(engine, planId, bytes(9), 1);
-    busy.database.docs.appendUnsent(engine, planId, bytes(9, 9), 1);
+    busy.database.docs.appendUnsent(engine, planId, bytes(9), 1, "doc");
+    busy.database.docs.appendUnsent(engine, planId, bytes(9, 9), 1, "doc");
     busy.database.docs.carryDocs(carried);
     assert.deepStrictEqual(busy.database.docs.cachedDoc(engine, planId).unsent, [
       { seq: 1, update: bytes(9) },
@@ -672,6 +672,64 @@ describe("the doc cache, through Cache", () => {
     busy.database.close();
   });
 
+  it("carry a kind this app does not know as it is, and read it as none", () => {
+    const from = openFresh();
+    from.database.docs.appendUnsent(engine, notesId, bytes(1), 1, "sheets");
+    from.database.close();
+    // A newer app's kind, written behind this one's back.
+    const raw = new DatabaseSync(from.filePath);
+    raw.exec("UPDATE unsent_doc_updates SET kind = 'canvas'");
+    raw.close();
+    const carried = readCarriedFrom(from.filePath, ada).docs;
+    assert.deepStrictEqual(
+      carried.updates.map((each) => each.kind),
+      ["canvas"],
+    );
+
+    const to = openFresh();
+    to.database.docs.carryDocs(carried);
+    assert.strictEqual(to.database.docs.unsentKind(engine, notesId), undefined);
+    // Carried on again, it is still that kind.
+    to.database.close();
+    assert.deepStrictEqual(
+      readCarriedFrom(to.filePath, ada).docs.updates.map((each) => each.kind),
+      ["canvas"],
+    );
+  });
+
+  it("give the unsent edits of each listed doc the kind its list names, in one write", () => {
+    const { filePath, database } = openFresh();
+    database.docs.appendUnsent(engine, notesId, bytes(1), 1, "doc");
+    database.docs.appendUnsent(engine, notesId, bytes(2), 2, "doc");
+    database.docs.appendUnsent(engine, planId, bytes(3), 3, "doc");
+    database.docs.appendUnsent(engine, otherId, bytes(4), 4, "doc");
+    database.docs.appendUnsent(compilers, notesId, bytes(5), 5, "doc");
+    const listed = new Map([
+      [notesId, "sheets" as const],
+      [planId, "doc" as const],
+    ]);
+
+    // Another connection holds the write lock: a list that changes no kind
+    // writes nothing, so it never waits for it; one that does fails busy.
+    const other = new DatabaseSync(filePath);
+    other.exec("BEGIN IMMEDIATE");
+    database.docs.setUnsentKinds(engine, new Map([[notesId, "doc"]]));
+    assert.throws(() => database.docs.setUnsentKinds(engine, listed));
+    other.exec("ROLLBACK");
+    other.close();
+
+    database.docs.setUnsentKinds(engine, listed);
+    assert.strictEqual(database.docs.unsentKind(engine, notesId), "sheets");
+    assert.strictEqual(database.docs.unsentKind(engine, planId), "doc");
+    // A doc the list does not name, or another workspace's, keeps its kind.
+    assert.strictEqual(database.docs.unsentKind(engine, otherId), "doc");
+    assert.strictEqual(database.docs.unsentKind(compilers, notesId), "doc");
+    // Its oldest edit too, so the latest is not the only one of the kind.
+    database.docs.deleteUnsent(engine, notesId, [2]);
+    assert.strictEqual(database.docs.unsentKind(engine, notesId), "sheets");
+    database.close();
+  });
+
   it("drop the snapshots of docs a refreshed list no longer has, unless they have unsent edits", () => {
     const { database } = openFresh();
     database.docs.saveDocList(
@@ -683,7 +741,7 @@ describe("the doc cache, through Cache", () => {
     database.docs.saveSnapshot(engine, planId, bytes(2), 1);
     database.docs.saveSnapshot(engine, otherId, bytes(3), 1);
     database.docs.saveSnapshot(compilers, notesId, bytes(4), 1);
-    const unsent = database.docs.appendUnsent(engine, planId, bytes(5), 1);
+    const unsent = database.docs.appendUnsent(engine, planId, bytes(5), 1, "doc");
     // Notes and Plan were unshared from Ada: neither is listed now.
     const removed = database.docs.saveDocList(
       engine,

@@ -14,11 +14,16 @@ import {
   refreshWorkbookChartSpecs,
   resolveStudioSheetChartSpec,
   rewriteSheetReferencesInFormula,
+  studioMaxLongFormulaTotalLength,
+  studioMaxRenamedFormulaLength,
   studioMaxSheetFormulaLength,
   studioMaxSheetRows,
+  type StudioSheetsFormulaPlace,
+  type StudioSheetsLongFormulas,
   type StudioSheetsWorkbook,
   validateStudioSheetsWorkbook,
 } from "../src/studioSheets.ts";
+import { invalidateDeletedSheetReferencesInFormula } from "../src/studioSheetsPatch.ts";
 import { isSheetsWorkerRequest, isSheetsWorkerResponse } from "../src/StudioSheetsProtocol.ts";
 import { studioFileKindForPath } from "../src/studioFileUrls.ts";
 
@@ -319,5 +324,115 @@ describe("Native Sheets pure IR, A1 coordinates, validator, and patch ops (#388)
     assert.isFalse(
       isSheetsWorkerResponse({ id: 2, ok: false, code: "unknown_code", message: "boom" }),
     );
+  });
+});
+
+const sheetWith = (index: number, cells: Record<string, { input: string }> = {}) => ({
+  sheetId: `s-${index}`,
+  name: `Sheet${index}`,
+  index,
+  cells,
+});
+const workbookWith = (
+  sheets: ReadonlyArray<ReturnType<typeof sheetWith>>,
+  namedRanges?: ReadonlyArray<{ name: string; formula: string }>,
+) => ({
+  schemaVersion: 1,
+  sheets,
+  ...(namedRanges !== undefined ? { namedRanges } : {}),
+  charts: [],
+});
+const long = `=${"1+".repeat(studioMaxSheetFormulaLength)}1`;
+const asking = () => {
+  const asked: Array<{
+    text: string;
+    sheetNames: ReadonlyArray<string>;
+    place: StudioSheetsFormulaPlace;
+  }> = [];
+  const longFormulas: StudioSheetsLongFormulas = {
+    fits: (text, sheetNames, place) => {
+      asked.push({ text, sheetNames, place });
+      return true;
+    },
+  };
+  return { asked, longFormulas };
+};
+
+describe("A workbook's formulas past the length limit (longFormulas)", () => {
+  it("lets through only what the caller allows, given the sheet names and where it sits", () => {
+    const workbook = workbookWith(
+      [sheetWith(0, { A1: { input: long } }), sheetWith(1)],
+      [{ name: "Long", formula: long.slice(1) }],
+    );
+    assert.isFalse(validateStudioSheetsWorkbook(workbook).ok);
+    const { asked, longFormulas } = asking();
+    const valid = validateStudioSheetsWorkbook(workbook, { longFormulas });
+    assert.isTrue(valid.ok);
+    if (valid.ok) assert.strictEqual(valid.value.sheets[0]?.cells["A1"]?.input, long);
+    assert.deepStrictEqual(
+      asked.map(({ sheetNames, place }) => ({ sheetNames, place })),
+      [
+        { sheetNames: ["Sheet0", "Sheet1"], place: "cellInput" },
+        { sheetNames: ["Sheet0", "Sheet1"], place: "namedRange" },
+      ],
+    );
+  });
+
+  it("never asks about a workbook past the sheet limit, and refuses it at once", () => {
+    const { asked, longFormulas } = asking();
+    const sheets = Array.from({ length: 5_000 }, (_, index) =>
+      sheetWith(index, { A1: { input: long } }),
+    );
+    assert.isFalse(validateStudioSheetsWorkbook(workbookWith(sheets), { longFormulas }).ok);
+    assert.strictEqual(asked.length, 0);
+  });
+
+  it("never asks about text longer than any rename makes, or past the workbook's total", () => {
+    const { asked, longFormulas } = asking();
+    const tooLong = `=${"1".repeat(studioMaxRenamedFormulaLength)}`;
+    assert.isFalse(
+      validateStudioSheetsWorkbook(workbookWith([sheetWith(0, { A1: { input: tooLong } })]), {
+        longFormulas,
+      }).ok,
+    );
+    assert.strictEqual(asked.length, 0);
+
+    const longest = `=${"1".repeat(studioMaxRenamedFormulaLength - 1)}`;
+    const fitting = Math.floor(studioMaxLongFormulaTotalLength / longest.length);
+    const cells = Object.fromEntries(
+      Array.from({ length: fitting + 1 }, (_, row) => [`A${row + 1}`, { input: longest }]),
+    );
+    assert.isFalse(
+      validateStudioSheetsWorkbook(workbookWith([sheetWith(0, cells)]), { longFormulas }).ok,
+    );
+    assert.strictEqual(asked.length, fitting);
+  });
+});
+
+describe("Sheet references in quote-heavy formulas", () => {
+  it("copy a quote that never closes as it is, and still rename after a closed one", () => {
+    assert.strictEqual(
+      rewriteSheetReferencesInFormula("=A!A1&'B!A1", "A", "Team Plan"),
+      "='Team Plan'!A1&'B!A1",
+    );
+    assert.strictEqual(
+      rewriteSheetReferencesInFormula("=A1&'text'&A!A1", "A", "Team Plan"),
+      "=A1&'text'&'Team Plan'!A1",
+    );
+    assert.strictEqual(
+      invalidateDeletedSheetReferencesInFormula("=A1&'x'&A!A1", "A"),
+      "=A1&'x'&#REF!",
+    );
+  });
+
+  it("take time linear in the formula's length", () => {
+    const quotes = "''x".repeat(studioMaxRenamedFormulaLength / 3);
+    for (const formula of [`=${quotes}A!A1`, `='${quotes}'B${quotes}`]) {
+      const started = performance.now();
+      rewriteSheetReferencesInFormula(formula, "A", "Team Plan");
+      invalidateDeletedSheetReferencesInFormula(formula, "A");
+      // Quadratic scanning takes minutes here; a generous bound keeps a slow machine green.
+      assert.isBelow(performance.now() - started, 2_000);
+    }
   });
 });

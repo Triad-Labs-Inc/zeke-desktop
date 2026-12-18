@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { isChangedParent, makeMessageRows } from "./cacheMessages.ts";
 import {
-  allUnsentDocUpdatesSql,
+  allUnsentDocUpdatesSqlFor,
   type CarriedDocs,
   carriedDocSnapshotsSql,
   noCarriedDocs,
@@ -269,7 +269,7 @@ export const readCarriedFrom = (filePath: string, accountId: string) => {
     if (version >= docsLayoutVersion) {
       try {
         docs = {
-          updates: toCarriedDocUpdates(database.prepare(allUnsentDocUpdatesSql).all()),
+          updates: toCarriedDocUpdates(database.prepare(allUnsentDocUpdatesSqlFor(version)).all()),
           snapshots: toCarriedDocSnapshots(database.prepare(carriedDocSnapshotsSql).all()),
         };
       } catch (error) {

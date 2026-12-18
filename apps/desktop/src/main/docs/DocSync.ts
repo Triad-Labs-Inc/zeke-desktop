@@ -83,6 +83,7 @@ interface DocConnection {
 
 /** One doc open here. */
 interface OpenDoc {
+  /** Owns the doc's kind too (`session.kind()`): a rescue copy is of it even once the doc has left the list. */
   readonly session: DocSession;
   /** The account's token when the doc opened: the doc closes once the account no longer holds it. */
   readonly token: string;
@@ -272,7 +273,13 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           // fall back to individual updates (each already <= docMaxUpdateBytes) if so.
           const toPersist = merged.length <= docMaxUpdateBytes ? [merged] : group;
           for (const entry of toPersist) {
-            const seq = yield* cache.appendUnsentDocUpdate(accountId, workspaceId, docId, entry);
+            const seq = yield* cache.appendUnsentDocUpdate(
+              accountId,
+              workspaceId,
+              docId,
+              entry,
+              open.session.kind(),
+            );
             if (seq === undefined) {
               yield* Effect.logWarning(
                 "The local cache could not keep a doc edit; it is kept in memory until it is sent.",
@@ -541,6 +548,11 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           const listed = (yield* cache.docList(accountId, workspaceId))?.docs.find(
             (doc) => doc.id === docId,
           );
+          // As listed; for a doc the list no longer has, as its unsent edits
+          // say; else a prose doc, as the session reads a doc of no kind,
+          // until the list names it (`docsListed`).
+          const kind =
+            listed?.kind ?? (yield* cache.unsentDocKind(accountId, workspaceId, docId)) ?? "doc";
           const session = makeDocSession({
             sessionId: randomUUID(),
             accountId,
@@ -552,6 +564,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
               listed === undefined
                 ? undefined
                 : { role: listed.role, formatVersion: listed.formatVersion },
+            kind,
           });
           const open: OpenDoc = {
             session,
@@ -641,12 +654,17 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
               const seqs = session.pending().map((each) => each.seq);
               return seqs.length === 0
                 ? ({ status: "error", message: docNotices.nothingToSave } as const)
-                : ({ status: "done", value: { seqs, bytes: session.encode() } } as const);
+                : ({
+                    status: "done",
+                    value: { seqs, bytes: session.encode(), kind: session.kind() },
+                  } as const);
             }),
           );
         }
         const cached = yield* cache.cachedDoc(accountId, workspaceId, docId);
-        if (cached.unsent.length === 0) {
+        // Kept with the edits, so known even once the doc has left the list.
+        const kind = yield* cache.unsentDocKind(accountId, workspaceId, docId);
+        if (cached.unsent.length === 0 || kind === undefined) {
           return { status: "error", message: docNotices.nothingToSave } as const;
         }
         return {
@@ -654,6 +672,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           value: {
             seqs: cached.unsent.map((each) => each.seq),
             bytes: mergedDocState(cached.snapshot, cached.unsent),
+            kind,
           },
         } as const;
       });
@@ -717,6 +736,8 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           workspaceId,
           title,
           bytes: rescue.value.bytes,
+          // Of the same kind: a workbook's edits saved as a prose doc would not read.
+          kind: rescue.value.kind,
         });
         if (saved.status === "done") {
           yield* oneAtATime(rescueSaved(accountId, workspaceId, docId, rescue.value.seqs));
@@ -732,6 +753,28 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
             yield* startOverAfterRescue(open);
           }
           yield* forget(accountId, workspaceId, docId);
+        }),
+      );
+
+    /**
+     * The list names each doc's kind: the open doc takes it under its lock,
+     * so later edits are written under the new kind, and so do unsent edits
+     * kept under another (a doc opened before it was listed). `oneAtATime`
+     * keeps a rescue, open, or close of a doc ordered with the retag.
+     */
+    const docsListed = (accountId: string, workspaceId: string, docs: ReadonlyArray<Doc>) =>
+      oneAtATime(
+        Effect.gen(function* () {
+          const kinds = new Map(docs.map((doc) => [doc.id, doc.kind]));
+          const open =
+            current === undefined
+              ? undefined
+              : openDocOf(accountId, workspaceId, current.session.docId);
+          const kind = open === undefined ? undefined : kinds.get(open.session.docId);
+          if (open !== undefined && kind !== undefined) {
+            yield* run(open, (session) => session.setKind(kind));
+          }
+          yield* cache.setUnsentDocKinds(accountId, workspaceId, kinds);
         }),
       );
 
@@ -819,6 +862,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         }),
       saveUnsentDocCopy,
       discardUnsentDocUpdates,
+      docsListed,
       followUnsent: (follower) =>
         unsentFollowers.follow(({ accountId, workspaceId }) => follower(accountId, workspaceId)),
       needsSaveAtQuit: Effect.sync(() => current !== undefined || stepsUnderWay > 0),
@@ -871,6 +915,12 @@ export class DocSync extends Context.Service<
       accountId: string,
       workspaceId: string,
       docId: string,
+    ): Effect.Effect<void>;
+    /** The server listed the workspace's `docs`: unsent edits and the open doc take their kinds. */
+    docsListed(
+      accountId: string,
+      workspaceId: string,
+      docs: ReadonlyArray<Doc>,
     ): Effect.Effect<void>;
     /** Runs `follower` whenever a workspace's docs with unsent edits may have changed. */
     followUnsent(

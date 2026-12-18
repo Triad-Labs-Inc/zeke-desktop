@@ -36,6 +36,7 @@ import {
   docMediaChannels,
   docsChannels,
   spacesChannels,
+  workbookChannels,
   workspaceStorageChannels,
   messageRetentionChannels,
   unreadChannels,
@@ -105,6 +106,11 @@ import { Docs } from "./docs/Docs.ts";
 import { DocSocket } from "./docs/DocSocket.ts";
 import { DocSync } from "./docs/DocSync.ts";
 import { type DocsIpcHandlers, makeDocsIpcHandlers } from "./docs/docsIpc.ts";
+import {
+  makeWorkbookIpcHandlers,
+  WorkbookCalc,
+  type WorkbookIpcHandlers,
+} from "./docs/WorkbookCalc.ts";
 import { DocMedia } from "./docs/DocMedia.ts";
 import { type DocMediaIpcHandlers, makeDocMediaIpcHandlers } from "./docs/docMediaIpc.ts";
 import {
@@ -180,6 +186,7 @@ import {
   type StudioBootstrap,
   studioServiceLayer,
 } from "./studio/electronServices.ts";
+import { makeElectronSheetsWorkerFactory } from "./studio/electronRunner.ts";
 import { Studio } from "./studio/Studio.ts";
 import { makeStudioIpcHandlers, type StudioIpcHandlers } from "./studio/studioIpcHandlers.ts";
 import { electronSlackListener } from "./slack/electronServices.ts";
@@ -451,6 +458,10 @@ const servicesLayer = (
   // The Spaces and their homes, kept live by `Live`'s `SpacesChanged`.
   const spaces = Spaces.layer.pipe(Layer.provide([server, electronSpacesListener(appPageUrl())]));
   const docMedia = DocMedia.layer.pipe(Layer.provide([server, electronDocMediaShell]));
+  // A Space workbook's calculation, in a utility process of its own, as Studio Sheets' is.
+  const workbookCalc = WorkbookCalc.layer(
+    makeElectronSheetsWorkerFactory(path.join(import.meta.dirname, "studioSheetsWorker.js")),
+  );
   const studio = studioServiceLayer({
     build,
     storageFolder,
@@ -458,7 +469,16 @@ const servicesLayer = (
     appPageUrl: appPageUrl(),
     bootstrap: studioBootstrap,
   });
-  return Layer.mergeAll(followedThreads, inbox, search, docs, spaces, docMedia, studio).pipe(
+  return Layer.mergeAll(
+    followedThreads,
+    inbox,
+    search,
+    docs,
+    spaces,
+    docMedia,
+    workbookCalc,
+    studio,
+  ).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),
     Layer.provideMerge(
       notifications.pipe(
@@ -564,6 +584,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const docsHandlers = Promise.withResolvers<DocsIpcHandlers>();
     const spacesHandlers = Promise.withResolvers<SpacesIpcHandlers>();
     const docMediaHandlers = Promise.withResolvers<DocMediaIpcHandlers>();
+    const workbookHandlers = Promise.withResolvers<WorkbookIpcHandlers>();
     const studioHandlers = Promise.withResolvers<StudioIpcHandlers>();
     // The window's doc edits come by `send`, not `invoke` (typing never
     // waits on main). Until the services are ready no doc is open, so
@@ -615,6 +636,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(docsChannels, docsHandlers.promise);
     answerWindowCalls(spacesChannels, spacesHandlers.promise);
     answerWindowCalls(docMediaChannels, docMediaHandlers.promise);
+    answerWindowCalls(workbookChannels, workbookHandlers.promise);
     answerWindowCalls(studioChannels, studioHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
@@ -779,6 +801,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       docsHandlers.resolve(yield* makeDocsIpcHandlers);
       spacesHandlers.resolve(yield* makeSpacesIpcHandlers);
       docMediaHandlers.resolve(yield* makeDocMediaIpcHandlers);
+      workbookHandlers.resolve(yield* makeWorkbookIpcHandlers);
       const studioService = yield* Studio;
       studioBootstrap.setActiveRunCountSource(() => studioService.activeRunCount());
       studioHandlers.resolve(yield* makeStudioIpcHandlers);

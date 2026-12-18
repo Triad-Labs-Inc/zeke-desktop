@@ -16,6 +16,7 @@ import type {
   WorkspacePublicDocLinks,
 } from "@zeke/shared";
 import type { DocSessionState, DocSessionStatus } from "@zeke/doc-sync";
+import type { CreatableDocKind } from "./desktopDocKinds.ts";
 import type { DocPresencePerson, DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
 
 export type { DocPresencePerson, DocRemoteCursor, DocSessionState, DocSessionStatus };
@@ -262,11 +263,15 @@ export interface DocsZekeApi {
     workspaceId: string,
     request: { readonly title?: string; readonly folderId?: string | null },
   ): Promise<DocsAnswer<DocEncoded>>;
-  /** A new, untitled prose doc in a Space (its editors only). */
+  /**
+   * A new document in a Space (its editors only): "Untitled doc", or with
+   * `kind: "sheets"` "Untitled sheet" with one empty sheet.
+   */
   createSpaceDoc(
     accountId: string,
     workspaceId: string,
     spaceId: string,
+    kind?: CreatableDocKind,
   ): Promise<DocsAnswer<DocEncoded>>;
   renameDoc(
     accountId: string,

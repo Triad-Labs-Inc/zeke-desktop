@@ -656,10 +656,24 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ) STRICT;
     `);
   },
+  (database) => {
+    // The kind of the doc each unsent edit is of (`DocKind`), so a rescue
+    // copy is made of the same kind even once the doc has left the docs
+    // list (`saveUnsentDocCopy` in `DocSync.ts`). Every build before this
+    // step opened prose docs only, so the rows it kept are of prose docs.
+    //
+    // Every unsent edit is kept; nothing else changes.
+    database.exec(`
+      ALTER TABLE unsent_doc_updates ADD COLUMN kind TEXT NOT NULL DEFAULT 'doc';
+    `);
+  },
 ];
 
 /** The first layout with the doc tables (`cacheDocs.ts`), for reading a kept or reduced file. */
 export const docsLayoutVersion = 27;
+
+/** The first layout whose unsent doc edits name their doc's kind (`cacheDocs.ts`). */
+export const docKindsLayoutVersion = 29;
 
 /**
  * The layout of the tables, kept in SQLite's `user_version`: the number of

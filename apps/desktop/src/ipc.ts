@@ -48,6 +48,7 @@ import { SpacesIpcChannel, type SpacesZekeApi } from "./spacesIpc.ts";
 import { StudioIpcChannel, type StudioZekeApi } from "./studioIpc.ts";
 import type { SlidesPresenterZekeApi } from "./slidesPresenterIpc.ts";
 import { ThreadsIpcChannel, type ThreadsZekeApi } from "./threadsIpc.ts";
+import { WorkbookIpcChannel, type WorkbookZekeApi } from "./workbookIpc.ts";
 
 export {
   docMediaChannels,
@@ -60,6 +61,7 @@ export { searchChannels, type SearchChannel } from "./searchIpc.ts";
 export { spacesChannels, type SpacesChannel } from "./spacesIpc.ts";
 export { studioChannels, type StudioChannel } from "./studioIpc.ts";
 export { threadsChannels, type ThreadsChannel } from "./threadsIpc.ts";
+export { workbookChannels, type WorkbookChannel } from "./workbookIpc.ts";
 import type { TitleBar } from "./titleBar.ts";
 
 /** IPC channel names shared by the main process and the preload script. */
@@ -297,6 +299,7 @@ export const IpcChannel = {
   ...DocsIpcChannel,
   ...SpacesIpcChannel,
   ...StudioIpcChannel,
+  ...WorkbookIpcChannel,
 } as const;
 
 /**
@@ -686,7 +689,8 @@ export interface ZekeApi
     DocsZekeApi,
     SpacesZekeApi,
     StudioZekeApi,
-    SlidesPresenterZekeApi {
+    SlidesPresenterZekeApi,
+    WorkbookZekeApi {
   getAccounts(): Promise<AccountsViewEncoded>;
   /** Opens the system browser at the sign-in page. */
   startSignIn(): Promise<AccountsViewEncoded>;

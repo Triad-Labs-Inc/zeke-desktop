@@ -1,64 +1,45 @@
-import type {
-  StudioDocumentPatchRequest,
-  StudioDocumentVersionMeta,
-} from "@zeke/shared/studioDocumentContracts";
 import {
   applyStudioSheetPatchOps,
   extractSheetsWorkbookFromEnvelope,
-  formatA1Ref,
-  type StudioSheetCellAlign,
   type StudioSheetCellPatch,
-  type StudioSheetChartBinding,
-  type StudioSheetDefinition,
   type StudioSheetPatchOp,
   type StudioSheetsWorkbook,
 } from "@zeke/shared/studioSheets";
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
-import {
-  buildCellPatchesUndoEntry,
-  buildChartRemoveUndoEntry,
-  buildChartUpsertUndoEntry,
-  buildClearSelectionUndoEntry,
-  buildColumnWidthUndoEntry,
-  buildFreezeUndoEntry,
-  buildPasteCellsMap,
-  buildSheetRenameUndoEntry,
-  buildStyleOrFormatUndoEntry,
-  generateNextSheetName,
-  mergeCellStyle,
-  normalizeSelectionRange,
-  parseTsvClipboardDetailed,
-  pushUndoEntry,
-  singleCellSelection,
-  type SheetSelectionRange,
-  type SheetUndoEntry,
-} from "./studioSheetsGridModel.ts";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { StudioDocumentPatchResult } from "../../studioIpc.ts";
+import type {
+  SheetsConflictState,
+  SheetsEnqueueOptions,
+  SheetsSession,
+  SheetsSessionOptions,
+  SheetsStoragePort,
+  StudioSheetsSaving,
+} from "./sheetsSession.ts";
+import { pushUndoEntry, type SheetUndoEntry } from "./studioSheetsGridModel.ts";
+import { useSheetCommands } from "./useSheetCommands.ts";
 
-export interface SheetsConflictState {
-  readonly message: string;
-  readonly latestVersion: StudioDocumentVersionMeta | undefined;
-  readonly pendingOps: ReadonlyArray<StudioSheetPatchOp>;
-  readonly canReapply: boolean;
-}
+/**
+ * Studio's saving, which its grid always passes (`SheetsSessionSource`
+ * makes the grid's props say so).
+ */
+const studioSaving = <A>(value: A | undefined, name: string): A => {
+  if (value === undefined) {
+    throw new Error(`Studio's Sheets grid saves through ${name}.`);
+  }
+  return value;
+};
 
-export interface UseStudioSheetsMutationsOptions {
-  readonly fileId: string;
-  readonly versionId: string | null;
-  readonly versionNumber: number | null;
-  readonly workbook: StudioSheetsWorkbook;
-  readonly activeSheetId: string | undefined;
-  readonly selection: SheetSelectionRange;
-  readonly visibleRowSet: ReadonlySet<number> | undefined;
-  readonly visibleRowOrder: ReadonlyArray<number> | undefined;
-  readonly readOnly: boolean;
-  readonly onPatchDocument: (
-    request: StudioDocumentPatchRequest,
-  ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
-  readonly onReloadLatest: () => Promise<void>;
-  readonly onSelectRange: (next: SheetSelectionRange) => void;
-  readonly onSwitchSheet: (sheetId: string) => void;
-}
+/** Studio's next free `sheet-N`. */
+const studioNewSheetId = (workbook: StudioSheetsWorkbook): string => {
+  const existingIds = new Set(workbook.sheets.map((s) => s.sheetId));
+  for (let i = 1; i <= 1000; i += 1) {
+    const cand = `sheet-${i}`;
+    if (!existingIds.has(cand)) {
+      return cand;
+    }
+  }
+  return `sheet-${workbook.sheets.length + 1}`;
+};
 
 const opReferencesSheetId = (op: StudioSheetPatchOp, sheetId: string): boolean => {
   if ("sheetId" in op && op.sheetId === sheetId) {
@@ -135,19 +116,16 @@ const appendCoalescedOps = (
  */
 export function useStudioSheetsMutations({
   fileId,
-  versionId,
-  versionNumber,
+  versionId: givenVersionId,
+  versionNumber: givenVersionNumber,
   workbook,
-  activeSheetId,
-  selection,
-  visibleRowSet,
-  visibleRowOrder,
-  readOnly,
   onPatchDocument,
   onReloadLatest,
-  onSelectRange,
-  onSwitchSheet,
-}: UseStudioSheetsMutationsOptions) {
+  ...grid
+}: SheetsSessionOptions): SheetsSession {
+  const { readOnly } = grid;
+  const versionId: StudioSheetsSaving["versionId"] = givenVersionId ?? null;
+  const versionNumber: StudioSheetsSaving["versionNumber"] = givenVersionNumber ?? null;
   const [undoStack, setUndoStack] = useState<ReadonlyArray<SheetUndoEntry>>([]);
   const [redoStack, setRedoStack] = useState<ReadonlyArray<SheetUndoEntry>>([]);
   const [savingCount, setSavingCount] = useState(0);
@@ -295,17 +273,12 @@ export function useStudioSheetsMutations({
   }, []);
 
   const commitBuiltOps = useCallback(
-    async (options: {
-      readonly ops: ReadonlyArray<StudioSheetPatchOp>;
-      readonly undoEntry?: SheetUndoEntry | null;
-      readonly historyMode?: "record" | "undo" | "redo" | "none";
-      readonly explicitBaseVersion?: {
-        readonly versionId: string | null;
-        readonly versionNumber: number | null;
-      };
-      readonly allowDuringConflict?: boolean;
-      readonly onCommitted?: (result: StudioDocumentPatchResult) => void;
-    }): Promise<boolean> => {
+    async (
+      options: Omit<SheetsEnqueueOptions, "ops" | "build" | "onCommitted"> & {
+        readonly ops: ReadonlyArray<StudioSheetPatchOp>;
+        readonly onCommitted?: (result: StudioDocumentPatchResult) => void;
+      },
+    ): Promise<boolean> => {
       if (readOnly || options.ops.length === 0) {
         return false;
       }
@@ -340,7 +313,10 @@ export function useStudioSheetsMutations({
       const sentBaseId = baseId;
       inFlightSelfCommitsRef.current += 1;
       try {
-        const answer = await onPatchDocument({
+        const answer = await studioSaving(
+          onPatchDocument,
+          "onPatchDocument",
+        )({
           fileId,
           ...(baseId !== null ? { expectedBaseVersionId: baseId } : {}),
           ...(baseNum !== null ? { expectedBaseVersionNumber: baseNum } : {}),
@@ -394,21 +370,7 @@ export function useStudioSheetsMutations({
   );
 
   const enqueueSheetOps = useCallback(
-    (options: {
-      readonly ops?: ReadonlyArray<StudioSheetPatchOp>;
-      readonly build?: (currentWorkbook: StudioSheetsWorkbook) => {
-        readonly ops: ReadonlyArray<StudioSheetPatchOp>;
-        readonly undoEntry?: SheetUndoEntry | null;
-      } | null;
-      readonly undoEntry?: SheetUndoEntry | null;
-      readonly historyMode?: "record" | "undo" | "redo" | "none";
-      readonly explicitBaseVersion?: {
-        readonly versionId: string | null;
-        readonly versionNumber: number | null;
-      };
-      readonly allowDuringConflict?: boolean;
-      readonly onCommitted?: (result: StudioDocumentPatchResult) => void;
-    }): Promise<boolean> => {
+    (options: SheetsEnqueueOptions): Promise<boolean> => {
       if (readOnly) {
         return Promise.resolve(false);
       }
@@ -479,12 +441,6 @@ export function useStudioSheetsMutations({
     [commitBuiltOps, enqueueSerialized, readOnly, setConflictBoth],
   );
 
-  const findSheetInCurrent = useCallback(
-    (wb: StudioSheetsWorkbook, targetId: string | undefined): StudioSheetDefinition | undefined =>
-      targetId !== undefined ? wb.sheets.find((s) => s.sheetId === targetId) : wb.sheets[0],
-    [],
-  );
-
   const handleUndo = useCallback(() => {
     if (readOnly) return;
     void enqueueSerialized(async () => {
@@ -520,277 +476,6 @@ export function useStudioSheetsMutations({
     });
   }, [commitBuiltOps, enqueueSerialized, readOnly, setRedo, setUndo]);
 
-  const handleClearSelection = useCallback(() => {
-    if (readOnly || activeSheetId === undefined) return;
-    const sel = selection;
-    const rowSet = visibleRowSet;
-    void enqueueSheetOps({
-      build: (wb) => {
-        const sheet = findSheetInCurrent(wb, activeSheetId);
-        if (sheet === undefined) return null;
-        const undoEntry = buildClearSelectionUndoEntry(sheet, sel, rowSet);
-        return undoEntry !== null ? { ops: undoEntry.redoOps, undoEntry } : null;
-      },
-    });
-  }, [activeSheetId, enqueueSheetOps, findSheetInCurrent, readOnly, selection, visibleRowSet]);
-
-  const handleApplyNumberFormat = useCallback(
-    (format: string | null) => {
-      if (readOnly || activeSheetId === undefined) return;
-      const sel = selection;
-      const rowSet = visibleRowSet;
-      void enqueueSheetOps({
-        build: (wb) => {
-          const sheet = findSheetInCurrent(wb, activeSheetId);
-          if (sheet === undefined) return null;
-          const undoEntry = buildStyleOrFormatUndoEntry(
-            sheet,
-            sel,
-            format === null ? "Clear number format" : `Format ${format}`,
-            () => ({ numberFormat: format }),
-            rowSet,
-          );
-          return undoEntry !== null ? { ops: undoEntry.redoOps, undoEntry } : null;
-        },
-      });
-    },
-    [activeSheetId, enqueueSheetOps, findSheetInCurrent, readOnly, selection, visibleRowSet],
-  );
-
-  const handleToggleBold = useCallback(() => {
-    if (readOnly || activeSheetId === undefined) return;
-    const sel = selection;
-    const rowSet = visibleRowSet;
-    void enqueueSheetOps({
-      build: (wb) => {
-        const sheet = findSheetInCurrent(wb, activeSheetId);
-        if (sheet === undefined) return null;
-        const anchorRef = formatA1Ref(sel.anchor.row, sel.anchor.col);
-        const currentlyBold = sheet.cells[anchorRef]?.style?.bold === true;
-        const undoEntry = buildStyleOrFormatUndoEntry(
-          sheet,
-          sel,
-          "Toggle bold",
-          (c) => ({ style: mergeCellStyle(c?.style, { bold: !currentlyBold }) }),
-          rowSet,
-        );
-        return undoEntry !== null ? { ops: undoEntry.redoOps, undoEntry } : null;
-      },
-    });
-  }, [activeSheetId, enqueueSheetOps, findSheetInCurrent, readOnly, selection, visibleRowSet]);
-
-  const handleToggleItalic = useCallback(() => {
-    if (readOnly || activeSheetId === undefined) return;
-    const sel = selection;
-    const rowSet = visibleRowSet;
-    void enqueueSheetOps({
-      build: (wb) => {
-        const sheet = findSheetInCurrent(wb, activeSheetId);
-        if (sheet === undefined) return null;
-        const anchorRef = formatA1Ref(sel.anchor.row, sel.anchor.col);
-        const currentlyItalic = sheet.cells[anchorRef]?.style?.italic === true;
-        const undoEntry = buildStyleOrFormatUndoEntry(
-          sheet,
-          sel,
-          "Toggle italic",
-          (c) => ({ style: mergeCellStyle(c?.style, { italic: !currentlyItalic }) }),
-          rowSet,
-        );
-        return undoEntry !== null ? { ops: undoEntry.redoOps, undoEntry } : null;
-      },
-    });
-  }, [activeSheetId, enqueueSheetOps, findSheetInCurrent, readOnly, selection, visibleRowSet]);
-
-  const handleSetAlign = useCallback(
-    (align: StudioSheetCellAlign) => {
-      if (readOnly || activeSheetId === undefined) return;
-      const sel = selection;
-      const rowSet = visibleRowSet;
-      void enqueueSheetOps({
-        build: (wb) => {
-          const sheet = findSheetInCurrent(wb, activeSheetId);
-          if (sheet === undefined) return null;
-          const undoEntry = buildStyleOrFormatUndoEntry(
-            sheet,
-            sel,
-            `Align ${align}`,
-            (c) => ({ style: mergeCellStyle(c?.style, { align }) }),
-            rowSet,
-          );
-          return undoEntry !== null ? { ops: undoEntry.redoOps, undoEntry } : null;
-        },
-      });
-    },
-    [activeSheetId, enqueueSheetOps, findSheetInCurrent, readOnly, selection, visibleRowSet],
-  );
-
-  const handleSetFreeze = useCallback(
-    (nextFrozenRows: number, nextFrozenCols: number) => {
-      if (readOnly || activeSheetId === undefined) return;
-      void enqueueSheetOps({
-        build: (wb) => {
-          const sheet = findSheetInCurrent(wb, activeSheetId);
-          if (sheet === undefined) return null;
-          const undoEntry = buildFreezeUndoEntry(sheet, nextFrozenRows, nextFrozenCols);
-          return { ops: undoEntry.redoOps, undoEntry };
-        },
-      });
-    },
-    [activeSheetId, enqueueSheetOps, findSheetInCurrent, readOnly],
-  );
-
-  const handleCommitColumnWidth = useCallback(
-    (col: number, nextWidth: number): Promise<boolean> => {
-      if (readOnly || activeSheetId === undefined) return Promise.resolve(false);
-      return enqueueSheetOps({
-        build: (wb) => {
-          const sheet = findSheetInCurrent(wb, activeSheetId);
-          if (sheet === undefined) return null;
-          const undoEntry = buildColumnWidthUndoEntry(sheet, col, nextWidth);
-          return { ops: undoEntry.redoOps, undoEntry };
-        },
-      });
-    },
-    [activeSheetId, enqueueSheetOps, findSheetInCurrent, readOnly],
-  );
-
-  const handleUpsertChart = useCallback(
-    (binding: StudioSheetChartBinding): Promise<boolean> => {
-      if (readOnly) return Promise.resolve(false);
-      return enqueueSheetOps({
-        build: (wb) => {
-          const undoEntry = buildChartUpsertUndoEntry(wb, binding);
-          return { ops: undoEntry.redoOps, undoEntry };
-        },
-      });
-    },
-    [enqueueSheetOps, readOnly],
-  );
-
-  const handleRemoveChart = useCallback(
-    (chartId: string) => {
-      if (readOnly) return;
-      void enqueueSheetOps({
-        build: (wb) => {
-          const undoEntry = buildChartRemoveUndoEntry(wb, chartId);
-          return undoEntry !== null ? { ops: undoEntry.redoOps, undoEntry } : null;
-        },
-      });
-    },
-    [enqueueSheetOps, readOnly],
-  );
-
-  const handleAddSheet = useCallback(() => {
-    if (readOnly) return;
-    let addedSheetId = "";
-    void enqueueSheetOps({
-      build: (wb) => {
-        const nextName = generateNextSheetName(wb.sheets);
-        const existingIds = new Set(wb.sheets.map((s) => s.sheetId));
-        let nextId = `sheet-${wb.sheets.length + 1}`;
-        for (let i = 1; i <= 1000; i += 1) {
-          const cand = `sheet-${i}`;
-          if (!existingIds.has(cand)) {
-            nextId = cand;
-            break;
-          }
-        }
-        addedSheetId = nextId;
-        return { ops: [{ op: "add_sheet", sheetId: nextId, name: nextName }] };
-      },
-      historyMode: "none",
-      onCommitted: () => {
-        if (addedSheetId.length > 0) onSwitchSheet(addedSheetId);
-      },
-    });
-  }, [enqueueSheetOps, onSwitchSheet, readOnly]);
-
-  const handleRenameSheet = useCallback(
-    (sheetId: string, nextName: string) => {
-      if (readOnly) return;
-      void enqueueSheetOps({
-        build: (wb) => {
-          const sheet = wb.sheets.find((s) => s.sheetId === sheetId);
-          if (sheet === undefined) return null;
-          const undoEntry = buildSheetRenameUndoEntry(sheet, nextName);
-          return { ops: undoEntry.redoOps, undoEntry };
-        },
-      });
-    },
-    [enqueueSheetOps, readOnly],
-  );
-
-  const handleDeleteSheet = useCallback(
-    (sheetId: string) => {
-      if (readOnly) return;
-      let fallbackId: string | undefined;
-      void enqueueSheetOps({
-        build: (wb) => {
-          if (wb.sheets.length <= 1) return null;
-          const idx = wb.sheets.findIndex((s) => s.sheetId === sheetId);
-          if (idx < 0) return null;
-          fallbackId = wb.sheets[idx > 0 ? idx - 1 : 1]?.sheetId;
-          return { ops: [{ op: "delete_sheet", sheetId }] };
-        },
-        historyMode: "none",
-        onCommitted: () => {
-          // Prune undo/redo entries referencing the deleted sheet so Cmd+Z never wedges.
-          setUndo(undoStackRef.current.filter((e) => !entryReferencesSheetId(e, sheetId)));
-          setRedo(redoStackRef.current.filter((e) => !entryReferencesSheetId(e, sheetId)));
-          if (fallbackId !== undefined) onSwitchSheet(fallbackId);
-        },
-      });
-    },
-    [enqueueSheetOps, onSwitchSheet, readOnly, setRedo, setUndo],
-  );
-
-  const pasteTsvText = useCallback(
-    (rawText: string) => {
-      if (readOnly || activeSheetId === undefined || rawText.length === 0) return;
-      const parsed = parseTsvClipboardDetailed(rawText);
-      const matrix = parsed.rows;
-      if (matrix.length === 0) return;
-      const norm = normalizeSelectionRange(selection);
-      const built = buildPasteCellsMap(
-        { row: norm.startRow, col: norm.startCol },
-        matrix,
-        visibleRowOrder,
-      );
-      if (parsed.truncated || built.truncated) {
-        setErrorMessage(
-          "Pasted data exceeds the maximum paste limit (10,000 cells, sheet bounds, or 8,192 characters per cell) and was not applied.",
-        );
-        return;
-      }
-      if (built.cellCount === 0) return;
-      onSelectRange(
-        built.endRow === norm.startRow && built.endCol === norm.startCol
-          ? singleCellSelection(norm.startRow, norm.startCol)
-          : {
-              anchor: { row: norm.startRow, col: norm.startCol },
-              focus: { row: built.endRow, col: built.endCol },
-            },
-      );
-      void enqueueSheetOps({
-        build: (wb) => {
-          const sheet = findSheetInCurrent(wb, activeSheetId);
-          if (sheet === undefined) return null;
-          const undoEntry = buildCellPatchesUndoEntry(sheet, "Paste cells", built.cells);
-          return { ops: undoEntry.redoOps, undoEntry };
-        },
-      });
-    },
-    [
-      activeSheetId,
-      enqueueSheetOps,
-      findSheetInCurrent,
-      onSelectRange,
-      readOnly,
-      selection,
-      visibleRowOrder,
-    ],
-  );
-
   const handleReloadLatest = useCallback(() => {
     reloadPendingRef.current = true;
     lastCommitFailedRef.current = false;
@@ -799,7 +484,7 @@ export function useStudioSheetsMutations({
     setErrorMessage(null);
     setUndo([]);
     setRedo([]);
-    void onReloadLatest();
+    void studioSaving(onReloadLatest, "onReloadLatest")();
   }, [onReloadLatest, setConflictBoth, setRedo, setUndo]);
 
   const handleReapplyConflict = useCallback(() => {
@@ -826,39 +511,51 @@ export function useStudioSheetsMutations({
     });
   }, [commitBuiltOps, enqueueSerialized, setRedo, setUndo]);
 
-  return {
-    saving: savingCount > 0,
+  const dismissError = useCallback(() => {
+    lastCommitFailedRef.current = false;
+    setErrorMessage(null);
+  }, []);
+  const forgetSheet = useCallback(
+    (sheetId: string) => {
+      // Prune undo/redo entries referencing the deleted sheet so Cmd+Z never wedges.
+      setUndo(undoStackRef.current.filter((e) => !entryReferencesSheetId(e, sheetId)));
+      setRedo(redoStackRef.current.filter((e) => !entryReferencesSheetId(e, sheetId)));
+    },
+    [setRedo, setUndo],
+  );
+  const conflictControls = useMemo(
+    () => ({
+      conflict,
+      dismissConflict: () => {
+        lastCommitFailedRef.current = false;
+        setConflictBoth(null);
+      },
+      reloadLatest: handleReloadLatest,
+      reapplyConflict: handleReapplyConflict,
+      versionSnapshot: getVersionSnapshot,
+      flushPendingSaves,
+    }),
+    [
+      conflict,
+      flushPendingSaves,
+      getVersionSnapshot,
+      handleReapplyConflict,
+      handleReloadLatest,
+      setConflictBoth,
+    ],
+  );
+  const port: SheetsStoragePort = {
+    enqueue: enqueueSheetOps,
+    undo: handleUndo,
+    redo: handleRedo,
     canUndo: undoStack.length > 0,
     canRedo: redoStack.length > 0,
-    conflict,
+    saving: savingCount > 0,
     errorMessage,
-    dismissConflict: () => {
-      lastCommitFailedRef.current = false;
-      setConflictBoth(null);
-    },
-    dismissError: () => {
-      lastCommitFailedRef.current = false;
-      setErrorMessage(null);
-    },
-    getVersionSnapshot,
-    flushPendingSaves,
-    enqueueSheetOps,
-    handleUndo,
-    handleRedo,
-    handleClearSelection,
-    handleApplyNumberFormat,
-    handleToggleBold,
-    handleToggleItalic,
-    handleSetAlign,
-    handleSetFreeze,
-    handleCommitColumnWidth,
-    handleUpsertChart,
-    handleRemoveChart,
-    handleAddSheet,
-    handleRenameSheet,
-    handleDeleteSheet,
-    pasteTsvText,
-    handleReloadLatest,
-    handleReapplyConflict,
+    showError: setErrorMessage,
+    dismissError,
+    forgetSheet,
+    conflict: conflictControls,
   };
+  return useSheetCommands(port, grid, studioNewSheetId);
 }

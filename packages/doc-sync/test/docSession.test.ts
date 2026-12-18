@@ -287,6 +287,50 @@ describe("docSession", () => {
     assert.isFalse(prose.state().unsupportedFormat);
   });
 
+  it("judges its format under the kind the list names once it does", () => {
+    // Opened unlisted, as a prose doc: format 2 is one a prose doc has.
+    const doc = session();
+    doc.receive(hello("edit", 2));
+    assert.strictEqual(doc.kind(), "doc");
+    assert.isTrue(doc.state().canEdit);
+    const edit = typed(new Y.Doc(), "unsent");
+    doc.applyLocal(edit);
+    doc.addPending(edit, 1);
+    const named = doc.setKind("sheets");
+    assert.isTrue(named.stateChanged);
+    assert.strictEqual(doc.kind(), "sheets");
+    assert.isTrue(doc.state().unsupportedFormat);
+    assert.isFalse(doc.state().canEdit);
+    // Its unsent edit can no longer go, as the room's `Hello` would judge it.
+    assert.strictEqual(doc.state().unsentConflict, "read-only");
+    // Named the kind it has, nothing changes.
+    assert.isFalse(doc.setKind("sheets").stateChanged);
+
+    // Named back a kind it may edit, its edits kept meanwhile go at once.
+    const w = new Y.Doc();
+    const held = makeDocSession({
+      sessionId: "s",
+      accountId: "a",
+      workspaceId: "w",
+      docId: "d",
+      snapshot: undefined,
+      unsent: [{ seq: 4, update: typed(w, "kept") }],
+      listed: { role: "edit", formatVersion: 1 },
+      kind: "slides",
+    });
+    held.receive(hello("edit", 2));
+    assert.isFalse(held.state().canEdit);
+    assert.strictEqual(held.state().unsentConflict, "read-only");
+    const back = held.setKind("doc");
+    assert.isTrue(back.stateChanged);
+    assert.isTrue(held.state().canEdit);
+    assert.strictEqual(held.state().unsentConflict, null);
+    assert.deepStrictEqual(
+      decoded(back.frames).map((each) => each?.kind === "Update" && each.clientSeq),
+      [4],
+    );
+  });
+
   it("drops an edit too large for a frame, says so, and clears it at the next edit", () => {
     const doc = session();
     doc.receive(hello("edit"));

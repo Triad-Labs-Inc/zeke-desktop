@@ -1,5 +1,14 @@
-import { rewriteSheetReferencesInFormula, studioMaxSheetIdLength } from "@zeke/shared/studioSheets";
-import { invalidateDeletedSheetReferencesInFormula } from "@zeke/shared/studioSheetsPatch";
+import {
+  renameSheetsInFormula,
+  studioMaxSheetFormulaLength,
+  studioMaxSheetIdLength,
+  type StudioSheetsFormulaPlace,
+} from "@zeke/shared/studioSheets";
+import {
+  changeSheetReferencesInFormula,
+  deletedSheetRef,
+  isFormulaInput,
+} from "@zeke/shared/studioSheetsPatch";
 
 /**
  * A Space workbook stores each sheet reference in a formula by the sheet's
@@ -31,21 +40,6 @@ const idRefOf = (sheetId: string): string => {
   return `${idRefMark}${hex}`;
 };
 
-/** Every id ref left in `formula`, each once. */
-const idRefsIn = (formula: string): ReadonlySet<string> => {
-  const found = new Set<string>();
-  let start = formula.indexOf(idRefMark);
-  while (start >= 0) {
-    let end = start + 1;
-    while (end < formula.length && hexDigits.includes(formula[end] ?? "")) {
-      end += 1;
-    }
-    found.add(formula.slice(start, end));
-    start = formula.indexOf(idRefMark, end);
-  }
-  return found;
-};
-
 /** The most hex digits an id ref of a valid sheet id has: two per character. */
 const maxIdRefDigits = studioMaxSheetIdLength * 2;
 
@@ -54,10 +48,13 @@ const maxIdRefDigits = studioMaxSheetIdLength * 2;
  * one-character name, the shortest a sheet name can be. A formula was no
  * longer than Studio's limit when it was typed, whatever its sheets were
  * called, and renaming a sheet never changes this length; the text it
- * reads as can grow past the limit. Counting stops once past `max`, so a
- * huge stored string costs no more than about `max` id refs to measure.
+ * reads as can grow past the limit. `#REF!` counts as two characters, a
+ * deliberately loose bound: it replaced at least a sheet's id ref and its
+ * `!`, so deleting a sheet never lengthens it either, though any typed
+ * `#REF!` measures short too. Counting stops once past `max`, so a huge
+ * stored string costs no more than about `max` id refs to measure.
  */
-export const shortestFormulaLength = (formula: string, max: number): number => {
+const shortestFormulaLength = (formula: string, max: number): number => {
   let length = 0;
   let index = 0;
   while (index < formula.length && length <= max) {
@@ -75,12 +72,49 @@ export const shortestFormulaLength = (formula: string, max: number): number => {
       if (formula[end] === "'") end += 1;
       length += 1;
       index = end;
+    } else if (char === "#" && formula.startsWith(deletedSheetRef, index)) {
+      length += 2;
+      index += deletedSheetRef.length;
     } else {
       if (!(char === "'" && formula[index + 1] === idRefMark)) length += 1;
       index += 1;
     }
   }
   return length;
+};
+
+/**
+ * Whether a stored cell input or named range formula is text a person
+ * could have typed within Studio's limit, sheet renames and deletions
+ * aside ({@link shortestFormulaLength}). Only a formula holds sheet
+ * references, so a longer cell input that is not one never fits.
+ */
+export const storedFormulaFits = (stored: string, place: StudioSheetsFormulaPlace): boolean =>
+  stored.length <= studioMaxSheetFormulaLength ||
+  ((place === "namedRange" || isFormulaInput(stored)) &&
+    shortestFormulaLength(stored, studioMaxSheetFormulaLength) <= studioMaxSheetFormulaLength);
+
+/**
+ * Whether `text`, a cell input or named range formula with sheets by
+ * their names, is one `readWorkbookFromYDoc` reads: within Studio's limit,
+ * or past it only because sheets in `sheetNames` were renamed to longer
+ * names or deleted since it was typed. It applies the reader's rule
+ * ({@link storedFormulaFits}) to `text` with each of those sheets named by
+ * a bare id ref, which measures as a one-character name: one pass to name
+ * them and one to measure, so time is linear in `text`'s length. The
+ * caller bounds that length (`makeLongFormulaGuard`).
+ */
+export const formulaFitsAfterRenames = (
+  text: string,
+  sheetNames: ReadonlyArray<string>,
+  place: StudioSheetsFormulaPlace,
+): boolean => {
+  if (text.length <= studioMaxSheetFormulaLength) return true;
+  const known = new Set(sheetNames.map((name) => name.toLowerCase()));
+  const measured = renameSheetsInFormula(text, (name) =>
+    known.has(name.toLowerCase()) ? idRefMark : undefined,
+  );
+  return storedFormulaFits(measured, place);
 };
 
 /**
@@ -95,11 +129,13 @@ export const sheetNamesToIdRefs = (
   if (!formula.includes("!")) {
     return formula;
   }
-  let out = formula;
+  const idRefs = new Map<string, string>();
   for (const sheet of sheets) {
-    out = rewriteSheetReferencesInFormula(out, sheet.name, idRefOf(sheet.sheetId));
+    const key = sheet.name.toLowerCase();
+    // As renaming one sheet at a time did, the first sheet with a name wins.
+    if (!idRefs.has(key)) idRefs.set(key, idRefOf(sheet.sheetId));
   }
-  return out;
+  return renameSheetsInFormula(formula, (name) => idRefs.get(name.toLowerCase()));
 };
 
 /**
@@ -114,13 +150,19 @@ export const idRefsToSheetNames = (
   if (!formula.includes(idRefMark)) {
     return { formula, refersToGoneSheet: false };
   }
-  let out = formula;
+  const names = new Map<string, string>();
   for (const sheet of sheets) {
-    out = rewriteSheetReferencesInFormula(out, idRefOf(sheet.sheetId), sheet.name);
+    const idRef = idRefOf(sheet.sheetId);
+    if (!names.has(idRef)) names.set(idRef, sheet.name);
   }
-  const gone = idRefsIn(out);
-  for (const idRef of gone) {
-    out = invalidateDeletedSheetReferencesInFormula(out, idRef);
-  }
-  return { formula: out, refersToGoneSheet: gone.size > 0 };
+  let refersToGoneSheet = false;
+  const out = changeSheetReferencesInFormula(formula, (ref) => {
+    const name = names.get(ref.toLowerCase());
+    if (name !== undefined) return { kind: "rename", name };
+    if (!ref.startsWith(idRefMark)) return undefined;
+    refersToGoneSheet = true;
+    return { kind: "delete" };
+  });
+  // An id ref outside a reference's place (an unclosed quote) still names a gone sheet.
+  return { formula: out, refersToGoneSheet: refersToGoneSheet || out.includes(idRefMark) };
 };

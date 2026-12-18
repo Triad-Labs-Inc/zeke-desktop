@@ -5,7 +5,8 @@ import {
   makeDocRescueUpload,
 } from "@zeke/doc-sync";
 import type { Doc } from "@zeke/shared";
-import { docLiveSocketUrl } from "@zeke/shared/docUrls";
+import type { DocKind } from "@zeke/shared/docRules";
+import { desktopDocLiveSocketUrl } from "../serverApi/docKindsRoutes.ts";
 import { Effect, Queue, Result } from "effect";
 import type { DocsAnswer } from "../../docsIpc.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
@@ -35,7 +36,7 @@ const uploadDocState = (
   Effect.scoped(
     Effect.gen(function* () {
       const socket = yield* docSocket.open(
-        docLiveSocketUrl(address, target.workspaceId, target.docId),
+        desktopDocLiveSocketUrl(address, target.workspaceId, target.docId),
         target.token,
       );
       const upload = makeDocRescueUpload(update);
@@ -75,14 +76,20 @@ export const saveRescueCopy = (options: {
   readonly workspaceId: string;
   readonly title: string;
   readonly bytes: Uint8Array;
+  /** The kind of the doc the edits are of: the copy is of the same kind. */
+  readonly kind: DocKind;
 }): Effect.Effect<DocsAnswer<Doc>> =>
   Effect.gen(function* () {
     const { server, token, workspaceId, bytes } = options;
     if (isRescueCopyTooLarge(bytes)) {
       return { status: "error", message: docNotices.copyTooLarge } as const;
     }
+    // Of the same kind as the doc the edits are of: its room takes only that kind's bytes.
     const created = yield* server
-      .createDoc(token, workspaceId, { title: copyTitleOf(options.title) })
+      .createDoc(token, workspaceId, {
+        title: copyTitleOf(options.title),
+        kind: options.kind,
+      })
       .pipe(Effect.result);
     if (Result.isFailure(created)) {
       yield* Effect.logWarning(

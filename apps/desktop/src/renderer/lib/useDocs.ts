@@ -1,5 +1,6 @@
-import type { DocsViewEncoded } from "@zeke/shared";
+import type { DocKind, DocsViewEncoded } from "@zeke/shared";
 import { useState } from "react";
+import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded, DocsAnswer } from "../../docsIpc.ts";
 import { useMainProcessView } from "./useMainProcessView.ts";
 import { type SpacesController, type SpacesPage, useSpaces } from "./useSpaces.ts";
@@ -80,10 +81,16 @@ export interface DocsController {
     options?: DocsActionOptions,
   ) => Promise<ActionError>;
   /**
-   * A new, untitled doc in a Space, opened with its title focused; its
-   * sentence when it fails is the caller's to show.
+   * A new document in a Space, opened at once: "Untitled doc" with its
+   * title selected, or with `kind: "sheets"` "Untitled sheet". Its sentence
+   * when it fails is the caller's to show.
    */
-  readonly createSpaceDoc: (spaceId: string) => Promise<ActionError>;
+  readonly createSpaceDoc: (spaceId: string, kind?: CreatableDocKind) => Promise<ActionError>;
+  /**
+   * The kind of a doc: as the list says, or as its create answered while
+   * the list does not hold it yet; `undefined` when neither knows it.
+   */
+  readonly kindOf: (docId: string) => DocKind | undefined;
   /** Whether a `createDoc` or `createSpaceDoc` is on its way: New doc waits for it. */
   readonly creating: boolean;
   readonly renameDoc: (
@@ -174,6 +181,8 @@ interface DocsState {
   readonly openRequest: number;
   /** How many `createDoc` calls are on their way. */
   readonly creating: number;
+  /** The kinds of the docs created this run, for one opened before the list holds it. */
+  readonly createdKinds: Readonly<Record<string, DocKind>>;
   readonly createSpaceOpen: boolean;
   readonly spaceMembersOf: string | null;
 }
@@ -198,6 +207,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     commentFocus: null,
     openRequest: 0,
     creating: 0,
+    createdKinds: {},
     createSpaceOpen: false,
     spaceMembersOf: null,
   });
@@ -276,6 +286,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
       return {
         ...previous,
         creating,
+        createdKinds: { ...previous.createdKinds, [docId]: created.value.kind ?? "doc" },
         open: withOpen(previous.open, created.key, docId),
         titleFocus: { docId, request: (previous.titleFocus?.request ?? 0) + 1 },
       };
@@ -347,11 +358,14 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
           window.zeke.createDoc(accountId, workspaceId, folderId === null ? {} : { folderId }),
         options,
       ),
-    createSpaceDoc: (spaceId) =>
+    createSpaceDoc: (spaceId, kind) =>
       createAndOpen(
-        (accountId, workspaceId) => window.zeke.createSpaceDoc(accountId, workspaceId, spaceId),
+        (accountId, workspaceId) =>
+          window.zeke.createSpaceDoc(accountId, workspaceId, spaceId, kind),
         { showsOwnError: true },
       ),
+    kindOf: (docId) =>
+      docsOf(view, entry)?.docs.find((doc) => doc.id === docId)?.kind ?? state.createdKinds[docId],
     creating: state.creating > 0,
     renameDoc: (docId, title, options) =>
       act(

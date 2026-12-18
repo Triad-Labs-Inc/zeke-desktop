@@ -596,8 +596,13 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.moveDoc, { accountId, workspaceId, docId, folderId }),
   deleteDoc: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.deleteDoc, { accountId, workspaceId, docId }),
-  createSpaceDoc: (accountId, workspaceId, spaceId) =>
-    ipcRenderer.invoke(IpcChannel.createSpaceDoc, { accountId, workspaceId, spaceId }),
+  createSpaceDoc: (accountId, workspaceId, spaceId, kind) =>
+    ipcRenderer.invoke(IpcChannel.createSpaceDoc, {
+      accountId,
+      workspaceId,
+      spaceId,
+      ...(kind === undefined ? {} : { kind }),
+    }),
   createDocFolder: (accountId, workspaceId, name) =>
     ipcRenderer.invoke(IpcChannel.createDocFolder, { accountId, workspaceId, name }),
   renameDocFolder: (accountId, workspaceId, folderId, name) =>
@@ -623,6 +628,7 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.setDocPublicLink, { accountId, workspaceId, docId, enabled }),
   searchDocShareSlackPeople: (accountId, workspaceId, query) =>
     ipcRenderer.invoke(IpcChannel.searchDocShareSlackPeople, { accountId, workspaceId, query }),
+  calculateWorkbook: (workbook) => ipcRenderer.invoke(IpcChannel.calculateWorkbook, workbook),
   openDoc: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.openDoc, { accountId, workspaceId, docId }),
   closeDoc: (sessionId) => ipcRenderer.invoke(IpcChannel.closeDoc, { sessionId }),
