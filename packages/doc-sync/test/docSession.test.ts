@@ -729,6 +729,30 @@ describe("a workbook losing access, and the size limit", () => {
     assert.include(doc.state(), { sizeLimit: "under", canEdit: true });
   });
 
+  it("takes a workbook's edits again once a collaborator clears the room's copy under the warning", () => {
+    const doc = workbook(1);
+    doc.receive(helloWithLimit(100_000));
+    const room = new Y.Doc();
+    typed(room, "x".repeat(95_000));
+    doc.receive(frame({ kind: "SyncStep2", update: Y.encodeStateAsUpdate(room) }));
+    typeInto(doc, new Y.Doc(), 100, 1);
+    doc.flush();
+    doc.receive(frame({ kind: "Error", code: "doc_too_large", message: "No.", clientSeq: 1 }));
+    doc.reset();
+    doc.connecting();
+    doc.receive(helloWithLimit(100_000));
+    doc.receive(frame({ kind: "SyncStep2", update: Y.encodeStateAsUpdate(room) }));
+    assert.include(doc.state(), { sizeLimit: "reached", canEdit: false });
+    // A small delete: the rough size never shrinks, yet the copy is measured again.
+    const before = Y.encodeStateVector(room);
+    room.getText("t").delete(0, 90_000);
+    const step = doc.receive(
+      frame({ kind: "Update", clientSeq: 0, update: Y.encodeStateAsUpdate(room, before) }),
+    );
+    assert.isTrue(step.stateChanged);
+    assert.include(doc.state(), { sizeLimit: "under", canEdit: true });
+  });
+
   it("keeps a workbook's edits made offline past the limit for a rescue, never dropping them", () => {
     const doc = workbook(1);
     doc.receive(helloWithLimit(1_000));

@@ -643,6 +643,11 @@ export const makeDocSession = (init: DocSessionInit) => {
         if (firstSync) {
           synced = true;
         }
+        if (sizeLimit === "reached" && synced) {
+          // A delete barely grows the rough size: measured at once, or a
+          // workbook cleared by someone else would stay locked.
+          size.restart();
+        }
         const sizeChanged = judgeSize();
         return step({
           forward: frame.update,

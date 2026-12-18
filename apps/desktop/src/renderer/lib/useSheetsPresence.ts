@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { DocCellsCursor, DocLocalPlace } from "../../docsIpc.ts";
 import {
   collaboratorsOf,
@@ -25,7 +25,7 @@ export interface SheetsPresenceView {
  * in with what it typed, or its selection; `null` once the grid is gone).
  */
 export function useSheetsPresence(
-  collaborators: ReadonlyArray<SheetCollaborator> = nobody,
+  collaborators: ReadonlyArray<SheetCollaborator> | undefined,
   onPlace: ((place: DocCellsCursor | null) => void) | undefined,
   place: {
     readonly sheetId: string | undefined;
@@ -57,12 +57,13 @@ export function useSheetsPresence(
   }, [onPlace, here]);
   useEffect(() => () => onPlace?.(null), [onPlace]);
 
+  const others = collaborators ?? nobody;
   return useMemo(
     () => ({
-      onSheet: collaborators.filter((each) => each.cells.sheetId === sheetId),
-      bySheet: peopleBySheet(collaborators),
+      onSheet: others.filter((each) => each.cells.sheetId === sheetId),
+      bySheet: peopleBySheet(others),
     }),
-    [collaborators, sheetId],
+    [others, sheetId],
   );
 }
 
@@ -77,19 +78,39 @@ export function useSessionSheetsPresence(store: DocSessionStore) {
   const collaborators = useSyncExternalStore(store.cursors.subscribe, () =>
     collaboratorsOf(store.cursors.get()),
   );
-  const sender = useMemo(
-    () =>
-      makeCellsCursorSender((cells) =>
-        store.sendPlace(cells === null ? null : ({ kind: "cells", cells } satisfies DocLocalPlace)),
-      ),
+  // Made at the first place for `store`, and disposed when the store
+  // changes or the effect is cleaned up: under StrictMode, or once the grid
+  // is gone, a place after cleanup starts a fresh sender, whose first send
+  // goes at once, never a stray timer.
+  const sender = useRef<{
+    readonly store: DocSessionStore;
+    readonly sender: ReturnType<typeof makeCellsCursorSender>;
+  } | null>(null);
+  const onPlace = useCallback(
+    (cells: DocCellsCursor | null) => {
+      if (sender.current?.store !== store) {
+        sender.current?.sender.dispose();
+        sender.current = {
+          store,
+          sender: makeCellsCursorSender((each) =>
+            store.sendPlace(
+              each === null ? null : ({ kind: "cells", cells: each } satisfies DocLocalPlace),
+            ),
+          ),
+        };
+      }
+      sender.current.sender.place(cells);
+    },
     [store],
   );
   useEffect(
     () => () => {
-      sender.place(null);
-      sender.dispose();
+      const current = sender.current?.sender;
+      sender.current = null;
+      current?.place(null);
+      current?.dispose();
     },
-    [sender],
+    [],
   );
-  return { collaborators, onPlace: sender.place };
+  return { collaborators, onPlace };
 }

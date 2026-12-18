@@ -23,17 +23,6 @@ import { memo, type ReactNode } from "react";
 import { studioSheetNumberFormatPresets } from "../../lib/studioSheetsGridModel.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
-
-/**
- * What a grid's owner may put in its toolbar's place (`renderToolbar`):
- * the toolbar itself, and the filter's toggle, which works for anyone.
- */
-export interface SheetsToolbarSlot {
-  readonly toolbar: ReactNode;
-  readonly filterOpen: boolean;
-  readonly filterActive: boolean;
-  readonly onToggleFilter: () => void;
-}
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -49,6 +38,17 @@ import {
   StudioSheetsColorControls,
   StudioSheetsQuickFormats,
 } from "./studio-sheets-format-controls.tsx";
+
+/**
+ * What a grid's owner may put in its toolbar's place (`renderToolbar`):
+ * the toolbar itself, and the filter's toggle, which works for anyone.
+ */
+export interface SheetsToolbarSlot {
+  readonly toolbar: ReactNode;
+  readonly filterOpen: boolean;
+  readonly filterActive: boolean;
+  readonly onToggleFilter: () => void;
+}
 
 export interface StudioSheetsToolbarProps {
   readonly readOnly: boolean;

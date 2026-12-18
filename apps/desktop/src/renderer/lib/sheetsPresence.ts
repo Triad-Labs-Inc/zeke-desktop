@@ -59,11 +59,6 @@ export function collaboratorsOf(
 /** How often, at most, the window's place goes to main: the room takes about ten a second. */
 export const cellsCursorSendMs = 100;
 
-/**
- * Sends the window's place through `send`, at most once every
- * {@link cellsCursorSendMs}: a burst (typing, a drag) sends its first and
- * its last place, and a place equal to the last one sent is not sent again.
- */
 const samePlace = (a: DocCellsCursor | null, b: DocCellsCursor | null) =>
   a === b ||
   (a !== null &&
@@ -75,11 +70,17 @@ const samePlace = (a: DocCellsCursor | null, b: DocCellsCursor | null) =>
     a.endCol === b.endCol &&
     a.editing === b.editing);
 
+/**
+ * Sends the window's place through `send`, at most once every
+ * {@link cellsCursorSendMs}: a burst (typing, a drag) sends its first and
+ * its last place, and a place equal to the last one sent is not sent again.
+ */
 export function makeCellsCursorSender(send: (cells: DocCellsCursor | null) => void) {
   let last: { readonly cells: DocCellsCursor | null } | undefined;
   let lastAt = Number.NEGATIVE_INFINITY;
   let waiting: { readonly cells: DocCellsCursor | null } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
   const flush = () => {
     timer = undefined;
     if (waiting === undefined) {
@@ -96,6 +97,9 @@ export function makeCellsCursorSender(send: (cells: DocCellsCursor | null) => vo
   };
   return {
     place: (cells: DocCellsCursor | null) => {
+      if (disposed) {
+        return;
+      }
       waiting = { cells };
       if (timer !== undefined) {
         return;
@@ -111,6 +115,7 @@ export function makeCellsCursorSender(send: (cells: DocCellsCursor | null) => vo
     dispose: () => {
       clearTimeout(timer);
       flush();
+      disposed = true;
     },
   };
 }

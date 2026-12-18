@@ -458,7 +458,7 @@ const servicesLayer = (
   const spaces = Spaces.layer.pipe(Layer.provide([server, electronSpacesListener(appPageUrl())]));
   const docMedia = DocMedia.layer.pipe(Layer.provide([server, electronDocMediaShell]));
   // A Space workbook's calculation, in a utility process of its own, as Studio Sheets' is.
-  const workbookCalc = WorkbookExport.layer(electronWorkbookSaveCopy).pipe(
+  const workbookLayers = WorkbookExport.layer(electronWorkbookSaveCopy).pipe(
     Layer.provideMerge(
       WorkbookCalc.layer(
         makeElectronSheetsWorkerFactory(path.join(import.meta.dirname, "studioSheetsWorker.js")),
@@ -479,7 +479,7 @@ const servicesLayer = (
     docs,
     spaces,
     docMedia,
-    workbookCalc,
+    workbookLayers,
     studio,
   ).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),
