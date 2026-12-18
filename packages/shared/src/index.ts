@@ -1527,6 +1527,7 @@ export {
   type StudioSlideImageFit,
   studioSlideImageFits,
   studioMaxSlideImageBytes,
+  studioSlideImageMimeTypes,
   studioSlideImageRefusals,
   type StudioSlideImageCrop,
   type StudioSlideOverflowIssue,

@@ -60,6 +60,7 @@ export {
   studioMaxSlideFontFamilyLength,
   studioMaxSlideIdLength,
   studioMaxSlideImageBytes,
+  studioSlideImageMimeTypes,
   studioSlideImageRefusals,
   studioMaxSlideImageCrop,
   studioMaxSlideNotesLength,

@@ -123,10 +123,11 @@ describe("PowerPoint export of lines and pictures", () => {
   );
 });
 
-describe("picture frames in the post-process step", () => {
-  const picture = (name: string) =>
-    `<p:pic><p:nvPicPr><p:cNvPr id="2" name="${name}" descr=""/></p:nvPicPr><p:spPr><a:xfrm/> <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
+/** A picture as PptxGenJS writes it, named `name`. */
+const picture = (name: string) =>
+  `<p:pic><p:nvPicPr><p:cNvPr id="2" name="${name}" descr=""/></p:nvPicPr><p:spPr><a:xfrm/> <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
 
+describe("picture frames in the post-process step", () => {
   it("frames only the pictures it names and caps the corner at a half side", () => {
     const xml = `${picture("StudioPicture-1-1")}${picture("Image 2")}`;
     const framed = framePicturesXml(

@@ -4,6 +4,7 @@ import type {
 } from "@zeke/shared/studioDocumentContracts";
 import {
   studioMaxSlideImageBytes,
+  studioSlideImageMimeTypes,
   studioSlideImageRefusals,
   type StudioSlideResolvedAsset,
   type StudioSlidesDeck,
@@ -39,6 +40,7 @@ import type {
  */
 
 export const studioSlidesUndoLimit = 100;
+const slideImageTypes: ReadonlySet<string> = new Set(studioSlideImageMimeTypes);
 const mergeWindowMs = 1_500;
 
 export interface StudioSlidesVersion {
@@ -390,7 +392,10 @@ export const createStudioSlidesSession = (
       if (!options.canEdit) {
         return { ok: false, message: "This deck is read-only." };
       }
-      // Refused before its bytes are read; the import checks again.
+      // Refused before its bytes are read; the import checks the bytes again.
+      if (image.type !== "" && !slideImageTypes.has(image.type)) {
+        return { ok: false, message: studioSlideImageRefusals.notAPicture };
+      }
       if (image.size > studioMaxSlideImageBytes) {
         return { ok: false, message: studioSlideImageRefusals.tooLarge };
       }

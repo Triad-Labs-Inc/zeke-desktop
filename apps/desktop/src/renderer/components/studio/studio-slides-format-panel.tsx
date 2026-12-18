@@ -1,7 +1,6 @@
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import {
   elementBox,
-  roundTenth,
   scaleBoxInto,
   selectionFrame,
   sizeKeepingRatio,
@@ -9,10 +8,24 @@ import {
   type SlideBox,
 } from "@zeke/shared/studioSlidesGeometry";
 import { isOneGroup } from "@zeke/shared/studioSlidesGroups";
-import type { StudioSlide, StudioSlideElement } from "@zeke/shared/studioSlides";
+import type {
+  StudioSlide,
+  StudioSlideElement,
+  StudioSlideResolvedAsset,
+  StudioSlideTheme,
+} from "@zeke/shared/studioSlides";
+import { XIcon } from "lucide-react";
 import { type KeyboardEvent, memo, type ReactNode, useState } from "react";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
 import { Button } from "../ui/button.tsx";
+import { NumberField, PanelButton } from "./studio-slides-format-fields.tsx";
+import {
+  ImageFormat,
+  LineFormat,
+  ShapeFormat,
+  shapeTitle,
+} from "./studio-slides-object-format.tsx";
+import { type SlideTextFormatTools, StudioSlidesTextFormat } from "./studio-slides-text-format.tsx";
 import {
   alignCommand,
   alignments,
@@ -42,6 +55,15 @@ export interface StudioSlidesFormatPanelProps {
     commands: ReadonlyArray<StudioSlidesCommand>,
     options?: SlidesApplyOptions,
   ) => boolean;
+  readonly theme: StudioSlideTheme;
+  /** Every picture's data the deck can show, by asset id. */
+  readonly images: Readonly<Record<string, StudioSlideResolvedAsset>>;
+  /** The text tools, while the selection is one text box. */
+  readonly textTools: SlideTextFormatTools | null;
+  /** In a narrow pane the panel is a drawer: it holds the text tools and closes with ✕ or Escape. */
+  readonly drawer: { readonly onClose: () => void } | null;
+  /** Opens the picker for a picture to put in place of the selected one. */
+  readonly onReplaceImage: () => void;
 }
 
 const kindName: Readonly<Record<StudioSlideElement["kind"], string>> = {
@@ -57,10 +79,8 @@ const titleOf = (selected: ReadonlyArray<StudioSlideElement>) => {
   if (only === undefined) {
     return isOneGroup(selected) ? `Group of ${selected.length}` : `${selected.length} objects`;
   }
-  return only.kind === "shape" && only.shape === "line" ? "Line" : kindName[only.kind];
+  return only.kind === "shape" ? shapeTitle(only) : kindName[only.kind];
 };
-
-const shown = (value: number) => String(roundTenth(value));
 
 /** Icons for the six align buttons, from the design. */
 const alignIcon: Readonly<Record<SlideAlignment, ReadonlyArray<string>>> = {
@@ -84,6 +104,11 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   alignToSlide,
   onAlignToSlideChange,
   apply,
+  theme,
+  images,
+  textTools,
+  drawer,
+  onReplaceImage,
 }: StudioSlidesFormatPanelProps) {
   const [lockRatio, setLockRatio] = useState(false);
   const boxes = selected.map(elementBox);
@@ -93,7 +118,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   if (frame === null) {
     // Kept in place with nothing selected, so the slide beside it never moves.
     return (
-      <FormatPanelShell>
+      <FormatPanelShell title={null} drawer={drawer}>
         <p className="px-4 py-4 text-muted-foreground">
           Select an object to set its position, size and place in the stack.
         </p>
@@ -124,12 +149,16 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
     }
   };
 
+  const one = selected.length === 1 ? selected[0] : undefined;
+  const title = titleOf(selected);
   return (
-    <FormatPanelShell>
+    <FormatPanelShell title={title} drawer={drawer}>
       <div className="flex flex-col py-1.5">
-        <h3 className="px-4 pb-1.5 pt-2.5 text-[14px]/5 font-semibold text-foreground">
-          {titleOf(selected)}
-        </h3>
+        {drawer === null ? (
+          <h3 className="px-4 pb-1.5 pt-2.5 text-[14px]/5 font-semibold text-foreground">
+            {title}
+          </h3>
+        ) : null}
 
         <section
           aria-label="Position and size"
@@ -188,6 +217,38 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
             </Button>
           </div>
         </section>
+
+        {one?.kind === "text" && textTools !== null ? (
+          <StudioSlidesTextFormat
+            tools={textTools}
+            theme={theme}
+            canEdit={canEdit}
+            withMarks={drawer !== null}
+          />
+        ) : null}
+        {one?.kind === "shape" && one.shape !== "line" ? (
+          <ShapeFormat
+            slideId={slide.id}
+            shape={one}
+            theme={theme}
+            canEdit={canEdit}
+            apply={apply}
+          />
+        ) : null}
+        {one?.kind === "shape" && one.shape === "line" ? (
+          <LineFormat slideId={slide.id} line={one} theme={theme} canEdit={canEdit} apply={apply} />
+        ) : null}
+        {one?.kind === "image" ? (
+          <ImageFormat
+            slideId={slide.id}
+            image={one}
+            asset={Object.hasOwn(images, one.assetId) ? images[one.assetId] : undefined}
+            theme={theme}
+            canEdit={canEdit}
+            apply={apply}
+            onReplace={onReplaceImage}
+          />
+        ) : null}
 
         <section aria-label="Align" className="flex flex-col gap-2 px-4 pb-3.5 pt-3">
           <div className="flex justify-between">
@@ -283,113 +344,61 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   );
 });
 
-/** The panel's frame and Format heading, the same whether or not anything is selected. */
-function FormatPanelShell({ children }: { readonly children: ReactNode }) {
+/**
+ * The panel's frame and Format heading, the same whether or not anything is
+ * selected. As a drawer it names the selection and closes with ✕ or Escape.
+ */
+function FormatPanelShell({
+  title,
+  drawer,
+  children,
+}: {
+  readonly title: string | null;
+  readonly drawer: { readonly onClose: () => void } | null;
+  readonly children: ReactNode;
+}) {
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    // A field's own Escape puts its value back first and stops there.
+    if (drawer !== null && event.key === "Escape" && !event.defaultPrevented) {
+      event.preventDefault();
+      event.stopPropagation();
+      drawer.onClose();
+    }
+  };
   return (
     <aside
       aria-label="Format"
-      className="flex w-[296px] shrink-0 flex-col overflow-y-auto border-l border-border bg-background text-[12px]/4"
+      onKeyDown={onKeyDown}
+      className={
+        drawer !== null
+          ? "flex w-[280px] shrink-0 flex-col overflow-y-auto border-l border-border bg-background text-[12px]/4"
+          : "flex w-[296px] shrink-0 flex-col overflow-y-auto border-l border-border bg-background text-[12px]/4"
+      }
     >
-      <div className="flex h-11 shrink-0 items-center border-b border-border px-4">
-        <span className="flex h-11 items-center border-b-2 border-foreground text-[13px] font-semibold text-foreground">
-          Format
-        </span>
-      </div>
+      {drawer !== null ? (
+        <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pl-3.5 pr-2">
+          <span className="truncate text-[13px] font-semibold text-foreground">
+            {title !== null ? `Format · ${title}` : "Format"}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-label="Close Format"
+            onClick={drawer.onClose}
+            className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+          >
+            <XIcon aria-hidden="true" />
+          </Button>
+        </div>
+      ) : (
+        <div className="flex h-11 shrink-0 items-center border-b border-border px-4">
+          <span className="flex h-11 items-center border-b-2 border-foreground text-[13px] font-semibold text-foreground">
+            Format
+          </span>
+        </div>
+      )}
       {children}
     </aside>
-  );
-}
-
-function PanelButton({
-  disabled,
-  onClick,
-  children,
-}: {
-  readonly disabled: boolean;
-  readonly onClick: () => void;
-  readonly children: string;
-}) {
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="md"
-      disabled={disabled}
-      onClick={onClick}
-      className="h-auto px-2 py-[3px] text-[12px]/[18px] font-normal"
-    >
-      {children}
-    </Button>
-  );
-}
-
-/**
- * A number in slide units. Typing changes nothing until Enter or leaving the
- * field; Escape puts the value back. A value that is not a number is ignored.
- */
-function NumberField({
-  label,
-  name,
-  value,
-  unit = "",
-  disabled,
-  onCommit,
-}: {
-  readonly label: string;
-  readonly name: string;
-  /** Null when the selected objects differ, as rotations can. */
-  readonly value: number | null;
-  readonly unit?: string;
-  readonly disabled: boolean;
-  readonly onCommit: (value: number) => void;
-}) {
-  const text = value === null ? "" : `${shown(value)}${unit}`;
-  const [draft, setDraft] = useState<string | null>(null);
-  const commit = () => {
-    if (draft === null) {
-      return;
-    }
-    setDraft(null);
-    const parsed = Number.parseFloat(draft.replaceAll(unit, "").trim());
-    // Anything that rounds to the value already stored changes nothing.
-    if (Number.isFinite(parsed) && (value === null || roundTenth(parsed) !== roundTenth(value))) {
-      onCommit(parsed);
-    }
-  };
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      commit();
-    } else if (event.key === "Escape") {
-      // Puts the value back and keeps the editor open.
-      event.preventDefault();
-      event.stopPropagation();
-      setDraft(null);
-    } else if (
-      draft !== null &&
-      (event.metaKey || event.ctrlKey) &&
-      ["z", "y"].includes(event.key.toLowerCase())
-    ) {
-      // While something is typed and not yet applied, undo is the field's own.
-      event.stopPropagation();
-    }
-  };
-  return (
-    <label className="flex h-7 min-w-0 flex-1 basis-0 items-center gap-1.5 rounded-[5px] bg-muted px-2 text-[13px]/[18px] focus-within:ring-2 focus-within:ring-ring/50">
-      <span aria-hidden="true" className="text-muted-foreground">
-        {label}
-      </span>
-      <input
-        aria-label={name}
-        inputMode="decimal"
-        disabled={disabled}
-        value={draft ?? text}
-        placeholder={value === null ? "Mixed" : undefined}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
-        className="w-full min-w-0 bg-transparent text-foreground outline-none disabled:opacity-60"
-      />
-    </label>
   );
 }

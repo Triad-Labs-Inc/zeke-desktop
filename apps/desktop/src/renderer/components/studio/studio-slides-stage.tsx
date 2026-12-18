@@ -51,6 +51,7 @@ import {
 } from "react";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
+import { pictureFiles } from "./studio-slides-insert-actions.ts";
 import {
   arrangeCommand,
   arrangements,
@@ -125,6 +126,8 @@ export interface StudioSlidesStageProps {
   readonly onTextControls: (controls: SlideTextControls | null) => void;
   /** A text shortcut, on the selected box or the text being edited in it. */
   readonly onTextShortcut: (shortcut: SlideTextShortcut) => void;
+  /** Pictures pasted from outside the deck, such as a screenshot. */
+  readonly onPastePictures: (files: ReadonlyArray<File>) => void;
 }
 
 /** Screen pixels a press may wander before it counts as a drag. */
@@ -195,6 +198,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   onTextFormatChange,
   onTextControls,
   onTextShortcut,
+  onPastePictures,
 }: StudioSlidesStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
@@ -686,6 +690,12 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     if (copied !== null) {
       event.preventDefault();
       pasteElements(copied);
+      return;
+    }
+    const pictures = pictureFiles(event.clipboardData.files);
+    if (pictures.length > 0) {
+      event.preventDefault();
+      onPastePictures(pictures);
     }
   };
 
@@ -709,7 +719,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       role="group"
       aria-roledescription="slide canvas"
       aria-label={`Slide ${slideNumber}`}
-      aria-keyshortcuts="Tab Shift+Tab Escape Meta+A Meta+D Delete ArrowLeft ArrowRight ArrowUp ArrowDown Meta+] Meta+[ Meta+G Shift+Meta+G"
+      aria-keyshortcuts="Tab Shift+Tab Escape Meta+A Meta+D Delete ArrowLeft ArrowRight ArrowUp ArrowDown Meta+] Meta+[ Meta+G Shift+Meta+G T L"
       tabIndex={0}
       onPointerDown={onStagePointerDown}
       onDoubleClick={onDoubleClick}

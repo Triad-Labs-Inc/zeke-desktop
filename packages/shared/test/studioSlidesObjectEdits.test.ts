@@ -63,7 +63,14 @@ describe("crop", () => {
       crop: { left: 0.25, top: 0, right: 0, bottom: 0.5 },
     });
     // Cropping back to nothing gives the whole picture and no crop.
-    const cropped = { ...photo, ...change } as StudioSlideImageElement;
+    const cropped: StudioSlideImageElement = {
+      ...photo,
+      x: change.x,
+      y: change.y,
+      width: change.width,
+      height: change.height,
+      crop: { left: 0.25, top: 0, right: 0, bottom: 0.5 },
+    };
     expect(cropStudioSlideImage(cropped, size, { left: 0, top: 0, right: 0, bottom: 0 })).toEqual({
       x: 100,
       y: 100,

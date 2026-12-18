@@ -606,16 +606,19 @@ export const setStudioSlideBullets = (
 
 /** `element` with `changes` applied, leaving out every property set to `undefined`. */
 const withChanges = <E extends StudioSlideElement>(element: E, changes: object): E => {
-  const merged: Record<string, unknown> = { ...element };
+  const merged: E = { ...element };
   for (const [key, value] of Object.entries(changes)) {
+    // `id` and `kind` are not among the changes a command can name.
+    if (key === "id" || key === "kind") {
+      continue;
+    }
     if (value === undefined) {
-      delete merged[key];
+      Reflect.deleteProperty(merged, key);
     } else {
-      merged[key] = value;
+      Reflect.set(merged, key, value);
     }
   }
-  // `id` and `kind` are not among the changes a command can name.
-  return { ...(merged as E), id: element.id, kind: element.kind };
+  return merged;
 };
 
 /** Applies changes of the element's own kind, or null for another kind; `id` and `kind` never change. */

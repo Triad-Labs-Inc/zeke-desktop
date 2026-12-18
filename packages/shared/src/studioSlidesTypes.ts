@@ -43,6 +43,13 @@ export const studioMaxSlideCellLength = 2_000;
 export const studioMaxSlideAltLength = 500;
 /** The largest picture a slide takes; larger ones are refused, as previews and exports skip them. */
 export const studioMaxSlideImageBytes = 8 * 1024 * 1024;
+/** The picture types a slide takes; their bytes are checked, not only the type a file claims. */
+export const studioSlideImageMimeTypes = [
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+] as const;
 /** Why a picture was refused, the same wherever it is checked. */
 export const studioSlideImageRefusals = {
   tooLarge: "This picture is larger than 8 MB. Choose a smaller one.",

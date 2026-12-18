@@ -60,12 +60,18 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
-import { Toolbar, ToolbarButton } from "../ui/toolbar.tsx";
+import { Toolbar, ToolbarButton, ToolbarSeparator } from "../ui/toolbar.tsx";
 import { StudioConflictBanner, StudioErrorBanner } from "./studio-document-banners.tsx";
 import { StudioSlidesNotes } from "./studio-slides-notes.tsx";
 import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
 import { StudioSlidesFormatPanel } from "./studio-slides-format-panel.tsx";
+import { slideInsertForKey, StudioSlidesInsertTools } from "./studio-slides-insert.tsx";
+import {
+  pictureFiles,
+  slideImageAccept,
+  useSlideInsertActions,
+} from "./studio-slides-insert-actions.ts";
 import {
   alignCommand,
   alignments,
@@ -169,7 +175,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   alternateView,
   onClose,
 }: StudioSlidesEditorProps) {
-  const { deck, canEdit, canUndo, canRedo, saving, problem } = useSlidesSession(session);
+  const { deck, addedImages, canEdit, canUndo, canRedo, saving, problem } =
+    useSlidesSession(session);
   // The problem whose banner the person closed; a new problem shows again.
   const [closedProblem, setClosedProblem] = useState<SlidesSessionProblem | null>(null);
   const bannerProblem = problem !== null && problem !== closedProblem ? problem : null;
@@ -245,8 +252,36 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       ]),
     [charts, deck.slides],
   );
-  // The images this document declares, including ones too large to preview.
-  const assetIdSet = useMemo(() => new Set(assetIds), [assetIds]);
+  // The images this document declares, including ones too large to preview,
+  // and the pictures taken since it opened, which its next save declares.
+  const assetIdSet = useMemo(
+    () => new Set([...assetIds, ...Object.keys(addedImages)]),
+    [assetIds, addedImages],
+  );
+  const images = useMemo(
+    () => ({ ...resolvedAssets, ...addedImages }),
+    [resolvedAssets, addedImages],
+  );
+  const inserts = useSlideInsertActions({
+    session,
+    slideId: currentSlide?.id,
+    theme: deck.theme,
+    apply,
+    choose,
+    editText: (elementId) => textTools.setEditing({ elementId, start: { kind: "end" } }),
+    onNotice: setNotice,
+  });
+  const panelTextTools =
+    textTools.box !== null
+      ? {
+          box: textTools.box,
+          format: textTools.format,
+          onToggleMark: textTools.toggleMark,
+          onColor: textTools.setColor,
+          onToggleBullets: textTools.toggleBullets,
+          onBoxText: textTools.setBoxText,
+        }
+      : null;
 
   useLayoutEffect(() => {
     const el = rootRef.current;
@@ -321,6 +356,18 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (undoRedoKey(session, event)) {
+      return;
+    }
+    // T and L insert while the slide or the editor itself has the keys, never
+    // from a field, a menu or a button, where they may be typed.
+    const onSlideOrEditor =
+      event.target === event.currentTarget ||
+      (event.target instanceof HTMLElement &&
+        event.target.getAttribute("aria-roledescription") === "slide canvas");
+    const insert = onSlideOrEditor && canEdit && !event.shiftKey ? slideInsertForKey(event) : null;
+    if (insert !== null) {
+      event.preventDefault();
+      inserts.insert(insert);
       return;
     }
     const mod = event.metaKey || event.ctrlKey;
@@ -541,17 +588,28 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           </ToolbarButton>
           {compact ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />}
           {canEdit && currentSlide !== undefined ? (
+            <>
+              <ToolbarSeparator />
+              <StudioSlidesInsertTools
+                compact={compact}
+                onInsert={inserts.insert}
+                onNewSlide={() => addSlideAfter(safeIndex)}
+              />
+            </>
+          ) : null}
+          {canEdit && currentSlide !== undefined && !compact ? (
+            // In a narrow pane the text tools are in the Format drawer, as in the design.
             <StudioSlidesTextToolbar
               box={textTools.box}
               theme={deck.theme}
               format={textTools.format}
-              compact={compact}
               onToggleMark={textTools.toggleMark}
               onColor={textTools.setColor}
               onToggleBullets={textTools.toggleBullets}
               onBoxText={textTools.setBoxText}
             />
           ) : null}
+          {canEdit && currentSlide !== undefined && compact ? <ToolbarSeparator /> : null}
           {canEdit && currentSlide !== undefined ? (
             <ObjectMenus
               compact={compact}
@@ -639,7 +697,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           <StudioSlidesRail
             deck={deck}
             charts={charts}
-            resolvedAssets={resolvedAssets}
+            resolvedAssets={images}
             currentIndex={safeIndex}
             canEdit={canEdit}
             compact={compact}
@@ -652,6 +710,18 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div
               onPointerDown={onSurroundPointerDown}
+              onDragOver={(event) => {
+                if (canEdit && event.dataTransfer.types.includes("Files")) {
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "copy";
+                }
+              }}
+              onDrop={(event) => {
+                if (canEdit && event.dataTransfer.files.length > 0) {
+                  event.preventDefault();
+                  void inserts.insertPictures(pictureFiles(event.dataTransfer.files));
+                }
+              }}
               className="flex min-h-0 flex-1 overflow-auto bg-muted px-6 pb-6 pt-10 [container-type:size]"
             >
               {currentSlide !== undefined ? (
@@ -661,7 +731,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   slideNumber={safeIndex + 1}
                   theme={deck.theme}
                   charts={charts}
-                  resolvedAssets={resolvedAssets}
+                  resolvedAssets={images}
                   chartIds={chartIds}
                   assetIds={assetIdSet}
                   canEdit={canEdit}
@@ -676,6 +746,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   onTextFormatChange={textTools.onFormatChange}
                   onTextControls={textTools.onControls}
                   onTextShortcut={textTools.runShortcut}
+                  onPastePictures={(files) => {
+                    void inserts.insertPictures(files);
+                  }}
                 />
               ) : null}
             </div>
@@ -699,11 +772,33 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 alignToSlide={alignToSlide}
                 onAlignToSlideChange={setAlignToSlide}
                 apply={apply}
+                theme={deck.theme}
+                images={images}
+                textTools={panelTextTools}
+                drawer={compact ? { onClose: () => setFormatOpen(false) } : null}
+                onReplaceImage={() => {
+                  const only = selectedElements.length === 1 ? selectedElements[0] : undefined;
+                  if (only?.kind === "image") {
+                    inserts.replacePicture(only.id);
+                  }
+                }}
               />
             </div>
           ) : null}
         </div>
       )}
+
+      {/* Every picture chosen from a file, to insert or to replace one, comes in here. */}
+      <input
+        ref={inserts.fileInput.ref}
+        type="file"
+        accept={slideImageAccept}
+        multiple
+        hidden
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={inserts.fileInput.onChange}
+      />
 
       <AlertDialog
         open={asking}
@@ -735,7 +830,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           slides={deck.slides}
           theme={deck.theme}
           charts={charts}
-          resolvedAssets={resolvedAssets}
+          resolvedAssets={images}
           startIndex={presentingFrom}
           onExit={(lastIndex) => {
             setPresentingFrom(null);
