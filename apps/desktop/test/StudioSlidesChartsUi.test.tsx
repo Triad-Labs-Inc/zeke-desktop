@@ -11,7 +11,10 @@ import {
 import { newStudioSlideChart } from "@zeke/shared/studioSlidesCharts";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { pastedNonNumbers } from "../src/renderer/components/studio/studio-slides-chart-data.tsx";
+import {
+  pastedCutOff,
+  pastedNonNumbers,
+} from "../src/renderer/components/studio/studio-slides-chart-data.tsx";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
 import {
   createStudioSlidesSession,
@@ -271,6 +274,18 @@ describe("editing a chart's data", () => {
     paste(first, { text: "1,234\n1,5\n(2,000)\n" });
     expect(chartOf(session).series[0]!.values).toEqual([1234, null, -2000, 8]);
     expect(screen.getByText(pastedNonNumbers)).toBeTruthy();
+  });
+
+  it("says when the copied cells were cut off before they reached the chart", () => {
+    const session = makeSession(deckWith([newStudioSlideChart("c1", "column")]));
+    renderEditor(session);
+    openData();
+    const first = cell("Q1, Series 1");
+    act(() => first.focus());
+    // A cell longer than a paste reads is cut short.
+    paste(first, { text: `1\n2\n${"9".repeat(9_000)}\n` });
+    expect(chartOf(session).series[0]!.values.slice(0, 2)).toEqual([1, 2]);
+    expect(screen.getByText(pastedCutOff, { exact: false })).toBeTruthy();
   });
 
   it("pastes an HTML table when the clipboard has no plain text", () => {

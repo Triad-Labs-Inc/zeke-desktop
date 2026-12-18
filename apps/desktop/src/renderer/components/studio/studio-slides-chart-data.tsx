@@ -15,11 +15,22 @@ import {
 } from "@zeke/shared/studioSlidesCharts";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import { XIcon } from "lucide-react";
-import { type ClipboardEvent, type KeyboardEvent, memo, useRef, useState } from "react";
+import {
+  type ClipboardEvent,
+  type KeyboardEvent,
+  memo,
+  useCallback,
+  useRef,
+  useState,
+} from "react";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
+import {
+  type ChartClipboardCells,
+  chartCellsFromClipboard,
+  readChartClipboard,
+} from "../../lib/studioSlidesChartPaste.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
-import { readChartClipboard, chartCellsFromClipboard } from "./studio-slides-chart-paste.ts";
 
 type Apply = (
   commands: ReadonlyArray<StudioSlidesCommand>,
@@ -36,6 +47,8 @@ export interface StudioSlidesChartDataProps {
   readonly onClose: () => void;
 }
 
+export const pastedCutOff =
+  "Some copied cells were cut off: the clipboard held more than one paste can take.";
 export const pastedNonNumbers =
   "Some pasted values weren't numbers, so those cells were left empty.";
 
@@ -111,10 +124,29 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
       options?.mergeKey !== undefined ? { mergeKey: options.mergeKey } : undefined,
     );
 
+  // The same function for every render, so a row whose text is unchanged is not redrawn.
+  const typeCell = useCallback(
+    (cell: StudioSlideChartGridCell, text: string): boolean =>
+      apply(
+        [
+          {
+            type: "edit_chart_cells",
+            slideId,
+            elementId,
+            row: cell.row,
+            column: cell.column,
+            cells: [[text]],
+          },
+        ],
+        { mergeKey: `chart:${elementId}:${cell.row}:${cell.column}` },
+      ),
+    [apply, slideId, elementId],
+  );
+
   /** Pastes a block at `at`, cut to what the chart holds, and says what did not fit. */
   const pasteBlock = (
     at: StudioSlideChartGridCell,
-    block: ReadonlyArray<ReadonlyArray<string>>,
+    { rows: block, truncated }: ChartClipboardCells,
     fit: boolean,
   ) => {
     const rows = studioChartMaxCategories + 1 - at.row;
@@ -125,6 +157,7 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
       return;
     }
     const notices = [
+      ...(truncated ? [pastedCutOff] : []),
       ...(cut
         ? [
             isCircularStudioChartKind(chart.kind)
@@ -149,7 +182,7 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
       html: event.clipboardData.getData("text/html"),
     });
     // One plain value is typed into the cell as any text would be.
-    if (block === null || (block.length === 1 && block[0]!.length === 1)) {
+    if (block === null || (block.rows.length === 1 && block.rows[0]!.length === 1)) {
       return;
     }
     event.preventDefault();
@@ -248,11 +281,7 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
                 seriesNames={chart.series.map((s) => s.name)}
                 canEdit={canEdit}
                 onFocusCell={setFocused}
-                onType={(column, text) =>
-                  writeCells({ row, column }, [[text]], {
-                    mergeKey: `chart:${elementId}:${row}:${column}`,
-                  })
-                }
+                onType={typeCell}
               />
             ))}
           </tbody>
@@ -353,7 +382,7 @@ const ChartDataRow = memo(
     readonly seriesNames: ReadonlyArray<string>;
     readonly canEdit: boolean;
     readonly onFocusCell: (cell: StudioSlideChartGridCell | null) => void;
-    readonly onType: (column: number, text: string) => boolean;
+    readonly onType: (cell: StudioSlideChartGridCell, text: string) => boolean;
   }) {
     return (
       <tr className={cn("border-b border-border", row === 0 ? "bg-muted/70" : null)}>
@@ -389,7 +418,7 @@ const ChartDataRow = memo(
                 }
                 canEdit={canEdit}
                 onFocusCell={onFocusCell}
-                onType={(typed) => onType(column, typed)}
+                onType={(typed) => onType({ row, column }, typed)}
               />
             </td>
           ),
@@ -397,14 +426,16 @@ const ChartDataRow = memo(
       </tr>
     );
   },
-  (a, b) =>
-    a.row === b.row &&
-    a.canEdit === b.canEdit &&
-    a.categoryName === b.categoryName &&
-    a.texts.length === b.texts.length &&
-    a.texts.every((text, i) => text === b.texts[i]) &&
-    a.seriesNames.length === b.seriesNames.length &&
-    a.seriesNames.every((name, i) => name === b.seriesNames[i]),
+  // Every prop is compared: lists of text by what they hold, the rest as they are.
+  (a, b) => {
+    const next = new Map<string, unknown>(Object.entries(b));
+    return Object.entries(a).every(([key, before]) => {
+      const after = next.get(key);
+      return Array.isArray(before) && Array.isArray(after)
+        ? before.length === after.length && before.every((text, i) => text === after[i])
+        : before === after;
+    });
+  },
 );
 
 /**

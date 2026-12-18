@@ -1,4 +1,4 @@
-import { parseTsvClipboardDetailed } from "../../lib/studioSheetsGridModel.ts";
+import { parseTsvClipboardDetailed } from "./studioSheetsGridModel.ts";
 
 /**
  * Cells copied from a Zeke sheet or any spreadsheet, for a chart's data grid.
@@ -25,14 +25,19 @@ const tableCells = (html: string): ReadonlyArray<ReadonlyArray<string>> | null =
   return rows.some((row) => row.length > 0) ? rows : null;
 };
 
+/** A block of copied cells, and whether reading it left some out for being too long. */
+export interface ChartClipboardCells {
+  readonly rows: ReadonlyArray<ReadonlyArray<string>>;
+  readonly truncated: boolean;
+}
+
 /** The block of cells on the clipboard, or null when it holds none. */
-export const chartCellsFromClipboard = (
-  clipboard: ChartClipboard,
-): ReadonlyArray<ReadonlyArray<string>> | null => {
+export const chartCellsFromClipboard = (clipboard: ChartClipboard): ChartClipboardCells | null => {
   if (clipboard.text.trim().length > 0) {
-    return parseTsvClipboardDetailed(clipboard.text).rows;
+    return parseTsvClipboardDetailed(clipboard.text);
   }
-  return tableCells(clipboard.html);
+  const rows = tableCells(clipboard.html);
+  return rows === null ? null : { rows, truncated: false };
 };
 
 /** Reads the clipboard for "Paste from a sheet"; null when the window may not read it. */
