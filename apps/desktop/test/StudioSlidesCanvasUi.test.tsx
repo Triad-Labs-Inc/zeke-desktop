@@ -21,6 +21,7 @@ import {
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
 import { declaredAfter, refuseSlidesImages, savedAnswer } from "./studioSlidesFixtures.ts";
+import { fakeSlidesOutput } from "./fakeSlidesOutput.ts";
 
 installDialogShims();
 
@@ -82,9 +83,8 @@ const renderEditor = (session: StudioSlidesSession, title = "Q4 Review") =>
       subtitle="Studio · Only you"
       charts={[]}
       resolvedAssets={{}}
-      exporting={false}
-      onExportPdf={async () => undefined}
-      onExportPptx={async () => undefined}
+      output={fakeSlidesOutput()}
+      busy={false}
     />,
   );
 
@@ -162,9 +162,8 @@ describe("editing objects on the slide", () => {
         subtitle="Studio · Only you"
         charts={[]}
         resolvedAssets={{}}
-        exporting={false}
-        onExportPdf={async () => undefined}
-        onExportPptx={async () => undefined}
+        output={fakeSlidesOutput()}
+        busy={false}
         onClose={onClose}
       />,
     );
@@ -255,9 +254,8 @@ describe("editing objects on the slide", () => {
           subtitle="Studio · Only you"
           charts={[]}
           resolvedAssets={{}}
-          exporting={false}
-          onExportPdf={async () => undefined}
-          onExportPptx={async () => undefined}
+          output={fakeSlidesOutput()}
+          busy={false}
         />
         <StudioSlidesEditor
           session={deckB}
@@ -265,9 +263,8 @@ describe("editing objects on the slide", () => {
           subtitle="Studio · Only you"
           charts={[]}
           resolvedAssets={{}}
-          exporting={false}
-          onExportPdf={async () => undefined}
-          onExportPptx={async () => undefined}
+          output={fakeSlidesOutput()}
+          busy={false}
         />
       </>,
     );

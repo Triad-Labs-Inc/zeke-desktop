@@ -77,6 +77,8 @@ export const StudioIpcChannel = {
   saveStudioDocumentExport: "studio:save-document-export",
   importStudioSpreadsheetCopy: "studio:import-spreadsheet-copy",
   importStudioSlidesImage: "studio:import-slides-image",
+  saveStudioDocumentExportToDownloads: "studio:save-document-export-to-downloads",
+  showStudioDocumentExport: "studio:show-document-export",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
   studioChanged: "studio:changed",
   /** Main -> window: coarse invalidation for hidden chats, scope switches, or crashes. */
@@ -118,6 +120,8 @@ export const studioChannels = [
   StudioIpcChannel.saveStudioDocumentExport,
   StudioIpcChannel.importStudioSpreadsheetCopy,
   StudioIpcChannel.importStudioSlidesImage,
+  StudioIpcChannel.saveStudioDocumentExportToDownloads,
+  StudioIpcChannel.showStudioDocumentExport,
 ] as const;
 
 export type StudioChannel = (typeof studioChannels)[number];
@@ -573,6 +577,23 @@ export interface StudioExportDocumentIpcRequest
 export interface StudioSaveDocumentExportIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentExportRequest {}
 
+/** An export written to the Downloads folder. */
+export interface StudioSavedExport {
+  /** Names the export to show it in Finder; the page never learns its path. */
+  readonly exportId: string;
+  readonly fileName: string;
+  readonly folderName: string;
+  /** The version exported. */
+  readonly versionNumber: number;
+  /** Whether it is the file's newest version; an older one's name says which it is. */
+  readonly isLatestVersion: boolean;
+  readonly warnings?: ReadonlyArray<string>;
+}
+
+export interface StudioShowDocumentExportRequest {
+  readonly exportId: string;
+}
+
 export interface StudioZekeApi {
   readonly getStudioSnapshot: () => Promise<StudioSnapshot>;
   readonly getStudioChatPage: (
@@ -676,6 +697,12 @@ export interface StudioZekeApi {
   readonly importStudioSpreadsheetCopy: (
     request: StudioImportSpreadsheetCopyRequest,
   ) => Promise<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
+  readonly saveStudioDocumentExportToDownloads: (
+    request: StudioSaveDocumentExportIpcRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioSavedExport>>;
+  readonly showStudioDocumentExport: (
+    request: StudioShowDocumentExportRequest,
+  ) => Promise<StudioAnswer<{ readonly shown: boolean }>>;
   readonly onStudioChanged: (listener: (event: StudioChangedEvent) => void) => () => void;
   readonly onStudioInvalidated: (listener: (event: StudioInvalidatedEvent) => void) => () => void;
 }

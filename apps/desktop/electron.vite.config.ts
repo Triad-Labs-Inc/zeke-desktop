@@ -85,6 +85,14 @@ export default defineConfig({
     build: {
       externalizeDeps: false,
       rolldownOptions: {
+        // Presenter view's windows each have their own. A sandboxed preload
+        // can require only `electron`, so no two may share a module: each
+        // presentation window's channels are a module of their own.
+        input: {
+          index: resolve(import.meta.dirname, "src/preload/index.ts"),
+          slidesPresenter: resolve(import.meta.dirname, "src/preload/slidesPresenter.ts"),
+          slidesAudience: resolve(import.meta.dirname, "src/preload/slidesAudience.ts"),
+        },
         // A sandboxed preload script must be CommonJS.
         output: { format: "cjs", entryFileNames: "[name].cjs" },
       },
@@ -103,6 +111,13 @@ export default defineConfig({
       // Vite inlines small files as data: URLs, which the policy blocks for
       // fonts. The window loads from disk, so separate files cost nothing.
       assetsInlineLimit: 0,
+      rolldownOptions: {
+        input: {
+          index: resolve(import.meta.dirname, "src/renderer/index.html"),
+          // Presenter view's windows: a page apart from the app's (see `main/slidesPresenter`).
+          present: resolve(import.meta.dirname, "src/renderer/present.html"),
+        },
+      },
     },
   },
 });

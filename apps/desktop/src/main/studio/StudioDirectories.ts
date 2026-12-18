@@ -87,6 +87,8 @@ export interface StudioFileShellService {
   readonly pickSavePath: (
     defaultName: string,
   ) => Effect.Effect<string | null, StudioDirectoryError>;
+  /** The system's Downloads folder, or `undefined` when it has none. */
+  readonly downloadsFolder: Effect.Effect<string | undefined>;
 }
 
 export class StudioFileShell extends Context.Service<StudioFileShell, StudioFileShellService>()(
@@ -157,6 +159,7 @@ export interface StudioDirectoriesService {
   readonly pickSavePath: (
     defaultName: string,
   ) => Effect.Effect<string | null, StudioDirectoryError>;
+  readonly downloadsFolder: Effect.Effect<string | undefined>;
   readonly trashChatWorkDir: (
     scope: StudioScope,
     chatId: string,
@@ -723,6 +726,7 @@ const makeStudioDirectories = Effect.gen(function* () {
     revealPath: fileShell.showItemInFolder,
     openExternalPath: fileShell.openPath,
     pickSavePath: fileShell.pickSavePath,
+    downloadsFolder: fileShell.downloadsFolder,
     trashChatWorkDir,
     hasAccountDirectories,
     listAccountScopeHashes,

@@ -834,6 +834,18 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             return loaded;
           }
           const { file, version, document } = loaded.data;
+          // Read under the lock, and reported with the export.
+          const isLatestVersion = file.latestVersionId === version.versionId;
+          const reporting =
+            (render: () => Effect.Effect<StudioDocumentOpResult<StudioDocumentExportResult>>) =>
+            () =>
+              render().pipe(
+                Effect.map((rendered) =>
+                  rendered.ok
+                    ? { ...rendered, data: { ...rendered.data, isLatestVersion } }
+                    : rendered,
+                ),
+              );
 
           const handler = registry.get(document.kind);
           if (handler?.prepareExport !== undefined) {
@@ -849,7 +861,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
               directories,
             });
             if (renderThunk !== undefined) {
-              return { ok: true as const, render: renderThunk };
+              return { ok: true as const, render: reporting(renderThunk) };
             }
           }
 
@@ -866,7 +878,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
               directories,
             });
             if (custom !== undefined) {
-              return { ok: true as const, render: () => Effect.succeed(custom) };
+              return { ok: true as const, render: reporting(() => Effect.succeed(custom)) };
             }
           }
 
@@ -887,7 +899,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
                 byteLength: Buffer.byteLength(contentUtf8, "utf8"),
               },
             };
-            return { ok: true as const, render: () => Effect.succeed(result) };
+            return { ok: true as const, render: reporting(() => Effect.succeed(result)) };
           }
 
           if (req.format === "svg") {
@@ -916,7 +928,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
                 byteLength: Buffer.byteLength(svg, "utf8"),
               },
             };
-            return { ok: true as const, render: () => Effect.succeed(result) };
+            return { ok: true as const, render: reporting(() => Effect.succeed(result)) };
           }
 
           return failDocOp(

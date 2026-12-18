@@ -1,3 +1,5 @@
+import type { SlidesPresenterZekeApi } from "../src/slidesPresenterIpc.ts";
+import { fakePresenterApi } from "./fakeSlidesOutput.ts";
 import type {
   RunnerProviderCapability,
   StudioApproval,
@@ -58,7 +60,9 @@ export function fakeStudioApi(options: FakeStudioOptions) {
     studioCalls.push({ name, args });
   };
 
-  const api: StudioZekeApi = {
+  // With presenter view's calls, as the window's API has them; no second display.
+  const api: StudioZekeApi & SlidesPresenterZekeApi = {
+    ...fakePresenterApi().api,
     getStudioSnapshot: () => {
       record("getStudioSnapshot");
       if (options.studioHandlers?.getStudioSnapshot !== undefined) {
@@ -463,6 +467,26 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         ok: true,
         data: { saved: true, fileName: `export.${request.format}` },
       });
+    },
+    saveStudioDocumentExportToDownloads: (request) => {
+      record("saveStudioDocumentExportToDownloads", request);
+      if (options.studioHandlers?.saveStudioDocumentExportToDownloads !== undefined) {
+        return options.studioHandlers.saveStudioDocumentExportToDownloads(request);
+      }
+      return Promise.resolve({
+        ok: true,
+        data: {
+          exportId: "export-1",
+          fileName: `export.${request.format}`,
+          folderName: "Downloads",
+          versionNumber: request.versionNumber ?? 1,
+          isLatestVersion: true,
+        },
+      });
+    },
+    showStudioDocumentExport: (request) => {
+      record("showStudioDocumentExport", request);
+      return Promise.resolve({ ok: true, data: { shown: true } });
     },
     importStudioSpreadsheetCopy: (request) => {
       record("importStudioSpreadsheetCopy", request);

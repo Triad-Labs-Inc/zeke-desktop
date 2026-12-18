@@ -18,6 +18,8 @@ import type {
   StudioLibraryFileSlidesPreviewPayload,
   StudioResolvedPreviewAsset,
 } from "../src/studioIpc.ts";
+import type { SlidesOutput } from "../src/renderer/lib/slidesOutput.ts";
+import { fakeSlidesOutput } from "./fakeSlidesOutput.ts";
 import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
 import {
   declaredAfter,
@@ -90,7 +92,7 @@ const makeSession = (
 
 const renderEditor = (
   session: StudioSlidesSession,
-  overrides: { onExportPdf?: () => Promise<void>; onClose?: () => void } = {},
+  overrides: { output?: SlidesOutput; onClose?: () => void } = {},
 ) =>
   render(
     <StudioSlidesEditor
@@ -99,9 +101,8 @@ const renderEditor = (
       subtitle="Studio · Only you"
       charts={[revenueChart]}
       resolvedAssets={resolvedAssets}
-      exporting={false}
-      onExportPdf={overrides.onExportPdf ?? (async () => undefined)}
-      onExportPptx={async () => undefined}
+      output={overrides.output ?? fakeSlidesOutput()}
+      busy={false}
       {...(overrides.onClose !== undefined ? { onClose: overrides.onClose } : {})}
     />,
   );
@@ -590,15 +591,19 @@ describe("<StudioSlidesEditor>", () => {
   });
 
   it("waits for saves before exporting and refuses to edit a read-only deck", async () => {
-    const onExportPdf = vi.fn<() => Promise<void>>(async () => undefined);
+    const exportDeck = vi.fn<SlidesOutput["exportDeck"]>(async () => ({
+      ok: false,
+      message: "No room.",
+    }));
     const { session } = makeSession({ canEdit: false });
-    renderEditor(session, { onExportPdf });
+    renderEditor(session, { output: fakeSlidesOutput({ exportDeck }) });
     expect(screen.getByText("Read-only")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "New slide" })).toBeNull();
     expect(notesField().readOnly).toBe(true);
     openMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Export as PDF" }));
-    await waitFor(() => expect(onExportPdf).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("menuitem", { name: "PDF" }));
+    await waitFor(() => expect(exportDeck).toHaveBeenCalledWith("pdf"));
+    expect(await screen.findByText("No room.")).toBeTruthy();
   });
 });
 
@@ -617,10 +622,26 @@ describe("the Slides editor in the Studio preview pane", () => {
     expect(screen.getByLabelText("Preview of q4-review.slides.json")).toBeTruthy();
 
     openMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Export as PowerPoint" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "PowerPoint" }));
     await waitFor(() => {
-      const call = zeke.studioCalls.find((c) => c.name === "saveStudioDocumentExport");
-      expect(call?.args[0]).toEqual({ fileId: file.fileId, format: "pptx", expectedScope: scopeA });
+      const call = zeke.studioCalls.find((c) => c.name === "saveStudioDocumentExportToDownloads");
+      // Exactly the version on screen, which holds every saved change.
+      expect(call?.args[0]).toEqual({
+        fileId: file.fileId,
+        format: "pptx",
+        versionNumber: 1,
+        expectedScope: scopeA,
+      });
+    });
+    // The confirmation names the file and shows it in Finder.
+    const toast = (await screen.findByText("export.pptx saved")).closest<HTMLElement>(
+      '[role="status"]',
+    )!;
+    expect(toast.textContent).toContain("In Downloads · Show in Finder");
+    fireEvent.click(within(toast).getByRole("button", { name: "Show in Finder" }));
+    await waitFor(() => {
+      const call = zeke.studioCalls.find((c) => c.name === "showStudioDocumentExport");
+      expect(call?.args[0]).toEqual({ exportId: "export-1" });
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
@@ -669,27 +690,15 @@ describe("the Slides editor in the Studio preview pane", () => {
     const v1 = deckVersion(file.fileId, 1);
     const v2 = deckVersion(file.fileId, 2);
     slideStore(deckPayload(file, v1, false), [v2, v1], 1);
-    act(() => {
-      studioStore.setState({ busyAction: true });
-    });
     render(<StudioPreviewPane />);
 
     expect(screen.getByText("Studio · Version 1, read-only")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "New slide" })).toBeNull();
     openMoreMenu();
-    expect(
-      screen.getByRole("menuitem", { name: "Export as PowerPoint" }).getAttribute("aria-disabled"),
-    ).toBe("true");
     expect(screen.getByRole("menuitem", { name: "Open version 2, the latest" })).toBeTruthy();
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-
-    act(() => {
-      studioStore.setState({ busyAction: false });
-    });
-    openMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Export as PowerPoint" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "PowerPoint" }));
     await waitFor(() => {
-      const call = zeke.studioCalls.find((c) => c.name === "saveStudioDocumentExport");
+      const call = zeke.studioCalls.find((c) => c.name === "saveStudioDocumentExportToDownloads");
       expect(call?.args[0]).toEqual({
         fileId: file.fileId,
         format: "pptx",
@@ -697,6 +706,100 @@ describe("the Slides editor in the Studio preview pane", () => {
         expectedScope: scopeA,
       });
     });
+  });
+
+  it("shows an export's warnings over the live deck when an agent saved a newer version meanwhile", async () => {
+    stubZeke({
+      studioHandlers: {
+        // Version 1 exported, while an agent's version 2 became the newest.
+        saveStudioDocumentExportToDownloads: async () => ({
+          ok: true,
+          data: {
+            exportId: "export-1",
+            fileName: "q4-review-v1.pptx",
+            folderName: "Downloads",
+            versionNumber: 1,
+            isLatestVersion: false,
+            warnings: ["One chart was drawn as a picture."],
+          },
+        }),
+      },
+    });
+    const file = deckFile("file-deck-warn", "ver-1");
+    const version = deckVersion(file.fileId, 1);
+    slideStore(deckPayload(file, version, true), [version], null);
+    render(<StudioPreviewPane />);
+    openMoreMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "PowerPoint" }));
+    await waitFor(() => {
+      expect(studioStore.getState().previewDisclosure).toEqual({
+        fileId: file.fileId,
+        versionNumber: null,
+        title: "Exported q4-review-v1.pptx",
+        warnings: ["One chart was drawn as a picture."],
+      });
+    });
+  });
+});
+
+describe("presenter view from Studio", () => {
+  it("ends when the workspace changes and the deck closes", async () => {
+    const zeke = stubZeke({ presenterViewOffered: true });
+    const file = deckFile("file-deck-present", "ver-1");
+    const version = deckVersion(file.fileId, 1);
+    slideStore(deckPayload(file, version, true), [version], null);
+    render(<StudioPreviewPane />);
+    await act(async () => undefined);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    });
+    expect(zeke.presenter.started).toHaveLength(1);
+
+    act(() => {
+      studioStore.getState().actions.setScope({ accountId: "acct-a", workspaceId: "ws-b" });
+    });
+    expect(zeke.presenter.endedIds).toEqual([1]);
+  });
+});
+
+describe("an export's warnings", () => {
+  it("are left unshown when the person opens another version while the export runs", async () => {
+    let answer: (() => void) | undefined;
+    stubZeke({
+      studioHandlers: {
+        saveStudioDocumentExportToDownloads: () =>
+          new Promise((resolve) => {
+            answer = () =>
+              resolve({
+                ok: true,
+                data: {
+                  exportId: "export-1",
+                  fileName: "q4-review.pptx",
+                  folderName: "Downloads",
+                  versionNumber: 2,
+                  isLatestVersion: true,
+                  warnings: ["One chart was drawn as a picture."],
+                },
+              });
+          }),
+      },
+    });
+    const file = deckFile("file-deck-switch", "ver-2");
+    const v1 = deckVersion(file.fileId, 1);
+    const v2 = deckVersion(file.fileId, 2);
+    slideStore(deckPayload(file, v2, true), [v2, v1], null);
+    const exported = studioStore
+      .getState()
+      .actions.exportDocumentToDownloads(file.fileId, "pptx", 2);
+    // The person opens version 1 while the live deck's export runs.
+    act(() => {
+      studioStore.setState({ previewTarget: { fileId: file.fileId, versionNumber: 1 } });
+    });
+    await act(async () => {
+      answer?.();
+      await exported;
+    });
+    expect(studioStore.getState().previewDisclosure).toBeNull();
   });
 });
 
@@ -737,13 +840,14 @@ const openWithCutPicture = () => {
       payload={payload}
       title="Q4 Review"
       historicalVersionNumber={null}
-      exporting={false}
       menuGroups={[]}
       onPatchDocument={async () => ({ ok: false, error: "internal_error", message: "No." })}
       onRefreshLatest={onRefreshLatest}
       onImportImage={refuseSlidesImages}
-      onExportPdf={async () => undefined}
-      onExportPptx={async () => undefined}
+      presenter={undefined}
+      exportToDownloads={async () => ({ ok: false, message: "Not in this test." })}
+      onShowExport={() => undefined}
+      busy={false}
       onClose={() => undefined}
     />
   );

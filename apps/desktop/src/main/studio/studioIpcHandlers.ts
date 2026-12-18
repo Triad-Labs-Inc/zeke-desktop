@@ -313,6 +313,10 @@ const decodeExportDocumentIpc = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeShowDocumentExport = Schema.decodeUnknownOption(
+  Schema.Struct({ exportId: Schema.String }),
+);
+
 const invalidRequest = (what: string): Effect.Effect<StudioAnswer<never>> =>
   Effect.succeed({
     ok: false as const,
@@ -627,6 +631,19 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeLibraryFileOptionalVersion,
       "import spreadsheet copy request",
       (req) => studio.importSpreadsheetCopy(req),
+    ),
+
+    [StudioIpcChannel.saveStudioDocumentExportToDownloads]: (input) => {
+      const parsed = decodeExportDocumentIpc(input);
+      return Option.isSome(parsed)
+        ? studio.saveDocumentExportToDownloads(parsed.value)
+        : invalidRequest("save document export request");
+    },
+
+    [StudioIpcChannel.showStudioDocumentExport]: onValid(
+      decodeShowDocumentExport,
+      "show document export request",
+      (req) => studio.showDocumentExport(req),
     ),
   };
   return handlers;

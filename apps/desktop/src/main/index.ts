@@ -89,6 +89,7 @@ import {
 import { imageCopyPoint } from "./imageCopy.ts";
 import { startMacOptions } from "./macOptions/electronServices.ts";
 import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowClosing.ts";
+import { startSlidesPresenter } from "./slidesPresenter/electronServices.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
 import { Join } from "./invites/Join.ts";
 import { type JoinIpcHandlers, makeJoinIpcHandlers } from "./invites/joinIpc.ts";
@@ -207,6 +208,14 @@ const appPageUrl = () => {
   return !app.isPackaged && devServerUrl !== undefined
     ? devServerUrl
     : pathToFileURL(rendererFile).href;
+};
+
+/** Presenter view's page, beside the app's: see `slidesPresenter/electronServices.ts`. */
+const presentPageUrl = () => {
+  const devServerUrl = process.env["ELECTRON_RENDERER_URL"];
+  return !app.isPackaged && devServerUrl !== undefined
+    ? new URL("present.html", devServerUrl).href
+    : pathToFileURL(path.join(import.meta.dirname, "../renderer/present.html")).href;
 };
 
 const onMac = process.platform === "darwin";
@@ -663,6 +672,9 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       },
     );
     answerWindowCalls(macOptionsChannels, Promise.resolve(macOptions.handlers));
+
+    // Presenter view's windows and calls; it ends any presentation at a quit.
+    yield* startSlidesPresenter(appPageUrl(), presentPageUrl());
 
     // The message box's formatting row and recent emoji, at the root of the
     // user-data folder like the theme: they belong to the computer.

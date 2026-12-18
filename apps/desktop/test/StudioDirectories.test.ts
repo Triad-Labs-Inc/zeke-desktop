@@ -73,6 +73,7 @@ const makeDirsLayer = (
       openPath: () => Effect.succeed(""),
       pickFiles: Effect.succeed([]),
       pickSavePath: () => Effect.succeed(null),
+      downloadsFolder: Effect.succeed(undefined),
     }),
   );
   return StudioDirectories.layer.pipe(

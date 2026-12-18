@@ -8,6 +8,8 @@ import { ChevronLeftIcon, ChevronRightIcon, Minimize2Icon } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
+import type { SlidesPresenterJump } from "../../../slidesPresenterIpc.ts";
+import { runPresentationKey } from "../../lib/presentationKeys.ts";
 import { Button } from "../ui/button.tsx";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
 
@@ -21,9 +23,6 @@ export interface StudioSlidesPresentationProps {
   readonly onExit: (slideIndex: number) => void;
 }
 
-const isButtonOrLinkTarget = (target: EventTarget | null): boolean =>
-  target instanceof Element && target.closest("button, a") !== null;
-
 const focusableSelector =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -35,8 +34,8 @@ const getFocusableElements = (container: HTMLElement): ReadonlyArray<HTMLElement
 /**
  * Full-window presentation: native fullscreen when the window allows it, a
  * modal overlay otherwise. The rest of the page is inert while it shows, Tab
- * stays inside it, and the arrow keys, Page Up/Down, Space, Home and End move
- * between slides. Escape ends it.
+ * stays inside it, and the keys of `presentationKeyAction` and a click on the
+ * slide move between slides. Escape ends it.
  */
 export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
   slides,
@@ -189,28 +188,17 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
         focusables[next]?.focus();
         return;
       }
-      if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) {
+      if (isEditableTarget(event.target)) {
         return;
       }
-      if (event.key === " " && isButtonOrLinkTarget(event.target)) {
-        return;
-      }
-      if (event.key === "ArrowRight" || event.key === "PageDown" || event.key === " ") {
-        event.preventDefault();
+      const moves = {
+        step,
+        jump: (to: SlidesPresenterJump) => setIndex(to === "first" ? 0 : slideCount - 1),
+        // Never reached: Escape is handled above, so this overlay can stop it first.
+        end: exit,
+      };
+      if (runPresentationKey(event, moves)) {
         event.stopPropagation();
-        step(1);
-      } else if (event.key === "ArrowLeft" || event.key === "PageUp") {
-        event.preventDefault();
-        event.stopPropagation();
-        step(-1);
-      } else if (event.key === "Home") {
-        event.preventDefault();
-        event.stopPropagation();
-        setIndex(0);
-      } else if (event.key === "End") {
-        event.preventDefault();
-        event.stopPropagation();
-        setIndex(slideCount - 1);
       }
     };
     window.addEventListener("keydown", onWindowKeyDown, true);
@@ -276,6 +264,7 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 sm:p-6 [container-type:size]">
         <div
           data-testid="slides-present-stage"
+          onClick={() => step(1)}
           className="aspect-video max-h-full max-w-full"
           style={{ width: "min(100cqw, calc(100cqh * 16 / 9))" }}
         >

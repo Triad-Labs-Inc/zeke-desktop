@@ -17,6 +17,7 @@ import {
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
 import { refuseSlidesImages, savedAnswer } from "./studioSlidesFixtures.ts";
+import { fakeSlidesOutput } from "./fakeSlidesOutput.ts";
 
 installDialogShims();
 
@@ -64,9 +65,8 @@ const editor = (session: StudioSlidesSession, title: string) => (
     subtitle="Studio · Only you"
     charts={[]}
     resolvedAssets={{}}
-    exporting={false}
-    onExportPdf={async () => undefined}
-    onExportPptx={async () => undefined}
+    output={fakeSlidesOutput()}
+    busy={false}
   />
 );
 

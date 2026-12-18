@@ -406,6 +406,10 @@ export const extractSlidesDeckFromEnvelope = (
   return validated.ok ? validated.value : null;
 };
 
+/** Slide `index` within a deck of `count` slides: a whole number from 0 to the last slide. */
+export const clampSlideIndex = (count: number, index: number): number =>
+  Math.max(0, Math.min(count - 1, Math.trunc(index)));
+
 /**
  * Collects all `assetId` references actively used by a validated slides deck
  * (slide backgrounds and image elements).

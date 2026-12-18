@@ -261,25 +261,14 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
         historicalVersionNumber={
           isHistoricalPreview(source) ? previewActiveVersionNumber(source) : null
         }
-        exporting={busyAction}
         menuGroups={slidesMenuGroups}
         onPatchDocument={actions.patchDocument}
         onRefreshLatest={handleRefreshLatest}
         onImportImage={actions.importSlidesImage}
-        onExportPdf={async () => {
-          await actions.saveDocumentExport(
-            source.id,
-            "pdf",
-            previewTarget?.versionNumber ?? undefined,
-          );
-        }}
-        onExportPptx={async () => {
-          await actions.saveDocumentExport(
-            source.id,
-            "pptx",
-            previewTarget?.versionNumber ?? undefined,
-          );
-        }}
+        presenter={actions.slidesPresenter()}
+        busy={busyAction}
+        exportToDownloads={actions.exportDocumentToDownloads}
+        onShowExport={(exportId) => void actions.showDocumentExport(exportId)}
         onOpenExternal={previewActions.onOpenExternal}
         onClose={previewActions.onClose}
       />

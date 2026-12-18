@@ -11,7 +11,10 @@ import {
   makeStudioSlidesSave,
   type StudioSlidesImportImage,
 } from "../../lib/studioSlidesSession.ts";
+import type { SlidesPresenterZekeApi } from "../../../slidesPresenterIpc.ts";
+import type { StudioStoreActions } from "../../lib/studioStoreTypes.ts";
 import { useReloadForMissingPreviews } from "../../lib/useReloadForMissingPreviews.ts";
+import { createWindowSlidesOutput } from "../../lib/windowSlidesOutput.ts";
 import { PdfPreview } from "../file-preview/pdf-preview.tsx";
 import { type SlidesEditorMenuGroup, StudioSlidesEditor } from "./studio-slides-editor.tsx";
 
@@ -20,15 +23,18 @@ export interface StudioSlidesDocumentProps {
   readonly title: string;
   /** An older version: shown read-only. */
   readonly historicalVersionNumber: number | null;
-  readonly exporting: boolean;
   readonly menuGroups: ReadonlyArray<SlidesEditorMenuGroup>;
   readonly onPatchDocument: (
     request: StudioDocumentPatchRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
   readonly onRefreshLatest: () => Promise<void>;
   readonly onImportImage: StudioSlidesImportImage;
-  readonly onExportPdf: () => Promise<void>;
-  readonly onExportPptx: () => Promise<void>;
+  /** The window's presenter view calls, if it has them. */
+  readonly presenter: SlidesPresenterZekeApi | undefined;
+  /** Studio is busy with an action, such as an export. */
+  readonly busy: boolean;
+  readonly exportToDownloads: StudioStoreActions["exportDocumentToDownloads"];
+  readonly onShowExport: (exportId: string) => void;
   readonly onOpenExternal?: (() => Promise<void>) | undefined;
   readonly onClose: () => void;
 }
@@ -42,13 +48,14 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   payload,
   title,
   historicalVersionNumber,
-  exporting,
   menuGroups,
   onPatchDocument,
   onRefreshLatest,
   onImportImage,
-  onExportPdf,
-  onExportPptx,
+  presenter,
+  busy,
+  exportToDownloads,
+  onShowExport,
   onOpenExternal,
   onClose,
 }: StudioSlidesDocumentProps) {
@@ -69,6 +76,25 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
         void onRefreshLatest();
       },
       importImage: onImportImage,
+    }),
+  );
+
+  // Like the session, made once: the host keys this document by file and version.
+  const [output] = useState(() =>
+    createWindowSlidesOutput({
+      presenter,
+      exportDeck: async (format) => {
+        const versionNumber = await session.whenSavedVersion();
+        if (versionNumber === null) {
+          return { ok: false, message: "Save your changes before exporting." };
+        }
+        const answer = await exportToDownloads(payload.fileId, format, versionNumber);
+        if (!answer.ok) {
+          return answer;
+        }
+        const { exportId, fileName, folderName } = answer.saved;
+        return { ok: true, fileName, folderName, show: () => onShowExport(exportId) };
+      },
     }),
   );
 
@@ -137,9 +163,8 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       }
       charts={payload.charts}
       resolvedAssets={payload.resolvedAssets}
-      exporting={exporting}
-      onExportPdf={onExportPdf}
-      onExportPptx={onExportPptx}
+      output={output}
+      busy={busy}
       menuGroups={groups}
       alternateView={
         showPdf && companionPdfBytes !== undefined ? (

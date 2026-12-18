@@ -8,6 +8,7 @@ import { capPermissionMode } from "@zeke/shared/studioState";
 import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
+import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 import type { StudioAnswer, StudioZekeApi } from "../../studioIpc.ts";
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import {
@@ -32,7 +33,6 @@ import {
   makeClientRequestId,
   newChatDraftKey,
   sameStudioScope,
-  type StudioApiProvider,
   type StudioStoreActions,
   type StudioStoreSlice,
 } from "./studioStoreTypes.ts";
@@ -50,11 +50,17 @@ export {
  * Plain React + Zustand — ZERO Effect imports.
  */
 
-const defaultApiProvider: StudioApiProvider = () =>
+/**
+ * The store's window API: Studio's calls, and presenter view's, which a deck
+ * opened from Studio presents through.
+ */
+type StudioWindowApiProvider = () => (StudioZekeApi & SlidesPresenterZekeApi) | undefined;
+
+const defaultApiProvider: StudioWindowApiProvider = () =>
   typeof window !== "undefined" ? window.zeke : undefined;
 
 export const createStudioStore = (
-  getApi: StudioApiProvider = defaultApiProvider,
+  getApi: StudioWindowApiProvider = defaultApiProvider,
 ): StoreApi<StudioStoreSlice> => {
   let sendInFlight = false;
   let lastReportedVisibleChat: string | null | undefined = undefined;
@@ -864,6 +870,8 @@ export const createStudioStore = (
 
       ...fileActions,
       ...previewAndSearch.actions,
+
+      slidesPresenter: () => getApi(),
 
       refreshCapabilities: async (force = false) => {
         const api = getApi();

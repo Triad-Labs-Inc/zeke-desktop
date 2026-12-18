@@ -199,6 +199,8 @@ export interface StudioDocumentExportResult {
   readonly contentBase64?: string;
   readonly byteLength: number;
   readonly warnings?: ReadonlyArray<string>;
+  /** Whether the exported version was the file's newest when it was read for the export. */
+  readonly isLatestVersion?: boolean;
 }
 
 export interface StudioDocumentOpFailure {

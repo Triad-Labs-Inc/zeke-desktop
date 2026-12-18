@@ -7,6 +7,7 @@ import { livePreviewPayloadAfterPatch, refreshesLivePreviewInPlace } from "./stu
 import type {
   StudioApiProvider,
   StudioFilesUiFilter,
+  StudioPreviewDisclosure,
   StudioStoreActions,
   StudioStoreSlice,
 } from "./studioStoreTypes.ts";
@@ -88,6 +89,17 @@ export interface StudioPreviewAndSearchActionsDeps {
   readonly listFileVersions: (fileId: string) => Promise<unknown>;
 }
 
+/** What an export's warnings show over the preview it came from; `null` when it has none. */
+const exportDisclosure = (
+  fileId: string,
+  versionNumber: number | null,
+  fileName: string,
+  warnings: ReadonlyArray<string> | undefined,
+): StudioPreviewDisclosure | null =>
+  warnings !== undefined && warnings.length > 0
+    ? { fileId, versionNumber, title: `Exported ${fileName}`, warnings }
+    : null;
+
 export const createStudioPreviewAndSearchActions = (
   deps: StudioPreviewAndSearchActionsDeps,
 ): {
@@ -104,6 +116,8 @@ export const createStudioPreviewAndSearchActions = (
     | "dismissPreviewDisclosure"
     | "importSlidesImage"
     | "patchDocument"
+    | "exportDocumentToDownloads"
+    | "showDocumentExport"
     | "openSourceChat"
     | "setFileSearchQuery"
     | "setFileSearchFilter"
@@ -659,15 +673,12 @@ export const createStudioPreviewAndSearchActions = (
               return {
                 busyAction: false,
                 actionError: null,
-                previewDisclosure:
-                  warnings !== undefined && warnings.length > 0
-                    ? {
-                        fileId,
-                        versionNumber: targetVersion,
-                        title: `Exported ${answer.data.fileName ?? format.toUpperCase()}`,
-                        warnings,
-                      }
-                    : null,
+                previewDisclosure: exportDisclosure(
+                  fileId,
+                  targetVersion,
+                  answer.data.fileName ?? format.toUpperCase(),
+                  warnings,
+                ),
               };
             }
             return {
@@ -977,6 +988,69 @@ export const createStudioPreviewAndSearchActions = (
       },
 
       searchLibraryFiles,
+
+      exportDocumentToDownloads: async (fileId, format, versionNumber) => {
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null) {
+          return { ok: false, message: "Sign in and select a workspace to use Studio." };
+        }
+        const gen = state.scopeGeneration;
+        const stillInScope = () => get().scopeGeneration === gen;
+        // The preview the export starts from, which its warnings belong to.
+        const startedTarget = state.previewTarget;
+        set({ busyAction: true });
+        try {
+          const answer = await api.saveStudioDocumentExportToDownloads({
+            fileId,
+            format,
+            ...(versionNumber !== undefined ? { versionNumber } : {}),
+            expectedScope: state.scope,
+          });
+          if (!stillInScope()) {
+            return { ok: false, message: "Active workspace changed. Please try again." };
+          }
+          if (!answer.ok) {
+            set({ busyAction: false });
+            return { ok: false, message: answer.message };
+          }
+          // Only while the preview the export started from is still open, keyed
+          // to its version: an agent may save a newer one meanwhile.
+          const openNow = get().previewTarget;
+          const fromOpenPreview =
+            startedTarget?.fileId === fileId &&
+            openNow?.fileId === fileId &&
+            openNow.versionNumber === startedTarget.versionNumber;
+          const disclosure = fromOpenPreview
+            ? exportDisclosure(
+                fileId,
+                startedTarget.versionNumber,
+                answer.data.fileName,
+                answer.data.warnings,
+              )
+            : null;
+          set(
+            disclosure !== null
+              ? { busyAction: false, previewDisclosure: disclosure }
+              : { busyAction: false },
+          );
+          // A PDF export keeps a copy beside the version: an open live deck
+          // reloads in place, so its ⋯ menu offers the PDF copy at once.
+          if (format === "pdf" && fromOpenPreview && startedTarget.versionNumber === null) {
+            void openFilePreviewInternal(fileId, null, null, true);
+          }
+          return { ok: true, saved: answer.data };
+        } catch {
+          if (stillInScope()) {
+            set({ busyAction: false });
+          }
+          return { ok: false, message: "Could not export this file." };
+        }
+      },
+
+      showDocumentExport: async (exportId) => {
+        await getApi()?.showStudioDocumentExport({ exportId });
+      },
     },
   };
 };

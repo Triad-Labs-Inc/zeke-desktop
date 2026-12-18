@@ -34,9 +34,11 @@ import type {
   StudioProviderActionResult,
   StudioRecoverMode,
   StudioRestoreLibraryFileVersionResult,
+  StudioSavedExport,
   StudioSlidesImageImport,
   StudioZekeApi,
 } from "../../studioIpc.ts";
+import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 
 /**
  * State, action, and initial-slice definitions for Studio's scoped Zustand store.
@@ -157,6 +159,10 @@ export interface StudioStoreState {
   readonly actionError: string | null;
 }
 
+export type StudioDownloadsExportAnswer =
+  | { readonly ok: true; readonly saved: StudioSavedExport }
+  | { readonly ok: false; readonly message: string };
+
 export interface StudioStoreActions {
   readonly setScope: (nextScope: StudioScope | null) => void;
   readonly setVisible: (visible: boolean) => void;
@@ -222,6 +228,16 @@ export interface StudioStoreActions {
   readonly patchDocument: (
     request: StudioDocumentPatchRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  /** Exports to the Downloads folder; the answer names the file and how to show it. */
+  readonly exportDocumentToDownloads: (
+    fileId: string,
+    format: StudioDocumentExportFormat,
+    versionNumber?: number,
+  ) => Promise<StudioDownloadsExportAnswer>;
+  /** Shows an export from `exportDocumentToDownloads` in Finder. */
+  readonly showDocumentExport: (exportId: string) => Promise<void>;
+  /** Presenter view's calls, from the window API the store was made with. */
+  readonly slidesPresenter: () => SlidesPresenterZekeApi | undefined;
   readonly setActiveView: (view: StudioActiveView) => void;
   readonly openFilePreview: (fileId: string, versionNumber?: number | null) => Promise<void>;
   /** Reloads the open live preview in place, without a loading state. */
