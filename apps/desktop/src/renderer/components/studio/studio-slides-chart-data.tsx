@@ -378,11 +378,7 @@ interface ChartDataRowProps {
 const sameTexts = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean =>
   a.length === b.length && a.every((text, i) => text === b[i]);
 
-/**
- * Whether each prop of a row is the same; the type requires one check for
- * every prop. The text lists are new arrays each render, so they compare by
- * what they hold.
- */
+/** Whether each prop of a row is the same; the type requires one check for every prop. */
 const sameRowProp: Record<
   keyof ChartDataRowProps,
   (a: ChartDataRowProps, b: ChartDataRowProps) => boolean

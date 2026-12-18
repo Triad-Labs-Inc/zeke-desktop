@@ -59,7 +59,8 @@ const applied = (deck: StudioSlidesDeck, command: StudioSlidesCommand): StudioSl
 /**
  * What reapply does with `command` made on `mine` and replayed onto `onto`:
  * left out before applying for a chart reason, left out for one after the
- * replayed deck refused it, applied, or refused for another reason.
+ * replayed deck refused it, applied, or refused for another reason. It
+ * mirrors the reapply loop in `studioSlidesSession.ts`.
  */
 const judge = (
   command: StudioSlidesCommand,
