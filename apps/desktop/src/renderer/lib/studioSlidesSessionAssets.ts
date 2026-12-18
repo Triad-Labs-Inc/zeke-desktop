@@ -44,6 +44,8 @@ export interface StudioSlidesSessionAssets {
   readonly requiredOps: (shown: ReadonlySet<string>) => number;
   /** The last planned save succeeded. */
   readonly commitSave: () => void;
+  /** The last planned save failed; the document still declares what it did. */
+  readonly cancelSave: () => void;
   /** The session now starts from a version that declares these pictures. */
   readonly adopt: (assets: ReadonlyArray<StudioDocumentAssetRef>) => void;
 }
@@ -154,6 +156,10 @@ export const createStudioSlidesSessionAssets = (
         declaredCount: Math.max(declaredIds.length, sentAssetIds.length),
         shown,
       });
+    },
+
+    cancelSave: () => {
+      sentAssetIds = declaredIds;
     },
 
     commitSave: () => {

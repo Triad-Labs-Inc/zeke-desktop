@@ -348,6 +348,7 @@ export const createStudioSlidesSession = (
       changed();
       return;
     }
+    pictures.cancelSave();
     if (answer.conflict) {
       conflictProblem(answer.latestVersionNumber, answer.message);
       changed();

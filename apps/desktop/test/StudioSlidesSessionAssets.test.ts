@@ -18,4 +18,17 @@ describe("the slides session's pictures", () => {
       ...old.slice(0, 4),
     ]);
   });
+
+  it("counts a failed save's removals as still declared", () => {
+    const old = Array.from({ length: keptUnusedAssets + 4 }, (_, i) => `old-${i}`);
+    const pictures = createStudioSlidesSessionAssets(old.map(ref));
+    pictures.adopt(old.map(ref));
+    expect(pictures.planSave({ shown: new Set(), history: new Set() }).remove).toEqual(
+      old.slice(0, 4),
+    );
+    // While that save is out, a picture it removes would need declaring again.
+    expect(pictures.requiredOps(new Set(["old-0"]))).toBe(1);
+    pictures.cancelSave();
+    expect(pictures.requiredOps(new Set(["old-0"]))).toBe(0);
+  });
 });
