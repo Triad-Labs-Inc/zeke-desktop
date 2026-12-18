@@ -22,6 +22,7 @@ import {
   useDocumentFrame,
 } from "./document-frame.tsx";
 import { KindTile } from "./doc-kind-mark.tsx";
+import { EditorPresence } from "./doc-presence.tsx";
 import { StudioSheetsViewer } from "./studio/studio-sheets-viewer.tsx";
 import { Button } from "./ui/button.tsx";
 
@@ -71,7 +72,13 @@ function OpenSheetPage({
   return (
     <DocumentFrame
       frame={frame}
-      header={<SheetHeader doc={frame.doc} spaceName={frame.space?.name ?? null} />}
+      header={
+        <SheetHeader
+          doc={frame.doc}
+          spaceName={frame.space?.name ?? null}
+          presence={<EditorPresence store={frame.store} userId={entry.accountId} />}
+        />
+      }
       notices={notices}
     >
       {ydoc === null ? (
@@ -91,13 +98,18 @@ function OpenSheetPage({
   );
 }
 
-/** The editor's header (D23): kind tile, name, and the Space with when it was last edited. */
+/**
+ * The editor's header (D23): kind tile, name, and the Space with when it
+ * was last edited; at the right, the faces of who else is here.
+ */
 function SheetHeader({
   doc,
   spaceName,
+  presence,
 }: {
   doc: DocEncoded | undefined;
   spaceName: string | null;
+  presence: ReactNode;
 }) {
   const now = useNow(60_000);
   const then = doc === undefined ? Number.NaN : Date.parse(doc.editedAt);
@@ -106,12 +118,13 @@ function SheetHeader({
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-4">
       <KindTile kind="sheets" size="header" />
-      <div className="flex min-w-0 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col">
         <h1 className="truncate text-[15px]/5 font-semibold text-foreground">
           {docTitleOf(doc?.title ?? "")}
         </h1>
         {line === "" ? null : <p className="truncate text-xs/4 text-muted-foreground">{line}</p>}
       </div>
+      {presence}
     </header>
   );
 }
@@ -203,10 +216,17 @@ function SheetWorkbook({
   onTryAgain: () => void;
 }) {
   const { shown, charts, calcProblem } = useWorkbookValues(workbook);
-  const useSheetsSession = useMemo(() => makeUseSpaceSheetsSession(workbook), [workbook]);
-  const error = useDocSessionValue(frame.store, (snapshot) => snapshot.error);
-  const state = useDocSessionValue(frame.store, (snapshot) => snapshot.state);
+  const store = frame.store;
+  const useSheetsSession = useMemo(
+    () => makeUseSpaceSheetsSession(workbook, () => store.get().state?.canEdit === true),
+    [store, workbook],
+  );
+  const error = useDocSessionValue(store, (snapshot) => snapshot.error);
+  const state = useDocSessionValue(store, (snapshot) => snapshot.state);
   const canEdit = state?.canEdit === true;
+  const role = state?.role ?? null;
+  // A viewer's or commenter's line (D24); any other read-only grid keeps the toolbar's.
+  const readOnlyRole = role === "view" || role === "comment" ? role : undefined;
   const [everReady, setEverReady] = useState(false);
   const view = sheetPageViewOf({ error, state, sheetCount: shown.sheets.length, everReady });
   if (view === "ready" && !everReady) {
@@ -242,6 +262,9 @@ function SheetWorkbook({
         title={title}
         readOnly={!canEdit}
         useSheetsSession={useSheetsSession}
+        presence={store}
+        readOnlyRole={readOnlyRole}
+        spaceName={frame.space?.name ?? null}
       />
     </div>
   );

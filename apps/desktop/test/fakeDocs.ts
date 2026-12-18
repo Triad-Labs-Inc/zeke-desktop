@@ -1,6 +1,7 @@
 import type { DocsViewEncoded } from "@zeke/shared";
 import * as Y from "yjs";
 import type {
+  DocCellsCursor,
   DocCommentEncoded,
   DocCommentsChangedEvent,
   DocDetailsEncoded,
@@ -264,6 +265,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     readonly sessionId: string;
     readonly anchor: string | null;
     readonly head: string | null;
+    readonly cells?: DocCellsCursor;
   }> = [];
   const closedSessions: Array<string> = [];
   const commentListeners = new Set<(event: DocCommentsChangedEvent) => void>();
@@ -542,8 +544,10 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     sendDocUpdate: (sessionId, update) => {
       docUpdates.push({ sessionId, update });
     },
-    sendDocCursor: (sessionId, anchor, head) => {
-      docCursors.push({ sessionId, anchor, head });
+    sendDocCursor: (sessionId, anchor, head, cells) => {
+      docCursors.push(
+        cells === undefined ? { sessionId, anchor, head } : { sessionId, anchor, head, cells },
+      );
     },
     saveUnsentDocCopy: (...args) => {
       record("saveUnsentDocCopy", args);

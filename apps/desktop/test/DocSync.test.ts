@@ -294,6 +294,52 @@ describe("DocSync", () => {
     }),
   );
 
+  it.effect(
+    "drops a workbook's edits the room refuses when the role goes down, starting over from the room's copy",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const book = gracesDoc(setup, "edit");
+        book.kind = "sheets";
+        yield* run(setup, (events) =>
+          Effect.gen(function* () {
+            const docSync = yield* DocSync;
+            yield* openAsAda(setup, book);
+            yield* docSync.docsListed(ada.id, setup.engine, [listedDoc(book)]);
+            const window = makeWindow(events);
+            yield* waitForState(events, "live", (state) => state.status === "live");
+            window.catchUp();
+            // Typed, kept here, and not sent yet when the role goes down.
+            yield* docSync.applyLocalUpdate(window.sessionId, window.type("Mine"));
+            yield* waitForState(events, "unsent", (state) => state.unsentCount === 1);
+            const snapshotsBefore = events.filter((event) => event.kind === "snapshot").length;
+            setup.room.setRole(book.id, ada.id, "view");
+
+            // Never a conflict to rescue: the edit goes, and the copy starts over.
+            yield* waitUntil(
+              "a fresh copy, live again as a viewer",
+              () =>
+                events.filter((event) => event.kind === "snapshot").length > snapshotsBefore &&
+                lastState(events)?.status === "live" &&
+                lastState(events)?.role === "view",
+            );
+            const state = lastState(events);
+            assert.strictEqual(state?.unsentCount, 0);
+            assert.strictEqual(state?.unsentConflict, null);
+            assert.isFalse(state?.canEdit);
+            assert.deepStrictEqual((yield* cachedDoc(setup, book)).unsent, []);
+            window.catchUp();
+            assert.strictEqual(window.text(), "");
+            assert.strictEqual(docText(setup.room.ydocOf(book.id)), "");
+            // The refused edit never went to the room.
+            yield* TestClock.adjust(docSendDelayMillis);
+            yield* settle;
+            assert.strictEqual(docText(setup.room.ydocOf(book.id)), "");
+          }),
+        );
+      }),
+  );
+
   it.effect("forgets the doc when access ends (4001) with nothing unsent", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

@@ -2,6 +2,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   decodeDocSyncFrame,
+  docCursorHasPlace,
+  docMaxCursorCellIndex,
+  docMaxCursorEditingLength,
   type DocSyncFrame,
   docSyncCloseCodes,
   encodeDocSyncFrame,
@@ -223,5 +226,61 @@ describe("doc sync frames", () => {
     const source = readFileSync(new URL("../src/docSyncProtocol.ts", import.meta.url), "utf8");
     const imports = [...source.matchAll(/from "([^"]+)"/g)].map((match) => match[1]);
     expect(imports).toEqual(["./docRules.ts"]);
+  });
+});
+
+describe("a workbook's cells in a cursor", () => {
+  const cells = {
+    sheetId: "s-model",
+    startRow: 2,
+    startCol: 2,
+    endRow: 4,
+    endCol: 3,
+    editing: null,
+  } as const;
+
+  it("round-trip beside a prose cursor, and stay out of one without them", () => {
+    const frames: ReadonlyArray<DocSyncFrame> = [
+      { kind: "Cursor", anchor: null, head: null, cells },
+      { kind: "Cursor", anchor: null, head: null, cells: { ...cells, editing: "1.65" } },
+      {
+        kind: "RemoteCursor",
+        connectionId: "c1",
+        userId: "u1",
+        name: "Jonah",
+        anchor: null,
+        head: null,
+        cells: { ...cells, editing: "=SUM(B2:B4)" },
+      },
+    ];
+    for (const each of frames) {
+      expect(roundTrip(each)).toEqual(each);
+    }
+    const prose = roundTrip({ kind: "Cursor", anchor: "AQID", head: "AQID" });
+    expect(prose).not.toHaveProperty("cells");
+  });
+
+  it("refuse cells that are not exactly a range on a sheet", () => {
+    const bad: ReadonlyArray<unknown> = [
+      { ...cells, startRow: 5 },
+      { ...cells, startCol: 0 },
+      { ...cells, endCol: 1.5 },
+      { ...cells, endRow: docMaxCursorCellIndex + 1 },
+      { ...cells, sheetId: "" },
+      { ...cells, editing: "x".repeat(docMaxCursorEditingLength + 1) },
+      { ...cells, editing: 3 },
+      { ...cells, editing: undefined },
+      "B2",
+      null,
+    ];
+    for (const value of bad) {
+      expect(decodeDocSyncFrame(json(0x08, { anchor: null, head: null, cells: value }))).toBeNull();
+    }
+  });
+
+  it("say whether a cursor shows anywhere", () => {
+    expect(docCursorHasPlace({ anchor: null, head: null })).toBe(false);
+    expect(docCursorHasPlace({ anchor: "AQID", head: "AQID" })).toBe(true);
+    expect(docCursorHasPlace({ anchor: null, head: null, cells })).toBe(true);
   });
 });

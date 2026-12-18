@@ -6,7 +6,13 @@ import {
 import { sameDocPresencePeople } from "@zeke/shared/docPresence";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import * as Y from "yjs";
-import type { DocPresencePerson, DocSessionEvent, DocSessionState } from "../../docsIpc.ts";
+import type {
+  DocCellsCursor,
+  DocPresencePerson,
+  DocSessionEvent,
+  DocSessionState,
+} from "../../docsIpc.ts";
+import { type CellsCursorStore, createCellsCursorStore } from "./sheetsPresence.ts";
 
 /**
  * One open doc in the window: its own `Y.Doc`, kept in step with the
@@ -57,6 +63,10 @@ export interface DocSessionStore {
   readonly cursors: RemoteCursorStore;
   /** Sends this person's caret or selection to main (`null`: none); never waits. */
   readonly sendCursor: (cursor: LocalCursor | null) => void;
+  /** The others' cells in a workbook, for the grid alone. */
+  readonly cells: CellsCursorStore;
+  /** Sends this person's cells in a workbook to main (`null`: none); never waits. */
+  readonly sendCells: (cells: DocCellsCursor | null) => void;
 }
 
 const noPeople: ReadonlyArray<DocPresencePerson> = [];
@@ -92,10 +102,12 @@ function createStore() {
   let snapshot = emptySnapshot;
   const listeners = new Set<() => void>();
   const cursors = createRemoteCursorStore();
+  const cells = createCellsCursorStore();
   let cursorTarget: string | null = null;
   const store: DocSessionStore & {
     set: (next: DocSessionSnapshot) => void;
     cursors: typeof cursors;
+    cells: typeof cells;
     /** The open session cursors go to, or `null` while none is. */
     setCursorTarget: (sessionId: string | null) => void;
   } = {
@@ -103,6 +115,12 @@ function createStore() {
     sendCursor: (cursor) => {
       if (cursorTarget !== null) {
         window.zeke.sendDocCursor(cursorTarget, cursor?.anchor ?? null, cursor?.head ?? null);
+      }
+    },
+    cells,
+    sendCells: (place) => {
+      if (cursorTarget !== null) {
+        window.zeke.sendDocCursor(cursorTarget, null, null, place ?? undefined);
       }
     },
     setCursorTarget: (sessionId) => {
@@ -167,6 +185,7 @@ export function useDocSession(
       if (state.status !== "live") {
         setPeople(noPeople);
         store.cursors.clear();
+        store.cells.clear();
       }
     };
     const replaceDoc = (update: Uint8Array) => {
@@ -196,10 +215,12 @@ export function useDocSession(
           setPeople(event.people);
           // A cursor the room forgot (it hibernated) is cleared here, not by a frame.
           store.cursors.prune(event.cursorConnections);
+          store.cells.prune(event.cursorConnections);
         }
       } else if (event.kind === "cursor") {
         if (event.sessionId === sessionId && store.get().state?.status === "live") {
           store.cursors.set(event.cursor);
+          store.cells.set(event.cursor);
         }
       } else if (event.state.sessionId === sessionId) {
         setState(event.state);
@@ -209,6 +230,7 @@ export function useDocSession(
     ydoc.on("update", sendLocal);
     store.set({ ydoc, state: null, error: null, people: noPeople });
     store.cursors.clear();
+    store.cells.clear();
     const stop = window.zeke.onDocSessionEvent((event) => {
       if (!active) {
         return;
@@ -258,6 +280,7 @@ export function useDocSession(
       ydoc.off("update", sendLocal);
       ydoc.destroy();
       store.cursors.clear();
+      store.cells.clear();
     };
   }, [store, accountId, workspaceId, docId]);
 

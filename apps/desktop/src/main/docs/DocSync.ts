@@ -10,6 +10,7 @@ import {
   mergedDocState,
 } from "@zeke/doc-sync";
 import type { Doc } from "@zeke/shared";
+import type { DocCellsCursor } from "@zeke/shared/docSyncProtocol";
 import { reconnectDelayMillis, stableAfterMillis } from "@zeke/shared/reconnectTimings";
 import { Clock, Context, Effect, Fiber, Layer, Queue, Random, Semaphore } from "effect";
 import { randomUUID } from "node:crypto";
@@ -102,6 +103,8 @@ interface OpenDoc {
   openedAt: number | undefined;
   /** Connections in a row that ended as `session-ended` without staying up, for the pause. */
   sessionEndedInARow: number;
+  /** Whether a workbook's refused edits are being dropped (`dropsRefusedEdits`), so it starts once. */
+  droppingRefused: boolean;
   /** No new connection starts before this time (`Clock` millis): the pause after `session-ended`. */
   reconnectAt: number;
 }
@@ -180,7 +183,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
       );
 
     /** Does what `step` says: frames out, the room's update to the window, the cache. */
-    const act = (open: OpenDoc, step: DocStep) =>
+    const act = (open: OpenDoc, step: DocStep): Effect.Effect<void> =>
       Effect.gen(function* () {
         const socket = open.socket;
         if (socket !== undefined) {
@@ -225,6 +228,22 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         }
         if (step.stateChanged) {
           yield* emitState(open);
+          if (open.session.dropsRefusedEdits() && !open.droppingRefused) {
+            // A workbook never keeps edits the room refuses on screen: they go,
+            // and the copy starts again from the room's. Forked, since this
+            // step holds the doc's lock that starting over takes.
+            open.droppingRefused = true;
+            yield* Effect.forkIn(
+              discardUnsentDocUpdates(accountId, workspaceId, docId).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    open.droppingRefused = false;
+                  }),
+                ),
+              ),
+              scope,
+            );
+          }
         }
       });
 
@@ -577,6 +596,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
             drain: undefined,
             openedAt: undefined,
             sessionEndedInARow: 0,
+            droppingRefused: false,
             reconnectAt: 0,
           };
           current = open;
@@ -853,12 +873,12 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
             Queue.offerUnsafe(open.local, update);
           }
         }),
-      sendCursor: (sessionId, anchor, head) =>
+      sendCursor: (sessionId, anchor, head, cells) =>
         Effect.suspend(() => {
           const open = openOf(sessionId);
           return open === undefined
             ? Effect.void
-            : run(open, (session) => session.cursor(anchor, head));
+            : run(open, (session) => session.cursor(anchor, head, cells));
         }),
       saveUnsentDocCopy,
       discardUnsentDocUpdates,
@@ -895,8 +915,16 @@ export class DocSync extends Context.Service<
     closeAndForget(accountId: string, workspaceId: string, docId: string): Effect.Effect<void>;
     /** One edit of the window, queued in order; never waits (see the top of this file). */
     applyLocalUpdate(sessionId: string, update: Uint8Array): Effect.Effect<void>;
-    /** The window's cursor in the doc of `sessionId` (`null`s: none), for the others; never stored. */
-    sendCursor(sessionId: string, anchor: string | null, head: string | null): Effect.Effect<void>;
+    /**
+     * The window's cursor in the doc of `sessionId` (`null`s and no `cells`:
+     * none), for the others; never stored.
+     */
+    sendCursor(
+      sessionId: string,
+      anchor: string | null,
+      head: string | null,
+      cells?: DocCellsCursor,
+    ): Effect.Effect<void>;
     /**
      * Saves the doc's unsent edits, merged with this computer's copy, as a
      * new Private doc titled "`title` (copy)", then forgets the edits it

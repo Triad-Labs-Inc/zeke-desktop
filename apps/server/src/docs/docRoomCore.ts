@@ -92,8 +92,11 @@ export interface DocSocket {
 /** Most frames a connection may send in a frame window (`docRoomFrameWindow.ts`): far above fast typing. */
 export const maxFramesPerWindow = 120;
 
-/** The largest frame read as a cursor: two positions and their JSON. */
-const maxCursorFrameBytes = 4096;
+/**
+ * The largest frame read as a cursor: two positions, a workbook's cells
+ * with a typed value (`docMaxCursorEditingLength`, escaped), and their JSON.
+ */
+const maxCursorFrameBytes = 8192;
 
 /** A connection whose heartbeat and frames stopped this long ago is closed. */
 export const silentAfterMs = docHeartbeatSeconds * 3 * 1000;

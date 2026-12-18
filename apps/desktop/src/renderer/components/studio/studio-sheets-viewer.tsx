@@ -18,6 +18,9 @@ import {
   useState,
 } from "react";
 import { copyToClipboard } from "../../lib/clipboard.ts";
+import { type StudioSheetsPresence, useSheetsPresence } from "../../lib/useSheetsPresence.ts";
+import { type SheetReadOnlyRole, StudioSheetsRoleBar } from "./studio-sheets-role-bar.tsx";
+import { StudioSheetsSelectionSum } from "./studio-sheets-status.tsx";
 import {
   buildCellPatchesUndoEntry,
   clampColumnWidthPx,
@@ -68,6 +71,12 @@ interface SheetsViewerOwnProps {
   readonly readOnly?: boolean;
   readonly exporting?: boolean;
   readonly onExportSheet?: (format: "xlsx" | "csv", sheetId: string) => Promise<void>;
+  /** Other people in a Space's workbook, and where this person is (board D23). */
+  readonly presence?: StudioSheetsPresence | undefined;
+  /** A viewer's or commenter's role: one line in place of the toolbar (board D24). */
+  readonly readOnlyRole?: SheetReadOnlyRole | undefined;
+  /** The Space the workbook is in, for that line. */
+  readonly spaceName?: string | null | undefined;
 }
 
 /** Studio's saving, or what the grid edits through (`sheetsSession.ts`). */
@@ -86,6 +95,9 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   onPatchDocument,
   onReloadLatest,
   useSheetsSession = useStudioSheetsMutations,
+  presence,
+  readOnlyRole,
+  spaceName = null,
 }: StudioSheetsViewerProps) {
   const [activeSheetId, setActiveSheetId] = useState<string>(
     () => workbook.sheets[0]?.sheetId ?? "",
@@ -275,6 +287,13 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
     [activeSheet, selection, visibleRowSet],
   );
 
+  const others = useSheetsPresence(presence, {
+    sheetId: activeSheet?.sheetId,
+    selection: normSelection,
+    editing: readOnly ? null : editing,
+    sends: readOnlyRole !== "view",
+  });
+
   const scrollCellIntoView = useCallback(
     (targetRow: number, targetCol: number) => {
       const el = scrollerRef.current;
@@ -407,6 +426,12 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
       cancelOnBlurRef.current = false;
     });
   }, [setEditingSync]);
+
+  // The person may no longer edit (their role dropped while they typed): the
+  // edit goes unsaved at once, and the grid shows the lowered role's state.
+  useEffect(() => {
+    if (readOnly && editingRef.current !== null) cancelActiveEdit();
+  }, [cancelActiveEdit, readOnly]);
 
   const beginEdit = useCallback(
     (row: number, col: number, source: "cell" | "formula-bar", initialDraft?: string) => {
@@ -725,9 +750,6 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   }
 
   const formulaBarValue = editing !== null ? editing.draft : (activeCell?.input ?? "");
-  const isMultiCellSelection =
-    normSelection.startRow !== normSelection.endRow ||
-    normSelection.startCol !== normSelection.endCol;
 
   const exportWithFlush = (format: "xlsx" | "csv"): void => {
     if (onExportSheet === undefined) return;
@@ -765,42 +787,52 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         />
       ) : null}
 
-      <StudioSheetsToolbar
-        readOnly={readOnly}
-        saving={mutations.saving}
-        activeCell={activeCell}
-        frozenRows={frozenRows}
-        frozenCols={frozenCols}
-        activeRow={activeCoord.row}
-        activeCol={activeCoord.col}
-        canUndo={mutations.canUndo}
-        canRedo={mutations.canRedo}
-        filterOpen={filterOpen}
-        filterActive={activeFilter !== null}
-        chartsOpen={chartsOpen}
-        chartCount={workbook.charts.length}
-        formulaErrorCount={workbook.evaluationSummary?.formulaErrorCount ?? 0}
-        exporting={exporting}
-        onUndo={mutations.handleUndo}
-        onRedo={mutations.handleRedo}
-        onApplyNumberFormat={mutations.handleApplyNumberFormat}
-        onToggleBold={mutations.handleToggleBold}
-        onToggleItalic={mutations.handleToggleItalic}
-        onSetAlign={mutations.handleSetAlign}
-        onSetFreeze={mutations.handleSetFreeze}
-        onToggleFilter={() => setFilterOpen((prev) => !prev)}
-        onToggleCharts={() => setChartsOpen((prev) => !prev)}
-        onExportXlsx={onExportSheet ? () => exportWithFlush("xlsx") : undefined}
-        onExportCsv={onExportSheet ? () => exportWithFlush("csv") : undefined}
-      />
+      {readOnly && readOnlyRole !== undefined ? (
+        <StudioSheetsRoleBar
+          role={readOnlyRole}
+          spaceName={spaceName}
+          filterOpen={filterOpen}
+          filterActive={activeFilter !== null}
+          onToggleFilter={() => setFilterOpen((prev) => !prev)}
+        />
+      ) : (
+        <StudioSheetsToolbar
+          readOnly={readOnly}
+          saving={mutations.saving}
+          activeCell={activeCell}
+          frozenRows={frozenRows}
+          frozenCols={frozenCols}
+          activeRow={activeCoord.row}
+          activeCol={activeCoord.col}
+          canUndo={mutations.canUndo}
+          canRedo={mutations.canRedo}
+          filterOpen={filterOpen}
+          filterActive={activeFilter !== null}
+          chartsOpen={chartsOpen}
+          chartCount={workbook.charts.length}
+          formulaErrorCount={workbook.evaluationSummary?.formulaErrorCount ?? 0}
+          exporting={exporting}
+          onUndo={mutations.handleUndo}
+          onRedo={mutations.handleRedo}
+          onApplyNumberFormat={mutations.handleApplyNumberFormat}
+          onToggleBold={mutations.handleToggleBold}
+          onToggleItalic={mutations.handleToggleItalic}
+          onSetAlign={mutations.handleSetAlign}
+          onSetTextColor={mutations.handleSetTextColor}
+          onSetFillColor={mutations.handleSetFillColor}
+          onSetFreeze={mutations.handleSetFreeze}
+          onToggleFilter={() => setFilterOpen((prev) => !prev)}
+          onToggleCharts={() => setChartsOpen((prev) => !prev)}
+          onExportXlsx={onExportSheet ? () => exportWithFlush("xlsx") : undefined}
+          onExportCsv={onExportSheet ? () => exportWithFlush("csv") : undefined}
+        />
+      )}
 
       <StudioSheetsFormulaBar
         inputRef={formulaInputRef}
         selectionLabel={selectionLabel}
         value={formulaBarValue}
         readOnly={readOnly}
-        isMultiCellSelection={isMultiCellSelection}
-        selectionStats={selectionStats}
         onFocus={() => {
           if (!readOnly && editingRef.current === null) {
             beginEdit(activeCoord.row, activeCoord.col, "formula-bar");
@@ -959,6 +991,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
           isComposingRef.current = false;
           setEditingSync((prev) => (prev !== null ? { ...prev, draft: nextDraft } : null));
         }}
+        collaborators={others.onSheet}
         onCellEditorKeyDown={handleCellEditorKeyDown}
         onCellEditorBlur={() => {
           const current = editingRef.current;
@@ -979,6 +1012,8 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         onAddSheet={mutations.handleAddSheet}
         onRenameSheet={mutations.handleRenameSheet}
         onDeleteSheet={mutations.handleDeleteSheet}
+        presence={others.bySheet}
+        status={<StudioSheetsSelectionSum stats={selectionStats} />}
       />
     </div>
   );

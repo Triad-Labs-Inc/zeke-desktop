@@ -882,7 +882,8 @@ export const generateNextSheetName = (sheets: ReadonlyArray<StudioSheetDefinitio
 
 export const mergeCellStyle = (
   existing: StudioSheetCellStyle | undefined,
-  patch: Partial<StudioSheetCellStyle>,
+  // A key set to `undefined` clears that style.
+  patch: { readonly [K in keyof StudioSheetCellStyle]?: StudioSheetCellStyle[K] | undefined },
 ): StudioSheetCellStyle | null => {
   const merged: {
     bold?: boolean;

@@ -189,6 +189,14 @@ export function useSheetCommands(
         styleSelection(`Align ${align}`, (cell) => ({
           style: mergeCellStyle(cell?.style, { align }),
         })),
+      handleSetTextColor: (textColor: string | undefined) =>
+        styleSelection(textColor === undefined ? "Clear text colour" : "Text colour", (cell) => ({
+          style: mergeCellStyle(cell?.style, { textColor }),
+        })),
+      handleSetFillColor: (bgColor: string | undefined) =>
+        styleSelection(bgColor === undefined ? "Clear fill colour" : "Fill colour", (cell) => ({
+          style: mergeCellStyle(cell?.style, { bgColor }),
+        })),
       handleSetFreeze: (rows: number, cols: number) =>
         void onActiveSheet((sheet) => buildFreezeUndoEntry(sheet, rows, cols)),
       handleCommitColumnWidth: (col: number, width: number) =>

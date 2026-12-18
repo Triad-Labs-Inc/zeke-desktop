@@ -24,7 +24,18 @@ import {
   type SheetGridDimensions,
   type VisibleDataRowsModel,
 } from "../../lib/studioSheetsGridModel.ts";
+import {
+  cellPresenceOf,
+  columnPresenceOf,
+  type SheetCollaborator,
+} from "../../lib/sheetsPresence.ts";
 import { cn } from "../../lib/utils.ts";
+import {
+  columnPresenceClassName,
+  columnPresenceStyle,
+  SheetCellPresence,
+  SheetCellTyping,
+} from "./studio-sheets-presence.tsx";
 
 const overscanRows = 10;
 
@@ -184,7 +195,11 @@ export interface StudioSheetsGridTableProps {
   readonly onCellEditorCompositionEnd: (nextDraft: string) => void;
   readonly onCellEditorKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   readonly onCellEditorBlur: () => void;
+  /** Other people on this sheet (board D23): their frames, name tags and typed values. */
+  readonly collaborators?: ReadonlyArray<SheetCollaborator> | undefined;
 }
+
+const noCollaborators: ReadonlyArray<SheetCollaborator> = [];
 
 export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
   scrollerRef,
@@ -219,6 +234,7 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
   onCellEditorCompositionEnd,
   onCellEditorKeyDown,
   onCellEditorBlur,
+  collaborators = noCollaborators,
 }: StudioSheetsGridTableProps) {
   const visibleDataAreaHeight = Math.max(
     sheetRowHeightPx,
@@ -276,6 +292,9 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
     const numeric = isNumericCell(cell);
     const hasError = cell?.error !== undefined && cell.error !== null && cell.error.length > 0;
     const align = cell?.style?.align ?? (numeric ? "right" : "left");
+    const marks = cellPresenceOf(collaborators, sheetRow, col);
+    const typing = marks.find((mark) => mark.typing !== null)?.typing ?? null;
+    const tagged = marks.some((mark) => mark.tag);
 
     return (
       <td
@@ -306,6 +325,9 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
           cell?.style?.italic && "italic",
           align === "right" ? "text-right" : align === "center" ? "text-center" : "text-left",
           numeric && "tabular-nums",
+          // A name tag reaches past the cell, over the next one.
+          tagged && "overflow-visible",
+          tagged && !isFrozenRow && !isFrozenCol && "z-[5]",
         )}
         style={{
           width: `${width}px`,
@@ -338,9 +360,12 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
             onBlur={onCellEditorBlur}
             className="h-full w-full bg-background font-mono text-[12px] text-foreground outline-none"
           />
+        ) : typing !== null ? (
+          <SheetCellTyping value={typing} />
         ) : (
           <span className="block truncate">{display}</span>
         )}
+        {marks.length > 0 ? <SheetCellPresence marks={marks} /> : null}
       </td>
     );
   };
@@ -404,6 +429,7 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
     const letters = colIndexToLetters(col);
     const width = colWidthOverrides[col] ?? getColumnWidthPx(activeSheet, col);
     const colSelected = col >= normSelection.startCol && col <= normSelection.endCol;
+    const someoneHere = colSelected ? undefined : columnPresenceOf(collaborators, col);
 
     return (
       <th
@@ -416,6 +442,7 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
           "sticky top-0 cursor-pointer border-r border-b border-border bg-muted/80 px-2 text-center font-mono text-[11px] font-medium text-muted-foreground select-none hover:bg-muted",
           isFrozenCol ? "z-30" : "z-20",
           colSelected && "bg-primary/15 text-foreground",
+          someoneHere !== undefined && columnPresenceClassName,
         )}
         style={{
           width: `${width}px`,
@@ -424,6 +451,7 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
           ...(isFrozenCol && colWindow.frozenOffsets[col] !== undefined
             ? { left: `${colWindow.frozenOffsets[col]}px` }
             : {}),
+          ...(someoneHere === undefined ? {} : columnPresenceStyle(someoneHere.color)),
         }}
       >
         <span>{letters}</span>

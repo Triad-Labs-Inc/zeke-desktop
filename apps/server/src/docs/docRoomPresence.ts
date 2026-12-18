@@ -1,7 +1,9 @@
 import {
+  type DocCellsCursor,
   type DocPresencePerson,
   type DocRemoteCursor,
   type DocSyncFrame,
+  docCursorHasPlace,
   docMaxCursorConnections,
   docMaxPresencePeople,
   encodeDocSyncFrame,
@@ -25,6 +27,11 @@ import type { DocRoomAttachment } from "./docRoomProtocol.ts";
  *   the others only, and ignores a viewer's and one from a connection
  *   `Presence` does not list. Cursor frames have their own
  *   rate window, because typing moves the cursor as often as it edits.
+ * - A workbook cursor (`cells`) may carry what its person is typing; only
+ *   an editor's does, so a value nobody may save never reaches the others.
+ *   A connection that loses `edit` loses its cursor at once: the others
+ *   never keep a selection, or a typed value, that can no longer be saved.
+ *   A commenter's client sends its selection again after the new `Hello`.
  */
 
 /**
@@ -65,19 +72,30 @@ const byConnect = (attachments: ReadonlyArray<DocRoomAttachment>) =>
 /** Whether the connection with `attachment` may show its cursor: a viewer's has none. */
 export const showsCursor = (attachment: DocRoomAttachment) => attachment.role !== "view";
 
-/** The cursor a connection sent, stamped with who it is from its attachment alone. */
+/**
+ * The cursor a connection sent, stamped with who it is from its attachment
+ * alone; what it is typing is kept for an editor only.
+ */
 export const cursorOf = (
   attachment: DocRoomAttachment,
   anchor: string | null,
   head: string | null,
+  cells?: DocCellsCursor,
 ): DocRemoteCursor => {
   const cleared = anchor === null || head === null;
-  return {
+  const place = {
     connectionId: attachment.connectionId,
     userId: attachment.userId,
     name: attachment.userName,
     anchor: cleared ? null : anchor,
     head: cleared ? null : head,
+  };
+  if (cells === undefined) {
+    return place;
+  }
+  return {
+    ...place,
+    cells: attachment.role === "edit" ? cells : { ...cells, editing: null },
   };
 };
 
@@ -122,7 +140,13 @@ export const makeDocRoomPresence = (input: {
     const cursor = cursors.get(connectionId);
     if (cursor !== undefined) {
       cursors.delete(connectionId);
-      relay({ ...cursor, anchor: null, head: null });
+      relay({
+        connectionId: cursor.connectionId,
+        userId: cursor.userId,
+        name: cursor.name,
+        anchor: null,
+        head: null,
+      });
     }
   };
 
@@ -188,7 +212,11 @@ export const makeDocRoomPresence = (input: {
      */
     receiveCursor: (
       open: OpenSocket,
-      frame: { readonly anchor: string | null; readonly head: string | null },
+      frame: {
+        readonly anchor: string | null;
+        readonly head: string | null;
+        readonly cells?: DocCellsCursor;
+      },
       now: number,
     ): boolean => {
       const connectionId = open.attachment.connectionId;
@@ -202,8 +230,8 @@ export const makeDocRoomPresence = (input: {
         cursors.delete(connectionId);
         return true;
       }
-      const cursor = cursorOf(open.attachment, frame.anchor, frame.head);
-      if (cursor.anchor === null) {
+      const cursor = cursorOf(open.attachment, frame.anchor, frame.head, frame.cells);
+      if (!docCursorHasPlace(cursor)) {
         // Relayed even with nothing kept: after a wake, peers may still show
         // the cursor this room forgot.
         cursors.delete(connectionId);
@@ -215,9 +243,13 @@ export const makeDocRoomPresence = (input: {
       return true;
     },
 
-    /** `open`'s role changed: a viewer's cursor goes at once; `settle` tells everyone after. */
+    /**
+     * `open`'s role changed: a cursor of a connection that may no longer
+     * edit goes at once (a commenter's comes back without a typed value);
+     * `settle` tells everyone after.
+     */
     roleChanged: (open: OpenSocket) => {
-      if (!showsCursor(open.attachment)) {
+      if (open.attachment.role !== "edit") {
         drop(open.attachment.connectionId);
       }
     },

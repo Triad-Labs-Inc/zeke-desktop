@@ -508,6 +508,45 @@ describe("presence in an open doc", () => {
     assert.deepStrictEqual(doc.cursor("AQID", "AQID").frames, []);
   });
 
+  it("sends a workbook window's cells, and what it types only while it may edit", () => {
+    const doc = workbook(1);
+    const typing = {
+      sheetId: "s-model",
+      startRow: 9,
+      startCol: 3,
+      endRow: 9,
+      endCol: 3,
+      editing: "1.65",
+    };
+    assert.deepStrictEqual(doc.cursor(null, null, typing).frames, []);
+    assert.deepStrictEqual(decoded(doc.receive(hello("edit")).frames), [
+      { kind: "Cursor", anchor: null, head: null, cells: typing },
+    ]);
+    // Down to comment: the selection goes again without the typed value.
+    assert.deepStrictEqual(decoded(doc.receive(hello("comment")).frames), [
+      { kind: "Cursor", anchor: null, head: null, cells: { ...typing, editing: null } },
+    ]);
+    // Down to view: nothing at all.
+    assert.deepStrictEqual(doc.receive(hello("view")).frames, []);
+    assert.deepStrictEqual(doc.cursor(null, null, typing).frames, []);
+  });
+
+  it("drops a workbook's refused edits, and keeps a prose doc's for a rescue", () => {
+    for (const [doc, drops] of [
+      [workbook(1), true],
+      [session(), false],
+    ] as const) {
+      doc.receive(hello("edit"));
+      const update = typed(new Y.Doc(), "Mine");
+      assert.strictEqual(doc.applyLocal(update), "applied");
+      doc.addPending(update, 1);
+      assert.isFalse(doc.dropsRefusedEdits());
+      doc.receive(hello("view"));
+      assert.strictEqual(doc.state().unsentConflict, "read-only");
+      assert.strictEqual(doc.dropsRefusedEdits(), drops);
+    }
+  });
+
   it("reads a Cursor frame from the room as unreadable", () => {
     const doc = session();
     doc.receive(hello("edit"));

@@ -635,8 +635,11 @@ const api: ZekeApi = {
   // `send`, never a synchronous send: typing never waits on the main process.
   sendDocUpdate: (sessionId, update) =>
     ipcRenderer.send(IpcChannel.sendDocUpdate, { sessionId, update }),
-  sendDocCursor: (sessionId, anchor, head) =>
-    ipcRenderer.send(IpcChannel.sendDocCursor, { sessionId, anchor, head }),
+  sendDocCursor: (sessionId, anchor, head, cells) =>
+    ipcRenderer.send(
+      IpcChannel.sendDocCursor,
+      cells === undefined ? { sessionId, anchor, head } : { sessionId, anchor, head, cells },
+    ),
   saveUnsentDocCopy: (accountId, workspaceId, docId, title) =>
     ipcRenderer.invoke(IpcChannel.saveUnsentDocCopy, { accountId, workspaceId, docId, title }),
   discardUnsentDocUpdates: (accountId, workspaceId, docId) =>

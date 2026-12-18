@@ -1,6 +1,7 @@
 import type { DocAccessRole, DocKind } from "@zeke/shared/docRules";
 import {
   decodeDocSyncFrame,
+  type DocCellsCursor,
   type DocPresencePerson,
   type DocRemoteCursor,
   type DocSyncFrame,
@@ -247,7 +248,11 @@ export const makeDocSession = (init: DocSessionInit) => {
   /** Who the room last said is here; nobody while not live. */
   let presence: DocPresenceNow = nobody;
   /** The window's own cursor, sent again on each new connection; `null` when it has none. */
-  let localCursor: { readonly anchor: string; readonly head: string } | null = null;
+  let localCursor: {
+    readonly anchor: string | null;
+    readonly head: string | null;
+    readonly cells?: DocCellsCursor;
+  } | null = null;
   let docKind: DocKind = init.kind ?? "doc";
 
   const role = (): DocAccessRole | null => roomRole ?? init.listed?.role ?? null;
@@ -259,11 +264,27 @@ export const makeDocSession = (init: DocSessionInit) => {
   /** A viewer has no caret to show; the room ignores one anyway. */
   const showsCursor = () => live && !ended() && role() !== null && role() !== "view";
 
-  /** The window's cursor as a frame (`null`s when it has none), when the room should hear it now. */
-  const cursorFrames = (): ReadonlyArray<Uint8Array> =>
-    showsCursor()
-      ? [encodeDocSyncFrame({ kind: "Cursor", ...(localCursor ?? { anchor: null, head: null }) })]
-      : [];
+  /**
+   * The window's cursor as a frame (`null`s when it has none), when the room
+   * should hear it now. What it types into a cell goes only while it may
+   * edit: a value it cannot save never shows on the others' screens.
+   */
+  const cursorFrames = (): ReadonlyArray<Uint8Array> => {
+    if (!showsCursor()) {
+      return [];
+    }
+    const cells = localCursor?.cells;
+    return [
+      encodeDocSyncFrame({
+        kind: "Cursor",
+        anchor: localCursor?.anchor ?? null,
+        head: localCursor?.head ?? null,
+        ...(cells === undefined
+          ? {}
+          : { cells: canEdit() || cells.editing === null ? cells : { ...cells, editing: null } }),
+      }),
+    ];
+  };
 
   /** Forgets who is here: answers nobody for the window when it had heard of someone. */
   const leavePresence = (): DocPresenceNow | undefined => {
@@ -507,6 +528,14 @@ export const makeDocSession = (init: DocSessionInit) => {
     /** Whether the person may edit the doc now: `edit`, a format this app knows, access not ended. */
     canEdit,
 
+    /**
+     * Whether the room refuses unsent edits of a workbook (its person may
+     * no longer edit): they are dropped and the copy starts again from the
+     * room's, since a grid has no place to show edits nobody will see. A
+     * prose doc keeps them, for a rescue.
+     */
+    dropsRefusedEdits: (): boolean => docKind === "sheets" && unsentConflict !== null,
+
     /** The doc's kind: each unsent edit is kept under it, and a rescue copy is of it. */
     kind: (): DocKind => docKind,
 
@@ -581,11 +610,20 @@ export const makeDocSession = (init: DocSessionInit) => {
     },
 
     /**
-     * The window's cursor moved (or left the doc: `null`): sent at once when
-     * live, never stored, and sent again on the next connection.
+     * The window's cursor moved (or left the doc: `null`s and no `cells`):
+     * sent at once when live, never stored, and sent again on the next
+     * connection. A workbook's window sends its `cells` instead of positions.
      */
-    cursor: (anchor: string | null, head: string | null): DocStep => {
-      localCursor = anchor === null || head === null ? null : { anchor, head };
+    cursor: (anchor: string | null, head: string | null, cells?: DocCellsCursor): DocStep => {
+      const text = anchor !== null && head !== null;
+      localCursor =
+        !text && cells === undefined
+          ? null
+          : {
+              anchor: text ? anchor : null,
+              head: text ? head : null,
+              ...(cells === undefined ? {} : { cells }),
+            };
       const toSend = cursorFrames();
       return toSend.length === 0 ? nothing : step({ frames: toSend });
     },

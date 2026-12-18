@@ -34,6 +34,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
+import {
+  StudioSheetsColorControls,
+  StudioSheetsQuickFormats,
+} from "./studio-sheets-format-controls.tsx";
 
 export interface StudioSheetsToolbarProps {
   readonly readOnly: boolean;
@@ -57,6 +61,8 @@ export interface StudioSheetsToolbarProps {
   readonly onToggleBold: () => void;
   readonly onToggleItalic: () => void;
   readonly onSetAlign: (align: StudioSheetCellAlign) => void;
+  readonly onSetTextColor?: ((textColor: string | undefined) => void) | undefined;
+  readonly onSetFillColor?: ((bgColor: string | undefined) => void) | undefined;
   readonly onSetFreeze: (frozenRows: number, frozenCols: number) => void;
   readonly onToggleFilter: () => void;
   readonly onToggleCharts: () => void;
@@ -94,6 +100,8 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
   onToggleBold,
   onToggleItalic,
   onSetAlign,
+  onSetTextColor,
+  onSetFillColor,
   onSetFreeze,
   onToggleFilter,
   onToggleCharts,
@@ -186,6 +194,11 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
             </DropdownMenuContent>
           </DropdownMenu>
 
+          <StudioSheetsQuickFormats
+            activeCell={activeCell}
+            onApplyNumberFormat={onApplyNumberFormat}
+          />
+
           <div className="inline-flex items-center gap-0.5">
             <Button
               type="button"
@@ -210,6 +223,14 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
               <ItalicIcon aria-hidden="true" />
             </Button>
           </div>
+
+          {onSetTextColor !== undefined && onSetFillColor !== undefined ? (
+            <StudioSheetsColorControls
+              activeCell={activeCell}
+              onSetTextColor={onSetTextColor}
+              onSetFillColor={onSetFillColor}
+            />
+          ) : null}
 
           <div className="inline-flex items-center gap-0.5">
             <Button
