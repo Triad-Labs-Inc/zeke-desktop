@@ -21,8 +21,12 @@ import {
   wrapStudioSlideText,
 } from "./studioSlidesTextLayout.ts";
 import {
-  computeStudioTableRowHeights,
-  resolveStudioTableColumnWidths,
+  studioSlideTableCellFill,
+  studioSlideTableLayout,
+  studioSlideTableLines,
+  studioSlideTableRowKind,
+} from "./studioSlidesTables.ts";
+import {
   type StudioSlide,
   type StudioSlideChartElement,
   studioSlideHeight,
@@ -30,6 +34,9 @@ import {
   type StudioSlidesDeck,
   type StudioSlideShapeElement,
   type StudioSlideTableElement,
+  studioSlideTableCellPadding,
+  studioSlideTableDefaultFontSize,
+  studioSlideTableLineHeight,
   type StudioSlideTextElement,
   type StudioSlideTheme,
   studioSlideWidth,
@@ -289,11 +296,9 @@ const renderTableElementSvg = (
   theme: StudioSlideTheme,
   clipId: string,
 ): string => {
-  const fontSize = el.fontSize ?? 14;
-  const lineStep = fontSize * 1.3;
-  const cellPadX = 10;
-  const cellPadY = 8;
-  const hasHeader = el.headerRow !== false;
+  const fontSize = el.fontSize ?? studioSlideTableDefaultFontSize;
+  const lineStep = fontSize * studioSlideTableLineHeight;
+  const pad = studioSlideTableCellPadding;
   const headerFill = safeSvgColor(el.headerFill, theme.surface);
   const headerColor = safeSvgColor(el.headerColor, theme.foreground);
   const stripeFill = safeSvgColor(el.stripeFill, theme.surface);
@@ -301,23 +306,9 @@ const renderTableElementSvg = (
   const cellColor = safeSvgColor(el.cellColor, theme.foreground);
   const bgFill = safeSvgColor(theme.background, "#FFFFFF");
   const fontCss = escapeSvgText(theme.sansFont);
-
-  const colWidths = resolveStudioTableColumnWidths(el);
-  const rowHeights = computeStudioTableRowHeights(el);
-  const colOffsets: Array<number> = [];
-  let xCursor = el.x;
-  for (const w of colWidths) {
-    colOffsets.push(xCursor);
-    xCursor += w;
-  }
-
-  const rowOffsets: Array<number> = [];
-  let yCursor = el.y;
-  for (const h of rowHeights) {
-    rowOffsets.push(yCursor);
-    yCursor += h;
-  }
-  const renderedHeight = Math.min(el.height, Math.max(0, yCursor - el.y));
+  const layout = studioSlideTableLayout(el);
+  const lines = studioSlideTableLines(el);
+  const renderedHeight = Math.min(el.height, Math.max(0, layout.contentHeight));
 
   const parts: Array<string> = [
     `<g>`,
@@ -328,40 +319,46 @@ const renderTableElementSvg = (
 
   for (let rIdx = 0; rIdx < el.rows.length; rIdx += 1) {
     const row = el.rows[rIdx]!;
-    const ry = rowOffsets[rIdx] ?? el.y;
-    const rh = rowHeights[rIdx] ?? 32;
-    const isHeader = hasHeader && rIdx === 0;
-    const isStriped = !isHeader && (hasHeader ? rIdx % 2 === 0 : rIdx % 2 === 1);
-    const rowFill = isHeader ? headerFill : isStriped ? stripeFill : bgFill;
+    const { y: ry, height: rh } = layout.rows[rIdx] ?? { y: el.y, height: 32 };
+    const kind = studioSlideTableRowKind(el, rIdx);
+    const rowFill = kind === "header" ? headerFill : kind === "stripe" ? stripeFill : bgFill;
     parts.push(
       `<g><rect x="${round2(el.x)}" y="${round2(ry)}" width="${round2(el.width)}" height="${round2(rh)}" fill="${rowFill}"/>`,
     );
-    if (rIdx > 0) {
+    for (let cIdx = 0; cIdx < row.length; cIdx += 1) {
+      const fill = studioSlideTableCellFill(el, { row: rIdx, column: cIdx });
+      const { x: cx, width: cw } = layout.columns[cIdx] ?? { x: el.x, width: 100 };
+      if (fill !== null) {
+        parts.push(
+          `<rect x="${round2(cx)}" y="${round2(ry)}" width="${round2(cw)}" height="${round2(rh)}" fill="${safeSvgColor(fill, rowFill)}"/>`,
+        );
+      }
+    }
+    if (rIdx > 0 && lines.rows) {
       parts.push(
         `<line x1="${round2(el.x)}" y1="${round2(ry)}" x2="${round2(el.x + el.width)}" y2="${round2(ry)}" stroke="${borderColor}" stroke-width="1"/>`,
       );
     }
     for (let cIdx = 0; cIdx < row.length; cIdx += 1) {
       const cell = row[cIdx]!;
-      const cx = colOffsets[cIdx] ?? el.x;
-      const cw = colWidths[cIdx] ?? 100;
+      const { x: cx, width: cw } = layout.columns[cIdx] ?? { x: el.x, width: 100 };
       const wrapped = wrapStudioSlideText(
         cell,
-        Math.max(fontSize, cw - cellPadX * 2),
+        Math.max(fontSize, cw - pad.x * 2),
         fontSize,
         "sans",
       );
       parts.push(`<g>`);
-      if (cIdx > 0) {
+      if (cIdx > 0 && lines.columns) {
         parts.push(
           `<line x1="${round2(cx)}" y1="${round2(ry)}" x2="${round2(cx)}" y2="${round2(ry + rh)}" stroke="${borderColor}" stroke-width="1"/>`,
         );
       }
-      const textFill = isHeader ? headerColor : cellColor;
-      const weight = isHeader ? 600 : 400;
+      const textFill = kind === "header" ? headerColor : cellColor;
+      const weight = kind === "header" ? 600 : 400;
       for (let lIdx = 0; lIdx < wrapped.length; lIdx += 1) {
         parts.push(
-          `<text x="${round2(cx + cellPadX)}" y="${round2(ry + cellPadY + fontSize * 0.85 + lIdx * lineStep)}" fill="${textFill}" font-family="${fontCss}" font-size="${round2(fontSize)}" font-weight="${weight}">${escapeSvgText(wrapped[lIdx]!)}</text>`,
+          `<text x="${round2(cx + pad.x)}" y="${round2(ry + pad.y + fontSize * 0.85 + lIdx * lineStep)}" fill="${textFill}" font-family="${fontCss}" font-size="${round2(fontSize)}" font-weight="${weight}">${escapeSvgText(wrapped[lIdx]!)}</text>`,
         );
       }
       parts.push(`</g>`);
@@ -369,10 +366,12 @@ const renderTableElementSvg = (
     parts.push(`</g>`);
   }
 
-  parts.push(
-    `<rect x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(renderedHeight)}" rx="4" fill="none" stroke="${borderColor}" stroke-width="1.25"/>`,
-    `</g></g>`,
-  );
+  if (lines.frame) {
+    parts.push(
+      `<rect x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(renderedHeight)}" rx="4" fill="none" stroke="${borderColor}" stroke-width="1.25"/>`,
+    );
+  }
+  parts.push(`</g></g>`);
   return parts.join("");
 };
 
