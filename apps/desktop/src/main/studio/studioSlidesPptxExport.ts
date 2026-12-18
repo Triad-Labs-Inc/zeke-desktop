@@ -1,6 +1,5 @@
 import {
   checkStudioSlidesExportBudget,
-  computeStudioTableRowHeights,
   isSafeStudioRasterDataUrl,
   resolveStudioTableColumnWidths,
   sanitizeDocumentFileStem,
@@ -47,6 +46,7 @@ import { studioSlideTableDefaultFontSize } from "@zeke/shared/studioSlides";
 import {
   studioSlideTableCellFill,
   studioSlideTableColumnAlign,
+  studioSlideTableLayout,
   studioSlideTableLines,
   studioSlideTableRowKind,
 } from "@zeke/shared/studioSlidesTables";
@@ -450,7 +450,12 @@ const addTableElement = (
   const transparency = opacityToTransparency(el.opacity);
   const rotation = safeRotation(el.rotation);
   const lines = studioSlideTableLines(el);
-  const lastRow = el.rows.length - 1;
+  // The slide clips a table to its box, so only the rows that start inside
+  // it are written, the last held to what is left of the box.
+  const boxBottom = el.y + el.height;
+  const shownRows = studioSlideTableLayout(el).rows.filter((row) => row.y < boxBottom);
+  const rows = el.rows.slice(0, Math.max(1, shownRows.length));
+  const lastRow = rows.length - 1;
   const line: PptxGenJS.BorderProps = { type: "solid", color: borderColor, pt: 0.75 };
   const noLine: PptxGenJS.BorderProps = { type: "none" };
   // Every line, or only the lines between rows (top, right, bottom, left), as on the slide.
@@ -465,9 +470,12 @@ const addTableElement = (
         ];
 
   const colW = resolveStudioTableColumnWidths(el).map(pxToIn);
-  const rowH = computeStudioTableRowHeights(el).map(pxToIn);
+  const rowH = rows.map((_row, rIdx) => {
+    const shown = shownRows[rIdx];
+    return pxToIn(shown === undefined ? 0 : Math.min(shown.height, boxBottom - shown.y));
+  });
 
-  const tableRows: Array<PptxGenJS.TableRow> = el.rows.map((row, rIdx) => {
+  const tableRows: Array<PptxGenJS.TableRow> = rows.map((row, rIdx) => {
     const kind = studioSlideTableRowKind(el, rIdx);
     const rowFill = kind === "header" ? headerFill : kind === "stripe" ? stripeFill : bodyFill;
     const textHex = kind === "header" ? headerColor : cellColor;

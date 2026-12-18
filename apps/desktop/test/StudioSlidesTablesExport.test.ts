@@ -6,10 +6,11 @@ import {
 import {
   defaultStudioSlideTheme,
   renderStudioSlideSvg,
+  studioMaxTableRows,
   type StudioSlidesDeck,
   type StudioSlideTableElement,
 } from "@zeke/shared/studioSlides";
-import { newStudioSlideTable } from "@zeke/shared/studioSlidesTables";
+import { newStudioSlideTable, studioSlideTableLayout } from "@zeke/shared/studioSlidesTables";
 import { Effect } from "effect";
 import { exportSlidesToPptxEffect } from "../src/main/studio/studioSlidesPptxExport.ts";
 import { openSafeZip } from "../src/office/ooxmlZip.ts";
@@ -157,6 +158,28 @@ describe("exporting a table edited on a slide", () => {
       assert.include(cells[1]!, 'algn="r"');
       assert.include(cells[4]!, 'algn="r"');
       assert.notInclude(cells[0]!, 'algn="r"');
+    }),
+  );
+
+  it.effect("writes to PowerPoint only the rows the slide shows inside the table's box", () =>
+    Effect.gen(function* () {
+      // Forty rows of three lines each are taller than an object may be (the edited deck has three), so the slide cuts them.
+      const tall = "one\ntwo\nthree";
+      const commands: Array<StudioSlidesCommand> = [];
+      for (let row = 3; row < studioMaxTableRows; row += 1) {
+        commands.push({ type: "insert_table_row", ...target, at: row });
+      }
+      for (let row = 0; row < studioMaxTableRows; row += 1) {
+        commands.push({ type: "set_table_cell", ...target, row, column: 0, text: tall });
+      }
+      const deck = editedDeck(commands);
+      const el = tableIn(deck);
+      const layout = studioSlideTableLayout(el);
+      assert.isAbove(layout.contentHeight, el.height);
+      const shown = layout.rows.filter((row) => row.y < el.y + el.height).length;
+      assert.isBelow(shown, studioMaxTableRows);
+      const cells = cellsXml(yield* slideXml(deck));
+      assert.strictEqual(cells.length, shown * 3);
     }),
   );
 });
