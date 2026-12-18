@@ -7,6 +7,7 @@ import {
 } from "../src/renderer/lib/studioSlidesSessionAssets.ts";
 
 const ref = (assetId: string) => ({ assetId, libraryFileId: `lib-${assetId}` });
+const fresh = (count: number) => Array.from({ length: count }, (_, i) => `new-${i}`);
 
 describe("the slides session's pictures", () => {
   it("removes unused pictures in the order it first saw them, as later saves do", () => {
@@ -73,7 +74,6 @@ describe("the slides session's pictures", () => {
     const gone = all.slice(0, 150);
     pictures.markUnavailable(gone);
     const kept = all.slice(gone.length);
-    const fresh = (count: number) => Array.from({ length: count }, (_, i) => `new-${i}`);
     // 49 declarations and the 150 removals fill a save; 50 do not fit.
     expect(pictures.fitsOneSave(new Set([...kept, ...fresh(49)]), new Set(all))).toBe(true);
     expect(pictures.fitsOneSave(new Set([...kept, ...fresh(50)]), new Set(all))).toBe(false);

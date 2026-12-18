@@ -1553,23 +1553,21 @@ describe("Studio slides session", () => {
       );
     }
 
-    it.effect("never removes the agent's inserted row in place of the one the person removed", () =>
-      Effect.gen(function* () {
-        const { session } = openUnsavedSession();
-        assert.isNull(session.apply([{ type: "remove_table_row", ...tableTarget, row: 1 }]));
-        const theirs = withRegionRows(makeTableDeck(), (rows) => [
-          rows[0]!,
-          ["APAC", "$40M", "$51M"],
-          ...rows.slice(1),
-        ]);
-        session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
-        expectConflict(session.getSnapshot().problem).reapply?.();
-        assert.deepStrictEqual(
-          regionTable(session.getSnapshot().deck).rows,
-          regionTable(theirs).rows,
-        );
-      }),
-    );
+    it("never removes the agent's inserted row in place of the one the person removed", () => {
+      const { session } = openUnsavedSession();
+      assert.isNull(session.apply([{ type: "remove_table_row", ...tableTarget, row: 1 }]));
+      const theirs = withRegionRows(makeTableDeck(), (rows) => [
+        rows[0]!,
+        ["APAC", "$40M", "$51M"],
+        ...rows.slice(1),
+      ]);
+      session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+      expectConflict(session.getSnapshot().problem).reapply?.();
+      assert.deepStrictEqual(
+        regionTable(session.getSnapshot().deck).rows,
+        regionTable(theirs).rows,
+      );
+    });
 
     it.effect("reapplies the cell edit when the agent changed something else", () =>
       Effect.gen(function* () {
