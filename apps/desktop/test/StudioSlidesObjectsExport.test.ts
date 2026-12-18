@@ -127,6 +127,28 @@ describe("PowerPoint export of lines and pictures", () => {
 const picture = (name: string) =>
   `<p:pic><p:nvPicPr><p:cNvPr id="2" name="${name}" descr=""/></p:nvPicPr><p:spPr><a:xfrm/> <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
 
+describe("PowerPoint export of a picture's border", () => {
+  it.effect("writes no border for a zero width", () =>
+    Effect.gen(function* () {
+      const xml = yield* slideXml([
+        {
+          id: "unbordered",
+          kind: "image",
+          assetId: "photo",
+          x: 96,
+          y: 96,
+          width: 300,
+          height: 200,
+          stroke: "#C2603F",
+          strokeWidth: 0,
+          alt: "No border",
+        },
+      ]);
+      assert.notInclude(pictureXml(xml, "No border"), "<a:ln");
+    }),
+  );
+});
+
 describe("picture frames in the post-process step", () => {
   it("frames only the pictures it names and caps the corner at a half side", () => {
     const xml = `${picture("StudioPicture-1-1")}${picture("Image 2")}`;

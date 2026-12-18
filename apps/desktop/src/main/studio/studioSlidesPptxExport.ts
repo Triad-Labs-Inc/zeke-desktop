@@ -371,13 +371,15 @@ const addImageElement = (
   const drawnHIn = sizing !== undefined ? boxHIn : h;
   const drawnMinSidePx = Math.max(1, Math.min(drawnWIn, drawnHIn) * 96);
   const radiusPx = finiteOr(el.borderRadius, 0);
+  const borderPx = finiteOr(el.strokeWidth, 1);
   const frame: PptxPictureFrame = {
     ...(!isCircular && radiusPx > 0 ? { cornerAdjust: (radiusPx / drawnMinSidePx) * 100_000 } : {}),
-    ...(el.stroke !== undefined
+    // PowerPoint draws `<a:ln w="0">` as a hairline, so a zero width is no border.
+    ...(el.stroke !== undefined && borderPx > 0
       ? {
           border: {
             color: safeHex6(el.stroke),
-            widthEmu: pxToPt(finiteOr(el.strokeWidth, 1)) * emuPerPt,
+            widthEmu: pxToPt(borderPx) * emuPerPt,
           },
         }
       : {}),
