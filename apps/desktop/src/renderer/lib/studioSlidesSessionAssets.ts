@@ -127,7 +127,7 @@ export const createStudioSlidesSessionAssets = (
   // the deck shows, so their previews can go.
   const forgetOldTaken = (shown: ReadonlySet<string>) => {
     let extra = takenUndeclared.size - keptTakenPreviews;
-    for (const id of [...takenUndeclared]) {
+    for (const id of takenUndeclared) {
       if (extra <= 0) break;
       if (shown.has(id)) continue;
       takenUndeclared.delete(id);
