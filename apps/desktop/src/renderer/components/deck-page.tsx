@@ -47,6 +47,7 @@ import {
   useDocSessionValue,
 } from "../lib/useDocSession.ts";
 import { useSessionDeckPresence } from "../lib/useDeckPresence.ts";
+import { useNarrowEditor, useReadOnlySlidesWindow } from "../lib/useNarrowWindow.ts";
 import { useDocVersions } from "../lib/useDocVersions.ts";
 import { useNow } from "../lib/useNow.ts";
 import { useSpaceDeck, useSpaceSlidesSession } from "../lib/useSpaceDeck.ts";
@@ -73,6 +74,7 @@ import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
 import { EditorPresence, type PresencePick } from "./doc-presence.tsx";
 import { PrivateCopyNotice } from "./private-copy-notice.tsx";
 import { syncWordOf } from "./doc-save-word.tsx";
+import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import {
   DocumentFrame,
   type DocumentFrameState,
@@ -294,6 +296,7 @@ function deckActionsOf({
               ask={ask}
               onPrivateCopy={onPrivateCopy}
               separated
+              onHistory={history.toggle}
             />
           ),
   };
@@ -687,7 +690,12 @@ function DeckEditor({
       resolvedAssets={resolvedAssets}
       output={output}
       busy={false}
-      headerLead={<DeckTitle frame={frame} docs={docs} docId={docId} edited />}
+      headerLead={
+        <>
+          <DocsSidebarToggle />
+          <DeckTitle frame={frame} docs={docs} docId={docId} edited />
+        </>
+      }
       headerTrail={
         <>
           {/* A private deck is its owner's alone: no faces (A7). */}
@@ -789,10 +797,12 @@ function useDeckComments({
   const focus = docs.commentFocus?.docId === docId ? docs.commentFocus : null;
   // This computer's copy may not have an Inbox comment's place yet: it waits for the room's.
   const placeWaits = focus !== null && !placesSettled && !anchors.has(focus.commentId);
+  // In a narrow window they are a drawer over the slide (F31a), shut until asked for, as Format's is.
+  const narrowWindow = useNarrowEditor();
   const side = useAnchoredCommentsSide({
     canComment: enabled,
     // A commenter's comments are their whole right panel (C18).
-    opensAtFirst: role === "comment",
+    opensAtFirst: role === "comment" && !narrowWindow,
     focus,
     refusesFocus: role === "view" || isPrivateDeck(doc),
     loading: controller.loading || placeWaits,
@@ -1006,6 +1016,7 @@ function DeckHeaderBar({
 }) {
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-3.5">
+      <DocsSidebarToggle />
       <DeckTitle frame={frame} docs={docs} docId={docId} edited={false} />
       <DeckSyncWord store={frame.store} />
       {actions}
@@ -1374,6 +1385,8 @@ const isTypingTarget = (target: EventTarget | null) =>
  * A deck with no slide left (people deleted the last ones at once): an
  * editor can put one back, a title slide, which opens in the editor, or
  * undo their own deletion (Undo, ⌘Z), which brings back their slide.
+ * Under 760 px the deck is read-only, as the editor is, and asks for a
+ * wider window instead.
  */
 function NoSlides({
   spaceDeck,
@@ -1396,9 +1409,11 @@ function NoSlides({
     session?.subscribe ?? noSubscribe,
     session === null ? noUndo : () => session.getSnapshot().canUndo,
   );
+  const narrowReadOnly = useReadOnlySlidesWindow();
+  const editable = canEdit && !narrowReadOnly;
   useEffect(() => {
     // A viewer's or commenter's ⌘Z stays the window's own.
-    if (session === null || !canEdit || keysResting) return undefined;
+    if (session === null || !editable || keysResting) return undefined;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || isTypingTarget(event.target)) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return;
@@ -1411,12 +1426,15 @@ function NoSlides({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [session, canEdit, keysResting]);
+  }, [session, editable, keysResting]);
   return (
     <div className="flex flex-1 flex-col items-start gap-3 px-6 pt-6">
       {banners}
       <p className="text-sm/5 text-muted-foreground">This deck has no slides.</p>
-      {canEdit ? (
+      {canEdit && narrowReadOnly ? (
+        <p className="text-sm/5 text-muted-foreground">Widen the window to edit this deck.</p>
+      ) : null}
+      {editable ? (
         <div className="flex gap-2">
           <Button
             onClick={() => {

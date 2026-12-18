@@ -9,6 +9,8 @@ export interface StudioSlidesNotesProps {
   readonly notes: string;
   readonly canEdit: boolean;
   readonly onChange: (notes: string) => void;
+  /** Folds the notes away from outside, as a narrow editor's Notes does; then they never fold themselves. */
+  readonly onFold?: () => void;
 }
 
 const minHeight = 96;
@@ -24,6 +26,7 @@ export const StudioSlidesNotes = memo(function StudioSlidesNotes({
   notes,
   canEdit,
   onChange,
+  onFold,
 }: StudioSlidesNotesProps) {
   const [open, setOpen] = useState(true);
   const [height, setHeight] = useState(defaultHeight);
@@ -75,7 +78,7 @@ export const StudioSlidesNotes = memo(function StudioSlidesNotes({
           size="md"
           aria-expanded={open}
           aria-label={open ? "Hide speaker notes" : "Show speaker notes"}
-          onClick={() => setOpen((prev) => !prev)}
+          onClick={() => (onFold === undefined ? setOpen((prev) => !prev) : onFold())}
           className="size-6 p-0 text-muted-foreground [&_svg]:size-3"
         >
           {open ? <ChevronDownIcon aria-hidden="true" /> : <ChevronUpIcon aria-hidden="true" />}

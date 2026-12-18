@@ -81,6 +81,24 @@ export async function openDocsPlace(user: UserEvent) {
 }
 
 /**
+ * Goes to Docs from the rail and waits for its sidebar, first opening it
+ * over the page from its toggle where a window under 1,100 px folds it
+ * away (F31b). Picking a doc or a Space there closes it again.
+ */
+export async function openDocsSidebar(user: UserEvent) {
+  const places = await screen.findByRole("navigation", { name: "Places" });
+  await user.click(within(places).getByRole("button", { name: "Docs" }));
+  const toggle = screen.queryByRole("button", { name: "Show Docs sidebar" });
+  if (toggle !== null) {
+    await user.click(toggle);
+  }
+  return within(await screen.findByRole("complementary", { name: "Workspace" })).findByRole(
+    "navigation",
+    { name: "Docs" },
+  );
+}
+
+/**
  * jsdom does no layout. ProseMirror measures ranges to place the caret
  * and scroll it into view, so give ranges and the point lookup empty
  * answers, as `packages/doc-editor`'s tests do.

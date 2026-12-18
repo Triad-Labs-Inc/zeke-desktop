@@ -6,6 +6,7 @@ import type { DocsController } from "../lib/useDocs.ts";
 import type { SpaceSummaryEncoded } from "../lib/useSpaces.ts";
 import { cn } from "../lib/utils.ts";
 import { SpaceIcon } from "./doc-kind-mark.tsx";
+import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -29,6 +30,7 @@ export function SpacesOverview({ docs, notices }: { docs: DocsController; notice
       className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-background"
     >
       <div className="flex h-11 shrink-0 items-center gap-2 px-4 text-sm/5 text-muted-foreground">
+        <DocsSidebarToggle />
         <SpaceIcon className="size-[15px]" />
         <span>Spaces</span>
       </div>

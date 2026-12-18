@@ -30,9 +30,11 @@ import {
   tabCounts,
 } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
+import { useNarrowSidebar } from "../lib/useNarrowWindow.ts";
 import { useNow } from "../lib/useNow.ts";
 import { cn } from "../lib/utils.ts";
 import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
+import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import { HereNowBadge } from "./here-now-badge.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { Button } from "./ui/button.tsx";
@@ -66,7 +68,9 @@ import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
  *
  * Its details come from the Spaces the main process keeps, its documents
  * from the docs list (the sidebar's and ⌘T's too), each from this
- * computer's cache first, so it shows offline. Below 760 pixels of column (F31b) each row becomes
+ * computer's cache first, so it shows offline. Below 760 pixels of column,
+ * and in a window under 1,100 px, where the Docs sidebar folds away and the
+ * column is wider again (F31b; `data-narrow`), each row becomes
  * two lines, the faces collapse to one with the count, the access line
  * keeps only the role and Sort folds away. The arrow keys
  * move between the rows, Enter opens one.
@@ -190,18 +194,18 @@ export function SpaceHome({
       }
     >
       {notices}
-      <header className="flex flex-col gap-2.5 pb-6 @max-[760px]:gap-1.5 @max-[760px]:pb-[18px]">
-        <span className="flex size-[52px] items-center justify-center rounded-[12px] bg-muted text-foreground @max-[760px]:hidden">
+      <header className="flex flex-col gap-2.5 pb-6 @max-[760px]:gap-1.5 group-data-[narrow]/space:gap-1.5 @max-[760px]:pb-[18px] group-data-[narrow]/space:pb-[18px]">
+        <span className="flex size-[52px] items-center justify-center rounded-[12px] bg-muted text-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
           <SpaceIcon className="size-[26px]" strokeWidth={1.7} />
         </span>
         <h1
           tabIndex={-1}
-          className="font-display text-[36px]/[44px] font-bold tracking-[-0.02em] text-foreground outline-hidden @max-[760px]:text-[30px]/[38px]"
+          className="font-display text-[36px]/[44px] font-bold tracking-[-0.02em] text-foreground outline-hidden @max-[760px]:text-[30px]/[38px] group-data-[narrow]/space:text-[30px]/[38px]"
         >
           {name}
         </h1>
         {space?.description === null || space?.description === undefined ? null : (
-          <p className="text-[15px]/[22px] text-muted-foreground @max-[760px]:text-sm/[21px]">
+          <p className="text-[15px]/[22px] text-muted-foreground @max-[760px]:text-sm/[21px] group-data-[narrow]/space:text-sm/[21px]">
             {space.description}
           </p>
         )}
@@ -210,7 +214,7 @@ export function SpaceHome({
             <RoleIcon role={space.role} />
             <span>
               {roleLine(space.role)}
-              <span className="@max-[760px]:hidden">
+              <span className="@max-[760px]:hidden group-data-[narrow]/space:hidden">
                 {" · "}
                 {accessNote(space.createdBy === viewerId)}
               </span>
@@ -268,7 +272,7 @@ export function SpaceHome({
                   className="w-48"
                 />
               ) : null}
-              <span className="contents @max-[760px]:hidden">
+              <span className="contents @max-[760px]:hidden group-data-[narrow]/space:hidden">
                 <SortMenu sort={sort} onSort={setSort} />
               </span>
               {searching ? null : (
@@ -318,7 +322,10 @@ interface Creation {
   onMoveHere: () => void;
 }
 
-/** The page bar (Spaces › name, the faces and count) and the 960 column under it. */
+/**
+ * The page bar (the Docs sidebar's toggle in a narrow window, Spaces ›
+ * name, the faces and count) and the 960 column under it.
+ */
 function HomeFrame({
   name,
   docs,
@@ -330,19 +337,23 @@ function HomeFrame({
   faces?: ReactNode;
   children: ReactNode;
 }) {
+  const narrow = useNarrowSidebar();
   return (
     <main
       aria-label={name === "" ? "Space" : name}
-      className="@container flex min-w-0 flex-1 flex-col overflow-y-auto bg-background"
+      // A window under 1,100 px lays the page out as a column under 760 px does.
+      data-narrow={narrow ? "" : undefined}
+      className="group/space @container flex min-w-0 flex-1 flex-col overflow-y-auto bg-background"
     >
-      <div className="flex h-11 shrink-0 items-center justify-between gap-3 px-4 @max-[760px]:px-3.5">
+      <div className="flex h-11 shrink-0 items-center justify-between gap-3 px-4 @max-[760px]:px-3.5 group-data-[narrow]/space:px-3.5">
         <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm/5">
+          <DocsSidebarToggle />
           <button
             type="button"
             onClick={() => docs.showSpaces({ kind: "overview" })}
             className="flex shrink-0 items-center gap-2 rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
-            <SpaceIcon className="size-[15px] @max-[760px]:hidden" />
+            <SpaceIcon className="size-[15px] @max-[760px]:hidden group-data-[narrow]/space:hidden" />
             Spaces
           </button>
           <ChevronRightIcon
@@ -356,14 +367,14 @@ function HomeFrame({
         </nav>
         {faces}
       </div>
-      <div className="flex justify-center px-10 pt-7 pb-10 @max-[760px]:px-7 @max-[760px]:pt-[18px]">
+      <div className="flex justify-center px-10 pt-7 pb-10 @max-[760px]:px-7 group-data-[narrow]/space:px-7 @max-[760px]:pt-[18px] group-data-[narrow]/space:pt-[18px]">
         <div className="flex w-full max-w-[960px] flex-col">{children}</div>
       </div>
     </main>
   );
 }
 
-/** Up to four faces and "N members"; one face and the count in a narrow column (F31b). */
+/** Up to four faces and "N members"; one face and the count in a narrow column or window (F31b). */
 function Faces({
   members,
   count,
@@ -374,7 +385,7 @@ function Faces({
   const first = members[0];
   return (
     <div aria-hidden="true" className="flex shrink-0 items-center gap-2">
-      <span className="flex @max-[760px]:hidden">
+      <span className="flex @max-[760px]:hidden group-data-[narrow]/space:hidden">
         {members.slice(0, 4).map((member, index) => (
           <span
             key={member.userId}
@@ -384,10 +395,13 @@ function Faces({
           </span>
         ))}
       </span>
-      <span className="text-[13px]/5 text-muted-foreground @max-[760px]:hidden">
+      <span className="text-[13px]/5 text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
         {memberCountLabel(count)}
       </span>
-      <span className="hidden items-center gap-1 rounded-full bg-muted py-0.5 pr-2 pl-0.5 @max-[760px]:flex">
+      <span
+        data-testid="space-faces-folded"
+        className="hidden items-center gap-1 rounded-full bg-muted py-0.5 pr-2 pl-0.5 @max-[760px]:flex group-data-[narrow]/space:flex"
+      >
         {first === undefined ? null : (
           <span aria-hidden="true" className="contents">
             <InitialAvatar userId={first.userId} name={first.name} size="xs" />
@@ -603,7 +617,7 @@ function DocRows({
     <div className="flex flex-col">
       <div
         aria-hidden="true"
-        className="flex h-9 items-center border-b border-border text-[13px]/[18px] text-muted-foreground @max-[760px]:hidden"
+        className="flex h-9 items-center border-b border-border text-[13px]/[18px] text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden"
       >
         <span className="flex-1 pl-2">Name</span>
         <span className="w-[110px] shrink-0">Kind</span>
@@ -669,19 +683,19 @@ function DocListRow({
         type="button"
         data-row=""
         onClick={onOpen}
-        className="flex h-11 w-full items-center text-left hover:bg-accent/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @max-[760px]:h-14 @max-[760px]:gap-3"
+        className="flex h-11 w-full items-center text-left hover:bg-accent/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @max-[760px]:h-14 group-data-[narrow]/space:h-14 @max-[760px]:gap-3 group-data-[narrow]/space:gap-3"
       >
-        <span className="flex min-w-0 flex-1 items-center gap-2.5 pl-2 @max-[760px]:hidden">
+        <span className="flex min-w-0 flex-1 items-center gap-2.5 pl-2 @max-[760px]:hidden group-data-[narrow]/space:hidden">
           <KindTile kind={kind} />
           <span className="truncate text-sm/5 font-medium text-foreground">
             {docTitleOf(doc.title)}
           </span>
           <HereNowBadge count={hereNow} size="home" />
         </span>
-        <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden">
+        <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
           {kindLabel(kind)}
         </span>
-        <span className="flex w-[200px] shrink-0 items-center gap-2 @max-[760px]:hidden">
+        <span className="flex w-[200px] shrink-0 items-center gap-2 @max-[760px]:hidden group-data-[narrow]/space:hidden">
           {editor === null ? null : (
             <>
               <span aria-hidden="true" className="contents">
@@ -691,11 +705,14 @@ function DocListRow({
             </>
           )}
         </span>
-        <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden">
+        <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
           {when}
         </span>
         {/* The narrow window's two lines (F31b): the kind tile keeps its icon at full size. */}
-        <span className="hidden @max-[760px]:contents">
+        <span
+          data-testid="space-row-lines"
+          className="hidden @max-[760px]:contents group-data-[narrow]/space:contents"
+        >
           <KindTile kind={kind} size="narrow" />
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="flex min-w-0 items-center gap-2.5">

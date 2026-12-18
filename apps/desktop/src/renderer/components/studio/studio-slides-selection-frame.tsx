@@ -48,12 +48,12 @@ const boxStyle = (box: SlideBox, scale: number, pad: number) => ({
   transform: box.rotation !== 0 ? `rotate(${box.rotation}deg)` : undefined,
 });
 
-/** The thin grey line, without handles, round a text box being edited. */
+/** The thin line, without handles, round a text box being edited. */
 export function EditFrame({ box, scale }: { readonly box: SlideBox; readonly scale: number }) {
   return (
     <div
       data-testid="slides-edit-frame"
-      className="absolute border border-muted-foreground"
+      className="absolute border border-slide-selection shadow-slide-selection"
       style={boxStyle(box, scale, framePadPx)}
     />
   );
@@ -64,7 +64,7 @@ export function BoxOutline({ box, scale }: { readonly box: SlideBox; readonly sc
   return (
     <div
       data-testid="slides-object-outline"
-      className="absolute border border-foreground"
+      className="absolute border border-slide-selection shadow-slide-selection"
       style={boxStyle(box, scale, 0)}
     />
   );
@@ -86,7 +86,8 @@ export function CommentSelectionFrame({
     <div
       data-testid="slides-selection-frame"
       data-look="comment"
-      className="absolute border border-foreground"
+      // In dark, your selection's ink with its light ring, to read on light and dark slides alike.
+      className="absolute border border-foreground dark:border-slide-selection dark:shadow-slide-selection"
       style={boxStyle(box, scale, framePadPx)}
     />
   );
@@ -115,7 +116,7 @@ export function SelectionFrame({
   return (
     <div
       data-testid="slides-selection-frame"
-      className="absolute border-[1.5px] border-foreground"
+      className="absolute border-[1.5px] border-slide-selection shadow-slide-selection"
       style={boxStyle(box, scale, framePadPx)}
     >
       {interactive
@@ -134,21 +135,21 @@ export function SelectionFrame({
                 )}
                 style={{ left: `${spot.left * 100}%`, top: `${spot.top * 100}%` }}
               >
-                <span className="size-2 border-[1.5px] border-foreground bg-background" />
+                <span className="size-2 border-[1.5px] border-slide-selection bg-slide-handle shadow-slide-selection" />
               </div>
             );
           })
         : null}
       {interactive && knob ? (
         <>
-          <span className="absolute left-1/2 top-[-16px] h-[11px] w-[1.5px] -translate-x-1/2 bg-foreground" />
+          <span className="absolute left-1/2 top-[-16px] h-[11px] w-[1.5px] -translate-x-1/2 bg-slide-selection shadow-slide-selection" />
           <div
             data-handle="rotate"
             aria-label="Rotate"
             onPointerDown={onKnobPointerDown}
             className="pointer-events-auto absolute left-1/2 top-[-31px] flex size-5 -translate-x-1/2 cursor-grab items-center justify-center"
           >
-            <span className="size-2.5 rounded-full border-[1.5px] border-foreground bg-background" />
+            <span className="size-2.5 rounded-full border-[1.5px] border-slide-selection bg-slide-handle shadow-slide-selection" />
           </div>
         </>
       ) : null}
@@ -173,7 +174,7 @@ export function GapMarker({ gap, scale }: { readonly gap: GapMark; readonly scal
         }
       />
       <span
-        className="absolute -translate-x-1/2 -translate-y-1/2 rounded bg-clay px-[5px] py-px text-[10px]/[14px] font-semibold text-white"
+        className="absolute -translate-x-1/2 -translate-y-1/2 rounded bg-clay px-[5px] py-px text-[10px]/[14px] font-semibold text-clay-foreground"
         style={
           across ? { left: middle, top: gap.at * scale } : { left: gap.at * scale, top: middle }
         }

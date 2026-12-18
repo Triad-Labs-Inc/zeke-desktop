@@ -140,10 +140,13 @@ export const StudioPublishButton = memo(function StudioPublishButton({
   publish,
   title,
   onBeforePublish,
+  compact = false,
 }: {
   readonly publish: StudioPublishState;
   /** The name the copy starts with. */
   readonly title: string;
+  /** Shows "Publish" alone, keeping its full name, as in a narrow window's deck header. */
+  readonly compact?: boolean;
   /**
    * Saves the editor's last edits first, since publishing reads the latest
    * saved version; the dialog opens only once they are saved.
@@ -168,8 +171,9 @@ export const StudioPublishButton = memo(function StudioPublishButton({
           });
         }}
         className="h-auto shrink-0 rounded-lg px-3 py-[5px] text-sm/5 font-medium"
+        aria-label={compact ? "Publish to a Space" : undefined}
       >
-        Publish to a Space
+        {compact ? "Publish" : "Publish to a Space"}
       </Button>
       <StudioPublishDialog
         open={open}

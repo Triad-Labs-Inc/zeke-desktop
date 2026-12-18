@@ -1,6 +1,7 @@
 import { EllipsisIcon, HistoryIcon } from "lucide-react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docMenuOf, spaceIdOf } from "../lib/docsSidebar.ts";
+import { useNarrowEditor } from "../lib/useNarrowWindow.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -62,6 +63,9 @@ export function DeckHeaderActions({
   const isPrivate = doc !== undefined && spaceId === null;
   const canMoveToSpace =
     isPrivate && docMenuOf(doc, entry.workspace.role, docs.spaces).canMoveToSpace;
+  // A narrow window moves History into ⋯ (F31a; `DeckMenuItems`) and shortens
+  // Take a private copy, which ⋯ also offers, keeping its full name.
+  const narrow = useNarrowEditor();
   return (
     <>
       {isPrivate ? (
@@ -69,7 +73,7 @@ export function DeckHeaderActions({
           Decks and sheets are shared by putting them in a Space.
         </p>
       ) : null}
-      {onHistory === null ? null : (
+      {onHistory === null || narrow ? null : (
         <button
           type="button"
           aria-pressed={historyOpen}
@@ -83,7 +87,7 @@ export function DeckHeaderActions({
           History
         </button>
       )}
-      {comments === null ? null : <DeckCommentsButton {...comments} />}
+      {comments === null ? null : <DeckCommentsButton {...comments} narrow={narrow} />}
       {spaceId !== null && readOnly ? (
         <Button
           variant="outline"
@@ -91,8 +95,9 @@ export function DeckHeaderActions({
           aria-haspopup="dialog"
           disabled={onPrivateCopy === null}
           onClick={() => onPrivateCopy?.()}
+          aria-label={narrow ? "Take a private copy" : undefined}
         >
-          Take a private copy
+          {narrow ? "Private copy" : "Take a private copy"}
         </Button>
       ) : spaceId !== null ? (
         <Button
@@ -127,6 +132,7 @@ export function DeckHeaderActions({
               then={then}
               ask={ask}
               onPrivateCopy={onPrivateCopy}
+              onHistory={onHistory}
             />
           )}
         </RowMenu>
@@ -145,9 +151,15 @@ export interface DeckCommentsButtonState {
 
 /**
  * Opens and closes the deck's comments (B7, B13, C18): a speech bubble
- * and, when there are any, the deck's open threads.
+ * and, when there are any, the deck's open threads. In a narrow window it
+ * is the header's other 30 px buttons' height, its count kept beside it.
  */
-function DeckCommentsButton({ open, openCount, onToggle }: DeckCommentsButtonState) {
+function DeckCommentsButton({
+  open,
+  openCount,
+  onToggle,
+  narrow,
+}: DeckCommentsButtonState & { readonly narrow: boolean }) {
   return (
     <button
       type="button"
@@ -155,7 +167,8 @@ function DeckCommentsButton({ open, openCount, onToggle }: DeckCommentsButtonSta
       aria-pressed={open}
       onClick={onToggle}
       className={cn(
-        "flex h-8 shrink-0 items-center gap-[5px] rounded-lg px-2 text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+        "flex shrink-0 items-center rounded-lg whitespace-nowrap text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+        narrow ? "h-[30px] min-w-[30px] justify-center gap-1 px-1.5" : "h-8 gap-[5px] px-2",
         open && "bg-muted text-foreground",
       )}
     >
@@ -184,6 +197,7 @@ export function DeckMenuItems({
   ask,
   onPrivateCopy,
   separated = false,
+  onHistory = null,
 }: {
   doc: DocEncoded;
   entry: AccountWorkspace;
@@ -193,10 +207,16 @@ export function DeckMenuItems({
   onPrivateCopy: (() => void) | null;
   /** A separator above, after the editor's own items. */
   separated?: boolean;
+  /** Opens or closes the History, here in a narrow window only; `null` for who may not edit. */
+  onHistory?: (() => void) | null;
 }) {
+  const narrow = useNarrowEditor();
   return (
     <>
       {separated ? <DropdownMenuSeparator /> : null}
+      {narrow && onHistory !== null ? (
+        <DropdownMenuItem onSelect={() => then(onHistory)}>History</DropdownMenuItem>
+      ) : null}
       <DropdownMenuItem
         disabled={onPrivateCopy === null}
         onSelect={() => {

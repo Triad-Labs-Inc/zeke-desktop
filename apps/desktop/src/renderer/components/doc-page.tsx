@@ -39,6 +39,7 @@ import { useDocumentAttempt, useDocumentFrame } from "./document-frame.tsx";
 import { type CommentDraft, DocCommentsPanel } from "./doc-comments-panel.tsx";
 import { DocHistoryPanel, DocVersionPreviewView } from "./doc-history-panel.tsx";
 import { DocPageBar } from "./doc-page-bar.tsx";
+import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import type { DocShareSources } from "../lib/docShare.ts";
 import { DocImageViewer } from "./doc-image-viewer.tsx";
 import { acceptOutsideFileDragOver, FileDropFrame, takeOutsideDroppedFiles } from "./file-drop.tsx";
@@ -805,6 +806,7 @@ export function DocsHome({ docs, notices }: { docs: DocsController; notices: Rea
   const empty = docs.workspace !== undefined && docs.workspace.docs.length === 0;
   return (
     <main aria-label="Docs" className="flex min-w-0 flex-1 flex-col bg-background">
+      <DocsSidebarToggleBar />
       <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-6 text-center">
         {notices}
         <h1 className="font-display text-lg/6 font-bold text-foreground">

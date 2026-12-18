@@ -10,6 +10,7 @@ import {
   AlignRightIcon,
   BarChart3Icon,
   BoldIcon,
+  CheckIcon,
   ChevronDownIcon,
   DownloadIcon,
   FilterIcon,
@@ -21,6 +22,7 @@ import {
 } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { studioSheetNumberFormatPresets } from "../../lib/studioSheetsGridModel.ts";
+import { useNarrowEditor } from "../../lib/useNarrowWindow.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import {
@@ -89,6 +91,10 @@ const activeFormatLabel = (format: string | undefined): string => {
   return preset !== undefined ? preset.label : format;
 };
 
+/**
+ * The grid's toolbar (D23). It wraps rather than clips; in a window under
+ * 1,180 px (F31) the three alignment buttons fold into one Align menu.
+ */
 export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
   readOnly,
   saving,
@@ -124,6 +130,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
   const align = activeCell?.style?.align;
   const currentFormat = activeCell?.numberFormat ?? "__general__";
   const hasFreeze = frozenRows > 0 || frozenCols > 0;
+  const narrow = useNarrowEditor();
 
   return (
     <div
@@ -243,41 +250,45 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
             />
           ) : null}
 
-          <div className="inline-flex items-center gap-0.5">
-            <Button
-              type="button"
-              variant={align === "left" ? "secondary" : "ghost"}
-              size="md"
-              aria-label="Align left"
-              aria-pressed={align === "left"}
-              onClick={() => onSetAlign("left")}
-              className="size-6 p-0 [&_svg]:size-3.5"
-            >
-              <AlignLeftIcon aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              variant={align === "center" ? "secondary" : "ghost"}
-              size="md"
-              aria-label="Align center"
-              aria-pressed={align === "center"}
-              onClick={() => onSetAlign("center")}
-              className="size-6 p-0 [&_svg]:size-3.5"
-            >
-              <AlignCenterIcon aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              variant={align === "right" ? "secondary" : "ghost"}
-              size="md"
-              aria-label="Align right"
-              aria-pressed={align === "right"}
-              onClick={() => onSetAlign("right")}
-              className="size-6 p-0 [&_svg]:size-3.5"
-            >
-              <AlignRightIcon aria-hidden="true" />
-            </Button>
-          </div>
+          {narrow ? (
+            <AlignMenu align={align} onSetAlign={onSetAlign} />
+          ) : (
+            <div className="inline-flex items-center gap-0.5">
+              <Button
+                type="button"
+                variant={align === "left" ? "secondary" : "ghost"}
+                size="md"
+                aria-label="Align left"
+                aria-pressed={align === "left"}
+                onClick={() => onSetAlign("left")}
+                className="size-6 p-0 [&_svg]:size-3.5"
+              >
+                <AlignLeftIcon aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                variant={align === "center" ? "secondary" : "ghost"}
+                size="md"
+                aria-label="Align center"
+                aria-pressed={align === "center"}
+                onClick={() => onSetAlign("center")}
+                className="size-6 p-0 [&_svg]:size-3.5"
+              >
+                <AlignCenterIcon aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                variant={align === "right" ? "secondary" : "ghost"}
+                size="md"
+                aria-label="Align right"
+                aria-pressed={align === "right"}
+                onClick={() => onSetAlign("right")}
+                className="size-6 p-0 [&_svg]:size-3.5"
+              >
+                <AlignRightIcon aria-hidden="true" />
+              </Button>
+            </div>
+          )}
 
           <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
 
@@ -419,3 +430,66 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
     </div>
   );
 });
+
+const alignChoices: ReadonlyArray<{
+  readonly align: StudioSheetCellAlign;
+  readonly label: string;
+  readonly Icon: typeof AlignLeftIcon;
+}> = [
+  { align: "left", label: "Align left", Icon: AlignLeftIcon },
+  { align: "center", label: "Align center", Icon: AlignCenterIcon },
+  { align: "right", label: "Align right", Icon: AlignRightIcon },
+];
+
+/**
+ * The alignment buttons folded into one menu, its button showing the cell's
+ * alignment. Plain items rather than radio ones: choosing the current
+ * alignment again still applies it to the whole selection, as the buttons do.
+ */
+function AlignMenu({
+  align,
+  onSetAlign,
+}: {
+  align: StudioSheetCellAlign | undefined;
+  onSetAlign: (align: StudioSheetCellAlign) => void;
+}) {
+  const Shown = alignChoices.find((choice) => choice.align === align)?.Icon ?? AlignLeftIcon;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            type="button"
+            variant={align === undefined ? "ghost" : "secondary"}
+            size="md"
+            aria-label="Align"
+            className="h-6 gap-0.5 px-1 [&_svg]:size-3.5"
+          />
+        }
+      >
+        <Shown aria-hidden="true" />
+        <ChevronDownIcon aria-hidden="true" className="size-3! text-muted-foreground" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        {alignChoices.map(({ align: each, label, Icon }) => (
+          <DropdownMenuItem
+            key={each}
+            label={label}
+            data-current={each === align ? "" : undefined}
+            aria-current={each === align ? "true" : undefined}
+            onSelect={() => {
+              onSetAlign(each);
+            }}
+            className="pr-7 data-current:font-medium"
+          >
+            <Icon aria-hidden="true" className="size-3.5" />
+            {label}
+            {each === align ? (
+              <CheckIcon aria-hidden="true" className="absolute right-2 size-3.5!" />
+            ) : null}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

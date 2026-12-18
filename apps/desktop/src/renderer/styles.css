@@ -258,6 +258,18 @@
   --kind-slides-tile: #f6e6df;
   --kind-sheets: #2f7d4f;
   --kind-sheets-tile: #e9f4ec;
+  /*
+   * The Slides editor (board F32b): the desk round the slide, a step darker
+   * than the page so the slide reads as paper on it; the slide's own
+   * shadow; and your selection, ink with a light outer ring (in dark) and
+   * light handles, so it reads on light slides and on the dark desk alike.
+   * The slide itself keeps its deck's colours in either theme.
+   */
+  --slide-stage: #f1f1ef;
+  --slide-shadow: 0 1px 3px #37352f1f;
+  --slide-selection: #37352f;
+  --slide-selection-ring: transparent;
+  --slide-handle: #ffffff;
   color-scheme: light;
 }
 
@@ -268,6 +280,10 @@
   --kind-slides-tile: #d9795a2e;
   --kind-sheets: #8fae8a;
   --kind-sheets-tile: #8fae8a2e;
+  --slide-stage: #121110;
+  --slide-shadow: 0 2px 8px #00000073;
+  --slide-selection-ring: #f2f1ef;
+  --slide-handle: #f2f1ef;
   --online: #4cc47e;
   --away: #e3a83a;
   /* The same hues, dark enough for the light text to read at 4.5:1 or more. */
@@ -359,6 +375,11 @@
   --color-kind-slides-tile: var(--kind-slides-tile);
   --color-kind-sheets: var(--kind-sheets);
   --color-kind-sheets-tile: var(--kind-sheets-tile);
+  --color-slide-stage: var(--slide-stage);
+  --color-slide-selection: var(--slide-selection);
+  --color-slide-handle: var(--slide-handle);
+  --shadow-slide: var(--slide-shadow);
+  --shadow-slide-selection: 0 0 0 1px var(--slide-selection-ring);
   --color-connected: var(--connected);
   --color-pill-connected: var(--pill-connected);
   --color-pill-connected-foreground: var(--pill-connected-foreground);

@@ -21,6 +21,7 @@ import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
 import { OpenDocContext } from "./doc-message-card.tsx";
 import { CreateSpaceDialog } from "./create-space-dialog.tsx";
 import { DocPage, DocsHome } from "./doc-page.tsx";
+import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import { SheetPage } from "./sheet-page.tsx";
 import { DeckPage } from "./deck-page.tsx";
 import { type DocEditor, docListStandingOf, useOpenDocEditor } from "../lib/docEditors.ts";
@@ -445,7 +446,11 @@ function DocEditorFor({
         />
       );
     case "waiting":
-      return <main aria-label="Opening" className="flex min-w-0 flex-1 bg-background" />;
+      return (
+        <main aria-label="Opening" className="flex min-w-0 flex-1 flex-col bg-background">
+          <DocsSidebarToggleBar />
+        </main>
+      );
     case "none":
       return (
         <main

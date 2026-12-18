@@ -139,6 +139,12 @@ export interface StudioSlidesStageProps {
   /** Every image a pasted object may show: the deck's own. */
   readonly pictureIds: ReadonlySet<string>;
   readonly canEdit: boolean;
+  /**
+   * Editing stops only because the window is too narrow, where an edit
+   * still saves: a move, resize or turn running then is kept as it is,
+   * never put back (#455). Otherwise, as for a role lowered, it is.
+   */
+  readonly keepDragWhenLocked?: boolean;
   /** Whether objects can be selected at all: not for a Space deck's viewer (C17). */
   readonly selectable?: boolean;
   readonly zoom: SlidesZoom;
@@ -241,6 +247,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   chartIds,
   pictureIds,
   canEdit,
+  keepDragWhenLocked = false,
   selectable = true,
   zoom,
   selection,
@@ -640,16 +647,47 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     if (gesture.kind === "marquee" || boxes === null) {
       return;
     }
-    if (boxesStillAt(gesture.startBoxes, boxesOf([...gesture.startBoxes.keys()]))) {
+    keepDrag(gesture.startBoxes, boxes);
+  };
+
+  /** Saves where a drag left its objects, unless something else moved them meanwhile. */
+  const keepDrag = (
+    startBoxes: ReadonlyMap<string, SlideBox>,
+    boxes: ReadonlyMap<string, SlideBox>,
+  ) => {
+    if (boxesStillAt(startBoxes, boxesOf([...startBoxes.keys()]))) {
       commitBoxes(boxes);
     } else {
       onNotice(
-        gesture.startBoxes.size === 1
+        startBoxes.size === 1
           ? "This object changed while you were dragging, so your change was not kept."
           : "These objects changed while you were dragging, so your change was not kept.",
       );
     }
   };
+
+  // Read by the effect below at the render that locked editing.
+  const keepLockedDrag = useRef(() => {});
+  useLayoutEffect(() => {
+    keepLockedDrag.current = () => {
+      const gesture = gestureRef.current;
+      if (gesture === null || gesture.kind === "marquee" || gesture.kind === "press") {
+        return;
+      }
+      const boxes = dragRef.current?.boxes ?? null;
+      gestureRef.current = null;
+      setDrag(null);
+      if (boxes !== null) {
+        keepDrag(gesture.startBoxes, boxes);
+      }
+    };
+  });
+  // Before any later pointer event, which would otherwise put the drag back.
+  useLayoutEffect(() => {
+    if (!canEdit && keepDragWhenLocked) {
+      keepLockedDrag.current();
+    }
+  }, [canEdit, keepDragWhenLocked]);
 
   // ---- Keyboard and clipboard ------------------------------------------------
 
@@ -896,7 +934,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       onCopy={onCopy}
       onCut={onCut}
       onPaste={onPaste}
-      className="relative m-auto aspect-video shrink-0 touch-none shadow-[0_1px_3px_#37352F1F] outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="relative m-auto aspect-video shrink-0 touch-none shadow-slide outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       style={{
         width:
           zoom === "fit" ? "min(100cqw, calc(100cqh * 16 / 9))" : `${studioSlideWidth * zoom}px`,
@@ -997,7 +1035,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         {drag?.ghost != null ? (
           <div
             data-testid="slides-drag-ghost"
-            className="absolute border border-dashed border-muted-foreground/70"
+            className="absolute border border-dashed border-slide-selection/70 shadow-slide-selection"
             style={{
               left: drag.ghost.x * scale - 4,
               top: drag.ghost.y * scale - 4,
@@ -1030,7 +1068,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         {marquee !== null ? (
           <div
             data-testid="slides-marquee"
-            className="absolute border border-foreground bg-foreground/5"
+            className="absolute border border-slide-selection bg-slide-selection/10 shadow-slide-selection"
             style={{
               left: marquee.x * scale,
               top: marquee.y * scale,

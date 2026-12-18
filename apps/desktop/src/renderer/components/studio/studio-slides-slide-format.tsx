@@ -1,6 +1,7 @@
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import { studioSlideLayoutNames } from "@zeke/shared/studioSlidesLayouts";
 import type { StudioSlide, StudioSlideTheme } from "@zeke/shared/studioSlides";
+import type { ReactNode } from "react";
 import { ColourField, FormatRow, FormatSection } from "./studio-slides-format-fields.tsx";
 
 /**
@@ -13,12 +14,15 @@ export function SlideFormat({
   theme,
   canEdit,
   apply,
+  menus,
 }: {
   readonly slide: StudioSlide;
   readonly slideNumber: number;
   readonly theme: StudioSlideTheme;
   readonly canEdit: boolean;
   readonly apply: (commands: ReadonlyArray<StudioSlidesCommand>) => boolean;
+  /** The Layout and Theme menus, where a narrow toolbar has no room for them. */
+  readonly menus?: ReactNode;
 }) {
   const own = slide.background?.color;
   const setBackground = (color: string | null) =>
@@ -48,9 +52,13 @@ export function SlideFormat({
         <p className="text-[13px]/[18px] text-foreground">
           {slide.layout !== undefined ? studioSlideLayoutNames[slide.layout] : "None"}
         </p>
-        <p className="text-muted-foreground">
-          Change it from the Layout menu or the slide's menu. It only adds missing boxes.
-        </p>
+        {menus === undefined ? (
+          <p className="text-muted-foreground">
+            Change it from the Layout menu or the slide's menu. It only adds missing boxes.
+          </p>
+        ) : (
+          <div className="-ml-2 flex items-center gap-0.5">{menus}</div>
+        )}
       </FormatSection>
     </div>
   );

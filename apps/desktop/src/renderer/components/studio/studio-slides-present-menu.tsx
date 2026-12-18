@@ -1,4 +1,5 @@
 import { ChevronDownIcon, PlayIcon } from "lucide-react";
+import { useNarrowEditor } from "../../lib/useNarrowWindow.ts";
 import { Button } from "../ui/button.tsx";
 import {
   DropdownMenu,
@@ -46,6 +47,7 @@ export function SlidesPresentMenu({
   onPresenterViewChange,
   onPresent,
 }: SlidesPresentMenuProps) {
+  const narrow = useNarrowEditor();
   return (
     <div className="flex h-[30px] items-stretch overflow-hidden rounded-md bg-primary text-primary-foreground">
       <Button
@@ -56,7 +58,8 @@ export function SlidesPresentMenu({
         className="h-full gap-1.5 rounded-none pr-2.5 pl-3 text-[14px] font-semibold [&_svg]:size-3.5 [&_svg]:fill-current"
       >
         <PlayIcon aria-hidden="true" />
-        Present
+        {/* A narrow window shows the play icon alone (F31a); the button keeps its name. */}
+        <span className={narrow ? "sr-only" : undefined}>Present</span>
       </Button>
       <span aria-hidden="true" className="my-1.5 w-px bg-primary-foreground/30" />
       <DropdownMenu>
