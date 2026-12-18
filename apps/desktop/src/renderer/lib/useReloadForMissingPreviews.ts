@@ -11,8 +11,9 @@ import type { StudioLibraryFileSlidesPreviewPayload } from "../../studioIpc.ts";
  * is read again; each is asked for once, so one that cannot load never
  * repeats the read. A read that a newer version overtook, such as the
  * person's next save, may never answer, so a picture still missing from that
- * version is asked for again. Pictures missing when the deck opened are not
- * asked for.
+ * version is asked for again. An answer that brings a newer version, such as
+ * an agent's, counts as overtaken too, so a picture costs at most one extra
+ * read per version. Pictures missing when the deck opened are not asked for.
  */
 export const useReloadForMissingPreviews = ({
   payload,
