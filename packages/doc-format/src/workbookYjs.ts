@@ -1,12 +1,8 @@
 import {
   applyStudioSheetPatchOps,
-  formatA1Ref,
-  hasControlChars,
   isPlainSheetRecord,
   isSafeSheetId,
-  isValidNamedRangeName,
   isValidSheetName,
-  normalizeColumnWidthKey,
   parseA1Ref,
   type StudioSheetCell,
   type StudioSheetCellStyle,
@@ -17,19 +13,15 @@ import {
   type StudioSheetPatchOp,
   studioMaxSheetCells,
   studioMaxSheetCharts,
-  studioMaxSheetColumnWidth,
-  studioMaxSheetFormulaLength,
-  studioMaxSheetFrozenCols,
-  studioMaxSheetFrozenRows,
   studioMaxSheetNamedRanges,
-  studioMaxSheetRowHeight,
-  studioMaxSheetRows,
   studioMaxSheets,
-  studioMinSheetColumnWidth,
-  studioMinSheetRowHeight,
   studioSheetsSchemaVersion,
   type StudioSheetsWorkbook,
   validateChartBinding,
+  validateColumnWidthEntry,
+  validateFrozen,
+  validateNamedRange,
+  validateRowHeightEntry,
   validateSheetCell,
 } from "@zeke/shared/studioSheets";
 import { isFormulaInput } from "@zeke/shared/studioSheetsPatch";
@@ -57,13 +49,14 @@ import {
  *   `<address>.<property>` (`B3.input`, `B3.bold`), so two people editing
  *   different properties of one cell both keep theirs. A cell nobody typed
  *   in or formatted has no entries; there are no null placeholders. An
- *   entry of a property this code does not know is kept as it is.
+ *   entry of a property this code does not know is kept through edits of
+ *   the cell, and removed with the rest when the cell is cleared.
  * - `charts` (Y.Map): chart id to its binding, one value each, and
  *   `chartOrder` (Y.Array) for their order.
  * - `namedRanges` (Y.Map): `<scope sheet id or *>:<lowercase name>` to the
  *   named range.
- * - `workbook` (Y.Map): `formatVersion`, written only by a format newer
- *   than the first ({@link inspectWorkbookUpdateFormat}).
+ * - `workbook` (Y.Map): `formatVersion.<n>: true`, written only by a
+ *   format `<n>` newer than the first ({@link workbookFormatVersionKey}).
  *
  * Only what people type and format is shared: values, formatted text,
  * errors, chart specs, the IronCalc snapshot and the evaluation summary are
@@ -81,18 +74,22 @@ export const workbookRootNames = {
   namedRanges: "namedRanges",
 } as const;
 
-/** The meta entry a newer format sets to its version. */
-export const workbookFormatVersionKey = "formatVersion";
+/**
+ * The meta entry a format `version` newer than the first sets to `true`.
+ * Each version has its own key and none is ever overwritten: a raw update
+ * that overwrites an entry does not name the entry's key
+ * (`inspectWorkbookUpdateFormat` reads updates raw).
+ */
+export const workbookFormatVersionKey = (version: number): string => `formatVersion.${version}`;
 
 export const workbookSheetMapName = (sheetId: string): string => `sheet:${sheetId}`;
 export const workbookCellsMapName = (sheetId: string): string => `cells:${sheetId}`;
 
 /** The sheet map entry that marks a deleted sheet. */
-export const workbookSheetDeletedKey = "deleted";
+const sheetDeletedKey = "deleted";
 
 /** The cells map key of one property of the cell at `address` (canonical A1). */
-export const workbookCellKey = (address: string, property: string): string =>
-  `${address}.${property}`;
+const cellKey = (address: string, property: string): string => `${address}.${property}`;
 
 const widthPrefix = "width.";
 const heightPrefix = "height.";
@@ -229,27 +226,46 @@ const namedRangeKey = (range: StudioSheetNamedRange): string =>
 const sheetNamesOf = (workbook: StudioSheetsWorkbook): Array<WorkbookSheetName> =>
   workbook.sheets.map(({ sheetId, name }) => ({ sheetId, name }));
 
-/** Writes the entries of the cell at `address` that differ between `before` and `after`. */
-const writeCellChange = (
+/**
+ * Writes the entries of the cells at `addresses` that differ between
+ * `before` and `after`. A cell that `after` lacks was cleared: every entry
+ * of it goes, even one of a property this code does not know. An edited
+ * cell keeps those.
+ */
+const writeCellsChange = (
   cells: Y.Map<unknown>,
-  address: string,
-  before: StudioSheetCell | undefined,
-  after: StudioSheetCell | undefined,
+  addresses: Iterable<string>,
+  before: Readonly<Record<string, StudioSheetCell>>,
+  after: Readonly<Record<string, StudioSheetCell>>,
   names: ReadonlyArray<WorkbookSheetName>,
 ) => {
-  for (const property of cellProperties) {
-    const next = after === undefined ? undefined : property.of(after);
-    // A cleared cell loses every entry it has, even one this reader skipped.
-    if (after !== undefined && before !== undefined && property.of(before) === next) {
+  const cleared = new Set<string>();
+  for (const address of addresses) {
+    const next = after[address];
+    if (next === undefined) {
+      cleared.add(address);
       continue;
     }
-    setEntry(
-      cells,
-      workbookCellKey(address, property.name),
-      property.name === "input" && typeof next === "string" && isFormulaInput(next)
-        ? sheetNamesToIdRefs(next, names)
-        : next,
-    );
+    const previous = before[address];
+    for (const property of cellProperties) {
+      const value = property.of(next);
+      if (previous !== undefined && property.of(previous) === value) {
+        continue;
+      }
+      setEntry(
+        cells,
+        cellKey(address, property.name),
+        property.name === "input" && typeof value === "string" && isFormulaInput(value)
+          ? sheetNamesToIdRefs(value, names)
+          : value,
+      );
+    }
+  }
+  if (cleared.size > 0) {
+    // Addresses hold no dot, so a key's address ends at its first one.
+    for (const key of cells.keys()) {
+      if (cleared.has(key.slice(0, key.indexOf(".")))) cells.delete(key);
+    }
   }
 };
 
@@ -289,38 +305,13 @@ const emptySheet = (sheet: StudioSheetDefinition): StudioSheetDefinition => ({
 });
 
 /**
- * Writes to `ydoc`, in one transaction, only what differs between
- * `before` (what `ydoc` reads as) and `after`. When `touchedCells` is
- * given, only those cells (by sheet id) and the charts can differ, and
- * nothing else is compared.
+ * Writes what differs in the sheets themselves: deleted sheets become
+ * tombstones, the order, new sheets whole (cells included), and each kept
+ * sheet's own entries. Kept sheets' cells are left alone: deleting a sheet
+ * makes Studio rewrite every reference to it as `#REF!`, which the shared
+ * id ref already reads as, and writing it would undo a formula someone
+ * else typed in that cell at the same time.
  */
-const writeWorkbookChange = (
-  ydoc: Y.Doc,
-  before: StudioSheetsWorkbook,
-  after: StudioSheetsWorkbook,
-  touchedCells?: ReadonlyMap<string, ReadonlySet<string>>,
-) => {
-  const names = sheetNamesOf(after);
-  const beforeById = new Map(before.sheets.map((sheet) => [sheet.sheetId, sheet]));
-  ydoc.transact(() => {
-    if (touchedCells !== undefined) {
-      for (const sheet of after.sheets) {
-        const addresses = touchedCells.get(sheet.sheetId);
-        const previous = beforeById.get(sheet.sheetId);
-        if (addresses === undefined || previous === undefined) continue;
-        const cells = ydoc.getMap<unknown>(workbookCellsMapName(sheet.sheetId));
-        for (const address of addresses) {
-          writeCellChange(cells, address, previous.cells[address], sheet.cells[address], names);
-        }
-      }
-    } else {
-      writeSheetsChange(ydoc, before, after, names);
-      writeNamedRangesChange(ydoc, before, after, names);
-    }
-    writeChartsChange(ydoc, before, after);
-  });
-};
-
 const writeSheetsChange = (
   ydoc: Y.Doc,
   before: StudioSheetsWorkbook,
@@ -334,7 +325,7 @@ const writeSheetsChange = (
       const props = ydoc.getMap<unknown>(workbookSheetMapName(gone.sheetId));
       clearMap(props);
       clearMap(ydoc.getMap<unknown>(workbookCellsMapName(gone.sheetId)));
-      props.set(workbookSheetDeletedKey, true);
+      props.set(sheetDeletedKey, true);
     }
   }
   const beforeOrder = before.sheets.map((sheet) => sheet.sheetId);
@@ -344,26 +335,54 @@ const writeSheetsChange = (
   }
   for (const sheet of after.sheets) {
     const props = ydoc.getMap<unknown>(workbookSheetMapName(sheet.sheetId));
+    const previous = beforeById.get(sheet.sheetId);
+    if (previous !== undefined) {
+      writeSheetPropsChange(props, previous, sheet);
+      continue;
+    }
+    // A new sheet starts from empty maps, without a tombstone of an old one.
     const cells = ydoc.getMap<unknown>(workbookCellsMapName(sheet.sheetId));
-    let previous = beforeById.get(sheet.sheetId);
-    if (previous === undefined) {
-      // A new sheet starts from empty maps, without a tombstone of an old one.
-      clearMap(props);
-      clearMap(cells);
-      previous = emptySheet(sheet);
-    }
-    writeSheetPropsChange(props, previous, sheet);
-    for (const address of new Set([...Object.keys(previous.cells), ...Object.keys(sheet.cells)])) {
-      writeCellChange(cells, address, previous.cells[address], sheet.cells[address], names);
-    }
+    clearMap(props);
+    clearMap(cells);
+    writeSheetPropsChange(props, emptySheet(sheet), sheet);
+    writeCellsChange(cells, Object.keys(sheet.cells), {}, sheet.cells, names);
   }
 };
 
+/** Writes the cells of kept sheets that `cellsOf` names for each sheet id. */
+const writeKeptCellsChange = (
+  ydoc: Y.Doc,
+  before: StudioSheetsWorkbook,
+  after: StudioSheetsWorkbook,
+  names: ReadonlyArray<WorkbookSheetName>,
+  cellsOf: (previous: StudioSheetDefinition, sheet: StudioSheetDefinition) => Iterable<string>,
+) => {
+  const beforeById = new Map(before.sheets.map((sheet) => [sheet.sheetId, sheet]));
+  for (const sheet of after.sheets) {
+    const previous = beforeById.get(sheet.sheetId);
+    if (previous === undefined) continue;
+    const addresses = cellsOf(previous, sheet);
+    writeCellsChange(
+      ydoc.getMap<unknown>(workbookCellsMapName(sheet.sheetId)),
+      addresses,
+      previous.cells,
+      sheet.cells,
+      names,
+    );
+  }
+};
+
+/**
+ * Removes the named ranges `after` lacks, and writes those of `keys` that
+ * differ. A range Studio rewrote only because a sheet it names was deleted
+ * is left alone: the reader drops it the same way.
+ */
 const writeNamedRangesChange = (
   ydoc: Y.Doc,
   before: StudioSheetsWorkbook,
   after: StudioSheetsWorkbook,
   names: ReadonlyArray<WorkbookSheetName>,
+  keys: Iterable<string>,
 ) => {
   const map = ydoc.getMap<unknown>(workbookRootNames.namedRanges);
   const beforeByKey = new Map(
@@ -375,8 +394,9 @@ const writeNamedRangesChange = (
   for (const key of beforeByKey.keys()) {
     if (!afterByKey.has(key)) map.delete(key);
   }
-  for (const [key, range] of afterByKey) {
-    if (!sameValue(beforeByKey.get(key), range)) {
+  for (const key of keys) {
+    const range = afterByKey.get(key);
+    if (range !== undefined && !sameValue(beforeByKey.get(key), range)) {
       setEntry(map, key, { ...range, formula: sheetNamesToIdRefs(range.formula, names) });
     }
   }
@@ -416,23 +436,23 @@ const writeChartsChange = (
  * should be valid (`validateStudioSheetsWorkbook`).
  */
 export const writeWorkbookToYDoc = (ydoc: Y.Doc, workbook: StudioSheetsWorkbook): void => {
-  writeWorkbookChange(ydoc, readWorkbookFromYDoc(ydoc), workbook);
+  const before = readWorkbookFromYDoc(ydoc);
+  const names = sheetNamesOf(workbook);
+  ydoc.transact(() => {
+    writeSheetsChange(ydoc, before, workbook, names);
+    writeKeptCellsChange(ydoc, before, workbook, names, (previous, sheet) => [
+      ...new Set([...Object.keys(previous.cells), ...Object.keys(sheet.cells)]),
+    ]);
+    writeNamedRangesChange(
+      ydoc,
+      before,
+      workbook,
+      names,
+      (workbook.namedRanges ?? []).map(namedRangeKey),
+    );
+    writeChartsChange(ydoc, before, workbook);
+  });
 };
-
-const isIntegerIn = (value: unknown, min: number, max: number): value is number =>
-  typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
-
-const isNumberIn = (value: unknown, min: number, max: number): value is number =>
-  typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
-
-const isCleanString = (value: unknown, maxLength: number): value is string =>
-  typeof value === "string" &&
-  value.length <= maxLength &&
-  value.isWellFormed() &&
-  !hasControlChars(value);
-
-/** Rounded as Studio Sheets rounds a width or height. */
-const roundSize = (value: number): number => Math.round(value * 100) / 100;
 
 /**
  * The strings in `order` that `accept` takes, each once at its first
@@ -457,7 +477,7 @@ const readOrderedIds = (
 const isDeletedSheet = (ydoc: Y.Doc, sheetId: string): boolean => {
   const name = workbookSheetMapName(sheetId);
   // `share.has` first, so an id nobody wrote a map for creates no type.
-  return ydoc.share.has(name) && ydoc.getMap<unknown>(name).get(workbookSheetDeletedKey) === true;
+  return ydoc.share.has(name) && ydoc.getMap<unknown>(name).get(sheetDeletedKey) === true;
 };
 
 /** The live sheet ids `ydoc` lists, each once, in order, at most `studioMaxSheets`. */
@@ -530,20 +550,23 @@ const readCells = (
   names: ReadonlyArray<WorkbookSheetName>,
   budget: ReadBudget,
 ): Record<string, StudioSheetCell> => {
-  const byAddress = new Map<string, RawCell>();
+  const byAddress = new Map<string, { raw: RawCell; row: number; col: number }>();
   for (const [key, value] of map.entries()) {
     const dot = key.lastIndexOf(".");
     const property = dot < 0 ? undefined : cellPropertyByName.get(key.slice(dot + 1));
     const address = key.slice(0, dot);
-    if (property === undefined || parseA1Ref(address)?.canonical !== address) {
+    const at = property === undefined ? null : parseA1Ref(address);
+    if (property === undefined || at === null || at.canonical !== address) {
       continue;
     }
-    const raw = byAddress.get(address) ?? {};
-    property.place(raw, value);
-    byAddress.set(address, raw);
+    const found = byAddress.get(address) ?? { raw: {}, row: at.row, col: at.col };
+    property.place(found.raw, value);
+    byAddress.set(address, found);
   }
   const cells: Record<string, StudioSheetCell> = {};
-  for (const [address, raw] of byAddress) {
+  // Row by row, so every client past the limit reads the same cells.
+  const ordered = [...byAddress].toSorted(([, a], [, b]) => a.row - b.row || a.col - b.col);
+  for (const [address, { raw }] of ordered) {
     if (budget.cells <= 0) break;
     const cell = readCell(raw, names);
     if (cell !== null) {
@@ -562,38 +585,44 @@ const readSheet = (
   budget: ReadBudget,
 ): StudioSheetDefinition => {
   const props = ydoc.getMap<unknown>(workbookSheetMapName(sheet.sheetId));
-  const frozenRows = props.get("frozenRows");
-  const frozenCols = props.get("frozenCols");
+  const rawFrozenRows = props.get("frozenRows");
+  const rawFrozenCols = props.get("frozenCols");
   const columnWidths: Record<string, number> = {};
-  const rowHeights: Record<string, number> = {};
+  const heights: Array<{ readonly row: string; readonly height: number }> = [];
   for (const [key, value] of props.entries()) {
     if (key.startsWith(widthPrefix)) {
       const column = key.slice(widthPrefix.length);
-      if (
-        normalizeColumnWidthKey(column) === column &&
-        isNumberIn(value, studioMinSheetColumnWidth, studioMaxSheetColumnWidth)
-      ) {
-        columnWidths[column] = roundSize(value);
+      const entry = validateColumnWidthEntry(column, value, "", ignoreIssue);
+      // `A` and `1` name one column; only the stored form `1` is read.
+      if (entry !== null && entry.column === column) {
+        columnWidths[column] = entry.width;
       }
     } else if (key.startsWith(heightPrefix)) {
-      const row = key.slice(heightPrefix.length);
-      if (
-        budget.rowHeights > 0 &&
-        /^[1-9][0-9]{0,5}$/.test(row) &&
-        isIntegerIn(Number(row), 1, studioMaxSheetRows) &&
-        isNumberIn(value, studioMinSheetRowHeight, studioMaxSheetRowHeight)
-      ) {
-        rowHeights[row] = roundSize(value);
-        budget.rowHeights -= 1;
-      }
+      const entry = validateRowHeightEntry(key.slice(heightPrefix.length), value, "", ignoreIssue);
+      if (entry !== null) heights.push(entry);
     }
   }
+  const rowHeights: Record<string, number> = {};
+  // Top to bottom, so every client past the limit reads the same heights.
+  for (const { row, height } of heights.toSorted((a, b) => Number(a.row) - Number(b.row))) {
+    if (budget.rowHeights <= 0) break;
+    rowHeights[row] = height;
+    budget.rowHeights -= 1;
+  }
+  const frozenRows =
+    rawFrozenRows === undefined
+      ? null
+      : validateFrozen(rawFrozenRows, "frozenRows", "", ignoreIssue);
+  const frozenCols =
+    rawFrozenCols === undefined
+      ? null
+      : validateFrozen(rawFrozenCols, "frozenCols", "", ignoreIssue);
   return {
     sheetId: sheet.sheetId,
     name: sheet.name,
     index,
-    ...(isIntegerIn(frozenRows, 0, studioMaxSheetFrozenRows) ? { frozenRows } : {}),
-    ...(isIntegerIn(frozenCols, 0, studioMaxSheetFrozenCols) ? { frozenCols } : {}),
+    ...(frozenRows !== null ? { frozenRows } : {}),
+    ...(frozenCols !== null ? { frozenCols } : {}),
     ...(Object.keys(columnWidths).length > 0 ? { columnWidths } : {}),
     ...(Object.keys(rowHeights).length > 0 ? { rowHeights } : {}),
     cells: readCells(ydoc.getMap(workbookCellsMapName(sheet.sheetId)), names, budget),
@@ -631,32 +660,24 @@ const readNamedRanges = (
   for (const key of [...map.keys()].toSorted()) {
     if (ranges.length >= studioMaxSheetNamedRanges) break;
     const raw = map.get(key);
-    if (!isPlainSheetRecord(raw)) {
+    if (!isPlainSheetRecord(raw) || typeof raw.formula !== "string") {
       continue;
     }
-    const { name, formula, scopeSheetId } = raw;
-    if (
-      !isValidNamedRangeName(name) ||
-      typeof formula !== "string" ||
-      (scopeSheetId !== undefined &&
-        (typeof scopeSheetId !== "string" || !sheetIds.has(scopeSheetId)))
-    ) {
-      continue;
-    }
-    const range: StudioSheetNamedRange = {
-      name,
-      formula,
-      ...(scopeSheetId !== undefined ? { scopeSheetId } : {}),
-    };
-    const read = idRefsToSheetNames(formula, names);
+    const read = idRefsToSheetNames(raw.formula, names);
+    // Only the known fields: a stored formula holds id refs, which are no typed text.
+    const range = validateNamedRange(
+      {
+        name: raw.name,
+        formula: read.formula,
+        ...(raw.scopeSheetId !== undefined ? { scopeSheetId: raw.scopeSheetId } : {}),
+      },
+      "",
+      sheetIds,
+      ignoreIssue,
+    );
     // A named range over a deleted sheet is dropped, as Studio Sheets does.
-    if (
-      key === namedRangeKey(range) &&
-      !read.refersToGoneSheet &&
-      isCleanString(read.formula, studioMaxSheetFormulaLength) &&
-      read.formula.trim().length > 0
-    ) {
-      ranges.push({ ...range, formula: read.formula });
+    if (range !== null && key === namedRangeKey(range) && !read.refersToGoneSheet) {
+      ranges.push(range);
     }
   }
   return ranges;
@@ -666,8 +687,10 @@ const readNamedRanges = (
  * The workbook `ydoc` holds, without writing to it. Never throws: entries
  * that are not of the layout are skipped, and what is past Studio Sheets'
  * limits (sheets, cells, row heights, charts, named ranges) is not read,
- * so the result is always a valid workbook. A document nobody has written
- * yet holds no sheets.
+ * the same part on every client. A document nobody has written yet holds
+ * no sheets, and so can one whose last sheets two people deleted at once:
+ * `sheets` can be empty, which `validateStudioSheetsWorkbook` refuses.
+ * Otherwise the result is a valid workbook.
  */
 export const readWorkbookFromYDoc = (ydoc: Y.Doc): StudioSheetsWorkbook => {
   const names = readSheetNames(ydoc, readSheetIds(ydoc));
@@ -716,45 +739,116 @@ const withRandomSheetIds = (ops: unknown): unknown =>
       )
     : ops;
 
-/** The cells each sheet's deltas name, by sheet id. */
-const touchedCellsOf = (
-  workbook: StudioSheetsWorkbook,
-  deltas: Extract<StudioSheetPatchApplyResult, { ok: true }>["cellDeltas"],
-): Map<string, Set<string>> => {
-  const touched = new Map<string, Set<string>>();
-  for (const delta of deltas) {
-    const sheet = workbook.sheets[delta.sheetIndex];
-    if (sheet === undefined) continue;
-    const addresses = touched.get(sheet.sheetId) ?? new Set<string>();
-    addresses.add(formatA1Ref(delta.row, delta.col));
-    touched.set(sheet.sheetId, addresses);
+/** What a list of ops, applied, can have changed, by the kinds of op it holds. */
+interface OpsReach {
+  /** The cells set, by sheet id. */
+  readonly cells: Map<string, Set<string>>;
+  readonly sheets: boolean;
+  /** The named ranges set, by {@link namedRangeKey}. */
+  readonly namedRanges: Set<string>;
+  readonly namedRangesRemoved: boolean;
+  readonly charts: boolean;
+}
+
+const sheetOpKinds: ReadonlySet<string> = new Set([
+  "add_sheet",
+  "rename_sheet",
+  "delete_sheet",
+  "reorder_sheets",
+  "set_freeze",
+  "set_column_width",
+  "set_row_height",
+]);
+
+/** The reach of `ops`, which applied without error, so each is well formed. */
+const reachOf = (ops: ReadonlyArray<unknown>): OpsReach => {
+  const reach = {
+    cells: new Map<string, Set<string>>(),
+    sheets: false,
+    namedRanges: new Set<string>(),
+    namedRangesRemoved: false,
+    charts: false,
+  };
+  const touch = (sheetId: unknown, address: unknown) => {
+    const at = typeof address === "string" ? parseA1Ref(address) : null;
+    if (typeof sheetId !== "string" || at === null) return;
+    const addresses = reach.cells.get(sheetId) ?? new Set<string>();
+    addresses.add(at.canonical);
+    reach.cells.set(sheetId, addresses);
+  };
+  for (const op of ops) {
+    if (!isPlainSheetRecord(op) || typeof op.op !== "string") continue;
+    if (op.op === "set_cell") {
+      touch(op.sheetId, op.cell);
+    } else if (op.op === "set_cells" && isPlainSheetRecord(op.cells)) {
+      for (const address of Object.keys(op.cells)) touch(op.sheetId, address);
+    } else if (sheetOpKinds.has(op.op)) {
+      reach.sheets = true;
+      // Deleting a sheet drops its charts and the named ranges over it.
+      if (op.op === "delete_sheet") {
+        reach.charts = true;
+        reach.namedRangesRemoved = true;
+      }
+    } else if (op.op === "set_named_range" && typeof op.name === "string") {
+      reach.namedRanges.add(
+        namedRangeKey({
+          name: op.name,
+          formula: "",
+          ...(typeof op.scopeSheetId === "string" ? { scopeSheetId: op.scopeSheetId } : {}),
+        }),
+      );
+    } else if (op.op === "remove_named_range") {
+      reach.namedRangesRemoved = true;
+    } else if (op.op === "upsert_sheet_chart" || op.op === "remove_sheet_chart") {
+      reach.charts = true;
+    }
   }
-  return touched;
+  return reach;
 };
 
 /**
  * Applies Studio Sheets patch ops that are not known to be well formed (a
  * message, a model's output) to the workbook `ydoc` holds, and writes only
- * what they changed; on a refused op `ydoc` is unchanged. An edit of cells
- * alone writes only those cells' changed entries; any other edit compares
- * the workbook before and after and writes what differs. Ops are Studio's:
- * none moves rows or columns. A new sheet without a `sheetId` gets a
- * random one.
+ * what they changed; on a refused op `ydoc` is unchanged. Which parts of
+ * the workbook are compared and written follows from the kinds of op: a
+ * cell edit writes only the cells it names, and no op writes a cell it
+ * does not name, so a formula Studio rewrote for a renamed or deleted
+ * sheet is never written. Ops are Studio's: none moves rows or columns. A
+ * new sheet without a `sheetId` gets a random one.
  */
 export const applyUntrustedWorkbookPatchOpsToYDoc = (
   ydoc: Y.Doc,
   ops: unknown,
 ): StudioSheetPatchApplyResult => {
   const before = readWorkbookFromYDoc(ydoc);
-  const result = applyStudioSheetPatchOps(before, withRandomSheetIds(ops));
-  if (result.ok) {
-    writeWorkbookChange(
-      ydoc,
-      before,
-      result.workbook,
-      result.structuralChange ? undefined : touchedCellsOf(result.workbook, result.cellDeltas),
-    );
+  const applied = withRandomSheetIds(ops);
+  const result = applyStudioSheetPatchOps(before, applied);
+  if (!result.ok || !Array.isArray(applied)) {
+    return result;
   }
+  const after = result.workbook;
+  const reach = reachOf(applied);
+  const names = sheetNamesOf(after);
+  ydoc.transact(() => {
+    if (reach.sheets) {
+      writeSheetsChange(ydoc, before, after, names);
+    }
+    if (reach.cells.size > 0) {
+      writeKeptCellsChange(
+        ydoc,
+        before,
+        after,
+        names,
+        (_previous, sheet) => reach.cells.get(sheet.sheetId) ?? [],
+      );
+    }
+    if (reach.namedRanges.size > 0 || reach.namedRangesRemoved) {
+      writeNamedRangesChange(ydoc, before, after, names, reach.namedRanges);
+    }
+    if (reach.charts) {
+      writeChartsChange(ydoc, before, after);
+    }
+  });
   return result;
 };
 

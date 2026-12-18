@@ -80,7 +80,7 @@ describe("a workbook's format", () => {
     });
     const newer = new Y.Doc();
     // A version newer than this code knows would turn the workbook read-only for good.
-    newer.getMap(workbookRootNames.meta).set(workbookFormatVersionKey, 2);
+    newer.getMap(workbookRootNames.meta).set(workbookFormatVersionKey(2), true);
     expect(docKindFormats.sheets.inspectUpdate(Y.encodeStateAsUpdate(newer))).toBeNull();
     expect(docKindFormats.sheets.inspectUpdate(Uint8Array.from([255, 1, 2, 3]))).toBeNull();
   });

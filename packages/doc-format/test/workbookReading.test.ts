@@ -64,6 +64,23 @@ describe("a workbook's readable copy", () => {
     expect(blocks[1]).toEqual({ blockId: "sheet-2", kind: "table", position: 1, text: "" });
   });
 
+  it("never cuts the text between the two halves of a character", () => {
+    const cells = Object.fromEntries(
+      Array.from({ length: 60 }, (_, index) => [`A${index + 1}`, { input: "😀".repeat(1_000) }]),
+    );
+    const lengths = ["S", "Sa"].map((name) => {
+      const [block] = extractWorkbookBlocks({
+        schemaVersion: 1,
+        sheets: [{ sheetId: "sheet-1", name, index: 0, cells }],
+        charts: [],
+      });
+      expect(block?.text.isWellFormed()).toBe(true);
+      return block?.text.length;
+    });
+    // After "S\n" the cut falls inside a character; after "Sa\n" between two.
+    expect(lengths).toEqual([workbookSearchTextMaxLength - 1, workbookSearchTextMaxLength]);
+  });
+
   it("counts sheet names toward the limit, so many named sheets cannot pass it", () => {
     const name = "N".repeat(31);
     const blocks = extractWorkbookBlocks({
@@ -81,10 +98,10 @@ describe("a workbook's readable copy", () => {
   });
 });
 
-/** A workbook update that sets the format version to `version`. */
-const announcing = (version: unknown) => {
+/** A workbook update that sets the meta entry `key` to `value`. */
+const announcing = (key: string, value: unknown = true) => {
   const ydoc = new Y.Doc();
-  ydoc.getMap(workbookRootNames.meta).set(workbookFormatVersionKey, version);
+  ydoc.getMap(workbookRootNames.meta).set(key, value);
   return Y.encodeStateAsUpdate(ydoc);
 };
 
@@ -102,30 +119,50 @@ describe("the stored format a workbook update needs", () => {
   });
 
   it("is the version an update announces when this code knows it", () => {
-    expect(inspectWorkbookUpdateFormat(announcing(docKindFormatVersions.sheets))).toEqual({
+    expect(
+      inspectWorkbookUpdateFormat(
+        announcing(workbookFormatVersionKey(docKindFormatVersions.sheets)),
+      ),
+    ).toEqual({
       empty: false,
       requiredFormatVersion: docKindFormatVersions.sheets,
     });
   });
 
   it("refuses an update announcing a version this code does not know, or not a version", () => {
-    for (const version of [
-      docKindFormatVersions.sheets + 1,
-      2 ** 53 - 1,
-      Number.MAX_VALUE,
-      Infinity,
-      1.5,
-      0,
-      -1,
-      "2",
-      null,
-      [2],
-    ]) {
-      expect(inspectWorkbookUpdateFormat(announcing(version))).toBeNull();
+    for (const version of [docKindFormatVersions.sheets + 1, 2 ** 53 - 1, Number.MAX_VALUE]) {
+      expect(inspectWorkbookUpdateFormat(announcing(workbookFormatVersionKey(version)))).toBeNull();
     }
-    const binary = new Y.Doc();
-    binary.getMap(workbookRootNames.meta).set(workbookFormatVersionKey, Uint8Array.of(2));
-    expect(inspectWorkbookUpdateFormat(Y.encodeStateAsUpdate(binary))).toBeNull();
+    for (const key of [
+      "formatVersion",
+      "formatVersion.",
+      "formatVersion.0",
+      "formatVersion.01",
+      "formatVersion.-1",
+      "formatVersion.1.5",
+      "formatVersion.Infinity",
+      "formatVersion.x",
+      "formatVersions.1",
+    ]) {
+      expect(inspectWorkbookUpdateFormat(announcing(key))).toBeNull();
+    }
+    const known = workbookFormatVersionKey(docKindFormatVersions.sheets);
+    for (const value of [false, 1, "true", null, [true], Uint8Array.of(1)]) {
+      expect(inspectWorkbookUpdateFormat(announcing(known, value))).toBeNull();
+    }
+  });
+
+  it("refuses a later update announcing an unknown version after a known one", () => {
+    const ydoc = new Y.Doc();
+    const meta = ydoc.getMap(workbookRootNames.meta);
+    meta.set(workbookFormatVersionKey(docKindFormatVersions.sheets), true);
+    const first = Y.encodeStateAsUpdate(ydoc);
+    expect(inspectWorkbookUpdateFormat(first)?.requiredFormatVersion).toBe(
+      docKindFormatVersions.sheets,
+    );
+    const known = Y.encodeStateVector(ydoc);
+    meta.set(workbookFormatVersionKey(docKindFormatVersions.sheets + 1), true);
+    expect(inspectWorkbookUpdateFormat(Y.encodeStateAsUpdate(ydoc, known))).toBeNull();
   });
 });
 

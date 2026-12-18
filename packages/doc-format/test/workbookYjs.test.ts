@@ -288,6 +288,20 @@ const exchange = (a: Y.Doc, b: Y.Doc) => {
   Y.applyUpdate(b, fromA);
 };
 
+/** What `edit` adds to `ydoc`, as entries keyed `<root>/<key>`. */
+const writtenBy = (ydoc: Y.Doc, edit: () => void): Array<string> => {
+  const before = Y.encodeStateVector(ydoc);
+  edit();
+  const written: Array<string> = [];
+  for (const struct of Y.decodeUpdate(Y.encodeStateAsUpdate(ydoc, before)).structs) {
+    if (struct instanceof Y.Item) {
+      const parent: unknown = struct.parent;
+      written.push(`${typeof parent === "string" ? parent : "?"}/${struct.parentSub ?? ""}`);
+    }
+  }
+  return written;
+};
+
 describe("two people editing one cell at once", () => {
   it("keeps both when they change different properties", () => {
     const [ada, bram] = synced();
@@ -347,6 +361,22 @@ describe("a sheet deleted while someone else reorders the sheets", () => {
     expect(readWorkbookFromYDoc(ada)).toEqual(readWorkbookFromYDoc(bram));
   });
 
+  it("keeps a formula someone else types at the same time over a reference to it", () => {
+    const [ada, bram] = synced();
+    const written = writtenBy(ada, () => {
+      applyWorkbookPatchOpsToYDoc(ada, [{ op: "delete_sheet", sheetId: "sheet:3" }]);
+    });
+    // Ada's own copy rewrote B3 as `=SUM(#REF!)`; only the tombstone reached the document.
+    expect(written).toEqual([`${workbookSheetMapName("sheet:3")}/deleted`]);
+    applyWorkbookPatchOpsToYDoc(bram, [
+      { op: "set_cell", sheetId: "sheet-1", cell: "B3", input: "=SUM(Data!A1:A3)*3+1" },
+    ]);
+    exchange(ada, bram);
+    for (const doc of [ada, bram]) {
+      expect(readWorkbookFromYDoc(doc).sheets[0]?.cells["B3"]?.input).toBe("=SUM(#REF!)*3+1");
+    }
+  });
+
   it("stays deleted when someone renames it at the same time", () => {
     const [ada, bram] = synced();
     applyWorkbookPatchOpsToYDoc(ada, [{ op: "delete_sheet", sheetId: "sheet-2" }]);
@@ -378,20 +408,6 @@ describe("two people adding a sheet without naming its id", () => {
     expect(readWorkbookFromYDoc(bram)).toEqual(read);
   });
 });
-
-/** What `edit` adds to `ydoc`, as entries keyed `<root>/<key>`. */
-const writtenBy = (ydoc: Y.Doc, edit: () => void): Array<string> => {
-  const before = Y.encodeStateVector(ydoc);
-  edit();
-  const written: Array<string> = [];
-  for (const struct of Y.decodeUpdate(Y.encodeStateAsUpdate(ydoc, before)).structs) {
-    if (struct instanceof Y.Item) {
-      const parent: unknown = struct.parent;
-      written.push(`${typeof parent === "string" ? parent : "?"}/${struct.parentSub ?? ""}`);
-    }
-  }
-  return written;
-};
 
 describe("an edit of cells alone", () => {
   it("writes only the edited cell's changed entries", () => {
@@ -425,11 +441,37 @@ describe("an edit of cells alone", () => {
     expect(cells.get("B1.underline")).toBe(true);
     expect(cells.get("A1.bold")).toBe(false);
     expect(cells.get("B1.input")).toBe("Sum");
-    // Clearing the cell takes every known entry and leaves the unknown one.
+    // Clearing the cell takes every entry it has, the unknown one too.
     applyWorkbookPatchOpsToYDoc(ydoc, [
       { op: "set_cell", sheetId: "sheet-1", cell: "A1", input: null },
     ]);
-    expect([...cells.keys()].filter((key) => key.startsWith("A1."))).toEqual(["A1.underline"]);
+    expect([...cells.keys()].filter((key) => key.startsWith("A1."))).toEqual([]);
+    expect(cells.get("B1.underline")).toBe(true);
+  });
+
+  it("restyling a styled cell writes only that cell, though Studio calls it structural", () => {
+    const ydoc = new Y.Doc();
+    writeWorkbookToYDoc(ydoc, typedWorkbook);
+    let structuralChange = false;
+    const written = writtenBy(ydoc, () => {
+      const result = applyWorkbookPatchOpsToYDoc(ydoc, [
+        {
+          op: "set_cell",
+          sheetId: "sheet-1",
+          cell: "A1",
+          style: { bold: true, bgColor: "#FFFFFF", textColor: "#112233" },
+        },
+      ]);
+      structuralChange = result.ok && result.structuralChange;
+    });
+    expect(structuralChange).toBe(true);
+    // The one changed entry, `A1.bgColor`, overwritten.
+    expect(written).toHaveLength(1);
+    expect(readWorkbookFromYDoc(ydoc).sheets[0]?.cells["A1"]?.style).toEqual({
+      bold: true,
+      bgColor: "#FFFFFF",
+      textColor: "#112233",
+    });
   });
 
   it("writes nothing for a chart set again with its keys in another order", () => {
@@ -497,5 +539,27 @@ describe("a document past Studio Sheets' limits", () => {
     expect(cellCount).toBe(studioMaxSheetCells);
     expect(read.charts).toHaveLength(studioMaxSheetCharts);
     expect(validateStudioSheetsWorkbook(read).ok).toBe(true);
+  });
+
+  it("reads the same cells and row heights past the limit, whatever order they were written in", () => {
+    const over = studioMaxSheetCells + 10;
+    const write = (reversed: boolean) => {
+      const ydoc = new Y.Doc();
+      writeWorkbookToYDoc(ydoc, typedWorkbook);
+      const rows = Array.from({ length: over }, (_, index) => index + 1);
+      ydoc.transact(() => {
+        const cells = ydoc.getMap<unknown>(workbookCellsMapName("sheet:3"));
+        const props = ydoc.getMap<unknown>(workbookSheetMapName("sheet:3"));
+        for (const row of reversed ? rows.toReversed() : rows) {
+          cells.set(`B${row}.input`, "x");
+          props.set(`height.${row}`, 30);
+        }
+      });
+      return readWorkbookFromYDoc(ydoc);
+    };
+    const read = write(false);
+    expect(write(true)).toEqual(read);
+    expect(read.sheets[2]?.cells[`B${over}`]).toBeUndefined();
+    expect(read.sheets[2]?.rowHeights?.[String(over)]).toBeUndefined();
   });
 });

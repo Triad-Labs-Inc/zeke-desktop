@@ -4,7 +4,7 @@ import { isFormulaInput } from "@zeke/shared/studioSheetsPatch";
 import * as Y from "yjs";
 import type { ExtractedDocBlock } from "./docReading.ts";
 import { inspectYjsUpdate, type YjsUpdateFormat } from "./yjsUpdateFormat.ts";
-import { workbookFormatVersionKey, workbookRootNames } from "./workbookYjs.ts";
+import { workbookRootNames } from "./workbookYjs.ts";
 
 /**
  * The most characters of a workbook's readable copy kept for search, over
@@ -43,6 +43,15 @@ const sheetText = (cells: StudioSheetsWorkbook["sheets"][number]["cells"]): stri
     .join("\n");
 };
 
+/** `text` cut to at most `length` code units, never between the two halves of a surrogate pair. */
+const cutAt = (text: string, length: number): string => {
+  if (text.length <= length) {
+    return text;
+  }
+  const code = text.charCodeAt(length - 1);
+  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? length - 1 : length);
+};
+
 /**
  * The readable copy of `workbook` for search: one `table` block per sheet,
  * keyed by its sheet id, holding the sheet's name and then its typed text
@@ -59,35 +68,43 @@ export const extractWorkbookBlocks = (
     let text = "";
     if (budget > 0) {
       const body = sheetText(sheet.cells);
-      text = (body.length > 0 ? `${sheet.name}\n${body}` : sheet.name).slice(0, budget);
+      text = cutAt(body.length > 0 ? `${sheet.name}\n${body}` : sheet.name, budget);
       budget -= text.length;
     }
     return { blockId: sheet.sheetId, kind: "table", position, text };
   });
 };
 
-const isFormatVersion = (value: unknown): value is number =>
-  typeof value === "number" && Number.isInteger(value) && value >= 1;
+const formatVersionKeyPrefix = "formatVersion";
+const formatVersionKeyPattern = /^formatVersion\.([1-9][0-9]{0,8})$/;
 
 /**
  * Inspects a raw Yjs update of a workbook ({@link inspectYjsUpdate}). A
  * workbook format newer than the first announces itself by setting the
- * `workbook` map's `formatVersion`, so an app that knows an older one
- * turns read-only before it gets the update. An update that sets it to
- * anything but a version this code knows is refused: one that named a
- * version far in the future would turn the workbook read-only for good.
+ * `workbook` map's `formatVersion.<n>` to `true`
+ * (`workbookFormatVersionKey`), so an app that knows an older one turns
+ * read-only before it gets the update; the highest `<n>` wins. Each
+ * version has its own key because an update that overwrites an entry does
+ * not name the entry's key. An update that sets any `formatVersion` entry
+ * but to a version this code knows is refused: one that named a version
+ * far in the future would turn the workbook read-only for good.
  */
 export const inspectWorkbookUpdateFormat = (update: Uint8Array): YjsUpdateFormat | null =>
   inspectYjsUpdate(update, (item) => {
     // A decoded update names a root parent by its name, which Yjs types as a type.
     const parent: unknown = item.parent;
-    if (parent !== workbookRootNames.meta || item.parentSub !== workbookFormatVersionKey) {
+    const key = item.parentSub;
+    if (
+      parent !== workbookRootNames.meta ||
+      key === null ||
+      !key.startsWith(formatVersionKeyPrefix) ||
+      item.content instanceof Y.ContentDeleted
+    ) {
       return docStartFormatVersion;
     }
-    if (item.content instanceof Y.ContentDeleted) {
-      return docStartFormatVersion;
-    }
+    const version = Number(formatVersionKeyPattern.exec(key)?.[1] ?? Number.NaN);
     const values = item.content instanceof Y.ContentAny ? item.content.getContent() : [];
-    const version: unknown = values.length === 1 ? values[0] : undefined;
-    return isFormatVersion(version) && version <= docKindFormatVersions.sheets ? version : null;
+    return values.length === 1 && values[0] === true && version <= docKindFormatVersions.sheets
+      ? version
+      : null;
   });

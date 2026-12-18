@@ -213,7 +213,7 @@ describe("a Space workbook's room", () => {
       [2, 2 ** 53 - 1],
     ] as const) {
       const doc = new Y.Doc();
-      doc.getMap(workbookRootNames.meta).set(workbookFormatVersionKey, version);
+      doc.getMap(workbookRootNames.meta).set(workbookFormatVersionKey(version), true);
       room.core.receive(
         client(0).socket,
         frame({ kind: "Update", clientSeq, update: Y.encodeStateAsUpdate(doc) }),
