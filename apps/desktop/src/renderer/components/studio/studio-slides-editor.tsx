@@ -152,6 +152,16 @@ export interface StudioSlidesEditorProps {
   readonly headerTrail?: ReactNode;
   /** Right under the header, such as the host's banners. */
   readonly belowHeader?: ReactNode;
+  /** Hides the header: a deck shown under another editor's header, such as an older version. */
+  readonly hideHeader?: boolean;
+  /**
+   * Shown in place of the toolbar and the slides, which stay mounted but
+   * hidden (their slide, selection and undo kept), such as an older
+   * version of the deck. While it shows, the editor's own keys rest.
+   */
+  readonly cover?: ReactNode;
+  /** At the right of everything under the header, such as the History panel. */
+  readonly sidePanel?: ReactNode;
   /** The slide shown first, by id: the first slide when it is not in the deck. */
   readonly initialSlideId?: string;
   /**
@@ -258,6 +268,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   headerLead,
   headerTrail,
   belowHeader,
+  hideHeader = false,
+  cover,
+  sidePanel,
   initialSlideId,
   targetSlideId,
   jumpToSlide,
@@ -561,7 +574,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     onNotice: setNotice,
   });
 
+  const covered = cover !== undefined && cover !== null;
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // The cover's keys are its own: never an undo or a new slide in the deck hidden under it.
+    if (covered) {
+      return;
+    }
     if (undoRedoKey(session, event)) {
       return;
     }
@@ -600,7 +618,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         event.target instanceof Node && rootRef.current?.contains(event.target) === true;
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.target === document.body && pressedInEditor) {
+      if (event.target === document.body && pressedInEditor && !covered) {
         undoRedoKey(session, event);
       }
     };
@@ -610,7 +628,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [session]);
+  }, [session, covered]);
 
   /** A press on the grey around the slide is a press on nothing: it clears the selection and keeps the keys on the slide. */
   const onSurroundPointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -795,7 +813,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       tabIndex={-1}
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px] outline-none"
     >
-      <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+      <header
+        hidden={hideHeader}
+        className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5"
+      >
         {headerLead ?? (
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-clay/15 text-clay">
@@ -897,183 +918,193 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           ) : null}
         </div>
       </header>
-      {belowHeader}
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {belowHeader}
+          {cover}
+          <div hidden={covered} className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {(renderToolbar ?? defaultToolbar)({
+              zoom: compact ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />,
+              toolbar: toolbarRow(false),
+              dimmedToolbar: toolbarRow(true),
+            })}
 
-      {(renderToolbar ?? defaultToolbar)({
-        zoom: compact ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />,
-        toolbar: toolbarRow(false),
-        dimmedToolbar: toolbarRow(true),
-      })}
+            {bannerProblem?.kind === "conflict" ? (
+              <StudioConflictBanner
+                documentNoun="deck"
+                message={bannerProblem.message}
+                latestVersionNumber={bannerProblem.latestVersionNumber}
+                onReloadLatest={bannerProblem.reload}
+                onReapplyEdit={bannerProblem.reapply}
+                onDismiss={() => setClosedProblem(bannerProblem)}
+              />
+            ) : null}
+            {bannerProblem?.kind === "error" ? (
+              <StudioErrorBanner
+                documentNoun="deck"
+                message={bannerProblem.message}
+                onDismiss={() => setClosedProblem(bannerProblem)}
+              />
+            ) : null}
+            {notice !== null ? (
+              <div
+                role="status"
+                className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-1.5 text-[12px]/4 text-foreground"
+              >
+                <span>{notice}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="md"
+                  aria-label="Dismiss"
+                  onClick={() => {
+                    // Close only the notice showing, so a session notice under the
+                    // editor's own shows next.
+                    if (ownNotice !== null) {
+                      setNotice(null);
+                    } else {
+                      setClosedNotice(sessionNotice);
+                    }
+                  }}
+                  className="size-6 p-0 [&_svg]:size-3.5"
+                >
+                  <XIcon aria-hidden="true" />
+                </Button>
+              </div>
+            ) : null}
 
-      {bannerProblem?.kind === "conflict" ? (
-        <StudioConflictBanner
-          documentNoun="deck"
-          message={bannerProblem.message}
-          latestVersionNumber={bannerProblem.latestVersionNumber}
-          onReloadLatest={bannerProblem.reload}
-          onReapplyEdit={bannerProblem.reapply}
-          onDismiss={() => setClosedProblem(bannerProblem)}
-        />
-      ) : null}
-      {bannerProblem?.kind === "error" ? (
-        <StudioErrorBanner
-          documentNoun="deck"
-          message={bannerProblem.message}
-          onDismiss={() => setClosedProblem(bannerProblem)}
-        />
-      ) : null}
-      {notice !== null ? (
-        <div
-          role="status"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-1.5 text-[12px]/4 text-foreground"
-        >
-          <span>{notice}</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="md"
-            aria-label="Dismiss"
-            onClick={() => {
-              // Close only the notice showing, so a session notice under the
-              // editor's own shows next.
-              if (ownNotice !== null) {
-                setNotice(null);
-              } else {
-                setClosedNotice(sessionNotice);
-              }
-            }}
-            className="size-6 p-0 [&_svg]:size-3.5"
-          >
-            <XIcon aria-hidden="true" />
-          </Button>
-        </div>
-      ) : null}
-
-      {alternateView ?? (
-        <div className="relative flex min-h-0 flex-1">
-          <StudioSlidesRail
-            deck={deck}
-            charts={liveCharts}
-            resolvedAssets={images}
-            currentIndex={safeIndex}
-            canEdit={canEdit}
-            compact={compact}
-            {...(slidePresence === undefined ? {} : { slidePresence })}
-            onSelect={goToSlide}
-            onAddAfter={addSlideAfter}
-            onChangeLayout={changeLayout}
-            onDuplicate={duplicateSlide}
-            onDelete={deleteSlide}
-            onMove={moveSlide}
-          />
-          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-            <div
-              onPointerDown={onSurroundPointerDown}
-              onDragOver={(event) => {
-                if (canEdit && event.dataTransfer.types.includes("Files")) {
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "copy";
-                }
-              }}
-              onDrop={(event) => {
-                if (canEdit && event.dataTransfer.files.length > 0) {
-                  event.preventDefault();
-                  void inserts.insertPictures(pictureFiles(event.dataTransfer.files));
-                }
-              }}
-              className="flex min-h-0 flex-1 overflow-auto bg-muted px-6 pb-6 pt-10 [container-type:size]"
-            >
-              {currentSlide !== undefined ? (
-                <StudioSlidesStage
-                  key={currentSlide.id}
-                  slide={currentSlide}
-                  slideNumber={safeIndex + 1}
-                  theme={deck.theme}
+            {alternateView ?? (
+              <div className="relative flex min-h-0 flex-1">
+                <StudioSlidesRail
+                  deck={deck}
                   charts={liveCharts}
                   resolvedAssets={images}
-                  chartIds={chartIds}
-                  pictureIds={pictureIds}
+                  currentIndex={safeIndex}
                   canEdit={canEdit}
-                  selectable={selectable}
-                  zoom={zoom}
-                  selection={selection}
-                  onChosenChange={chooseObjects}
-                  apply={apply}
-                  readDeck={readDeck}
-                  onNotice={setNotice}
-                  editing={textTools.editing}
-                  onEditingChange={textTools.setEditing}
-                  onTextFormatChange={textTools.onFormatChange}
-                  onTextControls={textTools.onControls}
-                  onTextShortcut={textTools.runShortcut}
-                  onPastePictures={(files) => {
-                    void inserts.insertPictures(files);
-                  }}
-                  tableCell={liveTableCell}
-                  onTableCellChange={setTableCell}
-                  {...(onSlide === undefined ? {} : { presence: onSlide })}
-                  {...(onTextCaret === undefined ? {} : { onTextCaret })}
+                  compact={compact}
+                  {...(slidePresence === undefined ? {} : { slidePresence })}
+                  onSelect={goToSlide}
+                  onAddAfter={addSlideAfter}
+                  onChangeLayout={changeLayout}
+                  onDuplicate={duplicateSlide}
+                  onDelete={deleteSlide}
+                  onMove={moveSlide}
                 />
-              ) : null}
-            </div>
-            {chartData.open !== null && currentSlide !== undefined ? (
-              <SlidesChartDataOverlay
-                compact={compact}
-                slideId={currentSlide.id}
-                elementId={chartData.open.element.id}
-                chart={chartData.open.chart}
-                canEdit={canEdit}
-                apply={apply}
-                onNotice={setNotice}
-                onClose={() => {
-                  chartData.close();
-                  rootRef.current
-                    ?.querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')
-                    ?.focus({ preventScroll: true });
-                }}
-              />
-            ) : null}
-            {currentSlide !== undefined ? (
-              <StudioSlidesNotes
-                key={currentSlide.id}
-                slideNumber={safeIndex + 1}
-                notes={currentSlide.notes ?? ""}
-                canEdit={canEdit}
-                onChange={setNotes}
-              />
-            ) : null}
+                <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+                  <div
+                    onPointerDown={onSurroundPointerDown}
+                    onDragOver={(event) => {
+                      if (canEdit && event.dataTransfer.types.includes("Files")) {
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = "copy";
+                      }
+                    }}
+                    onDrop={(event) => {
+                      if (canEdit && event.dataTransfer.files.length > 0) {
+                        event.preventDefault();
+                        void inserts.insertPictures(pictureFiles(event.dataTransfer.files));
+                      }
+                    }}
+                    className="flex min-h-0 flex-1 overflow-auto bg-muted px-6 pb-6 pt-10 [container-type:size]"
+                  >
+                    {currentSlide !== undefined ? (
+                      <StudioSlidesStage
+                        key={currentSlide.id}
+                        slide={currentSlide}
+                        slideNumber={safeIndex + 1}
+                        theme={deck.theme}
+                        charts={liveCharts}
+                        resolvedAssets={images}
+                        chartIds={chartIds}
+                        pictureIds={pictureIds}
+                        canEdit={canEdit}
+                        selectable={selectable}
+                        zoom={zoom}
+                        selection={selection}
+                        onChosenChange={chooseObjects}
+                        apply={apply}
+                        readDeck={readDeck}
+                        onNotice={setNotice}
+                        editing={textTools.editing}
+                        onEditingChange={textTools.setEditing}
+                        onTextFormatChange={textTools.onFormatChange}
+                        onTextControls={textTools.onControls}
+                        onTextShortcut={textTools.runShortcut}
+                        onPastePictures={(files) => {
+                          void inserts.insertPictures(files);
+                        }}
+                        tableCell={liveTableCell}
+                        onTableCellChange={setTableCell}
+                        {...(onSlide === undefined ? {} : { presence: onSlide })}
+                        {...(onTextCaret === undefined ? {} : { onTextCaret })}
+                      />
+                    ) : null}
+                  </div>
+                  {chartData.open !== null && currentSlide !== undefined ? (
+                    <SlidesChartDataOverlay
+                      compact={compact}
+                      slideId={currentSlide.id}
+                      elementId={chartData.open.element.id}
+                      chart={chartData.open.chart}
+                      canEdit={canEdit}
+                      apply={apply}
+                      onNotice={setNotice}
+                      onClose={() => {
+                        chartData.close();
+                        rootRef.current
+                          ?.querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')
+                          ?.focus({ preventScroll: true });
+                      }}
+                    />
+                  ) : null}
+                  {currentSlide !== undefined ? (
+                    <StudioSlidesNotes
+                      key={currentSlide.id}
+                      slideNumber={safeIndex + 1}
+                      notes={currentSlide.notes ?? ""}
+                      canEdit={canEdit}
+                      onChange={setNotes}
+                    />
+                  ) : null}
+                </div>
+                {currentSlide !== undefined && formatPanel && (!compact || formatShown) ? (
+                  // Beside the slide when there is room; over its right side in a narrow pane.
+                  <div
+                    className={compact ? "absolute inset-y-0 right-0 z-10 flex shadow-lg" : "flex"}
+                  >
+                    <StudioSlidesFormatPanel
+                      slide={currentSlide}
+                      slideNumber={safeIndex + 1}
+                      tab={panelTab}
+                      onTabChange={setPanelTab}
+                      selected={selectedElements}
+                      canEdit={canEdit}
+                      alignToSlide={alignToSlide}
+                      onAlignToSlideChange={setAlignToSlide}
+                      apply={apply}
+                      theme={deck.theme}
+                      images={images}
+                      textTools={panelTextTools}
+                      tableCell={liveTableCell}
+                      onTableCellChange={setTableCell}
+                      chartTools={chartData.panel}
+                      drawer={compact ? { onClose: () => setFormatOpen(false) } : null}
+                      onReplaceImage={() => {
+                        const only =
+                          selectedElements.length === 1 ? selectedElements[0] : undefined;
+                        if (only?.kind === "image") {
+                          inserts.replacePicture(only.id);
+                        }
+                      }}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            )}
           </div>
-          {currentSlide !== undefined && formatPanel && (!compact || formatShown) ? (
-            // Beside the slide when there is room; over its right side in a narrow pane.
-            <div className={compact ? "absolute inset-y-0 right-0 z-10 flex shadow-lg" : "flex"}>
-              <StudioSlidesFormatPanel
-                slide={currentSlide}
-                slideNumber={safeIndex + 1}
-                tab={panelTab}
-                onTabChange={setPanelTab}
-                selected={selectedElements}
-                canEdit={canEdit}
-                alignToSlide={alignToSlide}
-                onAlignToSlideChange={setAlignToSlide}
-                apply={apply}
-                theme={deck.theme}
-                images={images}
-                textTools={panelTextTools}
-                tableCell={liveTableCell}
-                onTableCellChange={setTableCell}
-                chartTools={chartData.panel}
-                drawer={compact ? { onClose: () => setFormatOpen(false) } : null}
-                onReplaceImage={() => {
-                  const only = selectedElements.length === 1 ? selectedElements[0] : undefined;
-                  if (only?.kind === "image") {
-                    inserts.replacePicture(only.id);
-                  }
-                }}
-              />
-            </div>
-          ) : null}
         </div>
-      )}
+        {sidePanel}
+      </div>
 
       {/* Every picture chosen from a file, to insert or to replace one, comes in here. */}
       <input

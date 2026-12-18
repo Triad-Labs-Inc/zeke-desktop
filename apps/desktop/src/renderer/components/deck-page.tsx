@@ -31,6 +31,7 @@ import {
   useDocSessionValue,
 } from "../lib/useDocSession.ts";
 import { useSessionDeckPresence } from "../lib/useDeckPresence.ts";
+import { useDocVersions } from "../lib/useDocVersions.ts";
 import { useNow } from "../lib/useNow.ts";
 import { useSpaceDeck, useSpaceSlidesSession } from "../lib/useSpaceDeck.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -42,6 +43,9 @@ import {
   deckToolbarDimmedOf,
   SavedCopyNotice,
 } from "./deck-banners.tsx";
+import { DeckHeaderActions } from "./deck-page-actions.tsx";
+import { DeckVersionPreview } from "./deck-version-preview.tsx";
+import { DocHistoryPanel } from "./doc-history-panel.tsx";
 import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
 import { EditorPresence, type PresencePick } from "./doc-presence.tsx";
 import { syncWordOf } from "./doc-save-word.tsx";
@@ -98,14 +102,17 @@ function OpenDeckPage({
   // The slide shown, kept across a new copy (refused edits dropped), so the editor reopens there.
   const slideShown = useMemo(() => latestValue<string | undefined>(undefined), []);
   const title = docTitleOf(frame.title);
+  const history = useDeckHistory({ entry, docs, docId, frame });
   if (spaceDeck === null || ydoc === null) {
     return (
       <DocumentFrame
         frame={frame}
-        header={<DeckHeaderBar frame={frame} docs={docs} docId={docId} />}
+        header={<DeckHeaderBar frame={frame} docs={docs} docId={docId} actions={history.actions} />}
         notices={notices}
       >
-        <DeckLoading title={title} />
+        <DeckHistoryArea history={history}>
+          <DeckLoading title={title} />
+        </DeckHistoryArea>
       </DocumentFrame>
     );
   }
@@ -121,8 +128,129 @@ function OpenDeckPage({
       spaceDeck={spaceDeck}
       searchExcerpt={searchExcerpt}
       slideShown={slideShown}
+      history={history}
       onReopen={onReopen}
     />
+  );
+}
+
+/** A deck's History in the page (`useDeckHistory`): its header button, its panel and a version shown. */
+interface DeckHistory {
+  /** The header's History button, for who may edit the deck. */
+  readonly actions: ReactNode;
+  /** The panel beside the deck while History is open. */
+  readonly panel: ReactNode | undefined;
+  /** The version previewed in the slides' place. */
+  readonly cover: ReactNode | undefined;
+}
+
+/** Under B15's versions: a version is never written over the deck. */
+const deckHistoryFootnote =
+  "A version is never written over the deck. To bring back something that was removed, open an earlier version as a new deck, copy it from there and paste it into this deck.";
+
+/**
+ * The deck's History beside its slides, for who may edit it (B15): the
+ * versions the server kept (`useDocVersions`, kind `slides`), one
+ * previewed read-only in the slides' place. A role dropping below edit,
+ * or the deck going, closes it, and it stays closed. "Open as a new
+ * deck" makes a new private deck of the person's own and opens it; the
+ * live deck is never touched.
+ */
+function useDeckHistory({
+  entry,
+  docs,
+  docId,
+  frame,
+}: {
+  entry: AccountWorkspace;
+  docs: DocsController;
+  docId: string;
+  frame: DocumentFrameState;
+}): DeckHistory {
+  const listedRole = frame.doc?.role;
+  const canSeeHistory = useDocSessionValue(
+    frame.store,
+    (snapshot) => docCapabilitiesOf(snapshot.state, listedRole).canSeeHistory,
+  );
+  const [wanted, setWanted] = useState(false);
+  if (wanted && !canSeeHistory) {
+    setWanted(false);
+  }
+  const open = wanted && canSeeHistory && frame.gone === null;
+  const versions = useDocVersions({
+    accountId: entry.accountId,
+    workspaceId: entry.workspace.id,
+    docId,
+    kind: "slides",
+    open,
+  });
+  const place = useMemo(
+    () => ({ accountId: entry.accountId, workspaceId: entry.workspace.id, docId }),
+    [entry.accountId, entry.workspace.id, docId],
+  );
+  // The deck this page shows, or `null` once it is gone: a copy that
+  // answers after the person left the deck does not pull them to it.
+  const shownDocId = useRef<string | null>(docId);
+  useEffect(() => {
+    shownDocId.current = docId;
+    return () => {
+      shownDocId.current = null;
+    };
+  }, [docId]);
+  const openAsNewDeck = async (versionId: string) => {
+    const answer = await versions.openAsNewDoc(versionId);
+    if (!answer.ok) {
+      return answer.error;
+    }
+    if (shownDocId.current === docId) {
+      setWanted(false);
+      docs.open(answer.doc.id);
+    }
+    return null;
+  };
+  const preview = open ? versions.preview : null;
+  return {
+    actions: (
+      <DeckHeaderActions
+        historyOpen={open}
+        onHistory={canSeeHistory ? () => setWanted((current) => !current) : null}
+      />
+    ),
+    panel: open ? (
+      <DocHistoryPanel
+        versions={versions}
+        currentTitle={frame.title}
+        onClose={() => setWanted(false)}
+        footnote={deckHistoryFootnote}
+      />
+    ) : undefined,
+    cover:
+      preview === null ? undefined : (
+        <DeckVersionPreview
+          preview={preview}
+          place={place}
+          onBack={() => versions.select(null)}
+          onOpenAsNewDeck={openAsNewDeck}
+        />
+      ),
+  };
+}
+
+/**
+ * A page outside the editor (loading, no slides) with the History beside
+ * it, and a version previewed in its place, as the editor has them.
+ */
+function DeckHistoryArea({ history, children }: { history: DeckHistory; children: ReactNode }) {
+  return (
+    <div className="flex min-h-0 flex-1">
+      <div className="flex min-w-0 flex-1 flex-col">
+        {history.cover}
+        <div hidden={history.cover !== undefined} className="flex min-h-0 flex-1 flex-col">
+          {children}
+        </div>
+      </div>
+      {history.panel}
+    </div>
   );
 }
 
@@ -137,6 +265,7 @@ function DeckBody({
   spaceDeck,
   searchExcerpt,
   slideShown,
+  history,
   onReopen,
 }: {
   entry: AccountWorkspace;
@@ -147,6 +276,7 @@ function DeckBody({
   spaceDeck: SpaceDeck;
   searchExcerpt: string | null;
   slideShown: LatestValue<string | undefined>;
+  history: DeckHistory;
   onReopen: () => void;
 }) {
   const store = frame.store;
@@ -167,7 +297,9 @@ function DeckBody({
     setEverReady(true);
   }
   const title = docTitleOf(frame.title);
-  const header = <DeckHeaderBar frame={frame} docs={docs} docId={docId} />;
+  const header = (
+    <DeckHeaderBar frame={frame} docs={docs} docId={docId} actions={history.actions} />
+  );
   if (frame.gone !== null) {
     // Access removed with nothing to keep (C20b): the plain page, in its words.
     return (
@@ -191,30 +323,35 @@ function DeckBody({
           title={title}
           searchExcerpt={searchExcerpt}
           slideShown={slideShown}
+          history={history}
         />
       </DocumentFrame>
     );
   }
   return (
     <DocumentFrame frame={frame} header={header} notices={notices}>
-      {view === "failed" ? (
-        <DeckFailed
-          error={error}
-          spaceName={frame.space?.name ?? null}
-          onTryAgain={onReopen}
-          onBackToSpace={frame.backToSpace}
-        />
-      ) : view === "loading" ? (
-        <DeckLoading title={title} />
-      ) : (
-        <NoSlides
-          spaceDeck={spaceDeck}
-          session={session}
-          canEdit={canEdit}
-          canEditNow={canEditNow}
-          banners={<DeckBanners frame={frame} docs={docs} docId={docId} spaceDeck={spaceDeck} />}
-        />
-      )}
+      <DeckHistoryArea history={history}>
+        {view === "failed" ? (
+          <DeckFailed
+            error={error}
+            spaceName={frame.space?.name ?? null}
+            onTryAgain={onReopen}
+            onBackToSpace={frame.backToSpace}
+          />
+        ) : view === "loading" ? (
+          <DeckLoading title={title} />
+        ) : (
+          <NoSlides
+            spaceDeck={spaceDeck}
+            session={session}
+            canEdit={canEdit}
+            canEditNow={canEditNow}
+            // Its Undo keys rest while an older version shows in its place.
+            keysResting={history.cover !== undefined}
+            banners={<DeckBanners frame={frame} docs={docs} docId={docId} spaceDeck={spaceDeck} />}
+          />
+        )}
+      </DeckHistoryArea>
     </DocumentFrame>
   );
 }
@@ -231,6 +368,7 @@ function DeckEditor({
   title,
   searchExcerpt,
   slideShown,
+  history,
 }: {
   userId: string;
   frame: DocumentFrameState;
@@ -243,6 +381,7 @@ function DeckEditor({
   title: string;
   searchExcerpt: string | null;
   slideShown: LatestValue<string | undefined>;
+  history: DeckHistory;
 }) {
   const deck = useSyncExternalStore(session.subscribe, () => session.getSnapshot().deck);
   // The same object while the deck shows the same images.
@@ -343,6 +482,7 @@ function DeckEditor({
         <>
           <EditorPresence store={frame.store} userId={userId} fadeWhileAway pick={pickFace} />
           <DeckSyncWord store={frame.store} />
+          {history.actions}
         </>
       }
       belowHeader={
@@ -357,8 +497,11 @@ function DeckEditor({
       followSlideById
       presence={presence}
       selectable={role !== "view"}
-      formatPanel={readOnlyRole === undefined}
+      // The History takes the Format panel's place while it is open (B15).
+      formatPanel={readOnlyRole === undefined && history.panel === undefined}
       renderToolbar={renderToolbar}
+      cover={history.cover}
+      sidePanel={history.panel}
     />
   );
 }
@@ -418,15 +561,19 @@ function DeckHeaderBar({
   frame,
   docs,
   docId,
+  actions,
 }: {
   frame: DocumentFrameState;
   docs: DocsController;
   docId: string;
+  /** The header's actions (`DeckHeaderActions`): History, for who may edit. */
+  actions: ReactNode;
 }) {
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-3.5">
       <DeckTitle frame={frame} docs={docs} docId={docId} edited={false} />
       <DeckSyncWord store={frame.store} />
+      {actions}
     </header>
   );
 }
@@ -785,6 +932,7 @@ function NoSlides({
   session,
   canEdit,
   canEditNow,
+  keysResting,
   banners,
 }: {
   spaceDeck: SpaceDeck;
@@ -792,6 +940,8 @@ function NoSlides({
   canEdit: boolean;
   /** Read at each click: a role lost before the re-render never writes into the copy. */
   canEditNow: () => boolean;
+  /** ⌘Z does nothing here, such as while an older version shows in this page's place. */
+  keysResting: boolean;
   banners: ReactNode;
 }) {
   const canUndo = useSyncExternalStore(
@@ -800,7 +950,7 @@ function NoSlides({
   );
   useEffect(() => {
     // A viewer's or commenter's ⌘Z stays the window's own.
-    if (session === null || !canEdit) return undefined;
+    if (session === null || !canEdit || keysResting) return undefined;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || isTypingTarget(event.target)) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return;
@@ -813,7 +963,7 @@ function NoSlides({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [session, canEdit]);
+  }, [session, canEdit, keysResting]);
   return (
     <div className="flex flex-1 flex-col items-start gap-3 px-6 pt-6">
       {banners}
