@@ -53,7 +53,7 @@ export const createStudioSlidesSessionAssets = (
     previews = Object.fromEntries(Object.entries(previews).filter(([id]) => ids.has(id)));
   };
   // The pictures the base version declares, and every picture any version
-  // seen here declared or this session took, oldest first, each with the
+  // seen here declared or this session took, in the order first seen, each with the
   // file the latest version gave it. Known ones are kept for good, so one a
   // save removed can be declared again when undo or a paste brings it back.
   let declaredIds: ReadonlyArray<string> = uniqueIds(opened);
@@ -118,7 +118,7 @@ export const createStudioSlidesSessionAssets = (
       const fitted = fitAssetChangesToPatch({
         declaredCount: declaredIds.length,
         declare: toDeclare,
-        remove: declaredIds.filter((id) => !toKeep.has(id)),
+        remove: [...knownAssets.keys()].filter((id) => wasDeclared.has(id) && !toKeep.has(id)),
         shown,
       });
       const declaring = new Set(fitted.declare);

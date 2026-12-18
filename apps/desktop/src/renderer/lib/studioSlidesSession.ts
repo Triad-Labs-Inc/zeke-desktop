@@ -52,8 +52,9 @@ export { keptUnusedAssets, type StudioSlidesAssetChanges } from "./studioSlidesS
  * latest version declared, then up to `keptUnusedAssets` more, the newest, so
  * a picture cut and pasted back after a reopen still shows; the rest are
  * removed, as many as one patch holds, the oldest first, and the rest by later
- * saves. A deck so never fills its asset limit with pictures nothing uses,
- * and no save is refused for holding too many. The session keeps every picture
+ * saves; newest and oldest go by when the session first saw each picture. A
+ * deck so never fills its asset limit with pictures nothing uses, and no save
+ * is refused for holding too many. The session keeps every picture
  * it has seen declared or taken, so one a save removed is declared again when
  * an undo or a paste shows it, and only then: one whose library file was
  * deleted fails only the saves that show it, which the person can undo or
