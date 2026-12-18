@@ -56,13 +56,16 @@ export interface StudioSlideTextFormatChange {
   readonly color?: string | null;
 }
 
+/** Changes to an element's properties; a property set to `undefined` is removed. */
+type ElementChanges<E> = { readonly [K in keyof E]?: E[K] | undefined };
+
 /** Properties one kind of element can change; text goes through the text commands. */
 interface ElementChangesByKind {
-  readonly text: Partial<Omit<StudioSlideTextElement, "id" | "kind" | "paragraphs">>;
-  readonly shape: Partial<Omit<StudioSlideShapeElement, "id" | "kind">>;
-  readonly image: Partial<Omit<StudioSlideImageElement, "id" | "kind">>;
-  readonly table: Partial<Omit<StudioSlideTableElement, "id" | "kind">>;
-  readonly chart: Partial<Omit<StudioSlideChartElement, "id" | "kind">>;
+  readonly text: ElementChanges<Omit<StudioSlideTextElement, "id" | "kind" | "paragraphs">>;
+  readonly shape: ElementChanges<Omit<StudioSlideShapeElement, "id" | "kind">>;
+  readonly image: ElementChanges<Omit<StudioSlideImageElement, "id" | "kind">>;
+  readonly table: ElementChanges<Omit<StudioSlideTableElement, "id" | "kind">>;
+  readonly chart: ElementChanges<Omit<StudioSlideChartElement, "id" | "kind">>;
 }
 
 /** Where objects go in the stack: one step, or all the way. */
@@ -601,28 +604,25 @@ export const setStudioSlideBullets = (
   });
 };
 
+/** `element` with `changes` applied, leaving out every property set to `undefined`. */
+const withChanges = <E extends StudioSlideElement>(element: E, changes: object): E => {
+  const merged: Record<string, unknown> = { ...element };
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === undefined) {
+      delete merged[key];
+    } else {
+      merged[key] = value;
+    }
+  }
+  // `id` and `kind` are not among the changes a command can name.
+  return { ...(merged as E), id: element.id, kind: element.kind };
+};
+
 /** Applies changes of the element's own kind, or null for another kind; `id` and `kind` never change. */
 const mergeElementChanges = (
   el: StudioSlideElement,
   update: StudioSlideElementUpdate,
-): StudioSlideElement | null => {
-  switch (update.kind) {
-    case "text":
-      return el.kind === "text" ? { ...el, ...update.changes, id: el.id, kind: "text" } : null;
-    case "shape":
-      return el.kind === "shape" ? { ...el, ...update.changes, id: el.id, kind: "shape" } : null;
-    case "image":
-      return el.kind === "image" ? { ...el, ...update.changes, id: el.id, kind: "image" } : null;
-    case "table":
-      return el.kind === "table" ? { ...el, ...update.changes, id: el.id, kind: "table" } : null;
-    case "chart":
-      return el.kind === "chart" ? { ...el, ...update.changes, id: el.id, kind: "chart" } : null;
-    default: {
-      const exhaustive: never = update;
-      return exhaustive;
-    }
-  }
-};
+): StudioSlideElement | null => (el.kind === update.kind ? withChanges(el, update.changes) : null);
 
 // ---- Commands ----------------------------------------------------------------
 
