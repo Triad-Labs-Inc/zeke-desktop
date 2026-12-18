@@ -19,7 +19,7 @@ import {
   Redo2Icon,
   Undo2Icon,
 } from "lucide-react";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { studioSheetNumberFormatPresets } from "../../lib/studioSheetsGridModel.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -34,6 +34,21 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
+import {
+  StudioSheetsColorControls,
+  StudioSheetsQuickFormats,
+} from "./studio-sheets-format-controls.tsx";
+
+/**
+ * What a grid's owner may put in its toolbar's place (`renderToolbar`):
+ * the toolbar itself, and the filter's toggle, which works for anyone.
+ */
+export interface SheetsToolbarSlot {
+  readonly toolbar: ReactNode;
+  readonly filterOpen: boolean;
+  readonly filterActive: boolean;
+  readonly onToggleFilter: () => void;
+}
 
 export interface StudioSheetsToolbarProps {
   readonly readOnly: boolean;
@@ -57,6 +72,8 @@ export interface StudioSheetsToolbarProps {
   readonly onToggleBold: () => void;
   readonly onToggleItalic: () => void;
   readonly onSetAlign: (align: StudioSheetCellAlign) => void;
+  readonly onSetTextColor?: ((textColor: string | undefined) => void) | undefined;
+  readonly onSetFillColor?: ((bgColor: string | undefined) => void) | undefined;
   readonly onSetFreeze: (frozenRows: number, frozenCols: number) => void;
   readonly onToggleFilter: () => void;
   readonly onToggleCharts: () => void;
@@ -94,6 +111,8 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
   onToggleBold,
   onToggleItalic,
   onSetAlign,
+  onSetTextColor,
+  onSetFillColor,
   onSetFreeze,
   onToggleFilter,
   onToggleCharts,
@@ -186,6 +205,11 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
             </DropdownMenuContent>
           </DropdownMenu>
 
+          <StudioSheetsQuickFormats
+            activeCell={activeCell}
+            onApplyNumberFormat={onApplyNumberFormat}
+          />
+
           <div className="inline-flex items-center gap-0.5">
             <Button
               type="button"
@@ -210,6 +234,14 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
               <ItalicIcon aria-hidden="true" />
             </Button>
           </div>
+
+          {onSetTextColor !== undefined && onSetFillColor !== undefined ? (
+            <StudioSheetsColorControls
+              activeCell={activeCell}
+              onSetTextColor={onSetTextColor}
+              onSetFillColor={onSetFillColor}
+            />
+          ) : null}
 
           <div className="inline-flex items-center gap-0.5">
             <Button

@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { docMaxUpdateBytes, docSendDelayMillis } from "@zeke/doc-sync";
 import { Doc, docLiveCheckPath } from "@zeke/shared";
 import { docFormatVersion } from "@zeke/shared/docRules";
-import { docSyncCloseCodes } from "@zeke/shared/docSyncProtocol";
+import { docMaxEncodedBytes, docSyncCloseCodes } from "@zeke/shared/docSyncProtocol";
 import { Effect, Fiber, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach } from "vitest";
@@ -289,6 +289,324 @@ describe("DocSync", () => {
           yield* waitForState(events, "no conflict", (state) => state.unsentConflict === null);
           assert.deepStrictEqual((yield* cachedDoc(setup, plan)).unsent, []);
           assert.isTrue(events.filter((event) => event.kind === "snapshot").length >= 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "drops a workbook's edits the room refuses when the role goes down, starting over from the room's copy",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const book = gracesDoc(setup, "edit");
+        book.kind = "sheets";
+        yield* run(setup, (events) =>
+          Effect.gen(function* () {
+            const docSync = yield* DocSync;
+            yield* openAsAda(setup, book);
+            yield* docSync.docsListed(ada.id, setup.engine, [listedDoc(book)]);
+            const window = makeWindow(events);
+            yield* waitForState(events, "live", (state) => state.status === "live");
+            window.catchUp();
+            // Typed, kept here, and not sent yet when the role goes down.
+            yield* docSync.applyLocalUpdate(window.sessionId, window.type("Mine"));
+            yield* waitForState(events, "unsent", (state) => state.unsentCount === 1);
+            const snapshotsBefore = events.filter((event) => event.kind === "snapshot").length;
+            setup.room.setRole(book.id, ada.id, "view");
+
+            // Never a conflict to rescue: the edit goes, and the copy starts over.
+            yield* waitUntil(
+              "a fresh copy, live again as a viewer",
+              () =>
+                events.filter((event) => event.kind === "snapshot").length > snapshotsBefore &&
+                lastState(events)?.status === "live" &&
+                lastState(events)?.role === "view",
+            );
+            const state = lastState(events);
+            assert.strictEqual(state?.unsentCount, 0);
+            assert.strictEqual(state?.unsentConflict, null);
+            assert.isFalse(state?.canEdit);
+            assert.deepStrictEqual((yield* cachedDoc(setup, book)).unsent, []);
+            window.catchUp();
+            assert.strictEqual(window.text(), "");
+            assert.strictEqual(docText(setup.room.ydocOf(book.id)), "");
+            // The refused edit never went to the room.
+            yield* TestClock.adjust(docSendDelayMillis);
+            yield* settle;
+            assert.strictEqual(docText(setup.room.ydocOf(book.id)), "");
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "keeps a workbook's unsent edits for a rescue when access is removed while open, and saves them as a private workbook",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const book = gracesDoc(setup, "edit");
+        book.kind = "sheets";
+        yield* run(setup, (events) =>
+          Effect.gen(function* () {
+            const docSync = yield* DocSync;
+            setup.room.noAcks = true;
+            yield* openAsAda(setup, book);
+            yield* docSync.docsListed(ada.id, setup.engine, [listedDoc(book)]);
+            const window = makeWindow(events);
+            yield* waitForState(events, "live", (state) => state.status === "live");
+            window.catchUp();
+            yield* typeInWindow(window, "Q3 figures");
+            yield* waitForState(events, "one unsent edit", (state) => state.unsentCount === 1);
+            setup.room.setRole(book.id, ada.id, null);
+            yield* waitForState(events, "access ended", (state) => state.status === "access-ended");
+            // Kept, never dropped as a lowered role's edits are.
+            yield* TestClock.adjust("2 minutes");
+            yield* settle;
+            assert.include(lastState(events), { hasUnsentRescue: true, unsentCount: 1 });
+            assert.strictEqual((yield* cachedDoc(setup, book)).unsent.length, 1);
+
+            setup.room.noAcks = false;
+            const saved = yield* docSync.saveUnsentDocCopy(ada.id, setup.engine, book.id, "Budget");
+            if (saved.status !== "done") throw new Error(saved.message);
+            assert.strictEqual(saved.value.kind, "sheets");
+            assert.strictEqual(saved.value.spaceId, null);
+            assert.isFalse(saved.value.isShared);
+            assert.isTrue(saved.value.isOwner);
+            assert.strictEqual(docText(setup.room.ydocOf(saved.value.id)), "Q3 figures");
+            yield* waitForState(events, "no rescue", (state) => !state.hasUnsentRescue);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "keeps a workbook's edits made offline for a rescue when they pass the room's size limit, never dropping them",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const book = gracesDoc(setup, "edit");
+        book.kind = "sheets";
+        setup.room.hang = true;
+        yield* run(setup, (events) =>
+          Effect.gen(function* () {
+            const docSync = yield* DocSync;
+            yield* listInCache(setup, [book]);
+            yield* openAsAda(setup, book);
+            const window = makeWindow(events);
+            window.catchUp();
+            // Hours of work offline, past what the room will take.
+            yield* typeInWindow(window, "x".repeat(2_000));
+            yield* waitForState(events, "one unsent edit", (state) => state.unsentCount === 1);
+            setup.room.maxDocBytes = 1_000;
+            setup.room.hang = false;
+            yield* TestClock.adjust("16 seconds");
+            yield* settle;
+            yield* TestClock.adjust("3 seconds");
+            yield* waitForState(events, "kept to rescue", (state) => state.unsentConflict !== null);
+            assert.include(lastState(events), {
+              status: "live",
+              unsentConflict: "too-large",
+              unsentCount: 1,
+              sizeLimit: "reached",
+              canEdit: false,
+            });
+            assert.strictEqual((yield* cachedDoc(setup, book)).unsent.length, 1);
+            assert.strictEqual(docText(setup.room.ydocOf(book.id)), "");
+            window.catchUp();
+            assert.strictEqual(window.text().length, 2_000);
+
+            setup.room.maxDocBytes = docMaxEncodedBytes;
+            const saved = yield* docSync.saveUnsentDocCopy(ada.id, setup.engine, book.id, "Budget");
+            if (saved.status !== "done") throw new Error(saved.message);
+            assert.strictEqual(saved.value.kind, "sheets");
+            assert.strictEqual(docText(setup.room.ydocOf(saved.value.id)), "x".repeat(2_000));
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "drops only a workbook's online edit the room refuses as too large, keeping what it took",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const book = gracesDoc(setup, "edit");
+        book.kind = "sheets";
+        // Someone else's figures fill most of what the room takes.
+        const theirs = "r".repeat(250);
+        setup.room.edit(book.id, (ydoc) => ydoc.getText("t").insert(0, theirs));
+        setup.room.maxDocBytes = 320;
+        yield* run(setup, (events) =>
+          Effect.gen(function* () {
+            const docSync = yield* DocSync;
+            yield* openAsAda(setup, book);
+            yield* docSync.docsListed(ada.id, setup.engine, [listedDoc(book)]);
+            const window = makeWindow(events);
+            yield* waitForState(events, "live", (state) => state.status === "live");
+            window.catchUp();
+            yield* typeInWindow(window, "Fits");
+            yield* waitForState(events, "taken", (state) => state.unsentCount === 0);
+            assert.strictEqual(docText(setup.room.ydocOf(book.id)), `${theirs}Fits`);
+            const snapshotsBefore = events.filter((event) => event.kind === "snapshot").length;
+
+            yield* typeInWindow(window, "x".repeat(500));
+            yield* waitUntil(
+              "the refused edit dropped, the copy the room's again",
+              () => events.filter((event) => event.kind === "snapshot").length > snapshotsBefore,
+            );
+            yield* waitForState(events, "synced again", (state) => state.synced);
+            assert.include(lastState(events), {
+              status: "live",
+              unsentCount: 0,
+              unsentConflict: null,
+              sizeLimit: "reached",
+              canEdit: false,
+            });
+            assert.deepStrictEqual((yield* cachedDoc(setup, book)).unsent, []);
+            yield* waitUntil("the room's copy back in the window", () => {
+              window.catchUp();
+              return window.text() === `${theirs}Fits`;
+            });
+            assert.strictEqual(docText(setup.room.ydocOf(book.id)), `${theirs}Fits`);
+
+            // At its limit, no edit is taken, so none is refused and dropped again.
+            const snapshotsAfter = events.filter((event) => event.kind === "snapshot").length;
+            yield* typeInWindow(window, "y");
+            yield* settle;
+            assert.strictEqual(lastState(events)?.unsentCount, 0);
+            assert.strictEqual(docText(setup.room.ydocOf(book.id)), `${theirs}Fits`);
+            assert.isAtLeast(
+              events.filter((event) => event.kind === "snapshot").length,
+              snapshotsAfter,
+            );
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "keeps a workbook's unsent edits when this app is out of date for it, never dropping them",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const book = gracesDoc(setup, "edit");
+        book.kind = "sheets";
+        yield* run(setup, (events) =>
+          Effect.gen(function* () {
+            const docSync = yield* DocSync;
+            setup.room.noAcks = true;
+            yield* openAsAda(setup, book);
+            yield* docSync.docsListed(ada.id, setup.engine, [listedDoc(book)]);
+            const window = makeWindow(events);
+            yield* waitForState(events, "live", (state) => state.status === "live");
+            window.catchUp();
+            yield* typeInWindow(window, "Mine");
+            yield* waitForState(events, "unsent", (state) => state.unsentCount === 1);
+            const snapshotsBefore = events.filter((event) => event.kind === "snapshot").length;
+            // Someone on a newer Zeke saved the workbook in a newer format.
+            book.formatVersion = 99;
+            setup.room.setRole(book.id, ada.id, "edit");
+            yield* waitForState(events, "newer format", (state) => state.unsupportedFormat);
+            yield* settle;
+            assert.include(lastState(events), {
+              unsentConflict: "read-only",
+              unsentCount: 1,
+              canEdit: false,
+            });
+            assert.strictEqual(
+              events.filter((event) => event.kind === "snapshot").length,
+              snapshotsBefore,
+            );
+            assert.strictEqual((yield* cachedDoc(setup, book)).unsent.length, 1);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "drops a lowered role's workbook edits whole before access removed in the same moment is heard",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const book = gracesDoc(setup, "edit");
+        book.kind = "sheets";
+        let removing = false;
+        yield* run(
+          setup,
+          (events) =>
+            Effect.gen(function* () {
+              const docSync = yield* DocSync;
+              setup.room.noAcks = true;
+              yield* openAsAda(setup, book);
+              yield* docSync.docsListed(ada.id, setup.engine, [listedDoc(book)]);
+              const window = makeWindow(events);
+              yield* waitForState(events, "live", (state) => state.status === "live");
+              window.catchUp();
+              yield* typeInWindow(window, "Mine");
+              yield* waitForState(events, "unsent", (state) => state.unsentCount === 1);
+              removing = true;
+              setup.room.setRole(book.id, ada.id, "view");
+              yield* waitForState(
+                events,
+                "access ended",
+                (state) => state.status === "access-ended",
+              );
+              yield* TestClock.adjust("2 minutes");
+              yield* settle;
+              // Never half dropped: no copy started over after access ended,
+              // and nothing left in the cache to say otherwise.
+              const ended = events.findIndex(
+                (event) =>
+                  (event.kind === "state" || event.kind === "snapshot") &&
+                  event.state.status === "access-ended",
+              );
+              assert.isFalse(events.slice(ended).some((event) => event.kind === "snapshot"));
+              assert.include(lastState(events), { hasUnsentRescue: false, unsentCount: 0 });
+              assert.deepStrictEqual(yield* cachedDoc(setup, book), {
+                snapshot: undefined,
+                unsent: [],
+              });
+            }),
+          {
+            // Access is removed while the lowered role's step is still under way.
+            onEvent: (event) =>
+              Effect.sync(() => {
+                if (removing && event.kind === "state" && event.state.role === "view") {
+                  removing = false;
+                  setup.room.setRole(book.id, ada.id, null);
+                }
+              }),
+          },
+        );
+      }),
+  );
+
+  it.effect("discards a workbook's rescue once access is removed, leaving it gone", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const book = gracesDoc(setup, "edit");
+      book.kind = "sheets";
+      yield* run(setup, (events) =>
+        Effect.gen(function* () {
+          const docSync = yield* DocSync;
+          setup.room.noAcks = true;
+          yield* openAsAda(setup, book);
+          yield* docSync.docsListed(ada.id, setup.engine, [listedDoc(book)]);
+          const window = makeWindow(events);
+          yield* waitForState(events, "live", (state) => state.status === "live");
+          window.catchUp();
+          yield* typeInWindow(window, "Q3");
+          yield* waitForState(events, "one unsent edit", (state) => state.unsentCount === 1);
+          setup.room.setRole(book.id, ada.id, null);
+          yield* waitForState(events, "rescue", (state) => state.hasUnsentRescue);
+          yield* docSync.discardUnsentDocUpdates(ada.id, setup.engine, book.id);
+          yield* waitForState(events, "no rescue", (state) => !state.hasUnsentRescue);
+          assert.include(lastState(events), { status: "access-ended", unsentCount: 0 });
+          assert.deepStrictEqual(yield* cachedDoc(setup, book), {
+            snapshot: undefined,
+            unsent: [],
+          });
         }),
       );
     }),

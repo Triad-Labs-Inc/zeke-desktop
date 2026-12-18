@@ -1,11 +1,13 @@
-import { docFormatVersion } from "@zeke/shared/docRules";
+import { type DocKind, docKindNounOf, newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as Y from "yjs";
 import type { DocEncoded, DocVersionDetailEncoded, DocVersionListEncoded } from "../../docsIpc.ts";
 
 /**
- * One open doc's older versions, for its History panel. Versions are kept
- * in memory only, never in the cache.
+ * One open document's older versions, for its History panel, whatever its
+ * kind: the preview is the version's own `Y.Doc`, which a doc's page reads
+ * with its editor and a workbook's with its grid. Versions are kept in
+ * memory only, never in the cache.
  *
  * - The list loads each time the panel opens (`open`), newest first.
  * - Selecting a version reads its Yjs state and builds a `Y.Doc` of its
@@ -14,8 +16,8 @@ import type { DocEncoded, DocVersionDetailEncoded, DocVersionListEncoded } from 
  *   another version is selected, the preview closes, or the doc changes.
  * - Only the latest read is shown: an answer for a version no longer
  *   selected (or for a closed panel, or another doc) is dropped.
- * - `openAsNewDoc` makes a new Private doc of the person's own from a
- *   version; nothing here ever writes to the open doc.
+ * - `openAsNewDoc` makes a new Private document of the person's own, of
+ *   the same kind, from a version; nothing here ever writes to the open one.
  */
 
 export type DocVersionSummaryEncoded = DocVersionListEncoded["versions"][number];
@@ -28,7 +30,7 @@ export type DocVersionPreview =
       readonly status: "ready";
       readonly versionId: string;
       readonly version: DocVersionSummaryEncoded;
-      /** The version's own `Y.Doc`, for a `DocEditor` in `view` mode only. */
+      /** The version's own `Y.Doc`, for a read-only view only (`DocEditor` in `view` mode, a read-only grid). */
       readonly ydoc: Y.Doc;
     };
 
@@ -49,11 +51,13 @@ export interface DocVersionsController {
   readonly openAsNewDoc: (versionId: string) => Promise<OpenAsNewDocAnswer>;
 }
 
-const listFailed = "Zeke could not load this doc's history.";
+const listFailedOf = (kind: DocKind) =>
+  `Zeke could not load this ${docKindNounOf(kind)}'s history.`;
 const readFailed = "Zeke could not open this version.";
 const unreadable = "This version can't be shown.";
 const tooNew = "This version was saved by a newer version of Zeke. Update Zeke to view it.";
-const copyFailed = "Zeke could not open this version as a new doc. Try again in a moment.";
+const copyFailedOf = (kind: DocKind) =>
+  `Zeke could not open this version as a new ${docKindNounOf(kind)}. Try again in a moment.`;
 
 interface Listed {
   readonly key: string;
@@ -73,11 +77,12 @@ const emptyFor = (key: string): Listed => ({
 
 const bytesOf = (base64: string) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
 
-/** The version's own `Y.Doc`, or why it can't be shown. */
+/** The version's own `Y.Doc`, or why it can't be shown (`kind`'s newest format, by default a doc's). */
 export const previewDocOf = (
   detail: DocVersionDetailEncoded,
+  kind: DocKind = "doc",
 ): { readonly ydoc: Y.Doc } | { readonly error: string } => {
-  if (detail.formatVersion > docFormatVersion) {
+  if (detail.formatVersion > newestDocFormatVersionOf(kind)) {
     return { error: tooNew };
   }
   const ydoc = new Y.Doc();
@@ -99,11 +104,14 @@ export function useDocVersions({
   accountId,
   workspaceId,
   docId,
+  kind = "doc",
   open,
 }: {
   accountId: string;
   workspaceId: string;
   docId: string;
+  /** The document's kind: its newest format, and the word its messages use. */
+  kind?: DocKind;
   /** Whether the History panel is open: the list loads only then. */
   open: boolean;
 }): DocVersionsController {
@@ -131,12 +139,12 @@ export function useDocVersions({
             ? { key: listKey, versions: answer.value.versions, loaded: true, error: null }
             : { key: listKey, versions: noVersions, loaded: true, error: answer.message },
         ),
-      () => settle({ key: listKey, versions: noVersions, loaded: true, error: listFailed }),
+      () => settle({ key: listKey, versions: noVersions, loaded: true, error: listFailedOf(kind) }),
     );
     return () => {
       stopped = true;
     };
-  }, [accountId, workspaceId, docId, open, listKey]);
+  }, [accountId, workspaceId, docId, kind, open, listKey]);
 
   const reload = useCallback(() => setLoadRequest((current) => current + 1), []);
 
@@ -189,7 +197,7 @@ export function useDocVersions({
             settle({ status: "error", versionId, message: answer.message });
             return;
           }
-          const built = previewDocOf(answer.value);
+          const built = previewDocOf(answer.value, kind);
           settle(
             "error" in built
               ? { status: "error", versionId, message: built.error }
@@ -199,7 +207,7 @@ export function useDocVersions({
         () => settle({ status: "error", versionId, message: readFailed }),
       );
     },
-    [accountId, workspaceId, docId, key],
+    [accountId, workspaceId, docId, kind, key],
   );
 
   const openAsNewDoc = useCallback(
@@ -210,10 +218,10 @@ export function useDocVersions({
           ? { ok: true, doc: answer.value }
           : { ok: false, error: answer.message };
       } catch {
-        return { ok: false, error: copyFailed };
+        return { ok: false, error: copyFailedOf(kind) };
       }
     },
-    [accountId, workspaceId, docId],
+    [accountId, workspaceId, docId, kind],
   );
 
   const shown = open && listed.key === listKey ? listed : emptyFor(listKey);

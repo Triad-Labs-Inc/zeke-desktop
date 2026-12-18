@@ -2,8 +2,12 @@ import type { DocEditorMode } from "@zeke/doc-editor";
 import { canCommentWithDocRole } from "@zeke/shared/docRules";
 import type { DocEncoded, DocSessionState } from "../../docsIpc.ts";
 
-/** Why edits written here can't reach the doc any more, and are kept to rescue. */
-export type RescueWhy = "access-ended" | "deleted" | "read-only";
+/**
+ * Why edits written here can't reach the doc any more, and are kept to
+ * rescue: access ended, it was deleted, the person may only view it now,
+ * or (a workbook's, made offline) they do not fit its size limit.
+ */
+export type RescueWhy = "access-ended" | "deleted" | "read-only" | "too-large";
 
 /** What an open doc lets the person do, and whether it is gone for them. */
 export interface DocCapabilities {
@@ -44,10 +48,10 @@ export const isEnded = (state: DocSessionState | null) =>
 
 /** Why the doc's unsent edits wait to be rescued, or `null` with nothing to rescue. */
 export function rescueWhyOf(state: DocSessionState | null): RescueWhy | null {
-  if (state === null || !(state.hasUnsentRescue || state.unsentConflict === "read-only")) {
+  if (state === null || !(state.hasUnsentRescue || state.unsentConflict !== null)) {
     return null;
   }
-  return goneStatusOf(state) ?? "read-only";
+  return goneStatusOf(state) ?? state.unsentConflict ?? "read-only";
 }
 
 /**

@@ -5,11 +5,13 @@ import {
   docMaxUpdateBytes,
   docSendDelayMillis,
   docSnapshotDelayMillis,
+  docSyncNoticesOf,
   type LocalOutcome,
   makeDocSession,
   mergedDocState,
 } from "@zeke/doc-sync";
 import type { Doc } from "@zeke/shared";
+import type { DocLocalPlace } from "@zeke/shared/docSyncProtocol";
 import { reconnectDelayMillis, stableAfterMillis } from "@zeke/shared/reconnectTimings";
 import { Clock, Context, Effect, Fiber, Layer, Queue, Random, Semaphore } from "effect";
 import { randomUUID } from "node:crypto";
@@ -179,8 +181,39 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         Effect.sleep(docSnapshotDelayMillis).pipe(Effect.andThen(saveSnapshot(open))),
       );
 
+    /**
+     * A workbook's edits the room refused go (`dropRefused`), and its copy
+     * starts again from the room's, asked for again on the same connection.
+     * Run inside the step that said so, under the doc's lock: judged again
+     * and done in one go, so an access that ended (`endAccess`, under the
+     * same lock) keeps its edits for a rescue, and nothing is half dropped.
+     */
+    const dropRefusedEdits = (open: OpenDoc) =>
+      Effect.gen(function* () {
+        if (open.phase !== "open" || !open.session.dropsRefusedEdits()) {
+          return;
+        }
+        const { accountId, workspaceId, docId } = open.session;
+        const snapshot = open.session.reset();
+        yield* cache.forgetDoc(accountId, workspaceId, docId);
+        yield* tellUnsent(accountId, workspaceId);
+        yield* listener.event({
+          kind: "snapshot",
+          sessionId: open.session.sessionId,
+          update: snapshot,
+          state: open.session.state(),
+        });
+        // Its `SyncStep1` from an empty copy: the room answers with all of its own.
+        const socket = open.socket;
+        if (socket !== undefined) {
+          for (const frame of open.session.opened().frames) {
+            yield* socket.sendBinary(frame);
+          }
+        }
+      });
+
     /** Does what `step` says: frames out, the room's update to the window, the cache. */
-    const act = (open: OpenDoc, step: DocStep) =>
+    const act = (open: OpenDoc, step: DocStep): Effect.Effect<void> =>
       Effect.gen(function* () {
         const socket = open.socket;
         if (socket !== undefined) {
@@ -225,6 +258,9 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         }
         if (step.stateChanged) {
           yield* emitState(open);
+        }
+        if (step.dropRefused) {
+          yield* dropRefusedEdits(open);
         }
       });
 
@@ -428,7 +464,10 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
               ),
               scope,
             );
-            yield* act(open, open.session.offline(docNotices.sessionEnded));
+            yield* act(
+              open,
+              open.session.offline(docSyncNoticesOf(open.session.kind()).sessionEnded),
+            );
             return;
           }
           const { accountId } = open.session;
@@ -440,7 +479,10 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
             yield* act(open, open.session.offline());
             return;
           }
-          yield* act(open, open.session.offline(docNotices.sessionEnded));
+          yield* act(
+            open,
+            open.session.offline(docSyncNoticesOf(open.session.kind()).sessionEnded),
+          );
         }),
       );
 
@@ -648,7 +690,12 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           return yield* open.lock.withPermits(1)(
             Effect.sync(() => {
               const { session } = open;
-              if (!session.isEnded() && session.canEdit()) {
+              // Edits the room refuses (a conflict) are rescued even while editing.
+              if (
+                !session.isEnded() &&
+                session.canEdit() &&
+                session.state().unsentConflict === null
+              ) {
                 return { status: "error", message: docNotices.stillEditable } as const;
               }
               const seqs = session.pending().map((each) => each.seq);
@@ -853,12 +900,10 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
             Queue.offerUnsafe(open.local, update);
           }
         }),
-      sendCursor: (sessionId, anchor, head) =>
+      sendCursor: (sessionId, place) =>
         Effect.suspend(() => {
           const open = openOf(sessionId);
-          return open === undefined
-            ? Effect.void
-            : run(open, (session) => session.cursor(anchor, head));
+          return open === undefined ? Effect.void : run(open, (session) => session.cursor(place));
         }),
       saveUnsentDocCopy,
       discardUnsentDocUpdates,
@@ -895,8 +940,8 @@ export class DocSync extends Context.Service<
     closeAndForget(accountId: string, workspaceId: string, docId: string): Effect.Effect<void>;
     /** One edit of the window, queued in order; never waits (see the top of this file). */
     applyLocalUpdate(sessionId: string, update: Uint8Array): Effect.Effect<void>;
-    /** The window's cursor in the doc of `sessionId` (`null`s: none), for the others; never stored. */
-    sendCursor(sessionId: string, anchor: string | null, head: string | null): Effect.Effect<void>;
+    /** The window's place in the doc of `sessionId` (`null`: none), for the others; never stored. */
+    sendCursor(sessionId: string, place: DocLocalPlace): Effect.Effect<void>;
     /**
      * Saves the doc's unsent edits, merged with this computer's copy, as a
      * new Private doc titled "`title` (copy)", then forgets the edits it

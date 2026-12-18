@@ -1,27 +1,13 @@
 import { colIndexToLetters } from "@zeke/shared/studioSheets";
 import { type KeyboardEvent, type RefObject, memo } from "react";
-import type {
-  SheetColumnFilter,
-  SheetSelectionStats,
-  VisibleDataRowsModel,
-} from "../../lib/studioSheetsGridModel.ts";
+import type { SheetColumnFilter, VisibleDataRowsModel } from "../../lib/studioSheetsGridModel.ts";
 import { Button } from "../ui/button.tsx";
-
-const formatStatNumber = (value: number): string => {
-  if (!Number.isFinite(value)) {
-    return "";
-  }
-  const rounded = Math.round(value * 100) / 100;
-  return rounded.toLocaleString(undefined, { maximumFractionDigits: 2 });
-};
 
 export interface StudioSheetsFormulaBarProps {
   readonly inputRef: RefObject<HTMLInputElement | null>;
   readonly selectionLabel: string;
   readonly value: string;
   readonly readOnly: boolean;
-  readonly isMultiCellSelection: boolean;
-  readonly selectionStats: SheetSelectionStats;
   readonly onFocus: () => void;
   readonly onChange: (nextValue: string) => void;
   readonly onCompositionStart: () => void;
@@ -35,8 +21,6 @@ export const StudioSheetsFormulaBar = memo(function StudioSheetsFormulaBar({
   selectionLabel,
   value,
   readOnly,
-  isMultiCellSelection,
-  selectionStats,
   onFocus,
   onChange,
   onCompositionStart,
@@ -70,16 +54,6 @@ export const StudioSheetsFormulaBar = memo(function StudioSheetsFormulaBar({
         placeholder={readOnly ? "Read-only cell formula or value" : "Enter value or =formula"}
         className="h-6 min-w-0 flex-1 rounded-sm border border-input bg-background px-2 font-mono text-[12px] text-foreground outline-none focus-visible:border-ring"
       />
-      {isMultiCellSelection && selectionStats.count > 0 ? (
-        <span
-          data-testid="sheets-selection-stats"
-          className="hidden shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground sm:inline"
-        >
-          {selectionStats.numericCount > 0
-            ? `Sum ${formatStatNumber(selectionStats.sum)} · Count ${selectionStats.count}`
-            : `Count ${selectionStats.count}`}
-        </span>
-      ) : null}
     </div>
   );
 });

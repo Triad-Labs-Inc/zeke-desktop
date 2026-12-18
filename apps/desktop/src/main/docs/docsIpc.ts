@@ -18,7 +18,7 @@ import {
   WorkspacePublicDocLinks,
 } from "@zeke/shared";
 import { docCommentTargetProblem } from "@zeke/shared/docRules";
-import { isDocCursorPosition } from "@zeke/shared/docSyncProtocol";
+import { isDocCellsCursor, isDocCursorPosition } from "@zeke/shared/docSyncProtocol";
 import { Effect, Option, Schema } from "effect";
 import type {
   DocCommentEncoded,
@@ -164,12 +164,22 @@ const decodeDocUpdate = Schema.decodeUnknownOption(
   Schema.Struct({ sessionId: Uuid, update: Schema.Uint8Array }),
 );
 
-/** The window's cursor: two short base64 positions, or `null`s, as a frame may carry them. */
-const CursorPosition = Schema.NullOr(Schema.String).check(
-  Schema.makeFilter((value: string | null) => isDocCursorPosition(value)),
+/** A cursor position: short base64, as a frame may carry it; the room checks it again. */
+const CursorPosition = Schema.String.check(
+  Schema.makeFilter((value: string) => isDocCursorPosition(value)),
+);
+/** The window's place in the doc (`DocLocalPlace`): a caret or selection, its cells, or none. */
+const LocalPlace = Schema.NullOr(
+  Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("text"), anchor: CursorPosition, head: CursorPosition }),
+    Schema.Struct({
+      kind: Schema.Literal("cells"),
+      cells: Schema.Unknown.pipe(Schema.refine(isDocCellsCursor)),
+    }),
+  ]),
 );
 const decodeDocCursor = Schema.decodeUnknownOption(
-  Schema.Struct({ sessionId: Uuid, anchor: CursorPosition, head: CursorPosition }),
+  Schema.Struct({ sessionId: Uuid, place: LocalPlace }),
 );
 
 /** What each doc channel answers the window. */
@@ -501,7 +511,7 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
     [IpcChannel.sendDocCursor]: (input) => {
       const request = decodeDocCursor(input);
       return Option.isSome(request)
-        ? docSync.sendCursor(request.value.sessionId, request.value.anchor, request.value.head)
+        ? docSync.sendCursor(request.value.sessionId, request.value.place)
         : notValid("a doc cursor");
     },
   };

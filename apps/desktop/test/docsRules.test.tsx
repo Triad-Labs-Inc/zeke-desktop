@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { docNoticeOf } from "../src/renderer/components/doc-banners.tsx";
-import { syncWordOf } from "../src/renderer/components/doc-page-bar.tsx";
+import { syncWordOf } from "../src/renderer/components/doc-save-word.tsx";
 import type { DocSessionState } from "../src/docsIpc.ts";
 import { docCapabilitiesOf } from "../src/renderer/lib/docCapabilities.ts";
 import { docActionsOf, docsTree, docTitleOf, shownRows } from "../src/renderer/lib/docsSidebar.ts";
@@ -24,6 +24,7 @@ const state = (overrides: Partial<DocSessionState> = {}): DocSessionState => ({
   unsentConflict: null,
   hasUnsentRescue: false,
   problem: null,
+  sizeLimit: "under",
   ...overrides,
 });
 

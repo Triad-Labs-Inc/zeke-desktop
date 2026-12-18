@@ -1,6 +1,7 @@
 import { DocEditor, type DocImageAdapter, type DocLinkPreviewAdapter } from "@zeke/doc-editor";
+import { type DocKind, docKindNounOf } from "@zeke/shared/docRules";
 import { XIcon } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { windowLocale } from "../lib/days.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
@@ -11,13 +12,14 @@ import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
- * A doc's History, beside it like the comments (`DocCommentsPanel`): 332
- * wide, a 44-high header ("History" and ×), then the versions the server
- * kept, newest first. Picking one shows it read-only in place of the doc
- * (`DocVersionPreview`). Editors only (`edit` role).
+ * A document's History, beside it like the comments (`DocCommentsPanel`):
+ * 332 wide, a 44-high header ("History" and ×), then the versions the
+ * server kept, newest first. Picking one shows it read-only in place of
+ * the document (`VersionPreviewFrame`: a doc's editor, a workbook's
+ * grid). Editors only (`edit` role). Nothing here knows the kind.
  *
- * A version is never written over the doc: the one way to use it is to
- * open it as a new doc.
+ * A version is never written over the document: the one way to use it is
+ * to open it as a new one.
  */
 
 const versionTimeFormat = new Intl.DateTimeFormat(windowLocale, {
@@ -119,41 +121,37 @@ export function DocHistoryPanel({
 }
 
 /**
- * The selected version in place of the doc: a strip with when it was
- * kept, Back to current, and Open as a new doc; then its title and body,
- * read-only, from its own `Y.Doc` (never the open doc's), with no
- * comments. Its images and link previews draw through read-only adapters:
- * they open large, save and copy, and add nothing. There is nothing to
- * restore a version over the doc with.
+ * The selected version in place of the open document, whatever its kind:
+ * a strip with when it was kept, Back to current, and "Open as a new
+ * doc" (or sheet, or deck); a refused copy's reason under it; then, once
+ * read, `children` draws the version's own `Y.Doc`, read-only. There is
+ * nothing to restore a version over the document with.
  */
-export function DocVersionPreviewView({
+export function VersionPreviewFrame({
   preview,
+  kind,
   onBack,
-  onOpenAsNewDoc,
-  onOpenLink,
-  imageAdapter,
-  linkPreviewAdapter,
+  onOpenAsNew,
+  children,
 }: {
   preview: DocVersionPreview;
-  onOpenLink: (href: string) => void;
-  /** Draws and opens images; never uploads. */
-  imageAdapter: DocImageAdapter;
-  /** Reads previews the doc lists; never resolves a link. */
-  linkPreviewAdapter: DocLinkPreviewAdapter;
+  kind: DocKind;
   onBack: () => void;
-  /** Makes the new doc and opens it; answers why not, or `null`. */
-  onOpenAsNewDoc: (versionId: string) => Promise<string | null>;
+  /** Makes the new document and opens it; answers why not, or `null`. */
+  onOpenAsNew: (versionId: string) => Promise<string | null>;
+  /** The read version, read-only. */
+  children: (ready: DocVersionPreview & { readonly status: "ready" }) => ReactNode;
 }) {
   const [copying, setCopying] = useState(false);
   const [copyError, setCopyError] = useState<{ readonly versionId: string; text: string } | null>(
     null,
   );
   const shownError = copyError?.versionId === preview.versionId ? copyError.text : null;
-  const openAsNewDoc = () => {
+  const openAsNew = () => {
     const versionId = preview.versionId;
     setCopying(true);
     setCopyError(null);
-    void onOpenAsNewDoc(versionId).then((error) => {
+    void onOpenAsNew(versionId).then((error) => {
       setCopying(false);
       if (error !== null) {
         setCopyError({ versionId, text: error });
@@ -177,46 +175,77 @@ export function DocVersionPreviewView({
           <Button variant="outline" size="md" onClick={onBack}>
             Back to current
           </Button>
-          <Button size="md" disabled={ready === null || copying} onClick={openAsNewDoc}>
-            {copying ? "Opening…" : "Open as a new doc"}
+          <Button size="md" disabled={ready === null || copying} onClick={openAsNew}>
+            {copying ? "Opening…" : `Open as a new ${docKindNounOf(kind)}`}
           </Button>
         </div>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <div className="px-6 pt-7 pb-24">
-          <article className="mx-auto flex w-full max-w-[680px] flex-col gap-4">
-            {shownError === null ? null : (
-              <div className="text-[13px]/5">
-                <Notice text={shownError} />
-              </div>
-            )}
-            {preview.status === "loading" ? (
-              <p role="status" className="text-[13px]/5 text-muted-foreground">
-                Opening this version…
-              </p>
-            ) : preview.status === "error" ? (
-              <div className="text-[13px]/5">
-                <Notice text={preview.message} />
-              </div>
-            ) : (
-              <>
-                <h1 className="w-full font-display text-[34px]/[42px] font-bold tracking-[-0.01em] text-foreground wrap-anywhere">
-                  {docTitleOf(preview.version.title)}
-                </h1>
-                <DocEditor
-                  key={preview.versionId}
-                  ydoc={preview.ydoc}
-                  mode="view"
-                  showComments={false}
-                  onOpenLink={onOpenLink}
-                  imageAdapter={imageAdapter}
-                  linkPreviewAdapter={linkPreviewAdapter}
-                />
-              </>
-            )}
-          </article>
+      {shownError === null ? null : (
+        <div className="px-6 pt-3 text-[13px]/5">
+          <Notice text={shownError} />
         </div>
-      </div>
+      )}
+      {preview.status === "loading" ? (
+        <p role="status" className="px-6 pt-7 text-[13px]/5 text-muted-foreground">
+          Opening this version…
+        </p>
+      ) : preview.status === "error" ? (
+        <div className="px-6 pt-7 text-[13px]/5">
+          <Notice text={preview.message} />
+        </div>
+      ) : (
+        children(preview)
+      )}
     </div>
+  );
+}
+
+/**
+ * A doc's selected version (`VersionPreviewFrame`): its title and body,
+ * read-only, from its own `Y.Doc` (never the open doc's), with no
+ * comments. Its images and link previews draw through read-only adapters:
+ * they open large, save and copy, and add nothing.
+ */
+export function DocVersionPreviewView({
+  preview,
+  onBack,
+  onOpenAsNewDoc,
+  onOpenLink,
+  imageAdapter,
+  linkPreviewAdapter,
+}: {
+  preview: DocVersionPreview;
+  onOpenLink: (href: string) => void;
+  /** Draws and opens images; never uploads. */
+  imageAdapter: DocImageAdapter;
+  /** Reads previews the doc lists; never resolves a link. */
+  linkPreviewAdapter: DocLinkPreviewAdapter;
+  onBack: () => void;
+  /** Makes the new doc and opens it; answers why not, or `null`. */
+  onOpenAsNewDoc: (versionId: string) => Promise<string | null>;
+}) {
+  return (
+    <VersionPreviewFrame preview={preview} kind="doc" onBack={onBack} onOpenAsNew={onOpenAsNewDoc}>
+      {(ready) => (
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <div className="px-6 pt-7 pb-24">
+            <article className="mx-auto flex w-full max-w-[680px] flex-col gap-4">
+              <h1 className="w-full font-display text-[34px]/[42px] font-bold tracking-[-0.01em] text-foreground wrap-anywhere">
+                {docTitleOf(ready.version.title)}
+              </h1>
+              <DocEditor
+                key={ready.versionId}
+                ydoc={ready.ydoc}
+                mode="view"
+                showComments={false}
+                onOpenLink={onOpenLink}
+                imageAdapter={imageAdapter}
+                linkPreviewAdapter={linkPreviewAdapter}
+              />
+            </article>
+          </div>
+        </div>
+      )}
+    </VersionPreviewFrame>
   );
 }

@@ -106,11 +106,10 @@ import { Docs } from "./docs/Docs.ts";
 import { DocSocket } from "./docs/DocSocket.ts";
 import { DocSync } from "./docs/DocSync.ts";
 import { type DocsIpcHandlers, makeDocsIpcHandlers } from "./docs/docsIpc.ts";
-import {
-  makeWorkbookIpcHandlers,
-  WorkbookCalc,
-  type WorkbookIpcHandlers,
-} from "./docs/WorkbookCalc.ts";
+import { WorkbookCalc } from "./docs/WorkbookCalc.ts";
+import { WorkbookExport } from "./docs/WorkbookExport.ts";
+import { makeWorkbookIpcHandlers, type WorkbookIpcHandlers } from "./docs/workbookIpcHandlers.ts";
+import { electronWorkbookSaveCopy } from "./docs/workbookSaveDialog.ts";
 import { DocMedia } from "./docs/DocMedia.ts";
 import { type DocMediaIpcHandlers, makeDocMediaIpcHandlers } from "./docs/docMediaIpc.ts";
 import {
@@ -459,8 +458,12 @@ const servicesLayer = (
   const spaces = Spaces.layer.pipe(Layer.provide([server, electronSpacesListener(appPageUrl())]));
   const docMedia = DocMedia.layer.pipe(Layer.provide([server, electronDocMediaShell]));
   // A Space workbook's calculation, in a utility process of its own, as Studio Sheets' is.
-  const workbookCalc = WorkbookCalc.layer(
-    makeElectronSheetsWorkerFactory(path.join(import.meta.dirname, "studioSheetsWorker.js")),
+  const workbookLayers = WorkbookExport.layer(electronWorkbookSaveCopy).pipe(
+    Layer.provideMerge(
+      WorkbookCalc.layer(
+        makeElectronSheetsWorkerFactory(path.join(import.meta.dirname, "studioSheetsWorker.js")),
+      ),
+    ),
   );
   const studio = studioServiceLayer({
     build,
@@ -476,7 +479,7 @@ const servicesLayer = (
     docs,
     spaces,
     docMedia,
-    workbookCalc,
+    workbookLayers,
     studio,
   ).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),

@@ -27,6 +27,17 @@ export const docKinds = ["doc", "slides", "sheets"] as const;
 
 export type DocKind = (typeof docKinds)[number];
 
+/** What people call a document of `kind` in sentences: "doc", "deck" or "sheet". */
+export type DocKindNoun = "doc" | "deck" | "sheet";
+
+const docKindNouns: Readonly<Record<DocKind, DocKindNoun>> = {
+  doc: "doc",
+  slides: "deck",
+  sheets: "sheet",
+};
+
+export const docKindNounOf = (kind: DocKind): DocKindNoun => docKindNouns[kind];
+
 /**
  * The query parameter a client names the kinds it can open with, as a
  * comma-separated list (`?kinds=doc,slides,sheets`), on every route that

@@ -471,6 +471,52 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
     });
   }, 15_000);
 
+  it("applies $, %, .0 and .00, text and fill colours to the selection, and sums it in the status bar (D23)", async () => {
+    const { getWorkbook } = await setupRealSheetsPreview();
+    render(<StudioPreviewPane />);
+    const grid = screen.getByRole("grid", { name: "Spreadsheet Budget" });
+    const cellOf = (ref: string) => getWorkbook().sheets[0]?.cells[ref];
+    const formats = () => [cellOf("B2")?.numberFormat, cellOf("B3")?.numberFormat];
+
+    fireEvent.pointerDown(getCell("B2"), { button: 0 });
+    fireEvent.keyDown(grid, { key: "ArrowDown", shiftKey: true });
+    // The Sum sits at the right of the sheet tabs, not in the formula bar.
+    const sum = screen.getByTestId("sheets-selection-stats");
+    expect(sum.textContent).toBe("Sum 250");
+    expect(sum.parentElement?.querySelector('[role="tablist"]')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Format as currency" }));
+    await waitFor(() => expect(formats()).toEqual(["$#,##0.00", "$#,##0.00"]));
+    expect(
+      screen.getByRole("button", { name: "Format as currency" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "More decimal places" }));
+    await waitFor(() => expect(formats()).toEqual(["$#,##0.000", "$#,##0.000"]));
+    fireEvent.click(screen.getByRole("button", { name: "Fewer decimal places" }));
+    await waitFor(() => expect(formats()).toEqual(["$#,##0.00", "$#,##0.00"]));
+    fireEvent.click(screen.getByRole("button", { name: "Fewer decimal places" }));
+    await waitFor(() => expect(formats()).toEqual(["$#,##0.0", "$#,##0.0"]));
+    fireEvent.click(screen.getByRole("button", { name: "Format as percent" }));
+    await waitFor(() => expect(formats()).toEqual(["0.0%", "0.0%"]));
+
+    fireEvent.click(screen.getByRole("button", { name: "Text colour" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Red" }));
+    await waitFor(() => expect(cellOf("B3")?.style?.textColor).toBe("#B4412F"));
+    expect(getCell("B3").style.color).not.toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Fill colour" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Yellow" }));
+    await waitFor(() => expect(cellOf("B2")?.style?.bgColor).toBe("#FDECC8"));
+    fireEvent.click(screen.getByRole("button", { name: "Fill colour" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "No colour" }));
+    await waitFor(() => expect(cellOf("B2")?.style?.bgColor).toBeUndefined());
+    // Text colour stays; the fill alone went.
+    expect(cellOf("B2")?.style?.textColor).toBe("#B4412F");
+
+    // A selection with no number has no Sum.
+    fireEvent.pointerDown(getCell("A2"), { button: 0 });
+    expect(screen.queryByTestId("sheets-selection-stats")).toBeNull();
+  }, 15_000);
+
   it("applies number formatting, frozen panes, column resize, column filtering on true A1 addresses, and Cmd+Z / Cmd+Shift+Z undo/redo", async () => {
     await setupRealSheetsPreview();
     render(<StudioPreviewPane />);

@@ -17,9 +17,21 @@ import type {
 } from "@zeke/shared";
 import type { DocSessionState, DocSessionStatus } from "@zeke/doc-sync";
 import type { CreatableDocKind } from "./desktopDocKinds.ts";
-import type { DocPresencePerson, DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
+import type {
+  DocCellsCursor,
+  DocLocalPlace,
+  DocPresencePerson,
+  DocRemoteCursor,
+} from "@zeke/shared/docSyncProtocol";
 
-export type { DocPresencePerson, DocRemoteCursor, DocSessionState, DocSessionStatus };
+export type {
+  DocCellsCursor,
+  DocLocalPlace,
+  DocPresencePerson,
+  DocRemoteCursor,
+  DocSessionState,
+  DocSessionStatus,
+};
 
 /**
  * The IPC of docs, apart from `ipc.ts` (which spreads these names into
@@ -367,10 +379,10 @@ export interface DocsZekeApi {
   /** Sends one Yjs update the person made in the open doc; never waits. */
   sendDocUpdate(sessionId: string, update: Uint8Array): void;
   /**
-   * Sends the person's caret or selection in the open doc (base64 Yjs
-   * relative positions; `null`s when it left the doc); never waits.
+   * Sends the person's place in the open doc: a caret or selection, their
+   * cells in a workbook, or `null` when it left the doc; never waits.
    */
-  sendDocCursor(sessionId: string, anchor: string | null, head: string | null): void;
+  sendDocCursor(sessionId: string, place: DocLocalPlace): void;
   /**
    * After access ended or the doc was deleted with unsent edits: saves
    * this computer's copy as a new Private doc titled after `title`

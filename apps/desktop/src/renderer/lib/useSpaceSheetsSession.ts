@@ -21,13 +21,26 @@ export const spaceNewSheetId = (): string => crypto.randomUUID();
  *
  * A hook of its own for each workbook, so the grid gets one hook for its
  * whole life: make it with `useMemo` and key the grid by the workbook.
+ *
+ * `canEditNow` is whether the person may edit at this moment (the doc
+ * session's state, read when an edit is made): the grid's `readOnly` comes
+ * with the next render, and an edit made between a role dropping and that
+ * render is never written, so it never shows.
  */
 export const makeUseSpaceSheetsSession =
-  (workbook: SpaceWorkbook): UseSheetsSession =>
+  (workbook: SpaceWorkbook, canEditNow: () => boolean = () => true): UseSheetsSession =>
   (options) =>
-    useSheetCommands(useSpaceSheetsPort(workbook, options.readOnly), options, spaceNewSheetId);
+    useSheetCommands(
+      useSpaceSheetsPort(workbook, options.readOnly, canEditNow),
+      options,
+      spaceNewSheetId,
+    );
 
-function useSpaceSheetsPort(workbook: SpaceWorkbook, readOnly: boolean): SheetsStoragePort {
+function useSpaceSheetsPort(
+  workbook: SpaceWorkbook,
+  readOnly: boolean,
+  canEditNow: () => boolean,
+): SheetsStoragePort {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const canUndo = useSyncExternalStore(workbook.subscribe, workbook.canUndo);
   const canRedo = useSyncExternalStore(workbook.subscribe, workbook.canRedo);
@@ -38,7 +51,7 @@ function useSpaceSheetsPort(workbook: SpaceWorkbook, readOnly: boolean): SheetsS
         options.build === undefined
           ? (options.ops ?? [])
           : (options.build(workbook.inputs())?.ops ?? []);
-      if (readOnly || ops.length === 0) {
+      if (readOnly || !canEditNow() || ops.length === 0) {
         return Promise.resolve(false);
       }
       const result = workbook.apply(ops, { undoable: options.historyMode !== "none" });
@@ -49,17 +62,17 @@ function useSpaceSheetsPort(workbook: SpaceWorkbook, readOnly: boolean): SheetsS
       options.onCommitted?.();
       return Promise.resolve(true);
     },
-    [readOnly, workbook],
+    [canEditNow, readOnly, workbook],
   );
 
   return useMemo<SheetsStoragePort>(
     () => ({
       enqueue,
       undo: () => {
-        if (!readOnly) workbook.undo();
+        if (!readOnly && canEditNow()) workbook.undo();
       },
       redo: () => {
-        if (!readOnly) workbook.redo();
+        if (!readOnly && canEditNow()) workbook.redo();
       },
       canUndo: !readOnly && canUndo,
       canRedo: !readOnly && canRedo,
@@ -69,6 +82,6 @@ function useSpaceSheetsPort(workbook: SpaceWorkbook, readOnly: boolean): SheetsS
       showError: setErrorMessage,
       dismissError: () => setErrorMessage(null),
     }),
-    [canRedo, canUndo, enqueue, errorMessage, readOnly, workbook],
+    [canEditNow, canRedo, canUndo, enqueue, errorMessage, readOnly, workbook],
   );
 }

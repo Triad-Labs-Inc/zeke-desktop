@@ -1,3 +1,4 @@
+import type { DocKind } from "@zeke/shared/docRules";
 import { type ReactNode, useCallback, useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
@@ -17,6 +18,8 @@ import { DocBanners, DocGone } from "./doc-banners.tsx";
  */
 export interface DocumentFrameState {
   readonly store: DocSessionStore;
+  /** The document's kind, whose word ("doc", "deck", "sheet") its banners and pages use. */
+  readonly kind: DocKind;
   /** The doc as the list holds it now. */
   readonly listed: DocEncoded | undefined;
   /** The doc as listed, or as last listed once it left the list. */
@@ -28,7 +31,10 @@ export interface DocumentFrameState {
   readonly space: SpaceSummaryEncoded | undefined;
   /** Shows the doc's Space; `null` for a doc in no Space. */
   readonly backToSpace: (() => void) | null;
-  /** Save a copy of, or discard, the edits the room would not take. */
+  /**
+   * Save a copy of, or discard, the edits the room would not take; and
+   * the document's other banners (`DocBanners`).
+   */
   readonly banners: ReactNode;
 }
 
@@ -36,7 +42,13 @@ export function useDocumentFrame(
   entry: AccountWorkspace,
   docs: DocsController,
   docId: string,
+  options: {
+    readonly kind?: DocKind;
+    /** Whether the banners say so while offline: a page with no sync word in its bar. */
+    readonly offlineBanner?: boolean;
+  } = {},
 ): DocumentFrameState {
+  const kind = options.kind ?? "doc";
   const store = useDocSession(entry.accountId, entry.workspace.id, docId);
   const listed = docs.workspace?.docs.find((doc) => doc.id === docId);
   const [known, setKnown] = useState(listed);
@@ -52,6 +64,7 @@ export function useDocumentFrame(
   const spaceId = doc?.spaceId ?? null;
   return {
     store,
+    kind,
     listed,
     doc,
     title,
@@ -61,6 +74,8 @@ export function useDocumentFrame(
     banners: (
       <DocBanners
         store={store}
+        docKind={kind}
+        offline={options.offlineBanner === true}
         onSaveCopy={() => docs.saveUnsentCopy(docId, title)}
         onDiscard={() => docs.discardUnsent(docId)}
       />
@@ -100,7 +115,7 @@ export function DocumentFrame({
     >
       {header}
       {notices === null ? null : <div className="px-4 pt-2">{notices}</div>}
-      {frame.gone !== null ? <DocGone status={frame.gone} /> : children}
+      {frame.gone !== null ? <DocGone status={frame.gone} docKind={frame.kind} /> : children}
     </main>
   );
 }

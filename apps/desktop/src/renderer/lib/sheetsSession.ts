@@ -116,6 +116,10 @@ export interface SheetsSession {
   readonly handleToggleBold: () => void;
   readonly handleToggleItalic: () => void;
   readonly handleSetAlign: (align: StudioSheetCellAlign) => void;
+  /** Sets (or, with `undefined`, clears) the selection's text colour, a `#RRGGBB`. */
+  readonly handleSetTextColor: (textColor: string | undefined) => void;
+  /** Sets (or, with `undefined`, clears) the selection's fill colour, a `#RRGGBB`. */
+  readonly handleSetFillColor: (bgColor: string | undefined) => void;
   readonly handleSetFreeze: (nextFrozenRows: number, nextFrozenCols: number) => void;
   readonly handleCommitColumnWidth: (col: number, nextWidth: number) => Promise<boolean>;
   readonly handleUpsertChart: (binding: StudioSheetChartBinding) => Promise<boolean>;

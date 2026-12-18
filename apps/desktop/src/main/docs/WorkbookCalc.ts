@@ -1,11 +1,16 @@
 import { formulaFitsAfterRenames } from "@zeke/doc-format/workbookEditing";
 import {
   type StudioSheetsValidationResult,
+  type StudioSheetsWorkbook,
   validateStudioSheetsWorkbook,
 } from "@zeke/shared/studioSheets";
 import { Context, Effect, Layer } from "effect";
 import { type WorkbookCalcAnswer, workbookNotCalculated } from "../../workbookIpc.ts";
-import { makeStudioSheetsEngine, type SheetsWorkerFactory } from "../studio/studioSheetsEngine.ts";
+import {
+  makeStudioSheetsEngine,
+  type SheetsWorkerFactory,
+  type StudioSheetsEngineError,
+} from "../studio/studioSheetsEngine.ts";
 
 /**
  * A Space workbook's calculation: the window sends the inputs its copy of
@@ -17,6 +22,7 @@ import { makeStudioSheetsEngine, type SheetsWorkerFactory } from "../studio/stud
  * The window is not trusted: what it sends is checked as a whole workbook
  * first ({@link validateWorkbookCalcInput}), and a refusal or a failed
  * calculation answers one calm sentence. Nothing here logs a cell.
+ * "Export a copy" builds on it (`WorkbookExport.ts`).
  */
 
 /**
@@ -29,7 +35,24 @@ export const validateWorkbookCalcInput = (input: unknown): StudioSheetsValidatio
 
 export class WorkbookCalc extends Context.Service<
   WorkbookCalc,
-  { calculate(workbook: unknown): Effect.Effect<WorkbookCalcAnswer> }
+  {
+    calculate(workbook: unknown): Effect.Effect<WorkbookCalcAnswer>;
+    /** `workbook`'s values, already checked (`validateWorkbookCalcInput`). */
+    evaluate(
+      workbook: StudioSheetsWorkbook,
+    ): Effect.Effect<StudioSheetsWorkbook, StudioSheetsEngineError>;
+    /**
+     * `workbook` written as an `.xlsx` file's bytes, named `name` inside,
+     * with what the file leaves out (its charts), in the engine's words.
+     */
+    exportXlsx(
+      name: string,
+      workbook: StudioSheetsWorkbook,
+    ): Effect.Effect<
+      { readonly bytes: Uint8Array; readonly warnings: ReadonlyArray<string> },
+      StudioSheetsEngineError
+    >;
+  }
 >()("@zeke/desktop/WorkbookCalc") {
   /**
    * The calculation over a worker from `workerFactory` (Electron's utility
@@ -46,41 +69,34 @@ export class WorkbookCalc extends Context.Service<
           ),
           (made) => Effect.sync(() => made.dispose()),
         );
+        const evaluate = (workbook: StudioSheetsWorkbook) =>
+          engine
+            .evaluateWorkbook({ workbook, verifySnapshot: false, includeSnapshot: false })
+            .pipe(Effect.map((evaluated) => evaluated.workbook));
         return WorkbookCalc.of({
+          evaluate,
+          exportXlsx: (name, workbook) =>
+            engine.exportXlsx({ name, workbook }).pipe(
+              Effect.map((exported) => ({
+                bytes: exported.xlsxBytes,
+                warnings: exported.warnings,
+              })),
+            ),
           calculate: (input) => {
             const valid = validateWorkbookCalcInput(input);
             if (!valid.ok) {
               return Effect.succeed({ status: "error", message: workbookNotCalculated } as const);
             }
-            return engine
-              .evaluateWorkbook({
-                workbook: valid.value,
-                verifySnapshot: false,
-                includeSnapshot: false,
-              })
-              .pipe(
-                Effect.map((evaluated): WorkbookCalcAnswer => ({
-                  status: "done",
-                  value: evaluated.workbook,
-                })),
-                Effect.catch((failure) =>
-                  Effect.logWarning(
-                    `A Space workbook could not be calculated: ${failure.code}`,
-                  ).pipe(Effect.as({ status: "error", message: workbookNotCalculated } as const)),
+            return evaluate(valid.value).pipe(
+              Effect.map((value): WorkbookCalcAnswer => ({ status: "done", value })),
+              Effect.catch((failure) =>
+                Effect.logWarning(`A Space workbook could not be calculated: ${failure.code}`).pipe(
+                  Effect.as({ status: "error", message: workbookNotCalculated } as const),
                 ),
-              );
+              ),
+            );
           },
         });
       }),
     );
 }
-
-/** The window's calls about workbooks, without Electron (`index.ts` registers them). */
-export const makeWorkbookIpcHandlers = Effect.gen(function* () {
-  const calc = yield* WorkbookCalc;
-  return {
-    "docs:calculate-workbook": (input: unknown) => calc.calculate(input),
-  } as const;
-});
-
-export type WorkbookIpcHandlers = Effect.Success<typeof makeWorkbookIpcHandlers>;

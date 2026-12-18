@@ -305,3 +305,123 @@ describe("cursors in a doc", () => {
     expect(priya.closedWith?.code).toBe(docSyncCloseCodes.policyViolation);
   });
 });
+
+// B2:B4, or B2 while typing in it.
+const cells = (editing: string | null = null, endRow = editing === null ? 4 : 2) => ({
+  sheetId: "s-model",
+  startRow: 2,
+  startCol: 2,
+  endRow,
+  endCol: 2,
+  editing,
+});
+
+const cellsCursor = (editing: string | null = null) =>
+  frame({ kind: "Cursor", anchor: null, head: null, cells: cells(editing) });
+
+describe("people's cells in a workbook", () => {
+  it("relays an editor's selection and what they type, stamped with who they are", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya", userName: "Priya" });
+    const jonah = room.connect("edit", { userId: "jonah", userName: "Jonah" });
+    room.core.receive(jonah, cellsCursor("1.65"), start + 1);
+    expect(remoteCursors(priya)).toEqual([
+      {
+        kind: "RemoteCursor",
+        connectionId: idOf(jonah),
+        userId: "jonah",
+        name: "Jonah",
+        anchor: null,
+        head: null,
+        cells: cells("1.65"),
+      },
+    ]);
+    expect(remoteCursors(jonah)).toEqual([]);
+    // A late joiner sees where they are.
+    const late = room.connect("view", { userId: "late", now: start + 2 });
+    expect(remoteCursors(late)).toMatchObject([{ userId: "jonah", cells: cells("1.65") }]);
+  });
+
+  it("never relays a viewer's cells", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const viewer = room.connect("view", { userId: "jonah" });
+    room.core.receive(viewer, cellsCursor(), start + 1);
+    room.core.receive(viewer, cellsCursor("typed"), start + 2);
+    expect(remoteCursors(priya)).toEqual([]);
+    const late = room.connect("edit", { userId: "late", now: start + 3 });
+    expect(remoteCursors(late)).toEqual([]);
+  });
+
+  it("relays a commenter's selection without a typed value", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const alex = room.connect("comment", { userId: "alex" });
+    room.core.receive(alex, cellsCursor("not saved"), start + 1);
+    expect(remoteCursors(priya)).toMatchObject([{ userId: "alex", cells: cells(null, 2) }]);
+    expect(remoteCursors(priya)[0]).toMatchObject({ cells: { editing: null } });
+  });
+
+  it("takes a downgraded editor's selection and typed value off everyone's screen at once", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const jonah = room.connect("edit", { userId: "jonah" });
+    const alex = room.connect("edit", { userId: "alex" });
+
+    room.core.receive(jonah, cellsCursor("1.65"), start + 1);
+    room.core.accessChanged(
+      { readAtMicros: start + 10, roles: [{ userId: "jonah", role: "view" }] },
+      start + 2,
+    );
+    expect(remoteCursors(priya).at(-1)).toEqual({
+      kind: "RemoteCursor",
+      connectionId: idOf(jonah),
+      userId: "jonah",
+      name: "Name jonah",
+      anchor: null,
+      head: null,
+    });
+    // A viewer's cells sent after are ignored.
+    room.core.receive(jonah, cellsCursor(), start + 3);
+    expect(remoteCursors(priya).at(-1)).toMatchObject({ userId: "jonah", anchor: null });
+    expect(remoteCursors(priya).at(-1)).not.toHaveProperty("cells");
+
+    // Down to comment: the typed value goes at once; the selection may come back without it.
+    room.core.receive(alex, cellsCursor("draft"), start + 4);
+    room.core.accessChanged(
+      { readAtMicros: start + 20, roles: [{ userId: "alex", role: "comment" }] },
+      start + 5,
+    );
+    expect(remoteCursors(priya).at(-1)).toMatchObject({ userId: "alex", anchor: null });
+    expect(remoteCursors(priya).at(-1)).not.toHaveProperty("cells");
+    room.core.receive(alex, cellsCursor("draft"), start + 6);
+    expect(remoteCursors(priya).at(-1)).toMatchObject({ userId: "alex", cells: cells(null, 2) });
+
+    // Access removed: gone too.
+    room.core.accessChanged(
+      { readAtMicros: start + 30, roles: [{ userId: "alex", role: null }] },
+      start + 7,
+    );
+    expect(remoteCursors(priya).at(-1)).toMatchObject({ userId: "alex", anchor: null });
+    const late = room.connect("edit", { userId: "late", now: start + 8 });
+    expect(remoteCursors(late)).toEqual([]);
+  });
+
+  it("refuses cells that are not a range", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const jonah = room.connect("edit", { userId: "jonah" });
+    room.core.receive(
+      jonah,
+      frame({
+        kind: "Cursor",
+        anchor: null,
+        head: null,
+        cells: { ...cells(), startRow: 5, endRow: 1 },
+      }),
+      start + 1,
+    );
+    expect(jonah.frames.at(-1)).toMatchObject({ kind: "Error", code: "invalid_frame" });
+    expect(remoteCursors(priya)).toEqual([]);
+  });
+});

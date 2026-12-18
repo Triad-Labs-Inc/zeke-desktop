@@ -11,7 +11,7 @@ import {
   docPresenceDarkTintPercent,
   docPresenceName,
 } from "@zeke/shared/docPresence";
-import type { DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
+import { docCursorHasPlace, type DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
 import * as Y from "yjs";
 
 /**
@@ -32,7 +32,10 @@ export interface LocalCursor {
   readonly head: string;
 }
 
-/** The others' cursors by connection, read by the editor; never stored. */
+/**
+ * The others' cursors by connection, read by the editor (and by a
+ * workbook's grid, for their cells); never stored.
+ */
 export interface RemoteCursorStore {
   readonly get: () => ReadonlyMap<string, DocRemoteCursor>;
   readonly subscribe: (listener: () => void) => () => void;
@@ -40,13 +43,13 @@ export interface RemoteCursorStore {
 
 /** A {@link RemoteCursorStore} the caller writes to. */
 interface WritableRemoteCursorStore extends RemoteCursorStore {
-  /** Keeps `cursor`, or forgets its connection's when its positions are `null`. */
+  /** Keeps `cursor`, or forgets its connection's when it has no place (`docCursorHasPlace`). */
   readonly set: (cursor: DocRemoteCursor) => void;
   /** Forgets every cursor whose connection is not in `connectionIds`. */
   readonly prune: (connectionIds: ReadonlyArray<string>) => void;
   readonly clear: () => void;
   /**
-   * Keeps exactly `cursors` (any without positions left out), for a caller
+   * Keeps exactly `cursors` (any without a place left out), for a caller
    * given the whole list each time, as the iPhone's page is.
    */
   readonly replace: (cursors: ReadonlyArray<DocRemoteCursor>) => void;
@@ -71,7 +74,7 @@ export const createRemoteCursorStore = (): WritableRemoteCursorStore => {
     },
     set: (cursor) => {
       const next = new Map(cursors);
-      if (cursor.anchor === null || cursor.head === null) {
+      if (!docCursorHasPlace(cursor)) {
         if (!next.delete(cursor.connectionId)) {
           return;
         }
@@ -95,7 +98,7 @@ export const createRemoteCursorStore = (): WritableRemoteCursorStore => {
     replace: (list) => {
       const next = new Map<string, DocRemoteCursor>();
       for (const cursor of list) {
-        if (cursor.anchor !== null && cursor.head !== null) {
+        if (docCursorHasPlace(cursor)) {
           next.set(cursor.connectionId, cursor);
         }
       }

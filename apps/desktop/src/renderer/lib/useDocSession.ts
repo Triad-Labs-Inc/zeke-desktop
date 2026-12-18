@@ -1,12 +1,13 @@
-import {
-  createRemoteCursorStore,
-  type LocalCursor,
-  type RemoteCursorStore,
-} from "@zeke/doc-editor";
+import { createRemoteCursorStore, type RemoteCursorStore } from "@zeke/doc-editor";
 import { sameDocPresencePeople } from "@zeke/shared/docPresence";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import * as Y from "yjs";
-import type { DocPresencePerson, DocSessionEvent, DocSessionState } from "../../docsIpc.ts";
+import type {
+  DocLocalPlace,
+  DocPresencePerson,
+  DocSessionEvent,
+  DocSessionState,
+} from "../../docsIpc.ts";
 
 /**
  * One open doc in the window: its own `Y.Doc`, kept in step with the
@@ -24,8 +25,9 @@ import type { DocPresencePerson, DocSessionEvent, DocSessionState } from "../../
  *
  * Presence stays in memory: who is here sits in the store (the page bar
  * renders when that list changes, never otherwise), and the others'
- * cursors in a store of their own the editor reads ({@link
- * DocSessionStore.cursors}), so a cursor moving renders nothing. Both
+ * places (a caret, or a workbook's cells) in one store of their own by
+ * connection that the editor or the grid reads ({@link
+ * DocSessionStore.cursors}), so a cursor moving renders nothing else. Both
  * clear whenever the doc is not live.
  *
  * A `snapshot` after the first one (once unsent edits were discarded or
@@ -53,10 +55,10 @@ export interface DocSessionSnapshot {
 export interface DocSessionStore {
   readonly subscribe: (listener: () => void) => () => void;
   readonly get: () => DocSessionSnapshot;
-  /** The others' carets and selections, for the editor alone. */
+  /** The others' places by connection: carets for the editor, cells for a workbook's grid. */
   readonly cursors: RemoteCursorStore;
-  /** Sends this person's caret or selection to main (`null`: none); never waits. */
-  readonly sendCursor: (cursor: LocalCursor | null) => void;
+  /** Sends this person's place to main (`null`: none); never waits. */
+  readonly sendPlace: (place: DocLocalPlace) => void;
 }
 
 const noPeople: ReadonlyArray<DocPresencePerson> = [];
@@ -100,9 +102,9 @@ function createStore() {
     setCursorTarget: (sessionId: string | null) => void;
   } = {
     cursors,
-    sendCursor: (cursor) => {
+    sendPlace: (place) => {
       if (cursorTarget !== null) {
-        window.zeke.sendDocCursor(cursorTarget, cursor?.anchor ?? null, cursor?.head ?? null);
+        window.zeke.sendDocCursor(cursorTarget, place);
       }
     },
     setCursorTarget: (sessionId) => {

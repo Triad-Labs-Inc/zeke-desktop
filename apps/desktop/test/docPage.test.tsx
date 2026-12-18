@@ -73,6 +73,7 @@ const stateOf = (overrides: Partial<DocSessionState>): DocSessionState => ({
   unsentConflict: null,
   hasUnsentRescue: false,
   problem: null,
+  sizeLimit: "under",
   ...overrides,
 });
 
@@ -597,7 +598,7 @@ describe("Who else is in a doc", () => {
     const { zeke, user, body } = await openLive();
     await user.click(body);
     await user.keyboard("Kestrel");
-    await waitFor(() => expect(typeof zeke.docCursors.at(-1)?.anchor).toBe("string"));
+    await waitFor(() => expect(zeke.docCursors.at(-1)?.place?.kind).toBe("text"));
     expect(zeke.docCursors.every((each) => each.sessionId === "s-1")).toBe(true);
   });
 });

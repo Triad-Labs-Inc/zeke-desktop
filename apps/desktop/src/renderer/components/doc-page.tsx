@@ -726,7 +726,9 @@ const DocBody = memo(function DocBody({
       editorRef={editorRef}
       onOpenLink={openLink}
       remoteCursors={store.cursors}
-      onLocalCursorChange={store.sendCursor}
+      onLocalCursorChange={(cursor) =>
+        store.sendPlace(cursor === null ? null : { kind: "text", ...cursor })
+      }
       openCommentIds={openCommentIds}
       activeCommentId={activeCommentId}
       draftCommentRange={draftCommentRange}

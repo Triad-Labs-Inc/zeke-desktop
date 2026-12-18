@@ -1,5 +1,6 @@
 import {
   copyTitleOf,
+  docSyncNoticesOf,
   docUploadWithinMillis,
   isRescueCopyTooLarge,
   makeDocRescueUpload,
@@ -82,7 +83,7 @@ export const saveRescueCopy = (options: {
   Effect.gen(function* () {
     const { server, token, workspaceId, bytes } = options;
     if (isRescueCopyTooLarge(bytes)) {
-      return { status: "error", message: docNotices.copyTooLarge } as const;
+      return { status: "error", message: docSyncNoticesOf(options.kind).copyTooLarge } as const;
     }
     // Of the same kind as the doc the edits are of: its room takes only that kind's bytes.
     const created = yield* server

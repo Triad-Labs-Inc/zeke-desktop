@@ -24,7 +24,7 @@ describe("DocSync presence", () => {
           const { sessionId } = yield* openAsAda(setup, setup.notes);
           yield* waitForState(events, "live", (state) => state.status === "live");
           const docSync = yield* DocSync;
-          yield* docSync.sendCursor(sessionId, "AQID", "AQID");
+          yield* docSync.sendCursor(sessionId, { kind: "text", anchor: "AQID", head: "AQID" });
           const socket = setup.room.openSockets(setup.notes.id)[0];
           yield* waitUntil("the cursor sent", () =>
             (socket?.received ?? []).some(

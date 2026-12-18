@@ -1,6 +1,7 @@
 import type { DocsViewEncoded } from "@zeke/shared";
 import * as Y from "yjs";
 import type {
+  DocLocalPlace,
   DocCommentEncoded,
   DocCommentsChangedEvent,
   DocDetailsEncoded,
@@ -18,7 +19,12 @@ import type {
   WorkspacePublicDocLinksEncoded,
 } from "../src/docsIpc.ts";
 import type { StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
-import type { WorkbookCalcAnswer, WorkbookZekeApi } from "../src/workbookIpc.ts";
+import type {
+  WorkbookCalcAnswer,
+  WorkbookExportAnswer,
+  WorkbookExportRequest,
+  WorkbookZekeApi,
+} from "../src/workbookIpc.ts";
 
 /**
  * Docs' part of the fake `window.zeke` (`stubZeke`): a small in-memory
@@ -79,6 +85,10 @@ export interface FakeDocsOptions {
   readonly calculateWorkbook?: (
     workbook: StudioSheetsWorkbook,
   ) => Promise<WorkbookCalcAnswer> | WorkbookCalcAnswer;
+  /** What `exportWorkbookCopy` answers; by default saved under the title. */
+  readonly exportWorkbookCopy?: (
+    request: WorkbookExportRequest,
+  ) => Promise<WorkbookExportAnswer> | WorkbookExportAnswer;
   /**
    * The doc's details, for `getDocDetails` and every sharing call, which
    * are recorded; those calls are refused without it.
@@ -260,11 +270,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
   const sessionListeners = new Set<(event: DocSessionEvent) => void>();
   const docCalls: Array<DocsCallRecord> = [];
   const docUpdates: Array<{ readonly sessionId: string; readonly update: Uint8Array }> = [];
-  const docCursors: Array<{
-    readonly sessionId: string;
-    readonly anchor: string | null;
-    readonly head: string | null;
-  }> = [];
+  const docCursors: Array<{ readonly sessionId: string; readonly place: DocLocalPlace }> = [];
   const closedSessions: Array<string> = [];
   const commentListeners = new Set<(event: DocCommentsChangedEvent) => void>();
   let comments: ReadonlyArray<DocCommentEncoded> = options.comments ?? [];
@@ -520,6 +526,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
         unsentConflict: null,
         hasUnsentRescue: false,
         problem: null,
+        sizeLimit: "under",
       };
       const state = options.openState?.(base) ?? base;
       return Promise.resolve({
@@ -535,6 +542,16 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
         options.calculateWorkbook?.(workbook) ?? { status: "done", value: workbook },
       );
     },
+    exportWorkbookCopy: (request) => {
+      record("exportWorkbookCopy", [request]);
+      return Promise.resolve(
+        options.exportWorkbookCopy?.(request) ?? {
+          status: "saved",
+          fileName: `${request.title}.${request.format}`,
+          warnings: [],
+        },
+      );
+    },
     closeDoc: (sessionId) => {
       closedSessions.push(sessionId);
       return Promise.resolve();
@@ -542,8 +559,8 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     sendDocUpdate: (sessionId, update) => {
       docUpdates.push({ sessionId, update });
     },
-    sendDocCursor: (sessionId, anchor, head) => {
-      docCursors.push({ sessionId, anchor, head });
+    sendDocCursor: (sessionId, place) => {
+      docCursors.push({ sessionId, place });
     },
     saveUnsentDocCopy: (...args) => {
       record("saveUnsentDocCopy", args);
@@ -659,7 +676,13 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       const version = versions.find((each) => each.id === versionId && each.docId === docId);
       if (version === undefined) return Promise.resolve(refused);
       created += 1;
-      const doc = fakeDoc(`d-version-copy-${created}`, `${version.title} (copy)`);
+      // A private copy of the same kind, of the person's own (as the server makes it).
+      const kind = findDoc(docId)?.kind;
+      const doc = fakeDoc(
+        `d-version-copy-${created}`,
+        `${version.title} (copy)`,
+        kind === undefined ? {} : { kind },
+      );
       change((docs) => ({ docs: [doc, ...docs] }));
       return Promise.resolve({ status: "done", value: doc });
     },

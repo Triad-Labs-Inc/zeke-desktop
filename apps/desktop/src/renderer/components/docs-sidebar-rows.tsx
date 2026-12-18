@@ -119,10 +119,7 @@ export function DocMenuItems({
   ask: (request: DocDialogRequest) => void;
 }) {
   const actions = docMenuOf(doc, workspaceRole, docs.spaces);
-  const { canMove, canDelete, canMoveToSpace, canMakePrivate } = actions;
-  const spaceId = spaceIdOf(doc);
-  // Read for the Space's delete rule.
-  useSpaceMembers(docs.spaces, spaceId);
+  const { canMove } = actions;
   const rename = actions.canRename ? onRename : null;
   const canRename = rename !== null;
   const otherFolders = folders.filter((folder) => folder.id !== doc.folderId);
@@ -155,6 +152,56 @@ export function DocMenuItems({
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       ) : null}
+      <DocLifecycleItems
+        doc={doc}
+        workspaceRole={workspaceRole}
+        docs={docs}
+        then={then}
+        ask={ask}
+        afterOthers={canRename || movable}
+      >
+        {onHistory === null ? null : (
+          <DropdownMenuItem onSelect={() => then(onHistory)}>Version history</DropdownMenuItem>
+        )}
+      </DocLifecycleItems>
+    </>
+  );
+}
+
+/**
+ * Where a document lives and whether it stays, in any of its menus: Move
+ * to a Space (or another), Make private, then `children` (the page bar's
+ * Version history), then Delete after a separator, each only for who may
+ * (`docMenuOf`). With `separated`, a separator goes above Move and Make
+ * private too. A document in a Space whose members are not held yet reads
+ * them, for the Space's delete rule.
+ */
+export function DocLifecycleItems({
+  doc,
+  workspaceRole,
+  docs,
+  then,
+  ask,
+  afterOthers = false,
+  separated = false,
+  children = null,
+}: {
+  doc: DocEncoded;
+  workspaceRole: WorkspaceRole;
+  docs: DocsController;
+  then: (run: () => void) => void;
+  ask: (request: DocDialogRequest) => void;
+  /** Whether items come before these: Delete then goes after a separator. */
+  afterOthers?: boolean;
+  separated?: boolean;
+  children?: ReactNode;
+}) {
+  const spaceId = spaceIdOf(doc);
+  useSpaceMembers(docs.spaces, spaceId);
+  const { canMoveToSpace, canMakePrivate, canDelete } = docMenuOf(doc, workspaceRole, docs.spaces);
+  return (
+    <>
+      {separated && (canMoveToSpace || canMakePrivate) ? <DropdownMenuSeparator /> : null}
       {canMoveToSpace ? (
         <DropdownMenuItem
           onSelect={() => then(() => ask({ kind: "move-to-space", docId: doc.id }))}
@@ -167,12 +214,10 @@ export function DocMenuItems({
           Make private
         </DropdownMenuItem>
       ) : null}
-      {onHistory === null ? null : (
-        <DropdownMenuItem onSelect={() => then(onHistory)}>Version history</DropdownMenuItem>
-      )}
+      {children}
       {canDelete ? (
         <>
-          {canRename || movable || canMoveToSpace || canMakePrivate || onHistory !== null ? (
+          {afterOthers || canMoveToSpace || canMakePrivate || children !== null ? (
             <DropdownMenuSeparator />
           ) : null}
           <DropdownMenuItem

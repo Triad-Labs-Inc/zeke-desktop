@@ -692,6 +692,8 @@ export const makeFakeDocRoom = (server: FakeServer, routes: DocRoutes) => {
     unreadable: false,
     /** Stores updates without acknowledging them while set. */
     noAcks: false,
+    /** The size limit `Hello` says, and past which an update is refused with `doc_too_large`. */
+    maxDocBytes: docMaxEncodedBytes,
   };
 
   const ydocOf = (docId: string) => {
@@ -719,7 +721,7 @@ export const makeFakeDocRoom = (server: FakeServer, routes: DocRoutes) => {
       protocolVersion: docSyncProtocolVersion,
       role: roleNow(socket) ?? "view",
       formatVersion: doc?.formatVersion ?? 1,
-      maxDocBytes: docMaxEncodedBytes,
+      maxDocBytes: room.maxDocBytes,
     };
   };
 
@@ -738,7 +740,16 @@ export const makeFakeDocRoom = (server: FakeServer, routes: DocRoutes) => {
       }
       return;
     }
-    Y.applyUpdate(ydocOf(socket.docId), update);
+    const stored = ydocOf(socket.docId);
+    if (Y.mergeUpdates([Y.encodeStateAsUpdate(stored), update]).length > room.maxDocBytes) {
+      socket.send(
+        clientSeq > 0
+          ? { kind: "Error", code: "doc_too_large", message: "No.", clientSeq }
+          : { kind: "Error", code: "doc_too_large", message: "No." },
+      );
+      return;
+    }
+    Y.applyUpdate(stored, update);
     for (const other of room.sockets) {
       if (other !== socket && other.docId === socket.docId && isOpen(other)) {
         other.send({ kind: "Update", clientSeq: 0, update });

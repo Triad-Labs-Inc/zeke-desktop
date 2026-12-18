@@ -144,6 +144,7 @@ const sessionAs = (role: DocEncoded["role"]): DocSessionState => ({
   unsentConflict: null,
   hasUnsentRescue: false,
   problem: null,
+  sizeLimit: "under",
 });
 
 describe("Version history", () => {

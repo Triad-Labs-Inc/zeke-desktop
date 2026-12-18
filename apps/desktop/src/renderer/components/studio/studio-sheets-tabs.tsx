@@ -5,8 +5,12 @@ import {
 } from "@zeke/shared/studioSheets";
 import { PencilIcon, PlusIcon, XIcon } from "lucide-react";
 import { type KeyboardEvent, memo, useEffect, useRef, useState } from "react";
+import type { SheetPresencePerson } from "../../lib/sheetsPresence.ts";
+import type { SheetSelectionStats } from "../../lib/studioSheetsGridModel.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
+import { SheetTabPresenceDots } from "./studio-sheets-presence.tsx";
+import { StudioSheetsSelectionSum } from "./studio-sheets-status.tsx";
 
 export interface StudioSheetsTabsProps {
   readonly sheets: ReadonlyArray<StudioSheetDefinition>;
@@ -16,6 +20,10 @@ export interface StudioSheetsTabsProps {
   readonly onAddSheet: () => void;
   readonly onRenameSheet: (sheetId: string, nextName: string) => void;
   readonly onDeleteSheet: (sheetId: string) => void;
+  /** Who else is on each sheet, by sheet id (board D23): dots on its tab. */
+  readonly presence?: ReadonlyMap<string, ReadonlyArray<SheetPresencePerson>> | undefined;
+  /** The selection's numbers, for the status bar's Sum at the right of the tabs. */
+  readonly selectionStats?: SheetSelectionStats | undefined;
 }
 
 export const StudioSheetsTabs = memo(function StudioSheetsTabs({
@@ -26,6 +34,8 @@ export const StudioSheetsTabs = memo(function StudioSheetsTabs({
   onAddSheet,
   onRenameSheet,
   onDeleteSheet,
+  presence,
+  selectionStats,
 }: StudioSheetsTabsProps) {
   const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -107,97 +117,101 @@ export const StudioSheetsTabs = memo(function StudioSheetsTabs({
           {renameError}
         </div>
       ) : null}
-      <div
-        role="tablist"
-        aria-label="Worksheets"
-        className="flex items-center gap-1 overflow-x-auto px-2 py-1.5"
-      >
-        {sheets.map((sheet) => {
-          const active = sheet.sheetId === activeSheetId;
-          const isRenaming = renamingSheetId === sheet.sheetId;
+      <div className="flex min-w-0 items-center">
+        <div
+          role="tablist"
+          aria-label="Worksheets"
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2 py-1.5"
+        >
+          {sheets.map((sheet) => {
+            const active = sheet.sheetId === activeSheetId;
+            const isRenaming = renamingSheetId === sheet.sheetId;
 
-          if (isRenaming) {
+            if (isRenaming) {
+              return (
+                <div
+                  key={sheet.sheetId}
+                  className="inline-flex shrink-0 items-center rounded-md border border-ring bg-background px-1.5 py-0.5"
+                >
+                  <input
+                    ref={renameInputRef}
+                    type="text"
+                    aria-label="Rename sheet"
+                    maxLength={studioMaxSheetNameLength}
+                    value={renameDraft}
+                    onChange={(e) => {
+                      setRenameDraft(e.target.value);
+                      setRenameError(null);
+                    }}
+                    onKeyDown={(e) => handleRenameKeyDown(e, sheet)}
+                    onBlur={() => commitRename(sheet)}
+                    className="w-28 bg-transparent text-[12px]/4 font-medium text-foreground outline-none"
+                  />
+                </div>
+              );
+            }
+
             return (
               <div
                 key={sheet.sheetId}
-                className="inline-flex shrink-0 items-center rounded-md border border-ring bg-background px-1.5 py-0.5"
+                className={cn(
+                  "group inline-flex shrink-0 items-center gap-0.5 rounded-md transition-colors",
+                  active
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
+                )}
               >
-                <input
-                  ref={renameInputRef}
-                  type="text"
-                  aria-label="Rename sheet"
-                  maxLength={studioMaxSheetNameLength}
-                  value={renameDraft}
-                  onChange={(e) => {
-                    setRenameDraft(e.target.value);
-                    setRenameError(null);
-                  }}
-                  onKeyDown={(e) => handleRenameKeyDown(e, sheet)}
-                  onBlur={() => commitRename(sheet)}
-                  className="w-28 bg-transparent text-[12px]/4 font-medium text-foreground outline-none"
-                />
-              </div>
-            );
-          }
-
-          return (
-            <div
-              key={sheet.sheetId}
-              className={cn(
-                "group inline-flex shrink-0 items-center gap-0.5 rounded-md transition-colors",
-                active
-                  ? "bg-muted text-foreground"
-                  : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
-              )}
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => onSelectSheet(sheet.sheetId)}
-                onDoubleClick={() => startRename(sheet)}
-                className="px-2.5 py-1 text-[12px]/4 font-medium focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                {sheet.name}
-              </button>
-              {!readOnly && active ? (
-                <div className="mr-1 inline-flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    aria-label={`Rename sheet ${sheet.name}`}
-                    onClick={() => startRename(sheet)}
-                    className="rounded-xs p-0.5 text-muted-foreground hover:bg-background/60 hover:text-foreground"
-                  >
-                    <PencilIcon aria-hidden="true" className="size-2.5" />
-                  </button>
-                  {sheets.length > 1 ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onSelectSheet(sheet.sheetId)}
+                  onDoubleClick={() => startRename(sheet)}
+                  className="px-2.5 py-1 text-[12px]/4 font-medium focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {sheet.name}
+                </button>
+                <SheetTabPresenceDots people={presence?.get(sheet.sheetId)} />
+                {!readOnly && active ? (
+                  <div className="mr-1 inline-flex items-center gap-0.5">
                     <button
                       type="button"
-                      aria-label={`Delete sheet ${sheet.name}`}
-                      onClick={() => onDeleteSheet(sheet.sheetId)}
-                      className="rounded-xs p-0.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                      aria-label={`Rename sheet ${sheet.name}`}
+                      onClick={() => startRename(sheet)}
+                      className="rounded-xs p-0.5 text-muted-foreground hover:bg-background/60 hover:text-foreground"
                     >
-                      <XIcon aria-hidden="true" className="size-3" />
+                      <PencilIcon aria-hidden="true" className="size-2.5" />
                     </button>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
+                    {sheets.length > 1 ? (
+                      <button
+                        type="button"
+                        aria-label={`Delete sheet ${sheet.name}`}
+                        onClick={() => onDeleteSheet(sheet.sheetId)}
+                        className="rounded-xs p-0.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                      >
+                        <XIcon aria-hidden="true" className="size-3" />
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
 
-        {!readOnly ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="md"
-            aria-label="Add sheet"
-            onClick={onAddSheet}
-            className="size-6 shrink-0 p-0 [&_svg]:size-3.5"
-          >
-            <PlusIcon aria-hidden="true" />
-          </Button>
-        ) : null}
+          {!readOnly ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-label="Add sheet"
+              onClick={onAddSheet}
+              className="size-6 shrink-0 p-0 [&_svg]:size-3.5"
+            >
+              <PlusIcon aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
+        {selectionStats === undefined ? null : <StudioSheetsSelectionSum stats={selectionStats} />}
       </div>
     </div>
   );

@@ -1157,6 +1157,7 @@ describe("A Space document open when access ends", () => {
       unsentConflict: null,
       hasUnsentRescue: false,
       problem: null,
+      sizeLimit: "under",
     };
     act(() => zeke.pushDocSessionEvent({ kind: "state", state: ended }));
     expect(

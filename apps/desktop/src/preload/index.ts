@@ -629,14 +629,15 @@ const api: ZekeApi = {
   searchDocShareSlackPeople: (accountId, workspaceId, query) =>
     ipcRenderer.invoke(IpcChannel.searchDocShareSlackPeople, { accountId, workspaceId, query }),
   calculateWorkbook: (workbook) => ipcRenderer.invoke(IpcChannel.calculateWorkbook, workbook),
+  exportWorkbookCopy: (request) => ipcRenderer.invoke(IpcChannel.exportWorkbookCopy, request),
   openDoc: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.openDoc, { accountId, workspaceId, docId }),
   closeDoc: (sessionId) => ipcRenderer.invoke(IpcChannel.closeDoc, { sessionId }),
   // `send`, never a synchronous send: typing never waits on the main process.
   sendDocUpdate: (sessionId, update) =>
     ipcRenderer.send(IpcChannel.sendDocUpdate, { sessionId, update }),
-  sendDocCursor: (sessionId, anchor, head) =>
-    ipcRenderer.send(IpcChannel.sendDocCursor, { sessionId, anchor, head }),
+  sendDocCursor: (sessionId, place) =>
+    ipcRenderer.send(IpcChannel.sendDocCursor, { sessionId, place }),
   saveUnsentDocCopy: (accountId, workspaceId, docId, title) =>
     ipcRenderer.invoke(IpcChannel.saveUnsentDocCopy, { accountId, workspaceId, docId, title }),
   discardUnsentDocUpdates: (accountId, workspaceId, docId) =>
