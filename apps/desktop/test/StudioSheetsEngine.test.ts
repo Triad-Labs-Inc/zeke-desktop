@@ -4,6 +4,7 @@ import {
   extractSheetsWorkbookFromEnvelope,
   type StudioSheetCell,
   type StudioSheetsWorkbook,
+  isSheetsWorkerRequest,
 } from "@zeke/shared";
 import { Effect, Result } from "effect";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -718,21 +719,44 @@ describe("Native Sheets document and isolated IronCalc worker (#388)", () => {
         }
 
         // Timeout recycling test: wedged worker times out -> recycled -> next call succeeds.
+        // The timeout applies to every call on the engine, so the replacement worker
+        // answers at once instead of racing a real worker's start against 400ms.
         let timeoutSpawns = 0;
-        const wedgedThenRealFactory: SheetsWorkerFactory = () => {
+        let wedgedTerminated = false;
+        const wedgedThenHealthyFactory: SheetsWorkerFactory = () => {
           timeoutSpawns += 1;
           if (timeoutSpawns === 1) {
             return {
               send: () => undefined, // never replies
               onMessage: () => () => undefined,
               onExit: () => () => undefined,
-              terminate: () => undefined,
+              terminate: () => {
+                wedgedTerminated = true;
+              },
             };
           }
-          return realFactory();
+          const messageHandlers: Array<(raw: unknown) => void> = [];
+          return {
+            send: (request) => {
+              if (!isSheetsWorkerRequest(request)) {
+                return;
+              }
+              queueMicrotask(() => {
+                for (const h of messageHandlers) {
+                  h({ id: request.id, ok: true, op: "ping", wasmReady: true });
+                }
+              });
+            },
+            onMessage: (handler) => {
+              messageHandlers.push(handler);
+              return () => undefined;
+            },
+            onExit: () => () => undefined,
+            terminate: () => undefined,
+          };
         };
         const timeoutEngine = makeStudioSheetsEngine({
-          workerFactory: wedgedThenRealFactory,
+          workerFactory: wedgedThenHealthyFactory,
           timeoutMs: 400,
         });
         try {
@@ -741,6 +765,7 @@ describe("Native Sheets document and isolated IronCalc worker (#388)", () => {
           if (Result.isFailure(timedOut)) {
             assert.strictEqual(timedOut.failure.code, "timeout");
           }
+          assert.isTrue(wedgedTerminated);
           const recovered = yield* timeoutEngine.ping();
           assert.isTrue(recovered.wasmReady);
           assert.strictEqual(timeoutSpawns, 2);
