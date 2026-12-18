@@ -171,6 +171,10 @@ function OpenDocPage({
     store,
     (snapshot) => docCapabilitiesOf(snapshot.state, undefined).bodyMode === "edit",
   );
+  const readOnly = useDocSessionValue(
+    store,
+    (snapshot) => docCapabilitiesOf(snapshot.state, listedRole).readOnly,
+  );
   const media = useDocMedia({
     accountId: entry.accountId,
     workspaceId: entry.workspace.id,
@@ -248,6 +252,7 @@ function OpenDocPage({
           comments={
             canComment ? { open: side.open, count: side.openIds.size, onToggle: side.toggle } : null
           }
+          readOnly={readOnly}
           onPrivateCopy={privateCopy.ask}
         />
         {preview === null ? null : (

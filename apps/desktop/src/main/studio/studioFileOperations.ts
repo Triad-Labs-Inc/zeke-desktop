@@ -88,7 +88,7 @@ import {
 } from "./studioProjection.ts";
 import { importSlidesImageToLibrary } from "./studioSlidesImageImport.ts";
 import {
-  type ImportedDocImage,
+  type ImportedDocImages,
   importDocImageToLibrary,
   importDocImagesToLibrary,
   purgeLibraryFiles,
@@ -132,16 +132,25 @@ export interface StudioFileOperationsService {
   readonly importDocImages: (request: {
     readonly expectedScope: StudioScope;
     readonly images: ReadonlyArray<Uint8Array>;
-  }) => Effect.Effect<StudioAnswer<ReadonlyArray<ImportedDocImage>>>;
+  }) => Effect.Effect<StudioAnswer<ImportedDocImages>>;
   /**
-   * Settles the images `importDocImages` added: kept and shown in the
-   * window's library, or removed as if never added. Main process only.
+   * Shows the images `importDocImages` added, once kept, in the window's
+   * library, if their scope is still the active one. Main process only.
    */
-  readonly settleImportedDocImages: (request: {
+  readonly showImportedDocImages: (request: {
     readonly expectedScope: StudioScope;
     readonly fileIds: ReadonlyArray<string>;
-    readonly keep: boolean;
   }) => Effect.Effect<StudioAnswer<null>>;
+  /**
+   * Removes the images `importDocImages` added, as if never added, in the
+   * `scope` it answered: whichever scope is active now, so a workspace
+   * switched meanwhile never strands them. Never fails; what it cannot
+   * remove is logged. Main process only.
+   */
+  readonly purgeImportedDocImages: (request: {
+    readonly scope: StudioScope;
+    readonly fileIds: ReadonlyArray<string>;
+  }) => Effect.Effect<void>;
   readonly listLibraryFiles: (
     request?: StudioListLibraryFilesRequest,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
@@ -480,13 +489,9 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
         }),
       ),
 
-    settleImportedDocImages: (request) =>
+    showImportedDocImages: (request) =>
       withActiveScope(request.expectedScope, (scope) =>
         Effect.gen(function* () {
-          if (!request.keep) {
-            yield* purgeLibraryFiles({ store, directories, scope, fileIds: request.fileIds });
-            return { ok: true as const, data: null };
-          }
           const files = yield* Effect.forEach(request.fileIds, (fileId) =>
             store.getLibraryFile(scope, fileId).pipe(Effect.orElseSucceed(() => undefined)),
           );
@@ -499,6 +504,9 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
           return { ok: true as const, data: null };
         }),
       ),
+
+    purgeImportedDocImages: (request) =>
+      purgeLibraryFiles({ store, directories, scope: request.scope, fileIds: request.fileIds }),
 
     listLibraryFiles: (
       request?: StudioListLibraryFilesRequest,

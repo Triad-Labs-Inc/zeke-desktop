@@ -117,6 +117,7 @@ export const createStudioPreviewAndSearchActions = (
     | "importSlidesImage"
     | "importDocImage"
     | "createPrivateDoc"
+    | "takeTitleFocus"
     | "patchDocument"
     | "exportDocumentToDownloads"
     | "showDocumentExport"
@@ -875,6 +876,7 @@ export const createStudioPreviewAndSearchActions = (
               ? prev.libraryFiles
               : [file, ...prev.libraryFiles],
             fileVersionsById: { ...prev.fileVersionsById, [file.fileId]: [version] },
+            pendingTitleFocusFileId: file.fileId,
           }));
           void openFilePreview(file.fileId, null);
           return file.fileId;
@@ -884,6 +886,14 @@ export const createStudioPreviewAndSearchActions = (
           }
           return null;
         }
+      },
+
+      takeTitleFocus: (fileId) => {
+        if (get().pendingTitleFocusFileId !== fileId) {
+          return false;
+        }
+        set({ pendingTitleFocusFileId: null });
+        return true;
       },
 
       patchDocument: async (

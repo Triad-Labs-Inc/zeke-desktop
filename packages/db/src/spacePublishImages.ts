@@ -39,10 +39,17 @@ import { checkStorageTakes, type StoragePoolFull } from "./workspaceStorage.ts";
  *   never stores it twice. The server writes the row before the bytes,
  *   then marks it `ready` ({@link markStagedPublishImageReady}), or
  *   `removing` ({@link markStagedPublishImagesRemoving}) when storing
- *   them fails, as `docImages.ts` does for a doc's.
+ *   them fails, as `docImages.ts` does for a doc's. The publisher's
+ *   abandoned publishes are dropped before, in their own transaction
+ *   (`dropAbandonedSpacePublishes`).
  * - **Finishing.** `finishSpacePublish` takes the ids the state names, each
  *   a ready image staged for this publish by its publisher, and moves them
  *   to the doc; the rest turn `removing`.
+ * - **Refusing.** A staging the server refuses (the pool full, too many
+ *   images, bytes that are not an image) or whose bytes it fails to store
+ *   drops the whole unfinished publish (`dropUnfinishedSpacePublish`), as
+ *   does the client stopping before it sends the seed, so the images
+ *   staged before stop counting toward the pool at once.
  * - **Dropping.** Every way a publish is dropped marks its staged images
  *   `removing` first (`spacePublishDrops.ts`), so they stop counting
  *   toward the pool and their bytes are swept. A row left `storing` is
@@ -75,13 +82,10 @@ export type SpacePublishImageStaging =
       readonly kind: "store" | "stored";
       readonly docId: string;
       readonly image: StagedPublishImage;
-      /** The rooms of this person's abandoned publishes, dropped now: wipe them. */
-      readonly abandonedDocIds: ReadonlyArray<string>;
     }
   | {
       /** The publish finished already: nothing is staged. */
       readonly kind: "finished";
-      readonly abandonedDocIds: ReadonlyArray<string>;
     };
 
 const stagedColumns = {
@@ -93,6 +97,7 @@ const stagedColumns = {
   height: docImages.height,
   status: docImages.status,
   uploaderUserId: docImages.uploaderUserId,
+  publishSlot: docImages.publishSlot,
 };
 
 /**
@@ -146,9 +151,9 @@ export const stageSpacePublishImage = (
           kind: input.kind,
         });
         if (started.kind === "finished") {
-          return { kind: "finished", abandonedDocIds: started.abandonedDocIds } as const;
+          return { kind: "finished" } as const;
         }
-        const { docId, abandonedDocIds } = started;
+        const { docId } = started;
         // Simultaneous stagings of one publish take turns here.
         yield* tx
           .select({ docId: spacePublishes.docId })
@@ -156,6 +161,7 @@ export const stageSpacePublishImage = (
           .where(eq(spacePublishes.docId, docId))
           .for("update")
           .pipe(Effect.mapError(toDatabaseError));
+        // Every live staged image of the publish, the slot's among them.
         const live = yield* tx
           .select(stagedColumns)
           .from(docImages)
@@ -167,18 +173,7 @@ export const stageSpacePublishImage = (
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));
-        const inSlot = yield* tx
-          .select(stagedColumns)
-          .from(docImages)
-          .where(
-            and(
-              eq(docImages.publishDocId, docId),
-              eq(docImages.publishSlot, slot),
-              sql`${docImages.status} <> 'removing'`,
-            ),
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-        const [existing] = inSlot;
+        const existing = live.find((image) => image.publishSlot === slot);
         if (
           existing !== undefined &&
           existing.status === "ready" &&
@@ -188,7 +183,6 @@ export const stageSpacePublishImage = (
             kind: "stored",
             docId,
             image: toStaged(existing),
-            abandonedDocIds,
           } as const;
         }
         if (existing !== undefined) {
@@ -227,7 +221,7 @@ export const stageSpacePublishImage = (
         if (created === undefined) {
           return yield* Effect.die(new Error("Staging a publish image returned no row."));
         }
-        return { kind: "store", docId, image: toStaged(created), abandonedDocIds } as const;
+        return { kind: "store", docId, image: toStaged(created) } as const;
       }),
     );
   }).pipe(Effect.withSpan("stageSpacePublishImage"));

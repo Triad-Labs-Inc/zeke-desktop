@@ -45,6 +45,9 @@ export interface StudioCopiedFromEntry extends StudioCopiedFrom {
   readonly fileId: string;
 }
 
+/** The longest title, copy name or Space name a private copy request carries. */
+export const studioPrivateCopyTextMaxLength = 1_000;
+
 /** The most origins `listStudioCopiedFrom` answers, newest first. */
 export const studioCopiedFromListLimit = 2_000;
 

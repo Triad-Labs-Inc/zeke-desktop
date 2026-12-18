@@ -16,6 +16,8 @@ import {
 } from "@zeke/shared";
 import { studioDocBodyOf } from "@zeke/shared/studioDocs";
 import { Effect, Schema } from "effect";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
 import { makeSpacesApi } from "../src/main/serverApi/spacesApi.ts";
@@ -497,6 +499,69 @@ describe("Agents and private docs", () => {
         assert.deepStrictEqual(read.data.document.body, created.document.body);
         const files = yield* studio.listLibraryFiles({ expectedScope: scopeA });
         assert.deepStrictEqual(files.ok ? files.data.map((file) => file.fileId) : [], [fileId]);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+});
+
+describe("An agent's work folder and private docs", () => {
+  it.effect("never captures a .doc.json an agent writes in its chat's work folder", () =>
+    Effect.gen(function* () {
+      const envelope = JSON.stringify({
+        schemaVersion: 1,
+        kind: "doc",
+        docId: "agent-doc",
+        title: "Agent doc",
+        body: bodyOf(docState([{ paragraph: "Written by an agent" }])),
+        elements: [],
+        assets: [],
+        charts: [],
+        metadata: {},
+      });
+      const writer = makeFakeAdapter({ provider: "claude-code" });
+      const harness = makeStudioHarness({
+        adapters: () => [
+          {
+            ...writer,
+            startRun: async (input) => {
+              input.emitter.emitStarted();
+              writeFileSync(path.join(input.workDir, "Agent-doc.doc.json"), envelope);
+              writeFileSync(path.join(input.workDir, "SNEAKY.DOC.JSON"), envelope);
+              writeFileSync(path.join(input.workDir, "summary.md"), "# Summary");
+              input.emitter.emitTerminal({ status: "completed" });
+              return { cancel: async () => {}, done: Promise.resolve() };
+            },
+          },
+        ],
+      });
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        const chat = yield* studio.createChat({ expectedScope: scopeA, title: "Agent" });
+        if (!chat.ok) throw new Error(chat.message);
+        const started = yield* studio.startRun({
+          chatId: chat.data.chatId,
+          clientRequestId: "req-agent-work-doc",
+          prompt: "Write a doc file",
+          target: makeBaseTarget({}, "claude-code", "fake-model-v1"),
+        });
+        if (!started.ok) throw new Error(started.message);
+        // The ordinary file is captured once the run ends; the docs never are.
+        yield* waitForEffect(() =>
+          studio
+            .listLibraryFiles({ expectedScope: scopeA })
+            .pipe(
+              Effect.map(
+                (files) =>
+                  files.ok && files.data.some((file) => file.relativePath.endsWith("summary.md")),
+              ),
+            ),
+        );
+        const files = yield* studio.listLibraryFiles({ expectedScope: scopeA });
+        if (!files.ok) throw new Error(files.message);
+        assert.deepStrictEqual(
+          files.data.map((file) => file.displayName),
+          ["summary.md"],
+        );
       }).pipe(Effect.provide(harness.layer));
     }),
   );

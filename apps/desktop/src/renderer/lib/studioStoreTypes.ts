@@ -141,6 +141,8 @@ export interface StudioStoreState {
   readonly previewTarget: StudioPreviewTarget | null;
   readonly previewState: StudioPreviewLoadState;
   readonly previewDisclosure: StudioPreviewDisclosure | null;
+  /** The doc a New doc just made: its title takes the caret when its editor opens. */
+  readonly pendingTitleFocusFileId: string | null;
   readonly fileSearchQuery: string;
   readonly fileSearchFilter: StudioFilesUiFilter;
   readonly fileSearchResults: ReadonlyArray<StudioLibrarySearchMatch> | null;
@@ -236,6 +238,11 @@ export interface StudioStoreActions {
    * computer; answers its file id, or `null` when it could not be made.
    */
   readonly createPrivateDoc: () => Promise<string | null>;
+  /**
+   * Whether the editor of `fileId` takes the caret into its title: once,
+   * for the doc New doc just made.
+   */
+  readonly takeTitleFocus: (fileId: string) => boolean;
   readonly patchDocument: (
     request: StudioDocumentPatchRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
@@ -302,6 +309,7 @@ export const initialScopedFields = (): Omit<
   previewTarget: null,
   previewState: { status: "idle" },
   previewDisclosure: null,
+  pendingTitleFocusFileId: null,
   fileSearchQuery: "",
   fileSearchFilter: "all",
   fileSearchResults: null,

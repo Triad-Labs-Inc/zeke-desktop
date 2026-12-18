@@ -5,7 +5,7 @@ import type { StudioResolvedPreviewAsset } from "../../studioIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { checkDocImage } from "./studioDocImages.ts";
-import { resolveDeclaredLibraryImages } from "./studioSlidesAssets.ts";
+import { resolveDeclaredLibraryImages } from "./studioLibraryImages.ts";
 
 /**
  * A private doc's images for the editor: each declared asset's library

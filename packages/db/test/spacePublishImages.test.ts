@@ -10,7 +10,9 @@ import {
   createSpace,
   deleteSpace,
   type DocBlockInput,
+  dropAbandonedSpacePublishes,
   dropSpacePublish,
+  dropUnfinishedSpacePublish,
   findDocAccess,
   findDocImage,
   findPublicDocImage,
@@ -392,11 +394,7 @@ describe("images staged for a Space publish", () => {
           // Abandoned, then dropped by the publisher's next publish.
           const old = yield* stageReady(team.access, crypto.randomUUID());
           yield* abandon(old.docId);
-          const next = yield* startSpacePublish(team.access, {
-            requestId: crypto.randomUUID(),
-            kind: "doc",
-          });
-          assert.deepStrictEqual(next.abandonedDocIds, [old.docId]);
+          assert.deepStrictEqual(yield* dropAbandonedSpacePublishes(team.access), [old.docId]);
           assert.strictEqual(yield* statusOf(team.workspaceId, old.imageId), "removing");
 
           // Abandoned, then swept.
@@ -425,6 +423,51 @@ describe("images staged for a Space publish", () => {
             assert.strictEqual(row.status, "removing");
             assert.isNull(row.doc_id);
           }
+        }),
+      ),
+    timeout,
+  );
+  it.live(
+    "dropping an unfinished publish by its request id frees its images, never a finished one's",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const otherSpace = yield* team.spaceOf(
+            team.editor,
+            (yield* createSpace(yield* team.memberOf(team.editor), { name: "Other" })).space.id,
+          );
+
+          const refused = crypto.randomUUID();
+          const first = yield* stageReady(team.access, refused);
+          const second = yield* stageReady(team.access, refused);
+          assert.strictEqual(yield* workspaceStorageForTests(team.workspaceId), png.size * 2);
+          // Only in the Space the publish is in.
+          assert.deepStrictEqual(yield* dropUnfinishedSpacePublish(otherSpace, refused), {
+            kind: "gone",
+          });
+          assert.deepStrictEqual(yield* dropUnfinishedSpacePublish(team.access, refused), {
+            kind: "dropped",
+            docId: first.docId,
+          });
+          assert.strictEqual(yield* statusOf(team.workspaceId, first.imageId), "removing");
+          assert.strictEqual(yield* statusOf(team.workspaceId, second.imageId), "removing");
+          assert.strictEqual(yield* workspaceStorageForTests(team.workspaceId), 0);
+          assert.deepStrictEqual(yield* dropUnfinishedSpacePublish(team.access, refused), {
+            kind: "gone",
+          });
+          assert.deepStrictEqual(yield* dropUnfinishedSpacePublish(team.access, "not-a-uuid"), {
+            kind: "gone",
+          });
+
+          const done = crypto.randomUUID();
+          const kept = yield* stageReady(team.access, done);
+          yield* finishSpacePublish(team.access, finishInput(done, kept.docId, [kept.imageId]));
+          assert.deepStrictEqual(yield* dropUnfinishedSpacePublish(team.access, done), {
+            kind: "finished",
+          });
+          assert.strictEqual(yield* statusOf(team.workspaceId, kept.imageId), "ready");
+          assert.strictEqual(yield* workspaceStorageForTests(team.workspaceId), png.size);
         }),
       ),
     timeout,

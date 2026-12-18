@@ -1,6 +1,7 @@
 import type { DocKind } from "@zeke/shared/docRules";
 import { XIcon } from "lucide-react";
 import { use, useId, useState } from "react";
+import { studioPrivateCopyTextMaxLength } from "../../studioPrivateCopyIpc.ts";
 import {
   studioPrivateCopyDefaultName,
   studioPrivateCopyKindOf,
@@ -77,7 +78,7 @@ function PrivateCopyDialog({
       }}
     >
       <DialogContent
-        className="gap-0 rounded-xl p-0 shadow-[0_16px_48px_#19181629] sm:max-w-[500px]"
+        className="gap-0 rounded-xl p-0 shadow-dialog sm:max-w-[500px]"
         initialFocus="[data-private-copy-name]"
       >
         <DialogHeader className="gap-1 px-6 pt-5 pb-3">
@@ -105,7 +106,7 @@ function PrivateCopyDialog({
               id={nameId}
               value={name}
               data-private-copy-name=""
-              maxLength={1_000}
+              maxLength={studioPrivateCopyTextMaxLength}
               onValueChange={(value) => setName(value)}
             />
           </section>
@@ -166,11 +167,13 @@ function PrivateCopyToast({ copy }: { copy: PrivateCopyController }) {
       role="status"
       aria-live="polite"
       data-testid="private-copy-toast"
-      className="absolute bottom-4 left-4 z-30 flex w-[360px] max-w-[calc(100%-2rem)] items-center gap-3 rounded-[10px] bg-[#37352F] py-2.5 pr-2 pl-3.5 shadow-lg"
+      className="absolute bottom-4 left-4 z-30 flex w-[360px] max-w-[calc(100%-2rem)] items-center gap-3 rounded-[10px] bg-toast py-2.5 pr-2 pl-3.5 shadow-lg"
     >
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <p className="truncate text-[13px]/[18px] font-semibold text-white">{heading}</p>
-        {detail === null ? null : <p className="truncate text-[12px]/4 text-[#D9D8D4]">{detail}</p>}
+        <p className="truncate text-[13px]/[18px] font-semibold text-toast-foreground">{heading}</p>
+        {detail === null ? null : (
+          <p className="truncate text-[12px]/4 text-toast-muted-foreground">{detail}</p>
+        )}
       </div>
       {status.step === "saved" && openStudioFile !== null ? (
         <ToastButton onClick={() => openStudioFile(status.fileId)}>Open</ToastButton>
@@ -183,7 +186,7 @@ function PrivateCopyToast({ copy }: { copy: PrivateCopyController }) {
           type="button"
           aria-label="Dismiss"
           onClick={copy.dismiss}
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-[#D9D8D4] outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60"
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-toast-muted-foreground outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60"
         >
           <XIcon aria-hidden="true" className="size-3.5" />
         </button>
@@ -197,7 +200,7 @@ function ToastButton({ onClick, children }: { onClick: () => void; children: str
     <button
       type="button"
       onClick={onClick}
-      className="shrink-0 rounded-md border border-[#6B6964] px-2.5 py-1 text-[12px]/4 font-medium text-white outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60"
+      className="shrink-0 rounded-md border border-toast-border px-2.5 py-1 text-[12px]/4 font-medium text-toast-foreground outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60"
     >
       {children}
     </button>

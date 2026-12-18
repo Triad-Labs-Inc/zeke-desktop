@@ -14,7 +14,7 @@ import {
 } from "@zeke/shared";
 import type { DocKind } from "@zeke/shared/docRules";
 import { isDocSeedTooLargeMessage } from "@zeke/shared/docSyncProtocol";
-import { Context, Effect, Exit, Fiber, Layer, Result, type Scope } from "effect";
+import { Context, Effect, Exit, Fiber, Layer, Predicate, Result, type Scope } from "effect";
 import type { PublishToSpaceRequest } from "@zeke/shared";
 import type {
   StudioPublishAnswer,
@@ -141,6 +141,17 @@ export interface StudioPublisherDeps {
     kind: DocKind,
     bytes: Uint8Array,
   ) => Effect.Effect<SpacePublishImageResult, SpacesCallFailure | StoragePoolFull>;
+  /**
+   * Drops the publish's unfinished request on the server with every image
+   * staged for it (`spacePublishRequestPath`). Only ever called before the
+   * seed is sent: once it is, the same request id must stay for a retry.
+   */
+  readonly dropStaged?: (
+    token: string,
+    workspaceId: string,
+    spaceId: string,
+    requestId: string,
+  ) => Effect.Effect<void, SpacesCallFailure>;
   /** Each kind's seed builder; the app's own when left out. */
   readonly seedBuilders?: Parameters<typeof buildStudioPublishSeed>[1];
   readonly spaceNameOf: (scope: StudioScope, spaceId: string) => Effect.Effect<string | undefined>;
@@ -260,6 +271,12 @@ export interface StudioPublisher {
   ) => Effect.Effect<ReadonlyArray<StudioPublishedCopy>>;
 }
 
+/** What staging a publish's images came to. */
+type PublishImagesStaging =
+  | { readonly kind: "staged"; readonly serverIdOfHash: ReadonlyMap<string, string> }
+  | { readonly kind: "image-unavailable" }
+  | { readonly kind: "server-failed"; readonly failure: SpacesCallFailure | StoragePoolFull };
+
 /** A running publish, and its sure answer once the server gave one. */
 interface RunningPublish {
   readonly fiber: Fiber.Fiber<StudioPublishAnswer>;
@@ -269,6 +286,74 @@ interface RunningPublish {
 /** The publisher, with its running publishes kept in `scope`. */
 export const makeStudioPublisher = (deps: StudioPublisherDeps, scope: Scope.Scope) => {
   const running = new Map<string, RunningPublish>();
+
+  /**
+   * Stages each distinct image once, in turn (one image's bytes in memory
+   * at a time), and answers the server's id of each by hash. A staging
+   * stopped here, by an image that changed or vanished since it was read
+   * or by Cancel, drops what it staged (`dropStaged`), so the images stop
+   * counting toward the workspace's storage now, not a day later; the
+   * seed is never sent after, so no retry can be cut short by it.
+   */
+  const stagePublishImages = (input: {
+    readonly scope: StudioScope;
+    readonly token: string;
+    readonly spaceId: string;
+    readonly requestId: string;
+    readonly kind: DocKind;
+    readonly libraryFileOfHash: ReadonlyMap<string, string>;
+  }): Effect.Effect<PublishImagesStaging> => {
+    const { readLibraryImage, stageImage } = deps;
+    if (
+      input.libraryFileOfHash.size === 0 ||
+      readLibraryImage === undefined ||
+      stageImage === undefined
+    ) {
+      return Effect.succeed({ kind: "staged", serverIdOfHash: new Map() });
+    }
+    const dropStaged = Effect.suspend(() =>
+      deps.dropStaged === undefined
+        ? Effect.void
+        : deps.dropStaged(input.token, input.scope.workspaceId, input.spaceId, input.requestId),
+    ).pipe(
+      Effect.catchCause(() =>
+        Effect.logWarning("Images staged for a stopped publish could not be dropped now."),
+      ),
+    );
+    return Effect.gen(function* () {
+      const serverIdOfHash = new Map<string, string>();
+      for (const [hash, libraryFileId] of input.libraryFileOfHash) {
+        const bytes = yield* readLibraryImage(input.scope, libraryFileId);
+        if (bytes === null || sha256Hex(bytes) !== hash) {
+          // Changed or gone since it was read: the next publish reads it afresh.
+          yield* dropStaged;
+          return { kind: "image-unavailable" } as const;
+        }
+        const staged = yield* stageImage(
+          input.token,
+          input.scope.workspaceId,
+          input.spaceId,
+          input.requestId,
+          publishImageSlotId(input.requestId, hash),
+          input.kind,
+          bytes,
+        ).pipe(Effect.result);
+        if (Result.isFailure(staged)) {
+          return { kind: "server-failed", failure: staged.failure } as const;
+        }
+        const result = staged.success;
+        if (!Predicate.isTagged(result, "SpacePublishImageStaged")) {
+          // An earlier try finished it (`SpacePublishImageFinished`): the publish answers that copy.
+          break;
+        }
+        serverIdOfHash.set(hash, result.imageId);
+      }
+      return { kind: "staged", serverIdOfHash } as const;
+    }).pipe(
+      // In the background: Cancel answers at once, and the drop outlives it.
+      Effect.onInterrupt(() => Effect.asVoid(Effect.forkIn(dropStaged, scope))),
+    );
+  };
 
   // `settled` takes the sure answer before the kept request id is
   // forgotten: a Cancel after that answers it, not `cancelled`, so the
@@ -352,45 +437,40 @@ export const makeStudioPublisher = (deps: StudioPublisherDeps, scope: Scope.Scop
           return answer;
         });
 
-      // Each distinct image staged once, in turn: one image's bytes in memory at a time.
-      const serverIdOfHash = new Map<string, string>();
-      const { readLibraryImage, stageImage } = deps;
-      if (readLibraryImage !== undefined && stageImage !== undefined) {
-        for (const [hash, libraryFileId] of libraryFileOfHash) {
-          const bytes = yield* readLibraryImage(source.scope, libraryFileId);
-          if (bytes === null || sha256Hex(bytes) !== hash) {
-            // Changed or gone since it was read: the next publish reads it afresh.
-            return failed("not-publishable", studioPublishNotices.imageUnavailable);
-          }
-          const stagedImage = yield* stageImage(
-            session.token,
-            workspaceId,
-            request.spaceId,
-            requestId,
-            publishImageSlotId(requestId, hash),
-            seed.kind.docKind,
-            bytes,
-          ).pipe(Effect.result);
-          if (Result.isFailure(stagedImage)) {
-            return yield* answerFailure(stagedImage.failure);
-          }
-          const result = stagedImage.success;
-          if (!("imageId" in result)) {
-            // An earlier try finished it: the publish below answers that copy.
-            break;
-          }
-          serverIdOfHash.set(hash, result.imageId);
+      const staging = yield* stagePublishImages({
+        scope: source.scope,
+        token: session.token,
+        spaceId: request.spaceId,
+        requestId,
+        kind: seed.kind.docKind,
+        libraryFileOfHash,
+      });
+      if (staging.kind === "image-unavailable") {
+        return failed("not-publishable", studioPublishNotices.imageUnavailable);
+      }
+      if (staging.kind === "server-failed") {
+        return yield* answerFailure(staging.failure);
+      }
+      const { serverIdOfHash } = staging;
+      // Each image the seed names: its staged id, or, when the publish had
+      // finished before every image was staged, its slot id (the server
+      // answers the finished copy without reading it).
+      const imageIdOfLocalId = new Map<string, string>();
+      for (const image of seed.images) {
+        const hash = imageHashByLocalId.get(image.localId);
+        if (hash === undefined) {
+          return failed("not-publishable", studioPublishNotices.imageUnavailable);
         }
+        imageIdOfLocalId.set(
+          image.localId,
+          serverIdOfHash.get(hash) ?? publishImageSlotId(requestId, hash),
+        );
       }
       const update =
         seed.images.length === 0
           ? seed.update
-          : seed.withImageIds((localId) => {
-              const hash = imageHashByLocalId.get(localId) ?? "";
-              // An image not staged (the publish had finished) is named by its
-              // slot id: the server answers the finished copy without reading it.
-              return serverIdOfHash.get(hash) ?? publishImageSlotId(requestId, hash);
-            });
+          : // Every local id the builder asks for is one of `seed.images`, all mapped above.
+            seed.withImageIds((localId) => imageIdOfLocalId.get(localId) ?? localId);
       if (update === null) {
         return failed("too-large", studioPublishTooLargeMessage(noun));
       }
@@ -591,6 +671,8 @@ const makeStudioPublish = Effect.gen(function* () {
       server.publishToSpace(token, workspaceId, spaceId, request),
     stageImage: (token, workspaceId, spaceId, requestId, slotId, kind, bytes) =>
       server.stageSpacePublishImage(token, workspaceId, spaceId, requestId, slotId, kind, bytes),
+    dropStaged: (token, workspaceId, spaceId, requestId) =>
+      server.dropSpacePublish(token, workspaceId, spaceId, requestId),
     spaceNameOf: (studioScope, spaceId) =>
       Effect.map(spaces.view, (view) =>
         view.workspace !== null &&

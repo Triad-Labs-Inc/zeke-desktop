@@ -3,11 +3,13 @@ import {
   docImageRemovalGraceMinutes,
   findSpaceAccessForUser,
   listRemovingDocImages,
+  stageSpacePublishImage,
   startSpacePublish,
 } from "@zeke/db";
 import {
   ageDocImagesForTests,
   ageSpacePublishesForTests,
+  setWorkspaceStorageForTests,
   workspaceStorageForTests,
 } from "@zeke/db/testing";
 import { docYjsFragmentName } from "@zeke/doc-format";
@@ -33,14 +35,17 @@ import {
   SpacePublishImageResult,
   spacePublishImagePath,
   spacePublishPath,
+  spacePublishRequestPath,
+  StoragePoolFull,
   workspaceMemberPath,
   workspacePath,
   workspaceSearchPath,
   WorkspacesUnavailable,
 } from "@zeke/shared";
-import { docImageStoreKey } from "@zeke/shared/docImageRules";
+import { docImageStoreKey, docMaxImagesPerPublish } from "@zeke/shared/docImageRules";
 import { docMediaFormatVersion } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
+import { storagePoolMinimumBytes } from "@zeke/shared/storagePool";
 import { Deferred, Effect, Fiber, Option, Predicate } from "effect";
 import { Base64 } from "effect/encoding";
 import * as Y from "yjs";
@@ -883,13 +888,15 @@ describe("publishing a document with images into a Space", () => {
               SpaceNotFound,
             );
           }
-          // Only raw bytes of a picture, under uuids.
+          // Only raw bytes of a picture, under uuids. A refused picture
+          // drops its publish (tested below), so these go to another one.
+          const refusedRequest = crypto.randomUUID();
           for (const refused of [
             stage(
               team,
               people.editor,
               spaceId,
-              requestId,
+              refusedRequest,
               crypto.randomUUID(),
               png(),
               "text/plain",
@@ -898,15 +905,28 @@ describe("publishing a document with images into a Space", () => {
               team,
               people.editor,
               spaceId,
-              requestId,
+              refusedRequest,
               crypto.randomUUID(),
               new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'/>"),
             ),
-            stage(team, people.editor, spaceId, requestId, crypto.randomUUID(), new Uint8Array()),
+            stage(
+              team,
+              people.editor,
+              spaceId,
+              refusedRequest,
+              crypto.randomUUID(),
+              new Uint8Array(),
+            ),
+          ]) {
+            yield* expectJson(yield* refused, 400, InvalidWorkspaceRequest);
+          }
+          // A slot or request id that is not a uuid says so, never that the picture is wrong.
+          for (const refused of [
             stage(team, people.editor, spaceId, requestId, "not-a-uuid"),
             stage(team, people.editor, spaceId, "not-a-uuid", crypto.randomUUID()),
           ]) {
-            yield* expectJson(yield* refused, 400, InvalidWorkspaceRequest);
+            const answer = yield* expectJson(yield* refused, 400, InvalidWorkspaceRequest);
+            assert.include(answer.message, "uuids for both ids");
           }
           assert.strictEqual(yield* storageOf(team), 66);
 
@@ -1218,4 +1238,191 @@ describe("publishing a document with images into a Space", () => {
       ),
     timeout,
   );
+
+  it.live(
+    "a refused image drops its whole unfinished publish and frees the pool at once",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          // Bytes that are not a picture.
+          const notAPicture = crypto.randomUUID();
+          const first = yield* staged(team, people.editor, spaceId, notAPicture, uuid());
+          assert.strictEqual(yield* storageOf(team), 33);
+          yield* expectJson(
+            yield* stage(team, people.editor, spaceId, notAPicture, uuid(), new Uint8Array([1, 2])),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          assert.deepStrictEqual(yield* removingIds(team), [first]);
+          assert.strictEqual(yield* storageOf(team), 0);
+
+          // The pool full.
+          const full = crypto.randomUUID();
+          const second = yield* staged(team, people.editor, spaceId, full, uuid());
+          yield* onDatabase(
+            team.database,
+            setWorkspaceStorageForTests(team.workspaceId, storagePoolMinimumBytes * 10),
+          ).pipe(Effect.orDie);
+          yield* expectJson(
+            yield* stage(team, people.editor, spaceId, full, uuid()),
+            409,
+            StoragePoolFull,
+          );
+          assert.sameMembers([...(yield* removingIds(team))], [first, second]);
+          yield* onDatabase(team.database, setWorkspaceStorageForTests(team.workspaceId, 0)).pipe(
+            Effect.orDie,
+          );
+
+          // Too many images for one publish.
+          const many = crypto.randomUUID();
+          const { access } = yield* accessOf(team, people.editor, spaceId);
+          yield* Effect.forEach(
+            Array.from({ length: docMaxImagesPerPublish }),
+            () =>
+              onDatabase(
+                team.database,
+                stageSpacePublishImage(access, {
+                  requestId: many,
+                  kind: "doc",
+                  slot: uuid(),
+                  mimeType: "image/png",
+                  size: 1,
+                  width: 1,
+                  height: 1,
+                }),
+              ).pipe(Effect.orDie),
+            { discard: true },
+          );
+          assert.strictEqual(yield* storageOf(team), docMaxImagesPerPublish);
+          yield* expectJson(
+            yield* stage(team, people.editor, spaceId, many, uuid()),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          assert.strictEqual(yield* storageOf(team), 0);
+          assert.deepStrictEqual(team.recordedDocRooms.seeds, []);
+        }),
+      ),
+    timeout * 2,
+  );
+
+  it.live(
+    "a staging whose bytes fail to store drops its publish; abandoned rooms are wiped first",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          const old = crypto.randomUUID();
+          const oldImage = yield* staged(team, people.editor, spaceId, old, uuid());
+          const oldDocId = yield* pendingDocIdOf(team, people.editor, spaceId, old);
+          yield* onDatabase(
+            team.database,
+            ageSpacePublishesForTests({ docIds: [oldDocId], hoursAgo: 48 }),
+          ).pipe(Effect.orDie);
+
+          const requestId = crypto.randomUUID();
+          team.memoryFiles.failNext("put");
+          yield* expectJson(
+            yield* stage(team, people.editor, spaceId, requestId, uuid()),
+            503,
+            WorkspacesUnavailable,
+          );
+          // The abandoned publish was dropped and its room wiped before the store failed.
+          assert.include(team.recordedDocRooms.deleted, oldDocId);
+          assert.include([...(yield* removingIds(team))], oldImage);
+          assert.strictEqual(yield* storageOf(team), 0);
+
+          // The failed publish is gone too: staging again starts it afresh.
+          const first = yield* staged(team, people.editor, spaceId, requestId, uuid());
+          team.memoryFiles.failNext("put");
+          yield* expectJson(
+            yield* stage(team, people.editor, spaceId, requestId, uuid()),
+            503,
+            WorkspacesUnavailable,
+          );
+          assert.include([...(yield* removingIds(team))], first);
+          assert.strictEqual(yield* storageOf(team), 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "DELETE drops the caller's own unfinished publish, never a finished one or another's",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          const requestId = crypto.randomUUID();
+          const imageId = yield* staged(team, people.editor, spaceId, requestId, uuid());
+          const docId = yield* pendingDocIdOf(team, people.editor, spaceId, requestId);
+
+          // Another person's DELETE of the same request id reaches nothing of theirs.
+          assert.strictEqual(
+            (yield* dropRequest(team, people.creator, spaceId, requestId)).status,
+            204,
+          );
+          assert.strictEqual(yield* storageOf(team), 33);
+          // Outside the Space, or without the JSON content type, nothing happens.
+          yield* expectJson(
+            yield* dropRequest(team, people.outsider, spaceId, requestId),
+            404,
+            SpaceNotFound,
+          );
+          assert.notStrictEqual(
+            (yield* dropRequest(team, people.editor, spaceId, requestId, "text/plain")).status,
+            204,
+          );
+          yield* expectJson(
+            yield* dropRequest(team, people.editor, spaceId, "not-a-uuid"),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          assert.strictEqual(yield* storageOf(team), 33);
+
+          assert.strictEqual(
+            (yield* dropRequest(team, people.editor, spaceId, requestId)).status,
+            204,
+          );
+          assert.deepStrictEqual(yield* removingIds(team), [imageId]);
+          assert.strictEqual(yield* storageOf(team), 0);
+          assert.deepStrictEqual(team.recordedDocRooms.deleted, [docId]);
+          // Again: nothing left, still 204.
+          assert.strictEqual(
+            (yield* dropRequest(team, people.editor, spaceId, requestId)).status,
+            204,
+          );
+
+          // A finished publish stays, its images and room too.
+          const done = crypto.randomUUID();
+          const kept = yield* staged(team, people.editor, spaceId, done, uuid());
+          const doc = yield* published(team, people.editor, spaceId, proseBody(done, [kept]));
+          assert.strictEqual((yield* dropRequest(team, people.editor, spaceId, done)).status, 204);
+          assert.strictEqual((yield* readImage(team, people.viewer, doc.id, kept)).status, 200);
+          assert.notInclude(team.recordedDocRooms.deleted, doc.id);
+          assert.deepStrictEqual(yield* docsInSpace(team, people.viewer, spaceId), [doc.id]);
+          assert.strictEqual(yield* storageOf(team), 33);
+        }),
+      ),
+    timeout,
+  );
 });
+
+const uuid = () => crypto.randomUUID();
+
+const dropRequest = (
+  team: Team,
+  session: TestSession,
+  spaceId: string,
+  requestId: string,
+  contentType = "application/json",
+) =>
+  team.fetch(spacePublishRequestPath(team.workspaceId, spaceId, requestId), {
+    method: "DELETE",
+    headers: { ...bearer(session.token), "content-type": contentType },
+  });
+
+const accessOf = (team: Team, session: TestSession, spaceId: string) =>
+  onDatabase(
+    team.database,
+    findSpaceAccessForUser({ workspaceId: team.workspaceId, userId: session.user.id, spaceId }),
+  ).pipe(Effect.orDie);

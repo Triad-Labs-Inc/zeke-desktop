@@ -7,6 +7,7 @@ import {
   type StudioPrivateCopyAnswer,
   type StudioPrivateCopyChannel,
   StudioPrivateCopyIpcChannel,
+  studioPrivateCopyTextMaxLength,
 } from "../../studioPrivateCopyIpc.ts";
 import { studioPrivateCopyNotices } from "../../studioPrivateCopyKinds.ts";
 import { ExpectedScope, SafeStudioFileId } from "./studioCallParts.ts";
@@ -23,10 +24,12 @@ const decodeTake = Schema.decodeUnknownOption(
     expectedScope: ExpectedScope,
     docId: DocId,
     docKind: Schema.Literals(docKinds),
-    title: Schema.String.check(Schema.isMaxLength(1_000)),
-    copyTitle: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1_000))),
+    title: Schema.String.check(Schema.isMaxLength(studioPrivateCopyTextMaxLength)),
+    copyTitle: Schema.optionalKey(
+      Schema.String.check(Schema.isMaxLength(studioPrivateCopyTextMaxLength)),
+    ),
     spaceId: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
-    spaceName: Schema.String.check(Schema.isMaxLength(1_000)),
+    spaceName: Schema.String.check(Schema.isMaxLength(studioPrivateCopyTextMaxLength)),
     state: Schema.Uint8Array,
   }),
 );

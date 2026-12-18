@@ -25,7 +25,7 @@ import {
 } from "../src/main/studio/studioPublish.ts";
 import type { StudioPublishSeedBuilder } from "../src/main/studio/studioPublishSeeds.ts";
 import { studioPublishNotices } from "../src/studioPublishKinds.ts";
-import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
+import { cleanupTempDirs, makeTempDir, waitForEffect } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA, wsAId } from "./studioServiceTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
@@ -83,6 +83,8 @@ const decodeSent = Schema.decodeUnknownSync(PublishToSpaceRequest, {
 });
 
 const isStage = (sent: SentRequest) => sent.url.pathname.includes("/images/");
+const isPublish = (sent: SentRequest) => sent.method === "POST" && !isStage(sent);
+const isDrop = (sent: SentRequest) => sent.method === "DELETE";
 
 /** A fake server: staging answers an id per slot (the same id for the same slot), publishing a doc. */
 const makeServer = (
@@ -104,6 +106,9 @@ const makeServer = (
     const custom = answer(request, sent.length - 1);
     if (custom !== undefined) {
       return custom;
+    }
+    if (isDrop(request)) {
+      return new Response(null, { status: 204 });
     }
     if (isStage(request)) {
       const slot = url.pathname.split("/").at(-1) ?? "";
@@ -167,8 +172,8 @@ const addImages = (images: ReadonlyArray<Uint8Array>) =>
     const studio = yield* Studio;
     const imported = yield* studio.importDocImages({ expectedScope: scopeA, images });
     if (!imported.ok) return yield* Effect.die(new Error(imported.message));
-    const fileIds = imported.data.map((image) => image.libraryFileId);
-    yield* studio.settleImportedDocImages({ expectedScope: scopeA, fileIds, keep: true });
+    const fileIds = imported.data.images.map((image) => image.libraryFileId);
+    yield* studio.showImportedDocImages({ expectedScope: scopeA, fileIds });
     return fileIds;
   });
 
@@ -202,6 +207,8 @@ const makeDeps = (server: ReturnType<typeof makeServer>, seedShas: Array<string>
         server.api.publishToSpace(token, workspaceId, target, request),
       stageImage: (token, workspaceId, target, request, slot, kind, bytes) =>
         server.api.stageSpacePublishImage(token, workspaceId, target, request, slot, kind, bytes),
+      dropStaged: (token, workspaceId, target, request) =>
+        server.api.dropSpacePublish(token, workspaceId, target, request),
       seedBuilders: { sheets: imageSeedBuilder },
       spaceNameOf: () => Effect.succeed("Gallery"),
       published: () => Effect.void,
@@ -322,7 +329,7 @@ describe("Publishing a Studio document with images to a Space", () => {
         ]);
         let failPublish = true;
         const server = makeServer((sent) =>
-          !isStage(sent) && failPublish ? Promise.reject(new Error("offline")) : undefined,
+          isPublish(sent) && failPublish ? Promise.reject(new Error("offline")) : undefined,
         );
         const seedShas: Array<string> = [];
         const publisher = makeStudioPublisher(
@@ -340,6 +347,8 @@ describe("Publishing a Studio document with images to a Space", () => {
         // Same workbook, another image: another seed hash, so another copy.
         yield* publisher.publish(request(second));
         assert.strictEqual(seedShas.length, 3);
+        // The seed was in flight when it failed: its publish is kept for Try again.
+        assert.isFalse(server.sent.some(isDrop));
         assert.strictEqual(seedShas[0], seedShas[1]);
         assert.notStrictEqual(seedShas[2], seedShas[0]);
       }).pipe(Effect.scoped, Effect.provide(harness.layer));
@@ -407,7 +416,7 @@ describe("Publishing a Studio document with images to a Space", () => {
           reason: "refused",
           message: studioPublishNotices.storageFull,
         });
-        assert.strictEqual(server.sent.filter((sent) => !isStage(sent)).length, 0);
+        assert.strictEqual(server.sent.filter(isPublish).length, 0);
       }).pipe(Effect.scoped, Effect.provide(harness.layer));
     }),
   );
@@ -459,7 +468,83 @@ describe("Publishing a Studio document with images to a Space", () => {
         assert.isTrue(yield* publisher.cancel(requestId));
         assert.deepStrictEqual(yield* Fiber.join(running), { status: "cancelled" });
         assert.strictEqual(server.sent[0]?.signal?.aborted, true);
-        assert.strictEqual(server.sent.filter((sent) => !isStage(sent)).length, 0);
+        assert.strictEqual(server.sent.filter(isPublish).length, 0);
+        // What was staged is dropped at once, not a day later.
+        yield* waitForEffect(() => Effect.sync(() => server.sent.some(isDrop)));
+        const drop = server.sent.find(isDrop);
+        assert.strictEqual(drop?.url.pathname, `${spacePublishPath(wsAId, spaceId)}/${requestId}`);
+        assert.strictEqual(drop?.headers["content-type"], "application/json");
+        assert.strictEqual(drop?.headers.authorization, "Bearer session-token-secret");
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("an image changed part way through staging drops what was staged", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const [redId, blueId] = yield* addImages([png(4, 4, "red"), png(4, 4, "blue")]);
+        const fileId = yield* createWith([
+          { assetId: "asset-red", libraryFileId: redId!, mimeType: "image/png" },
+          { assetId: "asset-blue", libraryFileId: blueId!, mimeType: "image/png" },
+        ]);
+        const server = makeServer();
+        const deps = yield* makeDeps(server);
+        const reads = new Map<string, number>();
+        const publisher = makeStudioPublisher(
+          {
+            ...deps,
+            // Blue is read whole when the publish starts, then changes before it is staged.
+            readLibraryImage: (scope, libraryFileId) => {
+              const count = (reads.get(libraryFileId) ?? 0) + 1;
+              reads.set(libraryFileId, count);
+              return libraryFileId === blueId && count > 1
+                ? Effect.succeed(png(4, 4, "changed"))
+                : deps.readLibraryImage!(scope, libraryFileId);
+            },
+          },
+          yield* Effect.scope,
+        );
+        assert.deepStrictEqual(yield* publisher.publish(request(fileId)), {
+          status: "failed",
+          reason: "not-publishable",
+          message: studioPublishNotices.imageUnavailable,
+        });
+        assert.strictEqual(server.sent.filter(isStage).length, 1);
+        assert.strictEqual(server.sent.filter(isPublish).length, 0);
+        const drops = server.sent.filter(isDrop);
+        assert.strictEqual(drops.length, 1);
+        assert.strictEqual(
+          drops[0]?.url.pathname,
+          `${spacePublishPath(wsAId, spaceId)}/${requestId}`,
+        );
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("a seed already sent is never dropped, so Try again finds the same publish", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const [redId] = yield* addImages([png(4, 4, "red")]);
+        const fileId = yield* createWith([
+          { assetId: "a1", libraryFileId: redId!, mimeType: "image/png" },
+        ]);
+        const started = Promise.withResolvers<void>();
+        const server = makeServer((sent) =>
+          isPublish(sent)
+            ? new Promise<Response>((_resolve, reject) => {
+                started.resolve();
+                sent.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+              })
+            : undefined,
+        );
+        const publisher = makeStudioPublisher(yield* makeDeps(server), yield* Effect.scope);
+        const running = yield* Effect.forkChild(publisher.publish(request(fileId)));
+        yield* Effect.promise(() => started.promise);
+        assert.isTrue(yield* publisher.cancel(requestId));
+        assert.deepStrictEqual(yield* Fiber.join(running), { status: "cancelled" });
+        assert.isFalse(server.sent.some(isDrop));
       }).pipe(Effect.scoped, Effect.provide(harness.layer));
     }),
   );

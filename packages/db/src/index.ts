@@ -258,12 +258,15 @@ export {
   moveDocToSpace,
 } from "./spaceDocs.ts";
 export {
+  dropAbandonedSpacePublishes,
   dropSpacePublish,
+  dropUnfinishedSpacePublish,
   finishSpacePublish,
   spacePublishAbandonedAfterMs,
   SpacePublishDropped,
   type SpacePublishFinished,
   SpacePublishImageMissing,
+  type SpacePublishRequestDrop,
   SpacePublishRequestReused,
   type SpacePublishStarted,
   startSpacePublish,

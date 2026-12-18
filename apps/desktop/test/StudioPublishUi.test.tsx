@@ -16,7 +16,7 @@ import type {
   StudioPublishRequest,
   StudioPublishZekeApi,
 } from "../src/studioPublishIpc.ts";
-import { studioPublishDefaultTitle, studioPublishNotices } from "../src/studioPublishKinds.ts";
+import { studioNameWithoutExtension, studioPublishNotices } from "../src/studioPublishKinds.ts";
 import { adaSpaces, fakeSpaceSummary } from "./fakeSpaces.ts";
 import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
@@ -201,10 +201,10 @@ describe("Publish request ids", () => {
   });
 
   it("names the copy after the file, without Studio's extension", () => {
-    expect(studioPublishDefaultTitle("Q4 forecast.sheets.json")).toBe("Q4 forecast");
-    expect(studioPublishDefaultTitle("Budget.xlsx")).toBe("Budget.xlsx");
-    expect(studioPublishDefaultTitle("Board deck.SLIDES.JSON")).toBe("Board deck");
-    expect(studioPublishDefaultTitle("notes.json")).toBe("notes.json");
+    expect(studioNameWithoutExtension("Q4 forecast.sheets.json")).toBe("Q4 forecast");
+    expect(studioNameWithoutExtension("Budget.xlsx")).toBe("Budget.xlsx");
+    expect(studioNameWithoutExtension("Board deck.SLIDES.JSON")).toBe("Board deck");
+    expect(studioNameWithoutExtension("notes.json")).toBe("notes.json");
   });
 
   it("offers Try again only where sending the same publish again can help", () => {

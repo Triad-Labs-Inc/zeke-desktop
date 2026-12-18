@@ -3,7 +3,7 @@ import { createContext, useCallback, useLayoutEffect, useRef, useState } from "r
 import type { DocSessionState } from "../../docsIpc.ts";
 import type { StudioPrivateCopyZekeApi } from "../../studioPrivateCopyIpc.ts";
 import { studioPrivateCopyKindOf, studioPrivateCopyNotices } from "../../studioPrivateCopyKinds.ts";
-import { studioPublishDefaultTitle } from "../../studioPublishKinds.ts";
+import { studioNameWithoutExtension } from "../../studioPublishKinds.ts";
 import { isEnded } from "./docCapabilities.ts";
 
 /**
@@ -129,7 +129,7 @@ export function usePrivateCopy(
               ? {
                   step: "saved",
                   fileId: answer.fileId,
-                  displayName: studioPublishDefaultTitle(answer.displayName),
+                  displayName: studioNameWithoutExtension(answer.displayName),
                 }
               : {
                   step: "failed",

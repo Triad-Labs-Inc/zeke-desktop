@@ -1,24 +1,20 @@
 import type { DocSummary, SpaceAccess, WorkspaceMember } from "@zeke/db";
 import {
   Doc,
+  type DocKind,
   InvalidWorkspaceRequest,
   PublishToSpaceRequest,
   SpacePublishImageResult,
 } from "@zeke/shared";
 import { docImageMaxBytes } from "@zeke/shared/docImageRules";
-import {
-  canEditWithDocRole,
-  docMediaFormatVersion,
-  docStartFormatVersion,
-  isDocKind,
-  normalizeDocTitle,
-} from "@zeke/shared/docRules";
-import { Effect, Option, Schema } from "effect";
+import { canEditWithDocRole, isDocKind, normalizeDocTitle } from "@zeke/shared/docRules";
+import { uuidPattern } from "@zeke/shared/uuids";
+import { Effect, Option, Predicate, Schema } from "effect";
 import { HttpServerError, RequestParseError } from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
-import { DocMedia, docImageRefusalOf } from "./DocMedia.ts";
+import { DocMedia, docImageRefusalOf, docImageStoreUnavailable } from "./DocMedia.ts";
 import { DocRooms } from "./DocRooms.ts";
 import { docNotFound } from "./Docs.ts";
 import { readSeed, seededCreateMaxBodySize, seedTooLarge } from "./docSeeding.ts";
@@ -33,7 +29,13 @@ import {
   requireJsonContentType,
 } from "./jsonRoutes.ts";
 import { liveUnavailable } from "./Rooms.ts";
-import { invalidTitle, publishImageMissing, spaceActionNotAllowed, Spaces } from "./Spaces.ts";
+import {
+  invalidTitle,
+  publishImageMissing,
+  publishRequestReused,
+  spaceActionNotAllowed,
+  Spaces,
+} from "./Spaces.ts";
 import { tellDocsChanged } from "./tellRooms.ts";
 
 /**
@@ -62,7 +64,16 @@ import { tellDocsChanged } from "./tellRooms.ts";
  * `POST .../publish/<requestId>/images/<slotId>?kind=<kind>`
  * ({@link stagePublishImageRoute}), which starts the publish too. Its seed
  * names the staged ids; the images the room's copy names are checked and
- * moved to the doc when it finishes, the rest removed.
+ * moved to the doc when it finishes, the rest removed. An image refused
+ * while staging drops the whole unfinished publish, and a client that
+ * stops before sending the seed drops it with
+ * `DELETE .../publish/<requestId>` ({@link dropPublishRequestRoute}), so
+ * the images staged before stop counting toward the pool at once.
+ *
+ * Before a publish starts or an image is staged, the publisher's abandoned
+ * publishes are dropped in their own transaction and their rooms wiped
+ * ({@link dropAbandoned}), so the transaction that follows takes the
+ * storage row last.
  */
 
 const encodeDoc = HttpServerResponse.schemaJson(Doc);
@@ -73,6 +84,46 @@ const invalidPublishRequest = new InvalidWorkspaceRequest({
 });
 
 const decodePublishRequest = Schema.decodeUnknownEffect(PublishToSpaceRequest);
+
+/** Wipes the rooms of `docIds`, dropped publishes no doc will ever take, in the background. */
+const wipeRoomsInBackground = (docIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (docIds.length === 0) {
+      return;
+    }
+    const docRooms = yield* DocRooms;
+    yield* docRooms.inBackground(
+      Effect.forEach(docIds, (docId) => docRooms.docDeleted(docId), { discard: true }),
+    );
+  });
+
+/**
+ * Drops the publisher's abandoned publishes (`Spaces.dropAbandonedPublishes`,
+ * its own transaction) and wipes their rooms, before anything of this
+ * request is written, so no later failure loses their ids.
+ */
+const dropAbandoned = (access: SpaceAccess) =>
+  Effect.gen(function* () {
+    const abandoned = yield* (yield* Spaces).dropAbandonedPublishes(access);
+    yield* wipeRoomsInBackground(abandoned);
+  });
+
+/**
+ * Drops the publisher's own unfinished publish of `requestId` in the Space
+ * and wipes its room; a finished one is left alone. Best effort: a failure
+ * is logged, and the abandoned publishes' drop takes it later.
+ */
+const dropUnfinished = (access: SpaceAccess, requestId: string) =>
+  Effect.gen(function* () {
+    const dropped = yield* (yield* Spaces).dropUnfinishedPublish(access, requestId);
+    if (dropped.kind === "dropped") {
+      yield* wipeRoomsInBackground([dropped.docId]);
+    }
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("An unfinished Space publish could not be dropped.", error),
+    ),
+  );
 
 /** Whether reading a body failed because it was over its `MaxBodySize`. */
 const isBodyTooLarge = (error: unknown) =>
@@ -121,17 +172,11 @@ export const publishToSpace = (
     const read = yield* readSeed(body.kind, body.seed, { allowImages: true });
     const spaces = yield* Spaces;
     const docRooms = yield* DocRooms;
+    yield* dropAbandoned(access);
     const started = yield* spaces.startPublish(access, {
       requestId: body.requestId,
       kind: body.kind,
     });
-    if (started.abandonedDocIds.length > 0) {
-      yield* docRooms.inBackground(
-        Effect.forEach(started.abandonedDocIds, (docId) => docRooms.docDeleted(docId), {
-          discard: true,
-        }),
-      );
-    }
     if (started.kind === "finished") {
       return started.doc ?? (yield* docNotFound);
     }
@@ -192,10 +237,8 @@ export const publishToSpace = (
         docId,
         kind: body.kind,
         ...(body.title === undefined ? {} : { title: body.title }),
-        formatVersion: Math.max(
-          snapshot.formatVersion,
-          imageIds.length > 0 ? docMediaFormatVersion : docStartFormatVersion,
-        ),
+        // `finishSpacePublish` raises it for the images the copy names.
+        formatVersion: snapshot.formatVersion,
         blocks,
         editedAt: new Date(snapshot.updatedAt),
         editedByUserId: snapshot.lastEditedBy,
@@ -261,9 +304,33 @@ export const stagePublishImageRoute = (
     }
     const request = yield* HttpServerRequest.HttpServerRequest;
     const kind = new URL(request.originalUrl).searchParams.get("kind") ?? "";
-    if (!isDocKind(kind)) {
+    if (!isDocKind(kind) || !uuidPattern.test(rawRequestId) || !uuidPattern.test(rawSlotId)) {
       return yield* invalidImageRequest;
     }
+    yield* dropAbandoned(access);
+    const staged = yield* readAndStageImage(access, {
+      requestId: rawRequestId,
+      kind,
+      slot: rawSlotId,
+    }).pipe(
+      Effect.tapError((error) =>
+        dropsThePublish(error) ? dropUnfinished(access, rawRequestId) : Effect.void,
+      ),
+    );
+    return yield* encodeImageResult(
+      staged.kind === "finished"
+        ? { _tag: "SpacePublishImageFinished" }
+        : { _tag: "SpacePublishImageStaged", imageId: staged.imageId },
+      privateResponse,
+    );
+  });
+
+/** Reads the image's bytes from the request and stages them (`DocMedia.stagePublishImage`). */
+const readAndStageImage = (
+  access: SpaceAccess,
+  input: { readonly requestId: string; readonly kind: DocKind; readonly slot: string },
+) =>
+  Effect.gen(function* () {
     const declared = yield* declaredLength;
     if (declared !== undefined && declared > docImageMaxBytes) {
       return yield* docImageRefusalOf("too-large");
@@ -279,48 +346,74 @@ export const stagePublishImageRoute = (
     if (bytes.value.length === 0) {
       return yield* imageBytesMissing;
     }
-    const staged = yield* (yield* DocMedia).stagePublishImage(
-      access,
-      { requestId: rawRequestId, kind, slot: rawSlotId },
-      bytes.value,
-    );
-    if (staged.abandonedDocIds.length > 0) {
-      const docRooms = yield* DocRooms;
-      yield* docRooms.inBackground(
-        Effect.forEach(staged.abandonedDocIds, (docId) => docRooms.docDeleted(docId), {
-          discard: true,
-        }),
-      );
-    }
-    return yield* encodeImageResult(
-      staged.kind === "finished"
-        ? { _tag: "SpacePublishImageFinished" }
-        : { _tag: "SpacePublishImageStaged", imageId: staged.imageId },
-      privateResponse,
-    );
+    return yield* (yield* DocMedia).stagePublishImage(access, input, bytes.value);
   });
+
+/**
+ * Whether a failed staging drops the whole unfinished publish: a refusal
+ * of the image (its bytes, the pool full, too many images) or its bytes
+ * not stored. Never a request id used for something else (the publish is
+ * another's), the role or the Space, nor a database failure.
+ */
+const dropsThePublish = (error: unknown) =>
+  Predicate.isTagged(error, "StoragePoolFull") ||
+  error === docImageStoreUnavailable ||
+  (Predicate.isTagged(error, "InvalidWorkspaceRequest") && error !== publishRequestReused);
+
+/**
+ * `DELETE /api/workspaces/<id>/spaces/<spaceId>/publish/<requestId>`
+ * (`spacePublishRequestPath` in `@zeke/shared`): drops the caller's own
+ * unfinished publish of `requestId` in the Space, with the images staged
+ * for it, and wipes its room. A finished publish is never touched. Needs
+ * no role: it only removes the person's own unfinished publish. The JSON
+ * content type is required, as for every bodiless write (CSRF). Answers
+ * 204 whatever there was.
+ */
+export const dropPublishRequestRoute = (
+  rawWorkspaceId: string,
+  rawSpaceId: string,
+  rawRequestId: string,
+) =>
+  Effect.gen(function* () {
+    const user = yield* (yield* Auth).currentUser;
+    const { access } = yield* (yield* Spaces).accessForUser(user, rawWorkspaceId, rawSpaceId);
+    yield* requireJsonContentType;
+    if (!uuidPattern.test(rawRequestId)) {
+      return yield* invalidDropRequest;
+    }
+    const dropped = yield* (yield* Spaces).dropUnfinishedPublish(access, rawRequestId);
+    if (dropped.kind === "dropped") {
+      yield* wipeRoomsInBackground([dropped.docId]);
+    }
+    return HttpServerResponse.empty({ status: 204, ...privateResponse });
+  });
+
+const invalidDropRequest = new InvalidWorkspaceRequest({
+  message: "Drop a publish at publish/<requestId>, with a uuid for the request id.",
+});
 
 /**
  * The route for `rest`, the segments after `spaces/<spaceId>/publish/<requestId>`,
  * with its failures answered, or `undefined` when there is none.
  */
-export const routeSpacePublishImages = (
+export const routeSpacePublishRequest = (
   method: string,
   workspaceId: string,
   spaceId: string,
   rawRequestId: string,
   rest: ReadonlyArray<string>,
 ) => {
+  const requestId = decodeSegment(rawRequestId);
+  if (rest.length === 0) {
+    return method === "DELETE"
+      ? answerFailures(dropPublishRequestRoute(workspaceId, spaceId, requestId))
+      : undefined;
+  }
   const [images, rawSlotId, ...more] = rest;
   if (images !== "images" || rawSlotId === undefined || more.length > 0 || method !== "POST") {
     return undefined;
   }
   return answerFailures(
-    stagePublishImageRoute(
-      workspaceId,
-      spaceId,
-      decodeSegment(rawRequestId),
-      decodeSegment(rawSlotId),
-    ),
+    stagePublishImageRoute(workspaceId, spaceId, requestId, decodeSegment(rawSlotId)),
   );
 };

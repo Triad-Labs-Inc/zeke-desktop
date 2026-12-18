@@ -12,6 +12,8 @@
  *   Studio file over `zeke-file://studio/...` can never execute script.
  */
 
+import { studioDocExtension } from "./studioDocs.ts";
+
 export const studioFileScheme = "zeke-file";
 export const studioFileHost = "studio";
 
@@ -162,7 +164,7 @@ export const studioFileKindForPath = (filePath: string): StudioFileKind => {
   if (lower.endsWith(".slides.json")) return "presentation";
   if (lower.endsWith(".sheets.json")) return "spreadsheet";
   // A Studio prose doc: text, though its file is JSON.
-  if (lower.endsWith(".doc.json")) return "text";
+  if (lower.endsWith(studioDocExtension)) return "text";
   const ext = extensionOf(filePath);
   if (ext === "pdf") return "pdf";
   if (ext === "xlsx" || ext === "xls") return "spreadsheet";

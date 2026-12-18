@@ -8,7 +8,6 @@ import type { StudioFilesUiFilter } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
 import { Notice } from "../notice.tsx";
 import { Button } from "../ui/button.tsx";
-import { focusStudioDocTitleOnOpen } from "./studio-doc-editor.tsx";
 import { StudioFileCard } from "./studio-file-card.tsx";
 
 const searchDebounceMs = 150;
@@ -229,9 +228,7 @@ export function StudioFilesView({
             size="md"
             disabled={busyAction}
             onClick={() => {
-              void actions.createPrivateDoc().then((fileId) => {
-                if (fileId !== null) focusStudioDocTitleOnOpen(fileId);
-              });
+              void actions.createPrivateDoc();
             }}
             className="h-9 shrink-0 gap-1.5 rounded-lg px-3 text-[13px]/5 font-medium [&_svg]:size-4"
           >

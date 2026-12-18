@@ -126,6 +126,7 @@ export {
   PublishToSpaceRequest,
   SpacePublishImageResult,
   spacePublishImagePath,
+  spacePublishRequestPath,
   spacePublishPath,
 } from "./SpacePublishes.ts";
 export {

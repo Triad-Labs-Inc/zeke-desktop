@@ -118,12 +118,7 @@ const publishImagesTooMany = new InvalidWorkspaceRequest({
 
 /** What {@link DocMedia.stagePublishImage} did. */
 export type PublishImageStaged =
-  | {
-      readonly kind: "staged";
-      readonly imageId: string;
-      readonly abandonedDocIds: ReadonlyArray<string>;
-    }
-  | { readonly kind: "finished"; readonly abandonedDocIds: ReadonlyArray<string> };
+  { readonly kind: "staged"; readonly imageId: string } | { readonly kind: "finished" };
 
 const linkPreviewLimitReached = new InvalidWorkspaceRequest({
   message: `This doc already has ${docMaxLinkPreviewsPerDoc} link previews, the most a doc can have.`,
@@ -433,13 +428,9 @@ export class DocMedia extends Context.Service<
             }),
           );
           if (staging.kind === "finished") {
-            return staging;
+            return { kind: "finished" } as const;
           }
-          const staged = {
-            kind: "staged",
-            imageId: staging.image.id,
-            abandonedDocIds: staging.abandonedDocIds,
-          } as const;
+          const staged = { kind: "staged", imageId: staging.image.id } as const;
           if (staging.kind === "stored") {
             return staged;
           }

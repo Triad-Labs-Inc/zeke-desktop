@@ -514,7 +514,7 @@ describe("A private doc in Studio", () => {
     });
     const banner = await screen.findByTestId("docs-conflict-banner");
     expect(banner.textContent).toContain("This doc changed to v");
-    expect(screen.getByTestId("studio-doc-save-word").textContent).toBe("1 change not saved");
+    expect(screen.getByTestId("studio-doc-save-word").textContent).toBe("Not saved");
     await user.click(within(banner).getByRole("button", { name: "Reload latest" }));
     await waitFor(() =>
       expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Theirs"),

@@ -134,6 +134,16 @@
    */
   --shadow-menu-sm: 0px 4px 16px #37352f1a;
   /*
+   * A dialog's soft shadow (the Studio publish and private copy dialogs,
+   * board E29), and the dark toast at a page's corner (a private copy
+   * saved, a deck exported) with its text, quieter detail and button edge.
+   */
+  --shadow-dialog: 0 16px 48px #19181629;
+  --toast: #37352f;
+  --toast-foreground: #ffffff;
+  --toast-muted-foreground: #d9d8d4;
+  --toast-border: #6b6964;
+  /*
    * The dot of a link that works, such as "Connected" beside a workspace's
    * Slack (slack-settings.tsx): the design's green, a step deeper than
    * --online, which means a person is there.
@@ -284,6 +294,10 @@
   --comment-draft: #c9a043; /* derived */
   /* Black, as --shadow-md is in dark: a light shadow does not read there. */
   --shadow-menu-sm: 0px 4px 16px #00000066;
+  --shadow-dialog: 0 16px 48px #00000066;
+  /* A step above the dark page (#191816), so the toast still stands out. */
+  --toast: #3d3b37;
+  --toast-border: #5f5c57;
   /* Lighter, so it stands out on the dark page. */
   --connected: #4cc47e;
   /* The same hues on #191816: each pill's words read at 7:1 or more. */
@@ -394,6 +408,11 @@
   --color-mention-band: var(--mention-band);
   --color-comment-draft: var(--comment-draft);
   --shadow-menu-sm: var(--shadow-menu-sm);
+  --shadow-dialog: var(--shadow-dialog);
+  --color-toast: var(--toast);
+  --color-toast-foreground: var(--toast-foreground);
+  --color-toast-muted-foreground: var(--toast-muted-foreground);
+  --color-toast-border: var(--toast-border);
 
   /*
    * A message waiting or being sent shows at full strength. Only once its

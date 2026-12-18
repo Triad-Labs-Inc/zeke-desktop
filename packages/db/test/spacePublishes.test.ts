@@ -7,6 +7,7 @@ import {
   deleteSpace,
   deleteWorkspace,
   type DocBlockInput,
+  dropAbandonedSpacePublishes,
   dropSpacePublish,
   finishSpacePublish,
   leaveSpace,
@@ -350,7 +351,7 @@ describe("publishing into a Space", () => {
   );
 
   it.live(
-    "drops the publisher's abandoned publishes when they publish again",
+    "drops the publisher's abandoned publishes before they publish again",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -361,11 +362,8 @@ describe("publishing into a Space", () => {
             yield* startSpacePublish(access, { requestId: stale, kind: "sheets" }),
           );
           yield* abandon(staleDocId);
-          const fresh = yield* startSpacePublish(access, {
-            requestId: crypto.randomUUID(),
-            kind: "sheets",
-          });
-          assert.deepStrictEqual(fresh.abandonedDocIds, [staleDocId]);
+          assert.deepStrictEqual(yield* dropAbandonedSpacePublishes(access), [staleDocId]);
+          assert.deepStrictEqual(yield* dropAbandonedSpacePublishes(access), []);
           assert.strictEqual(
             yield* dropSpacePublish(access, { requestId: stale, docId: staleDocId }),
             "gone",

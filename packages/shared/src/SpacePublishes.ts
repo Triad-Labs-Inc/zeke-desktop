@@ -64,3 +64,12 @@ export const SpacePublishImageResult = Schema.Union([
 ]);
 
 export type SpacePublishImageResult = typeof SpacePublishImageResult.Type;
+
+/**
+ * `DELETE` drops the caller's own unfinished publish of `requestId` in the
+ * Space, with every image staged for it, so they stop counting toward the
+ * workspace's storage at once: for a client that stops before sending the
+ * seed. A finished publish is never touched. Answers 204 either way.
+ */
+export const spacePublishRequestPath = (workspaceId: string, spaceId: string, requestId: string) =>
+  `${spacePublishPath(workspaceId, spaceId)}/${encodeURIComponent(requestId)}`;

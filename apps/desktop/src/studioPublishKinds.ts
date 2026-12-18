@@ -62,8 +62,11 @@ const studioExtensions: ReadonlyArray<string> = studioDocumentKinds.map((kind) =
   defaultExtensionForDocumentKind(kind).toLowerCase(),
 );
 
-/** The name a copy starts with: the file's, without Studio's own extension (`Q3 plan.sheets.json`). */
-export const studioPublishDefaultTitle = (displayName: string): string => {
+/**
+ * A Studio file's name without Studio's own extension (`Q3 plan.sheets.json`):
+ * the name a published copy starts with, and a private copy's shown name.
+ */
+export const studioNameWithoutExtension = (displayName: string): string => {
   const lower = displayName.toLowerCase();
   const extension = studioExtensions.find((candidate) => lower.endsWith(candidate));
   const stem = extension === undefined ? displayName : displayName.slice(0, -extension.length);

@@ -49,12 +49,6 @@ import { StudioPublishBar } from "./studio-publish-bar.tsx";
 /** How long after the last edit it saves. */
 const saveDelayMs = 800;
 
-/** The doc a New doc just made: its title takes the caret when it opens. */
-let titleFocusFileId: string | null = null;
-export const focusStudioDocTitleOnOpen = (fileId: string) => {
-  titleFocusFileId = fileId;
-};
-
 type SaveStatus = "idle" | "saving" | "saved" | "unsaved";
 
 interface LocalImages {
@@ -103,6 +97,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
   scope,
   onPatchDocument,
   onImportImage,
+  onTakeTitleFocus,
   onReloadLatest,
 }: {
   readonly payload: StudioLibraryFileDocPreviewPayload;
@@ -111,6 +106,8 @@ export const StudioDocEditor = memo(function StudioDocEditor({
   readonly scope: StudioScope | null;
   readonly onPatchDocument: StudioStoreActions["patchDocument"];
   readonly onImportImage: StudioStoreActions["importDocImage"];
+  /** The doc New doc just made takes the caret into its title, once. */
+  readonly onTakeTitleFocus: StudioStoreActions["takeTitleFocus"];
   readonly onReloadLatest: () => Promise<void>;
 }) {
   const fileId = payload.fileId;
@@ -238,12 +235,11 @@ export const StudioDocEditor = memo(function StudioDocEditor({
   }, [save]);
 
   useEffect(() => {
-    if (!readOnly && titleFocusFileId === fileId) {
-      titleFocusFileId = null;
+    if (!readOnly && onTakeTitleFocus(fileId)) {
       titleRef.current?.focus();
       titleRef.current?.select();
     }
-  }, [fileId, readOnly]);
+  }, [fileId, readOnly, onTakeTitleFocus]);
 
   const imageAdapter = useMemo<DocImageAdapter>(() => {
     const shown = { imageSrc: images.src, subscribeImageSrc: images.subscribe };
@@ -393,9 +389,9 @@ function SaveWord({ status }: { status: SaveStatus }) {
     <span
       role="status"
       data-testid="studio-doc-save-word"
-      className={cn("shrink-0", status === "unsaved" && "font-medium text-[#9C4A2E]")}
+      className={cn("shrink-0", status === "unsaved" && "font-medium text-mention")}
     >
-      {status === "saving" ? "Saving…" : status === "saved" ? "Saved" : "1 change not saved"}
+      {status === "saving" ? "Saving…" : status === "saved" ? "Saved" : "Not saved"}
     </span>
   );
 }

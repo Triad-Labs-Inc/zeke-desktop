@@ -140,28 +140,80 @@ export const purgeLibraryFiles = (args: {
     { discard: true },
   );
 
-/**
- * Adds `images` to the library of `scope` through the attachment import
- * every file takes (`importAttachmentsToLibrary`: a copy under Studio's
- * own folder, verified, promoted with its row in one SQLite transaction),
- * named `image-<n>.<ext>` by their bytes: all of them, or none. Each is
- * checked first; when one is refused or fails, the ones already added are
- * removed ({@link purgeLibraryFiles}). The window is not told: the caller
- * keeps or removes them ({@link purgeLibraryFiles}) once it knows.
- */
-export const importDocImagesToLibrary = (args: {
+/** What the attachment import of a doc image takes, besides the bytes. */
+interface LibraryImportArgs {
   readonly store: StudioStoreService;
   readonly directories: StudioDirectoriesService;
   readonly scope: StudioScope;
-  readonly images: ReadonlyArray<Uint8Array>;
   readonly fileLock?: StudioLibraryFileLock;
+  readonly projection?: StudioProjection;
   readonly onStoreError?: (scope: StudioScope, error: StudioStoreError) => void;
   readonly onVersionCommitted?: (
     scope: StudioScope,
     file: StudioLibraryFile,
     version: StudioLibraryFileVersion,
   ) => void;
-}): Effect.Effect<StudioAnswer<ReadonlyArray<ImportedDocImage>>> =>
+}
+
+/**
+ * Adds `bytes` to the library as `fileName` through the attachment import
+ * every file takes (`importAttachmentsToLibrary`), which copies from a
+ * path: the bytes go to a private folder first, removed after. Answers the
+ * new library file's id, or `notAdded` when the import added none.
+ */
+const importBytesAsLibraryFile = (
+  args: LibraryImportArgs,
+  fileName: string,
+  bytes: Uint8Array,
+  notAdded: StudioAnswer<never>,
+): Effect.Effect<StudioAnswer<string>> =>
+  Effect.acquireUseRelease(
+    Effect.tryPromise(() => mkdtemp(path.join(tmpdir(), "zeke-doc-image-"))),
+    (folder) =>
+      Effect.gen(function* () {
+        const sourcePath = path.join(folder, fileName);
+        yield* Effect.tryPromise(() => writeFile(sourcePath, bytes, { mode: 0o600 }));
+        const imported = yield* importAttachmentsToLibrary({
+          store: args.store,
+          directories: args.directories,
+          scope: args.scope,
+          chatId: null,
+          filePaths: [sourcePath],
+          ...(args.fileLock !== undefined ? { fileLock: args.fileLock } : {}),
+          ...(args.projection !== undefined ? { projection: args.projection } : {}),
+          ...(args.onStoreError !== undefined ? { onStoreError: args.onStoreError } : {}),
+          ...(args.onVersionCommitted !== undefined
+            ? { onVersionCommitted: args.onVersionCommitted }
+            : {}),
+        });
+        if (!imported.ok) {
+          return imported;
+        }
+        const record = imported.data[0];
+        return record === undefined ? notAdded : { ok: true as const, data: record.file.fileId };
+      }),
+    (folder) =>
+      Effect.promise(() => rm(folder, { recursive: true, force: true })).pipe(Effect.ignore),
+  ).pipe(Effect.catch(() => Effect.succeed(notAdded)));
+
+/** What {@link importDocImagesToLibrary} added, and the scope it added them in. */
+export interface ImportedDocImages {
+  readonly scope: StudioScope;
+  readonly images: ReadonlyArray<ImportedDocImage>;
+}
+
+/**
+ * Adds `images` to the library of `scope` ({@link importBytesAsLibraryFile}:
+ * a copy under Studio's own folder, verified, promoted with its row in one
+ * SQLite transaction), named `image-<n>.<ext>` by their bytes: all of
+ * them, or none. Each is checked first; when one is refused or fails, the
+ * ones already added are removed ({@link purgeLibraryFiles}). The window
+ * is not told: the caller keeps or removes them ({@link purgeLibraryFiles},
+ * in the scope answered) once it knows.
+ */
+export const importDocImagesToLibrary = (
+  args: Omit<LibraryImportArgs, "projection"> & { readonly images: ReadonlyArray<Uint8Array> },
+): Effect.Effect<StudioAnswer<ImportedDocImages>> =>
   Effect.gen(function* () {
     const imported: Array<ImportedDocImage> = [];
     const notAdded = {
@@ -180,37 +232,13 @@ export const importDocImagesToLibrary = (args: {
           };
         }
         const fileName = `image-${index + 1}.${extensionOf[checked.mimeType]}`;
-        // The import copies from a path: the checked bytes go to a private folder first.
-        const answer = yield* Effect.acquireUseRelease(
-          Effect.tryPromise(() => mkdtemp(path.join(tmpdir(), "zeke-doc-image-"))),
-          (folder) =>
-            Effect.gen(function* () {
-              const sourcePath = path.join(folder, fileName);
-              yield* Effect.tryPromise(() => writeFile(sourcePath, bytes, { mode: 0o600 }));
-              return yield* importAttachmentsToLibrary({
-                store: args.store,
-                directories: args.directories,
-                scope: args.scope,
-                chatId: null,
-                filePaths: [sourcePath],
-                ...(args.fileLock !== undefined ? { fileLock: args.fileLock } : {}),
-                ...(args.onStoreError !== undefined ? { onStoreError: args.onStoreError } : {}),
-                ...(args.onVersionCommitted !== undefined
-                  ? { onVersionCommitted: args.onVersionCommitted }
-                  : {}),
-              });
-            }),
-          (folder) =>
-            Effect.promise(() => rm(folder, { recursive: true, force: true })).pipe(Effect.ignore),
-        ).pipe(Effect.catch(() => Effect.succeed(notAdded)));
-        const record = answer.ok ? answer.data[0] : undefined;
-        if (record === undefined) {
-          return answer.ok ? notAdded : answer;
+        const answer = yield* importBytesAsLibraryFile(args, fileName, bytes, notAdded);
+        if (!answer.ok) {
+          return answer;
         }
-        imported.push({ libraryFileId: record.file.fileId, ...checked });
+        imported.push({ libraryFileId: answer.data, ...checked });
       }
-      const data: ReadonlyArray<ImportedDocImage> = imported;
-      return { ok: true as const, data };
+      return { ok: true as const, data: { scope: args.scope, images: imported } };
     }).pipe(
       // A stop part way (an interruption) removes what was added, as a failure does.
       Effect.onInterrupt(() =>
@@ -236,26 +264,13 @@ const docImageFileName = (name: string, mimeType: DocImageContentType) => {
 
 /**
  * One image for a private doc, from a file picker, a drop or a paste, added
- * to the library through the attachment import (`importAttachmentsToLibrary`)
- * and shown in the window's library at once. Taken only when its bytes are
- * a PNG, JPEG, GIF or WebP a doc can show ({@link checkDocImage}), whatever
- * its name says.
+ * to the library ({@link importBytesAsLibraryFile}) and shown in the
+ * window's library at once. Taken only when its bytes are a PNG, JPEG, GIF
+ * or WebP a doc can show ({@link checkDocImage}), whatever its name says.
  */
-export const importDocImageToLibrary = (args: {
-  readonly store: StudioStoreService;
-  readonly directories: StudioDirectoriesService;
-  readonly scope: StudioScope;
-  readonly name: string;
-  readonly bytes: Uint8Array;
-  readonly fileLock?: StudioLibraryFileLock;
-  readonly projection?: StudioProjection;
-  readonly onStoreError?: (scope: StudioScope, error: StudioStoreError) => void;
-  readonly onVersionCommitted?: (
-    scope: StudioScope,
-    file: StudioLibraryFile,
-    version: StudioLibraryFileVersion,
-  ) => void;
-}): Effect.Effect<StudioAnswer<StudioDocImageImport>> =>
+export const importDocImageToLibrary = (
+  args: LibraryImportArgs & { readonly name: string; readonly bytes: Uint8Array },
+): Effect.Effect<StudioAnswer<StudioDocImageImport>> =>
   Effect.gen(function* () {
     const checked = args.bytes.byteLength > docImageMaxBytes ? null : checkDocImage(args.bytes);
     if (checked === null) {
@@ -271,38 +286,8 @@ export const importDocImageToLibrary = (args: {
       message: "Could not add the image to your Studio library.",
     };
     const fileName = docImageFileName(args.name, checked.mimeType);
-    return yield* Effect.acquireUseRelease(
-      Effect.tryPromise(() => mkdtemp(path.join(tmpdir(), "zeke-doc-image-"))),
-      (folder) =>
-        Effect.gen(function* () {
-          const sourcePath = path.join(folder, fileName);
-          yield* Effect.tryPromise(() => writeFile(sourcePath, args.bytes, { mode: 0o600 }));
-          const imported = yield* importAttachmentsToLibrary({
-            store: args.store,
-            directories: args.directories,
-            scope: args.scope,
-            chatId: null,
-            filePaths: [sourcePath],
-            ...(args.fileLock !== undefined ? { fileLock: args.fileLock } : {}),
-            ...(args.projection !== undefined ? { projection: args.projection } : {}),
-            ...(args.onStoreError !== undefined ? { onStoreError: args.onStoreError } : {}),
-            ...(args.onVersionCommitted !== undefined
-              ? { onVersionCommitted: args.onVersionCommitted }
-              : {}),
-          });
-          if (!imported.ok) {
-            return imported;
-          }
-          const record = imported.data[0];
-          if (record === undefined) {
-            return notAdded;
-          }
-          return {
-            ok: true as const,
-            data: { libraryFileId: record.file.fileId, ...checked },
-          };
-        }),
-      (folder) =>
-        Effect.promise(() => rm(folder, { recursive: true, force: true })).pipe(Effect.ignore),
-    ).pipe(Effect.catch(() => Effect.succeed(notAdded)));
+    const answer = yield* importBytesAsLibraryFile(args, fileName, args.bytes, notAdded);
+    return answer.ok
+      ? { ok: true as const, data: { libraryFileId: answer.data, ...checked } }
+      : answer;
   });

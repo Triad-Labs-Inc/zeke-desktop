@@ -52,6 +52,7 @@ export function DocPageBar({
   onRename,
   onHistory,
   comments,
+  readOnly,
   onPrivateCopy,
 }: {
   entry: AccountWorkspace;
@@ -71,6 +72,8 @@ export function DocPageBar({
     readonly count: number;
     readonly onToggle: () => void;
   } | null;
+  /** The person may only read or comment: in a Space, Take a private copy goes where Share is. */
+  readOnly: boolean;
   /** Asks to take a private copy into Studio; `null` while one cannot be taken. */
   onPrivateCopy: (() => void) | null;
 }) {
@@ -150,7 +153,7 @@ export function DocPageBar({
             />
           </>
         ) : null}
-        {spaceId !== null && roleChip !== null ? (
+        {spaceId !== null && readOnly ? (
           <Button
             variant="outline"
             className="h-7 gap-1.5 rounded-[7px] px-3 text-sm/5 font-medium"

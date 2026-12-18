@@ -76,7 +76,9 @@ const normalizeDocEnvelope = (document: StudioDocumentEnvelope): StudioDocumentE
 };
 
 export const makeStudioDocHandler = (): StudioDocumentKindHandler => {
-  // A save reads the same state for its shown images and then to validate it.
+  // A save reads the same state for its shown images and then to validate
+  // it; validating is its last read, so the reading (a whole decoded state)
+  // is let go there rather than held until the next save.
   let lastRead: { readonly snapshot: string; readonly reading: PrivateDocReading | null } | null =
     null;
   const readSnapshot = (snapshot: string): PrivateDocReading | null => {
@@ -119,6 +121,7 @@ export const makeStudioDocHandler = (): StudioDocumentKindHandler => {
         );
       }
       const reading = readSnapshot(body.snapshot);
+      lastRead = null;
       if (reading === null) {
         return failDocOp("invalid_payload", "The doc's state could not be read.");
       }

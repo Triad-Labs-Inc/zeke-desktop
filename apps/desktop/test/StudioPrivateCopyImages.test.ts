@@ -12,7 +12,7 @@ import type { StudioPrivateCopyConverters } from "../src/main/studio/studioPriva
 import type { StudioPrivateCopyRequest } from "../src/studioPrivateCopyIpc.ts";
 import { studioPrivateCopyNotices } from "../src/studioPrivateCopyKinds.ts";
 import { cleanupTempDirs } from "./studioRunnerTestHelpers.ts";
-import { makeStudioHarness, scopeA, wsAId } from "./studioServiceTestHelpers.ts";
+import { makeStudioHarness, scopeA, scopeB, wsAId } from "./studioServiceTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
 
@@ -282,6 +282,37 @@ describe("Taking a private copy of a Space document with images", () => {
         assert.strictEqual(saved.status, "saved");
         const after = yield* studioState(harness.studioRoot);
         assert.strictEqual(after.files.length, before.files.length + 3);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("a workspace switched while the copy runs still takes its images away", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const before = yield* studioState(harness.studioRoot);
+        const copier = makeStudioPrivateCopier({
+          studio: {
+            ...studio,
+            // The person picks another workspace right after the images are added.
+            importDocImages: (request) =>
+              Effect.tap(studio.importDocImages(request), () =>
+                harness.selectWorkspace(scopeB.accountId, scopeB.workspaceId),
+              ),
+          },
+          store,
+          now: () => new Date("2026-12-18T12:00:00.000Z"),
+          converters: converters(),
+          tokenFor: () => Effect.succeed({ found: true, token: "session-token-secret" } as const),
+          readImage: (_token, _workspaceId, _docId, imageId) =>
+            Effect.succeed(imageId === redId ? png(4, 4, "red") : png(4, 4, "blue")),
+        });
+        const answer = yield* copier.take(takeRequest([redId, blueId]));
+        assert.strictEqual(answer.status, "failed");
+        // Nothing of the copy is left in the workspace it started in.
+        assert.deepStrictEqual(yield* studioState(harness.studioRoot), before);
       }).pipe(Effect.provide(harness.layer));
     }),
   );

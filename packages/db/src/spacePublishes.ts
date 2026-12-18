@@ -43,7 +43,8 @@ import { uuidShape, type NotAWorkspaceMember } from "./workspaces.ts";
  * picks up what the last left. A publish that fails is dropped
  * ({@link dropSpacePublish}) and its room wiped, so a retry starts over;
  * one nobody retries is dropped after {@link spacePublishAbandonedAfterMs},
- * by the publisher's next publish or the hourly sweep
+ * by the publisher's next publish ({@link dropAbandonedSpacePublishes}, run
+ * first in its own transaction) or the hourly sweep
  * ({@link sweepAbandonedSpacePublishes}). Deleting the Space or the
  * workspace, or the publisher leaving either, drops their unfinished
  * publishes too (`spacePublishDrops.ts`), and the caller wipes the rooms.
@@ -89,14 +90,11 @@ export type SpacePublishStarted =
       /** The doc's room is to be seeded under `docId`, then the publish finished. */
       readonly kind: "pending";
       readonly docId: string;
-      /** The rooms of this person's abandoned publishes, dropped now: wipe them. */
-      readonly abandonedDocIds: ReadonlyArray<string>;
     }
   | {
       /** An earlier request with this id finished: its doc, `null` once deleted. */
       readonly kind: "finished";
       readonly doc: DocSummary | null;
-      readonly abandonedDocIds: ReadonlyArray<string>;
     };
 
 /** What {@link finishSpacePublish} answers. */
@@ -162,9 +160,8 @@ export const startSpacePublish = (
 
 /**
  * {@link startSpacePublish} inside `tx`, which it locks the Space in for
- * `edit` (`SpaceRoleNotAllowed` otherwise): drops the publisher's
- * abandoned publishes, then records or finds the request. `requestId` is
- * a uuid.
+ * `edit` (`SpaceRoleNotAllowed` otherwise): records or finds the request.
+ * `requestId` is a uuid.
  */
 export const startSpacePublishLocked = (
   tx: Transaction,
@@ -180,26 +177,6 @@ export const startSpacePublishLocked = (
 > =>
   Effect.gen(function* () {
     yield* lockSpaceForEdit(tx, access, "share");
-    const abandoned = yield* tx
-      .select({ docId: spacePublishes.docId })
-      .from(spacePublishes)
-      .where(
-        and(
-          eq(spacePublishes.workspaceId, access.workspaceId),
-          eq(spacePublishes.userId, access.userId),
-          isNull(spacePublishes.finishedAt),
-          lt(
-            spacePublishes.createdAt,
-            sql`now() - make_interval(secs => ${spacePublishAbandonedAfterMs / 1000})`,
-          ),
-        ),
-      )
-      .for("update")
-      .pipe(Effect.mapError(toDatabaseError));
-    const abandonedDocIds = yield* dropLockedPublishes(
-      tx,
-      abandoned.map((row) => row.docId),
-    );
     // Simultaneous requests with one id wait here for the first to
     // commit, then read its row below.
     yield* tx
@@ -228,10 +205,9 @@ export const startSpacePublishLocked = (
       return {
         kind: "finished",
         doc: yield* finishedDoc(tx, access, row.docId),
-        abandonedDocIds,
       } as const;
     }
-    return { kind: "pending", docId: row.docId, abandonedDocIds } as const;
+    return { kind: "pending", docId: row.docId } as const;
   });
 
 /**
@@ -437,6 +413,90 @@ export const dropSpacePublish = (
       }),
     );
   }).pipe(Effect.withSpan("dropSpacePublish"));
+
+/** What {@link dropUnfinishedSpacePublish} did. */
+export type SpacePublishRequestDrop =
+  { readonly kind: "dropped"; readonly docId: string } | { readonly kind: "finished" | "gone" };
+
+/**
+ * Drops the publisher's own unfinished publish of `requestId` in the Space
+ * `access` names, whatever its doc id, for a publish whose images were
+ * refused or that its client stopped before sending the seed: its staged
+ * images turn `removing` at once, so they stop counting toward the pool.
+ * A finished publish (`finished`), one in another Space, and none at all
+ * (`gone`) are left alone. On `dropped` the caller wipes the doc id's
+ * room. Needs no role: it only ever removes the person's own unfinished
+ * row. Lock order: the publish row, then (through the images' triggers)
+ * the storage row.
+ */
+export const dropUnfinishedSpacePublish = (
+  access: SpaceAccess,
+  requestId: string,
+): Effect.Effect<SpacePublishRequestDrop, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(requestId)) {
+      return { kind: "gone" } as const;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const [row] = yield* tx
+          .select({ docId: spacePublishes.docId, finishedAt: spacePublishes.finishedAt })
+          .from(spacePublishes)
+          .where(and(requestScope(access, requestId), eq(spacePublishes.spaceId, access.spaceId)))
+          .for("update")
+          .pipe(Effect.mapError(toDatabaseError));
+        if (row === undefined) {
+          return { kind: "gone" } as const;
+        }
+        if (row.finishedAt !== null) {
+          return { kind: "finished" } as const;
+        }
+        yield* dropLockedPublishes(tx, [row.docId]);
+        return { kind: "dropped", docId: row.docId } as const;
+      }),
+    );
+  }).pipe(Effect.withSpan("dropUnfinishedSpacePublish"));
+
+/**
+ * Drops the publisher's publishes left unfinished for longer than
+ * {@link spacePublishAbandonedAfterMs}, in its own short transaction, and
+ * answers their doc ids, sorted, for the caller to wipe their rooms. Run
+ * before each publish's start and each image's staging, never inside
+ * them: their transactions then take the storage row last, as
+ * `workspaceStorage.ts` requires. Needs no role: it only ever removes the
+ * person's own unfinished rows.
+ */
+export const dropAbandonedSpacePublishes = (
+  access: Pick<SpaceAccess, "workspaceId" | "userId">,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const abandoned = yield* tx
+          .select({ docId: spacePublishes.docId })
+          .from(spacePublishes)
+          .where(
+            and(
+              eq(spacePublishes.workspaceId, access.workspaceId),
+              eq(spacePublishes.userId, access.userId),
+              isNull(spacePublishes.finishedAt),
+              lt(
+                spacePublishes.createdAt,
+                sql`now() - make_interval(secs => ${spacePublishAbandonedAfterMs / 1000})`,
+              ),
+            ),
+          )
+          .for("update")
+          .pipe(Effect.mapError(toDatabaseError));
+        return yield* dropLockedPublishes(
+          tx,
+          abandoned.map((row) => row.docId),
+        );
+      }),
+    );
+  }).pipe(Effect.withSpan("dropAbandonedSpacePublishes"));
 
 /** How many abandoned publishes one run of {@link sweepAbandonedSpacePublishes} drops. */
 const abandonedPublishesPerSweep = 200;

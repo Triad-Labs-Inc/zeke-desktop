@@ -20,6 +20,7 @@ import {
   SpacePublishImageResult,
   spacePublishImagePath,
   spacePublishPath,
+  spacePublishRequestPath,
   type StoragePoolFull,
   UpdateSpaceRequest,
   workspaceSpacesPath,
@@ -44,6 +45,7 @@ import {
   jsonRequest,
   pieceTimeout,
   type ServerApiTransport,
+  unexpectedAnswer,
 } from "./transport.ts";
 import type { DocsCallFailure, SpacesCallFailure } from "./types.ts";
 
@@ -175,9 +177,20 @@ export interface SpacesApi {
     kind: DocKind,
     bytes: Uint8Array,
   ): Effect.Effect<SpacePublishImageResult, SpacesCallFailure | StoragePoolFull>;
+  /**
+   * Drops the person's own unfinished publish of `requestId` with every
+   * image staged for it, for a publish stopped before its seed was sent.
+   * A finished publish is never touched.
+   */
+  dropSpacePublish(
+    token: string,
+    workspaceId: string,
+    spaceId: string,
+    requestId: string,
+  ): Effect.Effect<void, SpacesCallFailure>;
 }
 
-export const makeSpacesApi = ({ sendReadingRefusals }: ServerApiTransport): SpacesApi => ({
+export const makeSpacesApi = ({ send, sendReadingRefusals }: ServerApiTransport): SpacesApi => ({
   listSpaces: (token, workspaceId) =>
     sendReadingRefusals(
       workspaceSpacesPath(workspaceId),
@@ -297,5 +310,15 @@ export const makeSpacesApi = ({ sendReadingRefusals }: ServerApiTransport): Spac
       },
       [...spaceRefusals, storagePoolFull],
       decodePublishImage,
+    ),
+
+  dropSpacePublish: (token, workspaceId, spaceId, requestId) =>
+    send(
+      spacePublishRequestPath(workspaceId, spaceId, requestId),
+      bodylessJsonRequest("DELETE", bearer(token)),
+    ).pipe(
+      Effect.flatMap(({ status }) =>
+        status === 204 || status === 200 ? Effect.void : Effect.fail(unexpectedAnswer),
+      ),
     ),
 });
