@@ -106,7 +106,7 @@ export function SlideLayoutItems({
 }) {
   return (
     <DropdownMenuGroup>
-      <DropdownMenuLabel className="px-0 pt-0 text-[12px] font-semibold text-muted-foreground">
+      <DropdownMenuLabel className="px-0 pt-0 pb-2.5 text-[12px]/4 font-semibold tracking-normal normal-case text-muted-foreground">
         Layouts
       </DropdownMenuLabel>
       <div className="flex flex-wrap gap-2.5">

@@ -45,7 +45,7 @@ export function SlideThemeMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-[300px] rounded-[10px] p-3">
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="px-0 pt-0 text-[12px] font-semibold text-muted-foreground">
+          <DropdownMenuLabel className="px-0 pt-0 pb-2.5 text-[12px]/4 font-semibold tracking-normal normal-case text-muted-foreground">
             Theme · applies to every slide
           </DropdownMenuLabel>
           <div className="flex flex-wrap gap-2.5">
