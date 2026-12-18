@@ -173,8 +173,17 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   alternateView,
   onClose,
 }: StudioSlidesEditorProps) {
-  const { deck, addedImages, pictureIds, canEdit, canUndo, canRedo, saving, problem } =
-    useSlidesSession(session);
+  const {
+    deck,
+    addedImages,
+    pictureIds,
+    canEdit,
+    canUndo,
+    canRedo,
+    saving,
+    problem,
+    notice: sessionNotice,
+  } = useSlidesSession(session);
   // The problem whose banner the person closed; a new problem shows again.
   const [closedProblem, setClosedProblem] = useState<SlidesSessionProblem | null>(null);
   const bannerProblem = problem !== null && problem !== closedProblem ? problem : null;
@@ -183,7 +192,11 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   );
   const [currentIndex, setCurrentIndex] = useState(0);
   const [presentingFrom, setPresentingFrom] = useState<number | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [ownNotice, setNotice] = useState<string | null>(null);
+  // The session's notice the person closed; a new one shows again.
+  const [closedNotice, setClosedNotice] = useState<typeof sessionNotice>(null);
+  const notice =
+    ownNotice ?? (sessionNotice !== closedNotice ? (sessionNotice?.message ?? null) : null);
   const [compact, setCompact] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
@@ -676,7 +689,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             variant="ghost"
             size="md"
             aria-label="Dismiss"
-            onClick={() => setNotice(null)}
+            onClick={() => {
+              setNotice(null);
+              setClosedNotice(sessionNotice);
+            }}
             className="size-6 p-0 [&_svg]:size-3.5"
           >
             <XIcon aria-hidden="true" />

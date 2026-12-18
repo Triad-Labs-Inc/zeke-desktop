@@ -193,6 +193,7 @@ export const createStudioSlidesSession = (
   let redoStack: Array<HistoryEntry> = [];
   let saving = false;
   let problem: SlidesSessionProblem | null = null;
+  let notice: SlidesSessionSnapshot["notice"] = null;
   let latest: StudioSlidesVersion | null = null;
   let awaitingLatest: "reload" | "reapply" | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -243,6 +244,12 @@ export const createStudioSlidesSession = (
     return used;
   };
 
+  /** An edit may not show more pictures than a document holds, unless it adds none. */
+  const showsTooMany = (after: StudioSlidesDeck, before: StudioSlidesDeck): boolean => {
+    const shown = usedIds(after).size;
+    return shown > studioMaxDocumentAssets && shown > usedIds(before).size;
+  };
+
   /** The pictures to declare with a save of `saved`, by the rule above. */
   const assetsToDeclare = (saved: StudioSlidesDeck): ReadonlyArray<string> => {
     const wanted = new Set(declaredByOthers);
@@ -270,6 +277,7 @@ export const createStudioSlidesSession = (
       canRedo: options.canEdit && !blocked && redoStack.length > 0,
       saving,
       problem,
+      notice,
     };
   }
 
@@ -404,27 +412,38 @@ export const createStudioSlidesSession = (
     redoStack = [];
     latest = null;
     problem = null;
+    notice = null;
   };
 
   const reapplyOnto = (version: StudioSlidesVersion) => {
     const replayed: Array<StudioSlidesCommand> = [];
     let next = version.deck;
+    let tooMany = false;
     for (const edit of pending) {
       if (edit.kind !== "commands") {
         continue;
       }
       for (const command of edit.commands) {
-        // A command whose target the other writer removed is skipped; the rest still apply.
+        // A command whose target the other writer removed is skipped, as is
+        // one past the picture limit `apply` keeps; the rest still apply.
         const result = applyStudioSlidesCommand(next, command);
-        if (result.ok) {
-          next = result.deck;
-          replayed.push(command);
+        if (!result.ok) {
+          continue;
         }
+        if (showsTooMany(result.deck, next)) {
+          tooMany = true;
+          continue;
+        }
+        next = result.deck;
+        replayed.push(command);
       }
     }
     adopt(version);
     deck = next;
     pending = replayed.length > 0 ? [{ kind: "commands", commands: replayed }] : [];
+    if (tooMany) {
+      notice = { message: studioSlideImageRefusals.tooMany };
+    }
     scheduleSave(0);
   };
 
@@ -470,8 +489,7 @@ export const createStudioSlidesSession = (
       if (result.deck === deck) {
         return null;
       }
-      const shown = usedIds(result.deck).size;
-      if (shown > studioMaxDocumentAssets && shown > usedIds(deck).size) {
+      if (showsTooMany(result.deck, deck)) {
         return studioSlideImageRefusals.tooMany;
       }
       const now = Date.now();

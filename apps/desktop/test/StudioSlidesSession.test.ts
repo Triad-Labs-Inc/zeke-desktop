@@ -928,6 +928,60 @@ describe("Studio slides session", () => {
     }),
   );
 
+  it.effect("reapplies no edit past the picture limit onto another writer's fuller deck", () =>
+    Effect.gen(function* () {
+      const ours = deckShowing(studioMaxDocumentAssets - keptUnusedAssets);
+      const theirs = deckShowing(studioMaxDocumentAssets);
+      const main = mainLikeSave(theirs.assets.map((asset) => asset.assetId));
+      const session = createStudioSlidesSession({
+        deck: ours.deck,
+        assets: theirs.assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 60_000,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      for (let i = 0; i < 6; i += 1) {
+        const taken = yield* Effect.promise(() => session.addImage(pngFile()));
+        if (!taken.ok) throw new Error(taken.message);
+        assert.isNull(
+          session.apply([
+            {
+              type: "add_element",
+              slideId: "slide-1",
+              element: {
+                id: `new-${i}`,
+                kind: "image",
+                assetId: taken.assetId,
+                x: 0,
+                y: 0,
+                width: 9,
+                height: 9,
+              },
+            },
+          ]),
+        );
+      }
+      // An agent shows the spare pictures first.
+      session.receiveVersion({
+        deck: theirs.deck,
+        assets: theirs.assets,
+        versionId: "a2",
+        versionNumber: 2,
+      });
+      expectConflict(session.getSnapshot().problem).reapply?.();
+      const after = session.getSnapshot();
+      assert.strictEqual(collectReferencedSlideAssetIds(after.deck).size, studioMaxDocumentAssets);
+      assert.strictEqual(after.notice?.message, studioSlideImageRefusals.tooMany);
+      assert.isNull(session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]));
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+    }),
+  );
+
   it.effect("counts the pictures taken for one edit against the limit", () =>
     Effect.gen(function* () {
       const { deck, assets } = deckShowing(studioMaxDocumentAssets - 2);

@@ -40,6 +40,11 @@ export interface SlidesSessionSnapshot {
   readonly canRedo: boolean;
   readonly saving: boolean;
   readonly problem: SlidesSessionProblem | null;
+  /**
+   * What the person should know about a change the session made itself, such
+   * as reapplied edits it left out; a new object each time.
+   */
+  readonly notice: { readonly message: string } | null;
 }
 
 export interface SlidesApplyOptions {
