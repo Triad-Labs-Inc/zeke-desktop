@@ -42,15 +42,15 @@ export function SlidePickerHeading({ children }: { readonly children: ReactNode 
 export function SlidePickerTile({
   name,
   current,
-  className,
+  width,
   onChoose,
   children,
 }: {
   readonly name: string;
   /** Whether it is the one in use, outlined and marked current. */
   readonly current: boolean;
-  /** The tile's width. */
-  readonly className: string;
+  /** The tile's width in pixels, as the design gives it. */
+  readonly width: number;
   readonly onChoose: () => void;
   /** The preview. */
   readonly children: ReactNode;
@@ -66,8 +66,8 @@ export function SlidePickerTile({
         current
           ? "font-semibold [&>span:first-child]:outline-2 [&>span:first-child]:outline-offset-1 [&>span:first-child]:outline-foreground"
           : "",
-        className,
       )}
+      style={{ width }}
     >
       <span aria-hidden="true" className="flex flex-col rounded-[4px]">
         {children}

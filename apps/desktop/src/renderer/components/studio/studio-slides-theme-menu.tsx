@@ -35,7 +35,7 @@ export function SlideThemeMenu({
                 key={id}
                 name={name}
                 current={id === current}
-                className="w-[122px]"
+                width={122}
                 onChoose={() => onChoose(t)}
               >
                 <span

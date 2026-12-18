@@ -105,7 +105,7 @@ export function SlideLayoutItems({
             key={layout}
             name={studioSlideLayoutNames[layout]}
             current={layout === current}
-            className="w-[98px]"
+            width={98}
             onChoose={() => onChoose(layout)}
           >
             <LayoutSketch layout={layout} />
