@@ -171,16 +171,23 @@ const deckShowing = (count: number) => {
 
 /**
  * Saves as main applies a patch: a document holds at most
- * `studioMaxDocumentAssets`, and its deck shows only pictures it declares.
+ * `studioMaxDocumentAssets`, its deck shows only pictures it declares, each
+ * id is removed at most once, and a picture whose library file was deleted
+ * cannot be declared.
  */
-const mainLikeSave = (declaredAtOpen: ReadonlyArray<string>) => {
+const mainLikeSave = (
+  declaredAtOpen: ReadonlyArray<string>,
+  deletedFiles: ReadonlySet<string> = new Set(),
+) => {
   const state = { declared: new Set(declaredAtOpen), version: 1, refused: 0 };
   const save: StudioSlidesSave = async (deck, _base, assets) => {
     const next = new Set(state.declared);
     for (const id of assets.remove) next.delete(id);
     for (const asset of assets.declare) next.add(asset.assetId);
     const undeclared = [...collectReferencedSlideAssetIds(deck)].some((id) => !next.has(id));
-    if (next.size > studioMaxDocumentAssets || undeclared) {
+    const removedTwice = new Set(assets.remove).size < assets.remove.length;
+    const deleted = assets.declare.some((asset) => deletedFiles.has(asset.assetId));
+    if (next.size > studioMaxDocumentAssets || undeclared || removedTwice || deleted) {
       state.refused += 1;
       return { ok: false, conflict: false, message: "Refused." };
     }
@@ -753,6 +760,123 @@ describe("Studio slides session", () => {
       session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]);
       assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
       assert.deepStrictEqual(sent, [{ declare: [], remove: [] }]);
+    }),
+  );
+
+  it.effect("never declares again a picture another writer removed, unless the deck shows it", () =>
+    Effect.gen(function* () {
+      const main = mainLikeSave(["old-1", "old-2"], new Set(["old-1", "old-2"]));
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: [
+          { assetId: "old-1", libraryFileId: "lib-old-1" },
+          { assetId: "old-2", libraryFileId: "lib-old-2" },
+        ],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
+      });
+      // An agent removed both pictures and deleted their library files.
+      main.state.declared = new Set();
+      session.receiveVersion({
+        deck: makeRichDeck(),
+        assets: [],
+        versionId: "a2",
+        versionNumber: 2,
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+      assert.deepStrictEqual([...main.state.declared], []);
+    }),
+  );
+
+  it.effect("lets the person undo or delete a shown picture whose library file was deleted", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(studioMaxDocumentAssets);
+      const main = mainLikeSave(
+        assets.map((asset) => asset.assetId),
+        new Set(["asset-0"]),
+      );
+      const session = createStudioSlidesSession({
+        deck,
+        assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      session.apply([
+        { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-0"] },
+      ]);
+      const taken = yield* Effect.promise(() => session.addImage(pngFile()));
+      if (!taken.ok) throw new Error(taken.message);
+      const photo = { kind: "image" as const, x: 0, y: 0, width: 9, height: 9 };
+      session.apply([
+        {
+          type: "add_element",
+          slideId: "pictures-0",
+          element: { ...photo, id: "new", assetId: taken.assetId },
+        },
+      ]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.isFalse(main.state.declared.has("asset-0"));
+
+      // Room again: the picture only undo may bring back is not declared again before it shows.
+      session.apply([
+        { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-1"] },
+      ]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+
+      // Undo shows it; that save fails, and deleting it saves again.
+      session.undo();
+      session.undo();
+      session.undo();
+      assert.isFalse(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(session.getSnapshot().problem?.kind, "error");
+      assert.isNull(
+        session.apply([
+          { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-0"] },
+        ]),
+      );
+      // The edit's own save retries; whenSaved answers at once while the error shows.
+      yield* Effect.promise(settle);
+      assert.isNull(session.getSnapshot().problem);
+      assert.isFalse(main.state.declared.has("asset-0"));
+    }),
+  );
+
+  it.effect("removes a picture a version declares twice only once", () =>
+    Effect.gen(function* () {
+      const oldest = { assetId: "old-0", libraryFileId: "lib-old-0" };
+      const newer = Array.from({ length: keptUnusedAssets }, (_, i) => ({
+        assetId: `old-${i + 1}`,
+        libraryFileId: `lib-old-${i + 1}`,
+      }));
+      const main = mainLikeSave(["old-0", ...newer.map((asset) => asset.assetId)]);
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: [oldest, oldest, ...newer],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Tidy" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+      assert.isFalse(main.state.declared.has("old-0"));
     }),
   );
 

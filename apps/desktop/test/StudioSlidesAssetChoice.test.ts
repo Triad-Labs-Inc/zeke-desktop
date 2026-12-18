@@ -12,6 +12,7 @@ describe("the pictures a save declares", () => {
       chooseDeclaredAssets({
         known,
         shown: new Set(["p-1"]),
+        keepable: new Set(known),
         wanted: new Set(["p-2", "p-3"]),
         spare: 2,
       }),
@@ -21,7 +22,13 @@ describe("the pictures a save declares", () => {
   it("keeps a wanted picture however many newer spare ones there are", () => {
     const known = ["wanted", ...ids("spare", 40)];
     expect(
-      chooseDeclaredAssets({ known, shown: new Set(), wanted: new Set(["wanted"]), spare: 16 }),
+      chooseDeclaredAssets({
+        known,
+        shown: new Set(),
+        keepable: new Set(known),
+        wanted: new Set(["wanted"]),
+        spare: 16,
+      }),
     ).toEqual(["wanted", ...ids("spare", 40).slice(-16)]);
   });
 
@@ -32,9 +39,36 @@ describe("the pictures a save declares", () => {
       chooseDeclaredAssets({
         known: [...wanted, ...shown],
         shown: new Set(shown),
+        keepable: new Set([...wanted, ...shown]),
         wanted: new Set(wanted),
         spare: 16,
       }),
     ).toEqual(["wanted-5", ...shown]);
+  });
+
+  it("fills the last room with wanted pictures before newer spare ones", () => {
+    const shown = ids("shown", studioMaxDocumentAssets - 2);
+    const known = [...shown, "wanted", "spare-1", "spare-2"];
+    expect(
+      chooseDeclaredAssets({
+        known,
+        shown: new Set(shown),
+        keepable: new Set(known),
+        wanted: new Set(["wanted"]),
+        spare: 16,
+      }),
+    ).toEqual([...shown, "wanted", "spare-2"]);
+  });
+
+  it("declares a picture it may not keep only when the deck shows it", () => {
+    expect(
+      chooseDeclaredAssets({
+        known: ["gone-shown", "gone-wanted", "gone-spare", "declared"],
+        shown: new Set(["gone-shown"]),
+        keepable: new Set(["declared"]),
+        wanted: new Set(["gone-wanted"]),
+        spare: 16,
+      }),
+    ).toEqual(["gone-shown", "declared"]);
   });
 });

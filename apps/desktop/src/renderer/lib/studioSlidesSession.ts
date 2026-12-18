@@ -42,20 +42,26 @@ import { chooseDeclaredAssets } from "./studioSlidesAssetChoice.ts";
  * changes the deck, so undo never removes an agent's edit. A picture taken for
  * the deck is copied into the library at once and declared by the next save.
  *
- * Which pictures a save declares: every one the saved deck shows, then while
- * there is room the ones the undo history may bring back and the ones another
- * writer's latest version declared, then up to
- * `keptUnusedAssets` more, the most recently taken or declared, so a picture
- * cut and pasted back after a reopen still shows; the rest are removed. A deck
- * so never fills its asset limit with pictures nothing uses, and no save is
- * refused for holding too many. The session keeps every picture it has seen
- * declared or taken, so one a save removed is declared again when an undo or
- * a paste shows it.
+ * Which pictures a save declares: every one the saved deck shows; then, of
+ * the ones the document declares or this session has just taken, while there
+ * is room, first the ones the undo history may bring back or another writer's
+ * latest version declared, then up to `keptUnusedAssets` more, the newest, so
+ * a picture cut and pasted back after a reopen still shows; the rest are
+ * removed. A deck so never fills its asset limit with pictures nothing uses,
+ * and no save is refused for holding too many. The session keeps every picture
+ * it has seen declared or taken, so one a save removed is declared again when
+ * an undo or a paste shows it, and only then: one whose library file was
+ * deleted fails only the saves that show it, which the person can undo or
+ * delete.
  */
 
 export const studioSlidesUndoLimit = 100;
 /** How many pictures nothing shows or may bring back a save still declares, the newest. */
 export const keptUnusedAssets = 16;
+/** A version's asset ids once each; a repeated id would be removed twice and fail every save. */
+const uniqueIds = (assets: ReadonlyArray<StudioDocumentAssetRef>): ReadonlyArray<string> => [
+  ...new Set(assets.map((asset) => asset.assetId)),
+];
 const slideImageTypes: ReadonlySet<string> = new Set(studioSlideImageMimeTypes);
 const mergeWindowMs = 1_500;
 
@@ -200,18 +206,24 @@ export const createStudioSlidesSession = (
   // seen here declared or this session took, oldest first. Known ones are kept
   // for good, so one a save removed can be declared again when undo or a
   // paste brings it back.
-  let declaredIds: ReadonlyArray<string> = options.assets.map((asset) => asset.assetId);
+  let declaredIds: ReadonlyArray<string> = uniqueIds(options.assets);
   const knownAssets = new Map<string, StudioDocumentAssetRef>();
   let pictureIds: ReadonlySet<string> = new Set();
   const remember = (assets: ReadonlyArray<StudioDocumentAssetRef>) => {
-    if (assets.some((asset) => !knownAssets.has(asset.assetId))) {
-      for (const asset of assets) {
-        if (!knownAssets.has(asset.assetId)) knownAssets.set(asset.assetId, asset);
+    let added = false;
+    for (const asset of assets) {
+      if (!knownAssets.has(asset.assetId)) {
+        knownAssets.set(asset.assetId, asset);
+        added = true;
       }
-      pictureIds = new Set(knownAssets.keys());
     }
+    if (added) pictureIds = new Set(knownAssets.keys());
   };
   remember(options.assets);
+  // Pictures taken since the last save that considered them; that save
+  // declares them or drops them for good.
+  const takenUnsaved = new Set<string>();
+  let sentTaken: ReadonlySet<string> = new Set();
   // The pictures another writer's version declared that ours did not; kept
   // while there is room until the next such version, as an agent may declare
   // a picture in one patch and show it in a later one.
@@ -241,6 +253,7 @@ export const createStudioSlidesSession = (
     return chooseDeclaredAssets({
       known: [...knownAssets.keys()],
       shown: usedIds(saved),
+      keepable: new Set([...declaredIds, ...takenUnsaved]),
       wanted,
       spare: keptUnusedAssets,
     });
@@ -322,6 +335,7 @@ export const createStudioSlidesSession = (
     sentCount = pending.length;
     sentDeck = deck;
     sentAssetIds = assetsToDeclare(sentDeck);
+    sentTaken = new Set(takenUnsaved);
     const wasDeclared = new Set(declaredIds);
     const toKeep = new Set(sentAssetIds);
     const assets: StudioSlidesAssetChanges = {
@@ -357,6 +371,7 @@ export const createStudioSlidesSession = (
       base = { deck: sentDeck, versionId: answer.versionId, versionNumber: answer.versionNumber };
       pending = pending.slice(sentCount);
       declaredIds = sentAssetIds;
+      for (const id of sentTaken) takenUnsaved.delete(id);
       if (problem?.kind === "error") {
         problem = null;
       }
@@ -381,7 +396,7 @@ export const createStudioSlidesSession = (
     };
     deck = version.deck;
     const ours = new Set(declaredIds);
-    declaredIds = version.assets.map((asset) => asset.assetId);
+    declaredIds = uniqueIds(version.assets);
     declaredByOthers = new Set(declaredIds.filter((id) => !ours.has(id)));
     remember(version.assets);
     pending = [];
@@ -509,6 +524,7 @@ export const createStudioSlidesSession = (
       const assetId = `image-${crypto.randomUUID()}`;
       const { libraryFileId, mimeType, size } = answer.data;
       remember([{ assetId, libraryFileId, mimeType }]);
+      takenUnsaved.add(assetId);
       addedImages = {
         ...addedImages,
         [assetId]: { dataUrl: dataUrlOf(mimeType, bytes), mimeType },
