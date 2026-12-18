@@ -100,15 +100,17 @@ export const fitAssetChangesToPatch = ({
   shown,
 }: StudioSlidesAssetPatch): { declare: ReadonlyArray<string>; remove: ReadonlyArray<string> } => {
   const opsLeft = studioMaxAssetOpsPerSave;
-  const removalsRequired = (declaring: number) => removalsToDeclare(declaredCount, declaring);
   const sent = new Set(declare.filter((id) => shown.has(id)));
   for (const id of declare.toReversed()) {
     if (sent.has(id)) continue;
     const declaring = sent.size + 1;
-    if (declaring + removalsRequired(declaring) > opsLeft) break;
+    if (declaring + removalsToDeclare(declaredCount, declaring) > opsLeft) break;
     sent.add(id);
   }
   const spareOps = opsLeft - sent.size;
-  const removeCount = Math.min(remove.length, Math.max(removalsRequired(sent.size), spareOps));
+  const removeCount = Math.min(
+    remove.length,
+    Math.max(removalsToDeclare(declaredCount, sent.size), spareOps),
+  );
   return { declare: declare.filter((id) => sent.has(id)), remove: remove.slice(0, removeCount) };
 };

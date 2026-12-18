@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { studioMaxAssetOpsPerSave } from "../src/renderer/lib/studioSlidesAssetChoice.ts";
 import {
   createStudioSlidesSessionAssets,
   keptUnusedAssets,
@@ -20,15 +21,17 @@ describe("the slides session's pictures", () => {
   });
 
   it("counts a failed save's removals as still declared", () => {
-    const old = Array.from({ length: keptUnusedAssets + 4 }, (_, i) => `old-${i}`);
+    const old = Array.from(
+      { length: keptUnusedAssets + studioMaxAssetOpsPerSave },
+      (_, i) => `old-${i}`,
+    );
     const pictures = createStudioSlidesSessionAssets(old.map(ref));
     pictures.adopt(old.map(ref));
-    expect(pictures.planSave({ shown: new Set(), history: new Set() }).remove).toEqual(
-      old.slice(0, 4),
-    );
-    // While that save is out, a picture it removes would need declaring again.
-    expect(pictures.requiredOps(new Set(["old-0"]))).toBe(1);
+    const removed = old.slice(0, studioMaxAssetOpsPerSave);
+    expect(pictures.planSave({ shown: new Set(), history: new Set() }).remove).toEqual(removed);
+    // While that save is out, showing what it removes needs declaring each again.
+    expect(pictures.fitsOneSave(new Set(removed), new Set())).toBe(false);
     pictures.cancelSave();
-    expect(pictures.requiredOps(new Set(["old-0"]))).toBe(0);
+    expect(pictures.fitsOneSave(new Set(removed), new Set())).toBe(true);
   });
 });

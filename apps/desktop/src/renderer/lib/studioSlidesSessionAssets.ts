@@ -39,11 +39,6 @@ export interface StudioSlidesSessionAssets {
   /** The picture changes a save of a deck sends; `commitSave` once that save succeeds. */
   readonly planSave: (pictures: StudioSlidesSavePictures) => StudioSlidesAssetChanges;
   /**
-   * The fewest picture operations the next save of a deck showing these
-   * pictures needs, counting as undeclared any a save in flight may remove.
-   */
-  readonly requiredOps: (shown: ReadonlySet<string>) => number;
-  /**
    * Whether an edit from a deck showing `before` to one showing `after` keeps
    * the next save within one patch: its picture operations fit, or it needs
    * no more of them than before.
@@ -70,7 +65,6 @@ export const createStudioSlidesSessionAssets = (
     if (Object.keys(previews).every(keep)) return;
     previews = Object.fromEntries(Object.entries(previews).filter(([id]) => keep(id)));
   };
-  const keepPreviewsOf = (ids: ReadonlySet<string>) => keepPreviewsWhere((id) => ids.has(id));
   // The pictures the base version declares, and every picture any version
   // seen here declared or this session took, in the order first seen, each with the
   // file the latest version gave it. Known ones are kept for good, so one a
@@ -109,6 +103,12 @@ export const createStudioSlidesSessionAssets = (
   // a picture in one patch and show it in a later one.
   let declaredByOthers: ReadonlySet<string> = new Set();
   let sentAssetIds: ReadonlyArray<string> = declaredIds;
+  const keepPreviewsOfDeclaredOrTaken = () => {
+    const ids = new Set([...declaredIds, ...takenUnsaved]);
+    keepPreviewsWhere((id) => ids.has(id));
+  };
+  // The fewest picture operations the next save of a deck showing these
+  // pictures needs, counting as undeclared any a save in flight may remove.
   const requiredOps = (shown: ReadonlySet<string>): number => {
     const sent = new Set(sentAssetIds);
     return requiredAssetOps({
@@ -163,8 +163,6 @@ export const createStudioSlidesSessionAssets = (
       };
     },
 
-    requiredOps,
-
     fitsOneSave: (after, before) => {
       const needed = requiredOps(after);
       return needed <= studioMaxAssetOpsPerSave || needed <= requiredOps(before);
@@ -177,7 +175,7 @@ export const createStudioSlidesSessionAssets = (
     commitSave: () => {
       declaredIds = sentAssetIds;
       for (const id of sentTaken) takenUnsaved.delete(id);
-      keepPreviewsOf(new Set([...declaredIds, ...takenUnsaved]));
+      keepPreviewsOfDeclaredOrTaken();
     },
 
     adopt: (assets) => {
@@ -186,7 +184,7 @@ export const createStudioSlidesSessionAssets = (
       declaredByOthers = new Set(declaredIds.filter((id) => !ours.has(id)));
       sentAssetIds = declaredIds;
       remember(assets);
-      keepPreviewsOf(new Set([...declaredIds, ...takenUnsaved]));
+      keepPreviewsOfDeclaredOrTaken();
     },
   };
 };
