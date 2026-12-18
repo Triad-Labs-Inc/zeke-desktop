@@ -15,16 +15,8 @@ import {
  * chart, the deck holds as many charts or as much chart data as it can, or
  * the deck can show no more pictures.
  */
-export type ChartLeftOut = "changed" | "limit" | "pictures";
-
-const chartLeftOutReasons: ReadonlySet<string> = new Set<ChartLeftOut>([
-  "changed",
-  "limit",
-  "pictures",
-]);
-
-/** Whether a reason reapply left an edit out is one the chart tracker keeps. */
-export const isChartLeftOut = (why: string): why is ChartLeftOut => chartLeftOutReasons.has(why);
+const chartLeftOutReasons = ["changed", "limit", "pictures"] as const;
+export type ChartLeftOut = (typeof chartLeftOutReasons)[number];
 
 interface ChartTarget {
   readonly slideId: string;
@@ -80,7 +72,8 @@ export interface ChartReapplyTracker {
     command: StudioSlidesCommand,
     mineBefore: StudioSlidesDeck,
     mineAfter: StudioSlidesDeck,
-    why: ChartLeftOut,
+    /** Why reapply left it out; a reason that is not a chart's is ignored. */
+    why: string,
   ) => void;
 }
 
@@ -120,8 +113,12 @@ export const chartReapplyTracker = (): ChartReapplyTracker => {
     command: StudioSlidesCommand,
     mineBefore: StudioSlidesDeck,
     mineAfter: StudioSlidesDeck,
-    why: ChartLeftOut,
+    reason: string,
   ): void => {
+    const why = chartLeftOutReasons.find((known) => known === reason);
+    if (why === undefined) {
+      return;
+    }
     if (
       isStudioSlidesChartCommand(command) &&
       !dataChanged.has(chartKey(command)) &&

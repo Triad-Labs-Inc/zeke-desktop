@@ -38,7 +38,6 @@ import {
   chartReapplyTracker,
   chartReasonForRefusal,
   type ChartLeftOut,
-  isChartLeftOut,
 } from "./studioSlidesReapplyCharts.ts";
 import {
   type SlideLeftOut,
@@ -517,15 +516,10 @@ export const createStudioSlidesSession = (
         // Every left-out command goes through here, so each tracker learns
         // of it; `reason` is null when nothing says why beyond the command.
         const leaveOut = (reason: ReapplyLeftOut | null) => {
-          const why = reason ?? slides.leftOut(command);
-          if (reason !== null) {
-            slides.leftOut(command);
-          }
-          if (why === null) {
-            return;
-          }
-          reasonsLeftOut.add(why);
-          if (isChartLeftOut(why)) {
+          const slideWhy = slides.leftOut(command);
+          const why = reason ?? slideWhy;
+          if (why !== null) {
+            reasonsLeftOut.add(why);
             charts.leftOut(command, madeBefore, made, why);
           }
         };
