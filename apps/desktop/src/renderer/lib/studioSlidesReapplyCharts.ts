@@ -5,15 +5,17 @@ import {
   sameStudioSlideChartData,
 } from "@zeke/shared/studioSlidesCharts";
 import {
-  applyStudioSlidesCommand,
   findStudioSlideElement,
   type StudioSlidesCommand,
-  type StudioSlidesCommandContext,
   type StudioSlidesCommandResult,
 } from "@zeke/shared/studioSlidesCommands";
 
-/** Why a chart edit was left out of a reapply. */
-export type ChartLeftOut = "changed" | "limit";
+/**
+ * Why a chart edit was left out of a reapply: another writer changed or
+ * removed its chart, the deck holds as many charts or as much chart data as
+ * it can, or the deck can show no more pictures.
+ */
+export type ChartLeftOut = "changed" | "limit" | "pictures";
 
 interface ChartTarget {
   readonly slideId: string;
@@ -44,103 +46,111 @@ const inlineChart = (deck: StudioSlidesDeck, chart: ChartTarget): StudioChartSpe
 };
 
 /**
- * What earlier left-out commands did to the charts of the person's own deck,
- * so that later edits to those charts are left out for the same reason
- * instead of being taken for another writer's change.
+ * Remembers what left-out commands did to the charts of the person's own
+ * deck during one reapply, so that later edits to those charts are left out
+ * for the same reason instead of being taken for another writer's change.
  */
-export interface ChartsLeftOutSoFar {
-  /** Charts whose data a left-out chart edit changed, and why that edit was left out. */
-  readonly dataChanged: Map<string, ChartLeftOut>;
-  /** Charts a left-out command added, which the replayed deck never got, and why. */
-  readonly neverAdded: Map<string, ChartLeftOut>;
+export interface ChartReapplyTracker {
+  /**
+   * Why reapply leaves out `command` before applying it onto `onto`, the
+   * deck replayed so far, or null. `mine` is the person's deck as their
+   * earlier commands made it. Rows, series and slices have no lasting id, so
+   * a command that reaches one by position is left out when another writer
+   * changed or removed that chart's data.
+   */
+  readonly judge: (
+    command: StudioSlidesCommand,
+    mine: StudioSlidesDeck,
+    onto: StudioSlidesDeck,
+  ) => ChartLeftOut | null;
+  /**
+   * Notes the charts a left-out command changed or added in the person's
+   * deck, from `mineBefore` to `mineAfter`, keeping the first reason for each.
+   */
+  readonly leftOut: (
+    command: StudioSlidesCommand,
+    mineBefore: StudioSlidesDeck,
+    mineAfter: StudioSlidesDeck,
+    why: ChartLeftOut,
+  ) => void;
 }
 
-export const noChartsLeftOut = (): ChartsLeftOutSoFar => ({
-  dataChanged: new Map(),
-  neverAdded: new Map(),
-});
+export const chartReapplyTracker = (): ChartReapplyTracker => {
+  // Charts whose data a left-out chart edit changed, and why that edit was left out.
+  const dataChanged = new Map<string, ChartLeftOut>();
+  // Charts a left-out command added, which the replayed deck never got, and why.
+  const neverAdded = new Map<string, ChartLeftOut>();
 
-/** What reapply does with one command, as far as charts decide it. */
-export type ChartReplay =
-  | { readonly kind: "left_out"; readonly why: ChartLeftOut }
-  | { readonly kind: "replay"; readonly result: StudioSlidesCommandResult };
-
-/**
- * Whether reapply leaves out `command` for a chart reason, or else the
- * command applied onto `onto`, the deck replayed so far. `mine` is the
- * person's deck as their earlier commands made it. Rows, series and slices
- * have no lasting id, so a command that reaches one by position is left out
- * when another writer changed or removed that chart's data.
- */
-export const judgeChartCommand = ({
-  command,
-  mine,
-  onto,
-  context,
-  soFar,
-}: {
-  readonly command: StudioSlidesCommand;
-  readonly mine: StudioSlidesDeck;
-  readonly onto: StudioSlidesDeck;
-  readonly context: StudioSlidesCommandContext;
-  readonly soFar: ChartsLeftOutSoFar;
-}): ChartReplay => {
-  if (isStudioSlidesChartCommand(command)) {
-    const notAdded = soFar.neverAdded.get(chartKey(command));
-    if (notAdded !== undefined) {
-      return { kind: "left_out", why: notAdded };
+  const judge = (
+    command: StudioSlidesCommand,
+    mine: StudioSlidesDeck,
+    onto: StudioSlidesDeck,
+  ): ChartLeftOut | null => {
+    if (isStudioSlidesChartCommand(command)) {
+      const notAdded = neverAdded.get(chartKey(command));
+      if (notAdded !== undefined) {
+        return notAdded;
+      }
     }
-  }
-  const byIndex = chartAddressedByIndex(command);
-  if (byIndex !== null) {
-    const earlier = soFar.dataChanged.get(chartKey(byIndex));
+    const byIndex = chartAddressedByIndex(command);
+    if (byIndex === null) {
+      return null;
+    }
+    const earlier = dataChanged.get(chartKey(byIndex));
     if (earlier !== undefined) {
-      return { kind: "left_out", why: earlier };
+      return earlier;
     }
     const own = inlineChart(mine, byIndex);
     if (own !== undefined && !sameStudioSlideChartData(own, inlineChart(onto, byIndex))) {
-      return { kind: "left_out", why: "changed" };
+      return "changed";
     }
-  }
-  const result = applyStudioSlidesCommand(onto, command, context);
-  if (!result.ok && result.chartLimit === true) {
-    return { kind: "left_out", why: "limit" };
-  }
-  if (!result.ok && isStudioSlidesChartCommand(command)) {
-    // Such as a colour for a series another writer removed.
-    return { kind: "left_out", why: "changed" };
-  }
-  return { kind: "replay", result };
+    return null;
+  };
+
+  const leftOut = (
+    command: StudioSlidesCommand,
+    mineBefore: StudioSlidesDeck,
+    mineAfter: StudioSlidesDeck,
+    why: ChartLeftOut,
+  ): void => {
+    if (
+      isStudioSlidesChartCommand(command) &&
+      !dataChanged.has(chartKey(command)) &&
+      !sameStudioSlideChartData(inlineChart(mineBefore, command), inlineChart(mineAfter, command))
+    ) {
+      dataChanged.set(chartKey(command), why);
+    }
+    for (const slide of mineAfter.slides) {
+      for (const element of slide.elements) {
+        const chart = { slideId: slide.id, elementId: element.id };
+        if (
+          element.kind === "chart" &&
+          !neverAdded.has(chartKey(chart)) &&
+          findStudioSlideElement(mineBefore, slide.id, element.id) === undefined
+        ) {
+          neverAdded.set(chartKey(chart), why);
+        }
+      }
+    }
+  };
+
+  return { judge, leftOut };
 };
 
 /**
- * Notes the charts a left-out command changed or added in the person's deck,
- * from `mineBefore` to `mineAfter`, keeping the first reason for each.
+ * The chart reason reapply gives for a command the replayed deck refused, or
+ * null when the refusal is not about a chart.
  */
-export const recordChartsLeftOut = (
-  soFar: ChartsLeftOutSoFar,
+export const chartReasonForRefusal = (
   command: StudioSlidesCommand,
-  mineBefore: StudioSlidesDeck,
-  mineAfter: StudioSlidesDeck,
-  why: ChartLeftOut,
-): void => {
-  if (
-    isStudioSlidesChartCommand(command) &&
-    !soFar.dataChanged.has(chartKey(command)) &&
-    !sameStudioSlideChartData(inlineChart(mineBefore, command), inlineChart(mineAfter, command))
-  ) {
-    soFar.dataChanged.set(chartKey(command), why);
+  result: Extract<StudioSlidesCommandResult, { ok: false }>,
+): ChartLeftOut | null => {
+  if (result.chartLimit === true) {
+    return "limit";
   }
-  for (const slide of mineAfter.slides) {
-    for (const element of slide.elements) {
-      const chart = { slideId: slide.id, elementId: element.id };
-      if (
-        element.kind === "chart" &&
-        !soFar.neverAdded.has(chartKey(chart)) &&
-        findStudioSlideElement(mineBefore, slide.id, element.id) === undefined
-      ) {
-        soFar.neverAdded.set(chartKey(chart), why);
-      }
-    }
+  if (isStudioSlidesChartCommand(command)) {
+    // Such as a colour for a series another writer removed.
+    return "changed";
   }
+  return null;
 };

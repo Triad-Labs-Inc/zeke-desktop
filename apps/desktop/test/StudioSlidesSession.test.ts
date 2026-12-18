@@ -11,6 +11,7 @@ import {
   type StudioSlidesDeck,
   type StudioSlideTableElement,
 } from "@zeke/shared";
+import { newStudioSlideChart } from "@zeke/shared/studioSlidesCharts";
 import { Effect } from "effect";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -1642,6 +1643,59 @@ describe("Studio slides session", () => {
       assert.isNull(session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]));
       assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
       assert.strictEqual(main.state.refused, 0);
+    }),
+  );
+
+  it.effect("leaves out edits to a chart the picture limit kept from being added, for that limit alone", () =>
+    Effect.gen(function* () {
+      const ours = deckShowing(studioMaxDocumentAssets - keptUnusedAssets);
+      const theirs = deckShowing(studioMaxDocumentAssets);
+      const main = mainLikeSave(theirs.assets.map((asset) => asset.assetId));
+      const session = createStudioSlidesSession({
+        deck: ours.deck,
+        assets: theirs.assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 60_000,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+      if (!taken.ok) throw new Error(taken.message);
+      // As pasting a slide that holds a new picture and a chart would.
+      const photo = { kind: "image" as const, x: 0, y: 0, width: 9, height: 9 };
+      const slide = {
+        id: "pasted",
+        elements: [
+          { ...photo, id: "pasted-photo", assetId: taken.assetId },
+          newStudioSlideChart("pasted-chart", "pie"),
+        ],
+      };
+      assert.isNull(session.apply([{ type: "add_slide", index: 0, slide }]));
+      assert.isNull(
+        session.apply([
+          {
+            type: "edit_chart_cells",
+            slideId: "pasted",
+            elementId: "pasted-chart",
+            row: 1,
+            column: 1,
+            cells: [["9"]],
+          },
+        ]),
+      );
+      session.receiveVersion({
+        deck: theirs.deck,
+        assets: theirs.assets,
+        versionId: "a2",
+        versionNumber: 2,
+      });
+      expectConflict(session.getSnapshot().problem).reapply?.();
+      const after = session.getSnapshot();
+      assert.deepStrictEqual(after.deck, theirs.deck);
+      assert.strictEqual(after.notice?.message, studioSlideImageRefusals.notReapplied);
     }),
   );
 

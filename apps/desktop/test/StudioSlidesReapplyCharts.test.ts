@@ -15,10 +15,10 @@ import {
 } from "@zeke/shared/studioSlidesCommands";
 import { describe, expect, it } from "vitest";
 import {
-  type ChartReplay,
-  judgeChartCommand,
-  noChartsLeftOut,
-  recordChartsLeftOut,
+  type ChartLeftOut,
+  type ChartReapplyTracker,
+  chartReapplyTracker,
+  chartReasonForRefusal,
 } from "../src/renderer/lib/studioSlidesReapplyCharts.ts";
 
 const deckOf = (...elements: ReadonlyArray<StudioSlideChartElement>): StudioSlidesDeck => ({
@@ -38,52 +38,69 @@ const typeValue = (elementId: string, text: string): StudioSlidesCommand => ({
   cells: [[text]],
 });
 
+const legendOff = (elementId: string): StudioSlidesCommand => ({
+  type: "format_chart",
+  slideId: "s1",
+  elementId,
+  changes: { legend: false },
+});
+
 const withValues = (element: StudioSlideChartElement, values: ReadonlyArray<number>) => {
   const chart: StudioChartSpec = element.chart!;
   return { ...element, chart: { ...chart, series: [{ ...chart.series[0]!, values }] } };
 };
 
-const outcome = (replay: ChartReplay) =>
-  replay.kind === "left_out" ? replay.why : replay.result.ok ? "applied" : "refused";
+const applied = (deck: StudioSlidesDeck, command: StudioSlidesCommand): StudioSlidesDeck => {
+  const result = applyStudioSlidesCommand(deck, command, studioSlidesDeckOnly);
+  if (!result.ok) throw new Error(result.message);
+  return result.deck;
+};
+
+/**
+ * What reapply does with `command` made on `mine` and replayed onto `onto`:
+ * left out before applying for a chart reason, left out for one after the
+ * replayed deck refused it, applied, or refused for another reason.
+ */
+const judge = (
+  command: StudioSlidesCommand,
+  mine: StudioSlidesDeck,
+  onto: StudioSlidesDeck,
+  tracker: ChartReapplyTracker = chartReapplyTracker(),
+): ChartLeftOut | "applied" | "refused" => {
+  const before = tracker.judge(command, mine, onto);
+  if (before !== null) {
+    return before;
+  }
+  const result = applyStudioSlidesCommand(onto, command, studioSlidesDeckOnly);
+  if (result.ok) {
+    return "applied";
+  }
+  return chartReasonForRefusal(command, result) ?? "refused";
+};
 
 describe("judging a chart command on reapply", () => {
   const chart = newStudioSlideChart("c1", "column");
 
   it("replays an edit to a chart no one else changed", () => {
     const deck = deckOf(chart);
-    const replay = judgeChartCommand({
-      command: typeValue("c1", "9"),
-      mine: deck,
-      onto: deck,
-      context: studioSlidesDeckOnly,
-      soFar: noChartsLeftOut(),
-    });
-    expect(outcome(replay)).toBe("applied");
+    expect(judge(typeValue("c1", "9"), deck, deck)).toBe("applied");
   });
 
   it("leaves out an edit by position to a chart whose data another writer changed or removed", () => {
     const mine = deckOf(chart);
     for (const onto of [deckOf(withValues(chart, [1, 1, 1, 1])), deckOf()]) {
-      const replay = judgeChartCommand({
-        command: typeValue("c1", "9"),
-        mine,
-        onto,
-        context: studioSlidesDeckOnly,
-        soFar: noChartsLeftOut(),
-      });
-      expect(outcome(replay)).toBe("changed");
+      expect(judge(typeValue("c1", "9"), mine, onto)).toBe("changed");
     }
   });
 
   it("still replays a format change to a chart whose data another writer changed", () => {
-    const replay = judgeChartCommand({
-      command: { type: "format_chart", slideId: "s1", elementId: "c1", changes: { legend: false } },
-      mine: deckOf(chart),
-      onto: deckOf(withValues(chart, [1, 1, 1, 1])),
-      context: studioSlidesDeckOnly,
-      soFar: noChartsLeftOut(),
-    });
-    expect(outcome(replay)).toBe("applied");
+    expect(judge(legendOff("c1"), deckOf(chart), deckOf(withValues(chart, [1, 1, 1, 1])))).toBe(
+      "applied",
+    );
+  });
+
+  it("leaves out a format change to a chart another writer removed", () => {
+    expect(judge(legendOff("c1"), deckOf(chart), deckOf())).toBe("changed");
   });
 
   it("leaves out edits to a chart a left-out command added, for that command's reason", () => {
@@ -93,51 +110,27 @@ describe("judging a chart command on reapply", () => {
       slideId: "s1",
       element: newStudioSlideChart("new", "pie"),
     };
-    const added = applyStudioSlidesCommand(before, add, studioSlidesDeckOnly);
-    if (!added.ok) throw new Error(added.message);
-    const soFar = noChartsLeftOut();
-    recordChartsLeftOut(soFar, add, before, added.deck, "limit");
-    for (const command of [
-      typeValue("new", "9"),
-      { type: "format_chart", slideId: "s1", elementId: "new", changes: { legend: false } },
-    ] satisfies ReadonlyArray<StudioSlidesCommand>) {
-      const replay = judgeChartCommand({
-        command,
-        mine: added.deck,
-        onto: before,
-        context: studioSlidesDeckOnly,
-        soFar,
-      });
-      expect({ type: command.type, why: outcome(replay) }).toEqual({
-        type: command.type,
-        why: "limit",
-      });
+    const added = applied(before, add);
+    for (const why of ["limit", "pictures"] as const) {
+      const tracker = chartReapplyTracker();
+      tracker.leftOut(add, before, added, why);
+      for (const command of [typeValue("new", "9"), legendOff("new")]) {
+        expect({ type: command.type, why: judge(command, added, before, tracker) }).toEqual({
+          type: command.type,
+          why,
+        });
+      }
+      // The chart that was already there still takes its edits.
+      expect(judge(typeValue("c1", "9"), added, before, tracker)).toBe("applied");
     }
-    // The chart that was already there still takes its edits.
-    const own = judgeChartCommand({
-      command: typeValue("c1", "9"),
-      mine: added.deck,
-      onto: before,
-      context: studioSlidesDeckOnly,
-      soFar,
-    });
-    expect(outcome(own)).toBe("applied");
   });
 
   it("leaves out later edits by position to a chart a left-out edit changed, for that reason", () => {
     const before = deckOf(chart);
     const first = typeValue("c1", "9");
-    const made = applyStudioSlidesCommand(before, first, studioSlidesDeckOnly);
-    if (!made.ok) throw new Error(made.message);
-    const soFar = noChartsLeftOut();
-    recordChartsLeftOut(soFar, first, before, made.deck, "limit");
-    const replay = judgeChartCommand({
-      command: typeValue("c1", "10"),
-      mine: made.deck,
-      onto: before,
-      context: studioSlidesDeckOnly,
-      soFar,
-    });
-    expect(outcome(replay)).toBe("limit");
+    const made = applied(before, first);
+    const tracker = chartReapplyTracker();
+    tracker.leftOut(first, before, made, "limit");
+    expect(judge(typeValue("c1", "10"), made, before, tracker)).toBe("limit");
   });
 });

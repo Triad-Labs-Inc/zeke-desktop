@@ -35,10 +35,9 @@ import type {
   SlidesSessionSnapshot,
 } from "./slidesSession.ts";
 import {
+  chartReapplyTracker,
+  chartReasonForRefusal,
   type ChartLeftOut,
-  judgeChartCommand,
-  noChartsLeftOut,
-  recordChartsLeftOut,
 } from "./studioSlidesReapplyCharts.ts";
 import {
   createStudioSlidesSessionAssets,
@@ -491,7 +490,7 @@ export const createStudioSlidesSession = (
     let tooMany = false;
     let tableEditsLeftOut = false;
     const chartsLeftOut = new Set<ChartLeftOut>();
-    const chartsSoFar = noChartsLeftOut();
+    const charts = chartReapplyTracker();
     for (const edit of edits) {
       if (edit.kind !== "commands") {
         continue;
@@ -506,28 +505,28 @@ export const createStudioSlidesSession = (
           tableEditsLeftOut = true;
           continue;
         }
-        const replay = judgeChartCommand({
-          command,
-          mine: madeBefore,
-          onto: next,
-          context: commandContext,
-          soFar: chartsSoFar,
-        });
-        if (replay.kind === "left_out") {
-          chartsLeftOut.add(replay.why);
-          recordChartsLeftOut(chartsSoFar, command, madeBefore, made, replay.why);
+        const judged = charts.judge(command, madeBefore, next);
+        if (judged !== null) {
+          chartsLeftOut.add(judged);
+          charts.leftOut(command, madeBefore, made, judged);
           continue;
         }
         // A command whose target the other writer removed is skipped, as is
         // one past the picture limits `apply` keeps; the rest still apply.
         // Commands replay in the order they were made, so one past a limit
         // is left out even when a later delete would have made room.
-        const result = replay.result;
+        const result = applyStudioSlidesCommand(next, command, commandContext);
         if (!result.ok) {
+          const why = chartReasonForRefusal(command, result);
+          if (why !== null) {
+            chartsLeftOut.add(why);
+            charts.leftOut(command, madeBefore, made, why);
+          }
           continue;
         }
         if (showsTooMany(result.deck, next) || savesTooMany(result.deck, next)) {
           tooMany = true;
+          charts.leftOut(command, madeBefore, made, "pictures");
           continue;
         }
         next = result.deck;
