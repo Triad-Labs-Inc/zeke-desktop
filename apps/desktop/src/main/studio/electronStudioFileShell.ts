@@ -1,4 +1,5 @@
 import {
+  app,
   BrowserWindow,
   dialog,
   type OpenDialogOptions,
@@ -68,5 +69,12 @@ export const electronStudioFileShell = Layer.succeed(
         },
         catch: toShellIoError("Could not open save dialog."),
       }),
+    downloadsFolder: Effect.sync(() => {
+      try {
+        return app.getPath("downloads");
+      } catch {
+        return undefined;
+      }
+    }),
   }),
 );

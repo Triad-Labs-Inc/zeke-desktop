@@ -24,6 +24,7 @@ import {
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import { installDialogShims } from "./fakeZeke.tsx";
 import { refuseSlidesImages, savedAnswer } from "./studioSlidesFixtures.ts";
+import { fakeSlidesOutput } from "./fakeSlidesOutput.ts";
 
 installDialogShims();
 
@@ -99,9 +100,7 @@ const renderBox = (
       subtitle="Studio · Only you"
       charts={[]}
       resolvedAssets={{}}
-      exporting={false}
-      onExportPdf={async () => undefined}
-      onExportPptx={async () => undefined}
+      output={fakeSlidesOutput()}
     />,
   );
   const paragraphsNow = () => {

@@ -104,6 +104,8 @@ export const createStudioPreviewAndSearchActions = (
     | "dismissPreviewDisclosure"
     | "importSlidesImage"
     | "patchDocument"
+    | "exportDocumentToDownloads"
+    | "showDocumentExport"
     | "openSourceChat"
     | "setFileSearchQuery"
     | "setFileSearchFilter"
@@ -977,6 +979,58 @@ export const createStudioPreviewAndSearchActions = (
       },
 
       searchLibraryFiles,
+
+      exportDocumentToDownloads: async (fileId, format, versionNumber) => {
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null) {
+          return { ok: false, message: "Sign in and select a workspace to use Studio." };
+        }
+        const gen = state.scopeGeneration;
+        set({ busyAction: true });
+        try {
+          const answer = await api.saveStudioDocumentExportToDownloads({
+            fileId,
+            format,
+            ...(versionNumber !== undefined ? { versionNumber } : {}),
+            expectedScope: state.scope,
+          });
+          if (get().scopeGeneration !== gen) {
+            return { ok: false, message: "Active workspace changed. Please try again." };
+          }
+          set({ busyAction: false });
+          if (!answer.ok) {
+            return { ok: false, message: answer.message };
+          }
+          const warnings = answer.data.warnings;
+          if (warnings !== undefined && warnings.length > 0) {
+            set({
+              previewDisclosure: {
+                fileId,
+                versionNumber: versionNumber ?? null,
+                title: `Exported ${answer.data.fileName}`,
+                warnings,
+              },
+            });
+          }
+          // A PDF export keeps a copy beside the version: an open live deck
+          // reloads in place, so its ⋯ menu offers the PDF copy at once.
+          const target = get().previewTarget;
+          if (format === "pdf" && target?.fileId === fileId && target.versionNumber === null) {
+            void openFilePreviewInternal(fileId, null, null, true);
+          }
+          return { ok: true, saved: answer.data };
+        } catch {
+          if (get().scopeGeneration === gen) {
+            set({ busyAction: false });
+          }
+          return { ok: false, message: "Could not export this file." };
+        }
+      },
+
+      showDocumentExport: async (exportId) => {
+        await getApi()?.showStudioDocumentExport({ exportId });
+      },
     },
   };
 };

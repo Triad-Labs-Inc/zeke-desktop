@@ -41,16 +41,19 @@ import type {
   StudioRevealLibraryFileRequest,
   StudioRevealLibraryFileResult,
   StudioSaveDocumentExportIpcRequest,
+  StudioSavedExport,
   StudioSaveLibraryFileCopyRequest,
   StudioSaveLibraryFileCopyResult,
   StudioSearchLibraryFilesRequest,
   StudioStartNewChatWithFileRequest,
+  StudioShowDocumentExportRequest,
   StudioStartNewChatWithFileResult,
 } from "../../studioIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { makeStudioDocumentOps, type StudioDocumentHandlerRegistry } from "./studioDocumentOps.ts";
 import { writeExportedBytesToPath } from "./studioContainedFile.ts";
+import { makeStudioExportDownloads } from "./studioExportDownloads.ts";
 import { makeStudioSlidesHandler } from "./studioSlidesHandler.ts";
 import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
 import { makeStudioSheetsEngine, type SheetsWorkerFactory } from "./studioSheetsEngine.ts";
@@ -145,6 +148,13 @@ export interface StudioFileOperationsService {
   readonly importSpreadsheetCopy: (
     request: StudioImportSpreadsheetCopyRequest,
   ) => Effect.Effect<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
+  /** Exports to the Downloads folder under a free name; see `studioExportDownloads.ts`. */
+  readonly saveDocumentExportToDownloads: (
+    request: StudioSaveDocumentExportIpcRequest,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioSavedExport>>;
+  readonly showDocumentExport: (
+    request: StudioShowDocumentExportRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly shown: boolean }>>;
   readonly documentRegistry: StudioDocumentHandlerRegistry;
   readonly whenIndexIdle: () => Promise<void>;
 }
@@ -268,6 +278,11 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     withActiveScope(expectedScope, (scope) =>
       work(scope).pipe(Effect.map((result) => ({ ok: true as const, data: result }))),
     ).pipe(Effect.map((outer): StudioDocumentIpcAnswer<T> => (outer.ok ? outer.data : outer)));
+
+  const exportDownloads = makeStudioExportDownloads({
+    exportDocument: (request) => publicApi.exportDocument(request),
+    directories,
+  });
 
   const publicApi: StudioFileOperationsService = {
     pickAttachments: (
@@ -953,6 +968,14 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
           }),
         );
       }),
+
+    saveDocumentExportToDownloads: (request: StudioSaveDocumentExportIpcRequest) =>
+      enabled ? exportDownloads.saveToDownloads(request) : Effect.succeed(studioDisabledAnswer()),
+
+    showDocumentExport: (request: StudioShowDocumentExportRequest) =>
+      exportDownloads
+        .showExport(request.exportId)
+        .pipe(Effect.map((shown) => ({ ok: true as const, data: { shown } }))),
 
     documentRegistry: docOps.registry,
 

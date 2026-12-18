@@ -20,7 +20,6 @@ import {
   ChevronDownIcon,
   EllipsisIcon,
   LockIcon,
-  PlayIcon,
   PresentationIcon,
   Redo2Icon,
   Undo2Icon,
@@ -39,6 +38,7 @@ import {
   useState,
 } from "react";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
+import { type SlidesOutput, useSlidesOutput } from "../../lib/slidesOutput.ts";
 import {
   type SlidesSession,
   type SlidesSessionProblem,
@@ -71,6 +71,9 @@ import { Toolbar, ToolbarButton, ToolbarSeparator } from "../ui/toolbar.tsx";
 import { StudioConflictBanner, StudioErrorBanner } from "./studio-document-banners.tsx";
 import { StudioSlidesNotes } from "./studio-slides-notes.tsx";
 import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
+import { presentKeyStart, SlidesPresentMenu } from "./studio-slides-present-menu.tsx";
+import { useSlidesPresenting } from "./studio-slides-presenting.ts";
+import { SlidesExportItems, SlidesExportToast, useSlidesExport } from "./studio-slides-export.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
 import { SlidesChartDataOverlay, useChartDataGrid } from "./studio-slides-chart-overlay.tsx";
 import { type SlidesFormatTab, StudioSlidesFormatPanel } from "./studio-slides-format-panel.tsx";
@@ -127,9 +130,8 @@ export interface StudioSlidesEditorProps {
   readonly subtitle: string;
   readonly charts: ReadonlyArray<StudioChartSpec>;
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
-  readonly exporting: boolean;
-  readonly onExportPdf: () => Promise<void>;
-  readonly onExportPptx: () => Promise<void>;
+  /** Presenter view and export, which the host supplies like the session. */
+  readonly output: SlidesOutput;
   /** More of the host's own actions for the ⋯ menu, after Export. */
   readonly menuGroups?: ReadonlyArray<SlidesEditorMenuGroup>;
   /** Shown in place of the slides, such as a PDF copy of the deck. */
@@ -178,9 +180,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   subtitle,
   charts,
   resolvedAssets,
-  exporting,
-  onExportPdf,
-  onExportPptx,
+  output,
   menuGroups = [],
   alternateView,
   onClose,
@@ -203,7 +203,6 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     session.whenSaved,
   );
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [presentingFrom, setPresentingFrom] = useState<number | null>(null);
   const [ownNotice, setNotice] = useState<string | null>(null);
   // The session's notice the person closed; a new one shows again.
   const [closedNotice, setClosedNotice] = useState<typeof sessionNotice>(null);
@@ -407,16 +406,17 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     [apply, currentSlide],
   );
 
-  const exportAfterSave = useCallback(
-    async (run: () => Promise<void>) => {
-      if (!(await session.whenSaved())) {
-        setNotice("Save your changes before exporting.");
-        return;
-      }
-      await run();
-    },
-    [session],
-  );
+  const { exporting } = useSlidesOutput(output);
+  const exports = useSlidesExport({ output, whenSaved: session.whenSaved, onNotice: setNotice });
+  const presenting = useSlidesPresenting({
+    output,
+    title,
+    readDeck,
+    charts: liveCharts,
+    resolvedAssets: images,
+    goToSlide: setCurrentIndex,
+    onNotice: setNotice,
+  });
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (undoRedoKey(session, event)) {
@@ -440,10 +440,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       addSlideAfter(safeIndex);
       return;
     }
-    const mod = event.metaKey || event.ctrlKey;
-    if (mod && !event.altKey && event.key === "Enter" && !isEditableTarget(event.target)) {
+    const from = presentKeyStart(event);
+    if (from !== null && !isEditableTarget(event.target)) {
       event.preventDefault();
-      setPresentingFrom(safeIndex);
+      presenting.present(from === "start" ? 0 : safeIndex);
     }
   };
 
@@ -501,7 +501,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       role="region"
       // Takes focus from a press on anything in it that takes none, so its keys keep working.
       tabIndex={-1}
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px] outline-none"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px] outline-none"
     >
       <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -517,16 +517,13 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Button
-            type="button"
-            size="md"
-            aria-keyshortcuts="Meta+Enter"
-            onClick={() => setPresentingFrom(safeIndex)}
-            className="h-[30px] gap-1.5 px-3 text-[14px] font-semibold [&_svg]:size-3.5 [&_svg]:fill-current"
-          >
-            <PlayIcon aria-hidden="true" />
-            Present
-          </Button>
+          <SlidesPresentMenu
+            currentNumber={safeIndex + 1}
+            presenterViewOffered={presenting.presenterViewOffered}
+            presenterViewOn={presenting.presenterViewOn}
+            onPresenterViewChange={presenting.setPresenterViewOn}
+            onPresent={(from) => presenting.present(from === "start" ? 0 : safeIndex)}
+          />
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
@@ -542,22 +539,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               <EllipsisIcon aria-hidden="true" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-52">
-              <DropdownMenuItem
-                disabled={exporting}
-                onClick={() => {
-                  void exportAfterSave(onExportPdf);
-                }}
-              >
-                Export as PDF
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={exporting}
-                onClick={() => {
-                  void exportAfterSave(onExportPptx);
-                }}
-              >
-                Export as PowerPoint
-              </DropdownMenuItem>
+              <SlidesExportItems
+                exporting={exporting}
+                onExport={(format) => void exports.exportDeck(format)}
+              />
               {compact ? (
                 // A narrow pane's toolbar has no room for zoom, as in the design.
                 <>
@@ -946,17 +931,22 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         </AlertDialogContent>
       </AlertDialog>
 
-      {presentingFrom !== null ? (
+      {exports.saved !== null ? (
+        <SlidesExportToast
+          key={exports.saved.serial}
+          saved={exports.saved}
+          onDismiss={exports.dismiss}
+        />
+      ) : null}
+
+      {presenting.inWindow !== null ? (
         <StudioSlidesPresentation
-          slides={deck.slides}
-          theme={deck.theme}
-          charts={liveCharts}
-          resolvedAssets={images}
-          startIndex={presentingFrom}
-          onExit={(lastIndex) => {
-            setPresentingFrom(null);
-            setCurrentIndex(lastIndex);
-          }}
+          slides={presenting.inWindow.deck.slides}
+          theme={presenting.inWindow.deck.theme}
+          charts={presenting.inWindow.charts}
+          resolvedAssets={presenting.inWindow.resolvedAssets}
+          startIndex={presenting.inWindow.startIndex}
+          onExit={presenting.endInWindow}
         />
       ) : null}
     </div>

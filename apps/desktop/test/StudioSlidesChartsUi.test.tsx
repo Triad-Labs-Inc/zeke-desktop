@@ -25,6 +25,7 @@ import {
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
 import { savedAnswer } from "./studioSlidesFixtures.ts";
+import { fakeSlidesOutput } from "./fakeSlidesOutput.ts";
 
 installDialogShims();
 
@@ -66,9 +67,7 @@ const renderEditor = (session: StudioSlidesSession) =>
       subtitle="Studio · Only you"
       charts={[]}
       resolvedAssets={{}}
-      exporting={false}
-      onExportPdf={async () => undefined}
-      onExportPptx={async () => undefined}
+      output={fakeSlidesOutput()}
       onClose={onClose}
     />,
   );
@@ -240,9 +239,7 @@ describe("a chart that shows another chart's data", () => {
         subtitle="Studio · Only you"
         charts={[outside]}
         resolvedAssets={{}}
-        exporting={false}
-        onExportPdf={async () => undefined}
-        onExportPptx={async () => undefined}
+        output={fakeSlidesOutput()}
         onClose={onClose}
       />,
     );

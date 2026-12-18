@@ -46,6 +46,7 @@ import { InboxIpcChannel, type InboxZekeApi } from "./inboxIpc.ts";
 import { SearchIpcChannel, type SearchZekeApi } from "./searchIpc.ts";
 import { SpacesIpcChannel, type SpacesZekeApi } from "./spacesIpc.ts";
 import { StudioIpcChannel, type StudioZekeApi } from "./studioIpc.ts";
+import type { SlidesPresenterZekeApi } from "./slidesPresenterIpc.ts";
 import { ThreadsIpcChannel, type ThreadsZekeApi } from "./threadsIpc.ts";
 
 export {
@@ -678,7 +679,14 @@ export interface SlackInviteInput {
  * another.
  */
 export interface ZekeApi
-  extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi, DocsZekeApi, SpacesZekeApi, StudioZekeApi {
+  extends
+    ThreadsZekeApi,
+    InboxZekeApi,
+    SearchZekeApi,
+    DocsZekeApi,
+    SpacesZekeApi,
+    StudioZekeApi,
+    SlidesPresenterZekeApi {
   getAccounts(): Promise<AccountsViewEncoded>;
   /** Opens the system browser at the sign-in page. */
   startSignIn(): Promise<AccountsViewEncoded>;

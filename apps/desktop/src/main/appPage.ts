@@ -16,6 +16,12 @@ export interface IpcSender {
 }
 
 /**
+ * Presenter view's page, served beside the app's page by the dev server
+ * too: never the app's page, so its windows get no app calls or news.
+ */
+const presentPagePath = "/present.html";
+
+/**
  * Whether a frame at `frameUrl` shows the app's own page, `appPageUrl`: the
  * dev server's address in development, the packaged `file:` page otherwise.
  * A `file:` page is compared as a file path, because Chromium and Node
@@ -30,7 +36,7 @@ export const isAppPage = (
     const frame = new URL(frameUrl);
     const app = new URL(appPageUrl);
     if (app.protocol !== "file:") {
-      return frame.origin === app.origin;
+      return frame.origin === app.origin && frame.pathname !== presentPagePath;
     }
     if (frame.protocol !== "file:") {
       return false;

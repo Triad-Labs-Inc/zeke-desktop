@@ -46,6 +46,7 @@ import { type FakeDocsOptions, fakeDocsApi } from "./fakeDocs.ts";
 import { type FakeSpacesOptions, fakeSpacesApi } from "./fakeSpaces.ts";
 import { type FakeInboxOptions, fakeInboxApi } from "./fakeInbox.ts";
 import { type FakeSearchOptions, fakeSearchApi } from "./fakeSearch.ts";
+import { fakePresenterApi } from "./fakeSlidesOutput.ts";
 import { type FakeStudioOptions, fakeStudioApi } from "./fakeStudio.ts";
 import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
 
@@ -520,6 +521,8 @@ export function stubZeke(
     FakeDocsOptions &
     FakeSpacesOptions &
     FakeStudioOptions & {
+      /** Whether a second display is there for presenter view; none by default. */
+      presenterViewOffered?: boolean;
       view?: AccountsViewEncoded;
       /** Answers the first ask for the accounts; defaults to the current view. */
       getAccounts?: ZekeApi["getAccounts"];
@@ -767,6 +770,7 @@ export function stubZeke(
   const docs = fakeDocsApi(options);
   const spaces = fakeSpacesApi(options);
   const studio = fakeStudioApi(options);
+  const presenter = fakePresenterApi({ offered: options.presenterViewOffered ?? false });
   studioStore.getState().actions.resetForTests();
   /** Every `setChannelNotify` call, as the window passed it. */
   const channelNotifyCalls: Array<{
@@ -878,6 +882,7 @@ export function stubZeke(
     ...docs.api,
     ...spaces.api,
     ...studio.api,
+    ...presenter.api,
     getAccounts: options.getAccounts ?? (() => Promise.resolve(current)),
     startSignIn: () => respond("startSignIn"),
     cancelSignIn: () => respond("cancelSignIn"),
@@ -1704,6 +1709,7 @@ export function stubZeke(
       for (const listener of openSettingsListeners) listener(section);
     },
     studioCalls: studio.studioCalls,
+    presenter,
     setStudioSnapshot: studio.setStudioSnapshot,
     pushStudioChanged: studio.pushStudioChanged,
     pushStudioInvalidated: studio.pushStudioInvalidated,

@@ -464,6 +464,24 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         data: { saved: true, fileName: `export.${request.format}` },
       });
     },
+    saveStudioDocumentExportToDownloads: (request) => {
+      record("saveStudioDocumentExportToDownloads", request);
+      if (options.studioHandlers?.saveStudioDocumentExportToDownloads !== undefined) {
+        return options.studioHandlers.saveStudioDocumentExportToDownloads(request);
+      }
+      return Promise.resolve({
+        ok: true,
+        data: {
+          exportId: "export-1",
+          fileName: `export.${request.format}`,
+          folderName: "Downloads",
+        },
+      });
+    },
+    showStudioDocumentExport: (request) => {
+      record("showStudioDocumentExport", request);
+      return Promise.resolve({ ok: true, data: { shown: true } });
+    },
     importStudioSpreadsheetCopy: (request) => {
       record("importStudioSpreadsheetCopy", request);
       if (options.studioHandlers?.importStudioSpreadsheetCopy !== undefined) {

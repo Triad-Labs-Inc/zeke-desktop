@@ -8,6 +8,7 @@ import { ChevronLeftIcon, ChevronRightIcon, Minimize2Icon } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
+import { presentationKeyAction } from "../../lib/presentationKeys.ts";
 import { Button } from "../ui/button.tsx";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
 
@@ -35,8 +36,8 @@ const getFocusableElements = (container: HTMLElement): ReadonlyArray<HTMLElement
 /**
  * Full-window presentation: native fullscreen when the window allows it, a
  * modal overlay otherwise. The rest of the page is inert while it shows, Tab
- * stays inside it, and the arrow keys, Page Up/Down, Space, Home and End move
- * between slides. Escape ends it.
+ * stays inside it, and the keys of `presentationKeyAction` and a click on the
+ * slide move between slides. Escape ends it.
  */
 export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
   slides,
@@ -189,27 +190,23 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
         focusables[next]?.focus();
         return;
       }
-      if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) {
+      const action = presentationKeyAction(event);
+      if (action === null || isEditableTarget(event.target)) {
         return;
       }
-      if (event.key === " " && isButtonOrLinkTarget(event.target)) {
+      // Space and Return on a button press that button.
+      if ((event.key === " " || event.key === "Enter") && isButtonOrLinkTarget(event.target)) {
         return;
       }
-      if (event.key === "ArrowRight" || event.key === "PageDown" || event.key === " ") {
-        event.preventDefault();
-        event.stopPropagation();
+      event.preventDefault();
+      event.stopPropagation();
+      if (action === "next") {
         step(1);
-      } else if (event.key === "ArrowLeft" || event.key === "PageUp") {
-        event.preventDefault();
-        event.stopPropagation();
+      } else if (action === "previous") {
         step(-1);
-      } else if (event.key === "Home") {
-        event.preventDefault();
-        event.stopPropagation();
+      } else if (action === "first") {
         setIndex(0);
-      } else if (event.key === "End") {
-        event.preventDefault();
-        event.stopPropagation();
+      } else if (action === "last") {
         setIndex(slideCount - 1);
       }
     };
@@ -276,6 +273,7 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 sm:p-6 [container-type:size]">
         <div
           data-testid="slides-present-stage"
+          onClick={() => step(1)}
           className="aspect-video max-h-full max-w-full"
           style={{ width: "min(100cqw, calc(100cqh * 16 / 9))" }}
         >

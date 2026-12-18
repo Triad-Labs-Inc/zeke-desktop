@@ -1,0 +1,268 @@
+// @vitest-environment jsdom
+import type { StudioSlidesDeck } from "@zeke/shared/studioSlides";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
+import type { SlidesOutput } from "../src/renderer/lib/slidesOutput.ts";
+import {
+  createStudioSlidesSession,
+  type StudioSlidesSave,
+} from "../src/renderer/lib/studioSlidesSession.ts";
+import { fakePresenterApi, fakeSlidesOutput } from "./fakeSlidesOutput.ts";
+import { installDialogShims } from "./fakeZeke.tsx";
+import {
+  makeViewerDeckV1,
+  migrateV1Deck,
+  refuseSlidesImages,
+  savedAnswer,
+} from "./studioSlidesFixtures.ts";
+
+installDialogShims();
+
+afterEach(() => {
+  cleanup();
+});
+
+const deck: StudioSlidesDeck = migrateV1Deck(makeViewerDeckV1("chart-q4-rev"));
+const slideIds = deck.slides.map((slide) => slide.id);
+
+const makeSession = () => {
+  const save = vi.fn<StudioSlidesSave>(async () => savedAnswer(2, [], "ver-2"));
+  const session = createStudioSlidesSession({
+    assets: [],
+    deck,
+    versionId: "ver-1",
+    versionNumber: 1,
+    canEdit: true,
+    save,
+    requestLatest: () => undefined,
+    importImage: refuseSlidesImages,
+    saveDelayMs: 0,
+  });
+  return { session, save };
+};
+
+const renderEditor = (
+  session: ReturnType<typeof makeSession>["session"],
+  output: SlidesOutput = fakeSlidesOutput(),
+  onClose = vi.fn<() => void>(),
+) => {
+  const view = render(
+    <StudioSlidesEditor
+      session={session}
+      title="Q4 Review"
+      subtitle="Studio · Only you"
+      charts={[]}
+      resolvedAssets={{}}
+      output={output}
+      onClose={onClose}
+    />,
+  );
+  return { ...view, onClose };
+};
+
+const editorRegion = () => screen.getByRole("region", { name: "Q4 Review slides editor" });
+
+const railButtons = () =>
+  within(screen.getByRole("navigation", { name: "Slides" })).getAllByRole("button", {
+    name: /^Slide \d+:/,
+  });
+
+const currentSlideNumber = () =>
+  railButtons().findIndex((button) => button.getAttribute("aria-current") === "true") + 1;
+
+const overlay = () => screen.getByTestId("slides-present-overlay");
+
+/** The slide the presentation shows, as its top line says: "Slide 2 of 5 · Title". */
+const presentedLine = () => overlay().textContent ?? "";
+
+const press = (key: string) => {
+  fireEvent.keyDown(window, { key });
+};
+
+const openPresentOptions = () => {
+  fireEvent.click(screen.getByRole("button", { name: "Present options" }));
+};
+
+describe("presenting in the window", () => {
+  it("moves with the keys and a click, and Escape returns to the slide it ended on", () => {
+    const { session, save } = makeSession();
+    const { onClose } = renderEditor(session);
+    fireEvent.click(railButtons()[1]!);
+
+    // ⌘↵ presents from the current slide.
+    fireEvent.keyDown(editorRegion(), { key: "Enter", metaKey: true });
+    expect(presentedLine()).toContain("Slide 2 of 5");
+
+    const steps: ReadonlyArray<readonly [string, number]> = [
+      ["ArrowRight", 3],
+      ["ArrowDown", 4],
+      [" ", 5],
+      ["ArrowRight", 5],
+      ["ArrowLeft", 4],
+      ["ArrowUp", 3],
+      ["PageUp", 2],
+      ["Backspace", 1],
+      ["ArrowLeft", 1],
+      ["PageDown", 2],
+      ["Enter", 3],
+      ["Home", 1],
+      ["End", 5],
+    ];
+    const shown = steps.map(([key]) => {
+      press(key);
+      return /Slide (\d+) of 5/.exec(presentedLine())?.[1];
+    });
+    expect(shown).toEqual(steps.map(([, expected]) => String(expected)));
+    press("Home");
+    fireEvent.click(screen.getByTestId("slides-present-stage"));
+    expect(presentedLine()).toContain("Slide 2 of 5");
+    // A key held with ⌘ is not slide navigation.
+    fireEvent.keyDown(window, { key: "ArrowRight", metaKey: true });
+    expect(presentedLine()).toContain("Slide 2 of 5");
+
+    // Escape ends the presentation, never the deck.
+    press("Escape");
+    expect(screen.queryByTestId("slides-present-overlay")).toBeNull();
+    expect(currentSlideNumber()).toBe(2);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+
+    // ⇧⌘↵ presents from the start.
+    fireEvent.keyDown(editorRegion(), { key: "Enter", metaKey: true, shiftKey: true });
+    expect(presentedLine()).toContain("Slide 1 of 5");
+    press("Escape");
+    expect(currentSlideNumber()).toBe(1);
+  });
+
+  it("offers to present from the current slide or the start, and no presenter view on one display", () => {
+    const { session } = makeSession();
+    renderEditor(session);
+    fireEvent.click(railButtons()[2]!);
+    openPresentOptions();
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Presenter view/ })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Present from slide 3" }));
+    expect(presentedLine()).toContain("Slide 3 of 5");
+    press("Escape");
+
+    openPresentOptions();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Present from the start" }));
+    expect(presentedLine()).toContain("Slide 1 of 5");
+    press("Escape");
+  });
+});
+
+describe("presenter view", () => {
+  it("opens on the second display instead of the window, and returns to the slide it ended on", async () => {
+    const presenter = fakePresenterApi({ offered: true });
+    const { session } = makeSession();
+    renderEditor(session, fakeSlidesOutput({ presenter: presenter.api }));
+    fireEvent.click(railButtons()[1]!);
+
+    openPresentOptions();
+    const option = await screen.findByRole("menuitemcheckbox", { name: /Presenter view/ });
+    expect(option.getAttribute("aria-checked")).toBe("true");
+    expect(option.textContent).toContain(
+      "Notes and the next slide on this screen, slides on the other",
+    );
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    });
+    expect(screen.queryByTestId("slides-present-overlay")).toBeNull();
+    expect(presenter.started).toHaveLength(1);
+    expect(presenter.started[0]).toMatchObject({ title: "Q4 Review", startIndex: 1 });
+    expect(presenter.started[0]?.deck.slides[0]?.notes).toBe("Speaker note for slide one.");
+
+    act(() => presenter.end({ slideId: slideIds[3]!, index: 3 }));
+    expect(currentSlideNumber()).toBe(4);
+  });
+
+  it("presents in the window with presenter view off or once the second display is gone", async () => {
+    const presenter = fakePresenterApi({ offered: true });
+    const { session } = makeSession();
+    renderEditor(session, fakeSlidesOutput({ presenter: presenter.api }));
+
+    openPresentOptions();
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Presenter view/ }));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    expect(presentedLine()).toContain("Slide 1 of 5");
+    press("Escape");
+
+    act(() => presenter.setOffered(false));
+    openPresentOptions();
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Presenter view/ })).toBeNull();
+    expect(presenter.started).toHaveLength(0);
+  });
+
+  it("ends when the deck closes and stops listening", async () => {
+    const presenter = fakePresenterApi({ offered: true });
+    const { session } = makeSession();
+    const { unmount } = renderEditor(session, fakeSlidesOutput({ presenter: presenter.api }));
+    // The editor learns there is a second display.
+    await act(async () => undefined);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    });
+    expect(presenter.started).toHaveLength(1);
+    unmount();
+    expect(presenter.endCalls()).toBe(1);
+    expect(presenter.listenerCount()).toBe(0);
+  });
+});
+
+describe("a new version while presenting", () => {
+  /** Another writer's version: a slide added at the front and slide 2 renamed. */
+  const newer: StudioSlidesDeck = {
+    ...deck,
+    slides: [
+      { ...deck.slides[0]!, id: "slide-agent", title: "Agenda" },
+      ...deck.slides.map((slide, index) =>
+        index === 1 ? { ...slide, title: "Renamed by the agent" } : slide,
+      ),
+    ],
+  };
+
+  it("keeps presenting the version it started with and shows the new one when it ends", () => {
+    const { session, save } = makeSession();
+    renderEditor(session);
+    fireEvent.click(railButtons()[1]!);
+    fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    expect(presentedLine()).toContain("Slide 2 of 5 · Product Visual");
+
+    act(() => {
+      session.receiveVersion({ deck: newer, assets: [], versionId: "ver-2", versionNumber: 2 });
+    });
+    expect(presentedLine()).toContain("Slide 2 of 5 · Product Visual");
+    press("ArrowRight");
+    expect(presentedLine()).toContain("Slide 3 of 5 · Regional Metrics");
+
+    press("Escape");
+    expect(railButtons()).toHaveLength(6);
+    // The same slide, now one place later.
+    expect(currentSlideNumber()).toBe(4);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("sends presenter view the version it started with and returns to the slide in the new one", async () => {
+    const presenter = fakePresenterApi({ offered: true });
+    const { session } = makeSession();
+    renderEditor(session, fakeSlidesOutput({ presenter: presenter.api }));
+    await act(async () => undefined);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    });
+    act(() => {
+      session.receiveVersion({ deck: newer, assets: [], versionId: "ver-2", versionNumber: 2 });
+    });
+    expect(presenter.started[0]?.deck.slides.map((slide) => slide.id)).toEqual(slideIds);
+
+    act(() => presenter.end({ slideId: slideIds[1]!, index: 1 }));
+    expect(currentSlideNumber()).toBe(3);
+    // A slide the new version no longer has: its place, within the deck.
+    act(() => presenter.end({ slideId: "slide-gone", index: 40 }));
+    expect(currentSlideNumber()).toBe(3);
+  });
+});

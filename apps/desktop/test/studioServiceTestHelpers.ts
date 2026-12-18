@@ -79,6 +79,8 @@ export const makeStudioHarness = (options?: {
   readonly pickSavePath?: (
     defaultName: string,
   ) => Effect.Effect<string | null, StudioDirectoryError>;
+  /** Where exports to Downloads go; none by default. */
+  readonly downloadsFolder?: string;
   readonly storageRoot?: string;
   readonly studioRoot?: string;
 }): StudioServiceHarness => {
@@ -243,6 +245,7 @@ export const makeStudioHarness = (options?: {
       pickFiles: Effect.suspend(() => options?.pickFiles?.() ?? Effect.succeed([])),
       pickSavePath: (defaultName) =>
         Effect.suspend(() => options?.pickSavePath?.(defaultName) ?? Effect.succeed(null)),
+      downloadsFolder: Effect.sync(() => options?.downloadsFolder),
     }),
   );
 

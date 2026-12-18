@@ -24,6 +24,7 @@ import {
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
 import { savedAnswer } from "./studioSlidesFixtures.ts";
+import { fakeSlidesOutput } from "./fakeSlidesOutput.ts";
 
 installDialogShims();
 
@@ -76,9 +77,7 @@ const renderEditor = (session: StudioSlidesSession) =>
       subtitle="Studio · Only you"
       charts={[]}
       resolvedAssets={{}}
-      exporting={false}
-      onExportPdf={async () => undefined}
-      onExportPptx={async () => undefined}
+      output={fakeSlidesOutput()}
     />,
   );
 
@@ -345,9 +344,7 @@ describe("typing in cells", () => {
         subtitle="Studio · Only you"
         charts={[]}
         resolvedAssets={{}}
-        exporting={false}
-        onExportPdf={async () => undefined}
-        onExportPptx={async () => undefined}
+        output={fakeSlidesOutput()}
         onClose={onClose}
       />,
     );

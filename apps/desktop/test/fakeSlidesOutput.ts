@@ -1,0 +1,71 @@
+import type {
+  SlidesPresenterEnded,
+  SlidesPresenterStart,
+  SlidesPresenterZekeApi,
+} from "../src/slidesPresenterIpc.ts";
+import type {
+  SlidesExportAnswer,
+  SlidesExportFormat,
+  SlidesOutput,
+} from "../src/renderer/lib/slidesOutput.ts";
+import { createWindowSlidesOutput } from "../src/renderer/lib/windowSlidesOutput.ts";
+
+/**
+ * The window's presenter view calls, without a main process: whether a
+ * second display is there is set by the test, which also ends presenter
+ * view as the main process would.
+ */
+export const fakePresenterApi = (options: { readonly offered?: boolean } = {}) => {
+  let offered = options.offered ?? false;
+  const offeredListeners = new Set<(offered: boolean) => void>();
+  const endedListeners = new Set<(ended: SlidesPresenterEnded) => void>();
+  const started: Array<SlidesPresenterStart> = [];
+  let endCalls = 0;
+  const api: SlidesPresenterZekeApi = {
+    isPresenterViewOffered: async () => offered,
+    onPresenterViewOfferedChanged: (listener) => {
+      offeredListeners.add(listener);
+      return () => offeredListeners.delete(listener);
+    },
+    startPresenterView: async (request) => {
+      started.push(request);
+      return offered
+        ? { ok: true }
+        : { ok: false, message: "Presenter view needs a second display." };
+    },
+    endPresenterView: async () => {
+      endCalls += 1;
+    },
+    onPresenterViewEnded: (listener) => {
+      endedListeners.add(listener);
+      return () => endedListeners.delete(listener);
+    },
+  };
+  return {
+    api,
+    started,
+    endCalls: () => endCalls,
+    setOffered(next: boolean) {
+      offered = next;
+      for (const listener of offeredListeners) listener(next);
+    },
+    end(ended: SlidesPresenterEnded) {
+      for (const listener of endedListeners) listener(ended);
+    },
+    listenerCount: () => offeredListeners.size + endedListeners.size,
+  };
+};
+
+/** A `SlidesOutput` for the editor's tests; export answers with `exportDeck`. */
+export const fakeSlidesOutput = (
+  options: {
+    readonly presenter?: SlidesPresenterZekeApi;
+    readonly exportDeck?: (format: SlidesExportFormat) => Promise<SlidesExportAnswer>;
+  } = {},
+): SlidesOutput =>
+  createWindowSlidesOutput({
+    presenter: options.presenter,
+    exportDeck:
+      options.exportDeck ??
+      (async () => ({ ok: false, message: "Export is not part of this test." })),
+  });
