@@ -432,8 +432,8 @@ describe("chart data commands", () => {
         series: [{ ...base.chart!.series[0]!, values: labels.map((_, i) => i + 1) }],
       },
     });
-    const drawn = (deck: StudioSlidesDeck): ReadonlyArray<string> => {
-      const palette = chartOf(deck).palette ?? studioChartDefaultLightPalette;
+    const drawn = (of: StudioSlidesDeck): ReadonlyArray<string> => {
+      const palette = chartOf(of).palette ?? studioChartDefaultLightPalette;
       return labels.map((_, i) => palette[i % palette.length]!);
     };
     const defaults = drawn(pie);

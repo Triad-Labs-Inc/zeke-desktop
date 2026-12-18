@@ -378,33 +378,26 @@ interface ChartDataRowProps {
 const sameTexts = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean =>
   a.length === b.length && a.every((text, i) => text === b[i]);
 
-function same<T>(a: T, b: T): boolean {
-  return a === b;
-}
-
 /**
- * How each prop of a row compares; the type requires one for every prop.
- * The text lists are new arrays each render, so they compare by what they hold.
+ * Whether each prop of a row is the same; the type requires one check for
+ * every prop. The text lists are new arrays each render, so they compare by
+ * what they hold.
  */
-const chartDataRowPropsCompare: {
-  readonly [K in keyof ChartDataRowProps]-?: (
-    a: ChartDataRowProps[K],
-    b: ChartDataRowProps[K],
-  ) => boolean;
-} = {
-  row: same,
-  texts: sameTexts,
-  categoryName: same,
-  seriesNames: sameTexts,
-  canEdit: same,
-  onFocusCell: same,
-  onType: same,
+const sameRowProp: Record<
+  keyof ChartDataRowProps,
+  (a: ChartDataRowProps, b: ChartDataRowProps) => boolean
+> = {
+  row: (a, b) => a.row === b.row,
+  texts: (a, b) => sameTexts(a.texts, b.texts),
+  categoryName: (a, b) => a.categoryName === b.categoryName,
+  seriesNames: (a, b) => sameTexts(a.seriesNames, b.seriesNames),
+  canEdit: (a, b) => a.canEdit === b.canEdit,
+  onFocusCell: (a, b) => a.onFocusCell === b.onFocusCell,
+  onType: (a, b) => a.onType === b.onType,
 };
 
 const sameChartDataRowProps = (a: ChartDataRowProps, b: ChartDataRowProps): boolean =>
-  (Object.keys(chartDataRowPropsCompare) as Array<keyof ChartDataRowProps>).every((key) =>
-    (chartDataRowPropsCompare[key] as (x: unknown, y: unknown) => boolean)(a[key], b[key]),
-  );
+  Object.values(sameRowProp).every((same) => same(a, b));
 
 /** One row of the grid. It redraws only when its own text changes, so typing stays quick in a long table. */
 const ChartDataRow = memo(function ChartDataRow({
