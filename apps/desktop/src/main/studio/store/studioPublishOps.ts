@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { StudioPublishedCopy } from "../../../studioPublishIpc.ts";
 import { readTextColumn } from "./studioRows.ts";
@@ -20,8 +21,10 @@ import {
  * publish of that file into that Space with the same title and content
  * reuses it, so the server answers the copy it may already have made
  * instead of a second one. A changed title or content is a new copy, under
- * a new id. It is forgotten once the server answers for sure, and not
- * reused once older than the server keeps an unfinished publish.
+ * an id minted here: the window sends the same id on Try again, and the
+ * server would answer that id with the copy of the old content. It is
+ * forgotten once the server answers for sure, and not reused after a day
+ * (`pendingPublishReusedForMs`).
  */
 
 export interface RecordPublishedCopyInput extends StudioPublishedCopy {
@@ -35,7 +38,11 @@ export interface PendingPublishKey {
 }
 
 export interface ClaimPendingPublishInput extends PendingPublishKey {
-  /** The id to keep when none is kept for the same title and seed. */
+  /**
+   * The id to keep when none is kept for this file and Space, or the kept
+   * one is too old. A kept id for another title or seed is replaced by a
+   * fresh one instead, since this id may be the one that was sent with it.
+   */
   readonly requestId: string;
   readonly title: string;
   /** SHA-256 hex of what the seed holds (`studioPublishSeeds.ts`). */
@@ -73,14 +80,21 @@ export const makePublishOps = (deps: {
     LIMIT 20
   `);
   // Keeps the row when its title and seed match and it is recent enough;
-  // otherwise this attempt's id, title and seed replace it. No row comes
-  // back when the kept one stays: it is read next, in the same operation.
+  // otherwise this attempt's title and seed replace it, under a fresh id
+  // when they changed (the window's id may be the kept one, sent with the
+  // old content). No row comes back when the kept one stays: it is read
+  // next, in the same operation.
   const claimStmt = db.prepare(`
     INSERT INTO pending_publishes
       (file_id, space_id, request_id, title, seed_sha256, started_at)
     VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT (file_id, space_id) DO UPDATE SET
-      request_id = excluded.request_id,
+      request_id = CASE
+        WHEN pending_publishes.title IS NOT excluded.title
+          OR pending_publishes.seed_sha256 IS NOT excluded.seed_sha256
+        THEN ?
+        ELSE excluded.request_id
+      END,
       title = excluded.title,
       seed_sha256 = excluded.seed_sha256,
       started_at = excluded.started_at
@@ -130,8 +144,9 @@ export const makePublishOps = (deps: {
       }),
     /**
      * The request id to send for this attempt: the kept one when it was
-     * sent with the same title and seed since `keptSince`, otherwise
-     * `requestId`, kept from now on. One synchronous operation, so two
+     * sent with the same title and seed since `keptSince`, a fresh one when
+     * the kept one was sent with another title or seed, otherwise
+     * `requestId`; kept from now on. One synchronous operation, so two
      * attempts at once with the same title and seed send the same id.
      */
     claimPendingPublish: (input: ClaimPendingPublishInput): string =>
@@ -155,6 +170,7 @@ export const makePublishOps = (deps: {
           input.title,
           input.seedSha256,
           input.startedAt,
+          randomUUID(),
           input.keptSince,
         );
         const row = claimed ?? pendingStmt.get(input.fileId, input.spaceId);

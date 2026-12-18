@@ -612,7 +612,7 @@ describe("Publishing a Studio workbook to a Space", () => {
           ],
         });
         assert.isTrue(patched.ok);
-        // Edited: the new content goes under the window's new id.
+        // Edited: the new content goes under a new id.
         yield* publisher.publish(request(fileId, { requestId: id1 }));
         // Renamed: so does the new title.
         yield* publisher.publish(request(fileId, { requestId: id2, title: "Renamed" }));
@@ -621,16 +621,91 @@ describe("Publishing a Studio workbook to a Space", () => {
           request(fileId, { requestId: id3, title: "Renamed" }),
         );
         assert.strictEqual(done.status, "published");
-        assert.deepStrictEqual(
-          server.sent.map((sent) => bytesOf(sent).body.requestId),
-          [id0, id1, id2, id2],
-        );
+        const sentIds = server.sent.map((sent) => bytesOf(sent).body.requestId);
+        assert.strictEqual(sentIds[0], id0);
+        assert.strictEqual(new Set(sentIds.slice(0, 3)).size, 3);
+        assert.notInclude([id0, id1, id2, id3], sentIds[1]);
+        assert.notInclude([id0, id1, id2, id3], sentIds[2]);
+        assert.strictEqual(sentIds[3], sentIds[2]);
         const lastSent = bytesOf(server.sent[3]!);
         assert.strictEqual(lastSent.body.title, "Renamed");
         const cells = workbookFromYjsUpdate(new Uint8Array(lastSent.update)).sheets[0]?.cells;
         assert.strictEqual(cells?.["B2"]?.input, "7");
       }).pipe(Effect.scoped, Effect.provide(harness.layer));
     }),
+  );
+
+  it.effect(
+    "Try again under the same window id after the workbook changed sends a fresh id with the new content, and Cancel still works",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const started = Promise.withResolvers<void>();
+          const server = makeServer((sent, index) => {
+            if (index === 0) {
+              return Promise.resolve(json(503, {}));
+            }
+            if (index === 1) {
+              return new Promise<Response>((_resolve, reject) => {
+                started.resolve();
+                sent.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+              });
+            }
+            return publishedAnswer(sent);
+          });
+          const deps = yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 });
+          const created = yield* createWorkbook("Summary", sampleWorkbook);
+          const fileId = created.file.fileId;
+          const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+          const windowId = crypto.randomUUID();
+
+          const unsure = yield* publisher.publish(request(fileId, { requestId: windowId }));
+          assert.strictEqual(unsure.status === "failed" ? unsure.reason : "", "unreachable");
+          // The workbook changes while the dialog stays open.
+          const patched = yield* studio.patchDocument({
+            fileId,
+            expectedBaseVersionId: created.version.versionId,
+            ops: [
+              {
+                op: "replace_body",
+                body: {
+                  sheetOps: [
+                    { op: "set_cells", sheetId: "sheet-1", cells: { B2: { input: "7" } } },
+                  ],
+                },
+              },
+            ],
+          });
+          assert.isTrue(patched.ok);
+
+          // Try again resends the window's id: the server gets a fresh one,
+          // and Cancel by the window's id still stops it.
+          const running = yield* Effect.forkChild(
+            publisher.publish(request(fileId, { requestId: windowId })),
+          );
+          yield* Effect.promise(() => started.promise);
+          const freshId = bytesOf(server.sent[1]!).body.requestId;
+          assert.notStrictEqual(freshId, windowId);
+          assert.isTrue(yield* publisher.cancel(windowId));
+          assert.deepStrictEqual(yield* Fiber.join(running), { status: "cancelled" });
+          assert.strictEqual(server.sent[1]?.signal?.aborted, true);
+
+          // Try again once more: the fresh id is kept for the new content.
+          const done = yield* publisher.publish(request(fileId, { requestId: windowId }));
+          assert.strictEqual(done.status === "published" ? done.copy.requestId : "", freshId);
+          assert.deepStrictEqual(
+            server.sent.map((sent) => bytesOf(sent).body.requestId),
+            [windowId, freshId, freshId],
+          );
+          for (const sent of server.sent.slice(1)) {
+            const cells = workbookFromYjsUpdate(new Uint8Array(bytesOf(sent).update)).sheets[0]
+              ?.cells;
+            assert.strictEqual(cells?.["B2"]?.input, "7");
+          }
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
   );
 
   it.effect("reuses a kept request id for the same copy for a day, and not after", () =>

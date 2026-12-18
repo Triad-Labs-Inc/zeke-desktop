@@ -52,7 +52,9 @@ import { buildStudioPublishSeed } from "./studioPublishSeeds.ts";
  *    dialog opened again) answers the same document: here by joining the
  *    publish still running, on the server by the id itself
  *    (`SpacePublishes.ts` in `@zeke/shared`). A changed title or content
- *    is a new copy, under a new id.
+ *    is a new copy, under an id minted here when the kept one was sent
+ *    with the old content: Try again resends the window's id. Running
+ *    publishes and Cancel stay keyed by the window's id.
  * 4. Once the Space answers, where and when is recorded on the Studio file,
  *    on this computer only, and the kept request id is forgotten. Nothing
  *    syncs between the two copies after.
@@ -107,7 +109,8 @@ export interface StudioPublisherDeps {
   /**
    * The request id to send, kept for the file's publish into the Space
    * before it is sent: the one kept for an earlier attempt with the same
-   * title and seed whose outcome is not known, or else `attempt.requestId`.
+   * title and seed whose outcome is not known, a fresh one when the kept
+   * one was sent with another title or seed, or else `attempt.requestId`.
    */
   readonly claimPending: (
     scope: StudioScope,
@@ -135,8 +138,11 @@ export interface PendingPublishAttempt {
 }
 
 /**
- * How long a kept request id is reused: the server drops a publish left
- * unfinished this long (`spacePublishAbandonedAfterMs` in `@zeke/db`).
+ * How long a kept request id is reused: a bound on how long this computer
+ * remembers a publish it never heard back about. The server does not need
+ * it: it keeps a finished publish's id for good, and drops an unfinished
+ * one after `spacePublishAbandonedAfterMs` in `@zeke/db`, so the same id
+ * sent later answers the same copy or starts over.
  */
 export const pendingPublishReusedForMs = 24 * 60 * 60 * 1000;
 
