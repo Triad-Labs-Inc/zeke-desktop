@@ -3,6 +3,7 @@ import {
   CreateSpaceRequest,
   Doc,
   DocDetails,
+  type DocNotFound,
   docSpacePlacePath,
   MoveDocToSpaceRequest,
   PublishToSpaceRequest,
@@ -143,14 +144,15 @@ export interface SpacesApi {
   ): Effect.Effect<DocDetails, DocsCallFailure | SpacesCallFailure>;
   /**
    * Publishes a copy of a document into the Space (editors), under the
-   * client's request id: the same id sent again answers the same document.
+   * client's request id: the same id sent again answers the same document,
+   * or `DocNotFound` once that document was deleted.
    */
   publishToSpace(
     token: string,
     workspaceId: string,
     spaceId: string,
     request: PublishToSpaceRequest,
-  ): Effect.Effect<Doc, SpacesCallFailure>;
+  ): Effect.Effect<Doc, SpacesCallFailure | DocNotFound>;
 }
 
 export const makeSpacesApi = ({ sendReadingRefusals }: ServerApiTransport): SpacesApi => ({
@@ -255,7 +257,7 @@ export const makeSpacesApi = ({ sendReadingRefusals }: ServerApiTransport): Spac
       return yield* sendReadingRefusals(
         spacePublishPath(workspaceId, spaceId),
         { ...jsonRequest("POST", body, bearer(token)), timeout: publishToSpaceTimeout },
-        spaceRefusals,
+        [...spaceRefusals, noSuchDoc],
         decodeDoc,
         withPublishRefusalSentence,
       );

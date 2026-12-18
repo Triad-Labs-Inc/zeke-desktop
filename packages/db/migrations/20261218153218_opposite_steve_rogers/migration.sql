@@ -1,0 +1,1 @@
+CREATE INDEX "space_publishes_unfinished_created_at_idx" ON "space_publishes" ("created_at") WHERE "finished_at" is null;

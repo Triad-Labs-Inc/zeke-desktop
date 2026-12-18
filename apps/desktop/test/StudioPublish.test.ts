@@ -106,6 +106,7 @@ const publishedAnswer = (request: SentRequest) =>
 const makePublisherDeps = (
   server: ReturnType<typeof makeServer>,
   counts: { published: number; spacesChanged: number },
+  now: () => Date = () => new Date("2026-12-18T10:00:00.000Z"),
 ) =>
   Effect.gen(function* () {
     const studio = yield* Studio;
@@ -124,7 +125,7 @@ const makePublisherDeps = (
         Effect.sync(() => {
           counts.spacesChanged += 1;
         }),
-      now: () => new Date("2026-12-18T10:00:00.000Z"),
+      now,
     };
     return deps;
   });
@@ -511,10 +512,10 @@ describe("Publishing a Studio workbook to a Space", () => {
             "unreachable",
           );
 
-          // The dialog closed and opened again, with a new id and a new title: then Cancel.
+          // The dialog closed and opened again, with a new id: then Cancel.
           const reopenedId = crypto.randomUUID();
           const running = yield* Effect.forkChild(
-            publisher.publish(request(fileId, { requestId: reopenedId, title: "Renamed" })),
+            publisher.publish(request(fileId, { requestId: reopenedId })),
           );
           yield* Effect.promise(() => started.promise);
           assert.isTrue(yield* publisher.cancel(reopenedId));
@@ -540,6 +541,160 @@ describe("Publishing a Studio workbook to a Space", () => {
           assert.strictEqual(bytesOf(server.sent[4]!).body.requestId, otherId);
         }).pipe(Effect.scoped, Effect.provide(harness.layer));
       }),
+  );
+
+  it.effect(
+    "a kept request id whose copy was deleted is forgotten, said plainly, and the next publish makes a new copy",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const answers = [
+            () => Promise.resolve(json(503, {})),
+            () => Promise.resolve(json(404, { _tag: "DocNotFound", message: "No such doc." })),
+          ];
+          const server = makeServer((sent, index) => answers[index]?.() ?? publishedAnswer(sent));
+          const deps = yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 });
+          const created = yield* createWorkbook("Summary", sampleWorkbook);
+          const fileId = created.file.fileId;
+          const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+          const [first, second, third] = [
+            crypto.randomUUID(),
+            crypto.randomUUID(),
+            crypto.randomUUID(),
+          ];
+
+          yield* publisher.publish(request(fileId, { requestId: first }));
+          // Meanwhile the server finished the first publish, and its copy was deleted.
+          const deleted = yield* publisher.publish(request(fileId, { requestId: second }));
+          assert.deepStrictEqual(deleted, {
+            status: "failed",
+            reason: "copy-deleted",
+            message:
+              "The earlier copy was deleted from the Space. Publish again to create a new one.",
+          });
+          const published = yield* publisher.publish(request(fileId, { requestId: third }));
+          assert.strictEqual(published.status, "published");
+          assert.deepStrictEqual(
+            server.sent.map((sent) => bytesOf(sent).body.requestId),
+            [first, first, third],
+          );
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect("a changed workbook or title after an unsure end is a new copy, under a new id", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        const server = makeServer((sent, index) =>
+          index < 3 ? Promise.resolve(json(503, {})) : publishedAnswer(sent),
+        );
+        const deps = yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 });
+        const created = yield* createWorkbook("Summary", sampleWorkbook);
+        const fileId = created.file.fileId;
+        const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+        const [id0, id1, id2] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+        const id3 = crypto.randomUUID();
+
+        yield* publisher.publish(request(fileId, { requestId: id0 }));
+        const patched = yield* studio.patchDocument({
+          fileId,
+          expectedBaseVersionId: created.version.versionId,
+          ops: [
+            {
+              op: "replace_body",
+              body: {
+                sheetOps: [{ op: "set_cells", sheetId: "sheet-1", cells: { B2: { input: "7" } } }],
+              },
+            },
+          ],
+        });
+        assert.isTrue(patched.ok);
+        // Edited: the new content goes under the window's new id.
+        yield* publisher.publish(request(fileId, { requestId: id1 }));
+        // Renamed: so does the new title.
+        yield* publisher.publish(request(fileId, { requestId: id2, title: "Renamed" }));
+        // The same content and title again: the id kept for them.
+        const done = yield* publisher.publish(
+          request(fileId, { requestId: id3, title: "Renamed" }),
+        );
+        assert.strictEqual(done.status, "published");
+        assert.deepStrictEqual(
+          server.sent.map((sent) => bytesOf(sent).body.requestId),
+          [id0, id1, id2, id2],
+        );
+        const lastSent = bytesOf(server.sent[3]!);
+        assert.strictEqual(lastSent.body.title, "Renamed");
+        const cells = workbookFromYjsUpdate(new Uint8Array(lastSent.update)).sheets[0]?.cells;
+        assert.strictEqual(cells?.["B2"]?.input, "7");
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("reuses a kept request id for the same copy for a day, and not after", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const server = makeServer((sent, index) =>
+          index < 2 ? Promise.resolve(json(503, {})) : publishedAnswer(sent),
+        );
+        const start = Date.parse("2026-12-18T10:00:00.000Z");
+        let now = start;
+        const deps = yield* makePublisherDeps(
+          server,
+          { published: 0, spacesChanged: 0 },
+          () => new Date(now),
+        );
+        const created = yield* createWorkbook("Summary", sampleWorkbook);
+        const fileId = created.file.fileId;
+        const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+        const [id0, id1, id2] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+        const hour = 60 * 60 * 1000;
+
+        yield* publisher.publish(request(fileId, { requestId: id0 }));
+        now = start + 23 * hour;
+        yield* publisher.publish(request(fileId, { requestId: id1 }));
+        // A day after the first try: the server may have dropped it, so a new id.
+        now = start + 24 * hour + 1;
+        const done = yield* publisher.publish(request(fileId, { requestId: id2 }));
+        assert.strictEqual(done.status, "published");
+        assert.deepStrictEqual(
+          server.sent.map((sent) => bytesOf(sent).body.requestId),
+          [id0, id0, id2],
+        );
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("two dialogs publishing the same copy at once send one request id", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const server = makeServer(publishedAnswer);
+        const deps = yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 });
+        const created = yield* createWorkbook("Summary", sampleWorkbook);
+        const fileId = created.file.fileId;
+        const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+        const [one, other] = [crypto.randomUUID(), crypto.randomUUID()];
+
+        const [first, second] = yield* Effect.all(
+          [
+            publisher.publish(request(fileId, { requestId: one })),
+            publisher.publish(request(fileId, { requestId: other })),
+          ],
+          { concurrency: "unbounded" },
+        );
+        assert.strictEqual(first.status, "published");
+        assert.strictEqual(second.status, "published");
+        const sentIds = server.sent.map((sent) => bytesOf(sent).body.requestId);
+        assert.strictEqual(sentIds.length, 2);
+        assert.strictEqual(sentIds[0], sentIds[1]);
+        assert.include([one, other], sentIds[0]);
+        assert.strictEqual((yield* deps.listCopies(fileId, scopeA)).length, 1);
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
+    }),
   );
 
   it.effect("a sure refusal from the server forgets the kept request id", () =>
@@ -726,14 +881,20 @@ describe("Publishing a Studio workbook to a Space", () => {
         });
         const copies = yield* store.listPublishedCopies(scopeA, "file-1");
         assert.strictEqual(copies.length, 1);
-        yield* store.rememberPendingPublish(scopeA, {
+        const attempt = {
           fileId: "file-1",
           spaceId,
-          requestId: "r2",
+          title: "Copy",
+          seedSha256: "a".repeat(64),
           startedAt: "2026-12-18T10:00:00.000Z",
-        });
+          keptSince: "2026-12-17T10:00:00.000Z",
+        };
         assert.strictEqual(
-          yield* store.pendingPublishOf(scopeA, { fileId: "file-1", spaceId }),
+          yield* store.claimPendingPublish(scopeA, { ...attempt, requestId: "r2" }),
+          "r2",
+        );
+        assert.strictEqual(
+          yield* store.claimPendingPublish(scopeA, { ...attempt, requestId: "r3" }),
           "r2",
         );
       }).pipe(Effect.provide(StudioStore.layer({ storageRoot })));

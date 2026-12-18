@@ -6,7 +6,7 @@ import {
   docStartFormatVersion,
   newestDocFormatVersionOf,
 } from "@zeke/shared/docRules";
-import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
+import { docMaxEncodedBytes, docSeedTooLargePrefix } from "@zeke/shared/docSyncProtocol";
 import { ByteSize, Effect, Result } from "effect";
 import { Base64 } from "effect/encoding";
 import { DocRooms } from "./DocRooms.ts";
@@ -46,7 +46,7 @@ const invalidSeed = new InvalidWorkspaceRequest({
  * whether its own size or its size without comment marks is over.
  */
 export const seedTooLarge = new InvalidWorkspaceRequest({
-  message: `This document is too large: its saved state is over ${docMaxEncodedBytes / 1_000_000} MB, the most one shared document can hold. Make it smaller and try again.`,
+  message: `${docSeedTooLargePrefix}: its saved state is over ${docMaxEncodedBytes / 1_000_000} MB, the most one shared document can hold. Make it smaller and try again.`,
 });
 
 /** A seed as the new doc's room takes it. */

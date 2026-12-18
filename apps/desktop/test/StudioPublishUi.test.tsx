@@ -100,6 +100,23 @@ describe("Publish request ids", () => {
     expect(state.requestId).toBe("id-1");
   });
 
+  it("takes a new id when the copy the old one made was deleted", () => {
+    const publishing = studioPublishReducer(start, { type: "start" });
+    const deleted = studioPublishReducer(publishing, {
+      type: "answered",
+      answer: {
+        status: "failed",
+        reason: "copy-deleted",
+        message: studioPublishNotices.copyDeleted,
+      },
+      requestId: "id-2",
+    });
+    expect(deleted.current.step).toBe("failed");
+    expect(deleted.requestId).toBe("id-2");
+    const back = studioPublishReducer(deleted, { type: "back" });
+    expect(studioPublishReducer(back, { type: "start" }).requestId).toBe("id-2");
+  });
+
   it("makes a new id when the Space or the name changes, never while publishing", () => {
     const otherSpace = studioPublishReducer(start, {
       type: "choose-space",
@@ -152,6 +169,7 @@ describe("Publish request ids", () => {
       "not-signed-in",
       "space-gone",
       "not-allowed",
+      "copy-deleted",
       "refused",
     ] as const) {
       expect([reason, canTryAgain(reason)]).toEqual([reason, false]);

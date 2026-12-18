@@ -27,6 +27,17 @@ export const docSyncProtocolVersion = 1;
  */
 export const docMaxEncodedBytes = 1_500_000;
 
+/**
+ * How the server's refusal of a seed over `docMaxEncodedBytes` starts
+ * (`seedTooLarge` in the server's `docSeeding.ts`). A publish from Studio
+ * tells that refusal from any other by it, so both read it from here.
+ */
+export const docSeedTooLargePrefix = "This document is too large";
+
+/** Whether a refusal's sentence is the server's for a seed over `docMaxEncodedBytes`. */
+export const isDocSeedTooLargeMessage = (message: string) =>
+  message.startsWith(docSeedTooLargePrefix);
+
 /** The largest single frame a client may send. */
 export const docMaxFrameBytes = 1_500_000;
 

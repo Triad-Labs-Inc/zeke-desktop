@@ -4590,6 +4590,10 @@ export const spacePublishes = pgTable(
     }).onDelete("cascade"),
     // The Space's publishes, for `space_publishes_space_fkey`.
     index("space_publishes_space_id_workspace_id_idx").on(table.spaceId, table.workspaceId),
+    // Unfinished publishes by age, for `sweepAbandonedSpacePublishes`: never finished ones.
+    index("space_publishes_unfinished_created_at_idx")
+      .on(table.createdAt)
+      .where(sql`${table.finishedAt} is null`),
     // The same list as `docKinds` in `@zeke/shared/docRules`.
     check("space_publishes_kind_check", sql`${table.kind} in ${valueList(docKinds)}`),
   ],

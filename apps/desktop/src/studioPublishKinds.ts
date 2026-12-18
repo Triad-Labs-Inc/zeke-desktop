@@ -74,6 +74,7 @@ export const studioPublishNotices = {
   notPublishable: "This file can't be published to a Space.",
   studioUnavailable: "Studio isn't open for this workspace, so nothing was published.",
   spaceGone: "This Space is not available any more. Nothing was published.",
+  copyDeleted: "The earlier copy was deleted from the Space. Publish again to create a new one.",
   notAllowed: "You can no longer edit this Space, so nothing was published to it.",
   refused: "The Space could not take this copy. Nothing was published.",
   failed: "Publishing didn't work. Try again in a moment.",

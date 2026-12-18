@@ -1,5 +1,6 @@
 import {
   type Doc,
+  DocNotFound,
   InvalidWorkspaceRequest,
   NotSignedIn,
   SpaceActionNotAllowed,
@@ -9,6 +10,7 @@ import {
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
+import { isDocSeedTooLargeMessage } from "@zeke/shared/docSyncProtocol";
 import { Context, Effect, Exit, Fiber, Layer, Result, type Scope } from "effect";
 import type { PublishToSpaceRequest } from "@zeke/shared";
 import type {
@@ -43,18 +45,21 @@ import { buildStudioPublishSeed } from "./studioPublishSeeds.ts";
  *    session, which never leaves the main process.
  * 2. Its seed is built and its size checked before anything is sent.
  * 3. One request, under the window's request id, or under the request id
- *    of an earlier publish of this file into this Space that ended without
- *    a sure answer (kept in Studio's SQLite, `studioPublishOps.ts`). The
- *    same id sent again (Try again, a second click while the first runs,
- *    or the dialog opened again) answers the same document: here by
- *    joining the publish still running, on the server by the id itself
- *    (`SpacePublishes.ts` in `@zeke/shared`).
+ *    of an earlier publish of this file into this Space, with the same
+ *    title and content, that ended without a sure answer less than a day
+ *    ago (kept in Studio's SQLite, `studioPublishOps.ts`). The same id
+ *    sent again (Try again, a second click while the first runs, or the
+ *    dialog opened again) answers the same document: here by joining the
+ *    publish still running, on the server by the id itself
+ *    (`SpacePublishes.ts` in `@zeke/shared`). A changed title or content
+ *    is a new copy, under a new id.
  * 4. Once the Space answers, where and when is recorded on the Studio file,
  *    on this computer only, and the kept request id is forgotten. Nothing
  *    syncs between the two copies after.
  *
  * The request id is kept until the server answers for sure: the copy, or a
- * refusal that says nothing was made. Cancelling interrupts the request
+ * refusal that says nothing was made, or that the copy it made was
+ * deleted since (`DocNotFound`). Cancelling interrupts the request
  * (its `fetch` is aborted), and the network can fail after the server took
  * it; either way the server may still finish it, and the next publish of
  * the file into that Space finds that document instead of making a second.
@@ -87,7 +92,7 @@ export interface StudioPublisherDeps {
     workspaceId: string,
     spaceId: string,
     request: PublishToSpaceRequest,
-  ) => Effect.Effect<Doc, SpacesCallFailure>;
+  ) => Effect.Effect<Doc, SpacesCallFailure | DocNotFound>;
   readonly spaceNameOf: (scope: StudioScope, spaceId: string) => Effect.Effect<string | undefined>;
   /** Records the copy on the Studio file, if `scope` is still the active one. */
   readonly recordCopy: (
@@ -99,17 +104,16 @@ export interface StudioPublisherDeps {
     fileId: string,
     expectedScope: StudioScope | undefined,
   ) => Effect.Effect<ReadonlyArray<StudioPublishedCopy>>;
-  /** The request id kept for the file's publish into the Space, if its outcome is not known. */
-  readonly pendingRequestOf: (
+  /**
+   * The request id to send, kept for the file's publish into the Space
+   * before it is sent: the one kept for an earlier attempt with the same
+   * title and seed whose outcome is not known, or else `attempt.requestId`.
+   */
+  readonly claimPending: (
     scope: StudioScope,
     key: PendingPublishKey,
-  ) => Effect.Effect<string | undefined>;
-  /** Keeps `requestId` for the file's publish into the Space, before it is sent. */
-  readonly rememberPending: (
-    scope: StudioScope,
-    key: PendingPublishKey,
-    requestId: string,
-  ) => Effect.Effect<void>;
+    attempt: PendingPublishAttempt,
+  ) => Effect.Effect<string>;
   /** Forgets the kept request id once the server answered `requestId` for sure. */
   readonly forgetPending: (
     scope: StudioScope,
@@ -123,20 +127,39 @@ export interface StudioPublisherDeps {
   readonly now: () => Date;
 }
 
+export interface PendingPublishAttempt {
+  readonly requestId: string;
+  readonly title: string;
+  readonly seedSha256: string;
+  readonly startedAt: Date;
+}
+
+/**
+ * How long a kept request id is reused: the server drops a publish left
+ * unfinished this long (`spacePublishAbandonedAfterMs` in `@zeke/db`).
+ */
+export const pendingPublishReusedForMs = 24 * 60 * 60 * 1000;
+
 const failed = (reason: StudioPublishFailureReason, message: string): StudioPublishAnswer => ({
   status: "failed",
   reason,
   message,
 });
 
-/**
- * Whether the server refused the seed for its size (`seedTooLarge` in the
- * server's `docSeeding.ts`), which no other refusal of a publish says.
- */
-const isSizeRefusal = (failure: InvalidWorkspaceRequest) => /too large/i.test(failure.message);
+/** Whether the server refused the seed for its size (`seedTooLarge` in the server's `docSeeding.ts`). */
+const isSizeRefusal = (failure: InvalidWorkspaceRequest) =>
+  isDocSeedTooLargeMessage(failure.message);
 
 /** The answer for a publish the server or the network refused. */
-const failureAnswer = (failure: SpacesCallFailure, noun: string): StudioPublishAnswer => {
+const failureAnswer = (
+  failure: SpacesCallFailure | DocNotFound,
+  noun: string,
+): StudioPublishAnswer => {
+  // Only a request id the server finished before answers this: its copy
+  // was deleted since. Sent again it would say so again; a new one publishes.
+  if (failure instanceof DocNotFound) {
+    return failed("copy-deleted", studioPublishNotices.copyDeleted);
+  }
   if (failure instanceof NotSignedIn) {
     return failed("not-signed-in", callNotices.signedOut);
   }
@@ -168,6 +191,7 @@ const isSure = (answer: StudioPublishAnswer) =>
     (answer.reason === "too-large" ||
       answer.reason === "refused" ||
       answer.reason === "space-gone" ||
+      answer.reason === "copy-deleted" ||
       answer.reason === "not-allowed"));
 
 export interface StudioPublisher {
@@ -202,10 +226,14 @@ export const makeStudioPublisher = (deps: StudioPublisherDeps, scope: Scope.Scop
         return failed("not-signed-in", session.notice);
       }
       const key = { fileId: request.fileId, spaceId: request.spaceId };
-      const requestId = (yield* deps.pendingRequestOf(source.scope, key)) ?? request.requestId;
-      // Kept before it is sent: a Cancel or a crash may come before any answer.
-      yield* deps.rememberPending(source.scope, key, requestId);
       const title = request.title.trim();
+      // Kept before it is sent: a Cancel or a crash may come before any answer.
+      const requestId = yield* deps.claimPending(source.scope, key, {
+        requestId: request.requestId,
+        title,
+        seedSha256: seed.sha256,
+        startedAt: deps.now(),
+      });
       const sent = yield* deps
         .send(session.token, workspaceId, request.spaceId, {
           requestId,
@@ -288,12 +316,7 @@ export const makeStudioSourceDeps = (
   store: StudioStore["Service"],
 ): Pick<
   StudioPublisherDeps,
-  | "readSource"
-  | "recordCopy"
-  | "listCopies"
-  | "pendingRequestOf"
-  | "rememberPending"
-  | "forgetPending"
+  "readSource" | "recordCopy" | "listCopies" | "claimPending" | "forgetPending"
 > => ({
   readSource: (fileId, expectedScope) =>
     Effect.gen(function* () {
@@ -342,30 +365,35 @@ export const makeStudioSourceDeps = (
       .pipe(Effect.map((answer) => (answer.ok ? answer.data : []))),
   // A kept request id is only ever a help: when Studio cannot read or keep
   // it, the publish goes on under the window's own.
-  pendingRequestOf: (studioScope, key) =>
+  claimPending: (studioScope, key, attempt) =>
     studio
       .inActiveScope(studioScope, (active) =>
-        store.pendingPublishOf(active, key).pipe(
-          Effect.map((requestId) => ({ ok: true as const, data: requestId ?? undefined })),
-          Effect.orElseSucceed(() => studioStoreFailed),
-        ),
-      )
-      .pipe(Effect.map((answer) => (answer.ok ? answer.data : undefined))),
-  rememberPending: (studioScope, key, requestId) =>
-    keptInStudio(
-      studio.inActiveScope(studioScope, (active) =>
         store
-          .rememberPendingPublish(active, {
+          .claimPendingPublish(active, {
             ...key,
-            requestId,
-            startedAt: new Date().toISOString(),
+            requestId: attempt.requestId,
+            title: attempt.title,
+            seedSha256: attempt.seedSha256,
+            startedAt: attempt.startedAt.toISOString(),
+            keptSince: new Date(
+              attempt.startedAt.getTime() - pendingPublishReusedForMs,
+            ).toISOString(),
           })
           .pipe(
-            Effect.as({ ok: true as const, data: null }),
+            Effect.map((requestId) => ({ ok: true as const, data: requestId })),
             Effect.orElseSucceed(() => studioStoreFailed),
           ),
+      )
+      .pipe(
+        Effect.flatMap((answer) =>
+          answer.ok
+            ? Effect.succeed(answer.data)
+            : Effect.as(
+                Effect.logWarning("A pending Studio publish could not be kept."),
+                attempt.requestId,
+              ),
+        ),
       ),
-    ),
   forgetPending: (studioScope, key, requestId) =>
     keptInStudio(
       studio.inActiveScope(studioScope, (active) =>
@@ -377,12 +405,10 @@ export const makeStudioSourceDeps = (
     ),
 });
 
-/** Logs, without any id, a pending publish Studio could not keep or forget. */
+/** Logs, without any id, a pending publish Studio could not forget. */
 const keptInStudio = (work: Effect.Effect<{ readonly ok: boolean }>) =>
   Effect.flatMap(work, (answer) =>
-    answer.ok
-      ? Effect.void
-      : Effect.logWarning("A pending Studio publish could not be kept or forgotten."),
+    answer.ok ? Effect.void : Effect.logWarning("A pending Studio publish could not be forgotten."),
   );
 
 const makeStudioPublish = Effect.gen(function* () {

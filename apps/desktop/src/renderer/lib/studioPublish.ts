@@ -17,7 +17,8 @@ import { makeClientRequestId } from "./studioStoreTypes.ts";
  * One request id stands for one publish the person means: made when the
  * dialog opens, kept through a failure, a Cancel and Try again (so the
  * server answers the same document, never a second one), and made anew
- * when the Space or the title changes. Closing the dialog drops it; it
+ * when the Space or the title changes, or when the copy that id made was
+ * deleted from the Space since (`copy-deleted`). Closing the dialog drops it; it
  * opens with a new one. When a publish of the file into a Space ended
  * without a sure answer (the server unreachable, or Cancel), the main
  * process keeps its request id and sends that one instead, whatever the
@@ -46,7 +47,12 @@ export type StudioPublishAction =
   | { readonly type: "edit-title"; readonly title: string; readonly requestId: string }
   | { readonly type: "start" }
   | { readonly type: "cancelling" }
-  | { readonly type: "answered"; readonly answer: StudioPublishAnswer }
+  | {
+      readonly type: "answered";
+      readonly answer: StudioPublishAnswer;
+      /** The id the next publish goes under, when the answer ends this one's (`copy-deleted`). */
+      readonly requestId?: string;
+    }
   | { readonly type: "back" };
 
 export const initialStudioPublishState = (
@@ -106,6 +112,7 @@ export const studioPublishReducer = (
       }
       return {
         ...state,
+        requestId: action.requestId ?? state.requestId,
         current: { step: "failed", reason: answer.reason, message: answer.message },
       };
     }
@@ -227,7 +234,11 @@ export function useStudioPublish(options: {
         if (!mounted.current) {
           return;
         }
-        dispatch({ type: "answered", answer });
+        dispatch(
+          answer.status === "failed" && answer.reason === "copy-deleted"
+            ? { type: "answered", answer, requestId: newRequestId() }
+            : { type: "answered", answer },
+        );
         if (answer.status === "published") {
           latest.current.options.onPublished?.(answer.copy);
         }
@@ -245,7 +256,7 @@ export function useStudioPublish(options: {
         }
       },
     );
-  }, []);
+  }, [newRequestId]);
 
   const cancel = useCallback(() => {
     const { state: now, options: current } = latest.current;

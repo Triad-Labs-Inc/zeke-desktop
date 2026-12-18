@@ -1,7 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { StudioPublishedCopy } from "../../../studioPublishIpc.ts";
 import { readTextColumn } from "./studioRows.ts";
-import { assertBoundedString, assertIsoTimestamp, assertNonEmptyId } from "./studioValidation.ts";
+import {
+  assertBoundedString,
+  assertGuard,
+  assertIsoTimestamp,
+  assertNonEmptyId,
+} from "./studioValidation.ts";
 
 /**
  * Where a library file was published, kept here and nowhere else: the
@@ -11,9 +16,12 @@ import { assertBoundedString, assertIsoTimestamp, assertNonEmptyId } from "./stu
  *
  * Beside it, the request id of a publish of a file into a Space whose
  * outcome is not known yet (the server unreachable, or Cancel after it was
- * sent): the next publish of that file into that Space reuses it, so the
- * server answers the copy it may already have made instead of a second
- * one. It is forgotten once the server answers for sure.
+ * sent), with the title and the seed's fingerprint it sent: the next
+ * publish of that file into that Space with the same title and content
+ * reuses it, so the server answers the copy it may already have made
+ * instead of a second one. A changed title or content is a new copy, under
+ * a new id. It is forgotten once the server answers for sure, and not
+ * reused once older than the server keeps an unfinished publish.
  */
 
 export interface RecordPublishedCopyInput extends StudioPublishedCopy {
@@ -26,16 +34,24 @@ export interface PendingPublishKey {
   readonly spaceId: string;
 }
 
-export interface RememberPendingPublishInput extends PendingPublishKey {
+export interface ClaimPendingPublishInput extends PendingPublishKey {
+  /** The id to keep when none is kept for the same title and seed. */
   readonly requestId: string;
-  /** ISO 8601, UTC. */
+  readonly title: string;
+  /** SHA-256 hex of what the seed holds (`studioPublishSeeds.ts`). */
+  readonly seedSha256: string;
+  /** ISO 8601, UTC: when this attempt starts. */
   readonly startedAt: string;
+  /** ISO 8601, UTC: a kept id that started before this is not reused. */
+  readonly keptSince: string;
 }
 
 const assertKey = (key: PendingPublishKey) => {
-  assertNonEmptyId("library_file", "fileId", key.fileId);
-  assertNonEmptyId("library_file", "spaceId", key.spaceId);
+  assertNonEmptyId("pending_publish", "fileId", key.fileId);
+  assertNonEmptyId("pending_publish", "spaceId", key.spaceId);
 };
+
+const sha256Hex = /^[0-9a-f]{64}$/;
 
 export const makePublishOps = (deps: {
   readonly db: DatabaseSync;
@@ -56,14 +72,25 @@ export const makePublishOps = (deps: {
     ORDER BY published_at DESC, request_id DESC
     LIMIT 20
   `);
+  // Keeps the row when its title and seed match and it is recent enough;
+  // otherwise this attempt's id, title and seed replace it. No row comes
+  // back when the kept one stays: it is read next, in the same operation.
+  const claimStmt = db.prepare(`
+    INSERT INTO pending_publishes
+      (file_id, space_id, request_id, title, seed_sha256, started_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (file_id, space_id) DO UPDATE SET
+      request_id = excluded.request_id,
+      title = excluded.title,
+      seed_sha256 = excluded.seed_sha256,
+      started_at = excluded.started_at
+    WHERE pending_publishes.title IS NOT excluded.title
+      OR pending_publishes.seed_sha256 IS NOT excluded.seed_sha256
+      OR pending_publishes.started_at < ?
+    RETURNING request_id
+  `);
   const pendingStmt = db.prepare(`
     SELECT request_id FROM pending_publishes WHERE file_id = ? AND space_id = ?
-  `);
-  // The first request id stays until it is forgotten: a later one never replaces it.
-  const rememberStmt = db.prepare(`
-    INSERT INTO pending_publishes (file_id, space_id, request_id, started_at)
-    VALUES (?, ?, ?, ?)
-    ON CONFLICT (file_id, space_id) DO NOTHING
   `);
   const forgetStmt = db.prepare(`
     DELETE FROM pending_publishes WHERE file_id = ? AND space_id = ? AND request_id = ?
@@ -101,23 +128,43 @@ export const makePublishOps = (deps: {
           publishedAt: readTextColumn(dbPath, row.published_at),
         }));
       }),
-    pendingPublishOf: (key: PendingPublishKey): string | null =>
-      runOp("pending_publish_of", () => {
-        assertKey(key);
-        const row = pendingStmt.get(key.fileId, key.spaceId);
-        return row === undefined ? null : readTextColumn(dbPath, row.request_id);
-      }),
-    rememberPendingPublish: (input: RememberPendingPublishInput): void =>
-      runOp("remember_pending_publish", () => {
+    /**
+     * The request id to send for this attempt: the kept one when it was
+     * sent with the same title and seed since `keptSince`, otherwise
+     * `requestId`, kept from now on. One synchronous operation, so two
+     * attempts at once with the same title and seed send the same id.
+     */
+    claimPendingPublish: (input: ClaimPendingPublishInput): string =>
+      runOp("claim_pending_publish", () => {
         assertKey(input);
-        assertNonEmptyId("library_file", "requestId", input.requestId);
-        assertIsoTimestamp("library_file", "startedAt", input.startedAt);
-        rememberStmt.run(input.fileId, input.spaceId, input.requestId, input.startedAt);
+        assertNonEmptyId("pending_publish", "requestId", input.requestId);
+        assertBoundedString("pending_publish", "title", input.title, 0, 1_000);
+        assertGuard(
+          "pending_publish",
+          "seedSha256",
+          "expected_sha256_hex",
+          (value) => typeof value === "string" && sha256Hex.test(value),
+          input.seedSha256,
+        );
+        assertIsoTimestamp("pending_publish", "startedAt", input.startedAt);
+        assertIsoTimestamp("pending_publish", "keptSince", input.keptSince);
+        const claimed = claimStmt.get(
+          input.fileId,
+          input.spaceId,
+          input.requestId,
+          input.title,
+          input.seedSha256,
+          input.startedAt,
+          input.keptSince,
+        );
+        const row = claimed ?? pendingStmt.get(input.fileId, input.spaceId);
+        return row === undefined ? input.requestId : readTextColumn(dbPath, row.request_id);
       }),
     /** Forgets the pending publish, only while it is still `requestId`'s. */
     forgetPendingPublish: (input: PendingPublishKey & { readonly requestId: string }): void =>
       runOp("forget_pending_publish", () => {
         assertKey(input);
+        assertNonEmptyId("pending_publish", "requestId", input.requestId);
         forgetStmt.run(input.fileId, input.spaceId, input.requestId);
       }),
   };

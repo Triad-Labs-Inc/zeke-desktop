@@ -55,6 +55,7 @@ export const studioInvalidInputEntities = [
   "provider_session",
   "library_file",
   "library_file_version",
+  "pending_publish",
 ] as const;
 export type StudioInvalidInputEntity = (typeof studioInvalidInputEntities)[number];
 

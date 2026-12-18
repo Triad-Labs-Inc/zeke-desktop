@@ -65,6 +65,7 @@ export type StudioPublishFailureReason =
   | "studio-unavailable"
   | "not-signed-in"
   | "space-gone"
+  | "copy-deleted"
   | "not-allowed"
   | "refused"
   | "unreachable"
