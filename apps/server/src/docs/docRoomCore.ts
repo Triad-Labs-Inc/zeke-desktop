@@ -26,7 +26,8 @@ import { type DocProjectionDue, makeDocProjectionSchedule } from "./docProjectio
 import { admitFrame, type FrameWindow } from "./docRoomFrameWindow.ts";
 import { makeDocRoomPresence } from "./docRoomPresence.ts";
 import { makeDocRoomSpaceCount, type SpaceCountReport } from "./docRoomSpaceCount.ts";
-import { type DocRoomStorage, readYjsUpdate } from "./docRoomStorage.ts";
+import { type DocSeedRequest, seedEmptyRoom } from "./docRoomSeeding.ts";
+import type { DocRoomStorage } from "./docRoomStorage.ts";
 
 /**
  * What a doc's room does, apart from Cloudflare: `DocRoom.ts` is the thin
@@ -124,8 +125,7 @@ export interface DocRoomSnapshot {
    * the projection then leaves `docs.edited_by_user_id` as it was.
    */
   readonly lastEditedBy?: string | null;
-  /** The doc's kind. Missing from a room still on code from before kinds: a prose doc. */
-  readonly kind?: DocKind;
+  readonly kind: DocKind;
 }
 
 const errorMessages: Record<DocSyncErrorCode, string> = {
@@ -144,19 +144,7 @@ export interface DocCommentMarkRequest {
   readonly anchorEnd: Uint8Array;
 }
 
-/**
- * What the Worker asks a brand-new doc's room to start from: the state of
- * a kept version, comment marks already taken off, for "Open as a new doc".
- */
-export interface DocSeedRequest {
-  readonly workspaceId: string;
-  readonly docId: string;
-  readonly formatVersion: number;
-  /** The doc's whole state as one Yjs update. */
-  readonly update: Uint8Array;
-  /** The new doc's kind; a prose doc when left out. */
-  readonly kind?: DocKind;
-}
+export type { DocSeedRequest } from "./docRoomSeeding.ts";
 
 /**
  * The Worker raised the doc's stored format (its first image or link
@@ -342,10 +330,10 @@ export const makeDocRoomCore = (input: {
   };
 
   /** The kind of doc this room holds: a prose doc in a room from before kinds. */
-  const roomKind = (): DocKind => storage.readKind() ?? "doc";
+  const roomKind = (): DocKind => storage.readMeta()?.kind ?? "doc";
 
   const receiveUpdate = (open: OpenSocket, update: Uint8Array, clientSeq: number, now: number) => {
-    const read = readYjsUpdate(update, roomKind());
+    const read = docKindFormatOf(roomKind()).inspectUpdate(update);
     if (read === null) {
       refuse(open.socket, "invalid_frame", clientSeq);
       return;
@@ -472,24 +460,21 @@ export const makeDocRoomCore = (input: {
       const requestKind = request.kind ?? "doc";
       const meta = storage.readMeta();
       if (meta === undefined) {
-        storage.writeMeta(
-          {
-            workspaceId: request.workspaceId,
-            docId: request.docId,
-            formatVersion: request.formatVersion,
-            updatedAt: now,
-          },
-          requestKind,
-        );
+        storage.writeMeta({
+          workspaceId: request.workspaceId,
+          docId: request.docId,
+          formatVersion: request.formatVersion,
+          updatedAt: now,
+          kind: requestKind,
+        });
         return { kind: "admitted" };
       }
       if (meta.workspaceId !== request.workspaceId || meta.docId !== request.docId) {
         return { kind: "refused" };
       }
-      const storedKind = storage.readKind();
-      if (storedKind === null) {
-        storage.writeMeta(meta, requestKind);
-      } else if (storedKind !== requestKind) {
+      if (meta.kind === null) {
+        storage.writeMeta({ ...meta, kind: requestKind });
+      } else if (meta.kind !== requestKind) {
         return { kind: "refused" };
       }
       // Only ever up: a connect read before a raise the room already heard of is stale.
@@ -770,49 +755,11 @@ export const makeDocRoomCore = (input: {
 
     /**
      * Gives a brand-new doc's empty room its first state, for a copy of a
-     * kept version. It only ever fills an empty room: `false`, with
-     * nothing stored, for a deleted doc, a room that already holds a doc
-     * (any meta or any update row, this doc's own included), or an update
-     * that is empty, larger than `docMaxEncodedBytes`, or one a fresh
-     * Y.Doc cannot apply. The update is stored as an edit, so the new
-     * doc's readable copy is projected for search. The room takes the
-     * seed's kind, read by that kind's format.
+     * kept version or a seeded create ({@link seedEmptyRoom}); `false`
+     * for a deleted doc.
      */
-    seedSnapshot: (seed: DocSeedRequest, now: number): boolean => {
-      if (deleted || storage.readMeta() !== undefined || storage.totals().rows > 0) {
-        return false;
-      }
-      if (seed.update.byteLength === 0 || seed.update.byteLength > docMaxEncodedBytes) {
-        return false;
-      }
-      const seedKind = seed.kind ?? "doc";
-      const read = readYjsUpdate(seed.update, seedKind);
-      if (read === null || read.empty) {
-        return false;
-      }
-      let ydoc: Y.Doc | undefined;
-      try {
-        ydoc = decodeYDocFromUpdate(seed.update);
-      } catch {
-        return false;
-      } finally {
-        ydoc?.destroy();
-      }
-      storage.writeMeta(
-        {
-          workspaceId: seed.workspaceId,
-          docId: seed.docId,
-          formatVersion: Math.max(seed.formatVersion, read.requiredFormatVersion),
-          updatedAt: now,
-        },
-        seedKind,
-      );
-      if (storage.append(seed.update, now, { edit: true }).kind !== "stored") {
-        storage.destroy();
-        return false;
-      }
-      return true;
-    },
+    seedSnapshot: (seed: DocSeedRequest, now: number): boolean =>
+      !deleted && seedEmptyRoom(storage, seed, now),
 
     /** The doc was deleted: closes every connection and forgets the doc. */
     docDeleted: () => {

@@ -15,11 +15,12 @@ import {
   SpaceSummary,
   UpdateSpaceRequest,
 } from "@zeke/shared";
+import { canEditWithDocRole } from "@zeke/shared/docRules";
 import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
 import { Docs } from "./Docs.ts";
-import { readSeed, seededCreateMaxBodySize, startSeededDoc } from "./docSeeding.ts";
+import { createDocFromRequest, seededCreateMaxBodySize } from "./docSeeding.ts";
 import { toDoc, toDocDetails } from "./docWire.ts";
 import {
   answerFailures,
@@ -29,7 +30,7 @@ import {
   requireJsonContentType,
 } from "./jsonRoutes.ts";
 import { requestedDocKinds, signedInMember, signedInMemberAndDoc } from "./signedInRequests.ts";
-import { Spaces } from "./Spaces.ts";
+import { spaceActionNotAllowed, Spaces } from "./Spaces.ts";
 import { tellDocAccessChanged, tellSpaceChanged } from "./tellDocRooms.ts";
 import { tellInboxChanged } from "./tellOwnRooms.ts";
 import { tellDocsChanged, tellSpaceMembershipChanged, tellSpacesChanged } from "./tellRooms.ts";
@@ -197,21 +198,21 @@ const listSpaceDocs = (rawWorkspaceId: string, rawSpaceId: string) =>
 const createSpaceDoc = (rawWorkspaceId: string, rawSpaceId: string) =>
   Effect.gen(function* () {
     const { member, access } = yield* signedInMemberAndSpace(rawWorkspaceId, rawSpaceId);
+    // Checked again under the Space's lock; checked first here so a viewer
+    // never has a seed decoded.
+    if (!canEditWithDocRole(access.spaceRole)) {
+      return yield* spaceActionNotAllowed;
+    }
     const body = yield* decodeJsonBody(CreateSpaceDocRequest, invalidCreateDocRequest, {
       maxBodySize: seededCreateMaxBodySize,
     });
-    const kind = body.kind ?? "doc";
-    const seed = body.seed === undefined ? undefined : yield* readSeed(kind, body.seed);
-    const created = yield* (yield* Spaces).createDoc(access, {
-      ...(body.title === undefined ? {} : { title: body.title }),
-      kind,
-    });
-    const formatVersion =
-      seed === undefined
-        ? created.doc.formatVersion
-        : yield* startSeededDoc(member, created.doc, seed);
+    const spaces = yield* Spaces;
+    const { seed, ...fields } = body;
+    const created = yield* createDocFromRequest(member, fields.kind, seed, (start) =>
+      spaces.createDoc(access, { ...fields, ...start }),
+    );
     yield* tellDocsChanged(member.workspaceId, created.affectedUserIds);
-    return yield* encodeDoc(toDoc({ ...created.doc, formatVersion }), privateResponse);
+    return yield* encodeDoc(toDoc(created.doc), privateResponse);
   });
 
 /** `POST /api/workspaces/<id>/spaces/<spaceId>/members`. */

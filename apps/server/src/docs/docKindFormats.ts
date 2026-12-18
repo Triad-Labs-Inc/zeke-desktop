@@ -10,6 +10,7 @@ import {
   stripCommentMarksFromYjsUpdate,
 } from "@zeke/doc-format";
 import { type DocKind, docStartFormatVersion } from "@zeke/shared/docRules";
+import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import * as Y from "yjs";
 
 /**
@@ -32,11 +33,16 @@ export interface DocKindFormat {
   ) => { readonly empty: boolean; readonly requiredFormatVersion: number } | null;
   /**
    * The readable copy's blocks of a whole state, `null` when it does not
-   * read; `undefined` for a kind with no reader yet.
+   * read. A kind with no reader yet reads every state as no blocks.
    */
-  readonly readBlocks: ((update: Uint8Array) => ReadonlyArray<DocBlockInput> | null) | undefined;
-  /** Whether the room marks commented text itself (`addCommentMark`). */
+  readonly readBlocks: (update: Uint8Array) => ReadonlyArray<DocBlockInput> | null;
+  /**
+   * Whether the room marks commented text itself (`addCommentMark`), so a
+   * comment may name an anchor in the text.
+   */
   readonly marksComments: boolean;
+  /** Whether a public link shows the doc as a read-only page. */
+  readonly hasPublicPage: boolean;
   /** A whole state without its comment anchors, for a copy. Throws on bytes Yjs cannot apply. */
   readonly stripCommentAnchors: (update: Uint8Array) => Uint8Array;
   /** The image ids a whole state names, each once. */
@@ -79,6 +85,7 @@ const proseFormat: DocKindFormat = {
   inspectUpdate: inspectYjsUpdateFormat,
   readBlocks: readProseBlocks,
   marksComments: true,
+  hasPublicPage: true,
   stripCommentAnchors: stripCommentMarksFromYjsUpdate,
   collectImageIds: collectDocImageIdsFromYjsUpdate,
   rewriteImageIds: rewriteDocImageIdsInYjsUpdate,
@@ -95,8 +102,9 @@ const plainUpdateOf = (update: Uint8Array): Uint8Array => {
 /** A kind whose format is not defined yet: plain Yjs, nothing read out of it. */
 const formatlessKind: DocKindFormat = {
   inspectUpdate: inspectPlainYjsUpdate,
-  readBlocks: undefined,
+  readBlocks: () => [],
   marksComments: false,
+  hasPublicPage: false,
   stripCommentAnchors: plainUpdateOf,
   collectImageIds: () => [],
   rewriteImageIds: (update) => update,
@@ -111,3 +119,33 @@ export const docKindFormats: Readonly<Record<DocKind, DocKindFormat>> = {
 
 /** The steps for `kind` ({@link docKindFormats}). */
 export const docKindFormatOf = (kind: DocKind): DocKindFormat => docKindFormats[kind];
+
+/** A whole state as a new doc's copy takes it ({@link readWholeState}). */
+export interface WholeState {
+  /** The state without its comment anchors. */
+  readonly stripped: Uint8Array;
+  readonly imageIds: ReadonlyArray<string>;
+  readonly previewUrls: ReadonlyArray<string>;
+}
+
+/**
+ * A whole state of `format`'s kind read for a new doc's copy, or `null`
+ * when Yjs cannot apply it or, without its comment anchors, it is over
+ * `docMaxEncodedBytes`: the state is re-encoded without them, so its size
+ * is not the original's, and a room stores no more.
+ */
+export const readWholeState = (format: DocKindFormat, update: Uint8Array): WholeState | null => {
+  try {
+    const stripped = format.stripCommentAnchors(update);
+    if (stripped.byteLength > docMaxEncodedBytes) {
+      return null;
+    }
+    return {
+      stripped,
+      imageIds: format.collectImageIds(update),
+      previewUrls: format.collectLinkPreviewUrls(update),
+    };
+  } catch {
+    return null;
+  }
+};

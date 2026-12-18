@@ -15,6 +15,7 @@ import {
   InboxPage,
   InvalidWorkspaceRequest,
   pushDevicesPath,
+  SpaceActionNotAllowed,
   spaceDocsPath,
   workspaceDocsPath,
   workspaceInboxMarkAllReadPath,
@@ -181,6 +182,16 @@ describe("creating a deck or a workbook", () => {
           assert.deepStrictEqual(yield* everyDocOf(team, people.editor), []);
           assert.deepStrictEqual(team.recordedDocRooms.seeds, []);
 
+          // A viewer is refused before the seed is read, so a bad seed is never decoded.
+          yield* expectJson(
+            yield* createInSpace(team, people.viewer, spaceId, {
+              kind: "sheets",
+              seed: { snapshot: "not base64!" },
+            }),
+            403,
+            SpaceActionNotAllowed,
+          );
+
           team.recordedDocRooms.seedAnswer.current = false;
           yield* expectJson(
             yield* createInSpace(team, people.editor, spaceId, {
@@ -258,7 +269,7 @@ describe("opening a workbook", () => {
   );
 
   it.live(
-    "marks no text for a comment on it: the comment is on the workbook as a whole",
+    "refuses an anchor on a comment on it: the comment is on the workbook as a whole",
     () =>
       withSpace((team, people, spaceId) =>
         Effect.gen(function* () {
@@ -267,19 +278,30 @@ describe("opening a workbook", () => {
             200,
             Doc,
           );
-          const anchor = Base64.encode(new Uint8Array([1, 2, 3]));
-          const comment = yield* expectJson(
-            yield* send(
+          const comment = (body: unknown) =>
+            send(
               team,
               people.commenter,
               "POST",
               withAllKinds(docCommentsPath(team.workspaceId, book.id)),
-              { body: "Check B2", quote: "B2", anchor: { start: anchor, end: anchor } },
-            ),
+              body,
+            );
+          const anchor = Base64.encode(new Uint8Array([1, 2, 3]));
+          yield* expectJson(
+            yield* comment({
+              body: "Check B2",
+              quote: "B2",
+              anchor: { start: anchor, end: anchor },
+            }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          const made = yield* expectJson(
+            yield* comment({ body: "Check B2", quote: "B2" }),
             200,
             DocComment,
           );
-          assert.strictEqual(comment.body, "Check B2");
+          assert.strictEqual(made.body, "Check B2");
           assert.deepStrictEqual(team.recordedDocRooms.commentMarks, []);
         }),
       ),
@@ -306,7 +328,7 @@ describe("copying a workbook's version", () => {
               docId: book.id,
               formatVersion: 1,
               kind: "sheets",
-              blocks: null,
+              blocks: [],
               editedAt: new Date(Date.now() + 60_000),
               snapshot: kept,
             }),
@@ -371,6 +393,11 @@ describe("a workbook's comment for a client that never asked for workbooks", () 
           assert.strictEqual(
             (yield* register(withDocKinds(pushDevicesPath, ["doc", "sheets"]), newerPhone)).status,
             200,
+          );
+          yield* expectJson(
+            yield* register(`${pushDevicesPath}?kinds=video`, newApnsToken()),
+            400,
+            InvalidWorkspaceRequest,
           );
           const consumer = yield* makeConsumer(team);
           team.pushJobs.splice(0);

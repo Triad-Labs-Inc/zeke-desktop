@@ -50,7 +50,7 @@ const registerPhone = (userId: string, docKinds?: ReadonlyArray<DocKind>) =>
       environment: "production" as const,
       bundleId: mobileBundleId,
     };
-    yield* registerPushDevice(userId, docKinds === undefined ? device : { ...device, docKinds });
+    yield* registerPushDevice(userId, { ...device, docKinds: docKinds ?? ["doc"] });
     return device;
   });
 
@@ -83,7 +83,7 @@ describe("a workbook's comments", () => {
             quote: "Budget",
           });
           const member = yield* team.memberOf(edda);
-          const docIdsFor = (docKinds?: ReadonlyArray<DocKind>) =>
+          const docIdsFor = (docKinds: ReadonlyArray<DocKind>) =>
             Effect.map(
               listWorkspaceInbox(member, {
                 filter: "all",
@@ -91,7 +91,7 @@ describe("a workbook's comments", () => {
                 includeDocs: true,
                 includePublicDocLinks: true,
                 limit: 10,
-                ...(docKinds === undefined ? {} : { docKinds }),
+                docKinds,
               }),
               (page) => ({
                 docIds: page.items
@@ -101,8 +101,6 @@ describe("a workbook's comments", () => {
               }),
             );
 
-          // An older client's request names no kinds: prose docs only.
-          assert.deepStrictEqual(yield* docIdsFor(), { docIds: [prose.id], unreadCount: 1 });
           assert.deepStrictEqual(yield* docIdsFor(["doc"]), {
             docIds: [prose.id],
             unreadCount: 1,
@@ -116,9 +114,10 @@ describe("a workbook's comments", () => {
             unreadCount: 1,
           });
           const counts = {
-            none: yield* countInboxUnread(member, {
+            prose: yield* countInboxUnread(member, {
               includeDocs: true,
               includePublicDocLinks: true,
+              docKinds: ["doc"],
             }),
             all: yield* countInboxUnread(member, {
               includeDocs: true,
@@ -126,7 +125,7 @@ describe("a workbook's comments", () => {
               docKinds: ["doc", "sheets"],
             }),
           };
-          assert.deepStrictEqual(counts, { none: 1, all: 2 });
+          assert.deepStrictEqual(counts, { prose: 1, all: 2 });
         }),
       ),
     timeout,
@@ -205,7 +204,7 @@ describe("projecting a kind with no reader yet", () => {
               docId: book.id,
               formatVersion: input.formatVersion ?? 1,
               kind: input.kind ?? "sheets",
-              blocks: null,
+              blocks: [],
               editedAt: input.editedAt,
               editedByUserId: edda,
               snapshot: input.snapshot,

@@ -70,7 +70,7 @@ describe("a workbook's room", () => {
     // Cold: a fresh storage and core over the same SQLite, as after eviction.
     const cold = makeDocRoomStorage(room.sql);
     const reopened = makeDocRoomCore({ storage: cold, sockets: () => [] });
-    expect(cold.readKind()).toBe("sheets");
+    expect(cold.readMeta()?.kind).toBe("sheets");
     const snapshot = reopened.readSnapshot();
     expect(snapshot?.kind).toBe("sheets");
     const cells = snapshot === null ? {} : cellsOf(snapshot.update);
@@ -156,10 +156,10 @@ describe("a connect of another kind", () => {
       start,
     );
     const storage = makeDocRoomStorage(sql);
-    expect(storage.readKind()).toBeNull();
+    expect(storage.readMeta()?.kind).toBeNull();
     const core = makeDocRoomCore({ storage, sockets: () => [] });
     expect(core.admit(connectRequest("slides"), start)).toEqual({ kind: "admitted" });
-    expect(storage.readKind()).toBe("slides");
+    expect(storage.readMeta()?.kind).toBe("slides");
     expect(core.admit(connectRequest("doc"), start)).toEqual({ kind: "refused" });
   });
 });
@@ -174,7 +174,7 @@ describe("seeding a new doc's room", () => {
         start,
       ),
     ).toBe(true);
-    expect(room.storage.readKind()).toBe("slides");
+    expect(room.storage.readMeta()?.kind).toBe("slides");
     expect(room.core.readSnapshot()?.kind).toBe("slides");
     expect(room.core.admit(connectRequest("doc"), start)).toEqual({ kind: "refused" });
     expect(room.core.admit(connectRequest("slides"), start)).toEqual({ kind: "admitted" });

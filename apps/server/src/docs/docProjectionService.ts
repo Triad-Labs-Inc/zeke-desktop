@@ -75,14 +75,12 @@ export const makeDocProjection = (deps: {
         yield* Effect.logWarning("A doc projection found another doc in its room; skipped.");
         return "ack";
       }
-      const kind = snapshot.kind ?? "doc";
-      if (snapshot.formatVersion > newestDocFormatVersionOf(kind)) {
+      if (snapshot.formatVersion > newestDocFormatVersionOf(snapshot.kind)) {
         yield* Effect.logWarning("A doc projection met a newer doc format; skipped.");
         return "ack";
       }
-      const reader = docKindFormatOf(kind).readBlocks;
-      const blocks = reader === undefined ? null : reader(snapshot.update);
-      if (reader !== undefined && blocks === null) {
+      const blocks = docKindFormatOf(snapshot.kind).readBlocks(snapshot.update);
+      if (blocks === null) {
         yield* Effect.logWarning("A doc projection could not read the doc's content; skipped.");
         return "ack";
       }
@@ -92,7 +90,7 @@ export const makeDocProjection = (deps: {
             workspaceId: snapshot.workspaceId,
             docId: snapshot.docId,
             formatVersion: snapshot.formatVersion,
-            kind,
+            kind: snapshot.kind,
             blocks,
             editedAt: new Date(snapshot.updatedAt),
             editedByUserId: snapshot.lastEditedBy,

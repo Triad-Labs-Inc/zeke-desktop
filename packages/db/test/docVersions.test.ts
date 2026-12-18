@@ -56,6 +56,7 @@ const makeDoc = (name = "Fernhill") =>
       options: { readonly maxVersions?: number } = {},
     ) =>
       projectDocBlocks({
+        kind: "doc",
         workspaceId: team.workspace.id,
         docId: created.id,
         formatVersion: 1,

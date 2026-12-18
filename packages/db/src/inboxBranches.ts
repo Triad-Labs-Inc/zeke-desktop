@@ -1,4 +1,4 @@
-import { type DocKind, olderClientDocKinds } from "@zeke/shared/docRules";
+import type { DocKind } from "@zeke/shared/docRules";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { sql, type SQL } from "drizzle-orm";
 import {
@@ -96,10 +96,7 @@ export interface BranchFilters {
  */
 export const inboxPrelude = (
   member: WorkspaceMember,
-  options?: {
-    readonly includeDocs?: boolean;
-    readonly docKinds?: ReadonlyArray<DocKind> | undefined;
-  },
+  options: Pick<InboxDocItems, "includeDocs" | "docKinds">,
 ) => {
   const parts: Array<SQL> = [
     activeMemberCte(member),
@@ -117,12 +114,9 @@ export const inboxPrelude = (
       ) as has
     )`,
   ];
-  if (options?.includeDocs) {
+  if (options.includeDocs) {
     parts.push(
-      sql`commentable_docs as materialized (${commentableDocsOf(
-        member,
-        options.docKinds ?? olderClientDocKinds,
-      )})`,
+      sql`commentable_docs as materialized (${commentableDocsOf(member, options.docKinds)})`,
     );
   }
   return sql.join(parts, sql`, `);
@@ -406,13 +400,12 @@ export const inboxBranches = (
  * after builds that decode it strictly, so each is asked for on its own:
  * doc comments with `includeDocs`, doc public links with
  * `includePublicDocLinks`. A doc comment shows only on a doc of
- * `docKinds`, the kinds the client can open (`parseDocKinds`; prose docs
- * only when left out, as for an older client).
+ * `docKinds`, the kinds the client can open (`parseDocKinds`).
  */
-export interface InboxDocKinds {
+export interface InboxDocItems {
   readonly includeDocs: boolean;
   readonly includePublicDocLinks: boolean;
-  readonly docKinds?: ReadonlyArray<DocKind> | undefined;
+  readonly docKinds: ReadonlyArray<DocKind>;
 }
 
 /**
@@ -423,7 +416,7 @@ export interface InboxDocKinds {
  */
 export const unreadCountOf = (
   member: WorkspaceMember,
-  kinds: InboxDocKinds,
+  kinds: InboxDocItems,
   shared?: SharedBranchCtes,
 ) => sql`(
   select count(*) from (

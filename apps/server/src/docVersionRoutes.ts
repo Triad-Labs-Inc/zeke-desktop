@@ -13,7 +13,12 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { DocMedia } from "./DocMedia.ts";
 import { Docs } from "./Docs.ts";
 import { removeUnstartedDoc, seedNewDocRoom } from "./docSeeding.ts";
-import { type DocKindFormat, docKindFormatOf } from "./docs/docKindFormats.ts";
+import {
+  type DocKindFormat,
+  docKindFormatOf,
+  readWholeState,
+  type WholeState,
+} from "./docs/docKindFormats.ts";
 import { toDoc } from "./docWire.ts";
 import {
   answerFailures,
@@ -135,12 +140,7 @@ const copyMedia = (
   source: DocAccess,
   format: DocKindFormat,
   copy: { readonly id: string; readonly formatVersion: number },
-  read: {
-    readonly stripped: Uint8Array;
-    readonly imageIds: ReadonlyArray<string>;
-    readonly previewUrls: ReadonlyArray<string>;
-    readonly formatVersion: number;
-  },
+  read: WholeState & { readonly formatVersion: number },
 ) =>
   Effect.gen(function* () {
     if (
@@ -189,15 +189,11 @@ const copyVersion = (rawWorkspaceId: string, rawDocId: string, rawVersionId: str
       return yield* unknownFormat;
     }
     const format = docKindFormatOf(access.docKind);
-    // Throws only on bytes a Y.Doc cannot apply; retrying would not help.
-    const read = yield* Effect.try({
-      try: () => ({
-        stripped: format.stripCommentAnchors(version.snapshot),
-        imageIds: format.collectImageIds(version.snapshot),
-        previewUrls: format.collectLinkPreviewUrls(version.snapshot),
-      }),
-      catch: () => unreadableVersion,
-    });
+    // Retrying would not help: the version's bytes never change.
+    const read = readWholeState(format, version.snapshot);
+    if (read === null) {
+      return yield* unreadableVersion;
+    }
     const created = yield* docs.create(member, {
       title: copyTitleOf(version.title),
       folderId: null,

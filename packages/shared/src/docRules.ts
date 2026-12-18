@@ -39,7 +39,8 @@ export const docKindsQueryName = "kinds";
 /** What a client that does not name its kinds can open: prose docs only. */
 export const olderClientDocKinds: ReadonlyArray<DocKind> = ["doc"];
 
-const isDocKind = (value: string): value is DocKind =>
+/** Whether `value` names a kind this code knows ({@link docKinds}). */
+export const isDocKind = (value: string): value is DocKind =>
   (docKinds as ReadonlyArray<string>).includes(value);
 
 /**

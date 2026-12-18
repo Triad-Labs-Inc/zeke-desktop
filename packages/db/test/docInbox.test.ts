@@ -89,6 +89,7 @@ const makeTeam = (name = "Fernhill") =>
           unreadsOnly: false,
           includeDocs: input.includeDocs ?? true,
           includePublicDocLinks: input.includePublicDocLinks ?? true,
+          docKinds: ["doc"],
           limit: input.limit ?? 100,
         }),
       );
@@ -183,11 +184,19 @@ describe("doc comments in the Inbox", () => {
           assert.strictEqual(withDocs.unreadCount, 1);
           const member = yield* team.memberOf(maya);
           assert.strictEqual(
-            yield* countInboxUnread(member, { includeDocs: false, includePublicDocLinks: false }),
+            yield* countInboxUnread(member, {
+              includeDocs: false,
+              includePublicDocLinks: false,
+              docKinds: ["doc"],
+            }),
             0,
           );
           assert.strictEqual(
-            yield* countInboxUnread(member, { includeDocs: true, includePublicDocLinks: false }),
+            yield* countInboxUnread(member, {
+              includeDocs: true,
+              includePublicDocLinks: false,
+              docKinds: ["doc"],
+            }),
             1,
           );
         }),
@@ -404,6 +413,7 @@ describe("doc comments in the Inbox", () => {
             unreadsOnly: false,
             includeDocs: true,
             includePublicDocLinks: true,
+            docKinds: ["doc"],
             limit: 100,
           });
           assert.deepStrictEqual(expired.items, []);
@@ -698,6 +708,7 @@ describe("doc comments in the Inbox", () => {
               unreadsOnly: false,
               includeDocs: true,
               includePublicDocLinks: true,
+              docKinds: ["doc"],
               limit: 1,
               before,
             });
@@ -788,6 +799,7 @@ describe("doc comments in the Inbox's plan", () => {
             unreadsOnly: false,
             includeDocs: true,
             includePublicDocLinks: true,
+            docKinds: ["doc"],
             limit: 30,
           });
           const nodes = yield* inTransaction(drizzle, (tx) =>

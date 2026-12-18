@@ -74,6 +74,7 @@ const register = (
       token,
       environment,
       bundleId: mobileBundleId,
+      docKinds: ["doc"],
     });
     return token;
   });

@@ -33,7 +33,7 @@ import { DocRooms } from "./DocRooms.ts";
 import { routeDocComments } from "./docCommentRoutes.ts";
 import { routeDocImages } from "./docImageRoutes.ts";
 import { routeDocLinkPreviews } from "./docLinkPreviewRoutes.ts";
-import { readSeed, seededCreateMaxBodySize, startSeededDoc } from "./docSeeding.ts";
+import { createDocFromRequest, seededCreateMaxBodySize } from "./docSeeding.ts";
 import { routeDocVersions } from "./docVersionRoutes.ts";
 import { toDoc, toDocDetails } from "./docWire.ts";
 import { Docs } from "./Docs.ts";
@@ -176,17 +176,13 @@ const createDoc = (rawWorkspaceId: string) =>
     const body = yield* decodeJsonBody(CreateDocRequest, invalidCreateRequest, {
       maxBodySize: seededCreateMaxBodySize,
     });
-    const kind = body.kind ?? "doc";
-    const seed = body.seed === undefined ? undefined : yield* readSeed(kind, body.seed);
-    const doc = yield* (yield* Docs).create(member, {
-      ...(body.title === undefined ? {} : { title: body.title }),
-      ...(body.folderId === undefined ? {} : { folderId: body.folderId }),
-      kind,
-    });
-    const formatVersion =
-      seed === undefined ? doc.formatVersion : yield* startSeededDoc(member, doc, seed);
+    const docs = yield* Docs;
+    const { seed, ...fields } = body;
+    const { doc } = yield* createDocFromRequest(member, fields.kind, seed, (start) =>
+      Effect.map(docs.create(member, { ...fields, ...start }), (created) => ({ doc: created })),
+    );
     yield* tellDocsChanged(member.workspaceId, [member.userId]);
-    return yield* encodeDoc(toDoc({ ...doc, formatVersion }), privateResponse);
+    return yield* encodeDoc(toDoc(doc), privateResponse);
   });
 
 /** `GET /api/workspaces/<id>/docs/<docId>`. */

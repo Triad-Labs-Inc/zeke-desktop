@@ -41,7 +41,7 @@ A doc can be prose, a deck or a workbook (`docs.kind`), and every kind syncs as 
 there is no command protocol. The room stores the kind the Worker read from Postgres at the first
 connect and refuses any connect of another kind, so a client can never open one kind's bytes as
 another's. What the server reads _in_ the Yjs state is per kind (`apps/server/src/docs/docKindFormats.ts`):
-the stored format an update needs, the projection's reader, comment marks, and a copy's anchor
+the stored format an update needs, the projection's reader, comment marks, the public page, and a copy's anchor
 stripping and image collection. A new kind plugs in there; one with no format yet takes any Yjs
 update, projects no blocks, and still keeps versions.
 

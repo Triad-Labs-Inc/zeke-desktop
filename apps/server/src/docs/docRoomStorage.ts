@@ -1,7 +1,6 @@
-import { type DocKind, docKinds } from "@zeke/shared/docRules";
+import { type DocKind, isDocKind } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import * as Y from "yjs";
-import { docKindFormatOf } from "./docKindFormats.ts";
 
 /**
  * A doc's authoritative editing copy, in its room's own SQLite storage (the
@@ -62,6 +61,8 @@ export interface DocMeta {
   readonly updatedAt: number;
   /** The user id of who made the latest edit, or `null` while none is recorded. */
   readonly lastEditedBy: string | null;
+  /** The doc's kind, or `null` in a room from before kinds until its next connect. */
+  readonly kind: DocKind | null;
 }
 
 /**
@@ -90,19 +91,6 @@ export type AppendResult =
 
 /** The encoding of a Yjs update that changes nothing. */
 export const emptyYjsUpdate = new Uint8Array([0, 0]);
-
-/**
- * Whether `update` is a Yjs update this room can merge: `null` when it is not,
- * else whether it is empty and the minimum stored format of `kind` it needs.
- */
-export const readYjsUpdate = (
-  update: Uint8Array,
-  kind: DocKind = "doc",
-): { readonly empty: boolean; readonly requiredFormatVersion: number } | null =>
-  docKindFormatOf(kind).inspectUpdate(update);
-
-const isDocKind = (value: string | null): value is DocKind =>
-  value !== null && (docKinds as ReadonlyArray<string>).includes(value);
 
 /**
  * The doc `updates` make, in order, encoded as one update with deleted
@@ -220,7 +208,6 @@ export const makeDocRoomStorage = (sql: DocSql) => {
 
   // Read from SQLite once per wake, then kept up to date by every write.
   let meta: DocMeta | null | undefined;
-  let kind: DocKind | null | undefined;
   let totals: Totals | undefined;
   let projection: DocProjectionState | undefined;
   // The compaction of every row, while no write changed them since.
@@ -281,8 +268,9 @@ export const makeDocRoomStorage = (sql: DocSql) => {
   const readMeta = (): DocMeta | undefined => {
     if (meta === undefined) {
       const [row] = sql.exec(
-        "select workspace_id, doc_id, format_version, updated_at, last_edited_by from doc_meta where id = 1",
+        "select workspace_id, doc_id, format_version, updated_at, last_edited_by, kind from doc_meta where id = 1",
       );
+      const kind = nullableText(row?.["kind"]);
       meta =
         row === undefined
           ? null
@@ -292,19 +280,10 @@ export const makeDocRoomStorage = (sql: DocSql) => {
               formatVersion: toNumber(row["format_version"]),
               updatedAt: toNumber(row["updated_at"]),
               lastEditedBy: nullableText(row["last_edited_by"]),
+              kind: kind !== null && isDocKind(kind) ? kind : null,
             };
     }
     return meta ?? undefined;
-  };
-
-  /** The doc's kind, or `null` in a room that holds no doc or one from before kinds. */
-  const readKind = (): DocKind | null => {
-    if (kind === undefined) {
-      const [row] = sql.exec("select kind from doc_meta where id = 1");
-      const stored = nullableText(row?.["kind"]);
-      kind = isDocKind(stored) ? stored : null;
-    }
-    return kind;
   };
 
   const insertRow = (data: Uint8Array, now: number) => {
@@ -414,14 +393,12 @@ export const makeDocRoomStorage = (sql: DocSql) => {
   return {
     readMeta,
 
-    readKind,
-
     /**
      * Records which doc this room holds, on its first connection (nobody
-     * has edited it here yet), and its kind when given. A kind, once
-     * stored, never changes.
+     * has edited it here yet), and its kind. A kind, once stored, never
+     * changes.
      */
-    writeMeta: (nextMeta: Omit<DocMeta, "lastEditedBy">, nextKind?: DocKind) => {
+    writeMeta: (nextMeta: Omit<DocMeta, "lastEditedBy">) => {
       sql.exec(
         `insert into doc_meta (id, workspace_id, doc_id, format_version, updated_at, kind)
          values (1, ?, ?, ?, ?, ?)
@@ -431,13 +408,16 @@ export const makeDocRoomStorage = (sql: DocSql) => {
         nextMeta.docId,
         nextMeta.formatVersion,
         nextMeta.updatedAt,
-        nextKind ?? null,
+        nextMeta.kind,
       );
-      kind = undefined;
       if (meta === null) {
         meta = { ...nextMeta, lastEditedBy: null };
       } else if (meta !== undefined) {
-        meta = { ...meta, formatVersion: nextMeta.formatVersion };
+        meta = {
+          ...meta,
+          formatVersion: nextMeta.formatVersion,
+          kind: meta.kind ?? nextMeta.kind,
+        };
       }
       // When `meta === undefined` (unloaded or invalidated by `noteEdited`),
       // leave it uncached so `readMeta()` reads SQLite's authoritative row.
@@ -504,7 +484,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
     },
 
     /**
-     * Stores one update, already read by {@link readYjsUpdate}, unless the
+     * Stores one update, already read by its kind's `inspectUpdate`, unless the
      * doc with it would pass `maxBytes` (`docMaxEncodedBytes` by default)
      * once compacted. The sum of the rows' sizes bounds the compaction
      * from above, so it is computed only near the limit; then the update
@@ -611,7 +591,6 @@ export const makeDocRoomStorage = (sql: DocSql) => {
         sql.exec("delete from doc_projection");
       });
       meta = null;
-      kind = null;
       totals = noRows;
       snapshot = undefined;
       dropLiveDoc();

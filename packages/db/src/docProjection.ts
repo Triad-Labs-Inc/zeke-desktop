@@ -219,8 +219,8 @@ const insertChunk = 1000;
  * appends a `doc_changes` row when anything changed:
  *
  * - `missing` when the doc is gone or not in that workspace;
- * - `wrong_kind` when the doc is not of `kind` (a prose doc when left
- *   out): the room's copy is never read as another kind's;
+ * - `wrong_kind` when the doc is not of `kind`: the room's copy is never
+ *   read as another kind's;
  * - `unsupported_format` when `formatVersion` is outside the formats this
  *   server knows for the doc's kind (`docStartFormatVersion` up to
  *   `newestDocFormatVersionOf`), so an unknown
@@ -237,10 +237,6 @@ const insertChunk = 1000;
  *   next change of either kind);
  * - `unchanged` when every block is as stored, with no change row;
  * - `updated` otherwise.
- *
- * With `blocks: null` (a kind with no reader yet) the readable copy is
- * left empty and no change is recorded: the doc projects as `unchanged`,
- * moving its edit time and keeping its versions as below.
  *
  * With `unchanged` and `updated`, `docs.edited_at` moves to `editedAt`
  * when later: an edit that leaves the text as it was is still an edit.
@@ -263,10 +259,9 @@ export const projectDocBlocks = (input: {
   readonly workspaceId: string;
   readonly docId: string;
   readonly formatVersion: number;
-  /** The doc's kind as its room holds it; a prose doc when left out. */
-  readonly kind?: DocKind | undefined;
-  /** The readable copy, or `null` for a kind with no reader yet. */
-  readonly blocks: ReadonlyArray<DocBlockInput> | null;
+  /** The doc's kind as its room holds it. */
+  readonly kind: DocKind;
+  readonly blocks: ReadonlyArray<DocBlockInput>;
   readonly editedAt: Date;
   /** Who made the edit at `editedAt`, as the room recorded it (see above). */
   readonly editedByUserId?: string | null | undefined;
@@ -280,7 +275,7 @@ export const projectDocBlocks = (input: {
     if (!uuidShape.test(input.workspaceId) || !uuidShape.test(input.docId)) {
       return { kind: "missing" } as const;
     }
-    const next = input.blocks === null ? [] : toRows(input.blocks);
+    const next = toRows(input.blocks);
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* (): Effect.fn.Return<DocProjectionResult, DatabaseError> {
@@ -292,6 +287,7 @@ export const projectDocBlocks = (input: {
           .select({
             kind: docs.kind,
             formatVersion: docs.formatVersion,
+            createdAt: docs.createdAt,
             editedAt: docs.editedAt,
             editedByUserId: docs.editedByUserId,
             title: docs.title,
@@ -303,7 +299,7 @@ export const projectDocBlocks = (input: {
         if (doc === undefined) {
           return { kind: "missing" };
         }
-        if (doc.kind !== (input.kind ?? "doc")) {
+        if (doc.kind !== input.kind) {
           return { kind: "wrong_kind" };
         }
         const newestFormat = newestDocFormatVersionOf(doc.kind);
@@ -324,28 +320,12 @@ export const projectDocBlocks = (input: {
           .orderBy(sql`${docChanges.seq} desc`)
           .limit(1)
           .pipe(Effect.mapError(toDatabaseError));
-        // A kind with no reader records no change: a kept version shows a
-        // projection already stored its snapshot's time.
-        const [kept] =
-          last === undefined && input.blocks === null
-            ? yield* tx
-                .select({ id: docVersions.id })
-                .from(docVersions)
-                .where(
-                  and(
-                    eq(docVersions.workspaceId, input.workspaceId),
-                    eq(docVersions.docId, input.docId),
-                  ),
-                )
-                .limit(1)
-                .pipe(Effect.mapError(toDatabaseError))
-            : [];
         // Before the first projection `edited_at` is the doc's creation
         // time by Postgres' clock, not a snapshot's, so it decides nothing.
-        if (
-          (last !== undefined || kept !== undefined) &&
-          input.editedAt.getTime() < doc.editedAt.getTime()
-        ) {
+        // Only a projection moves `edited_at` (always later), and a doc
+        // with no blocks records no change: either shows one already ran.
+        const projected = last !== undefined || doc.editedAt.getTime() > doc.createdAt.getTime();
+        if (projected && input.editedAt.getTime() < doc.editedAt.getTime()) {
           return { kind: "stale" };
         }
         if (input.formatVersion > doc.formatVersion) {
@@ -358,19 +338,16 @@ export const projectDocBlocks = (input: {
             .pipe(Effect.mapError(toDatabaseError));
         }
         const nextSeq = (last?.seq ?? 0) + 1;
-        const previous =
-          input.blocks === null
-            ? []
-            : yield* tx
-                .select({
-                  blockId: docBlocks.blockId,
-                  kind: docBlocks.kind,
-                  position: docBlocks.position,
-                  text: docBlocks.text,
-                })
-                .from(docBlocks)
-                .where(scope)
-                .pipe(Effect.mapError(toDatabaseError));
+        const previous = yield* tx
+          .select({
+            blockId: docBlocks.blockId,
+            kind: docBlocks.kind,
+            position: docBlocks.position,
+            text: docBlocks.text,
+          })
+          .from(docBlocks)
+          .where(scope)
+          .pipe(Effect.mapError(toDatabaseError));
 
         if (isDocShrinkBlocked(previous.length, next.length)) {
           if (last?.kind !== "shrink_blocked") {

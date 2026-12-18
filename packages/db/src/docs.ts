@@ -463,6 +463,8 @@ export const insertDoc = (
     readonly folderId: string | null;
     readonly spaceId: string | null;
     readonly kind: DocKind | undefined;
+    /** The stored format; the first when `undefined`. */
+    readonly formatVersion: number | undefined;
     readonly title: string;
   },
 ) =>
@@ -486,7 +488,13 @@ export const insertDoc = (
  */
 export const createDoc = (
   member: WorkspaceMember,
-  input: { readonly title?: string; readonly folderId?: string | null; readonly kind?: DocKind },
+  input: {
+    readonly title?: string;
+    readonly folderId?: string | null;
+    readonly kind?: DocKind;
+    /** The stored format of a doc started from a given state; the first when left out. */
+    readonly formatVersion?: number;
+  },
 ): Effect.Effect<
   DocSummary,
   DocTitleNotValid | DocFolderNotFound | NotAWorkspaceMember | DatabaseError,
@@ -508,6 +516,7 @@ export const createDoc = (
           folderId,
           spaceId: null,
           kind: input.kind,
+          formatVersion: input.formatVersion,
           title,
         });
       }),

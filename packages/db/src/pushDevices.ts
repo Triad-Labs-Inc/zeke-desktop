@@ -1,4 +1,4 @@
-import { type DocKind, olderClientDocKinds } from "@zeke/shared/docRules";
+import type { DocKind } from "@zeke/shared/docRules";
 import {
   type NotificationMentions,
   type NotifyPlace,
@@ -68,8 +68,6 @@ export interface PushDeviceTarget {
   readonly bundleId: string;
   /** The app badge last sent to it (`recordSentBadges`), or `null` before any. */
   readonly sentBadge: number | null;
-  /** The document kinds its app can open: a push about a doc goes only to a device of its kind. */
-  readonly docKinds: ReadonlyArray<DocKind>;
 }
 
 /**
@@ -88,8 +86,8 @@ export const registerPushDevice = (
     readonly token: string;
     readonly environment: PushEnvironment;
     readonly bundleId: string;
-    /** The document kinds its app can open; prose docs only when left out. */
-    readonly docKinds?: ReadonlyArray<DocKind>;
+    /** The document kinds its app can open: a push about a doc goes only to a device of its kind. */
+    readonly docKinds: ReadonlyArray<DocKind>;
   },
 ): Effect.Effect<void, DatabaseError, Database> =>
   Effect.gen(function* () {
@@ -116,7 +114,7 @@ export const registerPushDevice = (
           // The session signed out or expired meanwhile: never leave an orphaned device.
           return;
         }
-        const docKinds = [...(input.docKinds ?? olderClientDocKinds)];
+        const docKinds = [...input.docKinds];
         yield* tx
           .insert(pushDevices)
           .values({ userId, ...input, docKinds })
@@ -458,11 +456,11 @@ const ruleOf = (candidate: Candidate, nowMs: number): NotifyRule => {
 };
 
 /**
- * The devices of `userIds`, each person's seen most recently first; with
- * `docKind`, only those whose app can open a doc of that kind (a push
- * about a doc).
+ * The devices of `userIds`, each person's seen most recently first; for a
+ * push about a doc of `docKind`, only those whose app can open that kind
+ * (`null` for a push about no doc).
  */
-export const readDevices = (userIds: ReadonlyArray<string>, docKind?: DocKind) =>
+export const readDevices = (userIds: ReadonlyArray<string>, docKind: DocKind | null) =>
   Effect.gen(function* () {
     if (userIds.length === 0) {
       return new Map<string, Array<PushDeviceTarget>>();
@@ -477,7 +475,6 @@ export const readDevices = (userIds: ReadonlyArray<string>, docKind?: DocKind) =
         environment: pushDevices.environment,
         bundleId: pushDevices.bundleId,
         sentBadge: pushDevices.sentBadge,
-        docKinds: pushDevices.docKinds,
       })
       .from(pushDevices)
       .innerJoin(
@@ -488,14 +485,16 @@ export const readDevices = (userIds: ReadonlyArray<string>, docKind?: DocKind) =
           gt(sessions.expiresAt, sql`now()`),
         ),
       )
-      .where(inArray(pushDevices.userId, [...userIds]))
+      .where(
+        and(
+          inArray(pushDevices.userId, [...userIds]),
+          docKind === null ? undefined : sql`${docKind} = any(${pushDevices.docKinds})`,
+        ),
+      )
       .orderBy(desc(pushDevices.lastSeenAt), desc(pushDevices.id))
       .pipe(Effect.mapError(toDatabaseError));
     const byUser = new Map<string, Array<PushDeviceTarget>>();
     for (const { userId, ...device } of rows) {
-      if (docKind !== undefined && !device.docKinds.includes(docKind)) {
-        continue;
-      }
       const list = byUser.get(userId) ?? [];
       list.push(device);
       byUser.set(userId, list);
@@ -530,7 +529,10 @@ export const readBadgesIfQuick = (
  */
 const withDevices = (candidates: ReadonlyArray<Candidate>) =>
   Effect.gen(function* () {
-    const devices = yield* readDevices(candidates.map((candidate) => candidate.userId));
+    const devices = yield* readDevices(
+      candidates.map((candidate) => candidate.userId),
+      null,
+    );
     const withOwn = candidates.flatMap((candidate) => {
       const own = devices.get(candidate.userId) ?? [];
       return own.length === 0 ? [] : [{ candidate, own }];
@@ -687,7 +689,7 @@ export const readPushBadge = (
   Database
 > =>
   Effect.gen(function* () {
-    const devices = (yield* readDevices([userId])).get(userId) ?? [];
+    const devices = (yield* readDevices([userId], null)).get(userId) ?? [];
     if (devices.length === 0) {
       return undefined;
     }

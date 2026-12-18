@@ -1,7 +1,7 @@
 import {
   inboxCursorItemKey,
   type InboxItemDetails,
-  type InboxDocKinds,
+  type InboxDocItems,
   type InboxQuery,
   type WorkspaceMember,
 } from "@zeke/db";
@@ -14,7 +14,7 @@ import {
   type MarkInboxDocPublicLinkReadRequest,
   MarkInboxItemReadRequest,
 } from "@zeke/shared";
-import { docKindsQueryName, parseDocKinds } from "@zeke/shared/docRules";
+import { type DocKind, docKindsQueryName, parseDocKinds } from "@zeke/shared/docRules";
 import { inboxMaxLimit, inboxPageSize, isInboxFilter } from "@zeke/shared/inboxFilters";
 import { DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -107,7 +107,7 @@ const readInboxQuery = (query: URLSearchParams): InboxQuery | undefined => {
     maxLimit: inboxMaxLimit,
   });
   const filter = query.get("filter") ?? "all";
-  const kinds = readDocKinds(query);
+  const kinds = readDocItems(query);
   if (read === undefined || !isInboxFilter(filter) || kinds === undefined) {
     return undefined;
   }
@@ -132,7 +132,7 @@ const readInboxQuery = (query: URLSearchParams): InboxQuery | undefined => {
  * `includePublicDocLinks=1`, and the doc kinds of `kinds`), or `undefined`
  * when any has another value. Repeated names are refused by the caller.
  */
-const readDocKinds = (query: URLSearchParams): InboxDocKinds | undefined => {
+const readDocItems = (query: URLSearchParams): InboxDocItems | undefined => {
   const includeDocs = query.get("includeDocs");
   const includePublicDocLinks = query.get("includePublicDocLinks");
   const docKinds = parseDocKinds(query.getAll(docKindsQueryName));
@@ -154,8 +154,8 @@ const readDocKinds = (query: URLSearchParams): InboxDocKinds | undefined => {
  * Which doc items the query of `POST mark-all-read` asks for in the count,
  * or `undefined` for any other query.
  */
-const readMarkAllReadQuery = (query: URLSearchParams): InboxDocKinds | undefined =>
-  onlyKnownNamesOnce(query, markAllReadNames) ? readDocKinds(query) : undefined;
+const readMarkAllReadQuery = (query: URLSearchParams): InboxDocItems | undefined =>
+  onlyKnownNamesOnce(query, markAllReadNames) ? readDocItems(query) : undefined;
 
 const markAllReadNames: ReadonlySet<string> = new Set([
   "includeDocs",
@@ -234,9 +234,12 @@ const listInbox = (rawWorkspaceId: string) =>
   });
 
 /** `POST /api/workspaces/<id>/inbox/read` for a doc comment item. */
-const markDocCommentRead = (member: WorkspaceMember, body: MarkInboxDocCommentReadRequest) =>
+const markDocCommentRead = (
+  member: WorkspaceMember,
+  body: MarkInboxDocCommentReadRequest,
+  docKinds: ReadonlyArray<DocKind>,
+) =>
   Effect.gen(function* () {
-    const docKinds = yield* requestedDocKinds;
     const access = yield* (yield* Docs).accessOf(member, body.docId, docKinds);
     const inbox = yield* Inbox;
     const marked = yield* inbox.markDocCommentRead(access, body.commentId);
@@ -260,9 +263,12 @@ const markDocCommentRead = (member: WorkspaceMember, body: MarkInboxDocCommentRe
   });
 
 /** `POST /api/workspaces/<id>/inbox/read` for a doc public link item. */
-const markDocPublicLinkRead = (member: WorkspaceMember, body: MarkInboxDocPublicLinkReadRequest) =>
+const markDocPublicLinkRead = (
+  member: WorkspaceMember,
+  body: MarkInboxDocPublicLinkReadRequest,
+  docKinds: ReadonlyArray<DocKind>,
+) =>
   Effect.gen(function* () {
-    const docKinds = yield* requestedDocKinds;
     const access = yield* (yield* Docs).accessOf(member, body.docId, docKinds);
     const inbox = yield* Inbox;
     const marked = yield* inbox.markDocPublicLinkRead(access);
@@ -282,14 +288,14 @@ const markDocPublicLinkRead = (member: WorkspaceMember, body: MarkInboxDocPublic
 const markItemRead = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
+    const docKinds = yield* requestedDocKinds;
     const body = yield* decodeJsonBody(MarkInboxItemReadRequest, invalidReadRequest);
     if (body.kind === "doc_comment") {
-      return yield* markDocCommentRead(member, body);
+      return yield* markDocCommentRead(member, body, docKinds);
     }
     if (body.kind === "doc_public_link") {
-      return yield* markDocPublicLinkRead(member, body);
+      return yield* markDocPublicLinkRead(member, body, docKinds);
     }
-    const docKinds = yield* requestedDocKinds;
     const access = yield* (yield* Channels).accessTo(member, body.channelId);
     const inbox = yield* Inbox;
     const marked = yield* inbox.markRead(

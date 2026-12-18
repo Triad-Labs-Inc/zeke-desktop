@@ -34,6 +34,7 @@ const makeDoc = (name: string) =>
     const access = yield* findDocAccess(member, doc.id);
     const project = (blocks: ReadonlyArray<DocBlockInput>, editedAt = new Date()) =>
       projectDocBlocks({
+        kind: "doc",
         workspaceId: workspace.id,
         docId: doc.id,
         formatVersion: 1,
@@ -213,6 +214,22 @@ describe("projecting a doc's readable copy", () => {
               },
             ],
           );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "refuses an older snapshot of a doc that stayed empty, which records no change",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const doc = yield* makeDoc("Fernhill");
+          const newer = new Date("2030-01-02T00:00:00Z");
+          assert.strictEqual((yield* doc.project([], newer)).kind, "unchanged");
+          assert.deepStrictEqual(yield* doc.project([], new Date("2030-01-01T00:00:00Z")), {
+            kind: "stale",
+          });
         }),
       ),
     timeout,
@@ -408,6 +425,7 @@ describe("a doc the projection cannot reach", () => {
           const doc = yield* makeDoc("Fernhill");
           const other = yield* makeDoc("Elsewhere");
           const crossed = yield* projectDocBlocks({
+            kind: "doc",
             workspaceId: other.workspaceId,
             docId: doc.docId,
             formatVersion: 1,
@@ -418,6 +436,7 @@ describe("a doc the projection cannot reach", () => {
           assert.deepStrictEqual(yield* listDocBlocks(doc.access), []);
 
           const notUuid = yield* projectDocBlocks({
+            kind: "doc",
             workspaceId: "nope",
             docId: doc.docId,
             formatVersion: 1,
@@ -441,6 +460,7 @@ describe("a doc the projection cannot reach", () => {
           const doc = yield* makeDoc("Fernhill");
           yield* doc.project([block("a", "One")]);
           const future = yield* projectDocBlocks({
+            kind: "doc",
             workspaceId: doc.workspaceId,
             docId: doc.docId,
             formatVersion: docFormatVersion + 1,
@@ -456,6 +476,7 @@ describe("a doc the projection cannot reach", () => {
           // A doc room that raised its format to v3 on a table edit raises
           // Postgres' `docs.format_version` and stores the `table` block row.
           const raised = yield* projectDocBlocks({
+            kind: "doc",
             workspaceId: doc.workspaceId,
             docId: doc.docId,
             formatVersion: docTableFormatVersion,
@@ -473,6 +494,7 @@ describe("a doc the projection cannot reach", () => {
 
           // Non-integer formatVersion is refused.
           const nonInt = yield* projectDocBlocks({
+            kind: "doc",
             workspaceId: doc.workspaceId,
             docId: doc.docId,
             formatVersion: 1.5,
@@ -486,6 +508,7 @@ describe("a doc the projection cannot reach", () => {
           const tNew = new Date("2030-02-02T00:00:00Z");
           yield* staleDoc.project([block("a", "Fresh")], tNew);
           const staleRes = yield* projectDocBlocks({
+            kind: "doc",
             workspaceId: staleDoc.workspaceId,
             docId: staleDoc.docId,
             formatVersion: docTableFormatVersion,
@@ -507,6 +530,7 @@ describe("a doc the projection cannot reach", () => {
             .where(eq(docs.id, doc.docId))
             .pipe(Effect.mapError(toDatabaseError));
           const delayed = yield* projectDocBlocks({
+            kind: "doc",
             workspaceId: doc.workspaceId,
             docId: doc.docId,
             formatVersion: docFormatVersion,

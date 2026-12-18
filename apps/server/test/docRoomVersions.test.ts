@@ -32,6 +32,7 @@ const seed = (update: Uint8Array, ids: Partial<DocSeedRequest> = {}): DocSeedReq
   docId,
   formatVersion: 1,
   update,
+  kind: "doc",
   ...ids,
 });
 

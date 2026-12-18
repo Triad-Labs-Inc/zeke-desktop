@@ -261,13 +261,17 @@ export class Docs extends Context.Service<
       kinds: ReadonlyArray<DocKind>,
     ) => Effect.Effect<DocList, WorkspacesUnavailable>;
 
-    /** Creates a Private doc of the member's own, optionally in one of their folders. */
+    /**
+     * Creates a Private doc of the member's own, optionally in one of their
+     * folders, at stored format `formatVersion` (its kind's first when left out).
+     */
     readonly create: (
       member: WorkspaceMember,
       input: {
         readonly title?: string;
         readonly folderId?: string | null;
         readonly kind?: DocKind;
+        readonly formatVersion?: number;
       },
     ) => Effect.Effect<DocSummary, InvalidWorkspaceRequest | DocFolderNotFound | Unavailable>;
 

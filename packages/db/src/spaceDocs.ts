@@ -104,7 +104,12 @@ export const listSpaceDocs = (
  */
 export const createDocInSpace = (
   space: SpaceAccess,
-  input: { readonly title?: string; readonly kind?: DocKind },
+  input: {
+    readonly title?: string;
+    readonly kind?: DocKind;
+    /** The stored format of a doc started from a given state; the first when left out. */
+    readonly formatVersion?: number;
+  },
 ): Effect.Effect<
   DocCreatedInSpace,
   DocTitleNotValid | SpaceRoleNotAllowed | NoSpaceAccess | NotAWorkspaceMember | DatabaseError,
@@ -122,6 +127,7 @@ export const createDocInSpace = (
           folderId: null,
           spaceId: space.spaceId,
           kind: input.kind,
+          formatVersion: input.formatVersion,
           title,
         });
         const members = yield* readSpaceMembers(tx, space.workspaceId, space.spaceId);

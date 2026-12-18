@@ -162,7 +162,7 @@ describe("a doc's stored format rising", () => {
     const seededRoom = makeRoom();
     expect(
       seededRoom.core.seedSnapshot(
-        { workspaceId, docId, formatVersion: 1, update: tableUpdate },
+        { workspaceId, docId, formatVersion: 1, update: tableUpdate, kind: "doc" },
         start + 3,
       ),
     ).toBe(true);

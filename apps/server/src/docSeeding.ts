@@ -11,7 +11,7 @@ import { ByteSize, Effect, Result } from "effect";
 import { Base64 } from "effect/encoding";
 import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
-import { docKindFormatOf } from "./docs/docKindFormats.ts";
+import { docKindFormatOf, readWholeState } from "./docs/docKindFormats.ts";
 import { liveUnavailable } from "./Rooms.ts";
 
 /**
@@ -45,11 +45,11 @@ export interface ReadSeed {
 
 /**
  * The seed of a new doc of `kind`, read and checked before the doc is
- * created: a non-empty Yjs state of at most `docMaxEncodedBytes`, in a
- * stored format the server knows for the kind, holding no images or link
- * previews (those belong to another doc). Its comment marks are taken off
- * by the kind's step, as a version's copy's are. Anything else is a bad
- * request.
+ * created: a non-empty Yjs state of at most `docMaxEncodedBytes`, before
+ * and after its comment marks are taken off by the kind's step (as a
+ * version's copy's are), in a stored format the server knows for the
+ * kind, holding no images or link previews (those belong to another doc).
+ * Anything else is a bad request.
  */
 export const readSeed = (kind: DocKind, seed: DocSeed) =>
   Effect.gen(function* () {
@@ -73,18 +73,11 @@ export const readSeed = (kind: DocKind, seed: DocSeed) =>
     if (formatVersion < docStartFormatVersion || formatVersion > newestDocFormatVersionOf(kind)) {
       return yield* invalidSeed;
     }
-    const stripped = yield* Effect.try({
-      try: () =>
-        format.collectImageIds(update).length === 0 &&
-        format.collectLinkPreviewUrls(update).length === 0
-          ? format.stripCommentAnchors(update)
-          : null,
-      catch: () => invalidSeed,
-    });
-    if (stripped === null) {
+    const whole = readWholeState(format, update);
+    if (whole === null || whole.imageIds.length > 0 || whole.previewUrls.length > 0) {
       return yield* invalidSeed;
     }
-    return { update: stripped, formatVersion } satisfies ReadSeed;
+    return { update: whole.stripped, formatVersion } satisfies ReadSeed;
   });
 
 /**
@@ -141,32 +134,40 @@ export const seedNewDocRoom = (
   });
 
 /**
- * Starts the doc just created, `created`, from `seed` (read by
- * {@link readSeed}): its stored format rises to the seed's first, so an
- * app that cannot read it opens it read-only, then its room takes the
- * state. Answers the doc's stored format now. On any failure the doc is
- * deleted.
+ * A create as both create routes take it (`docRoutes.ts`, `spaceRoutes.ts`):
+ * a doc of `requestedKind` (a prose doc when left out), empty or started
+ * from `seed`, which is read ({@link readSeed}) before anything is
+ * created. `create` makes the doc at the seed's stored format, so an app
+ * that cannot read it opens it read-only; the new doc's room then takes
+ * the seed ({@link seedNewDocRoom}), and a doc whose room refuses it is
+ * deleted. The doc exists before its room holds state, as a version's
+ * copy does: a room is only ever seeded for a doc Postgres already has.
  */
-export const startSeededDoc = (
+export const createDocFromRequest = <
+  Created extends { readonly doc: { readonly id: string; readonly kind: DocKind } },
+  E,
+  R,
+>(
   member: WorkspaceMember,
-  created: { readonly id: string; readonly kind: DocKind; readonly formatVersion: number },
-  seed: ReadSeed,
+  requestedKind: DocKind | undefined,
+  seed: DocSeed | undefined,
+  create: (start: {
+    readonly kind: DocKind;
+    readonly formatVersion?: number;
+  }) => Effect.Effect<Created, E, R>,
 ) =>
   Effect.gen(function* () {
-    const formatVersion =
-      seed.formatVersion <= created.formatVersion
-        ? created.formatVersion
-        : yield* Effect.gen(function* () {
-            const docs = yield* Docs;
-            const access = yield* docs.accessOf(member, created.id, docKinds);
-            const raised = yield* docs.raiseFormat(access, seed.formatVersion);
-            return raised.formatVersion;
-          }).pipe(Effect.onError(() => removeUnstartedDoc(member, created.id)));
+    const kind = requestedKind ?? "doc";
+    if (seed === undefined) {
+      return yield* create({ kind });
+    }
+    const read = yield* readSeed(kind, seed);
+    const created = yield* create({ kind, formatVersion: read.formatVersion });
     yield* seedNewDocRoom(member, {
-      docId: created.id,
-      kind: created.kind,
-      formatVersion,
-      update: seed.update,
+      docId: created.doc.id,
+      kind: created.doc.kind,
+      formatVersion: read.formatVersion,
+      update: read.update,
     });
-    return formatVersion;
+    return created;
   });

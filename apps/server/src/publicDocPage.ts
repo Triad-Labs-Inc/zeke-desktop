@@ -20,6 +20,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { DocMedia, pictureAddressOf } from "./DocMedia.ts";
 import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
+import { docKindFormatOf } from "./docs/docKindFormats.ts";
 import { LinkPreviews } from "./LinkPreviews.ts";
 import { escapeHtml } from "./pages.ts";
 import { publicDocStyles } from "./publicDocStyles.ts";
@@ -278,9 +279,9 @@ const publicDocPage = (token: string) =>
         yield* Effect.logWarning("A public doc page's room answered for another doc.");
         return unavailable();
       }
-      // Only a prose doc has a public page (`isLivePublicLink` reads the
-      // same from Postgres); a room of another kind is never rendered.
-      if (room.kind !== undefined && room.kind !== "doc") {
+      // `isLivePublicLink` reads the same from Postgres; a room of a kind
+      // with no public page is never rendered.
+      if (!docKindFormatOf(room.kind).hasPublicPage) {
         return notFound();
       }
       if (room.formatVersion > docFormatVersion) {

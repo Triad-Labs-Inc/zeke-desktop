@@ -4,10 +4,10 @@ import {
   type DocKind,
   docKinds,
 } from "@zeke/shared/docRules";
-import { sql, type SQL } from "drizzle-orm";
+import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
-import { spaceDocsOf } from "./docReads.ts";
+import { docKindCondition, spaceDocsOf } from "./docReads.ts";
 import type { DocAccess } from "./docs.ts";
 import { InboxItemNotFound } from "./inboxReads.ts";
 import {
@@ -55,58 +55,47 @@ const commentingRoles = sql.raw(
 );
 
 /**
- * `and <kind> in kinds`, or nothing when `kinds` names every kind (or is
- * left out), for a `docs` row's kind column `kind`.
- */
-const ofKinds = (kind: SQL, kinds: ReadonlyArray<DocKind> | undefined) => {
-  if (kinds === undefined || docKinds.every((each) => kinds.includes(each))) {
-    return sql``;
-  }
-  if (kinds.length === 0) {
-    return sql`and false`;
-  }
-  return sql`and ${kind} in (${sql.join(
-    kinds.map((each) => sql`${each}`),
-    sql`, `,
-  )})`;
-};
-
-/**
  * The docs of the workspace `member` has `comment` or `edit` on now, as
  * rows of `id`, `owner_id` and `title`: their own, those whose entry for
  * them gives at least `comment`, those whose entry for a channel they
  * are in does, and those in Spaces where their role does; only those of
- * `kinds` when given (the kinds a client can open). Each part reads
- * through its own index.
+ * `kinds` (the kinds a client can open). Each part reads through its own
+ * index.
  */
 export const commentableDocsOf = (
   member: WorkspaceMember | DocAccess,
-  kinds?: ReadonlyArray<DocKind>,
-) => sql`(
+  kinds: ReadonlyArray<DocKind>,
+) => {
+  const ofKinds = (column: SQLWrapper) => {
+    const condition = docKindCondition(kinds, column);
+    return condition === undefined ? sql`` : sql`and ${condition}`;
+  };
+  return sql`(
   select ${docs.id} as id, ${docs.ownerId} as owner_id, ${docs.title} as title from ${docs}
   where ${docs.workspaceId} = ${member.workspaceId}::uuid and ${docs.ownerId} = ${member.userId}
-    and ${docs.spaceId} is null ${ofKinds(sql`${docs.kind}`, kinds)}
+    and ${docs.spaceId} is null ${ofKinds(docs.kind)}
   union
   select shared.id, shared.owner_id, shared.title from ${docAccess} as entry
   join ${docs} as shared on shared.id = entry.doc_id and shared.workspace_id = entry.workspace_id
   where entry.workspace_id = ${member.workspaceId}::uuid and entry.user_id = ${member.userId}
-    and entry.role in ${commentingRoles} ${ofKinds(sql`shared.kind`, kinds)}
+    and entry.role in ${commentingRoles} ${ofKinds(sql`shared.kind`)}
   union
   select shared.id, shared.owner_id, shared.title from ${channelMembers} as mine
   join ${docAccess} as entry
     on entry.workspace_id = mine.workspace_id and entry.channel_id = mine.channel_id
   join ${docs} as shared on shared.id = entry.doc_id and shared.workspace_id = entry.workspace_id
   where mine.workspace_id = ${member.workspaceId}::uuid and mine.user_id = ${member.userId}
-    and entry.role in ${commentingRoles} ${ofKinds(sql`shared.kind`, kinds)}
+    and entry.role in ${commentingRoles} ${ofKinds(sql`shared.kind`)}
   union
   ${spaceDocsOf(
     member.workspaceId,
     member.userId,
     sql`${docs.id}, ${docs.ownerId}, ${docs.title}`,
     commentingRoles,
-    ofKinds(sql`${docs.kind}`, kinds),
+    docKindCondition(kinds),
   )}
 )`;
+};
 
 /**
  * The events of the `doc_comments` row `comment` (on a doc owned by
@@ -282,7 +271,7 @@ export const markDocCommentInboxItemRead = (
         sql`insert into ${docCommentInboxReads} (workspace_id, doc_id, comment_id, user_id, read_at)
           select target.workspace_id, target.doc_id, target.id, ${access.userId}, newest.at
           from ${docComments} as target
-          join ${commentableDocsOf(access)} as target_doc on target_doc.id = target.doc_id
+          join ${commentableDocsOf(access, docKinds)} as target_doc on target_doc.id = target.doc_id
           cross join lateral (select max(event.at) as at from ${events} as event) as newest
           where target.id = ${commentId}::uuid
             and target.doc_id = ${access.docId}::uuid

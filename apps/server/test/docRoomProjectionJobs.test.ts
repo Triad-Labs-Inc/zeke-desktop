@@ -171,7 +171,7 @@ describe("the readable copy's projection jobs", () => {
   it("projects a room that stored edits before projection jobs existed", () => {
     const { sql } = makeSql();
     const before = makeDocRoomStorage(sql);
-    before.writeMeta({ workspaceId, docId, formatVersion: 1, updatedAt: start });
+    before.writeMeta({ workspaceId, docId, formatVersion: 1, updatedAt: start, kind: "doc" });
     expect(before.append(typed("old").update, start + 5)).toEqual({ kind: "stored" });
     // As such a room was: `doc_meta` and `doc_updates`, no `doc_projection` row.
     sql.exec("delete from doc_projection");
