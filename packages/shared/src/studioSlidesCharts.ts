@@ -577,6 +577,21 @@ export type StudioSlidesChartCommand =
       readonly color: string | null;
     };
 
+const chartCommandTypes: ReadonlySet<string> = new Set([
+  "edit_chart_cells",
+  "insert_chart_category",
+  "remove_chart_category",
+  "insert_chart_series",
+  "remove_chart_series",
+  "format_chart",
+  "colour_chart",
+] satisfies ReadonlyArray<StudioSlidesChartCommand["type"]>);
+
+/** Whether a slide command changes an inline chart. */
+export const isStudioSlidesChartCommand = (command: {
+  readonly type: string;
+}): command is StudioSlidesChartCommand => chartCommandTypes.has(command.type);
+
 /** The chart a chart command makes of `chart`, or why it is refused. */
 export const applyStudioSlidesChartCommand = (
   chart: StudioChartSpec,

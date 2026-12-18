@@ -303,7 +303,12 @@ export const studioSlidesDeckOnly: StudioSlidesCommandContext = { otherCharts: [
 
 export type StudioSlidesCommandResult =
   | { readonly ok: true; readonly deck: StudioSlidesDeck }
-  | { readonly ok: false; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly message: string;
+      /** Refused for the charts or chart data the deck would hold, not for the command's own target. */
+      readonly chartLimit?: true;
+    };
 
 const refuse = (message: string): StudioSlidesCommandResult => ({ ok: false, message });
 
@@ -850,7 +855,7 @@ export const applyStudioSlidesCommand = (
     return result;
   }
   const refusal = studioSlidesChartLimitRefusal(result.deck, deck, context.otherCharts);
-  return refusal === null ? result : refuse(refusal);
+  return refusal === null ? result : { ok: false, message: refusal, chartLimit: true };
 };
 
 const applyCommand = (

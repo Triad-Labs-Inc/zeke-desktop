@@ -1,5 +1,5 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
-import type { StudioSlidesDeck } from "@zeke/shared/studioSlides";
+import type { StudioSlideChartElement, StudioSlidesDeck } from "@zeke/shared/studioSlides";
 import { newStudioSlideChart } from "@zeke/shared/studioSlidesCharts";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import { describe, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import {
   createStudioSlidesSession,
   type StudioSlidesSaveAnswer,
   studioSlidesChartEditsNotReapplied,
+  studioSlidesChartLimitNotReapplied,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { makeRichDeck, refuseSlidesImages, savedAnswer } from "./studioSlidesFixtures.ts";
 
@@ -62,6 +63,21 @@ const typeValue = (row: number, column: number, text: string): StudioSlidesComma
 /** Charts an agent declared in the document outside the deck. */
 const agentCharts = (count: number): ReadonlyArray<StudioChartSpec> =>
   Array.from({ length: count }, (_, i) => newStudioSlideChart(`agent-${i}`, "line").chart!);
+
+/** A chart object of `categories` rows and `series` series of ones. */
+const placedChart = (id: string, categories: number, series: number): StudioSlideChartElement => ({
+  ...newStudioSlideChart(id, "column"),
+  chart: {
+    id: `${id}-chart`,
+    kind: "column",
+    categories: Array.from({ length: categories }, (_, i) => `r${i}`),
+    series: Array.from({ length: series }, (_, i) => ({
+      id: `series-${i + 1}`,
+      name: `S${i + 1}`,
+      values: Array.from({ length: categories }, () => 1),
+    })),
+  },
+});
 
 const expectConflict = (problem: SlidesSessionProblem | null) => {
   if (problem?.kind !== "conflict") {
@@ -231,6 +247,89 @@ describe("chart edits in the Studio slides session", () => {
     expectConflict(session.getSnapshot().problem).reapply?.();
     const after = session.getSnapshot();
     expect(after.deck.slides[0]!.elements.some((el) => el.id === "new")).toBe(false);
+    expect(after.notice?.message).toBe(studioSlidesChartLimitNotReapplied);
+  });
+
+  it("says why it left out chart edits another writer's version refuses", () => {
+    const refusedBy = [
+      {
+        name: "a colour for a series the agent replaced",
+        mine: {
+          type: "colour_chart",
+          ...target,
+          part: { kind: "series", seriesId: "series-1" },
+          color: "#C2603F",
+        },
+        theirs: (chart: StudioChartSpec) => ({
+          ...chart,
+          series: [{ id: "agent", name: "Agent", values: [1, 2, 3, 4] }],
+        }),
+      },
+      {
+        name: "a switch to a pie after the agent added a series",
+        mine: { type: "format_chart", ...target, changes: { kind: "pie" } },
+        theirs: (chart: StudioChartSpec) => ({
+          ...chart,
+          series: [...chart.series, { id: "agent", name: "Agent", values: [1, 1, 1, 1] }],
+        }),
+      },
+    ] satisfies ReadonlyArray<{
+      readonly name: string;
+      readonly mine: StudioSlidesCommand;
+      readonly theirs: (chart: StudioChartSpec) => StudioChartSpec;
+    }>;
+    for (const { name, mine, theirs } of refusedBy) {
+      const { session } = openSession();
+      expect(session.apply([mine])).toBeNull();
+      const latest = withChart(makeChartDeck(), theirs);
+      session.receiveVersion({ deck: latest, assets: [], versionId: "a2", versionNumber: 2 });
+      expectConflict(session.getSnapshot().problem).reapply?.();
+      const after = session.getSnapshot();
+      expect({ name, deck: after.deck, notice: after.notice?.message }).toEqual({
+        name,
+        deck: latest,
+        notice: studioSlidesChartEditsNotReapplied,
+      });
+    }
+  });
+
+  it("leaves out later edits to a chart an earlier left-out edit changed, for that same reason", () => {
+    // The deck's own chart of four points and 31 charts of 2,000 each.
+    const placed = Array.from({ length: 31 }, (_, i) => placedChart(`big-${i}`, 200, 10));
+    const withCharts = (deck: StudioSlidesDeck, extra: ReadonlyArray<StudioSlideChartElement>) => ({
+      ...deck,
+      slides: [
+        ...deck.slides,
+        { id: "full-1", elements: placed.slice(0, 16) },
+        { id: "full-2", elements: [...placed.slice(16), ...extra] },
+      ],
+    });
+    const session = createStudioSlidesSession({
+      deck: withCharts(makeChartDeck(), []),
+      assets: [],
+      otherCharts: [],
+      versionId: "v1",
+      versionNumber: 1,
+      canEdit: true,
+      saveDelayMs: 60_000,
+      save: async () => savedAnswer(2, [], "mine"),
+      requestLatest: () => undefined,
+      importImage: refuseSlidesImages,
+    });
+    expect(session.apply([{ type: "insert_chart_series", ...target, at: 1 }])).toBeNull();
+    expect(session.apply([typeValue(1, 2, "3")])).toBeNull();
+    // The agent's two new charts fill the 64,000 points export draws, leaving
+    // the deck's own chart as it was.
+    const theirs = withCharts(makeChartDeck(), [
+      placedChart("agent-1", 200, 9),
+      placedChart("agent-2", 196, 1),
+    ]);
+    session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+    expectConflict(session.getSnapshot().problem).reapply?.();
+    const after = session.getSnapshot();
+    expect(after.deck).toEqual(theirs);
+    // The value went into the series that was left out, not a chart another writer changed.
+    expect(after.notice?.message).toBe(studioSlidesChartLimitNotReapplied);
   });
 
   it("finds the charts a document holds outside its deck", () => {

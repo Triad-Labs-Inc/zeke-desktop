@@ -12,6 +12,7 @@ import {
   type StudioSlidesDeck,
 } from "@zeke/shared/studioSlides";
 import {
+  isStudioSlidesChartCommand,
   sameStudioSlideChartData,
   studioSlidesInlineCharts,
 } from "@zeke/shared/studioSlidesCharts";
@@ -133,6 +134,14 @@ const otherWriterChangedCells = (
 
 export const studioSlidesChartEditsNotReapplied =
   "Some of your chart changes weren't reapplied because someone else changed or removed that chart.";
+export const studioSlidesChartLimitNotReapplied =
+  "Some of your chart changes weren't reapplied because the deck now holds as many charts or as much chart data as it can.";
+
+/** Why a chart edit was left out of a reapply. */
+type ChartLeftOut = "changed" | "limit";
+
+const chartKey = (chart: { readonly slideId: string; readonly elementId: string }): string =>
+  `${chart.slideId}\u0000${chart.elementId}`;
 
 /** The chart a command reaches by row, series or slice number, or null for any other command. */
 const chartAddressedByIndex = (
@@ -529,32 +538,61 @@ export const createStudioSlidesSession = (
     let next = version.deck;
     let tooMany = false;
     let tableEditsLeftOut = false;
-    let chartEditsLeftOut = false;
+    const chartsLeftOut = new Set<ChartLeftOut>();
+    // A left-out chart edit that changed the chart's data in the person's own
+    // deck makes it differ from the one replayed onto, so later edits there by
+    // row, series or slice are left out for the same reason, not as another
+    // writer's change.
+    const chartDataLeftOut = new Map<string, ChartLeftOut>();
     for (const edit of edits) {
       if (edit.kind !== "commands") {
         continue;
       }
       for (const command of edit.commands) {
         const changedCells = otherWriterChangedCells(command, made, next);
-        const changedChart = otherWriterChangedChart(command, made, next);
+        const byIndex = chartAddressedByIndex(command);
+        const earlier = byIndex === null ? undefined : chartDataLeftOut.get(chartKey(byIndex));
+        const changedChart = earlier === undefined && otherWriterChangedChart(command, made, next);
+        const madeBefore = made;
         const madeResult = applyStudioSlidesCommand(made, command, madeContext);
         if (madeResult.ok) {
           made = madeResult.deck;
         }
+        const leaveOutChartEdit = (why: ChartLeftOut) => {
+          chartsLeftOut.add(why);
+          if (
+            isStudioSlidesChartCommand(command) &&
+            !chartDataLeftOut.has(chartKey(command)) &&
+            !sameStudioSlideChartData(inlineChart(madeBefore, command), inlineChart(made, command))
+          ) {
+            chartDataLeftOut.set(chartKey(command), why);
+          }
+        };
         if (changedCells) {
           tableEditsLeftOut = true;
           continue;
         }
+        if (earlier !== undefined) {
+          leaveOutChartEdit(earlier);
+          continue;
+        }
         if (changedChart) {
-          chartEditsLeftOut = true;
+          leaveOutChartEdit("changed");
           continue;
         }
         // A command whose target the other writer removed is skipped, as is
-        // one past the picture limit `apply` keeps; the rest still apply.
+        // one past the picture or chart limits `apply` keeps; the rest still
+        // apply. A left-out chart edit gets a notice, whatever refused it.
         // Commands replay in the order they were made, so one past the limit
         // is left out even when a later delete would have made room.
         const result = applyStudioSlidesCommand(next, command, commandContext);
         if (!result.ok) {
+          if (result.chartLimit === true) {
+            leaveOutChartEdit("limit");
+          } else if (isStudioSlidesChartCommand(command)) {
+            // Such as a colour for a series another writer removed.
+            leaveOutChartEdit("changed");
+          }
           continue;
         }
         if (showsTooMany(result.deck, next) || savesTooMany(result.deck, next)) {
@@ -570,7 +608,8 @@ export const createStudioSlidesSession = (
     const leftOut = [
       ...(tooMany ? [studioSlideImageRefusals.notReapplied] : []),
       ...(tableEditsLeftOut ? [studioSlidesTableEditsNotReapplied] : []),
-      ...(chartEditsLeftOut ? [studioSlidesChartEditsNotReapplied] : []),
+      ...(chartsLeftOut.has("changed") ? [studioSlidesChartEditsNotReapplied] : []),
+      ...(chartsLeftOut.has("limit") ? [studioSlidesChartLimitNotReapplied] : []),
     ];
     if (leftOut.length > 0) {
       notice = { message: leftOut.join(" ") };
