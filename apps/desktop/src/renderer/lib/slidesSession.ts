@@ -53,6 +53,12 @@ export interface SlidesApplyOptions {
    * typing in the speaker notes.
    */
   readonly mergeKey?: string;
+  /**
+   * Joins edits with the same `mergeKey` however long apart, while no other
+   * edit, undo or redo comes between. The key then names one stretch of
+   * editing, such as one visit to a cell, so a pause never splits it.
+   */
+  readonly mergeAcrossPauses?: true;
 }
 
 /** A picture taken for the deck: the asset id an image element shows it by. */

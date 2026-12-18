@@ -79,10 +79,10 @@ const cellSelector = (cell: StudioSlideChartGridCell) =>
 /**
  * The chart data editor beside the Format panel: a small grid of category
  * labels down the left, series names along the top and values in between.
- * Typing a value updates the chart at once, and keeps one undo step per
- * cell; text that is not a number stays in its cell, marked, until it is
- * one. Pasting cells copied from a Zeke sheet or any spreadsheet fills the
- * grid from the chosen cell, adding rows and series as needed.
+ * Typing a value updates the chart at once, and keeps one undo step for
+ * each visit to a cell; text that is not a number stays in its cell, marked,
+ * until it is one. Pasting cells copied from a Zeke sheet or any spreadsheet
+ * fills the grid from the chosen cell, adding rows and series as needed.
  */
 export const StudioSlidesChartData = memo(function StudioSlidesChartData({
   slideId,
@@ -95,6 +95,13 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
 }: StudioSlidesChartDataProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [focused, setFocused] = useState<StudioSlideChartGridCell | null>(null);
+  // Counts visits to cells, so the edits of one visit share one undo step
+  // however long the person pauses, and the next visit starts another.
+  const visit = useRef(0);
+  const focusCellAt = useCallback((cell: StudioSlideChartGridCell | null) => {
+    visit.current += 1;
+    setFocused(cell);
+  }, []);
   const size = studioSlideChartGridSize(chart);
   const target = { slideId, elementId } as const;
   // Kept in the grid after rows or series go, so the actions below never name a gone cell.
@@ -108,21 +115,18 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
   const writeCells = (
     at: StudioSlideChartGridCell,
     cells: ReadonlyArray<ReadonlyArray<string>>,
-    options?: { readonly fit?: true; readonly mergeKey?: string },
+    options?: { readonly fit?: true },
   ): boolean =>
-    apply(
-      [
-        {
-          type: "edit_chart_cells",
-          ...target,
-          row: at.row,
-          column: at.column,
-          cells,
-          ...(options?.fit === true ? { fit: true as const } : {}),
-        },
-      ],
-      options?.mergeKey !== undefined ? { mergeKey: options.mergeKey } : undefined,
-    );
+    apply([
+      {
+        type: "edit_chart_cells",
+        ...target,
+        row: at.row,
+        column: at.column,
+        cells,
+        ...(options?.fit === true ? { fit: true as const } : {}),
+      },
+    ]);
 
   // The same function for every render, so a row whose text is unchanged is not redrawn.
   const typeCell = useCallback(
@@ -138,7 +142,10 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
             cells: [[text]],
           },
         ],
-        { mergeKey: `chart:${elementId}:${cell.row}:${cell.column}` },
+        {
+          mergeKey: `chart:${elementId}:${cell.row}:${cell.column}:${visit.current}`,
+          mergeAcrossPauses: true,
+        },
       ),
     [apply, slideId, elementId],
   );
@@ -280,7 +287,7 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
                 categoryName={row === 0 ? "" : (chart.categories[row - 1] ?? "")}
                 seriesNames={chart.series.map((s) => s.name)}
                 canEdit={canEdit}
-                onFocusCell={setFocused}
+                onFocusCell={focusCellAt}
                 onType={typeCell}
               />
             ))}

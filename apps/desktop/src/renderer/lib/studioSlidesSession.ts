@@ -602,7 +602,7 @@ export const createStudioSlidesSession = (
         applyOptions?.mergeKey !== undefined &&
         top !== undefined &&
         top.mergeKey === applyOptions.mergeKey &&
-        now - top.at < mergeWindowMs
+        (applyOptions.mergeAcrossPauses === true || now - top.at < mergeWindowMs)
       ) {
         top.after = result.deck;
         top.at = now;

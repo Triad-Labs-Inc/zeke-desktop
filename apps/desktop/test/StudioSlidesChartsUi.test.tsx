@@ -31,6 +31,7 @@ installDialogShims();
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 const deckWith = (elements: ReadonlyArray<StudioSlideElement>): StudioSlidesDeck => ({
@@ -382,6 +383,28 @@ describe("editing a chart's data", () => {
       ["Revenue", 1],
       ["Cost", 2],
     ]);
+  });
+
+  it("keeps one undo step for a cell however long the person pauses, and starts another on the next visit", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const session = makeSession(deckWith([newStudioSlideChart("c1", "column")]));
+    renderEditor(session);
+    openData();
+    act(() => cell("Q2, Series 1").focus());
+    type("Q2, Series 1", "1");
+    vi.setSystemTime(Date.now() + 5_000);
+    type("Q2, Series 1", "12");
+    expect(chartOf(session).series[0]!.values[1]).toBe(12);
+
+    act(() => cell("Q3, Series 1").focus());
+    act(() => cell("Q2, Series 1").focus());
+    type("Q2, Series 1", "123");
+
+    undo();
+    expect(chartOf(session).series[0]!.values[1]).toBe(12);
+    undo();
+    expect(chartOf(session).series[0]!.values[1]).toBe(6);
+    expect(session.getSnapshot().canUndo).toBe(false);
   });
 
   it("types one copied value into a cell as text", () => {
