@@ -83,4 +83,23 @@ describe("the slides session's pictures", () => {
     expect(plan.declare.map((asset) => asset.assetId)).toEqual(fresh(99));
   });
 
+  it("removes newer gone pictures before an older unshown one whose file still exists", () => {
+    const live = Array.from({ length: keptUnusedAssets + 4 }, (_, i) => `live-${i}`);
+    const gone = Array.from({ length: studioMaxAssetOpsPerSave }, (_, i) => `gone-${i}`);
+    const shown = Array.from(
+      { length: studioMaxDocumentAssets - live.length - gone.length },
+      (_, i) => `shown-${i}`,
+    );
+    const pictures = createStudioSlidesSessionAssets([...live, ...shown, ...gone].map(ref));
+    pictures.markUnavailable(gone);
+    pictures.take(ref("new"), { mimeType: "image/png", dataUrl: "" });
+    // The full document needs room for one more; the save has room for all but one gone.
+    const plan = pictures.planSave({ shown: new Set([...shown, "new"]), history: new Set() });
+    expect(plan.declare).toEqual([ref("new")]);
+    expect(plan.remove).toEqual(gone.slice(0, studioMaxAssetOpsPerSave - 1));
+    // Main dropped every gone one; the oldest unused live ones were due to go all along.
+    pictures.commitSave([...live, ...shown, "new"].map(ref));
+    const next = pictures.planSave({ shown: new Set([...shown, "new"]), history: new Set() });
+    expect(next.remove).toEqual(live.slice(0, 4));
+  });
 });
