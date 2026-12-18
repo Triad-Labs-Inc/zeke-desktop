@@ -487,9 +487,8 @@ export const createStudioSlidesSession = (
     adopt(version);
     const replayed: Array<StudioSlidesCommand> = [];
     let next = version.deck;
-    let tooMany = false;
     let tableEditsLeftOut = false;
-    const chartsLeftOut = new Set<ChartLeftOut>();
+    const reasonsLeftOut = new Set<ChartLeftOut>();
     const charts = chartReapplyTracker();
     for (const edit of edits) {
       if (edit.kind !== "commands") {
@@ -507,7 +506,7 @@ export const createStudioSlidesSession = (
         }
         const judged = charts.judge(command, madeBefore, next);
         if (judged !== null) {
-          chartsLeftOut.add(judged);
+          reasonsLeftOut.add(judged);
           charts.leftOut(command, madeBefore, made, judged);
           continue;
         }
@@ -519,13 +518,13 @@ export const createStudioSlidesSession = (
         if (!result.ok) {
           const why = chartReasonForRefusal(command, result);
           if (why !== null) {
-            chartsLeftOut.add(why);
+            reasonsLeftOut.add(why);
             charts.leftOut(command, madeBefore, made, why);
           }
           continue;
         }
         if (showsTooMany(result.deck, next) || savesTooMany(result.deck, next)) {
-          tooMany = true;
+          reasonsLeftOut.add("pictures");
           charts.leftOut(command, madeBefore, made, "pictures");
           continue;
         }
@@ -536,10 +535,10 @@ export const createStudioSlidesSession = (
     deck = next;
     pending = replayed.length > 0 ? [{ kind: "commands", commands: replayed }] : [];
     const leftOut = [
-      ...(tooMany ? [studioSlideImageRefusals.notReapplied] : []),
+      ...(reasonsLeftOut.has("pictures") ? [studioSlideImageRefusals.notReapplied] : []),
       ...(tableEditsLeftOut ? [studioSlidesTableEditsNotReapplied] : []),
-      ...(chartsLeftOut.has("changed") ? [studioSlidesChartEditsNotReapplied] : []),
-      ...(chartsLeftOut.has("limit") ? [studioSlidesChartLimitNotReapplied] : []),
+      ...(reasonsLeftOut.has("changed") ? [studioSlidesChartEditsNotReapplied] : []),
+      ...(reasonsLeftOut.has("limit") ? [studioSlidesChartLimitNotReapplied] : []),
     ];
     if (leftOut.length > 0) {
       notice = { message: leftOut.join(" ") };
