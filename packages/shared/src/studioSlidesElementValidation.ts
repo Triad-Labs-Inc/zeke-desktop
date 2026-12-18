@@ -4,11 +4,15 @@ import {
   validateStudioChartSpec,
 } from "./studioCharts.ts";
 import { isSafeDocumentId } from "./studioDocumentContracts.ts";
+import { studioSlideParagraphsFromTextV1 } from "./studioSlidesMigration.ts";
+import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
 import {
   studioMaxSlideAltLength,
-  studioMaxSlideBullets,
+  studioMaxSlideBulletsV1,
   studioMaxSlideCellLength,
   studioMaxSlideTextLength,
+  studioMaxSlideTextParagraphs,
+  studioMaxSlideTextRuns,
   studioMaxTableCols,
   studioMaxTableRows,
   type StudioSlideChartElement,
@@ -31,6 +35,8 @@ import {
   type StudioSlideTextAlign,
   studioSlideTextAligns,
   type StudioSlideTextElement,
+  type StudioSlideTextParagraph,
+  type StudioSlideTextRun,
   type StudioSlideVerticalAlign,
   studioSlideVerticalAligns,
   studioSlideWidth,
@@ -206,61 +212,178 @@ const validateElementBase = (
   };
 };
 
+const lineBreakPattern = /[\r\n]/;
+
+const isStringArray = (value: unknown): value is ReadonlyArray<string> =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+
+/** Checks version 1 text against version 1's types and limits, then migrates it. */
+const migrateCheckedVersion1Text = (
+  rawEl: Record<string, unknown>,
+  elPath: string,
+  push: ElementValidationContext["push"],
+): ReadonlyArray<StudioSlideTextParagraph> | null => {
+  const { text, bullets = [] } = rawEl;
+  if (rawEl.paragraphs !== undefined) {
+    push(
+      `${elPath}.paragraphs`,
+      "invalid_payload",
+      "Use paragraphs, or text and bullets, not both.",
+    );
+    return null;
+  }
+  if (typeof text !== "string") {
+    push(`${elPath}.text`, "invalid_payload", "Text element text must be a string.");
+    return null;
+  }
+  // The count comes first so the scan below stays bounded.
+  if (Array.isArray(bullets) && bullets.length > studioMaxSlideBulletsV1) {
+    push(
+      `${elPath}.bullets`,
+      "limit_exceeded",
+      `Text element exceeds maximum of ${studioMaxSlideBulletsV1} bullets.`,
+    );
+    return null;
+  }
+  if (!isStringArray(bullets)) {
+    push(
+      `${elPath}.bullets`,
+      "invalid_payload",
+      "Text element bullets must be an array of strings.",
+    );
+    return null;
+  }
+  const chars = bullets.reduce((total, bullet) => total + bullet.length, text.length);
+  if (chars > studioMaxSlideTextLength) {
+    push(
+      `${elPath}.text`,
+      "limit_exceeded",
+      `Combined text and bullets exceed ${studioMaxSlideTextLength} characters.`,
+    );
+    return null;
+  }
+  return studioSlideParagraphsFromTextV1(text, bullets);
+};
+
+/**
+ * Validates rich text, migrating version 1 text first. Drops empty runs and merges neighbouring runs
+ * with the same format, so equal text always has one stored form.
+ */
+const validateTextParagraphs = (
+  rawEl: Record<string, unknown>,
+  elPath: string,
+  push: ElementValidationContext["push"],
+): ReadonlyArray<StudioSlideTextParagraph> => {
+  const isVersion1 = rawEl.text !== undefined || rawEl.bullets !== undefined;
+  const version1 = isVersion1 ? migrateCheckedVersion1Text(rawEl, elPath, push) : undefined;
+  if (version1 === null) {
+    return [];
+  }
+  const rawParagraphs = version1 ?? rawEl.paragraphs;
+  if (!Array.isArray(rawParagraphs)) {
+    push(
+      `${elPath}.paragraphs`,
+      "invalid_payload",
+      "Text element paragraphs must be an array of { runs: [{ text, bold?, italic?, underline?, color? }], bullet? }.",
+    );
+    return [];
+  }
+  if (rawParagraphs.length > studioMaxSlideTextParagraphs) {
+    push(
+      `${elPath}.paragraphs`,
+      "limit_exceeded",
+      `Text element exceeds maximum of ${studioMaxSlideTextParagraphs} paragraphs.`,
+    );
+    return [];
+  }
+  const paragraphs: Array<StudioSlideTextParagraph> = [];
+  let totalChars = 0;
+  let totalRuns = 0;
+  for (let pIdx = 0; pIdx < rawParagraphs.length; pIdx += 1) {
+    const rawParagraph: unknown = rawParagraphs[pIdx];
+    const pPath = `${elPath}.paragraphs[${pIdx}]`;
+    if (!isPlainObject(rawParagraph) || !Array.isArray(rawParagraph.runs)) {
+      push(pPath, "invalid_payload", "Paragraph must be an object with a runs array.");
+      continue;
+    }
+    if (rawParagraph.bullet !== undefined && typeof rawParagraph.bullet !== "boolean") {
+      push(`${pPath}.bullet`, "invalid_payload", "Paragraph bullet must be a boolean.");
+    }
+    totalRuns += rawParagraph.runs.length;
+    if (totalRuns > studioMaxSlideTextRuns) {
+      push(
+        `${pPath}.runs`,
+        "limit_exceeded",
+        `Text element exceeds maximum of ${studioMaxSlideTextRuns} runs.`,
+      );
+      return paragraphs;
+    }
+    const runs: Array<StudioSlideTextRun> = [];
+    for (let rIdx = 0; rIdx < rawParagraph.runs.length; rIdx += 1) {
+      const rawRun: unknown = rawParagraph.runs[rIdx];
+      const rPath = `${pPath}.runs[${rIdx}]`;
+      if (!isPlainObject(rawRun)) {
+        push(rPath, "invalid_payload", "Run must be an object.");
+        continue;
+      }
+      if (!isXmlSafeString(rawRun.text)) {
+        push(`${rPath}.text`, "invalid_payload", "Run text must be an XML-safe string.");
+        continue;
+      }
+      if (lineBreakPattern.test(rawRun.text)) {
+        push(
+          `${rPath}.text`,
+          "invalid_payload",
+          "Run text cannot contain line breaks; start a new paragraph instead.",
+        );
+        continue;
+      }
+      for (const mark of ["bold", "italic", "underline"] as const) {
+        if (rawRun[mark] !== undefined && typeof rawRun[mark] !== "boolean") {
+          push(`${rPath}.${mark}`, "invalid_payload", `Run ${mark} must be a boolean.`);
+        }
+      }
+      if (rawRun.color !== undefined && !isValidStudioChartHexColor(rawRun.color)) {
+        push(`${rPath}.color`, "invalid_payload", "Run color must be a #RRGGBB hex string.");
+      }
+      totalChars += rawRun.text.length;
+      if (totalChars > studioMaxSlideTextLength) {
+        push(
+          `${rPath}.text`,
+          "limit_exceeded",
+          `Text element exceeds ${studioMaxSlideTextLength} characters.`,
+        );
+        return paragraphs;
+      }
+      if (rawRun.text.length === 0) {
+        continue;
+      }
+      const run: StudioSlideTextRun = {
+        text: rawRun.text,
+        ...(rawRun.bold === true ? { bold: true } : {}),
+        ...(rawRun.italic === true ? { italic: true } : {}),
+        ...(rawRun.underline === true ? { underline: true } : {}),
+        ...(isValidStudioChartHexColor(rawRun.color) ? { color: rawRun.color } : {}),
+      };
+      const last = runs.at(-1);
+      if (last !== undefined && sameStudioSlideTextFormat(last, run)) {
+        runs[runs.length - 1] = { ...last, text: last.text + run.text };
+      } else {
+        runs.push(run);
+      }
+    }
+    paragraphs.push({ runs, ...(rawParagraph.bullet === true ? { bullet: true } : {}) });
+  }
+  return paragraphs;
+};
+
 const validateTextElement = (
   rawEl: Record<string, unknown>,
   base: StudioSlideElementBase,
   elPath: string,
   push: ElementValidationContext["push"],
 ): StudioSlideTextElement => {
-  let text = "";
-  if (!isXmlSafeString(rawEl.text)) {
-    push(`${elPath}.text`, "invalid_payload", "Text element text must be an XML-safe string.");
-  } else if (rawEl.text.length > studioMaxSlideTextLength) {
-    push(
-      `${elPath}.text`,
-      "limit_exceeded",
-      `Text element exceeds ${studioMaxSlideTextLength} characters.`,
-    );
-  } else {
-    text = rawEl.text;
-  }
-
-  let bullets: Array<string> | undefined;
-  if (rawEl.bullets !== undefined) {
-    if (!Array.isArray(rawEl.bullets)) {
-      push(`${elPath}.bullets`, "invalid_payload", "Text bullets must be an array of strings.");
-    } else if (rawEl.bullets.length > studioMaxSlideBullets) {
-      push(
-        `${elPath}.bullets`,
-        "limit_exceeded",
-        `Text element exceeds maximum of ${studioMaxSlideBullets} bullets.`,
-      );
-    } else {
-      bullets = [];
-      let totalChars = text.length;
-      for (let bIdx = 0; bIdx < rawEl.bullets.length; bIdx += 1) {
-        const b: unknown = rawEl.bullets[bIdx];
-        if (!isXmlSafeString(b)) {
-          push(
-            `${elPath}.bullets[${bIdx}]`,
-            "invalid_payload",
-            "Bullet entry must be an XML-safe string.",
-          );
-        } else {
-          totalChars += b.length;
-          if (totalChars > studioMaxSlideTextLength) {
-            push(
-              `${elPath}.bullets[${bIdx}]`,
-              "limit_exceeded",
-              `Combined text and bullets exceed ${studioMaxSlideTextLength} characters.`,
-            );
-            break;
-          }
-          bullets.push(b);
-        }
-      }
-    }
-  }
+  const paragraphs = validateTextParagraphs(rawEl, elPath, push);
 
   if (rawEl.fontSize !== undefined && !isFiniteInRange(rawEl.fontSize, 8, 160)) {
     push(`${elPath}.fontSize`, "invalid_payload", "fontSize must be between 8 and 160.");
@@ -303,8 +426,7 @@ const validateTextElement = (
   return {
     ...base,
     kind: "text",
-    text,
-    ...(bullets !== undefined ? { bullets } : {}),
+    paragraphs,
     ...(isFiniteInRange(rawEl.fontSize, 8, 160) ? { fontSize: rawEl.fontSize } : {}),
     ...(isFontWeight(rawEl.fontWeight) ? { fontWeight: rawEl.fontWeight } : {}),
     ...(isTextAlign(rawEl.align) ? { align: rawEl.align } : {}),

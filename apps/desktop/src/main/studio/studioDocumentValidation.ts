@@ -238,6 +238,10 @@ export const stageCanonicalDocumentAsync = async (args: {
 
 const studioMaxJsonDepth = 16;
 const studioMaxJsonNodes = 20_000;
+const strictlyValidatedBodyKeys: Readonly<Record<StudioDocumentKind, string>> = {
+  sheets: "workbook",
+  slides: "deck",
+};
 const forbiddenUriSchemeRegex = /^\s*(?:file|https?|data|javascript|vbscript|blob|ftp):/i;
 const forbiddenHostOrTraversalPathRegex =
   /(?:^\s*(?:\/[^\s]|~\/|\\\\|[A-Za-z]:[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)|\0)/;
@@ -474,28 +478,20 @@ export const validateDocumentStructureAndSerialize = (
     return metaScan;
   }
   if (doc.body !== undefined) {
-    // For Native Sheets, `body.workbook` is strictly schema-validated by
-    // `validateStudioSheetsWorkbook` (bounded cells/sheets/bytes, no asset refs,
-    // strict key allowlists), so scan all OTHER keys of `body` here to catch
-    // smuggled URLs/paths/assets without tripping the 20k arbitrary-JSON-node cap
-    // on large 40k-cell workbooks.
+    // A workbook (`validateStudioSheetsWorkbook`) and a deck (`validateStudioSlidesDeck`)
+    // are each validated by their kind's handler against a strict key allowlist,
+    // with their own size limits and declared-asset checks, and rebuilt from the
+    // keys they know. Scan only the other keys of `body` here, so a large workbook
+    // or a richly formatted deck does not trip the 20k arbitrary-JSON-node cap.
     let bodyToScan: unknown = doc.body;
-    if (doc.kind === "sheets" && isPlainRecord(doc.body) && "workbook" in doc.body) {
-      if (Object.prototype.hasOwnProperty.call(doc.body, "__proto__")) {
-        return failDocOp(
-          "invalid_payload",
-          "Sheets document body contains a forbidden property name.",
-        );
-      }
+    const strictBodyKey = strictlyValidatedBodyKeys[doc.kind];
+    if (isPlainRecord(doc.body) && strictBodyKey in doc.body) {
       const rest: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(doc.body)) {
         if (k === "__proto__" || k === "constructor" || k === "prototype") {
-          return failDocOp(
-            "invalid_payload",
-            "Sheets document body contains a forbidden property name.",
-          );
+          return failDocOp("invalid_payload", "Document body contains a forbidden property name.");
         }
-        if (k !== "workbook") {
+        if (k !== strictBodyKey) {
           rest[k] = v;
         }
       }

@@ -7,6 +7,7 @@ import {
 } from "@zeke/shared/studioCharts";
 import {
   computeStudioTableRowHeights,
+  layoutStudioSlideText,
   resolveStudioTableColumnWidths,
   type StudioSlide,
   type StudioSlideChartElement,
@@ -16,9 +17,10 @@ import {
   type StudioSlideImageElement,
   type StudioSlideShapeElement,
   type StudioSlideTableElement,
-  type StudioSlideTextAlign,
   type StudioSlideTextElement,
+  type StudioSlideTextSegment,
   type StudioSlideTheme,
+  studioSlideTextAnchor,
   studioSlideWidth,
   wrapStudioSlideText,
 } from "@zeke/shared/studioSlides";
@@ -43,12 +45,6 @@ const fontWeightNumber: Readonly<Record<StudioSlideFontWeight, number>> = {
   bold: 700,
 };
 
-const textAnchorFor = (align: StudioSlideTextAlign | undefined): "start" | "middle" | "end" => {
-  if (align === "center") return "middle";
-  if (align === "right") return "end";
-  return "start";
-};
-
 const resolveFontCss = (
   family: StudioSlideFontFamily | undefined,
   theme: StudioSlideTheme,
@@ -71,6 +67,24 @@ const getOwnResolvedAsset = (
     ? resolvedAssets[assetId]
     : undefined;
 
+function TextSegments({ segments }: { readonly segments: ReadonlyArray<StudioSlideTextSegment> }) {
+  return segments.map((segment, idx) =>
+    segment.bold || segment.italic || segment.underline || segment.color !== undefined ? (
+      <tspan
+        key={idx}
+        fontWeight={segment.bold ? 700 : undefined}
+        fontStyle={segment.italic ? "italic" : undefined}
+        textDecoration={segment.underline ? "underline" : undefined}
+        fill={segment.color}
+      >
+        {segment.text}
+      </tspan>
+    ) : (
+      segment.text
+    ),
+  );
+}
+
 function TextElementSvg({
   el,
   theme,
@@ -80,77 +94,10 @@ function TextElementSvg({
   readonly theme: StudioSlideTheme;
   readonly clipId: string;
 }) {
-  const padding = el.padding ?? 8;
-  const fontSize = el.fontSize ?? 20;
-  const lineHeight = el.lineHeight ?? 1.35;
-  const lineStep = fontSize * lineHeight;
-  const fontFamily = el.fontFamily ?? "sans";
-  const fontCss = resolveFontCss(fontFamily, theme);
+  const layout = layoutStudioSlideText(el);
+  const fontCss = resolveFontCss(el.fontFamily ?? "sans", theme);
   const weight = fontWeightNumber[el.fontWeight ?? "normal"];
-  const align = el.align ?? "left";
-  const anchor = textAnchorFor(align);
   const fill = el.color ?? theme.foreground;
-  const innerWidth = Math.max(fontSize, el.width - padding * 2);
-
-  const mainLines =
-    el.text.trim().length > 0 ? wrapStudioSlideText(el.text, innerWidth, fontSize, fontFamily) : [];
-  const bulletIndent = Math.round(fontSize * 1.15);
-  const bulletWidth = Math.max(fontSize, innerWidth - bulletIndent);
-  const gapPx = Math.round(fontSize * 0.3);
-
-  interface LaidOutLine {
-    readonly text: string;
-    readonly yOffset: number;
-    readonly isBulletStart: boolean;
-    readonly indented: boolean;
-  }
-
-  const laidOut: Array<LaidOutLine> = [];
-  let cursorY = 0;
-
-  for (const line of mainLines) {
-    laidOut.push({ text: line, yOffset: cursorY, isBulletStart: false, indented: false });
-    cursorY += lineStep;
-  }
-
-  if (el.bullets !== undefined && el.bullets.length > 0) {
-    if (mainLines.length > 0) {
-      cursorY += gapPx;
-    }
-    for (let b = 0; b < el.bullets.length; b += 1) {
-      if (b > 0) {
-        cursorY += gapPx;
-      }
-      const bLines = wrapStudioSlideText(el.bullets[b]!, bulletWidth, fontSize, fontFamily);
-      const effectiveLines = bLines.length > 0 ? bLines : [""];
-      for (let i = 0; i < effectiveLines.length; i += 1) {
-        laidOut.push({
-          text: effectiveLines[i]!,
-          yOffset: cursorY,
-          isBulletStart: i === 0,
-          indented: true,
-        });
-        cursorY += lineStep;
-      }
-    }
-  }
-
-  const contentHeight = cursorY;
-  const availableHeight = Math.max(0, el.height - padding * 2);
-  let startY = el.y + padding + fontSize * 0.85;
-  if (el.verticalAlign === "middle") {
-    startY = el.y + padding + Math.max(0, (availableHeight - contentHeight) / 2) + fontSize * 0.85;
-  } else if (el.verticalAlign === "bottom") {
-    startY = el.y + padding + Math.max(0, availableHeight - contentHeight) + fontSize * 0.85;
-  }
-
-  const baseTextX =
-    align === "center"
-      ? el.x + el.width / 2
-      : align === "right"
-        ? el.x + el.width - padding
-        : el.x + padding;
-
   const radius = el.borderRadius ?? 0;
 
   return (
@@ -173,51 +120,39 @@ function TextElementSvg({
         />
       )}
       <g clipPath={`url(#${clipId})`}>
-        {laidOut.map((item, idx) => {
-          const yPos = startY + item.yOffset;
-          if (item.indented) {
-            const bulletX = el.x + padding;
-            const textX = bulletX + bulletIndent;
-            return (
-              <g key={idx}>
-                {item.isBulletStart ? (
-                  <text
-                    x={bulletX + fontSize * 0.25}
-                    y={yPos - fontSize * 0.08}
-                    fill={theme.accent}
-                    fontFamily={fontCss}
-                    fontSize={Math.max(8, Math.round(fontSize * 0.55))}
-                  >
-                    ●
-                  </text>
-                ) : null}
-                <text
-                  x={textX}
-                  y={yPos}
-                  textAnchor="start"
-                  fill={fill}
-                  fontFamily={fontCss}
-                  fontSize={fontSize}
-                  fontWeight={weight}
-                >
-                  {item.text}
-                </text>
-              </g>
-            );
-          }
-          return (
+        {layout.lines.map((line, idx) => {
+          const textNode = (
             <text
               key={idx}
-              x={baseTextX}
-              y={yPos}
-              textAnchor={anchor}
+              x={line.x}
+              y={line.y}
+              textAnchor={line.anchor}
               fill={fill}
               fontFamily={fontCss}
-              fontSize={fontSize}
+              fontSize={layout.fontSize}
               fontWeight={weight}
             >
-              {item.text}
+              <TextSegments segments={line.segments} />
             </text>
+          );
+          if (!line.inBullet) {
+            return textNode;
+          }
+          return (
+            <g key={idx}>
+              {line.bulletAt !== null ? (
+                <text
+                  x={line.bulletAt.x}
+                  y={line.bulletAt.y}
+                  fill={theme.accent}
+                  fontFamily={fontCss}
+                  fontSize={layout.bulletSize}
+                >
+                  ●
+                </text>
+              ) : null}
+              {textNode}
+            </g>
           );
         })}
       </g>
@@ -318,7 +253,7 @@ function ShapeElementSvg({
             key={idx}
             x={textX}
             y={startY + idx * lineStep}
-            textAnchor={textAnchorFor(align)}
+            textAnchor={studioSlideTextAnchor(align)}
             fill={label.color ?? theme.foreground}
             fontFamily={theme.sansFont}
             fontSize={fontSize}

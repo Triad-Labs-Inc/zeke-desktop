@@ -11,7 +11,6 @@ import {
   collectEnvelopeAndDeckCharts,
   collectReferencedSlideAssetIds,
   createDefaultStudioSlidesDeck,
-  defaultStudioSlideTheme,
   extractSlidesDeckFromEnvelope,
   formatStudioCompanionPdfMarker,
   hashStudioSlide,
@@ -25,14 +24,13 @@ import {
   studioMaxSlides,
   studioMaxTableCols,
   studioMaxTableRows,
-  studioSlideHeight,
+  studioSlideParagraphsFromPlainText,
   type StudioSlidesDeck,
-  studioSlidesSchemaVersion,
-  studioSlideWidth,
   validateStudioSlidesDeck,
   verifyCompanionPdfProvenance,
   wrapStudioSlideText,
 } from "../src/studioSlides.ts";
+import { makeFiveSlideFixtureV1 } from "./studioSlidesV1Fixtures.ts";
 
 const sampleRevenueChart: StudioChartSpec = {
   id: "chart-q4-rev",
@@ -48,181 +46,13 @@ const sampleRevenueChart: StudioChartSpec = {
   showDataLabels: true,
 };
 
-const makeFiveSlideFixture = (): StudioSlidesDeck => ({
-  schemaVersion: studioSlidesSchemaVersion,
-  width: studioSlideWidth,
-  height: studioSlideHeight,
-  theme: { ...defaultStudioSlideTheme },
-  slides: [
-    {
-      id: "slide-1",
-      title: "Executive Overview",
-      background: { color: "#ffffff" },
-      notes: "Welcome everyone. Walk through the quarterly highlights cleanly.",
-      elements: [
-        {
-          id: "s1-title",
-          kind: "text",
-          x: 64,
-          y: 56,
-          width: 1152,
-          height: 96,
-          text: "Q4 Operating Review",
-          fontSize: 44,
-          fontWeight: "bold",
-          align: "left",
-          color: "#37352f",
-          fontFamily: "sans",
-        },
-        {
-          id: "s1-bullets",
-          kind: "text",
-          x: 64,
-          y: 184,
-          width: 1152,
-          height: 420,
-          text: "Key quarterly takeaways:",
-          bullets: [
-            "Net revenue grew 40% year-over-year across enterprise workspaces.",
-            "Local desktop caching cut median message open latency under 12 milliseconds.",
-            "Two-way Zeke Sync adoption doubled with zero cross-workspace leaks.",
-          ],
-          fontSize: 22,
-          lineHeight: 1.4,
-          padding: 16,
-          backgroundColor: "#f7f6f3",
-          borderColor: "#e9e9e7",
-          borderRadius: 12,
-        },
-      ],
-    },
-    {
-      id: "slide-2",
-      title: "Product Visual",
-      notes: "Highlight the architecture diagram and workspace badge.",
-      elements: [
-        {
-          id: "s2-badge",
-          kind: "shape",
-          shape: "pill",
-          x: 64,
-          y: 48,
-          width: 240,
-          height: 44,
-          fill: "#5b6b8c",
-          label: { text: "DESKTOP FIRST", color: "#ffffff", fontSize: 14, fontWeight: "semibold" },
-        },
-        {
-          id: "s2-divider",
-          kind: "shape",
-          shape: "line",
-          x: 64,
-          y: 112,
-          width: 1152,
-          height: 0,
-          stroke: "#e9e9e7",
-          strokeWidth: 2,
-        },
-        {
-          id: "s2-image",
-          kind: "image",
-          x: 64,
-          y: 140,
-          width: 720,
-          height: 480,
-          assetId: "asset-logo",
-          fit: "contain",
-          borderRadius: 10,
-          alt: "Workspace architecture diagram",
-        },
-      ],
-    },
-    {
-      id: "slide-3",
-      title: "Regional Metrics",
-      notes: "Slide 3 covers regional breakdown.",
-      elements: [
-        {
-          id: "s3-heading",
-          kind: "text",
-          x: 64,
-          y: 48,
-          width: 1152,
-          height: 72,
-          text: "Regional Breakdown",
-          fontSize: 34,
-          fontWeight: "semibold",
-        },
-        {
-          id: "s3-table",
-          kind: "table",
-          x: 64,
-          y: 148,
-          width: 1152,
-          height: 420,
-          headerRow: true,
-          columnWidths: [2, 1, 1, 1],
-          fontSize: 16,
-          rows: [
-            ["Region", "Q3", "Q4", "Growth"],
-            ["North America", "$110M", "$142M", "+29%"],
-            ["Europe", "$64M", "$78M", "+22%"],
-            ["Asia-Pacific", "$36M", "$40M", "+11%"],
-          ],
-        },
-      ],
-    },
-    {
-      id: "slide-4",
-      title: "Revenue Trend",
-      notes: "Point out Q4 beating plan by $15M.",
-      elements: [
-        {
-          id: "s4-chart",
-          kind: "chart",
-          x: 80,
-          y: 72,
-          width: 1120,
-          height: 560,
-          chartId: "chart-q4-rev",
-        },
-      ],
-    },
-    {
-      id: "slide-5",
-      title: "Next Steps",
-      notes: "Wrap up with Q1 milestones.",
-      elements: [
-        {
-          id: "s5-card",
-          kind: "shape",
-          shape: "roundRect",
-          x: 64,
-          y: 96,
-          width: 1152,
-          height: 500,
-          fill: "#f7f6f3",
-          stroke: "#e9e9e7",
-          strokeWidth: 2,
-          borderRadius: 16,
-        },
-        {
-          id: "s5-text",
-          kind: "text",
-          x: 112,
-          y: 144,
-          width: 1056,
-          height: 400,
-          text: "Q1 Roadmap Priorities",
-          bullets: ["Ship native PDF and PPTX export", "Expand offline sync tests"],
-          fontSize: 28,
-          fontWeight: "medium",
-          fontFamily: "serif",
-        },
-      ],
-    },
-  ],
-});
+const makeFiveSlideFixture = (): StudioSlidesDeck => {
+  const migrated = validateStudioSlidesDeck(makeFiveSlideFixtureV1());
+  if (!migrated.ok) {
+    throw new Error("The version 1 five-slide fixture must migrate.");
+  }
+  return migrated.value;
+};
 
 describe("studioSlides IR, validation, hashing, and overflow detection", () => {
   it("validates the 5-slide fixture with all 5 element kinds and preserves untouched slide hashes on single-slide edit", () => {
@@ -291,7 +121,9 @@ describe("studioSlides IR, validation, hashing, and overflow detection", () => {
           width: 240,
           height: 60,
           fontSize: 22,
-          text: "This paragraph is intentionally far too long to fit inside a tiny sixty pixel tall text box on a slide canvas.",
+          paragraphs: studioSlideParagraphsFromPlainText(
+            "This paragraph is intentionally far too long to fit inside a tiny sixty pixel tall text box on a slide canvas.",
+          ),
         },
         {
           id: "el-tall-table",

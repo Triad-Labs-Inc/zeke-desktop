@@ -1,9 +1,12 @@
 import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
 
 /**
- * Minimal, deterministic OOXML `.pptx` post-processor for injecting
- * ECMA-376 `<p:graphicFrame><p:xfrm rot="...">` rotation attributes on tables
- * and charts (which PptxGenJS 4.0.1 omits from its `<p:graphicFrame>` templates).
+ * Minimal, deterministic OOXML `.pptx` post-processor for slide XML that
+ * PptxGenJS 4.0.1 gets wrong:
+ * - it omits ECMA-376 `<p:graphicFrame><p:xfrm rot="...">` rotation on tables
+ *   and charts;
+ * - it writes an `<a:pPr>` before every run, so a paragraph with several runs
+ *   has several, where the schema allows one and only as the first child.
  *
  * Unmodified archive entries (media, charts, styles, relationships) copy their
  * original compressed bytes verbatim without re-compression.
@@ -304,25 +307,39 @@ export const injectGraphicFrameRotationsXml = (
   return out;
 };
 
+const paragraphPattern = /<a:p(?:\s[^>]*)?>[\s\S]*?<\/a:p>/g;
+const paragraphPropertiesPattern = /<a:pPr\b[^>]*\/>|<a:pPr\b[^>]*>[\s\S]*?<\/a:pPr>/g;
+
+/** Keeps each paragraph's first `<a:pPr>` (which PptxGenJS writes first) and drops the rest. */
+export const keepFirstParagraphPropertiesXml = (slideXml: string): string =>
+  slideXml.replace(paragraphPattern, (paragraphXml) => {
+    let seenFirst = false;
+    return paragraphXml.replace(paragraphPropertiesPattern, (propertiesXml) => {
+      if (seenFirst) {
+        return "";
+      }
+      seenFirst = true;
+      return propertiesXml;
+    });
+  });
+
+const slideEntryPattern = /^ppt\/slides\/slide\d+\.xml$/;
+
 /**
- * Patches `ppt/slides/slideN.xml` entries inside a PptxGenJS `.pptx` archive to
- * attach ECMA-376 `<p:xfrm rot="...">` attributes on rotated table and chart
- * `<p:graphicFrame>` elements.
+ * Rewrites every `ppt/slides/slideN.xml` entry of a PptxGenJS `.pptx` archive:
+ * keeps one `<a:pPr>` per paragraph and attaches `<p:xfrm rot="...">` to the
+ * rotated table and chart frames named in `rotationsBySlidePath`.
  */
-export const patchPptxGraphicFrameRotations = (
+export const patchPptxSlides = (
   pptxBytes: Uint8Array,
   rotationsBySlidePath: ReadonlyMap<string, ReadonlyMap<string, number>>,
 ): Uint8Array => {
-  if (rotationsBySlidePath.size === 0) {
-    return pptxBytes;
-  }
   const entries = readZipEntries(pptxBytes);
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let anyChanged = false;
 
   const updated = entries.map((entry): ParsedZipEntry => {
-    const slideRotations = rotationsBySlidePath.get(entry.name);
-    if (slideRotations === undefined || slideRotations.size === 0) {
+    if (!slideEntryPattern.test(entry.name)) {
       return entry;
     }
     const rawBytes =
@@ -335,7 +352,12 @@ export const patchPptxGraphicFrameRotations = (
       throw new Error(`Unsupported compression method ${entry.method} for ${entry.name}.`);
     }
     const originalXml = decoder.decode(rawBytes);
-    const patchedXml = injectGraphicFrameRotationsXml(originalXml, slideRotations);
+    const slideRotations = rotationsBySlidePath.get(entry.name);
+    const withParagraphs = keepFirstParagraphPropertiesXml(originalXml);
+    const patchedXml =
+      slideRotations !== undefined && slideRotations.size > 0
+        ? injectGraphicFrameRotationsXml(withParagraphs, slideRotations)
+        : withParagraphs;
     if (patchedXml === originalXml) {
       return entry;
     }

@@ -29,25 +29,36 @@ import {
 } from "./studioSlidesTypes.ts";
 
 export {
+  estimateStudioSlideTextWidth,
+  layoutStudioSlideText,
+  studioSlideParagraphsFromPlainText,
+  studioSlideTextAnchor,
+  type StudioSlideTextLayout,
+  type StudioSlideTextLayoutLine,
+  type StudioSlideTextSegment,
+  wrapStudioSlideText,
+} from "./studioSlidesTextLayout.ts";
+export { type StudioSlidesDeckV1, type StudioSlideTextElementV1 } from "./studioSlidesMigration.ts";
+export {
   canonicalSlideJson,
   checkStudioDeckOverflow,
   checkStudioSlideOverflow,
   computeStudioTableRowHeights,
   createDefaultStudioSlidesDeck,
   defaultStudioSlideTheme,
-  estimateStudioSlideTextWidth,
   hashStudioSlide,
   replaceSlideInDeck,
   resolveStudioTableColumnWidths,
   studioMaxElementsPerSlide,
   studioMaxSlideAltLength,
-  studioMaxSlideBullets,
   studioMaxSlideCellLength,
   studioMaxSlideFontFamilyLength,
   studioMaxSlideIdLength,
   studioMaxSlideNotesLength,
   studioMaxSlides,
   studioMaxSlideTextLength,
+  studioMaxSlideTextParagraphs,
+  studioMaxSlideTextRuns,
   studioMaxSlideTitleLength,
   studioMaxTableCols,
   studioMaxTableRows,
@@ -82,12 +93,13 @@ export {
   type StudioSlideTextAlign,
   studioSlideTextAligns,
   type StudioSlideTextElement,
+  type StudioSlideTextParagraph,
+  type StudioSlideTextRun,
   type StudioSlideTheme,
   type StudioSlideVerticalAlign,
   studioSlideVerticalAligns,
   studioSlideWidth,
   type ValidateStudioSlidesOptions,
-  wrapStudioSlideText,
 } from "./studioSlidesTypes.ts";
 
 export {
@@ -134,11 +146,12 @@ export const validateStudioSlidesDeck = (
     };
   }
 
-  if (input.schemaVersion !== studioSlidesSchemaVersion) {
+  // Version 1 decks are accepted; their text boxes are migrated one by one.
+  if (input.schemaVersion !== 1 && input.schemaVersion !== studioSlidesSchemaVersion) {
     push(
       "schemaVersion",
       "invalid_payload",
-      `Slides deck schemaVersion must be ${studioSlidesSchemaVersion}.`,
+      `Slides deck schemaVersion must be ${studioSlidesSchemaVersion} (version 1 decks are migrated).`,
     );
   }
   if (input.width !== studioSlideWidth) {

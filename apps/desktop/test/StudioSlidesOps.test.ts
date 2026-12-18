@@ -1,6 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
-  defaultStudioSlideTheme,
   extractSlidesDeckFromEnvelope,
   hashStudioSlide,
   replaceSlideInDeck,
@@ -21,6 +20,7 @@ import { Studio } from "../src/main/studio/Studio.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA, scopeB } from "./studioServiceTestHelpers.ts";
+import { makeOpsDeckV1, migrateV1Deck } from "./studioSlidesFixtures.ts";
 
 afterEach(cleanupTempDirs);
 
@@ -44,129 +44,8 @@ const revenueChart: StudioChartSpec = {
   showDataLabels: true,
 };
 
-const makeFiveSlideDeck = (assetId: string): StudioSlidesDeck => ({
-  schemaVersion: studioSlidesSchemaVersion,
-  width: studioSlideWidth,
-  height: studioSlideHeight,
-  theme: { ...defaultStudioSlideTheme },
-  slides: [
-    {
-      id: "slide-1",
-      title: "Executive Summary",
-      notes: "Introduce the quarterly review.",
-      elements: [
-        {
-          id: "el-s1-title",
-          kind: "text",
-          x: 64,
-          y: 64,
-          width: 1152,
-          height: 88,
-          text: "Q4 Operating Review",
-          fontSize: 44,
-          fontWeight: "bold",
-        },
-        {
-          id: "el-s1-bullets",
-          kind: "text",
-          x: 64,
-          y: 184,
-          width: 1152,
-          height: 400,
-          text: "Highlights:",
-          bullets: [
-            "Revenue reached $260M in Q4.",
-            "All desktop workspaces stayed isolated on SQLite.",
-          ],
-          fontSize: 22,
-        },
-      ],
-    },
-    {
-      id: "slide-2",
-      title: "Brand & Architecture",
-      notes: "Show the local PNG asset and shape badge.",
-      elements: [
-        {
-          id: "el-s2-pill",
-          kind: "shape",
-          shape: "pill",
-          x: 64,
-          y: 48,
-          width: 240,
-          height: 44,
-          fill: "#5b6b8c",
-          label: { text: "LOCAL ASSET", color: "#ffffff", fontSize: 14, fontWeight: "semibold" },
-        },
-        {
-          id: "el-s2-img",
-          kind: "image",
-          x: 64,
-          y: 120,
-          width: 640,
-          height: 480,
-          assetId,
-          fit: "contain",
-          alt: "Workspace logo",
-        },
-      ],
-    },
-    {
-      id: "slide-3",
-      title: "Regional Table",
-      notes: "Slide 3 original notes.",
-      elements: [
-        {
-          id: "el-s3-table",
-          kind: "table",
-          x: 64,
-          y: 120,
-          width: 1152,
-          height: 360,
-          headerRow: true,
-          rows: [
-            ["Region", "Q3", "Q4"],
-            ["North America", "$110M", "$142M"],
-            ["Europe", "$64M", "$78M"],
-          ],
-        },
-      ],
-    },
-    {
-      id: "slide-4",
-      title: "Revenue Chart",
-      notes: "Vector chart backed by StudioChartSpec.",
-      elements: [
-        {
-          id: "el-s4-chart",
-          kind: "chart",
-          x: 80,
-          y: 80,
-          width: 1120,
-          height: 540,
-          chartId: revenueChart.id,
-        },
-      ],
-    },
-    {
-      id: "slide-5",
-      title: "Overflow Check Slide",
-      notes: "Includes a deliberately tight text box to surface overflow diagnostics.",
-      elements: [
-        {
-          id: "el-s5-tight-text",
-          kind: "text",
-          x: 64,
-          y: 80,
-          width: 260,
-          height: 56,
-          fontSize: 22,
-          text: "This long note intentionally wraps across multiple lines inside a compact box so preview overflow diagnostics are emitted.",
-        },
-      ],
-    },
-  ],
-});
+const makeFiveSlideDeck = (assetId: string): StudioSlidesDeck =>
+  migrateV1Deck(makeOpsDeckV1(assetId, revenueChart.id));
 
 describe("Studio Native Slides Main Operations & Scoped Preview (#386)", () => {
   it.effect(

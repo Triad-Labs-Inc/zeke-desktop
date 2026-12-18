@@ -1,4 +1,9 @@
 import type { StudioChartSpec } from "./studioCharts.ts";
+import {
+  layoutStudioSlideText,
+  studioSlideParagraphsFromPlainText,
+  wrapStudioSlideText,
+} from "./studioSlidesTextLayout.ts";
 import { canonicalJsonStringify } from "./studioState.ts";
 
 /**
@@ -10,7 +15,12 @@ import { canonicalJsonStringify } from "./studioState.ts";
  * the renderer bundle.
  */
 
-export const studioSlidesSchemaVersion = 1 as const;
+/**
+ * Version 2 holds rich text: a text box is a list of paragraphs, each a list of
+ * formatted runs. Version 1 decks (one string plus a bullet list) are migrated
+ * on read by `validateStudioSlidesDeck`.
+ */
+export const studioSlidesSchemaVersion = 2 as const;
 export const studioSlideWidth = 1280 as const;
 export const studioSlideHeight = 720 as const;
 
@@ -22,7 +32,13 @@ export const studioMaxSlideNotesLength = 10_000;
 export const studioMaxSlideTextLength = 20_000;
 export const studioMaxSlideTitleLength = 200;
 export const studioMaxSlideIdLength = 128;
-export const studioMaxSlideBullets = 100;
+/** Version 1's bullet cap: version 1 text over it is refused, not migrated. */
+export const studioMaxSlideBulletsV1 = 100;
+// Version 1 limited only characters, so a box could hold one line per
+// character plus its bullets. Version 2 keeps that ceiling for everyone.
+export const studioMaxSlideTextParagraphs = studioMaxSlideTextLength + studioMaxSlideBulletsV1;
+// Migration writes at most one run per paragraph.
+export const studioMaxSlideTextRuns = studioMaxSlideTextParagraphs;
 export const studioMaxSlideCellLength = 2_000;
 export const studioMaxSlideAltLength = 500;
 export const studioMaxSlideFontFamilyLength = 120;
@@ -89,10 +105,24 @@ export interface StudioSlideElementBase {
   readonly zIndex?: number;
 }
 
+/** A stretch of text with one format. Text never contains a line break. */
+export interface StudioSlideTextRun {
+  readonly text: string;
+  readonly bold?: true;
+  readonly italic?: true;
+  readonly underline?: true;
+  readonly color?: string;
+}
+
+/** One line-broken paragraph. An empty paragraph has no runs. */
+export interface StudioSlideTextParagraph {
+  readonly runs: ReadonlyArray<StudioSlideTextRun>;
+  readonly bullet?: true;
+}
+
 export interface StudioSlideTextElement extends StudioSlideElementBase {
   readonly kind: "text";
-  readonly text: string;
-  readonly bullets?: ReadonlyArray<string>;
+  readonly paragraphs: ReadonlyArray<StudioSlideTextParagraph>;
   readonly fontSize?: number;
   readonly fontWeight?: StudioSlideFontWeight;
   readonly align?: StudioSlideTextAlign;
@@ -216,163 +246,6 @@ const round2 = (value: number): number => {
   return Object.is(scaled, -0) ? 0 : scaled;
 };
 
-const narrowChars = new Set([
-  "i",
-  "l",
-  "t",
-  "I",
-  "j",
-  "f",
-  "r",
-  ".",
-  ",",
-  ":",
-  ";",
-  "!",
-  "|",
-  "'",
-  " ",
-]);
-const wideChars = new Set(["W", "M", "w", "m", "@", "%", "#"]);
-
-const estimateCharWidthFactor = (ch: string, fontFamily: StudioSlideFontFamily): number => {
-  if (fontFamily === "mono") {
-    const code = ch.codePointAt(0) ?? 0;
-    return code > 0x2e80 ? 1.05 : 0.6;
-  }
-  const code = ch.codePointAt(0) ?? 0;
-  if (code > 0x2e80) {
-    return 1.0;
-  }
-  if (narrowChars.has(ch)) {
-    return fontFamily === "serif" ? 0.34 : 0.32;
-  }
-  if (wideChars.has(ch)) {
-    return fontFamily === "serif" ? 0.78 : 0.76;
-  }
-  if (code >= 65 && code <= 90) {
-    return fontFamily === "serif" ? 0.66 : 0.64;
-  }
-  return fontFamily === "serif" ? 0.54 : 0.53;
-};
-
-export const estimateStudioSlideTextWidth = (
-  text: string,
-  fontSize: number,
-  fontFamily: StudioSlideFontFamily = "sans",
-): number => {
-  let width = 0;
-  for (const ch of text) {
-    width += estimateCharWidthFactor(ch, fontFamily) * fontSize;
-  }
-  return width;
-};
-
-const breakLongToken = (
-  token: string,
-  maxWidthPx: number,
-  fontSize: number,
-  fontFamily: StudioSlideFontFamily,
-): ReadonlyArray<string> => {
-  const parts: Array<string> = [];
-  let current = "";
-  let currentWidth = 0;
-  for (const ch of token) {
-    const chWidth = estimateCharWidthFactor(ch, fontFamily) * fontSize;
-    if (current.length > 0 && currentWidth + chWidth > maxWidthPx) {
-      parts.push(current);
-      current = ch;
-      currentWidth = chWidth;
-    } else {
-      current += ch;
-      currentWidth += chWidth;
-    }
-  }
-  if (current.length > 0) {
-    parts.push(current);
-  }
-  return parts;
-};
-
-/**
- * Deterministic, DOM-free line wrapper shared by the SVG renderer, overflow
- * checker, and PDF/PPTX exporters so line breaks stay consistent across Node
- * and Chromium.
- */
-export const wrapStudioSlideText = (
-  text: string,
-  maxWidthPx: number,
-  fontSize: number,
-  fontFamily: StudioSlideFontFamily = "sans",
-): ReadonlyArray<string> => {
-  const safeFontSize = Number.isFinite(fontSize) && fontSize > 0 ? fontSize : 16;
-  const safeMaxWidth = Math.max(
-    safeFontSize,
-    Number.isFinite(maxWidthPx) && maxWidthPx > 0 ? maxWidthPx : safeFontSize,
-  );
-  const normalized = text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
-  if (normalized.length === 0) {
-    return [];
-  }
-
-  const spaceWidth = estimateCharWidthFactor(" ", fontFamily) * safeFontSize;
-  const paragraphs = normalized.split("\n");
-  const lines: Array<string> = [];
-
-  for (const paragraph of paragraphs) {
-    const trimmed = paragraph.trim();
-    if (trimmed.length === 0) {
-      lines.push("");
-      continue;
-    }
-    const words = trimmed.split(/\s+/);
-    let currentLine = "";
-    let currentWidth = 0;
-
-    for (const word of words) {
-      const wordWidth = estimateStudioSlideTextWidth(word, safeFontSize, fontFamily);
-      if (currentLine.length === 0) {
-        if (wordWidth <= safeMaxWidth) {
-          currentLine = word;
-          currentWidth = wordWidth;
-        } else {
-          const chunks = breakLongToken(word, safeMaxWidth, safeFontSize, fontFamily);
-          for (let i = 0; i < chunks.length - 1; i += 1) {
-            lines.push(chunks[i]!);
-          }
-          currentLine = chunks[chunks.length - 1] ?? "";
-          currentWidth = estimateStudioSlideTextWidth(currentLine, safeFontSize, fontFamily);
-        }
-        continue;
-      }
-
-      if (currentWidth + spaceWidth + wordWidth <= safeMaxWidth) {
-        currentLine = `${currentLine} ${word}`;
-        currentWidth += spaceWidth + wordWidth;
-      } else {
-        lines.push(currentLine);
-        if (wordWidth <= safeMaxWidth) {
-          currentLine = word;
-          currentWidth = wordWidth;
-        } else {
-          const chunks = breakLongToken(word, safeMaxWidth, safeFontSize, fontFamily);
-          for (let i = 0; i < chunks.length - 1; i += 1) {
-            lines.push(chunks[i]!);
-          }
-          currentLine = chunks[chunks.length - 1] ?? "";
-          currentWidth = estimateStudioSlideTextWidth(currentLine, safeFontSize, fontFamily);
-        }
-      }
-    }
-
-    if (currentLine.length > 0) {
-      lines.push(currentLine);
-    }
-  }
-
-  return lines;
-};
-
 export const resolveStudioTableColumnWidths = (
   table: StudioSlideTableElement,
 ): ReadonlyArray<number> => {
@@ -476,53 +349,16 @@ export const checkStudioSlideOverflow = (
     }
 
     if (el.kind === "text") {
-      const padding =
-        typeof el.padding === "number" && Number.isFinite(el.padding) ? Math.max(0, el.padding) : 8;
-      const fontSize =
-        typeof el.fontSize === "number" && Number.isFinite(el.fontSize)
-          ? Math.max(4, el.fontSize)
-          : 20;
-      const lineHeight =
-        typeof el.lineHeight === "number" && Number.isFinite(el.lineHeight)
-          ? Math.max(0.8, el.lineHeight)
-          : 1.35;
-      const fontFamily = el.fontFamily ?? "sans";
-      const lineStep = fontSize * lineHeight;
-      const innerWidth = Math.max(fontSize, el.width - padding * 2);
-      const availableHeight = round2(Math.max(0, el.height - padding * 2));
-
-      let totalLines = 0;
-      let extraGaps = 0;
-      const mainLines =
-        el.text.trim().length > 0
-          ? wrapStudioSlideText(el.text, innerWidth, fontSize, fontFamily)
-          : [];
-      totalLines += mainLines.length;
-
-      if (el.bullets !== undefined && el.bullets.length > 0) {
-        const bulletIndent = Math.round(fontSize * 1.15);
-        const bulletWidth = Math.max(fontSize, innerWidth - bulletIndent);
-        const gapPx = Math.round(fontSize * 0.3);
-        if (mainLines.length > 0) {
-          extraGaps += gapPx;
-        }
-        for (let b = 0; b < el.bullets.length; b += 1) {
-          const bLines = wrapStudioSlideText(el.bullets[b]!, bulletWidth, fontSize, fontFamily);
-          totalLines += Math.max(1, bLines.length);
-          if (b > 0) {
-            extraGaps += gapPx;
-          }
-        }
-      }
-
-      const estimatedHeight = round2(totalLines * lineStep + extraGaps);
+      const layout = layoutStudioSlideText(el);
+      const availableHeight = round2(layout.availableHeight);
+      const estimatedHeight = round2(layout.contentHeight);
       if (estimatedHeight > availableHeight + 2) {
         const overflowPx = round2(estimatedHeight - availableHeight);
         issues.push({
           slideId: slide.id,
           elementId: el.id,
           kind: "text_overflow",
-          severity: overflowPx > fontSize ? "error" : "warning",
+          severity: overflowPx > layout.fontSize ? "error" : "warning",
           message: `Text in "${el.id}" overflows its box by ${overflowPx}px.`,
           estimatedHeight,
           availableHeight,
@@ -703,7 +539,7 @@ export const createDefaultStudioSlidesDeck = (title: string): StudioSlidesDeck =
             y: 260,
             width: 1088,
             height: 160,
-            text: safeTitle,
+            paragraphs: studioSlideParagraphsFromPlainText(safeTitle),
             fontSize: 48,
             fontWeight: "bold",
             align: "center",

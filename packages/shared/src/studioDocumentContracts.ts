@@ -418,6 +418,9 @@ const documentPatchOpVariantsJsonSchema: ReadonlyArray<Readonly<Record<string, u
   },
 ];
 
+const slidesBodyFormat =
+  ' A slides body is { deck } with deck schemaVersion 2: each text element holds paragraphs: [{ bullet?: true, runs: [{ text, bold?: true, italic?: true, underline?: true, color?: "#RRGGBB" }] }], where run text has no line breaks and each paragraph is one line or bullet. Version 1 text (text plus bullets) is accepted and migrated to version 2.';
+
 /**
  * Provider-agnostic JSON-Schema tool definitions exposed identically to every
  * Studio harness (`claude-code`, `codex`, `antigravity`, `fake`).
@@ -427,7 +430,8 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
     name: studioDocumentToolNames.create,
     operation: "create",
     description:
-      "Create a new scoped Studio document (slides or sheets) in the workspace library. Supply optional initialDocument (full versioned envelope) or initialBody.",
+      "Create a new scoped Studio document (slides or sheets) in the workspace library. Supply optional initialDocument (full versioned envelope) or initialBody." +
+      slidesBodyFormat,
     inputSchema: {
       type: "object",
       required: ["kind", "title"],
@@ -467,7 +471,8 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
     name: studioDocumentToolNames.patch,
     operation: "patch",
     description:
-      "Atomically patch a scoped Studio document using expectedBaseVersionId or expectedBaseVersionNumber. Supported ops: set_title, upsert_element, remove_element, reorder_elements, upsert_chart, remove_chart, upsert_asset, remove_asset, replace_body.",
+      "Atomically patch a scoped Studio document using expectedBaseVersionId or expectedBaseVersionNumber. Supported ops: set_title, upsert_element, remove_element, reorder_elements, upsert_chart, remove_chart, upsert_asset, remove_asset, replace_body." +
+      slidesBodyFormat,
     inputSchema: {
       type: "object",
       required: ["fileId", "ops"],
