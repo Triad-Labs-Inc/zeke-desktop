@@ -33,7 +33,6 @@ import {
   makeClientRequestId,
   newChatDraftKey,
   sameStudioScope,
-  type StudioApiProvider,
   type StudioStoreActions,
   type StudioStoreSlice,
 } from "./studioStoreTypes.ts";
@@ -52,16 +51,16 @@ export {
  */
 
 /**
- * The window's own API: Studio's calls, and presenter view's, which a deck
+ * The store's window API: Studio's calls, and presenter view's, which a deck
  * opened from Studio presents through.
  */
-export const studioWindowApi = (): (StudioZekeApi & SlidesPresenterZekeApi) | undefined =>
+type StudioWindowApiProvider = () => (StudioZekeApi & SlidesPresenterZekeApi) | undefined;
+
+const defaultApiProvider: StudioWindowApiProvider = () =>
   typeof window !== "undefined" ? window.zeke : undefined;
 
-const defaultApiProvider: StudioApiProvider = studioWindowApi;
-
 export const createStudioStore = (
-  getApi: StudioApiProvider = defaultApiProvider,
+  getApi: StudioWindowApiProvider = defaultApiProvider,
 ): StoreApi<StudioStoreSlice> => {
   let sendInFlight = false;
   let lastReportedVisibleChat: string | null | undefined = undefined;
@@ -871,6 +870,8 @@ export const createStudioStore = (
 
       ...fileActions,
       ...previewAndSearch.actions,
+
+      slidesPresenter: () => getApi(),
 
       refreshCapabilities: async (force = false) => {
         const api = getApi();

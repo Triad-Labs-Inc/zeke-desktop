@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo } from "react";
-import { studioWindowApi, useStudioStore } from "../../lib/studioStore.ts";
+import { useStudioStore } from "../../lib/studioStore.ts";
 import { FilePreviewShell } from "../file-preview/file-preview-shell.tsx";
 import {
   type FilePreviewActions,
@@ -265,8 +265,8 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
         onPatchDocument={actions.patchDocument}
         onRefreshLatest={handleRefreshLatest}
         onImportImage={actions.importSlidesImage}
-        presenter={studioWindowApi()}
-        exporting={busyAction}
+        presenter={actions.slidesPresenter()}
+        busy={busyAction}
         exportToDownloads={actions.exportDocumentToDownloads}
         onShowExport={(exportId) => void actions.showDocumentExport(exportId)}
         onOpenExternal={previewActions.onOpenExternal}

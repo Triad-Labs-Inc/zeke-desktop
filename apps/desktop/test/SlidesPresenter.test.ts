@@ -286,9 +286,9 @@ describe("SlidesPresenter", () => {
     return Effect.gen(function* () {
       const presenter = yield* SlidesPresenter;
       yield* presenter.start(show, fromLaptop);
-      yield* presenter.end();
+      yield* presenter.endAny;
       assert.lengthOf(openWindows(), 0);
-      yield* presenter.end();
+      yield* presenter.endAny;
       assert.lengthOf(world.ended, 1);
 
       // Escape or End in a presentation window.
@@ -335,6 +335,29 @@ describe("SlidesPresenter", () => {
       }).pipe(Effect.provide(layer));
     },
   );
+
+  it.effect("ends at once when the app window went away before it started", () => {
+    const { world, layer, openWindows } = makePresenterWorld([laptop, projector]);
+    // As the Electron opener does for a window already destroyed.
+    const goneOpener: PresentationOpener = {
+      displayId: laptop.id,
+      watchGone: (gone) =>
+        Effect.sync(() => {
+          Effect.runFork(gone);
+          return () => undefined;
+        }),
+    };
+    return Effect.gen(function* () {
+      const presenter = yield* SlidesPresenter;
+      const id = yield* presenter.start(show, goneOpener);
+      // The end waits for the start to let go of the presenter, then runs.
+      for (let turn = 0; turn < 10 && openWindows().length > 0; turn += 1) {
+        yield* Effect.yieldNow;
+      }
+      assert.lengthOf(openWindows(), 0);
+      assert.strictEqual(world.ended[0]?.presentationId, id);
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect("leaves no window open when the audience window cannot open", () => {
     const { world, layer, openWindows } = makePresenterWorld([laptop, projector]);

@@ -5,7 +5,11 @@ import {
   type StudioSlidesDeck,
 } from "@zeke/shared/studioSlides";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SlidesPresenterEnded, SlidesPresenterStart } from "../../../slidesPresenterIpc.ts";
+import type {
+  SlidesPresenterEnded,
+  SlidesPresenterStart,
+  SlidesPresenterStartAnswer,
+} from "../../../slidesPresenterIpc.ts";
 import { type SlidesOutput, useSlidesOutput } from "../../lib/slidesOutput.ts";
 
 /**
@@ -95,30 +99,37 @@ export const useSlidesPresenting = (args: {
         return;
       }
       onScreens.current = { kind: "starting", endsHeard: [] };
-      void output.startPresenterView({ title, ...shown }).then((answer) => {
-        if (closed.current) {
-          // Only this deck's own presentation: another deck may run one by now.
-          if (answer.ok) {
-            output.endPresenterView(answer.presentationId);
+      void output
+        .startPresenterView({ title, ...shown })
+        // A call that fails outright is a start that failed: the deck presents here.
+        .catch((): SlidesPresenterStartAnswer => ({
+          ok: false,
+          message: "Presenter view could not open. Presenting on this screen.",
+        }))
+        .then((answer) => {
+          if (closed.current) {
+            // Only this deck's own presentation: another deck may run one by now.
+            if (answer.ok) {
+              output.endPresenterView(answer.presentationId);
+            }
+            return;
           }
-          return;
-        }
-        const heard = onScreens.current?.kind === "starting" ? onScreens.current.endsHeard : [];
-        const ended = answer.ok
-          ? heard.find((end) => end.presentationId === answer.presentationId)
-          : undefined;
-        if (ended !== undefined) {
-          // It ended before its answer came.
-          onScreens.current = null;
-          goToSlide(slideIndexAfterPresenting(readDeck(), ended));
-        } else if (answer.ok) {
-          onScreens.current = { kind: "running", id: answer.presentationId };
-        } else {
-          onScreens.current = null;
-          onNotice(answer.message);
-          setInWindow(shown);
-        }
-      });
+          const heard = onScreens.current?.kind === "starting" ? onScreens.current.endsHeard : [];
+          const ended = answer.ok
+            ? heard.find((end) => end.presentationId === answer.presentationId)
+            : undefined;
+          if (ended !== undefined) {
+            // It ended before its answer came.
+            onScreens.current = null;
+            goToSlide(slideIndexAfterPresenting(readDeck(), ended));
+          } else if (answer.ok) {
+            onScreens.current = { kind: "running", id: answer.presentationId };
+          } else {
+            onScreens.current = null;
+            onNotice(answer.message);
+            setInWindow(shown);
+          }
+        });
     },
     [
       charts,

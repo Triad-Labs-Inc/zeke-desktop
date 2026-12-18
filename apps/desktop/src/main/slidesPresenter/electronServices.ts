@@ -182,7 +182,6 @@ const fork = (effect: Effect.Effect<void>) => {
  */
 export const startSlidesPresenter = (appPageUrl: string, presentPageUrl: string) =>
   Effect.gen(function* () {
-    // Stops following the app window that started the running presentation.
     const presenter = Context.get(
       yield* Layer.build(
         SlidesPresenter.layer.pipe(
@@ -217,6 +216,11 @@ export const startSlidesPresenter = (appPageUrl: string, presentPageUrl: string)
             watchGone: (gone) => {
               const onGone = () => fork(gone);
               return Effect.sync(() => {
+                // Gone while the start waited for the presenter: it ends at once.
+                if (contents.isDestroyed() || openerWindow?.isDestroyed() === true) {
+                  onGone();
+                  return () => undefined;
+                }
                 openerWindow?.once("close", onGone);
                 contents.once("destroyed", onGone);
                 return () => {
@@ -285,7 +289,7 @@ export const startSlidesPresenter = (appPageUrl: string, presentPageUrl: string)
     };
 
     const onDisplaysChanged = () => fork(presenter.displaysChanged);
-    const onQuit = () => fork(presenter.end());
+    const onQuit = () => fork(presenter.endAny);
 
     yield* Effect.acquireRelease(
       Effect.sync(() => {
@@ -315,6 +319,6 @@ export const startSlidesPresenter = (appPageUrl: string, presentPageUrl: string)
           screen.off("display-added", onDisplaysChanged);
           screen.off("display-removed", onDisplaysChanged);
           app.off("before-quit", onQuit);
-        }).pipe(Effect.andThen(presenter.end())),
+        }).pipe(Effect.andThen(presenter.endAny)),
     );
   });

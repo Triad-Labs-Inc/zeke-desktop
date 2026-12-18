@@ -202,14 +202,22 @@ const makeSlidesPresenter = Effect.gen(function* () {
       );
     });
 
-  /** Ends presentation `presentationId`, or whichever runs when none is named. */
-  const end = (presentationId?: number) =>
+  /** Ends presentation `presentationId`, if it is the one running. */
+  const end = (presentationId: number) =>
     Effect.gen(function* () {
       const current = yield* Ref.get(running);
-      if (current !== null && (presentationId === undefined || presentationId === current.id)) {
+      if (current?.id === presentationId) {
         yield* endRunning(current);
       }
     }).pipe(Semaphore.withPermit(lock));
+
+  /** Ends whichever presentation runs. */
+  const endAny = Effect.gen(function* () {
+    const current = yield* Ref.get(running);
+    if (current !== null) {
+      yield* endRunning(current);
+    }
+  }).pipe(Semaphore.withPermit(lock));
 
   const windowClosed = (windowId: number) =>
     withOwnWindow(windowId, ["presenter", "audience"], endRunning);
@@ -290,6 +298,7 @@ const makeSlidesPresenter = Effect.gen(function* () {
     offered,
     start,
     end,
+    endAny,
     displaysChanged,
     windowClosed,
     loadPresenter: (windowId) =>
@@ -325,11 +334,10 @@ export class SlidesPresenter extends Context.Service<
       show: SlidesPresenterStart,
       opener: PresentationOpener,
     ): Effect.Effect<number, PresenterViewNotOffered | PresentationWindowFailed>;
-    /**
-     * Ends presentation `presentationId` if it still runs, as the app window
-     * asks; with no id, whichever runs, as the app's quit does.
-     */
-    end(presentationId?: number): Effect.Effect<void>;
+    /** Ends presentation `presentationId` if it still runs, as the app window asks. */
+    end(presentationId: number): Effect.Effect<void>;
+    /** Ends whichever presentation runs, as the app's quit does. */
+    readonly endAny: Effect.Effect<void>;
     readonly displaysChanged: Effect.Effect<void>;
     windowClosed(windowId: number): Effect.Effect<void>;
     loadPresenter(windowId: number): Effect.Effect<PresenterViewLoad, NoPresentation>;

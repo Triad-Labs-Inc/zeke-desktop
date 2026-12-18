@@ -101,7 +101,7 @@ const renderBox = (
       charts={[]}
       resolvedAssets={{}}
       output={fakeSlidesOutput()}
-      exporting={false}
+      busy={false}
     />,
   );
   const paragraphsNow = () => {

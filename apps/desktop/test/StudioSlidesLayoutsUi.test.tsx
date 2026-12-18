@@ -74,7 +74,7 @@ const renderEditor = (session: StudioSlidesSession) =>
       charts={[]}
       resolvedAssets={{}}
       output={fakeSlidesOutput()}
-      exporting={false}
+      busy={false}
     />,
   );
 

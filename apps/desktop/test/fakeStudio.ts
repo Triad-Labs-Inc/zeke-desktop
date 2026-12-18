@@ -1,3 +1,5 @@
+import type { SlidesPresenterZekeApi } from "../src/slidesPresenterIpc.ts";
+import { fakePresenterApi } from "./fakeSlidesOutput.ts";
 import type {
   RunnerProviderCapability,
   StudioApproval,
@@ -58,7 +60,9 @@ export function fakeStudioApi(options: FakeStudioOptions) {
     studioCalls.push({ name, args });
   };
 
-  const api: StudioZekeApi = {
+  // With presenter view's calls, as the window's API has them; no second display.
+  const api: StudioZekeApi & SlidesPresenterZekeApi = {
+    ...fakePresenterApi().api,
     getStudioSnapshot: () => {
       record("getStudioSnapshot");
       if (options.studioHandlers?.getStudioSnapshot !== undefined) {
@@ -475,6 +479,8 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           exportId: "export-1",
           fileName: `export.${request.format}`,
           folderName: "Downloads",
+          versionNumber: request.versionNumber ?? 1,
+          isLatestVersion: true,
         },
       });
     },

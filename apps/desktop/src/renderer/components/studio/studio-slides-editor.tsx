@@ -132,8 +132,8 @@ export interface StudioSlidesEditorProps {
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   /** Presenter view and export, which the host supplies like the session. */
   readonly output: SlidesOutput;
-  /** The host is busy, as with an export: Export waits. */
-  readonly exporting: boolean;
+  /** The host is busy with an action, such as an export: Export waits. */
+  readonly busy: boolean;
   /** More of the host's own actions for the ⋯ menu, after Export. */
   readonly menuGroups?: ReadonlyArray<SlidesEditorMenuGroup>;
   /** Shown in place of the slides, such as a PDF copy of the deck. */
@@ -183,7 +183,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   charts,
   resolvedAssets,
   output,
-  exporting,
+  busy,
   menuGroups = [],
   alternateView,
   onClose,
@@ -542,7 +542,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-52">
               <SlidesExportItems
-                exporting={exporting}
+                exporting={busy}
                 onExport={(format) => void exports.exportDeck(format)}
               />
               {compact ? (

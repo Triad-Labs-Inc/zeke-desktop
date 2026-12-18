@@ -213,13 +213,16 @@ describe("exports of a hand-built deck holding every kind of object", () => {
           expectedScope: scopeA,
         });
         assert.strictEqual(older.ok ? older.data.fileName : older.message, "Every-object-v1.pptx");
+        assert.isTrue(older.ok && !older.data.isLatestVersion && older.data.versionNumber === 1);
         const latest = yield* studio.saveDocumentExportToDownloads({
           fileId: created.data.file.fileId,
           format: "pptx",
           versionNumber: 2,
           expectedScope: scopeA,
         });
-        assert.isTrue(latest.ok && !latest.data.fileName.includes("-v2"));
+        assert.isTrue(
+          latest.ok && latest.data.isLatestVersion && !latest.data.fileName.includes("-v2"),
+        );
       }).pipe(Effect.provide(harness.layer));
     }),
   );

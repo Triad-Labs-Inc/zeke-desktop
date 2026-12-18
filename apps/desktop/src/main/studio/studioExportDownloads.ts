@@ -26,10 +26,6 @@ export const makeStudioExportDownloads = (deps: {
   readonly exportDocument: (
     request: StudioExportDocumentIpcRequest,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
-  /** The file's newest version number, or `null` when it cannot be read. */
-  readonly latestVersionNumber: (
-    request: StudioExportDocumentIpcRequest,
-  ) => Effect.Effect<number | null>;
   readonly directories: StudioDirectoriesService;
 }) => {
   // Export id to the file's path, oldest first.
@@ -57,10 +53,9 @@ export const makeStudioExportDownloads = (deps: {
           ? Buffer.from(data.contentBase64, "base64")
           : Buffer.from(data.contentUtf8 ?? "", "utf8");
       // An older version's file says which version it is, as Save a copy's does.
-      const latest = yield* deps.latestVersionNumber(request);
-      const older = latest !== null && data.versionNumber < latest;
+      const isLatestVersion = data.isLatestVersion !== false;
       const name = safeDownloadName(
-        defaultSaveFileNameFor(data.fileName, older ? data.versionNumber : undefined),
+        defaultSaveFileNameFor(data.fileName, isLatestVersion ? undefined : data.versionNumber),
       );
       const written = yield* Effect.promise(() =>
         writeDownload({
@@ -94,6 +89,8 @@ export const makeStudioExportDownloads = (deps: {
           exportId,
           fileName: path.basename(written.path),
           folderName: "Downloads",
+          versionNumber: data.versionNumber,
+          isLatestVersion,
           ...(data.warnings !== undefined && data.warnings.length > 0
             ? { warnings: data.warnings }
             : {}),

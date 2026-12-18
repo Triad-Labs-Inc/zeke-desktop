@@ -281,19 +281,6 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
 
   const exportDownloads = makeStudioExportDownloads({
     exportDocument: (request) => publicApi.exportDocument(request),
-    latestVersionNumber: (request) =>
-      publicApi
-        .listLibraryFileVersions({
-          fileId: request.fileId,
-          ...(request.expectedScope !== undefined ? { expectedScope: request.expectedScope } : {}),
-        })
-        .pipe(
-          Effect.map((answer) =>
-            answer.ok && answer.data.length > 0
-              ? Math.max(...answer.data.map((version) => version.versionNumber))
-              : null,
-          ),
-        ),
     directories,
   });
 

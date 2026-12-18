@@ -583,6 +583,10 @@ export interface StudioSavedExport {
   readonly exportId: string;
   readonly fileName: string;
   readonly folderName: string;
+  /** The version exported. */
+  readonly versionNumber: number;
+  /** Whether it is the file's newest version; an older one's name says which it is. */
+  readonly isLatestVersion: boolean;
   readonly warnings?: ReadonlyArray<string>;
 }
 

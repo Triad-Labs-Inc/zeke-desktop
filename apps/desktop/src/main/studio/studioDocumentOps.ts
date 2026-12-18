@@ -825,7 +825,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       }
       const targetFileId = resolvedRef.fileId;
 
-      return yield* fileLock(
+      // Read with the file under its lock, and reported with the export.
+      let isLatestVersion = true;
+      const prepared = yield* fileLock(
         ctx.scope,
         targetFileId,
         Effect.gen(function* () {
@@ -834,6 +836,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             return loaded;
           }
           const { file, version, document } = loaded.data;
+          isLatestVersion = file.latestVersionId === version.versionId;
 
           const handler = registry.get(document.kind);
           if (handler?.prepareExport !== undefined) {
@@ -925,6 +928,19 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           );
         }),
       );
+      if (!prepared.ok) {
+        return prepared;
+      }
+      const { render } = prepared;
+      return {
+        ok: true as const,
+        render: () =>
+          render().pipe(
+            Effect.map((rendered) =>
+              rendered.ok ? { ...rendered, data: { ...rendered.data, isLatestVersion } } : rendered,
+            ),
+          ),
+      };
     });
 
   const exportDocument: StudioDocumentOpsService["exportDocument"] = (ctx, rawRequest) =>

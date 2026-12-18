@@ -38,6 +38,7 @@ import type {
   StudioSlidesImageImport,
   StudioZekeApi,
 } from "../../studioIpc.ts";
+import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 
 /**
  * State, action, and initial-slice definitions for Studio's scoped Zustand store.
@@ -235,6 +236,8 @@ export interface StudioStoreActions {
   ) => Promise<StudioDownloadsExportAnswer>;
   /** Shows an export from `exportDocumentToDownloads` in Finder. */
   readonly showDocumentExport: (exportId: string) => Promise<void>;
+  /** Presenter view's calls, from the window API the store was made with. */
+  readonly slidesPresenter: () => SlidesPresenterZekeApi | undefined;
   readonly setActiveView: (view: StudioActiveView) => void;
   readonly openFilePreview: (fileId: string, versionNumber?: number | null) => Promise<void>;
   /** Reloads the open live preview in place, without a loading state. */

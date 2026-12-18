@@ -9,6 +9,7 @@ import {
   createStudioSlidesSession,
   type StudioSlidesSave,
 } from "../src/renderer/lib/studioSlidesSession.ts";
+import type { SlidesPresenterZekeApi } from "../src/slidesPresenterIpc.ts";
 import { fakePresenterApi, fakeSlidesOutput } from "./fakeSlidesOutput.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
 import {
@@ -56,7 +57,7 @@ const renderEditor = (
       charts={[]}
       resolvedAssets={{}}
       output={output}
-      exporting={false}
+      busy={false}
       onClose={onClose}
     />,
   );
@@ -406,5 +407,33 @@ describe("the version an export takes, when another writer saves meanwhile", () 
     };
     session.apply([{ type: "set_notes", slideId: slideIds[0]!, notes: "Mine" }]);
     expect(await session.whenSavedVersion()).toBe(2);
+  });
+});
+
+describe("presenter view's start failing outright", () => {
+  it("presents on this screen and leaves Present working", async () => {
+    const presenter = fakePresenterApi({ offered: true });
+    const failing: SlidesPresenterZekeApi = {
+      ...presenter.api,
+      startPresenterView: () => Promise.reject(new Error("The main process went away.")),
+    };
+    const { session } = makeSession();
+    renderEditor(session, fakeSlidesOutput({ presenter: failing }));
+    await act(async () => undefined);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    });
+    expect(presentedLine()).toContain("Slide 1 of 5");
+    press("Escape");
+    expect(
+      await screen.findByText("Presenter view could not open. Presenting on this screen."),
+    ).toBeTruthy();
+
+    // Not stuck starting: Present presents again.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    });
+    expect(presentedLine()).toContain("Slide 1 of 5");
+    press("Escape");
   });
 });

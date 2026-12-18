@@ -102,7 +102,7 @@ const renderEditor = (
       charts={[revenueChart]}
       resolvedAssets={resolvedAssets}
       output={overrides.output ?? fakeSlidesOutput()}
-      exporting={false}
+      busy={false}
       {...(overrides.onClose !== undefined ? { onClose: overrides.onClose } : {})}
     />,
   );
@@ -753,7 +753,7 @@ const openWithCutPicture = () => {
       presenter={undefined}
       exportToDownloads={async () => ({ ok: false, message: "Not in this test." })}
       onShowExport={() => undefined}
-      exporting={false}
+      busy={false}
       onClose={() => undefined}
     />
   );

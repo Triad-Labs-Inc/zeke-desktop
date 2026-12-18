@@ -78,7 +78,7 @@ const renderEditor = (session: StudioSlidesSession) =>
       charts={[]}
       resolvedAssets={{}}
       output={fakeSlidesOutput()}
-      exporting={false}
+      busy={false}
     />,
   );
 
@@ -346,7 +346,7 @@ describe("typing in cells", () => {
         charts={[]}
         resolvedAssets={{}}
         output={fakeSlidesOutput()}
-        exporting={false}
+        busy={false}
         onClose={onClose}
       />,
     );

@@ -31,8 +31,8 @@ export interface StudioSlidesDocumentProps {
   readonly onImportImage: StudioSlidesImportImage;
   /** The window's presenter view calls, if it has them. */
   readonly presenter: SlidesPresenterZekeApi | undefined;
-  /** Studio is busy, as with an export. */
-  readonly exporting: boolean;
+  /** Studio is busy with an action, such as an export. */
+  readonly busy: boolean;
   readonly exportToDownloads: StudioStoreActions["exportDocumentToDownloads"];
   readonly onShowExport: (exportId: string) => void;
   readonly onOpenExternal?: (() => Promise<void>) | undefined;
@@ -53,7 +53,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   onRefreshLatest,
   onImportImage,
   presenter,
-  exporting,
+  busy,
   exportToDownloads,
   onShowExport,
   onOpenExternal,
@@ -164,7 +164,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       charts={payload.charts}
       resolvedAssets={payload.resolvedAssets}
       output={output}
-      exporting={exporting}
+      busy={busy}
       menuGroups={groups}
       alternateView={
         showPdf && companionPdfBytes !== undefined ? (

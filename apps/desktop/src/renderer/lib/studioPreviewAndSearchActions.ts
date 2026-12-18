@@ -1012,11 +1012,10 @@ export const createStudioPreviewAndSearchActions = (
             set({ busyAction: false });
             return { ok: false, message: answer.message };
           }
-          // Shown over the preview it came from: a live one names no version.
-          const target = get().previewTarget;
+          // Shown over the preview it came from: the live one names no version.
           const disclosure = exportDisclosure(
             fileId,
-            target?.fileId === fileId ? target.versionNumber : null,
+            answer.data.isLatestVersion ? null : answer.data.versionNumber,
             answer.data.fileName,
             answer.data.warnings,
           );
@@ -1027,6 +1026,7 @@ export const createStudioPreviewAndSearchActions = (
           );
           // A PDF export keeps a copy beside the version: an open live deck
           // reloads in place, so its ⋯ menu offers the PDF copy at once.
+          const target = get().previewTarget;
           if (format === "pdf" && target?.fileId === fileId && target.versionNumber === null) {
             void openFilePreviewInternal(fileId, null, null, true);
           }
