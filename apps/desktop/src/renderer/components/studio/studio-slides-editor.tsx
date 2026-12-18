@@ -1,6 +1,7 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
+import { withWholeGroups } from "@zeke/shared/studioSlidesGroups";
 import {
   checkStudioSlideOverflow,
   type StudioSlide,
@@ -71,7 +72,11 @@ import {
   arrangements,
   arrangeShortcut,
   canDistribute,
+  canGroup,
+  canUngroup,
   distributeCommand,
+  groupCommand,
+  ungroupCommand,
   distributions,
 } from "./studio-slides-object-actions.ts";
 import { type SlidesZoom, StudioSlidesStage } from "./studio-slides-stage.tsx";
@@ -116,6 +121,9 @@ const newSlideId = (): string => `slide-${crypto.randomUUID()}`;
 
 const blankSlide = (): StudioSlide => ({ id: newSlideId(), elements: [] });
 
+const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
+  a.length === b.length && a.every((id, i) => id === b[i]);
+
 /**
  * The Slides editor: a header, the toolbar, the slides down the left, the
  * current slide in the middle and its speaker notes below. It works only
@@ -157,15 +165,28 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const [formatOpen, setFormatOpen] = useState(false);
   // Several objects align to their own bounds unless switched to the slide.
   const [alignToSlide, setAlignToSlide] = useState(false);
-  // The selected objects on the current slide. A new slide starts with none;
-  // objects another writer removed drop out.
-  const [selection, setSelection] = useState<ReadonlyArray<string>>([]);
+  // The objects chosen on the current slide; a new slide starts with none.
+  // It may name objects no longer on the slide, so an object an undo brings
+  // back comes back selected: read `selection`, never this.
+  const [chosen, setChosen] = useState<ReadonlyArray<string>>([]);
+  // Compared with the latest chosen ids, which two quick moves can outrun.
+  const choose = useCallback((ids: ReadonlyArray<string>) => {
+    setChosen((current) => (sameIds(current, ids) ? current : ids));
+  }, []);
   const [selectionSlideId, setSelectionSlideId] = useState(currentSlide?.id);
   if (currentSlide?.id !== selectionSlideId) {
     setSelectionSlideId(currentSlide?.id);
-    setSelection([]);
+    setChosen([]);
     setFormatOpen(false);
   }
+  // What is selected: the chosen objects with every member of their groups,
+  // read against the slide as it is now, so an undo, a reload or another
+  // writer that groups them selects the whole group. Objects no longer on the
+  // slide are not in it.
+  const selection = useMemo(
+    () => (currentSlide === undefined ? [] : withWholeGroups(currentSlide.elements, chosen)),
+    [currentSlide, chosen],
+  );
   const selectedElements = useMemo(() => {
     const ids = new Set(selection);
     return currentSlide === undefined
@@ -560,7 +581,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   canEdit={canEdit}
                   zoom={zoom}
                   selection={selection}
-                  onSelectionChange={setSelection}
+                  onChosenChange={choose}
                   apply={apply}
                   onNotice={setNotice}
                 />
@@ -715,6 +736,23 @@ function ObjectMenus({
               </DropdownMenuItem>
             );
           })}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            aria-keyshortcuts="Meta+G"
+            disabled={!canGroup(selected)}
+            onClick={() => apply([groupCommand(slide, selected)])}
+          >
+            <span className="flex-1">Group</span>
+            <span className="text-muted-foreground">⌘G</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            aria-keyshortcuts="Shift+Meta+G"
+            disabled={!canUngroup(selected)}
+            onClick={() => apply([ungroupCommand(slide, selected)])}
+          >
+            <span className="flex-1">Ungroup</span>
+            <span className="text-muted-foreground">⇧⌘G</span>
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </>

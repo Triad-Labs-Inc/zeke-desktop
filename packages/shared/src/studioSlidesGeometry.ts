@@ -483,3 +483,217 @@ export const distributeBoxes = (
   }
   return result;
 };
+
+/** The largest width and height a deck keeps for an object, as validation allows. */
+export const studioMaxObjectSize = {
+  width: studioSlideWidth * 2,
+  height: studioSlideHeight * 2,
+} as const;
+
+/**
+ * The size a box takes when one side is set to `value` with its ratio kept.
+ * Both sides scale by one factor, held between the smallest size (`minSize`
+ * on either side) and the largest a deck keeps, so the ratio always holds.
+ */
+export const sizeKeepingRatio = (
+  box: SlideRect,
+  side: "width" | "height",
+  value: number,
+  minSize: number,
+): { readonly width: number; readonly height: number } => {
+  if (box.width <= 0 || box.height <= 0) {
+    return side === "width"
+      ? { width: value, height: box.height }
+      : { width: box.width, height: value };
+  }
+  const requested = side === "width" ? value / box.width : value / box.height;
+  const lowest = Math.max(minSize / box.width, minSize / box.height);
+  const highest = Math.min(
+    studioMaxObjectSize.width / box.width,
+    studioMaxObjectSize.height / box.height,
+  );
+  const scale = Math.min(highest, Math.max(lowest, requested));
+  return { width: box.width * scale, height: box.height * scale };
+};
+
+// ---- Equal gaps and moving -------------------------------------------------
+
+/** A gap drawn while dragging: a line between two objects, and its size. */
+export interface GapMark {
+  /** "x" for a gap across (left to right), "y" for a gap down. */
+  readonly axis: "x" | "y";
+  /** Where the gap starts and ends along its axis. */
+  readonly from: number;
+  readonly to: number;
+  /** Where the line sits on the other axis. */
+  readonly at: number;
+  readonly size: number;
+}
+
+type Axis = "x" | "y";
+
+const overlap = (aStart: number, aEnd: number, bStart: number, bEnd: number) =>
+  Math.min(aEnd, bEnd) - Math.max(aStart, bStart);
+
+const span = (r: SlideRect, axis: Axis) =>
+  axis === "x" ? { start: r.x, end: r.x + r.width } : { start: r.y, end: r.y + r.height };
+
+const cross = (r: SlideRect, axis: Axis) => span(r, axis === "x" ? "y" : "x");
+
+const facing = (a: SlideRect, b: SlideRect, axis: Axis) =>
+  overlap(cross(a, axis).start, cross(a, axis).end, cross(b, axis).start, cross(b, axis).end) > 0;
+
+/** No object but `other` that faces `moving` sits between `from` and `to` along `axis`. */
+const gapIsClear = (
+  objects: ReadonlyArray<SlideRect>,
+  moving: SlideRect,
+  other: SlideRect,
+  axis: Axis,
+  from: number,
+  to: number,
+) =>
+  !objects.some((n) => {
+    const s = span(n, axis);
+    return n !== other && facing(n, moving, axis) && overlap(s.start, s.end, from, to) > 0;
+  });
+
+/**
+ * The gaps between neighbours along `axis`: from each object to the nearest
+ * one after it that faces it. Objects with another between them are no pair.
+ */
+const neighbourGaps = (rects: ReadonlyArray<SlideRect>, axis: Axis): ReadonlyArray<number> => {
+  const gaps = new Set<number>();
+  for (const a of rects) {
+    let nearest = Infinity;
+    for (const b of rects) {
+      const gap = span(b, axis).start - span(a, axis).end;
+      if (a !== b && gap > 0 && gap < nearest && facing(a, b, axis)) {
+        nearest = gap;
+      }
+    }
+    if (nearest !== Infinity) {
+      gaps.add(nearest);
+    }
+  }
+  return [...gaps];
+};
+
+/** What a move can snap to, worked out once when it starts. */
+export interface MoveSnapTargets {
+  readonly lines: SnapLines;
+  readonly neighbours: ReadonlyArray<SlideRect>;
+  readonly gaps: { readonly x: ReadonlyArray<number>; readonly y: ReadonlyArray<number> };
+}
+
+/** The slide's lines and every still object's edges, centres and neighbour gaps. */
+export const moveSnapTargets = (
+  others: ReadonlyArray<SlideBox>,
+  slide: SlideRect,
+): MoveSnapTargets => {
+  const neighbours = others.map(boxBounds);
+  return {
+    lines: snapLinesFor(others, slide),
+    neighbours,
+    gaps: { x: neighbourGaps(neighbours, "x"), y: neighbourGaps(neighbours, "y") },
+  };
+};
+
+/**
+ * The smallest shift along `axis` that makes the gap to a facing neighbour one
+ * of `gaps`. A gap counts only when no other object facing the moving one sits
+ * in it, so the neighbour is the nearest one on that side.
+ */
+const gapSnapOnAxis = (
+  moving: SlideRect,
+  targets: MoveSnapTargets,
+  axis: Axis,
+  threshold: number,
+): { readonly shift: number; readonly mark: GapMark } | null => {
+  const self = span(moving, axis);
+  const side = cross(moving, axis);
+  let best: { shift: number; mark: GapMark } | null = null;
+  for (const other of targets.neighbours) {
+    const o = span(other, axis);
+    const c = cross(other, axis);
+    const shared = overlap(side.start, side.end, c.start, c.end);
+    if (shared <= 0) {
+      continue;
+    }
+    const at = Math.max(side.start, c.start) + shared / 2;
+    for (const size of targets.gaps[axis]) {
+      const candidates = [
+        // The neighbour before the object, then the one after it.
+        {
+          shift: o.end + size - self.start,
+          mark: { axis, from: o.end, to: o.end + size, at, size },
+        },
+        {
+          shift: o.start - size - self.end,
+          mark: { axis, from: o.start - size, to: o.start, at, size },
+        },
+      ];
+      for (const candidate of candidates) {
+        const { from, to } = candidate.mark;
+        if (
+          gapIsClear(targets.neighbours, moving, other, axis, from, to) &&
+          Math.abs(candidate.shift) <= threshold &&
+          (best === null || Math.abs(candidate.shift) < Math.abs(best.shift))
+        ) {
+          best = candidate;
+        }
+      }
+    }
+  }
+  return best;
+};
+
+/** What a move snapped to: how far further to go, the lines met and the gaps matched. */
+export interface MoveSnap {
+  readonly dx: number;
+  readonly dy: number;
+  readonly guides: SnapLines;
+  readonly gaps: ReadonlyArray<GapMark>;
+}
+
+/**
+ * Snaps a moving rectangle, on each axis on its own, to whichever is nearer:
+ * an edge or centre line, or a gap that matches one between neighbours.
+ */
+export const snapMove = (
+  moving: SlideRect,
+  targets: MoveSnapTargets,
+  threshold: number,
+): MoveSnap => {
+  const edges = snapRect(moving, targets.lines, threshold);
+  const pick = (axis: Axis) => {
+    const edgeShift = axis === "x" ? edges.dx : edges.dy;
+    const edgeLines = edges.guides[axis];
+    const gap = gapSnapOnAxis(moving, targets, axis, threshold);
+    const gapNearer =
+      gap !== null && (edgeLines.length === 0 || Math.abs(gap.shift) < Math.abs(edgeShift));
+    return gapNearer
+      ? { shift: gap.shift, lines: [] as ReadonlyArray<number>, gap: gap.mark }
+      : { shift: edgeShift, lines: edgeLines, gap: null };
+  };
+  const x = pick("x");
+  const y = pick("y");
+  return {
+    dx: x.shift,
+    dy: y.shift,
+    guides: { x: x.lines, y: y.lines },
+    gaps: [x.gap, y.gap].flatMap((gap) => (gap === null ? [] : [gap])),
+  };
+};
+
+/** Turns a box `deg` degrees about `pivot`, as a member of a turning group. */
+export const rotateBoxAbout = (box: SlideBox, pivot: SlidePoint, deg: number): SlideBox => {
+  const centre = boxCentre(box);
+  const turned = rotate({ x: centre.x - pivot.x, y: centre.y - pivot.y }, deg);
+  return {
+    x: pivot.x + turned.x - box.width / 2,
+    y: pivot.y + turned.y - box.height / 2,
+    width: box.width,
+    height: box.height,
+    rotation: normalizeRotation(box.rotation + deg),
+  };
+};

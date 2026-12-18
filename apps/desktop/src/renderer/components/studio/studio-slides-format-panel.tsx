@@ -1,14 +1,14 @@
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import {
   elementBox,
-  minElementSize,
-  normalizeRotation,
   roundTenth,
   scaleBoxInto,
   selectionFrame,
+  sizeKeepingRatio,
   type SlideAlignment,
   type SlideBox,
 } from "@zeke/shared/studioSlidesGeometry";
+import { isOneGroup } from "@zeke/shared/studioSlidesGroups";
 import type { StudioSlide, StudioSlideElement } from "@zeke/shared/studioSlides";
 import { type KeyboardEvent, memo, type ReactNode, useState } from "react";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
@@ -19,9 +19,15 @@ import {
   alignTarget,
   arrangeCommand,
   canDistribute,
+  canGroup,
+  canUngroup,
+  groupCommand,
+  minFrameSize,
+  ungroupCommand,
   distributeCommand,
   distributions,
   placeCommand,
+  turnCommand,
 } from "./studio-slides-object-actions.ts";
 
 export interface StudioSlidesFormatPanelProps {
@@ -49,7 +55,7 @@ const kindName: Readonly<Record<StudioSlideElement["kind"], string>> = {
 const titleOf = (selected: ReadonlyArray<StudioSlideElement>) => {
   const only = selected.length === 1 ? selected[0] : undefined;
   if (only === undefined) {
-    return `${selected.length} objects`;
+    return isOneGroup(selected) ? `Group of ${selected.length}` : `${selected.length} objects`;
   }
   return only.kind === "shape" && only.shape === "line" ? "Line" : kindName[only.kind];
 };
@@ -83,6 +89,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   const boxes = selected.map(elementBox);
   const only = boxes.length === 1 ? boxes[0] : undefined;
   const frame = selectionFrame(boxes);
+  const minSize = minFrameSize(selected);
   if (frame === null) {
     // Kept in place with nothing selected, so the slide beside it never moves.
     return (
@@ -100,23 +107,20 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
 
   /** Moves or resizes the selection so its frame becomes `to`. */
   const reframe = (to: SlideBox) => {
-    const min = only !== undefined ? minElementSize(selected[0]!) : 1;
     const target = {
       ...to,
-      width: Math.max(min, to.width),
-      height: Math.max(min, to.height),
+      width: Math.max(minSize, to.width),
+      height: Math.max(minSize, to.height),
     };
     setBoxes(only !== undefined ? [target] : boxes.map((box) => scaleBoxInto(box, frame, target)));
   };
 
   const setSize = (field: "width" | "height", value: number) => {
-    // A flat side (a line, say) has no ratio to keep.
-    const keep = lockRatio && frame.width > 0 && frame.height > 0;
-    const ratio = keep ? frame.width / frame.height : 1;
-    if (field === "width") {
-      reframe({ ...frame, width: value, height: keep ? value / ratio : frame.height });
+    if (lockRatio) {
+      // One factor for both sides, so the ratio holds at the smallest and largest sizes too.
+      reframe({ ...frame, ...sizeKeepingRatio(frame, field, value, minSize) });
     } else {
-      reframe({ ...frame, height: value, width: keep ? value * ratio : frame.width });
+      reframe({ ...frame, [field]: value });
     }
   };
 
@@ -153,9 +157,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
               unit="°"
               value={sharedRotation}
               disabled={!canEdit}
-              onCommit={(deg) =>
-                setBoxes(boxes.map((box) => ({ ...box, rotation: normalizeRotation(deg) })))
-              }
+              onCommit={(deg) => apply([turnCommand(slide, selected, deg)])}
             />
           </div>
           <div className="flex gap-2">
@@ -260,6 +262,20 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
             >
               Send backward
             </PanelButton>
+            <PanelButton
+              disabled={!canEdit || !canGroup(selected)}
+              onClick={() => apply([groupCommand(slide, selected)])}
+            >
+              Group
+            </PanelButton>
+            {canUngroup(selected) ? (
+              <PanelButton
+                disabled={!canEdit}
+                onClick={() => apply([ungroupCommand(slide, selected)])}
+              >
+                Ungroup
+              </PanelButton>
+            ) : null}
           </div>
         </section>
       </div>

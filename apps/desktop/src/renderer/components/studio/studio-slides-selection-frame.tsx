@@ -1,4 +1,4 @@
-import type { SlideBox, SlideResizeHandle } from "@zeke/shared/studioSlidesGeometry";
+import type { GapMark, SlideBox, SlideResizeHandle } from "@zeke/shared/studioSlidesGeometry";
 import type { PointerEvent } from "react";
 import { cn } from "../../lib/utils.ts";
 
@@ -120,5 +120,33 @@ export function SelectionFrame({
         </>
       ) : null}
     </div>
+  );
+}
+
+/** A gap a move matched: a clay line across it and a pill with its size. */
+export function GapMarker({ gap, scale }: { readonly gap: GapMark; readonly scale: number }) {
+  const across = gap.axis === "x";
+  const length = (gap.to - gap.from) * scale;
+  const middle = ((gap.from + gap.to) / 2) * scale;
+  return (
+    <>
+      <div
+        data-testid="slides-gap"
+        className={across ? "absolute h-px bg-clay" : "absolute w-px bg-clay"}
+        style={
+          across
+            ? { left: gap.from * scale, top: gap.at * scale, width: length }
+            : { top: gap.from * scale, left: gap.at * scale, height: length }
+        }
+      />
+      <span
+        className="absolute -translate-x-1/2 -translate-y-1/2 rounded bg-clay px-[5px] py-px text-[10px]/[14px] font-semibold text-white"
+        style={
+          across ? { left: middle, top: gap.at * scale } : { left: gap.at * scale, top: middle }
+        }
+      >
+        {Math.round(gap.size)}
+      </span>
+    </>
   );
 }

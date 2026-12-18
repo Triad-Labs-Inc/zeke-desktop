@@ -1,9 +1,11 @@
 import { validateStudioSlide } from "./studioSlides.ts";
+import { withWholeGroups } from "./studioSlidesGroups.ts";
 import {
   elementBox,
   elementsBottomUp,
   minElementSize,
   sameBox,
+  studioMaxObjectSize,
   withElementBox,
 } from "./studioSlidesGeometry.ts";
 import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
@@ -146,6 +148,23 @@ export type StudioSlidesCommand =
       readonly elementIds: ReadonlyArray<string>;
     }
   | {
+      /**
+       * Makes the objects one group. A group among them joins whole, so
+       * there are never groups inside groups.
+       */
+      readonly type: "group_elements";
+      readonly slideId: string;
+      readonly elementIds: ReadonlyArray<string>;
+      /** The new group's id; it must not be in use. */
+      readonly groupId: string;
+    }
+  | {
+      /** Splits every group the objects belong to. */
+      readonly type: "ungroup_elements";
+      readonly slideId: string;
+      readonly elementIds: ReadonlyArray<string>;
+    }
+  | {
       /** Moves objects up or down the stack. */
       readonly type: "arrange_elements";
       readonly slideId: string;
@@ -215,8 +234,8 @@ const clampGeometry = <E extends StudioSlideElement>(element: E): E => {
     ...element,
     x: clamp(element.x, -studioSlideWidth, studioSlideWidth * 2),
     y: clamp(element.y, -studioSlideHeight, studioSlideHeight * 2),
-    width: clamp(element.width, minSize, studioSlideWidth * 2),
-    height: clamp(element.height, minSize, studioSlideHeight * 2),
+    width: clamp(element.width, minSize, studioMaxObjectSize.width),
+    height: clamp(element.height, minSize, studioMaxObjectSize.height),
     ...(element.rotation !== undefined ? { rotation: clamp(element.rotation, -360, 360) } : {}),
     ...(element.opacity !== undefined ? { opacity: clamp(element.opacity, 0, 1) } : {}),
   };
@@ -716,6 +735,40 @@ export const applyStudioSlidesCommand = (
         const removing = new Set(command.elementIds);
         const elements = slide.elements.filter((el) => !removing.has(el.id));
         return elements.length === slide.elements.length ? slide : { ...slide, elements };
+      });
+    case "group_elements":
+      return withSlide(deck, command.slideId, (slide) => {
+        const members = new Set(withWholeGroups(slide.elements, command.elementIds));
+        if (members.size < 2) {
+          return "Select two or more objects to group them.";
+        }
+        // A group lives on one slide; the same id on another slide is another group.
+        const inUse = slide.elements.some(
+          (el) => el.groupId === command.groupId && !members.has(el.id),
+        );
+        if (inUse) {
+          return "That group id is already in use.";
+        }
+        return {
+          ...slide,
+          elements: slide.elements.map((el) =>
+            members.has(el.id) ? { ...el, groupId: command.groupId } : el,
+          ),
+        };
+      });
+    case "ungroup_elements":
+      return withSlide(deck, command.slideId, (slide) => {
+        const members = new Set(withWholeGroups(slide.elements, command.elementIds));
+        let changed = false;
+        const elements = slide.elements.map((el) => {
+          if (!members.has(el.id) || el.groupId === undefined) {
+            return el;
+          }
+          changed = true;
+          const { groupId: _groupId, ...rest } = el;
+          return rest;
+        });
+        return changed ? { ...slide, elements } : slide;
       });
     case "arrange_elements":
       return withSlide(deck, command.slideId, (slide) => {

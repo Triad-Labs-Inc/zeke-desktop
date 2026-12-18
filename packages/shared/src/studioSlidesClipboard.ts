@@ -1,4 +1,5 @@
 import { validateStudioSlide } from "./studioSlides.ts";
+import { regroupPasted } from "./studioSlidesGroups.ts";
 import type { StudioSlide, StudioSlideElement } from "./studioSlidesTypes.ts";
 
 /**
@@ -139,7 +140,11 @@ export const planSlidePaste = (
     }
   }
   return {
-    elements: usable.map((el) => ({ ...el, x: el.x + offset, y: el.y + offset })),
+    elements: regroupPasted(usable, context.newId).map((el) => ({
+      ...el,
+      x: el.x + offset,
+      y: el.y + offset,
+    })),
     skipped: copied.length - usable.length,
   };
 };

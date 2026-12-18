@@ -137,6 +137,24 @@ const typeInto = (name: string, value: string) => {
   fireEvent.keyDown(field, { key: "Enter" });
 };
 
+describe("equal gaps", () => {
+  it("shows the gap in a pill and snaps to it when it matches a gap nearby", () => {
+    // a and b sit 80 apart; c is dragged to about 77 right of b.
+    const session = makeSession(
+      deckWith([shape("a", 100, 100), shape("b", 280, 100), shape("c", 700, 110)]),
+    );
+    renderEditor(session);
+    const stage = stageAt(1);
+    fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(1, 720, 120) });
+    fireEvent.pointerMove(stage, { pointerId: 1, ...at(1, 477, 120) });
+    expect(screen.getByTestId("slides-gap")).toBeTruthy();
+    expect(stage.textContent).toContain("80");
+    fireEvent.pointerUp(stage, { pointerId: 1, ...at(1, 477, 120) });
+    expect(elementOf(session, "c")).toMatchObject({ x: 460, y: 110 });
+    expect(screen.queryByTestId("slides-gap")).toBeNull();
+  });
+});
+
 describe("the Format panel", () => {
   it("aligns and distributes a selection, each as one undo step", () => {
     const session = makeSession(
@@ -209,6 +227,9 @@ describe("the Format panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Lock ratio" }));
     typeInto("Height", "200");
     expect(elementOf(session, "a")).toMatchObject({ width: 600, height: 200 });
+    // At the smallest size the ratio still holds.
+    typeInto("Width", "1");
+    expect(elementOf(session, "a")).toMatchObject({ width: 3, height: 1 });
 
     // Escape puts a half-typed value back, and something that is not a number changes nothing.
     const x = screen.getByRole("textbox", { name: "X position" });
@@ -263,6 +284,18 @@ describe("undo from a Format field", () => {
 });
 
 describe("arranging layers", () => {
+  it("draws an old deck's zIndex stacking unchanged", () => {
+    const session = makeSession(
+      deckWith([
+        { ...shape("c", 140, 140), zIndex: 3 },
+        shape("a", 100, 100),
+        shape("b", 120, 120),
+      ]),
+    );
+    renderEditor(session);
+    expect(drawnOrder()).toEqual(["a", "b", "c"]);
+  });
+
   it("brings forward, sends backward and goes to the front and back, as drawn", () => {
     const session = makeSession(
       deckWith([shape("a", 100, 100), shape("b", 120, 120), shape("c", 140, 140)]),
