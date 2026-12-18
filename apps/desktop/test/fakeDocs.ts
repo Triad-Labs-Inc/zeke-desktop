@@ -100,6 +100,8 @@ export interface FakeDocsOptions {
   readonly exportDeckCopy?: (
     request: DeckExportRequest,
   ) => Promise<DeckExportAnswer> | DeckExportAnswer;
+  /** The sentence `saveUnsentDocCopy` answers with its copy (pictures not kept); none by default. */
+  readonly savedCopyNotice?: string;
   /** What `readDeckPictures` answers; by default a tiny PNG for each image asked. */
   readonly readDeckPictures?: (
     request: DeckPicturesRequest,
@@ -608,9 +610,18 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     saveUnsentDocCopy: (...args) => {
       record("saveUnsentDocCopy", args);
       created += 1;
-      const doc = fakeDoc(`d-copy-${created}`, `${args[3]} (copy)`);
+      // Of the same kind as the doc the edits are of, as main's copy is.
+      const kind = view.workspace?.docs.find((each) => each.id === args[2])?.kind;
+      const doc = fakeDoc(
+        `d-copy-${created}`,
+        `${args[3]} (copy)`,
+        kind === undefined ? {} : { kind },
+      );
       change((docs) => ({ docs: [doc, ...docs] }));
-      return Promise.resolve({ status: "done", value: doc });
+      return Promise.resolve({
+        status: "done",
+        value: { doc, notice: options.savedCopyNotice ?? null },
+      });
     },
     discardUnsentDocUpdates: (...args) => {
       record("discardUnsentDocUpdates", args);

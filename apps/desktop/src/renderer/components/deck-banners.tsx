@@ -1,5 +1,6 @@
 import { useState, useSyncExternalStore } from "react";
 import type { RescueWhy } from "../lib/docCapabilities.ts";
+import { savedCopyNotices } from "../lib/savedCopyNotices.ts";
 import {
   type DocSessionSnapshot,
   type DocSessionStore,
@@ -134,6 +135,31 @@ export function DeckBars({
         variant="ghost"
         size="md"
         onClick={() => sizeWarningDismissals.dismiss(docId)}
+        className="shrink-0 text-[13px] font-medium text-muted-foreground"
+      >
+        Dismiss
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * A rescue copy just saved without some of its pictures (they were not on
+ * this computer): one quiet line on the copy, until dismissed.
+ */
+export function SavedCopyNotice({ docId }: { docId: string }) {
+  const notice = useSyncExternalStore(savedCopyNotices.subscribe, () => savedCopyNotices.of(docId));
+  if (notice === null) return null;
+  return (
+    <div
+      role="status"
+      className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-thread-tint px-4 py-2.5"
+    >
+      <p className="min-w-0 text-[13px]/[19px] text-foreground/85">{notice}</p>
+      <Button
+        variant="ghost"
+        size="md"
+        onClick={() => savedCopyNotices.dismiss(docId)}
         className="shrink-0 text-[13px] font-medium text-muted-foreground"
       >
         Dismiss

@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./deck": "./src/deck.ts",
+    "./deckMedia": "./src/deckMediaYjs.ts",
     "./deckEditing": "./src/deckEditing.ts",
     "./workbook": "./src/workbook.ts",
     "./workbookEditing": "./src/workbookEditing.ts"

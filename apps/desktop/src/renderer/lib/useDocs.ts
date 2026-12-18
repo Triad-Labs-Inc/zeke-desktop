@@ -2,6 +2,7 @@ import type { DocKind, DocsViewEncoded } from "@zeke/shared";
 import { useState } from "react";
 import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded, DocsAnswer } from "../../docsIpc.ts";
+import { savedCopyNotices } from "./savedCopyNotices.ts";
 import { useMainProcessView } from "./useMainProcessView.ts";
 import { type SpacesController, type SpacesPage, useSpaces } from "./useSpaces.ts";
 import { type AccountWorkspace, entryKey } from "./workspaces.ts";
@@ -422,7 +423,11 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
         window.zeke.saveUnsentDocCopy(accountId, workspaceId, docId, title),
       );
       if (saved.ok) {
-        openIn(saved.key, saved.value.id);
+        // Shown by the copy's own page, once it opens (`savedCopyNotices`).
+        if (saved.value.notice !== null) {
+          savedCopyNotices.show(saved.value.doc.id, saved.value.notice);
+        }
+        openIn(saved.key, saved.value.doc.id);
       }
       return saved.ok;
     },

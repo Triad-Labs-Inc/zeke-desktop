@@ -36,6 +36,7 @@ import type {
   DocShareSlackPerson,
   DocVersionDetailEncoded,
   DocVersionListEncoded,
+  SavedDocCopy,
   WorkspacePublicDocLinksEncoded,
 } from "../../docsIpc.ts";
 import { creatableDocKinds } from "../../desktopDocKinds.ts";
@@ -211,7 +212,7 @@ interface DocsIpcAnswers {
   readonly [IpcChannel.searchDocShareSlackPeople]: ReadonlyArray<DocShareSlackPerson>;
   readonly [IpcChannel.openDoc]: DocOpenAnswer;
   readonly [IpcChannel.closeDoc]: void;
-  readonly [IpcChannel.saveUnsentDocCopy]: DocsAnswer<DocEncoded>;
+  readonly [IpcChannel.saveUnsentDocCopy]: DocsAnswer<SavedDocCopy>;
   readonly [IpcChannel.discardUnsentDocUpdates]: DocsAnswer<null>;
   readonly [IpcChannel.listDocComments]: DocsAnswer<DocCommentListEncoded>;
   readonly [IpcChannel.createDocComment]: DocsAnswer<DocCommentEncoded>;
@@ -409,7 +410,7 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
         ({ accountId, workspaceId, docId, title }) =>
           docs
             .saveUnsentDocCopy(accountId, workspaceId, docId, title)
-            .pipe(Effect.map(encoded(encodeDoc))),
+            .pipe(Effect.map(encoded((saved) => ({ ...saved, doc: encodeDoc(saved.doc) })))),
       ),
     [IpcChannel.discardUnsentDocUpdates]: (input) =>
       onValid(

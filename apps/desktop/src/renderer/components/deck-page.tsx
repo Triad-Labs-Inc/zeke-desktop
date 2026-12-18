@@ -35,7 +35,13 @@ import { useNow } from "../lib/useNow.ts";
 import { useSpaceDeck, useSpaceSlidesSession } from "../lib/useSpaceDeck.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { docBannerWords, docNoticeOf } from "./doc-banners.tsx";
-import { DeckBars, deckBarOf, DeckGone, deckToolbarDimmedOf } from "./deck-banners.tsx";
+import {
+  DeckBars,
+  deckBarOf,
+  DeckGone,
+  deckToolbarDimmedOf,
+  SavedCopyNotice,
+} from "./deck-banners.tsx";
 import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
 import { EditorPresence, type PresencePick } from "./doc-presence.tsx";
 import { syncWordOf } from "./doc-save-word.tsx";
@@ -670,6 +676,7 @@ function DeckBanners({
         onSaveCopy={() => docs.saveUnsentCopy(docId, title)}
         onDiscard={() => docs.discardUnsent(docId)}
       />
+      <SavedCopyNotice docId={docId} />
       <div className="px-4 empty:hidden [&>*]:mt-3 [&>*]:mb-0">
         {ownBar ? null : frame.banners}
         <NewerDeckFormat store={frame.store} spaceDeck={spaceDeck} />

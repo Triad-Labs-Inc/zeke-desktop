@@ -13,6 +13,7 @@ import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DocSessionState } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
+import { savedCopyNotices } from "../src/renderer/lib/savedCopyNotices.ts";
 import {
   channelsView,
   docsNav,
@@ -47,6 +48,7 @@ Object.defineProperty(document, "fonts", {
 
 afterEach(() => {
   cleanup();
+  savedCopyNotices.reset();
   window.localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -72,8 +74,16 @@ const q4Deck: StudioSlidesDeck = {
 };
 const q4Snapshot = deckToYjsUpdate(q4Deck);
 
-/** Opens a deck `docId` with the state main first says (`opened`), which the test changes later. */
-const launch = (docId: string, opened: Partial<DocSessionState> = {}) => {
+/**
+ * Opens a deck `docId` with the state main first says (`opened`), which
+ * the test changes later. A rescue copy saved from it opens with the same
+ * slides, answered with `savedCopyNotice`.
+ */
+const launch = (
+  docId: string,
+  opened: Partial<DocSessionState> = {},
+  { savedCopyNotice }: { readonly savedCopyNotice?: string } = {},
+) => {
   const q4 = fakeDoc(docId, "Q4 business review", { kind: "slides", spaceId: q1, isShared: true });
   let state: DocSessionState | null = null;
   const zeke = stubZeke({
@@ -83,11 +93,12 @@ const launch = (docId: string, opened: Partial<DocSessionState> = {}) => {
     docs: engineDocs([q4]),
     spaces: adaSpaces([fakeSpaceSummary(q1, "Q1 planning", { memberCount: 4 })]),
     spaceHomes: { [q1]: fakeSpaceDetails(q1, "Q1 planning", { createdBy: adaAccount.id }) },
-    openDocSnapshot: (id) => (id === docId ? q4Snapshot : undefined),
+    openDocSnapshot: (id) => (id === docId || id.startsWith("d-copy-") ? q4Snapshot : undefined),
     openState: (base) => {
       state = { ...base, synced: true, ...opened };
       return state;
     },
+    ...(savedCopyNotice === undefined ? {} : { savedCopyNotice }),
   });
   render(<App />);
   const setState = (change: Partial<DocSessionState>) => {
@@ -336,6 +347,36 @@ describe("Access removed while a deck is open (C20)", () => {
       "d-rescue",
       "Q4 business review",
     ]);
+  }, 20_000);
+
+  it("opens the saved deck and says plainly that some pictures could not be kept, until dismissed", async () => {
+    const notice = "2 pictures couldn't be kept in this copy, so they show as unavailable.";
+    const { setState } = launch("d-pictures", {}, { savedCopyNotice: notice });
+    const { user, main } = await openQ4();
+    setState({ status: "access-ended", canEdit: false, unsentCount: 1, hasUnsentRescue: true });
+    const banner = await within(main).findByRole("alert");
+    await user.click(within(banner).getByRole("button", { name: "Save as a new private deck" }));
+
+    // The old deck's page gave way to the copy's, which shows the line.
+    const copy = await screen.findByRole("main", { name: "Q4 business review (copy)" });
+    await within(copy).findByRole("region", { name: "Q4 business review (copy) slides editor" });
+    const line = within(copy)
+      .getAllByRole("status")
+      .find((each) => each.textContent?.includes(notice));
+    if (line === undefined) throw new Error("No line about the pictures");
+    await user.click(within(line).getByRole("button", { name: "Dismiss" }));
+    expect(within(copy).queryByText(notice)).toBeNull();
+  }, 20_000);
+
+  it("opens the saved deck without a line when every picture was kept", async () => {
+    const { setState } = launch("d-kept");
+    const { user, main } = await openQ4();
+    setState({ status: "access-ended", canEdit: false, unsentCount: 1, hasUnsentRescue: true });
+    const banner = await within(main).findByRole("alert");
+    await user.click(within(banner).getByRole("button", { name: "Save as a new private deck" }));
+    const copy = await screen.findByRole("main", { name: "Q4 business review (copy)" });
+    await within(copy).findByRole("region", { name: "Q4 business review (copy) slides editor" });
+    expect(within(copy).queryByText(/couldn't be kept/)).toBeNull();
   }, 20_000);
 
   it("discards them and shows only that access was removed", async () => {

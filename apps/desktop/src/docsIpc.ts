@@ -223,6 +223,16 @@ export type DocsAnswer<A> =
   | { readonly status: "error"; readonly message: string };
 
 /**
+ * A doc's unsent edits saved as a new private doc: the new doc, and a
+ * sentence to show once it opens (some of a deck's pictures could not be
+ * kept), or `null`.
+ */
+export interface SavedDocCopy<D = DocEncoded> {
+  readonly doc: D;
+  readonly notice: string | null;
+}
+
+/**
  * What main pushes about an open doc. A `snapshot` replaces the window's
  * copy of the doc with its update (the first one when the doc opens,
  * built from this computer's cache, possibly empty; again after unsent
@@ -393,7 +403,7 @@ export interface DocsZekeApi {
     workspaceId: string,
     docId: string,
     title: string,
-  ): Promise<DocsAnswer<DocEncoded>>;
+  ): Promise<DocsAnswer<SavedDocCopy>>;
   /** Forgets this computer's unsent edits of the doc (and its saved copy). */
   discardUnsentDocUpdates(
     accountId: string,

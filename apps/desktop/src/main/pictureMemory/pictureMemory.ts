@@ -353,5 +353,19 @@ export const makePictureMemory = (options: {
         );
       });
 
-    return { serve };
+    /**
+     * The picture `name` names in `place`'s workspace when memory holds it
+     * now, else `undefined`: never asks the server (a rescue copy's
+     * pictures, `deckRescuePictures.ts`, must not read with an access the
+     * person lost).
+     */
+    const keptPicture = (
+      place: PicturePlace,
+      name: string,
+    ): Effect.Effect<ShownPicture | undefined> =>
+      Effect.map(keptFor(pictureKeyOf(place, name)), (entry) =>
+        entry?.status === "ok" ? { kind: entry.kind, bytes: entry.bytes } : undefined,
+      );
+
+    return { serve, kept: keptPicture };
   });

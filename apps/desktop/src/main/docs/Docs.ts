@@ -29,7 +29,12 @@ import {
   truncateDocCommentQuote,
 } from "@zeke/shared/docRules";
 import { Context, Duration, Effect, Layer, Predicate, Result } from "effect";
-import type { DocDetailsReadOptions, DocsAnswer, DocShareSlackPerson } from "../../docsIpc.ts";
+import type {
+  DocDetailsReadOptions,
+  DocsAnswer,
+  DocShareSlackPerson,
+  SavedDocCopy,
+} from "../../docsIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -538,7 +543,7 @@ const makeDocs = Effect.gen(function* () {
         const answer = yield* docSync.saveUnsentDocCopy(accountId, workspaceId, docId, title);
         if (answer.status === "done") {
           yield* updateFor(accountId, workspaceId, (latest) =>
-            withActionApplied(withDoc(latest, answer.value)),
+            withActionApplied(withDoc(latest, answer.value.doc)),
           );
           yield* list.reloadSoon(accountId, workspaceId);
         }
@@ -754,7 +759,7 @@ export class Docs extends Context.Service<
       workspaceId: string,
       docId: string,
       title: string,
-    ): Effect.Effect<DocsAnswer<Doc>>;
+    ): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>>;
     discardUnsentDocUpdates(
       accountId: string,
       workspaceId: string,

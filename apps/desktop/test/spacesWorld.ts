@@ -2,6 +2,7 @@ import type { DocsView, SpacesView } from "@zeke/shared";
 import { Effect, Layer, Random } from "effect";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { Docs, DocsListener } from "../src/main/docs/Docs.ts";
+import { DocMediaPictures } from "../src/main/docMediaPictures/DocMediaPictures.ts";
 import { DocSync, DocSyncListener } from "../src/main/docs/DocSync.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { Spaces, SpacesListener } from "../src/main/spaces/Spaces.ts";
@@ -87,6 +88,7 @@ export const run = <A, E>(
       server,
       docRoom.layer,
       Layer.succeed(DocSyncListener, DocSyncListener.of({ event: () => Effect.void })),
+      DocMediaPictures.layer.pipe(Layer.provide(server)),
     ]),
   );
   const docs = Docs.layer.pipe(
