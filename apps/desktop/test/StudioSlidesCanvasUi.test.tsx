@@ -279,6 +279,7 @@ describe("editing objects on the slide", () => {
     const clipboardData = {
       setData: (type: string, value: string) => store.set(type, value),
       getData: (type: string) => store.get(type) ?? "",
+      files: [],
     };
 
     fireEvent.pointerDown(stageA, { pointerId: 1, button: 0, ...at(1, 150, 150) });
@@ -371,6 +372,7 @@ describe("editing objects on the slide", () => {
     const clipboardData = {
       setData: () => undefined,
       getData: (type: string) => (type === studioSlidesClipboardType ? payload : ""),
+      files: [],
     };
     fireEvent.cut(stage, { clipboardData });
     fireEvent.paste(stage, { clipboardData });
@@ -477,6 +479,7 @@ describe("editing objects on the slide", () => {
     const clipboardData = {
       setData: (type: string, value: string) => store.set(type, value),
       getData: (type: string) => store.get(type) ?? "",
+      files: [],
     };
     fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(1, 200, 200) });
     fireEvent.pointerUp(stage, { pointerId: 1, ...at(1, 200, 200) });
