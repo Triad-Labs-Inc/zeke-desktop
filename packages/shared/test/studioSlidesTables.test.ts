@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   defaultStudioSlideTheme,
+  studioMaxSlideCellLength,
   studioMaxTableCols,
   studioMaxTableRows,
   studioSlideHeight,
@@ -91,6 +92,20 @@ describe("table cells", () => {
       }),
     );
     expect(after.rows[0]![0]).toBe("ab\nc");
+  });
+
+  it("cuts a cell's text at the limit without splitting a character in two", () => {
+    const text = `${"a".repeat(studioMaxSlideCellLength - 1)}😀b`;
+    const result = run(table(grid(1, 1)), {
+      type: "set_table_cell",
+      ...target,
+      row: 0,
+      column: 0,
+      text,
+    });
+    const after = tableOf(result);
+    expect(after.rows[0]![0]).toBe("a".repeat(studioMaxSlideCellLength - 1));
+    expect(validateStudioSlidesDeck(deckWith(after)).ok).toBe(true);
   });
 
   it("refuses a cell that is not there", () => {
