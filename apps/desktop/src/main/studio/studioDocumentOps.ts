@@ -40,6 +40,7 @@ import {
   applyDocumentPatchOps,
   authorizeDocumentAssets,
   classifyRawDocumentValidationFailure,
+  dropGoneUnshownAssets,
   failDocOp,
   findChartInDocument,
   isPlainRecord,
@@ -569,6 +570,14 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         document = prepared.document;
       }
 
+      const shownAssetIds = kindHandler?.shownAssetIds?.(document);
+      document = yield* dropGoneUnshownAssets({
+        store,
+        directories,
+        scope: ctx.scope,
+        doc: document,
+        shownAssetIds,
+      });
       const validated = validateDocumentStructureAndSerialize(document, registry);
       if (!validated.ok) {
         return validated;
@@ -579,7 +588,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         scope: ctx.scope,
         doc: document,
         extraLibraryFileIds: validated.extraLibraryFileIds,
-        shownAssetIds: registry.get(document.kind)?.shownAssetIds?.(document) ?? new Set(),
+        shownAssetIds: shownAssetIds ?? new Set(),
         ...(onStoreError !== undefined ? { onStoreError } : {}),
       });
       if (!authorized.ok) {
@@ -732,6 +741,14 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             nextDocument = transformed.document;
           }
 
+          const shownAssetIds = kindHandler?.shownAssetIds?.(nextDocument);
+          nextDocument = yield* dropGoneUnshownAssets({
+            store,
+            directories,
+            scope: ctx.scope,
+            doc: nextDocument,
+            shownAssetIds,
+          });
           const validated = validateDocumentStructureAndSerialize(nextDocument, registry);
           if (!validated.ok) {
             return validated;
@@ -743,7 +760,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             scope: ctx.scope,
             doc: nextDocument,
             extraLibraryFileIds: validated.extraLibraryFileIds,
-            shownAssetIds: kindHandler?.shownAssetIds?.(nextDocument) ?? new Set(),
+            shownAssetIds: shownAssetIds ?? new Set(),
             ...(onStoreError !== undefined ? { onStoreError } : {}),
           });
           if (!authorized.ok) {

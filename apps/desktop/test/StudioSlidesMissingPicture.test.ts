@@ -1,11 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  createDefaultStudioSheetsWorkbook,
   createDefaultStudioSlidesDeck,
   type StudioDocumentPatchOp,
   type StudioSlidesDeck,
 } from "@zeke/shared";
 import { Effect } from "effect";
-import { rmSync, writeFileSync } from "node:fs";
+import { rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
@@ -39,7 +40,7 @@ const withPicture = (deck: StudioSlidesDeck, assetId: string): StudioSlidesDeck 
 
 describe("a save never fails because a picture's file is gone", () => {
   it.effect(
-    "keeps a shown picture whose file is gone, drops it once unshown, still refuses another scope's file, and opens the deck",
+    "keeps a shown picture whose file is gone, drops it once unshown, still refuses another scope's or an escaping file, and opens the deck",
     () =>
       Effect.gen(function* () {
         const harness = makeStudioHarness();
@@ -119,28 +120,27 @@ describe("a save never fails because a picture's file is gone", () => {
           if (!savedAgain.ok) return;
           versionId = savedAgain.data.version.versionId;
 
-          // Once nothing shows it, keeping the declaration is refused; dropping it saves.
-          const keptUnshown = yield* patch([{ op: "replace_body", body: { deck: plain } }]);
-          assert.isFalse(keptUnshown.ok);
-          if (!keptUnshown.ok) assert.strictEqual(keptUnshown.error, "unauthorized_asset");
-          const dropped = yield* patch([
-            { op: "remove_asset", assetId: "pic" },
-            { op: "replace_body", body: { deck: plain } },
-          ]);
+          // Once nothing shows it, the save drops its declaration.
+          const dropped = yield* patch([{ op: "replace_body", body: { deck: plain } }]);
           assert.isTrue(dropped.ok);
           if (!dropped.ok) return;
+          assert.deepStrictEqual(dropped.data.document.assets, []);
           versionId = dropped.data.version.versionId;
+          const reread = yield* studio.readDocument({ fileId });
+          assert.isTrue(reread.ok && reread.data.document.assets.length === 0);
 
-          // Another scope's file stays refused even while a slide shows it.
-          const otherScope = yield* patch([
-            {
-              op: "upsert_asset",
-              asset: { assetId: "other", libraryFileId: otherScopeFileId, mimeType: "image/png" },
-            },
-            { op: "replace_body", body: { deck: withPicture(plain, "other") } },
-          ]);
-          assert.isFalse(otherScope.ok);
-          if (!otherScope.ok) assert.strictEqual(otherScope.error, "unauthorized_asset");
+          // Another scope's file stays refused, shown or not.
+          for (const deck of [withPicture(plain, "other"), plain]) {
+            const otherScope = yield* patch([
+              {
+                op: "upsert_asset",
+                asset: { assetId: "other", libraryFileId: otherScopeFileId, mimeType: "image/png" },
+              },
+              { op: "replace_body", body: { deck } },
+            ]);
+            assert.isFalse(otherScope.ok);
+            if (!otherScope.ok) assert.strictEqual(otherScope.error, "unauthorized_asset");
+          }
 
           // A missing file whose recorded path leaves this scope's folder is never gone.
           for (const [escapeFileId, storagePath] of [
@@ -168,16 +168,163 @@ describe("a save never fails because a picture's file is gone", () => {
                 pinned: true,
               },
             });
-            const escaped = yield* patch([
+            for (const deck of [withPicture(plain, "escaped"), plain]) {
+              const escaped = yield* patch([
+                {
+                  op: "upsert_asset",
+                  asset: { assetId: "escaped", libraryFileId: escapeFileId, mimeType: "image/png" },
+                },
+                { op: "replace_body", body: { deck } },
+              ]);
+              assert.isFalse(escaped.ok);
+              if (!escaped.ok) assert.strictEqual(escaped.error, "unauthorized_asset");
+            }
+          }
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "drops more unshown pictures whose file is gone than a patch holds, refuses a symlink, and leaves Sheets as it was",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        const externalDir = makeTempDir("zeke-slides-many-gone-");
+        const png = path.join(externalDir, "a.png");
+        writeFileSync(png, tinyPngBytes);
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const dirs = yield* StudioDirectories;
+
+          const imported = yield* studio.importAttachments({ chatId: null, filePaths: [png] });
+          assert.isTrue(imported.ok);
+          if (!imported.ok) return;
+          const record = yield* store.getLibraryFile(scopeA, imported.data[0]!.fileId!);
+          assert.isDefined(record);
+          if (record === undefined) return;
+          const libraryDir = path.posix.dirname(record.storagePath);
+          const addRecord = (fileId: string) =>
+            store.commitLibraryFileWithVersion(scopeA, {
+              file: {
+                fileId,
+                sourceChatId: null,
+                origin: "generated",
+                relativePath: `${fileId}.png`,
+                storagePath: `${libraryDir}/${fileId}.png`,
+                originalPath: `${libraryDir}/${fileId}.png`,
+                displayName: `${fileId}.png`,
+                mimeType: "image/png",
+                sizeBytes: 10,
+              },
+              version: {
+                versionNumber: 1,
+                runId: null,
+                snapshotPath: `library/${fileId}/versions/v1.png`,
+                sha256: `sha-${fileId}`,
+                sizeBytes: 10,
+                pinned: true,
+              },
+            });
+
+          // Each record's file is missing from this scope's own library.
+          const goneIds = Array.from({ length: 250 }, (_, i) => `gone-${i}`);
+          for (const id of goneIds) yield* addRecord(id);
+
+          const plain = createDefaultStudioSlidesDeck("Many gone");
+          const showingAll: StudioSlidesDeck = {
+            ...plain,
+            slides: Array.from({ length: Math.ceil(goneIds.length / 64) }, (_, s) => ({
+              ...plain.slides[0]!,
+              id: `pictures-${s}`,
+              elements: goneIds.slice(s * 64, s * 64 + 64).map((assetId) => ({
+                id: `photo-${assetId}`,
+                kind: "image" as const,
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+                assetId,
+              })),
+            })),
+          };
+          const created = yield* studio.createDocument({
+            kind: "slides",
+            title: "Many gone",
+            initialDocument: {
+              schemaVersion: 1,
+              kind: "slides",
+              docId: "many-gone",
+              title: "Many gone",
+              elements: [],
+              assets: goneIds.map((id) => ({
+                assetId: id,
+                libraryFileId: id,
+                mimeType: "image/png",
+              })),
+              charts: [],
+              metadata: {},
+              body: { deck: showingAll },
+            },
+          });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+          assert.strictEqual(created.data.document.assets.length, goneIds.length);
+          const fileId = created.data.file.fileId;
+
+          // One save unshows all 250 without removing any; each declaration is dropped.
+          const saved = yield* studio.patchDocument({
+            fileId,
+            expectedBaseVersionId: created.data.version.versionId,
+            ops: [{ op: "replace_body", body: { deck: plain } }],
+          });
+          assert.isTrue(saved.ok);
+          if (!saved.ok) return;
+          assert.deepStrictEqual(saved.data.document.assets, []);
+
+          // A symlink in this scope's library is never gone, even unshown.
+          yield* addRecord("linked");
+          symlinkSync(
+            png,
+            path.join(dirs.scopeDir(scopeA), ...libraryDir.split("/"), "linked.png"),
+          );
+          const linked = yield* studio.patchDocument({
+            fileId,
+            expectedBaseVersionId: saved.data.version.versionId,
+            ops: [
               {
                 op: "upsert_asset",
-                asset: { assetId: "escaped", libraryFileId: escapeFileId, mimeType: "image/png" },
+                asset: { assetId: "linked", libraryFileId: "linked", mimeType: "image/png" },
               },
-              { op: "replace_body", body: { deck: withPicture(plain, "escaped") } },
-            ]);
-            assert.isFalse(escaped.ok);
-            if (!escaped.ok) assert.strictEqual(escaped.error, "unauthorized_asset");
-          }
+              { op: "replace_body", body: { deck: plain } },
+            ],
+          });
+          assert.isFalse(linked.ok);
+          if (!linked.ok) assert.strictEqual(linked.error, "unauthorized_asset");
+
+          // Sheets shows no pictures, so it still refuses one whose file is gone.
+          const workbook = createDefaultStudioSheetsWorkbook("Sheet");
+          const sheets = yield* studio.createDocument({
+            kind: "sheets",
+            title: "Sheet",
+            initialBody: { workbook },
+          });
+          assert.isTrue(sheets.ok);
+          if (!sheets.ok) return;
+          const sheetsSaved = yield* studio.patchDocument({
+            fileId: sheets.data.file.fileId,
+            expectedBaseVersionId: sheets.data.version.versionId,
+            ops: [
+              {
+                op: "upsert_asset",
+                asset: { assetId: "gone", libraryFileId: "gone-0", mimeType: "image/png" },
+              },
+              { op: "replace_body", body: { workbook } },
+            ],
+          });
+          assert.isFalse(sheetsSaved.ok);
+          if (!sheetsSaved.ok) assert.strictEqual(sheetsSaved.error, "unauthorized_asset");
         }).pipe(Effect.provide(harness.layer));
       }),
   );
