@@ -426,6 +426,8 @@ export const createStudioSlidesSession = (
       for (const command of edit.commands) {
         // A command whose target the other writer removed is skipped, as is
         // one past the picture limit `apply` keeps; the rest still apply.
+        // Commands replay in the order they were made, so one past the limit
+        // is left out even when a later delete would have made room.
         const result = applyStudioSlidesCommand(next, command);
         if (!result.ok) {
           continue;
@@ -442,7 +444,7 @@ export const createStudioSlidesSession = (
     deck = next;
     pending = replayed.length > 0 ? [{ kind: "commands", commands: replayed }] : [];
     if (tooMany) {
-      notice = { message: studioSlideImageRefusals.tooMany };
+      notice = { message: studioSlideImageRefusals.notReapplied };
     }
     scheduleSave(0);
   };

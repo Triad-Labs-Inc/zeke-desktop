@@ -975,7 +975,7 @@ describe("Studio slides session", () => {
       expectConflict(session.getSnapshot().problem).reapply?.();
       const after = session.getSnapshot();
       assert.strictEqual(collectReferencedSlideAssetIds(after.deck).size, studioMaxDocumentAssets);
-      assert.strictEqual(after.notice?.message, studioSlideImageRefusals.tooMany);
+      assert.strictEqual(after.notice?.message, studioSlideImageRefusals.notReapplied);
       assert.isNull(session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]));
       assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
       assert.strictEqual(main.state.refused, 0);
