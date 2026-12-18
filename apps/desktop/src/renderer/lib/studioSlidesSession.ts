@@ -143,7 +143,16 @@ export interface StudioSlidesVersion {
 }
 
 export type StudioSlidesSaveAnswer =
-  | { readonly ok: true; readonly versionId: string; readonly versionNumber: number }
+  | {
+      readonly ok: true;
+      readonly versionId: string;
+      readonly versionNumber: number;
+      /**
+       * The pictures the saved version declares, which main may have pruned
+       * of ones whose file is gone; absent, it declares what the save sent.
+       */
+      readonly assets?: ReadonlyArray<StudioDocumentAssetRef>;
+    }
   | {
       readonly ok: false;
       readonly conflict: boolean;
@@ -207,6 +216,7 @@ export const makeStudioSlidesSave =
         ok: true,
         versionId: answer.data.version.versionId,
         versionNumber: answer.data.version.versionNumber,
+        assets: answer.data.document.assets,
       };
     }
     return {
@@ -399,7 +409,7 @@ export const createStudioSlidesSession = (
       ownVersionIds.add(answer.versionId);
       base = { deck: sentDeck, versionId: answer.versionId, versionNumber: answer.versionNumber };
       pending = pending.slice(sentCount);
-      pictures.commitSave();
+      pictures.commitSave(answer.assets);
       if (problem?.kind === "error") {
         problem = null;
       }

@@ -44,13 +44,17 @@ export interface StudioSlidesSessionAssets {
    * no more of them than before.
    */
   readonly fitsOneSave: (after: ReadonlySet<string>, before: ReadonlySet<string>) => boolean;
-  /** The last planned save succeeded. */
-  readonly commitSave: () => void;
+  /**
+   * The last planned save succeeded and declares `saved`, or what it sent
+   * when absent: main may have dropped a picture whose library file is gone
+   * that nothing shows.
+   */
+  readonly commitSave: (saved?: ReadonlyArray<StudioDocumentAssetRef>) => void;
   /** The last planned save failed; the document still declares what it did. */
   readonly cancelSave: () => void;
   /** The session now starts from a version that declares these pictures. */
   readonly adopt: (assets: ReadonlyArray<StudioDocumentAssetRef>) => void;
-  /** The declared pictures whose library file is gone; a save keeps them only while shown. */
+  /** The declared pictures whose library file is gone; main drops them once unshown. */
   readonly markUnavailable: (assetIds: ReadonlyArray<string>) => void;
 }
 
@@ -118,7 +122,6 @@ export const createStudioSlidesSessionAssets = (
       declared: new Set(declaredIds.filter((id) => sent.has(id))),
       declaredCount: Math.max(declaredIds.length, sentAssetIds.length),
       shown,
-      unavailable,
     });
   };
 
@@ -147,11 +150,15 @@ export const createStudioSlidesSessionAssets = (
       const toRemove = [...knownAssets.keys()].filter(
         (id) => wasDeclared.has(id) && !toKeep.has(id),
       );
+      // Main drops what is gone and unshown on its own; removing those first
+      // makes room without letting go of a picture that still exists.
       const fitted = fitAssetChangesToPatch({
         declaredCount: declaredIds.length,
         declare: toDeclare,
-        mustRemove: toRemove.filter((id) => unavailable.has(id)),
-        remove: toRemove.filter((id) => !unavailable.has(id)),
+        remove: [
+          ...toRemove.filter((id) => unavailable.has(id)),
+          ...toRemove.filter((id) => !unavailable.has(id)),
+        ],
         shown,
       });
       const declaring = new Set(fitted.declare);
@@ -180,8 +187,10 @@ export const createStudioSlidesSessionAssets = (
       sentAssetIds = declaredIds;
     },
 
-    commitSave: () => {
-      declaredIds = sentAssetIds;
+    commitSave: (saved) => {
+      const savedIds = saved === undefined ? undefined : new Set(uniqueIds(saved));
+      declaredIds =
+        savedIds === undefined ? sentAssetIds : sentAssetIds.filter((id) => savedIds.has(id));
       for (const id of sentTaken) takenUnsaved.delete(id);
       keepPreviewsOfDeclaredOrTaken();
     },

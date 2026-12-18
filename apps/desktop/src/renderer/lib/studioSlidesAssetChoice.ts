@@ -54,42 +54,25 @@ const removalsToDeclare = (declaredCount: number, declaring: number): number =>
   Math.max(0, declaredCount + declaring - studioMaxDocumentAssets);
 
 /**
- * The removals a save declaring `declaring` more pictures makes when
- * `mustRemove` declared ones must go anyway: those also make room, so only
- * the removals past them are added.
- */
-const removalsWithMustRemove = (
-  declaredCount: number,
-  declaring: number,
-  mustRemove: number,
-): number => Math.max(removalsToDeclare(declaredCount, declaring), mustRemove);
-
-/**
  * The fewest picture operations a save of a deck needs: a declaration for
  * each picture it shows that is not declared, and a removal for each of
- * those past the document's limit and for each declared picture whose library
- * file is gone that it does not show, as main refuses to keep one.
+ * those past the document's limit. Main drops a declared picture whose
+ * library file is gone that the deck does not show, so none is needed for it.
  */
 export const requiredAssetOps = ({
   declared,
   declaredCount,
   shown,
-  unavailable,
 }: {
   readonly declared: ReadonlySet<string>;
   readonly declaredCount: number;
   readonly shown: ReadonlySet<string>;
-  readonly unavailable: ReadonlySet<string>;
 }): number => {
   let undeclared = 0;
   for (const id of shown) {
     if (!declared.has(id)) undeclared += 1;
   }
-  let gone = 0;
-  for (const id of declared) {
-    if (unavailable.has(id) && !shown.has(id)) gone += 1;
-  }
-  return undeclared + removalsWithMustRemove(declaredCount, undeclared, gone);
+  return undeclared + removalsToDeclare(declaredCount, undeclared);
 };
 
 export interface StudioSlidesAssetPatch {
@@ -97,12 +80,7 @@ export interface StudioSlidesAssetPatch {
   readonly declaredCount: number;
   /** The pictures to declare, oldest first. */
   readonly declare: ReadonlyArray<string>;
-  /**
-   * The declared pictures every save removes: ones whose library file is gone
-   * that the deck does not show, as main refuses a document that keeps one.
-   */
-  readonly mustRemove: ReadonlyArray<string>;
-  /** The other declared pictures to remove, oldest first. */
+  /** The declared pictures to remove, the first removed first. */
   readonly remove: ReadonlyArray<string>;
   /** The pictures the saved deck shows; never left out. */
   readonly shown: ReadonlySet<string>;
@@ -111,21 +89,19 @@ export interface StudioSlidesAssetPatch {
 /**
  * The part of a save's picture changes one patch holds, with the deck's own
  * replacement taking one of `studioMaxDocumentPatchOps` operations: every
- * picture the deck shows, every removal it must make, and the removals
- * required to make room for them, then the newest other pictures to declare
- * that fit with their own required removals, then the oldest other removals
- * in the spare operations. A removal left out waits for a later save.
+ * picture the deck shows and the removals required to make room for them,
+ * then the newest other pictures to declare that fit with their own required
+ * removals, then the first other removals in the spare operations. A removal
+ * left out waits for a later save.
  */
 export const fitAssetChangesToPatch = ({
   declaredCount,
   declare,
-  mustRemove,
   remove,
   shown,
 }: StudioSlidesAssetPatch): { declare: ReadonlyArray<string>; remove: ReadonlyArray<string> } => {
   const opsLeft = studioMaxAssetOpsPerSave;
-  const removalsFor = (declaring: number) =>
-    removalsWithMustRemove(declaredCount, declaring, mustRemove.length);
+  const removalsFor = (declaring: number) => removalsToDeclare(declaredCount, declaring);
   const sent = new Set(declare.filter((id) => shown.has(id)));
   for (const id of declare.toReversed()) {
     if (sent.has(id)) continue;
@@ -133,15 +109,9 @@ export const fitAssetChangesToPatch = ({
     if (declaring + removalsFor(declaring) > opsLeft) break;
     sent.add(id);
   }
-  const otherRemovals = Math.max(
-    0,
-    Math.min(
-      remove.length,
-      Math.max(removalsFor(sent.size), opsLeft - sent.size) - mustRemove.length,
-    ),
-  );
+  const removals = Math.min(remove.length, Math.max(removalsFor(sent.size), opsLeft - sent.size));
   return {
     declare: declare.filter((id) => sent.has(id)),
-    remove: [...mustRemove, ...remove.slice(0, otherRemovals)],
+    remove: remove.slice(0, removals),
   };
 };

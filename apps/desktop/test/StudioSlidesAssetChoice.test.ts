@@ -83,7 +83,6 @@ describe("the picture changes one patch holds", () => {
     const fitted = fitAssetChangesToPatch({
       declaredCount: studioMaxDocumentAssets,
       declare: [...taken, ...shown],
-      mustRemove: [],
       remove: ids("old", 200),
       shown: new Set(shown),
     });
@@ -95,27 +94,10 @@ describe("the picture changes one patch holds", () => {
     const roomy = fitAssetChangesToPatch({
       declaredCount: 10,
       declare: taken,
-      mustRemove: [],
       remove: ids("old", 200),
       shown: new Set(),
     });
     expect(roomy.declare).toEqual(taken);
     expect(roomy.remove).toEqual(ids("old", studioMaxDocumentPatchOps - 1 - taken.length));
-  });
-
-  it("always sends the removals of unshown pictures whose file is gone, which also make room", () => {
-    const shown = ids("shown", 40);
-    const gone = ids("gone", 150);
-    const fitted = fitAssetChangesToPatch({
-      declaredCount: studioMaxDocumentAssets,
-      declare: [...ids("taken", 20), ...shown],
-      mustRemove: gone,
-      remove: ids("old", 100),
-      shown: new Set(shown),
-    });
-    // The 150 removals make room for 150 declarations, but the patch holds only 9 more.
-    expect(fitted.declare).toEqual([...ids("taken", 20).slice(-9), ...shown]);
-    expect(fitted.remove).toEqual(gone);
-    expect(fitted.declare.length + fitted.remove.length).toBe(studioMaxDocumentPatchOps - 1);
   });
 });

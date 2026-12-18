@@ -43,7 +43,7 @@ describe("the slides session's pictures", () => {
     const whileShown = pictures.planSave({ shown: new Set(["gone"]), history: new Set() });
     expect(whileShown.remove).toEqual([]);
     pictures.commitSave();
-    // Undo may bring it back, but a declaration of a gone file would stop every save.
+    // Undo may bring it back, but main drops a gone file nothing shows; spare room removes it.
     const unshown = pictures.planSave({ shown: new Set(), history: new Set(["gone", "kept"]) });
     expect(unshown.remove).toEqual(["gone"]);
     pictures.commitSave();
@@ -53,33 +53,33 @@ describe("the slides session's pictures", () => {
     ]);
   });
 
-  it("removes every unshown picture whose file is gone in one save, never more than a save holds", () => {
+  it("leaves unshown pictures whose file is gone past what a save holds to main, which drops them", () => {
     const all = Array.from({ length: studioMaxDocumentAssets }, (_, i) => `p-${i}`);
     const pictures = createStudioSlidesSessionAssets(all.map(ref));
     const gone = all.slice(0, studioMaxAssetOpsPerSave + 1);
     pictures.markUnavailable(gone);
-    const everyPicture = new Set(all);
-    // Each must go in the save that stops showing it, so one more than a save removes is refused.
-    expect(pictures.fitsOneSave(new Set(all.slice(gone.length)), everyPicture)).toBe(false);
-    const stillShown = new Set(all.slice(studioMaxAssetOpsPerSave));
-    expect(pictures.fitsOneSave(stillShown, everyPicture)).toBe(true);
+    const stillShown = new Set(all.slice(gone.length));
+    expect(pictures.fitsOneSave(stillShown, new Set(all))).toBe(true);
     const plan = pictures.planSave({ shown: stillShown, history: new Set() });
     expect(plan.remove).toEqual(gone.slice(0, studioMaxAssetOpsPerSave));
     expect(plan.declare).toEqual([]);
+    // Main dropped the one the patch had no room to remove; no later save removes it again.
+    pictures.commitSave([...stillShown].map(ref));
+    expect(pictures.planSave({ shown: stillShown, history: new Set() }).remove).toEqual([]);
   });
 
-  it("refuses showing new pictures when their declarations and the gone removals overflow a save", () => {
+  it("makes room for new pictures with gone ones first, each counted until main drops it", () => {
     const all = Array.from({ length: studioMaxDocumentAssets }, (_, i) => `p-${i}`);
     const pictures = createStudioSlidesSessionAssets(all.map(ref));
     const gone = all.slice(0, 150);
     pictures.markUnavailable(gone);
     const kept = all.slice(gone.length);
-    // 49 declarations and the 150 removals fill a save; 50 do not fit.
-    expect(pictures.fitsOneSave(new Set([...kept, ...fresh(49)]), new Set(all))).toBe(true);
-    expect(pictures.fitsOneSave(new Set([...kept, ...fresh(50)]), new Set(all))).toBe(false);
-    for (const id of fresh(49)) pictures.take(ref(id), { mimeType: "image/png", dataUrl: "" });
-    const plan = pictures.planSave({ shown: new Set([...kept, ...fresh(49)]), history: new Set() });
-    expect(plan.remove).toEqual(gone);
-    expect(plan.declare.map((asset) => asset.assetId)).toEqual(fresh(49));
+    // 99 declarations and their 99 removals fill a save; 100 do not fit.
+    expect(pictures.fitsOneSave(new Set([...kept, ...fresh(99)]), new Set(all))).toBe(true);
+    expect(pictures.fitsOneSave(new Set([...kept, ...fresh(100)]), new Set(all))).toBe(false);
+    for (const id of fresh(99)) pictures.take(ref(id), { mimeType: "image/png", dataUrl: "" });
+    const plan = pictures.planSave({ shown: new Set([...kept, ...fresh(99)]), history: new Set() });
+    expect(plan.remove).toEqual(gone.slice(0, 100));
+    expect(plan.declare.map((asset) => asset.assetId)).toEqual(fresh(99));
   });
 });
