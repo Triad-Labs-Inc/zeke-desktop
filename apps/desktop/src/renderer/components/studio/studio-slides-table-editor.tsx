@@ -46,7 +46,8 @@ export const liveSlideTableCell = (
  * `edit_table_cell` edit; a run of typing in one cell is one undo step. The
  * text shown is always the deck's, so an undo or someone else's version shows
  * at once. Tab moves to the next cell and Tab in the last cell adds a row;
- * Escape stops typing and leaves the table selected.
+ * Tab stops at the last row a shortened table's box shows, so no one types in
+ * a cell they cannot see. Escape stops typing and leaves the table selected.
  */
 export const StudioSlidesTableCellEditor = memo(function StudioSlidesTableCellEditor({
   table,
@@ -122,7 +123,9 @@ export const StudioSlidesTableCellEditor = memo(function StudioSlidesTableCellEd
     event.stopPropagation();
     const next = nextSlideTableCell(table, cell, event.shiftKey);
     if (next !== null) {
-      onMove(next);
+      if (layout.rows[next.row]!.y < table.y + table.height) {
+        onMove(next);
+      }
       return;
     }
     if (

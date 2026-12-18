@@ -180,6 +180,25 @@ describe("typing in cells", () => {
     expect(box.style.borderRadius).toBe(`${studioSlideTableCornerRadius}px`);
   });
 
+  it("stops Tab at the last row a shortened table shows, so no one types in a hidden cell", () => {
+    const rows = grid(3, 2);
+    const layout = studioSlideTableLayout(tableOf(rows));
+    // The box ends halfway down the second row, hiding the third.
+    const height = layout.rows[1]!.y - 100 + layout.rows[1]!.height / 2;
+    const session = makeSession(deckWith([{ ...tableOf(rows), height }]));
+    renderEditor(session);
+    editFirstCell();
+    tab();
+    tab();
+    tab();
+    expect(cellEditor().getAttribute("aria-label")).toBe("Row 2, column 2");
+    tab();
+    expect(cellEditor().getAttribute("aria-label")).toBe("Row 2, column 2");
+    expect(table(session).rows).toEqual(rows);
+    tab(true);
+    expect(cellEditor().getAttribute("aria-label")).toBe("Row 2, column 1");
+  });
+
   it("types in the cell a click lands on, also on a turned table; a drag moves the table instead", () => {
     const upright = tableOf(grid(3, 3));
     const fitted = { ...upright, height: studioSlideTableLayout(upright).contentHeight };
@@ -228,7 +247,10 @@ describe("typing in cells", () => {
     expect(table(session).rows).toHaveLength(2);
     cleanup();
 
-    const full = makeSession(deckWith([tableOf(grid(studioMaxTableRows, 1))]));
+    const tall = tableOf(grid(studioMaxTableRows, 1));
+    const full = makeSession(
+      deckWith([{ ...tall, height: studioSlideTableLayout(tall).contentHeight }]),
+    );
     renderEditor(full);
     editFirstCell();
     for (let i = 1; i < studioMaxTableRows; i += 1) {
