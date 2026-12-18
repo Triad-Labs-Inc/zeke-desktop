@@ -819,6 +819,21 @@ describe("a workbook losing access, and the size limit", () => {
     assert.include(doc.state(), { sizeLimit: "under", canEdit: true });
   });
 
+  it("stops warning once a collaborator clears one large cell (a single Yjs unit)", () => {
+    const doc = workbook(1);
+    doc.receive(helloWithLimit(10_000));
+    const room = new Y.Doc();
+    room.getMap("cells").set("A1", "x".repeat(8_500));
+    doc.receive(frame({ kind: "SyncStep2", update: Y.encodeStateAsUpdate(room) }));
+    assert.strictEqual(doc.state().sizeLimit, "near");
+    const before = Y.encodeStateVector(room);
+    room.getMap("cells").delete("A1");
+    const update = Y.encodeStateAsUpdate(room, before);
+    const step = doc.receive(frame({ kind: "Update", clientSeq: 0, update }));
+    assert.isTrue(step.stateChanged);
+    assert.include(doc.state(), { sizeLimit: "under", canEdit: true });
+  });
+
   it("keeps a workbook's edits made offline past the limit for a rescue, never dropping them", () => {
     const doc = workbook(1);
     doc.receive(helloWithLimit(1_000));

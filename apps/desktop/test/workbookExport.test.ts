@@ -78,9 +78,7 @@ describe("Exporting a copy of a Space workbook", () => {
       assert.strictEqual(answer.status, "saved");
       assert.lengthOf(saved, 1);
       const warnings = answer.status === "saved" ? answer.warnings : [];
-      assert.lengthOf(warnings, 1);
-      assert.include(warnings[0], "chart");
-      assert.include(warnings[0], "not included");
+      assert.deepStrictEqual(warnings, ["This .xlsx copy doesn't include charts."]);
     }).pipe(Effect.provide(exportLayer(save)));
   });
 

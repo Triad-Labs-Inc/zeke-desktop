@@ -36,6 +36,31 @@ const noSaveDialog: WorkbookSaveCopy = () => Effect.fail(new WorkbookCopyNotSave
 /** The longest title the file name is taken from, past which it is cut. */
 const exportTitleMaxLength = 1000;
 
+/** What the window says when an .xlsx copy left the workbook's charts out. */
+export const xlsxChartsLeftOut = "This .xlsx copy doesn't include charts.";
+
+/** IronCalc's export note for charts it could not write (`studioSheetsWorkerXlsx.ts`). */
+const engineChartsLeftOut = /^\d+ Studio-native charts? cannot be embedded as OOXML charts/;
+
+/**
+ * The engine's export notes in the window's words: a note it has no words
+ * for is logged by count and dropped, so engine jargon never reaches the
+ * window.
+ */
+const productWarnings = (engineWarnings: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const said = engineWarnings.some((warning) => engineChartsLeftOut.test(warning))
+      ? [xlsxChartsLeftOut]
+      : [];
+    const unknown = engineWarnings.filter((warning) => !engineChartsLeftOut.test(warning)).length;
+    if (unknown > 0) {
+      yield* Effect.logWarning(
+        `A Space workbook copy dropped ${unknown} unrecognized export note(s)`,
+      );
+    }
+    return said;
+  });
+
 /** What the window sends (`WorkbookExportRequest`); its workbook is checked after. */
 const ExportRequest = Schema.Struct({
   workbook: Schema.Unknown,
@@ -81,7 +106,11 @@ export class WorkbookExport extends Context.Service<
             };
             if (request.format === "xlsx") {
               const written = yield* calc.exportXlsx(stem, workbook);
-              file = { name: `${stem}.xlsx`, ...written };
+              file = {
+                name: `${stem}.xlsx`,
+                bytes: written.bytes,
+                warnings: yield* productWarnings(written.warnings),
+              };
             } else {
               const serialized = serializeStudioSheetToCsv(
                 workbook,

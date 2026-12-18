@@ -245,7 +245,12 @@ const makeSizeWatch = (initialBytes: number) => {
   let max = docMaxEncodedBytes;
   let approx = initialBytes;
   let measuredAt = Number.NEGATIVE_INFINITY;
-  let deletedSince = 0;
+  /**
+   * An update deleted something since the last measurement. Any delete
+   * counts: clearing one large workbook cell is a single Yjs unit.
+   */
+  let deletedSince = false;
+  const pastWarning = () => approx >= max * docSizeWarningShare;
   return {
     max: () => max,
     /** The room's limit, never above this app's. */
@@ -256,11 +261,11 @@ const makeSizeWatch = (initialBytes: number) => {
     grew: (bytes: number) => {
       approx += bytes;
     },
-    /** Whether the copy is judged by its exact size: only those count what they delete. */
-    measuresExactly: () => approx >= max * docSizeWarningShare,
-    /** An update deleted `units` (a delete barely grows the rough size). */
-    deleted: (units: number) => {
-      deletedSince += units;
+    /** Whether the copy is judged by its exact size: only those watch what they delete. */
+    measuresExactly: pastWarning,
+    /** An update deleted something (a delete barely grows the rough size). */
+    deleted: () => {
+      deletedSince = true;
     },
     /** The copy was encoded whole: its exact size. */
     exact: (bytes: number) => {
@@ -270,17 +275,17 @@ const makeSizeWatch = (initialBytes: number) => {
     mayExceed: () => approx > max,
     /**
      * The size to judge the warning by: the rough one while under the
-     * warning, the exact one once past it, or `undefined` when it has not
-     * grown enough to measure again.
+     * warning, the exact one once past it, or `undefined` when it has
+     * neither grown enough nor deleted anything since the last measurement.
      */
     judged: (measure: () => number): number | undefined => {
-      if (approx < max * docSizeWarningShare) {
+      if (!pastWarning()) {
         return approx;
       }
-      if (approx - measuredAt < max / 100 && deletedSince < max / 1000) {
+      if (approx - measuredAt < max / 100 && !deletedSince) {
         return undefined;
       }
-      deletedSince = 0;
+      deletedSince = false;
       measuredAt = measure();
       return measuredAt;
     },
@@ -291,18 +296,17 @@ const makeSizeWatch = (initialBytes: number) => {
   };
 };
 
-/** How much `update` deletes, in Yjs units (characters, cells); 0 for one this app cannot read. */
-const deletedUnits = (update: Uint8Array): number => {
+/** Whether `update` deletes anything; `false` for one this app cannot read. */
+const deletes = (update: Uint8Array): boolean => {
   try {
-    let units = 0;
     for (const items of Y.decodeUpdate(update).ds.clients.values()) {
-      for (const item of items) {
-        units += item.len;
+      if (items.length > 0) {
+        return true;
       }
     }
-    return units;
+    return false;
   } catch {
-    return 0;
+    return false;
   }
 };
 
@@ -571,10 +575,10 @@ export const makeDocSession = (init: DocSessionInit) => {
     return done;
   };
 
-  /** Counts what `update` deletes, when the copy's size is judged exactly. */
+  /** Notes that `update` deletes something, when the copy's size is judged exactly. */
   const countDeleted = (update: Uint8Array) => {
-    if (size.measuresExactly()) {
-      size.deleted(deletedUnits(update));
+    if (size.measuresExactly() && deletes(update)) {
+      size.deleted();
     }
   };
 
@@ -711,8 +715,12 @@ export const makeDocSession = (init: DocSessionInit) => {
         if (frame.clientSeq !== undefined && done.length === 0) {
           // It answers a frame this connection no longer records: one sent
           // before the copy started over (`reset`, after a refusal of an
-          // earlier frame), whose edits are gone. It says nothing of the
-          // fresh copy, which must not be locked by it.
+          // earlier frame), whose edits are gone. This holds for every
+          // frame-scoped error (`doc_too_large`, `read_only`,
+          // `invalid_frame`): it says nothing of the fresh copy, which must
+          // not be locked by it. A later frame cannot reuse the stale
+          // `clientSeq` first, since `reset` clears what is recorded and the
+          // room answers frames in the order they were sent.
           return nothing;
         }
         const exact = done[done.length - 1];

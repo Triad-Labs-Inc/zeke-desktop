@@ -232,8 +232,7 @@ describe("Export a copy (AC7)", () => {
   }, 20_000);
 
   it("says what a saved copy left out, quietly, until dismissed", async () => {
-    const leftOut =
-      "1 Studio-native chart cannot be embedded as OOXML charts in .xlsx exports and was not included.";
+    const leftOut = "This .xlsx copy doesn't include charts.";
     launch("editor", {
       exportWorkbookCopy: () => ({ status: "saved", fileName: "FY27.xlsx", warnings: [leftOut] }),
     });
