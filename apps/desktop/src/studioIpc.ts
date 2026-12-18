@@ -498,6 +498,8 @@ export interface StudioLibraryFileSlidesPreviewPayload {
   /** Every image file the document declares, previewed or not. */
   readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
   readonly resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>>;
+  /** Declared pictures whose library file is gone; a save drops them once nothing shows them. */
+  readonly unavailableAssetIds?: ReadonlyArray<string>;
   readonly companionPdfBytes?: Uint8Array;
 }
 

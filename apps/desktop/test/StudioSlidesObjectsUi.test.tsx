@@ -22,6 +22,7 @@ import {
   type StudioSlidesSession,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
+import { declaredAfter, savedAnswer } from "./studioSlidesFixtures.ts";
 
 installDialogShims();
 
@@ -78,22 +79,26 @@ const importAsLibrary: StudioSlidesImportImage = async ({ bytes }) => ({
 const makeSession = (
   deck: StudioSlidesDeck,
   importImage: StudioSlidesImportImage = importAsLibrary,
-): StudioSlidesSession =>
-  createStudioSlidesSession({
-    // As a saved version does, it declares every picture its deck shows.
-    assets: [...collectReferencedSlideAssetIds(deck)].map((assetId) => ({
-      assetId,
-      libraryFileId: `library-${assetId}`,
-    })),
+): StudioSlidesSession => {
+  // As a saved version does, it declares every picture its deck shows.
+  const assets = [...collectReferencedSlideAssetIds(deck)].map((assetId) => ({
+    assetId,
+    libraryFileId: `library-${assetId}`,
+  }));
+  return createStudioSlidesSession({
+    assets,
     deck,
     versionId: "ver-1",
     versionNumber: 1,
     canEdit: true,
-    save: vi.fn<StudioSlidesSave>(async () => ({ ok: true, versionId: "ver-2", versionNumber: 2 })),
+    save: vi.fn<StudioSlidesSave>(async (_deck, _base, changes) =>
+      savedAnswer(2, declaredAfter(assets, changes), "ver-2"),
+    ),
     requestLatest: () => undefined,
     importImage,
     saveDelayMs: 60_000,
   });
+};
 
 const renderEditor = (session: StudioSlidesSession, resolvedAssets = {}) =>
   render(
@@ -208,8 +213,30 @@ describe("the Insert menu and its shortcuts", () => {
     const session = makeSession(deckWith([]));
     renderEditor(session);
     openInsertMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "New slide" }));
+    const item = screen.getByRole("menuitem", { name: /^New slide/ });
+    // ⌘M is macOS's Minimize, so the menu shows Control-M.
+    expect(item.textContent).toContain("⌃M");
+    expect(item.getAttribute("aria-keyshortcuts")).toBe("Control+M");
+    fireEvent.click(item);
     expect(session.getSnapshot().deck.slides).toHaveLength(2);
+  });
+
+  it("adds a new slide after the current one with ⌃M, but not with ⌘M", () => {
+    const session = makeSession(deckWith([]));
+    renderEditor(session);
+    fireEvent.keyDown(stage(), { key: "m", metaKey: true });
+    expect(session.getSnapshot().deck.slides).toHaveLength(1);
+    fireEvent.keyDown(stage(), { key: "m", ctrlKey: true });
+    expect(session.getSnapshot().deck.slides).toHaveLength(2);
+    expect(screen.getByRole("group", { name: "Slide 2" })).toBeTruthy();
+  });
+
+  it("leaves ⌃M to the field being typed in, such as the speaker notes", () => {
+    const session = makeSession(deckWith([]));
+    renderEditor(session);
+    const notes = screen.getByRole("textbox", { name: "Speaker notes · slide 1" });
+    fireEvent.keyDown(notes, { key: "m", ctrlKey: true });
+    expect(session.getSnapshot().deck.slides).toHaveLength(1);
   });
 });
 

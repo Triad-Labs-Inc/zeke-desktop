@@ -20,7 +20,7 @@ import {
   type StudioSlidesSession,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
-import { refuseSlidesImages } from "./studioSlidesFixtures.ts";
+import { declaredAfter, refuseSlidesImages, savedAnswer } from "./studioSlidesFixtures.ts";
 
 installDialogShims();
 
@@ -54,13 +54,14 @@ const twoBoxes = deckWith([text("a", "Alpha", 100, 100), text("b", "Beta", 400, 
 
 const makeSession = (deck: StudioSlidesDeck): StudioSlidesSession => {
   let version = 1;
-  const save = vi.fn<StudioSlidesSave>(async () => {
+  // The document declares this photo, though it is too large to preview.
+  const assets = [{ assetId: "big-photo", libraryFileId: "library-big-photo" }];
+  const save = vi.fn<StudioSlidesSave>(async (_deck, _base, changes) => {
     version += 1;
-    return { ok: true, versionId: `ver-${version}`, versionNumber: version };
+    return savedAnswer(version, declaredAfter(assets, changes), `ver-${version}`);
   });
   return createStudioSlidesSession({
-    // The document declares this photo, though it is too large to preview.
-    assets: [{ assetId: "big-photo", libraryFileId: "library-big-photo" }],
+    assets,
     deck,
     versionId: "ver-1",
     versionNumber: 1,

@@ -40,6 +40,7 @@ import {
   applyDocumentPatchOps,
   authorizeDocumentAssets,
   classifyRawDocumentValidationFailure,
+  dropGoneUnshownAssets,
   failDocOp,
   findChartInDocument,
   isPlainRecord,
@@ -161,6 +162,51 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     }
     return true;
   };
+
+  /**
+   * The document as it will be saved: without the gone, unshown pictures its
+   * base already declared, valid, and with every asset authorized.
+   */
+  const validateAndAuthorize = (
+    scope: StudioScope,
+    doc: StudioDocumentEnvelope,
+    baseAssets: StudioDocumentEnvelope["assets"],
+  ): Effect.Effect<
+    | {
+        readonly ok: true;
+        readonly document: StudioDocumentEnvelope;
+        readonly canonicalJson: string;
+      }
+    | StudioDocumentOpFailureWire
+  > =>
+    Effect.gen(function* () {
+      const shownAssetIds = registry.get(doc.kind)?.shownAssetIds?.(doc);
+      const document = yield* dropGoneUnshownAssets({
+        store,
+        directories,
+        scope,
+        doc,
+        baseAssets,
+        shownAssetIds,
+      });
+      const validated = validateDocumentStructureAndSerialize(document, registry);
+      if (!validated.ok) {
+        return validated;
+      }
+      const authorized = yield* authorizeDocumentAssets({
+        store,
+        directories,
+        scope,
+        doc: document,
+        extraLibraryFileIds: validated.extraLibraryFileIds,
+        shownAssetIds: shownAssetIds ?? new Set(),
+        ...(onStoreError !== undefined ? { onStoreError } : {}),
+      });
+      if (!authorized.ok) {
+        return authorized;
+      }
+      return { ok: true as const, document, canonicalJson: validated.canonicalJson };
+    });
 
   const reconcileLiveExternalEditUnlocked = (
     ctx: StudioDocumentExecutionContext,
@@ -569,21 +615,12 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         document = prepared.document;
       }
 
-      const validated = validateDocumentStructureAndSerialize(document, registry);
-      if (!validated.ok) {
-        return validated;
+      // A new document has no base, so it drops no declaration.
+      const checked = yield* validateAndAuthorize(ctx.scope, document, []);
+      if (!checked.ok) {
+        return checked;
       }
-      const authorized = yield* authorizeDocumentAssets({
-        store,
-        directories,
-        scope: ctx.scope,
-        doc: document,
-        extraLibraryFileIds: validated.extraLibraryFileIds,
-        ...(onStoreError !== undefined ? { onStoreError } : {}),
-      });
-      if (!authorized.ok) {
-        return authorized;
-      }
+      document = checked.document;
 
       const displayName = sanitizeAttachmentName(path.posix.basename(relPath));
       return yield* fileLock(
@@ -597,7 +634,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             scope: ctx.scope,
             fileId,
             document,
-            canonicalJson: validated.canonicalJson,
+            canonicalJson: checked.canonicalJson,
             displayName,
             relativePath: relPath,
             sourceChatId,
@@ -731,22 +768,15 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             nextDocument = transformed.document;
           }
 
-          const validated = validateDocumentStructureAndSerialize(nextDocument, registry);
-          if (!validated.ok) {
-            return validated;
+          const checked = yield* validateAndAuthorize(
+            ctx.scope,
+            nextDocument,
+            currentRead.data.document.assets,
+          );
+          if (!checked.ok) {
+            return checked;
           }
-
-          const authorized = yield* authorizeDocumentAssets({
-            store,
-            directories,
-            scope: ctx.scope,
-            doc: nextDocument,
-            extraLibraryFileIds: validated.extraLibraryFileIds,
-            ...(onStoreError !== undefined ? { onStoreError } : {}),
-          });
-          if (!authorized.ok) {
-            return authorized;
-          }
+          nextDocument = checked.document;
 
           if (!isContextActive(ctx)) {
             return failDocOp("storage_error", "Studio session or scope is no longer active.");
@@ -756,7 +786,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             scope: ctx.scope,
             fileId: targetFileId,
             document: nextDocument,
-            canonicalJson: validated.canonicalJson,
+            canonicalJson: checked.canonicalJson,
             displayName: existingFile.displayName,
             relativePath: existingFile.relativePath,
             sourceChatId: existingFile.sourceChatId,

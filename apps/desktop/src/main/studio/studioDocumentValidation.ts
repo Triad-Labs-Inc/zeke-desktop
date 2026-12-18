@@ -39,6 +39,12 @@ import { resolveContainedLibraryFile } from "./studioPreviewReader.ts";
 
 export interface StudioDocumentKindHandler {
   readonly kind: StudioDocumentKind;
+  /**
+   * The declared assets the document still shows. A save keeps these even
+   * when their library file is gone and drops any other whose file is gone,
+   * so it never fails over a deleted picture.
+   */
+  readonly shownAssetIds?: (document: StudioDocumentEnvelope) => ReadonlySet<string>;
   readonly validateEnvelope?: (
     document: StudioDocumentEnvelope,
   ) => { readonly ok: true } | StudioDocumentOpFailureWire;
@@ -767,16 +773,99 @@ export const classifyRawDocumentValidationFailure = (raw: unknown): StudioDocume
   return failDocOp("invalid_payload", "Invalid document operation payload.");
 };
 
+/**
+ * Whether a library file is gone from this scope's own library: its record is
+ * deleted, or its contained file is missing. Only a file this scope's own
+ * library holds a record of can count as gone; one with no record here may be
+ * another scope's and stays refused.
+ */
+const isGoneFromOwnLibrary = (args: {
+  readonly store: StudioStoreService;
+  readonly directories: StudioDirectoriesService;
+  readonly scope: StudioScope;
+  readonly libraryFileId: string;
+}): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    const { store, directories, scope, libraryFileId } = args;
+    const record = yield* store
+      .getLibraryFile(scope, libraryFileId, { includeDeleted: true })
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (record === undefined) {
+      return false;
+    }
+    if (record.deletedAt !== null) {
+      return true;
+    }
+    // `validateAttachmentRelativePath` refuses a missing leaf, so the gone
+    // check walks the same containment with a missing tail allowed.
+    const contained = yield* Effect.try(() =>
+      assertContainedPath(directories.scopeDir(scope), record.storagePath, {
+        allowNonExistent: true,
+      }),
+    ).pipe(Effect.orElseSucceed(() => undefined));
+    return contained !== undefined && lstatIfExists(contained) === undefined;
+  });
+
+/**
+ * The document without the declared assets nothing shows whose file is gone
+ * from this scope's own library, so a save never fails over a deleted picture
+ * and spends no patch operation on dropping it. Only a kind that says which
+ * assets it shows drops any; an envelope element's asset counts as shown.
+ * Only a declaration the base version already held is dropped: one the
+ * request itself adds is still refused, so its sender learns the file is gone.
+ */
+export const dropGoneUnshownAssets = (args: {
+  readonly store: StudioStoreService;
+  readonly directories: StudioDirectoriesService;
+  readonly scope: StudioScope;
+  readonly doc: StudioDocumentEnvelope;
+  readonly baseAssets: StudioDocumentEnvelope["assets"];
+  readonly shownAssetIds: ReadonlySet<string> | undefined;
+}): Effect.Effect<StudioDocumentEnvelope> =>
+  Effect.gen(function* () {
+    const { store, directories, scope, doc, baseAssets, shownAssetIds } = args;
+    if (shownAssetIds === undefined || baseAssets.length === 0) {
+      return doc;
+    }
+    const baseLibraryFileIds = new Map(
+      baseAssets.map((asset) => [asset.assetId, asset.libraryFileId]),
+    );
+    const elementAssetIds = new Set(doc.elements.flatMap((element) => element.assetId ?? []));
+    const dropped = new Set<string>();
+    for (const asset of doc.assets) {
+      if (
+        baseLibraryFileIds.get(asset.assetId) === asset.libraryFileId &&
+        !shownAssetIds.has(asset.assetId) &&
+        !elementAssetIds.has(asset.assetId) &&
+        isSafeLibraryAssetFileId(asset.libraryFileId) &&
+        (yield* isGoneFromOwnLibrary({
+          store,
+          directories,
+          scope,
+          libraryFileId: asset.libraryFileId,
+        }))
+      ) {
+        dropped.add(asset.assetId);
+      }
+    }
+    return dropped.size === 0
+      ? doc
+      : { ...doc, assets: doc.assets.filter((asset) => !dropped.has(asset.assetId)) };
+  });
+
 export const authorizeDocumentAssets = (args: {
   readonly store: StudioStoreService;
   readonly directories: StudioDirectoriesService;
   readonly scope: StudioScope;
   readonly doc: StudioDocumentEnvelope;
   readonly extraLibraryFileIds: ReadonlySet<string>;
+  /** Declared assets whose file may be gone from this scope's own library. */
+  readonly shownAssetIds?: ReadonlySet<string>;
   readonly onStoreError?: (scope: StudioScope, error: StudioStoreError) => void;
 }): Effect.Effect<{ readonly ok: true } | StudioDocumentOpFailureWire> =>
   Effect.gen(function* () {
-    const { store, directories, scope, doc, extraLibraryFileIds, onStoreError } = args;
+    const { store, directories, scope, doc, extraLibraryFileIds, shownAssetIds, onStoreError } =
+      args;
     const assetIds = new Set<string>();
     const verifiedLibraryFileIds = new Set<string>();
 
@@ -826,7 +915,19 @@ export const authorizeDocumentAssets = (args: {
     for (const asset of doc.assets) {
       const check = yield* verifyLibraryFile(asset.libraryFileId, `Asset "${asset.assetId}"`);
       if (!check.ok) {
-        return check;
+        const tolerated =
+          check.error === "unauthorized_asset" &&
+          isSafeLibraryAssetFileId(asset.libraryFileId) &&
+          shownAssetIds?.has(asset.assetId) === true &&
+          (yield* isGoneFromOwnLibrary({
+            store,
+            directories,
+            scope,
+            libraryFileId: asset.libraryFileId,
+          }));
+        if (!tolerated) {
+          return check;
+        }
       }
       assetIds.add(asset.assetId);
     }

@@ -8,6 +8,16 @@ import {
   studioMaxObjectSize,
   withElementBox,
 } from "./studioSlidesGeometry.ts";
+import {
+  alignStudioSlideTableColumn,
+  editStudioSlideTableCell,
+  fillStudioSlideTableCells,
+  insertStudioSlideTableColumn,
+  insertStudioSlideTableRow,
+  removeStudioSlideTableColumn,
+  removeStudioSlideTableRow,
+  type StudioSlideTableCell,
+} from "./studioSlidesTables.ts";
 import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
 import {
   type StudioSlide,
@@ -23,6 +33,7 @@ import {
   type StudioSlidesDeck,
   type StudioSlideShapeElement,
   type StudioSlideTableElement,
+  type StudioSlideTextAlign,
   type StudioSlideTextElement,
   type StudioSlideTextParagraph,
   type StudioSlideTextRun,
@@ -216,6 +227,63 @@ export type StudioSlidesCommand =
       readonly fromParagraph: number;
       readonly toParagraph: number;
       readonly bullet: boolean;
+    }
+  | {
+      /**
+       * Replaces UTF-16 units `from` to `to` of one cell's text, as typing does.
+       * The range carries only the person's change, which a collaborative
+       * session (#419) merges with others' edits to the same cell.
+       */
+      readonly type: "edit_table_cell";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly row: number;
+      readonly column: number;
+      readonly from: number;
+      readonly to: number;
+      readonly text: string;
+    }
+  | {
+      /** Adds a row of empty cells that becomes row `at`. */
+      readonly type: "insert_table_row";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly at: number;
+    }
+  | {
+      readonly type: "remove_table_row";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly row: number;
+    }
+  | {
+      /** Adds a column of empty cells that becomes column `at`. */
+      readonly type: "insert_table_column";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly at: number;
+    }
+  | {
+      readonly type: "remove_table_column";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly column: number;
+    }
+  | {
+      /** Sets each cell's own fill; null takes it away. */
+      readonly type: "fill_table_cells";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly cells: ReadonlyArray<StudioSlideTableCell>;
+      readonly fill: string | null;
+    }
+  | {
+      /** Lines up one column's text; left is the default. */
+      readonly type: "align_table_column";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly column: number;
+      readonly align: StudioSlideTextAlign;
     };
 
 export type StudioSlidesCommandResult =
@@ -366,6 +434,35 @@ const withTextElement = (
       ...slide,
       elements: slide.elements.map((candidate) =>
         candidate.id === elementId ? { ...el, paragraphs } : candidate,
+      ),
+    };
+  });
+
+const withTableElement = (
+  deck: StudioSlidesDeck,
+  slideId: string,
+  elementId: string,
+  update: (table: StudioSlideTableElement) => StudioSlideTableElement | string,
+): StudioSlidesCommandResult =>
+  withSlide(deck, slideId, (slide) => {
+    const el = slide.elements.find((candidate) => candidate.id === elementId);
+    if (el === undefined) {
+      return "That table no longer exists.";
+    }
+    if (el.kind !== "table") {
+      return "Only a table has cells.";
+    }
+    const table = update(el);
+    if (typeof table === "string") {
+      return table;
+    }
+    if (table === el) {
+      return slide;
+    }
+    return {
+      ...slide,
+      elements: slide.elements.map((candidate) =>
+        candidate.id === elementId ? clampGeometry(table) : candidate,
       ),
     };
   });
@@ -867,6 +964,39 @@ export const applyStudioSlidesCommand = (
           command.toParagraph,
           command.bullet,
         ),
+      );
+    case "edit_table_cell":
+      return withTableElement(deck, command.slideId, command.elementId, (table) =>
+        editStudioSlideTableCell(
+          table,
+          { row: command.row, column: command.column },
+          { from: command.from, to: command.to },
+          stripDisallowed(command.text).replaceAll(/\r\n?/g, "\n"),
+        ),
+      );
+    case "insert_table_row":
+      return withTableElement(deck, command.slideId, command.elementId, (table) =>
+        insertStudioSlideTableRow(table, command.at),
+      );
+    case "remove_table_row":
+      return withTableElement(deck, command.slideId, command.elementId, (table) =>
+        removeStudioSlideTableRow(table, command.row),
+      );
+    case "insert_table_column":
+      return withTableElement(deck, command.slideId, command.elementId, (table) =>
+        insertStudioSlideTableColumn(table, command.at),
+      );
+    case "remove_table_column":
+      return withTableElement(deck, command.slideId, command.elementId, (table) =>
+        removeStudioSlideTableColumn(table, command.column),
+      );
+    case "fill_table_cells":
+      return withTableElement(deck, command.slideId, command.elementId, (table) =>
+        fillStudioSlideTableCells(table, command.cells, command.fill),
+      );
+    case "align_table_column":
+      return withTableElement(deck, command.slideId, command.elementId, (table) =>
+        alignStudioSlideTableColumn(table, command.column, command.align),
       );
     default: {
       const exhaustive: never = command;

@@ -66,7 +66,11 @@ import { StudioSlidesNotes } from "./studio-slides-notes.tsx";
 import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
 import { StudioSlidesFormatPanel } from "./studio-slides-format-panel.tsx";
-import { slideInsertForKey, StudioSlidesInsertTools } from "./studio-slides-insert.tsx";
+import {
+  isNewSlideKey,
+  slideInsertForKey,
+  StudioSlidesInsertTools,
+} from "./studio-slides-insert.tsx";
 import {
   pictureFiles,
   slideImageAccept,
@@ -88,6 +92,7 @@ import {
   distributions,
 } from "./studio-slides-object-actions.ts";
 import { type SlidesZoom, StudioSlidesStage } from "./studio-slides-stage.tsx";
+import { liveSlideTableCell, type SlideTableCellEditing } from "./studio-slides-table-editor.tsx";
 import { StudioSlidesTextToolbar } from "./studio-slides-text-toolbar.tsx";
 import { useSlideTextTools } from "./studio-slides-text-tools.ts";
 
@@ -217,6 +222,15 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     setChosen((current) => (sameIds(current, ids) ? current : ids));
   }, []);
   const [selectionSlideId, setSelectionSlideId] = useState(currentSlide?.id);
+  // The table cell being typed in; it ends when its table is no longer chosen.
+  const [tableCell, setTableCell] = useState<SlideTableCellEditing | null>(null);
+  const chooseObjects = useCallback(
+    (ids: ReadonlyArray<string>) => {
+      choose(ids);
+      setTableCell((cell) => (cell !== null && ids.includes(cell.elementId) ? cell : null));
+    },
+    [choose],
+  );
 
   const apply = useCallback(
     (...args: Parameters<SlidesSession["apply"]>) => {
@@ -249,6 +263,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     setChosen([]);
     setFormatOpen(false);
     textTools.setEditing(null);
+    setTableCell(null);
+  }
+  // A cell an undo or another writer removed ends typing, so a redo never brings it back.
+  const liveTableCell = liveSlideTableCell(currentSlide?.elements ?? [], tableCell);
+  if (tableCell !== null && liveTableCell === null) {
+    setTableCell(null);
   }
   const chartIds = useMemo(
     () =>
@@ -271,8 +291,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     slideId: currentSlide?.id,
     theme: deck.theme,
     apply,
-    choose,
+    choose: chooseObjects,
     editText: (elementId) => textTools.setEditing({ elementId, start: { kind: "end" } }),
+    editTable: (elementId) => setTableCell({ elementId, row: 0, column: 0 }),
     onNotice: setNotice,
   });
   const panelTextTools =
@@ -374,6 +395,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       inserts.insert(insert);
       return;
     }
+    // Like ⌘Enter, never from a field being typed in, such as the notes or a table cell.
+    if (canEdit && isNewSlideKey(event) && !isEditableTarget(event.target)) {
+      event.preventDefault();
+      addSlideAfter(safeIndex);
+      return;
+    }
     const mod = event.metaKey || event.ctrlKey;
     if (mod && !event.altKey && event.key === "Enter" && !isEditableTarget(event.target)) {
       event.preventDefault();
@@ -416,7 +443,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     }
     event.preventDefault();
     textTools.setEditing(null);
-    choose([]);
+    chooseObjects([]);
     area
       .querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')
       ?.focus({ preventScroll: true });
@@ -749,7 +776,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   canEdit={canEdit}
                   zoom={zoom}
                   selection={selection}
-                  onChosenChange={choose}
+                  onChosenChange={chooseObjects}
                   apply={apply}
                   readDeck={readDeck}
                   onNotice={setNotice}
@@ -761,6 +788,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   onPastePictures={(files) => {
                     void inserts.insertPictures(files);
                   }}
+                  tableCell={liveTableCell}
+                  onTableCellChange={setTableCell}
                 />
               ) : null}
             </div>
@@ -787,6 +816,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 theme={deck.theme}
                 images={images}
                 textTools={panelTextTools}
+                tableCell={liveTableCell}
+                onTableCellChange={setTableCell}
                 drawer={compact ? { onClose: () => setFormatOpen(false) } : null}
                 onReplaceImage={() => {
                   const only = selectedElements.length === 1 ? selectedElements[0] : undefined;

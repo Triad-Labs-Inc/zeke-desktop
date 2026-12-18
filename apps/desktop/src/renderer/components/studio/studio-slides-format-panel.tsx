@@ -25,6 +25,8 @@ import {
   ShapeFormat,
   shapeTitle,
 } from "./studio-slides-object-format.tsx";
+import type { SlideTableCellEditing } from "./studio-slides-table-editor.tsx";
+import { TableFormat, tableTitle } from "./studio-slides-table-format.tsx";
 import { type SlideTextFormatTools, StudioSlidesTextFormat } from "./studio-slides-text-format.tsx";
 import {
   alignCommand,
@@ -64,6 +66,9 @@ export interface StudioSlidesFormatPanelProps {
   readonly drawer: { readonly onClose: () => void } | null;
   /** Opens the picker for a picture to put in place of the selected one. */
   readonly onReplaceImage: () => void;
+  /** The table cell being typed in, which the table's row and column actions act on. */
+  readonly tableCell: SlideTableCellEditing | null;
+  readonly onTableCellChange: (cell: SlideTableCellEditing) => void;
 }
 
 const kindName: Readonly<Record<StudioSlideElement["kind"], string>> = {
@@ -74,10 +79,16 @@ const kindName: Readonly<Record<StudioSlideElement["kind"], string>> = {
   chart: "Chart",
 };
 
-const titleOf = (selected: ReadonlyArray<StudioSlideElement>) => {
+const titleOf = (
+  selected: ReadonlyArray<StudioSlideElement>,
+  tableCell: SlideTableCellEditing | null,
+) => {
   const only = selected.length === 1 ? selected[0] : undefined;
   if (only === undefined) {
     return isOneGroup(selected) ? `Group of ${selected.length}` : `${selected.length} objects`;
+  }
+  if (only.kind === "table") {
+    return tableTitle(tableCell?.elementId === only.id ? tableCell : null);
   }
   return only.kind === "shape" ? shapeTitle(only) : kindName[only.kind];
 };
@@ -109,6 +120,8 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   textTools,
   drawer,
   onReplaceImage,
+  tableCell,
+  onTableCellChange,
 }: StudioSlidesFormatPanelProps) {
   const [lockRatio, setLockRatio] = useState(false);
   const boxes = selected.map(elementBox);
@@ -150,7 +163,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   };
 
   const one = selected.length === 1 ? selected[0] : undefined;
-  const title = titleOf(selected);
+  const title = titleOf(selected, tableCell);
   return (
     <FormatPanelShell title={title} drawer={drawer}>
       <div className="flex flex-col py-1.5">
@@ -247,6 +260,18 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
             canEdit={canEdit}
             apply={apply}
             onReplace={onReplaceImage}
+          />
+        ) : null}
+
+        {one?.kind === "table" ? (
+          <TableFormat
+            slideId={slide.id}
+            table={one}
+            cell={tableCell?.elementId === one.id ? tableCell : null}
+            theme={theme}
+            canEdit={canEdit}
+            apply={apply}
+            onCellChange={(cell) => onTableCellChange({ elementId: one.id, ...cell })}
           />
         ) : null}
 

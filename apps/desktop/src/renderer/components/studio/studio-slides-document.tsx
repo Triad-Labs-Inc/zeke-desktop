@@ -56,6 +56,9 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
     createStudioSlidesSession({
       deck: payload.deck,
       assets: payload.assets,
+      ...(payload.unavailableAssetIds !== undefined
+        ? { unavailableAssetIds: payload.unavailableAssetIds }
+        : {}),
       versionId: payload.versionId,
       versionNumber: payload.versionNumber,
       canEdit: historicalVersionNumber === null && payload.isLatest,
@@ -80,6 +83,9 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       session.receiveVersion({
         deck: payload.deck,
         assets: payload.assets,
+        ...(payload.unavailableAssetIds !== undefined
+          ? { unavailableAssetIds: payload.unavailableAssetIds }
+          : {}),
         versionId: payload.versionId,
         versionNumber: payload.versionNumber,
       });

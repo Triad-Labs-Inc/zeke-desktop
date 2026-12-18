@@ -29,11 +29,13 @@ import {
   type StudioSlideImageElement,
   type StudioSlideImageFit,
   studioSlideImageFits,
+  studioSlideTableBorders,
   type StudioSlideShapeElement,
   type StudioSlideShapeKind,
   studioSlideShapeKinds,
   type StudioSlideShapeLabel,
   type StudioSlidesValidationIssueCode,
+  type StudioSlideTableBorders,
   type StudioSlideTableElement,
   type StudioSlideTextAlign,
   studioSlideTextAligns,
@@ -52,6 +54,9 @@ const verticalAlignSet: ReadonlySet<string> = new Set(studioSlideVerticalAligns)
 const fontWeightSet: ReadonlySet<string> = new Set(studioSlideFontWeights);
 const shapeKindSet: ReadonlySet<string> = new Set(studioSlideShapeKinds);
 const imageFitSet: ReadonlySet<string> = new Set(studioSlideImageFits);
+const tableBordersSet: ReadonlySet<string> = new Set(studioSlideTableBorders);
+const isTableBorders = (value: unknown): value is StudioSlideTableBorders =>
+  typeof value === "string" && tableBordersSet.has(value);
 
 export const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -740,6 +745,16 @@ const validateTableElement = (
       push(`${elPath}.${ck}`, "invalid_payload", `Table ${ck} must be a #RRGGBB hex string.`);
     }
   }
+  if (rawEl.borders !== undefined && !isTableBorders(rawEl.borders)) {
+    push(`${elPath}.borders`, "invalid_payload", 'Table borders must be "all", "rows" or "none".');
+  }
+  const cellFills = validateTableCellFills(rawEl.cellFills, rows, `${elPath}.cellFills`, push);
+  const columnAligns = validateTableColumnAligns(
+    rawEl.columnAligns,
+    colCount,
+    `${elPath}.columnAligns`,
+    push,
+  );
 
   return {
     ...base,
@@ -753,7 +768,82 @@ const validateTableElement = (
     ...(isValidStudioChartHexColor(rawEl.stripeFill) ? { stripeFill: rawEl.stripeFill } : {}),
     ...(isValidStudioChartHexColor(rawEl.borderColor) ? { borderColor: rawEl.borderColor } : {}),
     ...(isValidStudioChartHexColor(rawEl.cellColor) ? { cellColor: rawEl.cellColor } : {}),
+    ...(isTableBorders(rawEl.borders) ? { borders: rawEl.borders } : {}),
+    ...(cellFills !== undefined ? { cellFills } : {}),
+    ...(columnAligns !== undefined ? { columnAligns } : {}),
   };
+};
+
+/** A table's column alignments: one per column, each left, center or right. */
+const validateTableColumnAligns = (
+  raw: unknown,
+  columnCount: number,
+  path: string,
+  push: ElementValidationContext["push"],
+): ReadonlyArray<StudioSlideTextAlign> | undefined => {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(raw) || raw.length !== columnCount) {
+    push(path, "invalid_payload", "columnAligns must have one entry for every table column.");
+    return undefined;
+  }
+  const aligns: Array<StudioSlideTextAlign> = [];
+  for (let c = 0; c < raw.length; c += 1) {
+    const align: unknown = raw[c];
+    if (!isTextAlign(align)) {
+      push(
+        `${path}[${c}]`,
+        "invalid_payload",
+        'A column alignment must be "left", "center" or "right".',
+      );
+      return undefined;
+    }
+    aligns.push(align);
+  }
+  return aligns;
+};
+
+/** A table's cell fills: the same shape as its rows, each a colour or null. */
+const validateTableCellFills = (
+  raw: unknown,
+  rows: ReadonlyArray<ReadonlyArray<string>>,
+  path: string,
+  push: ElementValidationContext["push"],
+): ReadonlyArray<ReadonlyArray<string | null>> | undefined => {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const mismatch = () => {
+    push(path, "invalid_payload", "cellFills must have one entry for every table cell.");
+    return undefined;
+  };
+  if (!Array.isArray(raw) || raw.length !== rows.length) {
+    return mismatch();
+  }
+  const fills: Array<ReadonlyArray<string | null>> = [];
+  for (let r = 0; r < rows.length; r += 1) {
+    const rawRow: unknown = raw[r];
+    if (!Array.isArray(rawRow) || rawRow.length !== rows[r]!.length) {
+      return mismatch();
+    }
+    const checked: Array<string | null> = [];
+    for (let c = 0; c < rawRow.length; c += 1) {
+      const fill: unknown = rawRow[c];
+      if (fill === null || isValidStudioChartHexColor(fill)) {
+        checked.push(fill);
+      } else {
+        push(
+          `${path}[${r}][${c}]`,
+          "invalid_payload",
+          "A cell fill must be a #RRGGBB hex string or null.",
+        );
+        return undefined;
+      }
+    }
+    fills.push(checked);
+  }
+  return fills;
 };
 
 const validateChartElement = (

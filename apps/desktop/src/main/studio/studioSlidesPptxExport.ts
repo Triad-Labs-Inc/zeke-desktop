@@ -1,6 +1,5 @@
 import {
   checkStudioSlidesExportBudget,
-  computeStudioTableRowHeights,
   isSafeStudioRasterDataUrl,
   resolveStudioTableColumnWidths,
   sanitizeDocumentFileStem,
@@ -43,6 +42,14 @@ import {
   type PptxSlidePatches,
 } from "./studioPptxPostProcess.ts";
 import { probeRasterDimensions } from "@zeke/shared/studioRasterDimensions";
+import { studioSlideTableDefaultFontSize } from "@zeke/shared/studioSlides";
+import {
+  studioSlideTableCellFill,
+  studioSlideTableColumnAlign,
+  studioSlideTableLayout,
+  studioSlideTableLines,
+  studioSlideTableRowKind,
+} from "@zeke/shared/studioSlidesTables";
 
 /**
  * Editable OOXML `.pptx` exporter built on `PptxGenJS` (`4.0.1`) directly from
@@ -432,42 +439,66 @@ const addTableElement = (
   if (el.rows.length === 0) {
     return;
   }
-  const hasHeader = el.headerRow !== false;
   const headerFill = safeHex6(el.headerFill, safeHex6(theme.surface));
   const headerColor = safeHex6(el.headerColor, safeHex6(theme.foreground));
   const stripeFill = safeHex6(el.stripeFill, safeHex6(theme.surface));
   const bodyFill = safeHex6(theme.background, "FFFFFF");
   const borderColor = safeHex6(el.borderColor, safeHex6(theme.border));
   const cellColor = safeHex6(el.cellColor, safeHex6(theme.foreground));
-  const fontSize = pxToPt(el.fontSize ?? 14, 4);
+  const fontSize = pxToPt(el.fontSize ?? studioSlideTableDefaultFontSize, 4);
   const fontFace = mapFontFace("sans", theme);
   const transparency = opacityToTransparency(el.opacity);
   const rotation = safeRotation(el.rotation);
+  const lines = studioSlideTableLines(el);
+  // The slide clips a table to its box, so only the rows that start inside
+  // it are written, the last held to what is left of the box.
+  const boxBottom = el.y + el.height;
+  const shownRows = studioSlideTableLayout(el).rows.filter((row) => row.y < boxBottom);
+  const rows = el.rows.slice(0, Math.max(1, shownRows.length));
+  const lastRow = rows.length - 1;
+  const line: PptxGenJS.BorderProps = { type: "solid", color: borderColor, pt: 0.75 };
+  const noLine: PptxGenJS.BorderProps = { type: "none" };
+  // Every line, or only the lines between rows (top, right, bottom, left), as on the slide.
+  const cellBorder = (rIdx: number): NonNullable<PptxGenJS.TableCellProps["border"]> =>
+    lines.frame
+      ? line
+      : [
+          lines.rows && rIdx > 0 ? line : noLine,
+          noLine,
+          lines.rows && rIdx < lastRow ? line : noLine,
+          noLine,
+        ];
 
   const colW = resolveStudioTableColumnWidths(el).map(pxToIn);
-  const rowH = computeStudioTableRowHeights(el).map(pxToIn);
+  const rowH = rows.map((_row, rIdx) => {
+    const shown = shownRows[rIdx];
+    return pxToIn(shown === undefined ? 0 : Math.min(shown.height, boxBottom - shown.y));
+  });
 
-  const tableRows: Array<PptxGenJS.TableRow> = el.rows.map((row, rIdx) => {
-    const isHeader = hasHeader && rIdx === 0;
-    const isStriped = !isHeader && (hasHeader ? rIdx % 2 === 0 : rIdx % 2 === 1);
-    const fillHex = isHeader ? headerFill : isStriped ? stripeFill : bodyFill;
-    const textHex = isHeader ? headerColor : cellColor;
+  const tableRows: Array<PptxGenJS.TableRow> = rows.map((row, rIdx) => {
+    const kind = studioSlideTableRowKind(el, rIdx);
+    const rowFill = kind === "header" ? headerFill : kind === "stripe" ? stripeFill : bodyFill;
+    const textHex = kind === "header" ? headerColor : cellColor;
 
-    return row.map((cellText) => ({
+    return row.map((cellText, cIdx) => ({
       text: sanitizeXmlText(cellText),
       options: {
         fill: {
-          color: fillHex,
+          color: safeHex6(
+            studioSlideTableCellFill(el, { row: rIdx, column: cIdx }) ?? undefined,
+            rowFill,
+          ),
           ...(transparency !== undefined ? { transparency } : {}),
         },
         color: textHex,
         ...(transparency !== undefined ? { transparency } : {}),
-        bold: isHeader,
+        bold: kind === "header",
+        align: studioSlideTableColumnAlign(el, cIdx),
         fontFace,
         fontSize,
         valign: "middle",
         margin: [0.05, 0.08, 0.05, 0.08],
-        border: { type: "solid", color: borderColor, pt: 0.75 },
+        border: cellBorder(rIdx),
       },
     }));
   });

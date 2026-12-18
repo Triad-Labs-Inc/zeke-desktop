@@ -13,6 +13,7 @@ import {
 import {
   applyStudioSlidesCommand,
   applyStudioSlidesCommands,
+  findStudioSlideElement,
   type StudioSlidesCommand,
 } from "@zeke/shared/studioSlidesCommands";
 import type {
@@ -42,28 +43,87 @@ import {
  * unsaved; otherwise the person chooses to reload or reapply, so their change
  * is never silently replaced. Undo history is cleared whenever another writer
  * changes the deck, so undo never removes an agent's edit. A picture taken for
- * the deck is copied into the library at once and declared by the next save.
+ * the deck is copied into the library at once and declared by the first
+ * save that shows it.
  *
  * Which pictures a save declares: every one the saved deck shows; then, of
- * the ones the document declares or this session has just taken, while there
- * is room, first the ones the undo history may bring back or another writer's
- * latest version declared, then up to `keptUnusedAssets` more, the newest, so
+ * the ones the document already declares, while there is room, first the
+ * ones the undo history may bring back or another writer's latest version
+ * declared, then up to `keptUnusedAssets` more, the newest, so
  * a picture cut and pasted back after a reopen still shows; the rest are
  * removed, as many as one patch holds, the oldest first, and the rest by later
  * saves; newest and oldest go by when the session first saw each picture. A
  * deck so never fills its asset limit with pictures nothing uses, and no save
  * is refused for holding too many. The session keeps every picture
  * it has seen declared or taken, so one a save removed is declared again when
- * an undo or a paste shows it, and only then: one whose library file was
- * deleted fails only the saves that show it, which the person can undo or
- * delete. An edit, undo, redo or reapplied command that would bring in more
- * pictures than one save can declare, with the removals making room for them,
- * is refused, so every save fits in one patch.
+ * an undo or a paste shows it, and only then. Main keeps a declared picture
+ * whose library file is gone only while a slide shows it, so the save that
+ * stops showing one drops it, whether or not this session knew it was gone.
+ * An edit, undo, redo or reapplied command that could bring in more pictures
+ * than one save can declare, with the removals making room for them, is
+ * refused, so every save fits in one patch: while a save is in flight, each
+ * picture its deck does not show counts as one main may drop, so no answer
+ * main gives can leave a deck whose next save does not fit.
  */
 
 export const studioSlidesUndoLimit = 100;
 const slideImageTypes: ReadonlySet<string> = new Set(studioSlideImageMimeTypes);
 const mergeWindowMs = 1_500;
+export const studioSlidesTableEditsNotReapplied =
+  "Some of your table changes weren't reapplied because someone else changed that table's cells.";
+
+/** The table a command reaches by row and column number, or null for any other command. */
+const tableAddressedByIndex = (
+  command: StudioSlidesCommand,
+): { readonly slideId: string; readonly elementId: string } | null => {
+  switch (command.type) {
+    case "edit_table_cell":
+    case "insert_table_row":
+    case "remove_table_row":
+    case "insert_table_column":
+    case "remove_table_column":
+    case "fill_table_cells":
+    case "align_table_column":
+      return command;
+    default:
+      return null;
+  }
+};
+
+const tableRows = (
+  deck: StudioSlidesDeck,
+  table: { readonly slideId: string; readonly elementId: string },
+): ReadonlyArray<ReadonlyArray<string>> | null => {
+  const element = findStudioSlideElement(deck, table.slideId, table.elementId);
+  return element?.kind === "table" ? element.rows : null;
+};
+
+const sameCells = (
+  a: ReadonlyArray<ReadonlyArray<string>> | null,
+  b: ReadonlyArray<ReadonlyArray<string>> | null,
+): boolean =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a.length === b.length &&
+    a.every((row, r) => row.length === b[r]!.length && row.every((text, c) => text === b[r]![c])));
+
+/**
+ * Whether another writer changed the cells of the table a command reaches by
+ * position, comparing the person's deck (`mine`) with the one it replays onto.
+ */
+const otherWriterChangedCells = (
+  command: StudioSlidesCommand,
+  mine: StudioSlidesDeck,
+  onto: StudioSlidesDeck,
+): boolean => {
+  const table = tableAddressedByIndex(command);
+  if (table === null) {
+    return false;
+  }
+  const rows = tableRows(onto, table);
+  return rows !== null && !sameCells(tableRows(mine, table), rows);
+};
 
 /** A picture's bytes as a data URL, in chunks so a large one never overflows the call stack. */
 const dataUrlOf = (mimeType: string, bytes: Uint8Array): string => {
@@ -78,12 +138,23 @@ export interface StudioSlidesVersion {
   readonly deck: StudioSlidesDeck;
   /** The pictures this version declares, in the order they were declared. */
   readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
+  /** The declared pictures whose library file is gone. */
+  readonly unavailableAssetIds?: ReadonlyArray<string>;
   readonly versionId: string;
   readonly versionNumber: number;
 }
 
 export type StudioSlidesSaveAnswer =
-  | { readonly ok: true; readonly versionId: string; readonly versionNumber: number }
+  | {
+      readonly ok: true;
+      readonly versionId: string;
+      readonly versionNumber: number;
+      /**
+       * The pictures the saved version declares, which main may have pruned
+       * of ones whose file is gone.
+       */
+      readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
+    }
   | {
       readonly ok: false;
       readonly conflict: boolean;
@@ -106,6 +177,8 @@ export interface StudioSlidesSessionOptions {
   readonly deck: StudioSlidesDeck;
   /** The pictures the opened version declares. */
   readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
+  /** The declared pictures whose library file is gone. */
+  readonly unavailableAssetIds?: ReadonlyArray<string>;
   readonly versionId: string | null;
   readonly versionNumber: number | null;
   readonly canEdit: boolean;
@@ -145,6 +218,7 @@ export const makeStudioSlidesSave =
         ok: true,
         versionId: answer.data.version.versionId,
         versionNumber: answer.data.version.versionNumber,
+        assets: answer.data.document.assets,
       };
     }
     return {
@@ -198,6 +272,7 @@ export const createStudioSlidesSession = (
   let sentCount = 0;
   let sentDeck = options.deck;
   const pictures = createStudioSlidesSessionAssets(options.assets);
+  pictures.markUnavailable(options.unavailableAssetIds ?? []);
 
   let snapshot: SlidesSessionSnapshot = buildSnapshot();
 
@@ -336,7 +411,7 @@ export const createStudioSlidesSession = (
       ownVersionIds.add(answer.versionId);
       base = { deck: sentDeck, versionId: answer.versionId, versionNumber: answer.versionNumber };
       pending = pending.slice(sentCount);
-      pictures.commitSave();
+      pictures.commitSave(answer.assets, usedIds(deck));
       if (problem?.kind === "error") {
         problem = null;
       }
@@ -372,16 +447,31 @@ export const createStudioSlidesSession = (
 
   const reapplyOnto = (version: StudioSlidesVersion) => {
     const edits = pending;
+    // Rows and columns have no lasting id, so each command that names a cell
+    // by position is judged against the table as the person's own commands
+    // made it; one whose table another writer changed is left out with a
+    // notice.
+    let made = base.deck;
     // Adopted first, so each command is judged against the pictures it declares.
     adopt(version);
     const replayed: Array<StudioSlidesCommand> = [];
     let next = version.deck;
     let tooMany = false;
+    let tableEditsLeftOut = false;
     for (const edit of edits) {
       if (edit.kind !== "commands") {
         continue;
       }
       for (const command of edit.commands) {
+        const changedCells = otherWriterChangedCells(command, made, next);
+        const madeResult = applyStudioSlidesCommand(made, command);
+        if (madeResult.ok) {
+          made = madeResult.deck;
+        }
+        if (changedCells) {
+          tableEditsLeftOut = true;
+          continue;
+        }
         // A command whose target the other writer removed is skipped, as is
         // one past the picture limit `apply` keeps; the rest still apply.
         // Commands replay in the order they were made, so one past the limit
@@ -400,8 +490,12 @@ export const createStudioSlidesSession = (
     }
     deck = next;
     pending = replayed.length > 0 ? [{ kind: "commands", commands: replayed }] : [];
-    if (tooMany) {
-      notice = { message: studioSlideImageRefusals.notReapplied };
+    const leftOut = [
+      ...(tooMany ? [studioSlideImageRefusals.notReapplied] : []),
+      ...(tableEditsLeftOut ? [studioSlidesTableEditsNotReapplied] : []),
+    ];
+    if (leftOut.length > 0) {
+      notice = { message: leftOut.join(" ") };
     }
     scheduleSave(0);
   };
@@ -557,43 +651,48 @@ export const createStudioSlidesSession = (
     },
 
     receiveVersion: (version) => {
-      if (saving) {
-        arrivedDuringSave = version;
-        return;
-      }
-      const isNewer = base.versionNumber === null || version.versionNumber > base.versionNumber;
-      if (
-        ownVersionIds.has(version.versionId) ||
-        version.versionId === base.versionId ||
-        !isNewer
-      ) {
-        return;
-      }
-      if (awaitingLatest !== null) {
-        const choice = awaitingLatest;
-        awaitingLatest = null;
-        if (choice === "reload") {
-          adopt(version);
-        } else {
-          reapplyOnto(version);
-        }
-        changed();
-        return;
-      }
-      if (isSettled() && problem?.kind !== "conflict") {
-        cancelSave();
-        adopt(version);
-        changed();
-        return;
-      }
-      latest = version;
-      if (problem?.kind !== "conflict") {
-        cancelSave();
-        conflictProblem(version.versionNumber, "This deck changed while you were editing.");
-        changed();
-      }
+      // Whose version it is does not matter: it says which files are gone now.
+      const previewsWent = pictures.markUnavailable(version.unavailableAssetIds ?? []);
+      if (!judgeVersion(version) && previewsWent) changed();
     },
   };
+
+  /** Takes, defers or ignores a version the host saw; whether it already called `changed`. */
+  function judgeVersion(version: StudioSlidesVersion): boolean {
+    if (saving) {
+      arrivedDuringSave = version;
+      return false;
+    }
+    const isNewer = base.versionNumber === null || version.versionNumber > base.versionNumber;
+    if (ownVersionIds.has(version.versionId) || version.versionId === base.versionId || !isNewer) {
+      return false;
+    }
+    if (awaitingLatest !== null) {
+      const choice = awaitingLatest;
+      awaitingLatest = null;
+      if (choice === "reload") {
+        adopt(version);
+      } else {
+        reapplyOnto(version);
+      }
+      changed();
+      return true;
+    }
+    if (isSettled() && problem?.kind !== "conflict") {
+      cancelSave();
+      adopt(version);
+      changed();
+      return true;
+    }
+    latest = version;
+    if (problem?.kind === "conflict") {
+      return false;
+    }
+    cancelSave();
+    conflictProblem(version.versionNumber, "This deck changed while you were editing.");
+    changed();
+    return true;
+  }
 
   return session;
 };

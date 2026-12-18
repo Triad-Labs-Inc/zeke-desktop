@@ -85,6 +85,11 @@ import {
   StudioSlidesTextEditor,
 } from "./studio-slides-text-editor.tsx";
 import type { SlideTextFormatState } from "../../lib/slideText.ts";
+import { studioSlideTableHasCell, studioSlideTableCellAt } from "@zeke/shared/studioSlidesTables";
+import {
+  type SlideTableCellEditing,
+  StudioSlidesTableCellEditor,
+} from "./studio-slides-table-editor.tsx";
 
 /** "fit" sizes the slide to the space; a number is a zoom, where 1 is 1280 px wide. */
 export type SlidesZoom = "fit" | number;
@@ -128,6 +133,9 @@ export interface StudioSlidesStageProps {
   readonly onTextShortcut: (shortcut: SlideTextShortcut) => void;
   /** Pictures pasted from outside the deck, such as a screenshot. */
   readonly onPastePictures: (files: ReadonlyArray<File>) => void;
+  /** The table cell being typed in; the editor keeps it, for its Format panel. */
+  readonly tableCell: SlideTableCellEditing | null;
+  readonly onTableCellChange: (cell: SlideTableCellEditing | null) => void;
 }
 
 /** Screen pixels a press may wander before it counts as a drag. */
@@ -199,9 +207,13 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   onTextControls,
   onTextShortcut,
   onPastePictures,
+  tableCell,
+  onTableCellChange,
 }: StudioSlidesStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
+  // The table cell a press began on: a click there, not a drag, types in it.
+  const pressedCellRef = useRef<SlideTableCellEditing | null>(null);
   // Whatever picks objects, it picks every member of their groups.
   const select = (ids: ReadonlyArray<string>) =>
     onChosenChange(withWholeGroups(slide.elements, ids));
@@ -243,6 +255,14 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   );
   const editedElement = editing === null ? undefined : elementsById.get(editing.elementId);
   const edited = canEdit && editedElement?.kind === "text" ? editedElement : null;
+  const cellTable = tableCell === null ? undefined : elementsById.get(tableCell.elementId);
+  const editedTable =
+    canEdit &&
+    tableCell !== null &&
+    cellTable?.kind === "table" &&
+    studioSlideTableHasCell(cellTable, tableCell)
+      ? cellTable
+      : null;
   // In drawing order, so copies overlap as the originals do.
   const selected = useMemo(() => {
     const ids = new Set(selection);
@@ -320,6 +340,15 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       return;
     }
     const hit = objectAt(point);
+    const cell =
+      canEdit && !event.shiftKey && hit?.kind === "table"
+        ? studioSlideTableCellAt(hit, point)
+        : null;
+    pressedCellRef.current =
+      hit !== undefined && cell !== null ? { elementId: hit.id, ...cell } : null;
+    if (tableCell !== null && hit?.id !== tableCell.elementId) {
+      onTableCellChange(null);
+    }
     if (hit === undefined) {
       const base = event.shiftKey ? selectedIds : [];
       select(base);
@@ -411,6 +440,15 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     }
   };
 
+  /** Escape from a table cell: the table stays selected and the slide has the keys. */
+  const endTableEditing = () => {
+    if (tableCell !== null) {
+      select([tableCell.elementId]);
+    }
+    onTableCellChange(null);
+    stageRef.current?.focus({ preventScroll: true });
+  };
+
   /** Escape from the text: the box is selected again and the slide has the keys. */
   const endEditing = () => {
     if (editing !== null) {
@@ -444,6 +482,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         return;
       }
       const { startBoxes } = gesture;
+      // A drag moves the table; it does not type in it.
+      pressedCellRef.current = null;
+      if (tableCell !== null) {
+        onTableCellChange(null);
+      }
       const still = slide.elements.filter((el) => !startBoxes.has(el.id)).map(elementBox);
       gesture = {
         kind: "move",
@@ -494,6 +537,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     if (gesture.kind === "press") {
       if (gesture.narrowTo !== null) {
         select(gesture.narrowTo);
+      }
+      if (pressedCellRef.current !== null) {
+        onTableCellChange(pressedCellRef.current);
       }
       return;
     }
@@ -633,6 +679,14 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       event.preventDefault();
       return;
     }
+    const plainKey = !mod && !event.altKey && !event.shiftKey;
+    const onlyTable = selected.length === 1 && selected[0]?.kind === "table" ? selected[0] : null;
+    if (event.key === "Enter" && plainKey && onlyTable !== null) {
+      // Enter types in the table's first cell, as it does in a text box.
+      event.preventDefault();
+      onTableCellChange({ elementId: onlyTable.id, row: 0, column: 0 });
+      return;
+    }
     if (mod && !event.altKey && key === "g") {
       event.preventDefault();
       if (event.shiftKey) {
@@ -719,7 +773,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       role="group"
       aria-roledescription="slide canvas"
       aria-label={`Slide ${slideNumber}`}
-      aria-keyshortcuts="Tab Shift+Tab Escape Meta+A Meta+D Delete ArrowLeft ArrowRight ArrowUp ArrowDown Meta+] Meta+[ Meta+G Shift+Meta+G T L"
+      aria-keyshortcuts="Tab Shift+Tab Escape Meta+A Meta+D Delete ArrowLeft ArrowRight ArrowUp ArrowDown Meta+] Meta+[ Meta+G Shift+Meta+G Enter T L"
       tabIndex={0}
       onPointerDown={onStagePointerDown}
       onDoubleClick={onDoubleClick}
@@ -749,6 +803,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         resolvedAssets={resolvedAssets}
         className="h-full w-full rounded-none border-0 shadow-none"
         editingTextId={edited?.id ?? null}
+        editingCell={editedTable !== null ? tableCell : null}
       />
       {edited !== null ? (
         // In slide units, scaled with the slide, so the text matches it at any zoom.
@@ -772,6 +827,28 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
             onControls={onTextControls}
             onEnd={endEditing}
             onShortcut={onTextShortcut}
+          />
+        </div>
+      ) : null}
+      {editedTable !== null && tableCell !== null ? (
+        // In slide units, scaled with the slide, as the text editor is.
+        <div
+          className="pointer-events-none absolute left-0 top-0 origin-top-left"
+          style={{
+            width: studioSlideWidth,
+            height: studioSlideHeight,
+            transform: `scale(${scale})`,
+          }}
+        >
+          <StudioSlidesTableCellEditor
+            table={editedTable}
+            cell={tableCell}
+            slideId={slide.id}
+            theme={theme}
+            scale={scale}
+            apply={apply}
+            onMove={(cell) => onTableCellChange({ elementId: editedTable.id, ...cell })}
+            onEnd={endTableEditing}
           />
         </div>
       ) : null}

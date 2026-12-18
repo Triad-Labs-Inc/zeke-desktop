@@ -1,14 +1,16 @@
 import { roundTenth } from "@zeke/shared/studioSlidesGeometry";
-import type { StudioSlideTheme } from "@zeke/shared/studioSlides";
+import type { StudioSlideTextAlign, StudioSlideTheme } from "@zeke/shared/studioSlides";
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
+import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
 import {
   SlideColourChoices,
   slideThemeColours,
   useRecentColours,
 } from "./studio-slides-colour-picker.tsx";
+import { slideTextAligns } from "./studio-slides-text-actions.ts";
 
 /**
  * The fields the Format panel is built from. Each changes nothing until it is
@@ -48,14 +50,19 @@ export function FormatSection({
 /** A property's name on the left and its control on the right, as in the design. */
 export function FormatRow({
   label,
+  labelId,
   children,
 }: {
   readonly label: string;
+  /** For a control named by the row's label, such as a switch. */
+  readonly labelId?: string;
   readonly children: ReactNode;
 }) {
   return (
     <div className="flex min-h-7 items-center justify-between gap-2">
-      <span className="text-[13px]/[18px] text-muted-foreground">{label}</span>
+      <span id={labelId} className="text-[13px]/[18px] text-muted-foreground">
+        {label}
+      </span>
       <div className="flex min-w-0 items-center gap-1.5">{children}</div>
     </div>
   );
@@ -64,11 +71,14 @@ export function FormatRow({
 export function PanelButton({
   disabled,
   pressed,
+  destructive = false,
   onClick,
   children,
 }: {
   readonly disabled: boolean;
   readonly pressed?: boolean;
+  /** Removes something, such as a table row: its label is red. */
+  readonly destructive?: boolean;
   readonly onClick: () => void;
   readonly children: string;
 }) {
@@ -80,10 +90,67 @@ export function PanelButton({
       disabled={disabled}
       aria-pressed={pressed}
       onClick={onClick}
-      className="h-auto px-2 py-[3px] text-[12px]/[18px] font-normal aria-pressed:bg-accent"
+      className={cn(
+        "h-auto px-2 py-[3px] text-[12px]/[18px] font-normal aria-pressed:bg-accent",
+        destructive ? "text-destructive" : null,
+      )}
     >
       {children}
     </Button>
+  );
+}
+
+/** The lines an alignment icon draws, left, centred or right. */
+export const slideAlignIconPath = (align: StudioSlideTextAlign): string =>
+  align === "center"
+    ? "M4 6h16M7 10h10M4 14h16M7 18h10"
+    : align === "right"
+      ? "M4 6h16M10 10h10M4 14h16M10 18h10"
+      : "M4 6h16M4 10h10M4 14h16M4 18h10";
+
+/** Left, centre and right as three joined buttons, as the Format panel shows them. */
+export function SlideAlignControl({
+  label,
+  value,
+  disabled,
+  onChange,
+}: {
+  readonly label: string;
+  readonly value: StudioSlideTextAlign;
+  readonly disabled: boolean;
+  readonly onChange: (align: StudioSlideTextAlign) => void;
+}) {
+  return (
+    <SegmentedControl<StudioSlideTextAlign>
+      aria-label={label}
+      value={value}
+      disabled={disabled}
+      onValueChange={(align) => {
+        if (align !== null) {
+          onChange(align);
+        }
+      }}
+      className="shrink-0 gap-0 rounded-[5px] border border-border bg-transparent p-0"
+    >
+      {slideTextAligns.map((choice) => (
+        <SegmentedControlItem
+          key={choice.align}
+          value={choice.align}
+          aria-label={choice.label}
+          className="h-[26px] w-7 rounded-none px-0 data-checked:bg-accent data-checked:shadow-none"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d={slideAlignIconPath(choice.align)}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          </svg>
+        </SegmentedControlItem>
+      ))}
+    </SegmentedControl>
   );
 }
 

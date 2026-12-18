@@ -10,9 +10,8 @@ export interface StudioSlidesAssetChoice {
   readonly shown: ReadonlySet<string>;
   /**
    * The pictures it may keep though nothing shows them: ones the document
-   * declares or the session has just taken. Any other is declared only once
-   * shown, so a picture whose library file is gone never stops a save that
-   * does not show it.
+   * already declares. Any other is declared only once shown, so a picture
+   * whose library file is gone never stops a save that does not show it.
    */
   readonly keepable: ReadonlySet<string>;
   /** Of the keepable pictures, ones to keep first, such as ones undo may bring back. */
@@ -56,7 +55,8 @@ const removalsToDeclare = (declaredCount: number, declaring: number): number =>
 /**
  * The fewest picture operations a save of a deck needs: a declaration for
  * each picture it shows that is not declared, and a removal for each of
- * those past the document's limit.
+ * those past the document's limit. Main drops a declared picture whose
+ * library file is gone that the deck does not show, so none is needed for it.
  */
 export const requiredAssetOps = ({
   declared,
@@ -79,7 +79,7 @@ export interface StudioSlidesAssetPatch {
   readonly declaredCount: number;
   /** The pictures to declare, oldest first. */
   readonly declare: ReadonlyArray<string>;
-  /** The declared pictures to remove, oldest first. */
+  /** The declared pictures to remove, the first removed first. */
   readonly remove: ReadonlyArray<string>;
   /** The pictures the saved deck shows; never left out. */
   readonly shown: ReadonlySet<string>;
@@ -90,7 +90,7 @@ export interface StudioSlidesAssetPatch {
  * replacement taking one of `studioMaxDocumentPatchOps` operations: every
  * picture the deck shows and the removals required to make room for them,
  * then the newest other pictures to declare that fit with their own required
- * removals, then the oldest other removals in the spare operations. A removal
+ * removals, then the first other removals in the spare operations. A removal
  * left out waits for a later save.
  */
 export const fitAssetChangesToPatch = ({
@@ -100,17 +100,17 @@ export const fitAssetChangesToPatch = ({
   shown,
 }: StudioSlidesAssetPatch): { declare: ReadonlyArray<string>; remove: ReadonlyArray<string> } => {
   const opsLeft = studioMaxAssetOpsPerSave;
+  const removalsFor = (declaring: number) => removalsToDeclare(declaredCount, declaring);
   const sent = new Set(declare.filter((id) => shown.has(id)));
   for (const id of declare.toReversed()) {
     if (sent.has(id)) continue;
     const declaring = sent.size + 1;
-    if (declaring + removalsToDeclare(declaredCount, declaring) > opsLeft) break;
+    if (declaring + removalsFor(declaring) > opsLeft) break;
     sent.add(id);
   }
-  const spareOps = opsLeft - sent.size;
-  const removeCount = Math.min(
-    remove.length,
-    Math.max(removalsToDeclare(declaredCount, sent.size), spareOps),
-  );
-  return { declare: declare.filter((id) => sent.has(id)), remove: remove.slice(0, removeCount) };
+  const removals = Math.min(remove.length, Math.max(removalsFor(sent.size), opsLeft - sent.size));
+  return {
+    declare: declare.filter((id) => sent.has(id)),
+    remove: remove.slice(0, removals),
+  };
 };

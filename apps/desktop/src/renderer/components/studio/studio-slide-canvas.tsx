@@ -6,9 +6,7 @@ import {
   validateStudioChartSpec,
 } from "@zeke/shared/studioCharts";
 import {
-  computeStudioTableRowHeights,
   layoutStudioSlideText,
-  resolveStudioTableColumnWidths,
   type StudioSlide,
   type StudioSlideChartElement,
   type StudioSlideElement,
@@ -19,6 +17,9 @@ import {
   type StudioSlideResolvedAsset,
   type StudioSlideShapeElement,
   type StudioSlideTableElement,
+  studioSlideTableCellPadding,
+  studioSlideTableDefaultFontSize,
+  studioSlideTableLineHeight,
   type StudioSlideTextElement,
   type StudioSlideTextSegment,
   type StudioSlideTheme,
@@ -32,6 +33,15 @@ import {
   studioSlideLineDrawing,
   studioSlideLineWeight,
 } from "@zeke/shared/studioSlidesObjects";
+import {
+  type StudioSlideTableCell,
+  studioSlideTableCellFill,
+  studioSlideTableColumnAlign,
+  studioSlideTableLayout,
+  studioSlideTableLines,
+  studioSlideTableRowKind,
+  studioSlideTableTextAnchor,
+} from "@zeke/shared/studioSlidesTables";
 import { memo, useId, useMemo } from "react";
 import { cn } from "../../lib/utils.ts";
 import { StudioChartSvgPrimitives } from "./studio-chart-svg.tsx";
@@ -45,6 +55,8 @@ export interface StudioSlideCanvasProps {
   readonly className?: string;
   /** A text box being edited: its text is left out, as the editor draws it in place. */
   readonly editingTextId?: string | null;
+  /** A table cell being typed in: its text is left out, as the editor draws it in place. */
+  readonly editingCell?: (StudioSlideTableCell & { readonly elementId: string }) | null;
 }
 
 const safeRasterDataUrlPattern = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
@@ -356,38 +368,25 @@ function TableElementSvg({
   el,
   theme,
   clipId,
+  hiddenCell,
 }: {
   readonly el: StudioSlideTableElement;
   readonly theme: StudioSlideTheme;
   readonly clipId: string;
+  /** The cell being typed in, whose text the editor shows instead. */
+  readonly hiddenCell: StudioSlideTableCell | null;
 }) {
-  const fontSize = el.fontSize ?? 14;
-  const lineStep = fontSize * 1.3;
-  const cellPadX = 10;
-  const cellPadY = 8;
-  const hasHeader = el.headerRow !== false;
+  const fontSize = el.fontSize ?? studioSlideTableDefaultFontSize;
+  const lineStep = fontSize * studioSlideTableLineHeight;
+  const pad = studioSlideTableCellPadding;
   const headerFill = el.headerFill ?? theme.surface;
   const headerColor = el.headerColor ?? theme.foreground;
   const stripeFill = el.stripeFill ?? theme.surface;
   const borderColor = el.borderColor ?? theme.border;
   const cellColor = el.cellColor ?? theme.foreground;
-
-  const colWidths = resolveStudioTableColumnWidths(el);
-  const rowHeights = computeStudioTableRowHeights(el);
-  const colOffsets: Array<number> = [];
-  let xCursor = el.x;
-  for (const w of colWidths) {
-    colOffsets.push(xCursor);
-    xCursor += w;
-  }
-
-  const rowOffsets: Array<number> = [];
-  let yCursor = el.y;
-  for (const h of rowHeights) {
-    rowOffsets.push(yCursor);
-    yCursor += h;
-  }
-  const renderedHeight = Math.min(el.height, Math.max(0, yCursor - el.y));
+  const layout = studioSlideTableLayout(el);
+  const lines = studioSlideTableLines(el);
+  const renderedHeight = Math.min(el.height, Math.max(0, layout.contentHeight));
 
   return (
     <g>
@@ -399,15 +398,28 @@ function TableElementSvg({
       <g clipPath={`url(#${clipId})`}>
         <rect x={el.x} y={el.y} width={el.width} height={renderedHeight} fill={theme.background} />
         {el.rows.map((row, rIdx) => {
-          const ry = rowOffsets[rIdx] ?? el.y;
-          const rh = rowHeights[rIdx] ?? 32;
-          const isHeader = hasHeader && rIdx === 0;
-          const isStriped = !isHeader && (hasHeader ? rIdx % 2 === 0 : rIdx % 2 === 1);
-          const rowFill = isHeader ? headerFill : isStriped ? stripeFill : theme.background;
+          const { y: ry, height: rh } = layout.rows[rIdx] ?? { y: el.y, height: 32 };
+          const kind = studioSlideTableRowKind(el, rIdx);
+          const rowFill =
+            kind === "header" ? headerFill : kind === "stripe" ? stripeFill : theme.background;
           return (
             <g key={rIdx}>
               <rect x={el.x} y={ry} width={el.width} height={rh} fill={rowFill} />
-              {rIdx > 0 ? (
+              {row.map((_cell, cIdx) => {
+                const fill = studioSlideTableCellFill(el, { row: rIdx, column: cIdx });
+                const column = layout.columns[cIdx];
+                return fill !== null && column !== undefined ? (
+                  <rect
+                    key={cIdx}
+                    x={column.x}
+                    y={ry}
+                    width={column.width}
+                    height={rh}
+                    fill={fill}
+                  />
+                ) : null;
+              })}
+              {rIdx > 0 && lines.rows ? (
                 <line
                   x1={el.x}
                   y1={ry}
@@ -418,17 +430,19 @@ function TableElementSvg({
                 />
               ) : null}
               {row.map((cell, cIdx) => {
-                const cx = colOffsets[cIdx] ?? el.x;
-                const cw = colWidths[cIdx] ?? 100;
-                const wrapped = wrapStudioSlideText(
-                  cell,
-                  Math.max(fontSize, cw - cellPadX * 2),
-                  fontSize,
-                  "sans",
+                const { x: cx, width: cw } = layout.columns[cIdx] ?? { x: el.x, width: 100 };
+                const hidden = hiddenCell?.row === rIdx && hiddenCell.column === cIdx;
+                const wrapped = hidden
+                  ? []
+                  : wrapStudioSlideText(cell, Math.max(fontSize, cw - pad.x * 2), fontSize, "sans");
+                const anchor = studioSlideTableTextAnchor(
+                  studioSlideTableColumnAlign(el, cIdx),
+                  { x: cx, width: cw },
+                  pad.x,
                 );
                 return (
                   <g key={cIdx}>
-                    {cIdx > 0 ? (
+                    {cIdx > 0 && lines.columns ? (
                       <line
                         x1={cx}
                         y1={ry}
@@ -441,12 +455,13 @@ function TableElementSvg({
                     {wrapped.map((line, lIdx) => (
                       <text
                         key={lIdx}
-                        x={cx + cellPadX}
-                        y={ry + cellPadY + fontSize * 0.85 + lIdx * lineStep}
-                        fill={isHeader ? headerColor : cellColor}
+                        x={anchor.x}
+                        y={ry + pad.y + fontSize * 0.85 + lIdx * lineStep}
+                        textAnchor={anchor.anchor === "start" ? undefined : anchor.anchor}
+                        fill={kind === "header" ? headerColor : cellColor}
                         fontFamily={theme.sansFont}
                         fontSize={fontSize}
-                        fontWeight={isHeader ? 600 : 400}
+                        fontWeight={kind === "header" ? 600 : 400}
                       >
                         {line}
                       </text>
@@ -457,16 +472,18 @@ function TableElementSvg({
             </g>
           );
         })}
-        <rect
-          x={el.x}
-          y={el.y}
-          width={el.width}
-          height={renderedHeight}
-          rx={4}
-          fill="none"
-          stroke={borderColor}
-          strokeWidth={1.25}
-        />
+        {lines.frame ? (
+          <rect
+            x={el.x}
+            y={el.y}
+            width={el.width}
+            height={renderedHeight}
+            rx={4}
+            fill="none"
+            stroke={borderColor}
+            strokeWidth={1.25}
+          />
+        ) : null}
       </g>
     </g>
   );
@@ -559,6 +576,7 @@ const SlideElementSvg = memo(function SlideElementSvg({
   asset,
   clipId,
   hideText,
+  hiddenCell,
 }: {
   readonly el: StudioSlideElement;
   readonly theme: StudioSlideTheme;
@@ -566,6 +584,7 @@ const SlideElementSvg = memo(function SlideElementSvg({
   readonly asset: StudioSlideResolvedAsset | undefined;
   readonly clipId: string;
   readonly hideText: boolean;
+  readonly hiddenCell: StudioSlideTableCell | null;
 }) {
   const transform =
     el.rotation !== undefined && el.rotation !== 0
@@ -585,7 +604,7 @@ const SlideElementSvg = memo(function SlideElementSvg({
       ) : el.kind === "image" ? (
         <ImageElementSvg el={el} theme={theme} asset={asset} clipId={clipId} />
       ) : el.kind === "table" ? (
-        <TableElementSvg el={el} theme={theme} clipId={clipId} />
+        <TableElementSvg el={el} theme={theme} clipId={clipId} hiddenCell={hiddenCell} />
       ) : (
         <ChartElementSvg el={el} theme={theme} charts={charts} />
       )}
@@ -605,6 +624,7 @@ export const StudioSlideCanvas = memo(function StudioSlideCanvas({
   compact = false,
   className,
   editingTextId = null,
+  editingCell = null,
 }: StudioSlideCanvasProps) {
   const idPrefix = useId().replaceAll(":", "");
 
@@ -649,6 +669,7 @@ export const StudioSlideCanvas = memo(function StudioSlideCanvas({
           asset={el.kind === "image" ? getOwnResolvedAsset(resolvedAssets, el.assetId) : undefined}
           clipId={`${idPrefix}-clip-${idx}`}
           hideText={el.id === editingTextId}
+          hiddenCell={el.id === editingCell?.elementId ? editingCell : null}
         />
       ))}
     </svg>
