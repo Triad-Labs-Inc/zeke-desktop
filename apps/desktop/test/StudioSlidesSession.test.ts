@@ -800,6 +800,113 @@ describe("Studio slides session", () => {
     }),
   );
 
+  it.effect("declares a pasted picture with the file another writer's version gave it", () =>
+    Effect.gen(function* () {
+      const spares = Array.from({ length: keptUnusedAssets }, (_, i) => ({
+        assetId: `spare-${i}`,
+        libraryFileId: `lib-spare-${i}`,
+      }));
+      const sent: Array<StudioSlidesAssetChanges> = [];
+      let version = 2;
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: [{ assetId: "photo", libraryFileId: "lib-first" }, ...spares],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: (_deck, _base, assets) => {
+          sent.push(assets);
+          version += 1;
+          return Promise.resolve({ ok: true, versionId: `v${version}`, versionNumber: version });
+        },
+        requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
+      });
+      // An agent points the picture at another file.
+      session.receiveVersion({
+        deck: makeRichDeck(),
+        assets: [{ assetId: "photo", libraryFileId: "lib-second" }, ...spares],
+        versionId: "agent-v2",
+        versionNumber: 2,
+      });
+      // Nothing shows it and newer spares fill the room, so a save removes it.
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Tidy" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.deepStrictEqual(sent.at(-1)?.remove, ["photo"]);
+
+      session.apply([
+        {
+          type: "add_element",
+          slideId: "slide-1",
+          element: { id: "back", kind: "image", assetId: "photo", x: 0, y: 0, width: 9, height: 9 },
+        },
+      ]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.deepStrictEqual(sent.at(-1)?.declare, [
+        { assetId: "photo", libraryFileId: "lib-second" },
+      ]);
+    }),
+  );
+
+  it.effect(
+    "forgets a taken picture's preview once another writer's version replaces its file",
+    () =>
+      Effect.gen(function* () {
+        const main = mainLikeSave([]);
+        const session = createStudioSlidesSession({
+          deck: makeRichDeck(),
+          assets: [],
+          versionId: "v1",
+          versionNumber: 1,
+          canEdit: true,
+          saveDelayMs: 0,
+          save: main.save,
+          requestLatest: () => undefined,
+          importImage: takeIntoLibrary(),
+        });
+        const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+        if (!taken.ok) throw new Error(taken.message);
+        const shown = withPhoto(makeRichDeck(), taken.assetId);
+        session.receiveVersion({
+          deck: shown,
+          assets: [{ assetId: taken.assetId, libraryFileId: "lib-agent" }],
+          versionId: "agent-v9",
+          versionNumber: 9,
+        });
+        assert.isFalse(Object.hasOwn(session.getSnapshot().addedImages, taken.assetId));
+      }),
+  );
+
+  it.effect("keeps a taken picture's preview only while a save may still declare it", () =>
+    Effect.gen(function* () {
+      const main = mainLikeSave([]);
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: [],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      const taken: Array<string> = [];
+      for (let i = 0; i < keptUnusedAssets + 2; i += 1) {
+        const answer = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+        if (!answer.ok) throw new Error(answer.message);
+        taken.push(answer.assetId);
+      }
+      assert.strictEqual(Object.keys(session.getSnapshot().addedImages).length, taken.length);
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Pictures taken" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      // The two oldest were not declared; a paste of them loads from the library instead.
+      assert.deepStrictEqual(Object.keys(session.getSnapshot().addedImages), taken.slice(2));
+      assert.isTrue(session.getSnapshot().pictureIds.has(taken[0] ?? ""));
+    }),
+  );
+
   it.effect("never declares again a picture another writer removed, unless the deck shows it", () =>
     Effect.gen(function* () {
       const main = mainLikeSave(["old-1", "old-2"], new Set(["old-1", "old-2"]));

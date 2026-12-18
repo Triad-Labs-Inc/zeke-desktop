@@ -204,22 +204,37 @@ export const createStudioSlidesSession = (
   let arrivedDuringSave: StudioSlidesVersion | null = null;
   let sentCount = 0;
   let sentDeck = options.deck;
+  // The previews of pictures this session took, kept while a save may still
+  // declare them; a later paste of one loads it from the library instead.
+  let addedImages: Readonly<Record<string, StudioSlideResolvedAsset>> = {};
+  const keepPreviewsOf = (ids: ReadonlySet<string>) => {
+    if (Object.keys(addedImages).every((id) => ids.has(id))) return;
+    addedImages = Object.fromEntries(Object.entries(addedImages).filter(([id]) => ids.has(id)));
+  };
   // The pictures the base version declares, and every picture any version
-  // seen here declared or this session took, oldest first. Known ones are kept
-  // for good, so one a save removed can be declared again when undo or a
-  // paste brings it back.
+  // seen here declared or this session took, oldest first, each with the
+  // file the latest version gave it. Known ones are kept for good, so one a
+  // save removed can be declared again when undo or a paste brings it back.
   let declaredIds: ReadonlyArray<string> = uniqueIds(options.assets);
   const knownAssets = new Map<string, StudioDocumentAssetRef>();
   let pictureIds: ReadonlySet<string> = new Set();
   const remember = (assets: ReadonlyArray<StudioDocumentAssetRef>) => {
-    let added = false;
+    const replaced = new Set<string>();
     for (const asset of assets) {
-      if (!knownAssets.has(asset.assetId)) {
-        knownAssets.set(asset.assetId, asset);
-        added = true;
+      const known = knownAssets.get(asset.assetId);
+      if (
+        known !== undefined &&
+        known.libraryFileId === asset.libraryFileId &&
+        known.mimeType === asset.mimeType
+      ) {
+        continue;
       }
+      if (known !== undefined) replaced.add(asset.assetId);
+      knownAssets.set(asset.assetId, asset);
     }
-    if (added) pictureIds = new Set(knownAssets.keys());
+    pictureIds = new Set(knownAssets.keys());
+    // A preview of a picture another writer pointed at another file is stale.
+    keepPreviewsOf(new Set(Object.keys(addedImages).filter((id) => !replaced.has(id))));
   };
   remember(options.assets);
   // Pictures taken since the last save that considered them; that save
@@ -231,7 +246,6 @@ export const createStudioSlidesSession = (
   // a picture in one patch and show it in a later one.
   let declaredByOthers: ReadonlySet<string> = new Set();
   let sentAssetIds: ReadonlyArray<string> = declaredIds;
-  let addedImages: Readonly<Record<string, StudioSlideResolvedAsset>> = {};
 
   let snapshot: SlidesSessionSnapshot = buildSnapshot();
 
@@ -394,6 +408,7 @@ export const createStudioSlidesSession = (
       pending = pending.slice(sentCount);
       declaredIds = sentAssetIds;
       for (const id of sentTaken) takenUnsaved.delete(id);
+      keepPreviewsOf(new Set([...declaredIds, ...takenUnsaved]));
       if (problem?.kind === "error") {
         problem = null;
       }
@@ -421,6 +436,7 @@ export const createStudioSlidesSession = (
     declaredIds = uniqueIds(version.assets);
     declaredByOthers = new Set(declaredIds.filter((id) => !ours.has(id)));
     remember(version.assets);
+    keepPreviewsOf(new Set([...declaredIds, ...takenUnsaved]));
     pending = [];
     undoStack = [];
     redoStack = [];
