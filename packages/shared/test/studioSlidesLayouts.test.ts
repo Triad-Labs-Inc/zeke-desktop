@@ -299,6 +299,36 @@ describe("change layout on a Section slide", () => {
   }
 });
 
+describe("change layout on a background a person chose", () => {
+  const cases = [
+    { themeName: "Paper", background: "#000000" },
+    { themeName: "Night", background: "#ffffff" },
+  ];
+  for (const { themeName, background } of cases) {
+    it(`gives the added text the colour that reads on ${background}, in ${themeName}`, () => {
+      const theme = studioSlideBuiltInThemes.find((t) => t.name === themeName)!.theme;
+      const deck = {
+        ...deckOf([{ id: "s1", background: { color: background }, elements: [] }]),
+        theme,
+      };
+      const slide = applied(changeLayout(deck, "s1", "titleAndBody")).slides[0]!;
+      const textColours = slide.elements.flatMap((el) =>
+        el.kind === "text" ? [el.color ?? theme.foreground] : [],
+      );
+      expect(textColours).toEqual([theme.background, theme.background]);
+    });
+  }
+
+  it("keeps the theme's text colour on a slide with only a background picture", () => {
+    const deck = deckOf([{ id: "s1", background: { assetId: "asset-photo" }, elements: [] }]);
+    const slide = applied(changeLayout(deck, "s1", "titleAndBody")).slides[0]!;
+    expect(slide.elements.map((el) => (el.kind === "text" ? el.color : "not text"))).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+});
+
 describe("slide background", () => {
   it("sets a background colour and returns it to the theme's", () => {
     const deck = deckOf([{ id: "s1", background: { color: "#ffffff" }, elements: [] }]);

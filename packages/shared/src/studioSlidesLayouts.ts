@@ -79,9 +79,9 @@ const chartRect: StarterRect = { x: 80, y: 176, width: 1120, height: 480 };
 const imageRect: StarterRect = { x: 704, y: 80, width: 496, height: 560 };
 
 /**
- * The starter boxes of a layout in a theme. `dark` says the slide's
- * background is the theme's text colour, as a Section slide's is, so every
- * text box takes the background colour to stay readable.
+ * The starter boxes of a layout in a theme. `dark` says the theme's text
+ * colour would not read on the slide's background, as on a Section slide,
+ * so every text box takes the theme's background colour instead.
  */
 const starterBoxes = (
   layout: StudioSlideLayoutId,
@@ -241,9 +241,31 @@ const coveredShare = (box: StarterRect, el: StudioSlideElement): number =>
 const isPlaced = (box: StarterBox, slide: StudioSlide): boolean =>
   slide.elements.some((el) => fillsRole(box.role, el) && coveredShare(box.rect, el) >= 0.5);
 
-/** Whether a slide's background is the theme's text colour, the dark of a Section slide. */
-const hasDarkBackground = (slide: StudioSlide, theme: StudioSlideTheme): boolean =>
-  slide.background?.color?.toLowerCase() === theme.foreground.toLowerCase();
+/** A #RRGGBB colour's relative luminance, as WCAG defines it. */
+const luminance = (hex: string): number => {
+  const channel = (at: number) => {
+    const value = Number.parseInt(hex.slice(at, at + 2), 16) / 255;
+    return value <= 0.039_28 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+};
+
+/** The WCAG contrast ratio between two #RRGGBB colours. */
+const contrast = (a: string, b: string): number => {
+  const [lighter, darker] = [luminance(a), luminance(b)].toSorted((x, y) => y - x);
+  return (lighter! + 0.05) / (darker! + 0.05);
+};
+
+/**
+ * Whether the theme's background colour reads better than its text colour
+ * on the slide's background, as on a Section slide or any dark background a
+ * person or agent chose. A slide with no colour of its own, or only a
+ * picture, shows the theme's background, where the text colour reads.
+ */
+const hasDarkBackground = (slide: StudioSlide, theme: StudioSlideTheme): boolean => {
+  const background = slide.background?.color ?? theme.background;
+  return contrast(background, theme.background) > contrast(background, theme.foreground);
+};
 
 /** A new slide from `layout`; its objects' ids are made from `slideId`. */
 export const newStudioSlideFromLayout = (
