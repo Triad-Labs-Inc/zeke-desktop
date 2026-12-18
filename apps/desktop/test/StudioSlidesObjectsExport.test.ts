@@ -149,6 +149,40 @@ describe("PowerPoint export of a picture's border", () => {
   );
 });
 
+describe("PowerPoint export of a contained picture's border", () => {
+  it.effect("borders the whole box, as the editor and PDF do, not the smaller picture", () =>
+    Effect.gen(function* () {
+      // The square picture is drawn 200 × 200 in the middle of a 400 × 200 box.
+      const xml = yield* slideXml([
+        {
+          id: "contained",
+          kind: "image",
+          assetId: "photo",
+          x: 96,
+          y: 96,
+          width: 400,
+          height: 200,
+          borderRadius: 20,
+          stroke: "#C2603F",
+          strokeWidth: 4,
+          alt: "Contained",
+        },
+      ]);
+      const contained = pictureXml(xml, "Contained");
+      assert.notInclude(contained, "<a:ln");
+      // Inches are kept to four places.
+      assert.match(contained, /<a:ext cx="190\d{4}" cy="190\d{4}"\/>/);
+      const frameAt = xml.indexOf('<a:srgbClr val="C2603F"/>');
+      assert.isAbove(frameAt, -1);
+      const frame = xml.slice(xml.lastIndexOf("<p:sp>", frameAt), xml.indexOf("</p:sp>", frameAt));
+      // 400 × 200 slide units at 9525 EMU each, unfilled and 3 pt wide.
+      assert.match(frame, /<a:ext cx="38\d{5}" cy="190\d{4}"\/>/);
+      assert.include(frame, 'prst="roundRect"');
+      assert.include(frame, '</a:prstGeom><a:noFill/><a:ln w="38100">');
+    }),
+  );
+});
+
 describe("picture frames in the post-process step", () => {
   it("frames only the pictures it names and caps the corner at a half side", () => {
     const xml = `${picture("StudioPicture-1-1")}${picture("Image 2")}`;

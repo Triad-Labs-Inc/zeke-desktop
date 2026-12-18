@@ -372,10 +372,14 @@ const addImageElement = (
   const drawnMinSidePx = Math.max(1, Math.min(drawnWIn, drawnHIn) * 96);
   const radiusPx = finiteOr(el.borderRadius, 0);
   const borderPx = finiteOr(el.strokeWidth, 1);
+  // PowerPoint draws `<a:ln w="0">` as a hairline, so a zero width is no border.
+  const hasBorder = el.stroke !== undefined && borderPx > 0;
+  // The editor and PDF border the whole box; a contained picture may be
+  // drawn smaller, so its border is a shape of its own over the box.
+  const borderOnBox = hasBorder && sizing === undefined;
   const frame: PptxPictureFrame = {
     ...(!isCircular && radiusPx > 0 ? { cornerAdjust: (radiusPx / drawnMinSidePx) * 100_000 } : {}),
-    // PowerPoint draws `<a:ln w="0">` as a hairline, so a zero width is no border.
-    ...(el.stroke !== undefined && borderPx > 0
+    ...(hasBorder && !borderOnBox
       ? {
           border: {
             color: safeHex6(el.stroke),
@@ -399,6 +403,25 @@ const addImageElement = (
     ...(transparency !== undefined ? { transparency } : {}),
     ...(objectName !== undefined ? { objectName } : {}),
   });
+  if (borderOnBox) {
+    const boxMinSidePx = Math.max(
+      1,
+      Math.min(Math.max(1, finiteOr(el.width, 1)), Math.max(1, finiteOr(el.height, 1))),
+    );
+    slide.addShape(radiusPx > 0 ? "roundRect" : "rect", {
+      x: boxXIn,
+      y: boxYIn,
+      w: boxWIn,
+      h: boxHIn,
+      line: {
+        color: safeHex6(el.stroke),
+        width: pxToPt(borderPx),
+        ...(transparency !== undefined ? { transparency } : {}),
+      },
+      ...(radiusPx > 0 ? { rectRadius: safeRectRadiusIn(radiusPx, boxMinSidePx) } : {}),
+      ...(rotation !== undefined ? { rotate: rotation } : {}),
+    });
+  }
 };
 
 const addTableElement = (
