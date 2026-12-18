@@ -264,7 +264,8 @@ const writeCellsChange = (
   if (cleared.size > 0) {
     // Addresses hold no dot, so a key's address ends at its first one.
     for (const key of cells.keys()) {
-      if (cleared.has(key.slice(0, key.indexOf(".")))) cells.delete(key);
+      const dot = key.indexOf(".");
+      if (dot > 0 && cleared.has(key.slice(0, dot))) cells.delete(key);
     }
   }
 };
@@ -750,18 +751,8 @@ interface OpsReach {
   readonly charts: boolean;
 }
 
-const sheetOpKinds: ReadonlySet<string> = new Set([
-  "add_sheet",
-  "rename_sheet",
-  "delete_sheet",
-  "reorder_sheets",
-  "set_freeze",
-  "set_column_width",
-  "set_row_height",
-]);
-
 /** The reach of `ops`, which applied without error, so each is well formed. */
-const reachOf = (ops: ReadonlyArray<unknown>): OpsReach => {
+const reachOf = (ops: ReadonlyArray<StudioSheetPatchOp>): OpsReach => {
   const reach = {
     cells: new Map<string, Set<string>>(),
     sheets: false,
@@ -769,38 +760,55 @@ const reachOf = (ops: ReadonlyArray<unknown>): OpsReach => {
     namedRangesRemoved: false,
     charts: false,
   };
-  const touch = (sheetId: unknown, address: unknown) => {
-    const at = typeof address === "string" ? parseA1Ref(address) : null;
-    if (typeof sheetId !== "string" || at === null) return;
+  const touch = (sheetId: string, address: string) => {
+    const at = parseA1Ref(address);
+    if (at === null) return;
     const addresses = reach.cells.get(sheetId) ?? new Set<string>();
     addresses.add(at.canonical);
     reach.cells.set(sheetId, addresses);
   };
   for (const op of ops) {
-    if (!isPlainSheetRecord(op) || typeof op.op !== "string") continue;
-    if (op.op === "set_cell") {
-      touch(op.sheetId, op.cell);
-    } else if (op.op === "set_cells" && isPlainSheetRecord(op.cells)) {
-      for (const address of Object.keys(op.cells)) touch(op.sheetId, address);
-    } else if (sheetOpKinds.has(op.op)) {
-      reach.sheets = true;
-      // Deleting a sheet drops its charts and the named ranges over it.
-      if (op.op === "delete_sheet") {
+    switch (op.op) {
+      case "set_cell":
+        touch(op.sheetId, op.cell);
+        break;
+      case "set_cells":
+        for (const address of Object.keys(op.cells)) touch(op.sheetId, address);
+        break;
+      case "add_sheet":
+      case "rename_sheet":
+      case "reorder_sheets":
+      case "set_freeze":
+      case "set_column_width":
+      case "set_row_height":
+        reach.sheets = true;
+        break;
+      case "delete_sheet":
+        reach.sheets = true;
+        // Deleting a sheet drops its charts and the named ranges over it.
         reach.charts = true;
         reach.namedRangesRemoved = true;
+        break;
+      case "set_named_range":
+        reach.namedRanges.add(
+          namedRangeKey({
+            name: op.name,
+            formula: "",
+            ...(op.scopeSheetId === undefined ? {} : { scopeSheetId: op.scopeSheetId }),
+          }),
+        );
+        break;
+      case "remove_named_range":
+        reach.namedRangesRemoved = true;
+        break;
+      case "upsert_sheet_chart":
+      case "remove_sheet_chart":
+        reach.charts = true;
+        break;
+      default: {
+        const unexpected: never = op;
+        throw new Error(`Unhandled sheet patch op: ${String(unexpected)}`);
       }
-    } else if (op.op === "set_named_range" && typeof op.name === "string") {
-      reach.namedRanges.add(
-        namedRangeKey({
-          name: op.name,
-          formula: "",
-          ...(typeof op.scopeSheetId === "string" ? { scopeSheetId: op.scopeSheetId } : {}),
-        }),
-      );
-    } else if (op.op === "remove_named_range") {
-      reach.namedRangesRemoved = true;
-    } else if (op.op === "upsert_sheet_chart" || op.op === "remove_sheet_chart") {
-      reach.charts = true;
     }
   }
   return reach;
@@ -827,7 +835,8 @@ export const applyUntrustedWorkbookPatchOpsToYDoc = (
     return result;
   }
   const after = result.workbook;
-  const reach = reachOf(applied);
+  // applyStudioSheetPatchOps validated every element of `applied`.
+  const reach = reachOf(applied as ReadonlyArray<StudioSheetPatchOp>);
   const names = sheetNamesOf(after);
   ydoc.transact(() => {
     if (reach.sheets) {

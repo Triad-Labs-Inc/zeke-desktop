@@ -3,6 +3,7 @@ import {
   studioMaxSheetCells,
   studioMaxSheetCharts,
   studioMaxSheets,
+  type StudioSheetPatchOp,
   type StudioSheetsWorkbook,
   validateStudioSheetsWorkbook,
 } from "@zeke/shared/studioSheets";
@@ -562,4 +563,86 @@ describe("a document past Studio Sheets' limits", () => {
     expect(read.sheets[2]?.cells[`B${over}`]).toBeUndefined();
     expect(read.sheets[2]?.rowHeights?.[String(over)]).toBeUndefined();
   });
+});
+
+const stripCalculated = (workbook: StudioSheetsWorkbook): StudioSheetsWorkbook => ({
+  schemaVersion: workbook.schemaVersion,
+  sheets: workbook.sheets.map((sheet) => ({
+    ...sheet,
+    cells: Object.fromEntries(
+      Object.entries(sheet.cells).map(([address, cell]) => [
+        address,
+        {
+          input: cell.input,
+          ...(cell.numberFormat === undefined ? {} : { numberFormat: cell.numberFormat }),
+          ...(cell.style === undefined ? {} : { style: cell.style }),
+        },
+      ]),
+    ),
+  })),
+  ...(workbook.namedRanges === undefined
+    ? {}
+    : {
+        namedRanges: [...workbook.namedRanges].toSorted((a, b) =>
+          `${a.scopeSheetId ?? ""}:${a.name.toLowerCase()}`.localeCompare(
+            `${b.scopeSheetId ?? ""}:${b.name.toLowerCase()}`,
+          ),
+        ),
+      }),
+  charts: workbook.charts.map(({ spec: _spec, ...binding }) => binding),
+});
+
+describe("every StudioSheetPatchOp round-trips through Yjs", () => {
+  const opsByKind: Record<StudioSheetPatchOp["op"], StudioSheetPatchOp> = {
+    set_cell: {
+      op: "set_cell",
+      sheetId: "sheet-1",
+      cell: "C1",
+      input: "42",
+      style: { bold: true },
+    },
+    set_cells: {
+      op: "set_cells",
+      sheetId: "sheet-2",
+      cells: { C2: { input: "10", numberFormat: "0.0" }, A2: null },
+    },
+    add_sheet: {
+      op: "add_sheet",
+      sheetId: "sheet-4",
+      name: "Notes",
+      frozenRows: 1,
+      cells: { A1: { input: "Hi" } },
+    },
+    rename_sheet: { op: "rename_sheet", sheetId: "sheet-2", name: "Annual Plan" },
+    delete_sheet: { op: "delete_sheet", sheetId: "sheet:3" },
+    reorder_sheets: { op: "reorder_sheets", sheetIds: ["sheet:3", "sheet-1", "sheet-2"] },
+    set_freeze: { op: "set_freeze", sheetId: "sheet-1", frozenRows: 2, frozenCols: 0 },
+    set_column_width: { op: "set_column_width", sheetId: "sheet-1", column: "B", width: 150 },
+    set_row_height: { op: "set_row_height", sheetId: "sheet-1", row: 2, height: 32 },
+    set_named_range: { op: "set_named_range", name: "Rate", formula: "Summary!$B$2" },
+    remove_named_range: { op: "remove_named_range", name: "Local", scopeSheetId: "sheet-2" },
+    upsert_sheet_chart: {
+      op: "upsert_sheet_chart",
+      chart: {
+        id: "chart-3",
+        sheetId: "sheet-1",
+        kind: "pie",
+        title: "Mix",
+        categoriesRange: "A2:A2",
+        seriesRanges: [{ id: "s1", name: "Total", range: "B2:B2" }],
+      },
+    },
+    remove_sheet_chart: { op: "remove_sheet_chart", chartId: "chart-2" },
+  };
+
+  for (const [kind, op] of Object.entries(opsByKind)) {
+    it(`applies ${kind} and reads back the same workbook`, () => {
+      const ydoc = new Y.Doc();
+      writeWorkbookToYDoc(ydoc, typedWorkbook);
+      const result = applyWorkbookPatchOpsToYDoc(ydoc, [op]);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(readWorkbookFromYDoc(ydoc)).toEqual(stripCalculated(result.workbook));
+    });
+  }
 });
