@@ -40,7 +40,7 @@ export const chartCellsFromClipboard = (clipboard: ChartClipboard): ChartClipboa
   return rows === null ? null : { rows, truncated: false };
 };
 
-/** Reads the clipboard for "Paste from a sheet"; null when the window may not read it. */
+/** Reads the clipboard for "Replace from clipboard"; null when the window may not read it. */
 export const readChartClipboard = async (): Promise<ChartClipboard | null> => {
   try {
     const items = await navigator.clipboard.read();

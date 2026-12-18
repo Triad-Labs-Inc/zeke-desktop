@@ -82,7 +82,8 @@ const cellSelector = (cell: StudioSlideChartGridCell) =>
  * Typing a value updates the chart at once, and keeps one undo step for
  * each visit to a cell; text that is not a number stays in its cell, marked,
  * until it is one. Pasting cells copied from a Zeke sheet or any spreadsheet
- * fills the grid from the chosen cell, adding rows and series as needed.
+ * into a cell fills the grid from that cell, adding rows and series as
+ * needed; "Replace from clipboard" makes the copied table the chart's data.
  */
 export const StudioSlidesChartData = memo(function StudioSlidesChartData({
   slideId,
@@ -196,21 +197,15 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
     pasteBlock(cell, block, false);
   };
 
-  const pasteFromSheet = async () => {
+  /** Makes the copied table the chart's data, its first row the series names. */
+  const replaceFromClipboard = async () => {
     const clipboard = await readChartClipboard();
     const block = clipboard === null ? null : chartCellsFromClipboard(clipboard);
     if (block === null) {
-      onNotice(
-        "Copy cells from a sheet first, then paste them here. You can also press ⌘V in a cell.",
-      );
+      onNotice("Copy cells from a sheet first. To paste from one cell on, press ⌘V in that cell.");
       return;
     }
-    // With no cell chosen the copied table becomes the chart's data, its first row the series names.
-    if (chosen === null) {
-      pasteBlock({ row: 0, column: 0 }, block, true);
-    } else {
-      pasteBlock(chosen, block, false);
-    }
+    pasteBlock({ row: 0, column: 0 }, block, true);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -306,8 +301,8 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
                 + Series
               </FooterButton>
             </span>
-            <FooterButton disabled={false} onClick={() => void pasteFromSheet()}>
-              Paste from a sheet
+            <FooterButton disabled={false} onClick={() => void replaceFromClipboard()}>
+              Replace from clipboard
             </FooterButton>
           </div>
           {chosen !== null && (chosen.row > 0 || chosen.column > 0) ? (

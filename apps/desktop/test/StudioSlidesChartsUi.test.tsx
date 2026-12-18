@@ -9,7 +9,7 @@ import {
   studioSlideWidth,
 } from "@zeke/shared/studioSlides";
 import { newStudioSlideChart } from "@zeke/shared/studioSlidesCharts";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   pastedCutOff,
@@ -281,6 +281,27 @@ describe("a chart's colours", () => {
   });
 });
 
+/** Puts copied cells where "Replace from clipboard" reads them. */
+const copy = (data: { readonly text?: string; readonly html?: string }) => {
+  const types = [
+    ...(data.text !== undefined ? ["text/plain"] : []),
+    ...(data.html !== undefined ? ["text/html"] : []),
+  ];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      read: async () => [
+        {
+          types,
+          getType: async (format: string) => ({
+            text: async () => (format === "text/plain" ? data.text : data.html) ?? "",
+          }),
+        },
+      ],
+    },
+  });
+};
+
 describe("editing a chart's data", () => {
   it("updates the chart as a value is typed, one undo step per cell", () => {
     const session = makeSession(deckWith([newStudioSlideChart("c1", "column")]));
@@ -417,6 +438,45 @@ describe("editing a chart's data", () => {
     expect(chartOf(session).series[0]!.values[1]).toBe(42);
     undo();
     expect(chartOf(session).series[0]!.values[1]).toBe(6);
+  });
+
+  it("replaces all the data with the copied table, its first row the series names, as one undo step", async () => {
+    const session = makeSession(deckWith([newStudioSlideChart("c1", "column")]));
+    renderEditor(session);
+    openData();
+    // Opening the grid chose its first value; the button still replaces everything.
+    expect(document.activeElement).toBe(cell("Q1, Series 1"));
+    copy({ text: "Month\tRevenue\tCost\nJan\t1\t2\nFeb\t3\t4\n" });
+    fireEvent.click(within(grid()).getByRole("button", { name: "Replace from clipboard" }));
+    await waitFor(() => expect(chartOf(session).categories).toEqual(["Jan", "Feb"]));
+    expect(chartOf(session).series.map((s) => [s.name, s.values])).toEqual([
+      ["Revenue", [1, 3]],
+      ["Cost", [2, 4]],
+    ]);
+    undo();
+    expect(chartOf(session).categories).toEqual(["Q1", "Q2", "Q3", "Q4"]);
+    expect(chartOf(session).series.map((s) => s.name)).toEqual(["Series 1"]);
+  });
+
+  it("says what did not fit when replacing the data from the clipboard", async () => {
+    const session = makeSession(deckWith([newStudioSlideChart("c1", "pie")]));
+    renderEditor(session);
+    openData();
+    copy({ text: "Fruit\tA\tB\nApple\t1\t2\n" });
+    fireEvent.click(within(grid()).getByRole("button", { name: "Replace from clipboard" }));
+    await waitFor(() => expect(chartOf(session).categories).toEqual(["Apple"]));
+    expect(chartOf(session).series.map((s) => s.name)).toEqual(["A"]);
+    expect(screen.getByText(/a pie chart shows one series/)).toBeTruthy();
+  });
+
+  it("asks for copied cells when the clipboard holds none", async () => {
+    const session = makeSession(deckWith([newStudioSlideChart("c1", "column")]));
+    renderEditor(session);
+    openData();
+    copy({ text: "" });
+    fireEvent.click(within(grid()).getByRole("button", { name: "Replace from clipboard" }));
+    expect(await screen.findByText(/Copy cells from a sheet first/)).toBeTruthy();
+    expect(chartOf(session).categories).toHaveLength(4);
   });
 
   it("types one copied value into a cell as text", () => {
