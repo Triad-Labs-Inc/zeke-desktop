@@ -821,11 +821,15 @@ describe("how long reading a deck at Studio's limits takes", () => {
     });
     const ydoc = docOf(deck);
     readDeckFromYDoc(ydoc);
-    const started = performance.now();
+    // CPU time, not wall-clock: CI runs every package's suite at once, which stretched
+    // wall-clock time here past 400 ms. Vitest's default forks pool gives this file its
+    // own process, so the count is this read's alone.
+    const before = process.cpuUsage();
     const read = readDeckFromYDoc(ydoc);
-    const elapsed = performance.now() - started;
+    const spent = process.cpuUsage(before);
+    const cpuMs = (spent.user + spent.system) / 1_000;
     expect(read.slides.flatMap((slide) => slide.elements)).toHaveLength(slides * perSlide);
     // About 13 ms on a laptop; copying the deck's ids for each element took about 500.
-    expect(elapsed).toBeLessThan(300);
+    expect(cpuMs).toBeLessThan(300);
   });
 });
