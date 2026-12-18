@@ -12,6 +12,7 @@ import {
   type StudioSlidesDeck,
 } from "@zeke/shared/studioSlides";
 import { studioSlidesInlineCharts } from "@zeke/shared/studioSlidesCharts";
+import { sameStudioSlideTheme } from "@zeke/shared/studioSlidesThemes";
 import {
   applyStudioSlidesCommand,
   applyStudioSlidesCommands,
@@ -80,8 +81,14 @@ const mergeWindowMs = 1_500;
 export const studioSlidesTableEditsNotReapplied =
   "Some of your table changes weren't reapplied because someone else changed that table's cells.";
 
-/** Why reapply left out an edit: another writer changed the table cells it edits, or a chart reason. */
-type ReapplyLeftOut = ChartLeftOut | "tables";
+export const studioSlidesThemeNotReapplied =
+  "Your theme change wasn't reapplied because someone else changed the theme.";
+
+/**
+ * Why reapply left out an edit: another writer changed the table cells it
+ * edits, or the theme it replaces, or a chart reason.
+ */
+type ReapplyLeftOut = ChartLeftOut | "tables" | "theme";
 
 /** The table a command reaches by row and column number, or null for any other command. */
 const tableAddressedByIndex = (
@@ -506,6 +513,12 @@ export const createStudioSlidesSession = (
           reasonsLeftOut.add("tables");
           continue;
         }
+        // A theme change replaces the theme the person saw; another writer's
+        // newer theme is theirs to keep.
+        if (command.type === "set_theme" && !sameStudioSlideTheme(madeBefore.theme, next.theme)) {
+          reasonsLeftOut.add("theme");
+          continue;
+        }
         const judged = charts.judge(command, madeBefore, next);
         if (judged !== null) {
           reasonsLeftOut.add(judged);
@@ -539,6 +552,7 @@ export const createStudioSlidesSession = (
     const leftOut = [
       ...(reasonsLeftOut.has("pictures") ? [studioSlideImageRefusals.notReapplied] : []),
       ...(reasonsLeftOut.has("tables") ? [studioSlidesTableEditsNotReapplied] : []),
+      ...(reasonsLeftOut.has("theme") ? [studioSlidesThemeNotReapplied] : []),
       ...(reasonsLeftOut.has("changed") ? [studioSlidesChartEditsNotReapplied] : []),
       ...(reasonsLeftOut.has("limit") ? [studioSlidesChartLimitNotReapplied] : []),
     ];
