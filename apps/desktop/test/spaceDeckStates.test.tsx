@@ -306,6 +306,9 @@ describe("A commenter (C18)", () => {
     }
     expect(fireEvent.keyDown(text, { key: "a", metaKey: true })).toBe(true);
     expect(fireEvent.keyDown(text, { key: "c", metaKey: true })).toBe(true);
+    // Tab passes, so the keyboard leaves the box as it would any field; it changes no text.
+    expect(fireEvent.keyDown(text, { key: "Tab" })).toBe(true);
+    expect(text.textContent).toBe("Welcome all");
     // Never to type, delete, undo, format, paste, cut or drop in: each is refused.
     for (const init of [
       { key: "x" },
@@ -313,7 +316,6 @@ describe("A commenter (C18)", () => {
       { key: "Backspace" },
       { key: "Delete" },
       { key: "Enter" },
-      { key: "Tab" },
       { key: "Backspace", altKey: true },
       { key: "z", metaKey: true },
       { key: "z", metaKey: true, shiftKey: true },

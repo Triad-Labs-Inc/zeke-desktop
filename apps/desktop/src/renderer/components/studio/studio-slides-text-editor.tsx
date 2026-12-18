@@ -639,14 +639,14 @@ const textChangingModKeys: ReadonlySet<string> = new Set(["z", "y", "x", "v"]);
 const namedKey = /^[A-Z][A-Za-z0-9]+$/;
 
 /** Keys that change text on their own, or with any modifier. */
-const textChangingKeys: ReadonlySet<string> = new Set(["backspace", "delete", "enter", "tab"]);
+const textChangingKeys: ReadonlySet<string> = new Set(["backspace", "delete", "enter"]);
 
 /**
  * A key pressed in a read-only box, as ProseMirror's `handleKeyDown`:
  * Escape ends reading; a key that would change the text (typing,
- * Backspace, Delete, Enter, Tab, undo, redo, cut, paste, a formatting
+ * Backspace, Delete, Enter, undo, redo, cut, paste, a formatting
  * shortcut) is refused and kept from the editor's own shortcuts. Moving
- * and extending the selection, ⌘A, ⌘C, ⌥⌘M and the window's own
+ * and extending the selection, Tab, ⌘A, ⌘C, ⌥⌘M and the window's own
  * shortcuts pass.
  */
 const readOnlyKeyDown = (event: globalThis.KeyboardEvent, end: () => void): boolean => {

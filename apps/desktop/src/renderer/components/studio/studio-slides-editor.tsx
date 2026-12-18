@@ -1473,17 +1473,24 @@ function useCommentsSide(
     [onOpenChange, shown, setPanelTab, setFormatOpen],
   );
   const close = useCallback(() => onOpenChange?.(false), [onOpenChange]);
-  const tab =
-    comments === undefined
-      ? undefined
-      : {
-          openCount: comments.openCount,
-          content: (
-            <div {...outsideDeckKeys} className="contents">
-              {comments.panel}
-            </div>
-          ),
-        };
+  const hasComments = comments !== undefined;
+  const openCount = comments?.openCount;
+  const panel = comments?.panel;
+  // Kept stable so the memoized format panel skips editor renders that change nothing here.
+  const tab = useMemo(
+    () =>
+      hasComments
+        ? {
+            openCount: openCount ?? 0,
+            content: (
+              <div {...outsideDeckKeys} className="contents">
+                {panel}
+              </div>
+            ),
+          }
+        : undefined,
+    [hasComments, openCount, panel],
+  );
   return { shown, onTabChange, close, tab };
 }
 
