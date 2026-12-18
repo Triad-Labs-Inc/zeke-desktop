@@ -14,6 +14,7 @@ import {
   collectEnvelopeAndDeckCharts,
   collectReferencedSlideAssetIds,
   extractSlidesDeckFromEnvelope,
+  mapSlidePictureIds,
   type StudioSlidesDeck,
 } from "@zeke/shared/studioSlides";
 import { studioSlidesInlineCharts } from "@zeke/shared/studioSlidesCharts";
@@ -213,23 +214,6 @@ const deckSourceOf = (envelope: StudioDocumentEnvelope) => {
   };
 };
 
-/** `deck` with each picture's id (a slide background's, an image object's) replaced by `idOf`'s. */
-const withPictureIds = (
-  deck: StudioSlidesDeck,
-  idOf: (id: string) => string,
-): StudioSlidesDeck => ({
-  ...deck,
-  slides: deck.slides.map((slide) => ({
-    ...slide,
-    ...(slide.background?.assetId === undefined
-      ? {}
-      : { background: { ...slide.background, assetId: idOf(slide.background.assetId) } }),
-    elements: slide.elements.map((element) =>
-      element.kind === "image" ? { ...element, assetId: idOf(element.assetId) } : element,
-    ),
-  })),
-});
-
 /** A deck's seed: a new Yjs document in the Space deck layout, each picture named by `imageIdOf`. */
 const buildDeckSeed = (
   envelope: StudioDocumentEnvelope,
@@ -240,7 +224,7 @@ const buildDeckSeed = (
     return null;
   }
   try {
-    const deck = imageIdOf === undefined ? source.deck : withPictureIds(source.deck, imageIdOf);
+    const deck = imageIdOf === undefined ? source.deck : mapSlidePictureIds(source.deck, imageIdOf);
     return deckToYjsUpdate(deck);
   } catch {
     return null;
@@ -259,7 +243,7 @@ const deckContentOf = (update: Uint8Array): string => {
   const ranks = new Map(
     [...collectReferencedSlideAssetIds(deck)].toSorted().map((id, rank) => [id, `#${rank}`]),
   );
-  return JSON.stringify(withPictureIds(deck, (id) => ranks.get(id) ?? "#"));
+  return JSON.stringify(mapSlidePictureIds(deck, (id) => ranks.get(id) ?? "#"));
 };
 
 const seedBuilders: Partial<Record<StudioPublishKind["docKind"], StudioPublishSeedBuilder>> = {

@@ -323,15 +323,19 @@ describe("Take a private copy of a Space deck", () => {
       message:
         "The images in this document couldn't be downloaded. Nothing was added to Studio. Try again in a moment.",
     });
-    await waitFor(async () =>
-      expect((await toast(main)).textContent).toContain("Couldn't copy to Studio"),
+    await waitFor(() =>
+      expect(within(main).getByTestId("private-copy-toast").textContent).toContain(
+        "Couldn't copy to Studio",
+      ),
     );
     const failed = await toast(main);
     expect(failed.textContent).toContain("Check your connection and try again.");
     expect(within(failed).queryByRole("button", { name: "Open" })).toBeNull();
     await user.click(within(failed).getByRole("button", { name: "Try again" }));
-    await waitFor(async () =>
-      expect((await toast(main)).textContent).toContain("Copy saved to Studio"),
+    await waitFor(() =>
+      expect(within(main).getByTestId("private-copy-toast").textContent).toContain(
+        "Copy saved to Studio",
+      ),
     );
     expect(requests).toHaveLength(2);
     expect(requests[1]!.copyTitle).toBe("Mine");

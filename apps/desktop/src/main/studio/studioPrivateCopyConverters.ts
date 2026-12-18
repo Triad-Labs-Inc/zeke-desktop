@@ -9,6 +9,7 @@ import { workbookFromYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import { validateStudioSheetsWorkbook } from "@zeke/shared/studioSheets";
 import {
   collectReferencedSlideAssetIds,
+  mapSlidePictureIds,
   type StudioSlidesDeck,
   validateStudioSlidesDeck,
 } from "@zeke/shared/studioSlides";
@@ -197,25 +198,7 @@ const deckBody = (
       });
     }
   }
-  const named: StudioSlidesDeck = {
-    ...deck,
-    slides: deck.slides.map((slide) => ({
-      ...slide,
-      ...(slide.background?.assetId === undefined
-        ? {}
-        : {
-            background: {
-              ...slide.background,
-              assetId: idMap.get(slide.background.assetId) ?? slide.background.assetId,
-            },
-          }),
-      elements: slide.elements.map((element) =>
-        element.kind === "image"
-          ? { ...element, assetId: idMap.get(element.assetId) ?? element.assetId }
-          : element,
-      ),
-    })),
-  };
+  const named = mapSlidePictureIds(deck, (id) => idMap.get(id) ?? id);
   // As Studio reads the saved file (`extractSlidesDeckFromEnvelope`): charts only inline.
   const validated = validateStudioSlidesDeck(named, {
     assetIds: new Set(assets.map((asset) => asset.assetId)),

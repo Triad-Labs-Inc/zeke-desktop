@@ -685,16 +685,23 @@ describe("Publishing a Studio deck from its editor (boards E27–E29)", () => {
 
   it("offers no publish on an older version, or a version that is not the latest", async () => {
     stubZeke({ spaces: spacesView });
-    const older = renderDeck(makeApi([copy]).api, { versionNumber: 1, historical: 1 });
+    // The published copies' read is asked for and has answered: still nothing shows.
+    const listSettled = async (api: ReturnType<typeof makeApi>["api"]) => {
+      await waitFor(() => expect(api.listStudioPublishedCopies).toHaveBeenCalled());
+      await act(async () => undefined);
+    };
+    const olderApi = makeApi([copy]).api;
+    const older = renderDeck(olderApi, { versionNumber: 1, historical: 1 });
     expect(screen.getByText("Studio · Version 1, read-only")).toBeTruthy();
-    // Give the published copies' read time to answer: it must not show.
-    await act(async () => undefined);
+    await listSettled(olderApi);
     expect(screen.queryByRole("button", { name: "Publish to a Space" })).toBeNull();
     expect(screen.queryByTestId("studio-published-note")).toBeNull();
     older.unmount();
 
-    renderDeck(makeApi([copy]).api, { versionNumber: 1, isLatest: false });
-    await act(async () => undefined);
+    const notLatestApi = makeApi([copy]).api;
+    renderDeck(notLatestApi, { versionNumber: 1, isLatest: false });
+    await listSettled(notLatestApi);
     expect(screen.queryByRole("button", { name: "Publish to a Space" })).toBeNull();
+    expect(screen.queryByTestId("studio-published-note")).toBeNull();
   });
 });

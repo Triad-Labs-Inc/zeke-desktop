@@ -16,6 +16,7 @@ import {
 } from "@zeke/shared/studioDocumentContracts";
 import {
   extractSlidesDeckFromEnvelope,
+  mapSlidePictureIds,
   type StudioSlidesDeck,
   studioSlideHeight,
   studioSlidesSchemaVersion,
@@ -86,23 +87,6 @@ const png = (width: number, height: number, tag = "") => {
 };
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-
-/** `deck` with each picture's id (a background's, an image object's) replaced by `idOf`'s. */
-const withPictureIds = (
-  deck: StudioSlidesDeck,
-  idOf: (id: string) => string,
-): StudioSlidesDeck => ({
-  ...deck,
-  slides: deck.slides.map((slide) => ({
-    ...slide,
-    ...(slide.background?.assetId === undefined
-      ? {}
-      : { background: { ...slide.background, assetId: idOf(slide.background.assetId) } }),
-    elements: slide.elements.map((element) =>
-      element.kind === "image" ? { ...element, assetId: idOf(element.assetId) } : element,
-    ),
-  })),
-});
 
 /** A Space deck: a titled slide over a picture, a picture object, and notes. */
 const spaceDeck = (ids: {
@@ -303,7 +287,7 @@ describe("A Space deck's private copy body", () => {
       { assetId: "asset-backdrop", libraryFileId: "lib-backdrop", mimeType: "image/png" },
       { assetId: "asset-photo", libraryFileId: "lib-photo", mimeType: "image/png" },
     ]);
-    const expected = withPictureIds(original, (id) =>
+    const expected = mapSlidePictureIds(original, (id) =>
       id.toLowerCase() === photoId ? "asset-photo" : "asset-backdrop",
     );
     assert.deepStrictEqual(body.initialBody, { deck: expected });
@@ -375,8 +359,8 @@ describe("Taking a private copy of a Space deck into Studio", () => {
             [backdropId, sha256(backdrop)],
           ]);
           assert.deepStrictEqual(
-            withPictureIds(copy.deck, bytesOf),
-            withPictureIds(original, (id) => byBytes.get(id) ?? "missing"),
+            mapSlidePictureIds(copy.deck, bytesOf),
+            mapSlidePictureIds(original, (id) => byBytes.get(id) ?? "missing"),
           );
           assert.strictEqual(copy.deck.slides[1]?.notes, "Mention where the photo was taken.");
 
@@ -672,8 +656,8 @@ describe("A Studio deck published to a Space and copied back into Studio", () =>
           const hashOf = (bytes: ReadonlyMap<string, Uint8Array>) => (id: string) =>
             sha256(bytes.get(id) ?? new Uint8Array());
           assert.deepStrictEqual(
-            withPictureIds(copy.deck, hashOf(copy.bytesOf)),
-            withPictureIds(original, hashOf(source.bytesOf)),
+            mapSlidePictureIds(copy.deck, hashOf(copy.bytesOf)),
+            mapSlidePictureIds(original, hashOf(source.bytesOf)),
           );
           assert.deepStrictEqual(
             copy.deck.slides.map((slide) => slide.notes),

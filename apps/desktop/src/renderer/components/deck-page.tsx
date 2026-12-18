@@ -143,7 +143,16 @@ function OpenDeckPage({
       count={privateCopy.slideCount}
     />
   );
-  const dialogs = <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />;
+  // The confirmation (a dialog) stays mounted here, outside `DeckBody`, so a
+  // new copy of the deck (`key={ydoc.guid}`) keeps the name typed into it;
+  // the toast sits inside the page's frame, at its bottom left.
+  const confirmingCopy = privateCopy.copy.status.step === "confirming";
+  const dialogs = (
+    <>
+      <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />
+      {confirmingCopy ? privateCopyNotice : null}
+    </>
+  );
   if (spaceDeck === null || ydoc === null) {
     return (
       <>
@@ -175,7 +184,7 @@ function OpenDeckPage({
         slideShown={slideShown}
         history={history}
         actions={actions}
-        privateCopyNotice={privateCopyNotice}
+        privateCopyNotice={confirmingCopy ? null : privateCopyNotice}
         onReopen={onReopen}
       />
       {dialogs}
