@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { defaultStudioSlideTheme, type StudioSlideImageElement } from "../src/studioSlides.ts";
+import { boxCorners, elementBox } from "../src/studioSlidesGeometry.ts";
 import {
   cropStudioSlideImage,
   naturalStudioSlideImageBox,
@@ -96,6 +97,20 @@ describe("crop", () => {
       height: 200,
       crop: { left: 0, top: 0, right: 0.5, bottom: 0 },
     });
+  });
+
+  it("keeps a turned picture's uncropped edges where they were", () => {
+    const turned: StudioSlideImageElement = { ...photo, rotation: 90 };
+    const size = { width: 800, height: 400 };
+    const change = cropStudioSlideImage(turned, size, { left: 0.25, top: 0, right: 0, bottom: 0 });
+    const before = boxCorners({ ...elementBox(turned) });
+    const after = boxCorners({ ...change, rotation: 90 });
+    // The right edge, top right then bottom right, stays put on the slide.
+    for (const corner of [1, 2]) {
+      expect(after[corner]?.x).toBeCloseTo(before[corner]?.x ?? Number.NaN, 5);
+      expect(after[corner]?.y).toBeCloseTo(before[corner]?.y ?? Number.NaN, 5);
+    }
+    expect(change).toMatchObject({ width: 300, height: 200 });
   });
 
   it("reads a covering picture's hidden edges as its crop", () => {

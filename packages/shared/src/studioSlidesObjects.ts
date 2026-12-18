@@ -1,4 +1,6 @@
 import {
+  boxCentre,
+  rotateBoxAbout,
   roundTenth,
   type SlideBox,
   type SlidePoint,
@@ -251,11 +253,21 @@ export const cropStudioSlideImage = (
 ): StudioSlideImageCropChange => {
   const whole = wholePictureRect(image, size);
   const { across, down } = shownShare(crop);
+  const unturned: SlideBox = {
+    x: whole.x + crop.left * whole.width,
+    y: whole.y + crop.top * whole.height,
+    width: Math.max(1, whole.width * across),
+    height: Math.max(1, whole.height * down),
+    rotation: 0,
+  };
+  // A turned box turns about its own centre, which the crop moves; turning
+  // the new box about the old centre keeps the part still showing in place.
+  const placed = rotateBoxAbout(unturned, boxCentre(image), image.rotation ?? 0);
   return {
-    x: roundTenth(whole.x + crop.left * whole.width),
-    y: roundTenth(whole.y + crop.top * whole.height),
-    width: roundTenth(Math.max(1, whole.width * across)),
-    height: roundTenth(Math.max(1, whole.height * down)),
+    x: roundTenth(placed.x),
+    y: roundTenth(placed.y),
+    width: roundTenth(placed.width),
+    height: roundTenth(placed.height),
     crop: isEmptyStudioSlideImageCrop(crop) ? undefined : crop,
   };
 };
