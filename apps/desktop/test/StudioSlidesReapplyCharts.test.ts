@@ -15,7 +15,7 @@ import {
 } from "@zeke/shared/studioSlidesCommands";
 import { describe, expect, it } from "vitest";
 import {
-  type ChartLeftOut,
+  type ReapplyLeftOut,
   type ChartReapplyTracker,
   chartReapplyTracker,
   chartReasonForRefusal,
@@ -67,7 +67,7 @@ const judge = (
   mine: StudioSlidesDeck,
   onto: StudioSlidesDeck,
   tracker: ChartReapplyTracker = chartReapplyTracker(),
-): ChartLeftOut | "applied" | "refused" => {
+): ReapplyLeftOut | "applied" | "refused" => {
   const before = tracker.judge(command, mine, onto);
   if (before !== null) {
     return before;

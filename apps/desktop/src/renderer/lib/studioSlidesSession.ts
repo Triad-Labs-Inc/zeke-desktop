@@ -37,7 +37,7 @@ import type {
 import {
   chartReapplyTracker,
   chartReasonForRefusal,
-  type ChartLeftOut,
+  type ReapplyLeftOut,
 } from "./studioSlidesReapplyCharts.ts";
 import {
   createStudioSlidesSessionAssets,
@@ -487,8 +487,7 @@ export const createStudioSlidesSession = (
     adopt(version);
     const replayed: Array<StudioSlidesCommand> = [];
     let next = version.deck;
-    let tableEditsLeftOut = false;
-    const reasonsLeftOut = new Set<ChartLeftOut>();
+    const reasonsLeftOut = new Set<ReapplyLeftOut>();
     const charts = chartReapplyTracker();
     for (const edit of edits) {
       if (edit.kind !== "commands") {
@@ -501,7 +500,7 @@ export const createStudioSlidesSession = (
           made = madeResult.deck;
         }
         if (otherWriterChangedCells(command, madeBefore, next)) {
-          tableEditsLeftOut = true;
+          reasonsLeftOut.add("tables");
           continue;
         }
         const judged = charts.judge(command, madeBefore, next);
@@ -536,7 +535,7 @@ export const createStudioSlidesSession = (
     pending = replayed.length > 0 ? [{ kind: "commands", commands: replayed }] : [];
     const leftOut = [
       ...(reasonsLeftOut.has("pictures") ? [studioSlideImageRefusals.notReapplied] : []),
-      ...(tableEditsLeftOut ? [studioSlidesTableEditsNotReapplied] : []),
+      ...(reasonsLeftOut.has("tables") ? [studioSlidesTableEditsNotReapplied] : []),
       ...(reasonsLeftOut.has("changed") ? [studioSlidesChartEditsNotReapplied] : []),
       ...(reasonsLeftOut.has("limit") ? [studioSlidesChartLimitNotReapplied] : []),
     ];

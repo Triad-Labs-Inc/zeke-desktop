@@ -11,11 +11,12 @@ import {
 } from "@zeke/shared/studioSlidesCommands";
 
 /**
- * Why a chart edit was left out of a reapply: another writer changed or
- * removed its chart, the deck holds as many charts or as much chart data as
- * it can, or the deck can show no more pictures.
+ * Why an edit was left out of a reapply: another writer changed the table
+ * cells it edits, another writer changed or removed its chart, the deck
+ * holds as many charts or as much chart data as it can, or the deck can show
+ * no more pictures. The chart tracker here gives only the last three.
  */
-export type ChartLeftOut = "changed" | "limit" | "pictures";
+export type ReapplyLeftOut = "tables" | "changed" | "limit" | "pictures";
 
 interface ChartTarget {
   readonly slideId: string;
@@ -62,7 +63,7 @@ export interface ChartReapplyTracker {
     command: StudioSlidesCommand,
     mine: StudioSlidesDeck,
     onto: StudioSlidesDeck,
-  ) => ChartLeftOut | null;
+  ) => ReapplyLeftOut | null;
   /**
    * Notes the charts a left-out command changed or added in the person's
    * deck, from `mineBefore` to `mineAfter`, keeping the first reason for each.
@@ -71,21 +72,21 @@ export interface ChartReapplyTracker {
     command: StudioSlidesCommand,
     mineBefore: StudioSlidesDeck,
     mineAfter: StudioSlidesDeck,
-    why: ChartLeftOut,
+    why: ReapplyLeftOut,
   ) => void;
 }
 
 export const chartReapplyTracker = (): ChartReapplyTracker => {
   // Charts whose data a left-out chart edit changed, and why that edit was left out.
-  const dataChanged = new Map<string, ChartLeftOut>();
+  const dataChanged = new Map<string, ReapplyLeftOut>();
   // Charts a left-out command added, which the replayed deck never got, and why.
-  const neverAdded = new Map<string, ChartLeftOut>();
+  const neverAdded = new Map<string, ReapplyLeftOut>();
 
   const judge = (
     command: StudioSlidesCommand,
     mine: StudioSlidesDeck,
     onto: StudioSlidesDeck,
-  ): ChartLeftOut | null => {
+  ): ReapplyLeftOut | null => {
     if (isStudioSlidesChartCommand(command)) {
       const notAdded = neverAdded.get(chartKey(command));
       if (notAdded !== undefined) {
@@ -111,7 +112,7 @@ export const chartReapplyTracker = (): ChartReapplyTracker => {
     command: StudioSlidesCommand,
     mineBefore: StudioSlidesDeck,
     mineAfter: StudioSlidesDeck,
-    why: ChartLeftOut,
+    why: ReapplyLeftOut,
   ): void => {
     if (
       isStudioSlidesChartCommand(command) &&
@@ -144,7 +145,7 @@ export const chartReapplyTracker = (): ChartReapplyTracker => {
 export const chartReasonForRefusal = (
   command: StudioSlidesCommand,
   result: Extract<StudioSlidesCommandResult, { ok: false }>,
-): ChartLeftOut | null => {
+): ReapplyLeftOut | null => {
   if (result.chartLimit === true) {
     return "limit";
   }
