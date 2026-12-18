@@ -8,6 +8,7 @@ import {
 } from "@zeke/shared/docPresence";
 import { type CSSProperties, useState } from "react";
 import type { DocPresencePerson } from "../../docsIpc.ts";
+import { useNarrowEditor } from "../lib/useNarrowWindow.ts";
 import { cn } from "../lib/utils.ts";
 import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.ts";
 
@@ -80,8 +81,39 @@ export function EditorPresence({
   const away = fadeWhileAway && (status === "offline" || status === "connecting");
   const shown = !fadeWhileAway || status === "live" ? others : away ? lastSeen : nobody;
   const label = docPresenceLabel(shown.map((person) => docPresenceName(person.name)));
+  // A narrow window folds the faces to the first and +N (F31a); the label still names everyone.
+  const collapsed = useNarrowEditor() && shown.length > 1;
   if (label === null) {
     return null;
+  }
+  if (collapsed) {
+    const [first, ...rest] = shown;
+    const restNames = rest.map((person) => docPresenceName(person.name)).join(", ");
+    return (
+      <ul
+        aria-label={label}
+        data-faded={away ? "" : undefined}
+        data-testid="presence-collapsed"
+        className={cn(
+          "flex shrink-0 items-center gap-1 rounded-full bg-muted py-0.5 pr-2 pl-0.5",
+          away && "opacity-40",
+        )}
+      >
+        {first === undefined ? null : (
+          <li className="flex">
+            <PickableFace
+              person={first}
+              pick={away || (!fadeWhileAway && pick === undefined) ? undefined : pick}
+              small
+            />
+          </li>
+        )}
+        <li title={restNames} className="text-xs/4 font-semibold text-muted-foreground">
+          <span aria-hidden="true">+{rest.length}</span>
+          <span className="sr-only">Also here: {restNames}</span>
+        </li>
+      </ul>
+    );
   }
   if (!fadeWhileAway && pick === undefined) {
     return (
@@ -156,13 +188,16 @@ function Face({ person, size }: { person: DocPresencePerson; size: "page" | "hea
 function PickableFace({
   person,
   pick,
+  small = false,
 }: {
   person: DocPresencePerson;
   pick: PresencePick | undefined;
+  /** 22 round, the one face a narrow window shows (F31a). */
+  small?: boolean;
 }) {
   const name = docPresenceName(person.name);
   const onClick = pick?.of(person.userId);
-  const className = cn(faceClass, headerFaceClass);
+  const className = cn(faceClass, headerFaceClass, small && "size-[22px] text-[10px]/3");
   if (pick === undefined || onClick === undefined) {
     return (
       <span

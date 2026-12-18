@@ -94,6 +94,8 @@ export interface StudioSlidesFormatPanelProps {
   readonly chartTools: SlideChartPanelTools;
   /** Arrange's Comment button (board B7), where comments may be written; none in Studio. */
   readonly comment?: SlideCommentAction | undefined;
+  /** The Layout and Theme menus for the Slide tab, where a narrow toolbar has no room for them. */
+  readonly slideMenus?: ReactNode;
 }
 
 const kindName: Readonly<Record<StudioSlideElement["kind"], string>> = {
@@ -136,7 +138,8 @@ const alignIcon: Readonly<Record<SlideAlignment, ReadonlyArray<string>>> = {
 export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel(
   props: StudioSlidesFormatPanelProps,
 ) {
-  const { slide, slideNumber, tab, onTabChange, theme, canEdit, apply, drawer, comments } = props;
+  const { slide, slideNumber, tab, onTabChange, theme, canEdit, apply, drawer, comments, slideMenus } =
+    props;
   const shown = tab === "comments" && comments === undefined ? "format" : tab;
   return (
     <FormatPanelShell
@@ -154,6 +157,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel(
           theme={theme}
           canEdit={canEdit}
           apply={apply}
+          menus={slideMenus}
         />
       ) : (
         <SelectionFormat {...props} />

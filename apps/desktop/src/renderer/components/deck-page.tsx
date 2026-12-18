@@ -294,6 +294,7 @@ function deckActionsOf({
               ask={ask}
               onPrivateCopy={onPrivateCopy}
               separated
+              onHistory={history.toggle}
             />
           ),
   };

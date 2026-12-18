@@ -22,6 +22,7 @@ import {
   ChevronDownIcon,
   EllipsisIcon,
   LockIcon,
+  PanelRightIcon,
   PresentationIcon,
   Redo2Icon,
   Undo2Icon,
@@ -52,6 +53,7 @@ import {
 } from "../../lib/slidesSession.ts";
 import { type CurrentSlide, currentSlideAt, followCurrentSlide } from "../../lib/slidesCurrent.ts";
 import { useLeaveAfterSave } from "../../lib/useLeaveAfterSave.ts";
+import { useNarrowEditor, useReadOnlySlidesWindow } from "../../lib/useNarrowWindow.ts";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -82,6 +84,8 @@ import { presentKeyStart, SlidesPresentMenu } from "./studio-slides-present-menu
 import { useSlidesPresenting } from "./studio-slides-presenting.ts";
 import { SlidesExportItems, SlidesExportToast, useSlidesExport } from "./studio-slides-export.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
+import { StudioSlidesFilmstrip } from "./studio-slides-filmstrip.tsx";
+import { SlidesNarrowReadOnlyBar } from "./studio-slides-narrow-bar.tsx";
 import { SlidesChartDataOverlay, useChartDataGrid } from "./studio-slides-chart-overlay.tsx";
 import {
   SlidesCommentsPanel,
@@ -293,6 +297,9 @@ export interface StudioSlidesPresence {
 /** Below this width the rail shows small tiles, as in a narrow Studio pane. */
 const compactEditorWidth = 1_100;
 
+/** In a narrow window, a pane at least this wide keeps the text tools in the toolbar (F31a). */
+const roomyToolbarWidth = 700;
+
 const newSlideId = (): string => `slide-${crypto.randomUUID()}`;
 
 /**
@@ -374,7 +381,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   followSlideById = false,
   presence,
   selectable = true,
-  formatPanel = true,
+  formatPanel: formatPanelOffered = true,
   renderToolbar,
   comments,
 }: StudioSlidesEditorProps) {
@@ -382,13 +389,18 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     deck,
     addedImages,
     pictureIds,
-    canEdit,
+    canEdit: sessionCanEdit,
     canUndo,
     canRedo,
     saving,
     problem,
     notice: sessionNotice,
   } = useSlidesSession(session);
+  // Below 760 px the deck shows read-only and asks for a wider window; what
+  // was being edited is kept (#455). A role that cannot edit keeps its own line.
+  const narrowReadOnly = useReadOnlySlidesWindow() && sessionCanEdit;
+  const canEdit = sessionCanEdit && !narrowReadOnly;
+  const formatPanel = formatPanelOffered && !narrowReadOnly;
   // The problem whose banner the person closed; a new problem shows again.
   const [closedProblem, setClosedProblem] = useState<SlidesSessionProblem | null>(null);
   const bannerProblem = problem !== null && problem !== closedProblem ? problem : null;
@@ -449,7 +461,14 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const [closedNotice, setClosedNotice] = useState<typeof sessionNotice>(null);
   const notice =
     ownNotice ?? (sessionNotice !== closedNotice ? (sessionNotice?.message ?? null) : null);
-  const [compact, setCompact] = useState(false);
+  // The pane's width (null until measured): a narrow pane or window folds the side columns.
+  const [paneWidth, setPaneWidth] = useState<number | null>(null);
+  const windowCompact = useNarrowEditor();
+  const compact = windowCompact || (paneWidth !== null && paneWidth < compactEditorWidth);
+  // A narrow window keeps the text tools in the toolbar while the pane has room (F31a).
+  const toolbarText =
+    !compact || (windowCompact && (paneWidth === null || paneWidth >= roomyToolbarWidth));
+  const [notesOpen, setNotesOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const slideCount = deck.slides.length;
@@ -710,7 +729,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       const width = entry?.contentRect.width ?? 0;
       // A hidden pane measures 0; keep the last layout until it is shown.
       if (width > 0) {
-        setCompact(width < compactEditorWidth);
+        setPaneWidth(width);
       }
     });
     observer.observe(el);
@@ -823,7 +842,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     if (isOutsideDeckField(event.target)) {
       return;
     }
-    if (undoRedoKey(session, event)) {
+    if (!narrowReadOnly && undoRedoKey(session, event)) {
       return;
     }
     // T and L insert while the slide or the editor itself has the keys, never
@@ -861,7 +880,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         event.target instanceof Node && rootRef.current?.contains(event.target) === true;
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.target === document.body && pressedInEditor && !covered) {
+      if (event.target === document.body && pressedInEditor && !covered && !narrowReadOnly) {
         undoRedoKey(session, event);
       }
     };
@@ -871,7 +890,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [session, covered]);
+  }, [session, covered, narrowReadOnly]);
 
   /** A press on the grey around the slide is a press on nothing: it clears the selection and keeps the keys on the slide. */
   const onSurroundPointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -949,7 +968,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             />
           </>
         ) : null}
-        {canEdit && currentSlide !== undefined && !compact ? (
+        {canEdit && currentSlide !== undefined && toolbarText ? (
           // In a narrow pane the text tools are in the Format drawer, as in the design.
           <StudioSlidesTextToolbar
             box={textTools.box}
@@ -961,7 +980,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             onBoxText={textTools.setBoxText}
           />
         ) : null}
-        {canEdit && currentSlide !== undefined && compact ? <ToolbarSeparator /> : null}
+        {canEdit && currentSlide !== undefined && !toolbarText ? <ToolbarSeparator /> : null}
         {canEdit && currentSlide !== undefined ? (
           <ObjectMenus
             compact={compact}
@@ -977,7 +996,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     const status = (
       <div className="flex shrink-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
         {!canEdit ? <span>Read-only</span> : null}
-        {canEdit && currentSlide !== undefined ? (
+        {canEdit && currentSlide !== undefined && !windowCompact ? (
+          // A narrow window has them in the Format drawer's Slide tab (F31a).
           <div className="flex items-center gap-0.5 text-foreground">
             <SlideLayoutMenu
               current={currentSlide.layout}
@@ -1021,8 +1041,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               if (!formatShown) comment.close();
               setFormatOpen(!formatShown);
             }}
-            className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+            className="h-[30px] gap-1.5 px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground [&_svg]:size-3.5"
           >
+            <PanelRightIcon aria-hidden="true" />
             Format
           </Button>
         ) : null}
@@ -1177,12 +1198,18 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           {belowHeader}
           {cover}
           <div hidden={covered} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {(renderToolbar ?? defaultToolbar)({
-              zoom: toolbarZoom ? <ZoomMenu zoom={zoom} onZoomChange={setZoom} /> : null,
-              comment: commentAction,
-              toolbar: toolbarRow(false),
-              dimmedToolbar: toolbarRow(true),
-            })}
+            {narrowReadOnly ? (
+              <SlidesNarrowReadOnlyBar
+                zoom={toolbarZoom ? <ZoomMenu zoom={zoom} onZoomChange={setZoom} /> : null}
+              />
+            ) : (
+              (renderToolbar ?? defaultToolbar)({
+                zoom: toolbarZoom ? <ZoomMenu zoom={zoom} onZoomChange={setZoom} /> : null,
+                comment: commentAction,
+                toolbar: toolbarRow(false),
+                dimmedToolbar: toolbarRow(true),
+              })
+            )}
 
             {bannerProblem?.kind === "conflict" ? (
               <StudioConflictBanner
@@ -1230,22 +1257,24 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
 
             {alternateView ?? (
               <div className="relative flex min-h-0 flex-1">
-                <StudioSlidesRail
-                  deck={deck}
-                  charts={liveCharts}
-                  resolvedAssets={images}
-                  currentIndex={safeIndex}
-                  canEdit={canEdit}
-                  compact={compact}
-                  {...(slidePresence === undefined ? {} : { slidePresence })}
-                  onSelect={goToSlide}
-                  onAddAfter={addSlideAfter}
-                  onChangeLayout={changeLayout}
-                  onDuplicate={duplicateSlide}
-                  onDelete={deleteSlide}
-                  onMove={moveSlide}
-                  {...(commentsOn ? { onCommentOnSlide: commentOnSlide } : {})}
-                />
+                {compact ? null : (
+                  <StudioSlidesRail
+                    deck={deck}
+                    charts={liveCharts}
+                    resolvedAssets={images}
+                    currentIndex={safeIndex}
+                    canEdit={canEdit}
+                    compact={compact}
+                    {...(slidePresence === undefined ? {} : { slidePresence })}
+                    onSelect={goToSlide}
+                    onAddAfter={addSlideAfter}
+                    onChangeLayout={changeLayout}
+                    onDuplicate={duplicateSlide}
+                    onDelete={deleteSlide}
+                    onMove={moveSlide}
+                    {...(commentsOn ? { onCommentOnSlide: commentOnSlide } : {})}
+                  />
+                )}
                 <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
                   <div
                     onPointerDown={onSurroundPointerDown}
@@ -1274,6 +1303,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                         chartIds={chartIds}
                         pictureIds={pictureIds}
                         canEdit={canEdit}
+                        keepDragWhenLocked={narrowReadOnly}
                         selectable={selectable}
                         zoom={zoom}
                         selection={selection}
@@ -1317,13 +1347,52 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                       }}
                     />
                   ) : null}
-                  {currentSlide !== undefined ? (
+                  {currentSlide !== undefined && !compact ? (
                     <StudioSlidesNotes
                       key={currentSlide.id}
                       slideNumber={safeIndex + 1}
                       notes={currentSlide.notes ?? ""}
                       canEdit={canEdit}
                       onChange={setNotes}
+                    />
+                  ) : null}
+                  {currentSlide !== undefined && compact && notesOpen ? (
+                    // Over the filmstrip, opened by its Notes; Escape folds them away.
+                    <div
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape" && !event.defaultPrevented) {
+                          event.preventDefault();
+                          setNotesOpen(false);
+                        }
+                      }}
+                      className="flex shrink-0 flex-col"
+                    >
+                      <StudioSlidesNotes
+                        key={currentSlide.id}
+                        slideNumber={safeIndex + 1}
+                        notes={currentSlide.notes ?? ""}
+                        canEdit={canEdit}
+                        onChange={setNotes}
+                        onFold={() => setNotesOpen(false)}
+                      />
+                    </div>
+                  ) : null}
+                  {compact ? (
+                    <StudioSlidesFilmstrip
+                      deck={deck}
+                      charts={liveCharts}
+                      resolvedAssets={images}
+                      currentIndex={safeIndex}
+                      canEdit={canEdit}
+                      {...(slidePresence === undefined ? {} : { slidePresence })}
+                      onSelect={goToSlide}
+                      onAddAfter={addSlideAfter}
+                      onChangeLayout={changeLayout}
+                      onDuplicate={duplicateSlide}
+                      onDelete={deleteSlide}
+                      onMove={moveSlide}
+                      notesOpen={notesOpen}
+                      onNotesOpenChange={setNotesOpen}
                     />
                   ) : null}
                 </div>
@@ -1352,6 +1421,22 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                       onTableCellChange={setTableCell}
                       chartTools={chartData.panel}
                       comment={commentAction ?? undefined}
+                      {...(windowCompact && canEdit
+                        ? {
+                            slideMenus: (
+                              <>
+                                <SlideLayoutMenu
+                                  current={currentSlide.layout}
+                                  onChoose={(layout) => changeLayout(currentSlide.id, layout)}
+                                />
+                                <SlideThemeMenu
+                                  theme={deck.theme}
+                                  onChoose={(theme) => apply([{ type: "set_theme", theme }])}
+                                />
+                              </>
+                            ),
+                          }
+                        : {})}
                       drawer={
                         compact
                           ? {

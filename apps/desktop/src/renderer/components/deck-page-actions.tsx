@@ -1,6 +1,7 @@
 import { EllipsisIcon, HistoryIcon } from "lucide-react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docMenuOf, spaceIdOf } from "../lib/docsSidebar.ts";
+import { useNarrowEditor } from "../lib/useNarrowWindow.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -62,6 +63,8 @@ export function DeckHeaderActions({
   const isPrivate = doc !== undefined && spaceId === null;
   const canMoveToSpace =
     isPrivate && docMenuOf(doc, entry.workspace.role, docs.spaces).canMoveToSpace;
+  // A narrow window moves History into ⋯ (F31a; `DeckMenuItems`).
+  const narrow = useNarrowEditor();
   return (
     <>
       {isPrivate ? (
@@ -69,7 +72,7 @@ export function DeckHeaderActions({
           Decks and sheets are shared by putting them in a Space.
         </p>
       ) : null}
-      {onHistory === null ? null : (
+      {onHistory === null || narrow ? null : (
         <button
           type="button"
           aria-pressed={historyOpen}
@@ -127,6 +130,7 @@ export function DeckHeaderActions({
               then={then}
               ask={ask}
               onPrivateCopy={onPrivateCopy}
+              onHistory={onHistory}
             />
           )}
         </RowMenu>
@@ -184,6 +188,7 @@ export function DeckMenuItems({
   ask,
   onPrivateCopy,
   separated = false,
+  onHistory = null,
 }: {
   doc: DocEncoded;
   entry: AccountWorkspace;
@@ -193,10 +198,16 @@ export function DeckMenuItems({
   onPrivateCopy: (() => void) | null;
   /** A separator above, after the editor's own items. */
   separated?: boolean;
+  /** Opens or closes the History, here in a narrow window only; `null` for who may not edit. */
+  onHistory?: (() => void) | null;
 }) {
+  const narrow = useNarrowEditor();
   return (
     <>
       {separated ? <DropdownMenuSeparator /> : null}
+      {narrow && onHistory !== null ? (
+        <DropdownMenuItem onClick={() => then(onHistory)}>History</DropdownMenuItem>
+      ) : null}
       <DropdownMenuItem
         disabled={onPrivateCopy === null}
         onSelect={() => {

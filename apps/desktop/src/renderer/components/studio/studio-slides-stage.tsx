@@ -139,6 +139,12 @@ export interface StudioSlidesStageProps {
   /** Every image a pasted object may show: the deck's own. */
   readonly pictureIds: ReadonlySet<string>;
   readonly canEdit: boolean;
+  /**
+   * Editing stops only because the window is too narrow, where an edit
+   * still saves: a move, resize or turn running then is kept as it is,
+   * never put back (#455). Otherwise, as for a role lowered, it is.
+   */
+  readonly keepDragWhenLocked?: boolean;
   /** Whether objects can be selected at all: not for a Space deck's viewer (C17). */
   readonly selectable?: boolean;
   readonly zoom: SlidesZoom;
@@ -241,6 +247,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   chartIds,
   pictureIds,
   canEdit,
+  keepDragWhenLocked = false,
   selectable = true,
   zoom,
   selection,
@@ -555,7 +562,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     }
     // Editing ended mid-gesture (a role lowered): a move, resize or turn stops unsaved.
     if (!canEdit && gesture.kind !== "marquee" && gesture.kind !== "press") {
-      cancelGesture();
+      if (keepDragWhenLocked) {
+        keepLockedDrag.current();
+      } else {
+        cancelGesture();
+      }
       return;
     }
     if (gesture.kind === "marquee") {
@@ -640,16 +651,47 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     if (gesture.kind === "marquee" || boxes === null) {
       return;
     }
-    if (boxesStillAt(gesture.startBoxes, boxesOf([...gesture.startBoxes.keys()]))) {
+    keepDrag(gesture.startBoxes, boxes);
+  };
+
+  /** Saves where a drag left its objects, unless something else moved them meanwhile. */
+  const keepDrag = (
+    startBoxes: ReadonlyMap<string, SlideBox>,
+    boxes: ReadonlyMap<string, SlideBox>,
+  ) => {
+    if (boxesStillAt(startBoxes, boxesOf([...startBoxes.keys()]))) {
       commitBoxes(boxes);
     } else {
       onNotice(
-        gesture.startBoxes.size === 1
+        startBoxes.size === 1
           ? "This object changed while you were dragging, so your change was not kept."
           : "These objects changed while you were dragging, so your change was not kept.",
       );
     }
   };
+
+  // Read by the effect below at the render that locked editing.
+  const keepLockedDrag = useRef(() => {});
+  useLayoutEffect(() => {
+    keepLockedDrag.current = () => {
+      const gesture = gestureRef.current;
+      if (gesture === null || gesture.kind === "marquee" || gesture.kind === "press") {
+        return;
+      }
+      const boxes = dragRef.current?.boxes ?? null;
+      gestureRef.current = null;
+      setDrag(null);
+      if (boxes !== null) {
+        keepDrag(gesture.startBoxes, boxes);
+      }
+    };
+  });
+  // Before any later pointer event, which would otherwise put the drag back.
+  useLayoutEffect(() => {
+    if (!canEdit && keepDragWhenLocked) {
+      keepLockedDrag.current();
+    }
+  }, [canEdit, keepDragWhenLocked]);
 
   // ---- Keyboard and clipboard ------------------------------------------------
 
