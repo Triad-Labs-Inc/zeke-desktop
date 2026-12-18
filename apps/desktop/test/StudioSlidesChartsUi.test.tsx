@@ -120,6 +120,13 @@ describe("inserting a chart", () => {
       fireEvent.click(screen.getByRole("menuitem", { name: label }));
       expect(chartOf(session).kind).toBe(kind);
       expect(shownKind()).toBe(kind);
+      // The slide and its thumbnail draw every value.
+      for (const surface of [stage(), screen.getByRole("navigation", { name: "Slides" })]) {
+        const drawn = [...surface.querySelectorAll("[data-value]")].map((el) =>
+          el.getAttribute("data-value"),
+        );
+        expect(drawn).toEqual(expect.arrayContaining(["4", "6", "5", "8"]));
+      }
       expect(within(panel()).getByRole("radio", { name: label }).getAttribute("aria-checked")).toBe(
         "true",
       );
