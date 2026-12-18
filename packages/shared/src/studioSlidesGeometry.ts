@@ -227,6 +227,13 @@ export const boxContainsPoint = (box: SlideBox, point: SlidePoint, slop = 0): bo
   return Math.abs(local.x) <= box.width / 2 + slop && Math.abs(local.y) <= box.height / 2 + slop;
 };
 
+/** Where a slide point falls on the box before it was turned, in slide units. */
+export const pointInUnturnedBox = (box: SlideBox, point: SlidePoint): SlidePoint => {
+  const centre = boxCentre(box);
+  const local = rotate({ x: point.x - centre.x, y: point.y - centre.y }, -box.rotation);
+  return { x: centre.x + local.x, y: centre.y + local.y };
+};
+
 /** Whether a marquee touches the box's upright bounds. */
 export const rectTouchesBox = (rect: SlideRect, box: SlideBox): boolean => {
   const bounds = boxBounds(box);

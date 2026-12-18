@@ -79,6 +79,7 @@
     "./studioSlidesGeometry": "./src/studioSlidesGeometry.ts",
     "./studioSlidesGroups": "./src/studioSlidesGroups.ts",
     "./studioSlidesObjects": "./src/studioSlidesObjects.ts",
+    "./studioSlidesTables": "./src/studioSlidesTables.ts",
     "./studioState": "./src/studioState.ts",
     "./threadSummaries": "./src/threadSummaries.ts",
     "./unreadCounts": "./src/unreadCounts.ts",

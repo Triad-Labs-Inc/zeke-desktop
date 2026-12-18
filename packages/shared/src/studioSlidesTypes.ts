@@ -78,6 +78,10 @@ export type StudioSlideShapeKind = (typeof studioSlideShapeKinds)[number];
 export const studioSlideImageFits = ["contain", "cover"] as const;
 export type StudioSlideImageFit = (typeof studioSlideImageFits)[number];
 
+/** Which lines a table draws: every cell's, only between rows, or none. */
+export const studioSlideTableBorders = ["all", "rows", "none"] as const;
+export type StudioSlideTableBorders = (typeof studioSlideTableBorders)[number];
+
 export const studioSlideElementKinds = ["text", "shape", "image", "table", "chart"] as const;
 export type StudioSlideElementKind = (typeof studioSlideElementKinds)[number];
 
@@ -215,6 +219,13 @@ export interface StudioSlideTableElement extends StudioSlideElementBase {
   readonly stripeFill?: string;
   readonly borderColor?: string;
   readonly cellColor?: string;
+  /** Every line when absent. */
+  readonly borders?: StudioSlideTableBorders;
+  /**
+   * One entry per cell, row by row like `rows`: a cell's own fill, drawn over
+   * its row's, or null for none.
+   */
+  readonly cellFills?: ReadonlyArray<ReadonlyArray<string | null>>;
 }
 
 export interface StudioSlideChartElement extends StudioSlideElementBase {
@@ -309,16 +320,22 @@ export const resolveStudioTableColumnWidths = (
   return Array.from({ length: colCount }, () => equal);
 };
 
+/** A table cell's text inset, across and down, in slide units; every renderer uses it. */
+export const studioSlideTableCellPadding = { x: 10, y: 8 } as const;
+export const studioSlideTableDefaultFontSize = 14;
+/** A table line's height as a multiple of its font size. */
+export const studioSlideTableLineHeight = 1.3;
+
 export const computeStudioTableRowHeights = (
   table: StudioSlideTableElement,
 ): ReadonlyArray<number> => {
   const fontSize =
     typeof table.fontSize === "number" && Number.isFinite(table.fontSize)
       ? Math.max(4, table.fontSize)
-      : 14;
-  const lineHeightPx = fontSize * 1.3;
-  const cellPadX = 10;
-  const cellPadY = 8;
+      : studioSlideTableDefaultFontSize;
+  const lineHeightPx = fontSize * studioSlideTableLineHeight;
+  const cellPadX = studioSlideTableCellPadding.x;
+  const cellPadY = studioSlideTableCellPadding.y;
   const colWidths = resolveStudioTableColumnWidths(table);
   return table.rows.map((row) => {
     let maxLines = 1;

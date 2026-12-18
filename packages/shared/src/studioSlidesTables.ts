@@ -1,0 +1,289 @@
+import { isValidStudioChartHexColor } from "./studioChartSpec.ts";
+import { pointInUnturnedBox, type SlidePoint } from "./studioSlidesGeometry.ts";
+import {
+  computeStudioTableRowHeights,
+  resolveStudioTableColumnWidths,
+  studioMaxSlideCellLength,
+  studioMaxTableCols,
+  studioMaxTableRows,
+  studioSlideHeight,
+  type StudioSlideTableElement,
+  studioSlideWidth,
+} from "./studioSlidesTypes.ts";
+
+/**
+ * Pure rules for slide tables: where each cell is, how a table is drawn, and
+ * the edits that change its cells, rows and columns. The editor, the SVG and
+ * PDF export and the PowerPoint export all draw a table from these.
+ */
+
+export interface StudioSlideTableCell {
+  readonly row: number;
+  readonly column: number;
+}
+
+export interface StudioSlideTableLayout {
+  /** Each column's left edge and width, in slide units. */
+  readonly columns: ReadonlyArray<{ readonly x: number; readonly width: number }>;
+  /** Each row's top edge and height, in slide units. */
+  readonly rows: ReadonlyArray<{ readonly y: number; readonly height: number }>;
+  /** The rows' total height, which may be more or less than the table's box. */
+  readonly contentHeight: number;
+}
+
+export const studioSlideTableLayout = (table: StudioSlideTableElement): StudioSlideTableLayout => {
+  let x = table.x;
+  const columns = resolveStudioTableColumnWidths(table).map((width) => {
+    const column = { x, width };
+    x += width;
+    return column;
+  });
+  let y = table.y;
+  const rows = computeStudioTableRowHeights(table).map((height) => {
+    const row = { y, height };
+    y += height;
+    return row;
+  });
+  return { columns, rows, contentHeight: y - table.y };
+};
+
+/** The cell under a slide point, or null when the point misses every cell. */
+export const studioSlideTableCellAt = (
+  table: StudioSlideTableElement,
+  point: SlidePoint,
+): StudioSlideTableCell | null => {
+  const local = pointInUnturnedBox({ ...table, rotation: table.rotation ?? 0 }, point);
+  if (local.y > table.y + table.height) {
+    return null;
+  }
+  const layout = studioSlideTableLayout(table);
+  const row = layout.rows.findIndex((r) => local.y >= r.y && local.y < r.y + r.height);
+  const column = layout.columns.findIndex((c) => local.x >= c.x && local.x < c.x + c.width);
+  return row < 0 || column < 0 ? null : { row, column };
+};
+
+/** What a row is drawn as: the header, a striped row, or a plain one. */
+export const studioSlideTableRowKind = (
+  table: StudioSlideTableElement,
+  row: number,
+): "header" | "stripe" | "plain" => {
+  const hasHeader = table.headerRow !== false;
+  if (hasHeader && row === 0) {
+    return "header";
+  }
+  const striped = hasHeader ? row % 2 === 0 : row % 2 === 1;
+  return striped ? "stripe" : "plain";
+};
+
+/** A cell's own fill, drawn over its row's, or null. */
+export const studioSlideTableCellFill = (
+  table: StudioSlideTableElement,
+  cell: StudioSlideTableCell,
+): string | null => table.cellFills?.[cell.row]?.[cell.column] ?? null;
+
+/** Which lines a table draws: between rows, between columns, and around it. */
+export const studioSlideTableLines = (
+  table: StudioSlideTableElement,
+): { readonly rows: boolean; readonly columns: boolean; readonly frame: boolean } => {
+  const borders = table.borders ?? "all";
+  switch (borders) {
+    case "all":
+      return { rows: true, columns: true, frame: true };
+    case "rows":
+      return { rows: true, columns: false, frame: false };
+    case "none":
+      return { rows: false, columns: false, frame: false };
+    default: {
+      const exhaustive: never = borders;
+      return exhaustive;
+    }
+  }
+};
+
+/** A new table of empty cells with a header row, in the middle of the slide. */
+export const newStudioSlideTable = (
+  id: string,
+  rowCount: number,
+  columnCount: number,
+): StudioSlideTableElement => {
+  const rows = Math.min(studioMaxTableRows, Math.max(1, Math.trunc(rowCount)));
+  const columns = Math.min(studioMaxTableCols, Math.max(1, Math.trunc(columnCount)));
+  const width = Math.min(1120, Math.max(240, columns * 140));
+  const table: StudioSlideTableElement = {
+    id,
+    kind: "table",
+    x: (studioSlideWidth - width) / 2,
+    y: 0,
+    width,
+    height: 1,
+    rows: Array.from({ length: rows }, () => Array.from({ length: columns }, () => "")),
+    headerRow: true,
+  };
+  const height = studioSlideTableLayout(table).contentHeight;
+  return { ...table, y: Math.max(0, (studioSlideHeight - height) / 2), height };
+};
+
+// ---- Edits -------------------------------------------------------------------
+
+/** The table as tall as its rows, so a new row or a longer cell never hides. */
+const fitted = (table: StudioSlideTableElement): StudioSlideTableElement => {
+  const height = Math.round(studioSlideTableLayout(table).contentHeight * 100) / 100;
+  return height === table.height ? table : { ...table, height };
+};
+
+const columnCount = (table: StudioSlideTableElement): number => table.rows[0]?.length ?? 0;
+
+const hasCell = (table: StudioSlideTableElement, cell: StudioSlideTableCell): boolean =>
+  Number.isInteger(cell.row) &&
+  Number.isInteger(cell.column) &&
+  cell.row >= 0 &&
+  cell.row < table.rows.length &&
+  cell.column >= 0 &&
+  cell.column < columnCount(table);
+
+/** Cell fills with every null dropped when no cell has one, as a table without fills has none. */
+const withCellFills = (
+  table: StudioSlideTableElement,
+  fills: ReadonlyArray<ReadonlyArray<string | null>> | undefined,
+): StudioSlideTableElement => {
+  const { cellFills: _old, ...rest } = table;
+  return fills !== undefined && fills.some((row) => row.some((fill) => fill !== null))
+    ? { ...rest, cellFills: fills }
+    : rest;
+};
+
+const insertAt = <T>(items: ReadonlyArray<T>, at: number, item: T): ReadonlyArray<T> => [
+  ...items.slice(0, at),
+  item,
+  ...items.slice(at),
+];
+
+const removeAt = <T>(items: ReadonlyArray<T>, at: number): ReadonlyArray<T> =>
+  items.filter((_, i) => i !== at);
+
+const clampInsert = (at: number, length: number): number =>
+  Number.isFinite(at) ? Math.min(length, Math.max(0, Math.trunc(at))) : length;
+
+/** `text` is already free of characters a deck cannot hold. */
+export const setStudioSlideTableCell = (
+  table: StudioSlideTableElement,
+  cell: StudioSlideTableCell,
+  text: string,
+): StudioSlideTableElement | string => {
+  if (!hasCell(table, cell)) {
+    return "That cell no longer exists.";
+  }
+  const kept = text.slice(0, studioMaxSlideCellLength);
+  if (table.rows[cell.row]![cell.column] === kept) {
+    return table;
+  }
+  const rows = table.rows.map((row, r) =>
+    r === cell.row ? row.map((value, c) => (c === cell.column ? kept : value)) : row,
+  );
+  return fitted({ ...table, rows });
+};
+
+/** A row of empty cells that becomes row `at`. */
+export const insertStudioSlideTableRow = (
+  table: StudioSlideTableElement,
+  at: number,
+): StudioSlideTableElement | string => {
+  if (table.rows.length >= studioMaxTableRows) {
+    return `A table holds at most ${studioMaxTableRows} rows.`;
+  }
+  const index = clampInsert(at, table.rows.length);
+  const width = columnCount(table);
+  const rows = insertAt(
+    table.rows,
+    index,
+    Array.from({ length: width }, () => ""),
+  );
+  const fills =
+    table.cellFills === undefined
+      ? undefined
+      : insertAt(
+          table.cellFills,
+          index,
+          Array.from({ length: width }, () => null),
+        );
+  return fitted(withCellFills({ ...table, rows }, fills));
+};
+
+export const removeStudioSlideTableRow = (
+  table: StudioSlideTableElement,
+  row: number,
+): StudioSlideTableElement | string => {
+  if (!hasCell(table, { row, column: 0 })) {
+    return "That row no longer exists.";
+  }
+  if (table.rows.length <= 1) {
+    return "A table keeps at least one row.";
+  }
+  const fills = table.cellFills === undefined ? undefined : removeAt(table.cellFills, row);
+  return fitted(withCellFills({ ...table, rows: removeAt(table.rows, row) }, fills));
+};
+
+/** A column of empty cells that becomes column `at`, as wide as the one beside it. */
+export const insertStudioSlideTableColumn = (
+  table: StudioSlideTableElement,
+  at: number,
+): StudioSlideTableElement | string => {
+  const width = columnCount(table);
+  if (width >= studioMaxTableCols) {
+    return `A table holds at most ${studioMaxTableCols} columns.`;
+  }
+  const index = clampInsert(at, width);
+  const rows = table.rows.map((row) => insertAt(row, index, ""));
+  const fills = table.cellFills?.map((row) => insertAt(row, index, null));
+  const { columnWidths, ...rest } = table;
+  const neighbour = columnWidths?.[Math.min(index, width - 1)];
+  const widths =
+    columnWidths !== undefined && neighbour !== undefined
+      ? { columnWidths: insertAt(columnWidths, index, neighbour) }
+      : {};
+  return fitted(withCellFills({ ...rest, ...widths, rows }, fills));
+};
+
+export const removeStudioSlideTableColumn = (
+  table: StudioSlideTableElement,
+  column: number,
+): StudioSlideTableElement | string => {
+  if (!hasCell(table, { row: 0, column })) {
+    return "That column no longer exists.";
+  }
+  if (columnCount(table) <= 1) {
+    return "A table keeps at least one column.";
+  }
+  const rows = table.rows.map((row) => removeAt(row, column));
+  const fills = table.cellFills?.map((row) => removeAt(row, column));
+  const { columnWidths, ...rest } = table;
+  const widths = columnWidths !== undefined ? { columnWidths: removeAt(columnWidths, column) } : {};
+  return fitted(withCellFills({ ...rest, ...widths, rows }, fills));
+};
+
+/** Gives `cells` the fill `fill`, or none for null. */
+export const fillStudioSlideTableCells = (
+  table: StudioSlideTableElement,
+  cells: ReadonlyArray<StudioSlideTableCell>,
+  fill: string | null,
+): StudioSlideTableElement | string => {
+  if (fill !== null && !isValidStudioChartHexColor(fill)) {
+    return "A cell fill must be a colour such as #F6E6DF.";
+  }
+  if (cells.length === 0 || !cells.every((cell) => hasCell(table, cell))) {
+    return "That cell no longer exists.";
+  }
+  const filling = new Set(cells.map((cell) => `${cell.row}:${cell.column}`));
+  const fills = table.rows.map((row, r) =>
+    row.map((_, c) =>
+      filling.has(`${r}:${c}`) ? fill : studioSlideTableCellFill(table, { row: r, column: c }),
+    ),
+  );
+  return withCellFills(table, fills);
+};
+
+/** Every cell of a table, row by row. */
+export const allStudioSlideTableCells = (
+  table: StudioSlideTableElement,
+): ReadonlyArray<StudioSlideTableCell> =>
+  table.rows.flatMap((row, r) => row.map((_, column) => ({ row: r, column })));
