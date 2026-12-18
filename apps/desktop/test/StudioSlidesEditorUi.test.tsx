@@ -723,7 +723,7 @@ describe("<StudioSlidesDocument>", () => {
           : slide,
       ),
     };
-    const onRefreshLatest = vi.fn(async () => undefined);
+    const onRefreshLatest = vi.fn<() => Promise<void>>(async () => undefined);
     const show = (payload: StudioLibraryFileSlidesPreviewPayload) => (
       <StudioSlidesDocument
         payload={payload}
