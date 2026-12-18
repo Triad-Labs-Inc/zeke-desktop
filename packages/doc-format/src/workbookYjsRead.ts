@@ -310,7 +310,7 @@ const readNamedRanges = (
       "",
       sheetIds,
       ignoreIssue,
-      { longFormulaAllowed: () => true },
+      { skipFormulaLength: true },
     );
     if (range !== null && key === namedRangeKey(range)) {
       ranges.push(range);

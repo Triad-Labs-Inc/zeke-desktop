@@ -13,7 +13,8 @@ export interface WorkbookCalcQueue {
  * slot, each replacing the one before, so a burst of edits never queues
  * stale work in main's worker (whose queue is bounded, and whose timeout
  * fails every waiting request). An answer goes to `answered` only when no
- * newer inputs wait for their turn; a failed call answers an error.
+ * newer inputs wait for their turn; a failed or throwing call answers an
+ * error.
  */
 export function makeWorkbookCalcQueue(
   calculate: (inputs: StudioSheetsWorkbook) => Promise<WorkbookCalcAnswer>,
@@ -24,7 +25,14 @@ export function makeWorkbookCalcQueue(
   let live = true;
   const run = (inputs: StudioSheetsWorkbook) => {
     running = inputs;
-    void calculate(inputs)
+    let calculating: Promise<WorkbookCalcAnswer>;
+    try {
+      calculating = calculate(inputs);
+    } catch (error) {
+      // A call that throws before returning a promise must not leave `running` set.
+      calculating = Promise.reject(error);
+    }
+    void calculating
       .catch((error: unknown): WorkbookCalcAnswer => {
         console.error("Could not calculate a workbook", error);
         return { status: "error", message: workbookNotCalculated };

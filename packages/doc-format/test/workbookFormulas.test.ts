@@ -8,8 +8,10 @@ import {
   workbookToYjsUpdate,
 } from "../src/workbook.ts";
 import {
+  type StudioSheetsFormulaPlace,
   studioMaxRenamedFormulaLength,
   studioMaxSheetFormulaLength,
+  studioMaxSheets,
 } from "@zeke/shared/studioSheets";
 import { formulaFitsAfterRenames, storedFormulaFits } from "../src/workbookFormulas.ts";
 import { workbookCellsMapName, workbookSheetMapName } from "../src/workbookYjsLayout.ts";
@@ -200,7 +202,7 @@ describe("a formula's length after its sheets were renamed or deleted", () => {
   const cases: ReadonlyArray<{
     readonly what: string;
     readonly text: string;
-    readonly place: "cellInput" | "namedRange";
+    readonly place: StudioSheetsFormulaPlace;
     readonly fits: boolean;
   }> = [
     { what: "a formula renames lengthened", text: renamed, place: "cellInput", fits: true },
@@ -239,6 +241,18 @@ describe("a formula's length after its sheets were renamed or deleted", () => {
   it.each(cases)("fits for $what: $fits", ({ text, place, fits }) => {
     expect(text.length).toBeGreaterThan(studioMaxSheetFormulaLength);
     expect(formulaFitsAfterRenames(text, [longName], place)).toBe(fits);
+  });
+
+  it("measures quote-heavy text of the longest length in linear time, however many sheets", () => {
+    const names = Array.from({ length: studioMaxSheets }, (_, index) =>
+      index === 0 ? "A" : `Sheet ${index}`,
+    );
+    const formula = `=${"''x".repeat((studioMaxRenamedFormulaLength - 5) / 3)}A!A1`;
+    expect(formula.length).toBeLessThanOrEqual(studioMaxRenamedFormulaLength);
+    const started = performance.now();
+    expect(formulaFitsAfterRenames(formula, names, "cellInput")).toBe(false);
+    // Scanning once per sheet, or again from every quote, takes seconds to minutes here.
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it("reads a stored formula past the limit the same way", () => {

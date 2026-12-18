@@ -25,7 +25,7 @@ import { makeStudioSheetsEngine, type SheetsWorkerFactory } from "../studio/stud
  * (`formulaFitsAfterRenames`, the rule `readWorkbookFromYDoc` reads by).
  */
 export const validateWorkbookCalcInput = (input: unknown): StudioSheetsValidationResult =>
-  validateStudioSheetsWorkbook(input, { longFormulaAllowed: formulaFitsAfterRenames });
+  validateStudioSheetsWorkbook(input, { longFormulas: { fits: formulaFitsAfterRenames } });
 
 export class WorkbookCalc extends Context.Service<
   WorkbookCalc,

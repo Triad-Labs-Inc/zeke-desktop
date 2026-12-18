@@ -239,10 +239,28 @@ export const rewriteSheetReferencesInFormula = (
   oldName: string,
   newName: string,
 ): string => {
-  if (oldName === newName || formula.length === 0) {
+  if (oldName === newName) {
     return formula;
   }
   const oldLower = oldName.toLowerCase();
+  return renameSheetsInFormula(formula, (name) =>
+    name.toLowerCase() === oldLower ? newName : undefined,
+  );
+};
+
+/**
+ * {@link rewriteSheetReferencesInFormula} for many sheets in one pass:
+ * each sheet reference whose name `renamed` gives a new name for (it
+ * answers `undefined` for a name to keep) reads by that name. Time is
+ * linear in the formula's length, whatever text it holds.
+ */
+export const renameSheetsInFormula = (
+  formula: string,
+  renamed: (name: string) => string | undefined,
+): string => {
+  if (formula.length === 0) {
+    return formula;
+  }
   let out = "";
   let i = 0;
 
@@ -301,11 +319,11 @@ export const rewriteSheetReferencesInFormula = (
         if (colonIdx >= 0) {
           const left = unescaped.slice(0, colonIdx);
           const right = unescaped.slice(colonIdx + 1);
-          const matchLeft = left.toLowerCase() === oldLower;
-          const matchRight = right.toLowerCase() === oldLower;
-          if (matchLeft || matchRight) {
-            const nextLeft = matchLeft ? newName : left;
-            const nextRight = matchRight ? newName : right;
+          const newLeft = renamed(left);
+          const newRight = renamed(right);
+          if (newLeft !== undefined || newRight !== undefined) {
+            const nextLeft = newLeft ?? left;
+            const nextRight = newRight ?? right;
             if (needsSheetNameQuoting(nextLeft) || needsSheetNameQuoting(nextRight)) {
               out += `'${escapeQuotedSheetName(nextLeft)}:${escapeQuotedSheetName(nextRight)}'!`;
             } else {
@@ -314,16 +332,26 @@ export const rewriteSheetReferencesInFormula = (
           } else {
             out += formula.slice(start, bangIdx + 1);
           }
-        } else if (unescaped.toLowerCase() === oldLower) {
-          out += `${formatSheetPrefix(newName)}!`;
         } else {
-          out += formula.slice(start, bangIdx + 1);
+          const newName = renamed(unescaped);
+          out +=
+            newName === undefined
+              ? formula.slice(start, bangIdx + 1)
+              : `${formatSheetPrefix(newName)}!`;
         }
         i = bangIdx + 1;
         continue;
       }
-      out += ch;
-      i += 1;
+      // Scanning again from a later quote inside this one would make a
+      // quote-heavy formula take quadratic time: a quote that never closes
+      // holds the rest of the text, and a closed one not followed by `!`
+      // is copied whole.
+      if (!closed) {
+        out += formula.slice(start);
+        break;
+      }
+      out += formula.slice(start, j);
+      i = j;
       continue;
     }
 
@@ -375,11 +403,9 @@ export const rewriteSheetReferencesInFormula = (
       const ident1 = formula.slice(i, j);
       const bang1 = skipInlineWs(formula, j);
       if (formula[bang1] === "!") {
-        if (ident1.toLowerCase() === oldLower) {
-          out += `${formatSheetPrefix(newName)}!`;
-        } else {
-          out += formula.slice(i, bang1 + 1);
-        }
+        const newName = renamed(ident1);
+        out +=
+          newName === undefined ? formula.slice(i, bang1 + 1) : `${formatSheetPrefix(newName)}!`;
         i = bang1 + 1;
         continue;
       }
@@ -398,11 +424,11 @@ export const rewriteSheetReferencesInFormula = (
         const ident2 = formula.slice(j + 1, k);
         const bang2 = skipInlineWs(formula, k);
         if (formula[bang2] === "!") {
-          const match1 = ident1.toLowerCase() === oldLower;
-          const match2 = ident2.toLowerCase() === oldLower;
-          if (match1 || match2) {
-            const nextLeft = match1 ? newName : ident1;
-            const nextRight = match2 ? newName : ident2;
+          const new1 = renamed(ident1);
+          const new2 = renamed(ident2);
+          if (new1 !== undefined || new2 !== undefined) {
+            const nextLeft = new1 ?? ident1;
+            const nextRight = new2 ?? ident2;
             if (needsSheetNameQuoting(nextLeft) || needsSheetNameQuoting(nextRight)) {
               out += `'${escapeQuotedSheetName(nextLeft)}:${escapeQuotedSheetName(nextRight)}'!`;
             } else {
@@ -573,8 +599,13 @@ export const invalidateDeletedSheetReferencesInFormula = (
         i = bangIdx + 1;
         continue;
       }
-      out += ch;
-      i += 1;
+      // As in renameSheetsInFormula: never scan a quote's text twice.
+      if (!closed) {
+        out += formula.slice(start);
+        break;
+      }
+      out += formula.slice(start, j);
+      i = j;
       continue;
     }
 

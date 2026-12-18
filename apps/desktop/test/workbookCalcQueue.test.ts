@@ -97,6 +97,34 @@ describe("A workbook page's calculations", () => {
     expect(asked.map((call) => call.inputs)).toEqual([first, second]);
   });
 
+  it("answer an error when a call throws before returning a promise, and go on", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const answers: Array<{
+      readonly of: StudioSheetsWorkbook;
+      readonly answer: WorkbookCalcAnswer;
+    }> = [];
+    let throws = true;
+    const queue = makeWorkbookCalcQueue(
+      (of) => {
+        if (throws) throw new Error("IPC bridge gone");
+        return Promise.resolve(done(of));
+      },
+      (of, answer) => answers.push({ of, answer }),
+    );
+    const [first, second] = [inputs("1"), inputs("2")];
+    queue.request(first);
+    await flush();
+    expect(answers).toEqual([
+      { of: first, answer: { status: "error", message: workbookNotCalculated } },
+    ]);
+    expect(quiet).toHaveBeenCalledOnce();
+    quiet.mockRestore();
+    throws = false;
+    queue.request(second);
+    await flush();
+    expect(answers.at(-1)).toEqual({ of: second, answer: done(second) });
+  });
+
   it("stop once disposed: no answer, nothing waiting, no new calculation", async () => {
     const { asked, answers, queue } = controlled();
     const [first, second] = [inputs("1"), inputs("2")];

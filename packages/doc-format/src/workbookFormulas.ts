@@ -1,6 +1,5 @@
 import {
-  rewriteSheetReferencesInFormula,
-  studioMaxRenamedFormulaLength,
+  renameSheetsInFormula,
   studioMaxSheetFormulaLength,
   studioMaxSheetIdLength,
   type StudioSheetsFormulaPlace,
@@ -66,9 +65,10 @@ const deletedSheetRef = "#REF!";
  * one-character name, the shortest a sheet name can be. A formula was no
  * longer than Studio's limit when it was typed, whatever its sheets were
  * called, and renaming a sheet never changes this length; the text it
- * reads as can grow past the limit. `#REF!` counts as two characters: it
- * replaced at least a sheet's id ref and its `!`, so deleting a sheet
- * never lengthens it either. Counting stops once past `max`, so a huge
+ * reads as can grow past the limit. `#REF!` counts as two characters, a
+ * deliberately loose bound: it replaced at least a sheet's id ref and its
+ * `!`, so deleting a sheet never lengthens it either, though any typed
+ * `#REF!` measures short too. Counting stops once past `max`, so a huge
  * stored string costs no more than about `max` id refs to measure.
  */
 const shortestFormulaLength = (formula: string, max: number): number => {
@@ -115,8 +115,11 @@ export const storedFormulaFits = (stored: string, place: StudioSheetsFormulaPlac
  * Whether `text`, a cell input or named range formula with sheets by
  * their names, is one `readWorkbookFromYDoc` reads: within Studio's limit,
  * or past it only because sheets in `sheetNames` were renamed to longer
- * names or deleted since it was typed. Measured as the reader measures
- * stored text ({@link storedFormulaFits}), after a cheap length check.
+ * names or deleted since it was typed. It applies the reader's rule
+ * ({@link storedFormulaFits}) to `text` with each of those sheets named by
+ * a bare id ref, which measures as a one-character name: one pass to name
+ * them and one to measure, so time is linear in `text`'s length. The
+ * caller bounds that length (`makeLongFormulaGuard`).
  */
 export const formulaFitsAfterRenames = (
   text: string,
@@ -124,10 +127,11 @@ export const formulaFitsAfterRenames = (
   place: StudioSheetsFormulaPlace,
 ): boolean => {
   if (text.length <= studioMaxSheetFormulaLength) return true;
-  if (text.length > studioMaxRenamedFormulaLength) return false;
-  // Any ids do: each id ref measures one character.
-  const sheets = sheetNames.map((name, index) => ({ sheetId: String(index), name }));
-  return storedFormulaFits(sheetNamesToIdRefs(text, sheets), place);
+  const known = new Set(sheetNames.map((name) => name.toLowerCase()));
+  const measured = renameSheetsInFormula(text, (name) =>
+    known.has(name.toLowerCase()) ? idRefMark : undefined,
+  );
+  return storedFormulaFits(measured, place);
 };
 
 /**
@@ -142,11 +146,13 @@ export const sheetNamesToIdRefs = (
   if (!formula.includes("!")) {
     return formula;
   }
-  let out = formula;
+  const idRefs = new Map<string, string>();
   for (const sheet of sheets) {
-    out = rewriteSheetReferencesInFormula(out, sheet.name, idRefOf(sheet.sheetId));
+    const key = sheet.name.toLowerCase();
+    // As renaming one sheet at a time did, the first sheet with a name wins.
+    if (!idRefs.has(key)) idRefs.set(key, idRefOf(sheet.sheetId));
   }
-  return out;
+  return renameSheetsInFormula(formula, (name) => idRefs.get(name.toLowerCase()));
 };
 
 /**
@@ -161,10 +167,12 @@ export const idRefsToSheetNames = (
   if (!formula.includes(idRefMark)) {
     return { formula, refersToGoneSheet: false };
   }
-  let out = formula;
+  const names = new Map<string, string>();
   for (const sheet of sheets) {
-    out = rewriteSheetReferencesInFormula(out, idRefOf(sheet.sheetId), sheet.name);
+    const idRef = idRefOf(sheet.sheetId);
+    if (!names.has(idRef)) names.set(idRef, sheet.name);
   }
+  let out = renameSheetsInFormula(formula, (name) => names.get(name.toLowerCase()));
   const gone = idRefsIn(out);
   for (const idRef of gone) {
     out = invalidateDeletedSheetReferencesInFormula(out, idRef);

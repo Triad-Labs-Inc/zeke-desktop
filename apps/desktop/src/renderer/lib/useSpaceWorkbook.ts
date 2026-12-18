@@ -1,6 +1,6 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import type { StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
 import type { DocSessionState } from "../../docsIpc.ts";
 import {
@@ -9,7 +9,7 @@ import {
   type SpaceWorkbook,
   withCalculatedValues,
 } from "./spaceWorkbook.ts";
-import { makeWorkbookCalcQueue, type WorkbookCalcQueue } from "./workbookCalcQueue.ts";
+import { makeWorkbookCalcQueue } from "./workbookCalcQueue.ts";
 
 /**
  * How a Space workbook's page stands (board C22, in "sheet" words):
@@ -93,51 +93,61 @@ export function useSpaceWorkbook(ydoc: Y.Doc): SpaceWorkbook | null {
 /**
  * `workbook`'s inputs with its values worked out by main's IronCalc
  * (`calculateWorkbook`) each time its inputs change, whoever changed them.
- * A burst of changes calculates once, one calculation at a time, and only
- * the answer for the latest inputs is kept ({@link makeWorkbookCalcQueue});
- * until it comes the grid shows the last values over the new inputs.
+ * A burst of changes calculates once, after a short pause, one calculation
+ * at a time, and only the answer for the latest inputs is kept
+ * ({@link makeWorkbookCalcQueue}); until it comes the grid shows the last
+ * values over the new inputs. Values are kept per workbook: a new one
+ * never shows the old one's.
  */
 export function useWorkbookValues(workbook: SpaceWorkbook): SpaceWorkbookView {
   const inputs = useSyncExternalStore(workbook.subscribe, workbook.inputs);
   const [calculated, setCalculated] = useState<{
-    readonly of: StudioSheetsWorkbook;
+    readonly workbook: SpaceWorkbook;
     readonly value: StudioSheetsWorkbook | null;
     readonly problem: string | null;
   } | null>(null);
-  // The calculations of this page's workbook: a new workbook (or an unmount) drops the old one's.
-  const queue = useRef<WorkbookCalcQueue | null>(null);
   useEffect(() => {
-    const made = makeWorkbookCalcQueue(
+    const queue = makeWorkbookCalcQueue(
       (of) => window.zeke.calculateWorkbook(of),
-      (of, answer) => {
+      (_of, answer) => {
         setCalculated((previous) =>
           answer.status === "done"
-            ? { of, value: answer.value, problem: null }
-            : { of, value: previous?.value ?? null, problem: answer.message },
+            ? { workbook, value: answer.value, problem: null }
+            : {
+                workbook,
+                value: previous?.workbook === workbook ? previous.value : null,
+                problem: answer.message,
+              },
         );
       },
     );
-    queue.current = made;
-    return () => {
-      made.dispose();
-      queue.current = null;
+    let requested: StudioSheetsWorkbook | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const requestLatest = () => {
+      const latest = workbook.inputs();
+      if (latest === requested || latest.sheets.length === 0) return;
+      requested = latest;
+      queue.request(latest);
     };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- each workbook gets its own queue, so a new one never answers with the old one's values
+    // A short pause lets a burst of edits (typing, a remote paste) calculate once.
+    const pauseThenRequest = () => {
+      clearTimeout(timer);
+      timer = setTimeout(requestLatest, calcPauseMs);
+    };
+    pauseThenRequest();
+    const unsubscribe = workbook.subscribe(pauseThenRequest);
+    return () => {
+      unsubscribe();
+      clearTimeout(timer);
+      queue.dispose();
+    };
   }, [workbook]);
 
-  useEffect(() => {
-    if (inputs.sheets.length === 0 || calculated?.of === inputs) {
-      return undefined;
-    }
-    // A short pause lets a burst of edits (typing, a remote paste) calculate once.
-    const timer = setTimeout(() => queue.current?.request(inputs), calcPauseMs);
-    return () => clearTimeout(timer);
-  }, [inputs, calculated]);
-
+  const current = calculated?.workbook === workbook ? calculated : null;
   const shown = useMemo(
-    () => withCalculatedValues(inputs, calculated?.value ?? null),
-    [inputs, calculated],
+    () => withCalculatedValues(inputs, current?.value ?? null),
+    [inputs, current],
   );
   const charts = useMemo(() => chartsOf(shown), [shown]);
-  return { shown, charts, calcProblem: calculated?.problem ?? null };
+  return { shown, charts, calcProblem: current?.problem ?? null };
 }
