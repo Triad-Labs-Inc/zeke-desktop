@@ -1,7 +1,10 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
+import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
 import {
   checkStudioSlideOverflow,
   type StudioSlide,
+  type StudioSlideElement,
   type StudioSlideResolvedAsset,
 } from "@zeke/shared/studioSlides";
 import {
@@ -59,6 +62,18 @@ import { StudioConflictBanner, StudioErrorBanner } from "./studio-document-banne
 import { StudioSlidesNotes } from "./studio-slides-notes.tsx";
 import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
+import { StudioSlidesFormatPanel } from "./studio-slides-format-panel.tsx";
+import {
+  alignCommand,
+  alignments,
+  alignTarget,
+  arrangeCommand,
+  arrangements,
+  arrangeShortcut,
+  canDistribute,
+  distributeCommand,
+  distributions,
+} from "./studio-slides-object-actions.ts";
 import { type SlidesZoom, StudioSlidesStage } from "./studio-slides-stage.tsx";
 
 /** One item of the editor's ⋯ menu; items in one group sit between separators. */
@@ -137,6 +152,27 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const safeIndex = Math.max(0, Math.min(slideCount - 1, currentIndex));
   const currentSlide = deck.slides[safeIndex];
   const [zoom, setZoom] = useState<SlidesZoom>("fit");
+  // In a narrow pane the Format panel opens over the slide only when asked,
+  // and hides while nothing is selected, as during a box selection.
+  const [formatOpen, setFormatOpen] = useState(false);
+  // Several objects align to their own bounds unless switched to the slide.
+  const [alignToSlide, setAlignToSlide] = useState(false);
+  // The selected objects on the current slide. A new slide starts with none;
+  // objects another writer removed drop out.
+  const [selection, setSelection] = useState<ReadonlyArray<string>>([]);
+  const [selectionSlideId, setSelectionSlideId] = useState(currentSlide?.id);
+  if (currentSlide?.id !== selectionSlideId) {
+    setSelectionSlideId(currentSlide?.id);
+    setSelection([]);
+    setFormatOpen(false);
+  }
+  const selectedElements = useMemo(() => {
+    const ids = new Set(selection);
+    return currentSlide === undefined
+      ? []
+      : elementsBottomUp(currentSlide.elements).filter((el) => ids.has(el.id));
+  }, [currentSlide, selection]);
+  const formatShown = formatOpen && selectedElements.length > 0;
   const chartIds = useMemo(
     () =>
       new Set([
@@ -410,6 +446,32 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             <Redo2Icon aria-hidden="true" />
           </ToolbarButton>
           <ZoomMenu zoom={zoom} onZoomChange={setZoom} />
+          {canEdit && currentSlide !== undefined ? (
+            <ObjectMenus
+              slide={currentSlide}
+              selected={selectedElements}
+              alignToSlide={alignToSlide}
+              onAlignToSlideChange={setAlignToSlide}
+              apply={apply}
+            />
+          ) : null}
+          {compact ? (
+            <ToolbarButton
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="md"
+                  aria-pressed={formatShown}
+                  disabled={selectedElements.length === 0}
+                  onClick={() => setFormatOpen((open) => !open)}
+                  className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+                />
+              }
+            >
+              Format
+            </ToolbarButton>
+          ) : null}
         </Toolbar>
         <div className="flex min-w-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
           {!canEdit ? <span>Read-only</span> : null}
@@ -469,7 +531,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       ) : null}
 
       {alternateView ?? (
-        <div className="flex min-h-0 flex-1">
+        <div className="relative flex min-h-0 flex-1">
           <StudioSlidesRail
             deck={deck}
             charts={charts}
@@ -497,6 +559,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   assetIds={assetIdSet}
                   canEdit={canEdit}
                   zoom={zoom}
+                  selection={selection}
+                  onSelectionChange={setSelection}
                   apply={apply}
                   onNotice={setNotice}
                 />
@@ -512,6 +576,19 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               />
             ) : null}
           </div>
+          {currentSlide !== undefined && (!compact || formatShown) ? (
+            // Beside the slide when there is room; over its right side in a narrow pane.
+            <div className={compact ? "absolute inset-y-0 right-0 z-10 flex shadow-lg" : "flex"}>
+              <StudioSlidesFormatPanel
+                slide={currentSlide}
+                selected={selectedElements}
+                canEdit={canEdit}
+                alignToSlide={alignToSlide}
+                onAlignToSlideChange={setAlignToSlide}
+                apply={apply}
+              />
+            </div>
+          ) : null}
         </div>
       )}
 
@@ -560,6 +637,89 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
 const zoomChoices: ReadonlyArray<SlidesZoom> = ["fit", 0.5, 0.75, 1, 1.5, 2];
 
 const zoomLabel = (zoom: SlidesZoom) => (zoom === "fit" ? "Fit" : `${Math.round(zoom * 100)}%`);
+
+/** The toolbar's Align and Arrange menus, for the selected objects. */
+function ObjectMenus({
+  slide,
+  selected,
+  alignToSlide,
+  onAlignToSlideChange,
+  apply,
+}: {
+  readonly slide: StudioSlide;
+  readonly selected: ReadonlyArray<StudioSlideElement>;
+  readonly alignToSlide: boolean;
+  readonly onAlignToSlideChange: (toSlide: boolean) => void;
+  readonly apply: (commands: ReadonlyArray<StudioSlidesCommand>) => boolean;
+}) {
+  const nothing = selected.length === 0;
+  const trigger = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="md"
+      disabled={nothing}
+      className="h-[30px] gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
+    />
+  );
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger render={trigger}>
+          Align
+          <ChevronDownIcon aria-hidden="true" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="min-w-48">
+          <DropdownMenuLabel>To the {alignTarget(selected, alignToSlide)}</DropdownMenuLabel>
+          {alignments.map(({ alignment, label }) => (
+            <DropdownMenuItem
+              key={alignment}
+              onClick={() => apply([alignCommand(slide, selected, alignment, alignToSlide)])}
+            >
+              {label}
+            </DropdownMenuItem>
+          ))}
+          {selected.length > 1 ? (
+            <DropdownMenuItem onClick={() => onAlignToSlideChange(!alignToSlide)}>
+              {alignToSlide ? "Align to the selection instead" : "Align to the slide instead"}
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuSeparator />
+          {distributions.map(({ axis, label }) => (
+            <DropdownMenuItem
+              key={axis}
+              disabled={!canDistribute(selected)}
+              onClick={() => apply([distributeCommand(slide, selected, axis)])}
+            >
+              {label}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <DropdownMenu>
+        <DropdownMenuTrigger render={trigger}>
+          Arrange
+          <ChevronDownIcon aria-hidden="true" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="min-w-52">
+          {arrangements.map(({ to, label, code, shiftKey }) => {
+            const shortcut = arrangeShortcut(code, shiftKey);
+            return (
+              <DropdownMenuItem
+                key={to}
+                aria-keyshortcuts={shortcut.keys}
+                onClick={() => apply([arrangeCommand(slide, selected, to)])}
+              >
+                <span className="flex-1">{label}</span>
+                <span className="text-muted-foreground">{shortcut.shown}</span>
+              </DropdownMenuItem>
+            );
+          })}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>
+  );
+}
 
 function ZoomMenu({
   zoom,

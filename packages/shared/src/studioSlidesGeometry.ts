@@ -1,4 +1,8 @@
-import { type StudioSlideElement, studioSlideWidth } from "./studioSlidesTypes.ts";
+import {
+  type StudioSlideElement,
+  studioSlideHeight,
+  studioSlideWidth,
+} from "./studioSlidesTypes.ts";
 
 /**
  * Geometry for moving, resizing and rotating slide objects. Everything is in
@@ -178,6 +182,24 @@ export const boxCorners = (box: SlideBox): ReadonlyArray<SlidePoint> => {
   });
 };
 
+/** The smallest upright rectangle around one turned box. */
+export const boxBounds = (box: SlideBox): SlideRect => {
+  const corners = boxCorners(box);
+  const xs = corners.map((c) => c.x);
+  const ys = corners.map((c) => c.y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+};
+
+/** The whole slide, in slide units. */
+export const studioSlideRect: SlideRect = {
+  x: 0,
+  y: 0,
+  width: studioSlideWidth,
+  height: studioSlideHeight,
+};
+
 /** The smallest upright rectangle around every box. */
 export const boundsOfBoxes = (boxes: ReadonlyArray<SlideBox>): SlideRect | null => {
   if (boxes.length === 0) {
@@ -207,10 +229,7 @@ export const boxContainsPoint = (box: SlideBox, point: SlidePoint, slop = 0): bo
 
 /** Whether a marquee touches the box's upright bounds. */
 export const rectTouchesBox = (rect: SlideRect, box: SlideBox): boolean => {
-  const bounds = boundsOfBoxes([box]);
-  if (bounds === null) {
-    return false;
-  }
+  const bounds = boxBounds(box);
   return (
     bounds.x <= rect.x + rect.width &&
     bounds.x + bounds.width >= rect.x &&
@@ -247,7 +266,8 @@ export const scaleBoxInto = (box: SlideBox, from: SlideRect, to: SlideRect): Sli
   return { x: cx - width / 2, y: cy - height / 2, width, height, rotation: box.rotation };
 };
 
-const roundTenth = (value: number) => Math.round(value * 10) / 10;
+/** Rounds to tenths of a slide unit, the precision a deck stores. */
+export const roundTenth = (value: number) => Math.round(value * 10) / 10;
 
 /** Rounds geometry to tenths of a slide unit, so saved decks stay readable. */
 export const roundBox = (box: SlideBox): SlideBox => ({
@@ -314,3 +334,152 @@ export const elementsBottomUp = (
     .map((el, idx) => ({ el, idx }))
     .toSorted((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.idx - b.idx)
     .map((entry) => entry.el);
+
+/** The frame drawn and dragged: one object's own box, or the upright bounds of several. */
+export const selectionFrame = (boxes: ReadonlyArray<SlideBox>): SlideBox | null => {
+  if (boxes.length <= 1) {
+    return boxes[0] ?? null;
+  }
+  const bounds = boundsOfBoxes(boxes);
+  return bounds === null ? null : { ...bounds, rotation: 0 };
+};
+
+// ---- Snapping -------------------------------------------------------------
+
+/** Lines an object can snap to: x positions of upright edges and centres, and y positions. */
+export interface SnapLines {
+  readonly x: ReadonlyArray<number>;
+  readonly y: ReadonlyArray<number>;
+}
+
+/** The slide's edges and centre lines, then each object's edges and centre. */
+export const snapLinesFor = (others: ReadonlyArray<SlideBox>, slide: SlideRect): SnapLines => {
+  const rects = [slide, ...others.map(boxBounds)];
+  return {
+    x: rects.flatMap((r) => [r.x, r.x + r.width / 2, r.x + r.width]),
+    y: rects.flatMap((r) => [r.y, r.y + r.height / 2, r.y + r.height]),
+  };
+};
+
+export interface SnapResult {
+  /** How far to move further so the nearest lines meet. */
+  readonly dx: number;
+  readonly dy: number;
+  /** The lines now met, to draw as guides. */
+  readonly guides: SnapLines;
+}
+
+const nearestSnap = (
+  edges: ReadonlyArray<number>,
+  lines: ReadonlyArray<number>,
+  threshold: number,
+): number => {
+  let best = 0;
+  let bestDistance = threshold;
+  for (const edge of edges) {
+    for (const line of lines) {
+      const distance = Math.abs(line - edge);
+      if (distance <= bestDistance) {
+        bestDistance = distance;
+        best = line - edge;
+      }
+    }
+  }
+  return best;
+};
+
+const metLines = (edges: ReadonlyArray<number>, lines: ReadonlyArray<number>) => [
+  ...new Set(lines.filter((line) => edges.some((edge) => Math.abs(line - edge) < 0.01))),
+];
+
+/**
+ * Snaps a moving rectangle's edges and centre to the nearest lines within
+ * `threshold` slide units, on each axis on its own.
+ */
+export const snapRect = (moving: SlideRect, lines: SnapLines, threshold: number): SnapResult => {
+  const xEdges = [moving.x, moving.x + moving.width / 2, moving.x + moving.width];
+  const yEdges = [moving.y, moving.y + moving.height / 2, moving.y + moving.height];
+  const dx = nearestSnap(xEdges, lines.x, threshold);
+  const dy = nearestSnap(yEdges, lines.y, threshold);
+  return {
+    dx,
+    dy,
+    guides: {
+      x: metLines(
+        xEdges.map((e) => e + dx),
+        lines.x,
+      ),
+      y: metLines(
+        yEdges.map((e) => e + dy),
+        lines.y,
+      ),
+    },
+  };
+};
+
+// ---- Align and distribute ---------------------------------------------------
+
+export type SlideAlignment = "left" | "centre" | "right" | "top" | "middle" | "bottom";
+
+/**
+ * Moves each box so its upright bounds line up with `to`: left edges, centres
+ * or right edges across; top edges, middles or bottom edges down.
+ */
+export const alignBoxes = (
+  boxes: ReadonlyArray<SlideBox>,
+  alignment: SlideAlignment,
+  to: SlideRect,
+): ReadonlyArray<SlideBox> =>
+  boxes.map((box) => {
+    const b = boxBounds(box);
+    switch (alignment) {
+      case "left":
+        return moveBox(box, to.x - b.x, 0);
+      case "centre":
+        return moveBox(box, to.x + to.width / 2 - (b.x + b.width / 2), 0);
+      case "right":
+        return moveBox(box, to.x + to.width - (b.x + b.width), 0);
+      case "top":
+        return moveBox(box, 0, to.y - b.y);
+      case "middle":
+        return moveBox(box, 0, to.y + to.height / 2 - (b.y + b.height / 2));
+      case "bottom":
+        return moveBox(box, 0, to.y + to.height - (b.y + b.height));
+      default: {
+        const exhaustive: never = alignment;
+        return exhaustive;
+      }
+    }
+  });
+
+/**
+ * Spaces three or more boxes evenly between the outermost two, keeping their
+ * order: across by their left edges, or down by their top edges. Fewer than
+ * three come back unchanged.
+ */
+export const distributeBoxes = (
+  boxes: ReadonlyArray<SlideBox>,
+  axis: "across" | "down",
+): ReadonlyArray<SlideBox> => {
+  if (boxes.length < 3) {
+    return boxes;
+  }
+  const across = axis === "across";
+  const placed = boxes.map((box, index) => ({ box, index, bounds: boxBounds(box) }));
+  const start = (r: SlideRect) => (across ? r.x : r.y);
+  const size = (r: SlideRect) => (across ? r.width : r.height);
+  const sorted = placed.toSorted((a, b) => start(a.bounds) - start(b.bounds));
+  const first = sorted[0]!;
+  const last = sorted.at(-1)!;
+  const span = start(last.bounds) + size(last.bounds) - start(first.bounds);
+  const filled = sorted.reduce((sum, p) => sum + size(p.bounds), 0);
+  const gap = (span - filled) / (sorted.length - 1);
+  const result = [...boxes];
+  let cursor = start(first.bounds);
+  for (const p of sorted) {
+    const shift = cursor - start(p.bounds);
+    result[p.index] = across ? moveBox(p.box, shift, 0) : moveBox(p.box, 0, shift);
+    cursor += size(p.bounds) + gap;
+  }
+  return result;
+};
