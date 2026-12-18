@@ -42,7 +42,7 @@ import {
   type PptxPictureFrame,
   type PptxSlidePatches,
 } from "./studioPptxPostProcess.ts";
-import { probeRasterDimensions } from "./studioRasterDimensions.ts";
+import { probeRasterDimensions } from "@zeke/shared/studioRasterDimensions";
 
 /**
  * Editable OOXML `.pptx` exporter built on `PptxGenJS` (`4.0.1`) directly from

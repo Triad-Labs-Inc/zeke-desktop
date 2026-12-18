@@ -72,6 +72,7 @@
     "./studioSheets": "./src/studioSheets.ts",
     "./studioSheetsCsv": "./src/studioSheetsCsv.ts",
     "./StudioSheetsProtocol": "./src/StudioSheetsProtocol.ts",
+    "./studioRasterDimensions": "./src/studioRasterDimensions.ts",
     "./studioSlides": "./src/studioSlides.ts",
     "./studioSlidesClipboard": "./src/studioSlidesClipboard.ts",
     "./studioSlidesCommands": "./src/studioSlidesCommands.ts",
