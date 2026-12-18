@@ -1,3 +1,4 @@
+import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import {
   type StudioDocumentAssetRef,
   type StudioDocumentPatchRequest,
@@ -10,6 +11,7 @@ import {
   studioSlideImageRefusals,
   type StudioSlidesDeck,
 } from "@zeke/shared/studioSlides";
+import { sameStudioSlideChartData } from "@zeke/shared/studioSlidesCharts";
 import {
   applyStudioSlidesCommand,
   applyStudioSlidesCommands,
@@ -125,6 +127,68 @@ const otherWriterChangedCells = (
   return rows !== null && !sameCells(tableRows(mine, table), rows);
 };
 
+export const studioSlidesChartEditsNotReapplied =
+  "Some of your chart changes weren't reapplied because someone else changed or removed that chart.";
+
+/** The chart a command reaches by row, series or slice number, or null for any other command. */
+const chartAddressedByIndex = (
+  command: StudioSlidesCommand,
+): { readonly slideId: string; readonly elementId: string } | null => {
+  switch (command.type) {
+    case "edit_chart_cells":
+    case "insert_chart_category":
+    case "remove_chart_category":
+    case "insert_chart_series":
+    case "remove_chart_series":
+      return command;
+    case "colour_chart":
+      return command.part.kind === "slice" ? command : null;
+    default:
+      return null;
+  }
+};
+
+const inlineChart = (
+  deck: StudioSlidesDeck,
+  chart: { readonly slideId: string; readonly elementId: string },
+): StudioChartSpec | undefined => {
+  const element = findStudioSlideElement(deck, chart.slideId, chart.elementId);
+  return element?.kind === "chart" ? element.chart : undefined;
+};
+
+/**
+ * Whether another writer changed the data of the chart a command reaches by
+ * position, or removed it, comparing the person's deck (`mine`) with the one
+ * it replays onto.
+ */
+const otherWriterChangedChart = (
+  command: StudioSlidesCommand,
+  mine: StudioSlidesDeck,
+  onto: StudioSlidesDeck,
+): boolean => {
+  const chart = chartAddressedByIndex(command);
+  if (chart === null) {
+    return false;
+  }
+  const own = inlineChart(mine, chart);
+  return own !== undefined && !sameStudioSlideChartData(own, inlineChart(onto, chart));
+};
+
+/** The charts among a document's that are not inline in its deck, such as ones an agent declared. */
+export const chartsOutsideDeck = (
+  charts: ReadonlyArray<StudioChartSpec>,
+  deck: StudioSlidesDeck,
+): ReadonlyArray<StudioChartSpec> => {
+  const inline = new Set(
+    deck.slides.flatMap((slide) =>
+      slide.elements.flatMap((el) =>
+        el.kind === "chart" && el.chart !== undefined ? [el.chart.id] : [],
+      ),
+    ),
+  );
+  return charts.filter((chart) => !inline.has(chart.id));
+};
+
 /** A picture's bytes as a data URL, in chunks so a large one never overflows the call stack. */
 const dataUrlOf = (mimeType: string, bytes: Uint8Array): string => {
   let binary = "";
@@ -140,6 +204,8 @@ export interface StudioSlidesVersion {
   readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
   /** The declared pictures whose library file is gone. */
   readonly unavailableAssetIds?: ReadonlyArray<string>;
+  /** Charts the document holds outside the deck, which count toward its chart limit. */
+  readonly otherCharts?: ReadonlyArray<StudioChartSpec>;
   readonly versionId: string;
   readonly versionNumber: number;
 }
@@ -179,6 +245,8 @@ export interface StudioSlidesSessionOptions {
   readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
   /** The declared pictures whose library file is gone. */
   readonly unavailableAssetIds?: ReadonlyArray<string>;
+  /** Charts the document holds outside the deck, which count toward its chart limit. */
+  readonly otherCharts?: ReadonlyArray<StudioChartSpec>;
   readonly versionId: string | null;
   readonly versionNumber: number | null;
   readonly canEdit: boolean;
@@ -256,6 +324,7 @@ export const createStudioSlidesSession = (
     versionNumber: number | null;
   } = { deck: options.deck, versionId: options.versionId, versionNumber: options.versionNumber };
   let deck = options.deck;
+  let commandContext = { otherCharts: options.otherCharts ?? [] };
   let pending: Array<PendingEdit> = [];
   let undoStack: Array<HistoryEntry> = [];
   let redoStack: Array<HistoryEntry> = [];
@@ -436,6 +505,7 @@ export const createStudioSlidesSession = (
       versionNumber: version.versionNumber,
     };
     deck = version.deck;
+    commandContext = { otherCharts: version.otherCharts ?? [] };
     pictures.adopt(version.assets);
     pending = [];
     undoStack = [];
@@ -447,10 +517,11 @@ export const createStudioSlidesSession = (
 
   const reapplyOnto = (version: StudioSlidesVersion) => {
     const edits = pending;
-    // Rows and columns have no lasting id, so each command that names a cell
-    // by position is judged against the table as the person's own commands
-    // made it; one whose table another writer changed is left out with a
-    // notice.
+    // Rows and columns have no lasting id, so each command that names a
+    // table cell or a chart's row, series or slice by position is judged
+    // against the table or chart as the person's own commands made it; one
+    // whose table or chart data another writer changed is left out with a
+    // notice, as is a chart edit whose chart another writer removed.
     let made = base.deck;
     // Adopted first, so each command is judged against the pictures it declares.
     adopt(version);
@@ -458,12 +529,14 @@ export const createStudioSlidesSession = (
     let next = version.deck;
     let tooMany = false;
     let tableEditsLeftOut = false;
+    let chartEditsLeftOut = false;
     for (const edit of edits) {
       if (edit.kind !== "commands") {
         continue;
       }
       for (const command of edit.commands) {
         const changedCells = otherWriterChangedCells(command, made, next);
+        const changedChart = otherWriterChangedChart(command, made, next);
         const madeResult = applyStudioSlidesCommand(made, command);
         if (madeResult.ok) {
           made = madeResult.deck;
@@ -472,11 +545,15 @@ export const createStudioSlidesSession = (
           tableEditsLeftOut = true;
           continue;
         }
+        if (changedChart) {
+          chartEditsLeftOut = true;
+          continue;
+        }
         // A command whose target the other writer removed is skipped, as is
         // one past the picture limit `apply` keeps; the rest still apply.
         // Commands replay in the order they were made, so one past the limit
         // is left out even when a later delete would have made room.
-        const result = applyStudioSlidesCommand(next, command);
+        const result = applyStudioSlidesCommand(next, command, commandContext);
         if (!result.ok) {
           continue;
         }
@@ -493,6 +570,7 @@ export const createStudioSlidesSession = (
     const leftOut = [
       ...(tooMany ? [studioSlideImageRefusals.notReapplied] : []),
       ...(tableEditsLeftOut ? [studioSlidesTableEditsNotReapplied] : []),
+      ...(chartEditsLeftOut ? [studioSlidesChartEditsNotReapplied] : []),
     ];
     if (leftOut.length > 0) {
       notice = { message: leftOut.join(" ") };
@@ -535,7 +613,7 @@ export const createStudioSlidesSession = (
       if (!options.canEdit) {
         return "This deck is read-only.";
       }
-      const result = applyStudioSlidesCommands(deck, commands);
+      const result = applyStudioSlidesCommands(deck, commands, commandContext);
       if (!result.ok) {
         return result.message;
       }
