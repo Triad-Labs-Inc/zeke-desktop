@@ -43,6 +43,12 @@ export interface SpaceSlidesSessionOptions {
   readonly deck: SpaceDeck;
   /** Whether the doc session lets the person edit now (role, connection, format). */
   readonly canEdit: boolean;
+  /**
+   * The doc session's say read at the moment of each edit, ahead of
+   * `setCanEdit`: a role lost or the size limit reached before React
+   * re-renders never lets an edit into the copy.
+   */
+  readonly canEditNow?: () => boolean;
   /** Adds a picture's bytes to the doc as one of its images (editors only). */
   readonly uploadImage: (bytes: Uint8Array) => Promise<SpaceDeckImageUpload>;
 }
@@ -87,7 +93,8 @@ export const makeSpaceSlidesSession = (options: SpaceSlidesSessionOptions): Spac
   let addedImages: Readonly<Record<string, StudioSlideResolvedAsset>> = {};
   let snapshot: SlidesSessionSnapshot | null = null;
 
-  const editable = () => canEdit && !spaceDeck.unsupportedFormat();
+  const canEditNow = options.canEditNow ?? (() => true);
+  const editable = () => canEdit && canEditNow() && !spaceDeck.unsupportedFormat();
 
   const build = (): SlidesSessionSnapshot => {
     const deck = spaceDeck.deck();

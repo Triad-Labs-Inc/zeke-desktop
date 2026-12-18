@@ -49,10 +49,9 @@ export interface DeckExportShell {
 /** The window asked for something that is not a deck to export. */
 class DeckExportInvalid extends Data.TaggedError("DeckExportInvalid")<{}> {}
 
-/** A writer refused the deck (past a limit) or could not write it. */
+/** A writer refused the deck (past a limit) or could not write it; `code` names which, for the log. */
 class DeckNotWritten extends Data.TaggedError("DeckNotWritten")<{
   readonly code: string;
-  readonly message: string;
 }> {}
 
 /** The file could not be placed in Downloads. */
@@ -96,8 +95,7 @@ const refused = (kind: string) =>
     Effect.as({ status: "error", message: deckNotExported } as const),
   );
 
-const notWritten = (error: { readonly code: string; readonly message: string }) =>
-  new DeckNotWritten({ code: error.code, message: error.message });
+const notWritten = (error: { readonly code: string }) => new DeckNotWritten({ code: error.code });
 
 /** `deck` written by Studio's own writers, its charts the deck's own. */
 const write = (
@@ -113,7 +111,8 @@ const write = (
       Effect.mapError(notWritten),
     );
   }
-  // A PDF names what it was made from; a Space deck has no versions, so its content does.
+  // Placeholders for Studio's PDF writer, which names the file version it was made
+  // from: a Space deck has no file versions, so its id and its content's hash stand in.
   const sha256 = createHash("sha256").update(JSON.stringify(deck)).digest("hex");
   return exportSlidesToPdfEffect({
     title,
@@ -210,17 +209,19 @@ export class DeckExport extends Context.Service<
             }
             const stem = sanitizeDocumentFileStem(title);
             const name = safeDownloadName(`${stem}.${request.format}`);
-            const written = yield* Effect.promise(() =>
-              writeDownload({
-                folder,
-                name,
-                size: file.bytes.byteLength,
-                body: new Blob([file.bytes]).stream(),
-                progress: () => undefined,
-                // Made here from the person's own deck: nothing to mark as downloaded.
-                beforePlacing: async () => undefined,
-              }),
-            );
+            const written = yield* Effect.tryPromise({
+              try: () =>
+                writeDownload({
+                  folder,
+                  name,
+                  size: file.bytes.byteLength,
+                  body: new Blob([file.bytes]).stream(),
+                  progress: () => undefined,
+                  // Made here from the person's own deck: nothing to mark as downloaded.
+                  beforePlacing: async () => undefined,
+                }),
+              catch: () => new DeckNotSaved(),
+            });
             if (!written.ok) {
               return yield* new DeckNotSaved();
             }
@@ -228,8 +229,7 @@ export class DeckExport extends Context.Service<
           }).pipe(
             Effect.catchTags({
               DeckExportInvalid: () => refused("not a deck"),
-              // A limit's sentence is the person's to read; a writer's failure is not.
-              // The writers' own words name limits and internals, never the person's.
+              // The writers' own words name limits and internals: the person reads the calm sentence.
               DeckNotWritten: (failure) => refused(failure.code),
               DeckNotSaved: () => refused("the save failed"),
             }),

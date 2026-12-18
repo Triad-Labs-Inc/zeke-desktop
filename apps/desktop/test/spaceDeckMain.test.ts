@@ -4,6 +4,7 @@ import {
   deckFormatVersionKey,
   deckFromYjsUpdate,
   deckRootNames,
+  newSpaceSlideId,
   writeDeckToYDoc,
 } from "@zeke/doc-format/deckEditing";
 import { Doc } from "@zeke/shared";
@@ -33,7 +34,6 @@ import { getStudioDocumentToolSchemas } from "../src/runner/adapters/documentOps
 import {
   deckPageViewOf,
   makeSpaceDeck,
-  newSpaceDeckSlideId,
   spaceDeckMergeWindowMs,
   spaceDeckReadOnly,
 } from "../src/renderer/lib/spaceDeck.ts";
@@ -109,7 +109,7 @@ describe("A new deck in a Space", () => {
       assert.isTrue(isSafeIdString(`${id}-subtitle`));
     }
     assert.notStrictEqual(ids[0], ids[1]);
-    assert.notStrictEqual(newSpaceDeckSlideId(), newSpaceDeckSlideId());
+    assert.notStrictEqual(newSpaceSlideId(), newSpaceSlideId());
   });
 });
 
@@ -237,6 +237,28 @@ describe("A Space deck's session", () => {
     );
     session.undo();
     assert.strictEqual(session.getSnapshot().deck.slides[0]?.notes, "Hi");
+  });
+
+  it("refuses an edit as soon as the doc session's say turns, before setCanEdit", () => {
+    const ydoc = seededDoc();
+    const deck = makeSpaceDeck(ydoc);
+    let allowed = true;
+    const session = makeSpaceSlidesSession({
+      deck,
+      canEdit: true,
+      canEditNow: () => allowed,
+      uploadImage: () => Promise.reject(new Error("never asked")),
+    });
+    assert.isNull(session.apply([{ type: "set_notes", slideId: "slide-a", notes: "Hi" }]));
+    allowed = false;
+    const before = Y.encodeStateVector(ydoc);
+    assert.strictEqual(
+      session.apply([{ type: "set_notes", slideId: "slide-a", notes: "No" }]),
+      spaceDeckReadOnly,
+    );
+    session.undo();
+    assert.deepStrictEqual(Y.encodeStateVector(ydoc), before);
+    assert.strictEqual(deck.deck().slides[0]?.notes, "Hi");
   });
 
   it("keeps the objects of slides an edit did not change", () => {
@@ -390,6 +412,18 @@ describe("A Space deck's page", () => {
       deckPageViewOf({ ...base, state: state({ status: "offline" }), slideCount: 0 }),
       "failed",
     );
+    // Connected, but the room's copy not here yet: an empty copy is not an emptied deck.
+    assert.strictEqual(
+      deckPageViewOf({ ...base, state: state({ status: "live", synced: false }), slideCount: 0 }),
+      "loading",
+    );
+    // Ended: whatever the copy holds is all there is (the frame says why).
+    for (const status of ["deleted", "access-ended", "closed"] as const) {
+      assert.strictEqual(
+        deckPageViewOf({ ...base, state: state({ status, synced: false }), slideCount: 0 }),
+        "ready",
+      );
+    }
     assert.strictEqual(
       deckPageViewOf({ error: "No.", everReady: false, state: null, slideCount: 0 }),
       "failed",

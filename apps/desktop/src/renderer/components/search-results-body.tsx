@@ -306,7 +306,8 @@ function HitCard({
         hit={hit}
         context={context}
         onOpen={() => {
-          // A deck opens at the slide the hit found.
+          // A deck opens at the slide the hit found. Called for every doc hit
+          // (not only decks) so opening another kind of doc forgets an earlier one.
           rememberDeckSearchHit(hit);
           onOpenDoc(hit.docId);
         }}

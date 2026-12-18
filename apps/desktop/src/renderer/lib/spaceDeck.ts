@@ -1,4 +1,9 @@
-import { deckRootNames, readDeckFromYDoc, writeDeckToYDoc } from "@zeke/doc-format/deckEditing";
+import {
+  deckRootNames,
+  newSpaceSlideId,
+  readDeckFromYDoc,
+  writeDeckToYDoc,
+} from "@zeke/doc-format/deckEditing";
 import { docKindFormatVersions } from "@zeke/shared/docRules";
 import { studioMaxDocumentAssets } from "@zeke/shared/studioDocumentContracts";
 import {
@@ -64,9 +69,6 @@ const isNewerFormat = (ydoc: Y.Doc): boolean => {
   }
   return false;
 };
-
-/** A slide id for a Space deck: random, so two people adding one at once never pick the same. */
-export const newSpaceDeckSlideId = (): string => `slide-${crypto.randomUUID()}`;
 
 export interface SpaceDeck {
   /** The deck as the copy reads now (`readDeckFromYDoc`); its `slides` can be empty. */
@@ -228,7 +230,7 @@ export function makeSpaceDeck(
       lastEdit = { mergeKey: key, at };
       return null;
     },
-    addInitialSlide: (slideId = newSpaceDeckSlideId()) => {
+    addInitialSlide: (slideId = newSpaceSlideId()) => {
       const previous = deck();
       if (unsupportedFormat() || previous.slides.length > 0) return false;
       const slide = newStudioSlideFromLayout("title", slideId, previous.theme);
@@ -272,7 +274,7 @@ export function makeSpaceDeck(
  *   here: Try again, and a way back to the Space.
  * - `ready`: the editor. A deck that was ready once never goes back to
  *   loading or failed (`everReady`). A synced deck with no slides is
- *   ready too: the page offers to add one (`SpaceDeck.addInitialSlide`).
+ *   ready too (never one only connected: its slides may be on their way): the page offers to add one (`SpaceDeck.addInitialSlide`).
  */
 export type DeckPageView = "loading" | "failed" | "ready";
 
@@ -299,8 +301,9 @@ export function deckPageViewOf(input: {
     return "loading";
   }
   // Synced, or ended: whatever the copy holds is all there is to show.
-  if (state.synced || state.status !== "offline") {
+  if (state.synced || (state.status !== "offline" && state.status !== "live")) {
     return "ready";
   }
-  return "failed";
+  // Connected but the room's copy not here yet: an empty copy is not an empty deck.
+  return state.status === "offline" ? "failed" : "loading";
 }

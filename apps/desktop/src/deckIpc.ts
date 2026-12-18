@@ -1,15 +1,10 @@
 import type { StudioSlideResolvedAsset, StudioSlidesDeck } from "@zeke/shared/studioSlides";
 
 /**
- * The IPC of a Space deck's output, apart from `ipc.ts` like
- * `workbookIpc.ts` (which `ipc.ts` spreads into `IpcChannel`, and whose
- * `ZekeApi` extends {@link DeckZekeApi}).
- *
- * A deck's Yjs copy syncs like every doc's (`docsIpc.ts`). Export and
- * presenter view take the deck as the window's copy reads it; its
- * pictures are the doc's images, which only main may read (with the
- * account's token, `DocMediaPictures`), so the window names them by ids
- * and main reads their bytes.
+ * The IPC of a Space deck's export and presenter view (its Yjs copy syncs
+ * as every doc's, `docsIpc.ts`). Its pictures are the doc's images, which
+ * only main may read with the account's token: the window names them by
+ * id and main reads their bytes.
  */
 export const DeckIpcChannel = {
   exportDeckCopy: "docs:export-deck-copy",
@@ -27,7 +22,7 @@ export const deckChannels = [
 export type DeckChannel = (typeof deckChannels)[number];
 
 /** Said when a copy of a deck could not be exported or saved. */
-export const deckNotExported = "Zeke could not export a copy of this deck. Try again.";
+export const deckNotExported = "Zeke couldn't export a copy of this deck. Try again.";
 
 /** The doc a deck's pictures belong to, by ids, as the window has them. */
 export interface DeckPlace {

@@ -127,5 +127,13 @@ export const groupForFrames = <A extends { readonly update: Uint8Array }>(
  */
 export type DocRefusedEdits = "keep-for-rescue" | "drop";
 
-export const refusedEditsOf = (kind: DocKind): DocRefusedEdits =>
-  kind === "doc" ? "keep-for-rescue" : "drop";
+export const refusedEditsOf = (kind: DocKind): DocRefusedEdits => {
+  switch (kind) {
+    case "doc":
+      return "keep-for-rescue";
+    case "sheets":
+    case "slides":
+      return "drop";
+  }
+  return kind satisfies never;
+};

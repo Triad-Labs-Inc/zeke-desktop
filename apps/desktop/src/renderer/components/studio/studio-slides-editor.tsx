@@ -126,8 +126,8 @@ export interface SlidesEditorMenuGroup {
 export interface StudioSlidesEditorProps {
   readonly session: SlidesSession;
   readonly title: string;
-  /** Under the title, such as "Studio · Only you". */
-  readonly subtitle: string;
+  /** Under the title, such as "Studio · Only you"; unused with `headerLead`. */
+  readonly subtitle?: string;
   readonly charts: ReadonlyArray<StudioChartSpec>;
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   /** Presenter view and export, which the host supplies like the session. */
@@ -140,8 +140,9 @@ export interface StudioSlidesEditorProps {
   readonly alternateView?: ReactNode;
   readonly onClose?: () => void;
   /**
-   * The header's left part in place of the kind, title and `subtitle`,
-   * such as a Space deck's own (name to rename, its Space).
+   * The header's left part, replacing the kind, `title` and `subtitle`
+   * there (`title` still names the deck elsewhere), such as a Space
+   * deck's own (name to rename, its Space).
    */
   readonly headerLead?: ReactNode;
   /** More of the host's own at the header's right, before Present, such as its save word. */
@@ -190,7 +191,7 @@ const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
 export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   session,
   title,
-  subtitle,
+  subtitle = "",
   charts,
   resolvedAssets,
   output,

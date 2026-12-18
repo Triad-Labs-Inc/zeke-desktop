@@ -50,12 +50,14 @@ export const uploadSpaceDeckImage =
 /**
  * The Slides editor's session over `deck` (`spaceSlidesSession.ts`), made
  * and destroyed with it; `canEdit` (the doc session's) reaches it as it
- * changes. `null` while there is no deck.
+ * changes, and `canEditNow` reads it at each edit. `null` while there is
+ * no deck.
  */
 export function useSpaceSlidesSession(
   deck: SpaceDeck | null,
   doc: Omit<DocImagePlace, "imageId">,
   canEdit: boolean,
+  canEditNow: () => boolean,
 ): SpaceSlidesSession | null {
   const { accountId, workspaceId, docId } = doc;
   const [made, setMade] = useState<{
@@ -69,6 +71,7 @@ export function useSpaceSlidesSession(
     const session = makeSpaceSlidesSession({
       deck,
       canEdit: false,
+      canEditNow,
       uploadImage: uploadSpaceDeckImage({ accountId, workspaceId, docId }),
     });
     // oxlint-disable-next-line react/set-state-in-effect -- the session listens to `deck`: made here, destroyed by this layout effect's cleanup
@@ -77,7 +80,7 @@ export function useSpaceSlidesSession(
       session.destroy();
       setMade((current) => (current?.session === session ? null : current));
     };
-  }, [deck, accountId, workspaceId, docId]);
+  }, [deck, accountId, workspaceId, docId, canEditNow]);
   const session = deck !== null && made?.deck === deck ? made.session : null;
   // Before the first paint, so the editor never shows a moment read-only.
   useLayoutEffect(() => {

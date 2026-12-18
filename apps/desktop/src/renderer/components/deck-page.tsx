@@ -1,7 +1,18 @@
 import { docImageUrl } from "@zeke/shared/docImageRules";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
-import type { StudioSlideResolvedAsset } from "@zeke/shared/studioSlides";
-import { type KeyboardEvent, type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  collectReferencedSlideAssetIds,
+  type StudioSlideResolvedAsset,
+} from "@zeke/shared/studioSlides";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
@@ -9,7 +20,6 @@ import { slideOfSearchExcerpt, takeDeckSearchHit } from "../lib/deckSearchHit.ts
 import { relativeTime } from "../lib/relativeTime.ts";
 import { deckPageViewOf, type SpaceDeck } from "../lib/spaceDeck.ts";
 import { makeSpaceDeckOutput } from "../lib/spaceDeckOutput.ts";
-import { spaceDeckPictureAddresses } from "../lib/spaceSlidesSession.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.ts";
 import { useNow } from "../lib/useNow.ts";
@@ -28,23 +38,10 @@ import { StudioSlidesEditor } from "./studio/studio-slides-editor.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
- * A deck in a Space: Studio's Slides editor (`StudioSlidesEditor`) editing
- * the window's Yjs copy of the doc (`useSpaceSlidesSession`), under one
- * header of the deck's own: its kind, its name (a click renames it, for
- * who may), its Space and when it was last edited, the save word, then
- * Present and the ⋯ with Export. The copy is the docs' (`useDocSession`):
- * it opens at once from this computer's cache, edits made offline wait in
- * main and go once it reconnects (a line under the header counts them),
- * and two people's edits merge as they type. There is never a conflict to
- * settle, so no Reload latest or Reapply.
- *
- * While nothing can show yet the frame shows with grey shapes where the
- * slides will be, and if it cannot open it says so with Try again and a
- * way back to the Space (board C22, in "deck" words). A deck whose slides
- * were all deleted offers to add one; a deck of a newer format opens
- * read-only. Presenter view and export take the deck as this computer has
- * it (`spaceDeckOutput.ts`). Opened from a search hit, it shows the slide
- * the hit found (`deckSearchHit.ts`).
+ * A deck in a Space: Studio's Slides editor over the window's Yjs copy of
+ * the doc (`useSpaceSlidesSession`), under the deck's own header. Edits
+ * merge as people type and offline ones wait in main, so there is never a
+ * conflict to settle (no Reload latest or Reapply).
  *
  * Opens on mount, closes on unmount; the caller keys it by account,
  * workspace and doc. Each Try again is a page and a session of its own.
@@ -137,7 +134,9 @@ function DeckBody({
     () => ({ accountId: entry.accountId, workspaceId: entry.workspace.id, docId }),
     [entry.accountId, entry.workspace.id, docId],
   );
-  const session = useSpaceSlidesSession(spaceDeck, place, canEdit);
+  // Read at each edit: a role lost before the re-render never writes into the copy.
+  const canEditNow = useCallback(() => store.get().state?.canEdit === true, [store]);
+  const session = useSpaceSlidesSession(spaceDeck, place, canEdit, canEditNow);
   const slideCount = useSyncExternalStore(spaceDeck.subscribe, () => slideCountOf(spaceDeck));
   const [everReady, setEverReady] = useState(false);
   const view = deckPageViewOf({ error, state, slideCount, everReady });
@@ -167,6 +166,7 @@ function DeckBody({
     <DocumentFrame frame={frame} header={header} notices={notices}>
       {view === "failed" ? (
         <DeckFailed
+          error={error}
           spaceName={frame.space?.name ?? null}
           onTryAgain={onReopen}
           onBackToSpace={frame.backToSpace}
@@ -206,17 +206,18 @@ function DeckEditor({
   searchExcerpt: string | null;
 }) {
   const deck = useSyncExternalStore(session.subscribe, () => session.getSnapshot().deck);
-  // The doc's images at their addresses, which main answers; the same object while the same images.
-  const pictureIds = Object.keys(spaceDeckPictureAddresses(deck, place)).join(" ");
+  // The same object while the deck shows the same images.
+  const pictureKey = [...collectReferencedSlideAssetIds(deck)].toSorted().join(" ");
   const resolvedAssets = useMemo(
     (): Readonly<Record<string, StudioSlideResolvedAsset>> =>
       Object.fromEntries(
-        (pictureIds === "" ? [] : pictureIds.split(" ")).map((imageId) => [
+        (pictureKey === "" ? [] : pictureKey.split(" ")).map((imageId) => [
           imageId,
+          // Main's `zeke-file://` handler supplies the Content-Type.
           { dataUrl: docImageUrl({ ...place, imageId }), mimeType: "" },
         ]),
       ),
-    [pictureIds, place],
+    [pictureKey, place],
   );
   // Made again after a rename, so an export takes the new name.
   const output = useMemo(
@@ -238,7 +239,6 @@ function DeckEditor({
     <StudioSlidesEditor
       session={session}
       title={title}
-      subtitle=""
       charts={noCharts}
       resolvedAssets={resolvedAssets}
       output={output}
@@ -313,6 +313,8 @@ function DeckTitle({
     setPending(null);
   }
   const shown = pending?.title ?? saved;
+  // Escape: leaving the box puts the name back instead of saving it.
+  const cancel = useRef(false);
   const commit = (value: string) => {
     setDraft(null);
     const next = normalTitle(value);
@@ -328,13 +330,24 @@ function DeckTitle({
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
+    // Both leave the box: its blur is the one place a name is saved.
     if (event.key === "Enter") {
       event.preventDefault();
-      commit(event.currentTarget.value);
+      event.currentTarget.blur();
     } else if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      cancel.current = true;
+      event.currentTarget.blur();
+    }
+  };
+  const onBlur = (value: string) => {
+    const cancelled = cancel.current;
+    cancel.current = false;
+    if (cancelled) {
       setDraft(null);
+    } else {
+      commit(value);
     }
   };
   const name = docTitleOf(shown);
@@ -350,7 +363,7 @@ function DeckTitle({
             maxLength={docTitleMaxLength}
             spellCheck={false}
             onChange={(event) => setDraft(event.target.value)}
-            onBlur={(event) => commit(event.currentTarget.value)}
+            onBlur={(event) => onBlur(event.currentTarget.value)}
             onKeyDown={onKeyDown}
             className="-mx-1 rounded-[4px] bg-transparent px-1 text-[15px]/5 font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
@@ -464,12 +477,17 @@ function DeckLoading({ title }: { title: string }) {
   );
 }
 
-/** Failed to load (C22b), in "deck" words: Try again, and back to its Space. */
+/**
+ * Failed to load (C22b), in "deck" words: why opening failed, or offline
+ * with no copy here; Try again, and back to its Space.
+ */
 function DeckFailed({
+  error,
   spaceName,
   onTryAgain,
   onBackToSpace,
 }: {
+  error: string | null;
   spaceName: string | null;
   onTryAgain: () => void;
   onBackToSpace: (() => void) | null;
@@ -483,7 +501,9 @@ function DeckFailed({
         This deck couldn't be opened
       </h2>
       <p className="max-w-md text-sm/5 text-muted-foreground">
-        Zeke couldn't reach the server and there is no copy on this computer yet.
+        {error === null || error === ""
+          ? "Zeke couldn't reach the server and there is no copy on this computer yet."
+          : error}
       </p>
       <div className="flex gap-2 pt-2">
         <Button onClick={onTryAgain}>Try again</Button>

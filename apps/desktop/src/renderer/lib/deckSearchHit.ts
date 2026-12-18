@@ -11,6 +11,8 @@ import type { StudioSlidesDeck } from "@zeke/shared/studioSlides";
  * page takes it once, as it opens ({@link takeDeckSearchHit}).
  */
 
+// Set before the search page opens the doc, taken (and cleared) once as the
+// deck's page mounts: at most one hit waits, and only for the deck it names.
 let pending: { readonly docId: string; readonly excerpt: string } | null = null;
 
 /** Notes the hit being opened; a hit on anything but a deck forgets the last. */

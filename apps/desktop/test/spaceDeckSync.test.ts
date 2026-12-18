@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { writeDeckToYDoc } from "@zeke/doc-format/deckEditing";
+import { newSpaceSlideId, writeDeckToYDoc } from "@zeke/doc-format/deckEditing";
 import { docSendDelayMillis } from "@zeke/doc-sync";
 import {
   defaultStudioSlideTheme,
@@ -18,11 +18,7 @@ import { TestClock } from "effect/testing";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
 import { DocSync } from "../src/main/docs/DocSync.ts";
-import {
-  makeSpaceDeck,
-  newSpaceDeckSlideId,
-  type SpaceDeck,
-} from "../src/renderer/lib/spaceDeck.ts";
+import { makeSpaceDeck, type SpaceDeck } from "../src/renderer/lib/spaceDeck.ts";
 import { ada as adaUser, grace as graceUser, settle } from "./accountsFakes.ts";
 import { removeCacheFolders } from "./cacheFakes.ts";
 import { adaWorld, openAsAda, run, type Setup, waitForState } from "./docSyncFakes.ts";
@@ -185,7 +181,7 @@ describe("Two people in one Space deck", () => {
       twoPeople(({ ada, grace, sessionId, synced }) =>
         Effect.gen(function* () {
           grace.peer.disconnect();
-          const graceSlide = newSpaceDeckSlideId();
+          const graceSlide = newSpaceSlideId();
           const graceBox = newElementId();
           edit(grace.deck, [
             {
@@ -202,7 +198,7 @@ describe("Two people in one Space deck", () => {
               element: newStudioSlideTextBox(graceBox),
             },
           ]);
-          const adaSlide = newSpaceDeckSlideId();
+          const adaSlide = newSpaceSlideId();
           const adaBox = newElementId();
           edit(ada.deck, [
             {
@@ -417,7 +413,7 @@ describe("Two people in one Space deck", () => {
     () =>
       twoPeople(({ ada, grace, sessionId, synced }) =>
         Effect.gen(function* () {
-          const added = newSpaceDeckSlideId();
+          const added = newSpaceSlideId();
           edit(ada.deck, [{ type: "add_layout_slide", index: 2, slideId: added, layout: "title" }]);
           yield* ada.send(sessionId);
           yield* synced;
@@ -477,7 +473,7 @@ describe("Two people in one Space deck", () => {
           // An emptied deck takes no command that needs a slide…
           assert.isNotNull(ada.deck.apply([{ type: "remove_slide", slideId: "slide-a" }]));
           // …and takes one slide back, out of undo.
-          const back = newSpaceDeckSlideId();
+          const back = newSpaceSlideId();
           assert.isTrue(ada.deck.addInitialSlide(back));
           assert.isFalse(ada.deck.addInitialSlide());
           yield* ada.send(sessionId);

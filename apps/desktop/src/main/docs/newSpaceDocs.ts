@@ -1,4 +1,4 @@
-import { deckToYjsUpdate } from "@zeke/doc-format/deckEditing";
+import { deckToYjsUpdate, newSpaceSlideId } from "@zeke/doc-format/deckEditing";
 import { workbookToYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import type { CreateSpaceDocRequest } from "@zeke/shared";
 import {
@@ -20,9 +20,6 @@ export const newDeckTitle = "Untitled deck";
 
 /** What a new workbook in a Space is called until someone renames it (board A2). */
 export const newSheetTitle = "Untitled sheet";
-
-/** A Space deck's slide id: random, so two people adding a slide at once never pick the same. */
-export const newSpaceSlideId = (): string => `slide-${randomUUID()}`;
 
 const seedOf = (update: Uint8Array) => ({ snapshot: Buffer.from(update).toString("base64") });
 

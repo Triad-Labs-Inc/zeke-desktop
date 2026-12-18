@@ -12,7 +12,7 @@ import { Effect, Layer } from "effect";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach } from "vitest";
+import { afterEach, vi } from "vitest";
 import { deckNotExported } from "../src/deckIpc.ts";
 import { DeckExport, type DeckExportShell } from "../src/main/docs/DeckExport.ts";
 import { DocMediaPictures } from "../src/main/docMediaPictures/DocMediaPictures.ts";
@@ -26,6 +26,17 @@ import type { StudioSlidesPdfPrinter } from "../src/main/studio/studioSlidesPdfE
  * writers put a `.pptx` or `.pdf` into Downloads (a folder of the test's
  * here), never over a file there; Show in Finder names only an export id.
  */
+
+/** Set by a test to make placing the file in Downloads throw. */
+const placing = vi.hoisted(() => ({ throws: false }));
+vi.mock("../src/main/messageFiles/downloadFiles.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/main/messageFiles/downloadFiles.ts")>();
+  return {
+    ...actual,
+    writeDownload: (options: Parameters<typeof actual.writeDownload>[0]) =>
+      placing.throws ? Promise.reject(new Error("disk gone")) : actual.writeDownload(options),
+  };
+});
 
 const place = {
   accountId: "u-ada",
@@ -61,6 +72,7 @@ const deck: StudioSlidesDeck = {
 
 const folders: Array<string> = [];
 afterEach(() => {
+  placing.throws = false;
   for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
 });
 
@@ -179,6 +191,19 @@ describe("Exporting a copy of a Space deck", () => {
         yield* exporting.exportCopy({ ...place, deck, title: "x", format: "pptx" }),
         { status: "error", message: deckNotExported },
       );
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("answers the calm sentence when placing the file in Downloads throws", () => {
+    const { folder, layer } = setUp();
+    placing.throws = true;
+    return Effect.gen(function* () {
+      const exporting = yield* DeckExport;
+      assert.deepStrictEqual(
+        yield* exporting.exportCopy({ ...place, deck, title: "x", format: "pptx" }),
+        { status: "error", message: deckNotExported },
+      );
+      assert.deepStrictEqual(readdirSync(folder), []);
     }).pipe(Effect.provide(layer));
   });
 });

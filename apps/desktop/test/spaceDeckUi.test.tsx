@@ -358,6 +358,28 @@ describe("A Space deck's header", () => {
     expect(within(main).getByRole("heading", { name: "Q4 board review" })).toBeTruthy();
   }, 20_000);
 
+  it("saves a name once on Enter, and never on the blur after Escape", async () => {
+    const zeke = launch();
+    const user = userEvent.setup();
+    const main = await openQ4(user);
+    const renames = () => zeke.docCalls.filter((call) => call.name === "renameDoc");
+    await user.click(within(main).getByRole("button", { name: "Q4 business review" }));
+    const box = within(main).getByRole("textbox", { name: "Deck name" });
+    fireEvent.change(box, { target: { value: "Ignored" } });
+    fireEvent.keyDown(box, { key: "Escape" });
+    fireEvent.blur(box);
+    expect(within(main).queryByRole("textbox", { name: "Deck name" })).toBeNull();
+    expect(renames()).toHaveLength(0);
+
+    await user.click(within(main).getByRole("button", { name: "Q4 business review" }));
+    const again = within(main).getByRole("textbox", { name: "Deck name" });
+    fireEvent.change(again, { target: { value: "Q4 board review" } });
+    fireEvent.keyDown(again, { key: "Enter" });
+    fireEvent.blur(again);
+    await waitFor(() => expect(renames()).toHaveLength(1));
+    expect(renames()[0]?.args[3]).toBe("Q4 board review");
+  }, 20_000);
+
   it("offers no rename to a viewer", async () => {
     launch({ openState: (base) => ({ ...base, role: "view", canEdit: false }) });
     const user = userEvent.setup();
@@ -443,6 +465,39 @@ describe("A Space deck loading (C22, in deck words)", () => {
     await user.click(await screen.findByRole("button", { name: "Back to Q1 planning" }));
     home = await screen.findByRole("main", { name: "Q1 planning" });
     expect(within(home).getByRole("list", { name: "Documents" })).toBeTruthy();
+  });
+
+  it("says why a deck could not open when opening answered why", async () => {
+    launch({ openDocAnswer: { status: "error", message: "This deck is too large to open." } });
+    const user = userEvent.setup();
+    await openDocsPlace(user);
+    const home = await openSpace(user, "Q1 planning");
+    await user.click(within(home).getByRole("button", { name: /Q4 business review/ }));
+    const failed = await screen.findByRole("alert");
+    expect(within(failed).getByRole("heading").textContent).toBe("This deck couldn't be opened");
+    expect(failed.textContent).toContain("This deck is too large to open.");
+    expect(failed.textContent).not.toContain("Zeke couldn't reach the server");
+  });
+
+  it("keeps loading while connected until the room's copy arrives, then offers Add slide", async () => {
+    const empty = deckToYjsUpdate({ ...q4Deck, slides: [] });
+    const { setState } = launchWithState({
+      openDocSnapshot: (docId) => (docId === q4.id ? empty : undefined),
+      openState: (base) => ({ ...base, status: "live", synced: false }),
+    });
+    const user = userEvent.setup();
+    await openDocsPlace(user);
+    const home = await openSpace(user, "Q1 planning");
+    await user.click(within(home).getByRole("button", { name: /Q4 business review/ }));
+    const main = await screen.findByRole("main", { name: "Q4 business review" });
+    expect(
+      await within(main).findByRole("status", { name: "Opening Q4 business review…" }),
+    ).toBeTruthy();
+    expect(within(main).queryByText("This deck has no slides.")).toBeNull();
+    expect(within(main).queryByRole("button", { name: "Add slide" })).toBeNull();
+
+    setState((state) => ({ ...state, synced: true }));
+    expect(await within(main).findByRole("button", { name: "Add slide" })).toBeTruthy();
   });
 });
 
@@ -547,7 +602,7 @@ describe("A Space deck's output", () => {
     launch({
       exportDeckCopy: () => ({
         status: "error",
-        message: "Zeke could not export a copy of this deck. Try again.",
+        message: "Zeke couldn't export a copy of this deck. Try again.",
       }),
     });
     const user = userEvent.setup();
@@ -555,7 +610,7 @@ describe("A Space deck's output", () => {
     await user.click(within(main).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: /PDF/ }));
     expect(
-      await within(main).findByText("Zeke could not export a copy of this deck. Try again."),
+      await within(main).findByText("Zeke couldn't export a copy of this deck. Try again."),
     ).toBeTruthy();
   }, 20_000);
 
