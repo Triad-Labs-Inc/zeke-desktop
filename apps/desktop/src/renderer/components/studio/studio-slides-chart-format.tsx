@@ -12,6 +12,7 @@ import {
   studioSlideChartDataEditable,
   studioSlideChartPalette,
   studioSlideChartSliceDrawsDefault,
+  studioSlideChartSlicePaletteLength,
   studioSlideChartPickerKinds,
   type StudioSlideChartPickerKind,
   studioSlideChartShowsLegend,
@@ -50,9 +51,15 @@ const coloursLabel = (chart: StudioChartSpec): string => {
   }
 };
 
+const sliceRefusal = (chart: StudioChartSpec, index: number): string | undefined => {
+  const length = studioSlideChartSlicePaletteLength(chart, index, studioChartDefaultLightPalette);
+  return typeof length === "string" ? length : undefined;
+};
+
 /**
  * Each coloured part of a chart: its series, or a pie's first slices, with
- * its colour now and whether that colour was chosen or is the default.
+ * its colour now, whether that colour was chosen or is the default, and
+ * why it can't take its own colour when it can't.
  */
 const colouredParts = (chart: StudioChartSpec) => {
   const palette = studioSlideChartPalette(chart, studioChartDefaultLightPalette);
@@ -63,6 +70,7 @@ const colouredParts = (chart: StudioChartSpec) => {
       part: { kind: "slice", index } satisfies StudioSlideChartPart,
       color: palette[index % palette.length]!,
       chosen: !studioSlideChartSliceDrawsDefault(palette, index, studioChartDefaultLightPalette),
+      refusal: sliceRefusal(chart, index),
     }));
   }
   return chart.series.map((series, index) => ({
@@ -71,6 +79,7 @@ const colouredParts = (chart: StudioChartSpec) => {
     part: { kind: "series", seriesId: series.id } satisfies StudioSlideChartPart,
     color: series.color ?? palette[index % palette.length]!,
     chosen: series.color !== undefined,
+    refusal: undefined,
   }));
 };
 
@@ -205,7 +214,7 @@ export function ChartFormat({
       <div className="flex flex-col gap-1.5">
         <span className="text-[13px]/[18px] text-muted-foreground">{coloursLabel(chart)}</span>
         <div className="flex flex-wrap items-center gap-1.5">
-          {colouredParts(chart).map(({ key, name, part, color, chosen }) => (
+          {colouredParts(chart).map(({ key, name, part, color, chosen, refusal }) => (
             <ColourField
               key={key}
               name={`${name} colour`}
@@ -213,6 +222,7 @@ export function ChartFormat({
               color={color}
               theme={theme}
               disabled={disabled}
+              disabledReason={refusal}
               choices={colourChoices}
               onColor={(picked) =>
                 apply([{ type: "colour_chart", ...target, part, color: picked }])

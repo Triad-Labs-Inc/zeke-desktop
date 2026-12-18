@@ -445,6 +445,50 @@ describe("chart data commands", () => {
     expect(drawn(reset)).toEqual(defaults);
   });
 
+  it("never changes another slice's colour on a pie with more slices than a palette holds", () => {
+    const base = newStudioSlideChart("c1", "pie");
+    const labels = Array.from({ length: 20 }, (_, i) => `S${i + 1}`);
+    const pieWith = (palette?: ReadonlyArray<string>) =>
+      deckWith({
+        ...base,
+        chart: {
+          ...base.chart!,
+          categories: labels,
+          series: [{ ...base.chart!.series[0]!, values: labels.map((_, i) => i + 1) }],
+          ...(palette === undefined ? {} : { palette }),
+        },
+      });
+    const drawn = (of: StudioSlidesDeck): ReadonlyArray<string> => {
+      const palette = chartOf(of).palette ?? studioChartDefaultLightPalette;
+      return labels.map((_, i) => palette[i % palette.length]!);
+    };
+
+    // No palette: the default's 8 colours grow to 16, and slices 17-20 still repeat 1-4.
+    const plain = pieWith();
+    const grown = colour(plain, { kind: "slice", index: 9 }, "#123456");
+    expect(chartOf(grown).palette).toHaveLength(16);
+    expect(drawn(grown)).toEqual(drawn(plain).map((c, i) => (i === 9 ? "#123456" : c)));
+    expect(validateStudioSlidesDeck(grown).ok).toBe(true);
+
+    // Five colours grow to 15, the largest multiple of five a palette may hold.
+    const five = pieWith(["#111111", "#222222", "#333333", "#444444", "#555555"]);
+    const seventh = colour(five, { kind: "slice", index: 7 }, "#C2603F");
+    expect(chartOf(seventh).palette).toHaveLength(15);
+    expect(drawn(seventh)).toEqual(drawn(five).map((c, i) => (i === 7 ? "#C2603F" : c)));
+    expect(validateStudioSlidesDeck(seventh).ok).toBe(true);
+
+    // Slice 16 lies past every such length, so its colour stays slice 1's.
+    expect(
+      refusal(
+        applyStudioSlidesCommand(
+          five,
+          { type: "colour_chart", ...target, part: { kind: "slice", index: 15 }, color: "#C2603F" },
+          studioSlidesDeckOnly,
+        ),
+      ),
+    ).toBe("This slice repeats an earlier slice's colour. Change slice 1 instead.");
+  });
+
   it("refuses data edits on a chart that shows another chart's data", () => {
     const { chart: _inline, ...box } = newStudioSlideChart("c2", "line");
     const pointer: StudioSlideChartElement = { ...box, chartId: "c1-chart" };

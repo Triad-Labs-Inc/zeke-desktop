@@ -432,6 +432,33 @@ export const studioSlideChartSliceDrawsDefault = (
   fallback[index % fallback.length]!.toLowerCase();
 
 /**
+ * How many colours a pie's palette holds once slice `index` takes its own
+ * colour, or why it can't. Growing never changes another slice's drawn
+ * colour: a pie with no more slices than a palette may hold grows to one
+ * colour per slice, each copied from the colour that slice draws now; a
+ * larger pie grows only to a multiple of the current length, so every
+ * slice past the palette still repeats the colour it draws now.
+ */
+export const studioSlideChartSlicePaletteLength = (
+  chart: StudioChartSpec,
+  index: number,
+  fallback: ReadonlyArray<string>,
+): number | string => {
+  const current = studioSlideChartPalette(chart, fallback).length;
+  if (index < current) {
+    return current;
+  }
+  if (chart.categories.length <= studioChartMaxSeries) {
+    return chart.categories.length;
+  }
+  const largestMultiple = Math.floor(studioChartMaxSeries / current) * current;
+  if (index < largestMultiple) {
+    return largestMultiple;
+  }
+  return `This slice repeats an earlier slice's colour. Change slice ${(index % current) + 1} instead.`;
+};
+
+/**
  * Gives a series or a slice the colour `color`, or for null its default
  * colour from `fallback`, the palette a chart draws when it names none.
  */
@@ -462,14 +489,14 @@ export const colourStudioSlideChart = (
   if (part.index >= studioChartMaxSeries) {
     return `Only the first ${studioChartMaxSeries} slices take their own colour.`;
   }
+  const length = studioSlideChartSlicePaletteLength(chart, part.index, fallback);
+  if (typeof length === "string") {
+    return length;
+  }
   const palette = studioSlideChartPalette(chart, fallback);
-  // A palette too short for this slice grows to cover every slice, each
-  // keeping the colour it draws now, so no other slice changes colour.
-  const length =
-    part.index < palette.length
-      ? palette.length
-      : Math.min(chart.categories.length, studioChartMaxSeries);
   const colours = Array.from({ length }, (_, i) => palette[i % palette.length]!);
+  // A slice inside the palette is set in place, so later slices that repeat
+  // its entry take the colour too; any other slice keeps its drawn colour.
   colours[part.index] = color ?? fallback[part.index % fallback.length]!;
   // The palette is dropped only when every slice then draws its default
   // colour. A palette shorter than the slices repeats over the later ones,
