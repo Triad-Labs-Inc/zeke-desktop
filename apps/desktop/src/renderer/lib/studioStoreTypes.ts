@@ -217,6 +217,8 @@ export interface StudioStoreActions {
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
   readonly setActiveView: (view: StudioActiveView) => void;
   readonly openFilePreview: (fileId: string, versionNumber?: number | null) => Promise<void>;
+  /** Reloads the open live preview in place, without a loading state. */
+  readonly refreshLivePreview: (fileId: string) => Promise<void>;
   readonly closeFilePreview: () => void;
   readonly openSourceChat: (
     chatId: string,

@@ -7,7 +7,7 @@ import type { AccountsController } from "../lib/useAccounts.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { type AccountWorkspace, entryKey, findSelectedEntry } from "../lib/workspaces.ts";
-import { useMounted } from "./channels.tsx";
+import { useMounted } from "../lib/useMounted.ts";
 import { Notice } from "./notice.tsx";
 import { SettingsCard, SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { Button } from "./ui/button.tsx";

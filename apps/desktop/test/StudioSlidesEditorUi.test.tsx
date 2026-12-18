@@ -1,0 +1,555 @@
+// @vitest-environment jsdom
+import type { StudioLibraryFile, StudioLibraryFileVersion, StudioScope } from "@zeke/shared";
+import type { StudioChartSpec } from "@zeke/shared/studioCharts";
+import type { StudioSlidesDeck } from "@zeke/shared/studioSlides";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { StrictMode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { StudioPreviewPane } from "../src/renderer/components/studio/studio-preview-pane.tsx";
+import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
+import { studioStore } from "../src/renderer/lib/studioStore.ts";
+import {
+  createStudioSlidesSession,
+  type StudioSlidesSave,
+  type StudioSlidesSession,
+} from "../src/renderer/lib/studioSlidesSession.ts";
+import type {
+  StudioLibraryFileSlidesPreviewPayload,
+  StudioResolvedPreviewAsset,
+} from "../src/studioIpc.ts";
+import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
+import { makeViewerDeckV1, migrateV1Deck } from "./studioSlidesFixtures.ts";
+
+installDialogShims();
+
+afterEach(() => {
+  cleanup();
+  studioStore.getState().actions.resetForTests();
+});
+
+const scopeA: StudioScope = { accountId: "acct-a", workspaceId: "ws-a" };
+
+const tinyPngDataUrl =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+const resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>> = {
+  "asset-diagram": { dataUrl: tinyPngDataUrl, mimeType: "image/png" },
+};
+
+const revenueChart: StudioChartSpec = {
+  id: "chart-q4-rev",
+  kind: "column",
+  title: "Quarterly Revenue",
+  categories: ["Q1", "Q2", "Q3", "Q4"],
+  series: [
+    { id: "actual", name: "Actual", values: [120, 185, 210, 260] },
+    { id: "plan", name: "Plan", values: [110, 170, 195, 245] },
+  ],
+  valueAxis: { format: "currency", unit: "$" },
+  legendPosition: "bottom",
+  showDataLabels: true,
+};
+
+const fiveSlideDeck: StudioSlidesDeck = migrateV1Deck(makeViewerDeckV1(revenueChart.id));
+
+const makeSession = (
+  options: {
+    readonly deck?: StudioSlidesDeck;
+    readonly canEdit?: boolean;
+    readonly save?: StudioSlidesSave;
+  } = {},
+) => {
+  let version = 1;
+  const save =
+    options.save ??
+    vi.fn<StudioSlidesSave>(async () => {
+      version += 1;
+      return { ok: true, versionId: `ver-${version}`, versionNumber: version };
+    });
+  const session = createStudioSlidesSession({
+    deck: options.deck ?? fiveSlideDeck,
+    versionId: "ver-1",
+    versionNumber: 1,
+    canEdit: options.canEdit ?? true,
+    save,
+    requestLatest: () => undefined,
+    saveDelayMs: 0,
+  });
+  return { session, save };
+};
+
+const renderEditor = (
+  session: StudioSlidesSession,
+  overrides: { onExportPdf?: () => Promise<void>; onClose?: () => void } = {},
+) =>
+  render(
+    <StudioSlidesEditor
+      session={session}
+      title="Q4 Review"
+      subtitle="Studio · Only you"
+      charts={[revenueChart]}
+      resolvedAssets={resolvedAssets}
+      exporting={false}
+      onExportPdf={overrides.onExportPdf ?? (async () => undefined)}
+      onExportPptx={async () => undefined}
+      {...(overrides.onClose !== undefined ? { onClose: overrides.onClose } : {})}
+    />,
+  );
+
+const railButtons = () =>
+  within(screen.getByRole("navigation", { name: "Slides" })).getAllByRole("button", {
+    name: /^Slide \d+:/,
+  });
+
+const currentSlideNumber = () =>
+  railButtons().findIndex((button) => button.getAttribute("aria-current") === "true") + 1;
+
+const slideStore = (
+  payload: StudioLibraryFileSlidesPreviewPayload,
+  versions: ReadonlyArray<StudioLibraryFileVersion>,
+  target: number | null,
+) => {
+  act(() => {
+    studioStore.setState({
+      scope: scopeA,
+      enabled: true,
+      libraryFiles: [payload.file],
+      fileVersionsById: { [payload.file.fileId]: versions },
+      previewTarget: { fileId: payload.file.fileId, versionNumber: target },
+      previewState: { status: "ready", payload },
+    });
+  });
+};
+
+const deckFile = (fileId: string, latestVersionId: string): StudioLibraryFile => ({
+  fileId,
+  sourceChatId: null,
+  sourceChatTitle: null,
+  origin: "generated",
+  relativePath: "q4-review.slides.json",
+  storagePath: `library/${fileId}/current/q4-review.slides.json`,
+  originalPath: null,
+  displayName: "q4-review.slides.json",
+  mimeType: "application/json",
+  sizeBytes: 4096,
+  latestVersionId,
+  createdAt: "2026-12-16T00:00:00Z",
+  updatedAt: "2026-12-16T00:00:00Z",
+  deletedAt: null,
+});
+
+const deckVersion = (fileId: string, versionNumber: number): StudioLibraryFileVersion => ({
+  versionId: `ver-${versionNumber}`,
+  fileId,
+  versionNumber,
+  snapshotPath: `library/${fileId}/versions/v${versionNumber}.json`,
+  sha256: "abc",
+  sizeBytes: 4096,
+  pinned: false,
+  runId: null,
+  createdAt: "2026-12-16T00:00:00Z",
+});
+
+const deckPayload = (
+  file: StudioLibraryFile,
+  version: StudioLibraryFileVersion,
+  isLatest: boolean,
+): StudioLibraryFileSlidesPreviewPayload => ({
+  kind: "slides",
+  fileId: file.fileId,
+  versionId: version.versionId,
+  versionNumber: version.versionNumber,
+  isLatest,
+  displayName: file.displayName,
+  relativePath: file.relativePath,
+  mimeType: "application/json",
+  sizeBytes: 4096,
+  bytes: new Uint8Array(0),
+  file,
+  version,
+  deck: fiveSlideDeck,
+  charts: [revenueChart],
+  resolvedAssets,
+});
+
+const notesField = (): HTMLTextAreaElement => {
+  const field = screen.getByRole("textbox", { name: "Speaker notes · slide 1" });
+  if (!(field instanceof HTMLTextAreaElement)) {
+    throw new Error("Expected the notes to be a textarea.");
+  }
+  return field;
+};
+
+const openMoreMenu = () => {
+  fireEvent.click(screen.getByRole("button", { name: "More" }));
+};
+
+describe("<StudioSlidesEditor>", () => {
+  it("shows every element kind, the slide rail, notes, the overflow check and Present", () => {
+    const { session } = makeSession();
+    renderEditor(session);
+    const stage = screen.getByTestId("slides-stage");
+    expect(railButtons()).toHaveLength(5);
+    expect(currentSlideNumber()).toBe(1);
+    expect(stage.textContent).toContain("Q4 Operating Review");
+    expect(stage.textContent).toContain("●");
+    expect(notesField().value).toBe("Speaker note for slide one.");
+    expect(screen.queryByTestId("slides-overflow-badge")).toBeNull();
+
+    // Fold the notes away and back.
+    fireEvent.click(screen.getByRole("button", { name: "Hide speaker notes" }));
+    expect(screen.queryByRole("textbox", { name: "Speaker notes · slide 1" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show speaker notes" }));
+
+    // The arrow keys move through the rail.
+    fireEvent.keyDown(railButtons()[0]!, { key: "ArrowDown" });
+    expect(currentSlideNumber()).toBe(2);
+    expect(stage.textContent).toContain("DESKTOP FIRST");
+    expect(stage.querySelector('image[data-asset-id="asset-diagram"]')?.getAttribute("href")).toBe(
+      tinyPngDataUrl,
+    );
+    fireEvent.click(railButtons()[3]!);
+    expect(stage.querySelector(`svg[data-chart-id="${revenueChart.id}"]`)).not.toBeNull();
+    fireEvent.keyDown(railButtons()[3]!, { key: "End" });
+    expect(currentSlideNumber()).toBe(5);
+    expect(screen.getByTestId("slides-overflow-badge").textContent).toContain("1 overflow");
+
+    // Present from the current slide; Escape returns to the slide you finished on.
+    fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    const overlay = screen.getByTestId("slides-present-overlay");
+    expect(overlay.textContent).toContain("Slide 5 of 5");
+    expect(within(overlay).queryByTestId("slides-overflow-badge")).toBeNull();
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(overlay.textContent).toContain("Slide 4 of 5");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("slides-present-overlay")).toBeNull();
+    expect(currentSlideNumber()).toBe(4);
+  });
+
+  it("presents with ⌘↵, traps focus, makes the page inert and gives focus back", () => {
+    const { session } = makeSession();
+    const { container } = renderEditor(session);
+    const present = screen.getByRole("button", { name: "Present" });
+    present.focus();
+    fireEvent.keyDown(present, { key: "Enter", metaKey: true });
+    const overlay = screen.getByTestId("slides-present-overlay");
+    expect(screen.getByTestId("slides-present-stage").style.width).toMatch(/^min\(100cqw,.*cqh\)$/);
+    expect(container.inert).toBe(true);
+    const next = within(overlay).getByRole("button", { name: "Next slide" });
+    const exit = within(overlay).getByRole("button", { name: "Exit presentation" });
+    exit.focus();
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(next);
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(exit);
+    // Keys typed into an input outside are not slide navigation.
+    fireEvent.keyDown(window, { key: "ArrowLeft", metaKey: true });
+    expect(overlay.textContent).toContain("Slide 1 of 5");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(container.inert).toBe(false);
+    expect(container.getAttribute("aria-hidden")).toBeNull();
+    expect(document.activeElement).toBe(present);
+  });
+
+  it("adds, duplicates, deletes and reorders slides from the rail, each as one undo step", async () => {
+    const { session, save } = makeSession();
+    renderEditor(session);
+
+    fireEvent.click(screen.getByRole("button", { name: "New slide" }));
+    expect(railButtons()).toHaveLength(6);
+    expect(currentSlideNumber()).toBe(2);
+
+    // ⌘D duplicates the selected slide and selects the copy.
+    fireEvent.keyDown(railButtons()[1]!, { key: "d", metaKey: true });
+    expect(railButtons()).toHaveLength(7);
+    expect(currentSlideNumber()).toBe(3);
+
+    // Delete removes it.
+    fireEvent.keyDown(railButtons()[2]!, { key: "Delete" });
+    expect(railButtons()).toHaveLength(6);
+
+    // ⌥↓ moves the selected slide down.
+    fireEvent.click(railButtons()[0]!);
+    fireEvent.keyDown(railButtons()[0]!, { key: "ArrowDown", altKey: true });
+    expect(session.getSnapshot().deck.slides[1]!.id).toBe(fiveSlideDeck.slides[0]!.id);
+    expect(currentSlideNumber()).toBe(2);
+
+    // Undo steps back through each change.
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(session.getSnapshot().deck.slides[0]!.id).toBe(fiveSlideDeck.slides[0]!.id);
+    fireEvent.keyDown(screen.getByRole("region", { name: "Q4 Review slides editor" }), {
+      key: "z",
+      metaKey: true,
+    });
+    expect(railButtons()).toHaveLength(7);
+    fireEvent.click(screen.getByRole("button", { name: "Redo" }));
+    expect(railButtons()).toHaveLength(6);
+
+    await waitFor(() => expect(save).toHaveBeenCalled());
+  });
+
+  it("opens a slide's menu with right-click and moves slides by dragging", () => {
+    const { session } = makeSession();
+    renderEditor(session);
+
+    const third = railButtons()[2]!.closest("li")!;
+    fireEvent.contextMenu(third);
+    expect(currentSlideNumber()).toBe(3);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
+    expect(railButtons()).toHaveLength(6);
+
+    const store = new Map<string, string>();
+    const dataTransfer = {
+      setData: (type: string, value: string) => store.set(type, value),
+      getData: (type: string) => store.get(type) ?? "",
+      effectAllowed: "",
+    };
+    const first = railButtons()[0]!.closest("li")!;
+    const last = railButtons()[5]!.closest("li")!;
+    fireEvent.dragStart(first, { dataTransfer });
+    fireEvent.dragOver(last, { dataTransfer, clientY: 10 });
+    expect(screen.getByTestId("slides-drop-line")).toBeTruthy();
+    fireEvent.drop(last, { dataTransfer, clientY: 10 });
+    const ids = session.getSnapshot().deck.slides.map((slide) => slide.id);
+    expect(ids.at(-1)).toBe(fiveSlideDeck.slides[0]!.id);
+    expect(screen.queryByTestId("slides-drop-line")).toBeNull();
+  });
+
+  it("edits speaker notes as one undo step per burst of typing and saves them", async () => {
+    const { session, save } = makeSession();
+    renderEditor(session);
+    const notes = notesField();
+    fireEvent.change(notes, { target: { value: "Open with the 18%." } });
+    fireEvent.change(notes, { target: { value: "Open with the 18%, then the Team plan." } });
+    expect(session.getSnapshot().deck.slides[0]!.notes).toBe(
+      "Open with the 18%, then the Team plan.",
+    );
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(notesField().value).toBe("Speaker note for slide one.");
+  });
+
+  it("shows the Studio conflict banner for a deck and resolves it", async () => {
+    const save = vi.fn<StudioSlidesSave>(async () => ({
+      ok: false,
+      conflict: true,
+      message: "Document has moved to version v4; reload before patching.",
+      latestVersionNumber: 4,
+    }));
+    const { session } = makeSession({ save });
+    const onClose = vi.fn<() => void>();
+    renderEditor(session, { onClose });
+    fireEvent.change(notesField(), {
+      target: { value: "Mine" },
+    });
+    const banner = await screen.findByTestId("decks-conflict-banner");
+    expect(banner.textContent).toContain(
+      "This deck changed to v4 while you were editing. Reload to see the latest version, or reapply your edit on top.",
+    );
+    expect(within(banner).getByRole("button", { name: "Reapply edit" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo" }).hasAttribute("disabled")).toBe(true);
+
+    // Closing the banner keeps the change and says it is not saved.
+    fireEvent.click(within(banner).getByRole("button", { name: "Dismiss conflict" }));
+    // Closing now would drop the change, so the editor asks first.
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(await screen.findByRole("alertdialog", { name: "Leave without saving?" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Not saved" }));
+    expect(screen.getByTestId("decks-conflict-banner")).toBeTruthy();
+
+    // An agent's v4 arrives; Reload latest shows it and drops the change.
+    act(() => {
+      session.receiveVersion({
+        deck: { ...fiveSlideDeck, slides: fiveSlideDeck.slides.slice(0, 2) },
+        versionId: "ver-4",
+        versionNumber: 4,
+      });
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Reload latest/ }));
+    expect(screen.queryByTestId("decks-conflict-banner")).toBeNull();
+    expect(railButtons()).toHaveLength(2);
+
+    // Escape closes the editor, but not while typing in the notes.
+    fireEvent.keyDown(notesField(), { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it("saves a pending change before closing, and asks when it cannot be saved", async () => {
+    const answers: Array<(answer: Awaited<ReturnType<StudioSlidesSave>>) => void> = [];
+    const save = vi.fn<StudioSlidesSave>(
+      () =>
+        new Promise((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const { session } = makeSession({ save });
+    const onClose = vi.fn<() => void>();
+    renderEditor(session, { onClose });
+    fireEvent.change(notesField(), { target: { value: "Last words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    // A second close while the save runs does not close twice.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(onClose).not.toHaveBeenCalled();
+
+    // The save fails, so closing would lose the change: the editor asks.
+    act(() => {
+      answers[0]!({ ok: false, conflict: false, message: "The disk is full." });
+    });
+    expect(await screen.findByRole("alertdialog", { name: "Leave without saving?" })).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("asks before Escape closes the editor while a change cannot be saved", async () => {
+    const save = vi.fn<StudioSlidesSave>(async () => ({
+      ok: false,
+      conflict: true,
+      message: "Document has moved to version v4; reload before patching.",
+      latestVersionNumber: 4,
+    }));
+    const { session } = makeSession({ save });
+    const onClose = vi.fn<() => void>();
+    renderEditor(session, { onClose });
+    fireEvent.change(notesField(), { target: { value: "Mine" } });
+    await screen.findByTestId("decks-conflict-banner");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(await screen.findByRole("alertdialog", { name: "Leave without saving?" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Leave without saving" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not close anything once the editor is gone before its save ends", async () => {
+    const answers: Array<(answer: Awaited<ReturnType<StudioSlidesSave>>) => void> = [];
+    const save = vi.fn<StudioSlidesSave>(
+      () =>
+        new Promise((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const { session } = makeSession({ save });
+    const onClose = vi.fn<() => void>();
+    const { unmount } = renderEditor(session, { onClose });
+    fireEvent.change(notesField(), { target: { value: "Last words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    unmount();
+    await act(async () => {
+      answers[0]!({ ok: true, versionId: "ver-2", versionNumber: 2 });
+    });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("waits for saves before exporting and refuses to edit a read-only deck", async () => {
+    const onExportPdf = vi.fn<() => Promise<void>>(async () => undefined);
+    const { session } = makeSession({ canEdit: false });
+    renderEditor(session, { onExportPdf });
+    expect(screen.getByText("Read-only")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "New slide" })).toBeNull();
+    expect(notesField().readOnly).toBe(true);
+    openMoreMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Export as PDF" }));
+    await waitFor(() => expect(onExportPdf).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("the Slides editor in the Studio preview pane", () => {
+  it("opens a live deck in the editor, keeps it open after presenting and exports from the ⋯ menu", async () => {
+    const zeke = stubZeke({});
+    const file = deckFile("file-deck-1", "ver-1");
+    const version = deckVersion(file.fileId, 1);
+    slideStore(deckPayload(file, version, true), [version], null);
+    render(<StudioPreviewPane />);
+
+    expect(screen.getByRole("heading", { name: "q4-review.slides.json" })).toBeTruthy();
+    expect(screen.getByText("Studio · Only you")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByLabelText("Preview of q4-review.slides.json")).toBeTruthy();
+
+    openMoreMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Export as PowerPoint" }));
+    await waitFor(() => {
+      const call = zeke.studioCalls.find((c) => c.name === "saveStudioDocumentExport");
+      expect(call?.args[0]).toEqual({ fileId: file.fileId, format: "pptx", expectedScope: scopeA });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(studioStore.getState().previewTarget).toBeNull());
+  });
+
+  it("refreshes only the live deck that is open now", async () => {
+    const zeke = stubZeke({});
+    const file = deckFile("file-deck-open", "ver-1");
+    const version = deckVersion(file.fileId, 1);
+    slideStore(deckPayload(file, version, true), [version], null);
+    const callsBefore = zeke.studioCalls.length;
+    // A closed deck's late refresh must not start a read or cancel the open one's.
+    await act(() => studioStore.getState().actions.refreshLivePreview("file-deck-closed"));
+    expect(zeke.studioCalls.length).toBe(callsBefore);
+    await act(() => studioStore.getState().actions.refreshLivePreview(file.fileId));
+    expect(zeke.studioCalls.length).toBeGreaterThan(callsBefore);
+  });
+
+  it("saves edits through the Studio store, also under React's strict double effects", async () => {
+    const zeke = stubZeke({});
+    const file = deckFile("file-deck-strict", "ver-1");
+    const version = deckVersion(file.fileId, 1);
+    slideStore(deckPayload(file, version, true), [version], null);
+    render(
+      <StrictMode>
+        <StudioPreviewPane />
+      </StrictMode>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "New slide" }));
+    await waitFor(() => {
+      const call = zeke.studioCalls.find((c) => c.name === "patchStudioDocument");
+      expect(call?.args[0]).toMatchObject({
+        fileId: file.fileId,
+        expectedBaseVersionId: "ver-1",
+        expectedBaseVersionNumber: 1,
+        expectedScope: scopeA,
+      });
+    });
+  });
+
+  it("shows an older version read-only and exports that version", async () => {
+    const zeke = stubZeke({});
+    const file = deckFile("file-hist-1", "ver-2");
+    const v1 = deckVersion(file.fileId, 1);
+    const v2 = deckVersion(file.fileId, 2);
+    slideStore(deckPayload(file, v1, false), [v2, v1], 1);
+    act(() => {
+      studioStore.setState({ busyAction: true });
+    });
+    render(<StudioPreviewPane />);
+
+    expect(screen.getByText("Studio · Version 1, read-only")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "New slide" })).toBeNull();
+    openMoreMenu();
+    expect(
+      screen.getByRole("menuitem", { name: "Export as PowerPoint" }).getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(screen.getByRole("menuitem", { name: "Open version 2, the latest" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    act(() => {
+      studioStore.setState({ busyAction: false });
+    });
+    openMoreMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Export as PowerPoint" }));
+    await waitFor(() => {
+      const call = zeke.studioCalls.find((c) => c.name === "saveStudioDocumentExport");
+      expect(call?.args[0]).toEqual({
+        fileId: file.fileId,
+        format: "pptx",
+        versionNumber: 1,
+        expectedScope: scopeA,
+      });
+    });
+  });
+});

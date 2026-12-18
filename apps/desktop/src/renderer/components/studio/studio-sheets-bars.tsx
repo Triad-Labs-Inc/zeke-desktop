@@ -1,6 +1,4 @@
-import type { StudioDocumentVersionMeta } from "@zeke/shared/studioDocumentContracts";
 import { colIndexToLetters } from "@zeke/shared/studioSheets";
-import { AlertTriangleIcon, RefreshCwIcon, XIcon } from "lucide-react";
 import { type KeyboardEvent, type RefObject, memo } from "react";
 import type {
   SheetColumnFilter,
@@ -16,106 +14,6 @@ const formatStatNumber = (value: number): string => {
   const rounded = Math.round(value * 100) / 100;
   return rounded.toLocaleString(undefined, { maximumFractionDigits: 2 });
 };
-
-export interface StudioSheetsConflictBannerProps {
-  readonly message: string;
-  readonly latestVersion: StudioDocumentVersionMeta | undefined;
-  readonly canReapply: boolean;
-  readonly onReloadLatest: () => void;
-  readonly onReapplyEdit: () => void;
-  readonly onDismiss: () => void;
-}
-
-export const StudioSheetsConflictBanner = memo(function StudioSheetsConflictBanner({
-  message,
-  latestVersion,
-  canReapply,
-  onReloadLatest,
-  onReapplyEdit,
-  onDismiss,
-}: StudioSheetsConflictBannerProps) {
-  return (
-    <div
-      role="alert"
-      data-testid="sheets-conflict-banner"
-      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-amber-500/10 px-3 py-2 text-[12px]/4 text-foreground"
-    >
-      <div className="flex min-w-0 items-center gap-2">
-        <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0 text-amber-600" />
-        <span className="min-w-0">
-          {message.includes("earlier undo/redo")
-            ? message
-            : latestVersion !== undefined
-              ? canReapply
-                ? `This sheet changed to v${latestVersion.versionNumber} while you were editing. Reload to see the latest version, or reapply your edit on top.`
-                : `This sheet changed to v${latestVersion.versionNumber} while you were editing. Reload to see the latest version.`
-              : message}
-        </span>
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <Button
-          type="button"
-          variant="default"
-          size="md"
-          onClick={onReloadLatest}
-          className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
-        >
-          <RefreshCwIcon aria-hidden="true" />
-          Reload latest
-        </Button>
-        {latestVersion !== undefined && canReapply ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="md"
-            onClick={onReapplyEdit}
-            className="h-6 px-2 text-[11px]"
-          >
-            Reapply edit
-          </Button>
-        ) : null}
-        <Button
-          type="button"
-          variant="ghost"
-          size="md"
-          aria-label="Dismiss conflict"
-          onClick={onDismiss}
-          className="size-6 p-0 [&_svg]:size-3.5"
-        >
-          <XIcon aria-hidden="true" />
-        </Button>
-      </div>
-    </div>
-  );
-});
-
-export const StudioSheetsErrorBanner = memo(function StudioSheetsErrorBanner({
-  message,
-  onDismiss,
-}: {
-  readonly message: string;
-  readonly onDismiss: () => void;
-}) {
-  return (
-    <div
-      role="alert"
-      data-testid="sheets-error-banner"
-      className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-destructive/10 px-3 py-1.5 text-[12px]/4 text-destructive"
-    >
-      <span>{message}</span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="md"
-        aria-label="Dismiss error"
-        onClick={onDismiss}
-        className="size-6 p-0 [&_svg]:size-3.5"
-      >
-        <XIcon aria-hidden="true" />
-      </Button>
-    </div>
-  );
-});
 
 export interface StudioSheetsFormulaBarProps {
   readonly inputRef: RefObject<HTMLInputElement | null>;

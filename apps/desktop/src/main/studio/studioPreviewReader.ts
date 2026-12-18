@@ -1,5 +1,4 @@
 import {
-  checkStudioDeckOverflow,
   collectEnvelopeAndDeckCharts,
   resolveStudioSheetChartSpec,
   type StudioChartSpec,
@@ -543,7 +542,6 @@ const buildSlidesPreviewPayload = (args: {
     });
 
     const charts = collectEnvelopeAndDeckCharts(envelope, deck);
-    const overflowIssues = checkStudioDeckOverflow(deck);
     const companionPdfBytes = yield* loadVerifiedCompanionPdfForPreview({
       directories,
       scope,
@@ -570,7 +568,6 @@ const buildSlidesPreviewPayload = (args: {
         version,
         deck,
         charts,
-        overflowIssues,
         resolvedAssets,
         ...(companionPdfBytes !== undefined ? { companionPdfBytes } : {}),
       },

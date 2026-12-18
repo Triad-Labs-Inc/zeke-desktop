@@ -1,9 +1,9 @@
 import type { StudioLibraryFile, StudioLibraryFileFilter } from "@zeke/shared";
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
-import { extractSheetsWorkbookFromEnvelope } from "@zeke/shared/studioSheets";
 import type { StoreApi } from "zustand/vanilla";
 import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
+import { livePreviewPayloadAfterPatch, refreshesLivePreviewInPlace } from "./studioLivePreview.ts";
 import type {
   StudioApiProvider,
   StudioFilesUiFilter,
@@ -95,6 +95,7 @@ export const createStudioPreviewAndSearchActions = (
     StudioStoreActions,
     | "setActiveView"
     | "openFilePreview"
+    | "refreshLivePreview"
     | "closeFilePreview"
     | "revealLibraryFile"
     | "saveLibraryFileCopy"
@@ -362,7 +363,7 @@ export const createStudioPreviewAndSearchActions = (
               refreshLivePreviewSilent =
                 readyAdvanced &&
                 prev.previewState.status === "ready" &&
-                prev.previewState.payload.kind === "sheets";
+                refreshesLivePreviewInPlace(prev.previewState.payload);
             }
           }
         }
@@ -472,7 +473,7 @@ export const createStudioPreviewAndSearchActions = (
                 refreshLivePreviewSilent =
                   readyAdvanced &&
                   prev.previewState.status === "ready" &&
-                  prev.previewState.payload.kind === "sheets";
+                  refreshesLivePreviewInPlace(prev.previewState.payload);
               }
             }
           }
@@ -537,6 +538,15 @@ export const createStudioPreviewAndSearchActions = (
       },
 
       openFilePreview,
+      refreshLivePreview: async (fileId) => {
+        // A late save answer from an editor that has closed may still ask;
+        // only the live preview that is open now refreshes.
+        const target = get().previewTarget;
+        if (target?.fileId !== fileId || target.versionNumber !== null) {
+          return;
+        }
+        await openFilePreviewInternal(fileId, null, null, true);
+      },
 
       closeFilePreview: () => {
         previewRequestSeq += 1;
@@ -825,11 +835,8 @@ export const createStudioPreviewAndSearchActions = (
           if (!answer.ok) {
             return answer;
           }
-          const { file, version, document } = answer.data;
-          const nextWorkbook = extractSheetsWorkbookFromEnvelope(document);
-          const encodedBytes =
-            nextWorkbook !== null ? new TextEncoder().encode(JSON.stringify(document)) : null;
-          // Update library metadata + live sheets preview monotonically without flashing
+          const { file, version } = answer.data;
+          // Update library metadata + live sheets or slides preview monotonically without flashing
           // a loading state and without ever touching `draftsByChat` or attachments.
           let updatedLivePreview = false;
           set((prev) => {
@@ -877,46 +884,26 @@ export const createStudioPreviewAndSearchActions = (
                   }
                 : prev.fileVersionsById;
             const currentVersionNum = currentPayload?.versionNumber ?? 0;
-            const shouldUpdateSheetsPreview =
+            const isLivePreviewOfFile =
               !isStaleLibraryUpdate &&
               existingFile !== undefined &&
-              nextWorkbook !== null &&
               prev.previewTarget?.fileId === file.fileId &&
               prev.previewTarget.versionNumber === null &&
               currentPayload !== null &&
-              currentPayload.kind === "sheets" &&
               currentPayload.fileId === file.fileId &&
               version.versionNumber >= currentVersionNum;
-            if (!shouldUpdateSheetsPreview) {
-              return {
-                libraryFiles: nextLibraryFiles,
-                fileVersionsById: nextFileVersionsById,
-              };
-            }
-            updatedLivePreview = true;
-            return {
+            const unchangedPreview = {
               libraryFiles: nextLibraryFiles,
               fileVersionsById: nextFileVersionsById,
-              previewState: {
-                status: "ready",
-                payload: {
-                  kind: "sheets",
-                  fileId: file.fileId,
-                  versionId: version.versionId,
-                  versionNumber: version.versionNumber,
-                  isLatest: true,
-                  displayName: file.displayName,
-                  relativePath: file.relativePath,
-                  mimeType: file.mimeType,
-                  sizeBytes: file.sizeBytes,
-                  bytes: encodedBytes ?? currentPayload.bytes,
-                  file,
-                  version,
-                  workbook: nextWorkbook,
-                  charts: document.charts,
-                },
-              },
             };
+            const nextPayload = isLivePreviewOfFile
+              ? livePreviewPayloadAfterPatch(currentPayload, answer.data)
+              : null;
+            if (nextPayload === null) {
+              return unchangedPreview;
+            }
+            updatedLivePreview = true;
+            return { ...unchangedPreview, previewState: { status: "ready", payload: nextPayload } };
           });
           if (updatedLivePreview) {
             // Invalidate any stale in-flight preview read triggered by `library_file_upserted`.

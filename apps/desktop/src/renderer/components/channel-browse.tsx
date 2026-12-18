@@ -16,7 +16,7 @@ import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { LeaveChannelDialog, type LeaveChannelOpener } from "./channel-actions.tsx";
 import { ChannelBrowseRow, type ChannelRowActions } from "./channel-browse-row.tsx";
-import { useMounted } from "./channels.tsx";
+import { useMounted } from "../lib/useMounted.ts";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 import { SearchInput } from "./ui/search-input.tsx";

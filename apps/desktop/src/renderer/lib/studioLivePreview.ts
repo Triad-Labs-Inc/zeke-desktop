@@ -1,0 +1,61 @@
+import { extractSheetsWorkbookFromEnvelope } from "@zeke/shared/studioSheets";
+import {
+  collectEnvelopeAndDeckCharts,
+  extractSlidesDeckFromEnvelope,
+} from "@zeke/shared/studioSlides";
+import type {
+  StudioDocumentPatchResult,
+  StudioLibraryFilePreviewPayload,
+} from "../../studioIpc.ts";
+
+/**
+ * The open live preview of an editable Studio document stays in place when the
+ * document changes: a newer version is read silently, and our own save updates
+ * the preview from the saved document, so an editor showing it never reloads.
+ */
+
+/** Editable documents whose live preview updates in place. */
+export const refreshesLivePreviewInPlace = (payload: StudioLibraryFilePreviewPayload): boolean =>
+  payload.kind === "sheets" || payload.kind === "slides";
+
+/** The live preview after our own save, or `null` when the saved document cannot show in it. */
+export const livePreviewPayloadAfterPatch = (
+  current: StudioLibraryFilePreviewPayload,
+  saved: StudioDocumentPatchResult,
+): StudioLibraryFilePreviewPayload | null => {
+  const { file, version, document } = saved;
+  const shared = {
+    fileId: file.fileId,
+    versionId: version.versionId,
+    versionNumber: version.versionNumber,
+    isLatest: true,
+    displayName: file.displayName,
+    relativePath: file.relativePath,
+    mimeType: file.mimeType,
+    sizeBytes: file.sizeBytes,
+    bytes: new TextEncoder().encode(JSON.stringify(document)),
+    file,
+    version,
+  };
+  if (current.kind === "sheets") {
+    const workbook = extractSheetsWorkbookFromEnvelope(document);
+    return workbook === null
+      ? null
+      : { kind: "sheets", ...shared, workbook, charts: document.charts };
+  }
+  if (current.kind === "slides") {
+    const deck = extractSlidesDeckFromEnvelope(document);
+    // Our own save adds no images, so the resolved images carry over; a
+    // companion PDF belonged to the previous version and is dropped.
+    return deck === null
+      ? null
+      : {
+          kind: "slides",
+          ...shared,
+          deck,
+          charts: collectEnvelopeAndDeckCharts(document, deck),
+          resolvedAssets: current.resolvedAssets,
+        };
+  }
+  return null;
+};

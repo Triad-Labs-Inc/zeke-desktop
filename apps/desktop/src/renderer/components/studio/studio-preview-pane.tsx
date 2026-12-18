@@ -1,14 +1,17 @@
 import { memo, useCallback, useMemo } from "react";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { FilePreviewShell } from "../file-preview/file-preview-shell.tsx";
-import type {
-  FilePreviewActions,
-  FilePreviewLoadedState,
-  FilePreviewSource,
-  FilePreviewVersionOption,
+import {
+  type FilePreviewActions,
+  type FilePreviewLoadedState,
+  type FilePreviewSource,
+  type FilePreviewVersionOption,
+  isHistoricalPreview,
+  previewActiveVersionNumber,
 } from "../file-preview/file-preview-types.ts";
 import { StudioSheetsViewer } from "./studio-sheets-viewer.tsx";
-import { StudioSlidesViewer } from "./studio-slides-viewer.tsx";
+import { StudioSlidesDocument } from "./studio-slides-document.tsx";
+import type { SlidesEditorMenuGroup, SlidesEditorMenuItem } from "./studio-slides-editor.tsx";
 
 /**
  * Self-subscribed Studio split-pane preview wrapper.
@@ -185,22 +188,83 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
     return actions.openFilePreview(previewFileId, null);
   }, [actions, previewFileId]);
 
+  const handleRefreshLatest = useCallback(() => {
+    if (previewFileId === null) {
+      return Promise.resolve();
+    }
+    return actions.refreshLivePreview(previewFileId);
+  }, [actions, previewFileId]);
+
+  const slidesMenuGroups = useMemo<ReadonlyArray<SlidesEditorMenuGroup>>(() => {
+    if (source === null || previewActions === null) {
+      return [];
+    }
+    const fileItems: Array<SlidesEditorMenuItem> = [];
+    const addItem = (label: string, run: (() => Promise<unknown> | void) | undefined) => {
+      if (run !== undefined) {
+        fileItems.push({ label, disabled: busyAction, onSelect: () => void run() });
+      }
+    };
+    addItem("Open in app", previewActions.onOpenExternal);
+    addItem("Show in Finder", previewActions.onReveal);
+    addItem("Save a copy", previewActions.onSaveCopy);
+    addItem("New chat with this deck", previewActions.onStartNewChat);
+    const sourceChat = source.sourceChat;
+    if (sourceChat?.status === "active" && previewActions.onOpenSourceChat !== undefined) {
+      const openSourceChat = previewActions.onOpenSourceChat;
+      fileItems.push({
+        label: "Open the chat that made it",
+        onSelect: () => openSourceChat(sourceChat.chatId),
+      });
+    }
+    const versionItems: Array<SlidesEditorMenuItem> = [];
+    const restore = previewActions.onRestoreVersion;
+    const viewing = previewActiveVersionNumber(source);
+    if (isHistoricalPreview(source) && viewing !== null && restore !== undefined) {
+      versionItems.push({
+        label: `Restore version ${viewing}`,
+        disabled: busyAction,
+        onSelect: () => void restore(viewing),
+      });
+    }
+    const selectVersion = previewActions.onSelectVersion;
+    if (selectVersion !== undefined) {
+      for (const version of source.versions ?? []) {
+        if (version.versionNumber === viewing) {
+          continue;
+        }
+        versionItems.push({
+          label: version.isLatest
+            ? `Open version ${version.versionNumber}, the latest`
+            : `Open version ${version.versionNumber}`,
+          onSelect: () => selectVersion(version.versionNumber),
+          leavesEditor: true,
+        });
+      }
+    }
+    return [
+      { items: fileItems },
+      ...(versionItems.length > 0 ? [{ label: "Versions", items: versionItems }] : []),
+    ];
+  }, [busyAction, previewActions, source]);
+
   if (source === null || previewActions === null) {
     return null;
   }
 
   const customViewer =
     readyPayload?.kind === "slides" ? (
-      <StudioSlidesViewer
-        key={`${source.id}:${source.activeVersionNumber ?? "latest"}:${readyPayload.versionId ?? "live"}`}
-        deck={readyPayload.deck}
-        charts={readyPayload.charts}
-        overflowIssues={readyPayload.overflowIssues}
-        resolvedAssets={readyPayload.resolvedAssets}
+      <StudioSlidesDocument
+        key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
+        payload={readyPayload}
         title={source.displayName}
-        companionPdfBytes={readyPayload.companionPdfBytes}
-        onOpenExternal={previewActions.onOpenExternal}
+        historicalVersionNumber={
+          isHistoricalPreview(source) ? previewActiveVersionNumber(source) : null
+        }
         exporting={busyAction}
+        menuGroups={slidesMenuGroups}
+        onPatchDocument={actions.patchDocument}
+        onRefreshLatest={handleRefreshLatest}
         onExportPdf={async () => {
           await actions.saveDocumentExport(
             source.id,
@@ -215,6 +279,8 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
             previewTarget?.versionNumber ?? undefined,
           );
         }}
+        onOpenExternal={previewActions.onOpenExternal}
+        onClose={previewActions.onClose}
       />
     ) : readyPayload?.kind === "sheets" ? (
       <StudioSheetsViewer
@@ -262,6 +328,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
       actions={previewActions}
       busy={busyAction}
       customViewer={customViewer}
+      customViewerHasHeader={readyPayload?.kind === "slides"}
       notice={notice}
       disclosure={disclosure}
     />

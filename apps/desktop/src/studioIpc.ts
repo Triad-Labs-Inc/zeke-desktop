@@ -29,7 +29,6 @@ import type {
   StudioRun,
   StudioScope,
   StudioSheetsWorkbook,
-  StudioSlideOverflowIssue,
   StudioSlidesDeck,
 } from "@zeke/shared";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
@@ -480,7 +479,6 @@ export interface StudioLibraryFileSlidesPreviewPayload {
   readonly version: StudioLibraryFileVersion | null;
   readonly deck: StudioSlidesDeck;
   readonly charts: ReadonlyArray<StudioChartSpec>;
-  readonly overflowIssues: ReadonlyArray<StudioSlideOverflowIssue>;
   readonly resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>>;
   readonly companionPdfBytes?: Uint8Array;
 }

@@ -15,6 +15,7 @@ import {
   type StudioSlideFontWeight,
   studioSlideHeight,
   type StudioSlideImageElement,
+  type StudioSlideResolvedAsset,
   type StudioSlideShapeElement,
   type StudioSlideTableElement,
   type StudioSlideTextElement,
@@ -25,7 +26,6 @@ import {
   wrapStudioSlideText,
 } from "@zeke/shared/studioSlides";
 import { memo, useId, useMemo } from "react";
-import type { StudioResolvedPreviewAsset } from "../../../studioIpc.ts";
 import { cn } from "../../lib/utils.ts";
 import { StudioChartSvgPrimitives } from "./studio-chart-svg.tsx";
 
@@ -33,7 +33,7 @@ export interface StudioSlideCanvasProps {
   readonly slide: StudioSlide;
   readonly theme: StudioSlideTheme;
   readonly charts: ReadonlyArray<StudioChartSpec>;
-  readonly resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>>;
+  readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   readonly compact?: boolean;
   readonly className?: string;
 }
@@ -60,9 +60,9 @@ const isSafeRasterDataUrl = (url: string | undefined): url is string =>
   typeof url === "string" && safeRasterDataUrlPattern.test(url);
 
 const getOwnResolvedAsset = (
-  resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>>,
+  resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>,
   assetId: string | undefined,
-): StudioResolvedPreviewAsset | undefined =>
+): StudioSlideResolvedAsset | undefined =>
   assetId !== undefined && Object.hasOwn(resolvedAssets, assetId)
     ? resolvedAssets[assetId]
     : undefined;
@@ -275,7 +275,7 @@ function ImageElementSvg({
 }: {
   readonly el: StudioSlideImageElement;
   readonly theme: StudioSlideTheme;
-  readonly asset: StudioResolvedPreviewAsset | undefined;
+  readonly asset: StudioSlideResolvedAsset | undefined;
   readonly clipId: string;
 }) {
   const radius = el.borderRadius ?? 0;
