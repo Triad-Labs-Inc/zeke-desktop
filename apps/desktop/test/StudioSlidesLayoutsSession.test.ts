@@ -4,7 +4,9 @@ import {
   type StudioDocumentAssetRef,
   type StudioDocumentPatchRequest,
   studioDocumentSchemaVersion,
+  studioMaxDocumentAssets,
   studioMaxDocumentPatchOps,
+  studioMaxElementsPerSlide,
   studioMaxSlides,
   type StudioSlide,
   type StudioSlidesDeck,
@@ -279,4 +281,104 @@ describe("Studio slides themes in a session", () => {
       }
     }).pipe(Effect.provide(makeStudioHarness().layer)),
   );
+});
+
+/** The rich deck with more slides that show as many pictures as a document holds, each declared. */
+const deckShowingAllPictures = (): {
+  readonly deck: StudioSlidesDeck;
+  readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
+} => {
+  const base = makeRichDeck();
+  const perSlide = 64;
+  const slides: Array<StudioSlide> = Array.from(
+    { length: studioMaxDocumentAssets / perSlide },
+    (_s, s) => ({
+      id: `pictures-${s}`,
+      elements: Array.from({ length: perSlide }, (_e, i) => ({
+        id: `photo-${s}-${i}`,
+        kind: "image" as const,
+        assetId: `asset-${s * perSlide + i}`,
+        x: 0,
+        y: 0,
+        width: 10,
+        height: 10,
+      })),
+    }),
+  );
+  return {
+    deck: { ...base, slides: [...base.slides, ...slides] },
+    assets: Array.from({ length: studioMaxDocumentAssets }, (_a, i) => ({
+      assetId: `asset-${i}`,
+      libraryFileId: `lib-asset-${i}`,
+    })),
+  };
+};
+
+describe("Studio slides layouts in a session, at the deck's limits", () => {
+  it.effect(
+    "adds an Image and text slide to a deck showing every picture it can, and saves it",
+    () =>
+      Effect.gen(function* () {
+        const { deck, assets } = deckShowingAllPictures();
+        let declared: ReadonlyArray<StudioDocumentAssetRef> = assets;
+        const session = createStudioSlidesSession({
+          deck,
+          assets,
+          versionId: "v1",
+          versionNumber: 1,
+          canEdit: true,
+          saveDelayMs: 60_000,
+          save: async (_sent, _base, changes) => {
+            declared = declaredAfter(declared, changes);
+            return savedAnswer(2, declared);
+          },
+          requestLatest: () => undefined,
+          importImage: refuseSlidesImages,
+        });
+        // The picture box is a plain box until a picture is chosen, so it adds no picture.
+        assert.isNull(
+          session.apply([
+            { type: "add_layout_slide", index: 1, slideId: "new-slide", layout: "imageAndText" },
+          ]),
+        );
+        assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+        assert.strictEqual(declared.length, studioMaxDocumentAssets);
+      }),
+  );
+
+  it("refuses a layout's boxes on a slide with no room, and a new slide in a full deck, as no edit", () => {
+    const base = makeRichDeck();
+    const crowded: StudioSlide = {
+      id: "crowded",
+      elements: Array.from({ length: studioMaxElementsPerSlide - 1 }, (_e, i) => ({
+        id: `dot-${i}`,
+        kind: "shape" as const,
+        shape: "ellipse" as const,
+        x: i,
+        y: 0,
+        width: 10,
+        height: 10,
+      })),
+    };
+    const filler = Array.from({ length: studioMaxSlides - base.slides.length - 1 }, (_s, s) => ({
+      id: `filler-${s}`,
+      elements: [],
+    }));
+    const full: StudioSlidesDeck = { ...base, slides: [...base.slides, crowded, ...filler] };
+    const { session, saved } = openSession(full);
+
+    const noRoom = session.apply([
+      { type: "apply_layout", slideId: "crowded", layout: "twoColumns", idPrefix: "p" },
+    ]);
+    assert.include(noRoom, `at most ${studioMaxElementsPerSlide} objects`);
+    const noSlide = session.apply([
+      { type: "add_layout_slide", index: 0, slideId: "one-more", layout: "blank" },
+    ]);
+    assert.include(noSlide, `at most ${studioMaxSlides} slides`);
+
+    const after = session.getSnapshot();
+    assert.strictEqual(after.deck, full);
+    assert.isFalse(after.canUndo);
+    assert.strictEqual(saved.length, 0);
+  });
 });
