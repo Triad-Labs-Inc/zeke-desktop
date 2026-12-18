@@ -182,6 +182,11 @@ const notesField = (): HTMLTextAreaElement => {
   return field;
 };
 
+/** The part of a ResizeObserver callback the editor reads. */
+type MeasuredWidth = (
+  entries: ReadonlyArray<{ readonly contentRect: { readonly width: number } }>,
+) => void;
+
 const openMoreMenu = () => {
   fireEvent.click(screen.getByRole("button", { name: "More" }));
 };
@@ -379,10 +384,132 @@ describe("<StudioSlidesEditor>", () => {
     expect(screen.queryByTestId("decks-conflict-banner")).toBeNull();
     expect(railButtons()).toHaveLength(2);
 
-    // Escape closes the editor, but not while typing in the notes.
-    fireEvent.keyDown(notesField(), { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it("folds the toolbar to fit a narrow pane: Align inside Arrange, zoom in ⋯, the overflow count alone", () => {
+    // The editor is 380 px wide, as the preview pane can be in the smallest window.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly #cb: MeasuredWidth;
+        constructor(cb: MeasuredWidth) {
+          this.#cb = cb;
+        }
+        observe() {
+          this.#cb([{ contentRect: { width: 380 } }]);
+        }
+        disconnect() {}
+      },
+    );
+    try {
+      const { session } = makeSession();
+      renderEditor(session);
+      fireEvent.keyDown(railButtons()[0]!, { key: "End" });
+      const badge = screen.getByTestId("slides-overflow-badge");
+      expect(badge.textContent).toBe("1");
+      expect(badge.getAttribute("aria-label")).toBe("Layout overflow warnings, 1 overflow");
+      // The status never shrinks; the tools scroll if they must.
+      expect(badge.parentElement!.className).toContain("shrink-0");
+      expect(screen.getByRole("toolbar", { name: "Edit" }).className).toContain("overflow-x-auto");
+
+      expect(screen.queryByRole("button", { name: "Align" })).toBeNull();
+      const stage = screen.getByTestId("slides-stage");
+      stage.focus();
+      fireEvent.keyDown(stage, { key: "a", metaKey: true });
+      fireEvent.click(screen.getByRole("button", { name: "Arrange" }));
+      expect(screen.getByRole("menuitem", { name: "Align left" })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: /^Bring to front/ })).toBeTruthy();
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+
+      // Zoom moves into ⋯, and Format sits with the status, outside the scrolling tools.
+      expect(screen.queryByRole("button", { name: /^Zoom/ })).toBeNull();
+      expect(
+        within(screen.getByRole("toolbar", { name: "Edit" })).queryByRole("button", {
+          name: "Format",
+        }),
+      ).toBeNull();
+      expect(screen.getByRole("button", { name: "Format" })).toBeTruthy();
+      openMoreMenu();
+      fireEvent.click(screen.getByRole("menuitemradio", { name: "200%" }));
+      expect(screen.getByTestId("slides-stage").style.width).toBe("2560px");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps undo and redo working after a press on the grey around the slide or the page", () => {
+    const { session } = makeSession();
+    renderEditor(session);
+    const stage = screen.getByTestId("slides-stage");
+    stage.focus();
+    fireEvent.keyDown(stage, { key: "a", metaKey: true });
+    fireEvent.keyDown(stage, { key: "ArrowRight" });
+    const moved = session.getSnapshot().deck;
+    expect(moved).not.toBe(fiveSlideDeck);
+
+    // The grey clears the selection and keeps the keys on the slide.
+    const surround = stage.parentElement!;
+    fireEvent.pointerDown(surround, { button: 0 });
+    expect(document.activeElement).toBe(stage);
+    expect(screen.queryByText(/objects selected$/)).toBeNull();
+    fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true });
+    expect(session.getSnapshot().deck).toBe(fiveSlideDeck);
+
+    // With focus left on the page after a press in the editor, ⇧⌘Z and ⌘Z still reach the deck.
+    stage.blur();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(document.body, { key: "z", metaKey: true, shiftKey: true });
+    expect(session.getSnapshot().deck).toBe(moved);
+    fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+    expect(session.getSnapshot().deck).toBe(fiveSlideDeck);
+    fireEvent.keyDown(document.body, { key: "z", metaKey: true, shiftKey: true });
+    expect(session.getSnapshot().deck).toBe(moved);
+  });
+
+  it("leaves ⌘Z alone after a press outside the editor, such as on text in the chat beside it", () => {
+    const { session } = makeSession();
+    renderEditor(session);
+    const stage = screen.getByTestId("slides-stage");
+    stage.focus();
+    fireEvent.keyDown(stage, { key: "a", metaKey: true });
+    fireEvent.keyDown(stage, { key: "ArrowRight" });
+    const moved = session.getSnapshot().deck;
+
+    const chat = document.createElement("p");
+    chat.textContent = "A message beside the deck";
+    document.body.append(chat);
+    try {
+      fireEvent.pointerDown(chat, { button: 0 });
+      stage.blur();
+      expect(document.activeElement).toBe(document.body);
+      fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+      expect(session.getSnapshot().deck).toBe(moved);
+    } finally {
+      chat.remove();
+    }
+  });
+
+  it("never closes the deck on Escape: from a thumbnail, the slide, the notes or the page", async () => {
+    const { session } = makeSession();
+    const onClose = vi.fn<() => void>();
+    renderEditor(session, { onClose });
+    const stage = screen.getByTestId("slides-stage");
+    for (const target of [railButtons()[1]!, stage, notesField(), document.body]) {
+      target.focus();
+      fireEvent.keyDown(target, { key: "Escape" });
+    }
+    // Escape with an object selected clears the selection and leaves the deck open.
+    stage.focus();
+    fireEvent.keyDown(stage, { key: "a", metaKey: true });
+    expect(screen.getByText(/objects selected$/)).toBeTruthy();
+    fireEvent.keyDown(stage, { key: "Escape" });
+    expect(screen.queryByText(/objects selected$/)).toBeNull();
+    await act(async () => undefined);
     expect(onClose).not.toHaveBeenCalled();
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.getByRole("region", { name: "Q4 Review slides editor" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
@@ -400,7 +527,7 @@ describe("<StudioSlidesEditor>", () => {
     fireEvent.change(notesField(), { target: { value: "Last words" } });
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     // A second close while the save runs does not close twice.
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(onClose).not.toHaveBeenCalled();
 
@@ -412,7 +539,7 @@ describe("<StudioSlidesEditor>", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("asks before Escape closes the editor while a change cannot be saved", async () => {
+  it("asks before Close leaves the editor while a change cannot be saved", async () => {
     const save = vi.fn<StudioSlidesSave>(async () => ({
       ok: false,
       conflict: true,
@@ -424,7 +551,7 @@ describe("<StudioSlidesEditor>", () => {
     renderEditor(session, { onClose });
     fireEvent.change(notesField(), { target: { value: "Mine" } });
     await screen.findByTestId("decks-conflict-banner");
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(await screen.findByRole("alertdialog", { name: "Leave without saving?" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Leave without saving" }));
     expect(onClose).toHaveBeenCalledTimes(1);

@@ -22,6 +22,7 @@ import {
 import {
   type KeyboardEvent,
   memo,
+  type PointerEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -31,7 +32,6 @@ import {
   useState,
 } from "react";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
-import { escapeClosesPreview } from "../../lib/previewEscape.ts";
 import {
   type SlidesSession,
   type SlidesSessionProblem,
@@ -55,6 +55,8 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
@@ -80,6 +82,8 @@ import {
   distributions,
 } from "./studio-slides-object-actions.ts";
 import { type SlidesZoom, StudioSlidesStage } from "./studio-slides-stage.tsx";
+import { StudioSlidesTextToolbar } from "./studio-slides-text-toolbar.tsx";
+import { useSlideTextTools } from "./studio-slides-text-tools.ts";
 
 /** One item of the editor's ⋯ menu; items in one group sit between separators. */
 export interface SlidesEditorMenuItem {
@@ -120,6 +124,28 @@ const compactEditorWidth = 1_100;
 const newSlideId = (): string => `slide-${crypto.randomUUID()}`;
 
 const blankSlide = (): StudioSlide => ({ id: newSlideId(), elements: [] });
+
+/** Undo with ⌘Z, redo with ⇧⌘Z or ⌘Y; true when the key was one of them. */
+const undoRedoKey = (
+  session: SlidesSession,
+  event: Pick<
+    globalThis.KeyboardEvent,
+    "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "preventDefault"
+  >,
+): boolean => {
+  const mod = event.metaKey || event.ctrlKey;
+  const key = event.key.toLowerCase();
+  if (!mod || event.altKey || (key !== "z" && !(key === "y" && !event.shiftKey))) {
+    return false;
+  }
+  event.preventDefault();
+  if (key === "z" && !event.shiftKey) {
+    session.undo();
+  } else {
+    session.redo();
+  }
+  return true;
+};
 
 const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
   a.length === b.length && a.every((id, i) => id === b[i]);
@@ -174,11 +200,17 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     setChosen((current) => (sameIds(current, ids) ? current : ids));
   }, []);
   const [selectionSlideId, setSelectionSlideId] = useState(currentSlide?.id);
-  if (currentSlide?.id !== selectionSlideId) {
-    setSelectionSlideId(currentSlide?.id);
-    setChosen([]);
-    setFormatOpen(false);
-  }
+
+  const apply = useCallback(
+    (...args: Parameters<SlidesSession["apply"]>) => {
+      const refused = session.apply(...args);
+      setNotice(refused);
+      return refused === null;
+    },
+    [session],
+  );
+  const readDeck = useCallback(() => session.getSnapshot().deck, [session]);
+
   // What is selected: the chosen objects with every member of their groups,
   // read against the slide as it is now, so an undo, a reload or another
   // writer that groups them selects the whole group. Objects no longer on the
@@ -194,6 +226,13 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       : elementsBottomUp(currentSlide.elements).filter((el) => ids.has(el.id));
   }, [currentSlide, selection]);
   const formatShown = formatOpen && selectedElements.length > 0;
+  const textTools = useSlideTextTools({ slide: currentSlide, selected: selectedElements, apply });
+  if (currentSlide?.id !== selectionSlideId) {
+    setSelectionSlideId(currentSlide?.id);
+    setChosen([]);
+    setFormatOpen(false);
+    textTools.setEditing(null);
+  }
   const chartIds = useMemo(
     () =>
       new Set([
@@ -224,31 +263,6 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-
-  // Escape closes the editor, as it closes other previews, unless it belongs
-  // to a text field, an open menu or dialog, or the presentation.
-  useEffect(() => {
-    if (onClose === undefined) {
-      return undefined;
-    }
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      // Unlike other previews, the editor has its own text fields, where Escape is for the text.
-      if (escapeClosesPreview(event) && !isEditableTarget(event.target)) {
-        leave(onClose);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [leave, onClose]);
-
-  const apply = useCallback(
-    (...args: Parameters<SlidesSession["apply"]>) => {
-      const refused = session.apply(...args);
-      setNotice(refused);
-      return refused === null;
-    },
-    [session],
-  );
 
   const addSlideAfter = useCallback(
     (index: number) => {
@@ -306,25 +320,55 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const mod = event.metaKey || event.ctrlKey;
-    if (!mod || event.altKey) {
+    if (undoRedoKey(session, event)) {
       return;
     }
-    const key = event.key.toLowerCase();
-    if (key === "z") {
-      event.preventDefault();
-      if (event.shiftKey) {
-        session.redo();
-      } else {
-        session.undo();
-      }
-    } else if (key === "y" && !event.shiftKey) {
-      event.preventDefault();
-      session.redo();
-    } else if (event.key === "Enter" && !isEditableTarget(event.target)) {
+    const mod = event.metaKey || event.ctrlKey;
+    if (mod && !event.altKey && event.key === "Enter" && !isEditableTarget(event.target)) {
       event.preventDefault();
       setPresentingFrom(safeIndex);
     }
+  };
+
+  // A press on a part of the editor that takes no focus, such as the grey
+  // around the slide, can leave focus on the page itself; undo and redo still
+  // belong to the deck there, but not after a press anywhere else in the window.
+  useEffect(() => {
+    let pressedInEditor = false;
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      pressedInEditor =
+        event.target instanceof Node && rootRef.current?.contains(event.target) === true;
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.target === document.body && pressedInEditor) {
+        undoRedoKey(session, event);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [session]);
+
+  /** A press on the grey around the slide is a press on nothing: it clears the selection and keeps the keys on the slide. */
+  const onSurroundPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    const area = event.currentTarget;
+    // A press on the area's own scrollbar scrolls it.
+    const onScrollbar =
+      area.clientWidth > 0 &&
+      (event.nativeEvent.offsetX >= area.clientWidth ||
+        event.nativeEvent.offsetY >= area.clientHeight);
+    if (event.target !== area || event.button !== 0 || onScrollbar) {
+      return;
+    }
+    event.preventDefault();
+    textTools.setEditing(null);
+    choose([]);
+    area
+      .querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')
+      ?.focus({ preventScroll: true });
   };
 
   const overflow = useMemo(
@@ -338,7 +382,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       onKeyDown={handleKeyDown}
       aria-label={`${title} slides editor`}
       role="region"
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px]"
+      // Takes focus from a press on anything in it that takes none, so its keys keep working.
+      tabIndex={-1}
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px] outline-none"
     >
       <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -395,6 +441,29 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               >
                 Export as PowerPoint
               </DropdownMenuItem>
+              {compact ? (
+                // A narrow pane's toolbar has no room for zoom, as in the design.
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuRadioGroup
+                    value={zoomLabel(zoom)}
+                    onValueChange={(label) =>
+                      setZoom(zoomChoices.find((choice) => zoomLabel(choice) === label) ?? "fit")
+                    }
+                  >
+                    <DropdownMenuLabel>Zoom</DropdownMenuLabel>
+                    {zoomChoices.map((choice) => (
+                      <DropdownMenuRadioItem
+                        key={zoomLabel(choice)}
+                        value={zoomLabel(choice)}
+                        closeOnSelect
+                      >
+                        {zoomLabel(choice)}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </>
+              ) : null}
               {menuGroups.map((group, groupIndex) => (
                 <DropdownMenuGroup key={group.label ?? groupIndex}>
                   <DropdownMenuSeparator />
@@ -433,7 +502,11 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       </header>
 
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-2.5">
-        <Toolbar aria-label="Edit" className="gap-0.5">
+        {/* Scrolls sideways rather than push the status past the pane's edge. */}
+        <Toolbar
+          aria-label="Edit"
+          className="min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]"
+        >
           <ToolbarButton
             render={
               <Button
@@ -444,7 +517,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 aria-keyshortcuts="Meta+Z"
                 disabled={!canUndo}
                 onClick={session.undo}
-                className="size-[30px] p-0 text-foreground/75 [&_svg]:size-4"
+                className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
               />
             }
           >
@@ -460,15 +533,28 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 aria-keyshortcuts="Shift+Meta+Z"
                 disabled={!canRedo}
                 onClick={session.redo}
-                className="size-[30px] p-0 text-foreground/75 [&_svg]:size-4"
+                className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
               />
             }
           >
             <Redo2Icon aria-hidden="true" />
           </ToolbarButton>
-          <ZoomMenu zoom={zoom} onZoomChange={setZoom} />
+          {compact ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />}
+          {canEdit && currentSlide !== undefined ? (
+            <StudioSlidesTextToolbar
+              box={textTools.box}
+              theme={deck.theme}
+              format={textTools.format}
+              compact={compact}
+              onToggleMark={textTools.toggleMark}
+              onColor={textTools.setColor}
+              onToggleBullets={textTools.toggleBullets}
+              onBoxText={textTools.setBoxText}
+            />
+          ) : null}
           {canEdit && currentSlide !== undefined ? (
             <ObjectMenus
+              compact={compact}
               slide={currentSlide}
               selected={selectedElements}
               alignToSlide={alignToSlide}
@@ -476,25 +562,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               apply={apply}
             />
           ) : null}
-          {compact ? (
-            <ToolbarButton
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="md"
-                  aria-pressed={formatShown}
-                  disabled={selectedElements.length === 0}
-                  onClick={() => setFormatOpen((open) => !open)}
-                  className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
-                />
-              }
-            >
-              Format
-            </ToolbarButton>
-          ) : null}
         </Toolbar>
-        <div className="flex min-w-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
           {!canEdit ? <span>Read-only</span> : null}
           {problem?.kind === "conflict" && bannerProblem === null ? (
             <Button
@@ -510,7 +579,21 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             <span role="status">Saving…</span>
           ) : null}
           {overflow.length > 0 ? (
-            <OverflowBadge slideNumber={safeIndex + 1} issues={overflow} />
+            <OverflowBadge slideNumber={safeIndex + 1} issues={overflow} compact={compact} />
+          ) : null}
+          {compact ? (
+            // At the end, as in the narrow design, where the tools' scrolling never hides it.
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-pressed={formatShown}
+              disabled={selectedElements.length === 0}
+              onClick={() => setFormatOpen((open) => !open)}
+              className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+            >
+              Format
+            </Button>
           ) : null}
         </div>
       </div>
@@ -567,7 +650,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             onMove={moveSlide}
           />
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="flex min-h-0 flex-1 overflow-auto bg-muted px-6 pb-6 pt-10 [container-type:size]">
+            <div
+              onPointerDown={onSurroundPointerDown}
+              className="flex min-h-0 flex-1 overflow-auto bg-muted px-6 pb-6 pt-10 [container-type:size]"
+            >
               {currentSlide !== undefined ? (
                 <StudioSlidesStage
                   key={currentSlide.id}
@@ -583,7 +669,13 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   selection={selection}
                   onChosenChange={choose}
                   apply={apply}
+                  readDeck={readDeck}
                   onNotice={setNotice}
+                  editing={textTools.editing}
+                  onEditingChange={textTools.setEditing}
+                  onTextFormatChange={textTools.onFormatChange}
+                  onTextControls={textTools.onControls}
+                  onTextShortcut={textTools.runShortcut}
                 />
               ) : null}
             </div>
@@ -659,19 +751,24 @@ const zoomChoices: ReadonlyArray<SlidesZoom> = ["fit", 0.5, 0.75, 1, 1.5, 2];
 
 const zoomLabel = (zoom: SlidesZoom) => (zoom === "fit" ? "Fit" : `${Math.round(zoom * 100)}%`);
 
-/** The toolbar's Align and Arrange menus, for the selected objects. */
+/**
+ * The toolbar's Align and Arrange menus, for the selected objects. In a narrow
+ * pane Align moves into Arrange, as in the design.
+ */
 function ObjectMenus({
   slide,
   selected,
   alignToSlide,
   onAlignToSlideChange,
   apply,
+  compact,
 }: {
   readonly slide: StudioSlide;
   readonly selected: ReadonlyArray<StudioSlideElement>;
   readonly alignToSlide: boolean;
   readonly onAlignToSlideChange: (toSlide: boolean) => void;
   readonly apply: (commands: ReadonlyArray<StudioSlidesCommand>) => boolean;
+  readonly compact: boolean;
 }) {
   const nothing = selected.length === 0;
   const trigger = (
@@ -680,49 +777,62 @@ function ObjectMenus({
       variant="ghost"
       size="md"
       disabled={nothing}
-      className="h-[30px] gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
+      className="h-[30px] shrink-0 gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
     />
+  );
+  const alignItems = (
+    <DropdownMenuGroup>
+      <DropdownMenuLabel>To the {alignTarget(selected, alignToSlide)}</DropdownMenuLabel>
+      {alignments.map(({ alignment, label }) => (
+        <DropdownMenuItem
+          key={alignment}
+          onClick={() => apply([alignCommand(slide, selected, alignment, alignToSlide)])}
+        >
+          {label}
+        </DropdownMenuItem>
+      ))}
+      {selected.length > 1 ? (
+        <DropdownMenuItem onClick={() => onAlignToSlideChange(!alignToSlide)}>
+          {alignToSlide ? "Align to the selection instead" : "Align to the slide instead"}
+        </DropdownMenuItem>
+      ) : null}
+      <DropdownMenuSeparator />
+      {distributions.map(({ axis, label }) => (
+        <DropdownMenuItem
+          key={axis}
+          disabled={!canDistribute(selected)}
+          onClick={() => apply([distributeCommand(slide, selected, axis)])}
+        >
+          {label}
+        </DropdownMenuItem>
+      ))}
+    </DropdownMenuGroup>
   );
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger render={trigger}>
-          Align
-          <ChevronDownIcon aria-hidden="true" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="min-w-48">
-          <DropdownMenuLabel>To the {alignTarget(selected, alignToSlide)}</DropdownMenuLabel>
-          {alignments.map(({ alignment, label }) => (
-            <DropdownMenuItem
-              key={alignment}
-              onClick={() => apply([alignCommand(slide, selected, alignment, alignToSlide)])}
-            >
-              {label}
-            </DropdownMenuItem>
-          ))}
-          {selected.length > 1 ? (
-            <DropdownMenuItem onClick={() => onAlignToSlideChange(!alignToSlide)}>
-              {alignToSlide ? "Align to the selection instead" : "Align to the slide instead"}
-            </DropdownMenuItem>
-          ) : null}
-          <DropdownMenuSeparator />
-          {distributions.map(({ axis, label }) => (
-            <DropdownMenuItem
-              key={axis}
-              disabled={!canDistribute(selected)}
-              onClick={() => apply([distributeCommand(slide, selected, axis)])}
-            >
-              {label}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {compact ? null : (
+        <DropdownMenu>
+          <DropdownMenuTrigger render={trigger}>
+            Align
+            <ChevronDownIcon aria-hidden="true" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="min-w-48">
+            {alignItems}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
       <DropdownMenu>
         <DropdownMenuTrigger render={trigger}>
           Arrange
           <ChevronDownIcon aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-52">
+          {compact ? (
+            <>
+              {alignItems}
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
           {arrangements.map(({ to, label, code, shiftKey }) => {
             const shortcut = arrangeShortcut(code, shiftKey);
             return (
@@ -775,7 +885,7 @@ function ZoomMenu({
             variant="ghost"
             size="md"
             aria-label={`Zoom, ${zoomLabel(zoom)}`}
-            className="h-[30px] gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
+            className="h-[30px] shrink-0 gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
           />
         }
       >
@@ -796,10 +906,14 @@ function ZoomMenu({
 function OverflowBadge({
   slideNumber,
   issues,
+  compact,
 }: {
   readonly slideNumber: number;
   readonly issues: ReturnType<typeof checkStudioSlideOverflow>;
+  /** In a narrow pane the badge shows only the count. */
+  readonly compact: boolean;
 }) {
+  const words = issues.length === 1 ? "1 overflow" : `${issues.length} overflows`;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -809,13 +923,13 @@ function OverflowBadge({
             variant="outline"
             size="md"
             data-testid="slides-overflow-badge"
-            aria-label="Layout overflow warnings"
+            aria-label={`Layout overflow warnings, ${words}`}
             className="h-6 gap-1 border-amber-500/40 px-2 text-[11px] text-amber-700 dark:text-amber-300 [&_svg]:size-3"
           />
         }
       >
         <AlertTriangleIcon aria-hidden="true" />
-        {issues.length === 1 ? "1 overflow" : `${issues.length} overflows`}
+        {compact ? issues.length : words}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72">
         <DropdownMenuLabel>Layout check on slide {slideNumber}</DropdownMenuLabel>

@@ -244,6 +244,14 @@ const clampGeometry = <E extends StudioSlideElement>(element: E): E => {
 const findSlide = (deck: StudioSlidesDeck, slideId: string): StudioSlide | undefined =>
   deck.slides.find((slide) => slide.id === slideId);
 
+/** The element `elementId` on slide `slideId` of the deck, if both are still there. */
+export const findStudioSlideElement = (
+  deck: StudioSlidesDeck,
+  slideId: string,
+  elementId: string,
+): StudioSlideElement | undefined =>
+  findSlide(deck, slideId)?.elements.find((element) => element.id === elementId);
+
 const inlineChartIds = (elements: ReadonlyArray<StudioSlideElement>): Set<string> => {
   const ids = new Set<string>();
   for (const el of elements) {
@@ -361,11 +369,12 @@ const withTextElement = (
 
 // ---- Text editing on paragraphs of runs -------------------------------------
 
-const paragraphLength = (paragraph: StudioSlideTextParagraph): number =>
+/** A paragraph's length in UTF-16 code units, as text positions count it. */
+export const studioSlideParagraphLength = (paragraph: StudioSlideTextParagraph): number =>
   paragraph.runs.reduce((total, run) => total + run.text.length, 0);
 
 const textLength = (paragraphs: ReadonlyArray<StudioSlideTextParagraph>): number =>
-  paragraphs.reduce((total, paragraph) => total + paragraphLength(paragraph), 0);
+  paragraphs.reduce((total, paragraph) => total + studioSlideParagraphLength(paragraph), 0);
 
 /** Drops empty runs and merges neighbours with the same format. */
 const normalizeRuns = (
@@ -418,7 +427,7 @@ const clampPosition = (
   const paragraph = clampIndex(position.paragraph, paragraphs.length - 1);
   return {
     paragraph,
-    offset: clampIndex(position.offset, paragraphLength(paragraphs[paragraph]!)),
+    offset: clampIndex(position.offset, studioSlideParagraphLength(paragraphs[paragraph]!)),
   };
 };
 
@@ -559,7 +568,7 @@ export const formatStudioSlideText = (
       return paragraph;
     }
     const from = index === start.paragraph ? start.offset : 0;
-    const to = index === end.paragraph ? end.offset : paragraphLength(paragraph);
+    const to = index === end.paragraph ? end.offset : studioSlideParagraphLength(paragraph);
     if (from >= to) {
       return paragraph;
     }
@@ -578,6 +587,10 @@ export const setStudioSlideBullets = (
   toParagraph: number,
   bullet: boolean,
 ): ReadonlyArray<StudioSlideTextParagraph> => {
+  // An empty box shows one empty paragraph, as insertStudioSlideText treats it.
+  if (paragraphs.length === 0) {
+    return bullet ? [{ runs: [], bullet: true }] : paragraphs;
+  }
   const from = clampIndex(Math.min(fromParagraph, toParagraph), paragraphs.length - 1);
   const to = clampIndex(Math.max(fromParagraph, toParagraph), paragraphs.length - 1);
   return paragraphs.map((paragraph, index) => {

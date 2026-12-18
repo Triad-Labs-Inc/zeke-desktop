@@ -31,7 +31,10 @@ import {
 import {
   type StudioSlide,
   type StudioSlideElement,
+  studioSlideHeight,
   type StudioSlideResolvedAsset,
+  type StudioSlidesDeck,
+  type StudioSlideTextElement,
   type StudioSlideTheme,
   studioSlideWidth,
 } from "@zeke/shared/studioSlides";
@@ -39,6 +42,7 @@ import {
   type ClipboardEvent,
   type KeyboardEvent,
   memo,
+  type MouseEvent,
   type PointerEvent,
   useLayoutEffect,
   useMemo,
@@ -63,10 +67,32 @@ import {
   pressSelection,
   type ShownDrag,
 } from "./studio-slides-gestures.ts";
-import { BoxOutline, GapMarker, SelectionFrame } from "./studio-slides-selection-frame.tsx";
+import {
+  BoxOutline,
+  EditFrame,
+  GapMarker,
+  SelectionFrame,
+} from "./studio-slides-selection-frame.tsx";
+import {
+  selectedTextBox,
+  type SlideTextShortcut,
+  slideTextShortcut,
+} from "./studio-slides-text-actions.ts";
+import {
+  type SlideTextControls,
+  type SlideTextEditStart,
+  StudioSlidesTextEditor,
+} from "./studio-slides-text-editor.tsx";
+import type { SlideTextFormatState } from "../../lib/slideText.ts";
 
 /** "fit" sizes the slide to the space; a number is a zoom, where 1 is 1280 px wide. */
 export type SlidesZoom = "fit" | number;
+
+/** The text box being edited in place, and where its caret starts. */
+export interface SlideTextEditing {
+  readonly elementId: string;
+  readonly start: SlideTextEditStart;
+}
 
 export interface StudioSlidesStageProps {
   readonly slide: StudioSlide;
@@ -89,7 +115,16 @@ export interface StudioSlidesStageProps {
     commands: ReadonlyArray<StudioSlidesCommand>,
     options?: SlidesApplyOptions,
   ) => boolean;
+  /** The session's deck as it is now, which may be newer than the last render's. */
+  readonly readDeck: () => StudioSlidesDeck;
   readonly onNotice: (message: string) => void;
+  readonly editing: SlideTextEditing | null;
+  readonly onEditingChange: (editing: SlideTextEditing | null) => void;
+  /** The format of the text the toolbar acts on while a box is edited. */
+  readonly onTextFormatChange: (state: SlideTextFormatState) => void;
+  readonly onTextControls: (controls: SlideTextControls | null) => void;
+  /** A text shortcut, on the selected box or the text being edited in it. */
+  readonly onTextShortcut: (shortcut: SlideTextShortcut) => void;
 }
 
 /** Screen pixels a press may wander before it counts as a drag. */
@@ -112,8 +147,9 @@ const arrows: Readonly<Record<string, readonly [number, number]>> = {
 const describeElement = (el: StudioSlideElement): string => {
   switch (el.kind) {
     case "text": {
+      // Runs join as written; paragraphs with a space.
       const words = el.paragraphs
-        .flatMap((p) => p.runs.map((run) => run.text))
+        .map((p) => p.runs.map((run) => run.text).join(""))
         .join(" ")
         .trim();
       return words.length > 0 ? `Text box, ${words.slice(0, 60)}` : "Empty text box";
@@ -152,7 +188,13 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   selection,
   onChosenChange,
   apply,
+  readDeck,
   onNotice,
+  editing,
+  onEditingChange,
+  onTextFormatChange,
+  onTextControls,
+  onTextShortcut,
 }: StudioSlidesStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
@@ -195,6 +237,8 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     () => new Map(slide.elements.map((el) => [el.id, el])),
     [slide.elements],
   );
+  const editedElement = editing === null ? undefined : elementsById.get(editing.elementId);
+  const edited = canEdit && editedElement?.kind === "text" ? editedElement : null;
   // In drawing order, so copies overlap as the originals do.
   const selected = useMemo(() => {
     const ids = new Set(selection);
@@ -262,14 +306,16 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   };
 
   const onStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    // A press anywhere but the text being edited ends the editing.
+    if (editing !== null) {
+      onEditingChange(null);
+    }
     const point = toSlide(event);
     // A read-only deck still selects, so objects can be copied out of it.
     if (event.button !== 0 || point === null) {
       return;
     }
-    const hit = elementsBottomUp(slide.elements)
-      .toReversed()
-      .find((el) => boxContainsPoint(elementBox(el), point, hitSlopPx / liveScale()));
+    const hit = objectAt(point);
     if (hit === undefined) {
       const base = event.shiftKey ? selectedIds : [];
       select(base);
@@ -342,6 +388,32 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       startBoxes,
       frame,
     });
+  };
+
+  /** The topmost object under a point. */
+  const objectAt = (point: SlidePoint) =>
+    elementsBottomUp(slide.elements)
+      .toReversed()
+      .find((el) => boxContainsPoint(elementBox(el), point, hitSlopPx / liveScale()));
+
+  const onDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
+    const point = toSlide(event);
+    const hit = point === null ? undefined : objectAt(point);
+    if (canEdit && hit?.kind === "text") {
+      onEditingChange({
+        elementId: hit.id,
+        start: { kind: "point", clientX: event.clientX, clientY: event.clientY },
+      });
+    }
+  };
+
+  /** Escape from the text: the box is selected again and the slide has the keys. */
+  const endEditing = () => {
+    if (editing !== null) {
+      select([editing.elementId]);
+    }
+    onEditingChange(null);
+    stageRef.current?.focus({ preventScroll: true });
   };
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -514,6 +586,21 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     }
   };
 
+  /** Enter edits the selected text box; the text shortcuts format all of it. True when the key was one of them. */
+  const textKey = (event: KeyboardEvent<HTMLDivElement>, box: StudioSlideTextElement): boolean => {
+    const plainKey = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    if (event.key === "Enter" && plainKey) {
+      onEditingChange({ elementId: box.id, start: { kind: "end" } });
+      return true;
+    }
+    const shortcut = slideTextShortcut(event);
+    if (shortcut === null) {
+      return false;
+    }
+    onTextShortcut(shortcut);
+    return true;
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) {
       return;
@@ -525,7 +612,6 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       return;
     }
     if (event.key === "Escape" && selectedIds.length > 0) {
-      // Handled here, so the editor itself does not close.
       event.preventDefault();
       select([]);
       return;
@@ -536,6 +622,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       return;
     }
     if (!canEdit || selectedIds.length === 0) {
+      return;
+    }
+    const textBox = selectedTextBox(selected);
+    if (textBox !== null && textKey(event, textBox)) {
+      event.preventDefault();
       return;
     }
     if (mod && !event.altKey && key === "g") {
@@ -571,7 +662,8 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   };
 
   const onCopy = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (selected.length === 0) {
+    // Copying text in the box being edited is the text's own.
+    if (event.target !== event.currentTarget || selected.length === 0) {
       return;
     }
     event.preventDefault();
@@ -580,14 +672,14 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   };
 
   const onCut = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (canEdit) {
+    if (event.target === event.currentTarget && canEdit) {
       onCopy(event);
       removeSelection();
     }
   };
 
   const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (!canEdit) {
+    if (event.target !== event.currentTarget || !canEdit) {
       return;
     }
     const copied = parseSlideClipboard(event.clipboardData.getData(studioSlidesClipboardType));
@@ -620,6 +712,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       aria-keyshortcuts="Tab Shift+Tab Escape Meta+A Meta+D Delete ArrowLeft ArrowRight ArrowUp ArrowDown Meta+] Meta+[ Meta+G Shift+Meta+G"
       tabIndex={0}
       onPointerDown={onStagePointerDown}
+      onDoubleClick={onDoubleClick}
       onPointerMove={onPointerMove}
       onPointerUp={(event) => endGesture(event, false)}
       onPointerCancel={(event) => endGesture(event, true)}
@@ -645,12 +738,40 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         charts={charts}
         resolvedAssets={resolvedAssets}
         className="h-full w-full rounded-none border-0 shadow-none"
+        editingTextId={edited?.id ?? null}
       />
+      {edited !== null ? (
+        // In slide units, scaled with the slide, so the text matches it at any zoom.
+        <div
+          className="pointer-events-none absolute left-0 top-0 origin-top-left"
+          style={{
+            width: studioSlideWidth,
+            height: studioSlideHeight,
+            transform: `scale(${scale})`,
+          }}
+        >
+          <StudioSlidesTextEditor
+            key={edited.id}
+            element={edited}
+            slideId={slide.id}
+            theme={theme}
+            start={editing?.start ?? { kind: "end" }}
+            apply={apply}
+            readDeck={readDeck}
+            onFormatChange={onTextFormatChange}
+            onControls={onTextControls}
+            onEnd={endEditing}
+            onShortcut={onTextShortcut}
+          />
+        </div>
+      ) : null}
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-visible">
         {selected.length > 1
           ? selected.map((el) => <BoxOutline key={el.id} box={shownBox(el)} scale={scale} />)
           : null}
-        {frame !== null ? (
+        {edited !== null ? (
+          <EditFrame box={elementBox(edited)} scale={scale} />
+        ) : frame !== null ? (
           <SelectionFrame
             box={frame}
             scale={scale}

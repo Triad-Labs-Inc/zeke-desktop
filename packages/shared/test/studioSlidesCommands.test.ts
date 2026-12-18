@@ -625,6 +625,28 @@ describe("text commands", () => {
     expect(paragraphsOf(off).map((p) => p.bullet === true)).toEqual([true, false]);
   });
 
+  it("turns a bullet on in a box with no paragraphs as its one empty paragraph", () => {
+    const empty = deckOf([slide("s1", [textBox("t1", [])])]);
+    const bullets = (bullet: boolean) =>
+      paragraphsOf(
+        applied(
+          run(
+            {
+              type: "set_bullets",
+              slideId: "s1",
+              elementId: "t1",
+              fromParagraph: 0,
+              toParagraph: 0,
+              bullet,
+            },
+            empty,
+          ),
+        ),
+      );
+    expect(bullets(true)).toEqual([{ runs: [], bullet: true }]);
+    expect(bullets(false)).toEqual([]);
+  });
+
   it("refuses text commands on objects that are not text boxes", () => {
     const withShape = applied(
       run({

@@ -12,8 +12,8 @@ import {
   type StudioSlide,
   type StudioSlideChartElement,
   type StudioSlideElement,
-  type StudioSlideFontFamily,
-  type StudioSlideFontWeight,
+  studioSlideFontCss,
+  studioSlideFontWeightNumber,
   studioSlideHeight,
   type StudioSlideImageElement,
   type StudioSlideResolvedAsset,
@@ -38,23 +38,9 @@ export interface StudioSlideCanvasProps {
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   readonly compact?: boolean;
   readonly className?: string;
+  /** A text box being edited: its text is left out, as the editor draws it in place. */
+  readonly editingTextId?: string | null;
 }
-
-const fontWeightNumber: Readonly<Record<StudioSlideFontWeight, number>> = {
-  normal: 400,
-  medium: 500,
-  semibold: 600,
-  bold: 700,
-};
-
-const resolveFontCss = (
-  family: StudioSlideFontFamily | undefined,
-  theme: StudioSlideTheme,
-): string => {
-  if (family === "serif") return theme.serifFont;
-  if (family === "mono") return theme.monoFont;
-  return theme.sansFont;
-};
 
 const safeRasterDataUrlPattern = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
 
@@ -91,14 +77,16 @@ function TextElementSvg({
   el,
   theme,
   clipId,
+  hideText,
 }: {
   readonly el: StudioSlideTextElement;
   readonly theme: StudioSlideTheme;
   readonly clipId: string;
+  readonly hideText: boolean;
 }) {
   const layout = layoutStudioSlideText(el);
-  const fontCss = resolveFontCss(el.fontFamily ?? "sans", theme);
-  const weight = fontWeightNumber[el.fontWeight ?? "normal"];
+  const fontCss = studioSlideFontCss(el.fontFamily ?? "sans", theme);
+  const weight = studioSlideFontWeightNumber[el.fontWeight ?? "normal"];
   const fill = el.color ?? theme.foreground;
   const radius = el.borderRadius ?? 0;
 
@@ -121,7 +109,7 @@ function TextElementSvg({
           strokeWidth={el.borderColor !== undefined ? 1.5 : 0}
         />
       )}
-      <g clipPath={`url(#${clipId})`}>
+      <g clipPath={`url(#${clipId})`} display={hideText ? "none" : undefined}>
         {layout.lines.map((line, idx) => {
           const textNode = (
             <text
@@ -259,7 +247,7 @@ function ShapeElementSvg({
             fill={label.color ?? theme.foreground}
             fontFamily={theme.sansFont}
             fontSize={fontSize}
-            fontWeight={fontWeightNumber[label.fontWeight ?? "medium"]}
+            fontWeight={studioSlideFontWeightNumber[label.fontWeight ?? "medium"]}
           >
             {line}
           </text>
@@ -537,12 +525,14 @@ const SlideElementSvg = memo(function SlideElementSvg({
   charts,
   asset,
   clipId,
+  hideText,
 }: {
   readonly el: StudioSlideElement;
   readonly theme: StudioSlideTheme;
   readonly charts: ReadonlyArray<StudioChartSpec>;
   readonly asset: StudioSlideResolvedAsset | undefined;
   readonly clipId: string;
+  readonly hideText: boolean;
 }) {
   const transform =
     el.rotation !== undefined && el.rotation !== 0
@@ -556,7 +546,7 @@ const SlideElementSvg = memo(function SlideElementSvg({
       transform={transform}
     >
       {el.kind === "text" ? (
-        <TextElementSvg el={el} theme={theme} clipId={clipId} />
+        <TextElementSvg el={el} theme={theme} clipId={clipId} hideText={hideText} />
       ) : el.kind === "shape" ? (
         <ShapeElementSvg el={el} theme={theme} clipId={clipId} />
       ) : el.kind === "image" ? (
@@ -581,6 +571,7 @@ export const StudioSlideCanvas = memo(function StudioSlideCanvas({
   resolvedAssets,
   compact = false,
   className,
+  editingTextId = null,
 }: StudioSlideCanvasProps) {
   const idPrefix = useId().replaceAll(":", "");
 
@@ -624,6 +615,7 @@ export const StudioSlideCanvas = memo(function StudioSlideCanvas({
           charts={charts}
           asset={el.kind === "image" ? getOwnResolvedAsset(resolvedAssets, el.assetId) : undefined}
           clipId={`${idPrefix}-clip-${idx}`}
+          hideText={el.id === editingTextId}
         />
       ))}
     </svg>

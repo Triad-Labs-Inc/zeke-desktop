@@ -248,6 +248,9 @@ importers:
       '@testing-library/user-event':
         specifier: ^14.6.13
         version: 14.6.13(@testing-library/dom@10.4.2)
+      '@tiptap/pm':
+        specifier: 3.35.2
+        version: 3.35.2
       '@types/node':
         specifier: ^24.19.4
         version: 24.19.4
