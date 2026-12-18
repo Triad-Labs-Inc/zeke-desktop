@@ -15,10 +15,11 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { LockIcon } from "lucide-react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
 import { slideOfPerson } from "../lib/deckPresence.ts";
-import { docTitleOf } from "../lib/docsSidebar.ts";
+import { docTitleOf, spaceIdOf } from "../lib/docsSidebar.ts";
 import { slideOfSearchExcerpt, takeDeckSearchHit } from "../lib/deckSearchHit.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
 import { deckPageViewOf, type SpaceDeck } from "../lib/spaceDeck.ts";
@@ -43,8 +44,9 @@ import {
   deckToolbarDimmedOf,
   SavedCopyNotice,
 } from "./deck-banners.tsx";
-import { DeckHeaderActions } from "./deck-page-actions.tsx";
+import { DeckHeaderActions, DeckMenuItems } from "./deck-page-actions.tsx";
 import { DeckVersionPreview } from "./deck-version-preview.tsx";
+import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
 import { DocHistoryPanel } from "./doc-history-panel.tsx";
 import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
 import { EditorPresence, type PresencePick } from "./doc-presence.tsx";
@@ -103,41 +105,100 @@ function OpenDeckPage({
   const slideShown = useMemo(() => latestValue<string | undefined>(undefined), []);
   const title = docTitleOf(frame.title);
   const history = useDeckHistory({ entry, docs, docId, frame });
+  // One dialog for the header's buttons and either ⋯ (Move, Make private, Delete).
+  const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
+  const actions = deckActionsOf({ entry, docs, doc: frame.doc, history, ask: setDialog });
+  const dialogs = <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />;
   if (spaceDeck === null || ydoc === null) {
     return (
-      <DocumentFrame
-        frame={frame}
-        header={<DeckHeaderBar frame={frame} docs={docs} docId={docId} actions={history.actions} />}
-        notices={notices}
-      >
-        <DeckHistoryArea history={history}>
-          <DeckLoading title={title} />
-        </DeckHistoryArea>
-      </DocumentFrame>
+      <>
+        <DocumentFrame
+          frame={frame}
+          header={<DeckHeaderBar frame={frame} docs={docs} docId={docId} actions={actions.bar} />}
+          notices={notices}
+        >
+          <DeckHistoryArea history={history}>
+            <DeckLoading title={title} />
+          </DeckHistoryArea>
+        </DocumentFrame>
+        {dialogs}
+      </>
     );
   }
   return (
-    <DeckBody
-      // A new copy (after unsent edits were discarded): a new editor, with its own undo.
-      key={ydoc.guid}
-      entry={entry}
-      docs={docs}
-      docId={docId}
-      notices={notices}
-      frame={frame}
-      spaceDeck={spaceDeck}
-      searchExcerpt={searchExcerpt}
-      slideShown={slideShown}
-      history={history}
-      onReopen={onReopen}
-    />
+    <>
+      <DeckBody
+        // A new copy (after unsent edits were discarded): a new editor, with its own undo.
+        key={ydoc.guid}
+        entry={entry}
+        docs={docs}
+        docId={docId}
+        notices={notices}
+        frame={frame}
+        spaceDeck={spaceDeck}
+        searchExcerpt={searchExcerpt}
+        slideShown={slideShown}
+        history={history}
+        actions={actions}
+        onReopen={onReopen}
+      />
+      {dialogs}
+    </>
   );
 }
 
-/** A deck's History in the page (`useDeckHistory`): its header button, its panel and a version shown. */
+/** The deck's actions (`DeckHeaderActions`), in the editor's header and the plain page's. */
+interface DeckActions {
+  /** The plain page's header (loading, failed, no slides, gone), with a ⋯ of its own. */
+  readonly bar: ReactNode;
+  /** The editor's header, before Present and the editor's ⋯. */
+  readonly editor: ReactNode;
+  /** The deck's items at the end of the editor's ⋯, once the list has the deck. */
+  readonly menu: ((then: (run: () => void) => void) => ReactNode) | undefined;
+}
+
+function deckActionsOf({
+  entry,
+  docs,
+  doc,
+  history,
+  ask,
+}: {
+  entry: AccountWorkspace;
+  docs: DocsController;
+  doc: DocEncoded | undefined;
+  history: DeckHistory;
+  ask: (request: DocDialogRequest) => void;
+}): DeckActions {
+  const header = (withMenu: boolean) => (
+    <DeckHeaderActions
+      entry={entry}
+      doc={doc}
+      docs={docs}
+      historyOpen={history.open}
+      onHistory={history.toggle}
+      ask={ask}
+      withMenu={withMenu}
+    />
+  );
+  return {
+    bar: header(true),
+    editor: header(false),
+    menu:
+      doc === undefined
+        ? undefined
+        : (then) => (
+            <DeckMenuItems doc={doc} entry={entry} docs={docs} then={then} ask={ask} separated />
+          ),
+  };
+}
+
+/** A deck's History in the page (`useDeckHistory`): whether it is open, its panel and a version shown. */
 interface DeckHistory {
-  /** The header's History button, for who may edit the deck. */
-  readonly actions: ReactNode;
+  /** Whether the History is open. */
+  readonly open: boolean;
+  /** Opens or closes it; `null` for who may not edit the deck. */
+  readonly toggle: (() => void) | null;
   /** The panel beside the deck while History is open. */
   readonly panel: ReactNode | undefined;
   /** The version previewed in the slides' place. */
@@ -210,12 +271,8 @@ function useDeckHistory({
   };
   const preview = open ? versions.preview : null;
   return {
-    actions: (
-      <DeckHeaderActions
-        historyOpen={open}
-        onHistory={canSeeHistory ? () => setWanted((current) => !current) : null}
-      />
-    ),
+    open,
+    toggle: canSeeHistory ? () => setWanted((current) => !current) : null,
     panel: open ? (
       <DocHistoryPanel
         versions={versions}
@@ -266,6 +323,7 @@ function DeckBody({
   searchExcerpt,
   slideShown,
   history,
+  actions,
   onReopen,
 }: {
   entry: AccountWorkspace;
@@ -277,6 +335,7 @@ function DeckBody({
   searchExcerpt: string | null;
   slideShown: LatestValue<string | undefined>;
   history: DeckHistory;
+  actions: DeckActions;
   onReopen: () => void;
 }) {
   const store = frame.store;
@@ -297,13 +356,16 @@ function DeckBody({
     setEverReady(true);
   }
   const title = docTitleOf(frame.title);
-  const header = (
-    <DeckHeaderBar frame={frame} docs={docs} docId={docId} actions={history.actions} />
-  );
+  const header = <DeckHeaderBar frame={frame} docs={docs} docId={docId} actions={actions.bar} />;
   if (frame.gone !== null) {
-    // Access removed with nothing to keep (C20b): the plain page, in its words.
+    // Access removed with nothing to keep (C20b): the plain page, in its
+    // words, with nothing left to share, move or delete.
     return (
-      <DocumentFrame frame={{ ...frame, gone: null }} header={header} notices={notices}>
+      <DocumentFrame
+        frame={{ ...frame, gone: null }}
+        header={<DeckHeaderBar frame={frame} docs={docs} docId={docId} actions={null} />}
+        notices={notices}
+      >
         <DeckGone status={frame.gone} />
       </DocumentFrame>
     );
@@ -324,6 +386,7 @@ function DeckBody({
           searchExcerpt={searchExcerpt}
           slideShown={slideShown}
           history={history}
+          actions={actions}
         />
       </DocumentFrame>
     );
@@ -369,6 +432,7 @@ function DeckEditor({
   searchExcerpt,
   slideShown,
   history,
+  actions,
 }: {
   userId: string;
   frame: DocumentFrameState;
@@ -382,6 +446,7 @@ function DeckEditor({
   searchExcerpt: string | null;
   slideShown: LatestValue<string | undefined>;
   history: DeckHistory;
+  actions: DeckActions;
 }) {
   const deck = useSyncExternalStore(session.subscribe, () => session.getSnapshot().deck);
   // The same object while the deck shows the same images.
@@ -480,9 +545,12 @@ function DeckEditor({
       headerLead={<DeckTitle frame={frame} docs={docs} docId={docId} edited />}
       headerTrail={
         <>
-          <EditorPresence store={frame.store} userId={userId} fadeWhileAway pick={pickFace} />
+          {/* A private deck is its owner's alone: no faces (A7). */}
+          {isPrivateDeck(frame.doc) ? null : (
+            <EditorPresence store={frame.store} userId={userId} fadeWhileAway pick={pickFace} />
+          )}
           <DeckSyncWord store={frame.store} />
-          {history.actions}
+          {actions.editor}
         </>
       }
       belowHeader={
@@ -500,6 +568,7 @@ function DeckEditor({
       // The History takes the Format panel's place while it is open (B15).
       formatPanel={readOnlyRole === undefined && history.panel === undefined}
       renderToolbar={renderToolbar}
+      {...(actions.menu === undefined ? {} : { moreMenu: actions.menu })}
       cover={history.cover}
       sidePanel={history.panel}
     />
@@ -566,7 +635,7 @@ function DeckHeaderBar({
   frame: DocumentFrameState;
   docs: DocsController;
   docId: string;
-  /** The header's actions (`DeckHeaderActions`): History, for who may edit. */
+  /** The header's actions (`DeckHeaderActions`): History, Share or Move to a Space, the ⋯. */
   actions: ReactNode;
 }) {
   return (
@@ -687,14 +756,19 @@ function DeckTitle({
           store={frame.store}
           doc={edited ? doc : undefined}
           spaceName={frame.space?.name ?? null}
+          isPrivate={isPrivateDeck(doc)}
         />
       </div>
     </div>
   );
 }
 
+/** Whether the list has the deck outside any Space: its owner's alone (A7). */
+const isPrivateDeck = (doc: DocEncoded | undefined) => doc !== undefined && spaceIdOf(doc) === null;
+
 /**
- * The deck's status line (B7, C19): its Space, then while offline (or
+ * The deck's status line (B7, C19): its Space (or, private, "Private to
+ * you", A7), then while offline (or
  * coming back) after the room's copy arrived, in clay, how many edits
  * wait on this computer; otherwise when it was last edited.
  */
@@ -702,11 +776,14 @@ function DeckStatusLine({
   store,
   doc,
   spaceName,
+  isPrivate,
 }: {
   store: DocSessionStore;
   /** The doc whose last edit to say, if any. */
   doc: DocEncoded | undefined;
   spaceName: string | null;
+  /** Outside any Space: said where a Space deck says its Space. */
+  isPrivate: boolean;
 }) {
   const now = useNow(60_000);
   const waiting = useDocSessionValue(store, deckWaitingOf, shallowEqual);
@@ -728,13 +805,18 @@ function DeckStatusLine({
       : waiting.reconnecting
         ? deckReconnectingLineOf(waiting.count)
         : deckOfflineLineOf(waiting.count);
-  const lead = [spaceName, offline === null ? edited : null]
+  const place = isPrivate ? "Private to you" : spaceName;
+  const lead = [place, offline === null ? edited : null]
     .filter((part) => part !== null)
     .join(" · ");
   if (lead === "" && offline === null) return null;
   return (
     <p className="flex min-w-0 items-center gap-1.5 text-xs/4 text-muted-foreground">
-      {spaceName === null ? null : <SpaceIcon strokeWidth={2.2} className="size-[11px]" />}
+      {isPrivate ? (
+        <LockIcon aria-hidden="true" strokeWidth={2.2} className="size-[11px] shrink-0" />
+      ) : spaceName === null ? null : (
+        <SpaceIcon strokeWidth={2.2} className="size-[11px]" />
+      )}
       <span className="truncate">
         {lead}
         {lead !== "" && offline !== null ? " · " : null}

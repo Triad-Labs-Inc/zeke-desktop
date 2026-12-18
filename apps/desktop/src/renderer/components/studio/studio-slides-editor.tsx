@@ -40,6 +40,7 @@ import {
 } from "react";
 import { type DeckCollaborator, deckPlaceOf, peopleBySlide } from "../../lib/deckPresence.ts";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
+import { useAfterMenuClose } from "../../lib/useAfterMenuClose.ts";
 import type { SlidesOutput } from "../../lib/slidesOutput.ts";
 import {
   type SlidesSession,
@@ -139,6 +140,12 @@ export interface StudioSlidesEditorProps {
   readonly busy: boolean;
   /** More of the host's own actions for the ⋯ menu, after Export. */
   readonly menuGroups?: ReadonlyArray<SlidesEditorMenuGroup>;
+  /**
+   * More of the host's own items at the ⋯ menu's end, such as a Space
+   * deck's Move and Delete. `then` runs what an item chose once the menu
+   * has closed, so a dialog it opens takes the focus.
+   */
+  readonly moreMenu?: (then: (run: () => void) => void) => ReactNode;
   /** Shown in place of the slides, such as a PDF copy of the deck. */
   readonly alternateView?: ReactNode;
   readonly onClose?: () => void;
@@ -263,6 +270,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   output,
   busy,
   menuGroups = [],
+  moreMenu,
   alternateView,
   onClose,
   headerLead,
@@ -294,6 +302,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   // The problem whose banner the person closed; a new problem shows again.
   const [closedProblem, setClosedProblem] = useState<SlidesSessionProblem | null>(null);
   const bannerProblem = problem !== null && problem !== closedProblem ? problem : null;
+  // What a host's ⋯ item chose, once the menu has closed (`moreMenu`).
+  const moreAfterMenu = useAfterMenuClose();
   const { leave, leaving, asking, confirmLeave, cancelLeave } = useLeaveAfterSave(
     session.whenSaved,
   );
@@ -840,10 +850,14 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             onPresenterViewChange={presenting.setPresenterViewOn}
             onPresent={(from) => presenting.present(from === "start" ? 0 : safeIndex)}
           />
-          <DropdownMenu>
+          <DropdownMenu
+            onOpenChange={moreAfterMenu.onOpenChange}
+            onOpenChangeComplete={moreAfterMenu.onOpenChangeComplete}
+          >
             <DropdownMenuTrigger
               render={
                 <Button
+                  ref={moreAfterMenu.trigger}
                   type="button"
                   variant="ghost"
                   size="md"
@@ -901,6 +915,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   ))}
                 </DropdownMenuGroup>
               ))}
+              {moreMenu?.(moreAfterMenu.afterClose)}
             </DropdownMenuContent>
           </DropdownMenu>
           {onClose !== undefined ? (
