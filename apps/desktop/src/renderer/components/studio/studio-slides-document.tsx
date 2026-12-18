@@ -5,7 +5,11 @@ import type {
   StudioDocumentPatchResult,
   StudioLibraryFileSlidesPreviewPayload,
 } from "../../../studioIpc.ts";
-import { createStudioSlidesSession, makeStudioSlidesSave } from "../../lib/studioSlidesSession.ts";
+import {
+  createStudioSlidesSession,
+  makeStudioSlidesSave,
+  type StudioSlidesImportImage,
+} from "../../lib/studioSlidesSession.ts";
 import { PdfPreview } from "../file-preview/pdf-preview.tsx";
 import { type SlidesEditorMenuGroup, StudioSlidesEditor } from "./studio-slides-editor.tsx";
 
@@ -20,6 +24,7 @@ export interface StudioSlidesDocumentProps {
     request: StudioDocumentPatchRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
   readonly onRefreshLatest: () => Promise<void>;
+  readonly onImportImage: StudioSlidesImportImage;
   readonly onExportPdf: () => Promise<void>;
   readonly onExportPptx: () => Promise<void>;
   readonly onOpenExternal?: (() => Promise<void>) | undefined;
@@ -39,6 +44,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   menuGroups,
   onPatchDocument,
   onRefreshLatest,
+  onImportImage,
   onExportPdf,
   onExportPptx,
   onOpenExternal,
@@ -55,6 +61,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       requestLatest: () => {
         void onRefreshLatest();
       },
+      importImage: onImportImage,
     }),
   );
 

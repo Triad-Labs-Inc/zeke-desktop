@@ -45,8 +45,9 @@ export const livePreviewPayloadAfterPatch = (
   }
   if (current.kind === "slides") {
     const deck = extractSlidesDeckFromEnvelope(document);
-    // Our own save adds no images, so the resolved images carry over; a
-    // companion PDF belonged to the previous version and is dropped.
+    // The resolved images carry over; a picture our own save declares is
+    // shown by the slides session that took it. A companion PDF belonged to
+    // the previous version and is dropped.
     return deck === null
       ? null
       : {

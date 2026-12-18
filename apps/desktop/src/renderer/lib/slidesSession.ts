@@ -1,4 +1,4 @@
-import type { StudioSlidesDeck } from "@zeke/shared/studioSlides";
+import type { StudioSlideResolvedAsset, StudioSlidesDeck } from "@zeke/shared/studioSlides";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import { useSyncExternalStore } from "react";
 
@@ -28,6 +28,8 @@ export type SlidesSessionProblem =
 
 export interface SlidesSessionSnapshot {
   readonly deck: StudioSlidesDeck;
+  /** Pictures this session added, by asset id, shown at once while the deck saves. */
+  readonly addedImages: Readonly<Record<string, StudioSlideResolvedAsset>>;
   readonly canEdit: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
@@ -43,6 +45,11 @@ export interface SlidesApplyOptions {
   readonly mergeKey?: string;
 }
 
+/** A picture taken for the deck: the asset id an image element shows it by. */
+export type SlidesImageAnswer =
+  | { readonly ok: true; readonly assetId: string }
+  | { readonly ok: false; readonly message: string };
+
 export interface SlidesSession {
   readonly getSnapshot: () => SlidesSessionSnapshot;
   readonly subscribe: (listener: () => void) => () => void;
@@ -51,6 +58,11 @@ export interface SlidesSession {
     commands: ReadonlyArray<StudioSlidesCommand>,
     options?: SlidesApplyOptions,
   ) => string | null;
+  /**
+   * Takes a picture for the deck, within the slide picture limits. It adds no
+   * object: an image element that shows it is a separate, undoable edit.
+   */
+  readonly addImage: (image: File) => Promise<SlidesImageAnswer>;
   readonly undo: () => void;
   readonly redo: () => void;
   /** Resolves once every change so far is saved; `false` if one could not be. */

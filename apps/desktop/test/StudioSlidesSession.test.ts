@@ -2,6 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   extractSlidesDeckFromEnvelope,
   studioDocumentSchemaVersion,
+  studioMaxSlideImageBytes,
+  studioSlideImageRefusals,
   type StudioSlidesDeck,
 } from "@zeke/shared";
 import { Effect } from "effect";
@@ -18,11 +20,18 @@ import {
 import type { SlidesSessionProblem } from "../src/renderer/lib/slidesSession.ts";
 import { cleanupTempDirs } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
-import { makeRichDeck } from "./studioSlidesFixtures.ts";
+import { makeRichDeck, refuseSlidesImages } from "./studioSlidesFixtures.ts";
 
 afterEach(() => {
   cleanupTempDirs();
 });
+
+const tinyPng = new Uint8Array(
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+    "base64",
+  ),
+);
 
 interface Opened {
   readonly session: StudioSlidesSession;
@@ -89,6 +98,7 @@ const openDeck = (studio: StudioService, saveDelayMs = 0) =>
         requestLatestCalls += 1;
         void deliverLatest();
       },
+      importImage: (request) => Effect.runPromise(studio.importSlidesImage(request)),
     });
     const opened: Opened = {
       session,
@@ -299,6 +309,7 @@ describe("Studio slides session", () => {
         canEdit: false,
         save: () => Promise.reject(new Error("never saves")),
         requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
       });
       assert.strictEqual(
         session.apply([{ type: "remove_slide", slideId: "slide-2" }]),
@@ -324,6 +335,7 @@ describe("Studio slides session", () => {
             saves.push(resolve);
           }),
         requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
       });
       session.apply([{ type: "set_notes", slideId: "slide-2", notes: "First" }]);
       yield* Effect.promise(settle);
@@ -357,6 +369,7 @@ describe("Studio slides session", () => {
         requestLatest: () => {
           requests += 1;
         },
+        importImage: refuseSlidesImages,
       });
       session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]);
       yield* Effect.promise(settle);
@@ -388,6 +401,82 @@ describe("Studio slides session", () => {
       assert.strictEqual(session.getSnapshot().problem, newer);
       assert.strictEqual(session.getSnapshot().deck.slides.length, deck.slides.length);
       assert.strictEqual(saves, savesBefore);
+    }),
+  );
+
+  it.effect("takes a picture into the library and declares it with the save that shows it", () =>
+    withStudio((studio) =>
+      Effect.gen(function* () {
+        const { session, fileId, agentEdit, deliverLatest } = yield* openDeck(studio);
+        const picture = new File([tinyPng], "offsite.png", { type: "image/png" });
+        const taken = yield* Effect.promise(() => session.addImage(picture));
+        assert.isTrue(taken.ok);
+        if (!taken.ok) return;
+        assert.strictEqual(
+          session.getSnapshot().addedImages[taken.assetId]?.dataUrl,
+          `data:image/png;base64,${Buffer.from(tinyPng).toString("base64")}`,
+        );
+        // Taking a picture is no edit: nothing to undo yet.
+        assert.isFalse(session.getSnapshot().canUndo);
+
+        // An agent saves first, so the picture's edit is reapplied on top and still declared.
+        yield* Effect.promise(() => agentEdit((deck) => retitleSlide2(deck, "From the agent")));
+        assert.isNull(
+          session.apply([
+            {
+              type: "add_element",
+              slideId: "slide-1",
+              element: {
+                id: "photo",
+                kind: "image",
+                assetId: taken.assetId,
+                x: 10,
+                y: 10,
+                width: 100,
+                height: 100,
+              },
+            },
+          ]),
+        );
+        yield* Effect.promise(() => session.whenSaved());
+        const conflict = expectConflict(session.getSnapshot().problem);
+        yield* Effect.promise(() => deliverLatest());
+        conflict.reapply?.();
+        assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+
+        const saved = yield* studio.readDocument({ fileId });
+        assert.isTrue(saved.ok);
+        if (!saved.ok) return;
+        assert.deepStrictEqual(
+          saved.data.document.assets.map((asset) => asset.assetId),
+          [taken.assetId],
+        );
+        const deck = extractSlidesDeckFromEnvelope(saved.data.document);
+        assert.strictEqual(deck?.slides[1]!.title, "From the agent");
+        assert.isTrue(deck?.slides[0]!.elements.some((el) => el.id === "photo"));
+      }),
+    ),
+  );
+
+  it.effect("refuses a picture over the size limit before reading it", () =>
+    Effect.gen(function* () {
+      let imports = 0;
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        save: () => Promise.reject(new Error("never saves")),
+        requestLatest: () => undefined,
+        importImage: () => {
+          imports += 1;
+          return refuseSlidesImages({ name: "", bytes: new Uint8Array() });
+        },
+      });
+      const huge = new File([new Uint8Array(studioMaxSlideImageBytes + 1)], "huge.png");
+      const answer = yield* Effect.promise(() => session.addImage(huge));
+      assert.deepStrictEqual(answer, { ok: false, message: studioSlideImageRefusals.tooLarge });
+      assert.strictEqual(imports, 0);
     }),
   );
 

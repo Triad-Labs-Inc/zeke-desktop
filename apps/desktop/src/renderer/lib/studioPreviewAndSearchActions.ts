@@ -102,6 +102,7 @@ export const createStudioPreviewAndSearchActions = (
     | "saveDocumentExport"
     | "importSpreadsheetCopy"
     | "dismissPreviewDisclosure"
+    | "importSlidesImage"
     | "patchDocument"
     | "openSourceChat"
     | "setFileSearchQuery"
@@ -805,6 +806,19 @@ export const createStudioPreviewAndSearchActions = (
           }
           return null;
         }
+      },
+
+      importSlidesImage: async (request) => {
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null) {
+          return {
+            ok: false,
+            error: "not_signed_in",
+            message: "Studio is not ready to add pictures right now.",
+          };
+        }
+        return api.importStudioSlidesImage({ ...request, expectedScope: state.scope });
       },
 
       patchDocument: async (

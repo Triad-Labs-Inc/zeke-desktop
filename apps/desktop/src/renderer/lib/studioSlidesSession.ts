@@ -1,13 +1,28 @@
-import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
-import type { StudioSlidesDeck } from "@zeke/shared/studioSlides";
+import type {
+  StudioDocumentAssetRef,
+  StudioDocumentPatchRequest,
+} from "@zeke/shared/studioDocumentContracts";
+import {
+  studioMaxSlideImageBytes,
+  studioSlideImageRefusals,
+  type StudioSlideResolvedAsset,
+  type StudioSlidesDeck,
+} from "@zeke/shared/studioSlides";
 import {
   applyStudioSlidesCommand,
   applyStudioSlidesCommands,
   type StudioSlidesCommand,
 } from "@zeke/shared/studioSlidesCommands";
-import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
+import type {
+  StudioAnswer,
+  StudioDocumentIpcAnswer,
+  StudioDocumentPatchResult,
+  StudioImportSlidesImageRequest,
+  StudioSlidesImageImport,
+} from "../../studioIpc.ts";
 import type {
   SlidesApplyOptions,
+  SlidesImageAnswer,
   SlidesSession,
   SlidesSessionProblem,
   SlidesSessionSnapshot,
@@ -19,7 +34,8 @@ import type {
  * made on. An agent's newer version is taken as it arrives when nothing is
  * unsaved; otherwise the person chooses to reload or reapply, so their change
  * is never silently replaced. Undo history is cleared whenever another writer
- * changes the deck, so undo never removes an agent's edit.
+ * changes the deck, so undo never removes an agent's edit. A picture taken for
+ * the deck is copied into the library at once and declared by the next save.
  */
 
 export const studioSlidesUndoLimit = 100;
@@ -43,7 +59,14 @@ export type StudioSlidesSaveAnswer =
 export type StudioSlidesSave = (
   deck: StudioSlidesDeck,
   base: { readonly versionId: string | null; readonly versionNumber: number | null },
+  /** Pictures taken since the last save, to declare with this one. */
+  newAssets: ReadonlyArray<StudioDocumentAssetRef>,
 ) => Promise<StudioSlidesSaveAnswer>;
+
+/** Copies a picture into the library; Studio's `importStudioSlidesImage`. */
+export type StudioSlidesImportImage = (
+  request: Pick<StudioImportSlidesImageRequest, "name" | "bytes">,
+) => Promise<StudioAnswer<StudioSlidesImageImport>>;
 
 export interface StudioSlidesSessionOptions {
   readonly deck: StudioSlidesDeck;
@@ -53,6 +76,7 @@ export interface StudioSlidesSessionOptions {
   readonly save: StudioSlidesSave;
   /** Asks the host to load the latest saved version and pass it to `receiveVersion`. */
   readonly requestLatest: () => void;
+  readonly importImage: StudioSlidesImportImage;
   readonly saveDelayMs?: number;
 }
 
@@ -69,12 +93,15 @@ export const makeStudioSlidesSave =
       request: StudioDocumentPatchRequest,
     ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>,
   ): StudioSlidesSave =>
-  async (deck, base) => {
+  async (deck, base, newAssets) => {
     const answer = await patchDocument({
       fileId,
       ...(base.versionId !== null ? { expectedBaseVersionId: base.versionId } : {}),
       ...(base.versionNumber !== null ? { expectedBaseVersionNumber: base.versionNumber } : {}),
-      ops: [{ op: "replace_body", body: { deck } }],
+      ops: [
+        ...newAssets.map((asset) => ({ op: "upsert_asset" as const, asset })),
+        { op: "replace_body", body: { deck } },
+      ],
     });
     if (answer.ok) {
       return {
@@ -132,6 +159,11 @@ export const createStudioSlidesSession = (
   let arrivedDuringSave: StudioSlidesVersion | null = null;
   let sentCount = 0;
   let sentDeck = options.deck;
+  // Pictures taken but not yet declared by a save. They outlive a reload or
+  // a reapply, since a replayed edit may still show them.
+  let undeclaredAssets: Array<StudioDocumentAssetRef> = [];
+  let sentAssets: ReadonlyArray<StudioDocumentAssetRef> = [];
+  let addedImages: Readonly<Record<string, StudioSlideResolvedAsset>> = {};
 
   let snapshot: SlidesSessionSnapshot = buildSnapshot();
 
@@ -139,6 +171,7 @@ export const createStudioSlidesSession = (
     const blocked = problem?.kind === "conflict";
     return {
       deck,
+      addedImages,
       canEdit: options.canEdit,
       canUndo: options.canEdit && !blocked && undoStack.length > 0,
       canRedo: options.canEdit && !blocked && redoStack.length > 0,
@@ -208,11 +241,13 @@ export const createStudioSlidesSession = (
     saving = true;
     sentCount = pending.length;
     sentDeck = deck;
+    sentAssets = undeclaredAssets;
     changed();
-    const answer = await options.save(sentDeck, {
-      versionId: base.versionId,
-      versionNumber: base.versionNumber,
-    });
+    const answer = await options.save(
+      sentDeck,
+      { versionId: base.versionId, versionNumber: base.versionNumber },
+      sentAssets,
+    );
     saving = false;
     const arrived = arrivedDuringSave;
     arrivedDuringSave = null;
@@ -232,6 +267,7 @@ export const createStudioSlidesSession = (
       ownVersionIds.add(answer.versionId);
       base = { deck: sentDeck, versionId: answer.versionId, versionNumber: answer.versionNumber };
       pending = pending.slice(sentCount);
+      undeclaredAssets = undeclaredAssets.filter((asset) => !sentAssets.includes(asset));
       if (problem?.kind === "error") {
         problem = null;
       }
@@ -348,6 +384,27 @@ export const createStudioSlidesSession = (
       changed();
       scheduleSave();
       return null;
+    },
+
+    addImage: async (image: File): Promise<SlidesImageAnswer> => {
+      if (!options.canEdit) {
+        return { ok: false, message: "This deck is read-only." };
+      }
+      // Refused before its bytes are read; the import checks again.
+      if (image.size > studioMaxSlideImageBytes) {
+        return { ok: false, message: studioSlideImageRefusals.tooLarge };
+      }
+      const bytes = new Uint8Array(await image.arrayBuffer());
+      const answer = await options.importImage({ name: image.name, bytes });
+      if (!answer.ok) {
+        return { ok: false, message: answer.message };
+      }
+      const assetId = `image-${crypto.randomUUID()}`;
+      const { libraryFileId, mimeType, dataUrl } = answer.data;
+      undeclaredAssets = [...undeclaredAssets, { assetId, libraryFileId, mimeType }];
+      addedImages = { ...addedImages, [assetId]: { dataUrl, mimeType } };
+      changed();
+      return { ok: true, assetId };
     },
 
     undo: () => {

@@ -16,6 +16,7 @@ import {
   type StudioSlidesSession,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
+import { refuseSlidesImages } from "./studioSlidesFixtures.ts";
 
 installDialogShims();
 
@@ -50,6 +51,7 @@ const makeSession = (deck: StudioSlidesDeck): StudioSlidesSession =>
     canEdit: true,
     save: vi.fn<StudioSlidesSave>(async () => ({ ok: true, versionId: "ver-2", versionNumber: 2 })),
     requestLatest: () => undefined,
+    importImage: refuseSlidesImages,
     saveDelayMs: 60_000,
   });
 

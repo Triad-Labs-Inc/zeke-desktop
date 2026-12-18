@@ -20,6 +20,7 @@ import {
   type StudioSlidesSession,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
+import { refuseSlidesImages } from "./studioSlidesFixtures.ts";
 
 installDialogShims();
 
@@ -64,6 +65,7 @@ const makeSession = (deck: StudioSlidesDeck): StudioSlidesSession => {
     canEdit: true,
     save,
     requestLatest: () => undefined,
+    importImage: refuseSlidesImages,
     // Saves wait, so undo history is all that changes during a test.
     saveDelayMs: 60_000,
   });
@@ -400,6 +402,7 @@ describe("editing objects on the slide", () => {
       canEdit: false,
       save: vi.fn<StudioSlidesSave>(),
       requestLatest: () => undefined,
+      importImage: refuseSlidesImages,
     });
     renderEditor(session);
     const stage = stageAt(1);

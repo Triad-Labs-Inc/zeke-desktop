@@ -8,6 +8,7 @@ import {
   studioSlideWidth,
   validateStudioSlidesDeck,
 } from "@zeke/shared";
+import type { StudioSlidesImportImage } from "../src/renderer/lib/studioSlidesSession.ts";
 
 /**
  * Deck fixtures shared by the Slides tests. The version 1 fixtures are migrated
@@ -519,3 +520,7 @@ export const chartEntriesInOrder = (entryNames: Iterable<string>): ReadonlyArray
     .filter((entry) => entry.number !== undefined)
     .toSorted((a, b) => Number(a.number) - Number(b.number))
     .map((entry) => entry.name);
+
+/** A session's picture import for tests that take no pictures. */
+export const refuseSlidesImages: StudioSlidesImportImage = () =>
+  Promise.resolve({ ok: false, error: "invalid_request", message: "No pictures in this test." });

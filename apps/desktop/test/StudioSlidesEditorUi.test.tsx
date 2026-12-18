@@ -18,7 +18,7 @@ import type {
   StudioResolvedPreviewAsset,
 } from "../src/studioIpc.ts";
 import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
-import { makeViewerDeckV1, migrateV1Deck } from "./studioSlidesFixtures.ts";
+import { makeViewerDeckV1, migrateV1Deck, refuseSlidesImages } from "./studioSlidesFixtures.ts";
 
 installDialogShims();
 
@@ -73,6 +73,7 @@ const makeSession = (
     canEdit: options.canEdit ?? true,
     save,
     requestLatest: () => undefined,
+    importImage: refuseSlidesImages,
     saveDelayMs: 0,
   });
   return { session, save };
