@@ -282,6 +282,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
   const exportDownloads = makeStudioExportDownloads({
     exportDocument: (request) => publicApi.exportDocument(request),
     directories,
+    activeScope: resolveActiveScope,
   });
 
   const publicApi: StudioFileOperationsService = {

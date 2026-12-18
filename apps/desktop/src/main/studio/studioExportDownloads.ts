@@ -1,7 +1,9 @@
 import type { StudioDocumentExportResult } from "@zeke/shared/studioDocumentContracts";
+import { sameStudioScope } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { Effect } from "effect";
+import type { StudioScope } from "@zeke/shared";
 import type {
   StudioDocumentIpcAnswer,
   StudioExportDocumentIpcRequest,
@@ -19,6 +21,12 @@ import { defaultSaveFileNameFor } from "./studioPreviewReader.ts";
  * learns where: it gets an export id, and "Show in Finder" names that id.
  */
 
+const scopeGone = {
+  ok: false as const,
+  error: "scope_mismatch" as const,
+  message: "Active workspace changed. Please try again.",
+};
+
 /** How many recent exports "Show in Finder" can still find. */
 const rememberedExports = 20;
 
@@ -26,7 +34,9 @@ export const makeStudioExportDownloads = (deps: {
   readonly exportDocument: (
     request: StudioExportDocumentIpcRequest,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
-  readonly directories: StudioDirectoriesService;
+  readonly directories: Pick<StudioDirectoriesService, "downloadsFolder" | "revealPath">;
+  /** The workspace active now, or `null` when signed out. */
+  readonly activeScope: Effect.Effect<StudioScope | null>;
 }) => {
   // Export id to the file's path, oldest first.
   const saved = new Map<string, string>();
@@ -35,7 +45,16 @@ export const makeStudioExportDownloads = (deps: {
     request: StudioExportDocumentIpcRequest,
   ): Effect.Effect<StudioDocumentIpcAnswer<StudioSavedExport>> =>
     Effect.gen(function* () {
-      const exported = yield* deps.exportDocument(request);
+      // The workspace the export belongs to: a sign-out or a switch before the
+      // file takes its name leaves nothing of it in Downloads.
+      const scope = request.expectedScope ?? (yield* deps.activeScope);
+      if (scope === null) {
+        return scopeGone;
+      }
+      const stillActive = deps.activeScope.pipe(
+        Effect.map((active) => sameStudioScope(active, scope)),
+      );
+      const exported = yield* deps.exportDocument({ ...request, expectedScope: scope });
       if (!exported.ok) {
         return exported;
       }
@@ -67,8 +86,12 @@ export const makeStudioExportDownloads = (deps: {
           progress: () => undefined,
           // Made here from the person's own deck: nothing to mark as downloaded.
           beforePlacing: async () => undefined,
+          stillWanted: () => Effect.runPromise(stillActive),
         }),
       );
+      if (!written.ok && written.problem === "stopped") {
+        return scopeGone;
+      }
       if (!written.ok) {
         return {
           ok: false as const,

@@ -742,6 +742,26 @@ describe("the Slides editor in the Studio preview pane", () => {
   });
 });
 
+describe("presenter view from Studio", () => {
+  it("ends when the workspace changes and the deck closes", async () => {
+    const zeke = stubZeke({ presenterViewOffered: true });
+    const file = deckFile("file-deck-present", "ver-1");
+    const version = deckVersion(file.fileId, 1);
+    slideStore(deckPayload(file, version, true), [version], null);
+    render(<StudioPreviewPane />);
+    await act(async () => undefined);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    });
+    expect(zeke.presenter.started).toHaveLength(1);
+
+    act(() => {
+      studioStore.getState().actions.setScope({ accountId: "acct-a", workspaceId: "ws-b" });
+    });
+    expect(zeke.presenter.endedIds).toEqual([1]);
+  });
+});
+
 describe("an export's warnings", () => {
   it("are left unshown when the person opens another version while the export runs", async () => {
     let answer: (() => void) | undefined;
