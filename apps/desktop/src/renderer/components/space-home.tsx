@@ -56,11 +56,11 @@ import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
  * A document whose latest editor is not recorded leaves that cell empty,
  * never its owner.
  * Tabs filter by kind with counts; Sort and the search box order and
- * narrow the list within the Space. New makes a doc or a sheet in it and
- * opens it ("Untitled doc", or "Untitled sheet" with one empty sheet), or moves one of the
- * person's own documents here (`move-here-dialog.tsx`); Slides joins the
- * menu with the PR that opens decks. A Space with nothing in it offers the
- * same as its next step (A3). The
+ * narrow the list within the Space. New makes a doc, a sheet or a deck in
+ * it and opens it ("Untitled doc", "Untitled sheet" with one empty sheet,
+ * or "Untitled deck" with one title slide), or moves one of the person's
+ * own documents here (`move-here-dialog.tsx`). A Space with nothing in it
+ * offers the same as its next step (A3). The
  * page bar's faces and Members open its Members (A5), and its ⋯ renames,
  * describes or deletes it (`space-dialogs.tsx`), as the person may.
  *
@@ -135,6 +135,7 @@ export function SpaceHome({
     creating: docs.creating,
     onNewDoc: () => void create("doc"),
     onNewSheet: () => void create("sheets"),
+    onNewSlides: () => void create("slides"),
     onMoveHere: () => setMovingHere(true),
   };
 
@@ -313,6 +314,7 @@ interface Creation {
   creating: boolean;
   onNewDoc: () => void;
   onNewSheet: () => void;
+  onNewSlides: () => void;
   onMoveHere: () => void;
 }
 
@@ -438,8 +440,8 @@ function SortMenu({ sort, onSort }: { sort: SpaceSort; onSort: (sort: SpaceSort)
   );
 }
 
-/** New ▾ and its menu (board A2): Doc, Sheet, then Move a document here…. */
-function NewMenu({ creating, onNewDoc, onNewSheet, onMoveHere }: Creation) {
+/** New ▾ and its menu (board A2): Doc, Sheet, Slides, then Move a document here…. */
+function NewMenu({ creating, onNewDoc, onNewSheet, onNewSlides, onMoveHere }: Creation) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -468,6 +470,13 @@ function NewMenu({ creating, onNewDoc, onNewSheet, onMoveHere }: Creation) {
             <span className="text-xs/4 text-muted-foreground">Numbers, tables, charts</span>
           </span>
         </DropdownMenuItem>
+        <DropdownMenuItem label="Slides" onSelect={onNewSlides} className="gap-2.5 p-2">
+          <KindTile kind="slides" />
+          <span className="flex flex-col">
+            <span className="text-sm/5 font-medium text-foreground">Slides</span>
+            <span className="text-xs/4 text-muted-foreground">Decks to present</span>
+          </span>
+        </DropdownMenuItem>
         <DropdownMenuSeparator className="my-1" />
         <DropdownMenuItem
           label="Move a document here…"
@@ -490,13 +499,14 @@ function NewMenu({ creating, onNewDoc, onNewSheet, onMoveHere }: Creation) {
 
 /**
  * The empty Space's next step (board A3), for who may make one: New doc,
- * New sheet, or moving a document they already have here.
+ * New sheet, New slides, or moving a document they already have here.
  */
 function EmptySpace({
   canCreate,
   creating,
   onNewDoc,
   onNewSheet,
+  onNewSlides,
   onMoveHere,
 }: Creation & { canCreate: boolean }) {
   return (
@@ -528,6 +538,18 @@ function EmptySpace({
             <span className="text-sm/5 font-semibold text-foreground">New sheet</span>
             <span className="text-[13px]/[19px] text-muted-foreground">
               Track numbers and make charts.
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={creating}
+            onClick={onNewSlides}
+            className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+          >
+            <KindTile kind="slides" size="card" />
+            <span className="text-sm/5 font-semibold text-foreground">New slides</span>
+            <span className="text-[13px]/[19px] text-muted-foreground">
+              Make a deck to present.
             </span>
           </button>
         </div>

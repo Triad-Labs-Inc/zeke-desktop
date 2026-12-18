@@ -139,6 +139,17 @@ export interface StudioSlidesEditorProps {
   /** Shown in place of the slides, such as a PDF copy of the deck. */
   readonly alternateView?: ReactNode;
   readonly onClose?: () => void;
+  /**
+   * The header's left part in place of the kind, title and `subtitle`,
+   * such as a Space deck's own (name to rename, its Space).
+   */
+  readonly headerLead?: ReactNode;
+  /** More of the host's own at the header's right, before Present, such as its save word. */
+  readonly headerTrail?: ReactNode;
+  /** Right under the header, such as the host's banners. */
+  readonly belowHeader?: ReactNode;
+  /** The slide shown first, by id: the first slide when it is not in the deck. */
+  readonly initialSlideId?: string;
 }
 
 /** Below this width the rail shows small tiles, as in a narrow Studio pane. */
@@ -187,6 +198,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   menuGroups = [],
   alternateView,
   onClose,
+  headerLead,
+  headerTrail,
+  belowHeader,
+  initialSlideId,
 }: StudioSlidesEditorProps) {
   const {
     deck,
@@ -205,7 +220,14 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const { leave, leaving, asking, confirmLeave, cancelLeave } = useLeaveAfterSave(
     session.whenSaved,
   );
-  const [currentIndex, setCurrentIndex] = useState(0);
+  const [currentIndex, setCurrentIndex] = useState(() =>
+    initialSlideId === undefined
+      ? 0
+      : Math.max(
+          0,
+          deck.slides.findIndex((slide) => slide.id === initialSlideId),
+        ),
+  );
   const [ownNotice, setNotice] = useState<string | null>(null);
   // The session's notice the person closed; a new one shows again.
   const [closedNotice, setClosedNotice] = useState<typeof sessionNotice>(null);
@@ -506,19 +528,22 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px] outline-none"
     >
       <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-clay/15 text-clay">
-            <PresentationIcon aria-hidden="true" className="size-4" />
-          </span>
-          <div className="flex min-w-0 flex-col">
-            <h2 className="truncate text-[15px]/5 font-semibold text-foreground">{title}</h2>
-            <span className="flex items-center gap-[5px] truncate text-[12px]/4 text-muted-foreground">
-              <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
-              {subtitle}
+        {headerLead ?? (
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-clay/15 text-clay">
+              <PresentationIcon aria-hidden="true" className="size-4" />
             </span>
+            <div className="flex min-w-0 flex-col">
+              <h2 className="truncate text-[15px]/5 font-semibold text-foreground">{title}</h2>
+              <span className="flex items-center gap-[5px] truncate text-[12px]/4 text-muted-foreground">
+                <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
+                {subtitle}
+              </span>
+            </div>
           </div>
-        </div>
+        )}
         <div className="flex shrink-0 items-center gap-2">
+          {headerTrail}
           <SlidesPresentMenu
             currentNumber={safeIndex + 1}
             presenterViewOffered={presenting.presenterViewOffered}
@@ -604,6 +629,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           ) : null}
         </div>
       </header>
+      {belowHeader}
 
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-2.5">
         {/* Scrolls sideways rather than push the status past the pane's edge. */}

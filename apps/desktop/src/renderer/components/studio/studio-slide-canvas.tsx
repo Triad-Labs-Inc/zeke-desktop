@@ -1,3 +1,4 @@
+import { readDocImageUrl } from "@zeke/shared/docImageRules";
 import {
   computeStudioChartLayout,
   studioChartMinHeight,
@@ -116,6 +117,15 @@ const safeRasterDataUrlPattern = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Z
 
 const isSafeRasterDataUrl = (url: string | undefined): url is string =>
   typeof url === "string" && safeRasterDataUrlPattern.test(url);
+
+/**
+ * A picture address a slide may draw: a raster data URL (Studio's), or a
+ * Space deck's doc image address (`zeke-file://doc-image/…`, read back
+ * whole by `readDocImageUrl`), which main answers with the account's
+ * token. Never any other scheme, host or file.
+ */
+export const isSafeSlideImageUrl = (url: string | undefined): url is string =>
+  isSafeRasterDataUrl(url) || (typeof url === "string" && readDocImageUrl(url) !== undefined);
 
 const getOwnResolvedAsset = (
   resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>,
@@ -351,7 +361,7 @@ function ImageElementSvg({
   readonly clipId: string;
 }) {
   const radius = el.borderRadius ?? 0;
-  if (asset === undefined || !isSafeRasterDataUrl(asset.dataUrl)) {
+  if (asset === undefined || !isSafeSlideImageUrl(asset.dataUrl)) {
     return (
       <g>
         <rect
@@ -707,7 +717,7 @@ export const StudioSlideCanvas = memo(function StudioSlideCanvas({
       )}
     >
       <rect x={0} y={0} width={studioSlideWidth} height={studioSlideHeight} fill={bgColor} />
-      {bgAsset !== undefined && isSafeRasterDataUrl(bgAsset.dataUrl) ? (
+      {bgAsset !== undefined && isSafeSlideImageUrl(bgAsset.dataUrl) ? (
         <image
           href={bgAsset.dataUrl}
           x={0}
