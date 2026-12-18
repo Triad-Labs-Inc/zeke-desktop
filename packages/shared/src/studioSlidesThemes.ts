@@ -1,4 +1,5 @@
 import type { StudioChartSpec } from "./studioChartSpec.ts";
+import { validateStudioSlideTheme } from "./studioSlides.ts";
 import type {
   StudioSlide,
   StudioSlideElement,
@@ -110,7 +111,9 @@ export const builtInStudioSlideTheme = (theme: StudioSlideTheme): StudioSlideBui
   studioSlideBuiltInThemes.find((builtIn) => sameStudioSlideTheme(builtIn.theme, theme)) ?? null;
 
 /** Maps each colour that follows the `from` theme to the same place in `to`. */
-const colourMap = (from: StudioSlideTheme, to: StudioSlideTheme) => {
+type Recolour = (color: string) => string;
+
+const colourMap = (from: StudioSlideTheme, to: StudioSlideTheme): Recolour => {
   const map = new Map<string, string>();
   for (const key of themeColourKeys) {
     const old = from[key].toLowerCase();
@@ -118,11 +121,8 @@ const colourMap = (from: StudioSlideTheme, to: StudioSlideTheme) => {
       map.set(old, to[key]);
     }
   }
-  return <C extends string | undefined>(color: C): C | string =>
-    color === undefined ? color : (map.get(color.toLowerCase()) ?? color);
+  return (color) => map.get(color.toLowerCase()) ?? color;
 };
-
-type Recolour = ReturnType<typeof colourMap>;
 
 /** `object` with each named colour that is set recoloured, or `object` itself when none changes. */
 const withColours = <T extends object>(
@@ -249,4 +249,23 @@ export const rethemeStudioSlidesDeck = (
   }
   const recolour = colourMap(deck.theme, theme);
   return { ...deck, theme, slides: deck.slides.map((slide) => recolourSlide(slide, recolour)) };
+};
+
+/** The deck command that gives it a theme. */
+export interface StudioSlidesThemeCommand {
+  /** Gives the deck a theme, recolouring what follows the theme on every slide. */
+  readonly type: "set_theme";
+  readonly theme: StudioSlideTheme;
+}
+
+/** The deck in the command's theme, or why it cannot take it. */
+export const applyStudioSlidesThemeCommand = (
+  deck: StudioSlidesDeck,
+  command: StudioSlidesThemeCommand,
+): StudioSlidesDeck | string => {
+  let valid = true;
+  const theme = validateStudioSlideTheme(command.theme, () => {
+    valid = false;
+  });
+  return valid ? rethemeStudioSlidesDeck(deck, theme) : "That theme is not valid.";
 };

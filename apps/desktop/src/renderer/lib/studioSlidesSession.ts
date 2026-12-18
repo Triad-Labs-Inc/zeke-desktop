@@ -12,7 +12,6 @@ import {
   type StudioSlidesDeck,
 } from "@zeke/shared/studioSlides";
 import { studioSlidesInlineCharts } from "@zeke/shared/studioSlidesCharts";
-import { sameStudioSlideTheme } from "@zeke/shared/studioSlidesThemes";
 import {
   applyStudioSlidesCommand,
   applyStudioSlidesCommands,
@@ -40,6 +39,13 @@ import {
   chartReasonForRefusal,
   type ChartLeftOut,
 } from "./studioSlidesReapplyCharts.ts";
+import {
+  type SlideLeftOut,
+  slideReapplyTracker,
+  studioSlidesBackgroundNotReapplied,
+  studioSlidesLayoutNotReapplied,
+  studioSlidesThemeNotReapplied,
+} from "./studioSlidesReapplySlides.ts";
 import {
   createStudioSlidesSessionAssets,
   type StudioSlidesAssetChanges,
@@ -81,14 +87,11 @@ const mergeWindowMs = 1_500;
 export const studioSlidesTableEditsNotReapplied =
   "Some of your table changes weren't reapplied because someone else changed that table's cells.";
 
-export const studioSlidesThemeNotReapplied =
-  "Your theme change wasn't reapplied because someone else changed the theme.";
-
 /**
  * Why reapply left out an edit: another writer changed the table cells it
- * edits, or the theme it replaces, or a chart reason.
+ * edits, a chart reason, or a theme, background or layout reason.
  */
-type ReapplyLeftOut = ChartLeftOut | "tables" | "theme";
+type ReapplyLeftOut = ChartLeftOut | SlideLeftOut | "tables";
 
 /** The table a command reaches by row and column number, or null for any other command. */
 const tableAddressedByIndex = (
@@ -499,6 +502,7 @@ export const createStudioSlidesSession = (
     let next = version.deck;
     const reasonsLeftOut = new Set<ReapplyLeftOut>();
     const charts = chartReapplyTracker();
+    const slides = slideReapplyTracker();
     for (const edit of edits) {
       if (edit.kind !== "commands") {
         continue;
@@ -513,10 +517,10 @@ export const createStudioSlidesSession = (
           reasonsLeftOut.add("tables");
           continue;
         }
-        // A theme change replaces the theme the person saw; another writer's
-        // newer theme is theirs to keep.
-        if (command.type === "set_theme" && !sameStudioSlideTheme(madeBefore.theme, next.theme)) {
-          reasonsLeftOut.add("theme");
+        const slideReason = slides.judge(command, madeBefore, next);
+        if (slideReason !== null) {
+          reasonsLeftOut.add(slideReason);
+          slides.leftOut(command);
           continue;
         }
         const judged = charts.judge(command, madeBefore, next);
@@ -535,12 +539,16 @@ export const createStudioSlidesSession = (
           if (why !== null) {
             reasonsLeftOut.add(why);
             charts.leftOut(command, madeBefore, made, why);
+          } else if (command.type === "apply_layout") {
+            reasonsLeftOut.add("layout");
           }
+          slides.leftOut(command);
           continue;
         }
         if (showsTooMany(result.deck, next) || savesTooMany(result.deck, next)) {
           reasonsLeftOut.add("pictures");
           charts.leftOut(command, madeBefore, made, "pictures");
+          slides.leftOut(command);
           continue;
         }
         next = result.deck;
@@ -553,6 +561,8 @@ export const createStudioSlidesSession = (
       ...(reasonsLeftOut.has("pictures") ? [studioSlideImageRefusals.notReapplied] : []),
       ...(reasonsLeftOut.has("tables") ? [studioSlidesTableEditsNotReapplied] : []),
       ...(reasonsLeftOut.has("theme") ? [studioSlidesThemeNotReapplied] : []),
+      ...(reasonsLeftOut.has("background") ? [studioSlidesBackgroundNotReapplied] : []),
+      ...(reasonsLeftOut.has("layout") ? [studioSlidesLayoutNotReapplied] : []),
       ...(reasonsLeftOut.has("changed") ? [studioSlidesChartEditsNotReapplied] : []),
       ...(reasonsLeftOut.has("limit") ? [studioSlidesChartLimitNotReapplied] : []),
     ];

@@ -19,7 +19,23 @@ import {
   type StudioSlidesCommandResult,
   studioSlidesDeckOnly,
 } from "../src/studioSlidesCommands.ts";
-import { studioSlideLayouts } from "../src/studioSlidesLayouts.ts";
+import { missingStudioSlideLayoutRoles } from "../src/studioSlidesLayouts.ts";
+import { type StudioSlideLayoutId, studioSlideLayoutIds } from "../src/studioSlidesTypes.ts";
+
+/** "Change layout" as the editor sends it: the parts the slide lacks now. */
+const changeLayout = (
+  deck: StudioSlidesDeck,
+  slideId: string,
+  layout: StudioSlideLayoutId,
+): StudioSlidesCommandResult => {
+  const slide = deck.slides.find((candidate) => candidate.id === slideId)!;
+  const roles = missingStudioSlideLayoutRoles(slide, layout, deck.theme);
+  return applyStudioSlidesCommand(
+    deck,
+    { type: "apply_layout", slideId, layout, roles, idPrefix: "p" },
+    studioSlidesDeckOnly,
+  );
+};
 
 const deckOf = (slides: ReadonlyArray<StudioSlide>): StudioSlidesDeck => ({
   schemaVersion: studioSlidesSchemaVersion,
@@ -62,7 +78,7 @@ const square = (id: string, x: number): StudioSlideElement => ({
   height: 10,
 });
 
-const kinds = (layout: (typeof studioSlideLayouts)[number]["id"]) =>
+const kinds = (layout: StudioSlideLayoutId) =>
   applied(
     applyStudioSlidesCommand(
       deckOf([{ id: "s1", elements: [] }]),
@@ -73,16 +89,16 @@ const kinds = (layout: (typeof studioSlideLayouts)[number]["id"]) =>
 
 describe("layouts", () => {
   it("each layout makes a valid slide whose boxes sit on the slide", () => {
-    for (const layout of studioSlideLayouts) {
+    for (const layout of studioSlideLayoutIds) {
       const deck = applied(
         applyStudioSlidesCommand(
           deckOf([{ id: "s1", elements: [] }]),
-          { type: "add_layout_slide", index: 1, slideId: `new-${layout.id}`, layout: layout.id },
+          { type: "add_layout_slide", index: 1, slideId: `new-${layout}`, layout },
           studioSlidesDeckOnly,
         ),
       );
       const made = deck.slides[1]!;
-      expect(made.layout).toBe(layout.id);
+      expect(made.layout).toBe(layout);
       expect(made.elements.length).toBeLessThanOrEqual(studioMaxElementsPerSlide);
       expect(validateStudioSlidesDeck(deck).ok).toBe(true);
       expect(checkStudioSlideOverflow(made).filter((i) => i.kind === "bounds_overflow")).toEqual(
@@ -141,11 +157,7 @@ describe("layouts", () => {
       studioSlidesDeckOnly,
     );
     expect(chart).toMatchObject({ ok: false, chartLimit: true });
-    const change = applyStudioSlidesCommand(
-      atLimit,
-      { type: "apply_layout", slideId: "s0", layout: "titleAndChart", idPrefix: "p" },
-      studioSlidesDeckOnly,
-    );
+    const change = changeLayout(atLimit, "s0", "titleAndChart");
     // The slide's charts already fill the chart box, so only the title is added.
     expect(applied(change).slides[0]!.elements.at(-1)?.kind).toBe("text");
     const picture = applyStudioSlidesCommand(
@@ -162,13 +174,7 @@ describe("change layout", () => {
     const title = text("title", 80, 48, 1120, 104);
     const note = text("note", 900, 600, 300, 60);
     const deck = deckOf([{ id: "s1", layout: "titleAndBody", elements: [title, note] }]);
-    const next = applied(
-      applyStudioSlidesCommand(
-        deck,
-        { type: "apply_layout", slideId: "s1", layout: "twoColumns", idPrefix: "p" },
-        studioSlidesDeckOnly,
-      ),
-    );
+    const next = applied(changeLayout(deck, "s1", "twoColumns"));
     const slide = next.slides[0]!;
     expect(slide.layout).toBe("twoColumns");
     expect(slide.elements[0]).toEqual(title);
@@ -186,13 +192,7 @@ describe("change layout", () => {
         ],
       },
     ]);
-    const next = applied(
-      applyStudioSlidesCommand(
-        deck,
-        { type: "apply_layout", slideId: "s1", layout: "titleAndChart", idPrefix: "p" },
-        studioSlidesDeckOnly,
-      ),
-    );
+    const next = applied(changeLayout(deck, "s1", "titleAndChart"));
     expect(next.slides[0]!.elements).toEqual(deck.slides[0]!.elements);
     expect(next.slides[0]!.layout).toBe("titleAndChart");
   });
@@ -204,13 +204,7 @@ describe("change layout", () => {
     };
     const deck = deckOf([agentSlide]);
     expect(validateStudioSlidesDeck(deck).ok).toBe(true);
-    const next = applied(
-      applyStudioSlidesCommand(
-        deck,
-        { type: "apply_layout", slideId: "agent-1", layout: "titleAndBody", idPrefix: "p" },
-        studioSlidesDeckOnly,
-      ),
-    );
+    const next = applied(changeLayout(deck, "agent-1", "titleAndBody"));
     const slide = next.slides[0]!;
     expect(slide.elements.slice(0, 2)).toEqual(agentSlide.elements);
     expect(slide.elements.slice(2).map((el) => el.id)).toEqual(["p-body"]);
@@ -223,32 +217,43 @@ describe("change layout", () => {
       elements: Array.from({ length: studioMaxElementsPerSlide - 1 }, (_, i) => square(`q${i}`, i)),
     };
     const deck = deckOf([crowded]);
-    const result = applyStudioSlidesCommand(
-      deck,
-      { type: "apply_layout", slideId: "s1", layout: "twoColumns", idPrefix: "p" },
-      studioSlidesDeckOnly,
-    );
+    const result = changeLayout(deck, "s1", "twoColumns");
     expect(result.ok).toBe(false);
+  });
+
+  it("adds exactly the boxes the command names, even where an object of their kind now sits", () => {
+    const deck = deckOf([{ id: "s1", elements: [text("t", 80, 176, 1120, 480)] }]);
+    const next = applied(
+      applyStudioSlidesCommand(
+        deck,
+        {
+          type: "apply_layout",
+          slideId: "s1",
+          layout: "titleAndBody",
+          roles: ["body"],
+          idPrefix: "p",
+        },
+        studioSlidesDeckOnly,
+      ),
+    );
+    expect(next.slides[0]!.elements.map((el) => el.id)).toEqual(["t", "p-body"]);
   });
 
   it("refuses box ids already in use", () => {
     const deck = deckOf([{ id: "s1", elements: [square("p-title", 1200)] }]);
-    const result = applyStudioSlidesCommand(
-      deck,
-      { type: "apply_layout", slideId: "s1", layout: "title", idPrefix: "p" },
-      studioSlidesDeckOnly,
-    );
+    const result = changeLayout(deck, "s1", "title");
     expect(result.ok).toBe(false);
   });
 
-  it("keeps a slide's layout through validation and refuses an unknown one", () => {
+  it("keeps a slide's layout through validation and drops one it does not know", () => {
     const ok = validateStudioSlidesDeck(deckOf([{ id: "s1", layout: "section", elements: [] }]));
     expect(ok.ok && ok.value.slides[0]!.layout).toBe("section");
     const bad = validateStudioSlidesDeck({
       ...deckOf([]),
       slides: [{ id: "s1", layout: "master", elements: [] }],
     });
-    expect(bad.ok).toBe(false);
+    // An agent's made-up layout must not stop its deck from saving.
+    expect(bad.ok && bad.value.slides[0]).toEqual({ id: "s1", elements: [] });
   });
 });
 

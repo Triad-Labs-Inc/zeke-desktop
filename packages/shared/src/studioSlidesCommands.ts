@@ -1,12 +1,16 @@
 import type { StudioChartSpec } from "./studioCharts.ts";
-import { validateStudioSlide, validateStudioSlidesDeck } from "./studioSlides.ts";
+import { validateStudioSlide } from "./studioSlides.ts";
 import {
   applyStudioSlidesChartCommand,
   type StudioSlidesChartCommand,
   studioSlidesChartLimitRefusal,
 } from "./studioSlidesCharts.ts";
 import { withWholeGroups } from "./studioSlidesGroups.ts";
-import { missingStudioSlideLayoutBoxes, newStudioSlideFromLayout } from "./studioSlidesLayouts.ts";
+import {
+  applyStudioSlidesLayoutCommand,
+  newStudioSlideFromLayout,
+  type StudioSlidesLayoutCommand,
+} from "./studioSlidesLayouts.ts";
 import {
   elementBox,
   elementsBottomUp,
@@ -26,7 +30,10 @@ import {
   type StudioSlideTableCell,
 } from "./studioSlidesTables.ts";
 import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
-import { rethemeStudioSlidesDeck } from "./studioSlidesThemes.ts";
+import {
+  applyStudioSlidesThemeCommand,
+  type StudioSlidesThemeCommand,
+} from "./studioSlidesThemes.ts";
 import {
   type StudioSlide,
   type StudioSlideChartElement,
@@ -46,7 +53,6 @@ import {
   type StudioSlideTextElement,
   type StudioSlideTextParagraph,
   type StudioSlideTextRun,
-  type StudioSlideTheme,
   studioSlideWidth,
 } from "./studioSlidesTypes.ts";
 
@@ -163,28 +169,6 @@ export type StudioSlidesCommand =
       /** The new slide's id; its starter boxes get ids made from it. */
       readonly slideId: string;
       readonly layout: StudioSlideLayoutId;
-    }
-  | {
-      /**
-       * Gives a slide a layout: adds the layout's starter boxes the slide
-       * lacks, and never moves or removes what is on it.
-       */
-      readonly type: "apply_layout";
-      readonly slideId: string;
-      readonly layout: StudioSlideLayoutId;
-      /** Added boxes get ids made from it; it must not be in use. */
-      readonly idPrefix: string;
-    }
-  | {
-      /** Sets a slide's background colour; null returns it to the theme's. */
-      readonly type: "set_background";
-      readonly slideId: string;
-      readonly color: string | null;
-    }
-  | {
-      /** Gives the deck a theme, recolouring what follows the theme on every slide. */
-      readonly type: "set_theme";
-      readonly theme: StudioSlideTheme;
     }
   | { readonly type: "remove_slide"; readonly slideId: string }
   | { readonly type: "move_slide"; readonly slideId: string; readonly toIndex: number }
@@ -325,6 +309,8 @@ export type StudioSlidesCommand =
       readonly column: number;
       readonly align: StudioSlideTextAlign;
     }
+  | StudioSlidesLayoutCommand
+  | StudioSlidesThemeCommand
   | StudioSlidesChartCommand;
 
 /** What a command is judged against besides the deck: charts the document holds outside it. */
@@ -913,47 +899,15 @@ const applyCommand = (
         newStudioSlideFromLayout(command.layout, command.slideId, deck.theme),
       );
     case "apply_layout":
-      return withSlide(deck, command.slideId, (slide) => {
-        const missing = missingStudioSlideLayoutBoxes(
-          slide,
-          command.layout,
-          command.idPrefix,
-          deck.theme,
-        );
-        if (missing.length === 0) {
-          return slide.layout === command.layout ? slide : { ...slide, layout: command.layout };
-        }
-        if (slide.elements.length + missing.length > studioMaxElementsPerSlide) {
-          return `This slide has no room for that layout's boxes. A slide holds at most ${studioMaxElementsPerSlide} objects.`;
-        }
-        const taken = deckIds(deck);
-        if (missing.some((el) => taken.has(el.id))) {
-          return "That object id is already in use.";
-        }
-        return { ...slide, layout: command.layout, elements: [...slide.elements, ...missing] };
-      });
-    case "set_background":
-      return withSlide(deck, command.slideId, (slide) => {
-        const { color: _color, ...rest } = slide.background ?? {};
-        const background = command.color === null ? rest : { ...rest, color: command.color };
-        if ((slide.background?.color ?? null) === command.color) {
-          return slide;
-        }
-        const { background: _old, ...withoutBackground } = slide;
-        return Object.keys(background).length > 0
-          ? { ...withoutBackground, background }
-          : withoutBackground;
-      });
+    case "set_background": {
+      const taken = deckIds(deck);
+      return withSlide(deck, command.slideId, (slide) =>
+        applyStudioSlidesLayoutCommand(slide, command, deck.theme, (id) => taken.has(id)),
+      );
+    }
     case "set_theme": {
-      const checked = validateStudioSlidesDeck({
-        ...deck,
-        theme: command.theme,
-        slides: [{ id: "theme-check", elements: [] }],
-      });
-      if (!checked.ok) {
-        return refuse("That theme is not valid.");
-      }
-      return { ok: true, deck: rethemeStudioSlidesDeck(deck, checked.value.theme) };
+      const next = applyStudioSlidesThemeCommand(deck, command);
+      return typeof next === "string" ? refuse(next) : { ok: true, deck: next };
     }
     case "remove_slide": {
       const removing = findSlide(deck, command.slideId);

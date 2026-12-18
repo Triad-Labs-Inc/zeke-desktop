@@ -19,8 +19,12 @@ import type { SlidesSessionProblem } from "../src/renderer/lib/slidesSession.ts"
 import {
   createStudioSlidesSession,
   makeStudioSlidesSave,
-  studioSlidesThemeNotReapplied,
 } from "../src/renderer/lib/studioSlidesSession.ts";
+import {
+  studioSlidesBackgroundNotReapplied,
+  studioSlidesLayoutNotReapplied,
+  studioSlidesThemeNotReapplied,
+} from "../src/renderer/lib/studioSlidesReapplySlides.ts";
 import { cleanupTempDirs } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
 import {
@@ -368,7 +372,13 @@ describe("Studio slides layouts in a session, at the deck's limits", () => {
     const { session, saved } = openSession(full);
 
     const noRoom = session.apply([
-      { type: "apply_layout", slideId: "crowded", layout: "twoColumns", idPrefix: "p" },
+      {
+        type: "apply_layout",
+        slideId: "crowded",
+        layout: "twoColumns",
+        roles: ["title", "body", "body2"],
+        idPrefix: "p",
+      },
     ]);
     assert.include(noRoom, `at most ${studioMaxElementsPerSlide} objects`);
     const noSlide = session.apply([
@@ -380,5 +390,169 @@ describe("Studio slides layouts in a session, at the deck's limits", () => {
     assert.strictEqual(after.deck, full);
     assert.isFalse(after.canUndo);
     assert.strictEqual(saved.length, 0);
+  });
+});
+
+const slideOf = (deck: StudioSlidesDeck, id: string) =>
+  deck.slides.find((slide) => slide.id === id)!;
+
+describe("Studio slides layout and background edits overtaken by another writer", () => {
+  it("reapplies a layout change with the same boxes and the typing in them", () => {
+    const start = colouredDeck();
+    const { session } = openSession(start);
+    const layout = {
+      type: "apply_layout",
+      slideId: "slide-2",
+      layout: "titleAndBody",
+      roles: ["body"],
+      idPrefix: "mine",
+    } as const;
+    assert.isNull(session.apply([layout]));
+    assert.isNull(
+      session.apply([
+        {
+          type: "insert_text",
+          slideId: "slide-2",
+          elementId: "mine-body",
+          at: { paragraph: 0, offset: 0 },
+          text: "Typed",
+        },
+      ]),
+    );
+    // The agent put its own text box over the body's place meanwhile.
+    const theirs: StudioSlidesDeck = {
+      ...start,
+      slides: start.slides.map((slide) =>
+        slide.id === "slide-2"
+          ? {
+              ...slide,
+              elements: [
+                ...slide.elements,
+                {
+                  id: "agent-box",
+                  kind: "text",
+                  x: 80,
+                  y: 176,
+                  width: 1120,
+                  height: 480,
+                  paragraphs: [{ runs: [{ text: "Agent" }] }],
+                },
+              ],
+            }
+          : slide,
+      ),
+    };
+    session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+    expectConflict(session.getSnapshot().problem).reapply?.();
+
+    const after = session.getSnapshot();
+    const body = slideOf(after.deck, "slide-2").elements.find((el) => el.id === "mine-body");
+    assert.deepStrictEqual(body?.kind === "text" ? body.paragraphs : null, [
+      { runs: [{ text: "Typed" }], bullet: true },
+    ]);
+    assert.isTrue(slideOf(after.deck, "slide-2").elements.some((el) => el.id === "agent-box"));
+    assert.isNull(after.notice);
+  });
+
+  it("leaves out a layout change and the typing in its boxes, with a notice, when they cannot come back", () => {
+    const start = colouredDeck();
+    const { session, saved } = openSession(start);
+    assert.isNull(
+      session.apply([
+        {
+          type: "apply_layout",
+          slideId: "slide-2",
+          layout: "titleAndBody",
+          roles: ["body"],
+          idPrefix: "mine",
+        },
+      ]),
+    );
+    assert.isNull(
+      session.apply([
+        {
+          type: "insert_text",
+          slideId: "slide-2",
+          elementId: "mine-body",
+          at: { paragraph: 0, offset: 0 },
+          text: "Typed",
+        },
+      ]),
+    );
+    // The agent filled the slide, so it has no room for the body box.
+    const theirs: StudioSlidesDeck = {
+      ...start,
+      slides: start.slides.map((slide) =>
+        slide.id === "slide-2"
+          ? {
+              ...slide,
+              elements: [
+                ...slide.elements,
+                ...Array.from(
+                  { length: studioMaxElementsPerSlide - slide.elements.length },
+                  (_e, i) => ({
+                    id: `agent-dot-${i}`,
+                    kind: "shape" as const,
+                    shape: "ellipse" as const,
+                    x: i,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                  }),
+                ),
+              ],
+            }
+          : slide,
+      ),
+    };
+    session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+    expectConflict(session.getSnapshot().problem).reapply?.();
+
+    const after = session.getSnapshot();
+    assert.deepStrictEqual(after.deck, theirs);
+    assert.strictEqual(after.notice?.message, studioSlidesLayoutNotReapplied);
+    assert.strictEqual(saved.length, 0);
+  });
+
+  it("keeps another writer's newer background over the person's unsaved one, with a notice", () => {
+    const start = colouredDeck();
+    const { session } = openSession(start);
+    assert.isNull(
+      session.apply([{ type: "set_background", slideId: "slide-2", color: "#123456" }]),
+    );
+    assert.isNull(session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]));
+    const theirs: StudioSlidesDeck = {
+      ...start,
+      slides: start.slides.map((slide) =>
+        slide.id === "slide-2" ? { ...slide, background: { color: "#abcdef" } } : slide,
+      ),
+    };
+    session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+    expectConflict(session.getSnapshot().problem).reapply?.();
+
+    const after = session.getSnapshot();
+    assert.deepStrictEqual(slideOf(after.deck, "slide-2").background, { color: "#abcdef" });
+    assert.strictEqual(slideOf(after.deck, "slide-2").notes, "Mine");
+    assert.strictEqual(after.notice?.message, studioSlidesBackgroundNotReapplied);
+  });
+
+  it("reapplies a background change when another writer changed something else", () => {
+    const start = colouredDeck();
+    const { session } = openSession(start);
+    assert.isNull(
+      session.apply([{ type: "set_background", slideId: "slide-2", color: "#123456" }]),
+    );
+    const theirs: StudioSlidesDeck = {
+      ...start,
+      slides: start.slides.map((slide) =>
+        slide.id === "slide-2" ? { ...slide, notes: "Agent" } : slide,
+      ),
+    };
+    session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+    expectConflict(session.getSnapshot().problem).reapply?.();
+    assert.deepStrictEqual(slideOf(session.getSnapshot().deck, "slide-2").background, {
+      color: "#123456",
+    });
+    assert.isNull(session.getSnapshot().notice);
   });
 });
