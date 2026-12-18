@@ -76,6 +76,15 @@ const appliedText = (kind: CellKind, text: string): string =>
 const cellSelector = (cell: StudioSlideChartGridCell) =>
   `[data-chart-cell="${cell.row}:${cell.column}"]`;
 
+// Numbers visits to cells, so the edits of one visit share one undo step
+// however long the person pauses, and the next visit starts another. It lives
+// outside the grid so reopening the grid never reuses an earlier visit's number.
+let cellVisits = 0;
+const nextCellVisit = (): number => {
+  cellVisits += 1;
+  return cellVisits;
+};
+
 /**
  * The chart data editor beside the Format panel: a small grid of category
  * labels down the left, series names along the top and values in between.
@@ -96,11 +105,9 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
 }: StudioSlidesChartDataProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [focused, setFocused] = useState<StudioSlideChartGridCell | null>(null);
-  // Counts visits to cells, so the edits of one visit share one undo step
-  // however long the person pauses, and the next visit starts another.
   const visit = useRef(0);
   const focusCellAt = useCallback((cell: StudioSlideChartGridCell | null) => {
-    visit.current += 1;
+    visit.current = nextCellVisit();
     setFocused(cell);
   }, []);
   const size = studioSlideChartGridSize(chart);
@@ -202,7 +209,7 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
     const clipboard = await readChartClipboard();
     const block = clipboard === null ? null : chartCellsFromClipboard(clipboard);
     if (block === null) {
-      onNotice("Copy cells from a sheet first. To paste from one cell on, press ⌘V in that cell.");
+      onNotice("Copy cells from a sheet first. To paste into one spot, press ⌘V in a cell.");
       return;
     }
     pasteBlock({ row: 0, column: 0 }, block, true);

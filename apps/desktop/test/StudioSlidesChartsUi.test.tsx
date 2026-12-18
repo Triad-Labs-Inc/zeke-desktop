@@ -32,6 +32,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
+  Reflect.deleteProperty(navigator, "clipboard");
 });
 
 const deckWith = (elements: ReadonlyArray<StudioSlideElement>): StudioSlidesDeck => ({
@@ -79,6 +80,27 @@ const chartOf = (session: StudioSlidesSession): StudioChartSpec => {
   }
   return el.chart;
 };
+/** Puts copied cells where "Replace from clipboard" reads them. */
+const copy = (data: { readonly text?: string; readonly html?: string }) => {
+  const types = [
+    ...(data.text !== undefined ? ["text/plain"] : []),
+    ...(data.html !== undefined ? ["text/html"] : []),
+  ];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      read: async () => [
+        {
+          types,
+          getType: async (format: string) => ({
+            text: async () => (format === "text/plain" ? data.text : data.html) ?? "",
+          }),
+        },
+      ],
+    },
+  });
+};
+
 const stage = () => screen.getByTestId("slides-stage");
 const panel = () => screen.getByRole("complementary", { name: "Format" });
 const grid = () => screen.getByRole("region", { name: "Chart data" });
@@ -281,27 +303,6 @@ describe("a chart's colours", () => {
   });
 });
 
-/** Puts copied cells where "Replace from clipboard" reads them. */
-const copy = (data: { readonly text?: string; readonly html?: string }) => {
-  const types = [
-    ...(data.text !== undefined ? ["text/plain"] : []),
-    ...(data.html !== undefined ? ["text/html"] : []),
-  ];
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: {
-      read: async () => [
-        {
-          types,
-          getType: async (format: string) => ({
-            text: async () => (format === "text/plain" ? data.text : data.html) ?? "",
-          }),
-        },
-      ],
-    },
-  });
-};
-
 describe("editing a chart's data", () => {
   it("updates the chart as a value is typed, one undo step per cell", () => {
     const session = makeSession(deckWith([newStudioSlideChart("c1", "column")]));
@@ -426,6 +427,19 @@ describe("editing a chart's data", () => {
     undo();
     expect(chartOf(session).series[0]!.values[1]).toBe(6);
     expect(session.getSnapshot().canUndo).toBe(false);
+  });
+
+  it("starts a new undo step when the grid is closed and opened again", () => {
+    const session = makeSession(deckWith([newStudioSlideChart("c1", "column")]));
+    renderEditor(session);
+    openData();
+    type("Q1, Series 1", "7");
+    fireEvent.keyDown(cell("Q1, Series 1"), { key: "Escape" });
+    fireEvent.click(within(panel()).getByRole("button", { name: "Edit data" }));
+    type("Q1, Series 1", "8");
+
+    undo();
+    expect(chartOf(session).series[0]!.values[0]).toBe(7);
   });
 
   it("pastes one cell of an HTML table when the clipboard has no plain text", () => {
