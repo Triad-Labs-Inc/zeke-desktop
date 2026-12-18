@@ -59,7 +59,8 @@ const makeSession = (deck: StudioSlidesDeck): StudioSlidesSession => {
     return { ok: true, versionId: `ver-${version}`, versionNumber: version };
   });
   return createStudioSlidesSession({
-    assetIds: [],
+    // The document declares this photo, though it is too large to preview.
+    assets: [{ assetId: "big-photo", libraryFileId: "library-big-photo" }],
     deck,
     versionId: "ver-1",
     versionNumber: 1,
@@ -79,8 +80,6 @@ const renderEditor = (session: StudioSlidesSession, title = "Q4 Review") =>
       title={title}
       subtitle="Studio · Only you"
       charts={[]}
-      // The document declares this photo, though it is too large to preview.
-      assetIds={["big-photo"]}
       resolvedAssets={{}}
       exporting={false}
       onExportPdf={async () => undefined}
@@ -161,7 +160,6 @@ describe("editing objects on the slide", () => {
         title="Q4 Review"
         subtitle="Studio · Only you"
         charts={[]}
-        assetIds={[]}
         resolvedAssets={{}}
         exporting={false}
         onExportPdf={async () => undefined}
@@ -255,7 +253,6 @@ describe("editing objects on the slide", () => {
           title="Deck A"
           subtitle="Studio · Only you"
           charts={[]}
-          assetIds={[]}
           resolvedAssets={{}}
           exporting={false}
           onExportPdf={async () => undefined}
@@ -266,7 +263,6 @@ describe("editing objects on the slide", () => {
           title="Deck B"
           subtitle="Studio · Only you"
           charts={[]}
-          assetIds={[]}
           resolvedAssets={{}}
           exporting={false}
           onExportPdf={async () => undefined}
@@ -399,7 +395,7 @@ describe("editing objects on the slide", () => {
 
   it("selects in a read-only deck, for copying, but moves nothing", () => {
     const session = createStudioSlidesSession({
-      assetIds: [],
+      assets: [],
       deck: twoBoxes,
       versionId: "ver-1",
       versionNumber: 1,
@@ -426,7 +422,7 @@ describe("editing objects on the slide", () => {
     const agentDeck = deckWith([text("a", "Alpha", 700, 500), text("b", "Beta", 400, 300)]);
     act(() =>
       session.receiveVersion({
-        assetIds: [],
+        assets: [],
         deck: agentDeck,
         versionId: "agent-2",
         versionNumber: 2,
@@ -450,7 +446,7 @@ describe("editing objects on the slide", () => {
     };
     act(() =>
       session.receiveVersion({
-        assetIds: [],
+        assets: [],
         deck: agentDeck,
         versionId: "agent-2",
         versionNumber: 2,

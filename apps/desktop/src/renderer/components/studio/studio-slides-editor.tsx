@@ -112,7 +112,6 @@ export interface StudioSlidesEditorProps {
   readonly subtitle: string;
   readonly charts: ReadonlyArray<StudioChartSpec>;
   /** Every image file the document declares, previewed or not. */
-  readonly assetIds: ReadonlyArray<string>;
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   readonly exporting: boolean;
   readonly onExportPdf: () => Promise<void>;
@@ -166,7 +165,6 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   title,
   subtitle,
   charts,
-  assetIds,
   resolvedAssets,
   exporting,
   onExportPdf,
@@ -175,7 +173,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   alternateView,
   onClose,
 }: StudioSlidesEditorProps) {
-  const { deck, addedImages, canEdit, canUndo, canRedo, saving, problem } =
+  const { deck, addedImages, pictureIds, canEdit, canUndo, canRedo, saving, problem } =
     useSlidesSession(session);
   // The problem whose banner the person closed; a new problem shows again.
   const [closedProblem, setClosedProblem] = useState<SlidesSessionProblem | null>(null);
@@ -251,12 +249,6 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         ),
       ]),
     [charts, deck.slides],
-  );
-  // The images this document declares, including ones too large to preview,
-  // and the pictures taken since it opened, which its next save declares.
-  const assetIdSet = useMemo(
-    () => new Set([...assetIds, ...Object.keys(addedImages)]),
-    [assetIds, addedImages],
   );
   const images = useMemo(
     () => ({ ...resolvedAssets, ...addedImages }),
@@ -733,7 +725,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   charts={charts}
                   resolvedAssets={images}
                   chartIds={chartIds}
-                  assetIds={assetIdSet}
+                  assetIds={pictureIds}
                   canEdit={canEdit}
                   zoom={zoom}
                   selection={selection}

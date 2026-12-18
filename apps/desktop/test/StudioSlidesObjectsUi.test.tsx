@@ -78,7 +78,7 @@ const makeSession = (
   importImage: StudioSlidesImportImage = importAsLibrary,
 ): StudioSlidesSession =>
   createStudioSlidesSession({
-    assetIds: [],
+    assets: [],
     deck,
     versionId: "ver-1",
     versionNumber: 1,
@@ -96,7 +96,6 @@ const renderEditor = (session: StudioSlidesSession, resolvedAssets = {}) =>
       title="Q4 Review"
       subtitle="Studio · Only you"
       charts={[]}
-      assetIds={Object.keys(resolvedAssets)}
       resolvedAssets={resolvedAssets}
       exporting={false}
       onExportPdf={async () => undefined}

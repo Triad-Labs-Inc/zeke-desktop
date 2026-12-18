@@ -35,6 +35,7 @@ const tinyPngDataUrl =
 const resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>> = {
   "asset-diagram": { dataUrl: tinyPngDataUrl, mimeType: "image/png" },
 };
+const declaredAssets = [{ assetId: "asset-diagram", libraryFileId: "library-diagram" }];
 
 const revenueChart: StudioChartSpec = {
   id: "chart-q4-rev",
@@ -67,7 +68,7 @@ const makeSession = (
       return { ok: true, versionId: `ver-${version}`, versionNumber: version };
     });
   const session = createStudioSlidesSession({
-    assetIds: [],
+    assets: declaredAssets,
     deck: options.deck ?? fiveSlideDeck,
     versionId: "ver-1",
     versionNumber: 1,
@@ -90,7 +91,6 @@ const renderEditor = (
       title="Q4 Review"
       subtitle="Studio · Only you"
       charts={[revenueChart]}
-      assetIds={Object.keys(resolvedAssets)}
       resolvedAssets={resolvedAssets}
       exporting={false}
       onExportPdf={overrides.onExportPdf ?? (async () => undefined)}
@@ -172,7 +172,7 @@ const deckPayload = (
   version,
   deck: fiveSlideDeck,
   charts: [revenueChart],
-  assetIds: Object.keys(resolvedAssets),
+  assets: declaredAssets,
   resolvedAssets,
 });
 
@@ -377,7 +377,7 @@ describe("<StudioSlidesEditor>", () => {
     // An agent's v4 arrives; Reload latest shows it and drops the change.
     act(() => {
       session.receiveVersion({
-        assetIds: [],
+        assets: [],
         deck: { ...fiveSlideDeck, slides: fiveSlideDeck.slides.slice(0, 2) },
         versionId: "ver-4",
         versionNumber: 4,

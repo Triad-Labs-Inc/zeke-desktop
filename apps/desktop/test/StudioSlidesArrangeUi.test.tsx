@@ -45,7 +45,7 @@ const deckWith = (elements: ReadonlyArray<StudioSlideElement>): StudioSlidesDeck
 
 const makeSession = (deck: StudioSlidesDeck): StudioSlidesSession =>
   createStudioSlidesSession({
-    assetIds: [],
+    assets: [],
     deck,
     versionId: "ver-1",
     versionNumber: 1,
@@ -63,7 +63,6 @@ const renderEditor = (session: StudioSlidesSession) =>
       title="Q4 Review"
       subtitle="Studio · Only you"
       charts={[]}
-      assetIds={[]}
       resolvedAssets={{}}
       exporting={false}
       onExportPdf={async () => undefined}

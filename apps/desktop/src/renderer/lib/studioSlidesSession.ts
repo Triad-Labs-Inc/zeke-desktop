@@ -41,11 +41,14 @@ import { chooseDeclaredAssets } from "./studioSlidesAssetChoice.ts";
  * changes the deck, so undo never removes an agent's edit. A picture taken for
  * the deck is copied into the library at once and declared by the next save.
  *
- * Which pictures a save declares: every one the saved deck shows or the undo
- * history may bring back, then up to `keptUnusedAssets` more, the most
- * recently taken or declared, so a picture cut and pasted back after a reopen
- * still shows; the rest are removed. A deck so never fills its asset limit
- * with pictures nothing uses, and no save is refused for holding too many.
+ * Which pictures a save declares: every one the saved deck shows, then while
+ * there is room the ones the undo history may bring back, then up to
+ * `keptUnusedAssets` more, the most recently taken or declared, so a picture
+ * cut and pasted back after a reopen still shows; the rest are removed. A deck
+ * so never fills its asset limit with pictures nothing uses, and no save is
+ * refused for holding too many. The session keeps every picture it has seen
+ * declared or taken, so one a save removed is declared again when an undo or
+ * a paste shows it.
  */
 
 export const studioSlidesUndoLimit = 100;
@@ -66,7 +69,7 @@ const dataUrlOf = (mimeType: string, bytes: Uint8Array): string => {
 export interface StudioSlidesVersion {
   readonly deck: StudioSlidesDeck;
   /** The pictures this version declares, in the order they were declared. */
-  readonly assetIds: ReadonlyArray<string>;
+  readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
   readonly versionId: string;
   readonly versionNumber: number;
 }
@@ -100,7 +103,7 @@ export type StudioSlidesImportImage = (
 export interface StudioSlidesSessionOptions {
   readonly deck: StudioSlidesDeck;
   /** The pictures the opened version declares. */
-  readonly assetIds: ReadonlyArray<string>;
+  readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
   readonly versionId: string | null;
   readonly versionNumber: number | null;
   readonly canEdit: boolean;
@@ -191,11 +194,22 @@ export const createStudioSlidesSession = (
   let arrivedDuringSave: StudioSlidesVersion | null = null;
   let sentCount = 0;
   let sentDeck = options.deck;
-  // The pictures the base version declares, and every picture taken here,
-  // oldest first. Taken ones are kept for good, so one a save removed can be
-  // declared again when undo or a paste brings it back.
-  let declaredIds: ReadonlyArray<string> = options.assetIds;
-  const takenAssets = new Map<string, StudioDocumentAssetRef>();
+  // The pictures the base version declares, and every picture any version
+  // seen here declared or this session took, oldest first. Known ones are kept
+  // for good, so one a save removed can be declared again when undo or a
+  // paste brings it back.
+  let declaredIds: ReadonlyArray<string> = options.assets.map((asset) => asset.assetId);
+  const knownAssets = new Map<string, StudioDocumentAssetRef>();
+  let pictureIds: ReadonlySet<string> = new Set();
+  const remember = (assets: ReadonlyArray<StudioDocumentAssetRef>) => {
+    if (assets.some((asset) => !knownAssets.has(asset.assetId))) {
+      for (const asset of assets) {
+        if (!knownAssets.has(asset.assetId)) knownAssets.set(asset.assetId, asset);
+      }
+      pictureIds = new Set(knownAssets.keys());
+    }
+  };
+  remember(options.assets);
   let sentAssetIds: ReadonlyArray<string> = declaredIds;
   let addedImages: Readonly<Record<string, StudioSlideResolvedAsset>> = {};
 
@@ -219,7 +233,7 @@ export const createStudioSlidesSession = (
       for (const id of usedIds(entry.after)) inHistory.add(id);
     }
     return chooseDeclaredAssets({
-      known: [...new Set([...declaredIds, ...takenAssets.keys()])],
+      known: [...knownAssets.keys()],
       shown: usedIds(saved),
       wanted: inHistory,
       spare: keptUnusedAssets,
@@ -231,6 +245,7 @@ export const createStudioSlidesSession = (
     return {
       deck,
       addedImages,
+      pictureIds,
       canEdit: options.canEdit,
       canUndo: options.canEdit && !blocked && undoStack.length > 0,
       canRedo: options.canEdit && !blocked && redoStack.length > 0,
@@ -305,7 +320,7 @@ export const createStudioSlidesSession = (
     const toKeep = new Set(sentAssetIds);
     const assets: StudioSlidesAssetChanges = {
       declare: sentAssetIds.flatMap((id) => {
-        const ref = takenAssets.get(id);
+        const ref = knownAssets.get(id);
         return !wasDeclared.has(id) && ref !== undefined ? [ref] : [];
       }),
       remove: declaredIds.filter((id) => !toKeep.has(id)),
@@ -359,7 +374,8 @@ export const createStudioSlidesSession = (
       versionNumber: version.versionNumber,
     };
     deck = version.deck;
-    declaredIds = version.assetIds;
+    declaredIds = version.assets.map((asset) => asset.assetId);
+    remember(version.assets);
     pending = [];
     undoStack = [];
     redoStack = [];
@@ -476,7 +492,7 @@ export const createStudioSlidesSession = (
       }
       const assetId = `image-${crypto.randomUUID()}`;
       const { libraryFileId, mimeType, size } = answer.data;
-      takenAssets.set(assetId, { assetId, libraryFileId, mimeType });
+      remember([{ assetId, libraryFileId, mimeType }]);
       addedImages = {
         ...addedImages,
         [assetId]: { dataUrl: dataUrlOf(mimeType, bytes), mimeType },

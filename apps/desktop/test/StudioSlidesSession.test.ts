@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  collectReferencedSlideAssetIds,
   extractSlidesDeckFromEnvelope,
   studioDocumentSchemaVersion,
   studioMaxDocumentAssets,
@@ -17,6 +18,8 @@ import {
   keptUnusedAssets,
   makeStudioSlidesSave,
   type StudioSlidesAssetChanges,
+  type StudioSlidesImportImage,
+  type StudioSlidesSave,
   type StudioSlidesSession,
   studioSlidesUndoLimit,
 } from "../src/renderer/lib/studioSlidesSession.ts";
@@ -91,23 +94,22 @@ const openDeck = (studio: StudioService, saveDelayMs = 0) =>
       if (deck === null) {
         throw new Error("No deck.");
       }
-      const assetIds = answer.data.document.assets.map((asset) => asset.assetId);
-      return { deck, assetIds, version: answer.data.version };
+      return { deck, assets: answer.data.document.assets, version: answer.data.version };
     };
     let requestLatestCalls = 0;
     let session: StudioSlidesSession | null = null;
     const deliverLatest = async () => {
-      const { deck, assetIds, version } = await readLatest();
+      const { deck, assets, version } = await readLatest();
       session?.receiveVersion({
         deck,
-        assetIds,
+        assets,
         versionId: version.versionId,
         versionNumber: version.versionNumber,
       });
     };
     session = createStudioSlidesSession({
       deck: makeRichDeck(),
-      assetIds: [],
+      assets: [],
       versionId: created.data.version.versionId,
       versionNumber: created.data.version.versionNumber,
       canEdit: true,
@@ -143,6 +145,65 @@ const openDeck = (studio: StudioService, saveDelayMs = 0) =>
     };
     return opened;
   });
+
+/** A deck whose added slides show `count` pictures, each its own, as declared assets. */
+const deckShowing = (count: number) => {
+  const base = makeRichDeck();
+  const slides = Array.from({ length: Math.ceil(count / 64) }, (_slide, s) => ({
+    id: `pictures-${s}`,
+    elements: Array.from({ length: Math.min(64, count - s * 64) }, (_, i) => ({
+      id: `photo-${s}-${i}`,
+      kind: "image" as const,
+      assetId: `asset-${s * 64 + i}`,
+      x: 0,
+      y: 0,
+      width: 10,
+      height: 10,
+    })),
+  }));
+  return {
+    deck: { ...base, slides: [...base.slides, ...slides] },
+    assets: slides.flatMap((slide) =>
+      slide.elements.map((el) => ({ assetId: el.assetId, libraryFileId: `lib-${el.assetId}` })),
+    ),
+  };
+};
+
+/**
+ * Saves as main applies a patch: a document holds at most
+ * `studioMaxDocumentAssets`, and its deck shows only pictures it declares.
+ */
+const mainLikeSave = (declaredAtOpen: ReadonlyArray<string>) => {
+  const state = { declared: new Set(declaredAtOpen), version: 1, refused: 0 };
+  const save: StudioSlidesSave = async (deck, _base, assets) => {
+    const next = new Set(state.declared);
+    for (const id of assets.remove) next.delete(id);
+    for (const asset of assets.declare) next.add(asset.assetId);
+    const undeclared = [...collectReferencedSlideAssetIds(deck)].some((id) => !next.has(id));
+    if (next.size > studioMaxDocumentAssets || undeclared) {
+      state.refused += 1;
+      return { ok: false, conflict: false, message: "Refused." };
+    }
+    state.declared = next;
+    state.version += 1;
+    return { ok: true, versionId: `v${state.version}`, versionNumber: state.version };
+  };
+  return { state, save };
+};
+
+/** Takes every picture into a pretend library. */
+const takeIntoLibrary = (): StudioSlidesImportImage => {
+  let imports = 0;
+  return () => {
+    imports += 1;
+    return Promise.resolve({
+      ok: true,
+      data: { libraryFileId: `lib-new-${imports}`, mimeType: "image/png", size: null },
+    });
+  };
+};
+
+const pngFile = () => new File([tinyPng], "p.png", { type: "image/png" });
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -325,7 +386,7 @@ describe("Studio slides session", () => {
     Effect.sync(() => {
       const session = createStudioSlidesSession({
         deck: makeRichDeck(),
-        assetIds: [],
+        assets: [],
         versionId: "v1",
         versionNumber: 1,
         canEdit: false,
@@ -348,7 +409,7 @@ describe("Studio slides session", () => {
         [];
       const session = createStudioSlidesSession({
         deck,
-        assetIds: [],
+        assets: [],
         versionId: "v1",
         versionNumber: 1,
         canEdit: true,
@@ -365,7 +426,7 @@ describe("Studio slides session", () => {
       assert.strictEqual(saves.length, 1);
       session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Second" }]);
       // An agent saves v3 while our v2 is on its way.
-      session.receiveVersion({ deck, assetIds: [], versionId: "agent-v3", versionNumber: 3 });
+      session.receiveVersion({ deck, assets: [], versionId: "agent-v3", versionNumber: 3 });
       saves[0]!({ ok: true, versionId: "v2", versionNumber: 2 });
       yield* Effect.promise(settle);
       // The second edit is not saved over the agent's version; the person chooses.
@@ -381,7 +442,7 @@ describe("Studio slides session", () => {
       let saves = 0;
       const session = createStudioSlidesSession({
         deck,
-        assetIds: [],
+        assets: [],
         versionId: "v1",
         versionNumber: 1,
         canEdit: true,
@@ -400,7 +461,7 @@ describe("Studio slides session", () => {
       const stale = expectConflict(session.getSnapshot().problem);
       const staleReapply = stale.reapply;
       assert.isNotNull(staleReapply);
-      session.receiveVersion({ deck, assetIds: [], versionId: "agent-v2", versionNumber: 2 });
+      session.receiveVersion({ deck, assets: [], versionId: "agent-v2", versionNumber: 2 });
       stale.reload();
       assert.isNull(session.getSnapshot().problem);
 
@@ -417,7 +478,7 @@ describe("Studio slides session", () => {
       const agentDeck = { ...deck, slides: deck.slides.slice(0, 1) };
       session.receiveVersion({
         deck: agentDeck,
-        assetIds: [],
+        assets: [],
         versionId: "agent-v3",
         versionNumber: 3,
       });
@@ -498,7 +559,7 @@ describe("Studio slides session", () => {
       let imports = 0;
       const session = createStudioSlidesSession({
         deck,
-        assetIds: ["old-1"],
+        assets: [{ assetId: "old-1", libraryFileId: "lib-old-1" }],
         versionId: "v1",
         versionNumber: 1,
         canEdit: true,
@@ -583,7 +644,7 @@ describe("Studio slides session", () => {
       const sent: Array<StudioSlidesAssetChanges> = [];
       const session = createStudioSlidesSession({
         deck: withPhoto(makeRichDeck(), "old-1"),
-        assetIds,
+        assets: assetIds.map((assetId) => ({ assetId, libraryFileId: `lib-${assetId}` })),
         versionId: "v1",
         versionNumber: 1,
         canEdit: true,
@@ -604,28 +665,53 @@ describe("Studio slides session", () => {
     }),
   );
 
-  it.effect("refuses a picture once the deck shows as many as a document holds", () =>
+  it.effect("declares again a picture a save removed at the limit, when undo shows it", () =>
     Effect.gen(function* () {
-      const base = makeRichDeck();
-      const slides = Array.from(
-        { length: Math.ceil(studioMaxDocumentAssets / 64) },
-        (_slide, s) => ({
-          id: `pictures-${s}`,
-          elements: Array.from({ length: 64 }, (_, i) => ({
-            id: `photo-${s}-${i}`,
-            kind: "image" as const,
-            assetId: `asset-${s * 64 + i}`,
-            x: 0,
-            y: 0,
-            width: 10,
-            height: 10,
-          })),
-        }),
-      );
-      const deck = { ...base, slides: [...base.slides, ...slides] };
+      const { deck, assets } = deckShowing(studioMaxDocumentAssets);
+      const main = mainLikeSave(assets.map((asset) => asset.assetId));
       const session = createStudioSlidesSession({
         deck,
-        assetIds: slides.flatMap((slide) => slide.elements.map((el) => el.assetId)),
+        assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      session.apply([
+        { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-0"] },
+      ]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      const taken = yield* Effect.promise(() => session.addImage(pngFile()));
+      if (!taken.ok) throw new Error(taken.message);
+      session.apply([
+        {
+          type: "add_element",
+          slideId: "pictures-0",
+          element: { id: "new", kind: "image", assetId: taken.assetId, x: 0, y: 0, width: 9, height: 9 },
+        },
+      ]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      // The limit left no room for the deleted picture; a paste may still bring it back.
+      assert.isFalse(main.state.declared.has("asset-0"));
+      assert.isTrue(session.getSnapshot().pictureIds.has("asset-0"));
+
+      session.undo();
+      session.undo();
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.isTrue(main.state.declared.has("asset-0"));
+      assert.strictEqual(main.state.refused, 0);
+    }),
+  );
+
+  it.effect("refuses a picture once the deck shows as many as a document holds", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(studioMaxDocumentAssets);
+      const session = createStudioSlidesSession({
+        deck,
+        assets,
         versionId: "v1",
         versionNumber: 1,
         canEdit: true,
@@ -645,7 +731,7 @@ describe("Studio slides session", () => {
       let imports = 0;
       const session = createStudioSlidesSession({
         deck: makeRichDeck(),
-        assetIds: [],
+        assets: [],
         versionId: "v1",
         versionNumber: 1,
         canEdit: true,

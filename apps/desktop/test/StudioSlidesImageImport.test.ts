@@ -140,7 +140,9 @@ describe("pictures for slides", () => {
           });
           assert.isTrue(reopened.ok && reopened.data.kind === "slides");
           if (!reopened.ok || reopened.data.kind !== "slides") return;
-          assert.deepStrictEqual(reopened.data.assetIds, ["photo"]);
+          assert.deepStrictEqual(reopened.data.assets, [
+            { assetId: "photo", libraryFileId: imported.data.libraryFileId },
+          ]);
           assert.strictEqual(
             reopened.data.resolvedAssets.photo?.dataUrl,
             `data:image/png;base64,${Buffer.from(tinyPng).toString("base64")}`,

@@ -7,6 +7,7 @@ import type {
   StudioAttachmentRef,
   StudioChartSpec,
   StudioChat,
+  StudioDocumentAssetRef,
   StudioDocumentCreateRequest,
   StudioDocumentCreateResult,
   StudioDocumentExportRequest,
@@ -495,7 +496,7 @@ export interface StudioLibraryFileSlidesPreviewPayload {
   readonly deck: StudioSlidesDeck;
   readonly charts: ReadonlyArray<StudioChartSpec>;
   /** Every image file the document declares, previewed or not. */
-  readonly assetIds: ReadonlyArray<string>;
+  readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
   readonly resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>>;
   readonly companionPdfBytes?: Uint8Array;
 }

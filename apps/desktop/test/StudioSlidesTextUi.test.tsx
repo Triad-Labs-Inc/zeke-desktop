@@ -73,7 +73,7 @@ const renderBox = (
   changes: Partial<StudioSlideTextElement> = {},
 ) => {
   const session = createStudioSlidesSession({
-    assetIds: [],
+    assets: [],
     deck: deckWith(paragraphs, changes),
     versionId: "ver-1",
     versionNumber: 1,
@@ -98,7 +98,6 @@ const renderBox = (
       title="Deck"
       subtitle="Studio · Only you"
       charts={[]}
-      assetIds={[]}
       resolvedAssets={{}}
       exporting={false}
       onExportPdf={async () => undefined}
@@ -494,7 +493,7 @@ describe("inline text editing on a slide", () => {
     await settle();
     act(() => {
       session.receiveVersion({
-        assetIds: [],
+        assets: [],
         deck: deckWith(plain("Draft, v2")),
         versionId: "ver-2",
         versionNumber: 2,
@@ -547,7 +546,7 @@ describe("inline text editing on a slide", () => {
     await settle();
     act(() => {
       session.receiveVersion({
-        assetIds: [],
+        assets: [],
         deck: { ...deckWith([]), slides: [{ id: "slide-1", elements: [] }] },
         versionId: "ver-2",
         versionNumber: 2,
@@ -571,7 +570,7 @@ describe("inline text editing on a slide", () => {
     const newer = deckWith(plain("Intro Draft"));
     act(() => {
       session.receiveVersion({
-        assetIds: [],
+        assets: [],
         deck: { ...newer, slides: [{ id: "slide-0", elements: [] }, ...newer.slides] },
         versionId: "ver-2",
         versionNumber: 2,
@@ -592,7 +591,7 @@ describe("inline text editing on a slide", () => {
     await settle();
     act(() => {
       session.receiveVersion({
-        assetIds: [],
+        assets: [],
         deck: deckWith(plain("Intro Draft")),
         versionId: "ver-2",
         versionNumber: 2,
@@ -937,7 +936,7 @@ describe("inline text editing on a slide", () => {
     startEditing();
     act(() => {
       session.receiveVersion({
-        assetIds: [],
+        assets: [],
         deck: deckWith(plain("Agent text")),
         versionId: "ver-2",
         versionNumber: 2,
@@ -949,7 +948,7 @@ describe("inline text editing on a slide", () => {
     expect(paragraphsNow()).toEqual(plain("Agent text!"));
     act(() => {
       session.receiveVersion({
-        assetIds: [],
+        assets: [],
         deck: deckWith(plain("Newer")),
         versionId: "ver-3",
         versionNumber: 3,

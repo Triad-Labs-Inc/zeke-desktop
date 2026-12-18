@@ -54,7 +54,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   const [session] = useState(() =>
     createStudioSlidesSession({
       deck: payload.deck,
-      assetIds: payload.assetIds,
+      assets: payload.assets,
       versionId: payload.versionId,
       versionNumber: payload.versionNumber,
       canEdit: historicalVersionNumber === null && payload.isLatest,
@@ -78,7 +78,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
     if (payload.versionId !== null && payload.versionNumber !== null) {
       session.receiveVersion({
         deck: payload.deck,
-        assetIds: payload.assetIds,
+        assets: payload.assets,
         versionId: payload.versionId,
         versionNumber: payload.versionNumber,
       });
@@ -114,7 +114,6 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
           : "Studio · Only you"
       }
       charts={payload.charts}
-      assetIds={payload.assetIds}
       resolvedAssets={payload.resolvedAssets}
       exporting={exporting}
       onExportPdf={onExportPdf}

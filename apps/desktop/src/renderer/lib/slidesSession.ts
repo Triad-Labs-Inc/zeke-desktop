@@ -30,6 +30,11 @@ export interface SlidesSessionSnapshot {
   readonly deck: StudioSlidesDeck;
   /** Pictures this session added, by asset id, shown at once while the deck saves. */
   readonly addedImages: Readonly<Record<string, StudioSlideResolvedAsset>>;
+  /**
+   * Every picture the deck may show, including ones too large to preview: a
+   * pasted image of any other is dropped, as the deck could not declare it.
+   */
+  readonly pictureIds: ReadonlySet<string>;
   readonly canEdit: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
