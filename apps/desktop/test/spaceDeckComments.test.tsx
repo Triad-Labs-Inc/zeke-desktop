@@ -524,7 +524,9 @@ describe("An editor's comments on a Space deck (B7, B13, B14)", () => {
     const zeke = launch("edit", { inbox: inboxWith(planId), cached, synced: false });
     const { main } = await openFromInbox(planId);
     await waitFor(() => expect(callsOf(zeke, "listDocComments")).toHaveLength(1));
-    await waitFor(() => expect(commentsButton(main)).toBeTruthy());
+    await waitFor(() =>
+      expect(commentsButton(main)?.getAttribute("aria-label")).toBe("Comments, 4 open"),
+    );
     // Loaded, but not yet placed: nothing is shown as gone, and no slide is brought.
     expect(currentSlideNumber(main)).toBe(1);
     expect(screen.queryByRole("region", { name: "Comments" })).toBeNull();
@@ -547,7 +549,9 @@ describe("An editor's comments on a Space deck (B7, B13, B14)", () => {
     const zeke = launch("edit", { inbox: inboxWith(goneId), synced: false });
     const { main } = await openFromInbox(goneId);
     await waitFor(() => expect(callsOf(zeke, "listDocComments")).toHaveLength(1));
-    await waitFor(() => expect(commentsButton(main)).toBeTruthy());
+    await waitFor(() =>
+      expect(commentsButton(main)?.getAttribute("aria-label")).toBe("Comments, 4 open"),
+    );
     expect(screen.queryByRole("region", { name: "Comments" })).toBeNull();
 
     roomSynced(zeke);
@@ -564,7 +568,9 @@ describe("An editor's comments on a Space deck (B7, B13, B14)", () => {
     const cached = deckSnapshot(planId);
     const zeke = launch("edit", { inbox: inboxWith(planId), cached, synced: false });
     const { user, main } = await openFromInbox(planId);
-    await waitFor(() => expect(commentsButton(main)).toBeTruthy());
+    await waitFor(() =>
+      expect(commentsButton(main)?.getAttribute("aria-label")).toBe("Comments, 4 open"),
+    );
     await user.click(railButtons(main)[1]!);
     await user.click(railButtons(main)[0]!);
     expect(currentSlideNumber(main)).toBe(1);
@@ -584,6 +590,9 @@ describe("An editor's comments on a Space deck (B7, B13, B14)", () => {
     await waitFor(() => expect(pins()).toHaveLength(2));
     expect(currentSlideNumber(main)).toBe(1);
     expect(screen.queryByRole("region", { name: "Comments" })).toBeNull();
+    // The room's anchor did arrive: the comment's pin is on slide 2 now.
+    await user.click(railButtons(main)[1]!);
+    await waitFor(() => expect(pins()).toHaveLength(1));
   }, 20_000);
 });
 
