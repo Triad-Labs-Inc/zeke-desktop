@@ -365,6 +365,47 @@ function FooterButton({
   );
 }
 
+interface ChartDataRowProps {
+  readonly row: number;
+  readonly texts: ReadonlyArray<string>;
+  readonly categoryName: string;
+  readonly seriesNames: ReadonlyArray<string>;
+  readonly canEdit: boolean;
+  readonly onFocusCell: (cell: StudioSlideChartGridCell | null) => void;
+  readonly onType: (cell: StudioSlideChartGridCell, text: string) => boolean;
+}
+
+const sameTexts = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean =>
+  a.length === b.length && a.every((text, i) => text === b[i]);
+
+function same<T>(a: T, b: T): boolean {
+  return a === b;
+}
+
+/**
+ * How each prop of a row compares; the type requires one for every prop.
+ * The text lists are new arrays each render, so they compare by what they hold.
+ */
+const chartDataRowPropsCompare: {
+  readonly [K in keyof ChartDataRowProps]-?: (
+    a: ChartDataRowProps[K],
+    b: ChartDataRowProps[K],
+  ) => boolean;
+} = {
+  row: same,
+  texts: sameTexts,
+  categoryName: same,
+  seriesNames: sameTexts,
+  canEdit: same,
+  onFocusCell: same,
+  onType: same,
+};
+
+const sameChartDataRowProps = (a: ChartDataRowProps, b: ChartDataRowProps): boolean =>
+  (Object.keys(chartDataRowPropsCompare) as Array<keyof ChartDataRowProps>).every((key) =>
+    (chartDataRowPropsCompare[key] as (x: unknown, y: unknown) => boolean)(a[key], b[key]),
+  );
+
 /** One row of the grid. It redraws only when its own text changes, so typing stays quick in a long table. */
 const ChartDataRow = memo(
   function ChartDataRow({
@@ -375,15 +416,7 @@ const ChartDataRow = memo(
     canEdit,
     onFocusCell,
     onType,
-  }: {
-    readonly row: number;
-    readonly texts: ReadonlyArray<string>;
-    readonly categoryName: string;
-    readonly seriesNames: ReadonlyArray<string>;
-    readonly canEdit: boolean;
-    readonly onFocusCell: (cell: StudioSlideChartGridCell | null) => void;
-    readonly onType: (cell: StudioSlideChartGridCell, text: string) => boolean;
-  }) {
+  }: ChartDataRowProps) {
     return (
       <tr className={cn("border-b border-border", row === 0 ? "bg-muted/70" : null)}>
         {texts.map((text, column) =>
@@ -426,19 +459,8 @@ const ChartDataRow = memo(
       </tr>
     );
   },
-  // The text lists are new arrays each render, so they compare by what they hold.
-  (a, b) =>
-    a.row === b.row &&
-    sameTexts(a.texts, b.texts) &&
-    a.categoryName === b.categoryName &&
-    sameTexts(a.seriesNames, b.seriesNames) &&
-    a.canEdit === b.canEdit &&
-    a.onFocusCell === b.onFocusCell &&
-    a.onType === b.onType,
+  sameChartDataRowProps,
 );
-
-const sameTexts = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean =>
-  a.length === b.length && a.every((text, i) => text === b[i]);
 
 /**
  * One cell. Typed text the chart takes is applied as it is typed and keeps
