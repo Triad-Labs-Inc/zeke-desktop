@@ -299,6 +299,14 @@ const withRegionRows = (
   ),
 });
 
+/** The rows of the table on the slide copied as "copy". */
+const copyRows = (deck: StudioSlidesDeck) => {
+  const copy = deck.slides.find((slide) => slide.id === "copy")!;
+  const el = copy.elements.find((candidate) => candidate.kind === "table");
+  if (el?.kind !== "table") throw new Error("No copied table.");
+  return el.rows;
+};
+
 /** A session on the rich deck whose saves always succeed, and wait a minute to start. */
 const openUnsavedSession = () => {
   const saved: Array<StudioSlidesDeck> = [];
@@ -1585,26 +1593,24 @@ describe("Studio slides session", () => {
       }),
     );
 
-    it.effect("skips the cell edit without the table notice when the agent removed the table", () =>
-      Effect.gen(function* () {
-        const { session } = openUnsavedSession();
-        assert.isNull(session.apply([renameEurope]));
-        const table = makeTableDeck();
-        const theirs = {
-          ...table,
-          slides: table.slides.map((slide) => ({
-            ...slide,
-            elements: slide.elements.filter((el) => el.id !== "s2-table"),
-          })),
-        };
-        session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
-        expectConflict(session.getSnapshot().problem).reapply?.();
+    it("skips the cell edit without the table notice when the agent removed the table", () => {
+      const { session } = openUnsavedSession();
+      assert.isNull(session.apply([renameEurope]));
+      const table = makeTableDeck();
+      const theirs = {
+        ...table,
+        slides: table.slides.map((slide) => ({
+          ...slide,
+          elements: slide.elements.filter((el) => el.id !== "s2-table"),
+        })),
+      };
+      session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+      expectConflict(session.getSnapshot().problem).reapply?.();
 
-        const after = session.getSnapshot();
-        assert.deepStrictEqual(after.deck, theirs);
-        assert.isNull(after.notice);
-      }),
-    );
+      const after = session.getSnapshot();
+      assert.deepStrictEqual(after.deck, theirs);
+      assert.isNull(after.notice);
+    });
 
     // The person duplicates the slide and renames the copy's Europe row.
     const duplicateAndRenameCopy = [
@@ -1615,12 +1621,6 @@ describe("Studio slides session", () => {
         elementId: `copy-${makeTableDeck().slides[1]!.elements.length}`,
       },
     ] as const;
-    const copyRows = (deck: StudioSlidesDeck) => {
-      const copy = deck.slides.find((slide) => slide.id === "copy")!;
-      const el = copy.elements.find((candidate) => candidate.kind === "table");
-      if (el?.kind !== "table") throw new Error("No copied table.");
-      return el.rows;
-    };
 
     it.effect(
       "leaves out an edit in a duplicated slide's table whose original the agent changed",
