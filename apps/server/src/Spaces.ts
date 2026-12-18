@@ -177,10 +177,13 @@ export class Spaces extends Context.Service<
       kinds: ReadonlyArray<DocKind>,
     ) => Effect.Effect<ReadonlyArray<DocSummary>, SpaceNotFound | Unavailable>;
 
-    /** Creates a document in the Space; its editors only. */
+    /**
+     * Creates a document in the Space at stored format `formatVersion` (its
+     * kind's first when left out); its editors only.
+     */
     readonly createDoc: (
       access: SpaceAccess,
-      input: { readonly title?: string; readonly kind?: DocKind },
+      input: { readonly title?: string; readonly kind?: DocKind; readonly formatVersion?: number },
     ) => Effect.Effect<
       DocCreatedInSpace,
       InvalidWorkspaceRequest | SpaceActionNotAllowed | SpaceNotFound | Unavailable

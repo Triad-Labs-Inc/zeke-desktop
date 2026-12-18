@@ -1,8 +1,9 @@
 import {
   type DocBlockKind,
   type DocChangeKind,
-  docFormatVersion,
+  type DocKind,
   docMaxVersionsPerDoc,
+  newestDocFormatVersionOf,
   docStartFormatVersion,
   docVersionMinIntervalMs,
 } from "@zeke/shared/docRules";
@@ -86,6 +87,7 @@ export type DocProjectionResult =
   | ({ readonly kind: "unchanged" } & EditorChange)
   | { readonly kind: "stale" }
   | { readonly kind: "missing" }
+  | { readonly kind: "wrong_kind" }
   | { readonly kind: "unsupported_format" }
   | {
       readonly kind: "shrink_blocked";
@@ -217,8 +219,11 @@ const insertChunk = 1000;
  * appends a `doc_changes` row when anything changed:
  *
  * - `missing` when the doc is gone or not in that workspace;
+ * - `wrong_kind` when the doc is not of `kind`: the room's copy is never
+ *   read as another kind's;
  * - `unsupported_format` when `formatVersion` is outside the formats this
- *   server knows (`docStartFormatVersion..docFormatVersion`), so an unknown
+ *   server knows for the doc's kind (`docStartFormatVersion` up to
+ *   `newestDocFormatVersionOf`), so an unknown
  *   future format never overwrites the copy or raises `docs.format_version`;
  *   when `formatVersion` is known and higher than `docs.format_version`
  *   (e.g. a table added in the room raised it), `docs.format_version` rises
@@ -254,6 +259,8 @@ export const projectDocBlocks = (input: {
   readonly workspaceId: string;
   readonly docId: string;
   readonly formatVersion: number;
+  /** The doc's kind as its room holds it. */
+  readonly kind: DocKind;
   readonly blocks: ReadonlyArray<DocBlockInput>;
   readonly editedAt: Date;
   /** Who made the edit at `editedAt`, as the room recorded it (see above). */
@@ -278,7 +285,9 @@ export const projectDocBlocks = (input: {
         );
         const [doc] = yield* tx
           .select({
+            kind: docs.kind,
             formatVersion: docs.formatVersion,
+            createdAt: docs.createdAt,
             editedAt: docs.editedAt,
             editedByUserId: docs.editedByUserId,
             title: docs.title,
@@ -290,11 +299,15 @@ export const projectDocBlocks = (input: {
         if (doc === undefined) {
           return { kind: "missing" };
         }
+        if (doc.kind !== input.kind) {
+          return { kind: "wrong_kind" };
+        }
+        const newestFormat = newestDocFormatVersionOf(doc.kind);
         if (
           !Number.isSafeInteger(input.formatVersion) ||
           input.formatVersion < docStartFormatVersion ||
-          input.formatVersion > docFormatVersion ||
-          doc.formatVersion > docFormatVersion
+          input.formatVersion > newestFormat ||
+          doc.formatVersion > newestFormat
         ) {
           return { kind: "unsupported_format" };
         }
@@ -309,7 +322,10 @@ export const projectDocBlocks = (input: {
           .pipe(Effect.mapError(toDatabaseError));
         // Before the first projection `edited_at` is the doc's creation
         // time by Postgres' clock, not a snapshot's, so it decides nothing.
-        if (last !== undefined && input.editedAt.getTime() < doc.editedAt.getTime()) {
+        // Only a projection moves `edited_at` (always later), and a doc
+        // with no blocks records no change: either shows one already ran.
+        const projected = last !== undefined || doc.editedAt.getTime() > doc.createdAt.getTime();
+        if (projected && input.editedAt.getTime() < doc.editedAt.getTime()) {
           return { kind: "stale" };
         }
         if (input.formatVersion > doc.formatVersion) {

@@ -1,4 +1,4 @@
-import type { DocAccessRole } from "@zeke/shared/docRules";
+import type { DocAccessRole, DocKind } from "@zeke/shared/docRules";
 import {
   decodeDocSyncFrame,
   type DocSyncFrame,
@@ -97,6 +97,8 @@ export const makeRoom = (
       readAtMicros?: number;
       formatVersion?: number;
       spaceId?: string | null;
+      /** The doc's kind the Worker read; none, as from a Worker before kinds, when left out. */
+      kind?: DocKind;
     } = {},
   ) => {
     const now = options.now ?? start;
@@ -111,6 +113,7 @@ export const makeRoom = (
       formatVersion: options.formatVersion ?? 1,
       readAtMicros: options.readAtMicros ?? now,
       spaceId: options.spaceId ?? null,
+      ...(options.kind === undefined ? {} : { kind: options.kind }),
     };
     expect(core.admit(request, now)).toEqual({ kind: "admitted" });
     const socket = makeSocket();

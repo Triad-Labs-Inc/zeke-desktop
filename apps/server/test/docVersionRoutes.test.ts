@@ -111,6 +111,7 @@ const keepVersion = (team: Team, docId: string, snapshot: Uint8Array, editedAt: 
   onDatabase(
     team.database,
     projectDocBlocks({
+      kind: "doc",
       workspaceId: team.workspaceId,
       docId,
       formatVersion: 1,
@@ -392,6 +393,7 @@ describe("doc version routes", () => {
             onDatabase(
               team.database,
               projectDocBlocks({
+                kind: "doc",
                 workspaceId: team.workspaceId,
                 docId: doc.id,
                 formatVersion: 1,

@@ -592,6 +592,7 @@ describe("doc link previews on the public page", () => {
             formatVersion: docMediaFormatVersion,
             update: previewState(story),
             updatedAt: Date.now(),
+            kind: "doc",
           });
 
           const html = yield* bodyText(yield* fetch(`/p/${token}`, {}));
@@ -673,6 +674,7 @@ describe("doc link previews on the public page", () => {
             formatVersion: docMediaFormatVersion,
             update: previewState("https://unlisted.example.com/"),
             updatedAt: Date.now(),
+            kind: "doc",
           });
           const html = yield* bodyText(yield* fetch(`/p/${token}`, {}));
           assert.include(

@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { Doc, DocKind, docPath, DocRole } from "./Docs.ts";
+import { Doc, DocKind, docPath, DocRole, DocSeed } from "./Docs.ts";
 import { workspacePath } from "./Workspaces.ts";
 
 /**
@@ -85,10 +85,14 @@ export const SetSpaceMemberRequest = Schema.Struct({ userId: Schema.String, role
 /** `PUT` to {@link docSpacePlacePath}. */
 export const MoveDocToSpaceRequest = Schema.Struct({ spaceId: Schema.String });
 
-/** `POST` to {@link spaceDocsPath}: a missing title is an empty one, a missing kind a prose doc. */
+/**
+ * `POST` to {@link spaceDocsPath}: a missing title is an empty one, a
+ * missing kind a prose doc, a missing seed an empty document (`DocSeed`).
+ */
 export const CreateSpaceDocRequest = Schema.Struct({
   title: Schema.optionalKey(Schema.String),
   kind: Schema.optionalKey(DocKind),
+  seed: Schema.optionalKey(DocSeed),
 });
 
 /** One member of a Space and their role in it. */

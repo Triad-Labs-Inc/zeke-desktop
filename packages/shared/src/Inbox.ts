@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { ChannelId } from "./Channels.ts";
 import { DocCommentId } from "./DocComments.ts";
+import { type DocKind, docKindsQueryName } from "./docRules.ts";
 import { DocId } from "./Docs.ts";
 import {
   docCommentInboxReasons,
@@ -90,7 +91,8 @@ export type InboxCursor = typeof InboxCursor.Type;
  * `unreadsOnly` keeps the unread items; `includeDocs` adds doc comment
  * items and `includePublicDocLinks` doc public link items to the page and
  * the unread count (builds from before each kind decode `InboxPage`
- * strictly, so the server leaves each out unless asked);
+ * strictly, so the server leaves each out unless asked); doc comment
+ * items are only on docs of `kinds` (prose docs only when left out);
  * `limit` is 1 to `inboxMaxLimit`
  * (`inboxPageSize` by default); `before` is the `nextBefore` of the page
  * before. Anything else in the query is a 400.
@@ -102,6 +104,8 @@ export const workspaceInboxPath = (
     readonly unreadsOnly?: boolean;
     readonly includeDocs?: boolean;
     readonly includePublicDocLinks?: boolean;
+    /** The doc kinds the client can open; prose docs only when left out. */
+    readonly kinds?: ReadonlyArray<DocKind>;
     readonly limit?: number;
     readonly before?: InboxCursor;
   } = {},
@@ -125,6 +129,9 @@ export const workspaceInboxPath = (
   }
   if (options.includePublicDocLinks === true) {
     query.set("includePublicDocLinks", "1");
+  }
+  if (options.kinds !== undefined) {
+    query.set(docKindsQueryName, options.kinds.join(","));
   }
   const text = query.toString();
   const path = `${workspacePath(workspaceId)}/inbox`;
@@ -151,7 +158,11 @@ export const workspaceInboxReadPath = (workspaceId: string) =>
  */
 export const workspaceInboxMarkAllReadPath = (
   workspaceId: string,
-  options: { readonly includeDocs?: boolean; readonly includePublicDocLinks?: boolean } = {},
+  options: {
+    readonly includeDocs?: boolean;
+    readonly includePublicDocLinks?: boolean;
+    readonly kinds?: ReadonlyArray<DocKind>;
+  } = {},
 ) => {
   const query = new URLSearchParams();
   if (options.includeDocs === true) {
@@ -159,6 +170,9 @@ export const workspaceInboxMarkAllReadPath = (
   }
   if (options.includePublicDocLinks === true) {
     query.set("includePublicDocLinks", "1");
+  }
+  if (options.kinds !== undefined) {
+    query.set(docKindsQueryName, options.kinds.join(","));
   }
   const text = query.toString();
   const path = `${workspacePath(workspaceId)}/inbox/mark-all-read`;

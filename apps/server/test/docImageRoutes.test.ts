@@ -523,6 +523,7 @@ describe("doc images on the public page", () => {
             formatVersion: docMediaFormatVersion,
             update: stateWith([image.image.id]),
             updatedAt: Date.now(),
+            kind: "doc",
           });
 
           const page = yield* team.fetch(`/p/${token}`, {});
@@ -580,6 +581,7 @@ const keepVersion = (team: Team, docId: string, snapshot: Uint8Array) =>
   onDatabase(
     team.database,
     projectDocBlocks({
+      kind: "doc",
       workspaceId: team.workspaceId,
       docId,
       formatVersion: docMediaFormatVersion,

@@ -66,6 +66,7 @@ const makeTeam = (name = "Searchfield") =>
         const member = yield* memberOf(userId);
         const doc = yield* createDoc(member, { title });
         yield* projectDocBlocks({
+          kind: "doc",
           workspaceId: workspace.id,
           docId: doc.id,
           formatVersion: 1,

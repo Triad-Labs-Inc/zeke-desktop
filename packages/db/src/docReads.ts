@@ -7,7 +7,7 @@ import {
   olderClientDocKinds,
 } from "@zeke/shared/docRules";
 import { canSeeChannel } from "@zeke/shared/workspacePermissions";
-import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, type SQL, sql, type SQLWrapper } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
@@ -474,14 +474,19 @@ export const spaceDocsOf = (
   userId: string,
   columns: SQL = sql`${docs.id}`,
   roles?: SQL,
+  /** One more condition on the `docs` row, when given. */
+  condition?: SQL,
 ) =>
   sql`select ${columns} from ${docs}
-    where ${docs.workspaceId} = ${workspaceId}::uuid and ${docs.spaceId} is not null
-      and ${docs.spaceId} in (
+    where ${and(
+      sql`${docs.workspaceId} = ${workspaceId}::uuid and ${docs.spaceId} is not null`,
+      condition,
+      sql`${docs.spaceId} in (
         select ${spaceMembers.spaceId} from ${spaceMembers}
         where ${spaceMembers.workspaceId} = ${workspaceId}::uuid and ${spaceMembers.userId} = ${userId}
           ${roles === undefined ? sql`` : sql`and ${spaceMembers.role} in ${roles}`}
-      )`;
+      )`,
+    )}`;
 
 /**
  * The ids of the docs `userId` has in `workspaceId`: their own outside Spaces,
@@ -636,15 +641,18 @@ export const docsInSpace =
     sql`${column} in (select ${docs.id} from ${docs} where ${docs.workspaceId} = ${workspaceId} and ${docs.spaceId} = ${spaceId})`;
 
 /**
- * The condition on the outer `docs` row that keeps `kinds` (the kinds a
- * client can open, `parseDocKinds`), or `undefined` when it keeps every
- * kind and needs none.
+ * The condition on a `docs` row's kind `column` (the outer row's by
+ * default) that keeps `kinds` (the kinds a client can open,
+ * `parseDocKinds`), or `undefined` when it keeps every kind and needs none.
  */
-export const docKindCondition = (kinds: ReadonlyArray<DocKind>): SQL | undefined => {
+export const docKindCondition = (
+  kinds: ReadonlyArray<DocKind>,
+  column: SQLWrapper = docs.kind,
+): SQL | undefined => {
   if (docKinds.every((kind) => kinds.includes(kind))) {
     return undefined;
   }
-  return kinds.length === 0 ? sql`false` : inArray(docs.kind, [...kinds]);
+  return kinds.length === 0 ? sql`false` : inArray(column, [...kinds]);
 };
 
 /**

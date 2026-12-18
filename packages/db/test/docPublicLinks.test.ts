@@ -10,7 +10,7 @@ import {
   findDocAccess,
   findWorkspaceMember,
   getDoc,
-  type InboxDocKinds,
+  type InboxDocItems,
   type InboxDocPublicLinkDetails,
   type InboxItemDetails,
   InboxItemNotFound,
@@ -46,7 +46,11 @@ import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 const user = (userId: string) => ({ kind: "user", userId }) as const;
 
 /** What a build that shows every doc item asks for. */
-const allDocKinds: InboxDocKinds = { includeDocs: true, includePublicDocLinks: true };
+const allDocKinds: InboxDocItems = {
+  includeDocs: true,
+  includePublicDocLinks: true,
+  docKinds: ["doc"],
+};
 
 const makeTeam = (name = "Fernhill") =>
   Effect.gen(function* () {
@@ -63,7 +67,7 @@ const makeTeam = (name = "Fernhill") =>
       Effect.flatMap(memberOf(userId), (member) => findDocAccess(member, docId));
     const inbox = (
       userId: string,
-      kinds: InboxDocKinds = allDocKinds,
+      kinds: InboxDocItems = allDocKinds,
       filter: "all" | "mentions" = "all",
     ) =>
       Effect.flatMap(memberOf(userId), (member) =>
@@ -71,7 +75,7 @@ const makeTeam = (name = "Fernhill") =>
       );
     const linkItems = (
       userId: string,
-      kinds: InboxDocKinds = allDocKinds,
+      kinds: InboxDocItems = allDocKinds,
       filter: "all" | "mentions" = "all",
     ) =>
       Effect.map(inbox(userId, kinds, filter), (page) => ({
@@ -81,7 +85,7 @@ const makeTeam = (name = "Fernhill") =>
         ),
         unreadCount: page.unreadCount,
       }));
-    const unread = (userId: string, kinds: InboxDocKinds = allDocKinds) =>
+    const unread = (userId: string, kinds: InboxDocItems = allDocKinds) =>
       Effect.flatMap(memberOf(userId), (member) => countInboxUnread(member, kinds));
     return { workspace, founder, add, memberOf, docOf, inbox, linkItems, unread };
   });
@@ -209,6 +213,7 @@ describe("doc public links", () => {
           assert.strictEqual(read?.formatVersion, 1);
           assert.deepStrictEqual(yield* readPublicDocBlocksByToken(token), []);
           yield* projectDocBlocks({
+            kind: "doc",
             workspaceId: team.workspace.id,
             docId,
             formatVersion: 1,
@@ -297,15 +302,15 @@ describe("doc public links in the Inbox", () => {
           // Builds that know only doc comments, or no doc items, never see
           // it or count it; Mentions never shows it.
           for (const kinds of [
-            { includeDocs: true, includePublicDocLinks: false },
-            { includeDocs: false, includePublicDocLinks: false },
+            { ...allDocKinds, includePublicDocLinks: false },
+            { ...allDocKinds, includeDocs: false, includePublicDocLinks: false },
           ]) {
             const older = yield* team.inbox(maya, kinds);
             assert.deepStrictEqual(older.items, []);
             assert.strictEqual(older.unreadCount, 0);
             assert.strictEqual(yield* team.unread(maya, kinds), 0);
           }
-          const linksOnly = { includeDocs: false, includePublicDocLinks: true };
+          const linksOnly = { ...allDocKinds, includeDocs: false };
           assert.strictEqual((yield* team.linkItems(maya, linksOnly)).items.length, 1);
           assert.strictEqual(yield* team.unread(maya, linksOnly), 1);
           assert.deepStrictEqual((yield* team.linkItems(maya, allDocKinds, "mentions")).items, []);
@@ -543,6 +548,7 @@ describe("the workspace's public doc links", () => {
           const sharedToken = tokenOf((yield* setDocPublicLink(yield* accessOf(eli), true)).doc);
           const privateToken = tokenOf((yield* setDocPublicLink(yield* privateAccess(), true)).doc);
           yield* projectDocBlocks({
+            kind: "doc",
             workspaceId: team.workspace.id,
             docId,
             formatVersion: 1,

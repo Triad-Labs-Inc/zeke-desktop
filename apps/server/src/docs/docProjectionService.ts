@@ -1,17 +1,12 @@
 import {
   type Database,
   DatabaseError,
-  type DocBlockInput,
   isDeterministicDatabaseError,
   projectDocBlocks,
 } from "@zeke/db";
-import {
-  decodeYDocFromUpdate,
-  docFormatVersion,
-  extractDocBlocks,
-  readProseMirrorDocFromYDoc,
-} from "@zeke/doc-format";
+import { newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import { Effect, Result } from "effect";
+import { docKindFormatOf } from "./docKindFormats.ts";
 import type { DocRoomSnapshot } from "./docRoomCore.ts";
 import type { DocProjectionJob } from "./docProjectionJobs.ts";
 import type { DocProjectionOutcome } from "./docProjectionQueue.ts";
@@ -24,29 +19,18 @@ import type { DocProjectionOutcome } from "./docProjectionQueue.ts";
  * It only reads the room (`readSnapshot`) and reads the Yjs update into a
  * local `Y.Doc` of its own: the room's bytes are never written back, so
  * content the doc format cannot read stays in the room as it was, and
- * only the readable copy stays behind. A snapshot for another doc, a
- * newer format than this server knows, or content that does not read is
- * acknowledged with a warning, never retried: it would fail again. A room
- * or a database that could not be reached is retried.
+ * only the readable copy stays behind. The reader is the doc's kind's
+ * (`docKindFormats.ts`); a kind with no reader yet projects no blocks but
+ * still keeps its versions. A snapshot for another doc or kind, a newer
+ * format than this server knows for the kind, or content that does not
+ * read is acknowledged with a warning, never retried: it would fail again.
+ * A room or a database that could not be reached is retried.
  *
  * A `delete` job wipes a deleted doc's room (`docDeleted`): acknowledged
  * once the room confirms, retried while it cannot be reached.
  *
  * It never logs a doc's content or an id.
  */
-
-/** The blocks of a doc's editing copy, or `null` when the doc format cannot read it. */
-export const readDocBlocks = (update: Uint8Array): ReadonlyArray<DocBlockInput> | null => {
-  let ydoc: ReturnType<typeof decodeYDocFromUpdate> | undefined;
-  try {
-    ydoc = decodeYDocFromUpdate(update);
-    return extractDocBlocks(readProseMirrorDocFromYDoc(ydoc));
-  } catch {
-    return null;
-  } finally {
-    ydoc?.destroy();
-  }
-};
 
 type ProjectJob = Extract<DocProjectionJob, { readonly kind: "project" }>;
 
@@ -91,11 +75,11 @@ export const makeDocProjection = (deps: {
         yield* Effect.logWarning("A doc projection found another doc in its room; skipped.");
         return "ack";
       }
-      if (snapshot.formatVersion > docFormatVersion) {
+      if (snapshot.formatVersion > newestDocFormatVersionOf(snapshot.kind)) {
         yield* Effect.logWarning("A doc projection met a newer doc format; skipped.");
         return "ack";
       }
-      const blocks = readDocBlocks(snapshot.update);
+      const blocks = docKindFormatOf(snapshot.kind).readBlocks(snapshot.update);
       if (blocks === null) {
         yield* Effect.logWarning("A doc projection could not read the doc's content; skipped.");
         return "ack";
@@ -106,6 +90,7 @@ export const makeDocProjection = (deps: {
             workspaceId: snapshot.workspaceId,
             docId: snapshot.docId,
             formatVersion: snapshot.formatVersion,
+            kind: snapshot.kind,
             blocks,
             editedAt: new Date(snapshot.updatedAt),
             editedByUserId: snapshot.lastEditedBy,
@@ -133,6 +118,9 @@ export const makeDocProjection = (deps: {
       switch (result.kind) {
         case "shrink_blocked":
           yield* Effect.logWarning("The shrink guard kept a doc's readable copy.");
+          break;
+        case "wrong_kind":
+          yield* Effect.logWarning("A doc projection found a room of another kind; skipped.");
           break;
         case "unsupported_format":
           yield* Effect.logWarning(

@@ -89,14 +89,29 @@ export const DocShareTarget = Schema.Union([
 export type DocShareTarget = typeof DocShareTarget.Type;
 
 /**
+ * A new document's first state, instead of an empty one: `snapshot` is its
+ * whole Yjs state in base64, at most `docMaxEncodedBytes` once decoded,
+ * written in its kind's stored format `formatVersion` (the kind's first
+ * when left out). It may hold no comment marks, images or link previews.
+ */
+export const DocSeed = Schema.Struct({
+  snapshot: Schema.String,
+  formatVersion: Schema.optionalKey(Schema.Int),
+});
+
+export type DocSeed = typeof DocSeed.Type;
+
+/**
  * `POST` to {@link workspaceDocsPath}: a Private doc of the person's own,
  * optionally in one of their folders. A missing title is an empty one,
- * which the apps show as "Untitled"; a missing kind is a prose doc.
+ * which the apps show as "Untitled"; a missing kind is a prose doc; a
+ * missing seed an empty document.
  */
 export const CreateDocRequest = Schema.Struct({
   title: Schema.optionalKey(Schema.String),
   folderId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   kind: Schema.optionalKey(DocKind),
+  seed: Schema.optionalKey(DocSeed),
 });
 
 /** `PATCH` to {@link docPath}. */

@@ -1,24 +1,24 @@
 import type { DocAccess, DocVersionSummaryRow, WorkspaceMember } from "@zeke/db";
 import {
-  collectDocImageIdsFromYjsUpdate,
-  collectDocLinkPreviewUrlsFromYjsUpdate,
-  rewriteDocImageIdsInYjsUpdate,
-  stripCommentMarksFromYjsUpdate,
-} from "@zeke/doc-format";
-import {
   Doc,
   DocVersionDetail,
   DocVersionList,
   type DocVersionSummary,
   InvalidWorkspaceRequest,
 } from "@zeke/shared";
-import { docFormatVersion, docKinds, docTitleMaxLength } from "@zeke/shared/docRules";
+import { docKinds, docTitleMaxLength, newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import { DateTime, Effect } from "effect";
 import { Base64 } from "effect/encoding";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { DocMedia } from "./DocMedia.ts";
-import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
+import { removeUnstartedDoc, seedNewDocRoom } from "./docSeeding.ts";
+import {
+  type DocKindFormat,
+  docKindFormatOf,
+  readWholeState,
+  type WholeState,
+} from "./docs/docKindFormats.ts";
 import { toDoc } from "./docWire.ts";
 import {
   answerFailures,
@@ -26,7 +26,6 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "./jsonRoutes.ts";
-import { liveUnavailable } from "./Rooms.ts";
 import { signedInMemberAndDoc } from "./signedInRequests.ts";
 import { tellDocsChanged } from "./tellRooms.ts";
 
@@ -44,13 +43,15 @@ import { tellDocsChanged } from "./tellRooms.ts";
  * text removed before the doc was shared, so a viewer or commenter gets
  * `DocActionNotAllowed`, and everyone else `DocNotFound`, as for the doc
  * itself. Nothing
- * here writes to the live doc or its room: a copy creates a new doc
- * (`Docs.create`, the same check as `POST docs`) and seeds only that new
- * doc's empty room (`DocRooms.seedSnapshot`, which refuses any room that
- * already holds state). The copy keeps every node and mark of the version
- * but its comment marks: its comments stay with the original doc.
+ * here writes to the live doc or its room: a copy creates a new doc of
+ * the same kind (`Docs.create`, the same check as `POST docs`) and seeds
+ * only that new doc's empty room (`docSeeding.ts`). The copy keeps every
+ * node and mark of the version but its comment anchors, which the kind's
+ * step takes off (`docKindFormats.ts`): its comments stay with the
+ * original doc.
  *
- * A copy owns its images: each image the version names is copied, row and
+ * A copy owns its images: each image the version names (as its kind's
+ * step collects them) is copied, row and
  * bytes, under a new id (`DocMedia.copyImages`, counted toward the pool),
  * and the copy's text names the new ids. A copy that cannot get its
  * images (the pool is full, the store fails) is never left half made: the
@@ -126,27 +127,6 @@ const readVersion = (rawWorkspaceId: string, rawDocId: string, rawVersionId: str
   });
 
 /**
- * Deletes a version's copy that could not be finished: never leave a
- * blank or half-made doc behind. Its room may have stored a seed after
- * all, so it is wiped, but only once the doc is gone, or the doc would
- * stay pointing at an empty room. Never fails; a failure is logged.
- */
-const removeCopy = (member: WorkspaceMember, docId: string) =>
-  Effect.gen(function* () {
-    const deleted = yield* (yield* Docs).delete(member, docId, docKinds).pipe(
-      Effect.as(true),
-      Effect.catch(() =>
-        Effect.logWarning("A version copy could not be removed after it failed.").pipe(
-          Effect.as(false),
-        ),
-      ),
-    );
-    if (deleted) {
-      yield* (yield* DocRooms).docDeleted(docId);
-    }
-  });
-
-/**
  * The copy's images and link previews: the images the version names
  * copied into the new doc under new ids, and the copy's text naming
  * them; the previews it names listed on it. The new doc's stored format
@@ -158,13 +138,9 @@ const removeCopy = (member: WorkspaceMember, docId: string) =>
 const copyMedia = (
   member: WorkspaceMember,
   source: DocAccess,
+  format: DocKindFormat,
   copy: { readonly id: string; readonly formatVersion: number },
-  read: {
-    readonly stripped: Uint8Array;
-    readonly imageIds: ReadonlyArray<string>;
-    readonly previewUrls: ReadonlyArray<string>;
-    readonly formatVersion: number;
-  },
+  read: WholeState & { readonly formatVersion: number },
 ) =>
   Effect.gen(function* () {
     if (
@@ -187,7 +163,7 @@ const copyMedia = (
       images === undefined
         ? read.stripped
         : yield* Effect.try({
-            try: () => rewriteDocImageIdsInYjsUpdate(read.stripped, images.imageIds),
+            try: () => format.rewriteImageIds(read.stripped, images.imageIds),
             catch: () => unreadableVersion,
           });
     const formatVersion = Math.max(
@@ -209,39 +185,30 @@ const copyVersion = (rawWorkspaceId: string, rawDocId: string, rawVersionId: str
     yield* requireJsonContentType;
     const docs = yield* Docs;
     const version = yield* docs.getVersion(access, rawVersionId);
-    if (version.formatVersion > docFormatVersion) {
+    if (version.formatVersion > newestDocFormatVersionOf(access.docKind)) {
       return yield* unknownFormat;
     }
-    // Throws only on bytes a Y.Doc cannot apply; retrying would not help.
-    const read = yield* Effect.try({
-      try: () => ({
-        stripped: stripCommentMarksFromYjsUpdate(version.snapshot),
-        imageIds: collectDocImageIdsFromYjsUpdate(version.snapshot),
-        previewUrls: collectDocLinkPreviewUrlsFromYjsUpdate(version.snapshot),
-      }),
-      catch: () => unreadableVersion,
-    });
+    const format = docKindFormatOf(access.docKind);
+    // Retrying would not help: the version's bytes never change.
+    const read = readWholeState(format, version.snapshot);
+    if (read === null) {
+      return yield* unreadableVersion;
+    }
     const created = yield* docs.create(member, {
       title: copyTitleOf(version.title),
       folderId: null,
       kind: access.docKind,
     });
-    const media = yield* copyMedia(member, access, created, {
+    const media = yield* copyMedia(member, access, format, created, {
       ...read,
       formatVersion: version.formatVersion,
-    }).pipe(Effect.onError(() => removeCopy(member, created.id)));
-    const seeded = yield* (yield* DocRooms)
-      .seedSnapshot({
-        workspaceId: member.workspaceId,
-        docId: created.id,
-        formatVersion: media.formatVersion,
-        update: media.update,
-      })
-      .pipe(Effect.catch(() => Effect.succeed(false)));
-    if (!seeded) {
-      yield* removeCopy(member, created.id);
-      return yield* liveUnavailable;
-    }
+    }).pipe(Effect.onError(() => removeUnstartedDoc(member, created.id)));
+    yield* seedNewDocRoom(member, {
+      docId: created.id,
+      kind: created.kind,
+      formatVersion: media.formatVersion,
+      update: media.update,
+    });
     // A new Private doc: only its owner's list changed.
     yield* tellDocsChanged(member.workspaceId, [member.userId]);
     return yield* encodeDoc(

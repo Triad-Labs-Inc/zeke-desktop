@@ -1,5 +1,5 @@
 import type { DocRolesWithSpace } from "@zeke/db";
-import { DocRole } from "@zeke/shared";
+import { DocKind, DocRole } from "@zeke/shared";
 import type { DocAccessRole } from "@zeke/shared/docRules";
 import { Effect, Schema } from "effect";
 
@@ -40,6 +40,12 @@ export const DocRoomConnectRequest = Schema.Struct({
    * a newer connection's read of the Space.
    */
   spaceId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /**
+   * The doc's kind, read with the role. The room stores it at the first
+   * connect and refuses any connect of another kind. Missing from a Worker
+   * from before kinds: a prose doc.
+   */
+  kind: Schema.optionalKey(DocKind),
 });
 
 export type DocRoomConnectRequest = typeof DocRoomConnectRequest.Type;

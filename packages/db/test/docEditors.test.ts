@@ -34,6 +34,7 @@ const makeSpaceDoc = Effect.gen(function* () {
   let at = Date.now();
   const project = (editedByUserId?: string | null) =>
     projectDocBlocks({
+      kind: "doc",
       workspaceId: team.workspaceId,
       docId: doc.id,
       formatVersion: 1,
@@ -106,6 +107,7 @@ describe("who made a doc's latest edit", () => {
           }
           // An older snapshot changes nothing.
           const stale = yield* projectDocBlocks({
+            kind: "doc",
             workspaceId: space.team.workspaceId,
             docId: space.doc.id,
             formatVersion: 1,

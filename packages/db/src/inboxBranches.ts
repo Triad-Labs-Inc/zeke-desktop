@@ -1,3 +1,4 @@
+import type { DocKind } from "@zeke/shared/docRules";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { sql, type SQL } from "drizzle-orm";
 import {
@@ -95,7 +96,7 @@ export interface BranchFilters {
  */
 export const inboxPrelude = (
   member: WorkspaceMember,
-  options?: { readonly includeDocs?: boolean },
+  options: Pick<InboxDocItems, "includeDocs" | "docKinds">,
 ) => {
   const parts: Array<SQL> = [
     activeMemberCte(member),
@@ -113,8 +114,10 @@ export const inboxPrelude = (
       ) as has
     )`,
   ];
-  if (options?.includeDocs) {
-    parts.push(sql`commentable_docs as materialized (${commentableDocsOf(member)})`);
+  if (options.includeDocs) {
+    parts.push(
+      sql`commentable_docs as materialized (${commentableDocsOf(member, options.docKinds)})`,
+    );
   }
   return sql.join(parts, sql`, `);
 };
@@ -396,11 +399,13 @@ export const inboxBranches = (
  * Which doc items a client can show. Each kind of item came to the Inbox
  * after builds that decode it strictly, so each is asked for on its own:
  * doc comments with `includeDocs`, doc public links with
- * `includePublicDocLinks`.
+ * `includePublicDocLinks`. A doc comment shows only on a doc of
+ * `docKinds`, the kinds the client can open (`parseDocKinds`).
  */
-export interface InboxDocKinds {
+export interface InboxDocItems {
   readonly includeDocs: boolean;
   readonly includePublicDocLinks: boolean;
+  readonly docKinds: ReadonlyArray<DocKind>;
 }
 
 /**
@@ -411,7 +416,7 @@ export interface InboxDocKinds {
  */
 export const unreadCountOf = (
   member: WorkspaceMember,
-  kinds: InboxDocKinds,
+  kinds: InboxDocItems,
   shared?: SharedBranchCtes,
 ) => sql`(
   select count(*) from (

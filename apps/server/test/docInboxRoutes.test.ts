@@ -329,6 +329,7 @@ describe("the Docs tab of search, through the route", () => {
             yield* onDatabase(
               team.database,
               projectDocBlocks({
+                kind: "doc",
                 workspaceId: team.workspaceId,
                 docId,
                 formatVersion: 1,

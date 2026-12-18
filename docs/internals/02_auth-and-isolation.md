@@ -107,7 +107,10 @@ trusted.
 - A client names the kinds it can open (`?kinds=`, `parseDocKinds`); without it — older desktop
   builds and the mobile app — lists, search, open-by-id (every doc route) and the doc room's connect
   answer prose docs only, and any other kind is the same not-found as a doc they cannot see. A prose
-  doc in a Space lists as shared there, and its "Make private" works as before.
+  doc in a Space lists as shared there, and its "Make private" works as before. The Inbox's doc
+  comments and doc pushes follow the same rule: the Inbox reads `?kinds=` per request, and a phone's
+  kinds are stored when it registers (`push_devices.doc_kinds`), so the mobile app is never told of
+  a deck or a workbook.
 - A Space write that changes anyone's role tells the open rooms of the Space's documents each
   person's role, read again from Postgres (`tellSpaceChanged` in `tellDocRooms.ts`). That push is
   best-effort and bounded; the doc room's check deadline (`docCheckDeadlineSeconds`) is the

@@ -240,6 +240,7 @@ describe("doc public links, through the routes", () => {
             formatVersion: 1,
             update: liveState("First words"),
             updatedAt: Date.now(),
+            kind: "doc",
           });
           const answer = yield* publicPage(team, `/p/${token}`);
           assert.strictEqual(answer.status, 200);
@@ -305,6 +306,7 @@ describe("doc public links, through the routes", () => {
             formatVersion: 1,
             update: liveState("Second words"),
             updatedAt: Date.now() - 5 * 60_000,
+            kind: "doc",
           });
           const later = yield* bodyText(yield* publicPage(team, `/p/${token}`));
           assert.include(later, "<p>Second words</p>");
@@ -339,6 +341,7 @@ describe("doc public links, through the routes", () => {
               formatVersion: 1,
               update: liveState("Words"),
               updatedAt,
+              kind: "doc",
             });
             const html = yield* bodyText(yield* publicPage(team, `/p/${token}`));
             assert.include(html, `Read only · ${label}</span>`);
@@ -361,6 +364,7 @@ describe("doc public links, through the routes", () => {
           yield* onDatabase(
             team.database,
             projectDocBlocks({
+              kind: "doc",
               workspaceId: team.workspaceId,
               docId,
               formatVersion: 1,
@@ -392,6 +396,7 @@ describe("doc public links, through the routes", () => {
             formatVersion: 1,
             update: new Uint8Array([255, 1, 2, 3, 250, 99]),
             updatedAt: Date.now(),
+            kind: "doc",
           });
           const corrupt = yield* publicPage(team, `/p/${token}`);
           assert.strictEqual(corrupt.status, 503);
@@ -412,6 +417,7 @@ describe("doc public links, through the routes", () => {
             formatVersion: 99,
             update: liveState("Future"),
             updatedAt: Date.now(),
+            kind: "doc",
           });
           const newer = yield* bodyText(yield* publicPage(team, `/p/${token}`));
           assert.include(newer, "This document uses a newer format and cannot be shown here.");

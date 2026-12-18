@@ -1,4 +1,4 @@
-import { inspectYjsUpdateFormat } from "@zeke/doc-format";
+import { type DocKind, isDocKind } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import * as Y from "yjs";
 
@@ -9,9 +9,11 @@ import * as Y from "yjs";
  * Postgres; this keeps only the Yjs updates.
  *
  * - `doc_meta`: one row (`id = 1`): which doc this room holds, so a room
- *   can never serve another workspace's doc under the same name, and who
+ *   can never serve another workspace's doc under the same name, who
  *   made its latest edit (`last_edited_by`, `null` until a person edits;
- *   added to rooms made before it when they wake).
+ *   added to rooms made before it when they wake), and the doc's kind as
+ *   Postgres read it at the first connect (`kind`; `null` in a room made
+ *   before it, which takes the kind of its next connect).
  * - `doc_projection`: one row (`id = 1`): how many edits the room stored
  *   (`edits`), how many of them a doc projection job already covers
  *   (`enqueued`), and when the oldest uncovered one came, so the readable
@@ -59,6 +61,8 @@ export interface DocMeta {
   readonly updatedAt: number;
   /** The user id of who made the latest edit, or `null` while none is recorded. */
   readonly lastEditedBy: string | null;
+  /** The doc's kind, or `null` in a room from before kinds until its next connect. */
+  readonly kind: DocKind | null;
 }
 
 /**
@@ -87,15 +91,6 @@ export type AppendResult =
 
 /** The encoding of a Yjs update that changes nothing. */
 export const emptyYjsUpdate = new Uint8Array([0, 0]);
-
-/**
- * Whether `update` is a Yjs update this room can merge: `null` when it is not,
- * else whether it is empty and the minimum `docFormatVersion` its elements need.
- */
-export const readYjsUpdate = (
-  update: Uint8Array,
-): { readonly empty: boolean; readonly requiredFormatVersion: number } | null =>
-  inspectYjsUpdateFormat(update);
 
 /**
  * The doc `updates` make, in order, encoded as one update with deleted
@@ -178,6 +173,9 @@ export const makeDocRoomStorage = (sql: DocSql) => {
     !sql.exec("pragma table_info(doc_meta)").some((column) => column["name"] === "last_edited_by")
   ) {
     sql.exec("alter table doc_meta add column last_edited_by text");
+  }
+  if (!sql.exec("pragma table_info(doc_meta)").some((column) => column["name"] === "kind")) {
+    sql.exec("alter table doc_meta add column kind text");
   }
   sql.exec(
     `create table if not exists doc_updates (
@@ -270,8 +268,9 @@ export const makeDocRoomStorage = (sql: DocSql) => {
   const readMeta = (): DocMeta | undefined => {
     if (meta === undefined) {
       const [row] = sql.exec(
-        "select workspace_id, doc_id, format_version, updated_at, last_edited_by from doc_meta where id = 1",
+        "select workspace_id, doc_id, format_version, updated_at, last_edited_by, kind from doc_meta where id = 1",
       );
+      const kind = nullableText(row?.["kind"]);
       meta =
         row === undefined
           ? null
@@ -281,6 +280,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
               formatVersion: toNumber(row["format_version"]),
               updatedAt: toNumber(row["updated_at"]),
               lastEditedBy: nullableText(row["last_edited_by"]),
+              kind: kind !== null && isDocKind(kind) ? kind : null,
             };
     }
     return meta ?? undefined;
@@ -393,21 +393,31 @@ export const makeDocRoomStorage = (sql: DocSql) => {
   return {
     readMeta,
 
-    /** Records which doc this room holds, on its first connection (nobody has edited it here yet). */
+    /**
+     * Records which doc this room holds, on its first connection (nobody
+     * has edited it here yet), and its kind. A kind, once stored, never
+     * changes.
+     */
     writeMeta: (nextMeta: Omit<DocMeta, "lastEditedBy">) => {
       sql.exec(
-        `insert into doc_meta (id, workspace_id, doc_id, format_version, updated_at)
-         values (1, ?, ?, ?, ?)
-         on conflict (id) do update set format_version = excluded.format_version`,
+        `insert into doc_meta (id, workspace_id, doc_id, format_version, updated_at, kind)
+         values (1, ?, ?, ?, ?, ?)
+         on conflict (id) do update set format_version = excluded.format_version,
+           kind = coalesce(doc_meta.kind, excluded.kind)`,
         nextMeta.workspaceId,
         nextMeta.docId,
         nextMeta.formatVersion,
         nextMeta.updatedAt,
+        nextMeta.kind,
       );
       if (meta === null) {
         meta = { ...nextMeta, lastEditedBy: null };
       } else if (meta !== undefined) {
-        meta = { ...meta, formatVersion: nextMeta.formatVersion };
+        meta = {
+          ...meta,
+          formatVersion: nextMeta.formatVersion,
+          kind: meta.kind ?? nextMeta.kind,
+        };
       }
       // When `meta === undefined` (unloaded or invalidated by `noteEdited`),
       // leave it uncached so `readMeta()` reads SQLite's authoritative row.
@@ -474,7 +484,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
     },
 
     /**
-     * Stores one update, already read by {@link readYjsUpdate}, unless the
+     * Stores one update, already read by its kind's `inspectUpdate`, unless the
      * doc with it would pass `maxBytes` (`docMaxEncodedBytes` by default)
      * once compacted. The sum of the rows' sizes bounds the compaction
      * from above, so it is computed only near the limit; then the update

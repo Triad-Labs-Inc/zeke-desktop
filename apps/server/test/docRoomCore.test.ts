@@ -55,6 +55,7 @@ describe("connecting to a doc's room", () => {
       formatVersion: 1,
       updatedAt: start,
       lastEditedBy: null,
+      kind: "doc",
     });
   });
 
@@ -208,6 +209,7 @@ describe("who made the latest edit", () => {
       formatVersion: 1,
       updatedAt: start,
       lastEditedBy: null,
+      kind: null,
     });
     expect(storage.append(typed("Hi").update, start + 1, { editedBy: "ada" })).toEqual({
       kind: "stored",

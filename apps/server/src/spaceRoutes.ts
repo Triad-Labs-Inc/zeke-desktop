@@ -15,10 +15,12 @@ import {
   SpaceSummary,
   UpdateSpaceRequest,
 } from "@zeke/shared";
+import { canEditWithDocRole } from "@zeke/shared/docRules";
 import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
 import { Docs } from "./Docs.ts";
+import { createDocFromRequest, seededCreateMaxBodySize } from "./docSeeding.ts";
 import { toDoc, toDocDetails } from "./docWire.ts";
 import {
   answerFailures,
@@ -28,7 +30,7 @@ import {
   requireJsonContentType,
 } from "./jsonRoutes.ts";
 import { requestedDocKinds, signedInMember, signedInMemberAndDoc } from "./signedInRequests.ts";
-import { Spaces } from "./Spaces.ts";
+import { spaceActionNotAllowed, Spaces } from "./Spaces.ts";
 import { tellDocAccessChanged, tellSpaceChanged } from "./tellDocRooms.ts";
 import { tellInboxChanged } from "./tellOwnRooms.ts";
 import { tellDocsChanged, tellSpaceMembershipChanged, tellSpacesChanged } from "./tellRooms.ts";
@@ -83,7 +85,8 @@ const invalidUpdateRequest = new InvalidWorkspaceRequest({
 });
 
 const invalidCreateDocRequest = new InvalidWorkspaceRequest({
-  message: 'Send JSON like { "title": "…", "kind": "doc" }; both are optional.',
+  message:
+    'Send JSON like { "title": "…", "kind": "doc", "seed": { "snapshot": "<base64>" } }; each is optional.',
 });
 
 const invalidMemberRequest = new InvalidWorkspaceRequest({
@@ -188,12 +191,26 @@ const listSpaceDocs = (rawWorkspaceId: string, rawSpaceId: string) =>
     );
   });
 
-/** `POST /api/workspaces/<id>/spaces/<spaceId>/docs`. */
+/**
+ * `POST /api/workspaces/<id>/spaces/<spaceId>/docs`: empty, or started
+ * from a seed (`docSeeding.ts`), read before the doc is created.
+ */
 const createSpaceDoc = (rawWorkspaceId: string, rawSpaceId: string) =>
   Effect.gen(function* () {
     const { member, access } = yield* signedInMemberAndSpace(rawWorkspaceId, rawSpaceId);
-    const body = yield* decodeJsonBody(CreateSpaceDocRequest, invalidCreateDocRequest);
-    const created = yield* (yield* Spaces).createDoc(access, body);
+    // Checked again under the Space's lock; checked first here so a viewer
+    // never has a seed decoded.
+    if (!canEditWithDocRole(access.spaceRole)) {
+      return yield* spaceActionNotAllowed;
+    }
+    const body = yield* decodeJsonBody(CreateSpaceDocRequest, invalidCreateDocRequest, {
+      maxBodySize: seededCreateMaxBodySize,
+    });
+    const spaces = yield* Spaces;
+    const { seed, ...fields } = body;
+    const created = yield* createDocFromRequest(member, fields.kind, seed, (start) =>
+      spaces.createDoc(access, { ...fields, ...start }),
+    );
     yield* tellDocsChanged(member.workspaceId, created.affectedUserIds);
     return yield* encodeDoc(toDoc(created.doc), privateResponse);
   });

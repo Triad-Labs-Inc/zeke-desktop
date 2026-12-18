@@ -43,6 +43,19 @@ const typed = (ydoc: Y.Doc, text: string) => {
   return Y.encodeStateAsUpdate(ydoc, before);
 };
 
+/** A workbook's session, listed at `formatVersion`. */
+const workbook = (formatVersion: number) =>
+  makeDocSession({
+    sessionId: "s",
+    accountId: "a",
+    workspaceId: "w",
+    docId: "d",
+    snapshot: undefined,
+    unsent: [],
+    listed: { role: "edit", formatVersion },
+    kind: "sheets",
+  });
+
 const session = (listedRole: "view" | "edit" | null = "edit") =>
   makeDocSession({
     sessionId: "s",
@@ -260,6 +273,18 @@ describe("docSession", () => {
     assert.strictEqual(editor.applyLocal(new Uint8Array(0)), "empty");
     assert.strictEqual(editor.applyLocal(Uint8Array.from([255, 1, 2, 3])), "invalid");
     assert.isNull(editor.state().problem);
+  });
+
+  it("opens a workbook read-only at a format its kind does not know, as a prose doc at a newer one", () => {
+    assert.isTrue(workbook(1).state().canEdit);
+    const newer = workbook(1);
+    newer.receive(hello("edit", 2));
+    assert.isTrue(newer.state().unsupportedFormat);
+    assert.strictEqual(newer.applyLocal(typed(new Y.Doc(), "x")), "refused");
+    // A prose doc at the same format is one this app edits.
+    const prose = session();
+    prose.receive(hello("edit", 2));
+    assert.isFalse(prose.state().unsupportedFormat);
   });
 
   it("drops an edit too large for a frame, says so, and clears it at the next edit", () => {

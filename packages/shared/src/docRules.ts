@@ -39,7 +39,8 @@ export const docKindsQueryName = "kinds";
 /** What a client that does not name its kinds can open: prose docs only. */
 export const olderClientDocKinds: ReadonlyArray<DocKind> = ["doc"];
 
-const isDocKind = (value: string): value is DocKind =>
+/** Whether `value` names a kind this code knows ({@link docKinds}). */
+export const isDocKind = (value: string): value is DocKind =>
   (docKinds as ReadonlyArray<string>).includes(value);
 
 /**
@@ -139,6 +140,21 @@ export const docMediaFormatVersion = 2;
  * only version 1 or 2 turns read-only rather than stripping the table.
  */
 export const docTableFormatVersion = 3;
+
+/**
+ * The newest stored format of each kind this code reads and writes. A deck
+ * or a workbook has no format of its own yet: it stays at
+ * {@link docStartFormatVersion} until its kind defines one, and a client
+ * that meets a higher one than it knows for the kind opens it read-only.
+ */
+export const docKindFormatVersions: Readonly<Record<DocKind, number>> = {
+  doc: docFormatVersion,
+  slides: docStartFormatVersion,
+  sheets: docStartFormatVersion,
+};
+
+/** The newest stored format of `kind` this code knows ({@link docKindFormatVersions}). */
+export const newestDocFormatVersionOf = (kind: DocKind): number => docKindFormatVersions[kind];
 
 /**
  * The shortest time between two versions the server keeps of one doc, in

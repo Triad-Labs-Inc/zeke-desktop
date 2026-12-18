@@ -14,6 +14,7 @@ import { ByteSize, DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
+import { docKindFormatOf } from "./docs/docKindFormats.ts";
 import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "./jsonRoutes.ts";
 import { Push } from "./Push.ts";
 import { Rooms } from "./Rooms.ts";
@@ -62,6 +63,10 @@ const invalidResolveRequest = new InvalidWorkspaceRequest({
 
 const invalidAnchor = new InvalidWorkspaceRequest({
   message: `Each end of a comment's anchor must be base64 of 1 to ${docCommentAnchorMaxBytes} bytes.`,
+});
+
+const anchorNotMarked = new InvalidWorkspaceRequest({
+  message: "Comments on this kind of document are on the document as a whole: send no anchor.",
 });
 
 const toReply = (reply: DocCommentReplyRow): DocCommentReply => ({
@@ -177,6 +182,9 @@ const createComment = (rawWorkspaceId: string, rawDocId: string) =>
       maxBodySize: commentBodyMaxSize,
     });
     const anchor = yield* decodeAnchor(body.anchor);
+    if (anchor !== null && !docKindFormatOf(access.docKind).marksComments) {
+      return yield* anchorNotMarked;
+    }
     const created = yield* (yield* Docs).createComment(access, {
       body: body.body,
       quote: body.quote,

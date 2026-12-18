@@ -1,4 +1,4 @@
-import type { DocAccessRole } from "@zeke/shared/docRules";
+import type { DocAccessRole, DocKind } from "@zeke/shared/docRules";
 import {
   decodeDocSyncFrame,
   type DocPresencePerson,
@@ -174,6 +174,11 @@ export interface DocSessionInit {
   readonly unsent: ReadonlyArray<UnsentDocUpdate>;
   /** The doc as the workspace's list last said, if it lists it. */
   readonly listed: { readonly role: DocAccessRole; readonly formatVersion: number } | undefined;
+  /**
+   * The document's kind, whose formats decide whether this app may edit it
+   * (`isKnownDocFormat`); a prose doc when left out.
+   */
+  readonly kind?: DocKind;
   /** The sentences `problem` uses; {@link docSyncNotices} (this computer's) when left out. */
   readonly notices?: DocSyncNotices;
 }
@@ -245,7 +250,8 @@ export const makeDocSession = (init: DocSessionInit) => {
 
   const role = (): DocAccessRole | null => roomRole ?? init.listed?.role ?? null;
   const unsupportedFormat = () =>
-    roomProtocolNewer || !isKnownDocFormat(roomFormat ?? init.listed?.formatVersion ?? 0);
+    roomProtocolNewer ||
+    !isKnownDocFormat(roomFormat ?? init.listed?.formatVersion ?? 0, init.kind);
   const ended = () => status === "access-ended" || status === "deleted" || status === "closed";
   const canEdit = () => !ended() && !unsupportedFormat() && role() === "edit";
   const canSend = () => live && canEdit() && !tooLarge && unsentConflict === null;

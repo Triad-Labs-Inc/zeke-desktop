@@ -9,7 +9,7 @@ import {
   docCommentsBranch,
   docPublicLinksBranch,
   type InboxCursor,
-  type InboxDocKinds,
+  type InboxDocItems,
   inboxBranches,
   inboxPrelude,
   mentionsBranch,
@@ -58,7 +58,7 @@ import type { WorkspaceMember } from "./workspaces.ts";
  * Inbox never moves a channel's read position.
  */
 
-export type { InboxCursor, InboxDocKinds } from "./inboxBranches.ts";
+export type { InboxCursor, InboxDocItems } from "./inboxBranches.ts";
 export type {
   InboxDocCommentDetails,
   InboxDocPublicLinkDetails,
@@ -81,14 +81,14 @@ export const inboxCursorItemKey =
   /^(mention|thread|reaction|doc_comment|doc_public_link):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** What {@link listWorkspaceInbox} is asked. */
-export interface InboxQuery extends InboxDocKinds {
+export interface InboxQuery extends InboxDocItems {
   readonly filter: InboxFilter;
   readonly unreadsOnly: boolean;
   readonly before?: InboxCursor | undefined;
   readonly limit: number;
 }
 
-const branchesOf = (filter: InboxFilter, kinds: InboxDocKinds): Branches => ({
+const branchesOf = (filter: InboxFilter, kinds: InboxDocItems): Branches => ({
   mentions: filter === "all" || filter === "mentions",
   threads: filter === "all" || filter === "threads",
   reactions: filter === "all" || filter === "reactions",
@@ -156,7 +156,7 @@ const reactionsOf = (member: WorkspaceMember) => {
  */
 export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
   const limit = input.limit + 1;
-  const prelude = inboxPrelude(member, { includeDocs: input.includeDocs });
+  const prelude = inboxPrelude(member, input);
   const msg = sql`msg`;
   const isThread = sql`page.kind = 'thread'`;
 
@@ -271,8 +271,8 @@ export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
  * The statement of {@link countInboxUnread}: the whole Inbox's unread
  * count for the person, up to `unreadCountCap`.
  */
-const unreadCountStatement = (member: WorkspaceMember, kinds: InboxDocKinds) =>
-  sql`with ${inboxPrelude(member, { includeDocs: kinds.includeDocs })} select ${unreadCountOf(member, kinds)} as unread_count`;
+const unreadCountStatement = (member: WorkspaceMember, kinds: InboxDocItems) =>
+  sql`with ${inboxPrelude(member, kinds)} select ${unreadCountOf(member, kinds)} as unread_count`;
 
 /**
  * A page of at most `limit` items of `member`'s Inbox in their workspace,
@@ -331,7 +331,7 @@ export const listWorkspaceInbox = (
  */
 export const countInboxUnread = (
   member: WorkspaceMember,
-  kinds: InboxDocKinds,
+  kinds: InboxDocItems,
 ): Effect.Effect<number, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);

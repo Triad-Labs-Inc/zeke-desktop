@@ -1,3 +1,4 @@
+import type { DocKind } from "@zeke/shared/docRules";
 import {
   type NotificationMentions,
   type NotifyPlace,
@@ -85,6 +86,8 @@ export const registerPushDevice = (
     readonly token: string;
     readonly environment: PushEnvironment;
     readonly bundleId: string;
+    /** The document kinds its app can open: a push about a doc goes only to a device of its kind. */
+    readonly docKinds: ReadonlyArray<DocKind>;
   },
 ): Effect.Effect<void, DatabaseError, Database> =>
   Effect.gen(function* () {
@@ -111,15 +114,17 @@ export const registerPushDevice = (
           // The session signed out or expired meanwhile: never leave an orphaned device.
           return;
         }
+        const docKinds = [...input.docKinds];
         yield* tx
           .insert(pushDevices)
-          .values({ userId, ...input })
+          .values({ userId, ...input, docKinds })
           .onConflictDoUpdate({
             target: [pushDevices.platform, pushDevices.environment, pushDevices.token],
             set: {
               userId,
               sessionId: input.sessionId,
               bundleId: input.bundleId,
+              docKinds,
               // Another account's badge says nothing of this one's.
               sentBadge: sql`case when ${pushDevices.userId} = ${userId}
                 then ${pushDevices.sentBadge} end`,
@@ -450,8 +455,12 @@ const ruleOf = (candidate: Candidate, nowMs: number): NotifyRule => {
   };
 };
 
-/** The devices of `userIds`, each person's seen most recently first. */
-export const readDevices = (userIds: ReadonlyArray<string>) =>
+/**
+ * The devices of `userIds`, each person's seen most recently first; for a
+ * push about a doc of `docKind`, only those whose app can open that kind
+ * (`null` for a push about no doc).
+ */
+export const readDevices = (userIds: ReadonlyArray<string>, docKind: DocKind | null) =>
   Effect.gen(function* () {
     if (userIds.length === 0) {
       return new Map<string, Array<PushDeviceTarget>>();
@@ -476,7 +485,12 @@ export const readDevices = (userIds: ReadonlyArray<string>) =>
           gt(sessions.expiresAt, sql`now()`),
         ),
       )
-      .where(inArray(pushDevices.userId, [...userIds]))
+      .where(
+        and(
+          inArray(pushDevices.userId, [...userIds]),
+          docKind === null ? undefined : sql`${docKind} = any(${pushDevices.docKinds})`,
+        ),
+      )
       .orderBy(desc(pushDevices.lastSeenAt), desc(pushDevices.id))
       .pipe(Effect.mapError(toDatabaseError));
     const byUser = new Map<string, Array<PushDeviceTarget>>();
@@ -515,7 +529,10 @@ export const readBadgesIfQuick = (
  */
 const withDevices = (candidates: ReadonlyArray<Candidate>) =>
   Effect.gen(function* () {
-    const devices = yield* readDevices(candidates.map((candidate) => candidate.userId));
+    const devices = yield* readDevices(
+      candidates.map((candidate) => candidate.userId),
+      null,
+    );
     const withOwn = candidates.flatMap((candidate) => {
       const own = devices.get(candidate.userId) ?? [];
       return own.length === 0 ? [] : [{ candidate, own }];
@@ -672,7 +689,7 @@ export const readPushBadge = (
   Database
 > =>
   Effect.gen(function* () {
-    const devices = (yield* readDevices([userId])).get(userId) ?? [];
+    const devices = (yield* readDevices([userId], null)).get(userId) ?? [];
     if (devices.length === 0) {
       return undefined;
     }

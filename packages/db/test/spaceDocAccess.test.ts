@@ -70,6 +70,7 @@ const registerPhone = (userId: string) =>
       ).join(""),
       environment: "production",
       bundleId: mobileBundleId,
+      docKinds: ["doc"],
     });
   });
 
@@ -80,6 +81,7 @@ const docInboxOf = (member: WorkspaceMember) =>
       unreadsOnly: false,
       includeDocs: true,
       includePublicDocLinks: false,
+      docKinds: ["doc"],
       limit: 10,
     }),
     (inbox) => inbox.items.filter((item) => item.kind === "doc_comment"),
@@ -128,6 +130,7 @@ const setupSpaceMatrix = () =>
       { title: "Quantum Legacy" },
     );
     yield* projectDocBlocks({
+      kind: "doc",
       workspaceId,
       docId: mainDoc.id,
       formatVersion: 1,
@@ -135,6 +138,7 @@ const setupSpaceMatrix = () =>
       blocks: [{ blockId: "b1", kind: "paragraph", text: "superconductor roadmap" }],
     });
     yield* projectDocBlocks({
+      kind: "doc",
       workspaceId,
       docId: removedOwnersDoc.id,
       formatVersion: 1,
@@ -293,6 +297,7 @@ describe("Space document access role matrix", () => {
             unreadsOnly: false,
             includeDocs: true,
             includePublicDocLinks: false,
+            docKinds: ["doc"],
             limit: 10,
           });
           assert.isTrue(creatorInbox.items.some((item) => item.kind === "doc_comment"));
@@ -301,6 +306,7 @@ describe("Space document access role matrix", () => {
             unreadsOnly: false,
             includeDocs: true,
             includePublicDocLinks: false,
+            docKinds: ["doc"],
             limit: 10,
           });
           assert.isFalse(viewerInbox.items.some((item) => item.kind === "doc_comment"));

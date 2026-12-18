@@ -6,7 +6,7 @@ import {
   type InboxItemMarked,
   type InboxItemToRead,
   type InboxPageDetails,
-  type InboxDocKinds,
+  type InboxDocItems,
   type InboxQuery,
   listWorkspaceInbox,
   markAllInboxRead,
@@ -119,7 +119,7 @@ export class Inbox extends Context.Service<
      */
     readonly unreadCount: (
       member: WorkspaceMember,
-      kinds: InboxDocKinds,
+      kinds: InboxDocItems,
     ) => Effect.Effect<number, WorkspacesUnavailable>;
   }
 >()("@zeke/server/Inbox") {

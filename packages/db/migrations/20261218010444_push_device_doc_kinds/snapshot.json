@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "143807aa-023c-4b12-8aa0-55a47a452220",
+  "prevIds": [
+    "056bed5c-fb36-4a44-b4a1-83ff802f1d87"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "push_devices",
+        "doc_kinds"
+      ],
+      "writes": [
+        "s|col|public.push_devices.doc_kinds",
+        "n|col|public.push_devices.doc_kinds",
+        "e|col|public.push_devices.doc_kinds"
+      ],
+      "reads": [
+        "n|tbl|public.push_devices",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "push_devices"
+      ],
+      "writes": [
+        "s|ck|public.push_devices.push_devices_doc_kinds_check",
+        "n|ck|public.push_devices.push_devices_doc_kinds_check",
+        "e|ck|public.push_devices.push_devices_doc_kinds_check",
+        "n|con|public.push_devices.push_devices_doc_kinds_check"
+      ],
+      "reads": [
+        "n|tbl|public.push_devices",
+        "n|sch|public",
+        "n|col|public.push_devices.doc_kinds"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "push_devices",
+        "name": "doc_kinds",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{doc}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "push_devices",
+        "name": "push_devices_doc_kinds_check",
+        "value": "\"doc_kinds\" <@ array['doc', 'slides', 'sheets']::text[]",
+        "entityType": "checks"
+      }
+    }
+  ]
+}
