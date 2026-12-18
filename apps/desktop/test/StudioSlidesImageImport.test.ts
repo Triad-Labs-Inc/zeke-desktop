@@ -43,13 +43,13 @@ describe("pictures for slides", () => {
         const files = yield* studio.listLibraryFiles({ expectedScope: scopeA });
         assert.isTrue(files.ok);
         if (!files.ok) return;
-        const [file] = files.data;
         assert.strictEqual(files.data.length, 1);
-        assert.strictEqual(file?.displayName, "Team offsite.png");
+        const file = files.data[0]!;
+        assert.strictEqual(file.displayName, "Team offsite.png");
         assert.deepStrictEqual(imported, {
           ok: true,
           data: {
-            libraryFileId: file?.fileId,
+            libraryFileId: file.fileId,
             mimeType: "image/png",
             size: { width: 1, height: 1 },
           },
