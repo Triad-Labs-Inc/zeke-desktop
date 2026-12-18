@@ -15,6 +15,7 @@ import {
   anchoredCommentsView,
 } from "./anchoredComments.ts";
 import { type SlideTextRect, slideTextCaretOf } from "./deckPresence.ts";
+import { bytesToBase64 } from "./studioDocEditing.ts";
 
 /**
  * A Space deck's comments on its slides (boards B13, B14, C18): the
@@ -36,13 +37,6 @@ export interface SlideCommentSelection {
   readonly elementId: string | null;
   /** Offsets in the text box's text, `from < to`; `null` for the object as a whole. */
   readonly text: { readonly from: number; readonly to: number } | null;
-}
-
-/** Base64 of `bytes`, with no Node `Buffer` (the window has none). */
-export function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
 }
 
 /**
@@ -75,7 +69,7 @@ export function buildSlideCommentAnchor(
 }
 
 /** `point` turned `deg` degrees about `pivot`, as the slide turns an object. */
-const turnedAbout = (point: SlidePoint, pivot: SlidePoint, deg: number): SlidePoint => {
+export const turnedAbout = (point: SlidePoint, pivot: SlidePoint, deg: number): SlidePoint => {
   if (deg === 0) return point;
   const r = (deg * Math.PI) / 180;
   const dx = point.x - pivot.x;
@@ -96,13 +90,29 @@ export interface SlideCommentUnderline {
   readonly rects: ReadonlyArray<SlideTextRect>;
 }
 
+// Laying out a box's text is the costly part of drawing a comment, and the
+// pins, underlines and reading order all ask for the same ranges: each is
+// laid out once per version of its box (a deck's elements are never changed
+// in place, so a changed box is a new object).
+const underlines = new WeakMap<StudioSlideElement, Map<string, SlideCommentUnderline | null>>();
+
 export function slideCommentUnderlineOf(
   element: StudioSlideElement,
   range: { readonly from: number; readonly to: number },
 ): SlideCommentUnderline | null {
   if (element.kind !== "text") return null;
+  let ranges = underlines.get(element);
+  if (ranges === undefined) {
+    ranges = new Map();
+    underlines.set(element, ranges);
+  }
+  const key = `${range.from} ${range.to}`;
+  const known = ranges.get(key);
+  if (known !== undefined) return known;
   const { range: rects } = slideTextCaretOf(element, { anchor: range.from, head: range.to });
-  return rects.length === 0 ? null : { frame: elementBox(element), rects };
+  const underline = rects.length === 0 ? null : { frame: elementBox(element), rects };
+  ranges.set(key, underline);
+  return underline;
 }
 
 /** How far a text comment's pin sits from the end of its last line, in screen pixels (board B13). */
@@ -142,14 +152,11 @@ export function slideCommentPinOf(
 ): SlidePoint | null {
   const point = slideCommentPinPoint(element, place);
   if (point === null || place.range === null || scale <= 0) return point;
-  const box = elementBox(element);
-  const r = (box.rotation * Math.PI) / 180;
-  const dx = slideTextPinOffsetPx.x / scale;
-  const dy = slideTextPinOffsetPx.y / scale;
-  return {
-    x: point.x + dx * Math.cos(r) - dy * Math.sin(r),
-    y: point.y + dx * Math.sin(r) + dy * Math.cos(r),
+  const offset = {
+    x: point.x + slideTextPinOffsetPx.x / scale,
+    y: point.y + slideTextPinOffsetPx.y / scale,
   };
+  return turnedAbout(offset, point, elementBox(element).rotation);
 }
 
 /** The objects of each slide of `deck`, by slide id then object id. */

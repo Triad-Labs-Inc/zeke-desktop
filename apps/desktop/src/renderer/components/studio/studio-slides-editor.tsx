@@ -39,7 +39,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { SlideCommentSelection } from "../../lib/deckComments.ts";
+import type { SlideCommentRequestAnchor, SlideCommentSelection } from "../../lib/deckComments.ts";
 import { type DeckCollaborator, deckPlaceOf, peopleBySlide } from "../../lib/deckPresence.ts";
 import type { SharePerson } from "../../lib/docShare.ts";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
@@ -90,6 +90,7 @@ import {
 } from "./studio-slides-format-panel.tsx";
 import type { SlideCommentMarks } from "./studio-slides-comment-pins.tsx";
 import {
+  isCommentKey,
   type SlideCommentAction,
   type SlideCommentDraft,
   SlideCommentDraftBox,
@@ -255,11 +256,18 @@ export interface StudioSlidesComments {
   readonly you: CommentAuthor;
   readonly people: ReadonlyArray<SharePerson>;
   /**
-   * Makes a new comment on `target`, quoting `quote`: answers `null` once
-   * made (the host then shows it in the comments), else one calm sentence.
+   * The anchor a new comment on `target` asks for, read as its box opens,
+   * so what others edit while it is written never moves it; `null` when
+   * the target is not in the deck (the comment goes on the deck as a whole).
+   */
+  readonly anchorOf: (target: SlideCommentSelection) => SlideCommentRequestAnchor | null;
+  /**
+   * Makes a new comment at `anchor` (from `anchorOf`), quoting `quote`:
+   * answers `null` once made (the host then shows it in the comments),
+   * else one calm sentence.
    */
   readonly create: (input: {
-    readonly target: SlideCommentSelection;
+    readonly anchor: SlideCommentRequestAnchor | null;
     readonly quote: string;
     readonly body: string;
     readonly mentionedUserIds: ReadonlyArray<string>;
@@ -286,15 +294,6 @@ export interface StudioSlidesPresence {
 const compactEditorWidth = 1_100;
 
 const newSlideId = (): string => `slide-${crypto.randomUUID()}`;
-
-/**
- * ⌥⌘M (⌥Ctrl+M off a Mac), which starts a comment. Read by `code`: on a
- * Mac, ⌥M types "µ", so `key` never says M.
- */
-const isCommentKey = (
-  event: Pick<globalThis.KeyboardEvent, "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
-): boolean =>
-  event.code === "KeyM" && event.altKey && (event.metaKey || event.ctrlKey) && !event.shiftKey;
 
 /**
  * The one object a comment on `selected` goes on: the object itself, or a
@@ -329,6 +328,19 @@ const undoRedoKey = (
   }
   return true;
 };
+
+/**
+ * Marks a part of the editor whose fields are not the deck's (the header,
+ * the comments): typing there, ⌘Z and the editor's other keys are the
+ * field's own. The deck's own fields (a text box, a table cell, the notes,
+ * the Format panel) still undo the deck.
+ */
+const outsideDeckKeys = { "data-slides-outside-keys": "" } as const;
+
+const isOutsideDeckField = (target: EventTarget | null): boolean =>
+  isEditableTarget(target) &&
+  target instanceof Element &&
+  target.closest("[data-slides-outside-keys]") !== null;
 
 const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
   a.length === b.length && a.every((id, i) => id === b[i]);
@@ -465,9 +477,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const [reading, setReading] = useState<SlideTextEditing | null>(null);
   // The text selected in the box being edited or read; read only while that box is open.
   const [textRange, setTextRange] = useState<SlideBoxTextRange | null>(null);
-  // A new comment being written, and a serial so each one starts with an empty box.
+  // A new comment being written, its anchor as the box opened, and a serial so each one starts with an empty box.
   const [draft, setDraft] = useState<{
     readonly draft: SlideCommentDraft;
+    readonly anchor: SlideCommentRequestAnchor | null;
     readonly serial: number;
   } | null>(null);
   const chooseObjects = useCallback(
@@ -532,10 +545,15 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   if (reading !== null && (canEdit || comments === undefined || !selectable)) {
     setReading(null);
   }
-  // A draft ends with its slide, and as soon as the person may no longer comment.
+  // A draft ends with its slide or its object (someone else deleted it), and
+  // as soon as the person may no longer comment.
+  const draftTarget = draft?.draft.target;
   if (
-    draft !== null &&
-    (comments === undefined || draft.draft.target.slideId !== currentSlide?.id)
+    draftTarget !== undefined &&
+    (comments === undefined ||
+      draftTarget.slideId !== currentSlide?.id ||
+      (draftTarget.elementId !== null &&
+        !currentSlide.elements.some((element) => element.id === draftTarget.elementId)))
   ) {
     setDraft(null);
   }
@@ -604,15 +622,21 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       ? null
       : commentStartOf(currentSlide.id, liveTextRange, selectedElements);
   const setTextEditing = textTools.setEditing;
-  /** Opens the box of a new comment; typing or reading in a box ends, so its text shows as the slide draws it. */
+  const anchorOf = comments?.anchorOf;
+  /**
+   * Opens the box of a new comment, with its anchor read now; typing or
+   * reading in a box ends, so its text shows as the slide draws it.
+   */
   const openDraft = useCallback(
     (next: SlideCommentDraft) => {
+      if (anchorOf === undefined) return;
+      const anchor = anchorOf(next.target);
       setTextEditing(null);
       setReading(null);
       setTableCell(null);
-      setDraft((current) => ({ draft: next, serial: (current?.serial ?? 0) + 1 }));
+      setDraft((current) => ({ draft: next, anchor, serial: (current?.serial ?? 0) + 1 }));
     },
-    [setTextEditing],
+    [anchorOf, setTextEditing],
   );
   const startComment = () => {
     if (commentStart !== null) openDraft(commentStart);
@@ -621,11 +645,11 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     comments === undefined ? null : { enabled: commentStart !== null, start: startComment };
   // The same function while comments stay on, so the rail's thumbnails never draw again for it.
   const commentOnSlide = useCallback(
-    (index: number) => {
-      const slide = session.getSnapshot().deck.slides[index];
-      if (slide === undefined) return;
+    (slideId: string) => {
+      const index = session.getSnapshot().deck.slides.findIndex((slide) => slide.id === slideId);
+      if (index === -1) return;
       goToSlide(index);
-      openDraft({ target: { slideId: slide.id, elementId: null, text: null }, quote: "" });
+      openDraft({ target: { slideId, elementId: null, text: null }, quote: "" });
     },
     [session, goToSlide, openDraft],
   );
@@ -633,27 +657,27 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     rootRef.current
       ?.querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')
       ?.focus({ preventScroll: true });
-  const shownDraft = draft;
   const commentDraft =
-    shownDraft === null || comments === undefined || currentSlide === undefined
+    draft === null || comments === undefined || currentSlide === undefined
       ? null
       : {
-          draft: shownDraft.draft,
+          draft: draft.draft,
           box: (
             <SlideCommentDraftBox
-              key={shownDraft.serial}
-              draft={shownDraft.draft}
+              key={draft.serial}
+              draft={draft.draft}
               element={currentSlide.elements.find(
-                (element) => element.id === shownDraft.draft.target.elementId,
+                (element) => element.id === draft.draft.target.elementId,
               )}
               slideNumber={safeIndex + 1}
               you={comments.you}
               people={comments.people}
               onSend={async (body, mentionedUserIds) => {
-                const { target, quote } = shownDraft.draft;
-                const failure = await comments.create({ target, quote, body, mentionedUserIds });
+                const { anchor, serial } = draft;
+                const quote = draft.draft.quote;
+                const failure = await comments.create({ anchor, quote, body, mentionedUserIds });
                 if (failure === null) {
-                  setDraft((current) => (current?.serial === shownDraft.serial ? null : current));
+                  setDraft((current) => (current?.serial === serial ? null : current));
                 }
                 return failure;
               }}
@@ -781,6 +805,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         event.preventDefault();
         startComment();
       }
+      return;
+    }
+    // A field that is not the deck's (a comment's reply, the deck's name) keeps its own keys.
+    if (isOutsideDeckField(event.target)) {
       return;
     }
     if (undoRedoKey(session, event)) {
@@ -1021,7 +1049,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px] outline-none"
     >
       {hideHeader ? null : (
-        <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+        <header
+          {...outsideDeckKeys}
+          className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5"
+        >
           {headerLead ?? (
             <div className="flex min-w-0 items-center gap-2.5">
               <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-clay/15 text-clay">
@@ -1337,7 +1368,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                       openCount={comments.openCount}
                       drawer={compact ? { onClose: comment.close } : null}
                     >
-                      {comments.panel}
+                      <div {...outsideDeckKeys} className="contents">
+                        {comments.panel}
+                      </div>
                     </SlidesCommentsPanel>
                   </div>
                 ) : null}
@@ -1440,12 +1473,17 @@ function useCommentsSide(
     [onOpenChange, shown, setPanelTab, setFormatOpen],
   );
   const close = useCallback(() => onOpenChange?.(false), [onOpenChange]);
-  const openCount = comments?.openCount;
-  const content = comments?.panel;
-  const tab = useMemo(
-    () => (openCount === undefined ? undefined : { openCount, content }),
-    [openCount, content],
-  );
+  const tab =
+    comments === undefined
+      ? undefined
+      : {
+          openCount: comments.openCount,
+          content: (
+            <div {...outsideDeckKeys} className="contents">
+              {comments.panel}
+            </div>
+          ),
+        };
   return { shown, onTabChange, close, tab };
 }
 

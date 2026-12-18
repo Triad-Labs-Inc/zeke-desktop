@@ -17,14 +17,7 @@ import {
   studioSlideTextMetrics,
   type StudioSlideTheme,
 } from "@zeke/shared/studioSlides";
-import {
-  type KeyboardEvent,
-  memo,
-  type PointerEvent,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-} from "react";
+import { memo, type PointerEvent, useEffect, useLayoutEffect, useRef } from "react";
 import {
   docPositionOf,
   droppedSpaces,
@@ -45,6 +38,7 @@ import {
   withoutFormatting,
 } from "../../lib/slideText.ts";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
+import { isCommentKey } from "./studio-slides-comment-draft.tsx";
 import { type SlideTextShortcut, slideTextShortcut } from "./studio-slides-text-actions.ts";
 import { createSlideTextComposition } from "./studio-slides-text-composition.ts";
 
@@ -100,9 +94,10 @@ export interface StudioSlidesTextEditorProps {
   /** The selected text as it changes, such as for a comment on it. */
   readonly onRange?: (range: SlideTextRange) => void;
   /**
-   * Text to select, never to change (a commenter's, C18): no typing,
-   * pasting, cutting, dropping or formatting, and no toolbar controls.
-   * Escape still ends it.
+   * Text to select, never to change (a commenter's, C18): selected with
+   * the pointer or the keyboard (arrows with Shift, Home, End, ⌘A) and
+   * copied, but no typing, deleting, pasting, cutting, dropping, undoing
+   * or formatting, and no toolbar controls. Escape still ends it.
    */
   readonly readOnly?: boolean;
 }
@@ -341,7 +336,6 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
   onRange,
   readOnly = false,
 }: StudioSlidesTextEditorProps) {
-  const boxRef = useRef<HTMLDivElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   // The view's callbacks read the latest props through this.
@@ -421,9 +415,11 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
       },
     });
     // Fixed for the editor's life: a box opened to read is never one to type in.
+    // Its text stays editable to the browser, so the keyboard moves and
+    // extends the selection in it; every way in for a change is refused
+    // below, and `filterTransaction` refuses whatever gets past them.
     const readOnlyView = first.readOnly;
     const view: EditorView = new EditorView(mount, {
-      editable: () => !readOnlyView,
       state: EditorState.create({
         doc: slideTextDoc(first.element.paragraphs),
         plugins: [
@@ -452,7 +448,13 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
         ),
       }),
       decorations: composition.decorations,
+      handleTextInput: () => readOnlyView,
+      handlePaste: () => readOnlyView,
+      handleDrop: () => readOnlyView,
       handleKeyDown: (_view, event) => {
+        if (readOnlyView) {
+          return readOnlyKeyDown(event, () => latest.current.onEnd());
+        }
         const shortcut = slideTextShortcut(event);
         if (shortcut === null) {
           return false;
@@ -461,24 +463,32 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
         latest.current.onShortcut(shortcut);
         return true;
       },
-      handleDOMEvents: {
-        paste: (_view, event) => {
-          pasteIsOurs = isSlideTextCopy(event.clipboardData);
-          return false;
-        },
-        drop: (_view, event) => {
-          pasteIsOurs = isSlideTextCopy(event.dataTransfer);
-          return false;
-        },
-        compositionstart: () => {
-          composition.start();
-          return false;
-        },
-        compositionend: (endedView) => {
-          composition.end(endedView);
-          return false;
-        },
-      },
+      handleDOMEvents: readOnlyView
+        ? {
+            beforeinput: refuseEvent,
+            paste: refuseEvent,
+            cut: refuseEvent,
+            drop: refuseEvent,
+            compositionstart: refuseEvent,
+          }
+        : {
+            paste: (_view, event) => {
+              pasteIsOurs = isSlideTextCopy(event.clipboardData);
+              return false;
+            },
+            drop: (_view, event) => {
+              pasteIsOurs = isSlideTextCopy(event.dataTransfer);
+              return false;
+            },
+            compositionstart: () => {
+              composition.start();
+              return false;
+            },
+            compositionend: (endedView) => {
+              composition.end(endedView);
+              return false;
+            },
+          },
       transformPasted: (slice) => (pasteIsOurs ? slice : withoutFormatting(slice)),
       clipboardSerializer: slideTextClipboardSerializer,
       // Each line of plain text is a paragraph; blank lines stay.
@@ -551,11 +561,8 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
     } else {
       view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
     }
-    if (readOnlyView) {
-      // A view that cannot be typed in takes no focus: its box holds the keys, Escape included.
-      boxRef.current?.focus({ preventScroll: true });
-    } else {
-      view.focus();
+    view.focus();
+    if (!readOnlyView) {
       first.onControls({
         toggleMark: (mark) => run(toggleMark(slideTextSchema.marks[mark]))(),
         setColor: (color) => run(setColorCommand(color))(),
@@ -597,21 +604,10 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
   }, [element]);
 
   const rotation = element.rotation ?? 0;
-  const onReadOnlyKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      latest.current.onEnd();
-    }
-  };
   return (
     <div
-      ref={boxRef}
       data-testid="slides-text-editor"
       data-read-only={readOnly ? "true" : undefined}
-      // Read-only, the box itself holds the keys, which ProseMirror leaves alone.
-      tabIndex={readOnly ? -1 : undefined}
-      onKeyDown={readOnly ? onReadOnlyKeyDown : undefined}
       // Presses inside the text place the caret; they are not slide gestures.
       onPointerDown={(event: PointerEvent<HTMLDivElement>) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
@@ -629,6 +625,53 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
     </div>
   );
 });
+
+/** Refuses a DOM event that would change a read-only box's text, before the browser acts on it. */
+const refuseEvent = (_view: EditorView, event: Event): boolean => {
+  event.preventDefault();
+  return true;
+};
+
+/** Keys that change text with ⌘ or Ctrl: undo, redo, cut and paste. */
+const textChangingModKeys: ReadonlySet<string> = new Set(["z", "y", "x", "v"]);
+
+/** A key's name rather than a character it types, such as "ArrowLeft" or "Shift". */
+const namedKey = /^[A-Z][A-Za-z0-9]+$/;
+
+/** Keys that change text on their own, or with any modifier. */
+const textChangingKeys: ReadonlySet<string> = new Set(["backspace", "delete", "enter", "tab"]);
+
+/**
+ * A key pressed in a read-only box, as ProseMirror's `handleKeyDown`:
+ * Escape ends reading; a key that would change the text (typing,
+ * Backspace, Delete, Enter, Tab, undo, redo, cut, paste, a formatting
+ * shortcut) is refused and kept from the editor's own shortcuts. Moving
+ * and extending the selection, ⌘A, ⌘C, ⌥⌘M and the window's own
+ * shortcuts pass.
+ */
+const readOnlyKeyDown = (event: globalThis.KeyboardEvent, end: () => void): boolean => {
+  if (event.key === "Escape") {
+    event.stopPropagation();
+    end();
+    return true;
+  }
+  if (isCommentKey(event)) {
+    return false;
+  }
+  const mod = event.metaKey || event.ctrlKey;
+  const key = event.key.toLowerCase();
+  const changesText =
+    textChangingKeys.has(key) ||
+    (mod && textChangingModKeys.has(key)) ||
+    slideTextShortcut(event) !== null ||
+    // A character typed, with no ⌘ or Ctrl: anything but a named key ("ArrowLeft", "Dead").
+    (!mod && !namedKey.test(event.key));
+  if (changesText) {
+    event.stopPropagation();
+    return true;
+  }
+  return false;
+};
 
 /** A document position as an offset in the box's text, its paragraphs joined by one line break each. */
 const textOffsetAt = (doc: Node, pos: number): number => {

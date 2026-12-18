@@ -4,6 +4,7 @@ import { docMenuOf, spaceIdOf } from "../lib/docsSidebar.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { CommentBubbleIcon } from "./comment-thread.tsx";
 import type { DocDialogRequest } from "./doc-dialogs.tsx";
 import { DocLifecycleItems, RowMenu } from "./docs-sidebar-rows.tsx";
 import { Button } from "./ui/button.tsx";
@@ -158,17 +159,7 @@ function DeckCommentsButton({ open, openCount, onToggle }: DeckCommentsButtonSta
         open && "bg-muted text-foreground",
       )}
     >
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={1.9}
-        strokeLinejoin="round"
-        className="size-[18px] shrink-0"
-      >
-        <path d="M4 5h16v11H9l-5 4z" />
-      </svg>
+      <CommentBubbleIcon strokeWidth={1.9} className="size-[18px] shrink-0" />
       {openCount > 0 ? (
         <span aria-hidden="true" className="text-[13px] leading-[18px]">
           {openCount}

@@ -15,6 +15,9 @@ import { isOpenComment } from "./docComments.ts";
  *   part in the whole document's lists, with no number.
  */
 
+/** Which threads a panel lists: the part on screen, or the whole document's. */
+export type AnchoredCommentsMode = "scope" | "all";
+
 /** How a kind of document places its anchors. */
 export interface AnchoredCommentRules<TAnchor> {
   /** The part an anchor is in: a slide's or a sheet's id. */
@@ -62,23 +65,23 @@ export interface AnchoredCommentsView<TAnchor> {
   };
 }
 
-const unanchoredOrder = Number.POSITIVE_INFINITY;
-
 /** Threads in the document's order: by part, then reading order; those without an anchor last. */
 const sortThreads = <TAnchor>(
   threads: ReadonlyArray<AnchoredThread<TAnchor>>,
   rules: AnchoredCommentRules<TAnchor>,
   scopeIndex: ReadonlyMap<string, number>,
 ): ReadonlyArray<AnchoredThread<TAnchor>> => {
-  const indexOf = (thread: AnchoredThread<TAnchor>) =>
-    thread.scopeId === null
-      ? unanchoredOrder
-      : (scopeIndex.get(thread.scopeId) ?? rules.scopeOrder.length);
+  const indexOf = (scopeId: string) => scopeIndex.get(scopeId) ?? rules.scopeOrder.length;
   // `toSorted` is stable: equal threads keep the comments' own order (oldest first).
   return threads.toSorted((a, b) => {
-    const byScope = indexOf(a) - indexOf(b);
-    if (byScope !== 0 && !Number.isNaN(byScope)) return byScope;
-    if (a.scopeId !== b.scopeId) return (a.scopeId ?? "").localeCompare(b.scopeId ?? "");
+    if (a.scopeId === null || b.scopeId === null) {
+      // Those without an anchor come after every part, in the comments' own order.
+      return (a.scopeId === null ? 1 : 0) - (b.scopeId === null ? 1 : 0);
+    }
+    const byScope = indexOf(a.scopeId) - indexOf(b.scopeId);
+    if (byScope !== 0) return byScope;
+    // Two parts the document does not list: by id, so they never interleave.
+    if (a.scopeId !== b.scopeId) return a.scopeId.localeCompare(b.scopeId);
     if (a.anchor === null || b.anchor === null) return 0;
     return rules.compareAnchors(a.anchor, b.anchor);
   });

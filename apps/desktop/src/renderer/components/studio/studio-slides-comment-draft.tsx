@@ -9,16 +9,17 @@ import {
   studioSlideHeight,
   studioSlideWidth,
 } from "@zeke/shared/studioSlides";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { mentionedIdsIn } from "../../lib/docComments.ts";
 import type { SharePerson } from "../../lib/docShare.ts";
 import {
   type SlideCommentSelection,
   slideCommentAnchorLabel,
   slideCommentUnderlineOf,
+  turnedAbout,
 } from "../../lib/deckComments.ts";
-import type { CommentAuthor } from "../comment-thread.tsx";
-import { CommentField, type CommentText, emptyCommentText } from "../doc-comment-field.tsx";
+import { type CommentAuthor, useCommentSend } from "../comment-thread.tsx";
+import { CommentField } from "../doc-comment-field.tsx";
 import { Notice } from "../notice.tsx";
 import { InitialAvatar } from "../person-avatar.tsx";
 import { Button } from "../ui/button.tsx";
@@ -39,6 +40,18 @@ export interface SlideCommentAction {
   readonly enabled: boolean;
   readonly start: () => void;
 }
+
+/** The keys that start a comment, as `useShortcutHint` writes them: ⌥⌘M, or Alt+Ctrl+M off a Mac. */
+export const slideCommentKeys = "alt+mod+m";
+
+/**
+ * Whether a key press is {@link slideCommentKeys}. Read by `code`, never
+ * `key`: on a Mac, Option+M types "µ", so `key` never says M there.
+ */
+export const isCommentKey = (
+  event: Pick<KeyboardEvent, "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+): boolean =>
+  event.code === "KeyM" && event.altKey && (event.metaKey || event.ctrlKey) && !event.shiftKey;
 
 /** A comment being written: what it is on, and the text it quotes (empty for an object or slide). */
 export interface SlideCommentDraft {
@@ -72,18 +85,6 @@ const rectAround = (points: ReadonlyArray<SlidePoint>, scale: number): ScreenRec
     top: Math.min(...ys),
     right: Math.max(...xs),
     bottom: Math.max(...ys),
-  };
-};
-
-/** `point` turned `deg` degrees about `pivot`, as the slide turns an object. */
-const turnedAbout = (point: SlidePoint, pivot: SlidePoint, deg: number): SlidePoint => {
-  if (deg === 0) return point;
-  const r = (deg * Math.PI) / 180;
-  const dx = point.x - pivot.x;
-  const dy = point.y - pivot.y;
-  return {
-    x: pivot.x + dx * Math.cos(r) - dy * Math.sin(r),
-    y: pivot.y + dx * Math.sin(r) + dy * Math.cos(r),
   };
 };
 
@@ -231,18 +232,10 @@ export function SlideCommentDraftBox({
   onSend: (body: string, mentionedUserIds: ReadonlyArray<string>) => Promise<string | null>;
   onCancel: () => void;
 }) {
-  const [value, setValue] = useState<CommentText>(emptyCommentText);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const empty = value.text.trim() === "";
-  // Closed while its send was out: the answer belongs to no box any more.
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  // Once made, the host closes the box: there is nothing to do here after a send.
+  const { value, setValue, empty, sending, error, send } = useCommentSend((text) =>
+    onSend(text.text, mentionedIdsIn(text.text, text.picks)),
+  );
   const { target, quote } = draft;
   const label = slideCommentAnchorLabel({
     place: { slideId: target.slideId, elementId: target.elementId, range: target.text },
@@ -251,21 +244,10 @@ export function SlideCommentDraftBox({
     slideNumber,
   });
 
-  const send = () => {
-    if (empty || sending) return;
-    setSending(true);
-    setError(null);
-    void onSend(value.text, mentionedIdsIn(value.text, value.picks)).then((failure) => {
-      if (!mounted.current) return;
-      setSending(false);
-      setError(failure);
-    });
-  };
-
   return (
     <section
       aria-label="New comment"
-      className="flex flex-col gap-2 rounded-[10px] border border-border bg-popover p-[10px] text-popover-foreground shadow-[0_8px_24px_rgba(55,53,47,0.16)]"
+      className="flex flex-col gap-2 rounded-[10px] border border-border bg-popover p-[10px] text-popover-foreground shadow-md"
     >
       <div className="flex min-w-0 items-center gap-2">
         <InitialAvatar userId={you.userId} name={you.name} size="directory-stack" />

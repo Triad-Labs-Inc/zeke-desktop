@@ -1,15 +1,15 @@
 import type { DeckCommentAnchorPlace } from "@zeke/doc-format/deckEditing";
 import type { StudioSlideElement, StudioSlidesDeck } from "@zeke/shared/studioSlides";
-import { type ReactNode, useMemo } from "react";
-import type { AnchoredCommentsView, AnchoredThread } from "../lib/anchoredComments.ts";
+import { useMemo } from "react";
+import type {
+  AnchoredCommentsMode,
+  AnchoredCommentsView,
+  AnchoredThread,
+} from "../lib/anchoredComments.ts";
 import { slideCommentAnchorLabel } from "../lib/deckComments.ts";
 import type { SharePerson } from "../lib/docShare.ts";
 import type { DocCommentsController } from "../lib/useDocComments.ts";
-import {
-  type AnchoredCommentsCopy,
-  type AnchoredCommentsMode,
-  AnchoredCommentsPanel,
-} from "./anchored-comments-panel.tsx";
+import { type AnchoredCommentsCopy, AnchoredCommentsPanel } from "./anchored-comments-panel.tsx";
 
 /**
  * A Space deck's comments (boards B13, B14): {@link AnchoredCommentsPanel}
@@ -25,7 +25,6 @@ export function DeckCommentsPanel({
   people,
   activeCommentId,
   onSelectComment,
-  composer,
   focusRequest,
 }: {
   /** The deck as it reads now, for slide numbers and what each object is. */
@@ -37,7 +36,6 @@ export function DeckCommentsPanel({
   people: ReadonlyArray<SharePerson>;
   activeCommentId: string | null;
   onSelectComment: (commentId: string) => void;
-  composer?: ReactNode;
   focusRequest?: number | undefined;
 }) {
   const { slideNumbers, elements } = useMemo(() => {
@@ -93,7 +91,6 @@ export function DeckCommentsPanel({
       people={people}
       activeCommentId={activeCommentId}
       onSelectComment={onSelectComment}
-      composer={composer}
       focusRequest={focusRequest}
     />
   );

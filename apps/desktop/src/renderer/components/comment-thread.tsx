@@ -32,6 +32,34 @@ export interface CommentAuthor {
   readonly name: string;
 }
 
+/**
+ * The speech bubble that stands for comments where there is no word for
+ * them: a deck's Comments button (board B7) and a commenter's chip and
+ * Comment button (board C18).
+ */
+export function CommentBubbleIcon({
+  className,
+  strokeWidth = 2,
+}: {
+  className: string;
+  strokeWidth?: number;
+}) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M4 5h16v11H9l-5 4z" />
+    </svg>
+  );
+}
+
 /** A comment's or reply's author, when, and text (board C4). */
 export function CommentMessage({
   message,
@@ -267,6 +295,43 @@ export function CommentThreadCard({
 }
 
 /**
+ * A new comment's text and its send, for any box a new comment is
+ * written in (a doc's, a slide's, a cell's): `send` sends the text once,
+ * never while a send is out or the text is empty, and keeps it with the
+ * calm sentence `onSend` answers when the comment could not be made.
+ * `onSent` runs once it was, unless the box closed meanwhile.
+ */
+export function useCommentSend(
+  onSend: (text: CommentText) => Promise<string | null>,
+  onSent?: () => void,
+) {
+  const [value, setValue] = useState<CommentText>(emptyCommentText);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const empty = value.text.trim() === "";
+  // Closed while its send was out: the answer belongs to no box any more.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const send = () => {
+    if (empty || sending) return;
+    setSending(true);
+    setError(null);
+    void onSend(value).then((failure) => {
+      if (!mounted.current) return;
+      setSending(false);
+      setError(failure);
+      if (failure === null) onSent?.();
+    });
+  };
+  return { value, setValue, empty, sending, error, send };
+}
+
+/**
  * The box a new comment is written in (board U4): the writer's avatar and
  * text, then "@ to mention", Cancel and Comment. `onSend` answers `null`
  * once sent, or one calm sentence, shown under the box; `onDone` says the
@@ -284,33 +349,9 @@ export function CommentComposerCore({
   onSend: (text: CommentText) => Promise<string | null>;
   onDone: (sent: boolean) => void;
 }) {
-  const [value, setValue] = useState<CommentText>(emptyCommentText);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const empty = value.text.trim() === "";
-  // Closed while its send was out: the answer belongs to no box any more.
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  const send = () => {
-    if (empty || sending) return;
-    setSending(true);
-    setError(null);
-    void onSend(value).then((failure) => {
-      if (!mounted.current) return;
-      setSending(false);
-      if (failure === null) {
-        onDone(true);
-      } else {
-        setError(failure);
-      }
-    });
-  };
+  const { value, setValue, empty, sending, error, send } = useCommentSend(onSend, () =>
+    onDone(true),
+  );
 
   return (
     <>

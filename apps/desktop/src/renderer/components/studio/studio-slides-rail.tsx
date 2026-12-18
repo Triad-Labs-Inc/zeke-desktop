@@ -6,6 +6,7 @@ import type {
 } from "@zeke/shared/studioSlides";
 import { ChevronDownIcon, EllipsisIcon, PlusIcon } from "lucide-react";
 import { type DragEvent, type KeyboardEvent, memo, useRef, useState } from "react";
+import { useAfterMenuClose } from "../../lib/useAfterMenuClose.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import {
@@ -43,11 +44,11 @@ export interface StudioSlidesRailProps {
   /** Who else is on each slide of a shared deck, by slide id, for its dots; none in Studio. */
   readonly slidePresence?: ReadonlyMap<string, ReadonlyArray<SlidePresencePerson>>;
   /**
-   * Starts a comment on slide `index` (boards B11, B12), once its menu has
-   * closed, where comments may be written; none in Studio or for a
-   * viewer. Who may not edit gets a menu of this item alone.
+   * Starts a comment on the slide `slideId` (boards B11, B12), once its
+   * menu has closed, where comments may be written; none in Studio or for
+   * a viewer. Who may not edit gets a menu of this item alone.
    */
-  readonly onCommentOnSlide?: (index: number) => void;
+  readonly onCommentOnSlide?: (slideId: string) => void;
 }
 
 const slideDragType = "application/x-zeke-slide";
@@ -84,7 +85,7 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
   const [menuSlideId, setMenuSlideId] = useState<string | null>(null);
   // "Comment on slide" runs once its menu has closed, so the menu gives the
   // focus back to its button before the comment's box takes it.
-  const afterMenu = useRef<(() => void) | null>(null);
+  const afterMenu = useAfterMenuClose();
   const hasMenu = canEdit || onCommentOnSlide !== undefined;
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
@@ -267,14 +268,10 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
                 <DropdownMenu
                   open={menuOpen}
                   onOpenChange={(open) => {
-                    if (open) afterMenu.current = null;
+                    afterMenu.onOpenChange(open);
                     setMenuSlideId(open ? slide.id : null);
                   }}
-                  onOpenChangeComplete={(open) => {
-                    const run = afterMenu.current;
-                    afterMenu.current = null;
-                    if (!open && run !== null) run();
-                  }}
+                  onOpenChangeComplete={afterMenu.onOpenChangeComplete}
                 >
                   <DropdownMenuTrigger
                     render={
@@ -323,9 +320,7 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
                     {onCommentOnSlide === undefined ? null : (
                       <DropdownMenuItem
                         label="Comment on slide"
-                        onClick={() => {
-                          afterMenu.current = () => onCommentOnSlide(index);
-                        }}
+                        onClick={() => afterMenu.afterClose(() => onCommentOnSlide(slide.id))}
                       >
                         Comment on slide
                       </DropdownMenuItem>

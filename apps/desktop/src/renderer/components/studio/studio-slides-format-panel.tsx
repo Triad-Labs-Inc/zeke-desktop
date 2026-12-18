@@ -17,6 +17,7 @@ import type {
 import { XIcon } from "lucide-react";
 import { type KeyboardEvent, memo, type ReactNode, useState } from "react";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
+import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs.tsx";
 import { ChartFormat } from "./studio-slides-chart-format.tsx";
@@ -448,23 +449,11 @@ function FormatPanelShell({
   readonly commentsCount: number | null;
   readonly children: ReactNode;
 }) {
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    // A field's own Escape puts its value back first and stops there.
-    if (drawer !== null && event.key === "Escape" && !event.defaultPrevented) {
-      event.preventDefault();
-      event.stopPropagation();
-      drawer.onClose();
-    }
-  };
   return (
-    <aside
-      aria-label={tab === "comments" ? "Comments" : "Format"}
-      onKeyDown={onKeyDown}
-      className={
-        drawer !== null
-          ? "flex w-[280px] shrink-0 flex-col overflow-y-auto border-l border-border bg-background text-[12px]/4"
-          : "flex w-[296px] shrink-0 flex-col overflow-y-auto border-l border-border bg-background text-[12px]/4"
-      }
+    <SidePanelFrame
+      label={tab === "comments" ? "Comments" : "Format"}
+      drawer={drawer}
+      className="overflow-y-auto text-[12px]/4"
     >
       <Tabs<SlidesPanelTab>
         value={tab}
@@ -487,18 +476,7 @@ function FormatPanelShell({
               </TabsTrigger>
             )}
           </TabsList>
-          {drawer !== null ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              aria-label="Close Format"
-              onClick={drawer.onClose}
-              className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
-            >
-              <XIcon aria-hidden="true" />
-            </Button>
-          ) : null}
+          <DrawerCloseButton drawer={drawer} label="Close Format" />
         </div>
         <TabsContent
           value={tab}
@@ -511,7 +489,67 @@ function FormatPanelShell({
           {children}
         </TabsContent>
       </Tabs>
+    </SidePanelFrame>
+  );
+}
+
+/**
+ * The right panel's frame (Format's, or a commenter's comments): beside
+ * the slide, or in a narrow pane a drawer that also closes with Escape.
+ */
+function SidePanelFrame({
+  label,
+  drawer,
+  className,
+  children,
+}: {
+  readonly label: string;
+  readonly drawer: { readonly onClose: () => void } | null;
+  readonly className?: string;
+  readonly children: ReactNode;
+}) {
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    // A field's own Escape puts its value back first and stops there.
+    if (drawer !== null && event.key === "Escape" && !event.defaultPrevented) {
+      event.preventDefault();
+      event.stopPropagation();
+      drawer.onClose();
+    }
+  };
+  return (
+    <aside
+      aria-label={label}
+      onKeyDown={onKeyDown}
+      className={cn(
+        "flex shrink-0 flex-col border-l border-border bg-background",
+        drawer !== null ? "w-[280px]" : "w-[296px]",
+        className,
+      )}
+    >
+      {children}
     </aside>
+  );
+}
+
+/** The drawer's ✕, at the end of the panel's top row; none beside the slide. */
+function DrawerCloseButton({
+  drawer,
+  label,
+}: {
+  readonly drawer: { readonly onClose: () => void } | null;
+  readonly label: string;
+}) {
+  return drawer === null ? null : (
+    <Button
+      type="button"
+      variant="ghost"
+      size="md"
+      aria-label={label}
+      onClick={drawer.onClose}
+      className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+    >
+      <XIcon aria-hidden="true" />
+    </Button>
   );
 }
 
@@ -534,41 +572,15 @@ export function SlidesCommentsPanel({
   readonly drawer: { readonly onClose: () => void } | null;
   readonly children: ReactNode;
 }) {
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (drawer !== null && event.key === "Escape" && !event.defaultPrevented) {
-      event.preventDefault();
-      event.stopPropagation();
-      drawer.onClose();
-    }
-  };
   return (
-    <aside
-      aria-label="Comments"
-      onKeyDown={onKeyDown}
-      className={
-        drawer !== null
-          ? "flex w-[280px] shrink-0 flex-col border-l border-border bg-background"
-          : "flex w-[296px] shrink-0 flex-col border-l border-border bg-background"
-      }
-    >
+    <SidePanelFrame label="Comments" drawer={drawer}>
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
         <h2 className="flex h-11 items-center gap-1.5 border-b-2 border-foreground text-[13px] font-semibold text-foreground">
           {commentsTabLabel(openCount)}
         </h2>
-        {drawer !== null ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="md"
-            aria-label="Close comments"
-            onClick={drawer.onClose}
-            className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
-          >
-            <XIcon aria-hidden="true" />
-          </Button>
-        ) : null}
+        <DrawerCloseButton drawer={drawer} label="Close comments" />
       </div>
       {children}
-    </aside>
+    </SidePanelFrame>
   );
 }

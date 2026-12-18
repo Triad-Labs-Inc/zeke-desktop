@@ -13,7 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DocCommentEncoded } from "../src/docsIpc.ts";
-import type { AnchoredCommentsMode } from "../src/renderer/components/anchored-comments-panel.tsx";
+import type { AnchoredCommentsMode } from "../src/renderer/lib/anchoredComments.ts";
 import { DeckCommentsPanel } from "../src/renderer/components/deck-comments-panel.tsx";
 import { deckCommentsView } from "../src/renderer/lib/deckComments.ts";
 import type { DocCommentsController } from "../src/renderer/lib/useDocComments.ts";

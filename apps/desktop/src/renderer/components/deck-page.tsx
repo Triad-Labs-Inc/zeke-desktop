@@ -19,7 +19,12 @@ import {
 import type { DeckCommentAnchorPlace } from "@zeke/doc-format/deckEditing";
 import { LockIcon } from "lucide-react";
 import type { DocEncoded } from "../../docsIpc.ts";
-import { buildSlideCommentAnchor, deckCommentsView } from "../lib/deckComments.ts";
+import type { AnchoredCommentsMode } from "../lib/anchoredComments.ts";
+import {
+  buildSlideCommentAnchor,
+  deckCommentsView,
+  type SlideCommentSelection,
+} from "../lib/deckComments.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
 import { slideOfPerson } from "../lib/deckPresence.ts";
 import { docTitleOf, spaceIdOf } from "../lib/docsSidebar.ts";
@@ -28,9 +33,13 @@ import type { DocShareSources, SharePerson } from "../lib/docShare.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
 import { deckPageViewOf, type SpaceDeck } from "../lib/spaceDeck.ts";
 import { makeSpaceDeckOutput } from "../lib/spaceDeckOutput.ts";
+import {
+  type AnchoredCommentsSide,
+  useAnchoredCommentsSide,
+} from "../lib/useAnchoredCommentsSide.ts";
 import { type DocCommentsController, useDocComments } from "../lib/useDocComments.ts";
 import { useDeckCommentAnchors } from "../lib/useDeckCommentAnchors.ts";
-import type { CommentFocus, DocsController } from "../lib/useDocs.ts";
+import type { DocsController } from "../lib/useDocs.ts";
 import {
   type DocSessionSnapshot,
   type DocSessionStore,
@@ -51,7 +60,6 @@ import {
   deckToolbarDimmedOf,
   SavedCopyNotice,
 } from "./deck-banners.tsx";
-import type { AnchoredCommentsMode } from "./anchored-comments-panel.tsx";
 import { DeckCommentsPanel } from "./deck-comments-panel.tsx";
 import {
   type DeckCommentsButtonState,
@@ -133,7 +141,7 @@ function OpenDeckPage({
   // The slide shown, kept across a new copy (refused edits dropped), so the editor reopens there.
   const slideShown = useMemo(() => latestValue<string | undefined>(undefined), []);
   const title = docTitleOf(frame.title);
-  const comments = useDeckComments({ entry, docId, frame, ydoc });
+  const comments = useDeckComments({ entry, docs, docId, frame, ydoc });
   const history = useDeckHistory({
     entry,
     docs,
@@ -670,17 +678,7 @@ function DeckEditor({
     }),
     [collaborators, goToSlide],
   );
-  const editorComments = useDeckEditorComments({
-    comments,
-    deck,
-    people,
-    userId,
-    goToSlide,
-    focus: docs.commentFocus?.docId === docId ? docs.commentFocus : null,
-    // A viewer or a private deck never shows an Inbox comment: the request is dropped.
-    refusesFocus: role === "view" || isPrivateDeck(frame.doc),
-    clearFocus: docs.clearCommentFocus,
-  });
+  const editorComments = useDeckEditorComments({ comments, deck, people, userId, goToSlide });
   return (
     <StudioSlidesEditor
       session={session}
@@ -738,24 +736,33 @@ interface DeckComments {
   readonly controller: DocCommentsController;
   /** Where each comment stands now in the window's copy, by comment id. */
   readonly anchors: ReadonlyMap<string, DeckCommentAnchorPlace>;
-  readonly side: DeckCommentsSide;
-  /** The window's copy of the deck, which a new comment's anchor is read against. */
-  readonly ydoc: DocSessionSnapshot["ydoc"];
+  readonly side: AnchoredCommentsSide;
+  /**
+   * The anchor a new comment on `target` asks for, read from the window's
+   * copy as the comment's box opens, so edits made while it is written
+   * never move it; `null` when the target is not in the copy (the comment
+   * then goes on the deck as a whole).
+   */
+  readonly anchorOf: StudioSlidesComments["anchorOf"];
 }
 
 /**
  * The deck's comments, for someone who may comment on a deck in a Space.
  * A viewer, and a deck the list does not yet have in a Space (a private
  * one, or one still loading), read nothing: `isPrivateDeck` is false
- * while the list loads, so the Space is asked for instead.
+ * while the list loads, so the Space is asked for instead. An Inbox
+ * comment opens the comments at it, listed with the whole deck's when it
+ * is no longer on a slide; a viewer or a private deck only drops it.
  */
 function useDeckComments({
   entry,
+  docs,
   docId,
   frame,
   ydoc,
 }: {
   entry: AccountWorkspace;
+  docs: DocsController;
   docId: string;
   frame: DocumentFrameState;
   ydoc: DocSessionSnapshot["ydoc"];
@@ -768,10 +775,7 @@ function useDeckComments({
     (snapshot) => docCapabilitiesOf(snapshot.state, undefined).canComment,
   );
   const enabled = canComment && doc !== undefined && spaceIdOf(doc) !== null;
-  const opensAtFirst = useDocSessionValue(
-    frame.store,
-    (snapshot) => snapshot.state?.role === "comment",
-  );
+  const role = useDocSessionValue(frame.store, (snapshot) => snapshot.state?.role ?? null);
   const controller = useDocComments({
     accountId: entry.accountId,
     workspaceId: entry.workspace.id,
@@ -779,79 +783,30 @@ function useDeckComments({
     canComment: enabled,
   });
   const anchors = useDeckCommentAnchors(ydoc, enabled);
-  const side = useDeckCommentsSide(enabled, opensAtFirst);
-  return { enabled, controller, anchors, side, ydoc };
-}
-
-/** What the comments beside the deck show, and how they open and close. */
-interface DeckCommentsSide {
-  readonly open: boolean;
-  readonly setOpen: (open: boolean) => void;
-  readonly toggle: () => void;
-  readonly close: () => void;
-  /** This slide's threads, or the whole deck's. */
-  readonly mode: AnchoredCommentsMode;
-  readonly setMode: (mode: AnchoredCommentsMode) => void;
-  /** The selected thread, while the comments show. */
-  readonly activeCommentId: string | null;
-  /** Selects a thread picked in the list. */
-  readonly select: (commentId: string) => void;
-  /** Opens the comments at a thread picked elsewhere (a pin, the Inbox) and focuses its card. */
-  readonly focus: (commentId: string, mode?: AnchoredCommentsMode) => void;
-  /** New each time the selected card should take the focus. */
-  readonly focusRequest: number;
-}
-
-/**
- * Whether the comments show, and the thread selected. Until the person
- * opens or closes them, a commenter's show (C18: the comments are their
- * whole right panel) and an editor's do not. All of it is dropped, in
- * the same render, once the person may no longer comment.
- */
-function useDeckCommentsSide(enabled: boolean, opensAtFirst: boolean): DeckCommentsSide {
-  const [wanted, setWanted] = useState<boolean | null>(null);
-  const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
-  const [mode, setMode] = useState<AnchoredCommentsMode>("scope");
-  const [focusRequest, setFocusRequest] = useState(0);
-  if (!enabled && (wanted !== null || activeCommentId !== null)) {
-    setWanted(null);
-    setActiveCommentId(null);
-  }
-  const open = enabled && (wanted ?? opensAtFirst);
-  const setOpen = useCallback((next: boolean) => {
-    setWanted(next);
-    if (!next) setActiveCommentId(null);
-  }, []);
-  const close = useCallback(() => setOpen(false), [setOpen]);
-  const toggle = useCallback(() => setOpen(!open), [setOpen, open]);
-  const focus = useCallback((commentId: string, nextMode?: AnchoredCommentsMode) => {
-    setWanted(true);
-    setActiveCommentId(commentId);
-    if (nextMode !== undefined) setMode(nextMode);
-    setFocusRequest((current) => current + 1);
-  }, []);
-  return {
-    open,
-    setOpen,
-    toggle,
-    close,
-    mode,
-    setMode,
-    activeCommentId: open ? activeCommentId : null,
-    select: setActiveCommentId,
-    focus,
-    focusRequest,
-  };
+  const side = useAnchoredCommentsSide({
+    canComment: enabled,
+    // A commenter's comments are their whole right panel (C18).
+    opensAtFirst: role === "comment",
+    focus: docs.commentFocus?.docId === docId ? docs.commentFocus : null,
+    refusesFocus: role === "view" || isPrivateDeck(doc),
+    loading: controller.loading,
+    modeOf: (commentId): AnchoredCommentsMode => (anchors.has(commentId) ? "scope" : "all"),
+    clearFocus: docs.clearCommentFocus,
+  });
+  const anchorOf = useCallback(
+    (target: SlideCommentSelection) =>
+      ydoc === null ? null : buildSlideCommentAnchor(ydoc, target),
+    [ydoc],
+  );
+  return { enabled, controller, anchors, side, anchorOf };
 }
 
 /**
  * The editor's comments (`StudioSlidesComments`), or `undefined` for who
  * may not comment: the deck's threads placed once (`deckCommentsView`)
  * for the header's count, the panel and the pins. A thread picked on
- * another slide brings its slide; an Inbox comment opens the comments at
- * it, on its slide, once they have loaded. A new comment's anchor is
- * read from the window's copy as it is sent; once made, the comments
- * open at it.
+ * another slide brings its slide, as does an Inbox comment. Once a new
+ * comment is made, the comments open at it.
  */
 function useDeckEditorComments({
   comments,
@@ -859,9 +814,6 @@ function useDeckEditorComments({
   people,
   userId,
   goToSlide,
-  focus,
-  refusesFocus,
-  clearFocus,
 }: {
   comments: DeckComments;
   deck: StudioSlidesDeck;
@@ -869,11 +821,8 @@ function useDeckEditorComments({
   /** The person writing: this window's account. */
   userId: string;
   goToSlide: (slideId: string) => void;
-  focus: CommentFocus | null;
-  refusesFocus: boolean;
-  clearFocus: (request: number) => void;
 }): StudioSlidesComments | undefined {
-  const { enabled, controller, anchors, side, ydoc } = comments;
+  const { enabled, controller, anchors, side, anchorOf } = comments;
   // The slide the editor shows, as it last said (`onSlideShown`).
   const [shownSlideId, setShownSlideId] = useState<string | null>(null);
   const view = useMemo(
@@ -881,7 +830,7 @@ function useDeckEditorComments({
     [enabled, controller.comments, anchors, deck, shownSlideId],
   );
   const activeCommentId = side.activeCommentId;
-  const sideFocus = side.focus;
+  const focusThread = side.focusThread;
   const sideSelect = side.select;
   const selectThread = useCallback(
     (commentId: string) => {
@@ -906,28 +855,19 @@ function useDeckEditorComments({
         activeCommentId === null || activePlace === undefined
           ? null
           : { commentId: activeCommentId, place: activePlace },
-      onSelect: (commentId) => sideFocus(commentId),
+      onSelect: (commentId) => focusThread(commentId),
     };
-  }, [view, activeCommentId, anchors, sideFocus]);
+  }, [view, activeCommentId, anchors, focusThread]);
 
-  // An Inbox comment: shown once the comments have loaded, then the request is dropped.
-  const handled = useRef<number | null>(null);
-  const loading = controller.loading;
+  // An Inbox comment's slide, brought once the editor shows (its slide
+  // changes only after the editor has mounted).
+  const { reveal, revealed } = side;
   useEffect(() => {
-    if (focus === null || handled.current === focus.request) return;
-    if (refusesFocus) {
-      handled.current = focus.request;
-      clearFocus(focus.request);
-      return;
-    }
-    if (!enabled || loading) return;
-    handled.current = focus.request;
-    const anchor = anchors.get(focus.commentId);
-    // A comment no longer on a slide is listed with the whole deck's.
-    sideFocus(focus.commentId, anchor === undefined ? "all" : "scope");
+    if (reveal === null) return;
+    const anchor = anchors.get(reveal.commentId);
     if (anchor !== undefined) goToSlide(anchor.slideId);
-    clearFocus(focus.request);
-  }, [focus, refusesFocus, enabled, loading, anchors, sideFocus, goToSlide, clearFocus]);
+    revealed(reveal.request);
+  }, [reveal, revealed, anchors, goToSlide]);
 
   const you = useMemo(
     () => ({ userId, name: people.find((person) => person.isYou)?.name ?? "You" }),
@@ -940,13 +880,12 @@ function useDeckEditorComments({
         {
           body: input.body,
           quote: input.quote,
-          // A target no longer in the copy puts the comment on the deck as a whole.
-          anchor: ydoc === null ? null : buildSlideCommentAnchor(ydoc, input.target),
+          anchor: input.anchor,
           mentionedUserIds: input.mentionedUserIds,
         },
-        (made) => sideFocus(made.id),
+        (made) => focusThread(made.id),
       ),
-    [createComment, ydoc, sideFocus],
+    [createComment, focusThread],
   );
 
   if (view === null || marks === null) return undefined;
@@ -971,6 +910,7 @@ function useDeckEditorComments({
     onSlideShown: setShownSlideId,
     you,
     people,
+    anchorOf,
     create,
   };
 }

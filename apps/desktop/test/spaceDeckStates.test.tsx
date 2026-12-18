@@ -267,8 +267,9 @@ describe("A commenter (C18)", () => {
     expect(bar.textContent).toContain("Can comment");
     expect(bar.textContent).toContain("Select an object or some text, then Comment.");
     const comment = within(bar).getByRole("button", { name: "Comment" });
-    expect(comment.textContent).toContain("⌥⌘M");
-    expect(comment.getAttribute("aria-keyshortcuts")).toBe("Alt+Meta+M");
+    // As this platform writes it: ⌥⌘M on a Mac, Alt+Ctrl+M here.
+    expect(comment.textContent).toContain("Alt+Ctrl+M");
+    expect(comment.getAttribute("aria-keyshortcuts")).toBe("Alt+Control+M");
     // Nothing selected yet: nothing to comment on.
     expect(comment.hasAttribute("disabled")).toBe(true);
     expect(within(bar).getByRole("button", { name: "Zoom, Fit" })).toBeTruthy();
@@ -292,20 +293,63 @@ describe("A commenter (C18)", () => {
     expect(notes(main).readOnly).toBe(true);
     expect(within(main).queryByRole("button", { name: "New slide" })).toBeNull();
 
-    // Enter opens the box to select text in: never to type, paste, cut or delete in.
+    // Enter opens the box to select text in, from the keyboard too: the
+    // browser moves and extends the selection in its text, which has the keys.
     fireEvent.keyDown(stage(), { key: "Enter" });
     const text = within(main).getByRole("textbox", { name: "Text box" });
     expect(text.getAttribute("aria-readonly")).toBe("true");
-    expect(text.getAttribute("contenteditable")).toBe("false");
-    fireEvent.keyDown(text, { key: "Backspace" });
-    fireEvent.keyDown(text, { key: "Delete" });
-    fireEvent.keyDown(text, { key: "Enter" });
-    fireEvent.keyDown(text, { key: "b", metaKey: true });
-    fireEvent.paste(text, { clipboardData: { getData: () => "pasted", types: ["text/plain"] } });
-    fireEvent.cut(text);
+    expect(text.getAttribute("contenteditable")).toBe("true");
+    expect(document.activeElement).toBe(text);
+    for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]) {
+      expect(fireEvent.keyDown(text, { key, shiftKey: true })).toBe(true);
+      expect(fireEvent.keyDown(text, { key })).toBe(true);
+    }
+    expect(fireEvent.keyDown(text, { key: "a", metaKey: true })).toBe(true);
+    expect(fireEvent.keyDown(text, { key: "c", metaKey: true })).toBe(true);
+    // Never to type, delete, undo, format, paste, cut or drop in: each is refused.
+    for (const init of [
+      { key: "x" },
+      { key: " " },
+      { key: "Backspace" },
+      { key: "Delete" },
+      { key: "Enter" },
+      { key: "Tab" },
+      { key: "Backspace", altKey: true },
+      { key: "z", metaKey: true },
+      { key: "z", metaKey: true, shiftKey: true },
+      { key: "y", ctrlKey: true },
+      { key: "b", metaKey: true },
+      { key: "l", metaKey: true, shiftKey: true },
+      { key: "x", metaKey: true },
+      { key: "v", metaKey: true },
+    ]) {
+      expect(fireEvent.keyDown(text, init)).toBe(false);
+    }
+    for (const inputType of ["insertText", "deleteContentBackward", "historyUndo", "formatBold"]) {
+      const input = new InputEvent("beforeinput", {
+        inputType,
+        data: inputType === "insertText" ? "x" : null,
+        bubbles: true,
+        cancelable: true,
+      });
+      expect(fireEvent(text, input)).toBe(false);
+    }
+    expect(
+      fireEvent.paste(text, { clipboardData: { getData: () => "pasted", types: ["text/plain"] } }),
+    ).toBe(false);
+    expect(fireEvent.cut(text)).toBe(false);
+    expect(
+      fireEvent.drop(text, { dataTransfer: { getData: () => "dropped", types: ["text/plain"] } }),
+    ).toBe(false);
+    expect(fireEvent.compositionStart(text)).toBe(false);
+    // Text an input method put in the page anyway is taken back out.
+    const typed = text.querySelector("p")?.firstChild;
+    if (!(typed instanceof Text)) throw new Error("No text in the box.");
+    typed.data = "Welcome all, typed";
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(text.textContent).toBe("Welcome all");
     // Escape leaves the text with its box still selected.
-    fireEvent.keyDown(screen.getByTestId("slides-text-editor"), { key: "Escape" });
+    fireEvent.keyDown(text, { key: "Escape" });
     expect(within(main).queryByRole("textbox", { name: "Text box" })).toBeNull();
     expect(screen.getByTestId("slides-selection-frame")).toBeTruthy();
 

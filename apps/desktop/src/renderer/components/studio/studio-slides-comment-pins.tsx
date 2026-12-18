@@ -127,7 +127,7 @@ export function SlideCommentPinsLayer({
               marks.onSelect(pin.commentId);
             }}
             className={cn(
-              "pointer-events-auto absolute flex items-center justify-center rounded-full rounded-bl-[2px] text-[11px]/[14px] font-bold shadow-[0_2px_6px_rgba(0,0,0,0.2)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+              "pointer-events-auto absolute flex items-center justify-center rounded-full rounded-bl-[2px] text-[11px]/[14px] font-bold shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
               active ? "z-10 bg-foreground text-background" : "bg-clay text-clay-foreground",
             )}
             style={{

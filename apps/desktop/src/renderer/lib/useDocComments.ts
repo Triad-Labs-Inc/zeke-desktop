@@ -28,7 +28,7 @@ export interface DocCommentsController {
   /** Only before the first answer: a reload keeps showing what is there. */
   readonly loading: boolean;
   readonly error: string | null;
-  /** `onCreated` hears the comment made, before the answer, such as to select it. */
+  /** `onCreated` hears the comment made once it shows, while the doc is still on screen, such as to select it. */
   readonly createComment: (
     input: NewDocCommentInput,
     onCreated?: (comment: DocCommentEncoded) => void,
@@ -131,6 +131,16 @@ export function useDocComments({
     };
   }, [accountId, workspaceId, docId, canComment, key]);
 
+  // The doc this hook shows now, or `null` once it is gone: an answer for an
+  // earlier doc changes nothing here.
+  const shownKey = useRef<string | null>(key);
+  useEffect(() => {
+    shownKey.current = key;
+    return () => {
+      shownKey.current = null;
+    };
+  }, [key]);
+
   /** Shows a change made here at once, if the doc is still the one on screen. */
   const applyHere = useCallback(
     (change: (comments: ReadonlyArray<DocCommentEncoded>) => ReadonlyArray<DocCommentEncoded>) => {
@@ -151,28 +161,31 @@ export function useDocComments({
       apply: (
         value: A,
       ) => (comments: ReadonlyArray<DocCommentEncoded>) => ReadonlyArray<DocCommentEncoded>,
+      shown?: (value: A) => void,
     ): Promise<string | null> => {
       if (!canComment) return notDone;
       try {
         const answer = await call();
         if (answer.status === "error") return answer.message;
         applyHere(apply(answer.value));
+        if (shownKey.current === key) shown?.(answer.value);
         return null;
       } catch {
         return notDone;
       }
     },
-    [applyHere, canComment],
+    [applyHere, canComment, key],
   );
 
   const createComment = useCallback(
     (input: NewDocCommentInput, onCreated?: (comment: DocCommentEncoded) => void) =>
       run(
         () => window.zeke.createDocComment(accountId, workspaceId, docId, input),
-        (comment: DocCommentEncoded) => {
-          onCreated?.(comment);
-          return (comments) => [...comments.filter((each) => each.id !== comment.id), comment];
-        },
+        (comment: DocCommentEncoded) => (comments) => [
+          ...comments.filter((each) => each.id !== comment.id),
+          comment,
+        ],
+        onCreated,
       ),
     [run, accountId, workspaceId, docId],
   );

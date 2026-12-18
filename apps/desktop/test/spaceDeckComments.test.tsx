@@ -3,6 +3,7 @@ import {
   applyDeckCommentAnchorToYDoc,
   deckCommentAnchorFor,
   type DeckCommentAnchorBytes,
+  deckRootNames,
   readDeckCommentAnchors,
   writeDeckToYDoc,
 } from "@zeke/doc-format/deckEditing";
@@ -483,6 +484,10 @@ describe("No comments", () => {
   it("for a viewer: never asked for, no button, panel, tab or pins (C17)", async () => {
     const zeke = launch("view");
     const { main } = await openQ4();
+    // The room has said this person views: what they see now is what a viewer gets.
+    await waitFor(() =>
+      expect(within(main).getByTestId("slides-role-bar").textContent).toContain("View only"),
+    );
     expect(commentsButton(main)).toBeNull();
     expect(screen.queryByRole("complementary", { name: "Comments" })).toBeNull();
     expect(within(main).queryByRole("tab", { name: /^Comments/ })).toBeNull();
@@ -586,6 +591,27 @@ const roomAnchors = (
   if (update === null) throw new Error("The room refused the anchor.");
   act(() => zeke.pushDocSessionEvent({ kind: "update", sessionId: "s-1", update }));
   return readDeckCommentAnchors(room).get(commentId);
+};
+
+/** Someone else's edit of the deck, as the room relays it to the window; answers the room's copy. */
+const someoneElse = (zeke: ReturnType<typeof stubZeke>, change: (room: Y.Doc) => void) => {
+  const room = new Y.Doc();
+  Y.applyUpdate(room, snapshot);
+  const before = Y.encodeStateVector(room);
+  change(room);
+  const update = Y.encodeStateAsUpdate(room, before);
+  act(() => zeke.pushDocSessionEvent({ kind: "update", sessionId: "s-1", update }));
+  return room;
+};
+
+/** Slide `slideId`'s objects in a deck's Yjs copy. */
+const yElementsOf = (room: Y.Doc, slideId: string) => {
+  const slide = room.getMap<unknown>(deckRootNames.slides).get(slideId);
+  if (!(slide instanceof Y.Map)) throw new Error(`No slide ${slideId}.`);
+  const elements: unknown = slide.get("elements");
+  const order: unknown = slide.get("elementOrder");
+  if (!(elements instanceof Y.Map) || !(order instanceof Y.Array)) throw new Error("No objects.");
+  return { elements, order };
 };
 
 const stage = () => screen.getByTestId("slides-stage");
@@ -820,6 +846,83 @@ describe("Starting a comment (C18)", () => {
     expect(within(commentsPanel()).getByText("This slide · 2 open")).toBeTruthy();
   }, 20_000);
 
+  it("keeps the text selected as the box opened while someone else types before it", async () => {
+    const zeke = launch();
+    const { user, main } = await openQ4();
+    await waitFor(() => expect(pins()).toHaveLength(2));
+    stage().focus();
+    fireEvent.keyDown(stage(), { key: "Tab" });
+    fireEvent.keyDown(stage(), { key: "Enter" });
+    await within(main).findByRole("textbox", { name: "Text box" });
+    await selectBoxText(13, 17);
+    commentKey(within(main).getByRole("textbox", { name: "Text box" }));
+    expect(within(draftBox()!).getByText("On “fast”")).toBeTruthy();
+    await user.type(draftField(), "Fast how?");
+    // While it is written, someone puts "Q4 " before the text.
+    const room = someoneElse(zeke, (doc) => {
+      const box: unknown = yElementsOf(doc, "slide-a").elements.get("el-text");
+      const text: unknown = box instanceof Y.Map ? box.get("paragraphs") : undefined;
+      if (!(text instanceof Y.Text)) throw new Error("No text.");
+      text.insert(0, "Q4 ");
+    });
+    await waitFor(() => expect(stage().textContent).toContain("Q4 Revenue grew fast"));
+    expect(draftBox()).toBeTruthy();
+    await user.click(within(draftBox()!).getByRole("button", { name: "Comment" }));
+
+    await waitFor(() => expect(callsOf(zeke, "createDocComment")).toHaveLength(1));
+    // The anchor still names "fast", where it now stands.
+    const update = applyDeckCommentAnchorToYDoc(room, anchorAsked(zeke), madeId);
+    expect(update).not.toBeNull();
+    expect(readDeckCommentAnchors(room).get(madeId)).toEqual({
+      slideId: "slide-a",
+      elementId: "el-text",
+      range: { from: 16, to: 20 },
+    });
+  }, 20_000);
+
+  it("closes when someone else deletes the object it is on, with nothing sent", async () => {
+    const zeke = launch();
+    const { user } = await openQ4();
+    await waitFor(() => expect(pins()).toHaveLength(2));
+    selectShape();
+    commentKey(stage());
+    await user.type(draftField(), "Bigger?");
+    someoneElse(zeke, (doc) => {
+      const { elements, order } = yElementsOf(doc, "slide-a");
+      elements.delete("el-shape");
+      order.delete(order.toArray().indexOf("el-shape"), 1);
+    });
+    await waitFor(() => expect(draftBox()).toBeNull());
+    expect(callsOf(zeke, "createDocComment")).toHaveLength(0);
+  }, 20_000);
+
+  it("leaves ⌘Z typed in a reply to the reply, never the deck", async () => {
+    const zeke = launch();
+    const { user } = await openQ4();
+    await waitFor(() => expect(pins()).toHaveLength(2));
+    // A change the deck could undo: the shape moved a step.
+    selectShape();
+    fireEvent.keyDown(stage(), { key: "ArrowRight" });
+    await waitFor(() => expect(zeke.docUpdates.length).toBeGreaterThan(0));
+    const sent = zeke.docUpdates.length;
+
+    await user.click(pin(1));
+    const card = cardOf(shapeId).closest("article");
+    if (!(card instanceof HTMLElement)) throw new Error("No thread.");
+    const reply = within(card).getByRole("combobox", { name: "Reply" });
+    await user.type(reply, "Looks good");
+    expect(fireEvent.keyDown(reply, { key: "z", metaKey: true })).toBe(true);
+    fireEvent.keyDown(reply, { key: "z", metaKey: true, shiftKey: true });
+    fireEvent.keyDown(reply, { key: "y", ctrlKey: true });
+    await settle();
+    expect(zeke.docUpdates).toHaveLength(sent);
+
+    // From the slide, ⌘Z still undoes the deck.
+    stage().focus();
+    fireEvent.keyDown(stage(), { key: "z", metaKey: true });
+    await waitFor(() => expect(zeke.docUpdates.length).toBeGreaterThan(sent));
+  }, 20_000);
+
   it("opens a resolved comment from the Inbox with the resolved ones shown", async () => {
     launch("edit", {
       inbox: {
@@ -894,6 +997,42 @@ describe("A commenter starting a comment (C18)", () => {
     expect(zeke.docUpdates).toEqual([]);
   }, 20_000);
 
+  it("on text selected from the keyboard in a box opened to read, with ⌥⌘M", async () => {
+    const zeke = launch("comment");
+    const { user, main } = await openQ4();
+    await waitFor(() => expect(pins()).toHaveLength(2));
+    stage().focus();
+    fireEvent.keyDown(stage(), { key: "Tab" });
+    fireEvent.keyDown(stage(), { key: "Enter" });
+    const text = await within(main).findByRole("textbox", { name: "Text box" });
+    // The text has the keys: Shift with the arrows extends the selection, as the browser does.
+    expect(document.activeElement).toBe(text);
+    expect(text.getAttribute("contenteditable")).toBe("true");
+    await selectBoxText(0, 0);
+    for (let step = 1; step <= 7; step += 1) {
+      expect(fireEvent.keyDown(text, { key: "ArrowRight", shiftKey: true })).toBe(true);
+      await selectBoxText(0, step);
+    }
+    // Typing over the selection changes nothing.
+    expect(fireEvent.keyDown(text, { key: "x" })).toBe(false);
+    expect(fireEvent.keyDown(text, { key: "Backspace" })).toBe(false);
+    commentKey(text);
+    expect(within(draftBox()!).getByText("On “Revenue”")).toBeTruthy();
+    await user.type(draftField(), "Net or gross?{Meta>}{Enter}{/Meta}");
+
+    await waitFor(() => expect(callsOf(zeke, "createDocComment")).toHaveLength(1));
+    expect(callsOf(zeke, "createDocComment")[0]?.args[3]).toMatchObject({
+      body: "Net or gross?",
+      quote: "Revenue",
+    });
+    expect(roomAnchors(zeke, madeId, anchorAsked(zeke))).toEqual({
+      slideId: "slide-a",
+      elementId: "el-text",
+      range: { from: 0, to: 7 },
+    });
+    expect(zeke.docUpdates).toEqual([]);
+  }, 20_000);
+
   it("on an object with ⌥⌘M, and on a slide from its thumbnail's one item", async () => {
     const zeke = launch("comment");
     const { user, main } = await openQ4();
@@ -938,7 +1077,7 @@ describe("No new comment", () => {
     expect(within(main).queryByRole("button", { name: /^More for slide/ })).toBeNull();
     fireEvent.contextMenu(railButtons(main)[0]!);
     expect(screen.queryByRole("menuitem", { name: "Comment on slide" })).toBeNull();
-    expect(within(main).getByTestId("slides-role-bar").textContent).not.toContain("⌥⌘M");
+    expect(within(main).getByTestId("slides-role-bar").textContent).not.toContain("Alt+Ctrl+M");
     expect(callsOf(zeke, "createDocComment")).toHaveLength(0);
   }, 20_000);
 

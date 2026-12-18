@@ -1,7 +1,9 @@
 import { EyeIcon } from "lucide-react";
 import { memo, type ReactNode } from "react";
+import { CommentBubbleIcon } from "../comment-thread.tsx";
 import { Button } from "../ui/button.tsx";
-import type { SlideCommentAction } from "./studio-slides-comment-draft.tsx";
+import { useShortcutHint } from "../ui/shortcuts.tsx";
+import { type SlideCommentAction, slideCommentKeys } from "./studio-slides-comment-draft.tsx";
 
 /** The read-only roles a Space deck's line speaks for. */
 export type DeckReadOnlyRole = "view" | "comment";
@@ -25,24 +27,6 @@ export const deckRoleLine = (
         text: "Select an object or some text, then Comment.",
       };
 
-/** The speech bubble of a commenter's chip and Comment button (board C18). */
-function SpeechBubbleIcon({ className }: { className: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-    >
-      <path d="M4 5h16v11H9l-5 4z" />
-    </svg>
-  );
-}
-
 /**
  * A viewer's or commenter's deck (boards C17, C18): one calm line in place
  * of the toolbar, its role in a chip, then the zoom at the right. A
@@ -64,6 +48,7 @@ export const StudioSlidesRoleBar = memo(function StudioSlidesRoleBar({
 }) {
   const line = deckRoleLine(role, spaceName);
   const commenter = role === "comment";
+  const commentKey = useShortcutHint(slideCommentKeys);
   return (
     <div
       data-testid="slides-role-bar"
@@ -72,7 +57,7 @@ export const StudioSlidesRoleBar = memo(function StudioSlidesRoleBar({
       <div role="status" className="flex min-w-0 items-center gap-[10px]">
         <span className="flex shrink-0 items-center gap-[6px] rounded-full bg-muted px-[10px] py-[3px] text-[12px]/4 font-semibold text-muted-foreground">
           {commenter ? (
-            <SpeechBubbleIcon className="size-3" />
+            <CommentBubbleIcon className="size-3" />
           ) : (
             <EyeIcon aria-hidden="true" strokeWidth={2} className="size-3" />
           )}
@@ -86,15 +71,15 @@ export const StudioSlidesRoleBar = memo(function StudioSlidesRoleBar({
             type="button"
             variant="outline"
             aria-label="Comment"
-            aria-keyshortcuts="Alt+Meta+M"
+            aria-keyshortcuts={commentKey.ariaKeyshortcuts}
             disabled={!comment.enabled}
             onClick={comment.start}
             className="h-auto gap-[6px] rounded-lg px-[10px] py-1 text-[13px] font-medium"
           >
-            <SpeechBubbleIcon className="size-3.5" />
+            <CommentBubbleIcon className="size-3.5" />
             Comment
             <span aria-hidden="true" className="text-[13px] font-medium text-muted-foreground/80">
-              ⌥⌘M
+              {commentKey.text}
             </span>
           </Button>
         ) : null}

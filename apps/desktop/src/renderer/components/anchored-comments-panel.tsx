@@ -1,5 +1,6 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
+  AnchoredCommentsMode,
   AnchoredCommentsView,
   AnchoredThread,
   AnchoredThreadGroup,
@@ -23,9 +24,6 @@ import { Notice } from "./notice.tsx";
  * `labelOf`, so a deck (`deck-comments-panel.tsx`) and a workbook each
  * wrap it with their own.
  */
-
-/** Which threads the panel lists: the part on screen, or the whole document's. */
-export type AnchoredCommentsMode = "scope" | "all";
 
 /** The panel's words, by kind of document. */
 export interface AnchoredCommentsCopy {
@@ -54,7 +52,6 @@ export function AnchoredCommentsPanel<TAnchor>({
   people,
   activeCommentId,
   onSelectComment,
-  composer,
   focusRequest = 0,
 }: {
   view: AnchoredCommentsView<TAnchor>;
@@ -68,8 +65,6 @@ export function AnchoredCommentsPanel<TAnchor>({
   people: ReadonlyArray<SharePerson>;
   activeCommentId: string | null;
   onSelectComment: (commentId: string) => void;
-  /** The box of a new comment being written, shown above the threads; `null` for none. */
-  composer?: ReactNode;
   /** New each time the selected thread should take the focus (picked on the canvas). */
   focusRequest?: number | undefined;
 }) {
@@ -100,7 +95,7 @@ export function AnchoredCommentsPanel<TAnchor>({
   const openCount = mode === "scope" ? view.counts.openInScope : view.counts.open;
   const resolvedCount = mode === "scope" ? view.counts.resolvedInScope : view.counts.resolved;
   const resolvedShown = showResolved && resolvedCount > 0;
-  const nothingOpen = openCount === 0 && (composer ?? null) === null;
+  const nothingOpen = openCount === 0;
   const listed =
     mode === "scope"
       ? [...view.currentOpen, ...(resolvedShown ? view.currentResolved : [])]
@@ -178,7 +173,6 @@ export function AnchoredCommentsPanel<TAnchor>({
           {copy.switchTo(mode)}
         </button>
       </div>
-      {composer}
       <Notice text={comments.error} />
       {comments.loading && comments.comments.length === 0 ? (
         <p className="px-[6px] text-[13px]/[18px] text-muted-foreground">{copy.loading}</p>

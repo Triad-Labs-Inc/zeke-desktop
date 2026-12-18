@@ -23,10 +23,8 @@ import { newStudioSlideTable } from "@zeke/shared/studioSlidesTables";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import type { DocCommentEncoded } from "../src/docsIpc.ts";
-import { anchoredCommentsView } from "../src/renderer/lib/anchoredComments.ts";
 import {
   buildSlideCommentAnchor,
-  bytesToBase64,
   deckCommentRules,
   deckCommentsView,
   removedAnchorLabel,
@@ -191,33 +189,6 @@ describe("a deck's comments by slide", () => {
     expect(deckCommentsView([], new Map(), deck, "slide-a").allOpen).toEqual([]);
   });
 
-  it("numbers each part on its own, whatever kind of document places it", () => {
-    // A workbook's cells, say: by sheet, then row, then column.
-    const cells = new Map([
-      ["c-1", { sheet: "s2", row: 1, col: 0 }],
-      ["c-2", { sheet: "s1", row: 4, col: 2 }],
-      ["c-3", { sheet: "s1", row: 4, col: 1 }],
-      ["c-4", { sheet: "s2", row: 0, col: 3 }],
-    ]);
-    const view = anchoredCommentsView(
-      ["c-1", "c-2", "c-3", "c-4"].map((id) => commentOf(id)),
-      cells,
-      {
-        scopeOf: (cell) => cell.sheet,
-        scopeOrder: ["s1", "s2"],
-        compareAnchors: (a, b) => a.row - b.row || a.col - b.col,
-      },
-      "s2",
-    );
-    expect(view.currentOpen.map((t) => [t.comment.id, t.pinNumber])).toEqual([
-      ["c-4", 1],
-      ["c-1", 2],
-    ]);
-    expect(view.allOpen.flatMap((group) => group.threads.map((t) => t.pinNumber))).toEqual([
-      1, 2, 1, 2,
-    ]);
-  });
-
   it("puts an object this copy of the deck lacks yet after the pinned ones", () => {
     const rules = deckCommentRules(deck);
     expect(rules.compareAnchors(place("slide-a", "el-new"), place("slide-a", "el-top"))).toBe(1);
@@ -271,12 +242,6 @@ describe("a new comment's anchor", () => {
     ]) {
       expect(buildSlideCommentAnchor(ydoc, selection)).toBeNull();
     }
-  });
-
-  it("encodes bytes as base64 with no Buffer", () => {
-    const bytes = Uint8Array.from([0, 1, 2, 250, 255, 128]);
-    expect(bytesToBase64(bytes)).toBe(Buffer.from(bytes).toString("base64"));
-    expect(bytesToBase64(new Uint8Array())).toBe("");
   });
 });
 
