@@ -30,6 +30,7 @@ import {
   requireJsonContentType,
 } from "./jsonRoutes.ts";
 import { requestedDocKinds, signedInMember, signedInMemberAndDoc } from "./signedInRequests.ts";
+import { publishToSpaceRoute } from "./spacePublish.ts";
 import { spaceActionNotAllowed, Spaces } from "./Spaces.ts";
 import { tellDocAccessChanged, tellSpaceChanged } from "./tellDocRooms.ts";
 import { tellInboxChanged } from "./tellOwnRooms.ts";
@@ -48,6 +49,8 @@ import { tellDocsChanged, tellSpaceMembershipChanged, tellSpacesChanged } from "
  * - `POST spaces/<spaceId>/members`, `DELETE spaces/<spaceId>/members/<userId>`:
  *   adding a member or changing their role; removing one.
  * - `POST spaces/<spaceId>/leave`: leaving it.
+ * - `POST spaces/<spaceId>/publish`: publishing a copy of a document into
+ *   it under a client's request id (`spacePublish.ts`).
  * - `PUT docs/<docId>/space` ({@link moveDocToSpace}, routed by
  *   `docRoutes.ts`): moving a doc into a Space, or between Spaces.
  *
@@ -308,6 +311,11 @@ export const routeSpaces = (
   }
   if (action === "leave" && rawItem === undefined) {
     return method === "POST" ? answerFailures(leaveSpace(workspaceId, spaceId)) : undefined;
+  }
+  if (action === "publish" && rawItem === undefined) {
+    return method === "POST"
+      ? answerFailures(publishToSpaceRoute(workspaceId, spaceId))
+      : undefined;
   }
   return undefined;
 };

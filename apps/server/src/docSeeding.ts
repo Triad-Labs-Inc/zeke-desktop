@@ -11,7 +11,7 @@ import { ByteSize, Effect, Result } from "effect";
 import { Base64 } from "effect/encoding";
 import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
-import { docKindFormatOf, readWholeState } from "./docs/docKindFormats.ts";
+import { type DocKindFormat, docKindFormatOf, readWholeState } from "./docs/docKindFormats.ts";
 import { liveUnavailable } from "./Rooms.ts";
 
 /**
@@ -37,11 +37,28 @@ const invalidSeed = new InvalidWorkspaceRequest({
     "The seed could not be read: send a document's whole state in base64, in a format this server knows for its kind, without images or link previews.",
 });
 
+/**
+ * A seed over `docMaxEncodedBytes`, refused before anything is created,
+ * whether its own size or its size without comment marks is over.
+ */
+export const seedTooLarge = new InvalidWorkspaceRequest({
+  message: `This document is too large to publish: its saved state is over ${docMaxEncodedBytes / 1_000_000} MB, the most one shared document can hold. Make it smaller and try again.`,
+});
+
 /** A seed as the new doc's room takes it. */
 export interface ReadSeed {
   readonly update: Uint8Array;
   readonly formatVersion: number;
 }
+
+/** Whether `update` without its comment marks is over `docMaxEncodedBytes`, for a seed that did not read. */
+const strippedTooLarge = (format: DocKindFormat, update: Uint8Array) => {
+  try {
+    return format.stripCommentAnchors(update).byteLength > docMaxEncodedBytes;
+  } catch {
+    return false;
+  }
+};
 
 /**
  * The seed of a new doc of `kind`, read and checked before the doc is
@@ -58,7 +75,10 @@ export const readSeed = (kind: DocKind, seed: DocSeed) =>
       return yield* invalidSeed;
     }
     const update = decoded.success;
-    if (update.byteLength === 0 || update.byteLength > docMaxEncodedBytes) {
+    if (update.byteLength > docMaxEncodedBytes) {
+      return yield* seedTooLarge;
+    }
+    if (update.byteLength === 0) {
       return yield* invalidSeed;
     }
     const format = docKindFormatOf(kind);
@@ -74,7 +94,10 @@ export const readSeed = (kind: DocKind, seed: DocSeed) =>
       return yield* invalidSeed;
     }
     const whole = readWholeState(format, update);
-    if (whole === null || whole.imageIds.length > 0 || whole.previewUrls.length > 0) {
+    if (whole === null) {
+      return yield* strippedTooLarge(format, update) ? seedTooLarge : invalidSeed;
+    }
+    if (whole.imageIds.length > 0 || whole.previewUrls.length > 0) {
       return yield* invalidSeed;
     }
     return { update: whole.stripped, formatVersion } satisfies ReadSeed;

@@ -4545,6 +4545,57 @@ export const spaceMembers = pgTable(
 );
 
 /**
+ * A publish into a Space (`spacePublishes.ts`), keyed by the request id its
+ * client made, so a retry finishes or answers the same document instead
+ * of making a second one. The key is the publisher's own, in one
+ * workspace: nobody else's request id can ever reach it.
+ *
+ * `doc_id` is the new doc's id, chosen before anything else so the doc's
+ * room can be seeded before its `docs` row exists: the row is inserted,
+ * with its readable copy, only once the room holds the state, so a
+ * publish that stops halfway never shows in the Space. `finished_at` is
+ * set in that same transaction. A pending row whose publish stopped is
+ * picked up by a retry, or dropped later with its room wiped.
+ *
+ * References the publisher's `workspace_members` row and the Space with
+ * `ON DELETE CASCADE`: a pending publish ends with either.
+ */
+export const spacePublishes = pgTable(
+  "space_publishes",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: text("user_id").notNull(),
+    requestId: uuid("request_id").notNull(),
+    spaceId: uuid("space_id").notNull(),
+    kind: text("kind", { enum: docKinds }).notNull(),
+    docId: uuid("doc_id").defaultRandom().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (table) => [
+    primaryKey({
+      name: "space_publishes_pkey",
+      columns: [table.workspaceId, table.userId, table.requestId],
+    }),
+    unique("space_publishes_doc_id_key").on(table.docId),
+    foreignKey({
+      name: "space_publishes_space_fkey",
+      columns: [table.spaceId, table.workspaceId],
+      foreignColumns: [spaces.id, spaces.workspaceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "space_publishes_workspace_member_fkey",
+      columns: [table.workspaceId, table.userId],
+      foreignColumns: [workspaceMembers.workspaceId, workspaceMembers.userId],
+    }).onDelete("cascade"),
+    // The Space's publishes, for `space_publishes_space_fkey`.
+    index("space_publishes_space_id_workspace_id_idx").on(table.spaceId, table.workspaceId),
+    // The same list as `docKinds` in `@zeke/shared/docRules`.
+    check("space_publishes_kind_check", sql`${table.kind} in ${valueList(docKinds)}`),
+  ],
+);
+
+/**
  * A doc (`docs.ts`): its metadata. When `space_id` is set, access comes solely
  * from the person's Space membership (`spaces` / `space_members`), with no
  * `doc_access` rows and no public link. When `space_id` is null, who has it is

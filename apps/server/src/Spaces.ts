@@ -2,13 +2,16 @@ import {
   createDocInSpace,
   createSpace,
   type Database,
+  type DocBlockInput,
   type DeletedSpace,
   type DocAccess,
   type DocCreatedInSpace,
   type DocMovedToSpace,
   type DocSummary,
   deleteSpace,
+  dropSpacePublish,
   findSpaceAccess,
+  finishSpacePublish,
   findSpaceAccessForUser,
   getSpace,
   type LeftSpace,
@@ -23,9 +26,12 @@ import {
   type SpaceEditorPromoted,
   type SpaceMemberRemoved,
   type SpaceMemberSet,
+  type SpacePublishFinished,
+  type SpacePublishStarted,
   type SpaceSummary,
   type SpaceUpdated,
   setSpaceMember,
+  startSpacePublish,
   sweepSpacesWithoutEditor,
   updateSpace,
   type WorkspaceMember,
@@ -41,7 +47,7 @@ import {
   SpaceMemberNotAddable,
   SpaceNotFound,
   type WorkspaceNotFound,
-  type WorkspacesUnavailable,
+  WorkspacesUnavailable,
 } from "@zeke/shared";
 import {
   docTitleMaxLength,
@@ -52,6 +58,17 @@ import { Context, Effect } from "effect";
 import type { SignedInUser } from "./Auth.ts";
 import { docActionNotAllowed, docNotFound } from "./Docs.ts";
 import { databaseFailures, memberFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
+
+/** A request id sent again for another Space or kind (`spacePublishes.ts` in `@zeke/db`). */
+export const publishRequestReused = new InvalidWorkspaceRequest({
+  message:
+    "This request id was already used to publish something else. Start a new publish with a new request id.",
+});
+
+/** An unfinished publish that failed elsewhere meanwhile: a retry starts over. */
+export const publishDropped = new WorkspacesUnavailable({
+  message: "This publish did not finish. Try again to start it over.",
+});
 
 /**
  * The one answer for a Space the person is not in: one that does not
@@ -189,6 +206,47 @@ export class Spaces extends Context.Service<
       InvalidWorkspaceRequest | SpaceActionNotAllowed | SpaceNotFound | Unavailable
     >;
 
+    /**
+     * Starts publishing a `kind` doc into the Space under the publisher's
+     * `requestId`, or finds the publish a retry already started
+     * (`startSpacePublish`); its editors only.
+     */
+    readonly startPublish: (
+      access: SpaceAccess,
+      input: { readonly requestId: string; readonly kind: DocKind },
+    ) => Effect.Effect<
+      SpacePublishStarted,
+      InvalidWorkspaceRequest | SpaceActionNotAllowed | SpaceNotFound | Unavailable
+    >;
+
+    /**
+     * Finishes a started publish once the doc's room holds its state:
+     * checks the role again, then the doc and its readable copy appear in
+     * the Space together (`finishSpacePublish`); its editors only.
+     */
+    readonly finishPublish: (
+      access: SpaceAccess,
+      input: {
+        readonly requestId: string;
+        readonly kind: DocKind;
+        readonly title?: string;
+        readonly formatVersion: number;
+        readonly blocks: ReadonlyArray<DocBlockInput>;
+        readonly editedAt: Date;
+        readonly editedByUserId?: string | null | undefined;
+        readonly snapshot: Uint8Array;
+      },
+    ) => Effect.Effect<
+      SpacePublishFinished,
+      InvalidWorkspaceRequest | SpaceActionNotAllowed | SpaceNotFound | Unavailable
+    >;
+
+    /** Drops the person's own unfinished publish of `requestId` (`dropSpacePublish`). */
+    readonly dropPublish: (
+      access: SpaceAccess,
+      requestId: string,
+    ) => Effect.Effect<"dropped" | "gone" | "finished", Unavailable>;
+
     /** Adds a member or changes their role; its editors only. */
     readonly setMember: (
       access: SpaceAccess,
@@ -257,6 +315,9 @@ export class Spaces extends Context.Service<
     delete: () => Effect.fail(workspacesUnavailable),
     listDocs: () => Effect.fail(workspacesUnavailable),
     createDoc: () => Effect.fail(workspacesUnavailable),
+    startPublish: () => Effect.fail(workspacesUnavailable),
+    finishPublish: () => Effect.fail(workspacesUnavailable),
+    dropPublish: () => Effect.fail(workspacesUnavailable),
     setMember: () => Effect.fail(workspacesUnavailable),
     removeMember: () => Effect.fail(workspacesUnavailable),
     leave: () => Effect.fail(workspacesUnavailable),
@@ -333,6 +394,31 @@ export class Spaces extends Context.Service<
             DocTitleNotValid: () => Effect.fail(invalidTitle),
           }),
         ),
+
+      startPublish: (access, input) =>
+        run(startSpacePublish(access, input)).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noSpaceAccess,
+            ...roleNotAllowed,
+            SpacePublishRequestReused: () => Effect.fail(publishRequestReused),
+          }),
+        ),
+
+      finishPublish: (access, input) =>
+        run(finishSpacePublish(access, input)).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noSpaceAccess,
+            ...roleNotAllowed,
+            DocTitleNotValid: () => Effect.fail(invalidTitle),
+            SpacePublishRequestReused: () => Effect.fail(publishRequestReused),
+            SpacePublishDropped: () => Effect.fail(publishDropped),
+          }),
+        ),
+
+      dropPublish: (access, requestId) =>
+        run(dropSpacePublish(access, requestId)).pipe(Effect.catchTags(databaseFailures)),
 
       setMember: (access, input) =>
         run(setSpaceMember(access, input)).pipe(

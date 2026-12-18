@@ -458,6 +458,8 @@ export const docVanished = Effect.die(new Error("A doc row vanished inside its o
 export const insertDoc = (
   tx: Transaction,
   values: {
+    /** An id chosen before the row (a publish's, `spacePublishes.ts`); a new one when left out. */
+    readonly id?: string;
     readonly workspaceId: string;
     readonly ownerId: string;
     readonly folderId: string | null;
