@@ -1,0 +1,280 @@
+import type { SpacesViewEncoded, StudioScope } from "@zeke/shared";
+import { useCallback, useEffect, useReducer, useRef } from "react";
+import type {
+  StudioPublishAnswer,
+  StudioPublishedCopy,
+  StudioPublishFailureReason,
+  StudioPublishZekeApi,
+} from "../../studioPublishIpc.ts";
+import { makeClientRequestId } from "./studioStoreTypes.ts";
+
+/**
+ * The publish dialog's steps, the same for every kind of Studio document:
+ * choose a Space and a title, publish (Cancel), then published, or failed
+ * with Try again.
+ *
+ * One request id stands for one publish the person means: made when the
+ * dialog opens, kept through a failure, a Cancel and Try again (so the
+ * server answers the same document, never a second one), and made anew
+ * when the Space or the title changes. Closing the dialog drops it; it
+ * opens with a new one.
+ */
+
+export type StudioPublishStep =
+  | { readonly step: "choose"; readonly notice: string | null }
+  | { readonly step: "publishing"; readonly cancelling: boolean }
+  | {
+      readonly step: "failed";
+      readonly reason: StudioPublishFailureReason;
+      readonly message: string;
+    }
+  | { readonly step: "published"; readonly copy: StudioPublishedCopy };
+
+export interface StudioPublishState {
+  readonly spaceId: string | null;
+  readonly title: string;
+  readonly requestId: string;
+  readonly current: StudioPublishStep;
+}
+
+export type StudioPublishAction =
+  | { readonly type: "choose-space"; readonly spaceId: string; readonly requestId: string }
+  | { readonly type: "edit-title"; readonly title: string; readonly requestId: string }
+  | { readonly type: "start" }
+  | { readonly type: "cancelling" }
+  | { readonly type: "answered"; readonly answer: StudioPublishAnswer }
+  | { readonly type: "back" };
+
+export const studioPublishCancelledNotice = "Publishing stopped.";
+
+export const initialStudioPublishState = (
+  title: string,
+  spaceId: string | null,
+  requestId: string,
+): StudioPublishState => ({
+  spaceId,
+  title,
+  requestId,
+  current: { step: "choose", notice: null },
+});
+
+const isBusy = (state: StudioPublishState) => state.current.step === "publishing";
+
+export const studioPublishReducer = (
+  state: StudioPublishState,
+  action: StudioPublishAction,
+): StudioPublishState => {
+  switch (action.type) {
+    case "choose-space":
+      return isBusy(state) || state.spaceId === action.spaceId
+        ? state
+        : {
+            ...state,
+            spaceId: action.spaceId,
+            requestId: action.requestId,
+            current: { step: "choose", notice: null },
+          };
+    case "edit-title":
+      return isBusy(state) || state.title === action.title
+        ? state
+        : {
+            ...state,
+            title: action.title,
+            requestId: action.requestId,
+            current: { step: "choose", notice: null },
+          };
+    case "start":
+      return isBusy(state) || state.spaceId === null
+        ? state
+        : { ...state, current: { step: "publishing", cancelling: false } };
+    case "cancelling":
+      return isBusy(state)
+        ? { ...state, current: { step: "publishing", cancelling: true } }
+        : state;
+    case "answered": {
+      if (!isBusy(state)) {
+        return state;
+      }
+      const { answer } = action;
+      if (answer.status === "published") {
+        return { ...state, current: { step: "published", copy: answer.copy } };
+      }
+      if (answer.status === "cancelled") {
+        return { ...state, current: { step: "choose", notice: studioPublishCancelledNotice } };
+      }
+      return {
+        ...state,
+        current: { step: "failed", reason: answer.reason, message: answer.message },
+      };
+    }
+    case "back":
+      break;
+  }
+  return state.current.step === "failed"
+    ? { ...state, current: { step: "choose", notice: null } }
+    : state;
+};
+
+/** Whether Try again can send the same publish again as it is. */
+export const canTryAgain = (reason: StudioPublishFailureReason) =>
+  reason === "unreachable" || reason === "failed" || reason === "not-signed-in";
+
+/** A Space the person can publish into. */
+export interface StudioPublishTarget {
+  readonly id: string;
+  readonly name: string;
+}
+
+/**
+ * The Spaces of the Studio scope's workspace where the person can edit,
+ * by name; `undefined` while the list is not loaded for that workspace.
+ */
+export const editableSpacesFor = (
+  view: SpacesViewEncoded | undefined,
+  scope: StudioScope | null,
+): ReadonlyArray<StudioPublishTarget> | undefined => {
+  const workspace = view?.workspace ?? null;
+  if (
+    scope === null ||
+    workspace === null ||
+    workspace.accountId !== scope.accountId ||
+    workspace.workspaceId !== scope.workspaceId
+  ) {
+    return undefined;
+  }
+  if (workspace.status !== "loaded" && workspace.spaces.length === 0) {
+    return undefined;
+  }
+  return workspace.spaces
+    .filter((space) => space.role === "edit")
+    .map((space) => ({ id: space.id, name: space.name }))
+    .toSorted((a, b) => a.name.localeCompare(b.name));
+};
+
+export type StudioPublishApi = Pick<
+  StudioPublishZekeApi,
+  "publishStudioDocument" | "cancelStudioPublish"
+>;
+
+export interface StudioPublishController {
+  readonly state: StudioPublishState;
+  readonly chooseSpace: (spaceId: string) => void;
+  readonly editTitle: (title: string) => void;
+  /** Publishes, or on Try again publishes again under the same request id. */
+  readonly publish: () => void;
+  readonly cancel: () => void;
+  /** From a failure back to choosing, keeping the request id until something changes. */
+  readonly back: () => void;
+}
+
+/**
+ * The dialog's state and actions for publishing `fileId`. Mount it when the
+ * dialog opens and unmount it when it closes, so each opening has a request
+ * id of its own.
+ */
+export function useStudioPublish(options: {
+  readonly api: StudioPublishApi;
+  readonly fileId: string;
+  readonly title: string;
+  readonly spaceId: string | null;
+  readonly expectedScope: StudioScope | null;
+  readonly onPublished?: (copy: StudioPublishedCopy) => void;
+  readonly newRequestId?: () => string;
+}): StudioPublishController {
+  const newRequestId = options.newRequestId ?? makeClientRequestId;
+  const [state, dispatch] = useReducer(studioPublishReducer, undefined, () =>
+    initialStudioPublishState(options.title, options.spaceId, newRequestId()),
+  );
+  const latest = useRef({ state, options });
+  useEffect(() => {
+    latest.current = { state, options };
+  });
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      // Closed while it runs: nothing would show its answer, so it stops.
+      const { state: last, options: current } = latest.current;
+      if (last.current.step === "publishing") {
+        void current.api.cancelStudioPublish({ requestId: last.requestId }).catch(() => false);
+      }
+    };
+  }, []);
+
+  const publish = useCallback(() => {
+    const { state: now, options: current } = latest.current;
+    if (now.spaceId === null || now.current.step === "publishing") {
+      return;
+    }
+    dispatch({ type: "start" });
+    const request = {
+      requestId: now.requestId,
+      fileId: current.fileId,
+      spaceId: now.spaceId,
+      title: now.title,
+      ...(current.expectedScope === null ? {} : { expectedScope: current.expectedScope }),
+    };
+    current.api.publishStudioDocument(request).then(
+      (answer) => {
+        if (!mounted.current) {
+          return;
+        }
+        dispatch({ type: "answered", answer });
+        if (answer.status === "published") {
+          latest.current.options.onPublished?.(answer.copy);
+        }
+      },
+      () => {
+        if (mounted.current) {
+          dispatch({
+            type: "answered",
+            answer: {
+              status: "failed",
+              reason: "failed",
+              message: "Publishing didn't work. Nothing was published. Try again in a moment.",
+            },
+          });
+        }
+      },
+    );
+  }, []);
+
+  const cancel = useCallback(() => {
+    const { state: now, options: current } = latest.current;
+    if (now.current.step !== "publishing") {
+      return;
+    }
+    dispatch({ type: "cancelling" });
+    void current.api.cancelStudioPublish({ requestId: now.requestId }).catch(() => false);
+  }, []);
+
+  return {
+    state,
+    chooseSpace: useCallback(
+      (spaceId: string) => dispatch({ type: "choose-space", spaceId, requestId: newRequestId() }),
+      [newRequestId],
+    ),
+    editTitle: useCallback(
+      (title: string) => dispatch({ type: "edit-title", title, requestId: newRequestId() }),
+      [newRequestId],
+    ),
+    publish,
+    cancel,
+    back: useCallback(() => dispatch({ type: "back" }), []),
+  };
+}
+
+/** When a copy was published, as people read it: "18 Dec 2026, 14:05". */
+export const publishedWhen = (publishedAt: string, locale?: string) => {
+  const date = new Date(publishedAt);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleString(locale, {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+};

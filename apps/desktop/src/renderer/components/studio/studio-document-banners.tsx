@@ -111,3 +111,45 @@ export const StudioErrorBanner = memo(function StudioErrorBanner({
     </div>
   );
 });
+
+/**
+ * Where and when a Studio document was published into a Space, from this
+ * computer's own record. The two copies are independent, which it says, so
+ * nobody expects edits here to reach the Space.
+ */
+export const StudioPublishedNote = memo(function StudioPublishedNote({
+  documentNoun,
+  spaceName,
+  publishedWhen,
+  onOpen,
+}: {
+  readonly documentNoun: string;
+  readonly spaceName: string;
+  readonly publishedWhen: string;
+  /** Opens the Space's copy; left out where it cannot be opened from here. */
+  readonly onOpen?: (() => void) | undefined;
+}) {
+  const where = spaceName === "" ? "a Space" : spaceName;
+  return (
+    <div
+      role="status"
+      data-testid="studio-published-note"
+      className="flex min-w-0 flex-1 items-center gap-2 text-[12px]/4 text-muted-foreground"
+    >
+      <span className="min-w-0 truncate">
+        {`Published to ${where}${publishedWhen === "" ? "" : ` on ${publishedWhen}`}. That copy is separate: changes to this ${documentNoun} don't sync to it.`}
+      </span>
+      {onOpen === undefined ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="md"
+          onClick={onOpen}
+          className="h-6 shrink-0 px-2 text-[11px]"
+        >
+          Open in Space
+        </Button>
+      )}
+    </div>
+  );
+});

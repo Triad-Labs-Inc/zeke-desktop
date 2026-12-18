@@ -154,6 +154,15 @@ export interface StudioService extends StudioFileOperationsService {
   ) => Effect.Effect<StudioAnswer<{ readonly trashedAccount: boolean }>>;
   /** Count of active, starting, and queued Studio tasks across supervisor and scheduler. */
   readonly activeRunCount: () => number;
+  /**
+   * Runs `work` in the active scope, opened, as every Studio call does;
+   * refused when no workspace is selected or it is not `expectedScope`.
+   * `work` must not call back into this service: it holds the scope lock.
+   */
+  readonly inActiveScope: <A>(
+    expectedScope: StudioScope | undefined,
+    work: (scope: StudioScope) => Effect.Effect<StudioAnswer<A>>,
+  ) => Effect.Effect<StudioAnswer<A>>;
 }
 
 const chatDeleteKey = (scopeKey: string, chatId: string): string => `${scopeKey}:${chatId}`;
@@ -859,6 +868,7 @@ const makeStudio = Effect.gen(function* () {
       ),
 
     ...fileOps.publicApi,
+    inActiveScope: withActiveScope,
     activeRunCount: () => Math.max(supervisor.activeRunCount(), scheduler.activeAndQueuedCount()),
   };
 

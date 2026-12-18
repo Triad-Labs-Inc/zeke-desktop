@@ -26,6 +26,7 @@ import type {
   StudioStartNewChatWithFileResult,
   StudioZekeApi,
 } from "../src/studioIpc.ts";
+import type { StudioPublishZekeApi } from "../src/studioPublishIpc.ts";
 
 /**
  * Stand-in for `StudioZekeApi` used by `fakeZeke.tsx` and `StudioUi.test.tsx`.
@@ -47,6 +48,7 @@ export interface FakeStudioOptions {
   readonly studioSnapshot?: StudioSnapshot;
   readonly studioHandlers?: Partial<StudioZekeApi>;
   readonly studioAccountData?: ReadonlyArray<string>;
+  readonly studioPublishHandlers?: Partial<StudioPublishZekeApi>;
 }
 
 export function fakeStudioApi(options: FakeStudioOptions) {
@@ -61,7 +63,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
   };
 
   // With presenter view's calls, as the window's API has them; no second display.
-  const api: StudioZekeApi & SlidesPresenterZekeApi = {
+  const api: StudioZekeApi & SlidesPresenterZekeApi & StudioPublishZekeApi = {
     ...fakePresenterApi().api,
     getStudioSnapshot: () => {
       record("getStudioSnapshot");
@@ -521,6 +523,25 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       return () => {
         invalidatedListeners.delete(listener);
       };
+    },
+    publishStudioDocument: (request) => {
+      record("publishStudioDocument", request);
+      return (
+        options.studioPublishHandlers?.publishStudioDocument?.(request) ??
+        Promise.resolve({ status: "failed", reason: "failed", message: "Not in this test." })
+      );
+    },
+    cancelStudioPublish: (request) => {
+      record("cancelStudioPublish", request);
+      return (
+        options.studioPublishHandlers?.cancelStudioPublish?.(request) ?? Promise.resolve(false)
+      );
+    },
+    listStudioPublishedCopies: (request) => {
+      record("listStudioPublishedCopies", request);
+      return (
+        options.studioPublishHandlers?.listStudioPublishedCopies?.(request) ?? Promise.resolve([])
+      );
     },
   };
 

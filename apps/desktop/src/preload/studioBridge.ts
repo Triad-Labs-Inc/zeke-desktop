@@ -5,6 +5,7 @@ import {
   StudioIpcChannel,
   type StudioZekeApi,
 } from "../studioIpc.ts";
+import { StudioPublishIpcChannel, type StudioPublishZekeApi } from "../studioPublishIpc.ts";
 
 const maxDroppedFilesPerImport = 32;
 
@@ -138,4 +139,16 @@ export const createStudioPreloadApi = (
       ipcRenderer.off(StudioIpcChannel.studioInvalidated, handler);
     };
   },
+});
+
+/** The window's calls for publishing a Studio document into a Space (`studioPublishIpc.ts`). */
+export const createStudioPublishPreloadApi = (
+  ipcRenderer: Pick<StudioPreloadIpc, "invoke">,
+): StudioPublishZekeApi => ({
+  publishStudioDocument: (request) =>
+    ipcRenderer.invoke(StudioPublishIpcChannel.publishStudioDocument, request),
+  cancelStudioPublish: (request) =>
+    ipcRenderer.invoke(StudioPublishIpcChannel.cancelStudioPublish, request),
+  listStudioPublishedCopies: (request) =>
+    ipcRenderer.invoke(StudioPublishIpcChannel.listStudioPublishedCopies, request),
 });

@@ -46,6 +46,7 @@ import { InboxIpcChannel, type InboxZekeApi } from "./inboxIpc.ts";
 import { SearchIpcChannel, type SearchZekeApi } from "./searchIpc.ts";
 import { SpacesIpcChannel, type SpacesZekeApi } from "./spacesIpc.ts";
 import { StudioIpcChannel, type StudioZekeApi } from "./studioIpc.ts";
+import { StudioPublishIpcChannel, type StudioPublishZekeApi } from "./studioPublishIpc.ts";
 import type { SlidesPresenterZekeApi } from "./slidesPresenterIpc.ts";
 import { ThreadsIpcChannel, type ThreadsZekeApi } from "./threadsIpc.ts";
 import { WorkbookIpcChannel, type WorkbookZekeApi } from "./workbookIpc.ts";
@@ -60,6 +61,7 @@ export { inboxChannels, type InboxChannel } from "./inboxIpc.ts";
 export { searchChannels, type SearchChannel } from "./searchIpc.ts";
 export { spacesChannels, type SpacesChannel } from "./spacesIpc.ts";
 export { studioChannels, type StudioChannel } from "./studioIpc.ts";
+export { studioPublishChannels, type StudioPublishChannel } from "./studioPublishIpc.ts";
 export { threadsChannels, type ThreadsChannel } from "./threadsIpc.ts";
 export { workbookChannels, type WorkbookChannel } from "./workbookIpc.ts";
 import type { TitleBar } from "./titleBar.ts";
@@ -299,6 +301,7 @@ export const IpcChannel = {
   ...DocsIpcChannel,
   ...SpacesIpcChannel,
   ...StudioIpcChannel,
+  ...StudioPublishIpcChannel,
   ...WorkbookIpcChannel,
 } as const;
 
@@ -689,6 +692,7 @@ export interface ZekeApi
     DocsZekeApi,
     SpacesZekeApi,
     StudioZekeApi,
+    StudioPublishZekeApi,
     SlidesPresenterZekeApi,
     WorkbookZekeApi {
   getAccounts(): Promise<AccountsViewEncoded>;

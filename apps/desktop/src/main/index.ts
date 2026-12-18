@@ -32,6 +32,7 @@ import {
   releaseNotesChannels,
   slackChannels,
   studioChannels,
+  studioPublishChannels,
   customEmojiChannels,
   docMediaChannels,
   docsChannels,
@@ -188,6 +189,12 @@ import {
 import { makeElectronSheetsWorkerFactory } from "./studio/electronRunner.ts";
 import { Studio } from "./studio/Studio.ts";
 import { makeStudioIpcHandlers, type StudioIpcHandlers } from "./studio/studioIpcHandlers.ts";
+import { StudioStore } from "./studio/store/StudioStore.ts";
+import { StudioPublish } from "./studio/studioPublish.ts";
+import {
+  makeStudioPublishIpcHandlers,
+  type StudioPublishIpcHandlers,
+} from "./studio/studioPublishIpcHandlers.ts";
 import { electronSlackListener } from "./slack/electronServices.ts";
 import { Slack } from "./slack/Slack.ts";
 import { makeSlackIpcHandlers, type SlackIpcHandlers } from "./slack/slackIpc.ts";
@@ -472,6 +479,17 @@ const servicesLayer = (
     appPageUrl: appPageUrl(),
     bootstrap: studioBootstrap,
   });
+  // Publishing a Studio document into a Space: Studio's file and store, the
+  // account's session, and the docs and Spaces lists it refreshes.
+  const studioPublish = StudioPublish.layer.pipe(
+    Layer.provide([
+      server,
+      Layer.succeed(StudioStore, studioBootstrap.store),
+      studio,
+      docs,
+      spaces,
+    ]),
+  );
   return Layer.mergeAll(
     followedThreads,
     inbox,
@@ -481,6 +499,7 @@ const servicesLayer = (
     docMedia,
     workbookLayers,
     studio,
+    studioPublish,
   ).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),
     Layer.provideMerge(
@@ -589,6 +608,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const docMediaHandlers = Promise.withResolvers<DocMediaIpcHandlers>();
     const workbookHandlers = Promise.withResolvers<WorkbookIpcHandlers>();
     const studioHandlers = Promise.withResolvers<StudioIpcHandlers>();
+    const studioPublishHandlers = Promise.withResolvers<StudioPublishIpcHandlers>();
     // The window's doc edits come by `send`, not `invoke` (typing never
     // waits on main). Until the services are ready no doc is open, so
     // nothing is lost.
@@ -641,6 +661,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(docMediaChannels, docMediaHandlers.promise);
     answerWindowCalls(workbookChannels, workbookHandlers.promise);
     answerWindowCalls(studioChannels, studioHandlers.promise);
+    answerWindowCalls(studioPublishChannels, studioPublishHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
     // Its settings, like the theme below, belong to the computer. The
@@ -808,6 +829,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       const studioService = yield* Studio;
       studioBootstrap.setActiveRunCountSource(() => studioService.activeRunCount());
       studioHandlers.resolve(yield* makeStudioIpcHandlers);
+      studioPublishHandlers.resolve(yield* makeStudioPublishIpcHandlers);
       // Electron calls these outside this Effect; they run with its services.
       const services = yield* Effect.context<
         Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync

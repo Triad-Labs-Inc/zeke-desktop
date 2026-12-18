@@ -736,7 +736,7 @@ describe("Studio M1 combined end-to-end workflow regression suite", () => {
 
           const inspect = new DatabaseSync(store.scopeDbPath(scopeA), { readOnly: true });
           try {
-            assert.strictEqual(studioSchemaVersion, 1);
+            assert.strictEqual(studioSchemaVersion, 2);
             assert.strictEqual(
               inspect.prepare("PRAGMA user_version").get()?.user_version,
               studioSchemaVersion,

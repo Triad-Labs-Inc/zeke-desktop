@@ -307,7 +307,10 @@ export function MainArea({
       }
       case "studio":
         return studioEnabled ? (
-          <StudioPage key={`${accountId} ${workspaceId}`} notices={notices} />
+          // Its published copies open in Docs.
+          <OpenDocContext value={openDoc}>
+            <StudioPage key={`${accountId} ${workspaceId}`} notices={notices} />
+          </OpenDocContext>
         ) : (
           channelPage({ kind: "channel" })
         );

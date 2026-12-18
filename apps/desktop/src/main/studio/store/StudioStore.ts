@@ -257,6 +257,8 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       indexLibraryFileContent: lift((db) => db.indexLibraryFileContent),
       listUnindexedLibraryFiles: lift((db) => db.listUnindexedLibraryFiles),
       searchLibraryFiles: lift((db) => db.searchLibraryFiles),
+      recordPublishedCopy: lift((db) => db.recordPublishedCopy),
+      listPublishedCopies: lift((db) => db.listPublishedCopies),
     };
 
     return service;
@@ -286,6 +288,7 @@ export type {
   ListApprovalsFilter,
   ListLibraryFilesOptions,
   RecordLibraryFileVersionInput,
+  RecordPublishedCopyInput,
   RetireProviderSessionsFilter,
   SearchLibraryFilesOptions,
   StartRunInput,
