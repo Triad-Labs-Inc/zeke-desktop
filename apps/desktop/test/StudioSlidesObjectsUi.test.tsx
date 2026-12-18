@@ -304,6 +304,22 @@ describe("the Format panel for a shape", () => {
     undo();
     expect(only(session)).toMatchObject({ label: { text: "+18% QoQ" } });
   });
+
+  it("changes the size and colour of the text inside, one undo step each", () => {
+    const session = makeSession(deckWith([pill]));
+    renderEditor(session);
+    selectFirst();
+    typeInto("Text size", "40");
+    expect(only(session)).toMatchObject({ label: { text: "+18% QoQ", fontSize: 40 } });
+    chooseColour(/^Text colour,/, /^Accent,/);
+    expect(only(session)).toMatchObject({
+      label: { fontSize: 40, color: defaultStudioSlideTheme.accent },
+    });
+    undo();
+    expect(only(session)).toEqual({ ...pill, label: { ...pill.label, fontSize: 40 } });
+    undo();
+    expect(only(session)).toEqual(pill);
+  });
 });
 
 describe("the Format panel for a line", () => {
