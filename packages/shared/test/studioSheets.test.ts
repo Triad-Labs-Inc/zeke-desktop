@@ -14,6 +14,8 @@ import {
   refreshWorkbookChartSpecs,
   resolveStudioSheetChartSpec,
   rewriteSheetReferencesInFormula,
+  studioMaxLongFormulaTotalLength,
+  studioMaxRenamedFormulaLength,
   studioMaxSheetFormulaLength,
   studioMaxSheetRows,
   type StudioSheetsWorkbook,
@@ -318,6 +320,86 @@ describe("Native Sheets pure IR, A1 coordinates, validator, and patch ops (#388)
     );
     assert.isFalse(
       isSheetsWorkerResponse({ id: 2, ok: false, code: "unknown_code", message: "boom" }),
+    );
+  });
+});
+
+const sheetWith = (index: number, cells: Record<string, { input: string }> = {}) => ({
+  sheetId: `s-${index}`,
+  name: `Sheet${index}`,
+  index,
+  cells,
+});
+const workbookWith = (
+  sheets: ReadonlyArray<ReturnType<typeof sheetWith>>,
+  namedRanges?: ReadonlyArray<{ name: string; formula: string }>,
+) => ({
+  schemaVersion: 1,
+  sheets,
+  ...(namedRanges !== undefined ? { namedRanges } : {}),
+  charts: [],
+});
+const long = `=${"1+".repeat(studioMaxSheetFormulaLength)}1`;
+const asking = () => {
+  const asked: Array<{ text: string; sheetNames: ReadonlyArray<string>; place: string }> = [];
+  return {
+    asked,
+    longFormulaAllowed: (text: string, sheetNames: ReadonlyArray<string>, place: string) => {
+      asked.push({ text, sheetNames, place });
+      return true;
+    },
+  };
+};
+
+describe("A workbook's formulas past the length limit (longFormulaAllowed)", () => {
+  it("lets through only what the caller allows, given the sheet names and where it sits", () => {
+    const workbook = workbookWith(
+      [sheetWith(0, { A1: { input: long } }), sheetWith(1)],
+      [{ name: "Long", formula: long.slice(1) }],
+    );
+    assert.isFalse(validateStudioSheetsWorkbook(workbook).ok);
+    const { asked, longFormulaAllowed } = asking();
+    const valid = validateStudioSheetsWorkbook(workbook, { longFormulaAllowed });
+    assert.isTrue(valid.ok);
+    if (valid.ok) assert.strictEqual(valid.value.sheets[0]?.cells["A1"]?.input, long);
+    assert.deepStrictEqual(
+      asked.map(({ sheetNames, place }) => ({ sheetNames, place })),
+      [
+        { sheetNames: ["Sheet0", "Sheet1"], place: "cellInput" },
+        { sheetNames: ["Sheet0", "Sheet1"], place: "namedRange" },
+      ],
+    );
+  });
+
+  it("never asks about a workbook past the sheet limit, and refuses it at once", () => {
+    const { asked, longFormulaAllowed } = asking();
+    const sheets = Array.from({ length: 5_000 }, (_, index) =>
+      sheetWith(index, { A1: { input: long } }),
+    );
+    const started = performance.now();
+    assert.isFalse(validateStudioSheetsWorkbook(workbookWith(sheets), { longFormulaAllowed }).ok);
+    assert.isBelow(performance.now() - started, 250);
+    assert.strictEqual(asked.length, 0);
+  });
+
+  it("never asks about text longer than any rename makes, or past the workbook's total", () => {
+    const { asked, longFormulaAllowed } = asking();
+    const tooLong = `=${"1".repeat(studioMaxRenamedFormulaLength)}`;
+    assert.isFalse(
+      validateStudioSheetsWorkbook(workbookWith([sheetWith(0, { A1: { input: tooLong } })]), {
+        longFormulaAllowed,
+      }).ok,
+    );
+    assert.strictEqual(asked.length, 0);
+
+    const half = `=${"1".repeat(studioMaxLongFormulaTotalLength / 2 - 1)}`;
+    const cells = { A1: { input: half }, A2: { input: half }, A3: { input: long } };
+    assert.isFalse(
+      validateStudioSheetsWorkbook(workbookWith([sheetWith(0, cells)]), { longFormulaAllowed }).ok,
+    );
+    assert.deepStrictEqual(
+      asked.map(({ text }) => text.length),
+      [half.length, half.length],
     );
   });
 });

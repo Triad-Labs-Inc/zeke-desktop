@@ -3,13 +3,13 @@ import type { StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
 import type { DocSessionState } from "../../docsIpc.ts";
-import { type WorkbookCalcAnswer, workbookNotCalculated } from "../../workbookIpc.ts";
 import {
   chartsOf,
   makeSpaceWorkbook,
   type SpaceWorkbook,
   withCalculatedValues,
 } from "./spaceWorkbook.ts";
+import { makeWorkbookCalcQueue, type WorkbookCalcQueue } from "./workbookCalcQueue.ts";
 
 /**
  * How a Space workbook's page stands (board C22, in "sheet" words):
@@ -54,6 +54,9 @@ export function sheetPageViewOf(input: {
   return "failed";
 }
 
+/** How long edits pause before the page calculates them. */
+export const calcPauseMs = 30;
+
 /** What `useWorkbookValues` gives the page. */
 export interface SpaceWorkbookView {
   /** The inputs with the latest calculated values laid over them. */
@@ -88,61 +91,6 @@ export function useSpaceWorkbook(ydoc: Y.Doc): SpaceWorkbook | null {
 }
 
 /**
- * Main's calculation of one page's inputs, one at a time: while one is
- * calculating, newer inputs wait in a single slot, each replacing the one
- * before, so a burst of edits never queues stale work in main's worker
- * (whose queue is bounded, and whose timeout fails every waiting request).
- * An answer is passed on only when no newer inputs wait for their turn.
- */
-interface WorkbookCalcQueue {
-  readonly request: (inputs: StudioSheetsWorkbook) => void;
-  readonly dispose: () => void;
-}
-
-function makeWorkbookCalcQueue(
-  answered: (of: StudioSheetsWorkbook, answer: WorkbookCalcAnswer) => void,
-): WorkbookCalcQueue {
-  let running: StudioSheetsWorkbook | null = null;
-  let waiting: StudioSheetsWorkbook | null = null;
-  let live = true;
-  const run = (inputs: StudioSheetsWorkbook) => {
-    running = inputs;
-    void window.zeke
-      .calculateWorkbook(inputs)
-      .catch((error: unknown): WorkbookCalcAnswer => {
-        console.error("Could not calculate a workbook", error);
-        return { status: "error", message: workbookNotCalculated };
-      })
-      .then((answer) => {
-        running = null;
-        if (!live) return;
-        const next = waiting;
-        waiting = null;
-        if (next === null) {
-          answered(inputs, answer);
-        } else {
-          run(next);
-        }
-      });
-  };
-  return {
-    request: (inputs) => {
-      if (!live) return;
-      if (running === null) {
-        run(inputs);
-      } else {
-        // Inputs already calculating need not wait again.
-        waiting = inputs === running ? null : inputs;
-      }
-    },
-    dispose: () => {
-      live = false;
-      waiting = null;
-    },
-  };
-}
-
-/**
  * `workbook`'s inputs with its values worked out by main's IronCalc
  * (`calculateWorkbook`) each time its inputs change, whoever changed them.
  * A burst of changes calculates once, one calculation at a time, and only
@@ -157,40 +105,34 @@ export function useWorkbookValues(workbook: SpaceWorkbook): SpaceWorkbookView {
     readonly problem: string | null;
   } | null>(null);
   // The calculations of this page's workbook: a new workbook (or an unmount) drops the old one's.
-  const queue = useRef<{ readonly of: SpaceWorkbook; readonly queue: WorkbookCalcQueue } | null>(
-    null,
-  );
-  useEffect(
-    () => () => {
-      queue.current?.queue.dispose();
+  const queue = useRef<WorkbookCalcQueue | null>(null);
+  useEffect(() => {
+    const made = makeWorkbookCalcQueue(
+      (of) => window.zeke.calculateWorkbook(of),
+      (of, answer) => {
+        setCalculated((previous) =>
+          answer.status === "done"
+            ? { of, value: answer.value, problem: null }
+            : { of, value: previous?.value ?? null, problem: answer.message },
+        );
+      },
+    );
+    queue.current = made;
+    return () => {
+      made.dispose();
       queue.current = null;
-    },
-    [],
-  );
+    };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- each workbook gets its own queue, so a new one never answers with the old one's values
+  }, [workbook]);
 
   useEffect(() => {
     if (inputs.sheets.length === 0 || calculated?.of === inputs) {
       return undefined;
     }
     // A short pause lets a burst of edits (typing, a remote paste) calculate once.
-    const timer = setTimeout(() => {
-      if (queue.current?.of !== workbook) {
-        queue.current?.queue.dispose();
-        queue.current = {
-          of: workbook,
-          queue: makeWorkbookCalcQueue((of, answer) => {
-            setCalculated((previous) =>
-              answer.status === "done"
-                ? { of, value: answer.value, problem: null }
-                : { of, value: previous?.value ?? null, problem: answer.message },
-            );
-          }),
-        };
-      }
-      queue.current.queue.request(inputs);
-    }, 30);
+    const timer = setTimeout(() => queue.current?.request(inputs), calcPauseMs);
     return () => clearTimeout(timer);
-  }, [workbook, inputs, calculated]);
+  }, [inputs, calculated]);
 
   const shown = useMemo(
     () => withCalculatedValues(inputs, calculated?.value ?? null),

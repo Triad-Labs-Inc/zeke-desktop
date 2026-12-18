@@ -5,9 +5,9 @@
  * reader and with it the DOM's types.
  */
 export {
+  formulaFitsAfterRenames,
   idRefsToSheetNames,
   sheetNamesToIdRefs,
-  shortestFormulaLength,
   type WorkbookSheetName,
 } from "./workbookFormulas.ts";
 export {

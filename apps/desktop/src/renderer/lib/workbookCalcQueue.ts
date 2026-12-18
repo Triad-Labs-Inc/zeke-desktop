@@ -1,0 +1,59 @@
+import type { StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
+import { type WorkbookCalcAnswer, workbookNotCalculated } from "../../workbookIpc.ts";
+
+export interface WorkbookCalcQueue {
+  readonly request: (inputs: StudioSheetsWorkbook) => void;
+  /** Drops what waits, and any answer still to come. */
+  readonly dispose: () => void;
+}
+
+/**
+ * One page's calculations with `calculate` (main's, `calculateWorkbook`),
+ * one at a time: while one is calculating, newer inputs wait in a single
+ * slot, each replacing the one before, so a burst of edits never queues
+ * stale work in main's worker (whose queue is bounded, and whose timeout
+ * fails every waiting request). An answer goes to `answered` only when no
+ * newer inputs wait for their turn; a failed call answers an error.
+ */
+export function makeWorkbookCalcQueue(
+  calculate: (inputs: StudioSheetsWorkbook) => Promise<WorkbookCalcAnswer>,
+  answered: (of: StudioSheetsWorkbook, answer: WorkbookCalcAnswer) => void,
+): WorkbookCalcQueue {
+  let running: StudioSheetsWorkbook | null = null;
+  let waiting: StudioSheetsWorkbook | null = null;
+  let live = true;
+  const run = (inputs: StudioSheetsWorkbook) => {
+    running = inputs;
+    void calculate(inputs)
+      .catch((error: unknown): WorkbookCalcAnswer => {
+        console.error("Could not calculate a workbook", error);
+        return { status: "error", message: workbookNotCalculated };
+      })
+      .then((answer) => {
+        running = null;
+        if (!live) return;
+        const next = waiting;
+        waiting = null;
+        if (next === null) {
+          answered(inputs, answer);
+        } else {
+          run(next);
+        }
+      });
+  };
+  return {
+    request: (inputs) => {
+      if (!live) return;
+      if (running === null) {
+        run(inputs);
+      } else {
+        // Inputs already calculating need not wait again.
+        waiting = inputs === running ? null : inputs;
+      }
+    },
+    dispose: () => {
+      live = false;
+      waiting = null;
+    },
+  };
+}

@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { workbookToYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import { type StudioSheetsWorkbook, studioSheetsSchemaVersion } from "@zeke/shared/studioSheets";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { App } from "../src/renderer/App.tsx";
 import { docEditorOf, docListStandingOf } from "../src/renderer/lib/docEditors.ts";
+import { calcPauseMs } from "../src/renderer/lib/useSpaceWorkbook.ts";
 import {
   channelsView,
   docsNav,
@@ -37,6 +38,7 @@ installEditorShims();
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -316,8 +318,8 @@ describe("The Docs sidebar's top rows (A1 to A3)", () => {
   });
 });
 
-/** Longer than the grid's pause before it calculates. */
-const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
+/** The grid's pause before it calculates passes, with fake timers. */
+const pausePasses = () => act(() => vi.advanceTimersByTimeAsync(calcPauseMs));
 
 describe("A Space workbook's grid", () => {
   it("writes each edit into the doc as Yjs and shows the calculated values; no row or column inserts", async () => {
@@ -396,31 +398,30 @@ describe("A Space workbook's grid", () => {
     const main = await sheetOpen("FY27 revenue model");
     await waitFor(() => expect(asked).toHaveLength(1));
 
+    // The grid's pause before it calculates passes when the test says.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     const grid = within(main).getByRole("grid", { name: "Spreadsheet Model" });
-    for (const typed of ["800", "900", "950"]) {
+    for (const typed of ["800", "950"]) {
       fireEvent.pointerDown(cell("B1"), { button: 0 });
       fireEvent.keyDown(grid, { key: typed[0]! });
       const editor = screen.getByTestId("sheet-cell-editor");
       fireEvent.change(editor, { target: { value: typed } });
       fireEvent.keyDown(editor, { key: "Enter" });
       await waitFor(() => expect(cell("B1").textContent).toBe(typed));
-      // Each edit's pause passes, and still the first calculation is the only one.
-      await pause();
+      await pausePasses();
     }
     expect(asked).toHaveLength(1);
 
     // The first answer is for inputs since replaced: it is not shown, and
-    // the newest inputs calculate next, the edits between them never.
+    // the newest inputs calculate next, the edit between them never.
     asked[0]!.answer();
     await waitFor(() => expect(asked).toHaveLength(2));
     expect(asked[1]!.workbook.sheets[0]?.cells["B1"]?.input).toBe("950");
     expect(cell("B2").textContent).not.toBe("1482");
-    await pause();
-    expect(asked).toHaveLength(2);
 
     asked[1]!.answer();
     await waitFor(() => expect(cell("B2").textContent).toBe("1900"));
-    await pause();
+    await pausePasses();
     expect(asked).toHaveLength(2);
   }, 20_000);
 

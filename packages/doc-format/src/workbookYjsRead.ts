@@ -8,9 +8,9 @@ import {
   type StudioSheetChartBinding,
   type StudioSheetDefinition,
   type StudioSheetNamedRange,
+  type StudioSheetsFormulaPlace,
   studioMaxSheetCells,
   studioMaxSheetCharts,
-  studioMaxSheetFormulaLength,
   studioMaxSheetNamedRanges,
   studioMaxSheets,
   studioSheetsSchemaVersion,
@@ -25,7 +25,7 @@ import {
 import type * as Y from "yjs";
 import {
   idRefsToSheetNames,
-  shortestFormulaLength,
+  storedFormulaFits,
   type WorkbookSheetName,
 } from "./workbookFormulas.ts";
 import {
@@ -130,20 +130,17 @@ const ignoreIssue = () => {};
 /**
  * A stored formula or text with sheets by their current names, or `null`
  * when it is not text a person could have typed. Its length is checked
- * before sheets are named ({@link shortestFormulaLength}): a sheet renamed
- * to a longer name while someone typed a formula near Studio's limit over
- * it makes the formula read longer than the limit, and it still reads.
+ * before sheets are named ({@link storedFormulaFits}): a sheet renamed to
+ * a longer name, or deleted, while someone typed a formula near Studio's
+ * limit over it makes the formula read longer than the limit, and it
+ * still reads.
  */
 const readFormulaText = (
   stored: unknown,
   names: ReadonlyArray<WorkbookSheetName>,
+  place: StudioSheetsFormulaPlace,
 ): ReturnType<typeof idRefsToSheetNames> | null => {
-  if (
-    typeof stored !== "string" ||
-    !stored.isWellFormed() ||
-    (stored.length > studioMaxSheetFormulaLength &&
-      shortestFormulaLength(stored, studioMaxSheetFormulaLength) > studioMaxSheetFormulaLength)
-  ) {
+  if (typeof stored !== "string" || !stored.isWellFormed() || !storedFormulaFits(stored, place)) {
     return null;
   }
   const read = idRefsToSheetNames(stored, names);
@@ -155,7 +152,7 @@ const readCell = (
   raw: RawCell,
   names: ReadonlyArray<WorkbookSheetName>,
 ): StudioSheetCell | null => {
-  const input = readFormulaText(raw.input, names)?.formula ?? "";
+  const input = readFormulaText(raw.input, names, "cellInput")?.formula ?? "";
   // Most cells hold text alone.
   if (raw.numberFormat === undefined && raw.style === undefined) {
     return input.length > 0 ? { input } : null;
@@ -299,7 +296,7 @@ const readNamedRanges = (
     if (ranges.length >= max) break;
     const raw = map.get(key);
     if (!isPlainSheetRecord(raw)) continue;
-    const read = readFormulaText(raw.formula, names);
+    const read = readFormulaText(raw.formula, names, "namedRange");
     // A named range over a deleted sheet is dropped, as Studio Sheets does.
     if (read === null || read.refersToGoneSheet) continue;
     // Only the known fields. readFormulaText checked the formula's length,
@@ -313,7 +310,7 @@ const readNamedRanges = (
       "",
       sheetIds,
       ignoreIssue,
-      { allowLongFormula: true },
+      { longFormulaAllowed: () => true },
     );
     if (range !== null && key === namedRangeKey(range)) {
       ranges.push(range);

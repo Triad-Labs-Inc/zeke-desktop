@@ -7,7 +7,11 @@ import {
   sheetNamesToIdRefs,
   workbookToYjsUpdate,
 } from "../src/workbook.ts";
-import { shortestFormulaLength } from "../src/workbookFormulas.ts";
+import {
+  studioMaxRenamedFormulaLength,
+  studioMaxSheetFormulaLength,
+} from "@zeke/shared/studioSheets";
+import { formulaFitsAfterRenames, storedFormulaFits } from "../src/workbookFormulas.ts";
 import { workbookCellsMapName, workbookSheetMapName } from "../src/workbookYjsLayout.ts";
 
 /**
@@ -158,8 +162,15 @@ describe("renaming a sheet while someone types a formula that refers to it", () 
   });
 });
 
-describe("the shortest length of a stored formula", () => {
-  it("counts each sheet it names as one character, whatever its id or name", () => {
+/** `=A!A1+A!A1+…`, as long as it can be within `length`. */
+const formulaOver = (sheetName: string, length: number): string => {
+  let formula = `=${sheetName}!A1`;
+  while (formula.length + sheetName.length + 4 <= length) formula += `+${sheetName}!A1`;
+  return formula;
+};
+
+describe("a formula's length after its sheets were renamed or deleted", () => {
+  it("measures each sheet it names as one character, whatever its id or name", () => {
     for (const formula of [
       "=Summary!A1+'Q1 Budget'!B2",
       "=SUM('It''s'!A1:A3)",
@@ -168,14 +179,72 @@ describe("the shortest length of a stored formula", () => {
       "=1+2",
     ]) {
       const shortest = sheets.map(({ sheetId }) => ({ sheetId, name: "S" }));
-      const expected = idRefsToSheetNames(sheetNamesToIdRefs(formula, sheets), shortest).formula;
-      expect(shortestFormulaLength(sheetNamesToIdRefs(formula, sheets), 8_192)).toBe(
-        expected.length,
-      );
+      const read = idRefsToSheetNames(sheetNamesToIdRefs(formula, sheets), shortest).formula;
+      const padded = `${read}&"${"x".repeat(studioMaxSheetFormulaLength - read.length - 3)}"`;
+      expect(padded).toHaveLength(studioMaxSheetFormulaLength);
+      const long = padded.replace(read, formula);
+      const names = sheets.map(({ name }) => name);
+      expect(formulaFitsAfterRenames(long, names, "cellInput")).toBe(true);
+      expect(formulaFitsAfterRenames(`${long}x`, names, "cellInput")).toBe(false);
     }
   });
 
-  it("stops counting past the limit", () => {
-    expect(shortestFormulaLength("x".repeat(1_000), 10)).toBe(11);
+  // The longest a sheet reference can read: 31 characters, quotes doubled.
+  const longName = `x${"'".repeat(29)}x`;
+  const renamed = formulaOver("A", studioMaxSheetFormulaLength).replaceAll(
+    "A!A1",
+    `'${longName.replaceAll("'", "''")}'!A1`,
+  );
+  const deleted = formulaOver("A", studioMaxSheetFormulaLength).replaceAll("A!A1", "#REF!");
+  const unrenamed = `=${"1+".repeat(studioMaxSheetFormulaLength / 2)}1`;
+  const cases: ReadonlyArray<{
+    readonly what: string;
+    readonly text: string;
+    readonly place: "cellInput" | "namedRange";
+    readonly fits: boolean;
+  }> = [
+    { what: "a formula renames lengthened", text: renamed, place: "cellInput", fits: true },
+    {
+      what: "a named range renames lengthened",
+      text: renamed.slice(1),
+      place: "namedRange",
+      fits: true,
+    },
+    { what: "a formula whose sheet was deleted", text: deleted, place: "cellInput", fits: true },
+    {
+      what: "long text that is not a formula",
+      text: `x${renamed}`,
+      place: "cellInput",
+      fits: false,
+    },
+    {
+      what: "a long formula no rename lengthened",
+      text: unrenamed,
+      place: "cellInput",
+      fits: false,
+    },
+    {
+      what: "a named range no rename lengthened",
+      text: unrenamed.slice(1),
+      place: "namedRange",
+      fits: false,
+    },
+    {
+      what: "text past the longest a rename can make",
+      text: `=${"x".repeat(studioMaxRenamedFormulaLength)}`,
+      place: "cellInput",
+      fits: false,
+    },
+  ];
+  it.each(cases)("fits for $what: $fits", ({ text, place, fits }) => {
+    expect(text.length).toBeGreaterThan(studioMaxSheetFormulaLength);
+    expect(formulaFitsAfterRenames(text, [longName], place)).toBe(fits);
+  });
+
+  it("reads a stored formula past the limit the same way", () => {
+    const ids = [{ sheetId: "sheet:3", name: longName }];
+    expect(storedFormulaFits(sheetNamesToIdRefs(renamed, ids), "cellInput")).toBe(true);
+    expect(storedFormulaFits(sheetNamesToIdRefs(`x${renamed}`, ids), "cellInput")).toBe(false);
+    expect(storedFormulaFits(unrenamed, "cellInput")).toBe(false);
   });
 });

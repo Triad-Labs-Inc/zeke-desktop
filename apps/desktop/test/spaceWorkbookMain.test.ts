@@ -1,7 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import { workbookFromYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import {
+  type StudioSheetPatchOp,
   type StudioSheetsWorkbook,
+  studioMaxLongFormulaTotalLength,
   studioMaxSheetFormulaLength,
   studioSheetsSchemaVersion,
 } from "@zeke/shared/studioSheets";
@@ -154,6 +156,51 @@ describe("A new sheet in a Space", () => {
   });
 });
 
+/**
+ * Ada and Bram's copies of a workbook whose sheet `A` holds 2 in A1, and
+ * Ada's formula `=SUM(A!A1,A!A1,…)`, as long as it gets within the limit,
+ * typed in Sheet1!B1 while Bram changes sheet `A` (`bramEdit`). What
+ * Ada's copy reads afterwards, and how many terms the formula has.
+ */
+const typedWhile = (bramEdit: StudioSheetPatchOp, namedRange: boolean) => {
+  const adaDoc = new Y.Doc();
+  const ada = makeSpaceWorkbook(adaDoc);
+  const bramDoc = new Y.Doc();
+  const bram = makeSpaceWorkbook(bramDoc);
+  const exchange = () => {
+    Y.applyUpdate(bramDoc, Y.encodeStateAsUpdate(adaDoc));
+    Y.applyUpdate(adaDoc, Y.encodeStateAsUpdate(bramDoc));
+  };
+  assert.isTrue(
+    ada.apply(
+      [
+        { op: "add_sheet", sheetId: "s-one", name: "Sheet1" },
+        { op: "add_sheet", sheetId: "s-a", name: "A" },
+        { op: "set_cell", sheetId: "s-a", cell: "A1", input: "2" },
+        { op: "set_cell", sheetId: "s-one", cell: "C1", input: "=1+2" },
+      ],
+      { undoable: false },
+    ).ok,
+  );
+  exchange();
+  const terms = Math.floor((studioMaxSheetFormulaLength - 6) / 5);
+  const formula = `=SUM(${Array.from({ length: terms }, () => "A!A1").join(",")})`;
+  assert.isTrue(
+    ada.apply([
+      { op: "set_cell", sheetId: "s-one", cell: "B1", input: formula },
+      ...(namedRange
+        ? [{ op: "set_named_range", name: "Long", formula: formula.slice(1) } as const]
+        : []),
+    ]).ok,
+  );
+  assert.isTrue(bram.apply([bramEdit]).ok);
+  exchange();
+  bram.destroy();
+  const inputs = ada.inputs();
+  ada.destroy();
+  return { formula, inputs, terms };
+};
+
 describe("A Space workbook's calculation", () => {
   it.effect("refuses what is not a workbook with one calm sentence", () =>
     Effect.gen(function* () {
@@ -163,44 +210,12 @@ describe("A Space workbook's calculation", () => {
     }).pipe(Effect.provide(WorkbookCalc.layer())),
   );
 
-  it.effect("still calculates a formula a sheet rename took past the length limit", () =>
+  it.effect("calculates a formula a sheet rename took past the length limit", () =>
     Effect.gen(function* () {
-      const adaDoc = new Y.Doc();
-      const ada = makeSpaceWorkbook(adaDoc);
-      const bramDoc = new Y.Doc();
-      const bram = makeSpaceWorkbook(bramDoc);
-      const exchange = () => {
-        Y.applyUpdate(bramDoc, Y.encodeStateAsUpdate(adaDoc));
-        Y.applyUpdate(adaDoc, Y.encodeStateAsUpdate(bramDoc));
-      };
-      assert.isTrue(
-        ada.apply(
-          [
-            { op: "add_sheet", sheetId: "s-one", name: "Sheet1" },
-            { op: "add_sheet", sheetId: "s-a", name: "A" },
-            { op: "set_cell", sheetId: "s-a", cell: "A1", input: "2" },
-          ],
-          { undoable: false },
-        ).ok,
+      const { formula, inputs, terms } = typedWhile(
+        { op: "rename_sheet", sheetId: "s-a", name: "Quarterly Revenue" },
+        true,
       );
-      exchange();
-      // Ada types `=SUM(A!A1,A!A1,…)`, as long as it gets within the limit,
-      // while Bram renames the sheet it names.
-      const terms = Math.floor((studioMaxSheetFormulaLength - 6) / 5);
-      const formula = `=SUM(${Array.from({ length: terms }, () => "A!A1").join(",")})`;
-      assert.isTrue(
-        ada.apply([
-          { op: "set_cell", sheetId: "s-one", cell: "B1", input: formula },
-          { op: "set_named_range", name: "Long", formula: formula.slice(1) },
-        ]).ok,
-      );
-      assert.isTrue(
-        bram.apply([{ op: "rename_sheet", sheetId: "s-a", name: "Quarterly Revenue" }]).ok,
-      );
-      exchange();
-      bram.destroy();
-      const inputs = ada.inputs();
-      ada.destroy();
       const read = inputs.sheets[0]?.cells["B1"]?.input ?? "";
       assert.isAbove(read.length, studioMaxSheetFormulaLength);
       assert.strictEqual(read, formula.replaceAll("A!A1", "'Quarterly Revenue'!A1"));
@@ -214,13 +229,27 @@ describe("A Space workbook's calculation", () => {
         assert.strictEqual(checked.value.namedRanges?.[0]?.formula, read.slice(1));
       }
 
-      const calc = yield* WorkbookCalc;
       const { namedRanges: _, ...withoutRange } = inputs;
-      const answer = yield* calc.calculate(withoutRange);
+      const answer = yield* (yield* WorkbookCalc).calculate(withoutRange);
       assert.strictEqual(answer.status, "done");
       if (answer.status !== "done") return;
       assert.strictEqual(answer.value.sheets[0]?.cells["B1"]?.input, read);
       assert.strictEqual(answer.value.sheets[0]?.cells["B1"]?.value, terms * 2);
+    }).pipe(Effect.provide(WorkbookCalc.layer())),
+  );
+
+  it.effect("calculates the workbook when deleting a sheet took a formula past the limit", () =>
+    Effect.gen(function* () {
+      const { formula, inputs } = typedWhile({ op: "delete_sheet", sheetId: "s-a" }, false);
+      const read = inputs.sheets[0]?.cells["B1"]?.input ?? "";
+      assert.isAbove(read.length, studioMaxSheetFormulaLength);
+      assert.strictEqual(read, formula.replaceAll("A!A1", "#REF!"));
+
+      const answer = yield* (yield* WorkbookCalc).calculate(inputs);
+      assert.strictEqual(answer.status, "done");
+      if (answer.status !== "done") return;
+      assert.strictEqual(answer.value.sheets[0]?.cells["B1"]?.input, read);
+      assert.strictEqual(answer.value.sheets[0]?.cells["C1"]?.value, 3);
     }).pipe(Effect.provide(WorkbookCalc.layer())),
   );
 
@@ -242,6 +271,42 @@ describe("A Space workbook's calculation", () => {
       assert.deepStrictEqual(answer, { status: "error", message: workbookNotCalculated });
     }).pipe(Effect.provide(WorkbookCalc.layer())),
   );
+
+  it("refuses at once a workbook past the sheet limit or the long formulas' total", () => {
+    const renamed = `=SUM(${Array.from({ length: 1_600 }, () => "'Quarterly Revenue'!A1").join(",")})`;
+    const sheets = Array.from({ length: 5_000 }, (_, index) => ({
+      sheetId: `s-${index}`,
+      name: index === 0 ? "Quarterly Revenue" : `Sheet${index}`,
+      index,
+      cells: { A1: { input: renamed } },
+    }));
+    const started = performance.now();
+    assert.isFalse(
+      validateWorkbookCalcInput({ schemaVersion: studioSheetsSchemaVersion, sheets, charts: [] })
+        .ok,
+    );
+    assert.isBelow(performance.now() - started, 250);
+
+    const one = { ...sheets[0]!, cells: { A1: { input: renamed } } };
+    assert.isTrue(
+      validateWorkbookCalcInput({
+        schemaVersion: studioSheetsSchemaVersion,
+        sheets: [one],
+        charts: [],
+      }).ok,
+    );
+    const copies = Math.floor(studioMaxLongFormulaTotalLength / renamed.length) + 1;
+    const cells = Object.fromEntries(
+      Array.from({ length: copies }, (_, row) => [`A${row + 1}`, { input: renamed }]),
+    );
+    assert.isFalse(
+      validateWorkbookCalcInput({
+        schemaVersion: studioSheetsSchemaVersion,
+        sheets: [{ ...one, cells }],
+        charts: [],
+      }).ok,
+    );
+  });
 });
 
 describe("The window's workbook", () => {

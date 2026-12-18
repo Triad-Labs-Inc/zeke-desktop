@@ -25,6 +25,20 @@ export const studioMaxSheetCharts = 64;
 export const studioMaxSheetNamedRanges = 256;
 export const studioMaxSheetNameLength = 31;
 export const studioMaxSheetIdLength = 128;
+/**
+ * The longest a formula typed within {@link studioMaxSheetFormulaLength}
+ * can read once the sheets it names are renamed: each typed character at
+ * most a reference to a one-character name, which can become a quoted
+ * 31-character name with every character a doubled quote.
+ */
+export const studioMaxRenamedFormulaLength =
+  studioMaxSheetFormulaLength * (2 * studioMaxSheetNameLength + 2);
+/**
+ * The most characters one workbook's formulas past
+ * {@link studioMaxSheetFormulaLength} may hold together: measuring that
+ * many takes a fraction of a second however many formulas share them.
+ */
+export const studioMaxLongFormulaTotalLength = studioMaxRenamedFormulaLength;
 export const studioMaxSheetNumberFormatLength = 128;
 export const studioMaxSheetFrozenRows = 200;
 export const studioMaxSheetFrozenCols = 50;

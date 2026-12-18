@@ -1,0 +1,112 @@
+import { type StudioSheetsWorkbook, studioSheetsSchemaVersion } from "@zeke/shared/studioSheets";
+import { describe, expect, it, vi } from "vitest";
+import { makeWorkbookCalcQueue } from "../src/renderer/lib/workbookCalcQueue.ts";
+import { type WorkbookCalcAnswer, workbookNotCalculated } from "../src/workbookIpc.ts";
+
+/**
+ * A Space workbook page's calculations (`workbookCalcQueue.ts`): one at a
+ * time, only the newest waiting inputs next, and only answers nothing
+ * newer waits behind.
+ */
+
+const inputs = (b1: string): StudioSheetsWorkbook => ({
+  schemaVersion: studioSheetsSchemaVersion,
+  sheets: [{ sheetId: "s-1", name: "Sheet1", index: 0, cells: { B1: { input: b1 } } }],
+  charts: [],
+});
+const done = (of: StudioSheetsWorkbook): WorkbookCalcAnswer => ({ status: "done", value: of });
+
+/** A queue whose calculations each wait until the test settles them. */
+const controlled = () => {
+  const asked: Array<{
+    readonly inputs: StudioSheetsWorkbook;
+    readonly resolve: (answer: WorkbookCalcAnswer) => void;
+    readonly reject: (error: unknown) => void;
+  }> = [];
+  const answers: Array<{ readonly of: StudioSheetsWorkbook; readonly answer: WorkbookCalcAnswer }> =
+    [];
+  const queue = makeWorkbookCalcQueue(
+    (of) =>
+      new Promise((resolve, reject) => {
+        asked.push({ inputs: of, resolve, reject });
+      }),
+    (of, answer) => answers.push({ of, answer }),
+  );
+  return { asked, answers, queue };
+};
+
+/** Lets settled promises' callbacks run. */
+const settle = () => new Promise<void>((resolve) => queueMicrotask(resolve)).then(() => {});
+const flush = async () => {
+  for (let turn = 0; turn < 5; turn += 1) await settle();
+};
+
+describe("A workbook page's calculations", () => {
+  it("calculate one at a time and pass the answer on", async () => {
+    const { asked, answers, queue } = controlled();
+    const first = inputs("1");
+    queue.request(first);
+    expect(asked.map((call) => call.inputs)).toEqual([first]);
+    asked[0]!.resolve(done(first));
+    await flush();
+    expect(answers).toEqual([{ of: first, answer: done(first) }]);
+  });
+
+  it("calculate only the newest of the inputs that waited, and drop the stale answer", async () => {
+    const { asked, answers, queue } = controlled();
+    const [first, second, third] = [inputs("1"), inputs("2"), inputs("3")];
+    queue.request(first);
+    queue.request(second);
+    queue.request(third);
+    expect(asked).toHaveLength(1);
+    asked[0]!.resolve(done(first));
+    await flush();
+    expect(answers).toEqual([]);
+    expect(asked.map((call) => call.inputs)).toEqual([first, third]);
+    asked[1]!.resolve(done(third));
+    await flush();
+    expect(answers).toEqual([{ of: third, answer: done(third) }]);
+    expect(asked).toHaveLength(2);
+  });
+
+  it("do not calculate again the inputs already calculating", async () => {
+    const { asked, answers, queue } = controlled();
+    const [first, second] = [inputs("1"), inputs("2")];
+    queue.request(first);
+    queue.request(second);
+    queue.request(first);
+    asked[0]!.resolve(done(first));
+    await flush();
+    expect(asked).toHaveLength(1);
+    expect(answers).toEqual([{ of: first, answer: done(first) }]);
+  });
+
+  it("answer one calm sentence when a call fails, and go on", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { asked, answers, queue } = controlled();
+    const [first, second] = [inputs("1"), inputs("2")];
+    queue.request(first);
+    asked[0]!.reject(new Error("IPC closed"));
+    await flush();
+    expect(answers).toEqual([
+      { of: first, answer: { status: "error", message: workbookNotCalculated } },
+    ]);
+    expect(quiet).toHaveBeenCalledOnce();
+    quiet.mockRestore();
+    queue.request(second);
+    expect(asked.map((call) => call.inputs)).toEqual([first, second]);
+  });
+
+  it("stop once disposed: no answer, nothing waiting, no new calculation", async () => {
+    const { asked, answers, queue } = controlled();
+    const [first, second] = [inputs("1"), inputs("2")];
+    queue.request(first);
+    queue.request(second);
+    queue.dispose();
+    queue.request(inputs("3"));
+    asked[0]!.resolve(done(first));
+    await flush();
+    expect(asked).toHaveLength(1);
+    expect(answers).toEqual([]);
+  });
+});

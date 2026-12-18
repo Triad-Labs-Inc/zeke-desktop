@@ -1,5 +1,14 @@
-import { rewriteSheetReferencesInFormula, studioMaxSheetIdLength } from "@zeke/shared/studioSheets";
-import { invalidateDeletedSheetReferencesInFormula } from "@zeke/shared/studioSheetsPatch";
+import {
+  rewriteSheetReferencesInFormula,
+  studioMaxRenamedFormulaLength,
+  studioMaxSheetFormulaLength,
+  studioMaxSheetIdLength,
+  type StudioSheetsFormulaPlace,
+} from "@zeke/shared/studioSheets";
+import {
+  invalidateDeletedSheetReferencesInFormula,
+  isFormulaInput,
+} from "@zeke/shared/studioSheetsPatch";
 
 /**
  * A Space workbook stores each sheet reference in a formula by the sheet's
@@ -49,15 +58,20 @@ const idRefsIn = (formula: string): ReadonlySet<string> => {
 /** The most hex digits an id ref of a valid sheet id has: two per character. */
 const maxIdRefDigits = studioMaxSheetIdLength * 2;
 
+/** What a deleted sheet's reference reads as (`invalidateDeletedSheetReferencesInFormula`). */
+const deletedSheetRef = "#REF!";
+
 /**
  * The length a stored `formula` reads as when every sheet it names has a
  * one-character name, the shortest a sheet name can be. A formula was no
  * longer than Studio's limit when it was typed, whatever its sheets were
  * called, and renaming a sheet never changes this length; the text it
- * reads as can grow past the limit. Counting stops once past `max`, so a
- * huge stored string costs no more than about `max` id refs to measure.
+ * reads as can grow past the limit. `#REF!` counts as two characters: it
+ * replaced at least a sheet's id ref and its `!`, so deleting a sheet
+ * never lengthens it either. Counting stops once past `max`, so a huge
+ * stored string costs no more than about `max` id refs to measure.
  */
-export const shortestFormulaLength = (formula: string, max: number): number => {
+const shortestFormulaLength = (formula: string, max: number): number => {
   let length = 0;
   let index = 0;
   while (index < formula.length && length <= max) {
@@ -75,12 +89,45 @@ export const shortestFormulaLength = (formula: string, max: number): number => {
       if (formula[end] === "'") end += 1;
       length += 1;
       index = end;
+    } else if (char === "#" && formula.startsWith(deletedSheetRef, index)) {
+      length += 2;
+      index += deletedSheetRef.length;
     } else {
       if (!(char === "'" && formula[index + 1] === idRefMark)) length += 1;
       index += 1;
     }
   }
   return length;
+};
+
+/**
+ * Whether a stored cell input or named range formula is text a person
+ * could have typed within Studio's limit, sheet renames and deletions
+ * aside ({@link shortestFormulaLength}). Only a formula holds sheet
+ * references, so a longer cell input that is not one never fits.
+ */
+export const storedFormulaFits = (stored: string, place: StudioSheetsFormulaPlace): boolean =>
+  stored.length <= studioMaxSheetFormulaLength ||
+  ((place === "namedRange" || isFormulaInput(stored)) &&
+    shortestFormulaLength(stored, studioMaxSheetFormulaLength) <= studioMaxSheetFormulaLength);
+
+/**
+ * Whether `text`, a cell input or named range formula with sheets by
+ * their names, is one `readWorkbookFromYDoc` reads: within Studio's limit,
+ * or past it only because sheets in `sheetNames` were renamed to longer
+ * names or deleted since it was typed. Measured as the reader measures
+ * stored text ({@link storedFormulaFits}), after a cheap length check.
+ */
+export const formulaFitsAfterRenames = (
+  text: string,
+  sheetNames: ReadonlyArray<string>,
+  place: StudioSheetsFormulaPlace,
+): boolean => {
+  if (text.length <= studioMaxSheetFormulaLength) return true;
+  if (text.length > studioMaxRenamedFormulaLength) return false;
+  // Any ids do: each id ref measures one character.
+  const sheets = sheetNames.map((name, index) => ({ sheetId: String(index), name }));
+  return storedFormulaFits(sheetNamesToIdRefs(text, sheets), place);
 };
 
 /**
