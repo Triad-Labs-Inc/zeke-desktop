@@ -7,7 +7,9 @@ import {
   deckToYjsUpdate,
 } from "@zeke/doc-format/deck";
 import {
+  readWorkbookCommentAnchors,
   workbookFormatVersionKey,
+  workbookFromYjsUpdate,
   workbookRootNames,
   workbookSearchTextMaxLength,
   workbookToYjsUpdate,
@@ -110,14 +112,53 @@ describe("a workbook's format", () => {
     expect(blocks?.[0]?.text.length).toBe(workbookSearchTextMaxLength);
   });
 
-  it("is copied whole: no anchors to strip, no images or link previews", () => {
+  it("is copied whole when it has no anchors, with no images or link previews", () => {
     expect(readWholeState(docKindFormats.sheets, workbook)).toEqual({
       stripped: workbook,
       imageIds: [],
       previewUrls: [],
     });
-    expect(docKindFormats.sheets.commentAnchors).toBeNull();
+    expect(docKindFormats.sheets.commentAnchors).not.toBeNull();
     expect(docKindFormats.sheets.hasPublicPage).toBe(false);
+  });
+
+  it("is copied without its comment anchors", () => {
+    const ydoc = new Y.Doc();
+    Y.applyUpdate(ydoc, workbook);
+    const commentId = "c0ffee00-1111-4222-8333-444444444444";
+    const anchored = docKindFormats.sheets.commentAnchors!.apply(
+      ydoc,
+      { anchor: { kind: "cell", sheetId: "sheet-1", start: "C1", end: "A1" } },
+      commentId,
+    );
+    expect(anchored).not.toBeNull();
+    expect(readWorkbookCommentAnchors(ydoc).get(commentId)).toEqual({
+      sheetId: "sheet-1",
+      start: "A1",
+      end: "C1",
+    });
+    const whole = readWholeState(docKindFormats.sheets, Y.encodeStateAsUpdate(ydoc));
+    expect(whole?.imageIds).toEqual([]);
+    expect(Buffer.from(whole?.stripped ?? []).toString("latin1")).not.toContain(commentId);
+    expect(workbookFromYjsUpdate(whole?.stripped ?? workbook)).toEqual(
+      workbookFromYjsUpdate(workbook),
+    );
+  });
+
+  it("anchors only a cell of a sheet it holds, never another kind's anchor", () => {
+    const ydoc = new Y.Doc();
+    Y.applyUpdate(ydoc, workbook);
+    const before = Y.encodeStateAsUpdate(ydoc);
+    const apply = docKindFormats.sheets.commentAnchors!.apply;
+    const commentId = "c0ffee00-1111-4222-8333-444444444444";
+    expect(
+      apply(ydoc, { anchor: { kind: "cell", sheetId: "sheet-2", start: "A1" } }, commentId),
+    ).toBeNull();
+    expect(apply(ydoc, { anchor: { kind: "slide", slideId: "sheet-1" } }, commentId)).toBeNull();
+    expect(
+      apply(ydoc, { anchorStart: new Uint8Array([1]), anchorEnd: new Uint8Array([2]) }, commentId),
+    ).toBeNull();
+    expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
   });
 });
 
@@ -223,11 +264,13 @@ const readerOf = (kind: DocKind) => (anchor: DocCommentRequestAnchor) =>
 describe("a new comment's anchor, by kind", () => {
   const range = { start: btoa("\u0001\u0002"), end: btoa("\u0003") };
   const slide = { kind: "slide", slideId: "slide-1" } as const;
+  const onCell = { kind: "cell", sheetId: "sheet-1", start: "B3" } as const;
+  const onRange = { ...onCell, end: "D7" } as const;
   const readDoc = readerOf("doc");
   const readSlides = readerOf("slides");
   const readSheets = readerOf("sheets");
 
-  it("is a text range on a prose doc, a slide anchor on a deck, and none on a workbook", () => {
+  it("is a text range on a prose doc, a slide anchor on a deck, and a cell on a workbook", () => {
     expect(readDoc(range)).toEqual({
       anchorStart: new Uint8Array([1, 2]),
       anchorEnd: new Uint8Array([3]),
@@ -245,9 +288,19 @@ describe("a new comment's anchor, by kind", () => {
     });
     expect(readSlides(range)).toBe("other-kind");
 
-    expect(readSheets(slide)).toBe("not-anchored");
-    expect(readSheets(range)).toBe("not-anchored");
-    expect(readSheets({ start: "", end: "AQ==" })).toBe("invalid");
+    expect(readSheets(onCell)).toEqual({ anchor: onCell });
+    expect(readSheets(onRange)).toEqual({ anchor: onRange });
+    expect(readSheets(slide)).toBe("other-kind");
+    expect(readSheets(range)).toBe("other-kind");
+    expect(readSheets({ start: "", end: "AQ==" })).toBe("other-kind");
+    // A cell anchor on a prose doc or a deck.
+    expect(readDoc(onCell)).toBe("other-kind");
+    expect(readSlides(onRange)).toBe("other-kind");
+  });
+
+  it("is a cell or range of the workbook's room to check, built from its fields alone", () => {
+    const anchor = { ...onRange, extra: "SECRET" } as DocCommentRequestAnchor;
+    expect(readSheets(anchor)).toEqual({ anchor: onRange });
   });
 
   it("stands on blocks only in a prose doc", () => {

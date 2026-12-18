@@ -6,6 +6,7 @@ import {
   docCommentTargetProblem,
 } from "./docRules.ts";
 import { isSafeDocumentId } from "./studioDocumentContracts.ts";
+import { isSafeSheetId, parseA1Ref } from "./studioSheetsTypes.ts";
 
 /**
  * The wire contracts of a doc's comments. A comment's text, author,
@@ -80,14 +81,47 @@ export const DocCommentSlideAnchor = Schema.Struct({
 
 export type DocCommentSlideAnchor = typeof DocCommentSlideAnchor.Type;
 
+/** A workbook sheet's id: Studio Sheets' safe sheet ids, as the workbook's readers take them. */
+const CellCommentSheetId = Schema.String.check(
+  Schema.makeFilter((id) => isSafeSheetId(id), { title: "CellCommentSheetId" }),
+);
+
+/** A cell's address in canonical A1 (`B3`, never `b3` or `$B$3`), within Studio Sheets' grid. */
+const CellCommentAddress = Schema.String.check(
+  Schema.makeFilter((address) => parseA1Ref(address)?.canonical === address, {
+    title: "CellCommentAddress",
+  }),
+);
+
+/**
+ * Where a comment on a workbook stands: one cell of a sheet (`start`), or
+ * the range from `start` to `end`, either corner first. The sheet is named
+ * by its id, so renaming it keeps the comment on it. The workbook's room
+ * keeps only this, under the comment's id, never its text
+ * (`workbookCommentAnchors.ts` in `@zeke/doc-format`).
+ */
+export const DocCommentCellAnchor = Schema.Struct({
+  kind: Schema.Literal("cell"),
+  sheetId: CellCommentSheetId,
+  start: CellCommentAddress,
+  end: Schema.optionalKey(CellCommentAddress),
+});
+
+export type DocCommentCellAnchor = typeof DocCommentCellAnchor.Type;
+
 /**
  * The anchor a new comment may name, by the kind of document: a range of
- * a prose doc's text ({@link DocCommentAnchor}, which names no `kind`), or
- * a place on a deck ({@link DocCommentSlideAnchor}). Another kind's anchor
- * is one more case with its own `kind`, listed before the prose one. The
- * server refuses an anchor of another kind than the document's.
+ * a prose doc's text ({@link DocCommentAnchor}, which names no `kind`), a
+ * place on a deck ({@link DocCommentSlideAnchor}), or a cell or range of a
+ * workbook ({@link DocCommentCellAnchor}). Another kind's anchor is one
+ * more case with its own `kind`, listed before the prose one. The server
+ * refuses an anchor of another kind than the document's.
  */
-export const DocCommentRequestAnchor = Schema.Union([DocCommentSlideAnchor, DocCommentAnchor]);
+export const DocCommentRequestAnchor = Schema.Union([
+  DocCommentSlideAnchor,
+  DocCommentCellAnchor,
+  DocCommentAnchor,
+]);
 
 export type DocCommentRequestAnchor = typeof DocCommentRequestAnchor.Type;
 

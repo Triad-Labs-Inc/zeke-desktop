@@ -72,6 +72,13 @@ const readSheetIds = (ydoc: Y.Doc, max: number): ReadonlyArray<string> =>
   );
 
 /**
+ * The sheets a reader of `ydoc` shows, by id, in order: what
+ * {@link readWorkbookFromYDoc} reads. Reads `ydoc`, never writes it.
+ */
+export const readLiveSheetIds = (ydoc: Y.Doc): ReadonlyArray<string> =>
+  ydoc.share.has(workbookRootNames.sheetOrder) ? readSheetIds(ydoc, studioMaxSheets) : [];
+
+/**
  * Each sheet's name: its own when valid and not taken earlier (names
  * compare without case), else the first free `Sheet<n>`. Two people can
  * rename two sheets to one name at once; both stay readable.
