@@ -199,7 +199,7 @@ describe("Export a copy (AC7)", () => {
       launch(person, {
         exportWorkbookCopy: (request) => {
           requests.push(request);
-          return { status: "saved", fileName: `FY27.${request.format}` };
+          return { status: "saved", fileName: `FY27.${request.format}`, warnings: [] };
         },
       });
       const { user, main } = await openSheet();
@@ -229,6 +229,37 @@ describe("Export a copy (AC7)", () => {
     expect(await within(main).findByText("Zeke could not export a copy.")).toBeTruthy();
     await user.click(within(main).getByRole("button", { name: "Dismiss" }));
     expect(within(main).queryByText("Zeke could not export a copy.")).toBeNull();
+  }, 20_000);
+
+  it("says what a saved copy left out, quietly, until dismissed", async () => {
+    const leftOut =
+      "1 Studio-native chart cannot be embedded as OOXML charts in .xlsx exports and was not included.";
+    launch("editor", {
+      exportWorkbookCopy: () => ({ status: "saved", fileName: "FY27.xlsx", warnings: [leftOut] }),
+    });
+    const { user, main } = await openSheet();
+    await menuItems(user, main);
+    await user.click(screen.getByRole("menuitem", { name: "Export a copy to XLSX" }));
+    const said = await within(main).findByText(leftOut);
+    expect(said.getAttribute("role")).toBe("status");
+    expect(within(main).queryByRole("alert")).toBeNull();
+    await user.click(within(main).getByRole("button", { name: "Dismiss" }));
+    expect(within(main).queryByText(leftOut)).toBeNull();
+  }, 20_000);
+
+  it("says nothing after a copy saved whole", async () => {
+    const saved: Array<string> = [];
+    launch("editor", {
+      exportWorkbookCopy: (request) => {
+        saved.push(request.format);
+        return { status: "saved", fileName: "FY27.xlsx", warnings: [] };
+      },
+    });
+    const { user, main } = await openSheet();
+    await menuItems(user, main);
+    await user.click(screen.getByRole("menuitem", { name: "Export a copy to XLSX" }));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(within(main).queryByRole("button", { name: "Dismiss" })).toBeNull();
   }, 20_000);
 });
 

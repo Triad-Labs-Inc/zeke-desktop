@@ -116,13 +116,19 @@ function OpenSheetPage({
         />
       }
       notices={
-        exporting.problem === null ? (
+        exporting.said === null ? (
           notices
         ) : (
           <>
             {notices}
             <div className="flex items-center gap-3 text-[13px]/5">
-              <Notice text={exporting.problem} />
+              {exporting.said.kind === "problem" ? (
+                <Notice text={exporting.said.text} />
+              ) : (
+                <p role="status" className="text-muted-foreground">
+                  {exporting.said.text}
+                </p>
+              )}
               <Button variant="ghost" size="md" onClick={exporting.dismiss}>
                 Dismiss
               </Button>
@@ -237,21 +243,26 @@ function useSheetHistory({
  * "Export a copy to XLSX / CSV" from the ⋯ (AC7), for everyone who can
  * open the sheet: the inputs the grid shows now (CSV: its open sheet,
  * `activeSheetId`) go to main, which calculates them, writes the file and
- * asks where to save it (`exportWorkbookCopy`). Only a failure says anything.
+ * asks where to save it (`exportWorkbookCopy`). It says something only when
+ * the copy failed, or was saved without part of the sheet (an `.xlsx` has
+ * no charts): what it left out, quietly.
  */
 function useSheetExport(
   title: string,
   workbook: SpaceWorkbook | null,
   activeSheetId: string | undefined,
 ) {
-  const [problem, setProblem] = useState<string | null>(null);
+  const [said, setSaid] = useState<{
+    readonly kind: "problem" | "left-out";
+    readonly text: string;
+  } | null>(null);
   const run = (format: "xlsx" | "csv") => {
     const inputs = workbook?.inputs();
     if (inputs === undefined || inputs.sheets.length === 0) {
-      setProblem("There is nothing to export yet.");
+      setSaid({ kind: "problem", text: "There is nothing to export yet." });
       return;
     }
-    setProblem(null);
+    setSaid(null);
     const sheetId = format === "csv" ? activeSheetId : undefined;
     window.zeke
       .exportWorkbookCopy({
@@ -261,11 +272,18 @@ function useSheetExport(
         ...(sheetId === undefined ? {} : { sheetId }),
       })
       .then(
-        (answer) => setProblem(answer.status === "error" ? answer.message : null),
-        () => setProblem(workbookNotExported),
+        (answer) =>
+          setSaid(
+            answer.status === "error"
+              ? { kind: "problem", text: answer.message }
+              : answer.status === "saved" && answer.warnings.length > 0
+                ? { kind: "left-out", text: answer.warnings.join(" ") }
+                : null,
+          ),
+        () => setSaid({ kind: "problem", text: workbookNotExported }),
       );
   };
-  return { problem, run, dismiss: () => setProblem(null) };
+  return { said, run, dismiss: () => setSaid(null) };
 }
 
 /**

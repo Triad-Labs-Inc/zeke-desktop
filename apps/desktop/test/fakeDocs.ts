@@ -548,6 +548,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
         options.exportWorkbookCopy?.(request) ?? {
           status: "saved",
           fileName: `${request.title}.${request.format}`,
+          warnings: [],
         },
       );
     },

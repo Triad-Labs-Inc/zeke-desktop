@@ -74,9 +74,14 @@ export class WorkbookExport extends Context.Service<
             }
             const stem = sanitizeDocumentFileStem(request.title.slice(0, exportTitleMaxLength));
             const workbook = yield* calc.evaluate(valid.value);
-            let file: { readonly name: string; readonly bytes: Uint8Array };
+            let file: {
+              readonly name: string;
+              readonly bytes: Uint8Array;
+              readonly warnings: ReadonlyArray<string>;
+            };
             if (request.format === "xlsx") {
-              file = { name: `${stem}.xlsx`, bytes: yield* calc.exportXlsx(stem, workbook) };
+              const written = yield* calc.exportXlsx(stem, workbook);
+              file = { name: `${stem}.xlsx`, ...written };
             } else {
               const serialized = serializeStudioSheetToCsv(
                 workbook,
@@ -89,11 +94,13 @@ export class WorkbookExport extends Context.Service<
                 workbook.sheets.length > 1
                   ? `${stem}-${sanitizeDocumentFileStem(serialized.sheet.name)}.csv`
                   : `${stem}.csv`;
-              file = { name, bytes: new TextEncoder().encode(serialized.csv) };
+              // The CSV writer's notes describe every CSV (one sheet of values),
+              // so showing them would repeat at each export.
+              file = { name, bytes: new TextEncoder().encode(serialized.csv), warnings: [] };
             }
             const saved = yield* saveCopy(file.name, file.bytes);
             return saved
-              ? ({ status: "saved", fileName: file.name } as const)
+              ? ({ status: "saved", fileName: file.name, warnings: file.warnings } as const)
               : ({ status: "cancelled" } as const);
           }).pipe(
             Effect.catchTags({

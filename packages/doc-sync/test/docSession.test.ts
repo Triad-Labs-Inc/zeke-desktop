@@ -753,6 +753,72 @@ describe("a workbook losing access, and the size limit", () => {
     assert.include(doc.state(), { sizeLimit: "under", canEdit: true });
   });
 
+  it("ignores a second refusal that answers edits already dropped, so the fresh copy stays editable", () => {
+    const doc = workbook(1);
+    doc.receive(helloWithLimit(1_000));
+    const window = new Y.Doc();
+    // Two frames in flight on the same connection, each too large for the room.
+    typeInto(doc, window, 1_200, 1);
+    assert.lengthOf(doc.flush().frames, 1);
+    typeInto(doc, window, 1_200, 2);
+    assert.lengthOf(doc.flush().frames, 1);
+    const first = doc.receive(
+      frame({ kind: "Error", code: "doc_too_large", message: "No.", clientSeq: 1 }),
+    );
+    assert.isTrue(first.dropRefused);
+    // The caller drops both and asks the room again on the same connection.
+    doc.reset();
+    assert.strictEqual(decoded(doc.opened().frames)[0]?.kind, "SyncStep1");
+    const second = doc.receive(
+      frame({ kind: "Error", code: "doc_too_large", message: "No.", clientSeq: 2 }),
+    );
+    assert.isFalse(second.dropRefused);
+    assert.isFalse(second.stateChanged);
+    assert.include(doc.state(), { problem: null, unsentConflict: null });
+    // The room's copy is small: the sheet is editable again.
+    doc.receive(frame({ kind: "SyncStep2", update: typed(new Y.Doc(), "small") }));
+    assert.include(doc.state(), { sizeLimit: "under", canEdit: true, problem: null });
+    assert.strictEqual(doc.applyLocal(typed(window, "z")), "applied");
+  });
+
+  it("still locks on a refusal that names no frame (the room refused the whole copy)", () => {
+    const doc = workbook(1);
+    doc.receive(helloWithLimit(1_000));
+    doc.receive(frame({ kind: "Error", code: "doc_too_large", message: "No." }));
+    assert.include(doc.state(), { sizeLimit: "reached", canEdit: false });
+  });
+
+  it("stops warning once the window deletes the copy back under 80%", () => {
+    const doc = workbook(1);
+    doc.receive(helloWithLimit(10_000));
+    const window = new Y.Doc();
+    typeInto(doc, window, 8_500, 1);
+    assert.strictEqual(doc.state().sizeLimit, "near");
+    const before = Y.encodeStateVector(window);
+    window.getText("t").delete(0, 8_000);
+    const update = Y.encodeStateAsUpdate(window, before);
+    assert.strictEqual(doc.applyLocal(update), "applied");
+    const step = doc.addPending(update, 2);
+    assert.isTrue(step.stateChanged);
+    assert.include(doc.state(), { sizeLimit: "under", canEdit: true });
+  });
+
+  it("stops warning once a collaborator deletes the copy back under 80%", () => {
+    const doc = workbook(1);
+    doc.receive(helloWithLimit(10_000));
+    const room = new Y.Doc();
+    typed(room, "x".repeat(8_500));
+    doc.receive(frame({ kind: "SyncStep2", update: Y.encodeStateAsUpdate(room) }));
+    assert.strictEqual(doc.state().sizeLimit, "near");
+    const before = Y.encodeStateVector(room);
+    room.getText("t").delete(0, 8_000);
+    const step = doc.receive(
+      frame({ kind: "Update", clientSeq: 0, update: Y.encodeStateAsUpdate(room, before) }),
+    );
+    assert.isTrue(step.stateChanged);
+    assert.include(doc.state(), { sizeLimit: "under", canEdit: true });
+  });
+
   it("keeps a workbook's edits made offline past the limit for a rescue, never dropping them", () => {
     const doc = workbook(1);
     doc.receive(helloWithLimit(1_000));

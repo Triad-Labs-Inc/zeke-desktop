@@ -41,11 +41,17 @@ export class WorkbookCalc extends Context.Service<
     evaluate(
       workbook: StudioSheetsWorkbook,
     ): Effect.Effect<StudioSheetsWorkbook, StudioSheetsEngineError>;
-    /** `workbook` written as an `.xlsx` file's bytes, named `name` inside. */
+    /**
+     * `workbook` written as an `.xlsx` file's bytes, named `name` inside,
+     * with what the file leaves out (its charts), in the engine's words.
+     */
     exportXlsx(
       name: string,
       workbook: StudioSheetsWorkbook,
-    ): Effect.Effect<Uint8Array, StudioSheetsEngineError>;
+    ): Effect.Effect<
+      { readonly bytes: Uint8Array; readonly warnings: ReadonlyArray<string> },
+      StudioSheetsEngineError
+    >;
   }
 >()("@zeke/desktop/WorkbookCalc") {
   /**
@@ -70,9 +76,12 @@ export class WorkbookCalc extends Context.Service<
         return WorkbookCalc.of({
           evaluate,
           exportXlsx: (name, workbook) =>
-            engine
-              .exportXlsx({ name, workbook })
-              .pipe(Effect.map((exported) => exported.xlsxBytes)),
+            engine.exportXlsx({ name, workbook }).pipe(
+              Effect.map((exported) => ({
+                bytes: exported.xlsxBytes,
+                warnings: exported.warnings,
+              })),
+            ),
           calculate: (input) => {
             const valid = validateWorkbookCalcInput(input);
             if (!valid.ok) {

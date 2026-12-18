@@ -237,13 +237,15 @@ export interface DocSessionInit {
  * Roughly how large an open copy is, against the room's size limit: the
  * copy is measured exactly (`measure`) only once its rough size passes
  * {@link docSizeWarningShare} of the limit, and again only after it grew
- * by a hundredth of the limit since, so a doc near its limit is not
- * encoded at every keystroke.
+ * by a hundredth of the limit since, or deleted a thousandth of it (in
+ * Yjs units: characters, cells), so a doc near its limit is not encoded
+ * at every keystroke, yet one that shrank is seen to.
  */
 const makeSizeWatch = (initialBytes: number) => {
   let max = docMaxEncodedBytes;
   let approx = initialBytes;
   let measuredAt = Number.NEGATIVE_INFINITY;
+  let deletedSince = 0;
   return {
     max: () => max,
     /** The room's limit, never above this app's. */
@@ -253,6 +255,12 @@ const makeSizeWatch = (initialBytes: number) => {
     warnAt: () => max * docSizeWarningShare,
     grew: (bytes: number) => {
       approx += bytes;
+    },
+    /** Whether the copy is judged by its exact size: only those count what they delete. */
+    measuresExactly: () => approx >= max * docSizeWarningShare,
+    /** An update deleted `units` (a delete barely grows the rough size). */
+    deleted: (units: number) => {
+      deletedSince += units;
     },
     /** The copy was encoded whole: its exact size. */
     exact: (bytes: number) => {
@@ -269,9 +277,10 @@ const makeSizeWatch = (initialBytes: number) => {
       if (approx < max * docSizeWarningShare) {
         return approx;
       }
-      if (approx - measuredAt < max / 100) {
+      if (approx - measuredAt < max / 100 && deletedSince < max / 1000) {
         return undefined;
       }
+      deletedSince = 0;
       measuredAt = measure();
       return measuredAt;
     },
@@ -280,6 +289,21 @@ const makeSizeWatch = (initialBytes: number) => {
       measuredAt = Number.NEGATIVE_INFINITY;
     },
   };
+};
+
+/** How much `update` deletes, in Yjs units (characters, cells); 0 for one this app cannot read. */
+const deletedUnits = (update: Uint8Array): number => {
+  try {
+    let units = 0;
+    for (const items of Y.decodeUpdate(update).ds.clients.values()) {
+      for (const item of items) {
+        units += item.len;
+      }
+    }
+    return units;
+  } catch {
+    return 0;
+  }
 };
 
 /**
@@ -469,12 +493,13 @@ export const makeDocSession = (init: DocSessionInit) => {
 
   /**
    * Judges the copy's size against the warning again; answers whether
-   * `sizeLimit` changed. It comes `near` past the warning; once `reached`,
-   * it leaves that only when the room's copy is back under the warning
-   * (or the room takes an edit: the `Ack`).
+   * `sizeLimit` changed. It comes `near` past the warning, and goes back
+   * `under` once it shrinks below it; once `reached`, it leaves that only
+   * when the room's copy is back under the warning (or the room takes an
+   * edit: the `Ack`).
    */
   const judgeSize = (): boolean => {
-    if (sizeLimit === "near" || tooLarge) {
+    if (tooLarge) {
       return false;
     }
     const bytes = size.judged(() => encode().length);
@@ -484,6 +509,10 @@ export const makeDocSession = (init: DocSessionInit) => {
     const near = bytes >= size.warnAt();
     if (sizeLimit === "under" && near) {
       sizeLimit = "near";
+      return true;
+    }
+    if (sizeLimit === "near" && !near) {
+      sizeLimit = "under";
       return true;
     }
     // Judged only on the room's copy: one starting over is empty until it arrives.
@@ -542,6 +571,13 @@ export const makeDocSession = (init: DocSessionInit) => {
     return done;
   };
 
+  /** Counts what `update` deletes, when the copy's size is judged exactly. */
+  const countDeleted = (update: Uint8Array) => {
+    if (size.measuresExactly()) {
+      size.deleted(deletedUnits(update));
+    }
+  };
+
   /** Drops the unsent edits `seqs`; answers the durable ones, for the cache. */
   const dropPending = (seqs: ReadonlySet<number>) => {
     const removed = pending.filter((each) => seqs.has(each.seq) && each.durable);
@@ -556,6 +592,7 @@ export const makeDocSession = (init: DocSessionInit) => {
     try {
       Y.applyUpdate(ydoc, update, fromRoom);
       size.grew(update.length);
+      countDeleted(update);
       return true;
     } catch {
       return false;
@@ -671,6 +708,13 @@ export const makeDocSession = (init: DocSessionInit) => {
       }
       case "Error": {
         const done = frame.clientSeq === undefined ? [] : answered(frame.clientSeq);
+        if (frame.clientSeq !== undefined && done.length === 0) {
+          // It answers a frame this connection no longer records: one sent
+          // before the copy started over (`reset`, after a refusal of an
+          // earlier frame), whose edits are gone. It says nothing of the
+          // fresh copy, which must not be locked by it.
+          return nothing;
+        }
         const exact = done[done.length - 1];
         if (frame.code === "read_only") {
           // Not stored: sent again if edit access comes back on this connection.
@@ -857,6 +901,7 @@ export const makeDocSession = (init: DocSessionInit) => {
         return "invalid";
       }
       size.grew(update.length);
+      countDeleted(update);
       return "applied";
     },
 

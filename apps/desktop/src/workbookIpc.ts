@@ -50,7 +50,12 @@ export interface WorkbookExportRequest {
 
 /** Saved under `fileName`, the save dialog cancelled, or one calm sentence. */
 export type WorkbookExportAnswer =
-  | { readonly status: "saved"; readonly fileName: string }
+  /** `warnings`: what the copy leaves out (a workbook's charts, in `.xlsx`), to show once saved. */
+  | {
+      readonly status: "saved";
+      readonly fileName: string;
+      readonly warnings: ReadonlyArray<string>;
+    }
   | { readonly status: "cancelled" }
   | { readonly status: "error"; readonly message: string };
 

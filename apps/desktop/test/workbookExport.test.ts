@@ -55,6 +55,35 @@ const exportedWith = (save: WorkbookSaveCopy, format: "xlsx" | "csv") =>
   }).pipe(Effect.provide(exportLayer(save)));
 
 describe("Exporting a copy of a Space workbook", () => {
+  it.effect("says a saved .xlsx copy left the workbook's chart out", () => {
+    const { saved, save } = recordingSave();
+    return Effect.gen(function* () {
+      const answer = yield* (yield* WorkbookExport).exportCopy({
+        workbook: {
+          ...workbook,
+          charts: [
+            {
+              id: "chart-revenue",
+              sheetId: "s-budget",
+              kind: "bar",
+              title: "Revenue",
+              categoriesRange: "A1:A1",
+              seriesRanges: [{ id: "s1", name: "Revenue", range: "B1:B1" }],
+            },
+          ],
+        },
+        title: "Budget",
+        format: "xlsx",
+      });
+      assert.strictEqual(answer.status, "saved");
+      assert.lengthOf(saved, 1);
+      const warnings = answer.status === "saved" ? answer.warnings : [];
+      assert.lengthOf(warnings, 1);
+      assert.include(warnings[0], "chart");
+      assert.include(warnings[0], "not included");
+    }).pipe(Effect.provide(exportLayer(save)));
+  });
+
   it.effect("writes every sheet, calculated, to a valid .xlsx named for the sheet", () => {
     const { saved, save } = recordingSave();
     return Effect.gen(function* () {
@@ -63,7 +92,11 @@ describe("Exporting a copy of a Space workbook", () => {
         title: "FY27 budget",
         format: "xlsx",
       });
-      assert.deepStrictEqual(answer, { status: "saved", fileName: "FY27-budget.xlsx" });
+      assert.deepStrictEqual(answer, {
+        status: "saved",
+        fileName: "FY27-budget.xlsx",
+        warnings: [],
+      });
       const [file] = saved;
       assert.strictEqual(file?.fileName, "FY27-budget.xlsx");
       const parsed = yield* Effect.promise(() =>
@@ -88,7 +121,11 @@ describe("Exporting a copy of a Space workbook", () => {
         format: "csv",
         sheetId: "s-budget",
       });
-      assert.deepStrictEqual(answer, { status: "saved", fileName: "FY27-budget-Budget.csv" });
+      assert.deepStrictEqual(answer, {
+        status: "saved",
+        fileName: "FY27-budget-Budget.csv",
+        warnings: [],
+      });
       assert.strictEqual(new TextDecoder().decode(saved[0]?.bytes), "Revenue,40,42");
     }).pipe(Effect.provide(exportLayer(save)));
   });
