@@ -1,6 +1,9 @@
-import { studioMaxDocumentAssets } from "@zeke/shared";
+import { studioMaxDocumentAssets, studioMaxDocumentPatchOps } from "@zeke/shared";
 import { describe, expect, it } from "vitest";
-import { chooseDeclaredAssets } from "../src/renderer/lib/studioSlidesAssetChoice.ts";
+import {
+  chooseDeclaredAssets,
+  fitAssetChangesToPatch,
+} from "../src/renderer/lib/studioSlidesAssetChoice.ts";
 
 const ids = (prefix: string, count: number) =>
   Array.from({ length: count }, (_, i) => `${prefix}-${i + 1}`);
@@ -70,5 +73,31 @@ describe("the pictures a save declares", () => {
         spare: 16,
       }),
     ).toEqual(["gone-shown", "declared"]);
+  });
+});
+
+describe("the picture changes one patch holds", () => {
+  it("sends shown pictures and the removals that make room, then the newest others that fit", () => {
+    const shown = ids("shown", 90);
+    const taken = ids("taken", 20);
+    const fitted = fitAssetChangesToPatch({
+      declaredCount: studioMaxDocumentAssets,
+      declare: [...taken, ...shown],
+      remove: ids("old", 200),
+      shown: new Set(shown),
+    });
+    // Each taken picture declared in a full document needs a removal too: 9 fit.
+    expect(fitted.declare).toEqual([...taken.slice(-9), ...shown]);
+    expect(fitted.remove).toEqual(ids("old", 100));
+    expect(fitted.declare.length + fitted.remove.length).toBe(studioMaxDocumentPatchOps - 1);
+
+    const roomy = fitAssetChangesToPatch({
+      declaredCount: 10,
+      declare: taken,
+      remove: ids("old", 200),
+      shown: new Set(),
+    });
+    expect(roomy.declare).toEqual(taken);
+    expect(roomy.remove).toEqual(ids("old", studioMaxDocumentPatchOps - 1 - taken.length));
   });
 });

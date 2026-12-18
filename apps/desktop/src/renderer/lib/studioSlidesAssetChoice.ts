@@ -1,4 +1,7 @@
-import { studioMaxDocumentAssets } from "@zeke/shared/studioDocumentContracts";
+import {
+  studioMaxDocumentAssets,
+  studioMaxDocumentPatchOps,
+} from "@zeke/shared/studioDocumentContracts";
 
 export interface StudioSlidesAssetChoice {
   /** Every picture the deck could declare, oldest first. */
@@ -41,4 +44,42 @@ export const chooseDeclaredAssets = ({
     keep.add(id);
   }
   return known.filter((id) => keep.has(id));
+};
+
+export interface StudioSlidesAssetPatch {
+  /** How many pictures the document declares before the save. */
+  readonly declaredCount: number;
+  /** The pictures to declare, oldest first. */
+  readonly declare: ReadonlyArray<string>;
+  /** The declared pictures to remove, oldest first. */
+  readonly remove: ReadonlyArray<string>;
+  /** The pictures the saved deck shows; never left out. */
+  readonly shown: ReadonlySet<string>;
+}
+
+/**
+ * The part of a save's picture changes one patch holds, with the deck's own
+ * replacement taking one of `studioMaxDocumentPatchOps` operations: every
+ * picture the deck shows, the removals that make room for them, then the
+ * newest other pictures to declare that fit, then the oldest other removals
+ * that fit. A removal left out waits for a later save.
+ */
+export const fitAssetChangesToPatch = ({
+  declaredCount,
+  declare,
+  remove,
+  shown,
+}: StudioSlidesAssetPatch): { declare: ReadonlyArray<string>; remove: ReadonlyArray<string> } => {
+  const opsLeft = studioMaxDocumentPatchOps - 1;
+  const roomNeeded = (declaring: number) =>
+    Math.max(0, declaredCount + declaring - studioMaxDocumentAssets);
+  const sent = new Set(declare.filter((id) => shown.has(id)));
+  for (const id of declare.toReversed()) {
+    if (sent.has(id)) continue;
+    const declaring = sent.size + 1;
+    if (declaring + roomNeeded(declaring) > opsLeft) break;
+    sent.add(id);
+  }
+  const removeCount = Math.min(remove.length, Math.max(roomNeeded(sent.size), opsLeft - sent.size));
+  return { declare: declare.filter((id) => sent.has(id)), remove: remove.slice(0, removeCount) };
 };

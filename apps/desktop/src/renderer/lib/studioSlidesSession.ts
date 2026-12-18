@@ -31,7 +31,7 @@ import type {
   SlidesSessionProblem,
   SlidesSessionSnapshot,
 } from "./slidesSession.ts";
-import { chooseDeclaredAssets } from "./studioSlidesAssetChoice.ts";
+import { chooseDeclaredAssets, fitAssetChangesToPatch } from "./studioSlidesAssetChoice.ts";
 
 /**
  * The Studio implementation of the slides session. Edits show at once and
@@ -47,7 +47,8 @@ import { chooseDeclaredAssets } from "./studioSlidesAssetChoice.ts";
  * is room, first the ones the undo history may bring back or another writer's
  * latest version declared, then up to `keptUnusedAssets` more, the newest, so
  * a picture cut and pasted back after a reopen still shows; the rest are
- * removed. A deck so never fills its asset limit with pictures nothing uses,
+ * removed, as many as one patch holds, the oldest first, and the rest by later
+ * saves. A deck so never fills its asset limit with pictures nothing uses,
  * and no save is refused for holding too many. The session keeps every picture
  * it has seen declared or taken, so one a save removed is declared again when
  * an undo or a paste shows it, and only then: one whose library file was
@@ -342,16 +343,29 @@ export const createStudioSlidesSession = (
     saving = true;
     sentCount = pending.length;
     sentDeck = deck;
-    sentAssetIds = assetsToDeclare(sentDeck);
-    sentTaken = new Set(takenUnsaved);
     const wasDeclared = new Set(declaredIds);
-    const toKeep = new Set(sentAssetIds);
-    const assets: StudioSlidesAssetChanges = {
-      declare: sentAssetIds.flatMap((id) => {
-        const ref = knownAssets.get(id);
-        return !wasDeclared.has(id) && ref !== undefined ? [ref] : [];
-      }),
+    const toKeep = new Set(assetsToDeclare(sentDeck));
+    const toDeclare = [...toKeep].filter((id) => !wasDeclared.has(id));
+    const fitted = fitAssetChangesToPatch({
+      declaredCount: declaredIds.length,
+      declare: toDeclare,
       remove: declaredIds.filter((id) => !toKeep.has(id)),
+      shown: usedIds(sentDeck),
+    });
+    const declaring = new Set(fitted.declare);
+    const removing = new Set(fitted.remove);
+    sentAssetIds = [...knownAssets.keys()].filter((id) =>
+      wasDeclared.has(id) ? !removing.has(id) : declaring.has(id),
+    );
+    // A taken picture the patch had no room to declare stays taken for the next save.
+    const leftOut = new Set(toDeclare.filter((id) => !declaring.has(id)));
+    sentTaken = new Set([...takenUnsaved].filter((id) => !leftOut.has(id)));
+    const assets: StudioSlidesAssetChanges = {
+      declare: fitted.declare.flatMap((id) => {
+        const ref = knownAssets.get(id);
+        return ref !== undefined ? [ref] : [];
+      }),
+      remove: fitted.remove,
     };
     changed();
     const answer = await options.save(

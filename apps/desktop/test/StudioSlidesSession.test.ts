@@ -4,6 +4,7 @@ import {
   extractSlidesDeckFromEnvelope,
   studioDocumentSchemaVersion,
   studioMaxDocumentAssets,
+  studioMaxDocumentPatchOps,
   studioMaxSlideImageBytes,
   studioSlideImageRefusals,
   type StudioSlidesDeck,
@@ -171,9 +172,9 @@ const deckShowing = (count: number) => {
 
 /**
  * Saves as main applies a patch: a document holds at most
- * `studioMaxDocumentAssets`, its deck shows only pictures it declares, each
- * id is removed at most once, and a picture whose library file was deleted
- * cannot be declared.
+ * `studioMaxDocumentAssets`, a patch holds at most `studioMaxDocumentPatchOps`
+ * operations, its deck shows only pictures it declares, each id is removed at
+ * most once, and a picture whose library file was deleted cannot be declared.
  */
 const mainLikeSave = (
   declaredAtOpen: ReadonlyArray<string>,
@@ -187,7 +188,14 @@ const mainLikeSave = (
     const undeclared = [...collectReferencedSlideAssetIds(deck)].some((id) => !next.has(id));
     const removedTwice = new Set(assets.remove).size < assets.remove.length;
     const deleted = assets.declare.some((asset) => deletedFiles.has(asset.assetId));
-    if (next.size > studioMaxDocumentAssets || undeclared || removedTwice || deleted) {
+    const tooManyOps = assets.remove.length + assets.declare.length + 1 > studioMaxDocumentPatchOps;
+    if (
+      next.size > studioMaxDocumentAssets ||
+      undeclared ||
+      removedTwice ||
+      deleted ||
+      tooManyOps
+    ) {
       state.refused += 1;
       return { ok: false, conflict: false, message: "Refused." };
     }
@@ -678,6 +686,35 @@ describe("Studio slides session", () => {
       assert.deepStrictEqual(sent, [
         { declare: [], remove: assetIds.slice(1, 40 - keptUnusedAssets) },
       ]);
+    }),
+  );
+
+  it.effect("removes no more unused pictures in one save than a patch holds, the rest later", () =>
+    Effect.gen(function* () {
+      const assetIds = Array.from({ length: studioMaxDocumentAssets }, (_, i) => `old-${i}`);
+      const main = mainLikeSave(assetIds);
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: assetIds.map((assetId) => ({ assetId, libraryFileId: `lib-${assetId}` })),
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "First" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+      // The deck's own replacement takes one operation; the oldest go first.
+      const removedFirst = studioMaxDocumentPatchOps - 1;
+      assert.deepStrictEqual([...main.state.declared], assetIds.slice(removedFirst));
+
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Second" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+      assert.deepStrictEqual([...main.state.declared], assetIds.slice(-keptUnusedAssets));
     }),
   );
 
