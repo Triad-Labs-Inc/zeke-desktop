@@ -2,6 +2,7 @@ import { EllipsisIcon, HistoryIcon, LayersIcon } from "lucide-react";
 import { useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docMenuOf, spaceIdOf } from "../lib/docsSidebar.ts";
+import { useNarrowEditor } from "../lib/useNarrowWindow.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -26,7 +27,8 @@ const outlineClass = "h-7 gap-1.5 rounded-[7px] px-3 text-sm/5 font-medium";
  * - Outside a Space, first a quiet line that sheets are shared by putting
  *   them in a Space (A7).
  * - History, for who may edit it (`onHistory`; viewers and commenters
- *   never see it).
+ *   never see it). A window under 1,180 px moves it into the ⋯, as a
+ *   deck's (F31a).
  * - The primary slot. In a Space: Share, which opens the Space's Members,
  *   for who may edit; a viewer or commenter gets "Take a private copy"
  *   there instead, and no Share (D24). Outside a Space the sheet is its
@@ -66,6 +68,7 @@ export function SheetHeaderActions({
     doc !== undefined &&
     spaceId === null &&
     docMenuOf(doc, entry.workspace.role, docs.spaces).canMoveToSpace;
+  const narrow = useNarrowEditor();
   return (
     <>
       {doc !== undefined && spaceId === null ? (
@@ -73,7 +76,7 @@ export function SheetHeaderActions({
           Decks and sheets are shared by putting them in a Space.
         </p>
       ) : null}
-      {onHistory === null ? null : (
+      {onHistory === null || narrow ? null : (
         <button
           type="button"
           aria-pressed={historyOpen}
@@ -133,6 +136,7 @@ export function SheetHeaderActions({
               ask={setDialog}
               onExport={onExport}
               onPrivateCopy={onPrivateCopy}
+              onHistory={onHistory}
             />
           )}
         </RowMenu>
@@ -151,6 +155,7 @@ export function SheetMenuItems({
   ask,
   onExport,
   onPrivateCopy,
+  onHistory = null,
 }: {
   doc: DocEncoded;
   entry: AccountWorkspace;
@@ -159,9 +164,18 @@ export function SheetMenuItems({
   ask: (request: DocDialogRequest) => void;
   onExport: (format: "xlsx" | "csv") => void;
   onPrivateCopy: (() => void) | null;
+  /** Opens or closes the History, here in a narrow window only; `null` for who may not edit. */
+  onHistory?: (() => void) | null;
 }) {
+  const narrow = useNarrowEditor();
   return (
     <>
+      {narrow && onHistory !== null ? (
+        <>
+          <DropdownMenuItem onClick={() => then(onHistory)}>History</DropdownMenuItem>
+          <DropdownMenuSeparator />
+        </>
+      ) : null}
       <DropdownMenuGroup>
         <DropdownMenuLabel className="text-[11px]/4 font-semibold tracking-normal normal-case">
           Export

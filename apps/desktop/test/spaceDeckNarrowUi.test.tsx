@@ -19,7 +19,7 @@ import {
   engineDocs,
   installEditorShims,
   oneAccount,
-  openDocsPlace,
+  openDocsSidebar,
   workspacesAs,
 } from "./docsFixtures.tsx";
 import { fakeDoc, fakeVersion } from "./fakeDocs.ts";
@@ -103,7 +103,7 @@ const launch = (role: DocEncoded["role"] = "edit") => {
 
 const openQ4 = async () => {
   const user = userEvent.setup();
-  await openDocsPlace(user);
+  await openDocsSidebar(user);
   const spaces = within(docsNav()).getByRole("list", { name: "Spaces" });
   await user.click(within(spaces).getByRole("button", { name: /^Q1 planning/ }));
   const home = await screen.findByRole("main", { name: "Q1 planning" });

@@ -73,6 +73,7 @@ import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
 import { EditorPresence, type PresencePick } from "./doc-presence.tsx";
 import { PrivateCopyNotice } from "./private-copy-notice.tsx";
 import { syncWordOf } from "./doc-save-word.tsx";
+import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import {
   DocumentFrame,
   type DocumentFrameState,
@@ -1007,6 +1008,7 @@ function DeckHeaderBar({
 }) {
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-3.5">
+      <DocsSidebarToggle />
       <DeckTitle frame={frame} docs={docs} docId={docId} edited={false} />
       <DeckSyncWord store={frame.store} />
       {actions}

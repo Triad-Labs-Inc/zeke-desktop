@@ -20,6 +20,7 @@ import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { DocPresence } from "./doc-presence.tsx";
 import { SyncWord } from "./doc-save-word.tsx";
 import { DocMenuItems, hasDocActions, RowMenu } from "./docs-sidebar-rows.tsx";
+import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import { audienceSummary, type DocShareSources } from "../lib/docShare.ts";
 import { DocShareButton, docDetailsVersion, useDocDetails } from "./doc-share-menu.tsx";
 import { Button } from "./ui/button.tsx";
@@ -116,6 +117,7 @@ export function DocPageBar({
   return (
     <header className="flex h-11 shrink-0 items-center justify-between gap-4 px-4">
       <nav aria-label="Where this doc is" className="flex min-w-0 items-center gap-1.5">
+        <DocsSidebarToggle />
         <SectionIcon
           aria-hidden="true"
           className="size-[15px] shrink-0 text-muted-foreground"

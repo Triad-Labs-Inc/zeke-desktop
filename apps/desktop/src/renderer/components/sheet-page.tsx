@@ -41,6 +41,7 @@ import { docNoticeOf } from "./doc-banners.tsx";
 import { DocHistoryPanel } from "./doc-history-panel.tsx";
 import { EditorPresence } from "./doc-presence.tsx";
 import { SyncWord } from "./doc-save-word.tsx";
+import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import { Notice } from "./notice.tsx";
 import { PrivateCopyNotice } from "./private-copy-notice.tsx";
 import { SheetHeaderActions } from "./sheet-page-actions.tsx";
@@ -449,6 +450,7 @@ function SheetHeader({
     .join(" · ");
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-4">
+      <DocsSidebarToggle />
       <KindTile kind="sheets" size="header" />
       <div className="flex min-w-0 flex-1 flex-col">
         <h1 className="truncate text-[15px]/5 font-semibold text-foreground">

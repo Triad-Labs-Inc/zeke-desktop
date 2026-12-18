@@ -21,6 +21,8 @@ import { useSlack } from "../lib/useSlack.ts";
 import { useUnread } from "../lib/useUnread.ts";
 import { usePruneQuickSwitcherRecents } from "../lib/quickSwitcherRecents.ts";
 import { useSidebarWidth } from "../lib/useSidebarWidth.ts";
+import { useNarrowSidebar } from "../lib/useNarrowWindow.ts";
+import { cn } from "../lib/utils.ts";
 import { useUpdates } from "../lib/useUpdates.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
 import { SlackInviteContext } from "./slack-profile.tsx";
@@ -49,6 +51,7 @@ import {
 import { TitleBar } from "./title-bar.tsx";
 import { SidebarFoot } from "./sidebar-foot.tsx";
 import { SidebarResizer } from "./sidebar-resizer.tsx";
+import { DocsSidebarOverlayContext, useDocsSidebarOverlay } from "./docs-sidebar-toggle.tsx";
 
 /**
  * The window's frame: the title bar across the top, then the place rail,
@@ -128,6 +131,15 @@ export function AppShell() {
   // keeping the exact same user-resizable `sidebarWidth` across every place
   // (Home Chats & Threads, DMs, Inbox, and Settings) so nothing jumps.
   const directoryColumn = !settingsOpen && usesDirectoryColumn(pages.directory);
+  // Under 1,100 px the Docs sidebar leaves its column for the page bar's
+  // toggle and opens over the page (F31b); anywhere else it stays put.
+  const docsFolded =
+    useNarrowSidebar() && !settingsOpen && pages.directory === "docs" && pages.page === "docs";
+  const docsOverlay = useDocsSidebarOverlay(
+    docsFolded,
+    `${docs.openDocId} ${JSON.stringify(docs.spacesPage)} ${docs.openRequest}`,
+    workspaceSidebar,
+  );
   const pasteInvite = () => setPastingInvite(true);
   const invite = join.view?.invite ?? null;
   // Once an invite is active (pasted or from a link), clear the paste-form
@@ -228,7 +240,7 @@ export function AppShell() {
             docs={docs}
             onSearchWorkspace={pages.openSearch}
           />
-          <div className="flex min-h-0 flex-1">
+          <div className="relative flex min-h-0 flex-1">
             <Rail
               accounts={accounts}
               workspaces={workspaces}
@@ -249,8 +261,21 @@ export function AppShell() {
               onWorkspaceChosen={freshSignIn.dismiss}
               onDocsAgain={() => docs.showSpaces(null)}
             />
+            {docsOverlay?.open === true ? (
+              <div
+                aria-hidden="true"
+                data-testid="docs-sidebar-backdrop"
+                onClick={docsOverlay.close}
+                // Over the page, beside the rail's 60 px.
+                className="absolute inset-y-0 right-0 left-[60px] z-20 bg-black/10"
+              />
+            ) : null}
             <div
-              className={directoryColumn ? directoryColumnClass : sidebarColumnClass}
+              hidden={docsOverlay !== null && !docsOverlay.open}
+              className={cn(
+                directoryColumn ? directoryColumnClass : sidebarColumnClass,
+                docsOverlay !== null && "absolute inset-y-0 left-[60px] z-30 shadow-lg",
+              )}
               style={{ width: sidebarWidth.width }}
             >
               <Sidebar
@@ -292,7 +317,7 @@ export function AppShell() {
                     : settingsSidebar.current
                 }
               />
-              <SidebarResizer sidebar={sidebarWidth} />
+              {docsOverlay === null ? <SidebarResizer sidebar={sidebarWidth} /> : null}
             </div>
             <div hidden={settingsOpen} className="flex min-w-0 flex-1">
               {/* Its own state, so an upload's progress renders only the message boxes. */}
@@ -302,23 +327,25 @@ export function AppShell() {
                   <ComposerChoicesContext value={composerChoices}>
                     <SlackInviteContext value={inviteFromSlack}>
                       <OpenSettingsContext value={settings.open}>
-                        <MainArea
-                          accounts={accounts}
-                          workspaces={workspaces}
-                          members={members}
-                          channels={channels}
-                          messages={messages}
-                          live={live}
-                          unread={unread}
-                          inbox={inbox}
-                          docs={docs}
-                          pages={pages}
-                          slack={slack}
-                          coveredBySettings={settingsOpen}
-                          openSlackSettings={openSlackSettings}
-                          openNotificationSettings={openNotificationSettings}
-                          notices={outlivedNotices}
-                        />
+                        <DocsSidebarOverlayContext value={docsOverlay}>
+                          <MainArea
+                            accounts={accounts}
+                            workspaces={workspaces}
+                            members={members}
+                            channels={channels}
+                            messages={messages}
+                            live={live}
+                            unread={unread}
+                            inbox={inbox}
+                            docs={docs}
+                            pages={pages}
+                            slack={slack}
+                            coveredBySettings={settingsOpen}
+                            openSlackSettings={openSlackSettings}
+                            openNotificationSettings={openNotificationSettings}
+                            notices={outlivedNotices}
+                          />
+                        </DocsSidebarOverlayContext>
                       </OpenSettingsContext>
                     </SlackInviteContext>
                   </ComposerChoicesContext>
