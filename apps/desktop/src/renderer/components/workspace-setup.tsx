@@ -17,6 +17,7 @@ import {
 } from "../lib/useSlack.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
+import { afterStudioSaves } from "../lib/studioWorkspaceSwitch.ts";
 import { activeAccountIdOf, findSelectedEntry, findWorkspaceEntry } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import { OnboardingCard, OnboardingDivider, OnboardingTitle } from "./onboarding-layout.tsx";
@@ -200,7 +201,9 @@ function NameStep({
     // which would otherwise end onboarding before step 2. The attempt token
     // ignores this reply if Back or an account switch ended setup meanwhile.
     const attempt = controller.begin(origin, accountId);
-    const answer = await workspaces.actView(() => window.zeke.createWorkspace(accountId, name));
+    const answer = await workspaces.actView(() =>
+      afterStudioSaves(() => window.zeke.createWorkspace(accountId, name)),
+    );
     const entry =
       answer !== undefined && answer.notice === null ? findSelectedEntry(answer) : undefined;
     if (entry !== undefined) {

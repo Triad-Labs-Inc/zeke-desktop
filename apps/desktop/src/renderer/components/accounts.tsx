@@ -17,6 +17,7 @@ import {
 } from "../lib/useSettings.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
+import { afterStudioSaves, signOutAfterStudioSaves } from "../lib/studioWorkspaceSwitch.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { AccountPauseItems, PausedBadge } from "./account-pause.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
@@ -126,7 +127,7 @@ export function AccountMenu({
    * saved") opens Settings at Accounts, which shows the notice.
    */
   const signOutFromMenu = async (account: Account) => {
-    const view = await accounts.act(() => window.zeke.signOut(account.id));
+    const view = await accounts.act(() => signOutAfterStudioSaves(account.id));
     if (view === undefined || view.notice !== null) {
       settings.open("accounts");
     }
@@ -137,7 +138,7 @@ export function AccountMenu({
   const openSettings = (section: SettingsSection) => () => settings.open(section);
   const switchAccount = (accountId: string) => () => {
     settings.close();
-    void workspaces.act(() => window.zeke.selectAccount(accountId));
+    void workspaces.act(() => afterStudioSaves(() => window.zeke.selectAccount(accountId)));
   };
   const addAccount = () => {
     settings.open("accounts");

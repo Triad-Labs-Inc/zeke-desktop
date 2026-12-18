@@ -20,7 +20,7 @@ import {
   studioDocTitleOf,
 } from "../../lib/studioDocEditing.ts";
 import type { StudioStoreActions } from "../../lib/studioStoreTypes.ts";
-import { saveBeforeWorkspaceSwitch } from "../../lib/studioWorkspaceSwitch.ts";
+import { saveBeforeWorkspaceSwitch, stashPendingDocSave } from "../../lib/studioWorkspaceSwitch.ts";
 import { cn } from "../../lib/utils.ts";
 import {
   acceptOutsideFileDragOver,
@@ -170,17 +170,19 @@ export const StudioDocEditor = memo(function StudioDocEditor({
       snapshot: Y.encodeStateAsUpdate(ydoc),
     });
     const base = baseVersionNumber.current;
+    const request = {
+      fileId,
+      ...(base === null ? {} : { expectedBaseVersionNumber: base }),
+      ops,
+    };
     setStatus("saving");
-    const answer = await latest.current.onPatchDocument(
-      {
-        fileId,
-        ...(base === null ? {} : { expectedBaseVersionNumber: base }),
-        ops,
-      },
-      docScope,
-    );
+    const answer = await latest.current.onPatchDocument(request, docScope);
     if (!answer.ok) {
-      if (answer.error === "version_conflict") {
+      if (answer.error === "scope_mismatch" && docScope !== undefined) {
+        // The workspace moved before this save arrived: it is held and sent
+        // when the doc's own workspace is active again.
+        stashPendingDocSave(docScope, request);
+      } else if (answer.error === "version_conflict") {
         blocked.current = true;
         setConflict({
           message: answer.message,
@@ -247,6 +249,15 @@ export const StudioDocEditor = memo(function StudioDocEditor({
 
   useEffect(() => saveBeforeWorkspaceSwitch(save), [save]);
 
+  // A Y.Doc replaced by an outside version, or the closed doc's, is done
+  // with once the last save of it (queued by the effect above) has read it.
+  useEffect(() => {
+    const destroy = () => ydoc.destroy();
+    return () => {
+      void chain.current.then(destroy, destroy);
+    };
+  }, [ydoc]);
+
   // A newer version saved elsewhere, once every save of ours has answered
   // (ours are never newer than the base they leave). With nothing unsaved
   // here it replaces what is shown, and the next save builds on it.
@@ -259,7 +270,6 @@ export const StudioDocEditor = memo(function StudioDocEditor({
       const base = baseVersionNumber.current;
       if (
         replaced ||
-        payload.fileId !== fileId ||
         payload.versionNumber === null ||
         base === null ||
         payload.versionNumber <= base
@@ -289,7 +299,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     return () => {
       replaced = true;
     };
-  }, [fileId, payload, readOnly]);
+  }, [payload, readOnly]);
 
   useEffect(() => {
     if (!readOnly && onTakeTitleFocus(fileId)) {

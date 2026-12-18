@@ -6,6 +6,7 @@ import { waitingCountOf } from "../lib/sendQueueLine.ts";
 import { type Account, type AccountsController, accountStatusLabel } from "../lib/useAccounts.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
+import { afterStudioSaves, signOutAfterStudioSaves } from "../lib/studioWorkspaceSwitch.ts";
 import { activeAccountIdOf, type ListedWorkspace, workspacesOfAccount } from "../lib/workspaces.ts";
 import { MessagesNotSentButton } from "./messages-not-sent.tsx";
 import { Notice } from "./notice.tsx";
@@ -56,7 +57,7 @@ export function AccountsSettings({
 
   const { signOut, dialog: signOutDialog } = useSignOutConfirm(
     messages,
-    (account) => accounts.act(() => window.zeke.signOut(account.id)),
+    (account) => accounts.act(() => signOutAfterStudioSaves(account.id)),
     list,
   );
   const startSignIn = () => accounts.act(() => window.zeke.startSignIn());
@@ -88,7 +89,11 @@ export function AccountsSettings({
                 accountWorkspaces={accountWorkspaces}
                 isActive={account.id === activeAccountId}
                 canSwitch={canSwitch}
-                onSwitch={() => workspaces.act(() => window.zeke.selectAccount(account.id))}
+                onSwitch={() =>
+                  workspaces.act(() =>
+                    afterStudioSaves(() => window.zeke.selectAccount(account.id)),
+                  )
+                }
                 onSignOut={() => signOut(account)}
               />
             );

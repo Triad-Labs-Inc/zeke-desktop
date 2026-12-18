@@ -4,6 +4,7 @@ import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import type { StoreApi } from "zustand/vanilla";
 import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
 import { livePreviewPayloadAfterPatch, refreshesLivePreviewInPlace } from "./studioLivePreview.ts";
+import { pendingDocSaveInFlight } from "./studioWorkspaceSwitch.ts";
 import {
   sameStudioScope,
   type StudioApiProvider,
@@ -176,6 +177,12 @@ export const createStudioPreviewAndSearchActions = (
 
     if (!(fileId in state.fileVersionsById)) {
       void listFileVersions(fileId);
+    }
+
+    // An edit held across a workspace switch lands before the doc is read.
+    const heldSave = pendingDocSaveInFlight(state.scope, fileId);
+    if (heldSave !== undefined) {
+      await heldSave;
     }
 
     try {

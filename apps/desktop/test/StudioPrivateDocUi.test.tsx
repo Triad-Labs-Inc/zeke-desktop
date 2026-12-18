@@ -15,7 +15,13 @@ import * as Y from "yjs";
 import { StudioFilesView } from "../src/renderer/components/studio/studio-files-view.tsx";
 import { StudioPreviewPane } from "../src/renderer/components/studio/studio-preview-pane.tsx";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
-import { selectWorkspaceAfterStudioSaves } from "../src/renderer/lib/studioWorkspaceSwitch.ts";
+import {
+  afterStudioSaves,
+  pendingDocSaveCountForTests,
+  resetPendingDocSavesForTests,
+  selectWorkspaceAfterStudioSaves,
+  signOutAfterStudioSaves,
+} from "../src/renderer/lib/studioWorkspaceSwitch.ts";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -42,6 +48,7 @@ installEditorShims();
 afterEach(() => {
   cleanup();
   studioStore.getState().actions.resetForTests();
+  resetPendingDocSavesForTests();
   window.localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -549,6 +556,79 @@ describe("A private doc in Studio", () => {
     expect(library.patches.slice(saves)).toHaveLength(1);
   }, 20_000);
 
+  it("saves the last edit in its own workspace before switching accounts", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    await user.click(body);
+    await user.keyboard(" before the account switch");
+    const saves = library.patches.length;
+    const savedWhenSwitched: Array<string> = [];
+    const zeke = window.zeke;
+    const selectAccount = zeke.selectAccount.bind(zeke);
+    zeke.selectAccount = (accountId) => {
+      savedWhenSwitched.push(JSON.stringify(library.latestText("doc-1")));
+      return selectAccount(accountId);
+    };
+    // Switch right away, before the pause after typing would have saved it.
+    await act(async () => {
+      await afterStudioSaves(() => window.zeke.selectAccount("grace-id"));
+    });
+    expect(savedWhenSwitched).toHaveLength(1);
+    expect(savedWhenSwitched[0]).toContain("before the account switch");
+    expect(library.patches.slice(saves)).toHaveLength(1);
+    expect(library.patches[saves]).toMatchObject({ fileId: "doc-1", expectedScope: scope });
+  }, 20_000);
+
+  it("keeps an edit when the workspace moves without warning, and saves it on return", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    await user.click(body);
+    await user.keyboard(" kept across the switch");
+    const saves = library.patches.length;
+    const otherScope = { accountId: "ada-id", workspaceId: "w-other" } as const;
+    // Main moves the app (a notification's click), before the pause after typing.
+    act(() => {
+      studioStore.getState().actions.setScope(otherScope);
+    });
+    await waitFor(() => expect(screen.queryByTestId("studio-doc-editor")).toBeNull());
+    await waitFor(() => expect(pendingDocSaveCountForTests()).toBe(1));
+    expect(library.patches.slice(saves)).toHaveLength(0);
+    expect(library.latestText("doc-1")).not.toContain("kept across the switch");
+
+    act(() => {
+      studioStore.getState().actions.setScope(scope);
+    });
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("kept across the switch"));
+    expect(library.patches.slice(saves)).toHaveLength(1);
+    expect(library.patches[saves]).toMatchObject({ fileId: "doc-1", expectedScope: scope });
+    expect(pendingDocSaveCountForTests()).toBe(0);
+  }, 20_000);
+
+  it("drops an account's held edits when it signs out", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    await user.click(body);
+    await user.keyboard(" never saved");
+    const saves = library.patches.length;
+    act(() => {
+      studioStore.getState().actions.setScope({ accountId: "grace-id", workspaceId: "w-grace" });
+    });
+    await waitFor(() => expect(pendingDocSaveCountForTests()).toBe(1));
+
+    await act(async () => {
+      await signOutAfterStudioSaves(scope.accountId);
+    });
+    expect(pendingDocSaveCountForTests()).toBe(0);
+    act(() => {
+      studioStore.getState().actions.setScope(scope);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(library.patches.slice(saves)).toHaveLength(0);
+    expect(library.latestText("doc-1")).not.toContain("never saved");
+  }, 20_000);
+
   it("shows a version saved elsewhere at once when nothing here is unsaved, and builds on it", async () => {
     const { library, user } = launch();
     await writeNewDoc(user, library);
@@ -636,8 +716,9 @@ describe("A private doc in Studio", () => {
     // The unsaved edit is kept on screen and never saved over theirs.
     expect(body.textContent).toContain("mine");
     expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Launch plan");
+    // Leaving the window would save at once; nothing is saved over theirs.
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      window.dispatchEvent(new Event("blur"));
     });
     expect(library.patches.length).toBe(saves + 1);
   }, 20_000);
