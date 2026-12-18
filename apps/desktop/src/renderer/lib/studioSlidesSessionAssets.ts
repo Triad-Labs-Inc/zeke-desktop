@@ -1,0 +1,150 @@
+import type { StudioDocumentAssetRef } from "@zeke/shared/studioDocumentContracts";
+import type { StudioSlideResolvedAsset } from "@zeke/shared/studioSlides";
+import { chooseDeclaredAssets, fitAssetChangesToPatch } from "./studioSlidesAssetChoice.ts";
+
+/** How many pictures nothing shows or may bring back a save still declares, the newest. */
+export const keptUnusedAssets = 16;
+
+/** The pictures a save declares and the declared ones it removes. */
+export interface StudioSlidesAssetChanges {
+  readonly declare: ReadonlyArray<StudioDocumentAssetRef>;
+  readonly remove: ReadonlyArray<string>;
+}
+
+/** What a save's deck needs of its pictures. */
+export interface StudioSlidesSavePictures {
+  /** The pictures the saved deck shows. */
+  readonly shown: ReadonlySet<string>;
+  /** The pictures the undo history may bring back. */
+  readonly history: ReadonlySet<string>;
+}
+
+/**
+ * The slides session's picture bookkeeping: which pictures the document
+ * declares, every picture it may show, the previews of the ones it took, and
+ * the declarations and removals each save carries.
+ */
+export interface StudioSlidesSessionAssets {
+  /** Every picture the deck may show; a new set only when one is added. */
+  readonly pictureIds: () => ReadonlySet<string>;
+  /** The previews of pictures this session took, kept while a save may still declare them. */
+  readonly previews: () => Readonly<Record<string, StudioSlideResolvedAsset>>;
+  /** A picture the session copied into the library; the next save declares it if it may. */
+  readonly take: (asset: StudioDocumentAssetRef, preview: StudioSlideResolvedAsset) => void;
+  /** The picture changes a save of a deck sends; `commitSave` once that save succeeds. */
+  readonly planSave: (pictures: StudioSlidesSavePictures) => StudioSlidesAssetChanges;
+  /** The last planned save succeeded. */
+  readonly commitSave: () => void;
+  /** The session now starts from a version that declares these pictures. */
+  readonly adopt: (assets: ReadonlyArray<StudioDocumentAssetRef>) => void;
+}
+
+/** A version's asset ids once each; a repeated id would be removed twice and fail every save. */
+const uniqueIds = (assets: ReadonlyArray<StudioDocumentAssetRef>): ReadonlyArray<string> => [
+  ...new Set(assets.map((asset) => asset.assetId)),
+];
+
+export const createStudioSlidesSessionAssets = (
+  opened: ReadonlyArray<StudioDocumentAssetRef>,
+): StudioSlidesSessionAssets => {
+  let previews: Readonly<Record<string, StudioSlideResolvedAsset>> = {};
+  const keepPreviewsOf = (ids: ReadonlySet<string>) => {
+    if (Object.keys(previews).every((id) => ids.has(id))) return;
+    previews = Object.fromEntries(Object.entries(previews).filter(([id]) => ids.has(id)));
+  };
+  // The pictures the base version declares, and every picture any version
+  // seen here declared or this session took, oldest first, each with the
+  // file the latest version gave it. Known ones are kept for good, so one a
+  // save removed can be declared again when undo or a paste brings it back.
+  let declaredIds: ReadonlyArray<string> = uniqueIds(opened);
+  const knownAssets = new Map<string, StudioDocumentAssetRef>();
+  let pictureIds: ReadonlySet<string> = new Set();
+  const remember = (assets: ReadonlyArray<StudioDocumentAssetRef>) => {
+    const replaced = new Set<string>();
+    for (const asset of assets) {
+      const known = knownAssets.get(asset.assetId);
+      if (
+        known !== undefined &&
+        known.libraryFileId === asset.libraryFileId &&
+        known.mimeType === asset.mimeType
+      ) {
+        continue;
+      }
+      if (known !== undefined) replaced.add(asset.assetId);
+      knownAssets.set(asset.assetId, asset);
+    }
+    pictureIds = new Set(knownAssets.keys());
+    // A preview of a picture another writer pointed at another file is stale.
+    keepPreviewsOf(new Set(Object.keys(previews).filter((id) => !replaced.has(id))));
+  };
+  remember(opened);
+  // Pictures taken since the last save that considered them; that save
+  // declares them or drops them for good.
+  const takenUnsaved = new Set<string>();
+  let sentTaken: ReadonlySet<string> = new Set();
+  // The pictures another writer's version declared that ours did not; kept
+  // while there is room until the next such version, as an agent may declare
+  // a picture in one patch and show it in a later one.
+  let declaredByOthers: ReadonlySet<string> = new Set();
+  let sentAssetIds: ReadonlyArray<string> = declaredIds;
+
+  return {
+    pictureIds: () => pictureIds,
+    previews: () => previews,
+
+    take: (asset, preview) => {
+      remember([asset]);
+      takenUnsaved.add(asset.assetId);
+      previews = { ...previews, [asset.assetId]: preview };
+    },
+
+    planSave: ({ shown, history }) => {
+      const wasDeclared = new Set(declaredIds);
+      const toKeep = new Set(
+        chooseDeclaredAssets({
+          known: [...knownAssets.keys()],
+          shown,
+          keepable: new Set([...declaredIds, ...takenUnsaved]),
+          wanted: new Set([...declaredByOthers, ...history]),
+          spare: keptUnusedAssets,
+        }),
+      );
+      const toDeclare = [...toKeep].filter((id) => !wasDeclared.has(id));
+      const fitted = fitAssetChangesToPatch({
+        declaredCount: declaredIds.length,
+        declare: toDeclare,
+        remove: declaredIds.filter((id) => !toKeep.has(id)),
+        shown,
+      });
+      const declaring = new Set(fitted.declare);
+      const removing = new Set(fitted.remove);
+      sentAssetIds = [...knownAssets.keys()].filter((id) =>
+        wasDeclared.has(id) ? !removing.has(id) : declaring.has(id),
+      );
+      // A taken picture the patch had no room to declare stays taken for the next save.
+      const leftOut = new Set(toDeclare.filter((id) => !declaring.has(id)));
+      sentTaken = new Set([...takenUnsaved].filter((id) => !leftOut.has(id)));
+      return {
+        declare: fitted.declare.flatMap((id) => {
+          const ref = knownAssets.get(id);
+          return ref !== undefined ? [ref] : [];
+        }),
+        remove: fitted.remove,
+      };
+    },
+
+    commitSave: () => {
+      declaredIds = sentAssetIds;
+      for (const id of sentTaken) takenUnsaved.delete(id);
+      keepPreviewsOf(new Set([...declaredIds, ...takenUnsaved]));
+    },
+
+    adopt: (assets) => {
+      const ours = new Set(declaredIds);
+      declaredIds = uniqueIds(assets);
+      declaredByOthers = new Set(declaredIds.filter((id) => !ours.has(id)));
+      remember(assets);
+      keepPreviewsOf(new Set([...declaredIds, ...takenUnsaved]));
+    },
+  };
+};
