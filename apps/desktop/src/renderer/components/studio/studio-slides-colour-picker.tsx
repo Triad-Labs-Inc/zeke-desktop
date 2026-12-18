@@ -55,10 +55,10 @@ export function SlideColourChoices({
   readonly shown: string | null;
   readonly recent?: ReadonlyArray<string>;
   /** The swatches offered; the theme's colours when left out. */
-  readonly choices?: SlideColourChoiceList;
+  readonly choices?: SlideColourChoiceList | undefined;
   readonly onColor: (color: string) => void;
-  readonly onNone?: () => void;
-  readonly reset?: SlideColourReset;
+  readonly onNone?: (() => void) | undefined;
+  readonly reset?: SlideColourReset | undefined;
 }) {
   const offered = choices ?? { heading: "Theme colours", colours: slideThemeColours(theme) };
   const [custom, setCustom] = useState("");

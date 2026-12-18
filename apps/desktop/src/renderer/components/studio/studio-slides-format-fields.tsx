@@ -376,31 +376,31 @@ export function ColourField({
           theme={theme}
           shown={color}
           recent={recent}
-          {...(choices !== undefined ? { choices } : {})}
-          {...(reset !== undefined
-            ? {
-                reset: {
+          choices={choices}
+          reset={
+            reset === undefined
+              ? undefined
+              : {
                   ...reset,
                   onReset: () => {
                     reset.onReset();
                     setOpen(false);
                   },
-                },
-              }
-            : {})}
+                }
+          }
           onColor={(chosen) => {
             onColor(chosen);
             remember(chosen);
             setOpen(false);
           }}
-          {...(onNone !== undefined
-            ? {
-                onNone: () => {
+          onNone={
+            onNone === undefined
+              ? undefined
+              : () => {
                   onNone();
                   setOpen(false);
-                },
-              }
-            : {})}
+                }
+          }
         />
       </PopoverContent>
     </Popover>

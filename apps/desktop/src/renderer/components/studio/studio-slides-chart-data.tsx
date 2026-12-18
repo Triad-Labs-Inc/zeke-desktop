@@ -426,17 +426,19 @@ const ChartDataRow = memo(
       </tr>
     );
   },
-  // Every prop is compared: lists of text by what they hold, the rest as they are.
-  (a, b) => {
-    const next = new Map<string, unknown>(Object.entries(b));
-    return Object.entries(a).every(([key, before]) => {
-      const after = next.get(key);
-      return Array.isArray(before) && Array.isArray(after)
-        ? before.length === after.length && before.every((text, i) => text === after[i])
-        : before === after;
-    });
-  },
+  // The text lists are new arrays each render, so they compare by what they hold.
+  (a, b) =>
+    a.row === b.row &&
+    sameTexts(a.texts, b.texts) &&
+    a.categoryName === b.categoryName &&
+    sameTexts(a.seriesNames, b.seriesNames) &&
+    a.canEdit === b.canEdit &&
+    a.onFocusCell === b.onFocusCell &&
+    a.onType === b.onType,
 );
+
+const sameTexts = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean =>
+  a.length === b.length && a.every((text, i) => text === b[i]);
 
 /**
  * One cell. Typed text the chart takes is applied as it is typed and keeps

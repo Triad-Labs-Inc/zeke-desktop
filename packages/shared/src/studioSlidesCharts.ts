@@ -16,6 +16,7 @@ import {
   countStudioSlidesChartLoad,
   studioMaxSlidesExportChartDataPoints,
   studioMaxSlidesExportChartInstances,
+  studioSlidesChartsById,
 } from "./studioSlidesSvg.ts";
 import {
   type StudioSlideChartElement,
@@ -505,14 +506,25 @@ export const studioSlidesInlineCharts = (deck: StudioSlidesDeck): ReadonlyArray<
   );
 
 /**
+ * The charts a deck's chart objects draw from: the deck's own as they are
+ * now, then those of `charts` the deck holds no chart of the same id for, so
+ * a chart object that shows another's data follows its edits.
+ */
+export const studioSlidesDrawnCharts = (
+  deck: StudioSlidesDeck,
+  charts: ReadonlyArray<StudioChartSpec>,
+): ReadonlyArray<StudioChartSpec> => [
+  ...studioSlidesChartsById([...studioSlidesInlineCharts(deck), ...charts]).values(),
+];
+
+/**
  * What a deck's charts add up to: the charts the document holds, the deck's
  * own and `otherCharts` outside it, and the chart objects and data points
- * export counts. A chart object finds its chart among the deck's own first.
+ * export counts.
  */
 const chartTotals = (deck: StudioSlidesDeck, otherCharts: ReadonlyArray<StudioChartSpec>) => {
-  const inline = studioSlidesInlineCharts(deck);
-  const load = countStudioSlidesChartLoad(deck, [...inline, ...otherCharts]);
-  return { charts: inline.length + otherCharts.length, ...load };
+  const load = countStudioSlidesChartLoad(deck, studioSlidesDrawnCharts(deck, otherCharts));
+  return { charts: studioSlidesInlineCharts(deck).length + otherCharts.length, ...load };
 };
 
 /**

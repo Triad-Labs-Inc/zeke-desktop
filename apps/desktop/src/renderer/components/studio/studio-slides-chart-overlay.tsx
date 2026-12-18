@@ -5,7 +5,7 @@ import type {
   StudioSlidesDeck,
 } from "@zeke/shared/studioSlides";
 import { studioSlidesInlineCharts } from "@zeke/shared/studioSlidesCharts";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   StudioSlidesChartData,
   type StudioSlidesChartDataProps,
@@ -22,34 +22,20 @@ export interface SlideChartPanelTools {
 }
 
 /**
- * The charts a deck draws, and which chart's data grid is open. The grid
- * closes when its chart is no longer the only object selected, as after an
- * undo, a reload or another writer removes it.
+ * Which chart's data grid is open, and what the Format panel needs to open
+ * it. The grid closes when its chart is no longer the only object selected,
+ * as after an undo, a reload or another writer removes it.
  */
-export const useSlidesChartData = ({
+export const useChartDataGrid = ({
   deck,
-  charts,
   selected,
 }: {
   readonly deck: StudioSlidesDeck;
-  /** The document's charts, which a chart object may show by id. */
-  readonly charts: ReadonlyArray<StudioChartSpec>;
   readonly selected: ReadonlyArray<StudioSlideElement>;
 }) => {
-  const inlineCharts = useMemo(() => studioSlidesInlineCharts(deck), [deck]);
-  // The document's charts with the deck's own as they are now, so a chart
-  // that shows another's data follows its edits.
-  const liveCharts = useMemo(() => {
-    const byId = new Map(charts.map((chart) => [chart.id, chart]));
-    for (const chart of inlineCharts) {
-      byId.set(chart.id, chart);
-    }
-    return [...byId.values()];
-  }, [charts, inlineCharts]);
-  const chartIds = useMemo(() => new Set(liveCharts.map((chart) => chart.id)), [liveCharts]);
   const inlineChartIds = useMemo(
-    () => new Set(inlineCharts.map((chart) => chart.id)),
-    [inlineCharts],
+    () => new Set(studioSlidesInlineCharts(deck).map((chart) => chart.id)),
+    [deck],
   );
 
   const [openFor, setOpenFor] = useState<string | null>(null);
@@ -65,13 +51,18 @@ export const useSlidesChartData = ({
     setOpenFor(null);
   }
 
-  const panel: SlideChartPanelTools = {
-    dataOpen: open !== null,
-    onToggleData: () =>
-      setOpenFor((current) => (current === null && only?.kind === "chart" ? only.id : null)),
-    inlineChartIds,
-  };
-  return { liveCharts, chartIds, open, panel, close: () => setOpenFor(null) };
+  const selectedChartId = only?.kind === "chart" ? only.id : null;
+  const onToggleData = useCallback(
+    () => setOpenFor((current) => (current === null ? selectedChartId : null)),
+    [selectedChartId],
+  );
+  const close = useCallback(() => setOpenFor(null), []);
+  const dataOpen = open !== null;
+  const panel: SlideChartPanelTools = useMemo(
+    () => ({ dataOpen, onToggleData, inlineChartIds }),
+    [dataOpen, onToggleData, inlineChartIds],
+  );
+  return { open, panel, close };
 };
 
 /**

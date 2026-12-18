@@ -1,5 +1,6 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import { studioSlidesDrawnCharts } from "@zeke/shared/studioSlidesCharts";
 import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
 import { withWholeGroups } from "@zeke/shared/studioSlidesGroups";
 import {
@@ -65,7 +66,7 @@ import { StudioConflictBanner, StudioErrorBanner } from "./studio-document-banne
 import { StudioSlidesNotes } from "./studio-slides-notes.tsx";
 import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
-import { SlidesChartDataOverlay, useSlidesChartData } from "./studio-slides-chart-overlay.tsx";
+import { SlidesChartDataOverlay, useChartDataGrid } from "./studio-slides-chart-overlay.tsx";
 import { StudioSlidesFormatPanel } from "./studio-slides-format-panel.tsx";
 import {
   isNewSlideKey,
@@ -271,8 +272,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   if (tableCell !== null && liveTableCell === null) {
     setTableCell(null);
   }
-  const chartData = useSlidesChartData({ deck, charts, selected: selectedElements });
-  const { liveCharts, chartIds } = chartData;
+  const liveCharts = useMemo(() => studioSlidesDrawnCharts(deck, charts), [deck, charts]);
+  const chartIds = useMemo(() => new Set(liveCharts.map((chart) => chart.id)), [liveCharts]);
+  const chartData = useChartDataGrid({ deck, selected: selectedElements });
   const images = useMemo(
     () => ({ ...resolvedAssets, ...addedImages }),
     [resolvedAssets, addedImages],

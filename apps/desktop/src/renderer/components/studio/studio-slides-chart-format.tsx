@@ -11,6 +11,7 @@ import {
   type StudioSlideChartPart,
   studioSlideChartDataEditable,
   studioSlideChartPalette,
+  studioSlideChartSliceDrawsDefault,
   studioSlideChartPickerKinds,
   type StudioSlideChartPickerKind,
   studioSlideChartShowsLegend,
@@ -61,7 +62,7 @@ const colouredParts = (chart: StudioChartSpec) => {
       name: category.length > 0 ? category : `Slice ${index + 1}`,
       part: { kind: "slice", index } satisfies StudioSlideChartPart,
       color: palette[index % palette.length]!,
-      chosen: chart.palette !== undefined,
+      chosen: !studioSlideChartSliceDrawsDefault(palette, index, studioChartDefaultLightPalette),
     }));
   }
   return chart.series.map((series, index) => ({
