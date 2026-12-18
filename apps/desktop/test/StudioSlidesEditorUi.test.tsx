@@ -692,64 +692,84 @@ describe("the Slides editor in the Studio preview pane", () => {
   });
 });
 
+/** A deck opened at version 1 whose later version shows a picture with no preview. */
+const openWithCutPicture = () => {
+  const file = deckFile("file-deck-cut", "ver-1");
+  const cut = { assetId: "asset-cut", libraryFileId: "library-cut" };
+  // Too large to load while nothing showed it.
+  const opened = {
+    ...deckPayload(file, deckVersion(file.fileId, 1), true),
+    assets: [...declaredAssets, cut],
+  };
+  const pastedBack: StudioSlidesDeck = {
+    ...fiveSlideDeck,
+    slides: fiveSlideDeck.slides.map((slide, index) =>
+      index === 0
+        ? {
+            ...slide,
+            elements: [
+              ...slide.elements,
+              {
+                id: "back",
+                kind: "image",
+                assetId: cut.assetId,
+                x: 0,
+                y: 0,
+                width: 9,
+                height: 9,
+              },
+            ],
+          }
+        : slide,
+    ),
+  };
+  const onRefreshLatest = vi.fn<() => Promise<void>>(async () => undefined);
+  const show = (payload: StudioLibraryFileSlidesPreviewPayload) => (
+    <StudioSlidesDocument
+      payload={payload}
+      title="Q4 Review"
+      historicalVersionNumber={null}
+      exporting={false}
+      menuGroups={[]}
+      onPatchDocument={async () => ({ ok: false, error: "internal_error", message: "No." })}
+      onRefreshLatest={onRefreshLatest}
+      onImportImage={refuseSlidesImages}
+      onExportPdf={async () => undefined}
+      onExportPptx={async () => undefined}
+      onClose={() => undefined}
+    />
+  );
+  const view = render(show(opened));
+  const shownWithoutPreview = (versionNumber: number) => ({
+    ...deckPayload(file, deckVersion(file.fileId, versionNumber), true),
+    assets: opened.assets,
+    deck: pastedBack,
+  });
+  return { view, show, onRefreshLatest, shownWithoutPreview };
+};
+
 describe("<StudioSlidesDocument>", () => {
   it("reads the deck again once for a picture its saved version shows without a preview", () => {
-    const file = deckFile("file-deck-cut", "ver-1");
-    const cut = { assetId: "asset-cut", libraryFileId: "library-cut" };
-    // Too large to load while nothing showed it.
-    const opened = {
-      ...deckPayload(file, deckVersion(file.fileId, 1), true),
-      assets: [...declaredAssets, cut],
-    };
-    const pastedBack: StudioSlidesDeck = {
-      ...fiveSlideDeck,
-      slides: fiveSlideDeck.slides.map((slide, index) =>
-        index === 0
-          ? {
-              ...slide,
-              elements: [
-                ...slide.elements,
-                {
-                  id: "back",
-                  kind: "image",
-                  assetId: cut.assetId,
-                  x: 0,
-                  y: 0,
-                  width: 9,
-                  height: 9,
-                },
-              ],
-            }
-          : slide,
-      ),
-    };
-    const onRefreshLatest = vi.fn<() => Promise<void>>(async () => undefined);
-    const show = (payload: StudioLibraryFileSlidesPreviewPayload) => (
-      <StudioSlidesDocument
-        payload={payload}
-        title="Q4 Review"
-        historicalVersionNumber={null}
-        exporting={false}
-        menuGroups={[]}
-        onPatchDocument={async () => ({ ok: false, error: "internal_error", message: "No." })}
-        onRefreshLatest={onRefreshLatest}
-        onImportImage={refuseSlidesImages}
-        onExportPdf={async () => undefined}
-        onExportPptx={async () => undefined}
-        onClose={() => undefined}
-      />
-    );
-    const view = render(show(opened));
+    const { view, show, onRefreshLatest, shownWithoutPreview } = openWithCutPicture();
     expect(onRefreshLatest).not.toHaveBeenCalled();
 
-    const saved = {
-      ...deckPayload(file, deckVersion(file.fileId, 2), true),
-      assets: opened.assets,
-    };
-    view.rerender(show({ ...saved, deck: pastedBack }));
+    view.rerender(show(shownWithoutPreview(2)));
     expect(onRefreshLatest).toHaveBeenCalledTimes(1);
     // A picture that still has no preview after that read is not asked for again.
-    view.rerender(show({ ...saved, deck: pastedBack }));
+    view.rerender(show(shownWithoutPreview(2)));
     expect(onRefreshLatest).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again when the person's next save overtakes the read before it answers", () => {
+    const { view, show, onRefreshLatest, shownWithoutPreview } = openWithCutPicture();
+    view.rerender(show(shownWithoutPreview(2)));
+    expect(onRefreshLatest).toHaveBeenCalledTimes(1);
+    // The save's own version arrives and the read for version 2 is dropped.
+    view.rerender(show(shownWithoutPreview(3)));
+    expect(onRefreshLatest).toHaveBeenCalledTimes(2);
+    // The read of version 3 answers, still without a preview: not asked again.
+    view.rerender(show(shownWithoutPreview(3)));
+    view.rerender(show(shownWithoutPreview(3)));
+    expect(onRefreshLatest).toHaveBeenCalledTimes(2);
   });
 });

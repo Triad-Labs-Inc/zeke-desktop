@@ -9,7 +9,10 @@ import type { StudioLibraryFileSlidesPreviewPayload } from "../../studioIpc.ts";
  * A picture the saved deck shows without a preview, such as one too large
  * to load while nothing showed it and then pasted back, loads when the deck
  * is read again; each is asked for once, so one that cannot load never
- * repeats the read. Pictures missing when the deck opened are not asked for.
+ * repeats the read. A read that a newer version overtook, such as the
+ * person's next save, may never answer, so a picture still missing from that
+ * version is asked for again. Pictures missing when the deck opened are not
+ * asked for.
  */
 export const useReloadForMissingPreviews = ({
   payload,
@@ -24,21 +27,35 @@ export const useReloadForMissingPreviews = ({
   readonly live: boolean;
   readonly onRefreshLatest: () => Promise<void>;
 }): void => {
-  const askedForPreview = useRef<Set<string> | null>(null);
+  // Pictures whose read answered, or that were missing at open.
+  const asked = useRef<Set<string> | null>(null);
+  // Pictures whose read is out, with the payload they were asked from.
+  const waiting = useRef<{
+    readonly ids: ReadonlySet<string>;
+    readonly payload: StudioLibraryFileSlidesPreviewPayload;
+  } | null>(null);
   useEffect(() => {
     const missing = [...collectReferencedSlideAssetIds(payload.deck)].filter(
       (id) => !Object.hasOwn(payload.resolvedAssets, id) && !Object.hasOwn(addedImages, id),
     );
-    if (askedForPreview.current === null) {
-      askedForPreview.current = new Set(missing);
+    if (asked.current === null) {
+      asked.current = new Set(missing);
       return;
     }
-    const asked = askedForPreview.current;
-    const fresh = missing.filter((id) => !asked.has(id));
+    const answered = asked.current;
+    const out = waiting.current;
+    if (out !== null && out.payload !== payload) {
+      // Another read of the same version is the answer; a newer version overtook it.
+      if (payload.versionId === out.payload.versionId) {
+        for (const id of out.ids) answered.add(id);
+      }
+      waiting.current = null;
+    }
+    const fresh = missing.filter((id) => !answered.has(id) && !waiting.current?.ids.has(id));
     if (!live || fresh.length === 0) {
       return;
     }
-    for (const id of fresh) asked.add(id);
+    waiting.current = { ids: new Set([...(waiting.current?.ids ?? []), ...fresh]), payload };
     void onRefreshLatest();
   }, [payload, addedImages, live, onRefreshLatest]);
 };
