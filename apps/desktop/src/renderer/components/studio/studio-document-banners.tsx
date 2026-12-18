@@ -4,13 +4,15 @@ import { Button } from "../ui/button.tsx";
 
 /**
  * Studio's banners for a document that could not save: another writer, such
- * as an agent, saved first, or the save failed. Sheets and decks share them so
- * both read the same.
+ * as an agent, saved first, or the save failed. Sheets, decks and private docs
+ * share them so all read the same.
  */
 
+export type StudioDocumentNoun = "sheet" | "deck" | "doc";
+
 export interface StudioConflictBannerProps {
-  /** What changed, in the banner's words: "sheet" or "deck". */
-  readonly documentNoun: "sheet" | "deck";
+  /** What changed, in the banner's words: "sheet", "deck" or "doc". */
+  readonly documentNoun: StudioDocumentNoun;
   readonly message: string;
   readonly latestVersionNumber: number | undefined;
   readonly onReloadLatest: () => void;
@@ -87,7 +89,7 @@ export const StudioErrorBanner = memo(function StudioErrorBanner({
   message,
   onDismiss,
 }: {
-  readonly documentNoun: "sheet" | "deck";
+  readonly documentNoun: StudioDocumentNoun;
   readonly message: string;
   readonly onDismiss: () => void;
 }) {

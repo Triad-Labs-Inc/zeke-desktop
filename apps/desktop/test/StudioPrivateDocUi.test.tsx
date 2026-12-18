@@ -1,0 +1,604 @@
+// @vitest-environment jsdom
+import { collectDocImageIdsFromYjsUpdate } from "@zeke/doc-format";
+import type {
+  StudioDocumentAssetRef,
+  StudioDocumentEnvelope,
+  StudioDocumentPatchRequest,
+  StudioLibraryFile,
+  StudioLibraryFileVersion,
+} from "@zeke/shared";
+import { studioDocBodyOf } from "@zeke/shared/studioDocs";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { StudioFilesView } from "../src/renderer/components/studio/studio-files-view.tsx";
+import { StudioPreviewPane } from "../src/renderer/components/studio/studio-preview-pane.tsx";
+import { studioStore } from "../src/renderer/lib/studioStore.ts";
+import {
+  base64ToBytes,
+  bytesToBase64,
+  studioDocSaveOps,
+} from "../src/renderer/lib/studioDocEditing.ts";
+import type { StudioLibraryFileDocPreviewPayload, StudioZekeApi } from "../src/studioIpc.ts";
+import type { StudioPublishRequest } from "../src/studioPublishIpc.ts";
+import { installEditorShims } from "./docsFixtures.tsx";
+import { adaSpaces, fakeSpaceSummary } from "./fakeSpaces.ts";
+import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
+
+/**
+ * A private prose doc in Studio (#441): New doc starts one on this
+ * computer, it opens in the same editor as a Space doc with nothing of a
+ * shared doc's (comments, carets, Share, link previews), its title, words
+ * and images save into Studio's library as versions, it opens again as it
+ * was saved, an older version shows read-only and restores, Publish saves
+ * the last edit first, and none of it touches the network.
+ */
+
+installDialogShims();
+installEditorShims();
+
+afterEach(() => {
+  cleanup();
+  studioStore.getState().actions.resetForTests();
+  window.localStorage.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const scope = { accountId: "ada-id", workspaceId: "w-engine" } as const;
+
+/** A PNG's signature and `IHDR`, `width` by `height`. */
+const pngOf = (width: number, height: number) => {
+  const bytes = new Uint8Array(33);
+  bytes.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+  new DataView(bytes.buffer).setUint32(16, width);
+  new DataView(bytes.buffer).setUint32(20, height);
+  return bytes;
+};
+
+/** The text of a doc's state, as the editor's fragment holds it. */
+const docTextOf = (state: Uint8Array) => {
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(ydoc, state);
+  return ydoc.getXmlFragment("default").toJSON();
+};
+
+/** A brand-new doc's state, as main starts one: one empty paragraph. */
+const emptyPrivateDocUpdate = () => {
+  const ydoc = new Y.Doc();
+  ydoc.getXmlFragment("default").insert(0, [new Y.XmlElement("paragraph")]);
+  return Y.encodeStateAsUpdate(ydoc);
+};
+
+interface StoredVersion {
+  readonly version: StudioLibraryFileVersion;
+  readonly document: StudioDocumentEnvelope;
+}
+
+/**
+ * Studio's library as main keeps it, in memory: docs and their versions,
+ * and the images imported for them, read back as `data:` addresses.
+ */
+const fakeLibrary = () => {
+  const files = new Map<string, StudioLibraryFile>();
+  const versions = new Map<string, Array<StoredVersion>>();
+  const images = new Map<string, string>();
+  const patches: Array<StudioDocumentPatchRequest> = [];
+  let ids = 0;
+  const now = "2026-12-18T12:00:00.000Z";
+
+  const fileOf = (fileId: string, title: string, latest: StudioLibraryFileVersion) => {
+    const file: StudioLibraryFile = {
+      fileId,
+      sourceChatId: null,
+      sourceChatTitle: null,
+      origin: "generated",
+      relativePath: `${title}.doc.json`,
+      storagePath: `library/${fileId}/current/${title}.doc.json`,
+      originalPath: null,
+      displayName: `${title}.doc.json`,
+      mimeType: "application/json",
+      sizeBytes: 512,
+      latestVersionId: latest.versionId,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    files.set(fileId, file);
+    return file;
+  };
+
+  const addVersion = (fileId: string, document: StudioDocumentEnvelope) => {
+    const held = versions.get(fileId) ?? [];
+    const versionNumber = held.length + 1;
+    const version: StudioLibraryFileVersion = {
+      versionId: `${fileId}-v${versionNumber}`,
+      fileId,
+      versionNumber,
+      runId: null,
+      snapshotPath: `library/${fileId}/versions/${versionNumber}`,
+      sha256: `sha-${versionNumber}`,
+      sizeBytes: 512,
+      pinned: false,
+      createdAt: now,
+    };
+    held.push({ version, document });
+    versions.set(fileId, held);
+    return { version, file: fileOf(fileId, document.title, version) };
+  };
+
+  const preview = (fileId: string, versionNumber?: number): StudioLibraryFileDocPreviewPayload => {
+    const held = versions.get(fileId)!;
+    const shown = versionNumber === undefined ? held[held.length - 1]! : held[versionNumber - 1]!;
+    const body = studioDocBodyOf(shown.document.body)!;
+    const resolvedAssets: Record<string, { dataUrl: string; mimeType: string }> = {};
+    for (const asset of shown.document.assets) {
+      const dataUrl = images.get(asset.libraryFileId);
+      if (dataUrl !== undefined) {
+        resolvedAssets[asset.assetId] = { dataUrl, mimeType: asset.mimeType ?? "image/png" };
+      }
+    }
+    const file = files.get(fileId)!;
+    return {
+      kind: "doc",
+      fileId,
+      versionId: shown.version.versionId,
+      versionNumber: shown.version.versionNumber,
+      isLatest: shown === held[held.length - 1],
+      displayName: file.displayName,
+      relativePath: file.relativePath,
+      mimeType: file.mimeType,
+      sizeBytes: file.sizeBytes,
+      bytes: new Uint8Array(0),
+      file,
+      version: shown.version,
+      title: shown.document.title,
+      body,
+      assets: shown.document.assets,
+      resolvedAssets,
+    };
+  };
+
+  const handlers: Partial<StudioZekeApi> = {
+    listStudioLibraryFiles: async () => ({ ok: true, data: [...files.values()] }),
+    listStudioLibraryFileVersions: async ({ fileId }) => ({
+      ok: true,
+      data: (versions.get(fileId) ?? []).map((held) => held.version).toReversed(),
+    }),
+    createStudioDocument: async (request) => {
+      ids += 1;
+      const fileId = `doc-${ids}`;
+      const { file, version } = addVersion(fileId, {
+        schemaVersion: 1,
+        kind: "doc",
+        docId: fileId,
+        title: request.title,
+        elements: [],
+        assets: [],
+        charts: [],
+        metadata: {},
+        body: { snapshot: bytesToBase64(emptyPrivateDocUpdate()), formatVersion: 1 },
+      });
+      return { ok: true, data: { file, version, document: versions.get(fileId)![0]!.document } };
+    },
+    patchStudioDocument: async (request) => {
+      patches.push(request);
+      const held = versions.get(request.fileId)!;
+      const latest = held[held.length - 1]!;
+      if (request.expectedBaseVersionNumber !== latest.version.versionNumber) {
+        return {
+          ok: false,
+          error: "version_conflict",
+          message: "The document changed.",
+          latestVersion: {
+            versionId: latest.version.versionId,
+            versionNumber: latest.version.versionNumber,
+          },
+        };
+      }
+      let next = latest.document;
+      for (const op of request.ops) {
+        if (op.op === "set_title") next = { ...next, title: op.title };
+        if (op.op === "upsert_asset") next = { ...next, assets: [...next.assets, op.asset] };
+        if (op.op === "replace_body") next = { ...next, body: op.body };
+      }
+      const { file, version } = addVersion(request.fileId, next);
+      return {
+        ok: true,
+        data: {
+          file,
+          version,
+          document: next,
+          previousVersionNumber: latest.version.versionNumber,
+        },
+      };
+    },
+    readStudioLibraryFilePreview: async ({ fileId, versionNumber }) => ({
+      ok: true,
+      data: preview(fileId, versionNumber),
+    }),
+    restoreStudioLibraryFileVersion: async ({ fileId, versionNumber }) => {
+      const held = versions.get(fileId)!;
+      const { file, version } = addVersion(fileId, held[versionNumber - 1]!.document);
+      return { ok: true, data: { file, version, preservedExternalEditVersion: null } };
+    },
+    importStudioDocImage: async ({ bytes }) => {
+      ids += 1;
+      const libraryFileId = `img-${ids}`;
+      images.set(libraryFileId, `data:image/png;base64,${bytesToBase64(bytes)}`);
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      return {
+        ok: true,
+        data: {
+          libraryFileId,
+          mimeType: "image/png",
+          width: view.getUint32(16),
+          height: view.getUint32(20),
+        },
+      };
+    },
+  };
+
+  const latestOf = (fileId: string) => {
+    const held = versions.get(fileId)!;
+    return held[held.length - 1]!;
+  };
+  const latestText = (fileId: string) =>
+    docTextOf(base64ToBytes(studioDocBodyOf(latestOf(fileId).document.body)!.snapshot));
+  return { handlers, patches, versions, latestOf, latestText };
+};
+
+/** Every way a page could reach the network, each recording what was asked. */
+const spyOnNetwork = () => {
+  const calls: Array<string> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: unknown) => {
+      calls.push(`fetch ${String(input)}`);
+      return Promise.reject(new Error("No network in a private doc"));
+    }),
+  );
+  vi.stubGlobal(
+    "XMLHttpRequest",
+    vi.fn(function XMLHttpRequest() {
+      calls.push("XMLHttpRequest");
+    }),
+  );
+  vi.stubGlobal(
+    "WebSocket",
+    vi.fn(function WebSocket(url: unknown) {
+      calls.push(`WebSocket ${String(url)}`);
+    }),
+  );
+  return calls;
+};
+
+const launch = (options: { readonly publish?: (request: StudioPublishRequest) => void } = {}) => {
+  const library = fakeLibrary();
+  const zeke = stubZeke({
+    spaces: adaSpaces([fakeSpaceSummary("s-ops", "Operations")]),
+    studioHandlers: library.handlers,
+    studioPublishHandlers: {
+      publishStudioDocument: (request) => {
+        options.publish?.(request);
+        return new Promise(() => {});
+      },
+    },
+  });
+  act(() => {
+    studioStore.setState({
+      scope,
+      enabled: true,
+      snapshotLoaded: true,
+      activeView: "files",
+      libraryFiles: [],
+      fileVersionsById: {},
+    });
+  });
+  render(
+    <div className="flex">
+      <StudioFilesView />
+      <StudioPreviewPane />
+    </div>,
+  );
+  return { library, zeke, user: userEvent.setup() };
+};
+
+const editorBody = async () =>
+  waitFor(() => {
+    const body = screen.getByTestId("studio-doc-editor").querySelector<HTMLElement>(".ProseMirror");
+    if (body === null) throw new Error("The doc's body did not render.");
+    return body;
+  });
+
+/** New doc, then a title and a line typed into it, saved. */
+const writeNewDoc = async (
+  user: ReturnType<typeof userEvent.setup>,
+  library: ReturnType<typeof fakeLibrary>,
+) => {
+  await user.click(screen.getByRole("button", { name: "New doc" }));
+  const title = await screen.findByRole("textbox", { name: "Title" });
+  await waitFor(() => expect(document.activeElement).toBe(title));
+  expect(title).toHaveProperty("value", "Untitled");
+  await user.clear(title);
+  await user.type(title, "Launch plan");
+  const body = await editorBody();
+  await user.click(body);
+  await user.keyboard("Ship it on Monday");
+  // Leaving the window saves at once rather than after the pause.
+  await act(async () => {
+    window.dispatchEvent(new Event("blur"));
+  });
+  await waitFor(() => expect(library.latestText("doc-1")).toContain("Ship it on Monday"));
+  await waitFor(() => expect(screen.getByTestId("studio-doc-save-word").textContent).toBe("Saved"));
+  return body;
+};
+
+const dropImage = async (bytes: Uint8Array) => {
+  const file = new File([bytes.slice()], "chart.png", { type: "image/png" });
+  const editor = screen.getByTestId("studio-doc-editor");
+  const canvas = editor.querySelector("article")!.parentElement!;
+  fireEvent.drop(canvas, {
+    dataTransfer: { types: ["Files"], files: [file], dropEffect: "copy" },
+  });
+  return waitFor(() => {
+    const image = editor.querySelector<HTMLImageElement>(".ProseMirror img");
+    if (image === null || !image.src.startsWith("data:image/png;base64,")) {
+      throw new Error("The image is not drawn yet.");
+    }
+    return image;
+  });
+};
+
+describe("A private doc in Studio", () => {
+  it("starts with New doc, saves its title and words, and keeps an image as a library file", async () => {
+    const { library, zeke, user } = launch();
+    const body = await writeNewDoc(user, library);
+    expect(library.latestOf("doc-1").document.title).toBe("Launch plan");
+    expect(zeke.studioCalls.filter((call) => call.name === "createStudioDocument")).toEqual([
+      {
+        name: "createStudioDocument",
+        args: [{ kind: "doc", title: "Untitled", expectedScope: scope }],
+      },
+    ]);
+    expect(body.getAttribute("contenteditable")).toBe("true");
+
+    const image = await dropImage(pngOf(64, 48));
+    expect(image.src.startsWith("data:")).toBe(true);
+    const imported = zeke.studioCalls.filter((call) => call.name === "importStudioDocImage");
+    expect(imported).toHaveLength(1);
+    expect(imported[0]!.args[0]).toMatchObject({ name: "chart.png", expectedScope: scope });
+
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await waitFor(() => expect(library.latestOf("doc-1").document.assets).toHaveLength(1));
+    const latest = library.latestOf("doc-1").document;
+    const asset = latest.assets[0]!;
+    expect(asset.libraryFileId).toMatch(/^img-/);
+    const snapshot = base64ToBytes(studioDocBodyOf(latest.body)!.snapshot);
+    expect(collectDocImageIdsFromYjsUpdate(snapshot)).toContain(asset.assetId);
+    // The save that declared it sent the image, then the body that shows it.
+    const declaring = library.patches.find((patch) =>
+      patch.ops.some((op) => op.op === "upsert_asset"),
+    )!;
+    expect(declaring.ops.map((op) => op.op)).toEqual(["upsert_asset", "replace_body"]);
+  }, 20_000);
+
+  it("opens again as it was saved, with its image", async () => {
+    const { library, user } = launch();
+    await writeNewDoc(user, library);
+    await dropImage(pngOf(32, 32));
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await waitFor(() => expect(library.latestOf("doc-1").document.assets).toHaveLength(1));
+
+    await user.click(screen.getByRole("button", { name: "Close preview" }));
+    await waitFor(() => expect(screen.queryByTestId("studio-doc-editor")).toBeNull());
+    const saves = library.patches.length;
+
+    await user.click(await screen.findByRole("button", { name: "Launch plan.doc.json" }));
+    const body = await editorBody();
+    expect(body.textContent).toContain("Ship it on Monday");
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Launch plan");
+    const image = await waitFor(() => {
+      const found = body.querySelector<HTMLImageElement>("img");
+      if (found === null) throw new Error("No image yet.");
+      return found;
+    });
+    expect(image.src.startsWith("data:image/png;base64,")).toBe(true);
+    // Opening it is not an edit.
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(library.patches).toHaveLength(saves);
+  }, 20_000);
+
+  it("shows an older version read-only and restores it", async () => {
+    const { library, user } = launch();
+    await writeNewDoc(user, library);
+    const before = library.versions.get("doc-1")!.length;
+    const body = await editorBody();
+    await user.click(body);
+    await user.keyboard(" and Tuesday");
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("and Tuesday"));
+    await waitFor(() => expect(library.versions.get("doc-1")!.length).toBe(before + 1));
+
+    await act(async () => {
+      await studioStore.getState().actions.openFilePreview("doc-1", before);
+    });
+    const older = await editorBody();
+    expect(older.getAttribute("contenteditable")).toBe("false");
+    expect(older.textContent).toContain("Ship it on Monday");
+    expect(older.textContent).not.toContain("and Tuesday");
+    // Read-only: no title box and no Publish for an older version.
+    expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    expect(screen.queryByTestId("studio-publish-bar")).toBeNull();
+    await user.click(older);
+    await user.keyboard("No edits");
+    expect(older.textContent).not.toContain("No edits");
+
+    await user.click(screen.getByRole("button", { name: `Restore v${before}` }));
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Launch plan"),
+    );
+    const restored = await editorBody();
+    expect(restored.getAttribute("contenteditable")).toBe("true");
+    expect(restored.textContent).not.toContain("and Tuesday");
+    expect(library.latestText("doc-1")).not.toContain("and Tuesday");
+  }, 20_000);
+
+  it("has nothing of a shared doc: no comments, carets, Share or link previews", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const editor = screen.getByTestId("studio-doc-editor");
+    expect(within(editor).queryByRole("button", { name: /comment/i })).toBeNull();
+    expect(editor.querySelector("[data-comment-id], .comment-highlight")).toBeNull();
+    expect(editor.querySelector(".collaboration-carets__caret, [data-remote-cursor]")).toBeNull();
+    expect(within(editor).queryByRole("button", { name: "Share" })).toBeNull();
+    expect(within(editor).queryByText(/public link/i)).toBeNull();
+    expect(screen.getByTestId("studio-publish-bar").textContent).toContain("Studio · Only you");
+
+    // A pasted link stays a link: there is nobody to ask for its preview.
+    const pasted = "https://example.com/launch";
+    await user.click(body);
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", {
+      value: {
+        getData: (type: string) => (type === "text/plain" ? pasted : ""),
+        files: [],
+        items: [],
+        types: ["text/plain"],
+      },
+    });
+    act(() => {
+      body.dispatchEvent(event);
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("example.com/launch"));
+    expect(editor.querySelector("[data-link-preview]")).toBeNull();
+  }, 20_000);
+
+  it("saves the last edit before Publish to a Space opens", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    await user.click(body);
+    await user.keyboard(" before publishing");
+    // Publish right away, before the pause after typing would have saved it.
+    await user.click(screen.getByRole("button", { name: "Publish to a Space" }));
+    await screen.findByRole("dialog");
+    expect(library.latestText("doc-1")).toContain("before publishing");
+  }, 20_000);
+
+  it("says a change was not saved and offers Reload latest when another version won", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    // Another writer saves first.
+    await library.handlers.patchStudioDocument!({
+      fileId: "doc-1",
+      expectedBaseVersionNumber: library.latestOf("doc-1").version.versionNumber,
+      ops: [{ op: "set_title", title: "Theirs" }],
+      expectedScope: scope,
+    });
+    await user.click(body);
+    await user.keyboard(" mine");
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    const banner = await screen.findByTestId("docs-conflict-banner");
+    expect(banner.textContent).toContain("This doc changed to v");
+    expect(screen.getByTestId("studio-doc-save-word").textContent).toBe("1 change not saved");
+    await user.click(within(banner).getByRole("button", { name: "Reload latest" }));
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Theirs"),
+    );
+  }, 20_000);
+
+  it("finds a private doc by search and opens it in the editor", async () => {
+    const { library, user } = launch();
+    await writeNewDoc(user, library);
+    await user.click(screen.getByRole("button", { name: "Close preview" }));
+    await waitFor(() => expect(screen.queryByTestId("studio-doc-editor")).toBeNull());
+    studioStore.setState({
+      fileSearchQuery: "Monday",
+      fileSearchResults: [
+        {
+          fileId: "doc-1",
+          sourceChatId: null,
+          sourceChatTitle: null,
+          relativePath: "Launch plan.doc.json",
+          displayName: "Launch plan.doc.json",
+          snippet: "Ship it on Monday",
+        },
+      ],
+    });
+    const list = await screen.findByRole("list", { name: "Private files list" });
+    await user.click(within(list).getByRole("button", { name: "Launch plan.doc.json" }));
+    expect((await editorBody()).textContent).toContain("Ship it on Monday");
+  }, 20_000);
+
+  it("never reaches the network while it is made, edited, given an image, saved, opened again and restored", async () => {
+    const network = spyOnNetwork();
+    const { library, user } = launch();
+    await writeNewDoc(user, library);
+    await dropImage(pngOf(16, 16));
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await waitFor(() => expect(library.latestOf("doc-1").document.assets).toHaveLength(1));
+    const saved = library.versions.get("doc-1")!.length;
+
+    await user.click(screen.getByRole("button", { name: "Close preview" }));
+    await user.click(await screen.findByRole("button", { name: "Launch plan.doc.json" }));
+    await editorBody();
+    await act(async () => {
+      await studioStore.getState().actions.openFilePreview("doc-1", 1);
+    });
+    await user.click(await screen.findByRole("button", { name: "Restore v1" }));
+    await waitFor(() => expect(library.versions.get("doc-1")!.length).toBe(saved + 1));
+    await editorBody();
+
+    expect(network).toEqual([]);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(globalThis.XMLHttpRequest).not.toHaveBeenCalled();
+    expect(globalThis.WebSocket).not.toHaveBeenCalled();
+  }, 30_000);
+});
+
+describe("A private doc's save", () => {
+  it("sends the title only when it changed, then new images, then the body", () => {
+    const asset: StudioDocumentAssetRef = {
+      assetId: "a-1",
+      libraryFileId: "f-1",
+      mimeType: "image/png",
+    };
+    const snapshot = emptyPrivateDocUpdate();
+    expect(
+      studioDocSaveOps({ title: "Plan", savedTitle: "Plan", newAssets: [], snapshot }).map(
+        (op) => op.op,
+      ),
+    ).toEqual(["replace_body"]);
+    const ops = studioDocSaveOps({
+      title: "  New   plan ",
+      savedTitle: "Plan",
+      newAssets: [asset],
+      snapshot,
+    });
+    expect(ops[0]).toEqual({ op: "set_title", title: "New plan" });
+    expect(ops[1]).toEqual({ op: "upsert_asset", asset });
+    expect(ops.map((op) => op.op)).toEqual(["set_title", "upsert_asset", "replace_body"]);
+    // An emptied title keeps the saved one.
+    expect(
+      studioDocSaveOps({ title: "  ", savedTitle: "Plan", newAssets: [], snapshot })[0]!.op,
+    ).toBe("replace_body");
+    const body = ops[2]!;
+    expect(body.op === "replace_body" && studioDocBodyOf(body.body)).not.toBeNull();
+  });
+});

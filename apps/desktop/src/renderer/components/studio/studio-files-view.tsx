@@ -1,5 +1,5 @@
 import type { StudioLibraryFile } from "@zeke/shared";
-import { FileIcon, LoaderCircleIcon, SearchIcon, XIcon } from "lucide-react";
+import { FileIcon, LoaderCircleIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { StudioCopiedFrom, StudioPrivateCopyZekeApi } from "../../../studioPrivateCopyIpc.ts";
 import { matchesUiFileFilter } from "../../lib/studioPreviewAndSearchActions.ts";
@@ -8,6 +8,7 @@ import type { StudioFilesUiFilter } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
 import { Notice } from "../notice.tsx";
 import { Button } from "../ui/button.tsx";
+import { focusStudioDocTitleOnOpen } from "./studio-doc-editor.tsx";
 import { StudioFileCard } from "./studio-file-card.tsx";
 
 const searchDebounceMs = 150;
@@ -191,34 +192,52 @@ export function StudioFilesView({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div className="flex shrink-0 flex-col gap-2.5 border-b border-border px-4 py-3 sm:px-6">
-        <div className="relative mx-auto flex w-full max-w-3xl items-center">
-          <SearchIcon
-            aria-hidden="true"
-            className="pointer-events-none absolute left-3 size-4 text-muted-foreground"
-          />
-          <input
-            type="search"
-            aria-label="Search private files"
-            placeholder="Search files by name or content…"
-            value={fileSearchQuery}
-            onChange={(event) => actions.setFileSearchQuery(event.target.value)}
-            className="h-9 w-full rounded-lg border border-border bg-background pr-8 pl-9 text-[13px]/5 text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
-          />
-          {fileSearchLoading ? (
-            <LoaderCircleIcon
-              aria-label="Searching files"
-              className="absolute right-2.5 size-4 animate-spin text-muted-foreground"
+        <div className="mx-auto flex w-full max-w-3xl items-center gap-2">
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <SearchIcon
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 size-4 text-muted-foreground"
             />
-          ) : fileSearchQuery.length > 0 ? (
-            <button
-              type="button"
-              aria-label="Clear search"
-              onClick={() => actions.setFileSearchQuery("")}
-              className="absolute right-2 flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              <XIcon aria-hidden="true" className="size-3.5" />
-            </button>
-          ) : null}
+            <input
+              type="search"
+              aria-label="Search private files"
+              placeholder="Search files by name or content…"
+              value={fileSearchQuery}
+              onChange={(event) => actions.setFileSearchQuery(event.target.value)}
+              className="h-9 w-full rounded-lg border border-border bg-background pr-8 pl-9 text-[13px]/5 text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
+            />
+            {fileSearchLoading ? (
+              <LoaderCircleIcon
+                aria-label="Searching files"
+                className="absolute right-2.5 size-4 animate-spin text-muted-foreground"
+              />
+            ) : fileSearchQuery.length > 0 ? (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => actions.setFileSearchQuery("")}
+                className="absolute right-2 flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <XIcon aria-hidden="true" className="size-3.5" />
+              </button>
+            ) : null}
+          </div>
+          {/* A private doc starts here, on this computer alone: no network. */}
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            disabled={busyAction}
+            onClick={() => {
+              void actions.createPrivateDoc().then((fileId) => {
+                if (fileId !== null) focusStudioDocTitleOnOpen(fileId);
+              });
+            }}
+            className="h-9 shrink-0 gap-1.5 rounded-lg px-3 text-[13px]/5 font-medium [&_svg]:size-4"
+          >
+            <PlusIcon aria-hidden="true" />
+            New doc
+          </Button>
         </div>
 
         <div

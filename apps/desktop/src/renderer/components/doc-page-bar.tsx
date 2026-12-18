@@ -23,6 +23,7 @@ import { DocMenuItems, hasDocActions, RowMenu } from "./docs-sidebar-rows.tsx";
 import { audienceSummary, type DocShareSources } from "../lib/docShare.ts";
 import { DocShareButton, docDetailsVersion, useDocDetails } from "./doc-share-menu.tsx";
 import { Button } from "./ui/button.tsx";
+import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.tsx";
 
 /**
  * The bar over an open doc, 44 high, from the board "A4 · Opened by
@@ -37,6 +38,10 @@ import { Button } from "./ui/button.tsx";
  * names its Space, and its Share opens the Space's Members for everyone
  * in it (board A5): a Space gives one role for all of its documents. A
  * deck or a sheet outside a Space is its owner's alone, with no Share.
+ *
+ * Anyone who can open a Space's doc can take a private copy of it to
+ * Studio (E30) from the ⋯; a viewer or commenter, who cannot share it,
+ * gets "Take a private copy" where Share goes instead (D24).
  */
 export function DocPageBar({
   entry,
@@ -47,6 +52,7 @@ export function DocPageBar({
   onRename,
   onHistory,
   comments,
+  onPrivateCopy,
 }: {
   entry: AccountWorkspace;
   /** The doc as the list has it; `undefined` until the list does. */
@@ -65,6 +71,8 @@ export function DocPageBar({
     readonly count: number;
     readonly onToggle: () => void;
   } | null;
+  /** Asks to take a private copy into Studio; `null` while one cannot be taken. */
+  onPrivateCopy: (() => void) | null;
 }) {
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
   const spaceId = doc === undefined ? null : spaceIdOf(doc);
@@ -142,7 +150,17 @@ export function DocPageBar({
             />
           </>
         ) : null}
-        {spaceId !== null ? (
+        {spaceId !== null && roleChip !== null ? (
+          <Button
+            variant="outline"
+            className="h-7 gap-1.5 rounded-[7px] px-3 text-sm/5 font-medium"
+            aria-haspopup="dialog"
+            disabled={onPrivateCopy === null}
+            onClick={() => onPrivateCopy?.()}
+          >
+            Take a private copy
+          </Button>
+        ) : spaceId !== null ? (
           <Button
             className="h-7 rounded-[7px] px-3 text-sm/5 font-semibold"
             aria-haspopup="dialog"
@@ -153,19 +171,38 @@ export function DocPageBar({
         ) : null}
         {comments === null || !canComment ? null : <CommentsButton {...comments} />}
         {doc !== undefined &&
-        (hasDocActions(doc, role, docs, titleEditable) || onHistory !== null) ? (
+        (hasDocActions(doc, role, docs, titleEditable) ||
+          onHistory !== null ||
+          spaceId !== null) ? (
           <RowMenu label="Doc options" className="size-7 text-muted-foreground [&_svg]:size-4">
             {(then) => (
-              <DocMenuItems
-                doc={doc}
-                folders={docs.workspace?.folders ?? []}
-                workspaceRole={role}
-                docs={docs}
-                then={then}
-                ask={setDialog}
-                onRename={titleEditable ? onRename : null}
-                onHistory={onHistory}
-              />
+              <>
+                {spaceId === null ? null : (
+                  <>
+                    <DropdownMenuItem
+                      disabled={onPrivateCopy === null}
+                      onSelect={() => {
+                        if (onPrivateCopy !== null) then(onPrivateCopy);
+                      }}
+                    >
+                      Take a private copy to Studio
+                    </DropdownMenuItem>
+                    {hasDocActions(doc, role, docs, titleEditable) || onHistory !== null ? (
+                      <DropdownMenuSeparator />
+                    ) : null}
+                  </>
+                )}
+                <DocMenuItems
+                  doc={doc}
+                  folders={docs.workspace?.folders ?? []}
+                  workspaceRole={role}
+                  docs={docs}
+                  then={then}
+                  ask={setDialog}
+                  onRename={titleEditable ? onRename : null}
+                  onHistory={onHistory}
+                />
+              </>
             )}
           </RowMenu>
         ) : null}

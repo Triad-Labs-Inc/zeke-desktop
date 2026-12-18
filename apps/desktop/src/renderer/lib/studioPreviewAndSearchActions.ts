@@ -115,6 +115,8 @@ export const createStudioPreviewAndSearchActions = (
     | "importSpreadsheetCopy"
     | "dismissPreviewDisclosure"
     | "importSlidesImage"
+    | "importDocImage"
+    | "createPrivateDoc"
     | "patchDocument"
     | "exportDocumentToDownloads"
     | "showDocumentExport"
@@ -830,6 +832,58 @@ export const createStudioPreviewAndSearchActions = (
           };
         }
         return api.importStudioSlidesImage({ ...request, expectedScope: state.scope });
+      },
+
+      importDocImage: async (request) => {
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null) {
+          return {
+            ok: false,
+            error: "not_signed_in",
+            message: "Studio is not ready to add images right now.",
+          };
+        }
+        return api.importStudioDocImage({ ...request, expectedScope: state.scope });
+      },
+
+      createPrivateDoc: async () => {
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null) {
+          return null;
+        }
+        const gen = state.scopeGeneration;
+        set({ busyAction: true, actionError: null });
+        try {
+          const answer = await api.createStudioDocument({
+            kind: "doc",
+            title: "Untitled",
+            expectedScope: state.scope,
+          });
+          if (get().scopeGeneration !== gen) {
+            return null;
+          }
+          if (!answer.ok) {
+            set({ busyAction: false, actionError: answer.message });
+            return null;
+          }
+          const { file, version } = answer.data;
+          set((prev) => ({
+            busyAction: false,
+            libraryFiles: prev.libraryFiles.some((f) => f.fileId === file.fileId)
+              ? prev.libraryFiles
+              : [file, ...prev.libraryFiles],
+            fileVersionsById: { ...prev.fileVersionsById, [file.fileId]: [version] },
+          }));
+          void openFilePreview(file.fileId, null);
+          return file.fileId;
+        } catch {
+          if (get().scopeGeneration === gen) {
+            set({ busyAction: false, actionError: "Could not start a new private doc." });
+          }
+          return null;
+        }
       },
 
       patchDocument: async (

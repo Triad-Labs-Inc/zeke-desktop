@@ -26,7 +26,9 @@ import type {
   StudioChatSummary,
   StudioDocumentIpcAnswer,
   StudioDocumentPatchResult,
+  StudioDocImageImport,
   StudioErrorCode,
+  StudioImportDocImageRequest,
   StudioImportSlidesImageRequest,
   StudioInvalidatedEvent,
   StudioLibraryFilePreviewPayload,
@@ -225,6 +227,15 @@ export interface StudioStoreActions {
   readonly importSlidesImage: (
     request: Pick<StudioImportSlidesImageRequest, "name" | "bytes">,
   ) => Promise<StudioAnswer<StudioSlidesImageImport>>;
+  /** Copies an image for a private doc into the library; the doc declares it when it next saves. */
+  readonly importDocImage: (
+    request: Pick<StudioImportDocImageRequest, "name" | "bytes">,
+  ) => Promise<StudioAnswer<StudioDocImageImport>>;
+  /**
+   * Starts a new private doc in the library and opens it, entirely on this
+   * computer; answers its file id, or `null` when it could not be made.
+   */
+  readonly createPrivateDoc: () => Promise<string | null>;
   readonly patchDocument: (
     request: StudioDocumentPatchRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;

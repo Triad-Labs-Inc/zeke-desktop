@@ -1,6 +1,6 @@
 import type { SpacesViewEncoded, StudioScope } from "@zeke/shared";
 import { LockIcon } from "lucide-react";
-import { memo, use, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, type ReactNode, use, useCallback, useEffect, useMemo, useState } from "react";
 import type { StudioPublishedCopy, StudioPublishZekeApi } from "../../../studioPublishIpc.ts";
 import { studioPublishKindOf } from "../../../studioPublishKinds.ts";
 import { publishedDay, publishSpacesFor } from "../../lib/studioPublish.ts";
@@ -32,13 +32,22 @@ export const StudioPublishBar = memo(function StudioPublishBar({
   documentKind,
   title,
   scope,
+  status = null,
+  onBeforePublish,
   api = window.zeke,
 }: {
   readonly fileId: string;
-  /** The Studio document's kind (`slides`, `sheets`). */
+  /** The Studio document's kind (`slides`, `sheets`, `doc`). */
   readonly documentKind: string;
   readonly title: string;
   readonly scope: StudioScope | null;
+  /** The editor's word about saving, after "Studio · Only you" (E28b). */
+  readonly status?: ReactNode;
+  /**
+   * Saves the editor's last edits first, since publishing reads the latest
+   * saved version; the dialog opens only once they are saved.
+   */
+  readonly onBeforePublish?: () => Promise<boolean>;
   readonly api?: StudioPublishBarApi;
 }) {
   const kind = studioPublishKindOf(documentKind);
@@ -85,6 +94,12 @@ export const StudioPublishBar = memo(function StudioPublishBar({
       <p className="flex min-w-0 flex-1 items-center gap-1.5 text-xs/4 text-muted-foreground">
         <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
         <span className="shrink-0">Studio · Only you</span>
+        {status === null ? null : (
+          <>
+            <span aria-hidden="true">·</span>
+            {status}
+          </>
+        )}
         {latest === undefined ? null : (
           <>
             <span aria-hidden="true">·</span>
@@ -100,7 +115,15 @@ export const StudioPublishBar = memo(function StudioPublishBar({
         type="button"
         variant="outline"
         size="md"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          if (onBeforePublish === undefined) {
+            setOpen(true);
+            return;
+          }
+          void onBeforePublish().then((saved) => {
+            if (saved) setOpen(true);
+          });
+        }}
         className="h-auto shrink-0 rounded-lg px-3 py-[5px] text-sm/5 font-medium"
       >
         Publish to a Space

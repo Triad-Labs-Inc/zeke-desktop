@@ -20,11 +20,13 @@ import {
   useRef,
   useState,
 } from "react";
+import * as Y from "yjs";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docCapabilitiesOf, isEnded, rescueWhyOf } from "../lib/docCapabilities.ts";
 import { type CommentFilter, openBlockCommentsOf, openCommentIdsOf } from "../lib/docComments.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
+import { canTakePrivateCopyOf, usePrivateCopy } from "../lib/studioPrivateCopy.ts";
 import { type DocCommentsController, useDocComments } from "../lib/useDocComments.ts";
 import { useDocMedia } from "../lib/useDocMedia.ts";
 import { useDocVersions } from "../lib/useDocVersions.ts";
@@ -41,6 +43,7 @@ import type { DocShareSources } from "../lib/docShare.ts";
 import { DocImageViewer } from "./doc-image-viewer.tsx";
 import { acceptOutsideFileDragOver, FileDropFrame, takeOutsideDroppedFiles } from "./file-drop.tsx";
 import { Notice } from "./notice.tsx";
+import { PrivateCopyNotice } from "./private-copy-notice.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -73,6 +76,10 @@ import { Button } from "./ui/button.tsx";
  * may comment can comment on an image as a whole: the comment names its
  * block, never marks text, and the image shows how many open comments it
  * has.
+ *
+ * Anyone who can open the doc can take a private copy of it to Studio
+ * (`usePrivateCopy`, E30): the window's own copy of the doc as it is then,
+ * with nothing written to the doc or its room.
  */
 export function DocPage(props: {
   entry: AccountWorkspace;
@@ -101,7 +108,7 @@ function OpenDocPage({
   shareSources: DocShareSources;
   onReopen: () => void;
 }) {
-  const { store, listed, doc, title, gone, banners } = useDocumentFrame(entry, docs, docId);
+  const { store, listed, doc, title, gone, banners, space } = useDocumentFrame(entry, docs, docId);
   // Ended with unsent edits too, while the page offers to save or discard
   // them (`gone` is `null` then).
   const ended = useDocSessionValue(
@@ -215,9 +222,17 @@ function OpenDocPage({
     return null;
   };
 
+  const privateCopy = useDocPrivateCopy(entry, store, docId, doc, title, space?.name ?? null);
+
   const canDropImages = canEditBody && preview === null;
   return (
-    <main aria-label={docTitleOf(title)} className="flex min-w-0 flex-1 bg-background">
+    <main aria-label={docTitleOf(title)} className="relative flex min-w-0 flex-1 bg-background">
+      <PrivateCopyNotice
+        copy={privateCopy.copy}
+        docKind="doc"
+        title={docTitleOf(title)}
+        spaceName={space?.name ?? null}
+      />
       <div className="flex min-w-0 flex-1 flex-col">
         <DocPageBar
           entry={entry}
@@ -233,6 +248,7 @@ function OpenDocPage({
           comments={
             canComment ? { open: side.open, count: side.openIds.size, onToggle: side.toggle } : null
           }
+          onPrivateCopy={privateCopy.ask}
         />
         {preview === null ? null : (
           <DocVersionPreviewView
@@ -353,6 +369,38 @@ function OpenDocPage({
       )}
     </main>
   );
+}
+
+/**
+ * "Take a private copy" (#441, E30) of this doc: the window's Yjs copy as
+ * it is when the person confirms goes to main, which saves it into
+ * Studio's library. `ask` is `null` while a copy cannot be taken
+ * (`canTakePrivateCopyOf`): opening, gone, or a newer format.
+ */
+function useDocPrivateCopy(
+  entry: AccountWorkspace,
+  store: DocSessionStore,
+  docId: string,
+  doc: DocEncoded | undefined,
+  title: string,
+  spaceName: string | null,
+) {
+  const state = useDocSessionValue(store, (snapshot) => snapshot.state);
+  const ydoc = useDocSessionValue(store, (snapshot) => snapshot.ydoc);
+  const copy = usePrivateCopy(
+    {
+      accountId: entry.accountId,
+      workspaceId: entry.workspace.id,
+      docId,
+      docKind: "doc",
+      title: docTitleOf(title),
+      spaceId: doc?.spaceId ?? null,
+      spaceName,
+    },
+    () => (ydoc === null ? null : Y.encodeStateAsUpdate(ydoc)),
+  );
+  const can = canTakePrivateCopyOf("doc", state, ydoc !== null);
+  return { copy, ask: can && copy.status.step !== "saving" ? copy.ask : null };
 }
 
 const noCommentIds: ReadonlySet<string> = new Set();
