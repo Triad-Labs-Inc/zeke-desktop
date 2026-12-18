@@ -37,7 +37,7 @@ import type {
 import {
   chartReapplyTracker,
   chartReasonForRefusal,
-  type ReapplyLeftOut,
+  type ChartLeftOut,
 } from "./studioSlidesReapplyCharts.ts";
 import {
   createStudioSlidesSessionAssets,
@@ -79,6 +79,9 @@ const slideImageTypes: ReadonlySet<string> = new Set(studioSlideImageMimeTypes);
 const mergeWindowMs = 1_500;
 export const studioSlidesTableEditsNotReapplied =
   "Some of your table changes weren't reapplied because someone else changed that table's cells.";
+
+/** Why reapply left out an edit: another writer changed the table cells it edits, or a chart reason. */
+type ReapplyLeftOut = ChartLeftOut | "tables";
 
 /** The table a command reaches by row and column number, or null for any other command. */
 const tableAddressedByIndex = (
