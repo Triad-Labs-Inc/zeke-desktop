@@ -1311,6 +1311,76 @@ describe("Studio slides session", () => {
     }),
   );
 
+  it.effect(
+    "saves every undo that brings back pictures main dropped while a save was in flight",
+    () =>
+      Effect.gen(function* () {
+        const { deck, assets } = deckShowing(studioMaxDocumentAssets);
+        const goneFiles = new Set<string>();
+        const main = mainLikeSave(
+          assets.map((asset) => asset.assetId),
+          goneFiles,
+        );
+        let holdSaves = false;
+        const held: Array<() => void> = [];
+        const session = createStudioSlidesSession({
+          deck,
+          assets,
+          versionId: "v1",
+          versionNumber: 1,
+          canEdit: true,
+          saveDelayMs: 0,
+          save: async (saved, base, changes) => {
+            if (holdSaves) await new Promise<void>((resolve) => held.push(resolve));
+            return main.save(saved, base, changes);
+          },
+          requestLatest: () => undefined,
+          importImage: takeIntoLibrary(),
+        });
+        // Files go after the deck opened, so the session does not know they are gone.
+        const goneCount = studioMaxAssetOpsPerSave + 21;
+        for (const asset of assets.slice(0, goneCount)) goneFiles.add(asset.assetId);
+        // The person deletes those pictures, one slide at a time.
+        for (const slide of deck.slides.filter((s) => s.id.startsWith("pictures-"))) {
+          const ids = slide.elements
+            .filter((el) => el.kind === "image" && goneFiles.has(el.assetId))
+            .map((el) => el.id);
+          if (ids.length > 0) {
+            assert.isNull(
+              session.apply([{ type: "remove_elements", slideId: slide.id, elementIds: ids }]),
+            );
+          }
+        }
+        // That save is in flight, and main will drop every picture it deleted.
+        holdSaves = true;
+        yield* Effect.promise(settle);
+        assert.isTrue(session.getSnapshot().saving);
+        // Undo slide after slide while it runs: no undo may make the next save too large.
+        for (let i = 0; i < 4; i += 1) session.undo();
+        assert.strictEqual(
+          session.getSnapshot().notice?.message,
+          studioSlideImageRefusals.tooManyAtOnce,
+        );
+        holdSaves = false;
+        for (const release of held.splice(0)) release();
+        assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+        // Each undo the save in flight held back works now, and saves.
+        while (session.getSnapshot().deck !== deck && session.getSnapshot().canUndo) {
+          session.undo();
+          assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+        }
+        assert.strictEqual(session.getSnapshot().deck, deck);
+        assert.isNull(session.getSnapshot().problem);
+        assert.strictEqual(main.state.refused, 0);
+        assert.strictEqual(main.state.deck, deck);
+        // Every picture shows again, declared, though its file is gone.
+        assert.deepStrictEqual(
+          [...main.state.declared].toSorted(),
+          assets.map((asset) => asset.assetId).toSorted(),
+        );
+      }),
+  );
+
   it.effect("removes a picture a version declares twice only once", () =>
     Effect.gen(function* () {
       const oldest = { assetId: "old-0", libraryFileId: "lib-old-0" };

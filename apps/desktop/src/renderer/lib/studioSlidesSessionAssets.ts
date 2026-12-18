@@ -41,7 +41,9 @@ export interface StudioSlidesSessionAssets {
   /**
    * Whether an edit from a deck showing `before` to one showing `after` keeps
    * the next save within one patch: its picture operations fit, or it needs
-   * no more of them than before.
+   * no more of them than before. While a save is in flight, a picture its
+   * deck does not show counts as one main may drop, so whatever main answers,
+   * the next save still fits.
    */
   readonly fitsOneSave: (after: ReadonlySet<string>, before: ReadonlySet<string>) => boolean;
   /**
@@ -113,15 +115,30 @@ export const createStudioSlidesSessionAssets = (
     const ids = new Set([...declaredIds, ...takenUnsaved]);
     keepPreviewsWhere((id) => ids.has(id));
   };
-  // The fewest picture operations the next save of a deck showing these
-  // pictures needs, counting as undeclared any a save in flight may remove.
+  // The pictures the deck of the save in flight shows, or null when no save
+  // is in flight. Main may drop any other picture that save keeps declared,
+  // as its library file may be gone without this session knowing.
+  let sentShown: ReadonlySet<string> | null = null;
+  // The most picture operations the next save of a deck showing these
+  // pictures can need, counting as undeclared any a save in flight may
+  // remove or main may drop. A dropped picture frees its room, so each costs
+  // at most its own declaration. Never fewer than the real need, so an edit
+  // this lets through always saves in one patch.
   const requiredOps = (shown: ReadonlySet<string>): number => {
     const sent = new Set(sentAssetIds);
-    return requiredAssetOps({
-      declared: new Set(declaredIds.filter((id) => sent.has(id))),
-      declaredCount: Math.max(declaredIds.length, sentAssetIds.length),
-      shown,
-    });
+    const declared = new Set(declaredIds.filter((id) => sent.has(id)));
+    let mayBeDropped = 0;
+    for (const id of shown) {
+      if (sentShown !== null && declared.has(id) && !sentShown.has(id)) mayBeDropped += 1;
+    }
+    return (
+      mayBeDropped +
+      requiredAssetOps({
+        declared,
+        declaredCount: Math.max(declaredIds.length, sentAssetIds.length),
+        shown,
+      })
+    );
   };
 
   return {
@@ -135,6 +152,7 @@ export const createStudioSlidesSessionAssets = (
     },
 
     planSave: ({ shown, history }) => {
+      sentShown = shown;
       const wasDeclared = new Set(declaredIds);
       const toKeep = new Set(
         chooseDeclaredAssets({
@@ -184,11 +202,13 @@ export const createStudioSlidesSessionAssets = (
 
     cancelSave: () => {
       sentAssetIds = declaredIds;
+      sentShown = null;
     },
 
     commitSave: (saved) => {
       const savedIds = new Set(uniqueIds(saved));
       declaredIds = sentAssetIds.filter((id) => savedIds.has(id));
+      sentShown = null;
       for (const id of sentTaken) takenUnsaved.delete(id);
       keepPreviewsOfDeclaredOrTaken();
     },
@@ -198,6 +218,7 @@ export const createStudioSlidesSessionAssets = (
       declaredIds = uniqueIds(assets);
       declaredByOthers = new Set(declaredIds.filter((id) => !ours.has(id)));
       sentAssetIds = declaredIds;
+      sentShown = null;
       remember(assets);
       keepPreviewsOfDeclaredOrTaken();
     },

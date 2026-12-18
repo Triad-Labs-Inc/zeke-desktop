@@ -37,6 +37,24 @@ describe("the slides session's pictures", () => {
     expect(pictures.fitsOneSave(new Set(removed), new Set())).toBe(true);
   });
 
+  it("counts each picture a save in flight leaves unshown as one main may drop", () => {
+    const all = Array.from({ length: studioMaxDocumentAssets }, (_, i) => `p-${i}`);
+    const pictures = createStudioSlidesSessionAssets(all.map(ref));
+    const unshown = all.slice(0, studioMaxAssetOpsPerSave + 1);
+    const shown = new Set(all.slice(unshown.length));
+    pictures.planSave({ shown, history: new Set(all) });
+    // Each may come back undeclared, so bringing them all back may not fit.
+    expect(pictures.fitsOneSave(new Set(all), shown)).toBe(false);
+    expect(pictures.fitsOneSave(new Set(all.slice(1)), shown)).toBe(true);
+    // Main kept them: they fit again.
+    pictures.commitSave(all.map(ref));
+    expect(pictures.fitsOneSave(new Set(all), shown)).toBe(true);
+    // Main dropped them: they still do not.
+    pictures.planSave({ shown, history: new Set(all) });
+    pictures.commitSave([...shown].map(ref));
+    expect(pictures.fitsOneSave(new Set(all), shown)).toBe(false);
+  });
+
   it("keeps a picture whose file is gone only while a slide shows it", () => {
     const pictures = createStudioSlidesSessionAssets([ref("gone"), ref("kept")]);
     pictures.markUnavailable(["gone"]);

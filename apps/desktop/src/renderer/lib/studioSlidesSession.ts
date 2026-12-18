@@ -55,13 +55,14 @@ import {
  * deck so never fills its asset limit with pictures nothing uses, and no save
  * is refused for holding too many. The session keeps every picture
  * it has seen declared or taken, so one a save removed is declared again when
- * an undo or a paste shows it, and only then: one whose library file was
- * deleted fails only the saves that show it, which the person can undo or
- * delete; main keeps a declared picture whose file is gone only while a slide
- * shows it, so the save that stops showing one removes it. An edit, undo, redo
- * or reapplied command that would bring in more pictures than one save can
- * declare, with the removals making room for them and those of gone pictures
- * it stops showing, is refused, so every save fits in one patch.
+ * an undo or a paste shows it, and only then. Main keeps a declared picture
+ * whose library file is gone only while a slide shows it, so the save that
+ * stops showing one drops it, whether or not this session knew it was gone.
+ * An edit, undo, redo or reapplied command that could bring in more pictures
+ * than one save can declare, with the removals making room for them, is
+ * refused, so every save fits in one patch: while a save is in flight, each
+ * picture its deck does not show counts as one main may drop, so no answer
+ * main gives can leave a deck whose next save does not fit.
  */
 
 export const studioSlidesUndoLimit = 100;
