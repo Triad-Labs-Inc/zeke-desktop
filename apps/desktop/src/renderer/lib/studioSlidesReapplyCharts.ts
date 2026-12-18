@@ -17,6 +17,15 @@ import {
  */
 export type ChartLeftOut = "changed" | "limit" | "pictures";
 
+const chartLeftOutReasons: ReadonlySet<string> = new Set<ChartLeftOut>([
+  "changed",
+  "limit",
+  "pictures",
+]);
+
+/** Whether a reason reapply left an edit out is one the chart tracker keeps. */
+export const isChartLeftOut = (why: string): why is ChartLeftOut => chartLeftOutReasons.has(why);
+
 interface ChartTarget {
   readonly slideId: string;
   readonly elementId: string;

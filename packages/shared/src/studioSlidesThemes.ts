@@ -289,6 +289,13 @@ const recolourSlide = (slide: StudioSlide, recolour: Recolour): StudioSlide => {
   };
 };
 
+/** A colour as a change from theme `from` to theme `to` leaves it. */
+export const rethemeStudioSlideColour = (
+  color: string,
+  from: StudioSlideTheme,
+  to: StudioSlideTheme,
+): string => colourMap(from, to)(color);
+
 /**
  * The deck in `theme`: every colour that follows the deck's theme takes the
  * new theme's colour in the same place, on every slide; every other colour

@@ -1,14 +1,19 @@
 import type { StudioSlideBackground, StudioSlidesDeck } from "@zeke/shared/studioSlides";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
-import { studioSlideLayoutBoxIds } from "@zeke/shared/studioSlidesLayouts";
-import { sameStudioSlideTheme } from "@zeke/shared/studioSlidesThemes";
+import {
+  missingStudioSlideLayoutRoles,
+  studioSlideLayoutBoxIds,
+} from "@zeke/shared/studioSlidesLayouts";
+import { rethemeStudioSlideColour, sameStudioSlideTheme } from "@zeke/shared/studioSlidesThemes";
 
 /**
  * How reapplying unsaved edits treats theme, background and layout changes.
  * A theme or background change replaces what the person saw, so another
- * writer's newer one is theirs to keep. A layout change adds named boxes;
- * when it cannot add them all, the person's edits to those boxes have
- * nowhere to go, so they are left out with it, never dropped silently.
+ * writer's newer one is theirs to keep; a background that differs only as
+ * a theme recolours it is not a newer one. A layout change adds named
+ * boxes; when another writer has since filled one of their places, or it
+ * cannot add them all, the person's edits to those boxes have nowhere to
+ * go, so they are left out with it, never dropped silently.
  */
 
 export const studioSlidesThemeNotReapplied =
@@ -23,10 +28,42 @@ export type SlideLeftOut = "theme" | "background" | "layout";
 const backgroundOf = (deck: StudioSlidesDeck, slideId: string): StudioSlideBackground | undefined =>
   deck.slides.find((slide) => slide.id === slideId)?.background;
 
-const sameBackground = (
-  a: StudioSlideBackground | undefined,
-  b: StudioSlideBackground | undefined,
-) => a?.color?.toLowerCase() === b?.color?.toLowerCase() && a?.assetId === b?.assetId;
+/**
+ * Whether the other writer changed the slide's background between the
+ * version the person edited (`base`) and theirs. A colour their theme change
+ * recoloured, or left as it was, is not a change to the background.
+ */
+const otherWriterChangedBackground = (
+  slideId: string,
+  base: StudioSlidesDeck,
+  theirs: StudioSlidesDeck,
+): boolean => {
+  const before = backgroundOf(base, slideId);
+  const after = backgroundOf(theirs, slideId);
+  if (before?.assetId !== after?.assetId) {
+    return true;
+  }
+  const was = before?.color?.toLowerCase();
+  const now = after?.color?.toLowerCase();
+  const recoloured =
+    was === undefined
+      ? undefined
+      : rethemeStudioSlideColour(was, base.theme, theirs.theme).toLowerCase();
+  return now !== was && now !== recoloured;
+};
+
+/** Whether another writer filled the place of one of the boxes a layout change adds. */
+const otherWriterFilledLayoutBox = (
+  command: Extract<StudioSlidesCommand, { readonly type: "apply_layout" }>,
+  onto: StudioSlidesDeck,
+): boolean => {
+  const slide = onto.slides.find((candidate) => candidate.id === command.slideId);
+  if (slide === undefined) {
+    return false;
+  }
+  const missing = new Set(missingStudioSlideLayoutRoles(slide, command.layout, onto.theme));
+  return command.roles.some((role) => !missing.has(role));
+};
 
 /** The objects a command acts on by id. */
 const targetIds = (command: StudioSlidesCommand): ReadonlyArray<string> => {
@@ -43,34 +80,40 @@ const targetIds = (command: StudioSlidesCommand): ReadonlyArray<string> => {
 };
 
 /**
- * Judges each replayed command against the person's deck as their commands
- * made it (`mine`) and the deck it replays onto (`onto`).
+ * Judges each replayed command. `base` is the version the person edited and
+ * `theirs` the other writer's newer one; a theme or background change is
+ * left out when the other writer changed that between the two, whatever
+ * the person's own earlier edits did.
  */
-export const slideReapplyTracker = () => {
+export const slideReapplyTracker = (base: StudioSlidesDeck, theirs: StudioSlidesDeck) => {
   const missingBoxes = new Set<string>();
   return {
-    /** Why the command is left out before it is tried, or null. */
-    judge: (
-      command: StudioSlidesCommand,
-      mine: StudioSlidesDeck,
-      onto: StudioSlidesDeck,
-    ): SlideLeftOut | null => {
-      if (command.type === "set_theme" && !sameStudioSlideTheme(mine.theme, onto.theme)) {
+    /** Why the command is left out before it is tried onto `onto`, the deck replayed so far, or null. */
+    judge: (command: StudioSlidesCommand, onto: StudioSlidesDeck): SlideLeftOut | null => {
+      if (command.type === "set_theme" && !sameStudioSlideTheme(base.theme, theirs.theme)) {
         return "theme";
       }
       if (
         command.type === "set_background" &&
-        !sameBackground(backgroundOf(mine, command.slideId), backgroundOf(onto, command.slideId))
+        otherWriterChangedBackground(command.slideId, base, theirs)
       ) {
         return "background";
       }
+      if (command.type === "apply_layout" && otherWriterFilledLayoutBox(command, onto)) {
+        return "layout";
+      }
       return targetIds(command).some((id) => missingBoxes.has(id)) ? "layout" : null;
     },
-    /** Notes a command left out; a layout change's boxes then never come. */
-    leftOut: (command: StudioSlidesCommand) => {
-      if (command.type === "apply_layout") {
-        for (const id of studioSlideLayoutBoxIds(command)) missingBoxes.add(id);
+    /**
+     * Notes a command left out: a layout change's boxes then never come, so
+     * it says "layout"; null for any other command.
+     */
+    leftOut: (command: StudioSlidesCommand): SlideLeftOut | null => {
+      if (command.type !== "apply_layout") {
+        return null;
       }
+      for (const id of studioSlideLayoutBoxIds(command)) missingBoxes.add(id);
+      return "layout";
     },
   };
 };

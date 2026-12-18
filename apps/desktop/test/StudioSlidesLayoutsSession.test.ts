@@ -396,52 +396,69 @@ describe("Studio slides layouts in a session, at the deck's limits", () => {
 const slideOf = (deck: StudioSlidesDeck, id: string) =>
   deck.slides.find((slide) => slide.id === id)!;
 
+/** The person gives slide 2 a body box and types in it, unsaved. */
+const typeInNewBody = (start: StudioSlidesDeck) => {
+  const opened = openSession(start);
+  assert.isNull(
+    opened.session.apply([
+      {
+        type: "apply_layout",
+        slideId: "slide-2",
+        layout: "titleAndBody",
+        roles: ["body"],
+        idPrefix: "mine",
+      },
+    ]),
+  );
+  assert.isNull(
+    opened.session.apply([
+      {
+        type: "insert_text",
+        slideId: "slide-2",
+        elementId: "mine-body",
+        at: { paragraph: 0, offset: 0 },
+        text: "Typed",
+      },
+    ]),
+  );
+  return opened;
+};
+
+/** `deck` with an agent's text box at `place` on slide 2. */
+const withAgentBox = (
+  deck: StudioSlidesDeck,
+  place: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  },
+): StudioSlidesDeck => ({
+  ...deck,
+  slides: deck.slides.map((slide) =>
+    slide.id === "slide-2"
+      ? {
+          ...slide,
+          elements: [
+            ...slide.elements,
+            {
+              id: "agent-box",
+              kind: "text",
+              ...place,
+              paragraphs: [{ runs: [{ text: "Agent" }] }],
+            },
+          ],
+        }
+      : slide,
+  ),
+});
+
 describe("Studio slides layout and background edits overtaken by another writer", () => {
   it("reapplies a layout change with the same boxes and the typing in them", () => {
     const start = colouredDeck();
-    const { session } = openSession(start);
-    const layout = {
-      type: "apply_layout",
-      slideId: "slide-2",
-      layout: "titleAndBody",
-      roles: ["body"],
-      idPrefix: "mine",
-    } as const;
-    assert.isNull(session.apply([layout]));
-    assert.isNull(
-      session.apply([
-        {
-          type: "insert_text",
-          slideId: "slide-2",
-          elementId: "mine-body",
-          at: { paragraph: 0, offset: 0 },
-          text: "Typed",
-        },
-      ]),
-    );
-    // The agent put its own text box over the body's place meanwhile.
-    const theirs: StudioSlidesDeck = {
-      ...start,
-      slides: start.slides.map((slide) =>
-        slide.id === "slide-2"
-          ? {
-              ...slide,
-              elements: [
-                ...slide.elements,
-                {
-                  id: "agent-box",
-                  kind: "text",
-                  x: 80,
-                  y: 176,
-                  width: 1120,
-                  height: 480,
-                  paragraphs: [{ runs: [{ text: "Agent" }] }],
-                },
-              ],
-            }
-          : slide,
-      ),
-    };
+    const { session } = typeInNewBody(start);
+    // The agent added a small box away from the body's place meanwhile.
+    const theirs = withAgentBox(start, { x: 900, y: 20, width: 200, height: 60 });
     session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
     expectConflict(session.getSnapshot().problem).reapply?.();
 
@@ -452,6 +469,19 @@ describe("Studio slides layout and background edits overtaken by another writer"
     ]);
     assert.isTrue(slideOf(after.deck, "slide-2").elements.some((el) => el.id === "agent-box"));
     assert.isNull(after.notice);
+  });
+
+  it("leaves out a layout change whose box another writer has since placed, with the typing in it", () => {
+    const start = colouredDeck();
+    const { session } = typeInNewBody(start);
+    // The agent put its own text box on the body's place meanwhile.
+    const theirs = withAgentBox(start, { x: 80, y: 176, width: 1120, height: 480 });
+    session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+    expectConflict(session.getSnapshot().problem).reapply?.();
+
+    const after = session.getSnapshot();
+    assert.deepStrictEqual(after.deck, theirs);
+    assert.strictEqual(after.notice?.message, studioSlidesLayoutNotReapplied);
   });
 
   it("leaves out a layout change and the typing in its boxes, with a notice, when they cannot come back", () => {
@@ -554,5 +584,30 @@ describe("Studio slides layout and background edits overtaken by another writer"
       color: "#123456",
     });
     assert.isNull(session.getSnapshot().notice);
+  });
+
+  it("reapplies a background change whose slide only a left-out theme change recoloured", () => {
+    const start = colouredDeck();
+    const withBackground: StudioSlidesDeck = {
+      ...start,
+      slides: start.slides.map((slide) =>
+        slide.id === "slide-2"
+          ? { ...slide, background: { color: start.theme.background } }
+          : slide,
+      ),
+    };
+    const { session } = openSession(withBackground);
+    assert.isNull(session.apply([{ type: "set_theme", theme: night }]));
+    assert.isNull(
+      session.apply([{ type: "set_background", slideId: "slide-2", color: "#123456" }]),
+    );
+    const theirs: StudioSlidesDeck = { ...withBackground, theme: paper };
+    session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+    expectConflict(session.getSnapshot().problem).reapply?.();
+
+    const after = session.getSnapshot();
+    assert.deepStrictEqual(after.deck.theme, paper);
+    assert.deepStrictEqual(slideOf(after.deck, "slide-2").background, { color: "#123456" });
+    assert.strictEqual(after.notice?.message, studioSlidesThemeNotReapplied);
   });
 });

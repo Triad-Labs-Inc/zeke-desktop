@@ -38,6 +38,7 @@ import {
   chartReapplyTracker,
   chartReasonForRefusal,
   type ChartLeftOut,
+  isChartLeftOut,
 } from "./studioSlidesReapplyCharts.ts";
 import {
   type SlideLeftOut,
@@ -502,7 +503,7 @@ export const createStudioSlidesSession = (
     let next = version.deck;
     const reasonsLeftOut = new Set<ReapplyLeftOut>();
     const charts = chartReapplyTracker();
-    const slides = slideReapplyTracker();
+    const slides = slideReapplyTracker(made, version.deck);
     for (const edit of edits) {
       if (edit.kind !== "commands") {
         continue;
@@ -513,20 +514,33 @@ export const createStudioSlidesSession = (
         if (madeResult.ok) {
           made = madeResult.deck;
         }
+        // Every left-out command goes through here, so each tracker learns
+        // of it; `reason` is null when nothing says why beyond the command.
+        const leaveOut = (reason: ReapplyLeftOut | null) => {
+          const why = reason ?? slides.leftOut(command);
+          if (reason !== null) {
+            slides.leftOut(command);
+          }
+          if (why === null) {
+            return;
+          }
+          reasonsLeftOut.add(why);
+          if (isChartLeftOut(why)) {
+            charts.leftOut(command, madeBefore, made, why);
+          }
+        };
         if (otherWriterChangedCells(command, madeBefore, next)) {
-          reasonsLeftOut.add("tables");
+          leaveOut("tables");
           continue;
         }
-        const slideReason = slides.judge(command, madeBefore, next);
+        const slideReason = slides.judge(command, next);
         if (slideReason !== null) {
-          reasonsLeftOut.add(slideReason);
-          slides.leftOut(command);
+          leaveOut(slideReason);
           continue;
         }
         const judged = charts.judge(command, madeBefore, next);
         if (judged !== null) {
-          reasonsLeftOut.add(judged);
-          charts.leftOut(command, madeBefore, made, judged);
+          leaveOut(judged);
           continue;
         }
         // A command whose target the other writer removed is skipped, as is
@@ -535,20 +549,11 @@ export const createStudioSlidesSession = (
         // is left out even when a later delete would have made room.
         const result = applyStudioSlidesCommand(next, command, commandContext);
         if (!result.ok) {
-          const why = chartReasonForRefusal(command, result);
-          if (why !== null) {
-            reasonsLeftOut.add(why);
-            charts.leftOut(command, madeBefore, made, why);
-          } else if (command.type === "apply_layout") {
-            reasonsLeftOut.add("layout");
-          }
-          slides.leftOut(command);
+          leaveOut(chartReasonForRefusal(command, result));
           continue;
         }
         if (showsTooMany(result.deck, next) || savesTooMany(result.deck, next)) {
-          reasonsLeftOut.add("pictures");
-          charts.leftOut(command, madeBefore, made, "pictures");
-          slides.leftOut(command);
+          leaveOut("pictures");
           continue;
         }
         next = result.deck;
