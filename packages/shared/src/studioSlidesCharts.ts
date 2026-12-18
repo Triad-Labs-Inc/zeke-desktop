@@ -111,24 +111,57 @@ export const studioSlideChartCellText = (
 };
 
 /**
+ * A number as spreadsheets copy one: a sign, a currency sign, digits whose
+ * commas group thousands, a decimal point, an exponent and a percent sign.
+ */
+const numberPattern =
+  /^([+-]?)\s*[$€£¥]?\s*([+-]?)(\d{1,3}(?:,\d{3})+(?:\.\d*)?|\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*%?$/i;
+
+/**
  * A typed or pasted value: null for an empty cell, undefined for text that is
- * not a number. Thousands separators, a currency sign and a percent sign, as
- * spreadsheets copy them, are left out.
+ * not a number. Commas count only where they group thousands, so "1,5" is
+ * not a number; an accounting value in parentheses, such as "(1,234)", is
+ * negative. A currency sign and a percent sign are left out.
  */
 export const parseStudioSlideChartValue = (text: string): number | null | undefined => {
-  const plain = text
-    .trim()
-    .replaceAll(/[\s,]/g, "")
-    .replace(/^([+-]?)[$€£¥]/, "$1")
-    .replace(/%$/, "");
-  if (plain.length === 0) {
-    return text.trim().length === 0 ? null : undefined;
+  const trimmed = text.trim();
+  if (trimmed.length === 0) {
+    return null;
   }
-  if (!/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(plain)) {
+  const bracketed = /^\((.*)\)$/.exec(trimmed);
+  const inner = bracketed === null ? trimmed : bracketed[1]!.trim();
+  const match = numberPattern.exec(inner);
+  if (match === null) {
     return undefined;
   }
-  const value = Number(plain);
+  const [, before = "", after = "", digits = "", exponent = ""] = match;
+  // One sign at most, and none inside parentheses, which already say negative.
+  if ((before !== "" && after !== "") || (bracketed !== null && before + after !== "")) {
+    return undefined;
+  }
+  const magnitude = Number(`${digits.replaceAll(",", "")}${exponent}`);
+  const negative = bracketed !== null || before === "-" || after === "-";
+  const value = negative ? -magnitude : magnitude;
   return Number.isFinite(value) && Math.abs(value) <= studioChartMaxMagnitude ? value : undefined;
+};
+
+/**
+ * How many value cells of a block written from `at` hold text that is not a
+ * number, which writing leaves empty.
+ */
+export const countStudioSlideChartNonNumbers = (
+  at: StudioSlideChartGridCell,
+  cells: ReadonlyArray<ReadonlyArray<string>>,
+): number => {
+  let count = 0;
+  for (const [r, row] of cells.entries()) {
+    for (const [c, text] of row.entries()) {
+      if (at.row + r > 0 && at.column + c > 0 && parseStudioSlideChartValue(text) === undefined) {
+        count += 1;
+      }
+    }
+  }
+  return count;
 };
 
 /** Text for a chart: one line, without the characters a chart cannot hold, cut to `max`. */

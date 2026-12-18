@@ -10,6 +10,7 @@ import {
   validateStudioSlidesDeck,
 } from "../src/studioSlides.ts";
 import {
+  countStudioSlideChartNonNumbers,
   newStudioSlideChart,
   parseStudioSlideChartValue,
   sameStudioSlideChartData,
@@ -82,6 +83,40 @@ describe("chart values", () => {
     expect(parseStudioSlideChartValue("-")).toBeUndefined();
     expect(parseStudioSlideChartValue("abc")).toBeUndefined();
     expect(parseStudioSlideChartValue("1e400")).toBeUndefined();
+  });
+
+  it("takes commas only where they group thousands, and parentheses as negative", () => {
+    expect(parseStudioSlideChartValue("1,234")).toBe(1234);
+    expect(parseStudioSlideChartValue("12,345,678.25")).toBe(12_345_678.25);
+    expect(parseStudioSlideChartValue("(1,234)")).toBe(-1234);
+    expect(parseStudioSlideChartValue("($2.50)")).toBe(-2.5);
+    expect(parseStudioSlideChartValue("(5%)")).toBe(-5);
+    expect(parseStudioSlideChartValue("$-5")).toBe(-5);
+    for (const text of [
+      "1,5",
+      "1,2345",
+      ",123",
+      "1,,234",
+      "12,34.5",
+      "1 234",
+      "(-5)",
+      "-$-5",
+      "()",
+      "(1",
+    ]) {
+      expect({ text, value: parseStudioSlideChartValue(text) }).toEqual({ text, value: undefined });
+    }
+  });
+
+  it("counts the value cells of a block that are not numbers, leaving out names and labels", () => {
+    expect(
+      countStudioSlideChartNonNumbers({ row: 0, column: 0 }, [
+        ["", "Revenue", "Cost"],
+        ["Q1", "1,5", "2"],
+        ["Q2", "", "n/a"],
+      ]),
+    ).toBe(2);
+    expect(countStudioSlideChartNonNumbers({ row: 2, column: 1 }, [["x", "1"]])).toBe(1);
   });
 });
 

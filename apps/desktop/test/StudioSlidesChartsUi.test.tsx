@@ -11,6 +11,7 @@ import {
 import { newStudioSlideChart } from "@zeke/shared/studioSlidesCharts";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pastedNonNumbers } from "../src/renderer/components/studio/studio-slides-chart-data.tsx";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
 import {
   createStudioSlidesSession,
@@ -240,6 +241,17 @@ describe("editing a chart's data", () => {
     undo();
     expect(chartOf(session).categories).toHaveLength(4);
     expect(chartOf(session).series[0]!.values).toEqual([4, 6, 5, 8]);
+  });
+
+  it("leaves pasted values that are not numbers empty, and says so", () => {
+    const session = makeSession(deckWith([newStudioSlideChart("c1", "column")]));
+    renderEditor(session);
+    openData();
+    const first = cell("Q1, Series 1");
+    act(() => first.focus());
+    paste(first, { text: "1,234\n1,5\n(2,000)\n" });
+    expect(chartOf(session).series[0]!.values).toEqual([1234, null, -2000, 8]);
+    expect(screen.getByText(pastedNonNumbers)).toBeTruthy();
   });
 
   it("pastes an HTML table when the clipboard has no plain text", () => {

@@ -4,6 +4,7 @@ import {
   studioChartMaxSeries,
 } from "@zeke/shared/studioCharts";
 import {
+  countStudioSlideChartNonNumbers,
   isCircularStudioChartKind,
   parseStudioSlideChartValue,
   type StudioSlideChartGridCell,
@@ -34,6 +35,9 @@ export interface StudioSlidesChartDataProps {
   readonly onNotice: (message: string) => void;
   readonly onClose: () => void;
 }
+
+export const pastedNonNumbers =
+  "Some pasted values weren't numbers, so those cells were left empty.";
 
 /** What a cell holds: the category labels, the series names, or values. */
 type CellKind = "label" | "name" | "value";
@@ -117,12 +121,21 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
     const columns = studioSlideChartMaxSeries(chart.kind) + 1 - at.column;
     const kept = block.slice(0, rows).map((row) => row.slice(0, columns));
     const cut = kept.length < block.length || block.some((row) => row.length > columns);
-    if (writeCells(at, kept, fit ? { fit: true } : undefined) && cut) {
-      onNotice(
-        isCircularStudioChartKind(chart.kind)
-          ? "Some pasted cells didn't fit: a pie chart shows one series."
-          : `Some pasted cells didn't fit: a chart holds at most ${studioChartMaxCategories} rows and ${studioChartMaxSeries} series.`,
-      );
+    if (!writeCells(at, kept, fit ? { fit: true } : undefined)) {
+      return;
+    }
+    const notices = [
+      ...(cut
+        ? [
+            isCircularStudioChartKind(chart.kind)
+              ? "Some pasted cells didn't fit: a pie chart shows one series."
+              : `Some pasted cells didn't fit: a chart holds at most ${studioChartMaxCategories} rows and ${studioChartMaxSeries} series.`,
+          ]
+        : []),
+      ...(countStudioSlideChartNonNumbers(at, kept) > 0 ? [pastedNonNumbers] : []),
+    ];
+    if (notices.length > 0) {
+      onNotice(notices.join(" "));
     }
   };
 
