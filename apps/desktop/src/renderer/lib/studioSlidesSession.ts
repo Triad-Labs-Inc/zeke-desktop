@@ -218,7 +218,7 @@ export const createStudioSlidesSession = (
       for (const id of usedIds(entry.before)) inHistory.add(id);
       for (const id of usedIds(entry.after)) inHistory.add(id);
     }
-    const newestFirst = [...known].reverse();
+    const newestFirst = known.toReversed();
     const keep = new Set(known.filter((id) => inDeck.has(id)));
     const fill = (ids: ReadonlyArray<string>, most: number) => {
       for (const id of ids) {

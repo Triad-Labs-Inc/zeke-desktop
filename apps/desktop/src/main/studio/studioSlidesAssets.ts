@@ -59,7 +59,7 @@ export const resolveStudioSlidesAssets = (args: {
     const ordered = [
       ...envelope.assets.filter((asset) => referencedAssetIds.has(asset.assetId)),
       ...(include === "declared"
-        ? envelope.assets.filter((asset) => !referencedAssetIds.has(asset.assetId)).reverse()
+        ? envelope.assets.filter((asset) => !referencedAssetIds.has(asset.assetId)).toReversed()
         : []),
     ];
 

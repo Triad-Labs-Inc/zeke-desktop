@@ -160,7 +160,7 @@ describe("pictures for slides", () => {
         const assets = [];
         for (let i = 0; i < 5; i += 1) {
           const imported = yield* studio.importSlidesImage({ name: `p${i}.png`, bytes: picture });
-          if (!imported.ok) return assert.fail(imported.message);
+          if (!imported.ok) throw new Error(imported.message);
           assets.push({ assetId: `cut-${i}`, libraryFileId: imported.data.libraryFileId });
         }
         const created = yield* studio.createDocument({
@@ -178,10 +178,10 @@ describe("pictures for slides", () => {
             body: { deck: deckWith([]) },
           },
         });
-        if (!created.ok) return assert.fail(created.message);
+        if (!created.ok) throw new Error(created.message);
         const reopened = yield* studio.readLibraryFilePreview({ fileId: created.data.file.fileId });
-        if (!reopened.ok || reopened.data.kind !== "slides") return assert.fail("No deck.");
-        assert.deepStrictEqual(Object.keys(reopened.data.resolvedAssets).sort(), [
+        if (!reopened.ok || reopened.data.kind !== "slides") throw new Error("No deck.");
+        assert.deepStrictEqual(Object.keys(reopened.data.resolvedAssets).toSorted(), [
           "cut-2",
           "cut-3",
           "cut-4",

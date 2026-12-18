@@ -607,18 +607,21 @@ describe("Studio slides session", () => {
   it.effect("refuses a picture once the deck shows as many as a document holds", () =>
     Effect.gen(function* () {
       const base = makeRichDeck();
-      const slides = Array.from({ length: Math.ceil(studioMaxDocumentAssets / 64) }, (_, s) => ({
-        id: `pictures-${s}`,
-        elements: Array.from({ length: 64 }, (_, i) => ({
-          id: `photo-${s}-${i}`,
-          kind: "image" as const,
-          assetId: `asset-${s * 64 + i}`,
-          x: 0,
-          y: 0,
-          width: 10,
-          height: 10,
-        })),
-      }));
+      const slides = Array.from(
+        { length: Math.ceil(studioMaxDocumentAssets / 64) },
+        (_slide, s) => ({
+          id: `pictures-${s}`,
+          elements: Array.from({ length: 64 }, (_, i) => ({
+            id: `photo-${s}-${i}`,
+            kind: "image" as const,
+            assetId: `asset-${s * 64 + i}`,
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 10,
+          })),
+        }),
+      );
       const deck = { ...base, slides: [...base.slides, ...slides] };
       const session = createStudioSlidesSession({
         deck,

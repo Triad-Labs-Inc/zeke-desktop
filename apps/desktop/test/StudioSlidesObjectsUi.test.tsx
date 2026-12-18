@@ -3,7 +3,6 @@ import {
   defaultStudioSlideTheme,
   type StudioSlideElement,
   studioSlideHeight,
-  type StudioSlideImageElement,
   studioMaxSlideImageCrop,
   studioSlideImageRefusals,
   type StudioSlidesDeck,
@@ -397,7 +396,8 @@ describe("the Format panel for a picture", () => {
     selectFirst();
     fireEvent.click(within(panel()).getByRole("button", { name: "Crop" }));
     typeInto("Crop right", "99");
-    const crop = (only(session) as StudioSlideImageElement).crop;
+    const cropped = only(session);
+    const crop = cropped.kind === "image" ? cropped.crop : undefined;
     expect(crop?.right).toBeGreaterThan(0.949);
     expect(crop!.left + crop!.right).toBeLessThanOrEqual(studioMaxSlideImageCrop);
   });
