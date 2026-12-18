@@ -1,11 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import { type StudioSheetsWorkbook, studioSheetsSchemaVersion } from "@zeke/shared/studioSheets";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
+import { WorkbookCalc } from "../src/main/docs/WorkbookCalc.ts";
 import {
-  WorkbookCalc,
   WorkbookCopyNotSaved,
+  WorkbookExport,
   type WorkbookSaveCopy,
-} from "../src/main/docs/WorkbookCalc.ts";
+} from "../src/main/docs/WorkbookExport.ts";
 import { parseXlsxWorkbook } from "../src/office/parseXlsx.ts";
 import { workbookNotExported } from "../src/workbookIpc.ts";
 
@@ -45,16 +46,19 @@ const recordingSave = (answer: boolean | "fail" = true) => {
   return { saved, save };
 };
 
+const exportLayer = (save: WorkbookSaveCopy) =>
+  WorkbookExport.layer(save).pipe(Layer.provide(WorkbookCalc.layer()));
+
 const exportedWith = (save: WorkbookSaveCopy, format: "xlsx" | "csv") =>
   Effect.gen(function* () {
-    return yield* (yield* WorkbookCalc).exportCopy({ workbook, title: "Budget", format });
-  }).pipe(Effect.provide(WorkbookCalc.layer(undefined, save)));
+    return yield* (yield* WorkbookExport).exportCopy({ workbook, title: "Budget", format });
+  }).pipe(Effect.provide(exportLayer(save)));
 
 describe("Exporting a copy of a Space workbook", () => {
   it.effect("writes every sheet, calculated, to a valid .xlsx named for the sheet", () => {
     const { saved, save } = recordingSave();
     return Effect.gen(function* () {
-      const answer = yield* (yield* WorkbookCalc).exportCopy({
+      const answer = yield* (yield* WorkbookExport).exportCopy({
         workbook,
         title: "FY27 budget",
         format: "xlsx",
@@ -72,13 +76,13 @@ describe("Exporting a copy of a Space workbook", () => {
       const cells = parsed.sheets[0]?.cells ?? [];
       assert.strictEqual(cells.find((cell) => cell.ref === "A1")?.display, "Revenue");
       assert.strictEqual(cells.find((cell) => cell.ref === "C1")?.display, "42");
-    }).pipe(Effect.provide(WorkbookCalc.layer(undefined, save)));
+    }).pipe(Effect.provide(exportLayer(save)));
   });
 
   it.effect("writes the asked sheet's calculated values to .csv", () => {
     const { saved, save } = recordingSave();
     return Effect.gen(function* () {
-      const answer = yield* (yield* WorkbookCalc).exportCopy({
+      const answer = yield* (yield* WorkbookExport).exportCopy({
         workbook,
         title: "FY27 budget",
         format: "csv",
@@ -86,7 +90,7 @@ describe("Exporting a copy of a Space workbook", () => {
       });
       assert.deepStrictEqual(answer, { status: "saved", fileName: "FY27-budget-Budget.csv" });
       assert.strictEqual(new TextDecoder().decode(saved[0]?.bytes), "Revenue,40,42");
-    }).pipe(Effect.provide(WorkbookCalc.layer(undefined, save)));
+    }).pipe(Effect.provide(exportLayer(save)));
   });
 
   it.effect(
@@ -103,7 +107,7 @@ describe("Exporting a copy of a Space workbook", () => {
   it.effect("refuses what is not a workbook export, without opening the dialog", () => {
     const { saved, save } = recordingSave();
     return Effect.gen(function* () {
-      const calc = yield* WorkbookCalc;
+      const exporting = yield* WorkbookExport;
       for (const request of [
         null,
         { workbook, title: "Budget", format: "pdf" },
@@ -111,12 +115,12 @@ describe("Exporting a copy of a Space workbook", () => {
         { workbook: { sheets: "no" }, title: "Budget", format: "xlsx" },
         { workbook, title: "Budget", format: "csv", sheetId: "s-gone" },
       ]) {
-        assert.deepStrictEqual(yield* calc.exportCopy(request), {
+        assert.deepStrictEqual(yield* exporting.exportCopy(request), {
           status: "error",
           message: workbookNotExported,
         });
       }
       assert.strictEqual(saved.length, 0);
-    }).pipe(Effect.provide(WorkbookCalc.layer(undefined, save)));
+    }).pipe(Effect.provide(exportLayer(save)));
   });
 });

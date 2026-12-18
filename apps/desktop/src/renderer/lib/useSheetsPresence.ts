@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import type { DocCellsCursor } from "../../docsIpc.ts";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import type { DocCellsCursor, DocLocalPlace } from "../../docsIpc.ts";
 import {
-  type CellsCursorStore,
+  collaboratorsOf,
   makeCellsCursorSender,
   peopleBySheet,
   type SheetCollaborator,
@@ -9,19 +9,9 @@ import {
   sheetPlaceOf,
 } from "./sheetsPresence.ts";
 import type { NormalizedSheetRange } from "./studioSheetsGridModel.ts";
-
-/** Other people in a workbook, and where this person's place goes (`useDocSession`'s store). */
-export interface StudioSheetsPresence {
-  readonly cells: CellsCursorStore;
-  readonly sendCells: (cells: DocCellsCursor | null) => void;
-}
+import type { DocSessionStore } from "./useDocSession.ts";
 
 const nobody: ReadonlyArray<SheetCollaborator> = [];
-
-const nobodyHere: CellsCursorStore = {
-  get: () => nobody,
-  subscribe: () => () => {},
-};
 
 /** What the grid draws of the others: frames on the open sheet, dots on every tab. */
 export interface SheetsPresenceView {
@@ -30,30 +20,27 @@ export interface SheetsPresenceView {
 }
 
 /**
- * The others in the workbook (none without `presence`, as in Studio), and
- * this window's place sent to them as it moves: the cell it types in with
- * what it typed, or its selection; nothing once the grid is gone. A
- * viewer's place is never sent: the room would not show it anyway.
+ * The grid's side of presence: the others (none in Studio) split by sheet,
+ * and this window's place told to `onPlace` as it moves (the cell it types
+ * in with what it typed, or its selection; `null` once the grid is gone).
  */
 export function useSheetsPresence(
-  presence: StudioSheetsPresence | undefined,
+  collaborators: ReadonlyArray<SheetCollaborator> = nobody,
+  onPlace: ((place: DocCellsCursor | null) => void) | undefined,
   place: {
     readonly sheetId: string | undefined;
     readonly selection: NormalizedSheetRange;
     readonly editing: { readonly row: number; readonly col: number; readonly draft: string } | null;
-    readonly sends: boolean;
   },
 ): SheetsPresenceView {
-  const store = presence?.cells ?? nobodyHere;
-  const collaborators = useSyncExternalStore(store.subscribe, store.get);
-  const { sheetId, selection, editing, sends } = place;
+  const { sheetId, selection, editing } = place;
   const { startRow, startCol, endRow, endCol } = selection;
   const editRow = editing?.row;
   const editCol = editing?.col;
   const draft = editing?.draft;
   const here = useMemo(
     () =>
-      !sends || sheetId === undefined
+      sheetId === undefined
         ? null
         : sheetPlaceOf({
             sheetId,
@@ -63,32 +50,12 @@ export function useSheetsPresence(
                 ? null
                 : { row: editRow, col: editCol, draft },
           }),
-    [sends, sheetId, startRow, startCol, endRow, endCol, editRow, editCol, draft],
+    [sheetId, startRow, startCol, endRow, endCol, editRow, editCol, draft],
   );
-
-  // The latest place, for a sender made after it moved; then the sender.
-  const latest = useRef<DocCellsCursor | null>(null);
-  const sender = useRef<ReturnType<typeof makeCellsCursorSender> | undefined>(undefined);
   useEffect(() => {
-    latest.current = here;
-    sender.current?.place(here);
-  }, [here]);
-  const send = presence?.sendCells;
-  useEffect(() => {
-    if (send === undefined) {
-      return undefined;
-    }
-    const made = makeCellsCursorSender(send);
-    sender.current = made;
-    made.place(latest.current);
-    return () => {
-      made.place(null);
-      made.dispose();
-      if (sender.current === made) {
-        sender.current = undefined;
-      }
-    };
-  }, [send]);
+    onPlace?.(here);
+  }, [onPlace, here]);
+  useEffect(() => () => onPlace?.(null), [onPlace]);
 
   return useMemo(
     () => ({
@@ -97,4 +64,32 @@ export function useSheetsPresence(
     }),
     [collaborators, sheetId],
   );
+}
+
+/**
+ * A Space workbook's presence, from its doc session (`useDocSession`): the
+ * others' cells, read from the session's one cursor store, and where this
+ * window's place goes, at most ten times a second (`makeCellsCursorSender`).
+ * The session and the room keep a viewer's place, or a value typed by
+ * someone who may not edit, from the others.
+ */
+export function useSessionSheetsPresence(store: DocSessionStore) {
+  const collaborators = useSyncExternalStore(store.cursors.subscribe, () =>
+    collaboratorsOf(store.cursors.get()),
+  );
+  const sender = useMemo(
+    () =>
+      makeCellsCursorSender((cells) =>
+        store.sendPlace(cells === null ? null : ({ kind: "cells", cells } satisfies DocLocalPlace)),
+      ),
+    [store],
+  );
+  useEffect(
+    () => () => {
+      sender.place(null);
+      sender.dispose();
+    },
+    [sender],
+  );
+  return { collaborators, onPlace: sender.place };
 }

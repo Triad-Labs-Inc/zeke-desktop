@@ -12,11 +12,17 @@ export type DocDevice = "computer" | "phone";
  */
 export const docSyncNoticesOf = (kind: DocKind, device: DocDevice = "computer") => {
   const noun = docKindNounOf(kind);
+  const limitReached = `This ${noun} has reached its size limit.`;
+  const viewOnly = `You can only view this ${noun} now.`;
   return {
     sessionEnded: `Sign in again to keep editing this ${noun}.`,
-    tooLarge: `This ${noun} has reached its size limit. New edits can't be saved.`,
+    /** The first half of `tooLarge`, for a banner that goes on in its own words. */
+    limitReached,
+    tooLarge: `${limitReached} New edits can't be saved.`,
     editTooLarge: "That edit was too large to save at once. Try pasting it in smaller pieces.",
-    readOnly: `You can only view this ${noun} now. Your unsent edits are kept on this ${device}.`,
+    /** The first half of `readOnly`, for a banner that goes on in its own words. */
+    viewOnly,
+    readOnly: `${viewOnly} Your unsent edits are kept on this ${device}.`,
     copyFailed: "Zeke could not save a copy. Try again in a moment.",
     copyTooLarge: `This ${noun} is too large to save as a copy.`,
   } as const;
@@ -26,10 +32,3 @@ export const docSyncNoticesOf = (kind: DocKind, device: DocDevice = "computer") 
 export type DocSyncNotices = {
   readonly [Key in keyof ReturnType<typeof docSyncNoticesOf>]: string;
 };
-
-/** A prose doc's sync notices on this computer. */
-export const docSyncNotices: DocSyncNotices = docSyncNoticesOf("doc");
-
-/** The doc sync notices for `device`: the unsent edits are kept on "this computer", or "this phone". */
-export const docSyncNoticesFor = (device: DocDevice): DocSyncNotices =>
-  docSyncNoticesOf("doc", device);

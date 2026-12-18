@@ -1,8 +1,6 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type * as Y from "yjs";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { workbookNotExported } from "../../workbookIpc.ts";
-import type { UseSheetsSession } from "../lib/sheetsSession.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
@@ -17,8 +15,8 @@ import {
   spaceNewSheetId,
   spaceSheetEditRefused,
 } from "../lib/useSpaceSheetsSession.ts";
+import { useSessionSheetsPresence } from "../lib/useSheetsPresence.ts";
 import { sheetPageViewOf, useSpaceWorkbook, useWorkbookValues } from "../lib/useSpaceWorkbook.ts";
-import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import {
   DocumentFrame,
@@ -34,6 +32,8 @@ import { SyncWord } from "./doc-save-word.tsx";
 import { Notice } from "./notice.tsx";
 import { SheetHeaderActions } from "./sheet-page-actions.tsx";
 import { SheetVersionPreview } from "./sheet-version-preview.tsx";
+import { StudioSheetsRoleBar } from "./studio/studio-sheets-role-bar.tsx";
+import type { SheetsToolbarSlot } from "./studio/studio-sheets-toolbar.tsx";
 import { StudioSheetsViewer } from "./studio/studio-sheets-viewer.tsx";
 import { Button } from "./ui/button.tsx";
 
@@ -90,7 +90,10 @@ function OpenSheetPage({
     (snapshot) => docCapabilitiesOf(snapshot.state, listedRole).canSeeHistory,
   );
   const history = useSheetHistory({ entry, docs, docId, canSeeHistory, gone: frame.gone });
-  const exporting = useSheetExport(frame.title);
+  const workbook = useSpaceWorkbook(ydoc);
+  // The grid's open sheet, for the header's CSV export.
+  const [activeSheetId, setActiveSheetId] = useState<string | undefined>(undefined);
+  const exporting = useSheetExport(frame.title, workbook, activeSheetId);
   return (
     <DocumentFrame
       frame={frame}
@@ -138,18 +141,18 @@ function OpenSheetPage({
             />
           )}
           <div hidden={history.preview !== null} className="flex min-h-0 flex-1 flex-col">
-            {ydoc === null ? (
+            {workbook === null ? (
               <SheetLoading title={title} />
             ) : (
-              <SheetBody
+              <SheetWorkbook
                 // A new copy (after unsent edits were discarded): a new grid, with its own undo.
-                key={ydoc.guid}
-                ydoc={ydoc}
+                key={ydoc?.guid}
+                workbook={workbook}
                 frame={frame}
                 docId={docId}
                 title={title}
                 onTryAgain={onReopen}
-                onExportSource={exporting.setSource}
+                onActiveSheetChange={setActiveSheetId}
               />
             )}
           </div>
@@ -230,33 +233,29 @@ function useSheetHistory({
   };
 }
 
-/** What the grid tells the header's export: the workbook's inputs, and its open sheet. */
-interface SheetExportSource {
-  readonly inputs: () => ReturnType<SpaceWorkbook["inputs"]>;
-  readonly activeSheetId: string | undefined;
-}
-
 /**
  * "Export a copy to XLSX / CSV" from the ⋯ (AC7), for everyone who can
- * open the sheet: the inputs the grid shows now (CSV: its open sheet) go
- * to main, which calculates them, writes the file and asks where to save
- * it (`exportWorkbookCopy`). Only a failure says anything.
+ * open the sheet: the inputs the grid shows now (CSV: its open sheet,
+ * `activeSheetId`) go to main, which calculates them, writes the file and
+ * asks where to save it (`exportWorkbookCopy`). Only a failure says anything.
  */
-function useSheetExport(title: string) {
-  const [source, setSource] = useState<SheetExportSource | null>(null);
+function useSheetExport(
+  title: string,
+  workbook: SpaceWorkbook | null,
+  activeSheetId: string | undefined,
+) {
   const [problem, setProblem] = useState<string | null>(null);
   const run = (format: "xlsx" | "csv") => {
-    const from = source;
-    const workbook = from?.inputs();
-    if (from === null || workbook === undefined || workbook.sheets.length === 0) {
+    const inputs = workbook?.inputs();
+    if (inputs === undefined || inputs.sheets.length === 0) {
       setProblem("There is nothing to export yet.");
       return;
     }
     setProblem(null);
-    const sheetId = format === "csv" ? from.activeSheetId : undefined;
+    const sheetId = format === "csv" ? activeSheetId : undefined;
     window.zeke
       .exportWorkbookCopy({
-        workbook,
+        workbook: inputs,
         title: docTitleOf(title),
         format,
         ...(sheetId === undefined ? {} : { sheetId }),
@@ -266,7 +265,7 @@ function useSheetExport(title: string) {
         () => setProblem(workbookNotExported),
       );
   };
-  return { setSource, problem, run, dismiss: () => setProblem(null) };
+  return { problem, run, dismiss: () => setProblem(null) };
 }
 
 /**
@@ -364,67 +363,60 @@ function SheetFailed({
   );
 }
 
-function SheetBody({
-  ydoc,
-  ...props
-}: {
-  ydoc: Y.Doc;
-  frame: DocumentFrameState;
-  docId: string;
-  title: string;
-  onTryAgain: () => void;
-  onExportSource: (source: SheetExportSource | null) => void;
-}) {
-  const workbook = useSpaceWorkbook(ydoc);
-  return workbook === null ? (
-    <SheetLoading title={props.title} />
-  ) : (
-    <SheetWorkbook workbook={workbook} {...props} />
-  );
-}
-
 function SheetWorkbook({
   workbook,
   frame,
   docId,
   title,
   onTryAgain,
-  onExportSource,
+  onActiveSheetChange,
 }: {
   workbook: SpaceWorkbook;
   frame: DocumentFrameState;
   docId: string;
   title: string;
   onTryAgain: () => void;
-  onExportSource: (source: SheetExportSource | null) => void;
+  onActiveSheetChange: (sheetId: string) => void;
 }) {
   const { shown, charts, calcProblem } = useWorkbookValues(workbook);
   const store = frame.store;
-  // The grid's open sheet, as its session last heard it, for the header's CSV export.
-  const [activeSheetId, setActiveSheetId] = useState<string | undefined>(undefined);
   const useSheetsSession = useMemo(
-    () =>
-      withActiveSheet(
-        makeUseSpaceSheetsSession(workbook, () => store.get().state?.canEdit === true),
-        setActiveSheetId,
-      ),
+    () => makeUseSpaceSheetsSession(workbook, () => store.get().state?.canEdit === true),
     [store, workbook],
   );
-  useEffect(() => {
-    onExportSource({ inputs: workbook.inputs, activeSheetId });
-    return () => onExportSource(null);
-  }, [onExportSource, workbook, activeSheetId]);
+  const { collaborators, onPlace } = useSessionSheetsPresence(store);
   const error = useDocSessionValue(store, (snapshot) => snapshot.error);
   const state = useDocSessionValue(store, (snapshot) => snapshot.state);
   const canEdit = state?.canEdit === true;
   // Edits kept for a rescue (C20): the banner sits over a dimmed toolbar.
   const rescuing = useDocSessionValue(
     store,
-    (snapshot) => docNoticeOf(snapshot, "sheets")?.kind === "rescue",
+    (snapshot) => docNoticeOf(snapshot)?.kind === "rescue",
   );
   const role = state?.role ?? null;
-  // A viewer's or commenter's line (D24); any other read-only grid keeps the toolbar's.
+  // A viewer's or commenter's line (D24); any other read-only grid keeps the toolbar.
   const readOnlyRole = role === "view" || role === "comment" ? role : undefined;
+  const spaceName = frame.space?.name ?? null;
+  const renderToolbar = useCallback(
+    (slot: SheetsToolbarSlot) =>
+      readOnlyRole !== undefined ? (
+        <StudioSheetsRoleBar
+          role={readOnlyRole}
+          spaceName={spaceName}
+          filterOpen={slot.filterOpen}
+          filterActive={slot.filterActive}
+          onToggleFilter={slot.onToggleFilter}
+        />
+      ) : rescuing ? (
+        // Shown, but out of reach of pointer and keyboard alike.
+        <div inert data-testid="sheets-toolbar-dimmed" className="opacity-50">
+          {slot.toolbar}
+        </div>
+      ) : (
+        slot.toolbar
+      ),
+    [readOnlyRole, rescuing, spaceName],
+  );
   const [everReady, setEverReady] = useState(false);
   const view = sheetPageViewOf({ error, state, sheetCount: shown.sheets.length, everReady });
   if (view === "ready" && !everReady) {
@@ -446,12 +438,7 @@ function SheetWorkbook({
     return <NoSheets workbook={workbook} canEdit={canEdit} banners={frame.banners} />;
   }
   return (
-    <div
-      className={cn(
-        "flex min-h-0 flex-1 flex-col",
-        rescuing && "[&_[role=toolbar]]:pointer-events-none [&_[role=toolbar]]:opacity-50",
-      )}
-    >
+    <div className="flex min-h-0 flex-1 flex-col">
       <div className="px-4 empty:hidden [&>*]:mt-3 [&>*]:mb-0">{frame.banners}</div>
       {calcProblem === null ? null : (
         <p role="status" className="px-4 pt-2 text-[13px]/5 text-muted-foreground">
@@ -465,24 +452,14 @@ function SheetWorkbook({
         title={title}
         readOnly={!canEdit}
         useSheetsSession={useSheetsSession}
-        presence={store}
-        readOnlyRole={readOnlyRole}
-        spaceName={frame.space?.name ?? null}
+        collaborators={collaborators}
+        onPlace={onPlace}
+        onActiveSheetChange={onActiveSheetChange}
+        renderToolbar={renderToolbar}
       />
     </div>
   );
 }
-
-/** `useSheetsSession`, telling `onActiveSheet` the sheet the grid has open. */
-const withActiveSheet =
-  (useSheetsSession: UseSheetsSession, onActiveSheet: (sheetId: string | undefined) => void) =>
-  (options: Parameters<UseSheetsSession>[0]) => {
-    const sheetId = options.activeSheetId;
-    useEffect(() => {
-      onActiveSheet(sheetId);
-    }, [sheetId]);
-    return useSheetsSession(options);
-  };
 
 /**
  * A workbook with no sheet left (people deleted the last ones at once):

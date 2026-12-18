@@ -4,11 +4,13 @@ import {
   type StudioSheetDefinition,
 } from "@zeke/shared/studioSheets";
 import { PencilIcon, PlusIcon, XIcon } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, memo, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, memo, useEffect, useRef, useState } from "react";
 import type { SheetPresencePerson } from "../../lib/sheetsPresence.ts";
+import type { SheetSelectionStats } from "../../lib/studioSheetsGridModel.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { SheetTabPresenceDots } from "./studio-sheets-presence.tsx";
+import { StudioSheetsSelectionSum } from "./studio-sheets-status.tsx";
 
 export interface StudioSheetsTabsProps {
   readonly sheets: ReadonlyArray<StudioSheetDefinition>;
@@ -20,8 +22,8 @@ export interface StudioSheetsTabsProps {
   readonly onDeleteSheet: (sheetId: string) => void;
   /** Who else is on each sheet, by sheet id (board D23): dots on its tab. */
   readonly presence?: ReadonlyMap<string, ReadonlyArray<SheetPresencePerson>> | undefined;
-  /** The status bar's readouts, at the right of the tabs (the selection's Sum). */
-  readonly status?: ReactNode;
+  /** The selection's numbers, for the status bar's Sum at the right of the tabs. */
+  readonly selectionStats?: SheetSelectionStats | undefined;
 }
 
 export const StudioSheetsTabs = memo(function StudioSheetsTabs({
@@ -33,7 +35,7 @@ export const StudioSheetsTabs = memo(function StudioSheetsTabs({
   onRenameSheet,
   onDeleteSheet,
   presence,
-  status,
+  selectionStats,
 }: StudioSheetsTabsProps) {
   const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -209,7 +211,7 @@ export const StudioSheetsTabs = memo(function StudioSheetsTabs({
             </Button>
           ) : null}
         </div>
-        {status}
+        {selectionStats === undefined ? null : <StudioSheetsSelectionSum stats={selectionStats} />}
       </div>
     </div>
   );

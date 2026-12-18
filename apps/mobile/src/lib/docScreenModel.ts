@@ -1,8 +1,10 @@
-import { type DocSessionState, docSyncNotices } from "@zeke/doc-sync";
+import { type DocSessionState, docSyncNoticesOf } from "@zeke/doc-sync";
 import { normalizeDocTitle } from "@zeke/shared/docRules";
 import type { EditorConfig, EditorMode, EditorTheme } from "./docEditorBridge.ts";
 import { relativeTimeLabel } from "./sidebarModel.ts";
 import type { Doc, DocDetails } from "./wire.ts";
+
+const docSyncNotices = docSyncNoticesOf("doc");
 
 /**
  * What the doc screen shows around the editor, as pure functions of the

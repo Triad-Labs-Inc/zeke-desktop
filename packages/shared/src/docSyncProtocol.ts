@@ -126,6 +126,26 @@ export const docCursorHasPlace = (cursor: {
   readonly cells?: DocCellsCursor | undefined;
 }): boolean => (cursor.anchor !== null && cursor.head !== null) || cursor.cells !== undefined;
 
+/** `cursor` gone from the doc: who it was, with no place. */
+export const clearedCursorOf = (cursor: DocRemoteCursor): DocRemoteCursor => ({
+  connectionId: cursor.connectionId,
+  userId: cursor.userId,
+  name: cursor.name,
+  anchor: null,
+  head: null,
+});
+
+/**
+ * Where this window is in an open doc, as it hands it to its sync: a prose
+ * caret or selection (base64 Yjs `RelativePosition`s), a workbook's cells,
+ * or `null` when it left the doc. The `Cursor` frame carries it as its
+ * `anchor`/`head`/`cells` fields.
+ */
+export type DocLocalPlace =
+  | { readonly kind: "text"; readonly anchor: string; readonly head: string }
+  | { readonly kind: "cells"; readonly cells: DocCellsCursor }
+  | null;
+
 /** Why the room refused a frame without closing the connection. */
 export const docSyncErrorCodes = ["read_only", "doc_too_large", "invalid_frame"] as const;
 
@@ -253,6 +273,10 @@ const readCellsCursor = (value: unknown): DocCellsCursor | null => {
   }
   return { sheetId, startRow, startCol, endRow, endCol, editing };
 };
+
+/** Whether `value` is exactly one cells cursor (the frame reader's own check). */
+export const isDocCellsCursor = (value: unknown): value is DocCellsCursor =>
+  readCellsCursor(value) !== null;
 
 /** `cells` as a frame's JSON carries it: only the known fields, and nothing when absent. */
 const cellsJson = (cells: DocCellsCursor | undefined) =>

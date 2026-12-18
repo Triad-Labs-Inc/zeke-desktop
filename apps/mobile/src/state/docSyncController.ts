@@ -5,7 +5,7 @@ import {
   type DocStep,
   docSendDelayMillis,
   docSnapshotDelayMillis,
-  docSyncNoticesFor,
+  docSyncNoticesOf,
   makeDocSession,
   mergedDocState,
 } from "@zeke/doc-sync";
@@ -58,7 +58,7 @@ import type { Doc } from "../lib/wire.ts";
 
 /** What the phone shows about an open doc's sync. */
 export const phoneDocNotices = {
-  ...docSyncNoticesFor("phone"),
+  ...docSyncNoticesOf("doc", "phone"),
   nothingToSave: "There are no unsaved edits to save.",
   stillEditable: "You can still edit this doc, so your edits are saved to it.",
 } as const;
@@ -690,7 +690,13 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     /** The editor's cursor (`null`s: none), for the others; never stored. */
     sendCursor: (anchor: string | null, head: string | null) => {
       if (closing === undefined) {
-        later(() => act(session.cursor(anchor, head)));
+        later(() =>
+          act(
+            session.cursor(
+              anchor === null || head === null ? null : { kind: "text", anchor, head },
+            ),
+          ),
+        );
       }
     },
 

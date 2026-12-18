@@ -1,7 +1,7 @@
 import type { DocsViewEncoded } from "@zeke/shared";
 import * as Y from "yjs";
 import type {
-  DocCellsCursor,
+  DocLocalPlace,
   DocCommentEncoded,
   DocCommentsChangedEvent,
   DocDetailsEncoded,
@@ -270,12 +270,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
   const sessionListeners = new Set<(event: DocSessionEvent) => void>();
   const docCalls: Array<DocsCallRecord> = [];
   const docUpdates: Array<{ readonly sessionId: string; readonly update: Uint8Array }> = [];
-  const docCursors: Array<{
-    readonly sessionId: string;
-    readonly anchor: string | null;
-    readonly head: string | null;
-    readonly cells?: DocCellsCursor;
-  }> = [];
+  const docCursors: Array<{ readonly sessionId: string; readonly place: DocLocalPlace }> = [];
   const closedSessions: Array<string> = [];
   const commentListeners = new Set<(event: DocCommentsChangedEvent) => void>();
   let comments: ReadonlyArray<DocCommentEncoded> = options.comments ?? [];
@@ -563,10 +558,8 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     sendDocUpdate: (sessionId, update) => {
       docUpdates.push({ sessionId, update });
     },
-    sendDocCursor: (sessionId, anchor, head, cells) => {
-      docCursors.push(
-        cells === undefined ? { sessionId, anchor, head } : { sessionId, anchor, head, cells },
-      );
+    sendDocCursor: (sessionId, place) => {
+      docCursors.push({ sessionId, place });
     },
     saveUnsentDocCopy: (...args) => {
       record("saveUnsentDocCopy", args);

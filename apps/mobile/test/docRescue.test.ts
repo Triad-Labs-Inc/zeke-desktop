@@ -1,4 +1,4 @@
-import { docMaxUpdateBytes, docSyncNoticesFor, docUploadWithinMillis } from "@zeke/doc-sync";
+import { docMaxUpdateBytes, docSyncNoticesOf, docUploadWithinMillis } from "@zeke/doc-sync";
 import { docLiveSocketUrl } from "@zeke/shared/docUrls";
 import { describe, expect, it } from "vitest";
 import type { ApiResult } from "../src/lib/apiClient.ts";
@@ -8,7 +8,7 @@ import { fakeDocSockets, helloFrame } from "./docFakes.ts";
 import { acmeWorkspace, fakeClock, settle } from "./fakes.ts";
 
 const serverOrigin = "https://work.zeke.so";
-const notices = docSyncNoticesFor("phone");
+const notices = docSyncNoticesOf("doc", "phone");
 const copyId = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
 
 const copy: Doc = {

@@ -4,8 +4,8 @@ import type { DocCellsCursor, DocRemoteCursor } from "../src/docsIpc.ts";
 import {
   cellPresenceOf,
   cellsCursorSendMs,
+  collaboratorsOf,
   columnPresenceOf,
-  createCellsCursorStore,
   makeCellsCursorSender,
   peopleBySheet,
   sheetPlaceOf,
@@ -48,40 +48,34 @@ const remote = (
 });
 
 describe("the others' cells", () => {
-  it("keeps each connection's cells with its person's colour, and forgets them", () => {
-    const store = createCellsCursorStore();
-    const heard = vi.fn<() => void>();
-    store.subscribe(heard);
-    store.set(remote("c-priya", "priya", "Priya Raman", cells("s-model")));
-    store.set(remote("c-jonah", "jonah", " ", cells("s-hiring")));
-    expect(store.get().map((each) => [each.name, each.color])).toEqual([
+  it("reads each connection's cells with its person's colour, oldest first", () => {
+    const cursors = new Map<string, DocRemoteCursor>([
+      ["c-priya", remote("c-priya", "priya", "Priya Raman", cells("s-model"))],
+      ["c-text", { ...remote("c-text", "alex", "Alex"), anchor: "AQID", head: "AQID" }],
+      ["c-jonah", remote("c-jonah", "jonah", " ", cells("s-hiring"))],
+    ]);
+    // A prose cursor shows no cells.
+    expect(collaboratorsOf(cursors).map((each) => [each.name, each.color])).toEqual([
       ["Priya Raman", docPresenceColorOf("priya")],
       ["Someone", docPresenceColorOf("jonah")],
     ]);
-    // A cursor that left (no cells) is forgotten; a prose cursor never kept.
-    store.set(remote("c-jonah", "jonah", "Jonah"));
-    store.set({ ...remote("c-text", "alex", "Alex"), anchor: "AQID", head: "AQID" });
-    expect(store.get().map((each) => each.connectionId)).toEqual(["c-priya"]);
-    store.prune([]);
-    expect(store.get()).toEqual([]);
-    expect(heard).toHaveBeenCalledTimes(4);
-    store.clear();
-    expect(heard).toHaveBeenCalledTimes(4);
+    // The same cursors read as the same array, so the grid renders only on a change.
+    expect(collaboratorsOf(cursors)).toBe(collaboratorsOf(cursors));
+    expect(collaboratorsOf(new Map())).toEqual([]);
   });
 
   it("names who is on each sheet once, and frames the cells a selection covers", () => {
-    const store = createCellsCursorStore();
-    store.set(remote("c1", "priya", "Priya", cells("s-model")));
-    store.set(remote("c2", "priya", "Priya", cells("s-model", { startRow: 9, endRow: 9 })));
-    store.set(
+    const cursors = [
+      remote("c1", "priya", "Priya", cells("s-model")),
+      remote("c2", "priya", "Priya", cells("s-model", { startRow: 9, endRow: 9 })),
       remote(
         "c3",
         "jonah",
         "Jonah",
         cells("s-model", { startRow: 9, startCol: 3, endRow: 9, endCol: 3, editing: "1.65" }),
       ),
-    );
-    const all = store.get();
+    ];
+    const all = collaboratorsOf(new Map(cursors.map((each) => [each.connectionId, each])));
     expect(
       [...peopleBySheet(all).entries()].map(([id, people]) => [id, people.map((p) => p.name)]),
     ).toEqual([["s-model", ["Priya", "Jonah"]]]);

@@ -18,12 +18,7 @@ import {
   WorkspacePublicDocLinks,
 } from "@zeke/shared";
 import { docCommentTargetProblem } from "@zeke/shared/docRules";
-import {
-  docMaxCursorCellIndex,
-  docMaxCursorEditingLength,
-  isDocCursorPosition,
-  isDocPresenceId,
-} from "@zeke/shared/docSyncProtocol";
+import { isDocCellsCursor, isDocCursorPosition } from "@zeke/shared/docSyncProtocol";
 import { Effect, Option, Schema } from "effect";
 import type {
   DocCommentEncoded,
@@ -169,34 +164,22 @@ const decodeDocUpdate = Schema.decodeUnknownOption(
   Schema.Struct({ sessionId: Uuid, update: Schema.Uint8Array }),
 );
 
-/** The window's cursor: two short base64 positions, or `null`s, as a frame may carry them. */
-const CursorPosition = Schema.NullOr(Schema.String).check(
-  Schema.makeFilter((value: string | null) => isDocCursorPosition(value)),
+/** A cursor position: short base64, as a frame may carry it; the room checks it again. */
+const CursorPosition = Schema.String.check(
+  Schema.makeFilter((value: string) => isDocCursorPosition(value)),
 );
-const CellIndex = Schema.Int.check(
-  Schema.isBetween({ minimum: 1, maximum: docMaxCursorCellIndex }),
-);
-/** The window's cells in a workbook, as a frame may carry them; the room checks them again. */
-const CellsCursor = Schema.Struct({
-  sheetId: Schema.String.check(Schema.makeFilter((value: string) => isDocPresenceId(value))),
-  startRow: CellIndex,
-  startCol: CellIndex,
-  endRow: CellIndex,
-  endCol: CellIndex,
-  editing: Schema.NullOr(Schema.String.check(Schema.isMaxLength(docMaxCursorEditingLength))),
-}).check(
-  Schema.makeFilter(
-    (cells: { startRow: number; startCol: number; endRow: number; endCol: number }) =>
-      cells.startRow <= cells.endRow && cells.startCol <= cells.endCol,
-  ),
+/** The window's place in the doc (`DocLocalPlace`): a caret or selection, its cells, or none. */
+const LocalPlace = Schema.NullOr(
+  Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("text"), anchor: CursorPosition, head: CursorPosition }),
+    Schema.Struct({
+      kind: Schema.Literal("cells"),
+      cells: Schema.Unknown.pipe(Schema.refine(isDocCellsCursor)),
+    }),
+  ]),
 );
 const decodeDocCursor = Schema.decodeUnknownOption(
-  Schema.Struct({
-    sessionId: Uuid,
-    anchor: CursorPosition,
-    head: CursorPosition,
-    cells: Schema.optional(CellsCursor),
-  }),
+  Schema.Struct({ sessionId: Uuid, place: LocalPlace }),
 );
 
 /** What each doc channel answers the window. */
@@ -528,12 +511,7 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
     [IpcChannel.sendDocCursor]: (input) => {
       const request = decodeDocCursor(input);
       return Option.isSome(request)
-        ? docSync.sendCursor(
-            request.value.sessionId,
-            request.value.anchor,
-            request.value.head,
-            request.value.cells,
-          )
+        ? docSync.sendCursor(request.value.sessionId, request.value.place)
         : notValid("a doc cursor");
     },
   };

@@ -1,4 +1,5 @@
 import {
+  clearedCursorOf,
   type DocCellsCursor,
   type DocPresencePerson,
   type DocRemoteCursor,
@@ -140,13 +141,7 @@ export const makeDocRoomPresence = (input: {
     const cursor = cursors.get(connectionId);
     if (cursor !== undefined) {
       cursors.delete(connectionId);
-      relay({
-        connectionId: cursor.connectionId,
-        userId: cursor.userId,
-        name: cursor.name,
-        anchor: null,
-        head: null,
-      });
+      relay(clearedCursorOf(cursor));
     }
   };
 

@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { BrowserWindow, dialog, type SaveDialogOptions } from "electron";
 import { Effect } from "effect";
-import { WorkbookCopyNotSaved, type WorkbookSaveCopy } from "./WorkbookCalc.ts";
+import { WorkbookCopyNotSaved, type WorkbookSaveCopy } from "./WorkbookExport.ts";
 
 /**
  * A Space workbook's exported copy saved where the person picks, in

@@ -5,7 +5,9 @@ export {
   docMaxUpdateBytes,
   docSendDelayMillis,
   docSnapshotDelayMillis,
+  type DocRefusedEdits,
   docUploadWithinMillis,
+  refusedEditsOf,
 } from "./docSyncRules.ts";
 export {
   type DocAfterTry,
@@ -17,13 +19,7 @@ export {
   docReactionToTryOutcome,
   type DocTryOutcome,
 } from "./docConnectionRules.ts";
-export {
-  type DocDevice,
-  docSyncNotices,
-  docSyncNoticesFor,
-  docSyncNoticesOf,
-  type DocSyncNotices,
-} from "./docNotices.ts";
+export { type DocDevice, docSyncNoticesOf, type DocSyncNotices } from "./docNotices.ts";
 export {
   type DocPresenceNow,
   type DocSession,

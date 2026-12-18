@@ -1,5 +1,6 @@
-import { type DocKind, type DocKindNoun, docKindNounOf } from "@zeke/shared/docRules";
-import { useState } from "react";
+import { docSyncNoticesOf } from "@zeke/doc-sync";
+import { type DocKind, docKindNounOf } from "@zeke/shared/docRules";
+import { useState, useSyncExternalStore } from "react";
 import type { DocSessionState } from "../../docsIpc.ts";
 import { docCapabilitiesOf, isEnded, type RescueWhy, rescueWhyOf } from "../lib/docCapabilities.ts";
 import {
@@ -15,10 +16,11 @@ import { Button } from "./ui/button.tsx";
  * time, in the words of its kind ("doc", "deck", "sheet"):
  *
  * - `rescue`: edits written here can't reach the document any more
- *   (access ended, it was deleted, or the person may only view now), and
- *   are kept on this computer to save as a new private one or discard. A
- *   workbook never offers it for `read-only`: the room's refusal drops
- *   its edits (`dropsRefusedEdits`), and the grid turns to the role's line.
+ *   (access ended, it was deleted, the person may only view now, or a
+ *   workbook's offline edits do not fit its size limit), and are kept on
+ *   this computer to save as a new private one or discard. A workbook
+ *   whose role went down while online has nothing to rescue: its session
+ *   dropped those edits (`DocRefusedEdits`).
  * - `gone`: the document is gone for the person, with nothing to rescue:
  *   the page shows only that (`DocGone`).
  * - `unsupported`: a newer format, read-only here.
@@ -44,7 +46,6 @@ export type DocNotice =
 
 export function docNoticeOf(
   snapshot: DocSessionSnapshot,
-  docKind: DocKind = "doc",
   options: { readonly offline?: boolean } = {},
 ): DocNotice {
   if (snapshot.error !== null) {
@@ -55,7 +56,7 @@ export function docNoticeOf(
     return null;
   }
   const why = rescueWhyOf(state);
-  if (why !== null && !(docKind === "sheets" && why === "read-only")) {
+  if (why !== null) {
     return { kind: "rescue", why };
   }
   const gone = docCapabilitiesOf(state, undefined).gone;
@@ -71,8 +72,7 @@ export function docNoticeOf(
   if (state.sizeLimit === "reached") {
     return { kind: "size-reached" };
   }
-  // A workbook's refused edits are on their way out: the role's line says the rest.
-  if (state.problem !== null && !(docKind === "sheets" && state.unsentConflict !== null)) {
+  if (state.problem !== null) {
     return { kind: "problem", text: state.problem };
   }
   if (options.offline === true && isOfflineAfterSync(state)) {
@@ -88,22 +88,22 @@ export function docNoticeOf(
 const isOfflineAfterSync = (state: DocSessionState) =>
   state.status === "offline" || (state.status === "connecting" && state.synced);
 
-const rescueWords = (noun: DocKindNoun): Readonly<Record<RescueWhy, string>> => ({
-  "access-ended": `You no longer have access to this ${noun}.`,
-  deleted: `This ${noun} was deleted.`,
-  "read-only": `You can only view this ${noun} now.`,
-});
-
-/** The banners' sentences for a document of `kind`. */
+/** The banners' sentences for a document of `kind`; the sync's own come from `docSyncNoticesOf`. */
 export const docBannerWords = (kind: DocKind) => {
   const noun = docKindNounOf(kind);
+  const sync = docSyncNoticesOf(kind);
   return {
-    rescue: rescueWords(noun),
+    rescue: {
+      "access-ended": `You no longer have access to this ${noun}.`,
+      deleted: `This ${noun} was deleted.`,
+      "read-only": sync.viewOnly,
+      "too-large": sync.limitReached,
+    } satisfies Readonly<Record<RescueWhy, string>>,
     rescueKept:
       "The edits you wrote while offline couldn't be saved to it. They are kept on this computer.",
     saveCopy: `Save as a new private ${noun}`,
     unsupported: `This ${noun} uses a newer format than this version of Zeke knows. You can read it; update Zeke to edit it.`,
-    sizeReached: `This ${noun} has reached its size limit. New edits can't be saved.`,
+    sizeReached: sync.tooLarge,
     sizeNear: `This ${noun} is close to its size limit. Once it is full, new edits can't be saved.`,
     offline: `You're offline. Edits to this ${noun} are kept on this computer and sync when Zeke reconnects.`,
     goneTitle: {
@@ -114,8 +114,49 @@ export const docBannerWords = (kind: DocKind) => {
   } as const;
 };
 
-/** The documents whose size warning was dismissed, for the rest of this app's session. */
-const sizeWarningDismissed = new Set<string>();
+/**
+ * The documents whose size warning was dismissed, for the rest of this
+ * app's session: a small store, so every banner of a document hears it.
+ */
+export const sizeWarningDismissals = (() => {
+  let dismissed: ReadonlySet<string> = new Set();
+  const listeners = new Set<() => void>();
+  const publish = (next: ReadonlySet<string>) => {
+    dismissed = next;
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+  return {
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    has: (docId: string) => dismissed.has(docId),
+    dismiss: (docId: string) => {
+      if (!dismissed.has(docId)) {
+        publish(new Set([...dismissed, docId]));
+      }
+    },
+    /** Forgets every dismissal (a new app session; tests). */
+    reset: () => {
+      if (dismissed.size > 0) {
+        publish(new Set());
+      }
+    },
+  };
+})();
+
+/** What a plain banner says, by its notice's kind. */
+const plainText = (
+  words: ReturnType<typeof docBannerWords>,
+): Readonly<Record<"unsupported" | "size-reached" | "offline", string>> => ({
+  unsupported: words.unsupported,
+  "size-reached": words.sizeReached,
+  offline: words.offline,
+});
 
 /**
  * The banner over the document's body: calm, plain words, and for a
@@ -139,12 +180,15 @@ export function DocBanners({
 }) {
   const notice = useDocSessionValue(
     store,
-    (snapshot) => docNoticeOf(snapshot, docKind, { offline }),
+    (snapshot) => docNoticeOf(snapshot, { offline }),
     shallowEqual,
   );
   const docId = useDocSessionValue(store, (snapshot) => snapshot.state?.docId ?? null);
   const [pending, setPending] = useState(false);
-  const [, setDismissals] = useState(0);
+  const dismissed = useSyncExternalStore(
+    sizeWarningDismissals.subscribe,
+    () => docId !== null && sizeWarningDismissals.has(docId),
+  );
   if (notice === null || notice.kind === "gone") {
     return null;
   }
@@ -174,7 +218,7 @@ export function DocBanners({
     );
   }
   if (notice.kind === "size-near") {
-    if (docId === null || sizeWarningDismissed.has(docId)) {
+    if (docId === null || dismissed) {
       return null;
     }
     return (
@@ -183,26 +227,16 @@ export function DocBanners({
         className="mb-6 flex items-center gap-3 rounded-md border border-border bg-muted/50 px-4 py-3 text-[13px]/5"
       >
         <p className="min-w-0 flex-1">{words.sizeNear}</p>
-        <Button
-          variant="outline"
-          onClick={() => {
-            sizeWarningDismissed.add(docId);
-            setDismissals((count) => count + 1);
-          }}
-        >
+        <Button variant="outline" onClick={() => sizeWarningDismissals.dismiss(docId)}>
           Dismiss
         </Button>
       </div>
     );
   }
   const text =
-    notice.kind === "unsupported"
-      ? words.unsupported
-      : notice.kind === "size-reached"
-        ? words.sizeReached
-        : notice.kind === "offline"
-          ? words.offline
-          : notice.text;
+    notice.kind === "problem" || notice.kind === "error"
+      ? notice.text
+      : plainText(words)[notice.kind];
   return (
     <p
       role={notice.kind === "error" || notice.kind === "size-reached" ? "alert" : "status"}

@@ -15,7 +15,7 @@ import {
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
-import { docSyncNotices } from "@zeke/doc-sync";
+import { docSyncNoticesOf } from "@zeke/doc-sync";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
 import { type DocsCallFailure, ServerUnreachable, type SpacesCallFailure } from "../ServerApi.ts";
 import { refusalSentence } from "../serverRefusals.ts";
@@ -76,7 +76,7 @@ export const callFailureSentence = (
  * jargon. An open doc's sync notices come from `@zeke/doc-sync`.
  */
 export const docNotices = {
-  ...docSyncNotices,
+  ...docSyncNoticesOf("doc"),
   ...callNotices,
   notLoaded: "Zeke could not load your docs.",
   docGone: "This doc is not available any more.",

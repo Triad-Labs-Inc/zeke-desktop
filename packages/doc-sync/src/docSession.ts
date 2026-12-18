@@ -1,7 +1,7 @@
 import type { DocAccessRole, DocKind } from "@zeke/shared/docRules";
 import {
   decodeDocSyncFrame,
-  type DocCellsCursor,
+  type DocLocalPlace,
   type DocPresencePerson,
   type DocRemoteCursor,
   type DocSyncFrame,
@@ -12,7 +12,13 @@ import {
 } from "@zeke/shared/docSyncProtocol";
 import * as Y from "yjs";
 import { docSyncNoticesOf, type DocSyncNotices } from "./docNotices.ts";
-import { docMaxUpdateBytes, groupForFrames, isKnownDocFormat } from "./docSyncRules.ts";
+import {
+  type DocRefusedEdits,
+  docMaxUpdateBytes,
+  groupForFrames,
+  isKnownDocFormat,
+  refusedEditsOf,
+} from "./docSyncRules.ts";
 
 /**
  * One open doc: its Yjs copy, the edits the room has not stored yet, and
@@ -35,6 +41,11 @@ import { docMaxUpdateBytes, groupForFrames, isKnownDocFormat } from "./docSyncRu
  * place, never by comparing `clientSeq`s: memory's `seq`s sit far above
  * the cache's, and both may be in flight. A new connection starts that
  * record over and sends every unsent edit again.
+ *
+ * When the room refuses the unsent edits (the person lost `edit`, or the
+ * doc reached its size limit), a prose doc keeps them for a rescue, and a
+ * workbook drops the ones made on a live connection (`DocRefusedEdits`):
+ * its step says `dropRefused`, and the caller starts the copy over.
  *
  * Presence (who else is here, their cursors, and this window's own
  * cursor) is passed through and kept in memory only: never cached, and
@@ -70,7 +81,9 @@ export type DocSessionStatus =
 /**
  * How close the doc is to what the room takes (`maxDocBytes`), for its
  * banners: `near` from {@link docSizeWarningShare} of it, `reached` once
- * an edit could not be saved for its size (until the room takes one again).
+ * an edit could not be saved for its size, until the room takes one again
+ * or its copy is back under the warning. A workbook takes no edit while
+ * `reached`: each would be refused, and dropped, again.
  */
 export type DocSizeLimit = "under" | "near" | "reached";
 
@@ -94,8 +107,12 @@ export interface DocSessionState {
   readonly synced: boolean;
   /** How many edits made here the room has not stored yet. */
   readonly unsentCount: number;
-  /** The room refuses this device's unsent edits (the person may only view now). */
-  readonly unsentConflict: "read-only" | null;
+  /**
+   * The room refuses this device's unsent edits, kept to rescue: the person
+   * may only view now (`read-only`), or a workbook's edits made offline do
+   * not fit its size limit (`too-large`).
+   */
+  readonly unsentConflict: "read-only" | "too-large" | null;
   /** Access ended or the doc was deleted with unsent edits kept: offer to save them as a copy. */
   readonly hasUnsentRescue: boolean;
   /** A plain sentence about a problem (the doc is too large, signed out), or `null`. */
@@ -118,6 +135,8 @@ interface PendingUpdate {
   readonly update: Uint8Array;
   /** Whether the cache holds it (`unsent_doc_updates`); one that is not lives for the session. */
   readonly durable: boolean;
+  /** Made while the connection was live; one made offline, or cached by an earlier session, was not. */
+  readonly live: boolean;
 }
 
 /** What the caller must do after a step. */
@@ -138,6 +157,14 @@ export interface DocStep {
   readonly presence: DocPresenceNow | undefined;
   /** Someone else's cursor, for the window. */
   readonly cursor: DocRemoteCursor | undefined;
+  /**
+   * The room refused a workbook's unsent edits, all made on a live
+   * connection: the caller drops them, starting the copy over from the
+   * room's ({@link DocSession.reset}) and forgetting the cache's copies,
+   * unless {@link DocSession.dropsRefusedEdits} no longer holds by then.
+   * Said once per refusal.
+   */
+  readonly dropRefused: boolean;
 }
 
 const nothing: DocStep = {
@@ -149,6 +176,7 @@ const nothing: DocStep = {
   unreadable: false,
   presence: undefined,
   cursor: undefined,
+  dropRefused: false,
 };
 
 const step = (changes: Partial<DocStep>): DocStep => ({ ...nothing, ...changes });
@@ -159,7 +187,7 @@ export type LocalOutcome =
   | "applied"
   /** No bytes: nothing changed in the window, nothing to do. */
   | "empty"
-  /** The person may not edit now (a viewer, a newer format, access ended, the doc past its size limit): dropped. */
+  /** The person may not edit now (a viewer, a newer format, access ended, the doc at its size limit): dropped. */
   | "refused"
   /** Too large for one frame: dropped, and `problem` says so until the next edit is taken. */
   | "too-large"
@@ -198,7 +226,61 @@ export interface DocSessionInit {
    * the doc as its kind is called (`docSyncNoticesOf`).
    */
   readonly notices?: DocSyncNotices;
+  /**
+   * What the doc does with unsent edits the room refuses; when left out,
+   * its kind's (`refusedEditsOf`), following {@link DocSession.setKind}.
+   */
+  readonly refusedEdits?: DocRefusedEdits;
 }
+
+/**
+ * Roughly how large an open copy is, against the room's size limit: the
+ * copy is measured exactly (`measure`) only once its rough size passes
+ * {@link docSizeWarningShare} of the limit, and again only after it grew
+ * by a hundredth of the limit since, so a doc near its limit is not
+ * encoded at every keystroke.
+ */
+const makeSizeWatch = (initialBytes: number) => {
+  let max = docMaxEncodedBytes;
+  let approx = initialBytes;
+  let measuredAt = Number.NEGATIVE_INFINITY;
+  return {
+    max: () => max,
+    /** The room's limit, never above this app's. */
+    setMax: (bytes: number) => {
+      max = Math.min(bytes, docMaxEncodedBytes);
+    },
+    warnAt: () => max * docSizeWarningShare,
+    grew: (bytes: number) => {
+      approx += bytes;
+    },
+    /** The copy was encoded whole: its exact size. */
+    exact: (bytes: number) => {
+      approx = bytes;
+    },
+    /** Whether the copy may be past the limit, by its rough size. */
+    mayExceed: () => approx > max,
+    /**
+     * The size to judge the warning by: the rough one while under the
+     * warning, the exact one once past it, or `undefined` when it has not
+     * grown enough to measure again.
+     */
+    judged: (measure: () => number): number | undefined => {
+      if (approx < max * docSizeWarningShare) {
+        return approx;
+      }
+      if (approx - measuredAt < max / 100) {
+        return undefined;
+      }
+      measuredAt = measure();
+      return measuredAt;
+    },
+    /** The copy started over: the next judgement measures it. */
+    restart: () => {
+      measuredAt = Number.NEGATIVE_INFINITY;
+    },
+  };
+};
 
 /**
  * A fresh Yjs copy of `snapshot` with the `unsent` edits applied; one that
@@ -230,11 +312,15 @@ export const mergedDocState = (
 export const makeDocSession = (init: DocSessionInit) => {
   const { sessionId, accountId, workspaceId, docId } = init;
   let ydoc = docOf(init.snapshot, init.unsent);
-  let pending: Array<PendingUpdate> = init.unsent.map((each) => ({ ...each, durable: true }));
+  let pending: Array<PendingUpdate> = init.unsent.map((each) => ({
+    ...each,
+    durable: true,
+    live: false,
+  }));
   let memorySeq = firstMemorySeq;
-  /** Roughly how large the merged copy is, in bytes; measured exactly once it nears the limit. */
-  let approxBytes =
-    (init.snapshot?.length ?? 0) + init.unsent.reduce((sum, each) => sum + each.update.length, 0);
+  const size = makeSizeWatch(
+    (init.snapshot?.length ?? 0) + init.unsent.reduce((sum, each) => sum + each.update.length, 0),
+  );
 
   let status: DocSessionStatus = "connecting";
   /** Whether the socket is open and the room said hello. */
@@ -242,26 +328,19 @@ export const makeDocSession = (init: DocSessionInit) => {
   let roomRole: DocAccessRole | null = null;
   let roomFormat: number | null = null;
   let roomProtocolNewer = false;
-  let maxDocBytes = docMaxEncodedBytes;
   let synced = false;
   let unsentConflict: "read-only" | null = null;
   let hasUnsentRescue = false;
+  /** How close the copy is to its size limit (see {@link DocSizeLimit}). */
+  let sizeLimit: DocSizeLimit = "under";
   /**
-   * The doc has passed what the room takes (its size limit, or a frame's):
+   * The copy is past what the room takes (its size limit, or a frame's):
    * nothing is sent, and the window's edits are refused, until a new
-   * connection finds the copy fits again.
+   * connection finds it fits again.
    */
   let tooLarge = false;
-  /**
-   * An edit could not be saved for the doc's size (it passed the limit
-   * here, or the room said so): the banner says so until the room takes
-   * an edit again, even once a workbook's refused edits are dropped.
-   */
-  let limitReached = false;
-  /** The copy measured at least {@link docSizeWarningShare} of the limit. */
-  let nearLimit = false;
-  /** `approxBytes` when the copy was last measured exactly, so a doc near the warning is not measured at every keystroke. */
-  let measuredBytes = Number.NEGATIVE_INFINITY;
+  /** The room refused a workbook's unsent edits, and the caller is to drop them (`dropRefused`). */
+  let dropping = false;
   let problem: string | null = null;
   /** The window's last edit was dropped as too large for a frame. */
   let editTooLarge = false;
@@ -271,26 +350,49 @@ export const makeDocSession = (init: DocSessionInit) => {
   let frames: Array<{ readonly clientSeq: number; readonly seqs: ReadonlyArray<number> }> = [];
   /** Who the room last said is here; nobody while not live. */
   let presence: DocPresenceNow = nobody;
-  /** The window's own cursor, sent again on each new connection; `null` when it has none. */
-  let localCursor: {
-    readonly anchor: string | null;
-    readonly head: string | null;
-    readonly cells?: DocCellsCursor;
-  } | null = null;
+  /** The window's own place, sent again on each new connection. */
+  let localPlace: DocLocalPlace = null;
   let docKind: DocKind = init.kind ?? "doc";
 
   const notices = (): DocSyncNotices => init.notices ?? docSyncNoticesOf(docKind);
+  const refusedEdits = (): DocRefusedEdits => init.refusedEdits ?? refusedEditsOf(docKind);
   const role = (): DocAccessRole | null => roomRole ?? init.listed?.role ?? null;
   const unsupportedFormat = () =>
     roomProtocolNewer || !isKnownDocFormat(roomFormat ?? init.listed?.formatVersion ?? 0, docKind);
   const ended = () => status === "access-ended" || status === "deleted" || status === "closed";
   const canEdit = () => !ended() && !unsupportedFormat() && role() === "edit";
-  const canSend = () => live && canEdit() && !tooLarge && unsentConflict === null;
+  /**
+   * Whether the window's edits are taken now. A workbook takes none while
+   * at its size limit: each would be refused and dropped again.
+   */
+  const takesEdits = () =>
+    canEdit() && !tooLarge && !dropping && !(refusedEdits() === "drop" && sizeLimit === "reached");
+  const canSend = () => live && canEdit() && !tooLarge && !dropping && unsentConflict === null;
   /** A viewer has no caret to show; the room ignores one anyway. */
   const showsCursor = () => live && !ended() && role() !== null && role() !== "view";
+  /** Unsent edits the room refuses, kept to rescue. */
+  const conflict = (): DocSessionState["unsentConflict"] =>
+    unsentConflict ??
+    (tooLarge && pending.length > 0 && refusedEdits() === "drop" ? "too-large" : null);
 
   /**
-   * The window's cursor as a frame (`null`s when it has none), when the room
+   * Whether the room's refusal drops the unsent edits: a workbook's, when
+   * every one was made on a live connection. Edits made offline are kept.
+   */
+  const dropsRefused = () =>
+    refusedEdits() === "drop" && pending.length > 0 && pending.every((each) => each.live);
+
+  /** Starts dropping the refused edits: `true` only the first time, for the step's `dropRefused`. */
+  const startDropping = (): boolean => {
+    if (dropping) {
+      return false;
+    }
+    dropping = true;
+    return true;
+  };
+
+  /**
+   * The window's place as a frame (`null`s when it has none), when the room
    * should hear it now. What it types into a cell goes only while it may
    * edit: a value it cannot save never shows on the others' screens.
    */
@@ -298,15 +400,23 @@ export const makeDocSession = (init: DocSessionInit) => {
     if (!showsCursor()) {
       return [];
     }
-    const cells = localCursor?.cells;
+    const place = localPlace;
+    if (place?.kind === "cells") {
+      const { cells } = place;
+      return [
+        encodeDocSyncFrame({
+          kind: "Cursor",
+          anchor: null,
+          head: null,
+          cells: canEdit() || cells.editing === null ? cells : { ...cells, editing: null },
+        }),
+      ];
+    }
     return [
       encodeDocSyncFrame({
         kind: "Cursor",
-        anchor: localCursor?.anchor ?? null,
-        head: localCursor?.head ?? null,
-        ...(cells === undefined
-          ? {}
-          : { cells: canEdit() || cells.editing === null ? cells : { ...cells, editing: null } }),
+        anchor: place?.anchor ?? null,
+        head: place?.head ?? null,
       }),
     ];
   };
@@ -320,53 +430,68 @@ export const makeDocSession = (init: DocSessionInit) => {
     return presence;
   };
 
-  const state = (): DocSessionState => ({
-    sessionId,
-    accountId,
-    workspaceId,
-    docId,
-    status,
-    role: role(),
-    canEdit: canEdit() && !tooLarge,
-    unsupportedFormat: unsupportedFormat(),
-    synced,
-    unsentCount: pending.length,
-    unsentConflict,
-    hasUnsentRescue,
-    problem: tooLarge
-      ? notices().tooLarge
-      : unsentConflict !== null
-        ? notices().readOnly
-        : (problem ?? (editTooLarge ? notices().editTooLarge : null)),
-    sizeLimit: tooLarge || limitReached ? "reached" : nearLimit ? "near" : "under",
-  });
+  const state = (): DocSessionState => {
+    const unsent = conflict();
+    return {
+      sessionId,
+      accountId,
+      workspaceId,
+      docId,
+      status,
+      role: role(),
+      canEdit: takesEdits(),
+      unsupportedFormat: unsupportedFormat(),
+      synced,
+      unsentCount: pending.length,
+      unsentConflict: unsent,
+      hasUnsentRescue,
+      problem: tooLarge
+        ? notices().tooLarge
+        : unsent === "read-only"
+          ? notices().readOnly
+          : (problem ?? (editTooLarge ? notices().editTooLarge : null)),
+      sizeLimit,
+    };
+  };
 
-  /** The doc passed its size limit: nothing more is sent, and the banner says so. */
+  /** The copy passed its size limit: nothing more is sent, and the banner says so. */
   const reachLimit = () => {
     tooLarge = true;
-    limitReached = true;
+    sizeLimit = "reached";
   };
 
   /** The merged copy as one Yjs update; also measures it. */
   const encode = () => {
     const bytes = Y.encodeStateAsUpdate(ydoc);
-    approxBytes = bytes.length;
+    size.exact(bytes.length);
     return bytes;
   };
 
   /**
-   * Whether the copy just came near its size limit: measured exactly once
-   * the rough size passes the warning, and again only after it grew by a
-   * hundredth of the limit since.
+   * Judges the copy's size against the warning again; answers whether
+   * `sizeLimit` changed. It comes `near` past the warning; once `reached`,
+   * it leaves that only when the room's copy is back under the warning
+   * (or the room takes an edit: the `Ack`).
    */
-  const judgeNearLimit = (): boolean => {
-    const warnAt = maxDocBytes * docSizeWarningShare;
-    if (nearLimit || approxBytes < warnAt || approxBytes - measuredBytes < maxDocBytes / 100) {
+  const judgeSize = (): boolean => {
+    if (sizeLimit === "near" || tooLarge) {
       return false;
     }
-    measuredBytes = encode().length;
-    nearLimit = measuredBytes >= warnAt;
-    return nearLimit;
+    const bytes = size.judged(() => encode().length);
+    if (bytes === undefined) {
+      return false;
+    }
+    const near = bytes >= size.warnAt();
+    if (sizeLimit === "under" && near) {
+      sizeLimit = "near";
+      return true;
+    }
+    // Judged only on the room's copy: one starting over is empty until it arrives.
+    if (sizeLimit === "reached" && !near && synced) {
+      sizeLimit = "under";
+      return true;
+    }
+    return false;
   };
 
   /** One `Update` frame carrying `group`, recorded as sent. */
@@ -430,30 +555,40 @@ export const makeDocSession = (init: DocSessionInit) => {
   const applyFromRoom = (update: Uint8Array): boolean => {
     try {
       Y.applyUpdate(ydoc, update, fromRoom);
-      approxBytes += update.length;
+      size.grew(update.length);
       return true;
     } catch {
       return false;
     }
   };
 
-  /** Judges unsent edits again on a live connection, after whether the person may edit could have changed. */
-  const rejudgeEditing = (couldEdit: boolean) => {
+  /**
+   * Judges unsent edits again on a live connection, after whether the
+   * person may edit could have changed; answers the step's `dropRefused`.
+   * Only a lost role drops a workbook's edits: ones a newer format blocks
+   * are kept, as a prose doc's are.
+   */
+  const rejudgeEditing = (couldEdit: boolean): boolean => {
     if (!canEdit()) {
       // No edit can follow to clear it.
       editTooLarge = false;
       if (pending.length > 0) {
+        if (role() !== "edit" && dropsRefused()) {
+          return startDropping();
+        }
         unsentConflict = "read-only";
       }
-      return;
+      return false;
     }
     unsentConflict = null;
     if (!couldEdit) {
       // Edit access came back on this connection: edits the room
-      // refused as `read_only` go again.
+      // refused as `read_only` go again, and stay.
+      dropping = false;
       sent = new Set();
       frames = [];
     }
+    return false;
   };
 
   const receiveFrame = (frame: DocSyncFrame): DocStep => {
@@ -463,23 +598,24 @@ export const makeDocSession = (init: DocSessionInit) => {
         roomRole = frame.role;
         roomFormat = frame.formatVersion;
         roomProtocolNewer = frame.protocolVersion > docSyncProtocolVersion;
-        maxDocBytes = Math.min(frame.maxDocBytes, docMaxEncodedBytes);
+        size.setMax(frame.maxDocBytes);
         if (!ended()) {
           live = true;
           status = "live";
         }
-        rejudgeEditing(couldEdit);
-        judgeNearLimit();
+        const dropRefused = rejudgeEditing(couldEdit);
+        judgeSize();
         // A fresh connection has no cursor to clear: send only a real one.
         return step({
-          frames: localCursor === null ? flush() : [...flush(), ...cursorFrames()],
+          frames: localPlace === null ? flush() : [...flush(), ...cursorFrames()],
           stateChanged: true,
+          dropRefused,
         });
       }
       case "SyncStep1": {
         let update = emptyUpdate;
         let becameTooLarge = false;
-        if (canEdit() && !tooLarge) {
+        if (canEdit() && !tooLarge && !dropping) {
           try {
             update = Y.encodeStateAsUpdate(ydoc, frame.stateVector);
           } catch {
@@ -507,11 +643,11 @@ export const makeDocSession = (init: DocSessionInit) => {
         if (firstSync) {
           synced = true;
         }
-        const nowNear = judgeNearLimit();
+        const sizeChanged = judgeSize();
         return step({
           forward: frame.update,
           snapshotDirty: true,
-          stateChanged: firstSync || nowNear,
+          stateChanged: firstSync || sizeChanged,
         });
       }
       case "Ack": {
@@ -520,8 +656,12 @@ export const makeDocSession = (init: DocSessionInit) => {
           return nothing;
         }
         const removed = dropPending(new Set(done.flatMap((each) => each.seqs)));
-        // The room took an edit: the doc fits its limit again.
-        limitReached = false;
+        if (sizeLimit === "reached" && !tooLarge) {
+          // The room took an edit: the doc fits its limit again.
+          sizeLimit = "under";
+          size.restart();
+          judgeSize();
+        }
         return step({ removed, stateChanged: true, snapshotDirty: true });
       }
       case "Error": {
@@ -532,12 +672,22 @@ export const makeDocSession = (init: DocSessionInit) => {
           for (const seq of exact?.seqs ?? []) {
             sent.delete(seq);
           }
+          if (dropsRefused()) {
+            return step({ stateChanged: true, dropRefused: startDropping() });
+          }
           if (pending.length > 0) {
             unsentConflict = "read-only";
           }
           return step({ stateChanged: true });
         }
         if (frame.code === "doc_too_large") {
+          if (dropsRefused()) {
+            // Edits sent before the refused one were taken (the room answers
+            // in order); the refused ones, and any after, go.
+            sizeLimit = "reached";
+            return step({ stateChanged: true, dropRefused: startDropping() });
+          }
+          // Kept: a prose doc's, or a workbook's made offline, wait for a rescue.
           reachLimit();
           return step({ stateChanged: true });
         }
@@ -567,7 +717,7 @@ export const makeDocSession = (init: DocSessionInit) => {
   };
 
   // A copy cached near its limit warns as it opens.
-  judgeNearLimit();
+  judgeSize();
 
   return {
     sessionId,
@@ -587,19 +737,12 @@ export const makeDocSession = (init: DocSessionInit) => {
     canEdit,
 
     /**
-     * Whether the room refuses unsent edits of a workbook (its person may
-     * no longer edit, or the workbook is at its size limit): they are
-     * dropped and the copy starts again from the room's, since a grid has
-     * no place to show edits nobody will see. A prose doc keeps them, for
-     * a rescue. Never once access ended or the doc was deleted: those
-     * edits wait for "Save as a new private sheet" or Discard. Never
-     * offline either: the copy would start over with no room to fill it.
+     * Whether the workbook's refused edits are still to be dropped (a step
+     * said `dropRefused`): never once access ended or the doc was deleted
+     * since, as those edits then wait for a rescue, nor once edit access
+     * came back.
      */
-    dropsRefusedEdits: (): boolean =>
-      docKind === "sheets" &&
-      !ended() &&
-      pending.length > 0 &&
-      (unsentConflict !== null || (live && tooLarge)),
+    dropsRefusedEdits: (): boolean => dropping && !ended(),
 
     /** The doc's kind: each unsent edit is kept under it, and a rescue copy is of it. */
     kind: (): DocKind => docKind,
@@ -614,11 +757,9 @@ export const makeDocSession = (init: DocSessionInit) => {
       }
       const couldEdit = canEdit();
       docKind = listed;
-      if (live) {
-        // As the room's `Hello` would have judged it under this kind.
-        rejudgeEditing(couldEdit);
-      }
-      return step({ frames: flush(), stateChanged: true });
+      // As the room's `Hello` would have judged it under this kind.
+      const dropRefused = live && rejudgeEditing(couldEdit);
+      return step({ frames: flush(), stateChanged: true, dropRefused });
     },
 
     /**
@@ -639,7 +780,7 @@ export const makeDocSession = (init: DocSessionInit) => {
       frames = [];
       const left = leavePresence();
       const wasTooLarge = tooLarge;
-      if (tooLarge && encode().length <= maxDocBytes) {
+      if (tooLarge && encode().length <= size.max()) {
         tooLarge = false;
       }
       const hadProblem = problem !== null;
@@ -675,20 +816,11 @@ export const makeDocSession = (init: DocSessionInit) => {
     },
 
     /**
-     * The window's cursor moved (or left the doc: `null`s and no `cells`):
-     * sent at once when live, never stored, and sent again on the next
-     * connection. A workbook's window sends its `cells` instead of positions.
+     * The window's place moved (or left the doc: `null`): sent at once when
+     * live, never stored, and sent again on the next connection.
      */
-    cursor: (anchor: string | null, head: string | null, cells?: DocCellsCursor): DocStep => {
-      const text = anchor !== null && head !== null;
-      localCursor =
-        !text && cells === undefined
-          ? null
-          : {
-              anchor: text ? anchor : null,
-              head: text ? head : null,
-              ...(cells === undefined ? {} : { cells }),
-            };
+    cursor: (place: DocLocalPlace): DocStep => {
+      localPlace = place;
       const toSend = cursorFrames();
       return toSend.length === 0 ? nothing : step({ frames: toSend });
     },
@@ -707,7 +839,7 @@ export const makeDocSession = (init: DocSessionInit) => {
       if (update.length === 0) {
         return "empty";
       }
-      if (!canEdit() || tooLarge) {
+      if (!takesEdits()) {
         return "refused";
       }
       if (update.length > docMaxUpdateBytes) {
@@ -719,7 +851,7 @@ export const makeDocSession = (init: DocSessionInit) => {
       } catch {
         return "invalid";
       }
-      approxBytes += update.length;
+      size.grew(update.length);
       return "applied";
     },
 
@@ -727,19 +859,25 @@ export const makeDocSession = (init: DocSessionInit) => {
      * Adds an applied window edit to the unsent edits, with the cache's
      * `seq`, or one of memory's when the cache could not keep it. A doc
      * that grows past its limit stops sending (`tooLarge`): the room would
-     * refuse it.
+     * refuse it. A workbook on a live connection sends anyway: the room
+     * takes the edits that fit, and refuses the rest, which are dropped.
      */
     addPending: (update: Uint8Array, seq: number | undefined): DocStep => {
       editTooLarge = false;
       pending.push(
         seq === undefined
-          ? { seq: memorySeq++, update, durable: false }
-          : { seq, update, durable: true },
+          ? { seq: memorySeq++, update, durable: false, live }
+          : { seq, update, durable: true, live },
       );
-      if (!tooLarge && approxBytes > maxDocBytes && encode().length > maxDocBytes) {
+      if (
+        !tooLarge &&
+        !(live && refusedEdits() === "drop") &&
+        size.mayExceed() &&
+        encode().length > size.max()
+      ) {
         reachLimit();
       }
-      judgeNearLimit();
+      judgeSize();
       return step({ stateChanged: true, snapshotDirty: true });
     },
 
@@ -755,6 +893,7 @@ export const makeDocSession = (init: DocSessionInit) => {
       live = false;
       status = kind;
       editTooLarge = false;
+      dropping = false;
       hasUnsentRescue = pending.length > 0;
       return hasUnsentRescue;
     },
@@ -779,10 +918,13 @@ export const makeDocSession = (init: DocSessionInit) => {
       unsentConflict = null;
       hasUnsentRescue = false;
       tooLarge = false;
+      dropping = false;
       editTooLarge = false;
-      // `limitReached` stays: the room's copy is still at its limit. Measured again as it fills.
-      nearLimit = false;
-      measuredBytes = Number.NEGATIVE_INFINITY;
+      // `reached` stays: the room's copy may still be at its limit. Judged again as it fills.
+      if (sizeLimit === "near") {
+        sizeLimit = "under";
+      }
+      size.restart();
       return encode();
     },
   };

@@ -3,13 +3,12 @@ import { useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docMenuOf, spaceIdOf } from "../lib/docsSidebar.ts";
 import type { DocsController } from "../lib/useDocs.ts";
-import { useSpaceMembers } from "../lib/useSpaceMembers.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
-import { RowMenu } from "./docs-sidebar-rows.tsx";
+import { DocLifecycleItems, RowMenu } from "./docs-sidebar-rows.tsx";
 import { Button } from "./ui/button.tsx";
-import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.tsx";
+import { DropdownMenuItem } from "./ui/dropdown-menu.tsx";
 
 /**
  * The right of a workbook's header, after its save word and faces (D23,
@@ -124,14 +123,6 @@ export function SheetMenuItems({
   ask: (request: DocDialogRequest) => void;
   onExport: (format: "xlsx" | "csv") => void;
 }) {
-  const spaceId = spaceIdOf(doc);
-  // Read for the Space's delete rule.
-  useSpaceMembers(docs.spaces, spaceId);
-  const { canMoveToSpace, canMakePrivate, canDelete } = docMenuOf(
-    doc,
-    entry.workspace.role,
-    docs.spaces,
-  );
   return (
     <>
       <DropdownMenuItem onSelect={() => onExport("xlsx")}>Export a copy to XLSX</DropdownMenuItem>
@@ -139,34 +130,15 @@ export function SheetMenuItems({
       <DropdownMenuItem disabled description="Coming soon">
         Take a private copy
       </DropdownMenuItem>
-      {canMoveToSpace || canMakePrivate ? <DropdownMenuSeparator /> : null}
-      {canMoveToSpace ? (
-        <DropdownMenuItem
-          onSelect={() => then(() => ask({ kind: "move-to-space", docId: doc.id }))}
-        >
-          {spaceId === null ? "Move to a Space…" : "Move to another Space…"}
-        </DropdownMenuItem>
-      ) : null}
-      {canMakePrivate ? (
-        <DropdownMenuItem onSelect={() => then(() => ask({ kind: "make-private", docId: doc.id }))}>
-          Make private
-        </DropdownMenuItem>
-      ) : null}
-      {canDelete ? (
-        <>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            variant="destructive"
-            onSelect={() =>
-              then(() =>
-                ask({ kind: "delete-doc", docId: doc.id, title: doc.title, shared: doc.isShared }),
-              )
-            }
-          >
-            Delete
-          </DropdownMenuItem>
-        </>
-      ) : null}
+      <DocLifecycleItems
+        doc={doc}
+        workspaceRole={entry.workspace.role}
+        docs={docs}
+        then={then}
+        ask={ask}
+        afterOthers
+        separated
+      />
     </>
   );
 }

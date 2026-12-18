@@ -3,18 +3,15 @@ import {
   docPresenceName,
   type DocPresenceColor,
 } from "@zeke/shared/docPresence";
-import {
-  docCursorHasPlace,
-  docMaxCursorCellIndex,
-  docMaxCursorEditingLength,
-} from "@zeke/shared/docSyncProtocol";
+import { docMaxCursorCellIndex, docMaxCursorEditingLength } from "@zeke/shared/docSyncProtocol";
 import type { DocCellsCursor, DocRemoteCursor } from "../../docsIpc.ts";
 import type { NormalizedSheetRange } from "./studioSheetsGridModel.ts";
 
 /**
  * Who else is where in a workbook (board D23), plain TypeScript without
- * React: the others' cells as the room relays them, kept in memory only,
- * and this window's own place, sent at most ten times a second.
+ * React: the others' cells as the room relays them (the open doc's cursor
+ * store, kept in memory only), and this window's own place, sent at most
+ * ten times a second.
  */
 
 /** Someone else's place in the workbook: one connection, with its person's colour. */
@@ -26,75 +23,38 @@ export interface SheetCollaborator {
   readonly cells: DocCellsCursor;
 }
 
-/** The others' cells by connection, oldest first; never stored. */
-export interface CellsCursorStore {
-  readonly get: () => ReadonlyArray<SheetCollaborator>;
-  readonly subscribe: (listener: () => void) => () => void;
-}
+const collaboratorsByCursors = new WeakMap<
+  ReadonlyMap<string, DocRemoteCursor>,
+  ReadonlyArray<SheetCollaborator>
+>();
 
-interface WritableCellsCursorStore extends CellsCursorStore {
-  /** Keeps `cursor`'s cells, or forgets its connection's when it has none. */
-  readonly set: (cursor: DocRemoteCursor) => void;
-  /** Forgets every connection not in `connectionIds`. */
-  readonly prune: (connectionIds: ReadonlyArray<string>) => void;
-  readonly clear: () => void;
-}
-
-const nobody: ReadonlyArray<SheetCollaborator> = [];
-
-export const createCellsCursorStore = (): WritableCellsCursorStore => {
-  let collaborators = nobody;
-  const listeners = new Set<() => void>();
-  const publish = (next: ReadonlyArray<SheetCollaborator>) => {
-    collaborators = next;
-    for (const listener of listeners) {
-      listener();
-    }
-  };
-  return {
-    get: () => collaborators,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    set: (cursor) => {
-      const at = collaborators.findIndex((each) => each.connectionId === cursor.connectionId);
-      const cells = docCursorHasPlace(cursor) ? cursor.cells : undefined;
-      if (cells === undefined) {
-        if (at !== -1) {
-          publish(collaborators.filter((_, index) => index !== at));
-        }
-        return;
-      }
-      const next: SheetCollaborator = {
+/**
+ * The others with cells in a workbook, oldest first, from the open doc's
+ * cursors by connection; the same array for the same map, so a store's
+ * reader renders only when the cursors change.
+ */
+export function collaboratorsOf(
+  cursors: ReadonlyMap<string, DocRemoteCursor>,
+): ReadonlyArray<SheetCollaborator> {
+  const known = collaboratorsByCursors.get(cursors);
+  if (known !== undefined) {
+    return known;
+  }
+  const collaborators: Array<SheetCollaborator> = [];
+  for (const cursor of cursors.values()) {
+    if (cursor.cells !== undefined) {
+      collaborators.push({
         connectionId: cursor.connectionId,
         userId: cursor.userId,
         name: docPresenceName(cursor.name),
         color: docPresenceColorOf(cursor.userId),
-        cells,
-      };
-      publish(
-        at === -1
-          ? [...collaborators, next]
-          : collaborators.map((each, index) => (index === at ? next : each)),
-      );
-    },
-    prune: (connectionIds) => {
-      const kept = new Set(connectionIds);
-      const next = collaborators.filter((each) => kept.has(each.connectionId));
-      if (next.length !== collaborators.length) {
-        publish(next);
-      }
-    },
-    clear: () => {
-      if (collaborators.length > 0) {
-        publish(nobody);
-      }
-    },
-  };
-};
+        cells: cursor.cells,
+      });
+    }
+  }
+  collaboratorsByCursors.set(cursors, collaborators);
+  return collaborators;
+}
 
 /** How often, at most, the window's place goes to main: the room takes about ten a second. */
 export const cellsCursorSendMs = 100;
@@ -104,8 +64,19 @@ export const cellsCursorSendMs = 100;
  * {@link cellsCursorSendMs}: a burst (typing, a drag) sends its first and
  * its last place, and a place equal to the last one sent is not sent again.
  */
+const samePlace = (a: DocCellsCursor | null, b: DocCellsCursor | null) =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a.sheetId === b.sheetId &&
+    a.startRow === b.startRow &&
+    a.startCol === b.startCol &&
+    a.endRow === b.endRow &&
+    a.endCol === b.endCol &&
+    a.editing === b.editing);
+
 export function makeCellsCursorSender(send: (cells: DocCellsCursor | null) => void) {
-  let lastKey: string | undefined;
+  let last: { readonly cells: DocCellsCursor | null } | undefined;
   let lastAt = Number.NEGATIVE_INFINITY;
   let waiting: { readonly cells: DocCellsCursor | null } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -116,11 +87,10 @@ export function makeCellsCursorSender(send: (cells: DocCellsCursor | null) => vo
     }
     const { cells } = waiting;
     waiting = undefined;
-    const key = JSON.stringify(cells);
-    if (key === lastKey) {
+    if (last !== undefined && samePlace(last.cells, cells)) {
       return;
     }
-    lastKey = key;
+    last = { cells };
     lastAt = Date.now();
     send(cells);
   };
@@ -218,12 +188,17 @@ export interface CellPresenceMark {
   readonly typing: string | null;
 }
 
+const noCellPresence: ReadonlyArray<CellPresenceMark> = [];
+
 /** The frames of `collaborators` (all on this sheet) that cover the cell at `row`, `col`. */
 export function cellPresenceOf(
   collaborators: ReadonlyArray<SheetCollaborator>,
   row: number,
   col: number,
 ): ReadonlyArray<CellPresenceMark> {
+  if (collaborators.length === 0) {
+    return noCellPresence;
+  }
   const marks: Array<CellPresenceMark> = [];
   for (const collaborator of collaborators) {
     const { startRow, startCol, endRow, endCol, editing } = collaborator.cells;

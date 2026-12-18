@@ -113,3 +113,19 @@ export const groupForFrames = <A extends { readonly update: Uint8Array }>(
   }
   return groups;
 };
+
+/**
+ * What an open document does with unsent edits the room refuses (its
+ * person lost `edit`, or it reached its size limit):
+ *
+ * - `keep-for-rescue`: a prose doc keeps them on screen, to save as a new
+ *   private doc or discard.
+ * - `drop`: a workbook has no place to show edits nobody else will see:
+ *   ones made on a live connection go, and its copy starts again from the
+ *   room's. Ones made offline (or kept from an earlier session) are never
+ *   dropped unasked: they wait for a rescue, as a prose doc's do.
+ */
+export type DocRefusedEdits = "keep-for-rescue" | "drop";
+
+export const refusedEditsOf = (kind: DocKind): DocRefusedEdits =>
+  kind === "sheets" ? "drop" : "keep-for-rescue";

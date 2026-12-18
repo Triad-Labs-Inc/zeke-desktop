@@ -156,9 +156,11 @@ describe("Access removed while a sheet is open (C20)", () => {
     expect(banner.textContent).toContain("You no longer have access to this sheet.");
     expect(banner.textContent).not.toContain("doc");
     within(banner).getByRole("button", { name: "Discard" });
-    // The grid stays to read, its toolbar dimmed under the banner.
+    // The grid stays to read, its toolbar dimmed under the banner and out of reach.
     const toolbar = within(main).getByRole("toolbar");
-    expect(toolbar.closest(".\\[\\&_\\[role\\=toolbar\\]\\]\\:opacity-50")).not.toBeNull();
+    const dimmed = within(main).getByTestId("sheets-toolbar-dimmed");
+    expect(dimmed.contains(toolbar)).toBe(true);
+    expect(dimmed.hasAttribute("inert")).toBe(true);
     expect(banner.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     await user.click(within(banner).getByRole("button", { name: "Save as a new private sheet" }));
@@ -203,19 +205,32 @@ describe("Access removed while a sheet is open (C20)", () => {
   it("never offers a lowered role's refused edits to rescue: they are dropped", async () => {
     const zeke = launch("d-lowered");
     const { main } = await openSheet();
-    push(
-      zeke,
-      stateOf("d-lowered")({
-        role: "view",
-        canEdit: false,
-        unsentCount: 1,
-        unsentConflict: "read-only",
-        problem: "You can only view this sheet now. Your unsent edits are kept on this computer.",
-      }),
-    );
+    // As the session says it while it drops them: no conflict, no problem.
+    push(zeke, stateOf("d-lowered")({ role: "view", canEdit: false, unsentCount: 1 }));
     expect(within(main).queryByRole("button", { name: "Save as a new private sheet" })).toBeNull();
     expect(within(main).queryByText(/Your unsent edits are kept/)).toBeNull();
     expect(within(main).getByTestId("sheets-role-bar").textContent).toContain("View only");
+  }, 20_000);
+
+  it("offers to rescue edits made offline that no longer fit the sheet's size limit", async () => {
+    const zeke = launch("d-offline-large");
+    const { main } = await openSheet();
+    push(
+      zeke,
+      stateOf("d-offline-large")({
+        canEdit: false,
+        unsentCount: 3,
+        unsentConflict: "too-large",
+        sizeLimit: "reached",
+        problem: "This sheet has reached its size limit. New edits can't be saved.",
+      }),
+    );
+    const banner = await within(main).findByRole("alert");
+    expect(banner.textContent).toContain(
+      "This sheet has reached its size limit. The edits you wrote while offline couldn't be saved to it.",
+    );
+    within(banner).getByRole("button", { name: "Save as a new private sheet" });
+    within(banner).getByRole("button", { name: "Discard" });
   }, 20_000);
 });
 

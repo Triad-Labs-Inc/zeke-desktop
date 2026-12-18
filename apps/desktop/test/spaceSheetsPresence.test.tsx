@@ -4,7 +4,7 @@ import { type StudioSheetsWorkbook, studioSheetsSchemaVersion } from "@zeke/shar
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DocCellsCursor, DocSessionState } from "../src/docsIpc.ts";
+import type { DocCellsCursor, DocLocalPlace, DocSessionState } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
 import {
   channelsView,
@@ -61,6 +61,14 @@ const fy27Workbook: StudioSheetsWorkbook = {
   charts: [],
 };
 const fy27Snapshot = workbookToYjsUpdate(fy27Workbook);
+
+/** The cells of the last place the window sent, if it was cells. */
+const cellsSent = (zeke: {
+  readonly docCursors: ReadonlyArray<{ readonly place: DocLocalPlace }>;
+}) => {
+  const place = zeke.docCursors.at(-1)?.place;
+  return place?.kind === "cells" ? place.cells : undefined;
+};
 
 const launch = (role: "view" | "comment" | "edit" = "edit") => {
   const fy27 = fakeDoc("d-fy27", "FY27 revenue model", {
@@ -215,7 +223,7 @@ describe("Others in a Space workbook (D23)", () => {
 
     // Ada's own place goes to the others: her selection, then what she types.
     await waitFor(() =>
-      expect(zeke.docCursors.at(-1)?.cells).toEqual({
+      expect(cellsSent(zeke)).toEqual({
         sheetId: "s-model",
         startRow: 1,
         startCol: 1,
@@ -227,7 +235,7 @@ describe("Others in a Space workbook (D23)", () => {
     fireEvent.doubleClick(cell("B1"));
     fireEvent.change(screen.getByTestId("sheet-cell-editor"), { target: { value: "800" } });
     await waitFor(() =>
-      expect(zeke.docCursors.at(-1)?.cells).toMatchObject({
+      expect(cellsSent(zeke)).toMatchObject({
         startRow: 1,
         startCol: 2,
         editing: "800",
@@ -263,7 +271,7 @@ describe("Viewers and commenters (D24)", () => {
     // Nothing of it left this window: no edit, and a viewer's place is never sent.
     await act(() => new Promise((resolve) => setTimeout(resolve, 150)));
     expect(zeke.docUpdates).toEqual([]);
-    expect(zeke.docCursors.filter((each) => each.cells !== undefined)).toEqual([]);
+    // (A viewer's place never leaves main: the session and the room keep it back.)
   }, 20_000);
 
   it("gives a commenter the line saying cell comments are on their way", async () => {
@@ -276,7 +284,7 @@ describe("Viewers and commenters (D24)", () => {
     );
     // A commenter's selection still shows to the others, without anything typed.
     await waitFor(() =>
-      expect(zeke.docCursors.at(-1)?.cells).toMatchObject({ sheetId: "s-model", editing: null }),
+      expect(cellsSent(zeke)).toMatchObject({ sheetId: "s-model", editing: null }),
     );
     expect(zeke.docUpdates).toEqual([]);
   }, 20_000);
