@@ -187,14 +187,19 @@ const deckShowing = (count: number) => {
  * `studioMaxDocumentAssets`, a patch holds at most `studioMaxDocumentPatchOps`
  * operations, its deck shows only pictures it declares, each id is removed at
  * most once and only while declared, a picture whose library file was
- * deleted cannot be declared, and one already declared is dropped once the
- * deck no longer shows it.
+ * deleted can be declared only while the deck shows it, and one the base
+ * version declared is dropped once the deck no longer shows it.
  */
 const mainLikeSave = (
   declaredAtOpen: ReadonlyArray<string>,
   deletedFiles: ReadonlySet<string> = new Set(),
 ) => {
-  const state = { declared: new Set(declaredAtOpen), version: 1, refused: 0 };
+  const state = {
+    declared: new Set(declaredAtOpen),
+    deck: null as StudioSlidesDeck | null,
+    version: 1,
+    refused: 0,
+  };
   const save: StudioSlidesSave = async (deck, _base, assets) => {
     const next = new Set(state.declared);
     for (const id of assets.remove) next.delete(id);
@@ -203,7 +208,12 @@ const mainLikeSave = (
     const undeclared = [...shown].some((id) => !next.has(id));
     const removesUndeclared = assets.remove.some((id) => !state.declared.has(id));
     const removedTwice = new Set(assets.remove).size < assets.remove.length;
-    const deleted = assets.declare.some((asset) => deletedFiles.has(asset.assetId));
+    const deleted = assets.declare.some(
+      (asset) =>
+        deletedFiles.has(asset.assetId) &&
+        !shown.has(asset.assetId) &&
+        !state.declared.has(asset.assetId),
+    );
     const tooManyOps = assets.remove.length + assets.declare.length + 1 > studioMaxDocumentPatchOps;
     if (
       next.size > studioMaxDocumentAssets ||
@@ -217,9 +227,10 @@ const mainLikeSave = (
       return { ok: false, conflict: false, message: "Refused." };
     }
     for (const id of next) {
-      if (deletedFiles.has(id) && !shown.has(id)) next.delete(id);
+      if (deletedFiles.has(id) && !shown.has(id) && state.declared.has(id)) next.delete(id);
     }
     state.declared = next;
+    state.deck = deck;
     state.version += 1;
     return {
       ok: true,
@@ -1243,20 +1254,21 @@ describe("Studio slides session", () => {
       assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
       assert.strictEqual(main.state.refused, 0);
 
-      // Undo shows it; that save fails, and deleting it saves again.
+      // Undo shows it; main keeps a shown picture whose file is gone, so it is declared again.
       session.undo();
       session.undo();
       session.undo();
-      assert.isFalse(yield* Effect.promise(() => session.whenSaved()));
-      assert.strictEqual(session.getSnapshot().problem?.kind, "error");
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.isTrue(main.state.declared.has("asset-0"));
+      // Deleting it saves again, and main drops it.
       assert.isNull(
         session.apply([
           { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-0"] },
         ]),
       );
-      // The edit's own save retries; whenSaved answers at once while the error shows.
-      yield* Effect.promise(settle);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
       assert.isNull(session.getSnapshot().problem);
+      assert.strictEqual(main.state.refused, 0);
       assert.isFalse(main.state.declared.has("asset-0"));
     }),
   );
