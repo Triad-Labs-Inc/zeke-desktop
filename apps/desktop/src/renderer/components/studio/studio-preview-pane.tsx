@@ -265,6 +265,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
         menuGroups={slidesMenuGroups}
         onPatchDocument={actions.patchDocument}
         onRefreshLatest={handleRefreshLatest}
+        onImportImage={actions.importSlidesImage}
         onExportPdf={async () => {
           await actions.saveDocumentExport(
             source.id,

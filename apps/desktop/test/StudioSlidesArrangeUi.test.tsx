@@ -16,6 +16,7 @@ import {
   type StudioSlidesSession,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
+import { refuseSlidesImages } from "./studioSlidesFixtures.ts";
 
 installDialogShims();
 
@@ -44,12 +45,14 @@ const deckWith = (elements: ReadonlyArray<StudioSlideElement>): StudioSlidesDeck
 
 const makeSession = (deck: StudioSlidesDeck): StudioSlidesSession =>
   createStudioSlidesSession({
+    assets: [],
     deck,
     versionId: "ver-1",
     versionNumber: 1,
     canEdit: true,
     save: vi.fn<StudioSlidesSave>(async () => ({ ok: true, versionId: "ver-2", versionNumber: 2 })),
     requestLatest: () => undefined,
+    importImage: refuseSlidesImages,
     saveDelayMs: 60_000,
   });
 
@@ -60,7 +63,6 @@ const renderEditor = (session: StudioSlidesSession) =>
       title="Q4 Review"
       subtitle="Studio · Only you"
       charts={[]}
-      assetIds={[]}
       resolvedAssets={{}}
       exporting={false}
       onExportPdf={async () => undefined}

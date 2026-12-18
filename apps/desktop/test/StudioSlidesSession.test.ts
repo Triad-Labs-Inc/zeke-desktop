@@ -1,7 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  collectReferencedSlideAssetIds,
   extractSlidesDeckFromEnvelope,
   studioDocumentSchemaVersion,
+  studioMaxDocumentAssets,
+  studioMaxDocumentPatchOps,
+  studioMaxSlideImageBytes,
+  studioSlideImageRefusals,
   type StudioSlidesDeck,
 } from "@zeke/shared";
 import { Effect } from "effect";
@@ -12,17 +17,45 @@ import { Studio, type StudioService } from "../src/main/studio/Studio.ts";
 import {
   createStudioSlidesSession,
   makeStudioSlidesSave,
+  type StudioSlidesImportImage,
+  type StudioSlidesSave,
   type StudioSlidesSession,
   studioSlidesUndoLimit,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import type { SlidesSessionProblem } from "../src/renderer/lib/slidesSession.ts";
+import {
+  keptUnusedAssets,
+  type StudioSlidesAssetChanges,
+} from "../src/renderer/lib/studioSlidesSessionAssets.ts";
 import { cleanupTempDirs } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
-import { makeRichDeck } from "./studioSlidesFixtures.ts";
+import { makeRichDeck, refuseSlidesImages } from "./studioSlidesFixtures.ts";
 
 afterEach(() => {
   cleanupTempDirs();
 });
+
+const withPhoto = (deck: StudioSlidesDeck, assetId: string): StudioSlidesDeck => ({
+  ...deck,
+  slides: deck.slides.map((slide, index) =>
+    index === 0
+      ? {
+          ...slide,
+          elements: [
+            ...slide.elements,
+            { id: "photo", kind: "image", assetId, x: 10, y: 10, width: 100, height: 100 },
+          ],
+        }
+      : slide,
+  ),
+});
+
+const tinyPng = new Uint8Array(
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+    "base64",
+  ),
+);
 
 interface Opened {
   readonly session: StudioSlidesSession;
@@ -64,20 +97,22 @@ const openDeck = (studio: StudioService, saveDelayMs = 0) =>
       if (deck === null) {
         throw new Error("No deck.");
       }
-      return { deck, version: answer.data.version };
+      return { deck, assets: answer.data.document.assets, version: answer.data.version };
     };
     let requestLatestCalls = 0;
     let session: StudioSlidesSession | null = null;
     const deliverLatest = async () => {
-      const { deck, version } = await readLatest();
+      const { deck, assets, version } = await readLatest();
       session?.receiveVersion({
         deck,
+        assets,
         versionId: version.versionId,
         versionNumber: version.versionNumber,
       });
     };
     session = createStudioSlidesSession({
       deck: makeRichDeck(),
+      assets: [],
       versionId: created.data.version.versionId,
       versionNumber: created.data.version.versionNumber,
       canEdit: true,
@@ -89,6 +124,7 @@ const openDeck = (studio: StudioService, saveDelayMs = 0) =>
         requestLatestCalls += 1;
         void deliverLatest();
       },
+      importImage: (request) => Effect.runPromise(studio.importSlidesImage(request)),
     });
     const opened: Opened = {
       session,
@@ -112,6 +148,79 @@ const openDeck = (studio: StudioService, saveDelayMs = 0) =>
     };
     return opened;
   });
+
+/** A deck whose added slides show `count` pictures, each its own, as declared assets. */
+const deckShowing = (count: number) => {
+  const base = makeRichDeck();
+  const slides = Array.from({ length: Math.ceil(count / 64) }, (_slide, s) => ({
+    id: `pictures-${s}`,
+    elements: Array.from({ length: Math.min(64, count - s * 64) }, (_, i) => ({
+      id: `photo-${s}-${i}`,
+      kind: "image" as const,
+      assetId: `asset-${s * 64 + i}`,
+      x: 0,
+      y: 0,
+      width: 10,
+      height: 10,
+    })),
+  }));
+  return {
+    deck: { ...base, slides: [...base.slides, ...slides] },
+    assets: slides.flatMap((slide) =>
+      slide.elements.map((el) => ({ assetId: el.assetId, libraryFileId: `lib-${el.assetId}` })),
+    ),
+  };
+};
+
+/**
+ * Saves as main applies a patch: a document holds at most
+ * `studioMaxDocumentAssets`, a patch holds at most `studioMaxDocumentPatchOps`
+ * operations, its deck shows only pictures it declares, each id is removed at
+ * most once, and a picture whose library file was deleted cannot be declared.
+ */
+const mainLikeSave = (
+  declaredAtOpen: ReadonlyArray<string>,
+  deletedFiles: ReadonlySet<string> = new Set(),
+) => {
+  const state = { declared: new Set(declaredAtOpen), version: 1, refused: 0 };
+  const save: StudioSlidesSave = async (deck, _base, assets) => {
+    const next = new Set(state.declared);
+    for (const id of assets.remove) next.delete(id);
+    for (const asset of assets.declare) next.add(asset.assetId);
+    const undeclared = [...collectReferencedSlideAssetIds(deck)].some((id) => !next.has(id));
+    const removedTwice = new Set(assets.remove).size < assets.remove.length;
+    const deleted = assets.declare.some((asset) => deletedFiles.has(asset.assetId));
+    const tooManyOps = assets.remove.length + assets.declare.length + 1 > studioMaxDocumentPatchOps;
+    if (
+      next.size > studioMaxDocumentAssets ||
+      undeclared ||
+      removedTwice ||
+      deleted ||
+      tooManyOps
+    ) {
+      state.refused += 1;
+      return { ok: false, conflict: false, message: "Refused." };
+    }
+    state.declared = next;
+    state.version += 1;
+    return { ok: true, versionId: `v${state.version}`, versionNumber: state.version };
+  };
+  return { state, save };
+};
+
+/** Takes every picture into a pretend library. */
+const takeIntoLibrary = (): StudioSlidesImportImage => {
+  let imports = 0;
+  return () => {
+    imports += 1;
+    return Promise.resolve({
+      ok: true,
+      data: { libraryFileId: `lib-new-${imports}`, mimeType: "image/png", size: null },
+    });
+  };
+};
+
+const pngFile = () => new File([tinyPng], "p.png", { type: "image/png" });
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -294,11 +403,13 @@ describe("Studio slides session", () => {
     Effect.sync(() => {
       const session = createStudioSlidesSession({
         deck: makeRichDeck(),
+        assets: [],
         versionId: "v1",
         versionNumber: 1,
         canEdit: false,
         save: () => Promise.reject(new Error("never saves")),
         requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
       });
       assert.strictEqual(
         session.apply([{ type: "remove_slide", slideId: "slide-2" }]),
@@ -315,6 +426,7 @@ describe("Studio slides session", () => {
         [];
       const session = createStudioSlidesSession({
         deck,
+        assets: [],
         versionId: "v1",
         versionNumber: 1,
         canEdit: true,
@@ -324,13 +436,14 @@ describe("Studio slides session", () => {
             saves.push(resolve);
           }),
         requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
       });
       session.apply([{ type: "set_notes", slideId: "slide-2", notes: "First" }]);
       yield* Effect.promise(settle);
       assert.strictEqual(saves.length, 1);
       session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Second" }]);
       // An agent saves v3 while our v2 is on its way.
-      session.receiveVersion({ deck, versionId: "agent-v3", versionNumber: 3 });
+      session.receiveVersion({ deck, assets: [], versionId: "agent-v3", versionNumber: 3 });
       saves[0]!({ ok: true, versionId: "v2", versionNumber: 2 });
       yield* Effect.promise(settle);
       // The second edit is not saved over the agent's version; the person chooses.
@@ -346,6 +459,7 @@ describe("Studio slides session", () => {
       let saves = 0;
       const session = createStudioSlidesSession({
         deck,
+        assets: [],
         versionId: "v1",
         versionNumber: 1,
         canEdit: true,
@@ -357,13 +471,14 @@ describe("Studio slides session", () => {
         requestLatest: () => {
           requests += 1;
         },
+        importImage: refuseSlidesImages,
       });
       session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]);
       yield* Effect.promise(settle);
       const stale = expectConflict(session.getSnapshot().problem);
       const staleReapply = stale.reapply;
       assert.isNotNull(staleReapply);
-      session.receiveVersion({ deck, versionId: "agent-v2", versionNumber: 2 });
+      session.receiveVersion({ deck, assets: [], versionId: "agent-v2", versionNumber: 2 });
       stale.reload();
       assert.isNull(session.getSnapshot().problem);
 
@@ -378,7 +493,12 @@ describe("Studio slides session", () => {
       session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Later" }]);
       session.undo();
       const agentDeck = { ...deck, slides: deck.slides.slice(0, 1) };
-      session.receiveVersion({ deck: agentDeck, versionId: "agent-v3", versionNumber: 3 });
+      session.receiveVersion({
+        deck: agentDeck,
+        assets: [],
+        versionId: "agent-v3",
+        versionNumber: 3,
+      });
       const newer = expectConflict(session.getSnapshot().problem);
       assert.isNull(newer.reapply);
       const savesBefore = saves;
@@ -391,6 +511,877 @@ describe("Studio slides session", () => {
     }),
   );
 
+  it.effect("takes a picture into the library and declares it with the save that shows it", () =>
+    withStudio((studio) =>
+      Effect.gen(function* () {
+        const { session, fileId, agentEdit, deliverLatest } = yield* openDeck(studio);
+        const picture = new File([tinyPng], "offsite.png", { type: "image/png" });
+        const taken = yield* Effect.promise(() => session.addImage(picture, { adds: 1 }));
+        assert.isTrue(taken.ok);
+        if (!taken.ok) return;
+        assert.deepStrictEqual(taken.size, { width: 1, height: 1 });
+        // Made from the bytes the window holds; Studio does not send them back.
+        assert.strictEqual(
+          session.getSnapshot().addedImages[taken.assetId]?.dataUrl,
+          `data:image/png;base64,${Buffer.from(tinyPng).toString("base64")}`,
+        );
+        // Taking a picture is no edit: nothing to undo yet.
+        assert.isFalse(session.getSnapshot().canUndo);
+
+        // An agent saves first, so the picture's edit is reapplied on top and still declared.
+        yield* Effect.promise(() => agentEdit((deck) => retitleSlide2(deck, "From the agent")));
+        assert.isNull(
+          session.apply([
+            {
+              type: "add_element",
+              slideId: "slide-1",
+              element: {
+                id: "photo",
+                kind: "image",
+                assetId: taken.assetId,
+                x: 10,
+                y: 10,
+                width: 100,
+                height: 100,
+              },
+            },
+          ]),
+        );
+        yield* Effect.promise(() => session.whenSaved());
+        const conflict = expectConflict(session.getSnapshot().problem);
+        yield* Effect.promise(() => deliverLatest());
+        conflict.reapply?.();
+        assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+
+        const saved = yield* studio.readDocument({ fileId });
+        assert.isTrue(saved.ok);
+        if (!saved.ok) return;
+        assert.deepStrictEqual(
+          saved.data.document.assets.map((asset) => asset.assetId),
+          [taken.assetId],
+        );
+        const deck = extractSlidesDeckFromEnvelope(saved.data.document);
+        assert.strictEqual(deck?.slides[1]!.title, "From the agent");
+        assert.isTrue(deck?.slides[0]!.elements.some((el) => el.id === "photo"));
+      }),
+    ),
+  );
+
+  it.effect("keeps a deck that takes picture after picture saving, past the asset limit", () =>
+    Effect.gen(function* () {
+      const main = mainLikeSave(["old-1"]);
+      const session = createStudioSlidesSession({
+        deck: withPhoto(makeRichDeck(), "old-1"),
+        assets: [{ assetId: "old-1", libraryFileId: "lib-old-1" }],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      const shown = ["old-1"];
+      for (let i = 0; i < studioMaxDocumentAssets + 40; i += 1) {
+        const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+        if (!taken.ok) throw new Error(taken.message);
+        shown.push(taken.assetId);
+        session.apply([
+          {
+            type: "update_element",
+            slideId: "slide-1",
+            elementId: "photo",
+            kind: "image",
+            changes: { assetId: taken.assetId },
+          },
+        ]);
+        assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      }
+      // The picture shown, the ones the undo history may bring back, and the
+      // newest unused ones before them.
+      assert.deepStrictEqual(
+        [...main.state.declared],
+        shown.slice(-(1 + studioSlidesUndoLimit + keptUnusedAssets)),
+      );
+    }),
+  );
+
+  it.effect("keeps a picture only undo can bring back declared past newer unused ones", () =>
+    Effect.gen(function* () {
+      const main = mainLikeSave(["old-1"]);
+      const session = createStudioSlidesSession({
+        deck: withPhoto(makeRichDeck(), "old-1"),
+        assets: [{ assetId: "old-1", libraryFileId: "lib-old-1" }],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      session.apply([{ type: "remove_elements", slideId: "slide-1", elementIds: ["photo"] }]);
+      for (let i = 0; i < keptUnusedAssets + 4; i += 1) {
+        const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+        if (!taken.ok) throw new Error(taken.message);
+      }
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Pictures taken" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.isTrue(main.state.declared.has("old-1"));
+      assert.strictEqual(main.state.declared.size, 1 + keptUnusedAssets);
+
+      session.undo();
+      session.undo();
+      assert.isTrue(collectReferencedSlideAssetIds(session.getSnapshot().deck).has("old-1"));
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.isTrue(main.state.declared.has("old-1"));
+      assert.strictEqual(main.state.refused, 0);
+    }),
+  );
+
+  it.effect("declares only the most recent pictures nothing shows", () =>
+    withStudio((studio) =>
+      Effect.gen(function* () {
+        const { session, fileId } = yield* openDeck(studio);
+        const taken: Array<string> = [];
+        for (let i = 0; i < keptUnusedAssets + 2; i += 1) {
+          const answer = yield* Effect.promise(() =>
+            session.addImage(new File([tinyPng], `p${i}.png`, { type: "image/png" }), { adds: 1 }),
+          );
+          if (!answer.ok) throw new Error(answer.message);
+          taken.push(answer.assetId);
+        }
+        session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Pictures taken" }]);
+        assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+        const saved = yield* studio.readDocument({ fileId });
+        assert.isTrue(saved.ok);
+        if (!saved.ok) return;
+        assert.deepStrictEqual(
+          saved.data.document.assets.map((asset) => asset.assetId),
+          taken.slice(2),
+        );
+      }),
+    ),
+  );
+
+  it.effect("removes declared pictures nothing uses, keeping the most recent", () =>
+    Effect.gen(function* () {
+      const assetIds = Array.from({ length: 40 }, (_, i) => `old-${i + 1}`);
+      const sent: Array<StudioSlidesAssetChanges> = [];
+      const session = createStudioSlidesSession({
+        deck: withPhoto(makeRichDeck(), "old-1"),
+        assets: assetIds.map((assetId) => ({ assetId, libraryFileId: `lib-${assetId}` })),
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: (_deck, _base, assets) => {
+          sent.push(assets);
+          return Promise.resolve({ ok: true, versionId: "v2", versionNumber: 2 });
+        },
+        requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Tidy" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      // old-1 is shown; old-25 to old-40 are the most recent unused ones.
+      assert.deepStrictEqual(sent, [
+        { declare: [], remove: assetIds.slice(1, 40 - keptUnusedAssets) },
+      ]);
+    }),
+  );
+
+  it.effect("removes no more unused pictures in one save than a patch holds, the rest later", () =>
+    Effect.gen(function* () {
+      const assetIds = Array.from({ length: studioMaxDocumentAssets }, (_, i) => `old-${i}`);
+      const main = mainLikeSave(assetIds);
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: assetIds.map((assetId) => ({ assetId, libraryFileId: `lib-${assetId}` })),
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "First" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+      // The deck's own replacement takes one operation; the oldest go first.
+      const removedFirst = studioMaxDocumentPatchOps - 1;
+      assert.deepStrictEqual([...main.state.declared], assetIds.slice(removedFirst));
+
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Second" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+      assert.deepStrictEqual([...main.state.declared], assetIds.slice(-keptUnusedAssets));
+    }),
+  );
+
+  it.effect("refuses a paste of more removed pictures than one save can declare", () =>
+    Effect.gen(function* () {
+      const assetIds = Array.from({ length: studioMaxDocumentAssets }, (_, i) => `old-${i}`);
+      const main = mainLikeSave(assetIds);
+      const { deck: emptySlides } = deckShowing(studioMaxDocumentAssets);
+      const session = createStudioSlidesSession({
+        deck: {
+          ...emptySlides,
+          slides: emptySlides.slides.map((slide) => ({ ...slide, elements: [] })),
+        },
+        assets: assetIds.map((assetId) => ({ assetId, libraryFileId: `lib-${assetId}` })),
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Tidy" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      const removed = assetIds.filter((id) => !main.state.declared.has(id));
+      assert.strictEqual(removed.length, studioMaxDocumentPatchOps - 1);
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+      if (!taken.ok) throw new Error(taken.message);
+      const paste = (shown: ReadonlyArray<string>) =>
+        session.apply(
+          shown.map((assetId, i) => ({
+            type: "add_element" as const,
+            slideId: `pictures-${Math.floor(i / 64)}`,
+            element: {
+              id: `pasted-${assetId}`,
+              kind: "image" as const,
+              assetId,
+              x: 0,
+              y: 0,
+              width: 9,
+              height: 9,
+            },
+          })),
+        );
+      const before = session.getSnapshot().deck;
+      // Every removed picture and the taken one: one more than a save can declare.
+      assert.strictEqual(
+        paste([...removed, taken.assetId]),
+        studioSlideImageRefusals.tooManyAtOnce,
+      );
+      assert.strictEqual(session.getSnapshot().deck, before);
+      assert.isNull(paste([...removed.slice(1), taken.assetId]));
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+    }),
+  );
+
+  it.effect("refuses an undo that brings back more pictures than one save can declare", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(200);
+      const unused = Array.from({ length: studioMaxDocumentAssets - 200 }, (_, i) => ({
+        assetId: `unused-${i}`,
+        libraryFileId: `lib-unused-${i}`,
+      }));
+      const main = mainLikeSave([...assets, ...unused].map((asset) => asset.assetId));
+      const session = createStudioSlidesSession({
+        deck,
+        assets: [...assets, ...unused],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      session.apply(
+        [0, 1, 2, 3].map((s) => ({
+          type: "remove_elements" as const,
+          slideId: `pictures-${s}`,
+          elementIds: Array.from({ length: s < 3 ? 64 : 8 }, (_, i) => `photo-${s}-${i}`),
+        })),
+      );
+      // New pictures push the deleted ones out of the document, a save's worth at a time.
+      let added = 0;
+      for (const batch of [90, 90, 20]) {
+        const shown: Array<string> = [];
+        for (let i = 0; i < batch; i += 1) {
+          const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+          if (!taken.ok) throw new Error(taken.message);
+          shown.push(taken.assetId);
+        }
+        const first = added;
+        added += batch;
+        assert.isNull(
+          session.apply(
+            shown.map((assetId, i) => ({
+              type: "add_element" as const,
+              slideId: `pictures-${Math.floor((first + i) / 64)}`,
+              element: {
+                id: `new-${assetId}`,
+                kind: "image" as const,
+                assetId,
+                x: 0,
+                y: 0,
+                width: 9,
+                height: 9,
+              },
+            })),
+          ),
+        );
+        assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      }
+      assert.strictEqual(main.state.refused, 0);
+      session.undo();
+      session.undo();
+      session.undo();
+      const withoutNew = session.getSnapshot().deck;
+      session.undo();
+      assert.strictEqual(session.getSnapshot().deck, withoutNew);
+      assert.strictEqual(
+        session.getSnapshot().notice?.message,
+        studioSlideImageRefusals.tooManyAtOnce,
+      );
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+    }),
+  );
+
+  it.effect("declares again a picture a save removed at the limit, when undo shows it", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(studioMaxDocumentAssets);
+      const main = mainLikeSave(assets.map((asset) => asset.assetId));
+      const session = createStudioSlidesSession({
+        deck,
+        assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      session.apply([
+        { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-0"] },
+      ]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+      if (!taken.ok) throw new Error(taken.message);
+      session.apply([
+        {
+          type: "add_element",
+          slideId: "pictures-0",
+          element: {
+            id: "new",
+            kind: "image",
+            assetId: taken.assetId,
+            x: 0,
+            y: 0,
+            width: 9,
+            height: 9,
+          },
+        },
+      ]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      // The limit left no room for the deleted picture; a paste may still bring it back.
+      assert.isFalse(main.state.declared.has("asset-0"));
+      assert.isTrue(session.getSnapshot().pictureIds.has("asset-0"));
+
+      session.undo();
+      session.undo();
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.isTrue(main.state.declared.has("asset-0"));
+      assert.strictEqual(main.state.refused, 0);
+    }),
+  );
+
+  it.effect("keeps the same set of pictures the deck may show until one is added", () =>
+    Effect.gen(function* () {
+      const assets = [{ assetId: "photo", libraryFileId: "lib-photo" }];
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: () => Promise.resolve({ ok: true, versionId: "v2", versionNumber: 2 }),
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      const opened = session.getSnapshot().pictureIds;
+      session.receiveVersion({ deck: makeRichDeck(), assets, versionId: "a3", versionNumber: 3 });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(session.getSnapshot().pictureIds, opened);
+
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+      if (!taken.ok) throw new Error(taken.message);
+      assert.notStrictEqual(session.getSnapshot().pictureIds, opened);
+      assert.isTrue(session.getSnapshot().pictureIds.has(taken.assetId));
+    }),
+  );
+
+  it.effect("keeps the pictures an agent's version declared for it to show later", () =>
+    Effect.gen(function* () {
+      const sent: Array<StudioSlidesAssetChanges> = [];
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: [],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: (_deck, _base, assets) => {
+          sent.push(assets);
+          return Promise.resolve({ ok: true, versionId: "v3", versionNumber: 3 });
+        },
+        requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
+      });
+      const agentAssets = Array.from({ length: keptUnusedAssets + 4 }, (_, i) => ({
+        assetId: `agent-${i}`,
+        libraryFileId: `lib-agent-${i}`,
+      }));
+      session.receiveVersion({
+        deck: makeRichDeck(),
+        assets: agentAssets,
+        versionId: "agent-v2",
+        versionNumber: 2,
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.deepStrictEqual(sent, [{ declare: [], remove: [] }]);
+    }),
+  );
+
+  it.effect("declares a pasted picture with the file another writer's version gave it", () =>
+    Effect.gen(function* () {
+      const spares = Array.from({ length: keptUnusedAssets }, (_, i) => ({
+        assetId: `spare-${i}`,
+        libraryFileId: `lib-spare-${i}`,
+      }));
+      const sent: Array<StudioSlidesAssetChanges> = [];
+      let version = 2;
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: [{ assetId: "photo", libraryFileId: "lib-first" }, ...spares],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: (_deck, _base, assets) => {
+          sent.push(assets);
+          version += 1;
+          return Promise.resolve({ ok: true, versionId: `v${version}`, versionNumber: version });
+        },
+        requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
+      });
+      // An agent points the picture at another file.
+      session.receiveVersion({
+        deck: makeRichDeck(),
+        assets: [{ assetId: "photo", libraryFileId: "lib-second" }, ...spares],
+        versionId: "agent-v2",
+        versionNumber: 2,
+      });
+      // Nothing shows it and newer spares fill the room, so a save removes it.
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Tidy" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.deepStrictEqual(sent.at(-1)?.remove, ["photo"]);
+
+      session.apply([
+        {
+          type: "add_element",
+          slideId: "slide-1",
+          element: { id: "back", kind: "image", assetId: "photo", x: 0, y: 0, width: 9, height: 9 },
+        },
+      ]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.deepStrictEqual(sent.at(-1)?.declare, [
+        { assetId: "photo", libraryFileId: "lib-second" },
+      ]);
+    }),
+  );
+
+  it.effect(
+    "forgets a taken picture's preview once another writer's version replaces its file",
+    () =>
+      Effect.gen(function* () {
+        const main = mainLikeSave([]);
+        const session = createStudioSlidesSession({
+          deck: makeRichDeck(),
+          assets: [],
+          versionId: "v1",
+          versionNumber: 1,
+          canEdit: true,
+          saveDelayMs: 0,
+          save: main.save,
+          requestLatest: () => undefined,
+          importImage: takeIntoLibrary(),
+        });
+        const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+        if (!taken.ok) throw new Error(taken.message);
+        const shown = withPhoto(makeRichDeck(), taken.assetId);
+        session.receiveVersion({
+          deck: shown,
+          assets: [{ assetId: taken.assetId, libraryFileId: "lib-agent" }],
+          versionId: "agent-v9",
+          versionNumber: 9,
+        });
+        assert.isFalse(Object.hasOwn(session.getSnapshot().addedImages, taken.assetId));
+      }),
+  );
+
+  it.effect("keeps a taken picture's preview only while a save may still declare it", () =>
+    Effect.gen(function* () {
+      const main = mainLikeSave([]);
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: [],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      const taken: Array<string> = [];
+      for (let i = 0; i < keptUnusedAssets + 2; i += 1) {
+        const answer = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+        if (!answer.ok) throw new Error(answer.message);
+        taken.push(answer.assetId);
+      }
+      assert.strictEqual(Object.keys(session.getSnapshot().addedImages).length, taken.length);
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Pictures taken" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      // The two oldest were not declared; a paste of them loads from the library instead.
+      assert.deepStrictEqual(Object.keys(session.getSnapshot().addedImages), taken.slice(2));
+      assert.isTrue(session.getSnapshot().pictureIds.has(taken[0] ?? ""));
+    }),
+  );
+
+  it.effect("never declares again a picture another writer removed, unless the deck shows it", () =>
+    Effect.gen(function* () {
+      const main = mainLikeSave(["old-1", "old-2"], new Set(["old-1", "old-2"]));
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: [
+          { assetId: "old-1", libraryFileId: "lib-old-1" },
+          { assetId: "old-2", libraryFileId: "lib-old-2" },
+        ],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
+      });
+      // An agent removed both pictures and deleted their library files.
+      main.state.declared = new Set();
+      session.receiveVersion({
+        deck: makeRichDeck(),
+        assets: [],
+        versionId: "a2",
+        versionNumber: 2,
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+      assert.deepStrictEqual([...main.state.declared], []);
+    }),
+  );
+
+  it.effect("lets the person undo or delete a shown picture whose library file was deleted", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(studioMaxDocumentAssets);
+      const main = mainLikeSave(
+        assets.map((asset) => asset.assetId),
+        new Set(["asset-0"]),
+      );
+      const session = createStudioSlidesSession({
+        deck,
+        assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      session.apply([
+        { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-0"] },
+      ]);
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+      if (!taken.ok) throw new Error(taken.message);
+      const photo = { kind: "image" as const, x: 0, y: 0, width: 9, height: 9 };
+      session.apply([
+        {
+          type: "add_element",
+          slideId: "pictures-0",
+          element: { ...photo, id: "new", assetId: taken.assetId },
+        },
+      ]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.isFalse(main.state.declared.has("asset-0"));
+
+      // Room again: the picture only undo may bring back is not declared again before it shows.
+      session.apply([
+        { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-1"] },
+      ]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+
+      // Undo shows it; that save fails, and deleting it saves again.
+      session.undo();
+      session.undo();
+      session.undo();
+      assert.isFalse(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(session.getSnapshot().problem?.kind, "error");
+      assert.isNull(
+        session.apply([
+          { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-0"] },
+        ]),
+      );
+      // The edit's own save retries; whenSaved answers at once while the error shows.
+      yield* Effect.promise(settle);
+      assert.isNull(session.getSnapshot().problem);
+      assert.isFalse(main.state.declared.has("asset-0"));
+    }),
+  );
+
+  it.effect("removes a picture a version declares twice only once", () =>
+    Effect.gen(function* () {
+      const oldest = { assetId: "old-0", libraryFileId: "lib-old-0" };
+      const newer = Array.from({ length: keptUnusedAssets }, (_, i) => ({
+        assetId: `old-${i + 1}`,
+        libraryFileId: `lib-old-${i + 1}`,
+      }));
+      const main = mainLikeSave(["old-0", ...newer.map((asset) => asset.assetId)]);
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: [oldest, oldest, ...newer],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Tidy" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+      assert.isFalse(main.state.declared.has("old-0"));
+    }),
+  );
+
+  it.effect("refuses an edit that would show more pictures than a document holds", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(studioMaxDocumentAssets);
+      const main = mainLikeSave(assets.map((asset) => asset.assetId));
+      const session = createStudioSlidesSession({
+        deck,
+        assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      session.apply([
+        { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-0"] },
+      ]);
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+      if (!taken.ok) throw new Error(taken.message);
+      const photo = { kind: "image" as const, x: 0, y: 0, width: 9, height: 9 };
+      assert.isNull(
+        session.apply([
+          {
+            type: "add_element",
+            slideId: "pictures-0",
+            element: { ...photo, id: "new", assetId: taken.assetId },
+          },
+        ]),
+      );
+      const full = session.getSnapshot().deck;
+      // As pasting the deleted picture back would.
+      assert.strictEqual(
+        session.apply([
+          {
+            type: "add_element",
+            slideId: "pictures-1",
+            element: { ...photo, id: "pasted", assetId: "asset-0" },
+          },
+        ]),
+        studioSlideImageRefusals.tooMany,
+      );
+      assert.strictEqual(session.getSnapshot().deck, full);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+    }),
+  );
+
+  it.effect("reapplies no edit past the picture limit onto another writer's fuller deck", () =>
+    Effect.gen(function* () {
+      const ours = deckShowing(studioMaxDocumentAssets - keptUnusedAssets);
+      const theirs = deckShowing(studioMaxDocumentAssets);
+      const main = mainLikeSave(theirs.assets.map((asset) => asset.assetId));
+      const session = createStudioSlidesSession({
+        deck: ours.deck,
+        assets: theirs.assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 60_000,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      for (let i = 0; i < 6; i += 1) {
+        const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+        if (!taken.ok) throw new Error(taken.message);
+        assert.isNull(
+          session.apply([
+            {
+              type: "add_element",
+              slideId: "slide-1",
+              element: {
+                id: `new-${i}`,
+                kind: "image",
+                assetId: taken.assetId,
+                x: 0,
+                y: 0,
+                width: 9,
+                height: 9,
+              },
+            },
+          ]),
+        );
+      }
+      // An agent shows the spare pictures first.
+      session.receiveVersion({
+        deck: theirs.deck,
+        assets: theirs.assets,
+        versionId: "a2",
+        versionNumber: 2,
+      });
+      expectConflict(session.getSnapshot().problem).reapply?.();
+      const after = session.getSnapshot();
+      assert.strictEqual(collectReferencedSlideAssetIds(after.deck).size, studioMaxDocumentAssets);
+      assert.strictEqual(after.notice?.message, studioSlideImageRefusals.notReapplied);
+      assert.isNull(session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]));
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+    }),
+  );
+
+  it.effect("counts the pictures taken for one edit against the limit", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(studioMaxDocumentAssets - 2);
+      const session = createStudioSlidesSession({
+        deck,
+        assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        save: () => Promise.reject(new Error("never saves")),
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      const answers = [];
+      for (let alongside = 0; alongside < 3; alongside += 1) {
+        answers.push(
+          yield* Effect.promise(() => session.addImage(pngFile(), { adds: alongside + 1 })),
+        );
+      }
+      assert.deepStrictEqual(
+        answers.map((answer) => answer.ok),
+        [true, true, false],
+      );
+    }),
+  );
+
+  it.effect("takes a picture that replaces one in a full deck", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(studioMaxDocumentAssets);
+      const main = mainLikeSave(assets.map((asset) => asset.assetId));
+      const session = createStudioSlidesSession({
+        deck,
+        assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 0 }));
+      if (!taken.ok) throw new Error(taken.message);
+      assert.isNull(
+        session.apply([
+          {
+            type: "update_element",
+            slideId: "pictures-0",
+            elementId: "photo-0-0",
+            kind: "image",
+            changes: { assetId: taken.assetId },
+          },
+        ]),
+      );
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.isTrue(main.state.declared.has(taken.assetId));
+      assert.isFalse(main.state.declared.has("asset-0"));
+    }),
+  );
+
+  it.effect("refuses a picture once the deck shows as many as a document holds", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(studioMaxDocumentAssets);
+      const session = createStudioSlidesSession({
+        deck,
+        assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        save: () => Promise.reject(new Error("never saves")),
+        requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
+      });
+      const answer = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+      assert.deepStrictEqual(answer, { ok: false, message: studioSlideImageRefusals.tooMany });
+    }),
+  );
+
+  it.effect("refuses a picture over the size limit before reading it", () =>
+    Effect.gen(function* () {
+      let imports = 0;
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: [],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        save: () => Promise.reject(new Error("never saves")),
+        requestLatest: () => undefined,
+        importImage: () => {
+          imports += 1;
+          return refuseSlidesImages({ name: "", bytes: new Uint8Array() });
+        },
+      });
+      const huge = new File([new Uint8Array(studioMaxSlideImageBytes + 1)], "huge.png");
+      const answer = yield* Effect.promise(() => session.addImage(huge, { adds: 1 }));
+      assert.deepStrictEqual(answer, { ok: false, message: studioSlideImageRefusals.tooLarge });
+      assert.strictEqual(imports, 0);
+    }),
+  );
+
   it("keeps editor components on the slides session alone, never Studio IPC", () => {
     const editorFiles = [
       "components/studio/studio-slides-editor.tsx",
@@ -398,6 +1389,13 @@ describe("Studio slides session", () => {
       "components/studio/studio-slides-notes.tsx",
       "components/studio/studio-slides-present.tsx",
       "components/studio/studio-slides-format-panel.tsx",
+      "components/studio/studio-slides-format-fields.tsx",
+      "components/studio/studio-slides-colour-picker.tsx",
+      "components/studio/studio-slides-object-format.tsx",
+      "components/studio/studio-slides-text-format.tsx",
+      "components/studio/studio-slides-text-toolbar.tsx",
+      "components/studio/studio-slides-insert.tsx",
+      "components/studio/studio-slides-insert-actions.ts",
       "components/studio/studio-slides-gestures.ts",
       "components/studio/studio-slides-object-actions.ts",
       "components/studio/studio-slides-selection-frame.tsx",

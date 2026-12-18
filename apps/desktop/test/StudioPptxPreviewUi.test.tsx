@@ -390,7 +390,7 @@ describe("Imported PowerPoint previews in <StudioPreviewPane> (#386)", () => {
         version: null,
         deck: fiveSlideDeck,
         charts: [revenueChart],
-        assetIds: [],
+        assets: [],
         resolvedAssets: {},
         ...(withCompanion.companionPdfBytes !== undefined
           ? { companionPdfBytes: withCompanion.companionPdfBytes }

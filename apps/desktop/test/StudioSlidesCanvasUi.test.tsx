@@ -20,6 +20,7 @@ import {
   type StudioSlidesSession,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
+import { refuseSlidesImages } from "./studioSlidesFixtures.ts";
 
 installDialogShims();
 
@@ -58,12 +59,15 @@ const makeSession = (deck: StudioSlidesDeck): StudioSlidesSession => {
     return { ok: true, versionId: `ver-${version}`, versionNumber: version };
   });
   return createStudioSlidesSession({
+    // The document declares this photo, though it is too large to preview.
+    assets: [{ assetId: "big-photo", libraryFileId: "library-big-photo" }],
     deck,
     versionId: "ver-1",
     versionNumber: 1,
     canEdit: true,
     save,
     requestLatest: () => undefined,
+    importImage: refuseSlidesImages,
     // Saves wait, so undo history is all that changes during a test.
     saveDelayMs: 60_000,
   });
@@ -76,8 +80,6 @@ const renderEditor = (session: StudioSlidesSession, title = "Q4 Review") =>
       title={title}
       subtitle="Studio · Only you"
       charts={[]}
-      // The document declares this photo, though it is too large to preview.
-      assetIds={["big-photo"]}
       resolvedAssets={{}}
       exporting={false}
       onExportPdf={async () => undefined}
@@ -158,7 +160,6 @@ describe("editing objects on the slide", () => {
         title="Q4 Review"
         subtitle="Studio · Only you"
         charts={[]}
-        assetIds={[]}
         resolvedAssets={{}}
         exporting={false}
         onExportPdf={async () => undefined}
@@ -252,7 +253,6 @@ describe("editing objects on the slide", () => {
           title="Deck A"
           subtitle="Studio · Only you"
           charts={[]}
-          assetIds={[]}
           resolvedAssets={{}}
           exporting={false}
           onExportPdf={async () => undefined}
@@ -263,7 +263,6 @@ describe("editing objects on the slide", () => {
           title="Deck B"
           subtitle="Studio · Only you"
           charts={[]}
-          assetIds={[]}
           resolvedAssets={{}}
           exporting={false}
           onExportPdf={async () => undefined}
@@ -277,6 +276,7 @@ describe("editing objects on the slide", () => {
     const clipboardData = {
       setData: (type: string, value: string) => store.set(type, value),
       getData: (type: string) => store.get(type) ?? "",
+      files: [],
     };
 
     fireEvent.pointerDown(stageA, { pointerId: 1, button: 0, ...at(1, 150, 150) });
@@ -369,6 +369,7 @@ describe("editing objects on the slide", () => {
     const clipboardData = {
       setData: () => undefined,
       getData: (type: string) => (type === studioSlidesClipboardType ? payload : ""),
+      files: [],
     };
     fireEvent.cut(stage, { clipboardData });
     fireEvent.paste(stage, { clipboardData });
@@ -394,12 +395,14 @@ describe("editing objects on the slide", () => {
 
   it("selects in a read-only deck, for copying, but moves nothing", () => {
     const session = createStudioSlidesSession({
+      assets: [],
       deck: twoBoxes,
       versionId: "ver-1",
       versionNumber: 1,
       canEdit: false,
       save: vi.fn<StudioSlidesSave>(),
       requestLatest: () => undefined,
+      importImage: refuseSlidesImages,
     });
     renderEditor(session);
     const stage = stageAt(1);
@@ -417,7 +420,14 @@ describe("editing objects on the slide", () => {
     fireEvent.pointerMove(stage, { pointerId: 1, ...at(1, 300, 300) });
     // An agent moves the box first.
     const agentDeck = deckWith([text("a", "Alpha", 700, 500), text("b", "Beta", 400, 300)]);
-    act(() => session.receiveVersion({ deck: agentDeck, versionId: "agent-2", versionNumber: 2 }));
+    act(() =>
+      session.receiveVersion({
+        assets: [],
+        deck: agentDeck,
+        versionId: "agent-2",
+        versionNumber: 2,
+      }),
+    );
     fireEvent.pointerUp(stageAt(1), { pointerId: 1, ...at(1, 300, 300) });
     expect(elementOf(session, "a")).toMatchObject({ x: 700, y: 500 });
     expect(session.getSnapshot().canUndo).toBe(false);
@@ -434,7 +444,14 @@ describe("editing objects on the slide", () => {
       ...twoBoxes,
       slides: [twoBoxes.slides[0]!, { id: "slide-2", elements: [text("n", "New", 0, 0)] }],
     };
-    act(() => session.receiveVersion({ deck: agentDeck, versionId: "agent-2", versionNumber: 2 }));
+    act(() =>
+      session.receiveVersion({
+        assets: [],
+        deck: agentDeck,
+        versionId: "agent-2",
+        versionNumber: 2,
+      }),
+    );
     fireEvent.pointerUp(stageAt(1), { pointerId: 1, ...at(1, 300, 300) });
     expect(elementOf(session, "a")).toMatchObject({ x: 250, y: 250 });
     expect(session.getSnapshot().deck.slides[1]!.elements).toHaveLength(1);
@@ -474,6 +491,7 @@ describe("editing objects on the slide", () => {
     const clipboardData = {
       setData: (type: string, value: string) => store.set(type, value),
       getData: (type: string) => store.get(type) ?? "",
+      files: [],
     };
     fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(1, 200, 200) });
     fireEvent.pointerUp(stage, { pointerId: 1, ...at(1, 200, 200) });

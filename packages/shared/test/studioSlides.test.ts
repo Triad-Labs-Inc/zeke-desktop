@@ -743,3 +743,59 @@ describe("text box line starts", () => {
     });
   });
 });
+
+const deckWithOne = (element: Record<string, unknown>) => ({
+  schemaVersion: 2,
+  width: 1280,
+  height: 720,
+  theme: makeFiveSlideFixture().theme,
+  slides: [
+    { id: "s1", elements: [{ id: "e1", x: 10, y: 10, width: 200, height: 100, ...element }] },
+  ],
+});
+
+describe("shape, line and image properties", () => {
+  const options = { assetIds: new Set(["photo"]) };
+
+  it("keeps a line's arrow ends and an image's crop and border", () => {
+    const line = validateStudioSlidesDeck(
+      deckWithOne({ kind: "shape", shape: "line", arrowStart: true, arrowEnd: false }),
+    );
+    expect(line.ok && line.value.slides[0]!.elements[0]).toMatchObject({ arrowStart: true });
+    expect(line.ok && "arrowEnd" in line.value.slides[0]!.elements[0]!).toBe(false);
+
+    const image = validateStudioSlidesDeck(
+      deckWithOne({
+        kind: "image",
+        assetId: "photo",
+        crop: { left: 0.1, top: 0, right: 0.2, bottom: 0.25 },
+        stroke: "#C2603F",
+        strokeWidth: 2,
+      }),
+      options,
+    );
+    expect(image.ok && image.value.slides[0]!.elements[0]).toMatchObject({
+      crop: { left: 0.1, top: 0, right: 0.2, bottom: 0.25 },
+      stroke: "#C2603F",
+      strokeWidth: 2,
+    });
+  });
+
+  it("refuses a crop that leaves too little of the picture, and arrow ends that are not booleans", () => {
+    const tooMuch = validateStudioSlidesDeck(
+      deckWithOne({
+        kind: "image",
+        assetId: "photo",
+        crop: { left: 0.5, top: 0, right: 0.5, bottom: 0 },
+      }),
+      options,
+    );
+    expect(tooMuch.ok).toBe(false);
+    expect(!tooMuch.ok && tooMuch.issues[0]!.path).toMatch(/crop$/);
+
+    const arrow = validateStudioSlidesDeck(
+      deckWithOne({ kind: "shape", shape: "line", arrowEnd: "yes" }),
+    );
+    expect(!arrow.ok && arrow.issues[0]!.path).toMatch(/arrowEnd$/);
+  });
+});

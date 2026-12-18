@@ -538,6 +538,7 @@ const buildSlidesPreviewPayload = (args: {
       scope,
       envelope,
       deck,
+      include: "declared",
       ...(onStoreError !== undefined ? { onStoreError } : {}),
     });
 
@@ -568,7 +569,7 @@ const buildSlidesPreviewPayload = (args: {
         version,
         deck,
         charts,
-        assetIds: [...assetIds],
+        assets: envelope.assets,
         resolvedAssets,
         ...(companionPdfBytes !== undefined ? { companionPdfBytes } : {}),
       },

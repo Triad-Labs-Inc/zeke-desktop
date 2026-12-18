@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioPreviewPane } from "../src/renderer/components/studio/studio-preview-pane.tsx";
+import { StudioSlidesDocument } from "../src/renderer/components/studio/studio-slides-document.tsx";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import {
@@ -18,7 +19,7 @@ import type {
   StudioResolvedPreviewAsset,
 } from "../src/studioIpc.ts";
 import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
-import { makeViewerDeckV1, migrateV1Deck } from "./studioSlidesFixtures.ts";
+import { makeViewerDeckV1, migrateV1Deck, refuseSlidesImages } from "./studioSlidesFixtures.ts";
 
 installDialogShims();
 
@@ -35,6 +36,7 @@ const tinyPngDataUrl =
 const resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>> = {
   "asset-diagram": { dataUrl: tinyPngDataUrl, mimeType: "image/png" },
 };
+const declaredAssets = [{ assetId: "asset-diagram", libraryFileId: "library-diagram" }];
 
 const revenueChart: StudioChartSpec = {
   id: "chart-q4-rev",
@@ -67,12 +69,14 @@ const makeSession = (
       return { ok: true, versionId: `ver-${version}`, versionNumber: version };
     });
   const session = createStudioSlidesSession({
+    assets: declaredAssets,
     deck: options.deck ?? fiveSlideDeck,
     versionId: "ver-1",
     versionNumber: 1,
     canEdit: options.canEdit ?? true,
     save,
     requestLatest: () => undefined,
+    importImage: refuseSlidesImages,
     saveDelayMs: 0,
   });
   return { session, save };
@@ -88,7 +92,6 @@ const renderEditor = (
       title="Q4 Review"
       subtitle="Studio · Only you"
       charts={[revenueChart]}
-      assetIds={Object.keys(resolvedAssets)}
       resolvedAssets={resolvedAssets}
       exporting={false}
       onExportPdf={overrides.onExportPdf ?? (async () => undefined)}
@@ -170,7 +173,7 @@ const deckPayload = (
   version,
   deck: fiveSlideDeck,
   charts: [revenueChart],
-  assetIds: Object.keys(resolvedAssets),
+  assets: declaredAssets,
   resolvedAssets,
 });
 
@@ -375,6 +378,7 @@ describe("<StudioSlidesEditor>", () => {
     // An agent's v4 arrives; Reload latest shows it and drops the change.
     act(() => {
       session.receiveVersion({
+        assets: [],
         deck: { ...fiveSlideDeck, slides: fiveSlideDeck.slides.slice(0, 2) },
         versionId: "ver-4",
         versionNumber: 4,
@@ -685,5 +689,87 @@ describe("the Slides editor in the Studio preview pane", () => {
         expectedScope: scopeA,
       });
     });
+  });
+});
+
+/** A deck opened at version 1 whose later version shows a picture with no preview. */
+const openWithCutPicture = () => {
+  const file = deckFile("file-deck-cut", "ver-1");
+  const cut = { assetId: "asset-cut", libraryFileId: "library-cut" };
+  // Too large to load while nothing showed it.
+  const opened = {
+    ...deckPayload(file, deckVersion(file.fileId, 1), true),
+    assets: [...declaredAssets, cut],
+  };
+  const pastedBack: StudioSlidesDeck = {
+    ...fiveSlideDeck,
+    slides: fiveSlideDeck.slides.map((slide, index) =>
+      index === 0
+        ? {
+            ...slide,
+            elements: [
+              ...slide.elements,
+              {
+                id: "back",
+                kind: "image",
+                assetId: cut.assetId,
+                x: 0,
+                y: 0,
+                width: 9,
+                height: 9,
+              },
+            ],
+          }
+        : slide,
+    ),
+  };
+  const onRefreshLatest = vi.fn<() => Promise<void>>(async () => undefined);
+  const show = (payload: StudioLibraryFileSlidesPreviewPayload) => (
+    <StudioSlidesDocument
+      payload={payload}
+      title="Q4 Review"
+      historicalVersionNumber={null}
+      exporting={false}
+      menuGroups={[]}
+      onPatchDocument={async () => ({ ok: false, error: "internal_error", message: "No." })}
+      onRefreshLatest={onRefreshLatest}
+      onImportImage={refuseSlidesImages}
+      onExportPdf={async () => undefined}
+      onExportPptx={async () => undefined}
+      onClose={() => undefined}
+    />
+  );
+  const view = render(show(opened));
+  const shownWithoutPreview = (versionNumber: number) => ({
+    ...deckPayload(file, deckVersion(file.fileId, versionNumber), true),
+    assets: opened.assets,
+    deck: pastedBack,
+  });
+  return { view, show, onRefreshLatest, shownWithoutPreview };
+};
+
+describe("<StudioSlidesDocument>", () => {
+  it("reads the deck again once for a picture its saved version shows without a preview", () => {
+    const { view, show, onRefreshLatest, shownWithoutPreview } = openWithCutPicture();
+    expect(onRefreshLatest).not.toHaveBeenCalled();
+
+    view.rerender(show(shownWithoutPreview(2)));
+    expect(onRefreshLatest).toHaveBeenCalledTimes(1);
+    // A picture that still has no preview after that read is not asked for again.
+    view.rerender(show(shownWithoutPreview(2)));
+    expect(onRefreshLatest).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again when the person's next save overtakes the read before it answers", () => {
+    const { view, show, onRefreshLatest, shownWithoutPreview } = openWithCutPicture();
+    view.rerender(show(shownWithoutPreview(2)));
+    expect(onRefreshLatest).toHaveBeenCalledTimes(1);
+    // The save's own version arrives and the read for version 2 is dropped.
+    view.rerender(show(shownWithoutPreview(3)));
+    expect(onRefreshLatest).toHaveBeenCalledTimes(2);
+    // The read of version 3 answers, still without a preview: not asked again.
+    view.rerender(show(shownWithoutPreview(3)));
+    view.rerender(show(shownWithoutPreview(3)));
+    expect(onRefreshLatest).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,11 +1,16 @@
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
   StudioDocumentIpcAnswer,
   StudioDocumentPatchResult,
   StudioLibraryFileSlidesPreviewPayload,
 } from "../../../studioIpc.ts";
-import { createStudioSlidesSession, makeStudioSlidesSave } from "../../lib/studioSlidesSession.ts";
+import {
+  createStudioSlidesSession,
+  makeStudioSlidesSave,
+  type StudioSlidesImportImage,
+} from "../../lib/studioSlidesSession.ts";
+import { useReloadForMissingPreviews } from "../../lib/useReloadForMissingPreviews.ts";
 import { PdfPreview } from "../file-preview/pdf-preview.tsx";
 import { type SlidesEditorMenuGroup, StudioSlidesEditor } from "./studio-slides-editor.tsx";
 
@@ -20,6 +25,7 @@ export interface StudioSlidesDocumentProps {
     request: StudioDocumentPatchRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
   readonly onRefreshLatest: () => Promise<void>;
+  readonly onImportImage: StudioSlidesImportImage;
   readonly onExportPdf: () => Promise<void>;
   readonly onExportPptx: () => Promise<void>;
   readonly onOpenExternal?: (() => Promise<void>) | undefined;
@@ -39,6 +45,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   menuGroups,
   onPatchDocument,
   onRefreshLatest,
+  onImportImage,
   onExportPdf,
   onExportPptx,
   onOpenExternal,
@@ -48,6 +55,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   const [session] = useState(() =>
     createStudioSlidesSession({
       deck: payload.deck,
+      assets: payload.assets,
       versionId: payload.versionId,
       versionNumber: payload.versionNumber,
       canEdit: historicalVersionNumber === null && payload.isLatest,
@@ -55,6 +63,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       requestLatest: () => {
         void onRefreshLatest();
       },
+      importImage: onImportImage,
     }),
   );
 
@@ -70,11 +79,24 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
     if (payload.versionId !== null && payload.versionNumber !== null) {
       session.receiveVersion({
         deck: payload.deck,
+        assets: payload.assets,
         versionId: payload.versionId,
         versionNumber: payload.versionNumber,
       });
     }
   }, [payload, session]);
+
+  // Only the previews, so an edit, drag or save state does not render the document again.
+  const addedImages = useSyncExternalStore(
+    session.subscribe,
+    () => session.getSnapshot().addedImages,
+  );
+  useReloadForMissingPreviews({
+    payload,
+    addedImages,
+    live: historicalVersionNumber === null && payload.isLatest,
+    onRefreshLatest,
+  });
 
   const companionPdfBytes = payload.companionPdfBytes;
   const groups = useMemo<ReadonlyArray<SlidesEditorMenuGroup>>(
@@ -105,7 +127,6 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
           : "Studio · Only you"
       }
       charts={payload.charts}
-      assetIds={payload.assetIds}
       resolvedAssets={payload.resolvedAssets}
       exporting={exporting}
       onExportPdf={onExportPdf}

@@ -1,6 +1,7 @@
 /**
  * Pure zero-dependency natural pixel-dimension prober for PNG, JPEG, GIF, and
- * WebP buffers so PPTX `contain` and `cover` layouts preserve exact aspect ratios.
+ * WebP buffers, so PPTX `contain` and `cover` layouts preserve exact aspect
+ * ratios and the Slides editor places, crops and resets pictures at their size.
  */
 export const probeRasterDimensions = (
   bytes: Uint8Array,
@@ -103,4 +104,24 @@ export const probeRasterDimensions = (
     }
   }
   return null;
+};
+
+/** The size of the picture in a `data:image/...;base64,` URL, or null if it is not one. */
+export const probeDataUrlDimensions = (
+  dataUrl: string,
+): { readonly width: number; readonly height: number } | null => {
+  const comma = dataUrl.indexOf(",");
+  if (!dataUrl.startsWith("data:image/") || comma < 0) {
+    return null;
+  }
+  try {
+    const binary = atob(dataUrl.slice(comma + 1));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return probeRasterDimensions(bytes);
+  } catch {
+    return null;
+  }
 };

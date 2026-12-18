@@ -6,6 +6,7 @@ import {
   isSafeLibraryAssetFileId,
   type StudioDocumentEnvelope,
   type StudioScope,
+  studioMaxSlideImageBytes,
   type StudioSlidesDeck,
 } from "@zeke/shared";
 import { Effect } from "effect";
@@ -20,8 +21,10 @@ import { readFileBytesNoFollowAsync, resolveContainedLibraryFile } from "./studi
  * export (`studioSlidesHandler.ts`).
  *
  * Security invariants:
- * - Only resolves assets declared in `envelope.assets` AND actively referenced
- *   by the validated `deck`.
+ * - Only resolves assets declared in `envelope.assets`. Export takes only those
+ *   the validated `deck` uses; the live preview also takes declared ones the
+ *   deck no longer uses, after those it does, so a picture cut and pasted back
+ *   shows at once.
  * - Every `libraryFileId` is strictly scoped to Main's authoritative
  *   `(accountId, workspaceId)` and verified via `resolveContainedLibraryFile`
  *   + `O_NOFOLLOW`.
@@ -29,8 +32,14 @@ import { readFileBytesNoFollowAsync, resolveContainedLibraryFile } from "./studi
  *   instead of trusting metadata MIME types, rejecting disguised SVG/HTML/etc.
  */
 
-export const studioMaxSlidesAssetPreviewBytes = 8 * 1024 * 1024;
+export const studioMaxSlidesAssetPreviewBytes = studioMaxSlideImageBytes;
 export const studioMaxSlidesTotalAssetsPreviewBytes = 24 * 1024 * 1024;
+/**
+ * Of that, what pictures the deck no longer shows may take: enough for the few
+ * just cut. One left out loads when the editor reads the deck again after a
+ * save shows it.
+ */
+export const studioMaxSlidesUnusedAssetsPreviewBytes = 4 * 1024 * 1024;
 
 export const resolveStudioSlidesAssets = (args: {
   readonly store: StudioStoreService;
@@ -38,26 +47,40 @@ export const resolveStudioSlidesAssets = (args: {
   readonly scope: StudioScope;
   readonly envelope: Pick<StudioDocumentEnvelope, "assets">;
   readonly deck: StudioSlidesDeck;
+  /** "used": only the deck's pictures, as exports need. "declared": the rest after them, as the editor may paste them back. */
+  readonly include: "used" | "declared";
   readonly onStoreError?: (error: StudioStoreError) => void;
 }): Effect.Effect<Readonly<Record<string, StudioResolvedPreviewAsset>>> =>
   Effect.gen(function* () {
-    const { store, directories, scope, envelope, deck, onStoreError } = args;
+    const { store, directories, scope, envelope, deck, include, onStoreError } = args;
     const referencedAssetIds = collectReferencedSlideAssetIds(deck);
     const resolvedAssets: Record<string, StudioResolvedPreviewAsset> = {};
     const seenAssetIds = new Set<string>();
     let totalAssetBytes = 0;
+    let unusedAssetBytes = 0;
+    // Used pictures first, so ones the deck no longer shows never take their
+    // budget; then unused ones newest first, as the editor keeps the newest.
+    const ordered = [
+      ...envelope.assets.filter((asset) => referencedAssetIds.has(asset.assetId)),
+      ...(include === "declared"
+        ? envelope.assets.filter((asset) => !referencedAssetIds.has(asset.assetId)).toReversed()
+        : []),
+    ];
 
-    for (const asset of envelope.assets) {
+    for (const asset of ordered) {
       if (
         !isSafeDocumentId(asset.assetId) ||
         seenAssetIds.has(asset.assetId) ||
-        !referencedAssetIds.has(asset.assetId) ||
         !isSafeLibraryAssetFileId(asset.libraryFileId)
       ) {
         continue;
       }
       seenAssetIds.add(asset.assetId);
-      const remainingBudget = studioMaxSlidesTotalAssetsPreviewBytes - totalAssetBytes;
+      const used = referencedAssetIds.has(asset.assetId);
+      const totalLeft = studioMaxSlidesTotalAssetsPreviewBytes - totalAssetBytes;
+      const remainingBudget = used
+        ? totalLeft
+        : Math.min(totalLeft, studioMaxSlidesUnusedAssetsPreviewBytes - unusedAssetBytes);
       if (remainingBudget <= 0) {
         break;
       }
@@ -89,6 +112,9 @@ export const resolveStudioSlidesAssets = (args: {
       }
       const detectedMime = fileContentTypes[detectedKind];
       totalAssetBytes += assetRead.bytes.byteLength;
+      if (!used) {
+        unusedAssetBytes += assetRead.bytes.byteLength;
+      }
       const base64 = Buffer.from(assetRead.bytes).toString("base64");
       Object.defineProperty(resolvedAssets, asset.assetId, {
         value: {

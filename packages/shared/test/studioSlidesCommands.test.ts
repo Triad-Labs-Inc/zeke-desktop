@@ -324,6 +324,45 @@ describe("element commands", () => {
     ).toBe("That change does not fit this object.");
   });
 
+  it("removes a property set to undefined, as a border or an arrow end turned off", () => {
+    const withLine = applied(
+      run({
+        type: "add_element",
+        slideId: "s2",
+        element: {
+          id: "l1",
+          kind: "shape",
+          shape: "line",
+          x: 10,
+          y: 10,
+          width: 300,
+          height: 0,
+          stroke: "#111111",
+          arrowEnd: true,
+        },
+      }),
+    );
+    const deck = applied(
+      applyStudioSlidesCommand(withLine, {
+        type: "update_element",
+        kind: "shape",
+        slideId: "s2",
+        elementId: "l1",
+        changes: { arrowEnd: undefined, arrowStart: true, stroke: undefined },
+      }),
+    );
+    expect(deck.slides[1]!.elements[0]).toEqual({
+      id: "l1",
+      kind: "shape",
+      shape: "line",
+      x: 10,
+      y: 10,
+      width: 300,
+      height: 0,
+      arrowStart: true,
+    });
+  });
+
   it("gives a duplicated chart a new id and refuses a chart id already in the deck", () => {
     const chart = {
       id: "c1",

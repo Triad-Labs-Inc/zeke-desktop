@@ -20,18 +20,21 @@ import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentCont
 import { sameStudioScope } from "@zeke/shared/studioState";
 import type {
   RunnerSupervisorPhase,
+  StudioAnswer,
   StudioChangedEvent,
   StudioChatPage,
   StudioChatSummary,
   StudioDocumentIpcAnswer,
   StudioDocumentPatchResult,
   StudioErrorCode,
+  StudioImportSlidesImageRequest,
   StudioInvalidatedEvent,
   StudioLibraryFilePreviewPayload,
   StudioProviderActionKind,
   StudioProviderActionResult,
   StudioRecoverMode,
   StudioRestoreLibraryFileVersionResult,
+  StudioSlidesImageImport,
   StudioZekeApi,
 } from "../../studioIpc.ts";
 
@@ -212,6 +215,10 @@ export interface StudioStoreActions {
     versionNumber?: number,
   ) => Promise<StudioLibraryFile | null>;
   readonly dismissPreviewDisclosure: () => void;
+  /** Copies a picture for a slide into the library; the deck declares it when it next saves. */
+  readonly importSlidesImage: (
+    request: Pick<StudioImportSlidesImageRequest, "name" | "bytes">,
+  ) => Promise<StudioAnswer<StudioSlidesImageImport>>;
   readonly patchDocument: (
     request: StudioDocumentPatchRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;

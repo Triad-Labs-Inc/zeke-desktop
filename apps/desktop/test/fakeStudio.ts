@@ -475,6 +475,17 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         message: "Spreadsheet import not mocked.",
       });
     },
+    importStudioSlidesImage: (request) => {
+      record("importStudioSlidesImage", request);
+      if (options.studioHandlers?.importStudioSlidesImage !== undefined) {
+        return options.studioHandlers.importStudioSlidesImage(request);
+      }
+      return Promise.resolve({
+        ok: false,
+        error: "not_found",
+        message: "Slides image import not mocked.",
+      });
+    },
     onStudioChanged: (listener) => {
       changedListeners.add(listener);
       return () => {

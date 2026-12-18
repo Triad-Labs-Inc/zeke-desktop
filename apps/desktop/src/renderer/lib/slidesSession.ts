@@ -1,4 +1,4 @@
-import type { StudioSlidesDeck } from "@zeke/shared/studioSlides";
+import type { StudioSlideResolvedAsset, StudioSlidesDeck } from "@zeke/shared/studioSlides";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import { useSyncExternalStore } from "react";
 
@@ -28,11 +28,23 @@ export type SlidesSessionProblem =
 
 export interface SlidesSessionSnapshot {
   readonly deck: StudioSlidesDeck;
+  /** Pictures this session added, by asset id, shown at once while the deck saves. */
+  readonly addedImages: Readonly<Record<string, StudioSlideResolvedAsset>>;
+  /**
+   * Every picture the deck may show, including ones too large to preview: a
+   * pasted image of any other is dropped, as the deck could not declare it.
+   */
+  readonly pictureIds: ReadonlySet<string>;
   readonly canEdit: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
   readonly saving: boolean;
   readonly problem: SlidesSessionProblem | null;
+  /**
+   * What the person should know about a change the session made itself, such
+   * as reapplied edits it left out; a new object each time.
+   */
+  readonly notice: { readonly message: string } | null;
 }
 
 export interface SlidesApplyOptions {
@@ -43,14 +55,41 @@ export interface SlidesApplyOptions {
   readonly mergeKey?: string;
 }
 
+/** A picture taken for the deck: the asset id an image element shows it by. */
+export type SlidesImageAnswer =
+  | {
+      readonly ok: true;
+      readonly assetId: string;
+      /** The picture's pixel size, or null when its bytes do not tell it. */
+      readonly size: { readonly width: number; readonly height: number } | null;
+    }
+  | { readonly ok: false; readonly message: string };
+
+export interface SlidesImageOptions {
+  /**
+   * How many pictures the edit that will show this one adds to the deck,
+   * counting this one and any taken for it before: 0 when it replaces one.
+   */
+  readonly adds: number;
+}
+
 export interface SlidesSession {
   readonly getSnapshot: () => SlidesSessionSnapshot;
   readonly subscribe: (listener: () => void) => () => void;
-  /** Applies the commands as one undo step. Returns why it could not, or `null`. */
+  /**
+   * Applies the commands as one undo step. Returns why it could not, or
+   * `null`; it refuses to show more pictures than a document holds.
+   */
   readonly apply: (
     commands: ReadonlyArray<StudioSlidesCommand>,
     options?: SlidesApplyOptions,
   ) => string | null;
+  /**
+   * Takes a picture for the deck, within the slide picture limits. It adds no
+   * object: an image element that shows it is a separate, undoable edit.
+   * It refuses one the deck has no room to show.
+   */
+  readonly addImage: (image: File, options: SlidesImageOptions) => Promise<SlidesImageAnswer>;
   readonly undo: () => void;
   readonly redo: () => void;
   /** Resolves once every change so far is saved; `false` if one could not be. */

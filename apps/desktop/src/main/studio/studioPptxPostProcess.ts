@@ -6,7 +6,8 @@ import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
  * - it omits ECMA-376 `<p:graphicFrame><p:xfrm rot="...">` rotation on tables
  *   and charts;
  * - it writes an `<a:pPr>` before every run, so a paragraph with several runs
- *   has several, where the schema allows one and only as the first child.
+ *   has several, where the schema allows one and only as the first child;
+ * - it cannot round a picture's corners or give it a border.
  *
  * Unmodified archive entries (media, charts, styles, relationships) copy their
  * original compressed bytes verbatim without re-compression.
@@ -323,16 +324,76 @@ export const keepFirstParagraphPropertiesXml = (slideXml: string): string =>
     });
   });
 
+/** What a picture needs that PptxGenJS cannot write: rounded corners and a border. */
+export interface PptxPictureFrame {
+  /** Corner radius as the OOXML `roundRect` adjust value, in (0, 50000]. */
+  readonly cornerAdjust?: number;
+  readonly border?: {
+    /** Six hex digits, no `#`. */
+    readonly color: string;
+    readonly widthEmu: number;
+  };
+}
+
+const pictureCloseToken = "</p:pic>";
+// PptxGenJS writes `ellipse` for a round picture (`rounding: true`), else `rect`.
+const pictureGeometryPattern = /<a:prstGeom prst="(rect|ellipse)">\s*<a:avLst\/>\s*<\/a:prstGeom>/;
+
+/**
+ * Gives each `<p:pic>` named in `framesByName` rounded corners (a `roundRect`
+ * geometry in place of `rect`) and a border (an `<a:ln>` after the geometry).
+ * A round picture keeps its `ellipse` and takes only the border.
+ */
+export const framePicturesXml = (
+  slideXml: string,
+  framesByName: ReadonlyMap<string, PptxPictureFrame>,
+): string => {
+  if (framesByName.size === 0) {
+    return slideXml;
+  }
+  return slideXml.replace(/<p:pic>[\s\S]*?<\/p:pic>/g, (pictureXml) => {
+    const name = /<p:cNvPr\b[^>]*\bname="([^"]+)"/.exec(pictureXml)?.[1];
+    const frame = name !== undefined ? framesByName.get(name) : undefined;
+    const shape = pictureGeometryPattern.exec(pictureXml)?.[1];
+    if (frame === undefined || shape === undefined) {
+      return pictureXml;
+    }
+    const adjust =
+      frame.cornerAdjust !== undefined
+        ? Math.round(Math.min(50_000, Math.max(0, frame.cornerAdjust)))
+        : 0;
+    const geometry =
+      shape === "ellipse"
+        ? `<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>`
+        : adjust > 0
+          ? `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${adjust}"/></a:avLst></a:prstGeom>`
+          : `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`;
+    const border =
+      frame.border !== undefined && /^[0-9A-F]{6}$/i.test(frame.border.color)
+        ? `<a:ln w="${Math.max(0, Math.round(frame.border.widthEmu))}"><a:solidFill><a:srgbClr val="${frame.border.color.toUpperCase()}"/></a:solidFill></a:ln>`
+        : "";
+    const framed = pictureXml.replace(pictureGeometryPattern, `${geometry}${border}`);
+    return framed.endsWith(pictureCloseToken) ? framed : pictureXml;
+  });
+};
+
+/** What to change on one slide: table and chart rotations, and picture frames, by object name. */
+export interface PptxSlidePatches {
+  readonly frameRotations: ReadonlyMap<string, number>;
+  readonly pictureFrames: ReadonlyMap<string, PptxPictureFrame>;
+}
+
 const slideEntryPattern = /^ppt\/slides\/slide\d+\.xml$/;
 
 /**
  * Rewrites every `ppt/slides/slideN.xml` entry of a PptxGenJS `.pptx` archive:
- * keeps one `<a:pPr>` per paragraph and attaches `<p:xfrm rot="...">` to the
- * rotated table and chart frames named in `rotationsBySlidePath`.
+ * keeps one `<a:pPr>` per paragraph, attaches `<p:xfrm rot="...">` to the
+ * rotated table and chart frames and frames the pictures named in
+ * `patchesBySlidePath`.
  */
 export const patchPptxSlides = (
   pptxBytes: Uint8Array,
-  rotationsBySlidePath: ReadonlyMap<string, ReadonlyMap<string, number>>,
+  patchesBySlidePath: ReadonlyMap<string, PptxSlidePatches>,
 ): Uint8Array => {
   const entries = readZipEntries(pptxBytes);
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -352,12 +413,15 @@ export const patchPptxSlides = (
       throw new Error(`Unsupported compression method ${entry.method} for ${entry.name}.`);
     }
     const originalXml = decoder.decode(rawBytes);
-    const slideRotations = rotationsBySlidePath.get(entry.name);
+    const patches = patchesBySlidePath.get(entry.name);
     const withParagraphs = keepFirstParagraphPropertiesXml(originalXml);
     const patchedXml =
-      slideRotations !== undefined && slideRotations.size > 0
-        ? injectGraphicFrameRotationsXml(withParagraphs, slideRotations)
-        : withParagraphs;
+      patches === undefined
+        ? withParagraphs
+        : framePicturesXml(
+            injectGraphicFrameRotationsXml(withParagraphs, patches.frameRotations),
+            patches.pictureFrames,
+          );
     if (patchedXml === originalXml) {
       return entry;
     }

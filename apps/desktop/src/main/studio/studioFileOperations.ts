@@ -23,6 +23,8 @@ import type {
   StudioDocumentIpcAnswer,
   StudioExportDocumentIpcRequest,
   StudioImportAttachmentsRequest,
+  StudioImportSlidesImageRequest,
+  StudioSlidesImageImport,
   StudioImportSpreadsheetCopyRequest,
   StudioImportSpreadsheetCopyResult,
   StudioLibraryFilePreviewPayload,
@@ -79,6 +81,7 @@ import {
   studioDisabledAnswer,
   type StudioProjection,
 } from "./studioProjection.ts";
+import { importSlidesImageToLibrary } from "./studioSlidesImageImport.ts";
 import { listLibraryFileVersions, restoreLibraryFileVersion } from "./studioVersionHistory.ts";
 
 /**
@@ -94,6 +97,9 @@ export interface StudioFileOperationsService {
   readonly importAttachments: (
     request: StudioImportAttachmentsRequest,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>;
+  readonly importSlidesImage: (
+    request: StudioImportSlidesImageRequest,
+  ) => Effect.Effect<StudioAnswer<StudioSlidesImageImport>>;
   readonly listLibraryFiles: (
     request?: StudioListLibraryFilesRequest,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
@@ -356,6 +362,25 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
             res.ok ? { ok: true as const, data: res.data.map((entry) => entry.attachment) } : res,
           ),
         ),
+      ),
+
+    importSlidesImage: (
+      request: StudioImportSlidesImageRequest,
+    ): Effect.Effect<StudioAnswer<StudioSlidesImageImport>> =>
+      withActiveScope(request.expectedScope, (scope) =>
+        importSlidesImageToLibrary({
+          store,
+          directories,
+          scope,
+          name: request.name,
+          bytes: request.bytes,
+          fileLock,
+          projection,
+          onStoreError: recordScopeError,
+          onVersionCommitted: (committedScope, file, version) => {
+            indexer.enqueue(committedScope, file, version);
+          },
+        }),
       ),
 
     listLibraryFiles: (
