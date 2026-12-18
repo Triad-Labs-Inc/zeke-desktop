@@ -283,10 +283,76 @@ export const writeStudioSlideChartCells = (
   return { ...chart, categories, series };
 };
 
+/**
+ * A pie's palette with one colour for each slice, each the colour that slice
+ * draws now, followed by any later palette colours no slice draws.
+ */
+const sliceColours = (chart: StudioChartSpec, fallback: ReadonlyArray<string>): Array<string> => {
+  const palette = studioSlideChartPalette(chart, fallback);
+  const length = Math.max(palette.length, chart.categories.length);
+  return Array.from({ length }, (_, i) => palette[i % palette.length]!);
+};
+
+/**
+ * `chart` drawing its slices from `colours`, or with no palette when every
+ * slice then draws its default colour. A palette shorter than the slices
+ * repeats over the later ones, so each slice is checked, not each colour.
+ */
+const withSlicePalette = (
+  chart: StudioChartSpec,
+  colours: ReadonlyArray<string>,
+  fallback: ReadonlyArray<string>,
+): StudioChartSpec => {
+  const sliceCount = Math.max(chart.categories.length, colours.length);
+  const allDefault = Array.from({ length: sliceCount }, (_, i) =>
+    studioSlideChartSliceDrawsDefault(colours, i, fallback),
+  ).every(Boolean);
+  if (allDefault) {
+    const { palette: _old, ...rest } = chart;
+    return rest;
+  }
+  return { ...chart, palette: colours };
+};
+
+/**
+ * Keeps each slice's drawn colour when row `index` of a pie with its own
+ * palette is inserted (`inserted`) or removed, so a colour stays with its
+ * slice; an inserted slice draws its default colour. `chart` already holds
+ * the new rows; `before` is the chart before the edit. A pie of more
+ * than studioChartMaxSeries slices repeats its palette by position, so its
+ * palette is left as is.
+ */
+const keepSliceColours = (
+  before: StudioChartSpec,
+  chart: StudioChartSpec,
+  index: number,
+  inserted: boolean,
+  fallback: ReadonlyArray<string>,
+): StudioChartSpec => {
+  if (
+    !isCircularStudioChartKind(chart.kind) ||
+    before.palette === undefined ||
+    before.palette.length === 0 ||
+    chart.categories.length > studioChartMaxSeries
+  ) {
+    return chart;
+  }
+  // Colours past the last slice draw nothing on a pie, so the palette keeps
+  // one colour per slice, at most studioChartMaxSeries after the edit.
+  const colours = sliceColours(before, fallback).slice(0, before.categories.length);
+  if (inserted) {
+    colours.splice(index, 0, fallback[index % fallback.length]!);
+  } else {
+    colours.splice(index, 1);
+  }
+  return withSlicePalette(chart, colours, fallback);
+};
+
 /** A row of empty values that becomes category `at`. */
 export const insertStudioSlideChartCategory = (
   chart: StudioChartSpec,
   at: number,
+  fallback: ReadonlyArray<string>,
 ): StudioChartSpec | string => {
   if (!studioSlideChartDataEditable(chart)) {
     return notEditable;
@@ -297,7 +363,7 @@ export const insertStudioSlideChartCategory = (
   const index = Number.isFinite(at)
     ? Math.min(chart.categories.length, Math.max(0, Math.trunc(at)))
     : chart.categories.length;
-  return {
+  const next = {
     ...chart,
     categories: [...chart.categories.slice(0, index), "", ...chart.categories.slice(index)],
     series: chart.series.map((s) => ({
@@ -305,11 +371,13 @@ export const insertStudioSlideChartCategory = (
       values: [...s.values.slice(0, index), null, ...s.values.slice(index)],
     })),
   };
+  return keepSliceColours(chart, next, index, true, fallback);
 };
 
 export const removeStudioSlideChartCategory = (
   chart: StudioChartSpec,
   index: number,
+  fallback: ReadonlyArray<string>,
 ): StudioChartSpec | string => {
   if (!studioSlideChartDataEditable(chart)) {
     return notEditable;
@@ -320,11 +388,12 @@ export const removeStudioSlideChartCategory = (
   if (chart.categories.length <= 1) {
     return "A chart keeps at least one row.";
   }
-  return {
+  const next = {
     ...chart,
     categories: chart.categories.filter((_, i) => i !== index),
     series: chart.series.map((s) => ({ ...s, values: s.values.filter((_, i) => i !== index) })),
   };
+  return keepSliceColours(chart, next, index, false, fallback);
 };
 
 /** A series of empty values that becomes series `at`. */
@@ -450,6 +519,7 @@ export const studioSlideChartSliceSlots = (
  * Slice i draws palette entry i modulo the palette's length. On a pie with
  * at most studioChartMaxSeries slices only the slice changes; on a larger
  * pie its palette entry changes, so every slice that repeats it changes too.
+ * A chart that is not a pie has no slices, so a slice colour on it is refused.
  */
 export const colourStudioSlideChart = (
   chart: StudioChartSpec,
@@ -471,38 +541,23 @@ export const colourStudioSlideChart = (
     );
     return { ...chart, series };
   }
+  if (!isCircularStudioChartKind(chart.kind)) {
+    return "Only a pie chart's slices have colours of their own.";
+  }
   if (!Number.isInteger(part.index) || part.index < 0 || part.index >= chart.categories.length) {
     return "That slice no longer exists.";
   }
-  const palette = studioSlideChartPalette(chart, fallback);
   let colours: Array<string>;
   let entry: number;
   if (chart.categories.length <= studioChartMaxSeries) {
-    // The palette grows to one colour per slice, each the colour that slice
-    // draws now, so only this slice changes.
-    const length = Math.max(palette.length, chart.categories.length);
-    colours = Array.from({ length }, (_, i) => palette[i % palette.length]!);
+    colours = sliceColours(chart, fallback);
     entry = part.index;
   } else {
-    // A palette holds at most studioChartMaxSeries colours, so on a larger pie
-    // slices repeat them: the slice's palette entry changes, and with it every
-    // slice that repeats that entry.
-    colours = [...palette];
-    entry = part.index % palette.length;
+    colours = [...studioSlideChartPalette(chart, fallback)];
+    entry = part.index % colours.length;
   }
   colours[entry] = color ?? fallback[entry % fallback.length]!;
-  // The palette is dropped only when every slice then draws its default
-  // colour. A palette shorter than the slices repeats over the later ones,
-  // so each slice is checked, not each palette entry.
-  const sliceCount = Math.max(chart.categories.length, colours.length);
-  const allDefault = Array.from({ length: sliceCount }, (_, i) =>
-    studioSlideChartSliceDrawsDefault(colours, i, fallback),
-  ).every(Boolean);
-  if (allDefault) {
-    const { palette: _old, ...rest } = chart;
-    return rest;
-  }
-  return { ...chart, palette: colours };
+  return withSlicePalette(chart, colours, fallback);
 };
 
 /** Whether two charts hold the same data, so an edit made by position still lands where it was made. */
@@ -679,9 +734,9 @@ export const applyStudioSlidesChartCommand = (
         command.fit === true,
       );
     case "insert_chart_category":
-      return insertStudioSlideChartCategory(chart, command.at);
+      return insertStudioSlideChartCategory(chart, command.at, studioChartDefaultLightPalette);
     case "remove_chart_category":
-      return removeStudioSlideChartCategory(chart, command.index);
+      return removeStudioSlideChartCategory(chart, command.index, studioChartDefaultLightPalette);
     case "insert_chart_series":
       return insertStudioSlideChartSeries(chart, command.at);
     case "remove_chart_series":

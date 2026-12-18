@@ -447,16 +447,9 @@ describe("chart data commands", () => {
     const five = ["#111111", "#222222", "#333333", "#444444", "#555555"];
     const ten = [...five, "#666666", "#777777", "#888888", "#999999", "#AAAAAA"];
 
-    it("changes only slice 2 of twelve slices drawn from the default palette, not slice 10", () => {
-      const pie = pieOf(12);
-      const set = colour(pie, slice(1), "#C2603F");
-      expect(drawnSlices(set)).toEqual(drawnSlices(pie).map((c, i) => (i === 1 ? "#c2603f" : c)));
-      expect(chartOf(set).palette).toHaveLength(12);
-      expect(validateStudioSlidesDeck(set).ok).toBe(true);
-    });
-
     it.each([
       { count: 5, palette: undefined, index: 3 },
+      { count: 12, palette: undefined, index: 1 },
       { count: 12, palette: undefined, index: 10 },
       { count: 16, palette: undefined, index: 15 },
       { count: 12, palette: five, index: 2 },
@@ -469,9 +462,14 @@ describe("chart data commands", () => {
       "changes only slice $index of $count when the pie holds at most 16 slices",
       ({ count, palette, index }) => {
         const pie = pieOf(count, palette);
-        const set = colour(pie, slice(index), "#C2603F");
+        // A colour no default slice draws, so the palette stays.
+        const set = colour(pie, slice(index), "#123456");
         expect(drawnSlices(set)).toEqual(
-          drawnSlices(pie).map((c, i) => (i === index ? "#c2603f" : c)),
+          drawnSlices(pie).map((c, i) => (i === index ? "#123456" : c)),
+        );
+        // One colour per slice, and any later palette colours kept.
+        expect(chartOf(set).palette).toHaveLength(
+          Math.max(count, (palette ?? studioChartDefaultLightPalette).length),
         );
         expect(validateStudioSlidesDeck(set).ok).toBe(true);
         // Back to the default colour: that slice draws what the default palette gives it.
@@ -518,9 +516,98 @@ describe("chart data commands", () => {
           drawnSlices(pie).map((c, i) => (i % length === slot ? fallback.toLowerCase() : c)),
         );
         expect(validateStudioSlidesDeck(reset).ok).toBe(true);
-        expect(chartOf(reset).palette === undefined).toBe(dropped);
+        if (dropped) {
+          expect(chartOf(reset)).not.toHaveProperty("palette");
+        } else {
+          expect(chartOf(reset)).toHaveProperty("palette");
+        }
       },
     );
+
+    const rowCommand = (
+      inserted: boolean,
+      index: number,
+    ): Extract<StudioSlidesCommand, { type: "insert_chart_category" | "remove_chart_category" }> =>
+      inserted
+        ? { type: "insert_chart_category", ...target, at: index }
+        : { type: "remove_chart_category", ...target, index };
+    const withRow = (of: StudioSlidesDeck, inserted: boolean, index: number) =>
+      applied(applyStudioSlidesCommand(of, rowCommand(inserted, index), studioSlidesDeckOnly));
+    const defaultAt = (index: number) =>
+      studioChartDefaultLightPalette[index % studioChartDefaultLightPalette.length]!.toLowerCase();
+
+    it.each([
+      { count: 5, palette: five, index: 2 },
+      { count: 5, palette: five, index: 5 },
+      { count: 12, palette: five, index: 0 },
+      { count: 4, palette: ten, index: 1 },
+      { count: 15, palette: ten, index: 15 },
+      { count: 15, palette: [...ten, ...five, "#BBBBBB"], index: 3 },
+    ])(
+      "inserting row $index of a pie of $count slices keeps every slice's colour",
+      ({ count, palette, index }) => {
+        const pie = colour(pieOf(count, palette), slice(0), "#C2603F");
+        const grown = withRow(pie, true, index);
+        const before = drawnSlices(pie);
+        expect(drawnSlices(grown)).toEqual([
+          ...before.slice(0, index),
+          defaultAt(index),
+          ...before.slice(index),
+        ]);
+        expect(chartOf(grown).palette!.length).toBeLessThanOrEqual(16);
+        expect(validateStudioSlidesDeck(grown).ok).toBe(true);
+      },
+    );
+
+    it.each([
+      { count: 5, palette: five, index: 2 },
+      { count: 12, palette: five, index: 11 },
+      { count: 14, palette: ten, index: 0 },
+      { count: 17, palette: five, index: 4 },
+    ])(
+      "removing row $index of a pie of $count slices keeps every other slice's colour",
+      ({ count, palette, index }) => {
+        const pie = pieOf(count, palette);
+        const shrunk = withRow(pie, false, index);
+        expect(drawnSlices(shrunk)).toEqual(drawnSlices(pie).filter((_, i) => i !== index));
+        expect(chartOf(shrunk).palette!.length).toBeLessThanOrEqual(16);
+        expect(validateStudioSlidesDeck(shrunk).ok).toBe(true);
+      },
+    );
+
+    it("leaves the palette of a pie past 16 slices as is when a row is inserted or removed", () => {
+      const sixteen = pieOf(16, five);
+      expect(chartOf(withRow(sixteen, true, 3)).palette).toEqual(five);
+      const twenty = pieOf(20, five);
+      expect(chartOf(withRow(twenty, false, 3)).palette).toEqual(five);
+      expect(chartOf(withRow(twenty, true, 3)).palette).toEqual(five);
+    });
+
+    it("drops a pie's palette when the slice that had its own colour is removed", () => {
+      const pie = colour(pieOf(6), slice(5), "#C2603F");
+      expect(chartOf(withRow(pie, false, 5))).not.toHaveProperty("palette");
+    });
+
+    it("leaves a bar chart's palette as is when a row is inserted", () => {
+      const bar = deckWith({
+        ...newStudioSlideChart("c1", "column"),
+        chart: { ...newStudioSlideChart("c1", "column").chart!, palette: five },
+      });
+      expect(chartOf(withRow(bar, true, 1)).palette).toEqual(five);
+    });
+
+    it("refuses a slice colour on a chart that is not a pie", () => {
+      const bar = deckWith(newStudioSlideChart("c1", "column"));
+      expect(
+        refusal(
+          applyStudioSlidesCommand(
+            bar,
+            { type: "colour_chart", ...target, part: slice(1), color: "#C2603F" },
+            studioSlidesDeckOnly,
+          ),
+        ),
+      ).toBe("Only a pie chart's slices have colours of their own.");
+    });
   });
 
   it("refuses data edits on a chart that shows another chart's data", () => {

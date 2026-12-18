@@ -87,11 +87,14 @@ const expectConflict = (problem: SlidesSessionProblem | null) => {
 };
 
 /** A session on the chart deck whose saves wait until `release` is called. */
-const openSession = (otherCharts: ReadonlyArray<StudioChartSpec> = []) => {
+const openSession = (
+  otherCharts: ReadonlyArray<StudioChartSpec> = [],
+  deck: StudioSlidesDeck = makeChartDeck(),
+) => {
   const saved: Array<StudioSlidesDeck> = [];
   let release: (() => void) | null = null;
   const session = createStudioSlidesSession({
-    deck: makeChartDeck(),
+    deck,
     assets: [],
     otherCharts,
     versionId: "v1",
@@ -317,6 +320,22 @@ describe("chart edits in the Studio slides session", () => {
         notice: studioSlidesChartEditsNotReapplied,
       });
     }
+  });
+
+  it("leaves out a slice colour when another writer switched the pie to a bar chart", () => {
+    const pie = withChart(makeChartDeck(), (chart) => ({ ...chart, kind: "pie" }));
+    const { session } = openSession([], pie);
+    expect(
+      session.apply([
+        { type: "colour_chart", ...target, part: { kind: "slice", index: 1 }, color: "#123456" },
+      ]),
+    ).toBeNull();
+    const latest = withChart(pie, (chart) => ({ ...chart, kind: "column" }));
+    session.receiveVersion({ deck: latest, assets: [], versionId: "a2", versionNumber: 2 });
+    expectConflict(session.getSnapshot().problem).reapply?.();
+    const after = session.getSnapshot();
+    expect(after.deck).toEqual(latest);
+    expect(after.notice?.message).toBe(studioSlidesChartEditsNotReapplied);
   });
 
   it("leaves out later edits to a chart an earlier left-out edit changed, for that same reason", () => {
