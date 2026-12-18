@@ -246,7 +246,7 @@ describe("a chart's colours", () => {
     expect(chartOf(session).series[0]).not.toHaveProperty("color");
   });
 
-  it("offers a pie with more slices than a palette holds one colour per palette slot", () => {
+  it("offers one colour per palette slot on a pie with more slices than a palette holds", () => {
     const base = newStudioSlideChart("c1", "pie");
     const labels = Array.from({ length: 26 }, (_, i) => `S${i + 1}`);
     const session = makeSession(
@@ -268,7 +268,12 @@ describe("a chart's colours", () => {
     expect(slots.map((b) => b.textContent)).toEqual(
       labels.slice(0, studioChartDefaultLightPalette.length),
     );
-    expect(within(panel()).getByText("Slices after 8 repeat these colours.")).toBeTruthy();
+    const note = within(panel()).getByText("Slices after 8 repeat these colours.");
+    expect(
+      within(panel())
+        .getByRole("group", { name: "Slice colours" })
+        .getAttribute("aria-describedby"),
+    ).toBe(note.id);
     fireEvent.click(within(panel()).getByRole("button", { name: /^S2 colour, / }));
     fireEvent.click(screen.getByRole("button", { name: /^Chart colour 1, / }));
     expect(chartOf(session).palette?.[1]).toBe(studioChartDefaultLightPalette[0]);

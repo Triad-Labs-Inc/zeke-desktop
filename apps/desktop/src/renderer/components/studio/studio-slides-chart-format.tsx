@@ -1,6 +1,5 @@
 import {
   studioChartDefaultLightPalette,
-  studioChartMaxSeries,
   studioChartMaxTitleLength,
   type StudioChartSpec,
 } from "@zeke/shared/studioCharts";
@@ -54,27 +53,30 @@ const coloursLabel = (chart: StudioChartSpec): string => {
 /**
  * Each coloured part of a chart: its series, or a pie's colour slots, with
  * its colour now and whether that colour was chosen or is the default. A
- * slot is named by the first slice that draws it.
+ * slot is named by the first slice that draws it. `repeatsAfter` is the
+ * number of slots when later slices repeat them, or null.
  */
 const colouredParts = (chart: StudioChartSpec) => {
   const palette = studioSlideChartPalette(chart, studioChartDefaultLightPalette);
   if (isCircularStudioChartKind(chart.kind)) {
     const slots = studioSlideChartSliceSlots(chart, studioChartDefaultLightPalette);
-    return chart.categories.slice(0, slots).map((category, index) => ({
+    const parts = chart.categories.slice(0, slots).map((category, index) => ({
       key: `slice-${index}`,
       name: category.length > 0 ? category : `Slice ${index + 1}`,
       part: { kind: "slice", index } satisfies StudioSlideChartPart,
       color: palette[index % palette.length]!,
       chosen: !studioSlideChartSliceDrawsDefault(palette, index, studioChartDefaultLightPalette),
     }));
+    return { parts, repeatsAfter: slots < chart.categories.length ? slots : null };
   }
-  return chart.series.map((series, index) => ({
+  const parts = chart.series.map((series, index) => ({
     key: series.id,
     name: series.name,
     part: { kind: "series", seriesId: series.id } satisfies StudioSlideChartPart,
     color: series.color ?? palette[index % palette.length]!,
     chosen: series.color !== undefined,
   }));
+  return { parts, repeatsAfter: null };
 };
 
 /** The colours a chart part may take: the chart palette, then the deck's accent when it is not one of them. */
@@ -116,6 +118,8 @@ export function ChartFormat({
 }) {
   const labelsId = useId();
   const legendId = useId();
+  const coloursId = useId();
+  const repeatNoteId = useId();
   const chart = element.chart;
   if (chart === undefined) {
     return (
@@ -134,6 +138,7 @@ export function ChartFormat({
     apply([{ type: "format_chart", ...target, changes }]);
   const editable = studioSlideChartDataEditable(chart);
   const colourChoices = chartColourChoices(theme);
+  const { parts, repeatsAfter } = colouredParts(chart);
 
   return (
     <FormatSection label="Chart" heading="Chart">
@@ -206,9 +211,16 @@ export function ChartFormat({
         />
       </FormatRow>
       <div className="flex flex-col gap-1.5">
-        <span className="text-[13px]/[18px] text-muted-foreground">{coloursLabel(chart)}</span>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {colouredParts(chart).map(({ key, name, part, color, chosen }) => (
+        <span id={coloursId} className="text-[13px]/[18px] text-muted-foreground">
+          {coloursLabel(chart)}
+        </span>
+        <div
+          role="group"
+          aria-labelledby={coloursId}
+          aria-describedby={repeatsAfter === null ? undefined : repeatNoteId}
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {parts.map(({ key, name, part, color, chosen }) => (
             <ColourField
               key={key}
               name={`${name} colour`}
@@ -228,12 +240,11 @@ export function ChartFormat({
             />
           ))}
         </div>
-        {isCircularStudioChartKind(chart.kind) && chart.categories.length > studioChartMaxSeries ? (
-          <p className="text-muted-foreground">
-            Slices after {studioSlideChartSliceSlots(chart, studioChartDefaultLightPalette)} repeat
-            these colours.
+        {repeatsAfter === null ? null : (
+          <p id={repeatNoteId} className="text-[13px]/[18px] text-muted-foreground">
+            Slices after {repeatsAfter} repeat these colours.
           </p>
-        ) : null}
+        )}
       </div>
     </FormatSection>
   );
