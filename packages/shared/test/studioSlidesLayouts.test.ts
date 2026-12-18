@@ -20,6 +20,7 @@ import {
   studioSlidesDeckOnly,
 } from "../src/studioSlidesCommands.ts";
 import { missingStudioSlideLayoutRoles } from "../src/studioSlidesLayouts.ts";
+import { studioSlideBuiltInThemes } from "../src/studioSlidesThemes.ts";
 import { type StudioSlideLayoutId, studioSlideLayoutIds } from "../src/studioSlidesTypes.ts";
 
 /** "Change layout" as the editor sends it: the parts the slide lacks now. */
@@ -255,6 +256,34 @@ describe("change layout", () => {
     // An agent's made-up layout must not stop its deck from saving.
     expect(bad.ok && bad.value.slides[0]).toEqual({ id: "s1", elements: [] });
   });
+});
+
+describe("change layout on a Section slide", () => {
+  for (const themeName of ["Paper", "Night"]) {
+    const theme = studioSlideBuiltInThemes.find((t) => t.name === themeName)!.theme;
+    for (const layout of studioSlideLayoutIds.filter((id) => id !== "section")) {
+      it(`keeps every box ${layout} adds readable on the dark background, in ${themeName}`, () => {
+        const section = applied(
+          applyStudioSlidesCommand(
+            { ...deckOf([{ id: "s1", elements: [] }]), theme },
+            { type: "add_layout_slide", index: 1, slideId: "sec", layout: "section" },
+            studioSlidesDeckOnly,
+          ),
+        );
+        const before = section.slides[1]!;
+        const next = applied(changeLayout(section, "sec", layout));
+        const slide = next.slides[1]!;
+        const background = slide.background?.color ?? theme.background;
+        expect(background).toBe(theme.foreground);
+        const textColours = slide.elements
+          .slice(before.elements.length)
+          .flatMap((el) =>
+            el.kind === "text" ? [(el.color ?? theme.foreground).toLowerCase()] : [],
+          );
+        expect(textColours).not.toContain(background.toLowerCase());
+      });
+    }
+  }
 });
 
 describe("slide background", () => {

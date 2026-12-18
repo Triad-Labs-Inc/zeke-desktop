@@ -67,18 +67,20 @@ const textBox = (
   }),
 });
 
-const topTitle = textBox(
-  { x: 80, y: 48, width: 1120, height: 104 },
-  { fontSize: 40, fontWeight: "bold", verticalAlign: "bottom" },
-);
+/** The title across the top that several layouts share, in `onDark`'s colour when given. */
+const topTitle = (onDark: { readonly color?: string }) =>
+  textBox(
+    { x: 80, y: 48, width: 1120, height: 104 },
+    { fontSize: 40, fontWeight: "bold", verticalAlign: "bottom", ...onDark },
+  );
 
 const chartRect: StarterRect = { x: 80, y: 176, width: 1120, height: 480 };
 const imageRect: StarterRect = { x: 704, y: 80, width: 496, height: 560 };
 
 /**
  * The starter boxes of a layout in a theme. `dark` says the slide's
- * background is the theme's text colour, as a Section slide's is, so its
- * text takes the background colour to stay readable.
+ * background is the theme's text colour, as a Section slide's is, so every
+ * text box takes the background colour to stay readable.
  */
 const starterBoxes = (
   layout: StudioSlideLayoutId,
@@ -116,22 +118,30 @@ const starterBoxes = (
       ];
     case "titleAndBody":
       return [
-        { role: "title", ...topTitle },
+        { role: "title", ...topTitle(onDark) },
         {
           role: "body",
-          ...textBox({ x: 80, y: 176, width: 1120, height: 480 }, { fontSize: 24 }, true),
+          ...textBox(
+            { x: 80, y: 176, width: 1120, height: 480 },
+            { fontSize: 24, ...onDark },
+            true,
+          ),
         },
       ];
     case "twoColumns":
       return [
-        { role: "title", ...topTitle },
+        { role: "title", ...topTitle(onDark) },
         {
           role: "body",
-          ...textBox({ x: 80, y: 176, width: 536, height: 480 }, { fontSize: 24 }, true),
+          ...textBox({ x: 80, y: 176, width: 536, height: 480 }, { fontSize: 24, ...onDark }, true),
         },
         {
           role: "body2",
-          ...textBox({ x: 664, y: 176, width: 536, height: 480 }, { fontSize: 24 }, true),
+          ...textBox(
+            { x: 664, y: 176, width: 536, height: 480 },
+            { fontSize: 24, ...onDark },
+            true,
+          ),
         },
       ];
     case "section":
@@ -146,7 +156,7 @@ const starterBoxes = (
       ];
     case "titleAndChart":
       return [
-        { role: "title", ...topTitle },
+        { role: "title", ...topTitle(onDark) },
         {
           role: "chart",
           rect: chartRect,
