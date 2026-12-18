@@ -17,6 +17,7 @@ import {
 import {
   cropStudioSlideImage,
   naturalStudioSlideImageBox,
+  roundShare,
   shownStudioSlideImageCrop,
   studioSlideLineWeight,
 } from "@zeke/shared/studioSlidesObjects";
@@ -335,9 +336,13 @@ const cropWithSide = (
   percent: number,
 ): StudioSlideImageCrop => {
   const opposite = { left: "right", right: "left", top: "bottom", bottom: "top" } as const;
-  const room = studioMaxSlideImageCrop - crop[opposite[side]];
-  const share = Math.min(room, Math.max(0, percent / 100));
-  return { ...crop, [side]: Math.round(share * 10_000) / 10_000 };
+  const taken = crop[opposite[side]];
+  let share = roundShare(Math.min(studioMaxSlideImageCrop - taken, Math.max(0, percent / 100)));
+  // Rounding can carry the pair a hair past the limit, which the deck refuses.
+  if (share + taken > studioMaxSlideImageCrop) {
+    share = roundShare(share - 0.0001);
+  }
+  return { ...crop, [side]: Math.max(0, share) };
 };
 
 /**

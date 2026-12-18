@@ -9,6 +9,7 @@ import {
   type StudioSlideImageElement,
   type StudioSlideShapeElement,
   type StudioSlideShapeKind,
+  studioMaxSlideImageCrop,
   studioSlideHeight,
   type StudioSlideTextElement,
   type StudioSlideTheme,
@@ -210,7 +211,11 @@ const wholePictureRect = (
   };
 };
 
-const roundShare = (share: number) => Math.round(share * 10_000) / 10_000;
+/** A crop share rounded to four places, as the deck keeps them. */
+export const roundShare = (share: number) => Math.round(share * 10_000) / 10_000;
+
+// The largest share each of a pair may take when both are equal, within the limit.
+const halfMaxCrop = Math.floor((studioMaxSlideImageCrop / 2) * 10_000) / 10_000;
 
 /** The crop the image shows now; a covering picture shows its middle, a contained one all of it. */
 export const shownStudioSlideImageCrop = (
@@ -221,8 +226,8 @@ export const shownStudioSlideImageCrop = (
     return image.crop;
   }
   const whole = wholePictureRect(image, size);
-  const left = Math.max(0, roundShare((image.x - whole.x) / whole.width));
-  const top = Math.max(0, roundShare((image.y - whole.y) / whole.height));
+  const left = Math.min(halfMaxCrop, Math.max(0, roundShare((image.x - whole.x) / whole.width)));
+  const top = Math.min(halfMaxCrop, Math.max(0, roundShare((image.y - whole.y) / whole.height)));
   return { left, top, right: left, bottom: top };
 };
 

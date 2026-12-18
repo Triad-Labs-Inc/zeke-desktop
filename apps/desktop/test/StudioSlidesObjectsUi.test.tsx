@@ -3,6 +3,8 @@ import {
   defaultStudioSlideTheme,
   type StudioSlideElement,
   studioSlideHeight,
+  type StudioSlideImageElement,
+  studioMaxSlideImageCrop,
   studioSlideImageRefusals,
   type StudioSlidesDeck,
   studioSlidesSchemaVersion,
@@ -369,6 +371,19 @@ describe("the Format panel for a picture", () => {
     undo();
     undo();
     expect(only(session)).toEqual(photo);
+  });
+
+  it("takes the largest crop a side has room for", () => {
+    const session = makeSession(
+      deckWith([{ ...photo, crop: { left: 0.0006, top: 0, right: 0, bottom: 0 } }]),
+    );
+    renderEditor(session, assets);
+    selectFirst();
+    fireEvent.click(within(panel()).getByRole("button", { name: "Crop" }));
+    typeInto("Crop right", "99");
+    const crop = (only(session) as StudioSlideImageElement).crop;
+    expect(crop?.right).toBeGreaterThan(0.949);
+    expect(crop!.left + crop!.right).toBeLessThanOrEqual(studioMaxSlideImageCrop);
   });
 
   it("sets corner radius, border, opacity and a description", () => {

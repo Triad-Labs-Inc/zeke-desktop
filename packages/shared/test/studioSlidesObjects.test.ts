@@ -6,7 +6,9 @@ import {
   type StudioSlideImageElement,
   type StudioSlideShapeElement,
 } from "../src/studioSlides.ts";
+import { studioMaxSlideImageCrop } from "../src/studioSlidesTypes.ts";
 import {
+  shownStudioSlideImageCrop,
   studioSlideCroppedPictureRect,
   studioSlideLineDrawing,
 } from "../src/studioSlidesObjects.ts";
@@ -66,6 +68,15 @@ describe("line drawing", () => {
 });
 
 describe("picture crop", () => {
+  it("shows a covering picture's crop within the limit, however long the picture", () => {
+    const crop = shownStudioSlideImageCrop(
+      { ...photo, width: 100, height: 100, fit: "cover" },
+      { width: 10_000, height: 10 },
+    );
+    expect(crop.left + crop.right).toBeLessThanOrEqual(studioMaxSlideImageCrop);
+    expect(crop.left).toBeGreaterThan(0.47);
+  });
+
   it("draws the whole picture so the part left by the crop fills the box", () => {
     expect(studioSlideCroppedPictureRect(photo)).toBeNull();
     const rect = studioSlideCroppedPictureRect({
