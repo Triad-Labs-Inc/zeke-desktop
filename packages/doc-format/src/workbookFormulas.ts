@@ -1,4 +1,4 @@
-import { rewriteSheetReferencesInFormula } from "@zeke/shared/studioSheets";
+import { rewriteSheetReferencesInFormula, studioMaxSheetIdLength } from "@zeke/shared/studioSheets";
 import { invalidateDeletedSheetReferencesInFormula } from "@zeke/shared/studioSheetsPatch";
 
 /**
@@ -44,6 +44,43 @@ const idRefsIn = (formula: string): ReadonlySet<string> => {
     start = formula.indexOf(idRefMark, end);
   }
   return found;
+};
+
+/** The most hex digits an id ref of a valid sheet id has: two per character. */
+const maxIdRefDigits = studioMaxSheetIdLength * 2;
+
+/**
+ * The length a stored `formula` reads as when every sheet it names has a
+ * one-character name, the shortest a sheet name can be. A formula was no
+ * longer than Studio's limit when it was typed, whatever its sheets were
+ * called, and renaming a sheet never changes this length; the text it
+ * reads as can grow past the limit. Counting stops once past `max`, so a
+ * huge stored string costs no more than about `max` id refs to measure.
+ */
+export const shortestFormulaLength = (formula: string, max: number): number => {
+  let length = 0;
+  let index = 0;
+  while (index < formula.length && length <= max) {
+    const char = formula[index];
+    if (char === idRefMark) {
+      let end = index + 1;
+      while (
+        end < formula.length &&
+        end - index <= maxIdRefDigits &&
+        hexDigits.includes(formula[end] ?? "")
+      ) {
+        end += 1;
+      }
+      // The quotes around an id ref are not typed: a one-character name needs none.
+      if (formula[end] === "'") end += 1;
+      length += 1;
+      index = end;
+    } else {
+      if (!(char === "'" && formula[index + 1] === idRefMark)) length += 1;
+      index += 1;
+    }
+  }
+  return length;
 };
 
 /**

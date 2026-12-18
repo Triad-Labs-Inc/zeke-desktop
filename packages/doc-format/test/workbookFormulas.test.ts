@@ -7,6 +7,7 @@ import {
   sheetNamesToIdRefs,
   workbookToYjsUpdate,
 } from "../src/workbook.ts";
+import { shortestFormulaLength } from "../src/workbookFormulas.ts";
 import { workbookCellsMapName, workbookSheetMapName } from "../src/workbookYjs.ts";
 
 /**
@@ -154,5 +155,27 @@ describe("renaming a sheet while someone types a formula that refers to it", () 
     expect(Y.decodeUpdate(Y.encodeStateAsUpdate(ada, before)).structs).toHaveLength(1);
     expect(ada.getMap(workbookCellsMapName("sheet-1")).toJSON()).toEqual(cellsBefore);
     expect(ada.getMap(workbookSheetMapName("sheet-2")).get("name")).toBe("Plan");
+  });
+});
+
+describe("the shortest length of a stored formula", () => {
+  it("counts each sheet it names as one character, whatever its id or name", () => {
+    for (const formula of [
+      "=Summary!A1+'Q1 Budget'!B2",
+      "=SUM('It''s'!A1:A3)",
+      "=SUM(Summary:Data!A1)",
+      '="Data!A1"&Data!A1',
+      "=1+2",
+    ]) {
+      const shortest = sheets.map(({ sheetId }) => ({ sheetId, name: "S" }));
+      const expected = idRefsToSheetNames(sheetNamesToIdRefs(formula, sheets), shortest).formula;
+      expect(shortestFormulaLength(sheetNamesToIdRefs(formula, sheets), 8_192)).toBe(
+        expected.length,
+      );
+    }
+  });
+
+  it("stops counting past the limit", () => {
+    expect(shortestFormulaLength("x".repeat(1_000), 10)).toBe(11);
   });
 });

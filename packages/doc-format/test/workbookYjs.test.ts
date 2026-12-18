@@ -2,6 +2,8 @@ import {
   refreshWorkbookChartSpecs,
   studioMaxSheetCells,
   studioMaxSheetCharts,
+  studioMaxSheetFormulaLength,
+  studioMaxSheetNamedRanges,
   studioMaxSheets,
   type StudioSheetPatchOp,
   type StudioSheetsWorkbook,
@@ -13,12 +15,18 @@ import {
   applyUntrustedWorkbookPatchOpsToYDoc,
   applyWorkbookPatchOpsToYDoc,
   readWorkbookFromYDoc,
+  sheetNamesToIdRefs,
   workbookFromYjsUpdate,
   workbookRootNames,
   workbookToYjsUpdate,
   writeWorkbookToYDoc,
 } from "../src/workbook.ts";
-import { workbookCellsMapName, workbookSheetMapName } from "../src/workbookYjs.ts";
+import {
+  readWorkbookFromYDocWithin,
+  workbookCellsMapName,
+  workbookReadLimits,
+  workbookSheetMapName,
+} from "../src/workbookYjs.ts";
 
 /**
  * A Space workbook's Yjs layout (`workbookYjs.ts`): the conversion both
@@ -522,46 +530,71 @@ describe("a document past Studio Sheets' limits", () => {
     expect(validateStudioSheetsWorkbook(read).ok).toBe(true);
   });
 
-  it("reads at most studioMaxSheetCells cells and studioMaxSheetCharts charts", () => {
+  it("reads within Studio Sheets' own limits", () => {
+    expect(workbookReadLimits).toEqual({
+      sheets: studioMaxSheets,
+      cells: studioMaxSheetCells,
+      rowHeights: studioMaxSheetCells,
+      charts: studioMaxSheetCharts,
+      namedRanges: studioMaxSheetNamedRanges,
+    });
+  });
+
+  it("reads at most its limit of cells and of charts", () => {
+    const limits = { ...workbookReadLimits, cells: 50, charts: 4 };
     const ydoc = new Y.Doc();
     writeWorkbookToYDoc(ydoc, typedWorkbook);
     ydoc.transact(() => {
       const cells = ydoc.getMap<unknown>(workbookCellsMapName("sheet:3"));
-      for (let row = 1; row <= studioMaxSheetCells / 4 + 10; row += 1) {
-        for (const column of "ABCD") cells.set(`${column}${row}.input`, "x");
-      }
+      for (let row = 1; row <= limits.cells; row += 1) cells.set(`B${row}.input`, "x");
       const charts = ydoc.getMap<unknown>(workbookRootNames.charts);
-      for (let index = 0; index < studioMaxSheetCharts + 5; index += 1) {
+      for (let index = 0; index < limits.charts + 5; index += 1) {
         charts.set(`more-${index}`, { ...typedWorkbook.charts[1], id: `more-${index}` });
       }
     });
-    const read = readWorkbookFromYDoc(ydoc);
+    const read = readWorkbookFromYDocWithin(ydoc, limits);
     const cellCount = read.sheets.reduce((sum, sheet) => sum + Object.keys(sheet.cells).length, 0);
-    expect(cellCount).toBe(studioMaxSheetCells);
-    expect(read.charts).toHaveLength(studioMaxSheetCharts);
+    expect(cellCount).toBe(limits.cells);
+    expect(read.charts).toHaveLength(limits.charts);
     expect(validateStudioSheetsWorkbook(read).ok).toBe(true);
   });
 
   it("reads the same cells and row heights past the limit, whatever order they were written in", () => {
-    const over = studioMaxSheetCells + 10;
+    const limits = { ...workbookReadLimits, cells: 40, rowHeights: 20 };
+    const typedCells = typedWorkbook.sheets.reduce(
+      (sum, sheet) => sum + Object.keys(sheet.cells).length,
+      0,
+    );
+    const rows = Array.from({ length: 30 }, (_, index) => index + 1);
     const write = (reversed: boolean) => {
       const ydoc = new Y.Doc();
       writeWorkbookToYDoc(ydoc, typedWorkbook);
-      const rows = Array.from({ length: over }, (_, index) => index + 1);
       ydoc.transact(() => {
         const cells = ydoc.getMap<unknown>(workbookCellsMapName("sheet:3"));
         const props = ydoc.getMap<unknown>(workbookSheetMapName("sheet:3"));
         for (const row of reversed ? rows.toReversed() : rows) {
-          cells.set(`B${row}.input`, "x");
+          // Column C before B, so the order is by column as well as row.
+          cells.set(`C${row}.input`, "c");
+          cells.set(`B${row}.input`, "b");
           props.set(`height.${row}`, 30);
         }
       });
-      return readWorkbookFromYDoc(ydoc);
+      return readWorkbookFromYDocWithin(ydoc, limits);
     };
     const read = write(false);
     expect(write(true)).toEqual(read);
-    expect(read.sheets[2]?.cells[`B${over}`]).toBeUndefined();
-    expect(read.sheets[2]?.rowHeights?.[String(over)]).toBeUndefined();
+    // Earlier sheets take theirs first (sheet:3 has A1, sheet-1 two row
+    // heights); sheet:3 gets the rest, top to bottom, B before C.
+    expect(Object.keys(read.sheets[2]?.cells ?? {})).toEqual(
+      ["A1", ...rows.flatMap((row) => [`B${row}`, `C${row}`])].slice(
+        0,
+        limits.cells - typedCells + 1,
+      ),
+    );
+    expect(Object.keys(read.sheets[2]?.rowHeights ?? {})).toEqual(
+      rows.slice(0, limits.rowHeights - 2).map(String),
+    );
+    expect(validateStudioSheetsWorkbook(read).ok).toBe(true);
   });
 });
 
@@ -645,4 +678,195 @@ describe("every StudioSheetPatchOp round-trips through Yjs", () => {
       expect(readWorkbookFromYDoc(ydoc)).toEqual(stripCalculated(result.workbook));
     });
   }
+});
+
+describe("formatting a cell in the batch that deletes a sheet its formula names", () => {
+  it("writes only the format, so a formula typed at the same time survives", () => {
+    const [ada, bram] = synced();
+    const written = writtenBy(ada, () => {
+      const result = applyWorkbookPatchOpsToYDoc(ada, [
+        { op: "set_cell", sheetId: "sheet-1", cell: "B3", style: { bold: true } },
+        { op: "delete_sheet", sheetId: "sheet:3" },
+      ]);
+      // Ada's own copy rewrote B3 as `=SUM(#REF!)`.
+      expect(result.ok && result.workbook.sheets[0]?.cells["B3"]?.input).toBe("=SUM(#REF!)");
+    });
+    expect(written.toSorted()).toEqual(
+      [
+        `${workbookCellsMapName("sheet-1")}/B3.bold`,
+        `${workbookSheetMapName("sheet:3")}/deleted`,
+      ].toSorted(),
+    );
+    applyWorkbookPatchOpsToYDoc(bram, [
+      { op: "set_cell", sheetId: "sheet-1", cell: "B3", input: "=SUM(Data!A1:A3)*2" },
+    ]);
+    exchange(ada, bram);
+    for (const doc of [ada, bram]) {
+      expect(readWorkbookFromYDoc(doc).sheets[0]?.cells["B3"]).toEqual({
+        input: "=SUM(#REF!)*2",
+        style: { bold: true },
+      });
+    }
+  });
+
+  it("writes a style patch as the whole style, and a number format alone", () => {
+    const ydoc = new Y.Doc();
+    writeWorkbookToYDoc(ydoc, typedWorkbook);
+    const storedB2 = ydoc.getMap<unknown>(workbookCellsMapName("sheet-1")).get("B2.input");
+    applyWorkbookPatchOpsToYDoc(ydoc, [
+      {
+        op: "set_cells",
+        sheetId: "sheet-1",
+        cells: { A1: { style: { italic: true } }, B2: { numberFormat: "0.0" } },
+      },
+      { op: "delete_sheet", sheetId: "sheet-2" },
+    ]);
+    const cells = ydoc.getMap<unknown>(workbookCellsMapName("sheet-1")).toJSON();
+    expect(
+      Object.keys(cells)
+        .filter((key) => key.startsWith("A1."))
+        .toSorted(),
+    ).toEqual(["A1.input", "A1.italic"]);
+    // B2's formula over the deleted sheet keeps its id refs; it reads as `#REF!`.
+    expect(cells["B2.numberFormat"]).toBe("0.0");
+    expect(cells["B2.input"]).toBe(storedB2);
+    expect(readWorkbookFromYDoc(ydoc).sheets[0]?.cells["B2"]?.input).toBe("=#REF!+#REF!");
+  });
+});
+
+describe("a cell cleared and formatted again in one batch", () => {
+  it("loses what the clear took, as Studio's copy does", () => {
+    const ydoc = new Y.Doc();
+    writeWorkbookToYDoc(ydoc, typedWorkbook);
+    const result = applyWorkbookPatchOpsToYDoc(ydoc, [
+      { op: "set_cell", sheetId: "sheet-1", cell: "B2", input: null },
+      { op: "set_cell", sheetId: "sheet-1", cell: "B2", style: { bold: true } },
+    ]);
+    expect(result.ok && result.workbook.sheets[0]?.cells["B2"]).toEqual({
+      input: "",
+      style: { bold: true },
+    });
+    expect(readWorkbookFromYDoc(ydoc).sheets[0]?.cells["B2"]).toEqual({
+      input: "",
+      style: { bold: true },
+    });
+  });
+});
+
+describe("a deleted sheet's id", () => {
+  it("cannot name a sheet added in the batch that deletes it", () => {
+    const ydoc = new Y.Doc();
+    writeWorkbookToYDoc(ydoc, typedWorkbook);
+    const before = Y.encodeStateAsUpdate(ydoc);
+    const result = applyWorkbookPatchOpsToYDoc(ydoc, [
+      { op: "delete_sheet", sheetId: "sheet-2" },
+      { op: "add_sheet", sheetId: "sheet-2", name: "Fresh", cells: { A1: { input: "new" } } },
+    ]);
+    expect(result).toMatchObject({ ok: false, code: "invalid_payload" });
+    expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
+  });
+
+  it("cannot name a sheet added later", () => {
+    const ydoc = new Y.Doc();
+    writeWorkbookToYDoc(ydoc, typedWorkbook);
+    expect(applyWorkbookPatchOpsToYDoc(ydoc, [{ op: "delete_sheet", sheetId: "sheet:3" }]).ok).toBe(
+      true,
+    );
+    const before = Y.encodeStateAsUpdate(ydoc);
+    const result = applyUntrustedWorkbookPatchOpsToYDoc(ydoc, [
+      { op: "add_sheet", sheetId: "sheet:3", name: "Data" },
+    ]);
+    expect(result).toMatchObject({ ok: false, code: "invalid_payload" });
+    expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
+    // Without the old id, the same sheet is added.
+    expect(applyWorkbookPatchOpsToYDoc(ydoc, [{ op: "add_sheet", name: "Data" }]).ok).toBe(true);
+  });
+});
+
+/** `=A!A1+A!A1…` as long as it gets within `length`. */
+const formulaOver = (sheetName: string, length: number): string => {
+  let formula = `=${sheetName}!A1`;
+  while (formula.length + sheetName.length + 4 <= length) formula += `+${sheetName}!A1`;
+  return formula;
+};
+
+/** Ada and Bram, with sheet:3 named `A`. */
+const syncedWithA = () => {
+  const [ada, bram] = synced();
+  applyWorkbookPatchOpsToYDoc(ada, [{ op: "rename_sheet", sheetId: "sheet:3", name: "A" }]);
+  exchange(ada, bram);
+  return [ada, bram] as const;
+};
+
+describe("a sheet renamed while someone types a formula near the length limit over it", () => {
+  const longName = "Quarterly Revenue Summary";
+
+  it("keeps the whole formula and named range, by the new name", () => {
+    const [ada, bram] = syncedWithA();
+    const formula = formulaOver("A", studioMaxSheetFormulaLength);
+    const range = formulaOver("A", studioMaxSheetFormulaLength).slice(1);
+    expect(
+      applyWorkbookPatchOpsToYDoc(ada, [
+        { op: "set_cell", sheetId: "sheet-1", cell: "B3", input: formula },
+        { op: "set_named_range", name: "Long", formula: range },
+      ]).ok,
+    ).toBe(true);
+    expect(
+      applyWorkbookPatchOpsToYDoc(bram, [
+        { op: "rename_sheet", sheetId: "sheet:3", name: longName },
+      ]).ok,
+    ).toBe(true);
+    exchange(ada, bram);
+    const renamed = formula.replaceAll("A!A1", `'${longName}'!A1`);
+    expect(renamed.length).toBeGreaterThan(studioMaxSheetFormulaLength);
+    for (const doc of [ada, bram]) {
+      const read = readWorkbookFromYDoc(doc);
+      expect(read.sheets[0]?.cells["B3"]?.input).toBe(renamed);
+      expect(read.namedRanges?.find((named) => named.name === "Long")?.formula).toBe(
+        renamed.slice(1),
+      );
+    }
+    // Edits that do not touch the formula still apply, and leave it as it was.
+    expect(
+      applyWorkbookPatchOpsToYDoc(ada, [
+        { op: "set_cell", sheetId: "sheet-1", cell: "B3", style: { bold: true } },
+        { op: "set_cell", sheetId: "sheet-1", cell: "C9", input: "ok" },
+        { op: "add_sheet", name: "More" },
+        { op: "rename_sheet", sheetId: "sheet-2", name: "Plan" },
+      ]).ok,
+    ).toBe(true);
+    expect(readWorkbookFromYDoc(ada).sheets[0]?.cells["B3"]).toEqual({
+      input: renamed,
+      style: { bold: true },
+    });
+  });
+
+  it("still drops a stored formula too long under any sheet names", () => {
+    const ydoc = new Y.Doc();
+    writeWorkbookToYDoc(ydoc, typedWorkbook);
+    const cells = ydoc.getMap<unknown>(workbookCellsMapName("sheet-1"));
+    const names = [{ sheetId: "sheet:3", name: "A" }];
+    cells.set("C1.input", `=${"1+".repeat(studioMaxSheetFormulaLength)}1`);
+    cells.set(
+      "C2.input",
+      sheetNamesToIdRefs(formulaOver("A", studioMaxSheetFormulaLength + 10), names),
+    );
+    cells.set("C3.input", sheetNamesToIdRefs(formulaOver("A", studioMaxSheetFormulaLength), names));
+    cells.set("C4.input", `='\u0001${"7".repeat(1_000_000)}'!A1`);
+    ydoc.getMap<unknown>(workbookRootNames.namedRanges).set("*:huge", {
+      name: "Huge",
+      formula: sheetNamesToIdRefs(
+        formulaOver("A", studioMaxSheetFormulaLength + 10).slice(1),
+        names,
+      ),
+    });
+    const read = readWorkbookFromYDoc(ydoc);
+    expect(Object.keys(read.sheets[0]?.cells ?? {})).not.toContain("C1");
+    expect(Object.keys(read.sheets[0]?.cells ?? {})).not.toContain("C2");
+    expect(Object.keys(read.sheets[0]?.cells ?? {})).not.toContain("C4");
+    expect(read.sheets[0]?.cells["C3"]?.input).toBe(
+      formulaOver("A", studioMaxSheetFormulaLength).replaceAll("A!A1", "Data!A1"),
+    );
+    expect(read.namedRanges?.map((named) => named.name)).not.toContain("Huge");
+  });
 });
