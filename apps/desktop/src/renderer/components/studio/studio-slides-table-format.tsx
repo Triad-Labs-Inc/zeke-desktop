@@ -10,6 +10,7 @@ import {
   allStudioSlideTableCells,
   type StudioSlideTableCell,
   studioSlideTableCellFill,
+  studioSlideTableColumnAlign,
 } from "@zeke/shared/studioSlidesTables";
 import { useId } from "react";
 import { Button } from "../ui/button.tsx";
@@ -27,6 +28,7 @@ import {
   FormatSection,
   PanelButton,
 } from "./studio-slides-format-fields.tsx";
+import { SlideAlignControl } from "./studio-slides-text-toolbar.tsx";
 
 type Apply = (commands: ReadonlyArray<StudioSlidesCommand>) => boolean;
 
@@ -44,8 +46,8 @@ export const tableTitle = (cell: StudioSlideTableCell | null): string =>
   cell === null ? "Table" : `Table · row ${cell.row + 1}, column ${cell.column + 1}`;
 
 /**
- * A table: with a cell chosen, rows and columns added beside it or deleted;
- * then the header row, the chosen cell's fill (every cell's when none is
+ * A table: with a cell chosen, rows and columns added beside it or deleted
+ * and its column's alignment; then the header row, the chosen cell's fill (every cell's when none is
  * chosen) and which lines show. Each change is one edit command, so one undo
  * step.
  */
@@ -154,6 +156,18 @@ export function TableFormat({
               Delete column
             </PanelButton>
           </div>
+        ) : null}
+        {cell !== null ? (
+          <FormatRow label="Column alignment">
+            <SlideAlignControl
+              label={`Column ${cell.column + 1} alignment`}
+              value={studioSlideTableColumnAlign(table, cell.column)}
+              disabled={disabled}
+              onChange={(align) =>
+                apply([{ type: "align_table_column", ...target, column: cell.column, align }])
+              }
+            />
+          </FormatRow>
         ) : null}
         <FormatRow label="Header row" labelId={headerLabelId}>
           <Switch

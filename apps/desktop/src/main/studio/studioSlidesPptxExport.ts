@@ -46,6 +46,7 @@ import { probeRasterDimensions } from "@zeke/shared/studioRasterDimensions";
 import { studioSlideTableDefaultFontSize } from "@zeke/shared/studioSlides";
 import {
   studioSlideTableCellFill,
+  studioSlideTableColumnAlign,
   studioSlideTableLines,
   studioSlideTableRowKind,
 } from "@zeke/shared/studioSlidesTables";
@@ -484,6 +485,7 @@ const addTableElement = (
         color: textHex,
         ...(transparency !== undefined ? { transparency } : {}),
         bold: kind === "header",
+        align: studioSlideTableColumnAlign(el, cIdx),
         fontFace,
         fontSize,
         valign: "middle",

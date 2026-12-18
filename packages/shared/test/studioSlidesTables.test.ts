@@ -19,6 +19,7 @@ import {
   newStudioSlideTable,
   studioSlideTableCellAt,
   studioSlideTableLayout,
+  studioSlideTableTextAnchor,
 } from "../src/studioSlidesTables.ts";
 
 const table = (rows: ReadonlyArray<ReadonlyArray<string>>, extra: object = {}) =>
@@ -183,6 +184,44 @@ describe("table rows and columns", () => {
         fill: "red",
       }).ok,
     ).toBe(false);
+  });
+});
+
+describe("column alignment", () => {
+  it("lines up one column and keeps it on that column as columns are added and removed", () => {
+    const aligned = tableOf(
+      run(table(grid(2, 3)), { type: "align_table_column", ...target, column: 1, align: "right" }),
+    );
+    expect(aligned.columnAligns).toEqual(["left", "right", "left"]);
+    const added = tableOf(run(aligned, { type: "insert_table_column", ...target, at: 0 }));
+    expect(added.columnAligns).toEqual(["left", "left", "right", "left"]);
+    const removed = tableOf(run(added, { type: "remove_table_column", ...target, column: 0 }));
+    expect(removed.columnAligns).toEqual(["left", "right", "left"]);
+    const gone = tableOf(run(removed, { type: "remove_table_column", ...target, column: 1 }));
+    // Every column left again: the table says nothing, as an old deck does.
+    expect(gone.columnAligns).toBeUndefined();
+    expect(
+      run(table(grid(2, 2)), { type: "align_table_column", ...target, column: 2, align: "center" }),
+    ).toEqual({ ok: false, message: "That column no longer exists." });
+  });
+
+  it("anchors a cell's text at its column's left, centre or right", () => {
+    const column = { x: 100, width: 200 };
+    expect(studioSlideTableTextAnchor("left", column, 10)).toEqual({ x: 110, anchor: "start" });
+    expect(studioSlideTableTextAnchor("center", column, 10)).toEqual({ x: 200, anchor: "middle" });
+    expect(studioSlideTableTextAnchor("right", column, 10)).toEqual({ x: 290, anchor: "end" });
+  });
+
+  it("refuses alignments the format does not know or that miss a column", () => {
+    const deck = deckWith(table(grid(2, 2)));
+    const withAligns = (columnAligns: unknown) =>
+      validateStudioSlidesDeck({
+        ...deck,
+        slides: [{ id: "s1", elements: [{ ...table(grid(2, 2)), columnAligns }] }],
+      });
+    expect(withAligns(["left", "right"]).ok).toBe(true);
+    expect(withAligns(["left"]).ok).toBe(false);
+    expect(withAligns(["left", "justify"]).ok).toBe(false);
   });
 });
 

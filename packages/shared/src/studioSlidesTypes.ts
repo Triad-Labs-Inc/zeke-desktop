@@ -221,6 +221,8 @@ export interface StudioSlideTableElement extends StudioSlideElementBase {
   readonly cellColor?: string;
   /** Every line when absent. */
   readonly borders?: StudioSlideTableBorders;
+  /** One entry per column: how its cells' text lines up. Every column is left when absent. */
+  readonly columnAligns?: ReadonlyArray<StudioSlideTextAlign>;
   /**
    * One entry per cell, row by row like `rows`: a cell's own fill, drawn over
    * its row's, or null for none.

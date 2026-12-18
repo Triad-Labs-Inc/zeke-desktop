@@ -22,9 +22,11 @@ import {
 } from "./studioSlidesTextLayout.ts";
 import {
   studioSlideTableCellFill,
+  studioSlideTableColumnAlign,
   studioSlideTableLayout,
   studioSlideTableLines,
   studioSlideTableRowKind,
+  studioSlideTableTextAnchor,
 } from "./studioSlidesTables.ts";
 import {
   type StudioSlide,
@@ -356,9 +358,16 @@ const renderTableElementSvg = (
       }
       const textFill = kind === "header" ? headerColor : cellColor;
       const weight = kind === "header" ? 600 : 400;
+      const anchor = studioSlideTableTextAnchor(
+        studioSlideTableColumnAlign(el, cIdx),
+        { x: cx, width: cw },
+        pad.x,
+      );
+      // Left is SVG's own default, so a deck without alignments draws as it always did.
+      const anchorAttr = anchor.anchor === "start" ? "" : ` text-anchor="${anchor.anchor}"`;
       for (let lIdx = 0; lIdx < wrapped.length; lIdx += 1) {
         parts.push(
-          `<text x="${round2(cx + pad.x)}" y="${round2(ry + pad.y + fontSize * 0.85 + lIdx * lineStep)}" fill="${textFill}" font-family="${fontCss}" font-size="${round2(fontSize)}" font-weight="${weight}">${escapeSvgText(wrapped[lIdx]!)}</text>`,
+          `<text x="${round2(anchor.x)}" y="${round2(ry + pad.y + fontSize * 0.85 + lIdx * lineStep)}"${anchorAttr} fill="${textFill}" font-family="${fontCss}" font-size="${round2(fontSize)}" font-weight="${weight}">${escapeSvgText(wrapped[lIdx]!)}</text>`,
         );
       }
       parts.push(`</g>`);

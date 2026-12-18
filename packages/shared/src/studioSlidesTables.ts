@@ -8,6 +8,7 @@ import {
   studioMaxTableRows,
   studioSlideHeight,
   type StudioSlideTableElement,
+  type StudioSlideTextAlign,
   studioSlideWidth,
 } from "./studioSlidesTypes.ts";
 
@@ -81,6 +82,35 @@ export const studioSlideTableCellFill = (
   cell: StudioSlideTableCell,
 ): string | null => table.cellFills?.[cell.row]?.[cell.column] ?? null;
 
+/** How a column's text lines up; left when the table says nothing. */
+export const studioSlideTableColumnAlign = (
+  table: StudioSlideTableElement,
+  column: number,
+): StudioSlideTextAlign => table.columnAligns?.[column] ?? "left";
+
+/**
+ * Where a cell's text lines start and which end of each line sits there, as
+ * SVG's `text-anchor` names it.
+ */
+export const studioSlideTableTextAnchor = (
+  align: StudioSlideTextAlign,
+  column: { readonly x: number; readonly width: number },
+  padding: number,
+): { readonly x: number; readonly anchor: "start" | "middle" | "end" } => {
+  switch (align) {
+    case "left":
+      return { x: column.x + padding, anchor: "start" };
+    case "center":
+      return { x: column.x + column.width / 2, anchor: "middle" };
+    case "right":
+      return { x: column.x + column.width - padding, anchor: "end" };
+    default: {
+      const exhaustive: never = align;
+      return exhaustive;
+    }
+  }
+};
+
 /** Which lines a table draws: between rows, between columns, and around it. */
 export const studioSlideTableLines = (
   table: StudioSlideTableElement,
@@ -149,6 +179,17 @@ const withCellFills = (
   const { cellFills: _old, ...rest } = table;
   return fills !== undefined && fills.some((row) => row.some((fill) => fill !== null))
     ? { ...rest, cellFills: fills }
+    : rest;
+};
+
+/** Column alignments with every entry dropped when all are left, as the default needs none. */
+const withColumnAligns = (
+  table: StudioSlideTableElement,
+  aligns: ReadonlyArray<StudioSlideTextAlign> | undefined,
+): StudioSlideTableElement => {
+  const { columnAligns: _old, ...rest } = table;
+  return aligns !== undefined && aligns.some((align) => align !== "left")
+    ? { ...rest, columnAligns: aligns }
     : rest;
 };
 
@@ -235,13 +276,17 @@ export const insertStudioSlideTableColumn = (
   const index = clampInsert(at, width);
   const rows = table.rows.map((row) => insertAt(row, index, ""));
   const fills = table.cellFills?.map((row) => insertAt(row, index, null));
+  const aligns =
+    table.columnAligns === undefined
+      ? undefined
+      : insertAt<StudioSlideTextAlign>(table.columnAligns, index, "left");
   const { columnWidths, ...rest } = table;
   const neighbour = columnWidths?.[Math.min(index, width - 1)];
   const widths =
     columnWidths !== undefined && neighbour !== undefined
       ? { columnWidths: insertAt(columnWidths, index, neighbour) }
       : {};
-  return fitted(withCellFills({ ...rest, ...widths, rows }, fills));
+  return fitted(withColumnAligns(withCellFills({ ...rest, ...widths, rows }, fills), aligns));
 };
 
 export const removeStudioSlideTableColumn = (
@@ -256,9 +301,11 @@ export const removeStudioSlideTableColumn = (
   }
   const rows = table.rows.map((row) => removeAt(row, column));
   const fills = table.cellFills?.map((row) => removeAt(row, column));
+  const aligns =
+    table.columnAligns === undefined ? undefined : removeAt(table.columnAligns, column);
   const { columnWidths, ...rest } = table;
   const widths = columnWidths !== undefined ? { columnWidths: removeAt(columnWidths, column) } : {};
-  return fitted(withCellFills({ ...rest, ...widths, rows }, fills));
+  return fitted(withColumnAligns(withCellFills({ ...rest, ...widths, rows }, fills), aligns));
 };
 
 /** Gives `cells` the fill `fill`, or none for null. */
@@ -280,6 +327,24 @@ export const fillStudioSlideTableCells = (
     ),
   );
   return withCellFills(table, fills);
+};
+
+/** Lines up column `column`'s text on the left, centre or right. */
+export const alignStudioSlideTableColumn = (
+  table: StudioSlideTableElement,
+  column: number,
+  align: StudioSlideTextAlign,
+): StudioSlideTableElement | string => {
+  if (!hasCell(table, { row: 0, column })) {
+    return "That column no longer exists.";
+  }
+  if (studioSlideTableColumnAlign(table, column) === align) {
+    return table;
+  }
+  const aligns = Array.from({ length: columnCount(table) }, (_, c) =>
+    c === column ? align : studioSlideTableColumnAlign(table, c),
+  );
+  return withColumnAligns(table, aligns);
 };
 
 /** Every cell of a table, row by row. */

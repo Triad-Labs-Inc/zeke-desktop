@@ -749,6 +749,12 @@ const validateTableElement = (
     push(`${elPath}.borders`, "invalid_payload", 'Table borders must be "all", "rows" or "none".');
   }
   const cellFills = validateTableCellFills(rawEl.cellFills, rows, `${elPath}.cellFills`, push);
+  const columnAligns = validateTableColumnAligns(
+    rawEl.columnAligns,
+    colCount,
+    `${elPath}.columnAligns`,
+    push,
+  );
 
   return {
     ...base,
@@ -764,7 +770,38 @@ const validateTableElement = (
     ...(isValidStudioChartHexColor(rawEl.cellColor) ? { cellColor: rawEl.cellColor } : {}),
     ...(isTableBorders(rawEl.borders) ? { borders: rawEl.borders } : {}),
     ...(cellFills !== undefined ? { cellFills } : {}),
+    ...(columnAligns !== undefined ? { columnAligns } : {}),
   };
+};
+
+/** A table's column alignments: one per column, each left, center or right. */
+const validateTableColumnAligns = (
+  raw: unknown,
+  columnCount: number,
+  path: string,
+  push: ElementValidationContext["push"],
+): ReadonlyArray<StudioSlideTextAlign> | undefined => {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(raw) || raw.length !== columnCount) {
+    push(path, "invalid_payload", "columnAligns must have one entry for every table column.");
+    return undefined;
+  }
+  const aligns: Array<StudioSlideTextAlign> = [];
+  for (let c = 0; c < raw.length; c += 1) {
+    const align: unknown = raw[c];
+    if (!isTextAlign(align)) {
+      push(
+        `${path}[${c}]`,
+        "invalid_payload",
+        'A column alignment must be "left", "center" or "right".',
+      );
+      return undefined;
+    }
+    aligns.push(align);
+  }
+  return aligns;
 };
 
 /** A table's cell fills: the same shape as its rows, each a colour or null. */

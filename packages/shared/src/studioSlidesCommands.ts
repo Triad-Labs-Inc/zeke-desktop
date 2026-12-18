@@ -9,6 +9,7 @@ import {
   withElementBox,
 } from "./studioSlidesGeometry.ts";
 import {
+  alignStudioSlideTableColumn,
   fillStudioSlideTableCells,
   insertStudioSlideTableColumn,
   insertStudioSlideTableRow,
@@ -32,6 +33,7 @@ import {
   type StudioSlidesDeck,
   type StudioSlideShapeElement,
   type StudioSlideTableElement,
+  type StudioSlideTextAlign,
   type StudioSlideTextElement,
   type StudioSlideTextParagraph,
   type StudioSlideTextRun,
@@ -268,6 +270,14 @@ export type StudioSlidesCommand =
       readonly elementId: string;
       readonly cells: ReadonlyArray<StudioSlideTableCell>;
       readonly fill: string | null;
+    }
+  | {
+      /** Lines up one column's text; left is the default. */
+      readonly type: "align_table_column";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly column: number;
+      readonly align: StudioSlideTextAlign;
     };
 
 export type StudioSlidesCommandResult =
@@ -976,6 +986,10 @@ export const applyStudioSlidesCommand = (
     case "fill_table_cells":
       return withTableElement(deck, command.slideId, command.elementId, (table) =>
         fillStudioSlideTableCells(table, command.cells, command.fill),
+      );
+    case "align_table_column":
+      return withTableElement(deck, command.slideId, command.elementId, (table) =>
+        alignStudioSlideTableColumn(table, command.column, command.align),
       );
     default: {
       const exhaustive: never = command;

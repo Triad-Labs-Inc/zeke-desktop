@@ -36,9 +36,11 @@ import {
 import {
   type StudioSlideTableCell,
   studioSlideTableCellFill,
+  studioSlideTableColumnAlign,
   studioSlideTableLayout,
   studioSlideTableLines,
   studioSlideTableRowKind,
+  studioSlideTableTextAnchor,
 } from "@zeke/shared/studioSlidesTables";
 import { memo, useId, useMemo } from "react";
 import { cn } from "../../lib/utils.ts";
@@ -433,6 +435,11 @@ function TableElementSvg({
                 const wrapped = hidden
                   ? []
                   : wrapStudioSlideText(cell, Math.max(fontSize, cw - pad.x * 2), fontSize, "sans");
+                const anchor = studioSlideTableTextAnchor(
+                  studioSlideTableColumnAlign(el, cIdx),
+                  { x: cx, width: cw },
+                  pad.x,
+                );
                 return (
                   <g key={cIdx}>
                     {cIdx > 0 && lines.columns ? (
@@ -448,8 +455,9 @@ function TableElementSvg({
                     {wrapped.map((line, lIdx) => (
                       <text
                         key={lIdx}
-                        x={cx + pad.x}
+                        x={anchor.x}
                         y={ry + pad.y + fontSize * 0.85 + lIdx * lineStep}
+                        textAnchor={anchor.anchor === "start" ? undefined : anchor.anchor}
                         fill={kind === "header" ? headerColor : cellColor}
                         fontFamily={theme.sansFont}
                         fontSize={fontSize}

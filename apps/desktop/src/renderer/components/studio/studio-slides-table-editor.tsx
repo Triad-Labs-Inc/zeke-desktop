@@ -9,6 +9,7 @@ import {
 } from "@zeke/shared/studioSlides";
 import {
   type StudioSlideTableCell,
+  studioSlideTableColumnAlign,
   studioSlideTableLayout,
   studioSlideTableRowKind,
 } from "@zeke/shared/studioSlidesTables";
@@ -166,6 +167,7 @@ export const StudioSlidesTableCellEditor = memo(function StudioSlidesTableCellEd
           fontFamily: theme.sansFont,
           fontSize,
           fontWeight: header ? 600 : 400,
+          textAlign: studioSlideTableColumnAlign(table, cell.column),
           lineHeight: `${fontSize * studioSlideTableLineHeight}px`,
           color: header
             ? (table.headerColor ?? theme.foreground)

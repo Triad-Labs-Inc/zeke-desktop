@@ -320,4 +320,28 @@ describe("the table's format", () => {
     expect(table(session).borders).toBe("rows");
     expect(stage().querySelectorAll('[data-element-kind="table"] line')).toHaveLength(1);
   });
+
+  it("lines up the chosen cell's column from the panel and in the cell being typed in, with undo", () => {
+    const session = makeSession(deckWith([tableOf(grid(2, 3))]));
+    renderEditor(session);
+    editFirstCell();
+    tab(); // Row 1, column 2.
+    const alignment = within(panel()).getByRole("radiogroup", { name: "Column 2 alignment" });
+    fireEvent.click(within(alignment).getByRole("radio", { name: "Right" }));
+    expect(table(session).columnAligns).toEqual(["left", "right", "left"]);
+    expect(cellEditor().style.textAlign).toBe("right");
+    expect(
+      within(alignment).getByRole("radio", { name: "Right" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    const drawn = [...stage().querySelectorAll('[data-element-kind="table"] text')];
+    expect(drawn.find((text) => text.textContent === "1.1")?.getAttribute("text-anchor")).toBe(
+      "end",
+    );
+    // A column added on the left moves the alignment with its column.
+    fireEvent.click(panelButton("Column left"));
+    expect(table(session).columnAligns).toEqual(["left", "left", "right", "left"]);
+    undo();
+    undo();
+    expect(table(session).columnAligns).toBeUndefined();
+  });
 });

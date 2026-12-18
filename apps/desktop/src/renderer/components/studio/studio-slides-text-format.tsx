@@ -1,8 +1,4 @@
-import {
-  type StudioSlideTextAlign,
-  type StudioSlideTextElement,
-  type StudioSlideTheme,
-} from "@zeke/shared/studioSlides";
+import { type StudioSlideTextElement, type StudioSlideTheme } from "@zeke/shared/studioSlides";
 import { ChevronDownIcon } from "lucide-react";
 import type { SlideTextFormatState } from "../../lib/slideText.ts";
 import { Button } from "../ui/button.tsx";
@@ -14,7 +10,6 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
-import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
 import {
   ColourField,
   FormatRow,
@@ -24,12 +19,11 @@ import {
 import {
   type SlideBoxTextChanges,
   slideLineSpacings,
-  slideTextAligns,
   type SlideTextMark,
 } from "./studio-slides-text-actions.ts";
 import {
   SlideBulletsButton,
-  slideAlignIconPath,
+  SlideAlignControl,
   slideFontName,
   SlideFontItems,
   SlideMarkButton,
@@ -115,36 +109,12 @@ export function StudioSlidesTextFormat({
             onColor={tools.onColor}
           />
         </div>
-        <SegmentedControl<StudioSlideTextAlign>
-          aria-label="Alignment"
+        <SlideAlignControl
+          label="Alignment"
           value={box.align ?? "left"}
           disabled={disabled}
-          onValueChange={(align) => {
-            if (align !== null) {
-              onBoxText({ align });
-            }
-          }}
-          className="shrink-0 gap-0 rounded-[5px] border border-border bg-transparent p-0"
-        >
-          {slideTextAligns.map((choice) => (
-            <SegmentedControlItem
-              key={choice.align}
-              value={choice.align}
-              aria-label={choice.label}
-              className="h-[26px] w-7 rounded-none px-0 data-checked:bg-accent data-checked:shadow-none"
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  d={slideAlignIconPath(choice.align)}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </SegmentedControlItem>
-          ))}
-        </SegmentedControl>
+          onChange={(align) => onBoxText({ align })}
+        />
       </div>
       <FormatRow label="Line spacing">
         <DropdownMenu>

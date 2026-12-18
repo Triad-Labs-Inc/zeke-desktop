@@ -143,4 +143,20 @@ describe("exporting a table edited on a slide", () => {
       assert.isTrue(cells.every((cell) => !cell.includes('b="1"')));
     }),
   );
+
+  it.effect("lines up a right-aligned column in the PDF's slide and in PowerPoint", () =>
+    Effect.gen(function* () {
+      const deck = editedDeck([
+        { type: "align_table_column", ...target, column: 1, align: "right" },
+      ]);
+      const svg = slideSvg(deck);
+      assert.match(svg, /text-anchor="end"[^>]*>Seats</);
+      assert.match(svg, /text-anchor="end"[^>]*>4,120</);
+      assert.notMatch(svg, /text-anchor="[a-z]+"[^>]*>Plan</);
+      const cells = cellsXml(yield* slideXml(deck));
+      assert.include(cells[1]!, 'algn="r"');
+      assert.include(cells[4]!, 'algn="r"');
+      assert.notInclude(cells[0]!, 'algn="r"');
+    }),
+  );
 });
