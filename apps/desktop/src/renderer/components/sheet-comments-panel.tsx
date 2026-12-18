@@ -1,7 +1,7 @@
 import type { WorkbookCommentAnchorPlace } from "@zeke/doc-format/workbookEditing";
 import type { StudioSheetDefinition, StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
 import { XIcon } from "lucide-react";
-import { useMemo } from "react";
+import { type KeyboardEvent, useMemo } from "react";
 import type { DocCommentEncoded } from "../../docsIpc.ts";
 import type {
   AnchoredCommentsMode,
@@ -9,6 +9,7 @@ import type {
   AnchoredThread,
 } from "../lib/anchoredComments.ts";
 import { mentionedIdsIn } from "../lib/docComments.ts";
+import { cn } from "../lib/utils.ts";
 import type { SharePerson } from "../lib/docShare.ts";
 import {
   cellCommentRequestAnchor,
@@ -23,7 +24,8 @@ import { Button } from "./ui/button.tsx";
 
 /**
  * A Space workbook's comments beside its grid (boards B13, B14, D26):
- * 296 wide, a "Comments" heading with ✕, the new comment being written
+ * 296 wide (as a narrow window's drawer over the grid, 280 wide and closed
+ * with Escape too, F31a), a "Comments" heading with ✕, the new comment being written
  * (what it is on, then the box), then {@link AnchoredCommentsPanel} with
  * a workbook's words. `view` comes from `sheetCommentsView`, which the
  * sheet page also reads for the grid's corners and counts.
@@ -55,6 +57,7 @@ export function SheetCommentsPanel({
   onDraftDone,
   onCreated,
   onClose,
+  drawer = false,
 }: {
   /** The workbook as it reads now, for sheet names and each cell's row and column labels. */
   workbook: StudioSheetsWorkbook;
@@ -75,6 +78,8 @@ export function SheetCommentsPanel({
   onCreated?: ((comment: DocCommentEncoded) => void) | undefined;
   /** The ✕ in the heading; none when left out. */
   onClose?: (() => void) | undefined;
+  /** Drawn as a narrow window's drawer over the grid, which Escape closes. */
+  drawer?: boolean | undefined;
 }) {
   const sheetsById = useMemo(
     () => new Map(workbook.sheets.map((sheet) => [sheet.sheetId, sheet])),
@@ -104,10 +109,23 @@ export function SheetCommentsPanel({
       quote: thread.comment.quote,
     });
 
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    // A field's own Escape (a draft, a reply) puts it away first and stops there.
+    if (drawer && onClose !== undefined && event.key === "Escape" && !event.defaultPrevented) {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }
+  };
+
   return (
     <aside
       aria-label="Comments"
-      className="flex w-[296px] shrink-0 flex-col border-l border-border bg-background"
+      onKeyDown={onKeyDown}
+      className={cn(
+        "flex shrink-0 flex-col border-l border-border bg-background",
+        drawer ? "w-[280px]" : "w-[296px]",
+      )}
     >
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
         <h2 className="text-[13px] font-semibold text-foreground">

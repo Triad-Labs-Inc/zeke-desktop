@@ -6,6 +6,7 @@ import { useNarrowEditor } from "../lib/useNarrowWindow.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { CommentsButton, type CommentsButtonState } from "./comments-button.tsx";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
 import { DocLifecycleItems, RowMenu } from "./docs-sidebar-rows.tsx";
 import { Button } from "./ui/button.tsx";
@@ -29,6 +30,9 @@ const outlineClass = "h-7 gap-1.5 rounded-[7px] px-3 text-sm/5 font-medium";
  * - History, for who may edit it (`onHistory`; viewers and commenters
  *   never see it). A window under 1,180 px moves it into the ⋯, as a
  *   deck's (F31a).
+ * - Comments, with the workbook's open threads, for who may comment on a
+ *   Space workbook (`comments`; never a viewer or a private workbook). It
+ *   stays in the header in a narrow window.
  * - The primary slot. In a Space: Share, which opens the Space's Members,
  *   for who may edit; a viewer or commenter gets "Take a private copy"
  *   there instead, and no Share (D24). Outside a Space the sheet is its
@@ -45,6 +49,7 @@ export function SheetHeaderActions({
   readOnly,
   historyOpen,
   onHistory,
+  comments = null,
   onExport,
   onPrivateCopy,
 }: {
@@ -57,6 +62,8 @@ export function SheetHeaderActions({
   historyOpen: boolean;
   /** Opens or closes the History; `null` offers none (who may not edit). */
   onHistory: (() => void) | null;
+  /** The Comments button; `null` offers none (a viewer, a private workbook). */
+  comments?: CommentsButtonState | null;
   /** Exports a copy of the workbook as it shows now. */
   onExport: (format: "xlsx" | "csv") => void;
   /** Asks to take a private copy into Studio; `null` while one cannot be taken. */
@@ -90,6 +97,7 @@ export function SheetHeaderActions({
           History
         </button>
       )}
+      {comments === null ? null : <CommentsButton {...comments} narrow={narrow} />}
       {spaceId !== null && readOnly ? (
         <Button
           variant="outline"

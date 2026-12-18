@@ -274,14 +274,13 @@ describe("Viewers and commenters (D24)", () => {
     // (A viewer's place never leaves main: the session and the room keep it back.)
   }, 20_000);
 
-  it("gives a commenter the line saying cell comments are on their way", async () => {
+  it("gives a commenter the Can comment line with its Comment button (D26)", async () => {
     const zeke = launch("comment");
     const { main } = await openSheet();
     const bar = within(main).getByTestId("sheets-role-bar");
     expect(bar.textContent).toContain("Can comment");
-    expect(bar.textContent).toContain(
-      "Cell comments are on their way in this release. Until they arrive you can view this sheet, filter it for yourself and copy cells.",
-    );
+    expect(bar.textContent).toContain("Select a cell or range, then Comment.");
+    expect(within(bar).getByRole("button", { name: "Comment" })).toBeTruthy();
     // A commenter's selection still shows to the others, without anything typed.
     await waitFor(() =>
       expect(cellsSent(zeke)).toMatchObject({ sheetId: "s-model", editing: null }),

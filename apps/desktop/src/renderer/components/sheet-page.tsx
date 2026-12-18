@@ -17,6 +17,7 @@ import { relativeTime } from "../lib/relativeTime.ts";
 import { canTakePrivateCopyOf, usePrivateCopy } from "../lib/studioPrivateCopy.ts";
 import type { SpaceWorkbook } from "../lib/spaceWorkbook.ts";
 import { generateNextSheetName } from "../lib/studioSheetsGridModel.ts";
+import type { DocShareSources, SharePerson } from "../lib/docShare.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { shallowEqual, useDocSessionValue } from "../lib/useDocSession.ts";
 import { useDocVersions } from "../lib/useDocVersions.ts";
@@ -45,6 +46,11 @@ import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import { Notice } from "./notice.tsx";
 import { PrivateCopyNotice } from "./private-copy-notice.tsx";
 import { SheetHeaderActions } from "./sheet-page-actions.tsx";
+import {
+  type SheetComments,
+  useSheetComments,
+  useSheetGridComments,
+} from "./sheet-page-comments.tsx";
 import { SheetVersionPreview } from "./sheet-version-preview.tsx";
 import { StudioSheetsRoleBar } from "./studio/studio-sheets-role-bar.tsx";
 import type { SheetsToolbarSlot } from "./studio/studio-sheets-toolbar.tsx";
@@ -71,6 +77,12 @@ import { cn } from "../lib/utils.ts";
  * back to the Space (board C22, in "sheet" words). Rows and columns are
  * never inserted or deleted: a Space workbook cannot say so.
  *
+ * Someone who may comment on a workbook in a Space gets its comments on
+ * cells and ranges (#440, D26; `sheet-page-comments.tsx`): a Comments
+ * button in the header, clay corners on the grid, and the comments beside
+ * it (over it, in a narrow window). A viewer, and a private workbook, get
+ * nothing of them: no comments are read and nothing shows.
+ *
  * Opens on mount, closes on unmount; the caller keys it by account,
  * workspace and doc. Each Try again is a page and a session of its own.
  */
@@ -79,6 +91,8 @@ export function SheetPage(props: {
   docs: DocsController;
   docId: string;
   notices: ReactNode;
+  /** The workspace's people, for `@` in comments. */
+  shareSources: DocShareSources;
 }) {
   const { attempt, reopen } = useDocumentAttempt();
   return <OpenSheetPage key={attempt} {...props} onReopen={reopen} />;
@@ -89,12 +103,14 @@ function OpenSheetPage({
   docs,
   docId,
   notices,
+  shareSources,
   onReopen,
 }: {
   entry: AccountWorkspace;
   docs: DocsController;
   docId: string;
   notices: ReactNode;
+  shareSources: DocShareSources;
   onReopen: () => void;
 }) {
   const frame = useDocumentFrame(entry, docs, docId, { kind: "sheets" });
@@ -106,7 +122,16 @@ function OpenSheetPage({
     store,
     (snapshot) => docCapabilitiesOf(snapshot.state, listedRole).canSeeHistory,
   );
-  const history = useSheetHistory({ entry, docs, docId, canSeeHistory, gone: frame.gone });
+  const comments = useSheetComments({ entry, docs, docId, frame, ydoc });
+  const history = useSheetHistory({
+    entry,
+    docs,
+    docId,
+    canSeeHistory,
+    gone: frame.gone,
+    commentsOpen: comments.side.open,
+    closeComments: comments.side.close,
+  });
   const workbook = useSpaceWorkbook(ydoc);
   // The grid's open sheet, for the header's CSV export.
   const [activeSheetId, setActiveSheetId] = useState<string | undefined>(undefined);
@@ -155,6 +180,7 @@ function OpenSheetPage({
                 readOnly={role === "view" || role === "comment"}
                 historyOpen={history.open}
                 onHistory={canSeeHistory ? history.toggle : null}
+                comments={comments.button}
                 onExport={exporting.run}
                 onPrivateCopy={privateCopy.ask}
               />
@@ -209,11 +235,16 @@ function OpenSheetPage({
                 // A new copy (after unsent edits were discarded): a new grid, with its own undo.
                 key={ydoc?.guid}
                 workbook={workbook}
+                ydoc={ydoc}
                 frame={frame}
                 docId={docId}
                 title={title}
                 onTryAgain={onReopen}
+                activeSheetId={activeSheetId}
                 onActiveSheetChange={setActiveSheetId}
+                comments={comments}
+                people={shareSources.people}
+                userId={entry.accountId}
               />
             )}
           </div>
@@ -236,7 +267,8 @@ function OpenSheetPage({
  * read-only in the grid's place. A role dropping below edit, or the sheet
  * going, closes it, and it stays closed. "Open as a new sheet" makes a new
  * private sheet of the person's own and opens it; the live workbook is
- * never touched.
+ * never touched. At most one of History and the comments shows: opening
+ * one closes the other, as in Docs and decks.
  */
 function useSheetHistory({
   entry,
@@ -244,16 +276,28 @@ function useSheetHistory({
   docId,
   canSeeHistory,
   gone,
+  commentsOpen,
+  closeComments,
 }: {
   entry: AccountWorkspace;
   docs: DocsController;
   docId: string;
   canSeeHistory: boolean;
   gone: DocumentFrameState["gone"];
+  commentsOpen: boolean;
+  closeComments: () => void;
 }) {
   const [wanted, setWanted] = useState(false);
   if (wanted && !canSeeHistory) {
     setWanted(false);
+  }
+  // The comments opening (their button, a corner, a new comment, the Inbox) closes the History.
+  const [commentsWereOpen, setCommentsWereOpen] = useState(commentsOpen);
+  if (commentsWereOpen !== commentsOpen) {
+    setCommentsWereOpen(commentsOpen);
+    if (commentsOpen && wanted) {
+      setWanted(false);
+    }
   }
   const open = wanted && canSeeHistory && gone === null;
   const versions = useDocVersions({
@@ -287,7 +331,10 @@ function useSheetHistory({
     open,
     versions,
     preview: open ? versions.preview : null,
-    toggle: () => setWanted((current) => !current),
+    toggle: () => {
+      if (!wanted) closeComments();
+      setWanted(!wanted);
+    },
     close: () => setWanted(false),
     backToCurrent: () => versions.select(null),
     openAsNewSheet,
@@ -535,20 +582,38 @@ function SheetFailed({
 
 function SheetWorkbook({
   workbook,
+  ydoc,
   frame,
   docId,
   title,
   onTryAgain,
+  activeSheetId,
   onActiveSheetChange,
+  comments,
+  people,
+  userId,
 }: {
   workbook: SpaceWorkbook;
+  ydoc: Y.Doc | null;
   frame: DocumentFrameState;
   docId: string;
   title: string;
   onTryAgain: () => void;
+  activeSheetId: string | undefined;
   onActiveSheetChange: (sheetId: string) => void;
+  comments: SheetComments;
+  people: ReadonlyArray<SharePerson>;
+  userId: string;
 }) {
   const { shown, charts, calcProblem } = useWorkbookValues(workbook);
+  const gridComments = useSheetGridComments({
+    comments,
+    ydoc,
+    workbook: shown,
+    activeSheetId,
+    people,
+    userId,
+  });
   const store = frame.store;
   const useSheetsSession = useMemo(
     () => makeUseSpaceSheetsSession(workbook, () => store.get().state?.canEdit === true),
@@ -576,6 +641,7 @@ function SheetWorkbook({
           filterOpen={slot.filterOpen}
           filterActive={slot.filterActive}
           onToggleFilter={slot.onToggleFilter}
+          comment={slot.comment ?? null}
         />
       ) : dimmed ? (
         // Shown, but out of reach of pointer and keyboard alike.
@@ -605,10 +671,14 @@ function SheetWorkbook({
     return <SheetLoading title={title} />;
   }
   if (shown.sheets.length === 0) {
-    return <NoSheets workbook={workbook} canEdit={canEdit} banners={frame.banners} />;
+    return (
+      <SheetCommentsBeside panel={gridComments.panel}>
+        <NoSheets workbook={workbook} canEdit={canEdit} banners={frame.banners} />
+      </SheetCommentsBeside>
+    );
   }
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <SheetCommentsBeside panel={gridComments.panel}>
       <div className="flex shrink-0 flex-col empty:hidden">{frame.banners}</div>
       {calcProblem === null ? null : (
         <p role="status" className="px-4 pt-2 text-[13px]/5 text-muted-foreground">
@@ -626,7 +696,19 @@ function SheetWorkbook({
         onPlace={onPlace}
         onActiveSheetChange={onActiveSheetChange}
         renderToolbar={renderToolbar}
+        comments={gridComments.grid}
+        revealTarget={gridComments.revealTarget}
       />
+    </SheetCommentsBeside>
+  );
+}
+
+/** The grid (or what stands in its place) with the comments beside it, or over it as a drawer. */
+function SheetCommentsBeside({ panel, children }: { panel: ReactNode; children: ReactNode }) {
+  return (
+    <div className="relative flex min-h-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
+      {panel}
     </div>
   );
 }

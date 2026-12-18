@@ -5,7 +5,7 @@ import { useNarrowEditor } from "../lib/useNarrowWindow.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
-import { CommentBubbleIcon } from "./comment-thread.tsx";
+import { CommentsButton, type CommentsButtonState } from "./comments-button.tsx";
 import type { DocDialogRequest } from "./doc-dialogs.tsx";
 import { DocLifecycleItems, RowMenu } from "./docs-sidebar-rows.tsx";
 import { Button } from "./ui/button.tsx";
@@ -87,7 +87,7 @@ export function DeckHeaderActions({
           History
         </button>
       )}
-      {comments === null ? null : <DeckCommentsButton {...comments} narrow={narrow} />}
+      {comments === null ? null : <CommentsButton {...comments} narrow={narrow} />}
       {spaceId !== null && readOnly ? (
         <Button
           variant="outline"
@@ -142,45 +142,7 @@ export function DeckHeaderActions({
 }
 
 /** What the header's Comments button shows and does. */
-export interface DeckCommentsButtonState {
-  readonly open: boolean;
-  /** Open threads in the whole deck, those no longer on a slide included. */
-  readonly openCount: number;
-  readonly onToggle: () => void;
-}
-
-/**
- * Opens and closes the deck's comments (B7, B13, C18): a speech bubble
- * and, when there are any, the deck's open threads. In a narrow window it
- * is the header's other 30 px buttons' height, its count kept beside it.
- */
-function DeckCommentsButton({
-  open,
-  openCount,
-  onToggle,
-  narrow,
-}: DeckCommentsButtonState & { readonly narrow: boolean }) {
-  return (
-    <button
-      type="button"
-      aria-label={openCount > 0 ? `Comments, ${openCount} open` : "Comments"}
-      aria-pressed={open}
-      onClick={onToggle}
-      className={cn(
-        "flex shrink-0 items-center rounded-lg whitespace-nowrap text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
-        narrow ? "h-[30px] min-w-[30px] justify-center gap-1 px-1.5" : "h-8 gap-[5px] px-2",
-        open && "bg-muted text-foreground",
-      )}
-    >
-      <CommentBubbleIcon strokeWidth={1.9} className="size-[18px] shrink-0" />
-      {openCount > 0 ? (
-        <span aria-hidden="true" className="text-[13px] leading-[18px]">
-          {openCount}
-        </span>
-      ) : null}
-    </button>
-  );
-}
+export type DeckCommentsButtonState = CommentsButtonState;
 
 /**
  * The deck's own ⋯ items, after Export (the editor's): Take a private
