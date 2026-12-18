@@ -22,7 +22,12 @@ import {
   makeStudioSourceDeps,
   type StudioPublisherDeps,
 } from "../src/main/studio/studioPublish.ts";
-import type { StudioPublishRequest } from "../src/studioPublishIpc.ts";
+import {
+  initialStudioPublishState,
+  type StudioPublishState,
+  studioPublishReducer,
+} from "../src/renderer/lib/studioPublish.ts";
+import type { StudioPublishAnswer, StudioPublishRequest } from "../src/studioPublishIpc.ts";
 import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA, wsAId } from "./studioServiceTestHelpers.ts";
 
@@ -706,6 +711,119 @@ describe("Publishing a Studio workbook to a Space", () => {
           }
         }).pipe(Effect.scoped, Effect.provide(harness.layer));
       }),
+  );
+
+  it.effect(
+    "a refusal after a lost answer and a changed workbook never lets the window resend its first id",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          // The server finishes every request id it is sent; the first
+          // answer is lost on the way back, the second is a refusal.
+          const finished = new Map<string, string>();
+          const server = makeServer((sent, index) => {
+            const body = decodeSent(JSON.parse(sent.body));
+            if (index === 1) {
+              return Promise.resolve(
+                json(403, { _tag: "SpaceActionNotAllowed", message: "Not allowed in this Space." }),
+              );
+            }
+            const b2 = workbookFromYjsUpdate(new Uint8Array(bytesOf(sent).update)).sheets[0]?.cells[
+              "B2"
+            ]?.input;
+            const content = finished.get(body.requestId) ?? b2 ?? "";
+            finished.set(body.requestId, content);
+            return index === 0
+              ? Promise.resolve(json(503, {}))
+              : Promise.resolve(json(200, { ...docAnswer(content), id: `doc-${content}` }));
+          });
+          const deps = yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 });
+          const created = yield* createWorkbook("Summary", sampleWorkbook);
+          const fileId = created.file.fileId;
+          const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+          const windowId = crypto.randomUUID();
+          // The window as the dialog runs it (`useStudioPublish`).
+          let window: StudioPublishState = initialStudioPublishState(
+            "Q4 forecast",
+            spaceId,
+            windowId,
+          );
+          const press = Effect.gen(function* () {
+            window = studioPublishReducer(window, { type: "start" });
+            const answer: StudioPublishAnswer = yield* publisher.publish(
+              request(fileId, { requestId: window.requestId }),
+            );
+            window = studioPublishReducer(window, {
+              type: "answered",
+              answer,
+              requestId: crypto.randomUUID(),
+            });
+            return answer;
+          });
+
+          const lost = yield* press;
+          assert.strictEqual(lost.status === "failed" ? lost.reason : "", "unreachable");
+          const patched = yield* studio.patchDocument({
+            fileId,
+            expectedBaseVersionId: created.version.versionId,
+            ops: [
+              {
+                op: "replace_body",
+                body: {
+                  sheetOps: [
+                    { op: "set_cells", sheetId: "sheet-1", cells: { B2: { input: "7" } } },
+                  ],
+                },
+              },
+            ],
+          });
+          assert.isTrue(patched.ok);
+          // Try again: the main process sends a fresh id for the new content,
+          // which the Space refuses.
+          const refused = yield* press;
+          assert.strictEqual(refused.status === "failed" ? refused.reason : "", "not-allowed");
+          // The role comes back; Back and Publish.
+          window = studioPublishReducer(window, { type: "back" });
+          const done = yield* press;
+
+          const sentIds = server.sent.map((sent) => bytesOf(sent).body.requestId);
+          assert.strictEqual(sentIds.length, 3);
+          assert.strictEqual(sentIds[0], windowId);
+          assert.strictEqual(new Set(sentIds).size, 3);
+          // The copy is of the workbook as it is now, never the first one.
+          assert.strictEqual(done.status === "published" ? done.copy.docId : "", "doc-7");
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect("Cancel after the server answered answers what it said, not cancelled", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const server = makeServer(publishedAnswer);
+        const reached = Promise.withResolvers<void>();
+        const deps: StudioPublisherDeps = {
+          ...(yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 })),
+          // The docs list is still being read when Cancel comes.
+          published: () => Effect.sync(() => reached.resolve()).pipe(Effect.andThen(Effect.never)),
+        };
+        const created = yield* createWorkbook("Summary", sampleWorkbook);
+        const fileId = created.file.fileId;
+        const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+        const windowId = crypto.randomUUID();
+        const running = yield* Effect.forkChild(
+          publisher.publish(request(fileId, { requestId: windowId })),
+        );
+        yield* Effect.promise(() => reached.promise);
+        assert.isTrue(yield* publisher.cancel(windowId));
+        const answer = yield* Fiber.join(running);
+        assert.strictEqual(answer.status, "published");
+        assert.strictEqual(answer.status === "published" ? answer.copy.requestId : "", windowId);
+        assert.strictEqual((yield* deps.listCopies(fileId, scopeA)).length, 1);
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
+    }),
   );
 
   it.effect("reuses a kept request id for the same copy for a day, and not after", () =>

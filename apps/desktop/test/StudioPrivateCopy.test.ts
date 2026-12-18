@@ -318,6 +318,39 @@ describe("Taking a private copy of a Space workbook into Studio", () => {
     }),
   );
 
+  it.effect("never takes the name of an older file in a library of over a thousand", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const copier = yield* makeCopier;
+        const file = (relativePath: string, at: string) =>
+          store.upsertLibraryFile(scopeA, {
+            sourceChatId: null,
+            origin: "generated",
+            relativePath,
+            storagePath: `library/${relativePath}`,
+            displayName: relativePath,
+            mimeType: "application/json",
+            sizeBytes: 2,
+            at,
+          });
+        // The oldest files have the names a copy of "Plan" would take, in another case.
+        yield* file("PLAN.sheets.json", "2020-01-01T00:00:00.000Z");
+        yield* file("plan-COPY-2.SHEETS.JSON", "2020-01-02T00:00:00.000Z");
+        for (let n = 0; n < 1_100; n += 1) {
+          yield* file(`Other-${n}.sheets.json`, "2026-12-18T00:00:00.000Z");
+        }
+        const state = publishedState((yield* createStudioWorkbook("Source", original)).envelope);
+        const copy = yield* copier.take(takeRequest(state, { title: "Plan" }));
+        assert.strictEqual(
+          copy.status === "saved" ? copy.displayName : "",
+          "Plan-copy-3.sheets.json",
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
   it.effect("refuses what is not a workbook it can read, before Studio is touched", () =>
     Effect.gen(function* () {
       const harness = makeStudioHarness();

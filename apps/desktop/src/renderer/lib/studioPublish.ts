@@ -15,11 +15,15 @@ import { makeClientRequestId } from "./studioStoreTypes.ts";
  * with Try again.
  *
  * One request id stands for one publish the person means: made when the
- * dialog opens, kept through a failure, a Cancel and Try again (so the
- * server answers the same document, never a second one), and made anew
- * when the Space or the title changes, or when the copy that id made was
- * deleted from the Space since (`copy-deleted`). Closing the dialog drops it; it
- * opens with a new one. When a publish of the file into a Space ended
+ * dialog opens, kept through a Cancel and a failure Try again can retry
+ * (so the server answers the same document, never a second one), and made
+ * anew when the Space or the title changes, or when an answer ends that
+ * publish for sure: published, or any failure Try again cannot retry
+ * (`canTryAgain`). The main process may have sent that id, or one it
+ * minted in its place, and forgets its kept id on a sure answer: sent
+ * again, the id could answer a copy made earlier, of other content.
+ * Closing the dialog drops it; it opens with a new one. When a publish of
+ * the file into a Space ended
  * without a sure answer (the server unreachable, or Cancel), the main
  * process keeps its request id and sends that one instead, whatever the
  * window's, until the server answers for sure (`studioPublish.ts`).
@@ -50,8 +54,8 @@ export type StudioPublishAction =
   | {
       readonly type: "answered";
       readonly answer: StudioPublishAnswer;
-      /** The id the next publish goes under, when the answer ends this one's (`copy-deleted`). */
-      readonly requestId?: string;
+      /** A fresh id, for the next publish when this answer ends this one for sure. */
+      readonly requestId: string;
     }
   | { readonly type: "back" };
 
@@ -65,6 +69,14 @@ export const initialStudioPublishState = (
   requestId,
   current: { step: "choose", notice: null },
 });
+
+/**
+ * Whether Try again can send the same publish again as it is: only after
+ * the network or the server failed (`StudioPublishFailureReason`). Any
+ * other reason needs a change first, made from Back.
+ */
+export const canTryAgain = (reason: StudioPublishFailureReason) =>
+  reason === "unreachable" || reason === "failed";
 
 const isBusy = (state: StudioPublishState) => state.current.step === "publishing";
 
@@ -105,14 +117,18 @@ export const studioPublishReducer = (
       }
       const { answer } = action;
       if (answer.status === "published") {
-        return { ...state, current: { step: "published", copy: answer.copy } };
+        return {
+          ...state,
+          requestId: action.requestId,
+          current: { step: "published", copy: answer.copy },
+        };
       }
       if (answer.status === "cancelled") {
         return { ...state, current: { step: "choose", notice: studioPublishNotices.cancelled } };
       }
       return {
         ...state,
-        requestId: action.requestId ?? state.requestId,
+        requestId: canTryAgain(answer.reason) ? state.requestId : action.requestId,
         current: { step: "failed", reason: answer.reason, message: answer.message },
       };
     }
@@ -124,14 +140,6 @@ export const studioPublishReducer = (
   // A new action fails to compile here until it is handled above.
   return action satisfies never;
 };
-
-/**
- * Whether Try again can send the same publish again as it is: only after
- * the network or the server failed (`StudioPublishFailureReason`). Any
- * other reason needs a change first, made from Back.
- */
-export const canTryAgain = (reason: StudioPublishFailureReason) =>
-  reason === "unreachable" || reason === "failed";
 
 /** A Space the person can publish into. */
 export interface StudioPublishTarget {
@@ -234,11 +242,7 @@ export function useStudioPublish(options: {
         if (!mounted.current) {
           return;
         }
-        dispatch(
-          answer.status === "failed" && answer.reason === "copy-deleted"
-            ? { type: "answered", answer, requestId: newRequestId() }
-            : { type: "answered", answer },
-        );
+        dispatch({ type: "answered", answer, requestId: newRequestId() });
         if (answer.status === "published") {
           latest.current.options.onPublished?.(answer.copy);
         }
@@ -252,6 +256,7 @@ export function useStudioPublish(options: {
               reason: "failed",
               message: studioPublishNotices.failed,
             },
+            requestId: newRequestId(),
           });
         }
       },

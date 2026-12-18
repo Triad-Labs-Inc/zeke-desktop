@@ -151,6 +151,7 @@ export const publishToSpace = (
     const finished = yield* spaces
       .finishPublish(access, {
         requestId: body.requestId,
+        docId,
         kind: body.kind,
         ...(body.title === undefined ? {} : { title: body.title }),
         formatVersion: snapshot.formatVersion,

@@ -1,4 +1,4 @@
-import type { StudioLibraryFile, StudioScope } from "@zeke/shared";
+import type { StudioScope } from "@zeke/shared";
 import {
   defaultExtensionForDocumentKind,
   sanitizeDocumentFileStem,
@@ -45,7 +45,7 @@ export interface StudioPrivateCopierDeps {
   readonly studio: Pick<StudioService, "inActiveScope" | "createDocument">;
   readonly store: Pick<
     StudioStoreService,
-    "listLibraryFiles" | "recordCopiedFrom" | "getCopiedFrom"
+    "listActiveRelativePathsEndingWith" | "recordCopiedFrom" | "getCopiedFrom"
   >;
   readonly now: () => Date;
 }
@@ -77,14 +77,10 @@ const pickFreeRelativePath = (
   extension: string,
 ) =>
   Effect.gen(function* () {
-    const files: ReadonlyArray<StudioLibraryFile> = yield* store.listLibraryFiles(scope, {
-      limit: 1_000,
-    });
-    const taken = new Set(
-      files
-        .filter((file) => file.deletedAt === null)
-        .map((file) => file.relativePath.toLowerCase()),
-    );
+    // Every candidate ends with the (ASCII) extension, so this reads every
+    // live file it could collide with, however large the library.
+    const paths = yield* store.listActiveRelativePathsEndingWith(scope, extension);
+    const taken = new Set(paths.map((path) => path.toLowerCase()));
     const first = `${stem}${extension}`;
     if (!taken.has(first.toLowerCase())) {
       return first;

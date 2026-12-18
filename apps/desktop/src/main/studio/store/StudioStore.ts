@@ -247,6 +247,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       getLibraryFile: lift((db) => db.getLibraryFile),
       getLibraryFileByChatPath: lift((db) => db.getLibraryFileByChatPath),
       findActiveLibraryFilesByRef: lift((db) => db.findActiveLibraryFilesByRef),
+      listActiveRelativePathsEndingWith: lift((db) => db.listActiveRelativePathsEndingWith),
       listActiveLibraryFilesTouchedByRuns: lift((db) => db.listActiveLibraryFilesTouchedByRuns),
       listLibraryFiles: lift((db) => db.listLibraryFiles),
       recordLibraryFileVersion: lift((db) => db.recordLibraryFileVersion),

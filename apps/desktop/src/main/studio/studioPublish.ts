@@ -209,11 +209,23 @@ export interface StudioPublisher {
   ) => Effect.Effect<ReadonlyArray<StudioPublishedCopy>>;
 }
 
+/** A running publish, and its sure answer once the server gave one. */
+interface RunningPublish {
+  readonly fiber: Fiber.Fiber<StudioPublishAnswer>;
+  readonly settled: { answer: StudioPublishAnswer | null };
+}
+
 /** The publisher, with its running publishes kept in `scope`. */
 export const makeStudioPublisher = (deps: StudioPublisherDeps, scope: Scope.Scope) => {
-  const running = new Map<string, Fiber.Fiber<StudioPublishAnswer>>();
+  const running = new Map<string, RunningPublish>();
 
-  const run = (request: StudioPublishRequest): Effect.Effect<StudioPublishAnswer> =>
+  // `settled` takes the sure answer before the kept request id is
+  // forgotten: a Cancel after that answers it, not `cancelled`, so the
+  // window never keeps an id that nothing on this computer guards anymore.
+  const run = (
+    request: StudioPublishRequest,
+    settled: RunningPublish["settled"],
+  ): Effect.Effect<StudioPublishAnswer> =>
     Effect.gen(function* () {
       const source = yield* deps.readSource(request.fileId, request.expectedScope);
       if (!source.ok) {
@@ -261,6 +273,7 @@ export const makeStudioPublisher = (deps: StudioPublisherDeps, scope: Scope.Scop
         }
         const answer = failureAnswer(sent.failure, noun);
         if (isSure(answer)) {
+          settled.answer = answer;
           yield* deps.forgetPending(source.scope, key, requestId);
         }
         return answer;
@@ -275,25 +288,31 @@ export const makeStudioPublisher = (deps: StudioPublisherDeps, scope: Scope.Scop
         publishedAt: deps.now().toISOString(),
       };
       yield* deps.recordCopy(source.scope, request.fileId, copy);
+      const answer = { status: "published", copy } as const;
+      settled.answer = answer;
       yield* deps.forgetPending(source.scope, key, requestId);
       yield* deps.published(source.scope);
-      return { status: "published", copy } as const;
+      return answer;
     });
 
   const publish = (request: StudioPublishRequest): Effect.Effect<StudioPublishAnswer> =>
     Effect.gen(function* () {
-      let fiber = running.get(request.requestId);
-      if (fiber === undefined) {
-        fiber = yield* Effect.forkIn(run(request), scope);
-        running.set(request.requestId, fiber);
+      let current = running.get(request.requestId);
+      if (current === undefined) {
+        const settled: RunningPublish["settled"] = { answer: null };
+        current = { fiber: yield* Effect.forkIn(run(request, settled), scope), settled };
+        running.set(request.requestId, current);
       }
-      const exit = yield* Fiber.await(fiber);
+      const exit = yield* Fiber.await(current.fiber);
       // Done: a later publish under this id (Try again) starts afresh.
-      if (running.get(request.requestId) === fiber) {
+      if (running.get(request.requestId) === current) {
         running.delete(request.requestId);
       }
       if (Exit.isSuccess(exit)) {
         return exit.value;
+      }
+      if (current.settled.answer !== null) {
+        return current.settled.answer;
       }
       return Exit.hasInterrupts(exit)
         ? ({ status: "cancelled" } as const)
@@ -302,11 +321,11 @@ export const makeStudioPublisher = (deps: StudioPublisherDeps, scope: Scope.Scop
 
   const cancel = (requestId: string): Effect.Effect<boolean> =>
     Effect.gen(function* () {
-      const fiber = running.get(requestId);
-      if (fiber === undefined) {
+      const current = running.get(requestId);
+      if (current === undefined) {
         return false;
       }
-      yield* Fiber.interrupt(fiber);
+      yield* Fiber.interrupt(current.fiber);
       return true;
     });
 

@@ -204,12 +204,18 @@ export const startSpacePublish = (
  * lock, then inserts the doc under the publish's id with the readable copy
  * of `blocks` read from the room's state (`snapshot`, kept as its first
  * version), and marks the publish finished, all in one transaction. A
- * publish another request finished meanwhile answers its doc.
+ * publish another request finished meanwhile answers its doc. `docId` is
+ * the doc id this attempt started with and seeded: a publish still
+ * unfinished under another doc id is a newer attempt's (this one's was
+ * dropped and started over meanwhile), so it is left alone and this
+ * attempt is {@link SpacePublishDropped}.
  */
 export const finishSpacePublish = (
   access: SpaceAccess,
   input: {
     readonly requestId: string;
+    /** The doc id {@link startSpacePublish} answered this attempt. */
+    readonly docId: string;
     readonly kind: DocKind;
     readonly title?: string;
     /** The stored format of the room's state. */
@@ -233,7 +239,7 @@ export const finishSpacePublish = (
 > =>
   Effect.gen(function* () {
     const title = yield* titleOrFail(input.title ?? "");
-    if (!uuidShape.test(input.requestId)) {
+    if (!uuidShape.test(input.requestId) || !uuidShape.test(input.docId)) {
       return yield* new SpacePublishDropped();
     }
     const drizzle = drizzleOf(yield* Database);
@@ -258,6 +264,9 @@ export const finishSpacePublish = (
             return yield* new SpacePublishDropped();
           }
           return { doc, affectedUserIds: [] };
+        }
+        if (row.docId !== input.docId) {
+          return yield* new SpacePublishDropped();
         }
         yield* insertDoc(tx, {
           id: row.docId,

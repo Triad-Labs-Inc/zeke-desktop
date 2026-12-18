@@ -230,6 +230,8 @@ export class Spaces extends Context.Service<
       access: SpaceAccess,
       input: {
         readonly requestId: string;
+        /** The doc id `startPublish` answered this attempt. */
+        readonly docId: string;
         readonly kind: DocKind;
         readonly title?: string;
         readonly formatVersion: number;

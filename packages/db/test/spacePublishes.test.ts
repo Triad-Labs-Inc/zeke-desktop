@@ -45,8 +45,9 @@ const blocks: ReadonlyArray<DocBlockInput> = [
 
 const snapshot = new Uint8Array([1, 2, 3, 4]);
 
-const finishInput = (requestId: string, title = "Plan") => ({
+const finishInput = (requestId: string, docId: string, title = "Plan") => ({
   requestId,
+  docId,
   kind: "sheets" as const,
   title,
   formatVersion: 1,
@@ -86,8 +87,8 @@ const startOne = (access: SpaceAccess) =>
 const publishOne = (access: SpaceAccess) =>
   Effect.gen(function* () {
     const requestId = crypto.randomUUID();
-    yield* startSpacePublish(access, { requestId, kind: "sheets" });
-    return (yield* finishSpacePublish(access, finishInput(requestId))).doc.id;
+    const docId = pendingOf(yield* startSpacePublish(access, { requestId, kind: "sheets" }));
+    return (yield* finishSpacePublish(access, finishInput(requestId, docId))).doc.id;
   });
 
 const makePublishTeam = Effect.gen(function* () {
@@ -121,8 +122,11 @@ describe("publishing into a Space", () => {
           );
           const docIds = new Set(started.map(pendingOf));
           assert.strictEqual(docIds.size, 1);
+          const [docId = ""] = docIds;
           const finished = yield* Effect.all(
-            Array.from({ length: 6 }, () => finishSpacePublish(access, finishInput(requestId))),
+            Array.from({ length: 6 }, () =>
+              finishSpacePublish(access, finishInput(requestId, docId)),
+            ),
             { concurrency: "unbounded" },
           );
           assert.deepStrictEqual(new Set(finished.map((done) => done.doc.id)), docIds);
@@ -156,7 +160,7 @@ describe("publishing into a Space", () => {
           );
           assert.deepStrictEqual(yield* sheetsIn(access), []);
 
-          const finished = yield* finishSpacePublish(access, finishInput(requestId));
+          const finished = yield* finishSpacePublish(access, finishInput(requestId, docId));
           assert.strictEqual(finished.doc.id, docId);
           assert.strictEqual(finished.doc.kind, "sheets");
           assert.strictEqual(finished.doc.spaceId, team.spaceId);
@@ -166,7 +170,7 @@ describe("publishing into a Space", () => {
           const again = yield* startSpacePublish(access, { requestId, kind: "sheets" });
           assert.strictEqual(again.kind, "finished");
           assert.strictEqual(again.kind === "finished" ? again.doc?.id : undefined, docId);
-          const finishedAgain = yield* finishSpacePublish(access, finishInput(requestId));
+          const finishedAgain = yield* finishSpacePublish(access, finishInput(requestId, docId));
           assert.strictEqual(finishedAgain.doc.id, docId);
           assert.deepStrictEqual(finishedAgain.affectedUserIds, []);
           // A failure elsewhere never drops a finished publish.
@@ -185,8 +189,11 @@ describe("publishing into a Space", () => {
           const team = yield* makePublishTeam;
           const access = yield* team.spaceOf(team.editor, team.spaceId);
           const requestId = crypto.randomUUID();
-          yield* startSpacePublish(access, { requestId, kind: "sheets" });
-          const { doc } = yield* finishSpacePublish(access, finishInput(requestId, "Budget"));
+          const docId = pendingOf(yield* startSpacePublish(access, { requestId, kind: "sheets" }));
+          const { doc } = yield* finishSpacePublish(
+            access,
+            finishInput(requestId, docId, "Budget"),
+          );
 
           const viewerDoc = yield* team.docOf(team.viewer, doc.id);
           assert.deepStrictEqual(
@@ -253,7 +260,7 @@ describe("publishing into a Space", () => {
           const secondAccess = yield* team.spaceOf(second, team.spaceId);
           yield* setSpaceMember(secondAccess, { userId: team.editor, role: "view" });
           assert.instanceOf(
-            yield* finishSpacePublish(access, finishInput(lowered)).pipe(Effect.flip),
+            yield* finishSpacePublish(access, finishInput(lowered, loweredDocId)).pipe(Effect.flip),
             SpaceRoleNotAllowed,
           );
           assert.strictEqual(
@@ -272,7 +279,7 @@ describe("publishing into a Space", () => {
           const removal = yield* removeSpaceMember(secondAccess, { userId: team.editor });
           assert.deepStrictEqual(removal.droppedPublishDocIds, [removedDocId]);
           assert.instanceOf(
-            yield* finishSpacePublish(access, finishInput(removed)).pipe(Effect.flip),
+            yield* finishSpacePublish(access, finishInput(removed, removedDocId)).pipe(Effect.flip),
             NoSpaceAccess,
           );
           assert.strictEqual(
@@ -283,9 +290,10 @@ describe("publishing into a Space", () => {
 
           // A dropped publish cannot be finished by a straggler.
           assert.instanceOf(
-            yield* finishSpacePublish(secondAccess, finishInput(crypto.randomUUID())).pipe(
-              Effect.flip,
-            ),
+            yield* finishSpacePublish(
+              secondAccess,
+              finishInput(crypto.randomUUID(), crypto.randomUUID()),
+            ).pipe(Effect.flip),
             SpacePublishDropped,
           );
         }),
@@ -302,15 +310,15 @@ describe("publishing into a Space", () => {
           const access = yield* team.spaceOf(team.editor, team.spaceId);
           const otherSpace = yield* team.spaceOf(team.editor, team.otherId);
           const requestId = crypto.randomUUID();
-          yield* startSpacePublish(access, { requestId, kind: "sheets" });
-          const { doc } = yield* finishSpacePublish(access, finishInput(requestId));
+          const docId = pendingOf(yield* startSpacePublish(access, { requestId, kind: "sheets" }));
+          const { doc } = yield* finishSpacePublish(access, finishInput(requestId, docId));
 
           assert.instanceOf(
             yield* startSpacePublish(otherSpace, { requestId, kind: "sheets" }).pipe(Effect.flip),
             SpacePublishRequestReused,
           );
           assert.instanceOf(
-            yield* finishSpacePublish(otherSpace, finishInput(requestId)).pipe(Effect.flip),
+            yield* finishSpacePublish(otherSpace, finishInput(requestId, docId)).pipe(Effect.flip),
             SpacePublishRequestReused,
           );
           assert.instanceOf(
@@ -384,8 +392,47 @@ describe("publishing into a Space", () => {
           assert.notStrictEqual(newer, older);
           // The older attempt fails late: the newer one is not its to drop.
           assert.strictEqual(yield* dropSpacePublish(access, { requestId, docId: older }), "gone");
-          const { doc } = yield* finishSpacePublish(access, finishInput(requestId));
+          const { doc } = yield* finishSpacePublish(access, finishInput(requestId, newer));
           assert.strictEqual(doc.id, newer);
+          assert.deepStrictEqual(yield* sheetsIn(access), [newer]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "never lets an older attempt finish a newer attempt's doc with its own snapshot",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makePublishTeam;
+          const access = yield* team.spaceOf(team.editor, team.spaceId);
+          const requestId = crypto.randomUUID();
+          const older = pendingOf(yield* startSpacePublish(access, { requestId, kind: "sheets" }));
+          // Another request sharing the attempt fails and drops it; a retry starts over.
+          assert.strictEqual(
+            yield* dropSpacePublish(access, { requestId, docId: older }),
+            "dropped",
+          );
+          const newer = pendingOf(yield* startSpacePublish(access, { requestId, kind: "sheets" }));
+          assert.notStrictEqual(newer, older);
+
+          // The older request reaches the finish late, with its old snapshot.
+          assert.instanceOf(
+            yield* finishSpacePublish(access, finishInput(requestId, older, "Old")).pipe(
+              Effect.flip,
+            ),
+            SpacePublishDropped,
+          );
+          // No doc was made, and the newer attempt is still its own to finish.
+          assert.deepStrictEqual(yield* sheetsIn(access), []);
+          assert.strictEqual(
+            pendingOf(yield* startSpacePublish(access, { requestId, kind: "sheets" })),
+            newer,
+          );
+          const { doc } = yield* finishSpacePublish(access, finishInput(requestId, newer, "New"));
+          assert.strictEqual(doc.id, newer);
+          assert.strictEqual(doc.title, "New");
           assert.deepStrictEqual(yield* sheetsIn(access), [newer]);
         }),
       ),
@@ -518,7 +565,7 @@ describe("publishing into a Space", () => {
           const finished = pendingOf(
             yield* startSpacePublish(access, { requestId: finishedRequest, kind: "sheets" }),
           );
-          yield* finishSpacePublish(access, finishInput(finishedRequest));
+          yield* finishSpacePublish(access, finishInput(finishedRequest, finished));
           for (const docId of [mine, theirs, finished]) {
             yield* abandon(docId);
           }

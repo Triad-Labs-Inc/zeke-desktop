@@ -88,16 +88,58 @@ describe("Publish request ids", () => {
   it("keeps one id through Cancel, a failure and Try again", () => {
     let state = studioPublishReducer(start, { type: "start" });
     state = studioPublishReducer(state, { type: "cancelling" });
-    state = studioPublishReducer(state, { type: "answered", answer: { status: "cancelled" } });
-    expect(state.current).toEqual({ step: "choose", notice: studioPublishNotices.cancelled });
-    state = studioPublishReducer(state, { type: "start" });
     state = studioPublishReducer(state, {
       type: "answered",
-      answer: { status: "failed", reason: "unreachable", message: "No server." },
+      answer: { status: "cancelled" },
+      requestId: "unused",
     });
-    expect(state.current.step).toBe("failed");
+    expect(state.current).toEqual({ step: "choose", notice: studioPublishNotices.cancelled });
     state = studioPublishReducer(state, { type: "start" });
+    for (const reason of ["unreachable", "failed"] as const) {
+      state = studioPublishReducer(state, {
+        type: "answered",
+        answer: { status: "failed", reason, message: "No server." },
+        requestId: "unused",
+      });
+      expect(state.current.step).toBe("failed");
+      state = studioPublishReducer(state, { type: "start" });
+    }
     expect(state.requestId).toBe("id-1");
+  });
+
+  it("takes a new id after every failure Try again cannot retry, so Back and Publish never resend the old one", () => {
+    const reasons = [
+      "too-large",
+      "not-publishable",
+      "studio-unavailable",
+      "not-signed-in",
+      "space-gone",
+      "copy-deleted",
+      "not-allowed",
+      "refused",
+    ] as const;
+    for (const reason of reasons) {
+      expect(canTryAgain(reason)).toBe(false);
+      const failed = studioPublishReducer(studioPublishReducer(start, { type: "start" }), {
+        type: "answered",
+        answer: { status: "failed", reason, message: "No." },
+        requestId: "id-2",
+      });
+      expect(failed.current.step).toBe("failed");
+      expect(failed.requestId).toBe("id-2");
+      const back = studioPublishReducer(failed, { type: "back" });
+      expect(studioPublishReducer(back, { type: "start" }).requestId).toBe("id-2");
+    }
+  });
+
+  it("takes a new id once published", () => {
+    const published = studioPublishReducer(studioPublishReducer(start, { type: "start" }), {
+      type: "answered",
+      answer: { status: "published", copy },
+      requestId: "id-2",
+    });
+    expect(published.current).toEqual({ step: "published", copy });
+    expect(published.requestId).toBe("id-2");
   });
 
   it("takes a new id when the copy the old one made was deleted", () => {
@@ -375,6 +417,39 @@ describe("Publish to Space dialog", () => {
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       await user.click(screen.getByRole("button", { name: "Back" }));
     }
+  });
+
+  it("never resends a request id after a refusal: Back and Publish go under a new one", async () => {
+    stubZeke({ spaces: spacesView });
+    const user = userEvent.setup();
+    const fake = makeApi();
+    renderBar(fake.api);
+    await user.click(await screen.findByRole("button", { name: "Publish to Space" }));
+    await user.click(screen.getByRole("radio", { name: "Finance" }));
+    // The window's first id ends unsure, so Try again keeps it.
+    await user.click(screen.getByRole("button", { name: "Publish" }));
+    await fake.answer({
+      status: "failed",
+      reason: "unreachable",
+      message: studioPublishNotices.unreachable,
+    });
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    for (const [reason, message] of [
+      ["not-allowed", studioPublishNotices.notAllowed],
+      ["space-gone", studioPublishNotices.spaceGone],
+      ["too-large", "This sheet is too large to publish."],
+      ["refused", studioPublishNotices.refused],
+      ["copy-deleted", studioPublishNotices.copyDeleted],
+    ] as const) {
+      await fake.answer({ status: "failed", reason, message });
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Back" }));
+      await user.click(screen.getByRole("button", { name: "Publish" }));
+    }
+    const ids = fake.requests.map((each) => each.requestId);
+    expect(ids).toHaveLength(7);
+    expect(ids[1]).toBe(ids[0]);
+    expect(new Set(ids.slice(1)).size).toBe(6);
   });
 
   it("says so calmly when no Space can take it", async () => {
