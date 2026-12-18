@@ -1,0 +1,2 @@
+ALTER TABLE "push_devices" ADD COLUMN "doc_kinds" text[] DEFAULT '{doc}'::text[] NOT NULL;--> statement-breakpoint
+ALTER TABLE "push_devices" ADD CONSTRAINT "push_devices_doc_kinds_check" CHECK ("doc_kinds" <@ array['doc', 'slides', 'sheets']::text[]);

@@ -176,7 +176,9 @@ const createComment = (rawWorkspaceId: string, rawDocId: string) =>
     const body = yield* decodeJsonBody(CreateDocCommentRequest, invalidCreateRequest, {
       maxBodySize: commentBodyMaxSize,
     });
-    const anchor = yield* decodeAnchor(body.anchor);
+    // Only a prose doc's room marks commented text; on a deck or a workbook
+    // a comment is on the document as a whole.
+    const anchor = access.docKind === "doc" ? yield* decodeAnchor(body.anchor) : null;
     const created = yield* (yield* Docs).createComment(access, {
       body: body.body,
       quote: body.quote,

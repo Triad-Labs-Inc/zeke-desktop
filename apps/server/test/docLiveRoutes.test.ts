@@ -141,6 +141,8 @@ describe("a doc's live routes", () => {
                 readAtMicros: 0,
                 // A doc shared with people, in no Space.
                 spaceId: null,
+                // Read from Postgres: the room refuses a connect of another kind.
+                kind: "doc",
               },
             );
             assert.isAbove(request.value.sessionExpiresAt, Date.now());

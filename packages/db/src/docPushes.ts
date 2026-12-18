@@ -1,4 +1,4 @@
-import { canCommentWithDocRole } from "@zeke/shared/docRules";
+import { canCommentWithDocRole, type DocKind } from "@zeke/shared/docRules";
 import {
   type NotificationMentions,
   shouldNotifyForDocActivity,
@@ -36,7 +36,10 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  * setting and device again. So a doc or comment deleted since, a link
  * turned off, someone who lost `comment` (a viewer never gets a comment's
  * push, as they never see comments), or a member whose access ended gets
- * nothing. The words are never logged.
+ * nothing. A push about a doc goes only to a device whose app can open
+ * the doc's kind (`push_devices.doc_kinds`), so an app that opens prose
+ * docs only never hears of a deck or a workbook. The words are never
+ * logged.
  */
 
 /** What a doc comment's push says, and where its tap goes. Its text is never logged. */
@@ -94,13 +97,18 @@ const notifiesAt = (row: SettingsRow, nowMs: number) =>
 
 /**
  * `people` (each read with their settings) as recipients with their
- * devices and badges: someone with no device left now is left out.
+ * devices that can open a doc of `docKind`, and badges: someone with no
+ * such device left now is left out.
  */
 const recipientsOf = (
   people: ReadonlyArray<{ readonly userId: string; readonly mentioned: boolean } & SettingsRow>,
+  docKind: DocKind,
 ) =>
   Effect.gen(function* () {
-    const devices = yield* readDevices(people.map((person) => person.userId));
+    const devices = yield* readDevices(
+      people.map((person) => person.userId),
+      docKind,
+    );
     const withOwn = people.flatMap((person) => {
       const own = devices.get(person.userId) ?? [];
       return own.length === 0 ? [] : [{ person, own }];
@@ -146,6 +154,7 @@ export const listPushRecipientsForDocComment = (input: {
     const [event] = yield* drizzle
       .select({
         ownerId: docs.ownerId,
+        docKind: docs.kind,
         docTitle: docs.title,
         workspaceName: workspaces.name,
         commentAuthorId: docComments.authorId,
@@ -241,7 +250,7 @@ export const listPushRecipientsForDocComment = (input: {
         return role !== null && canCommentWithDocRole(role) && notifiesAt(person, event.nowMs);
       })
       .map((person) => ({ ...person, mentioned: mentionedUserIds.includes(person.userId) }));
-    return { comment, recipients: yield* recipientsOf(notified) };
+    return { comment, recipients: yield* recipientsOf(notified, event.docKind) };
   }).pipe(Effect.withSpan("listPushRecipientsForDocComment"));
 
 /** The names of `userIds` now, by id; an account gone has none. */
@@ -283,6 +292,7 @@ export const readPushRecipientForDocPublicLink = (input: {
     const [row] = yield* drizzle
       .select({
         ownerId: docs.ownerId,
+        docKind: docs.kind,
         docTitle: docs.title,
         workspaceName: workspaces.name,
         enabledByName: users.name,
@@ -317,7 +327,10 @@ export const readPushRecipientForDocPublicLink = (input: {
     if (row === undefined || !notifiesAt(row, row.nowMs)) {
       return undefined;
     }
-    const [recipient] = yield* recipientsOf([{ ...row, userId: row.ownerId, mentioned: false }]);
+    const [recipient] = yield* recipientsOf(
+      [{ ...row, userId: row.ownerId, mentioned: false }],
+      row.docKind,
+    );
     if (recipient === undefined) {
       return undefined;
     }

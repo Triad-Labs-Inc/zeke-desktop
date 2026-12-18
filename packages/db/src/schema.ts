@@ -915,6 +915,16 @@ export const pushDevices = pgTable(
      * phone a badge-only push only when its count differs from this one.
      */
     sentBadge: integer("sent_badge"),
+    /**
+     * The document kinds the app on this device can open (`docs.kind`), as
+     * it named them when it registered (`parseDocKinds`): a push about a
+     * doc of another kind never goes to it. Prose docs only for an app
+     * that names none, and for every device registered before kinds.
+     */
+    docKinds: text("doc_kinds", { enum: docKinds })
+      .array()
+      .default(sql`'{doc}'::text[]`)
+      .notNull(),
   },
   (table) => [
     unique("push_devices_platform_environment_token_key").on(
@@ -940,6 +950,10 @@ export const pushDevices = pgTable(
     check(
       "push_devices_bundle_id_check",
       sql`char_length(${table.bundleId}) between 1 and ${sql.raw(String(pushBundleIdMaxLength))}`,
+    ),
+    check(
+      "push_devices_doc_kinds_check",
+      sql`${table.docKinds} <@ array${sql.raw(`[${docKinds.map((kind) => `'${kind}'`).join(", ")}]`)}::text[]`,
     ),
   ],
 );

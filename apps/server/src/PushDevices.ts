@@ -6,6 +6,7 @@ import {
   unregisterPushDevice,
 } from "@zeke/db";
 import type { PushEnvironment, PushPlatform, WorkspacesUnavailable } from "@zeke/shared";
+import type { DocKind } from "@zeke/shared/docRules";
 import { Context, Effect } from "effect";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
 
@@ -28,6 +29,8 @@ export class PushDevices extends Context.Service<
         readonly token: string;
         readonly environment: PushEnvironment;
         readonly bundleId: string;
+        /** The document kinds the device's app can open. */
+        readonly docKinds: ReadonlyArray<DocKind>;
       },
     ) => Effect.Effect<void, WorkspacesUnavailable>;
 

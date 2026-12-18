@@ -278,6 +278,11 @@ const publicDocPage = (token: string) =>
         yield* Effect.logWarning("A public doc page's room answered for another doc.");
         return unavailable();
       }
+      // Only a prose doc has a public page (`isLivePublicLink` reads the
+      // same from Postgres); a room of another kind is never rendered.
+      if (room.kind !== undefined && room.kind !== "doc") {
+        return notFound();
+      }
       if (room.formatVersion > docFormatVersion) {
         return page(publicDoc.title, updatedLabel(new Date(room.updatedAt), now), newerFormat);
       }

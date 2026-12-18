@@ -156,7 +156,10 @@ const reactionsOf = (member: WorkspaceMember) => {
  */
 export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
   const limit = input.limit + 1;
-  const prelude = inboxPrelude(member, { includeDocs: input.includeDocs });
+  const prelude = inboxPrelude(member, {
+    includeDocs: input.includeDocs,
+    docKinds: input.docKinds,
+  });
   const msg = sql`msg`;
   const isThread = sql`page.kind = 'thread'`;
 
@@ -272,7 +275,7 @@ export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
  * count for the person, up to `unreadCountCap`.
  */
 const unreadCountStatement = (member: WorkspaceMember, kinds: InboxDocKinds) =>
-  sql`with ${inboxPrelude(member, { includeDocs: kinds.includeDocs })} select ${unreadCountOf(member, kinds)} as unread_count`;
+  sql`with ${inboxPrelude(member, { includeDocs: kinds.includeDocs, docKinds: kinds.docKinds })} select ${unreadCountOf(member, kinds)} as unread_count`;
 
 /**
  * A page of at most `limit` items of `member`'s Inbox in their workspace,

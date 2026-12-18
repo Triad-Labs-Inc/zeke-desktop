@@ -1,4 +1,4 @@
-import { docFormatVersion, docTitleMaxLength } from "@zeke/shared/docRules";
+import { docFormatVersion, docStartFormatVersion, docTitleMaxLength } from "@zeke/shared/docRules";
 import {
   docCheckDeadlineSeconds,
   docCheckIntervalSeconds,
@@ -33,6 +33,14 @@ describe("docSyncRules", () => {
     assert.isTrue(isKnownDocFormat(docFormatVersion));
     assert.isTrue(isKnownDocFormat(0));
     assert.isFalse(isKnownDocFormat(docFormatVersion + 1));
+  });
+
+  it("knows each kind's formats apart: a deck or workbook past its kind's newest is read-only", () => {
+    for (const kind of ["slides", "sheets"] as const) {
+      assert.isTrue(isKnownDocFormat(docStartFormatVersion, kind));
+      assert.isFalse(isKnownDocFormat(docStartFormatVersion + 1, kind));
+    }
+    assert.isTrue(isKnownDocFormat(docFormatVersion, "doc"));
   });
 
   it("titles a rescued copy within the limit", () => {

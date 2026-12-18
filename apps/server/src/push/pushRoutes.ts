@@ -15,6 +15,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../Auth.ts";
 import { answerFailures, decodeJsonBody, privateResponse } from "../jsonRoutes.ts";
 import { PushDevices } from "../PushDevices.ts";
+import { requestedDocKinds } from "../signedInRequests.ts";
 
 /**
  * The mobile app's push routes, keyed by the session's person alone
@@ -22,7 +23,9 @@ import { PushDevices } from "../PushDevices.ts";
  *
  * - `POST /api/push/devices` with `RegisterPushDeviceRequest`
  *   (`content-type: application/json`): registers the phone's APNs or FCM
- *   token for the person, answered `PushDeviceRegistered`.
+ *   token for the person, answered `PushDeviceRegistered`. The app names
+ *   the document kinds it can open (`?kinds=`, prose docs only when it
+ *   names none): a push about a doc of another kind never goes to it.
  * - `DELETE /api/push/devices` with `UnregisterPushDeviceRequest`:
  *   removes it if it is the person's, answered `PushDeviceUnregistered`
  *   either way, so the answer never tells whose a token is.
@@ -48,8 +51,10 @@ const encodeUnregistered = HttpServerResponse.schemaJson(PushDeviceUnregistered)
 /** `POST /api/push/devices`. */
 const registerDevice = Effect.gen(function* () {
   const session = yield* (yield* Auth).currentSession;
+  const docKinds = yield* requestedDocKinds;
   const body = yield* decodeJsonBody(RegisterPushDeviceRequest, invalidDeviceRequest);
   yield* (yield* PushDevices).register(session.user.id, {
+    docKinds,
     sessionId: session.sessionId,
     platform: body.platform,
     token: normalizedPushToken(body.platform, body.token),

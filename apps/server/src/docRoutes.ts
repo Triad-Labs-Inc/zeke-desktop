@@ -33,6 +33,7 @@ import { DocRooms } from "./DocRooms.ts";
 import { routeDocComments } from "./docCommentRoutes.ts";
 import { routeDocImages } from "./docImageRoutes.ts";
 import { routeDocLinkPreviews } from "./docLinkPreviewRoutes.ts";
+import { readSeed, seededCreateMaxBodySize, startSeededDoc } from "./docSeeding.ts";
 import { routeDocVersions } from "./docVersionRoutes.ts";
 import { toDoc, toDocDetails } from "./docWire.ts";
 import { Docs } from "./Docs.ts";
@@ -113,7 +114,8 @@ const encodeDocFolderDeleted = HttpServerResponse.schemaJson(DocFolderDeleted);
 const encodeDocLiveChecked = HttpServerResponse.schemaJson(DocLiveChecked);
 
 const invalidCreateRequest = new InvalidWorkspaceRequest({
-  message: 'Send JSON like { "title": "…", "folderId": null, "kind": "doc" }; each is optional.',
+  message:
+    'Send JSON like { "title": "…", "folderId": null, "kind": "doc", "seed": { "snapshot": "<base64>" } }; each is optional.',
 });
 
 const invalidRenameRequest = new InvalidWorkspaceRequest({
@@ -164,14 +166,27 @@ const listDocs = (rawWorkspaceId: string) =>
     );
   });
 
-/** `POST /api/workspaces/<id>/docs`. */
+/**
+ * `POST /api/workspaces/<id>/docs`: empty, or started from a seed
+ * (`docSeeding.ts`), read before the doc is created.
+ */
 const createDoc = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
-    const body = yield* decodeJsonBody(CreateDocRequest, invalidCreateRequest);
-    const doc = yield* (yield* Docs).create(member, body);
+    const body = yield* decodeJsonBody(CreateDocRequest, invalidCreateRequest, {
+      maxBodySize: seededCreateMaxBodySize,
+    });
+    const kind = body.kind ?? "doc";
+    const seed = body.seed === undefined ? undefined : yield* readSeed(kind, body.seed);
+    const doc = yield* (yield* Docs).create(member, {
+      ...(body.title === undefined ? {} : { title: body.title }),
+      ...(body.folderId === undefined ? {} : { folderId: body.folderId }),
+      kind,
+    });
+    const formatVersion =
+      seed === undefined ? doc.formatVersion : yield* startSeededDoc(member, doc, seed);
     yield* tellDocsChanged(member.workspaceId, [member.userId]);
-    return yield* encodeDoc(toDoc(doc), privateResponse);
+    return yield* encodeDoc(toDoc({ ...doc, formatVersion }), privateResponse);
   });
 
 /** `GET /api/workspaces/<id>/docs/<docId>`. */
@@ -349,6 +364,7 @@ const openDocLive = (rawWorkspaceId: string, rawDocId: string) =>
       formatVersion: access.formatVersion,
       readAtMicros: access.readAtMicros,
       spaceId: access.spaceId,
+      kind: access.docKind,
     });
   });
 

@@ -14,6 +14,7 @@ import {
   type MarkInboxDocPublicLinkReadRequest,
   MarkInboxItemReadRequest,
 } from "@zeke/shared";
+import { docKindsQueryName, parseDocKinds } from "@zeke/shared/docRules";
 import { inboxMaxLimit, inboxPageSize, isInboxFilter } from "@zeke/shared/inboxFilters";
 import { DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -46,7 +47,10 @@ import { wirePersonOf, wireThreadOf } from "./threadRoutes.ts";
  *   their part of the unread count, only with `includeDocs=1`, and doc
  *   public link items only with `includePublicDocLinks=1`: builds from
  *   before each kind reject a whole page with an item they do not know.
- *   Any other or repeated
+ *   A doc comment item shows only on a doc of the kinds the client names
+ *   (`kinds`, `parseDocKinds`): prose docs only when it names none, so an
+ *   older client never meets a deck's or a workbook's comment. Every
+ *   unread count answered below counts the same way. Any other or repeated
  *   query name, or a value not of its form, is 400 `InvalidWorkspaceRequest`.
  * - `POST …/inbox/read` with `MarkInboxItemReadRequest`: marks that item
  *   read and answers `InboxItemRead`. The channel is checked as every
@@ -97,7 +101,7 @@ const invalidReadRequest = new InvalidWorkspaceRequest({
  */
 const readInboxQuery = (query: URLSearchParams): InboxQuery | undefined => {
   const read = readListQuery(query, {
-    ownNames: ["filter", "includeDocs", "includePublicDocLinks"],
+    ownNames: ["filter", "includeDocs", "includePublicDocLinks", docKindsQueryName],
     cursorNames: ["beforeActivityAt", "beforeItemKey"],
     pageSize: inboxPageSize,
     maxLimit: inboxMaxLimit,
@@ -125,19 +129,25 @@ const readInboxQuery = (query: URLSearchParams): InboxQuery | undefined => {
 
 /**
  * Which doc items the query asks for (`includeDocs=1`,
- * `includePublicDocLinks=1`), or `undefined` when either has another
- * value. Repeated names are refused by the caller.
+ * `includePublicDocLinks=1`, and the doc kinds of `kinds`), or `undefined`
+ * when any has another value. Repeated names are refused by the caller.
  */
 const readDocKinds = (query: URLSearchParams): InboxDocKinds | undefined => {
   const includeDocs = query.get("includeDocs");
   const includePublicDocLinks = query.get("includePublicDocLinks");
+  const docKinds = parseDocKinds(query.getAll(docKindsQueryName));
   if (
     (includeDocs !== null && includeDocs !== "1") ||
-    (includePublicDocLinks !== null && includePublicDocLinks !== "1")
+    (includePublicDocLinks !== null && includePublicDocLinks !== "1") ||
+    docKinds === undefined
   ) {
     return undefined;
   }
-  return { includeDocs: includeDocs === "1", includePublicDocLinks: includePublicDocLinks === "1" };
+  return {
+    includeDocs: includeDocs === "1",
+    includePublicDocLinks: includePublicDocLinks === "1",
+    docKinds,
+  };
 };
 
 /**
@@ -147,7 +157,11 @@ const readDocKinds = (query: URLSearchParams): InboxDocKinds | undefined => {
 const readMarkAllReadQuery = (query: URLSearchParams): InboxDocKinds | undefined =>
   onlyKnownNamesOnce(query, markAllReadNames) ? readDocKinds(query) : undefined;
 
-const markAllReadNames: ReadonlySet<string> = new Set(["includeDocs", "includePublicDocLinks"]);
+const markAllReadNames: ReadonlySet<string> = new Set([
+  "includeDocs",
+  "includePublicDocLinks",
+  docKindsQueryName,
+]);
 
 /** An item as the wire carries it. */
 const toWireItem = (item: InboxItemDetails) => {
@@ -222,13 +236,15 @@ const listInbox = (rawWorkspaceId: string) =>
 /** `POST /api/workspaces/<id>/inbox/read` for a doc comment item. */
 const markDocCommentRead = (member: WorkspaceMember, body: MarkInboxDocCommentReadRequest) =>
   Effect.gen(function* () {
-    const access = yield* (yield* Docs).accessOf(member, body.docId, yield* requestedDocKinds);
+    const docKinds = yield* requestedDocKinds;
+    const access = yield* (yield* Docs).accessOf(member, body.docId, docKinds);
     const inbox = yield* Inbox;
     const marked = yield* inbox.markDocCommentRead(access, body.commentId);
     yield* tellInboxChanged(member);
     const unreadCount = yield* inbox.unreadCount(member, {
       includeDocs: true,
       includePublicDocLinks: body.includePublicDocLinks === true,
+      docKinds,
     });
     // The answer names the ids as stored, never as the body wrote them.
     return yield* encodeInboxItemRead(
@@ -246,13 +262,15 @@ const markDocCommentRead = (member: WorkspaceMember, body: MarkInboxDocCommentRe
 /** `POST /api/workspaces/<id>/inbox/read` for a doc public link item. */
 const markDocPublicLinkRead = (member: WorkspaceMember, body: MarkInboxDocPublicLinkReadRequest) =>
   Effect.gen(function* () {
-    const access = yield* (yield* Docs).accessOf(member, body.docId, yield* requestedDocKinds);
+    const docKinds = yield* requestedDocKinds;
+    const access = yield* (yield* Docs).accessOf(member, body.docId, docKinds);
     const inbox = yield* Inbox;
     const marked = yield* inbox.markDocPublicLinkRead(access);
     yield* tellInboxChanged(member);
     const unreadCount = yield* inbox.unreadCount(member, {
       includeDocs: body.includeDocs !== false,
       includePublicDocLinks: true,
+      docKinds,
     });
     return yield* encodeInboxItemRead(
       { _tag: "InboxItemRead", kind: "doc_public_link", docId: marked.docId, unreadCount },
@@ -271,6 +289,7 @@ const markItemRead = (rawWorkspaceId: string) =>
     if (body.kind === "doc_public_link") {
       return yield* markDocPublicLinkRead(member, body);
     }
+    const docKinds = yield* requestedDocKinds;
     const access = yield* (yield* Channels).accessTo(member, body.channelId);
     const inbox = yield* Inbox;
     const marked = yield* inbox.markRead(
@@ -286,6 +305,7 @@ const markItemRead = (rawWorkspaceId: string) =>
     const unreadCount = yield* inbox.unreadCount(member, {
       includeDocs: body.includeDocs === true,
       includePublicDocLinks: body.includePublicDocLinks === true,
+      docKinds,
     });
     // The answer names the message's id as stored, never as the body wrote it.
     return yield* encodeInboxItemRead(

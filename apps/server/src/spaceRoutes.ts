@@ -19,6 +19,7 @@ import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
 import { Docs } from "./Docs.ts";
+import { readSeed, seededCreateMaxBodySize, startSeededDoc } from "./docSeeding.ts";
 import { toDoc, toDocDetails } from "./docWire.ts";
 import {
   answerFailures,
@@ -83,7 +84,8 @@ const invalidUpdateRequest = new InvalidWorkspaceRequest({
 });
 
 const invalidCreateDocRequest = new InvalidWorkspaceRequest({
-  message: 'Send JSON like { "title": "…", "kind": "doc" }; both are optional.',
+  message:
+    'Send JSON like { "title": "…", "kind": "doc", "seed": { "snapshot": "<base64>" } }; each is optional.',
 });
 
 const invalidMemberRequest = new InvalidWorkspaceRequest({
@@ -188,14 +190,28 @@ const listSpaceDocs = (rawWorkspaceId: string, rawSpaceId: string) =>
     );
   });
 
-/** `POST /api/workspaces/<id>/spaces/<spaceId>/docs`. */
+/**
+ * `POST /api/workspaces/<id>/spaces/<spaceId>/docs`: empty, or started
+ * from a seed (`docSeeding.ts`), read before the doc is created.
+ */
 const createSpaceDoc = (rawWorkspaceId: string, rawSpaceId: string) =>
   Effect.gen(function* () {
     const { member, access } = yield* signedInMemberAndSpace(rawWorkspaceId, rawSpaceId);
-    const body = yield* decodeJsonBody(CreateSpaceDocRequest, invalidCreateDocRequest);
-    const created = yield* (yield* Spaces).createDoc(access, body);
+    const body = yield* decodeJsonBody(CreateSpaceDocRequest, invalidCreateDocRequest, {
+      maxBodySize: seededCreateMaxBodySize,
+    });
+    const kind = body.kind ?? "doc";
+    const seed = body.seed === undefined ? undefined : yield* readSeed(kind, body.seed);
+    const created = yield* (yield* Spaces).createDoc(access, {
+      ...(body.title === undefined ? {} : { title: body.title }),
+      kind,
+    });
+    const formatVersion =
+      seed === undefined
+        ? created.doc.formatVersion
+        : yield* startSeededDoc(member, created.doc, seed);
     yield* tellDocsChanged(member.workspaceId, created.affectedUserIds);
-    return yield* encodeDoc(toDoc(created.doc), privateResponse);
+    return yield* encodeDoc(toDoc({ ...created.doc, formatVersion }), privateResponse);
   });
 
 /** `POST /api/workspaces/<id>/spaces/<spaceId>/members`. */

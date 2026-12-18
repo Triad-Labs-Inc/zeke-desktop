@@ -78,6 +78,7 @@ export {
   docPublicLinkPath,
   DocKind,
   DocRole,
+  DocSeed,
   PublicDocLinkNotFound,
   PublicDocLinksDisabled,
   DocSharedChannel,

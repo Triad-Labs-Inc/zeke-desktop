@@ -1,4 +1,4 @@
-import { docTitleMaxLength, docFormatVersion } from "@zeke/shared/docRules";
+import { type DocKind, docTitleMaxLength, newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import {
   docCheckIntervalSeconds,
   docHeartbeatSeconds,
@@ -75,8 +75,9 @@ export const docReactionToClose = (code: number): DocCloseReaction => {
   }
 };
 
-/** Whether this app can edit a doc stored in `formatVersion`. */
-export const isKnownDocFormat = (formatVersion: number) => formatVersion <= docFormatVersion;
+/** Whether this app can edit a document of `kind` stored in `formatVersion`. */
+export const isKnownDocFormat = (formatVersion: number, kind: DocKind = "doc") =>
+  formatVersion <= newestDocFormatVersionOf(kind);
 
 /** A rescued copy's title: "<title> (copy)", or "Untitled (copy)", within `docTitleMaxLength`. */
 export const copyTitleOf = (title: string) => {

@@ -141,6 +141,21 @@ export const docMediaFormatVersion = 2;
 export const docTableFormatVersion = 3;
 
 /**
+ * The newest stored format of each kind this code reads and writes. A deck
+ * or a workbook has no format of its own yet: it stays at
+ * {@link docStartFormatVersion} until its kind defines one, and a client
+ * that meets a higher one than it knows for the kind opens it read-only.
+ */
+export const docKindFormatVersions: Readonly<Record<DocKind, number>> = {
+  doc: docFormatVersion,
+  slides: docStartFormatVersion,
+  sheets: docStartFormatVersion,
+};
+
+/** The newest stored format of `kind` this code knows ({@link docKindFormatVersions}). */
+export const newestDocFormatVersionOf = (kind: DocKind): number => docKindFormatVersions[kind];
+
+/**
  * The shortest time between two versions the server keeps of one doc, in
  * milliseconds: a change projected sooner after the newest version replaces
  * it with a new version (a new id, the same number), so it keeps the end

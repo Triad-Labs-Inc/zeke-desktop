@@ -1,4 +1,4 @@
-import { type DocAccessRole, docStartFormatVersion } from "@zeke/shared/docRules";
+import { type DocAccessRole, type DocKind, docStartFormatVersion } from "@zeke/shared/docRules";
 import {
   decodeDocSyncFrame,
   type DocSyncErrorCode,
@@ -21,6 +21,7 @@ import type {
   DocRoomCheck,
   DocRoomConnectRequest,
 } from "./docRoomProtocol.ts";
+import { docKindFormatOf } from "./docKindFormats.ts";
 import { type DocProjectionDue, makeDocProjectionSchedule } from "./docProjectionSchedule.ts";
 import { admitFrame, type FrameWindow } from "./docRoomFrameWindow.ts";
 import { makeDocRoomPresence } from "./docRoomPresence.ts";
@@ -41,6 +42,11 @@ import { type DocRoomStorage, readYjsUpdate } from "./docRoomStorage.ts";
  *   anyone else is refused with `read_only`, never stored, never relayed.
  *   An empty one (a viewer finishing the handshake) is ignored.
  * - An update is stored before it is relayed or acknowledged.
+ * - The room holds one kind of document (`docs.kind`), stored from the
+ *   Worker's read at the first connect; a connect of another kind is
+ *   refused. Every kind syncs as plain Yjs updates; what the room reads in
+ *   them (a stored format, comment marks) is its kind's
+ *   (`docKindFormats.ts`).
  * - A comment's mark is the one change the room makes itself
  *   (`addCommentMark`), for a commenter the Worker checked: only the
  *   formatting of the commented text (`applyCommentMarkToYDoc`), never a
@@ -118,6 +124,8 @@ export interface DocRoomSnapshot {
    * the projection then leaves `docs.edited_by_user_id` as it was.
    */
   readonly lastEditedBy?: string | null;
+  /** The doc's kind. Missing from a room still on code from before kinds: a prose doc. */
+  readonly kind?: DocKind;
 }
 
 const errorMessages: Record<DocSyncErrorCode, string> = {
@@ -146,6 +154,8 @@ export interface DocSeedRequest {
   readonly formatVersion: number;
   /** The doc's whole state as one Yjs update. */
   readonly update: Uint8Array;
+  /** The new doc's kind; a prose doc when left out. */
+  readonly kind?: DocKind;
 }
 
 /**
@@ -331,8 +341,11 @@ export const makeDocRoomCore = (input: {
     }
   };
 
+  /** The kind of doc this room holds: a prose doc in a room from before kinds. */
+  const roomKind = (): DocKind => storage.readKind() ?? "doc";
+
   const receiveUpdate = (open: OpenSocket, update: Uint8Array, clientSeq: number, now: number) => {
-    const read = readYjsUpdate(update);
+    const read = readYjsUpdate(update, roomKind());
     if (read === null) {
       refuse(open.socket, "invalid_frame", clientSeq);
       return;
@@ -448,24 +461,35 @@ export const makeDocRoomCore = (input: {
   return {
     /**
      * Whether a connection to this doc may open here: the room records
-     * which doc it holds on its first connection, and refuses one for any
-     * other doc or workspace from then on.
+     * which doc it holds, and its kind, on its first connection, and
+     * refuses one for any other doc, workspace or kind from then on. A
+     * room from before kinds takes the kind of its next connection.
      */
     admit: (request: DocRoomConnectRequest, now: number): DocRoomAdmission => {
       if (deleted) {
         return { kind: "refused" };
       }
+      const requestKind = request.kind ?? "doc";
       const meta = storage.readMeta();
       if (meta === undefined) {
-        storage.writeMeta({
-          workspaceId: request.workspaceId,
-          docId: request.docId,
-          formatVersion: request.formatVersion,
-          updatedAt: now,
-        });
+        storage.writeMeta(
+          {
+            workspaceId: request.workspaceId,
+            docId: request.docId,
+            formatVersion: request.formatVersion,
+            updatedAt: now,
+          },
+          requestKind,
+        );
         return { kind: "admitted" };
       }
       if (meta.workspaceId !== request.workspaceId || meta.docId !== request.docId) {
+        return { kind: "refused" };
+      }
+      const storedKind = storage.readKind();
+      if (storedKind === null) {
+        storage.writeMeta(meta, requestKind);
+      } else if (storedKind !== requestKind) {
         return { kind: "refused" };
       }
       // Only ever up: a connect read before a raise the room already heard of is stale.
@@ -701,10 +725,11 @@ export const makeDocRoomCore = (input: {
      * another one, a deleted doc, an anchor that marks no text, or a mark
      * that would take the doc past {@link docMaxCommentMarkBytes} (the
      * comment stays in Postgres, unanchored). A mark changes no block, so
-     * it owes no projection and leaves the doc's edit time alone.
+     * it owes no projection and leaves the doc's edit time alone. A kind
+     * whose format has no comment marks (a deck, a workbook) is `false` too.
      */
     addCommentMark: (mark: DocCommentMarkRequest, now: number): boolean => {
-      if (deleted) {
+      if (deleted || !docKindFormatOf(roomKind()).marksComments) {
         return false;
       }
       const meta = storage.readMeta();
@@ -750,7 +775,8 @@ export const makeDocRoomCore = (input: {
      * (any meta or any update row, this doc's own included), or an update
      * that is empty, larger than `docMaxEncodedBytes`, or one a fresh
      * Y.Doc cannot apply. The update is stored as an edit, so the new
-     * doc's readable copy is projected for search.
+     * doc's readable copy is projected for search. The room takes the
+     * seed's kind, read by that kind's format.
      */
     seedSnapshot: (seed: DocSeedRequest, now: number): boolean => {
       if (deleted || storage.readMeta() !== undefined || storage.totals().rows > 0) {
@@ -759,7 +785,8 @@ export const makeDocRoomCore = (input: {
       if (seed.update.byteLength === 0 || seed.update.byteLength > docMaxEncodedBytes) {
         return false;
       }
-      const read = readYjsUpdate(seed.update);
+      const seedKind = seed.kind ?? "doc";
+      const read = readYjsUpdate(seed.update, seedKind);
       if (read === null || read.empty) {
         return false;
       }
@@ -771,12 +798,15 @@ export const makeDocRoomCore = (input: {
       } finally {
         ydoc?.destroy();
       }
-      storage.writeMeta({
-        workspaceId: seed.workspaceId,
-        docId: seed.docId,
-        formatVersion: Math.max(seed.formatVersion, read.requiredFormatVersion),
-        updatedAt: now,
-      });
+      storage.writeMeta(
+        {
+          workspaceId: seed.workspaceId,
+          docId: seed.docId,
+          formatVersion: Math.max(seed.formatVersion, read.requiredFormatVersion),
+          updatedAt: now,
+        },
+        seedKind,
+      );
       if (storage.append(seed.update, now, { edit: true }).kind !== "stored") {
         storage.destroy();
         return false;
@@ -860,6 +890,7 @@ export const makeDocRoomCore = (input: {
         update: storage.readSnapshot(),
         updatedAt: meta.updatedAt,
         lastEditedBy: meta.lastEditedBy,
+        kind: roomKind(),
       };
     },
 

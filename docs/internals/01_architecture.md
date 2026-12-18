@@ -37,6 +37,14 @@ only the comment's id as a Yjs mark over the commented text (never over code, wh
 That gives the commenter no edit rights over the WebSocket and never rewrites the doc: the room only
 formats existing text runs.
 
+A doc can be prose, a deck or a workbook (`docs.kind`), and every kind syncs as plain Yjs updates:
+there is no command protocol. The room stores the kind the Worker read from Postgres at the first
+connect and refuses any connect of another kind, so a client can never open one kind's bytes as
+another's. What the server reads _in_ the Yjs state is per kind (`apps/server/src/docs/docKindFormats.ts`):
+the stored format an update needs, the projection's reader, comment marks, and a copy's anchor
+stripping and image collection. A new kind plugs in there; one with no format yet takes any Yjs
+update, projects no blocks, and still keeps versions.
+
 The one owner-approved local-only exception is **Agentic Studio** state in the desktop app.
 Private Studio chats, runs, approvals, provider session references, and the scoped private file
 library (`library_files`, `library_file_versions`, `library_file_search_fts`) live in an

@@ -474,9 +474,11 @@ export const spaceDocsOf = (
   userId: string,
   columns: SQL = sql`${docs.id}`,
   roles?: SQL,
+  /** More conditions on the `docs` row, each starting with `and`. */
+  more: SQL = sql``,
 ) =>
   sql`select ${columns} from ${docs}
-    where ${docs.workspaceId} = ${workspaceId}::uuid and ${docs.spaceId} is not null
+    where ${docs.workspaceId} = ${workspaceId}::uuid and ${docs.spaceId} is not null ${more}
       and ${docs.spaceId} in (
         select ${spaceMembers.spaceId} from ${spaceMembers}
         where ${spaceMembers.workspaceId} = ${workspaceId}::uuid and ${spaceMembers.userId} = ${userId}
