@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { StudioChartSpec } from "@zeke/shared/studioCharts";
+import { type StudioChartSpec, studioChartDefaultLightPalette } from "@zeke/shared/studioCharts";
 import {
   defaultStudioSlideTheme,
   type StudioSlideElement,
@@ -84,6 +84,7 @@ const type = (name: string, text: string) =>
   fireEvent.change(cell(name), { target: { value: text } });
 const undo = () =>
   fireEvent.keyDown(document.activeElement ?? stage(), { key: "z", metaKey: true });
+const chip = () => within(panel()).getByRole("button", { name: /^Series 1 colour, / });
 const shownKind = () =>
   stage().querySelector("[data-chart-kind]")?.getAttribute("data-chart-kind") ?? null;
 
@@ -174,6 +175,24 @@ describe("inserting a chart", () => {
       legendPosition: "bottom",
     });
     expect(stage().textContent).toContain("Revenue by quarter, $M");
+  });
+});
+
+describe("a chart's colours", () => {
+  it("gives a series a colour, and returns it to the chart's default colour", () => {
+    const session = makeSession(deckWith([newStudioSlideChart("c1", "column")]));
+    renderEditor(session);
+    stage().focus();
+    fireEvent.keyDown(stage(), { key: "Tab" });
+    fireEvent.click(chip());
+    const second = studioChartDefaultLightPalette[1]!;
+    fireEvent.click(screen.getByRole("button", { name: `Chart colour 2, ${second}` }));
+    expect(chartOf(session).series[0]!.color).toBe(second);
+    fireEvent.click(chip());
+    const reset = screen.getByRole("button", { name: "Default colour" });
+    expect(reset.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(reset);
+    expect(chartOf(session).series[0]).not.toHaveProperty("color");
   });
 });
 

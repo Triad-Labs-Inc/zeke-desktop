@@ -16,12 +16,17 @@ import {
   studioSlideChartShowsLegend,
 } from "@zeke/shared/studioSlidesCharts";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
-import { useId, useState } from "react";
+import { useId } from "react";
 import { Button } from "../ui/button.tsx";
-import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
 import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
 import { Switch } from "../ui/switch.tsx";
-import { FormatRow, FormatSection, TextField } from "./studio-slides-format-fields.tsx";
+import type { SlideColourChoiceList } from "./studio-slides-colour-picker.tsx";
+import {
+  ColourField,
+  FormatRow,
+  FormatSection,
+  TextField,
+} from "./studio-slides-format-fields.tsx";
 
 type Apply = (commands: ReadonlyArray<StudioSlidesCommand>) => boolean;
 
@@ -44,7 +49,10 @@ const coloursLabel = (chart: StudioChartSpec): string => {
   }
 };
 
-/** Each coloured part of a chart: its series, or a pie's first slices, with its colour now. */
+/**
+ * Each coloured part of a chart: its series, or a pie's first slices, with
+ * its colour now and whether that colour was chosen or is the default.
+ */
 const colouredParts = (chart: StudioChartSpec) => {
   const palette = studioSlideChartPalette(chart, studioChartDefaultLightPalette);
   if (isCircularStudioChartKind(chart.kind)) {
@@ -53,6 +61,7 @@ const colouredParts = (chart: StudioChartSpec) => {
       name: category.length > 0 ? category : `Slice ${index + 1}`,
       part: { kind: "slice", index } satisfies StudioSlideChartPart,
       color: palette[index % palette.length]!,
+      chosen: chart.palette !== undefined,
     }));
   }
   return chart.series.map((series, index) => ({
@@ -60,8 +69,20 @@ const colouredParts = (chart: StudioChartSpec) => {
     name: series.name,
     part: { kind: "series", seriesId: series.id } satisfies StudioSlideChartPart,
     color: series.color ?? palette[index % palette.length]!,
+    chosen: series.color !== undefined,
   }));
 };
+
+/** The colours a chart part may take: the chart palette, then the deck's accent when it is not one of them. */
+const chartColourChoices = (theme: StudioSlideTheme): SlideColourChoiceList => ({
+  heading: "Chart colours",
+  colours: [
+    ...studioChartDefaultLightPalette.map((color, i) => ({ name: `Chart colour ${i + 1}`, color })),
+    ...(studioChartDefaultLightPalette.some((c) => c.toLowerCase() === theme.accent.toLowerCase())
+      ? []
+      : [{ name: "Accent", color: theme.accent }]),
+  ],
+});
 
 /**
  * A chart, as the design's Chart section: its type, Edit data, title, value
@@ -103,6 +124,7 @@ export function ChartFormat({
   const format = (changes: StudioSlideChartFormat) =>
     apply([{ type: "format_chart", ...target, changes }]);
   const editable = studioSlideChartDataEditable(chart);
+  const colourChoices = chartColourChoices(theme);
 
   return (
     <FormatSection label="Chart" heading="Chart">
@@ -177,104 +199,27 @@ export function ChartFormat({
       <div className="flex flex-col gap-1.5">
         <span className="text-[13px]/[18px] text-muted-foreground">{coloursLabel(chart)}</span>
         <div className="flex flex-wrap items-center gap-1.5">
-          {colouredParts(chart).map(({ key, name, part, color }) => (
-            <ChartColourChip
+          {colouredParts(chart).map(({ key, name, part, color, chosen }) => (
+            <ColourField
               key={key}
-              name={name}
+              name={`${name} colour`}
+              label={name}
               color={color}
               theme={theme}
               disabled={disabled}
-              onColor={(chosen) =>
-                apply([{ type: "colour_chart", ...target, part, color: chosen }])
+              choices={colourChoices}
+              onColor={(picked) =>
+                apply([{ type: "colour_chart", ...target, part, color: picked }])
               }
+              reset={{
+                label: "Default colour",
+                pressed: !chosen,
+                onReset: () => apply([{ type: "colour_chart", ...target, part, color: null }]),
+              }}
             />
           ))}
         </div>
       </div>
     </FormatSection>
-  );
-}
-
-/**
- * A series' or slice's colour as a chip with its name, which opens the
- * chart colours: Zeke's chart palette, the deck's accent, and the default.
- */
-function ChartColourChip({
-  name,
-  color,
-  theme,
-  disabled,
-  onColor,
-}: {
-  readonly name: string;
-  readonly color: string;
-  readonly theme: StudioSlideTheme;
-  readonly disabled: boolean;
-  /** Null returns the part to the palette's own colour. */
-  readonly onColor: (color: string | null) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const choices = [
-    ...studioChartDefaultLightPalette,
-    ...(studioChartDefaultLightPalette.some((c) => c.toLowerCase() === theme.accent.toLowerCase())
-      ? []
-      : [theme.accent]),
-  ];
-  const choose = (chosen: string | null) => {
-    onColor(chosen);
-    setOpen(false);
-  };
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <Button
-            type="button"
-            variant="outline"
-            size="md"
-            aria-label={`${name} colour, ${color.toUpperCase()}`}
-            aria-haspopup="dialog"
-            disabled={disabled}
-            className="h-auto max-w-[160px] gap-1.5 px-2 py-[3px] text-[12px]/[18px] font-normal"
-          />
-        }
-      >
-        <span
-          aria-hidden="true"
-          className="size-3 shrink-0 rounded-[3px] border border-border/60"
-          style={{ backgroundColor: color }}
-        />
-        <span className="truncate">{name}</span>
-      </PopoverTrigger>
-      <PopoverContent
-        aria-label={`${name} colour`}
-        side="bottom"
-        align="start"
-        className="flex w-[212px] flex-col gap-2.5 rounded-[10px] p-3 text-[12px]/4"
-      >
-        <div className="flex flex-wrap gap-1.5">
-          {choices.map((choice) => (
-            <button
-              key={choice}
-              type="button"
-              aria-label={choice.toUpperCase()}
-              aria-pressed={choice.toLowerCase() === color.toLowerCase()}
-              onClick={() => choose(choice)}
-              className="size-[26px] shrink-0 rounded-[6px] border border-border outline-offset-2 outline-foreground aria-pressed:outline-2 focus-visible:outline-2 focus-visible:outline-ring"
-              style={{ backgroundColor: choice }}
-            />
-          ))}
-        </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="md"
-          onClick={() => choose(null)}
-          className="h-7 justify-start px-1.5 text-[12px] font-normal"
-        >
-          Use the theme's colour
-        </Button>
-      </PopoverContent>
-    </Popover>
   );
 }

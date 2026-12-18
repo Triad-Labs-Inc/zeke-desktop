@@ -411,7 +411,10 @@ export type StudioSlideChartPart =
 export const studioSlideChartPalette = (chart: StudioChartSpec, fallback: ReadonlyArray<string>) =>
   chart.palette !== undefined && chart.palette.length > 0 ? chart.palette : fallback;
 
-/** Gives a series or a slice the colour `color`, or the palette's own for null. */
+/**
+ * Gives a series or a slice the colour `color`, or for null its default
+ * colour from `fallback`, the palette a chart draws when it names none.
+ */
 export const colourStudioSlideChart = (
   chart: StudioChartSpec,
   part: StudioSlideChartPart,
@@ -446,6 +449,12 @@ export const colourStudioSlideChart = (
     (_, i) => palette[i % palette.length]!,
   );
   colours[part.index] = color ?? fallback[part.index % fallback.length]!;
+  // With no slice keeping a chosen colour the chart names no palette, so it
+  // draws its default colours as one never coloured does.
+  if (colours.every((c, i) => c.toLowerCase() === fallback[i % fallback.length]!.toLowerCase())) {
+    const { palette: _old, ...rest } = chart;
+    return rest;
+  }
   return { ...chart, palette: colours };
 };
 

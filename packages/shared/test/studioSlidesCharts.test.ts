@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { type StudioChartSpec, studioChartMaxCategories } from "../src/studioCharts.ts";
+import {
+  type StudioChartSpec,
+  studioChartDefaultLightPalette,
+  studioChartMaxCategories,
+} from "../src/studioCharts.ts";
 import {
   defaultStudioSlideTheme,
   type StudioSlideChartElement,
@@ -15,6 +19,7 @@ import {
   parseStudioSlideChartValue,
   sameStudioSlideChartData,
   studioSlideChartCellText,
+  type StudioSlideChartPart,
   studioSlideChartShowsLegend,
 } from "../src/studioSlidesCharts.ts";
 import {
@@ -69,6 +74,19 @@ const cells = (
   column,
   cells: block,
 });
+
+const colour = (
+  of: StudioSlidesDeck,
+  part: StudioSlideChartPart,
+  color: string | null,
+): StudioSlidesDeck =>
+  applied(
+    applyStudioSlidesCommand(
+      of,
+      { type: "colour_chart", ...target, part, color },
+      studioSlidesDeckOnly,
+    ),
+  );
 
 describe("chart values", () => {
   it("reads numbers as spreadsheets copy them, and nothing for an empty cell", () => {
@@ -352,6 +370,27 @@ describe("chart data commands", () => {
     );
     expect(chartOf(sliced).palette?.[3]).toBe("#C2603F");
     expect(validateStudioSlidesDeck(sliced).ok).toBe(true);
+  });
+
+  it("returns a series or the last chosen slice to the colour a chart draws when it names none", () => {
+    const series = { kind: "series", seriesId: "series-1" } as const;
+    const bar = colour(deckWith(newStudioSlideChart("c1", "column")), series, "#C2603F");
+    expect(chartOf(colour(bar, series, null)).series[0]).not.toHaveProperty("color");
+
+    const pie = deckWith(newStudioSlideChart("c1", "pie"));
+    const two = colour(
+      colour(pie, { kind: "slice", index: 1 }, "#C2603F"),
+      { kind: "slice", index: 2 },
+      "#123456",
+    );
+    // One slice still has its own colour, so the others keep the palette's.
+    const one = colour(two, { kind: "slice", index: 1 }, null);
+    expect(chartOf(one).palette?.slice(0, 3)).toEqual([
+      studioChartDefaultLightPalette[0],
+      studioChartDefaultLightPalette[1],
+      "#123456",
+    ]);
+    expect(chartOf(colour(one, { kind: "slice", index: 2 }, null))).not.toHaveProperty("palette");
   });
 
   it("refuses data edits on a chart that shows another chart's data", () => {

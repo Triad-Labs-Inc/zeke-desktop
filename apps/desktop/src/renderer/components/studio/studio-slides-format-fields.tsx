@@ -6,7 +6,9 @@ import { Button } from "../ui/button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
 import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
 import {
+  type SlideColourChoiceList,
   SlideColourChoices,
+  type SlideColourReset,
   slideThemeColours,
   useRecentColours,
 } from "./studio-slides-colour-picker.tsx";
@@ -308,23 +310,32 @@ export const slideColourName = (color: string, theme: StudioSlideTheme): string 
 
 /**
  * A colour as a swatch and its name, which opens the colour choices. With
- * `onNone` it also offers None, as a border may have.
+ * `onNone` it also offers None, as a border may have; with `reset`, a way
+ * back to a default colour, as a chart's series has.
  */
 export function ColourField({
   name,
   color,
   theme,
   disabled,
+  label,
+  choices,
   onColor,
   onNone,
+  reset,
 }: {
   readonly name: string;
   /** Null for none, or for mixed colours where there is no None. */
   readonly color: string | null;
   readonly theme: StudioSlideTheme;
   readonly disabled: boolean;
+  /** Shown on the button in place of the colour's name, such as a chart series' name. */
+  readonly label?: string;
+  /** The swatches offered; the theme's colours when left out. */
+  readonly choices?: SlideColourChoiceList;
   readonly onColor: (color: string) => void;
   readonly onNone?: () => void;
+  readonly reset?: SlideColourReset;
 }) {
   const [open, setOpen] = useState(false);
   const { recent, remember } = useRecentColours();
@@ -353,7 +364,7 @@ export function ColourField({
             style={{ backgroundColor: color }}
           />
         ) : null}
-        <span className="truncate">{shownName}</span>
+        <span className="truncate">{label ?? shownName}</span>
       </PopoverTrigger>
       <PopoverContent
         aria-label={name}
@@ -365,6 +376,18 @@ export function ColourField({
           theme={theme}
           shown={color}
           recent={recent}
+          {...(choices !== undefined ? { choices } : {})}
+          {...(reset !== undefined
+            ? {
+                reset: {
+                  ...reset,
+                  onReset: () => {
+                    reset.onReset();
+                    setOpen(false);
+                  },
+                },
+              }
+            : {})}
           onColor={(chosen) => {
             onColor(chosen);
             remember(chosen);
