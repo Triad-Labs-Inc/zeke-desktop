@@ -35,6 +35,7 @@ import { useSessionDeckPresence } from "../lib/useDeckPresence.ts";
 import { useDocVersions } from "../lib/useDocVersions.ts";
 import { useNow } from "../lib/useNow.ts";
 import { useSpaceDeck, useSpaceSlidesSession } from "../lib/useSpaceDeck.ts";
+import { useDeckPrivateCopy } from "../lib/useDeckPrivateCopy.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { docBannerWords, docNoticeOf } from "./doc-banners.tsx";
 import {
@@ -50,6 +51,7 @@ import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
 import { DocHistoryPanel } from "./doc-history-panel.tsx";
 import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
 import { EditorPresence, type PresencePick } from "./doc-presence.tsx";
+import { PrivateCopyNotice } from "./private-copy-notice.tsx";
 import { syncWordOf } from "./doc-save-word.tsx";
 import {
   DocumentFrame,
@@ -107,8 +109,50 @@ function OpenDeckPage({
   const history = useDeckHistory({ entry, docs, docId, frame });
   // One dialog for the header's buttons and either ⋯ (Move, Make private, Delete).
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
-  const actions = deckActionsOf({ entry, docs, doc: frame.doc, history, ask: setDialog });
-  const dialogs = <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />;
+  const privateCopy = useDeckPrivateCopy(
+    frame.store,
+    {
+      accountId: entry.accountId,
+      workspaceId: entry.workspace.id,
+      docId,
+      title,
+      spaceId: frame.doc?.spaceId ?? null,
+      spaceName: frame.space?.name ?? null,
+    },
+    ydoc,
+    spaceDeck,
+  );
+  const sessionRole = useDocSessionValue(frame.store, (snapshot) => snapshot.state?.role ?? null);
+  const role = sessionRole ?? frame.doc?.role;
+  const actions = deckActionsOf({
+    entry,
+    docs,
+    doc: frame.doc,
+    history,
+    ask: setDialog,
+    readOnly: role === "view" || role === "comment",
+    onPrivateCopy: privateCopy.ask,
+  });
+  // The confirmation and toast of a private copy (E30), for this person alone.
+  const privateCopyNotice = (
+    <PrivateCopyNotice
+      copy={privateCopy.copy}
+      docKind="slides"
+      title={title}
+      spaceName={frame.space?.name ?? null}
+      count={privateCopy.slideCount}
+    />
+  );
+  // The confirmation (a dialog) stays mounted here, outside `DeckBody`, so a
+  // new copy of the deck (`key={ydoc.guid}`) keeps the name typed into it;
+  // the toast sits inside the page's frame, at its bottom left.
+  const confirmingCopy = privateCopy.copy.status.step === "confirming";
+  const dialogs = (
+    <>
+      <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />
+      {confirmingCopy ? privateCopyNotice : null}
+    </>
+  );
   if (spaceDeck === null || ydoc === null) {
     return (
       <>
@@ -140,6 +184,7 @@ function OpenDeckPage({
         slideShown={slideShown}
         history={history}
         actions={actions}
+        privateCopyNotice={confirmingCopy ? null : privateCopyNotice}
         onReopen={onReopen}
       />
       {dialogs}
@@ -163,20 +208,26 @@ function deckActionsOf({
   doc,
   history,
   ask,
+  readOnly,
+  onPrivateCopy,
 }: {
   entry: AccountWorkspace;
   docs: DocsController;
   doc: DocEncoded | undefined;
   history: DeckHistory;
   ask: (request: DocDialogRequest) => void;
+  readOnly: boolean;
+  onPrivateCopy: (() => void) | null;
 }): DeckActions {
   const header = (withMenu: boolean) => (
     <DeckHeaderActions
       entry={entry}
       doc={doc}
       docs={docs}
+      readOnly={readOnly}
       historyOpen={history.open}
       onHistory={history.toggle}
+      onPrivateCopy={onPrivateCopy}
       ask={ask}
       withMenu={withMenu}
     />
@@ -188,7 +239,15 @@ function deckActionsOf({
       doc === undefined
         ? undefined
         : (then) => (
-            <DeckMenuItems doc={doc} entry={entry} docs={docs} then={then} ask={ask} separated />
+            <DeckMenuItems
+              doc={doc}
+              entry={entry}
+              docs={docs}
+              then={then}
+              ask={ask}
+              onPrivateCopy={onPrivateCopy}
+              separated
+            />
           ),
   };
 }
@@ -324,6 +383,7 @@ function DeckBody({
   slideShown,
   history,
   actions,
+  privateCopyNotice,
   onReopen,
 }: {
   entry: AccountWorkspace;
@@ -336,6 +396,8 @@ function DeckBody({
   slideShown: LatestValue<string | undefined>;
   history: DeckHistory;
   actions: DeckActions;
+  /** A private copy's confirmation and toast (`PrivateCopyNotice`), in the page's frame. */
+  privateCopyNotice: ReactNode;
   onReopen: () => void;
 }) {
   const store = frame.store;
@@ -388,11 +450,13 @@ function DeckBody({
           history={history}
           actions={actions}
         />
+        {privateCopyNotice}
       </DocumentFrame>
     );
   }
   return (
     <DocumentFrame frame={frame} header={header} notices={notices}>
+      {privateCopyNotice}
       <DeckHistoryArea history={history}>
         {view === "failed" ? (
           <DeckFailed

@@ -617,6 +617,8 @@ describe("the Slides editor in the Studio preview pane", () => {
 
     expect(screen.getByRole("heading", { name: "q4-review.slides.json" })).toBeTruthy();
     expect(screen.getByText("Studio · Only you")).toBeTruthy();
+    // The latest version can be published (board E27).
+    expect(screen.getByRole("button", { name: "Publish to a Space" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Present" }));
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.getByLabelText("Preview of q4-review.slides.json")).toBeTruthy();
@@ -694,6 +696,7 @@ describe("the Slides editor in the Studio preview pane", () => {
 
     expect(screen.getByText("Studio · Version 1, read-only")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "New slide" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Publish to a Space" })).toBeNull();
     openMoreMenu();
     expect(screen.getByRole("menuitem", { name: "Open version 2, the latest" })).toBeTruthy();
     fireEvent.click(screen.getByRole("menuitem", { name: "PowerPoint" }));

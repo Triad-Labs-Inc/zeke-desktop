@@ -13,6 +13,12 @@ import {
   workspaceStorageForTests,
 } from "@zeke/db/testing";
 import { docYjsFragmentName } from "@zeke/doc-format";
+import {
+  applyDeckCommentAnchorToYDoc,
+  collectDeckImageIdsFromYjsUpdate,
+  deckRootNames,
+  writeDeckToYDoc,
+} from "@zeke/doc-format/deck";
 import { workbookToYjsUpdate } from "@zeke/doc-format/workbook";
 import {
   Doc,
@@ -43,7 +49,12 @@ import {
   WorkspacesUnavailable,
 } from "@zeke/shared";
 import { docImageStoreKey, docMaxImagesPerPublish } from "@zeke/shared/docImageRules";
-import { docMediaFormatVersion } from "@zeke/shared/docRules";
+import {
+  docMediaFormatVersion,
+  docStartFormatVersion,
+  newestDocFormatVersionOf,
+} from "@zeke/shared/docRules";
+import { defaultStudioSlideTheme, type StudioSlidesDeck } from "@zeke/shared/studioSlides";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { storagePoolMinimumBytes } from "@zeke/shared/storagePool";
 import { Deferred, Effect, Fiber, Option, Predicate } from "effect";
@@ -1468,3 +1479,325 @@ const accessOf = (team: Team, session: TestSession, spaceId: string) =>
     team.database,
     findSpaceAccessForUser({ workspaceId: team.workspaceId, userId: session.user.id, spaceId }),
   ).pipe(Effect.orDie);
+
+/** A deck showing `background` behind its first slide and `picture` on it, with a planted comment anchor. */
+const deckWith = (background: string, picture: string) => {
+  const deck: StudioSlidesDeck = {
+    schemaVersion: 2,
+    width: 1280,
+    height: 720,
+    theme: defaultStudioSlideTheme,
+    slides: [
+      {
+        id: "slide-1",
+        title: "Competitor pricing",
+        notes: "Northbeam doesn't publish prices.",
+        background: { assetId: background },
+        elements: [
+          {
+            id: "title",
+            kind: "text",
+            x: 96,
+            y: 40,
+            width: 1088,
+            height: 100,
+            paragraphs: [{ runs: [{ text: "Quokkaplan pricing tiers" }] }],
+          },
+          { id: "photo", kind: "image", x: 40, y: 200, width: 320, height: 200, assetId: picture },
+        ],
+      },
+    ],
+  };
+  const ydoc = new Y.Doc();
+  try {
+    writeDeckToYDoc(ydoc, deck);
+    // A Studio seed never holds one; a copy leaves any out all the same.
+    applyDeckCommentAnchorToYDoc(ydoc, { slideId: "slide-1", elementId: "title" }, uuid());
+    assert.strictEqual(ydoc.getMap(deckRootNames.commentAnchors).size, 1);
+    return Y.encodeStateAsUpdate(ydoc);
+  } finally {
+    ydoc.destroy();
+  }
+};
+
+const deckBody = (requestId: string, background: string, picture: string) =>
+  ({
+    requestId,
+    kind: "slides",
+    title: "Leadership deck",
+    seed: { snapshot: Base64.encode(deckWith(background, picture)) },
+  }) satisfies PublishToSpaceRequest;
+
+/** Stages a deck's picture and answers its id. */
+const stagedForDeck = (
+  team: Team,
+  session: TestSession,
+  spaceId: string,
+  requestId: string,
+  slotId: string,
+) =>
+  Effect.gen(function* () {
+    const answer = yield* expectJson(
+      yield* team.fetch(
+        spacePublishImagePath(team.workspaceId, spaceId, requestId, slotId, "slides"),
+        {
+          method: "POST",
+          headers: { ...bearer(session.token), "content-type": "application/octet-stream" },
+          body: png(),
+        },
+      ),
+      200,
+      SpacePublishImageResult,
+    );
+    assert.isTrue(Predicate.isTagged(answer, "SpacePublishImageStaged"));
+    return "imageId" in answer ? answer.imageId : "";
+  });
+
+const readDeckImage = (team: Team, session: TestSession, docId: string, imageId: string) =>
+  team.fetch(withAllKinds(docImagePath(team.workspaceId, docId, imageId)), {
+    headers: bearer(session.token),
+  });
+
+const searchDecks = (team: Team, session: TestSession, q: string) =>
+  Effect.flatMap(
+    get(
+      team,
+      session,
+      workspaceSearchPath(team.workspaceId, { q, tab: "docs", kinds: ["slides"] }),
+    ),
+    (answer) =>
+      Effect.map(expectJson(answer, 200, SearchResults), (results) =>
+        results.hits.flatMap((hit) => (Predicate.isTagged(hit, "SearchDocHit") ? [hit.docId] : [])),
+      ),
+  );
+
+describe("publishing a deck with pictures into a Space", () => {
+  it.live(
+    "stays at the deck's first format, without comment anchors, readable and found by search at once",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          const requestId = uuid();
+          const background = yield* stagedForDeck(team, people.editor, spaceId, requestId, uuid());
+          const picture = yield* stagedForDeck(team, people.editor, spaceId, requestId, uuid());
+          const unused = yield* stagedForDeck(team, people.editor, spaceId, requestId, uuid());
+
+          const doc = yield* published(
+            team,
+            people.editor,
+            spaceId,
+            deckBody(requestId, background, picture),
+          );
+          assert.strictEqual(doc.kind, "slides");
+          assert.strictEqual(doc.formatVersion, docStartFormatVersion);
+          // Not newer than a deck build knows, so it opens for editing.
+          assert.isAtMost(doc.formatVersion, newestDocFormatVersionOf("slides"));
+
+          // The room took the deck without its comment anchor, naming both pictures.
+          const [seed] = team.recordedDocRooms.seeds;
+          assert.strictEqual(seed?.kind, "slides");
+          assert.strictEqual(seed?.formatVersion, docStartFormatVersion);
+          const room = new Y.Doc();
+          Y.applyUpdate(room, seed?.update ?? new Uint8Array());
+          assert.strictEqual(room.getMap(deckRootNames.commentAnchors).size, 0);
+          room.destroy();
+          assert.deepStrictEqual(
+            collectDeckImageIdsFromYjsUpdate(seed?.update ?? new Uint8Array()),
+            [background, picture],
+          );
+
+          for (const imageId of [background, picture]) {
+            assert.strictEqual(
+              (yield* readDeckImage(team, people.viewer, doc.id, imageId)).status,
+              200,
+            );
+          }
+          assert.strictEqual(
+            (yield* readDeckImage(team, people.viewer, doc.id, unused)).status,
+            404,
+          );
+          assert.deepStrictEqual(yield* removingIds(team), [unused]);
+          assert.deepStrictEqual(yield* searchDecks(team, people.viewer, "quokkaplan"), [doc.id]);
+
+          const details = yield* expectJson(
+            yield* get(team, people.viewer, withAllKinds(docPath(team.workspaceId, doc.id))),
+            200,
+            DocDetails,
+          );
+          assert.strictEqual(details.formatVersion, docStartFormatVersion);
+          yield* team.fetch(withAllKinds(docLiveSocketPath(team.workspaceId, doc.id)), {
+            headers: { ...bearer(people.viewer.token), upgrade: "websocket" },
+          });
+          const request = decodeDocConnectRequest(
+            team.recordedDocRooms.connects[0]?.headers[docConnectionHeader] ?? "",
+          );
+          assert.isTrue(Option.isSome(request) && request.value.kind === "slides");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "makes one deck from six simultaneous publishes with one request id",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          const requestId = uuid();
+          const slots = [uuid(), uuid()];
+          const docs = yield* Effect.all(
+            Array.from({ length: 6 }, () =>
+              Effect.gen(function* () {
+                const [background, picture] = yield* Effect.forEach(slots, (slot) =>
+                  stagedForDeck(team, people.editor, spaceId, requestId, slot),
+                );
+                return yield* published(
+                  team,
+                  people.editor,
+                  spaceId,
+                  deckBody(requestId, background ?? "", picture ?? ""),
+                );
+              }),
+            ),
+            { concurrency: "unbounded" },
+          );
+          assert.strictEqual(new Set(docs.map((doc) => doc.id)).size, 1);
+          assert.deepStrictEqual(yield* docsInSpace(team, people.creator, spaceId), [docs[0]?.id]);
+          assert.strictEqual(yield* storageOf(team), 66);
+          assert.deepStrictEqual(yield* removingIds(team), []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "converges on one deck when stopped after staging or after seeding, and Try again finishes it",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          // Stopped after staging, before the seed was sent.
+          const requestId = uuid();
+          const slots = [uuid(), uuid()];
+          const stageAll = Effect.forEach(slots, (slot) =>
+            stagedForDeck(team, people.editor, spaceId, requestId, slot),
+          );
+          const [background, picture] = yield* stageAll;
+          assert.deepStrictEqual(yield* docsInSpace(team, people.creator, spaceId), []);
+
+          // Then stopped after the room took the seed.
+          const body = deckBody(requestId, background ?? "", picture ?? "");
+          const seeded = yield* Deferred.make<string>();
+          const stopped = yield* Effect.forkChild(
+            publishWith(
+              team,
+              people.editor,
+              spaceId,
+              body,
+              roomsSharing(team, {
+                seedSnapshot: (input) =>
+                  Effect.sync(() => storeSeed(team, input)).pipe(
+                    Effect.andThen(Deferred.succeed(seeded, input.docId)),
+                    Effect.andThen(Effect.never),
+                  ),
+              }),
+            ),
+          );
+          const docId = yield* Deferred.await(seeded);
+          yield* Fiber.interrupt(stopped);
+          assert.deepStrictEqual(yield* docsInSpace(team, people.creator, spaceId), []);
+
+          // Try again stages the same slots (the same images) and sends the same seed.
+          assert.deepStrictEqual(yield* stageAll, [background, picture]);
+          const doc = yield* published(team, people.editor, spaceId, body);
+          assert.strictEqual(doc.id, docId);
+          assert.strictEqual(doc.formatVersion, docStartFormatVersion);
+          assert.deepStrictEqual(yield* docsInSpace(team, people.creator, spaceId), [docId]);
+          assert.deepStrictEqual(team.recordedDocRooms.deleted, []);
+          assert.strictEqual(yield* storageOf(team), 66);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "is refused when the publisher's role is taken away mid-publish, leaving nothing and no pictures",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          const requestId = uuid();
+          const background = yield* stagedForDeck(team, people.editor, spaceId, requestId, uuid());
+          const picture = yield* stagedForDeck(team, people.editor, spaceId, requestId, uuid());
+          const refused = yield* publishWith(
+            team,
+            people.editor,
+            spaceId,
+            deckBody(requestId, background, picture),
+            roomsSharing(team, {
+              seedSnapshot: (input) =>
+                Effect.sync(() => storeSeed(team, input)).pipe(
+                  Effect.andThen(
+                    memberSet(team, people.creator, spaceId, people.editor.user.id, "view"),
+                  ),
+                  Effect.as(true),
+                ),
+            }),
+          ).pipe(Effect.flip);
+          assert.instanceOf(refused, SpaceActionNotAllowed);
+          assert.deepStrictEqual(yield* docsInSpace(team, people.creator, spaceId), []);
+          assert.sameMembers(yield* removingIds(team), [background, picture]);
+          assert.strictEqual(yield* storageOf(team), 0);
+          const [wiped] = team.recordedDocRooms.deleted;
+          assert.isFalse(team.recordedDocRooms.snapshots.has(wiped ?? ""));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a failed or cancelled deck publish leaves nothing and lets its pictures go",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          const failedRequest = uuid();
+          const failedPicture = yield* stagedForDeck(
+            team,
+            people.editor,
+            spaceId,
+            failedRequest,
+            uuid(),
+          );
+          const failed = yield* publishWith(
+            team,
+            people.editor,
+            spaceId,
+            deckBody(failedRequest, failedPicture, failedPicture),
+            roomsSharing(team, { seedSnapshot: () => Effect.fail("down") }),
+          ).pipe(Effect.flip);
+          assert.instanceOf(failed, WorkspacesUnavailable);
+
+          // Cancelled after staging: the app drops the publish.
+          const cancelledRequest = uuid();
+          const cancelledPicture = yield* stagedForDeck(
+            team,
+            people.editor,
+            spaceId,
+            cancelledRequest,
+            uuid(),
+          );
+          assert.strictEqual(
+            (yield* dropRequest(team, people.editor, spaceId, cancelledRequest)).status,
+            204,
+          );
+
+          assert.deepStrictEqual(yield* docsInSpace(team, people.creator, spaceId), []);
+          assert.sameMembers(yield* removingIds(team), [failedPicture, cancelledPicture]);
+          assert.strictEqual(yield* storageOf(team), 0);
+        }),
+      ),
+    timeout,
+  );
+});

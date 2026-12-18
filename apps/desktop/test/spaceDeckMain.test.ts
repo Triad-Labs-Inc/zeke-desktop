@@ -23,7 +23,7 @@ import {
 import { isSafeIdString } from "@zeke/shared/studioSlidesElementValidation";
 import { newStudioSlideImage, newStudioSlideTextBox } from "@zeke/shared/studioSlidesObjects";
 import { Effect, Schema } from "effect";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
@@ -473,19 +473,31 @@ describe("Agents and Space decks", () => {
       ].map((file) => path.join(src, file)),
     );
     assert.isAbove(files.length, 20);
-    const workspaceSide = files
-      .map((file) => path.relative(src, file))
-      .filter(
-        (file) =>
-          file.startsWith("main/docs/") ||
-          file.startsWith("main/cache/") ||
-          file.startsWith("renderer/") ||
-          file === "main/ServerApi.ts" ||
-          file.startsWith("main/serverApi/"),
-      );
+    const reached = files.map((file) => path.relative(src, file));
+    const workspaceSide = reached.filter(
+      (file) =>
+        file.startsWith("main/docs/") ||
+        file.startsWith("main/cache/") ||
+        file.startsWith("renderer/") ||
+        file === "main/ServerApi.ts" ||
+        file.startsWith("main/serverApi/"),
+    );
     assert.deepStrictEqual(workspaceSide, []);
+    // Publishing to a Space and copying from one are the person's, never an agent's.
+    const spaceSide = [
+      "main/studio/studioPublish.ts",
+      "main/studio/studioPublishIpcHandlers.ts",
+      "main/studio/studioPrivateCopy.ts",
+      "main/studio/studioPrivateCopyIpcHandlers.ts",
+    ];
+    assert.isTrue(spaceSide.every((file) => existsSync(path.join(src, file))));
     assert.deepStrictEqual(
-      packages.filter((name) => /^@zeke\/(?:doc-sync|doc-format|doc-editor|db)(?:\/|$)/.test(name)),
+      reached.filter((file) => spaceSide.includes(file)),
+      [],
+    );
+    // `@zeke/doc-format` is allowed: pure format code (no network, no storage) Studio's private docs use.
+    assert.deepStrictEqual(
+      packages.filter((name) => /^@zeke\/(?:doc-sync|doc-editor|db)(?:\/|$)/.test(name)),
       [],
     );
     // Its document tools are Studio's four, over Studio's own files.

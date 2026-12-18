@@ -276,6 +276,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
         onShowExport={(exportId) => void actions.showDocumentExport(exportId)}
         onOpenExternal={previewActions.onOpenExternal}
         onClose={previewActions.onClose}
+        scope={scope}
       />
     ) : readyPayload?.kind === "sheets" ? (
       <div className="flex min-h-0 flex-1 flex-col">

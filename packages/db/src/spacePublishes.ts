@@ -1,4 +1,8 @@
-import { docMediaFormatVersion, docStartFormatVersion, type DocKind } from "@zeke/shared/docRules";
+import {
+  docImageFormatVersionOf,
+  docStartFormatVersion,
+  type DocKind,
+} from "@zeke/shared/docRules";
 import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
@@ -315,9 +319,11 @@ export const finishSpacePublish = (
         if (named.some((id) => !ready.has(id))) {
           return yield* new SpacePublishImageMissing();
         }
+        // A prose doc with images needs the media format; a deck's layout
+        // holds pictures at its first format, which an older app still reads.
         const formatVersion = Math.max(
           input.formatVersion,
-          named.length > 0 ? docMediaFormatVersion : docStartFormatVersion,
+          named.length > 0 ? docImageFormatVersionOf(input.kind) : docStartFormatVersion,
         );
         yield* insertDoc(tx, {
           id: row.docId,

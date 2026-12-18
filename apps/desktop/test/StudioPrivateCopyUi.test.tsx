@@ -407,7 +407,7 @@ const sessionState = (overrides: Partial<DocSessionState> = {}): DocSessionState
 });
 
 describe("When a private copy can be taken", () => {
-  it("is open and readable to every role, with something in it, for sheets and docs", () => {
+  it("is open and readable to every role, with something in it, for sheets, docs and decks", () => {
     for (const role of ["view", "comment", "edit"] as const) {
       expect(canTakePrivateCopyOf("sheets", sessionState({ role }), true)).toBe(true);
     }
@@ -427,8 +427,7 @@ describe("When a private copy can be taken", () => {
     );
     expect(canTakePrivateCopyOf("sheets", sessionState(), false)).toBe(false);
     expect(canTakePrivateCopyOf("doc", sessionState(), true)).toBe(true);
-    // Decks are copied in a later release.
-    expect(canTakePrivateCopyOf("slides", sessionState(), true)).toBe(false);
+    expect(canTakePrivateCopyOf("slides", sessionState(), true)).toBe(true);
   });
 });
 

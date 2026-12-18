@@ -17,9 +17,11 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.tsx"
  *   in a Space (A7).
  * - History, for who may edit it (`onHistory`; viewers and commenters
  *   never see it).
- * - In a Space, Share, which opens the Space's Members for everyone in it.
- *   Outside a Space the deck is its owner's alone: "Move to a Space" in
- *   Share's place, and no sharing or public link anywhere (A7).
+ * - In a Space, Share, which opens the Space's Members, for who may edit;
+ *   a viewer or commenter gets "Take a private copy" there instead, and
+ *   no Share (C17, C18). Outside a Space the deck is its owner's alone:
+ *   "Move to a Space" in Share's place, and no sharing or public link
+ *   anywhere (A7).
  * - With `withMenu`, a ⋯ of its own (`DeckMenuItems`), where the editor's
  *   ⋯ is not there to hold them (loading, failed, no slides).
  *
@@ -29,8 +31,10 @@ export function DeckHeaderActions({
   entry,
   doc,
   docs,
+  readOnly,
   historyOpen,
   onHistory,
+  onPrivateCopy,
   ask,
   withMenu,
 }: {
@@ -38,9 +42,13 @@ export function DeckHeaderActions({
   /** The deck as the list has it; `undefined` until the list does. */
   doc: DocEncoded | undefined;
   docs: DocsController;
+  /** The person can only view or comment on it. */
+  readOnly: boolean;
   historyOpen: boolean;
   /** Opens or closes the History; `null` offers none (who may not edit). */
   onHistory: (() => void) | null;
+  /** Asks to take a private copy into Studio; `null` while one cannot be taken. */
+  onPrivateCopy: (() => void) | null;
   ask: (request: DocDialogRequest) => void;
   withMenu: boolean;
 }) {
@@ -69,7 +77,17 @@ export function DeckHeaderActions({
           History
         </button>
       )}
-      {spaceId !== null ? (
+      {spaceId !== null && readOnly ? (
+        <Button
+          variant="outline"
+          className="h-7 shrink-0 gap-1.5 rounded-[7px] px-3 text-sm/5 font-medium"
+          aria-haspopup="dialog"
+          disabled={onPrivateCopy === null}
+          onClick={() => onPrivateCopy?.()}
+        >
+          Take a private copy
+        </Button>
+      ) : spaceId !== null ? (
         <Button
           className="h-7 shrink-0 rounded-[7px] px-3 text-sm/5 font-semibold"
           aria-haspopup="dialog"
@@ -94,7 +112,16 @@ export function DeckHeaderActions({
           icon={<EllipsisIcon aria-hidden="true" />}
           className="size-7 shrink-0 text-muted-foreground [&_svg]:size-4"
         >
-          {(then) => <DeckMenuItems doc={doc} entry={entry} docs={docs} then={then} ask={ask} />}
+          {(then) => (
+            <DeckMenuItems
+              doc={doc}
+              entry={entry}
+              docs={docs}
+              then={then}
+              ask={ask}
+              onPrivateCopy={onPrivateCopy}
+            />
+          )}
         </RowMenu>
       ) : null}
     </>
@@ -103,9 +130,10 @@ export function DeckHeaderActions({
 
 /**
  * The deck's own ⋯ items, after Export (the editor's): Take a private
- * copy (#439, not yet); then, as the person may (`docMenuOf`, the doc
- * menus' rules), Move to another Space (or to a Space), Make private,
- * and Delete (its owner, or its Space's creator).
+ * copy to Studio, once it is open and readable (`onPrivateCopy`); then,
+ * as the person may (`docMenuOf`, the doc menus' rules), Move to another
+ * Space (or to a Space), Make private, and Delete (its owner, or its
+ * Space's creator).
  */
 export function DeckMenuItems({
   doc,
@@ -113,6 +141,7 @@ export function DeckMenuItems({
   docs,
   then,
   ask,
+  onPrivateCopy,
   separated = false,
 }: {
   doc: DocEncoded;
@@ -120,14 +149,20 @@ export function DeckMenuItems({
   docs: DocsController;
   then: (run: () => void) => void;
   ask: (request: DocDialogRequest) => void;
+  onPrivateCopy: (() => void) | null;
   /** A separator above, after the editor's own items. */
   separated?: boolean;
 }) {
   return (
     <>
       {separated ? <DropdownMenuSeparator /> : null}
-      <DropdownMenuItem disabled description="Coming soon">
-        Take a private copy
+      <DropdownMenuItem
+        disabled={onPrivateCopy === null}
+        onSelect={() => {
+          if (onPrivateCopy !== null) then(onPrivateCopy);
+        }}
+      >
+        Take a private copy to Studio
       </DropdownMenuItem>
       <DocLifecycleItems
         doc={doc}

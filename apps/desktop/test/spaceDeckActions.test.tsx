@@ -29,7 +29,7 @@ import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
 /**
  * A deck's header actions (#451; boards B16, A7, B7, C17, C18): Share
- * opens the Space's Members; the ⋯ for each role (Export to PDF and
+ * opens the Space's Members for who may edit; the ⋯ for each role (Export to PDF and
  * PowerPoint, Take a private copy, Move, Make private, Delete); and a
  * private deck outside a Space, "Private to you" with no faces, "Move to
  * a Space" where Share would be and no sharing at all, as a rescued deck
@@ -152,7 +152,7 @@ const menuItems = async (user: ReturnType<typeof userEvent.setup>, main: HTMLEle
 const everyoneCanOpen = [
   { name: "PDF.pdf", disabled: false },
   { name: "PowerPoint.pptx", disabled: false },
-  { name: "Take a private copyComing soon", disabled: true },
+  { name: "Take a private copy to Studio", disabled: false },
 ];
 
 describe("The deck's ⋯ for each role (B16)", () => {
@@ -265,7 +265,7 @@ describe("A deck with no slides (the plain page's header)", () => {
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
     ).toEqual([
-      "Take a private copyComing soon",
+      "Take a private copy to Studio",
       "Move to another Space…",
       "Make private",
       "Delete",
@@ -279,7 +279,7 @@ describe("A deck with no slides (the plain page's header)", () => {
 });
 
 describe("A Space deck's Share (B16)", () => {
-  it.each(["owner", "viewer"] as const)(
+  it.each(["owner", "editor"] as const)(
     "opens the Space's Members for the %s, with the Space and its faces in the header",
     async (person) => {
       const zeke = launch(person);
@@ -347,7 +347,7 @@ const expectPrivateHeader = async (
   expect(items).toEqual([
     "PDF.pdf",
     "PowerPoint.pptx",
-    "Take a private copyComing soon",
+    "Take a private copy to Studio",
     "Move to a Space…",
     "Delete",
   ]);

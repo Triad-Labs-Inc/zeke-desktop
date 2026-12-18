@@ -2,8 +2,10 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { StudioLibraryFile, StudioLibraryFileVersion } from "@zeke/shared";
 import { OpenDocContext } from "../src/renderer/components/doc-message-card.tsx";
 import { StudioPublishBar } from "../src/renderer/components/studio/studio-publish-bar.tsx";
+import { StudioSlidesDocument } from "../src/renderer/components/studio/studio-slides-document.tsx";
 import {
   canTryAgain,
   publishSpacesFor,
@@ -17,8 +19,10 @@ import type {
   StudioPublishZekeApi,
 } from "../src/studioPublishIpc.ts";
 import { studioNameWithoutExtension, studioPublishNotices } from "../src/studioPublishKinds.ts";
+import type { StudioLibraryFileSlidesPreviewPayload } from "../src/studioIpc.ts";
 import { adaSpaces, fakeSpaceSummary } from "./fakeSpaces.ts";
 import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
+import { makeViewerDeckV1, migrateV1Deck, refuseSlidesImages } from "./studioSlidesFixtures.ts";
 
 installDialogShims();
 
@@ -238,15 +242,17 @@ describe("Publish to Space dialog", () => {
     cleanup();
   });
 
-  it("is offered for a workbook and not for a deck", async () => {
+  it("is offered for a workbook, a deck and a doc, and for no other kind", async () => {
     stubZeke({ spaces: spacesView });
-    const deck = makeApi();
-    const { unmount } = renderBar(deck.api, { kind: "slides" });
+    const { unmount } = renderBar(makeApi().api, { kind: "pptx" });
     expect(screen.queryByRole("button", { name: "Publish to a Space" })).toBeNull();
     expect(screen.queryByTestId("studio-publish-bar")).toBeNull();
     unmount();
-    renderBar(makeApi().api);
-    expect(await screen.findByRole("button", { name: "Publish to a Space" })).toBeTruthy();
+    for (const kind of ["sheets", "slides", "doc"]) {
+      const view = renderBar(makeApi().api, { kind });
+      expect(await screen.findByRole("button", { name: "Publish to a Space" })).toBeTruthy();
+      view.unmount();
+    }
   });
 
   it("lists editable Spaces, says what goes and what never does, and publishes", async () => {
@@ -502,5 +508,200 @@ describe("Publish to Space dialog", () => {
     expect(note.textContent).not.toContain("2026");
     await user.click(within(note).getByRole("button", { name: /Published to Finance/ }));
     expect(openDoc).toHaveBeenCalledWith("doc-1");
+  });
+});
+
+const deckFile: StudioLibraryFile = {
+  fileId: "file-deck",
+  sourceChatId: null,
+  sourceChatTitle: null,
+  origin: "generated",
+  relativePath: "leadership-deck.slides.json",
+  storagePath: "library/file-deck/current/leadership-deck.slides.json",
+  originalPath: null,
+  displayName: "Leadership deck.slides.json",
+  mimeType: "application/json",
+  sizeBytes: 4096,
+  latestVersionId: "ver-2",
+  createdAt: "2026-12-16T00:00:00Z",
+  updatedAt: "2026-12-16T00:00:00Z",
+  deletedAt: null,
+};
+
+const deckVersion = (versionNumber: number): StudioLibraryFileVersion => ({
+  versionId: `ver-${versionNumber}`,
+  fileId: deckFile.fileId,
+  versionNumber,
+  snapshotPath: `library/file-deck/versions/v${versionNumber}.json`,
+  sha256: "abc",
+  sizeBytes: 4096,
+  pinned: false,
+  runId: null,
+  createdAt: "2026-12-16T00:00:00Z",
+});
+
+const deckPayload = (
+  versionNumber: number,
+  isLatest: boolean,
+): StudioLibraryFileSlidesPreviewPayload => {
+  const version = deckVersion(versionNumber);
+  return {
+    kind: "slides",
+    fileId: deckFile.fileId,
+    versionId: version.versionId,
+    versionNumber,
+    isLatest,
+    displayName: deckFile.displayName,
+    relativePath: deckFile.relativePath,
+    mimeType: "application/json",
+    sizeBytes: 4096,
+    bytes: new Uint8Array(0),
+    file: deckFile,
+    version,
+    deck: migrateV1Deck(makeViewerDeckV1("chart-1")),
+    charts: [
+      {
+        id: "chart-1",
+        kind: "column",
+        categories: ["A"],
+        series: [{ id: "s1", name: "Revenue", values: [1] }],
+      },
+    ],
+    assets: [],
+    resolvedAssets: {},
+  };
+};
+
+const renderDeck = (
+  api: ReturnType<typeof makeApi>["api"],
+  options: {
+    readonly versionNumber?: number;
+    readonly isLatest?: boolean;
+    readonly historical?: number | null;
+    readonly openDoc?: (docId: string) => void;
+  } = {},
+) =>
+  render(
+    <OpenDocContext value={options.openDoc ?? null}>
+      <StudioSlidesDocument
+        payload={deckPayload(options.versionNumber ?? 2, options.isLatest ?? true)}
+        title={deckFile.displayName}
+        historicalVersionNumber={options.historical ?? null}
+        menuGroups={[]}
+        onPatchDocument={async () => ({ ok: false, error: "internal_error", message: "No." })}
+        onRefreshLatest={async () => undefined}
+        onImportImage={refuseSlidesImages}
+        presenter={undefined}
+        busy={false}
+        exportToDownloads={async () => ({ ok: false, message: "Not in this test." })}
+        onShowExport={() => undefined}
+        onClose={() => undefined}
+        scope={scope}
+        publishApi={api}
+      />
+    </OpenDocContext>,
+  );
+
+describe("Publishing a Studio deck from its editor (boards E27–E29)", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("offers Publish to a Space in the header, says what a deck takes, and then where it went", async () => {
+    stubZeke({ spaces: spacesView });
+    const user = userEvent.setup();
+    const fake = makeApi();
+    const openDoc = vi.fn<(docId: string) => void>();
+    renderDeck(fake.api, { openDoc });
+
+    const header = screen.getByRole("heading", { name: deckFile.displayName }).closest("header")!;
+    expect(header.textContent).toContain("Studio · Only you");
+    // Where Share sits in a Space: before Present.
+    const publishOpen = await within(header).findByRole("button", { name: "Publish to a Space" });
+    const present = within(header).getByRole("button", { name: "Present" });
+    expect(
+      publishOpen.compareDocumentPosition(present) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.queryByTestId("studio-publish-bar")).toBeNull();
+
+    await user.click(publishOpen);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading").textContent).toBe(
+      "Publish a copy of “Leadership deck”",
+    );
+    expect(
+      within(dialog).getByText(
+        "The copy goes to a Space. Your private deck stays here, unchanged.",
+      ),
+    ).toBeTruthy();
+    const included = within(dialog).getByRole("list", { name: "Included" });
+    for (const item of [
+      "All slides and speaker notes",
+      "The pictures the slides use",
+      "Chart data inside the slides",
+    ]) {
+      expect(included.textContent).toContain(item);
+    }
+    const never = within(dialog).getByRole("list", { name: "Never included" });
+    for (const item of [
+      "This chat and your prompts",
+      "Other files in your library",
+      "The deck's version history",
+    ]) {
+      expect(never.textContent).toContain(item);
+    }
+    expect(within(dialog).getByDisplayValue("Leadership deck")).toBeTruthy();
+
+    await user.click(within(dialog).getAllByRole("radio")[0]!);
+    await user.click(publishButton());
+    expect(await screen.findByText("Publishing to Finance…")).toBeTruthy();
+    await fake.answer({
+      status: "published",
+      copy: { ...copy, requestId: fake.requests[0]!.requestId, title: "Leadership deck" },
+    });
+    expect(fake.requests[0]).toMatchObject({
+      fileId: deckFile.fileId,
+      spaceId: "s-fin",
+      title: "Leadership deck",
+      expectedScope: scope,
+    });
+    expect(await screen.findByText("Published to Finance")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    // Under its name, beside "Studio · Only you".
+    const note = await within(header).findByTestId("studio-published-note");
+    expect(note.textContent).toMatch(/^Published to Finance on \S+ \S+$/);
+    await user.click(within(note).getByRole("button", { name: /Published to Finance/ }));
+    expect(openDoc).toHaveBeenCalledWith("doc-1");
+  });
+
+  it("shows where an earlier publish went, from this computer's record", async () => {
+    stubZeke({ spaces: spacesView });
+    renderDeck(makeApi([copy]).api);
+    const header = screen.getByRole("heading", { name: deckFile.displayName }).closest("header")!;
+    const note = await within(header).findByTestId("studio-published-note");
+    expect(note.textContent).toContain("Published to Finance on");
+  });
+
+  it("offers no publish on an older version, or a version that is not the latest", async () => {
+    stubZeke({ spaces: spacesView });
+    // The published copies' read is asked for and has answered: still nothing shows.
+    const listSettled = async (api: ReturnType<typeof makeApi>["api"]) => {
+      await waitFor(() => expect(api.listStudioPublishedCopies).toHaveBeenCalled());
+      await act(async () => undefined);
+    };
+    const olderApi = makeApi([copy]).api;
+    const older = renderDeck(olderApi, { versionNumber: 1, historical: 1 });
+    expect(screen.getByText("Studio · Version 1, read-only")).toBeTruthy();
+    await listSettled(olderApi);
+    expect(screen.queryByRole("button", { name: "Publish to a Space" })).toBeNull();
+    expect(screen.queryByTestId("studio-published-note")).toBeNull();
+    older.unmount();
+
+    const notLatestApi = makeApi([copy]).api;
+    renderDeck(notLatestApi, { versionNumber: 1, isLatest: false });
+    await listSettled(notLatestApi);
+    expect(screen.queryByRole("button", { name: "Publish to a Space" })).toBeNull();
+    expect(screen.queryByTestId("studio-published-note")).toBeNull();
   });
 });

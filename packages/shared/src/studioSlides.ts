@@ -429,6 +429,23 @@ export const collectReferencedSlideAssetIds = (deck: StudioSlidesDeck): Readonly
   return referenced;
 };
 
+/** `deck` with each picture's id (a slide background's, an image object's) replaced by `idOf`'s. */
+export const mapSlidePictureIds = (
+  deck: StudioSlidesDeck,
+  idOf: (id: string) => string,
+): StudioSlidesDeck => ({
+  ...deck,
+  slides: deck.slides.map((slide) => ({
+    ...slide,
+    ...(slide.background?.assetId === undefined
+      ? {}
+      : { background: { ...slide.background, assetId: idOf(slide.background.assetId) } }),
+    elements: slide.elements.map((element) =>
+      element.kind === "image" ? { ...element, assetId: idOf(element.assetId) } : element,
+    ),
+  })),
+});
+
 /**
  * Collects every `StudioChartSpec` defined across `envelope.charts`,
  * `envelope.elements[*].chart`, and inline `deck.slides[*].elements[*].chart`,
