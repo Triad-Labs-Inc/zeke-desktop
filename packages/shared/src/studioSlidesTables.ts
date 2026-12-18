@@ -162,16 +162,20 @@ const fitted = (table: StudioSlideTableElement): StudioSlideTableElement => {
 };
 
 /** How many columns a table has: its first row's cells, as every row has as many. */
-export const columnCount = (table: StudioSlideTableElement): number => table.rows[0]?.length ?? 0;
+export const studioSlideTableColumnCount = (table: StudioSlideTableElement): number =>
+  table.rows[0]?.length ?? 0;
 
 /** Whether the table still has this cell; an undo or another writer may have removed it. */
-export const hasCell = (table: StudioSlideTableElement, cell: StudioSlideTableCell): boolean =>
+export const studioSlideTableHasCell = (
+  table: StudioSlideTableElement,
+  cell: StudioSlideTableCell,
+): boolean =>
   Number.isInteger(cell.row) &&
   Number.isInteger(cell.column) &&
   cell.row >= 0 &&
   cell.row < table.rows.length &&
   cell.column >= 0 &&
-  cell.column < columnCount(table);
+  cell.column < studioSlideTableColumnCount(table);
 
 /** Cell fills with every null dropped when no cell has one, as a table without fills has none. */
 const withCellFills = (
@@ -226,7 +230,7 @@ const setStudioSlideTableCell = (
   cell: StudioSlideTableCell,
   text: string,
 ): StudioSlideTableElement | string => {
-  if (!hasCell(table, cell)) {
+  if (!studioSlideTableHasCell(table, cell)) {
     return "That cell no longer exists.";
   }
   const kept = keepWholeCharacters(text, studioMaxSlideCellLength);
@@ -257,7 +261,7 @@ export const editStudioSlideTableCell = (
   range: { readonly from: number; readonly to: number },
   text: string,
 ): StudioSlideTableElement | string => {
-  if (!hasCell(table, cell)) {
+  if (!studioSlideTableHasCell(table, cell)) {
     return "That cell no longer exists.";
   }
   const current = table.rows[cell.row]![cell.column]!;
@@ -308,7 +312,7 @@ export const insertStudioSlideTableRow = (
     return `A table holds at most ${studioMaxTableRows} rows.`;
   }
   const index = clampInsert(at, table.rows.length);
-  const width = columnCount(table);
+  const width = studioSlideTableColumnCount(table);
   const rows = insertAt(
     table.rows,
     index,
@@ -329,7 +333,7 @@ export const removeStudioSlideTableRow = (
   table: StudioSlideTableElement,
   row: number,
 ): StudioSlideTableElement | string => {
-  if (!hasCell(table, { row, column: 0 })) {
+  if (!studioSlideTableHasCell(table, { row, column: 0 })) {
     return "That row no longer exists.";
   }
   if (table.rows.length <= 1) {
@@ -344,7 +348,7 @@ export const insertStudioSlideTableColumn = (
   table: StudioSlideTableElement,
   at: number,
 ): StudioSlideTableElement | string => {
-  const width = columnCount(table);
+  const width = studioSlideTableColumnCount(table);
   if (width >= studioMaxTableCols) {
     return `A table holds at most ${studioMaxTableCols} columns.`;
   }
@@ -368,10 +372,10 @@ export const removeStudioSlideTableColumn = (
   table: StudioSlideTableElement,
   column: number,
 ): StudioSlideTableElement | string => {
-  if (!hasCell(table, { row: 0, column })) {
+  if (!studioSlideTableHasCell(table, { row: 0, column })) {
     return "That column no longer exists.";
   }
-  if (columnCount(table) <= 1) {
+  if (studioSlideTableColumnCount(table) <= 1) {
     return "A table keeps at least one column.";
   }
   const rows = table.rows.map((row) => removeAt(row, column));
@@ -392,7 +396,7 @@ export const fillStudioSlideTableCells = (
   if (fill !== null && !isValidStudioChartHexColor(fill)) {
     return "A cell fill must be a colour such as #F6E6DF.";
   }
-  if (cells.length === 0 || !cells.every((cell) => hasCell(table, cell))) {
+  if (cells.length === 0 || !cells.every((cell) => studioSlideTableHasCell(table, cell))) {
     return "That cell no longer exists.";
   }
   const filling = new Set(cells.map((cell) => `${cell.row}:${cell.column}`));
@@ -410,13 +414,13 @@ export const alignStudioSlideTableColumn = (
   column: number,
   align: StudioSlideTextAlign,
 ): StudioSlideTableElement | string => {
-  if (!hasCell(table, { row: 0, column })) {
+  if (!studioSlideTableHasCell(table, { row: 0, column })) {
     return "That column no longer exists.";
   }
   if (studioSlideTableColumnAlign(table, column) === align) {
     return table;
   }
-  const aligns = Array.from({ length: columnCount(table) }, (_, c) =>
+  const aligns = Array.from({ length: studioSlideTableColumnCount(table) }, (_, c) =>
     c === column ? align : studioSlideTableColumnAlign(table, c),
   );
   return withColumnAligns(table, aligns);
@@ -432,7 +436,7 @@ export const nextSlideTableCell = (
   cell: StudioSlideTableCell,
   back: boolean,
 ): StudioSlideTableCell | null => {
-  const columns = columnCount(table);
+  const columns = studioSlideTableColumnCount(table);
   const index = cell.row * columns + cell.column + (back ? -1 : 1);
   if (index < 0 || index >= table.rows.length * columns) {
     return null;

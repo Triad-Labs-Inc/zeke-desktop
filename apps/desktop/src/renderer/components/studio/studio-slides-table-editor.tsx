@@ -9,7 +9,7 @@ import {
   type StudioSlideTheme,
 } from "@zeke/shared/studioSlides";
 import {
-  hasCell,
+  studioSlideTableHasCell,
   nextSlideTableCell,
   type StudioSlideTableCell,
   studioSlideTableCellChange,
@@ -37,7 +37,7 @@ export const liveSlideTableCell = (
     return null;
   }
   const table = elements.find((el) => el.id === cell.elementId);
-  return table?.kind === "table" && hasCell(table, cell) ? cell : null;
+  return table?.kind === "table" && studioSlideTableHasCell(table, cell) ? cell : null;
 };
 
 /**

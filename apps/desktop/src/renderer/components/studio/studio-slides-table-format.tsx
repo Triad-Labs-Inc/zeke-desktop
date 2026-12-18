@@ -8,7 +8,7 @@ import {
 } from "@zeke/shared/studioSlides";
 import {
   allStudioSlideTableCells,
-  columnCount,
+  studioSlideTableColumnCount,
   type StudioSlideTableCell,
   studioSlideTableCellFill,
   studioSlideTableColumnAlign,
@@ -75,7 +75,7 @@ export function TableFormat({
   const disabled = !canEdit;
   const target = { slideId, elementId: table.id } as const;
   const rowCount = table.rows.length;
-  const columns = columnCount(table);
+  const columns = studioSlideTableColumnCount(table);
 
   /** Applies a row or column change, then follows the chosen cell to where it now is. */
   const reshape = (command: StudioSlidesCommand, next: StudioSlideTableCell) => {

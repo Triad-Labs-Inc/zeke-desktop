@@ -85,7 +85,7 @@ import {
   StudioSlidesTextEditor,
 } from "./studio-slides-text-editor.tsx";
 import type { SlideTextFormatState } from "../../lib/slideText.ts";
-import { hasCell, studioSlideTableCellAt } from "@zeke/shared/studioSlidesTables";
+import { studioSlideTableHasCell, studioSlideTableCellAt } from "@zeke/shared/studioSlidesTables";
 import {
   type SlideTableCellEditing,
   StudioSlidesTableCellEditor,
@@ -257,7 +257,10 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   const edited = canEdit && editedElement?.kind === "text" ? editedElement : null;
   const cellTable = tableCell === null ? undefined : elementsById.get(tableCell.elementId);
   const editedTable =
-    canEdit && tableCell !== null && cellTable?.kind === "table" && hasCell(cellTable, tableCell)
+    canEdit &&
+    tableCell !== null &&
+    cellTable?.kind === "table" &&
+    studioSlideTableHasCell(cellTable, tableCell)
       ? cellTable
       : null;
   // In drawing order, so copies overlap as the originals do.
