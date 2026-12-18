@@ -229,7 +229,11 @@ export type StudioSlidesCommand =
       readonly bullet: boolean;
     }
   | {
-      /** Replaces UTF-16 units `from` to `to` of one cell's text, as typing does. */
+      /**
+       * Replaces UTF-16 units `from` to `to` of one cell's text, as typing does.
+       * The range carries only the person's change, which a collaborative
+       * session (#419) merges with others' edits to the same cell.
+       */
       readonly type: "edit_table_cell";
       readonly slideId: string;
       readonly elementId: string;
