@@ -7,6 +7,7 @@ import {
   type StudioScope,
   studioSlideImageRefusals,
 } from "@zeke/shared";
+import { probeRasterDimensions } from "@zeke/shared/studioRasterDimensions";
 import { Effect } from "effect";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -36,6 +37,12 @@ const nameWithExtension = (name: string, extension: string): string => {
   const safe = sanitizeAttachmentName(name.length > 0 ? name : "picture");
   const stem = safe.replace(/\.[^.]*$/, "");
   return `${stem.length > 0 ? stem : "picture"}.${extension}`;
+};
+
+const notAdded: StudioAnswer<never> = {
+  ok: false,
+  error: "storage_error",
+  message: "Could not add the picture to your Studio library.",
 };
 
 const extensionByKind = { png: "png", jpeg: "jpg", gif: "gif", webp: "webp" } as const;
@@ -91,32 +98,19 @@ export const importSlidesImageToLibrary = (args: {
           }
           const record = imported.data[0];
           if (record === undefined) {
-            return {
-              ok: false as const,
-              error: "storage_error" as const,
-              message: "Could not add the picture to your Studio library.",
-            };
+            return notAdded;
           }
-          const mimeType = fileContentTypes[kind];
+          // The window already holds the bytes, so they are not sent back.
           return {
             ok: true as const,
             data: {
               libraryFileId: record.file.fileId,
-              name: record.file.displayName,
-              mimeType,
-              dataUrl: `data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}`,
+              mimeType: fileContentTypes[kind],
+              size: probeRasterDimensions(bytes),
             },
           };
         }),
       (folder) =>
         Effect.promise(() => rm(folder, { recursive: true, force: true })).pipe(Effect.ignore),
-    ).pipe(
-      Effect.catch(() =>
-        Effect.succeed({
-          ok: false as const,
-          error: "storage_error" as const,
-          message: "Could not add the picture to your Studio library.",
-        }),
-      ),
-    );
+    ).pipe(Effect.catch(() => Effect.succeed(notAdded)));
   });

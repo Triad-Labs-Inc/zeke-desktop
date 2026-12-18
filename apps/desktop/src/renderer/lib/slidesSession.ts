@@ -47,7 +47,12 @@ export interface SlidesApplyOptions {
 
 /** A picture taken for the deck: the asset id an image element shows it by. */
 export type SlidesImageAnswer =
-  | { readonly ok: true; readonly assetId: string }
+  | {
+      readonly ok: true;
+      readonly assetId: string;
+      /** The picture's pixel size, or null when its bytes do not tell it. */
+      readonly size: { readonly width: number; readonly height: number } | null;
+    }
   | { readonly ok: false; readonly message: string };
 
 export interface SlidesSession {

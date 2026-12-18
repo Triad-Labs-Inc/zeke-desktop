@@ -8,6 +8,7 @@ import {
   studioSlidesSchemaVersion,
   studioSlideWidth,
 } from "@zeke/shared/studioSlides";
+import { probeRasterDimensions } from "@zeke/shared/studioRasterDimensions";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
@@ -61,14 +62,13 @@ const deckWith = (elements: ReadonlyArray<StudioSlideElement>): StudioSlidesDeck
   slides: [{ id: "slide-1", elements }],
 });
 
-/** Studio's import, answering with the bytes it was given, as the real one does. */
+/** Studio's import, answering with the size of the bytes it was given, as the real one does. */
 const importAsLibrary: StudioSlidesImportImage = async ({ bytes }) => ({
   ok: true,
   data: {
     libraryFileId: "library-photo",
-    name: "photo.png",
     mimeType: "image/png",
-    dataUrl: dataUrlOf(bytes),
+    size: probeRasterDimensions(bytes),
   },
 });
 

@@ -1,4 +1,3 @@
-import { probeDataUrlDimensions } from "@zeke/shared/studioRasterDimensions";
 import { slidePasteStep } from "@zeke/shared/studioSlidesClipboard";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import { moveBox } from "@zeke/shared/studioSlidesGeometry";
@@ -80,15 +79,17 @@ export const useSlideInsertActions = ({
 
   /** Takes each picture through the session; tells why any was refused. */
   const takePictures = async (files: ReadonlyArray<File>) => {
-    const taken: Array<{ readonly assetId: string; readonly dataUrl: string | undefined }> = [];
+    const taken: Array<{
+      readonly assetId: string;
+      readonly size: { readonly width: number; readonly height: number } | null;
+    }> = [];
     for (const file of files) {
       const answer = await session.addImage(file);
       if (!answer.ok) {
         onNotice(answer.message);
         continue;
       }
-      const data = session.getSnapshot().addedImages[answer.assetId];
-      taken.push({ assetId: answer.assetId, dataUrl: data?.dataUrl });
+      taken.push({ assetId: answer.assetId, size: answer.size });
     }
     return taken;
   };
@@ -99,10 +100,8 @@ export const useSlideInsertActions = ({
       return;
     }
     const taken = await takePictures(files);
-    const elements = taken.map(({ assetId, dataUrl }, index) => {
-      const size =
-        (dataUrl !== undefined ? probeDataUrlDimensions(dataUrl) : null) ?? fallbackPictureSize;
-      const image = newStudioSlideImage(newElementId(), assetId, size);
+    const elements = taken.map(({ assetId, size }, index) => {
+      const image = newStudioSlideImage(newElementId(), assetId, size ?? fallbackPictureSize);
       // Several pictures at once step down and right, as pasted copies do.
       return moveBox(image, index * slidePasteStep, index * slidePasteStep);
     });

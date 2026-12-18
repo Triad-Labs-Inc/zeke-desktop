@@ -20,7 +20,7 @@ import {
   shownStudioSlideImageCrop,
   studioSlideLineWeight,
 } from "@zeke/shared/studioSlidesObjects";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
 import {
   ColourField,
@@ -364,7 +364,12 @@ export function ImageFormat({
 }) {
   const [cropping, setCropping] = useState(false);
   const disabled = !canEdit;
-  const size = asset !== undefined ? probeDataUrlDimensions(asset.dataUrl) : null;
+  // Decoding a picture to read its size is costly, so it is done once per picture.
+  const dataUrl = asset?.dataUrl;
+  const size = useMemo(
+    () => (dataUrl !== undefined ? probeDataUrlDimensions(dataUrl) : null),
+    [dataUrl],
+  );
   const change = (changes: Extract<StudioSlideElementUpdate, { kind: "image" }>["changes"]) =>
     apply([update(slideId, image.id, { kind: "image", changes })]);
   const crop = size !== null ? shownStudioSlideImageCrop(image, size) : null;

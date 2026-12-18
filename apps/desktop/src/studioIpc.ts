@@ -383,12 +383,11 @@ export interface StudioImportSlidesImageRequest extends StudioExpectedScopeGuard
   readonly bytes: Uint8Array;
 }
 
-/** A picture copied into the library, with its data to show at once. */
+/** A picture copied into the library, with its pixel size when its bytes tell it. */
 export interface StudioSlidesImageImport {
   readonly libraryFileId: string;
-  readonly name: string;
   readonly mimeType: string;
-  readonly dataUrl: string;
+  readonly size: { readonly width: number; readonly height: number } | null;
 }
 
 export interface StudioImportAttachmentsRequest extends StudioExpectedScopeGuard {

@@ -29,7 +29,7 @@ const deckWith = (elements: StudioSlidesDeck["slides"][number]["elements"]): Stu
 });
 
 describe("pictures for slides", () => {
-  it.effect("copies a picture into the library and gives back its data to show", () =>
+  it.effect("copies a picture into the library and gives back its size", () =>
     Effect.gen(function* () {
       const harness = makeStudioHarness();
       yield* Effect.gen(function* () {
@@ -41,14 +41,19 @@ describe("pictures for slides", () => {
         });
         assert.isTrue(imported.ok);
         if (!imported.ok) return;
-        assert.strictEqual(imported.data.name, "Team offsite.png");
-        assert.strictEqual(imported.data.mimeType, "image/png");
-        assert.strictEqual(
-          imported.data.dataUrl,
-          `data:image/png;base64,${Buffer.from(tinyPng).toString("base64")}`,
-        );
+        assert.deepStrictEqual(imported.data, {
+          libraryFileId: imported.data.libraryFileId,
+          mimeType: "image/png",
+          size: { width: 1, height: 1 },
+        });
         const files = yield* studio.listLibraryFiles({ expectedScope: scopeA });
-        assert.isTrue(files.ok && files.data.some((f) => f.fileId === imported.data.libraryFileId));
+        assert.isTrue(
+          files.ok &&
+            files.data.some(
+              (f) =>
+                f.fileId === imported.data.libraryFileId && f.displayName === "Team offsite.png",
+            ),
+        );
       }).pipe(Effect.provide(harness.layer));
     }),
   );
@@ -62,7 +67,15 @@ describe("pictures for slides", () => {
           name: "screenshot.txt",
           bytes: tinyPng,
         });
-        assert.isTrue(imported.ok && imported.data.name === "screenshot.png");
+        assert.isTrue(imported.ok);
+        if (!imported.ok) return;
+        const files = yield* studio.listLibraryFiles({});
+        assert.strictEqual(
+          files.ok
+            ? files.data.find((f) => f.fileId === imported.data.libraryFileId)?.displayName
+            : undefined,
+          "screenshot.png",
+        );
       }).pipe(Effect.provide(harness.layer));
     }),
   );
@@ -127,7 +140,10 @@ describe("pictures for slides", () => {
           assert.isTrue(reopened.ok && reopened.data.kind === "slides");
           if (!reopened.ok || reopened.data.kind !== "slides") return;
           assert.deepStrictEqual(reopened.data.assetIds, ["photo"]);
-          assert.strictEqual(reopened.data.resolvedAssets.photo?.dataUrl, imported.data.dataUrl);
+          assert.strictEqual(
+            reopened.data.resolvedAssets.photo?.dataUrl,
+            `data:image/png;base64,${Buffer.from(tinyPng).toString("base64")}`,
+          );
         }).pipe(Effect.provide(harness.layer));
       }),
   );

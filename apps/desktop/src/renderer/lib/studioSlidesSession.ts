@@ -50,6 +50,15 @@ import type {
 export const studioSlidesUndoLimit = 100;
 const slideImageTypes: ReadonlySet<string> = new Set(studioSlideImageMimeTypes);
 const mergeWindowMs = 1_500;
+
+/** A picture's bytes as a data URL, in chunks so a large one never overflows the call stack. */
+const dataUrlOf = (mimeType: string, bytes: Uint8Array): string => {
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  }
+  return `data:${mimeType};base64,${btoa(binary)}`;
+};
 export const keptUnusedAssets = 16;
 
 export interface StudioSlidesVersion {
@@ -477,11 +486,14 @@ export const createStudioSlidesSession = (
         return { ok: false, message: answer.message };
       }
       const assetId = `image-${crypto.randomUUID()}`;
-      const { libraryFileId, mimeType, dataUrl } = answer.data;
+      const { libraryFileId, mimeType, size } = answer.data;
       takenAssets.set(assetId, { assetId, libraryFileId, mimeType });
-      addedImages = { ...addedImages, [assetId]: { dataUrl, mimeType } };
+      addedImages = {
+        ...addedImages,
+        [assetId]: { dataUrl: dataUrlOf(mimeType, bytes), mimeType },
+      };
       changed();
-      return { ok: true, assetId };
+      return { ok: true, assetId, size };
     },
 
     undo: () => {

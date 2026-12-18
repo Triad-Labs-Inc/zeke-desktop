@@ -441,6 +441,8 @@ describe("Studio slides session", () => {
         const taken = yield* Effect.promise(() => session.addImage(picture));
         assert.isTrue(taken.ok);
         if (!taken.ok) return;
+        assert.deepStrictEqual(taken.size, { width: 1, height: 1 });
+        // Made from the bytes the window holds; Studio does not send them back.
         assert.strictEqual(
           session.getSnapshot().addedImages[taken.assetId]?.dataUrl,
           `data:image/png;base64,${Buffer.from(tinyPng).toString("base64")}`,
@@ -520,9 +522,8 @@ describe("Studio slides session", () => {
             ok: true,
             data: {
               libraryFileId: `lib-${imports}`,
-              name: "p.png",
               mimeType: "image/png",
-              dataUrl: "",
+              size: null,
             },
           });
         },
