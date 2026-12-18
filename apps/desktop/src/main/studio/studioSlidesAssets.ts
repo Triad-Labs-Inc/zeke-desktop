@@ -34,7 +34,11 @@ import { readFileBytesNoFollowAsync, resolveContainedLibraryFile } from "./studi
 
 export const studioMaxSlidesAssetPreviewBytes = studioMaxSlideImageBytes;
 export const studioMaxSlidesTotalAssetsPreviewBytes = 24 * 1024 * 1024;
-/** Of that, what pictures the deck no longer shows may take: enough for the few just cut. */
+/**
+ * Of that, what pictures the deck no longer shows may take: enough for the few
+ * just cut. One left out loads when the editor reads the deck again after a
+ * save shows it.
+ */
 export const studioMaxSlidesUnusedAssetsPreviewBytes = 4 * 1024 * 1024;
 
 export const resolveStudioSlidesAssets = (args: {

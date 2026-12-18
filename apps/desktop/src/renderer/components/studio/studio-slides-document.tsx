@@ -1,5 +1,6 @@
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
-import { memo, useEffect, useMemo, useState } from "react";
+import { collectReferencedSlideAssetIds } from "@zeke/shared/studioSlides";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   StudioDocumentIpcAnswer,
   StudioDocumentPatchResult,
@@ -84,6 +85,33 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       });
     }
   }, [payload, session]);
+
+  // A picture the saved deck shows without a preview, such as one too large
+  // to load while nothing showed it and then pasted back, loads when the deck
+  // is read again; each is asked for once, so one that cannot load never
+  // repeats the read. Pictures missing when the deck opened are not asked for.
+  const addedImages = useSyncExternalStore(
+    session.subscribe,
+    () => session.getSnapshot().addedImages,
+  );
+  const askedForPreview = useRef<Set<string> | null>(null);
+  const live = historicalVersionNumber === null && payload.isLatest;
+  useEffect(() => {
+    const missing = [...collectReferencedSlideAssetIds(payload.deck)].filter(
+      (id) => !Object.hasOwn(payload.resolvedAssets, id) && !Object.hasOwn(addedImages, id),
+    );
+    if (askedForPreview.current === null) {
+      askedForPreview.current = new Set(missing);
+      return;
+    }
+    const asked = askedForPreview.current;
+    const fresh = missing.filter((id) => !asked.has(id));
+    if (!live || fresh.length === 0) {
+      return;
+    }
+    for (const id of fresh) asked.add(id);
+    void onRefreshLatest();
+  }, [payload, addedImages, live, onRefreshLatest]);
 
   const companionPdfBytes = payload.companionPdfBytes;
   const groups = useMemo<ReadonlyArray<SlidesEditorMenuGroup>>(

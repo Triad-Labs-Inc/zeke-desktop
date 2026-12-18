@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioPreviewPane } from "../src/renderer/components/studio/studio-preview-pane.tsx";
+import { StudioSlidesDocument } from "../src/renderer/components/studio/studio-slides-document.tsx";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import {
@@ -688,5 +689,67 @@ describe("the Slides editor in the Studio preview pane", () => {
         expectedScope: scopeA,
       });
     });
+  });
+});
+
+describe("<StudioSlidesDocument>", () => {
+  it("reads the deck again once for a picture its saved version shows without a preview", () => {
+    const file = deckFile("file-deck-cut", "ver-1");
+    const cut = { assetId: "asset-cut", libraryFileId: "library-cut" };
+    // Too large to load while nothing showed it.
+    const opened = {
+      ...deckPayload(file, deckVersion(file.fileId, 1), true),
+      assets: [...declaredAssets, cut],
+    };
+    const pastedBack: StudioSlidesDeck = {
+      ...fiveSlideDeck,
+      slides: fiveSlideDeck.slides.map((slide, index) =>
+        index === 0
+          ? {
+              ...slide,
+              elements: [
+                ...slide.elements,
+                {
+                  id: "back",
+                  kind: "image",
+                  assetId: cut.assetId,
+                  x: 0,
+                  y: 0,
+                  width: 9,
+                  height: 9,
+                },
+              ],
+            }
+          : slide,
+      ),
+    };
+    const onRefreshLatest = vi.fn(async () => undefined);
+    const show = (payload: StudioLibraryFileSlidesPreviewPayload) => (
+      <StudioSlidesDocument
+        payload={payload}
+        title="Q4 Review"
+        historicalVersionNumber={null}
+        exporting={false}
+        menuGroups={[]}
+        onPatchDocument={async () => ({ ok: false, error: "internal_error", message: "No." })}
+        onRefreshLatest={onRefreshLatest}
+        onImportImage={refuseSlidesImages}
+        onExportPdf={async () => undefined}
+        onExportPptx={async () => undefined}
+        onClose={() => undefined}
+      />
+    );
+    const view = render(show(opened));
+    expect(onRefreshLatest).not.toHaveBeenCalled();
+
+    const saved = {
+      ...deckPayload(file, deckVersion(file.fileId, 2), true),
+      assets: opened.assets,
+    };
+    view.rerender(show({ ...saved, deck: pastedBack }));
+    expect(onRefreshLatest).toHaveBeenCalledTimes(1);
+    // A picture that still has no preview after that read is not asked for again.
+    view.rerender(show({ ...saved, deck: pastedBack }));
+    expect(onRefreshLatest).toHaveBeenCalledTimes(1);
   });
 });
