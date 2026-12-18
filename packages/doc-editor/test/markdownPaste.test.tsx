@@ -13,6 +13,18 @@ import { isPlainTextHtmlWrapper } from "../src/markdownPaste.ts";
 import { docOf, paragraph, renderDocEditor, seededDoc, text } from "./helpers.tsx";
 import { flush, nodesOf, pngFile } from "./mediaHelpers.ts";
 
+/**
+ * CPU milliseconds `run` spends in this test worker. CI runs every package's suite at
+ * once on a small runner, where wall-clock time here stretches about 50 times (plain
+ * DOM tests take a second); CPU time does not count the waits for a core.
+ */
+const withCpuMs = <A,>(run: () => A): { readonly result: A; readonly cpuMs: number } => {
+  const before = process.cpuUsage();
+  const result = run();
+  const spent = process.cpuUsage(before);
+  return { result, cpuMs: (spent.user + spent.system) / 1_000 };
+};
+
 interface ClipboardPayload {
   readonly text?: string;
   readonly html?: string;
@@ -791,16 +803,19 @@ describe("Markdown paste — editing integration, escapes, and hostile input", (
   it("handles hostile inputs quickly and skips Markdown parsing above the size cap", () => {
     const schema = buildDocSchema();
 
-    const start = performance.now();
     const manyBackticks = "`a".repeat(5_000);
     const manyStars = "*a ".repeat(1_000);
     const deepQuotes = "> ".repeat(60) + "deep text";
     const manyBrokenLinks = "[a](".repeat(2_000) + ")";
 
-    expect(parseMarkdownToSlice(manyBackticks, schema)).not.toBeNull();
-    expect(parseMarkdownToSlice(manyStars, schema)).toBeNull();
+    const { result: quoteSlice, cpuMs } = withCpuMs(() => {
+      expect(parseMarkdownToSlice(manyBackticks, schema)).not.toBeNull();
+      expect(parseMarkdownToSlice(manyStars, schema)).toBeNull();
+      expect(parseMarkdownToSlice(manyBrokenLinks, schema)).toBeNull();
+      return parseMarkdownToSlice(deepQuotes, schema);
+    });
+    expect(cpuMs).toBeLessThan(1_000);
 
-    const quoteSlice = parseMarkdownToSlice(deepQuotes, schema);
     expect(quoteSlice).not.toBeNull();
     let quoteDepth = 0;
     let cursor = quoteSlice?.content.firstChild ?? null;
@@ -811,11 +826,6 @@ describe("Markdown paste — editing integration, escapes, and hostile input", (
     expect(quoteDepth).toBe(8);
     expect(() => quoteSlice?.content.firstChild?.check()).not.toThrow();
 
-    expect(parseMarkdownToSlice(manyBrokenLinks, schema)).toBeNull();
-
-    const elapsedMs = performance.now() - start;
-    expect(elapsedMs).toBeLessThan(1_000);
-
     // Size cap guard.
     const oversized = "# " + "a".repeat(maxMarkdownPasteChars);
     expect(parseMarkdownToSlice(oversized, schema)).toBeNull();
@@ -824,15 +834,18 @@ describe("Markdown paste — editing integration, escapes, and hostile input", (
   it("stays linear-time on rejected bare URLs and detached delimiter openersBottom cases", () => {
     const schema = buildDocSchema();
 
-    const start = performance.now();
-    // Previously O(n^2) (~4.3s at 6,000) when invalid `http://[` re-scanned the tail.
-    expect(parseMarkdownToSlice("http://[".repeat(6_000), schema)).toBeNull();
-    // Previously O(n^2) (~1.8s at 30,000) when removed DelimNodes invalidated openersBottom.
-    expect(
-      parseMarkdownToSlice("*a ".repeat(15_000) + "**a_** ".repeat(15_000), schema),
-    ).not.toBeNull();
-    const elapsedMs = performance.now() - start;
-    expect(elapsedMs).toBeLessThan(1_000);
+    // Each takes at most ~150 ms of CPU on a laptop. The sizes keep the old quadratic
+    // parsers far past the budget: invalid `http://[` re-scanning the tail took ~4.3s at
+    // 6,000 (~70s here), and removed DelimNodes invalidating openersBottom took ~1.8s at
+    // 30,000 (~13s here).
+    const bareUrls = withCpuMs(() => parseMarkdownToSlice("http://[".repeat(24_000), schema));
+    expect(bareUrls.result).toBeNull();
+    expect(bareUrls.cpuMs).toBeLessThan(2_000);
+    const delimiters = withCpuMs(() =>
+      parseMarkdownToSlice("*a ".repeat(40_000) + "**a_** ".repeat(40_000), schema),
+    );
+    expect(delimiters.result).not.toBeNull();
+    expect(delimiters.cpuMs).toBeLessThan(2_000);
   });
 
   it("parses code spans inside link labels even when another same-length code span follows", () => {
@@ -1127,13 +1140,11 @@ describe("Markdown paste — editing integration, escapes, and hostile input", (
 
   it("handles long single delimiter runs in linear time and preserves LIFO emphasis nesting", () => {
     const schema = buildDocSchema();
-    const start = performance.now();
     // 200,000 `*` pairs (~400 KB, below the 500 KB cap) previously caused billions of array moves.
     const longDelims = `${"*".repeat(200_000)}x${"*".repeat(200_000)}`;
-    const slice = parseMarkdownToSlice(longDelims, schema);
-    const elapsedMs = performance.now() - start;
+    const { result: slice, cpuMs } = withCpuMs(() => parseMarkdownToSlice(longDelims, schema));
     expect(slice).not.toBeNull();
-    expect(elapsedMs).toBeLessThan(1_000);
+    expect(cpuMs).toBeLessThan(1_000);
     const firstText = slice?.content.firstChild?.firstChild;
     expect(firstText?.text).toBe("x");
     expect(firstText?.marks.map((mark) => mark.type.name)).toEqual(["bold"]);
@@ -1440,15 +1451,16 @@ describe("Markdown paste — GFM tables and unsupported link schemes", () => {
 
   it("caps hostile oversized pipe tables and alternating header/delimiter runs in linear time", () => {
     const schema = buildDocSchema();
-    const start = performance.now();
     const wideHeader = "|a".repeat(2_000) + "|";
     const wideDelim = "|-".repeat(2_000) + "|";
-    expect(parseMarkdownToSlice(`${wideHeader}\n${wideDelim}`, schema)).toBeNull();
     // Alternating header/delimiter run exceeding maxTableCells must not go quadratic.
     const alternating = "|a|\n|-|\n".repeat(15_000);
-    expect(parseMarkdownToSlice(alternating, schema)).toBeNull();
-    const elapsedMs = performance.now() - start;
-    expect(elapsedMs).toBeLessThan(1_500);
+    const { result, cpuMs } = withCpuMs(() => [
+      parseMarkdownToSlice(`${wideHeader}\n${wideDelim}`, schema),
+      parseMarkdownToSlice(alternating, schema),
+    ]);
+    expect(result).toEqual([null, null]);
+    expect(cpuMs).toBeLessThan(1_500);
   });
 
   it("does not split a table when pasting non-paragraph Markdown blocks inside a cell, and appends a trailing paragraph after a standalone pasted table", () => {
