@@ -28,8 +28,8 @@ import {
   FormatRow,
   FormatSection,
   PanelButton,
+  SlideAlignControl,
 } from "./studio-slides-format-fields.tsx";
-import { SlideAlignControl } from "./studio-slides-text-toolbar.tsx";
 
 type Apply = (commands: ReadonlyArray<StudioSlidesCommand>) => boolean;
 

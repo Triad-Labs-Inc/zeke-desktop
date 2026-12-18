@@ -19,9 +19,9 @@ import {
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
-import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
 import { ToolbarButton, ToolbarSeparator } from "../ui/toolbar.tsx";
 import { SlideColourChoices, useRecentColours } from "./studio-slides-colour-picker.tsx";
+import { slideAlignIconPath } from "./studio-slides-format-fields.tsx";
 import {
   type SlideBoxTextChanges,
   slideFontSizes,
@@ -70,60 +70,6 @@ export const keepTextFocus = (event: MouseEvent) => event.preventDefault();
 
 export const slideTextToolClass =
   "size-[30px] shrink-0 p-0 text-[15px]/[18px] text-foreground/75 aria-pressed:bg-accent aria-pressed:text-foreground";
-
-/** The lines an alignment icon draws, left, centred or right. */
-export const slideAlignIconPath = (align: StudioSlideTextAlign): string =>
-  align === "center"
-    ? "M4 6h16M7 10h10M4 14h16M7 18h10"
-    : align === "right"
-      ? "M4 6h16M10 10h10M4 14h16M10 18h10"
-      : "M4 6h16M4 10h10M4 14h16M4 18h10";
-
-/** Left, centre and right as three joined buttons, as the Format panel shows them. */
-export function SlideAlignControl({
-  label,
-  value,
-  disabled,
-  onChange,
-}: {
-  readonly label: string;
-  readonly value: StudioSlideTextAlign;
-  readonly disabled: boolean;
-  readonly onChange: (align: StudioSlideTextAlign) => void;
-}) {
-  return (
-    <SegmentedControl<StudioSlideTextAlign>
-      aria-label={label}
-      value={value}
-      disabled={disabled}
-      onValueChange={(align) => {
-        if (align !== null) {
-          onChange(align);
-        }
-      }}
-      className="shrink-0 gap-0 rounded-[5px] border border-border bg-transparent p-0"
-    >
-      {slideTextAligns.map((choice) => (
-        <SegmentedControlItem
-          key={choice.align}
-          value={choice.align}
-          aria-label={choice.label}
-          className="h-[26px] w-7 rounded-none px-0 data-checked:bg-accent data-checked:shadow-none"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              d={slideAlignIconPath(choice.align)}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-            />
-          </svg>
-        </SegmentedControlItem>
-      ))}
-    </SegmentedControl>
-  );
-}
 
 /** Props a toolbar passes to its buttons, for focus moving between them. */
 type ToolProps = Omit<ComponentProps<typeof Button>, "onClick" | "children">;

@@ -15,6 +15,7 @@ import {
   FormatRow,
   FormatSection,
   NumberField,
+  SlideAlignControl,
 } from "./studio-slides-format-fields.tsx";
 import {
   type SlideBoxTextChanges,
@@ -23,7 +24,6 @@ import {
 } from "./studio-slides-text-actions.ts";
 import {
   SlideBulletsButton,
-  SlideAlignControl,
   slideFontName,
   SlideFontItems,
   SlideMarkButton,
