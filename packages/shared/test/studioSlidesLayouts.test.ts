@@ -319,6 +319,27 @@ describe("change layout on a background a person chose", () => {
     });
   }
 
+  it("gives a subtitle the title's colour where the muted colour would not read", () => {
+    const paper = studioSlideBuiltInThemes.find((t) => t.name === "Paper")!.theme;
+    const deck = {
+      ...deckOf([{ id: "s1", background: { color: "#3b82f6" }, elements: [] }]),
+      theme: paper,
+    };
+    const slide = applied(changeLayout(deck, "s1", "title")).slides[0]!;
+    const subtitle = slide.elements.find((el) => el.id === "p-subtitle");
+    expect(subtitle).toMatchObject({ color: paper.foreground });
+  });
+
+  for (const themeName of ["Paper", "Night"]) {
+    it(`keeps the muted subtitle on ${themeName}'s own background`, () => {
+      const theme = studioSlideBuiltInThemes.find((t) => t.name === themeName)!.theme;
+      const deck = { ...deckOf([{ id: "s1", elements: [] }]), theme };
+      const slide = applied(changeLayout(deck, "s1", "bigNumber")).slides[0]!;
+      const subtitle = slide.elements.find((el) => el.id === "p-subtitle");
+      expect(subtitle).toMatchObject({ color: theme.mutedForeground });
+    });
+  }
+
   it("keeps the theme's text colour on a slide with only a background picture", () => {
     const deck = deckOf([{ id: "s1", background: { assetId: "asset-photo" }, elements: [] }]);
     const slide = applied(changeLayout(deck, "s1", "titleAndBody")).slides[0]!;
