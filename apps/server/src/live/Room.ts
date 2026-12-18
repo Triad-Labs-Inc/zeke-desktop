@@ -207,6 +207,8 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
       /**
        * Sets the alarm for the next deadline, or deletes it when there is none,
        * skipping redundant storage writes when the alarm time has not changed.
+       * Clamps deadlines already due to now (at least `1`) because workerd
+       * rejects `setAlarm` times `<= 0`.
        */
       const armAlarm = (exact: boolean) =>
         Effect.gen(function* () {
@@ -216,9 +218,12 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
               yield* roomState.storage.deleteAlarm();
               armedAt = null;
             }
-          } else if (exact || armedAt === null || alarmAt !== armedAt) {
-            yield* roomState.storage.setAlarm(alarmAt);
-            armedAt = alarmAt;
+          } else {
+            const target = Math.max(alarmAt, yield* Clock.currentTimeMillis, 1);
+            if (exact || armedAt === null || target !== armedAt) {
+              yield* roomState.storage.setAlarm(target);
+              armedAt = target;
+            }
           }
         });
 
