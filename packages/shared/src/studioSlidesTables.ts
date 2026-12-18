@@ -1,5 +1,5 @@
 import { isValidStudioChartHexColor } from "./studioChartSpec.ts";
-import { pointInUnturnedBox, type SlidePoint } from "./studioSlidesGeometry.ts";
+import { elementBox, pointInUnturnedBox, type SlidePoint } from "./studioSlidesGeometry.ts";
 import {
   computeStudioTableRowHeights,
   resolveStudioTableColumnWidths,
@@ -53,7 +53,7 @@ export const studioSlideTableCellAt = (
   table: StudioSlideTableElement,
   point: SlidePoint,
 ): StudioSlideTableCell | null => {
-  const local = pointInUnturnedBox({ ...table, rotation: table.rotation ?? 0 }, point);
+  const local = pointInUnturnedBox(elementBox(table), point);
   if (local.y > table.y + table.height) {
     return null;
   }
@@ -161,7 +161,8 @@ const fitted = (table: StudioSlideTableElement): StudioSlideTableElement => {
   return height === table.height ? table : { ...table, height };
 };
 
-const columnCount = (table: StudioSlideTableElement): number => table.rows[0]?.length ?? 0;
+/** How many columns a table has: its first row's cells, as every row has as many. */
+export const columnCount = (table: StudioSlideTableElement): number => table.rows[0]?.length ?? 0;
 
 /** Whether the table still has this cell; an undo or another writer may have removed it. */
 export const hasCell = (table: StudioSlideTableElement, cell: StudioSlideTableCell): boolean =>
@@ -419,6 +420,24 @@ export const alignStudioSlideTableColumn = (
     c === column ? align : studioSlideTableColumnAlign(table, c),
   );
   return withColumnAligns(table, aligns);
+};
+
+/**
+ * The cell Tab moves to, or Shift-Tab back to: along the row, then to the
+ * next row's first cell. Null past the last cell, where Tab adds a row, and
+ * before the first, where Shift-Tab stays.
+ */
+export const nextSlideTableCell = (
+  table: StudioSlideTableElement,
+  cell: StudioSlideTableCell,
+  back: boolean,
+): StudioSlideTableCell | null => {
+  const columns = columnCount(table);
+  const index = cell.row * columns + cell.column + (back ? -1 : 1);
+  if (index < 0 || index >= table.rows.length * columns) {
+    return null;
+  }
+  return { row: Math.floor(index / columns), column: index % columns };
 };
 
 /** Every cell of a table, row by row. */

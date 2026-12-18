@@ -10,6 +10,7 @@ import {
 } from "@zeke/shared/studioSlides";
 import {
   hasCell,
+  nextSlideTableCell,
   type StudioSlideTableCell,
   studioSlideTableCellChange,
   studioSlideTableColumnAlign,
@@ -37,24 +38,6 @@ export const liveSlideTableCell = (
   }
   const table = elements.find((el) => el.id === cell.elementId);
   return table?.kind === "table" && hasCell(table, cell) ? cell : null;
-};
-
-/**
- * The cell Tab moves to, or Shift-Tab back to: along the row, then to the
- * next row's first cell. Null past the last cell, where Tab adds a row, and
- * before the first, where Shift-Tab stays.
- */
-export const nextSlideTableCell = (
-  table: StudioSlideTableElement,
-  cell: StudioSlideTableCell,
-  back: boolean,
-): StudioSlideTableCell | null => {
-  const columns = table.rows[0]?.length ?? 0;
-  const index = cell.row * columns + cell.column + (back ? -1 : 1);
-  if (index < 0 || index >= table.rows.length * columns) {
-    return null;
-  }
-  return { row: Math.floor(index / columns), column: index % columns };
 };
 
 /**

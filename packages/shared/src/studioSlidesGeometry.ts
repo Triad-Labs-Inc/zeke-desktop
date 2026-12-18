@@ -222,9 +222,13 @@ export const boundsOfBoxes = (boxes: ReadonlyArray<SlideBox>): SlideRect | null 
 
 /** Whether `point` is inside the turned box, with `slop` slide units to spare. */
 export const boxContainsPoint = (box: SlideBox, point: SlidePoint, slop = 0): boolean => {
-  const centre = boxCentre(box);
-  const local = rotate({ x: point.x - centre.x, y: point.y - centre.y }, -box.rotation);
-  return Math.abs(local.x) <= box.width / 2 + slop && Math.abs(local.y) <= box.height / 2 + slop;
+  const local = pointInUnturnedBox(box, point);
+  return (
+    local.x >= box.x - slop &&
+    local.x <= box.x + box.width + slop &&
+    local.y >= box.y - slop &&
+    local.y <= box.y + box.height + slop
+  );
 };
 
 /** Where a slide point falls on the box before it was turned, in slide units. */

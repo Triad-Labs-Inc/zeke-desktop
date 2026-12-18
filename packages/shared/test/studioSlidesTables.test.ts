@@ -18,6 +18,7 @@ import {
 } from "../src/studioSlidesCommands.ts";
 import {
   newStudioSlideTable,
+  nextSlideTableCell,
   studioSlideTableCellAt,
   studioSlideTableCellChange,
   studioSlideTableLayout,
@@ -323,6 +324,17 @@ describe("table format", () => {
       ]).ok,
     ).toBe(false);
     expect(withFills(undefined, "dotted").ok).toBe(false);
+  });
+});
+
+describe("moving between cells", () => {
+  it("moves along the row and on to the next, and stops before the first and after the last", () => {
+    const t = table(grid(2, 2));
+    expect(nextSlideTableCell(t, { row: 0, column: 0 }, false)).toEqual({ row: 0, column: 1 });
+    expect(nextSlideTableCell(t, { row: 0, column: 1 }, false)).toEqual({ row: 1, column: 0 });
+    expect(nextSlideTableCell(t, { row: 1, column: 0 }, true)).toEqual({ row: 0, column: 1 });
+    expect(nextSlideTableCell(t, { row: 0, column: 0 }, true)).toBeNull();
+    expect(nextSlideTableCell(t, { row: 1, column: 1 }, false)).toBeNull();
   });
 });
 

@@ -8,6 +8,7 @@ import {
 } from "@zeke/shared/studioSlides";
 import {
   allStudioSlideTableCells,
+  columnCount,
   type StudioSlideTableCell,
   studioSlideTableCellFill,
   studioSlideTableColumnAlign,
@@ -74,7 +75,7 @@ export function TableFormat({
   const disabled = !canEdit;
   const target = { slideId, elementId: table.id } as const;
   const rowCount = table.rows.length;
-  const columnCount = table.rows[0]?.length ?? 0;
+  const columns = columnCount(table);
 
   /** Applies a row or column change, then follows the chosen cell to where it now is. */
   const reshape = (command: StudioSlidesCommand, next: StudioSlideTableCell) => {
@@ -87,6 +88,7 @@ export function TableFormat({
   const fills = new Set(fillCells.map((c) => studioSlideTableCellFill(table, c)));
   const shownFill = fills.size === 1 ? [...fills][0]! : null;
   const borders = table.borders ?? "all";
+  const bordersLabel = borderChoices.find((choice) => choice.value === borders)?.label ?? "All";
 
   return (
     <>
@@ -113,7 +115,7 @@ export function TableFormat({
               Row below
             </PanelButton>
             <PanelButton
-              disabled={disabled || columnCount >= studioMaxTableCols}
+              disabled={disabled || columns >= studioMaxTableCols}
               onClick={() =>
                 reshape(
                   { type: "insert_table_column", ...target, at: cell.column },
@@ -124,7 +126,7 @@ export function TableFormat({
               Column left
             </PanelButton>
             <PanelButton
-              disabled={disabled || columnCount >= studioMaxTableCols}
+              disabled={disabled || columns >= studioMaxTableCols}
               onClick={() =>
                 reshape({ type: "insert_table_column", ...target, at: cell.column + 1 }, cell)
               }
@@ -145,11 +147,11 @@ export function TableFormat({
             </PanelButton>
             <PanelButton
               destructive
-              disabled={disabled || columnCount <= 1}
+              disabled={disabled || columns <= 1}
               onClick={() =>
                 reshape(
                   { type: "remove_table_column", ...target, column: cell.column },
-                  { ...cell, column: Math.min(cell.column, columnCount - 2) },
+                  { ...cell, column: Math.min(cell.column, columns - 2) },
                 )
               }
             >
@@ -210,12 +212,12 @@ export function TableFormat({
                   type="button"
                   variant="ghost"
                   size="md"
-                  aria-label={`Borders, ${borderChoices.find((c) => c.value === borders)?.label ?? "All"}`}
+                  aria-label={`Borders, ${bordersLabel}`}
                   className="h-7 px-1.5 text-[13px]/[18px] font-normal text-foreground"
                 />
               }
             >
-              {borderChoices.find((choice) => choice.value === borders)?.label ?? "All"}
+              {bordersLabel}
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-[160px]">
               <DropdownMenuRadioGroup<StudioSlideTableBorders>
