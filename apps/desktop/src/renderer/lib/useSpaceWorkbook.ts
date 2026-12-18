@@ -65,7 +65,7 @@ export interface SpaceWorkbookView {
 
 /**
  * The workbook of the window's copy `ydoc` (`spaceWorkbook.ts`), made and
- * destroyed by an effect: its listeners and undo live exactly as long as
+ * destroyed by a layout effect: its listeners and undo live exactly as long as
  * the page is mounted, so a remount (React's StrictMode runs every effect
  * twice in development) makes a live one again rather than keeping a
  * destroyed one. `null` until the effect has run.
@@ -77,7 +77,7 @@ export function useSpaceWorkbook(ydoc: Y.Doc): SpaceWorkbook | null {
   } | null>(null);
   useLayoutEffect(() => {
     const workbook = makeSpaceWorkbook(ydoc);
-    // oxlint-disable-next-line react/set-state-in-effect -- the workbook holds listeners on `ydoc`: made here, destroyed by this effect's cleanup
+    // oxlint-disable-next-line react/set-state-in-effect -- the workbook holds listeners on `ydoc`: made here, destroyed by this layout effect's cleanup
     setMade({ ydoc, workbook });
     return () => {
       workbook.destroy();

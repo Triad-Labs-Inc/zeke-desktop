@@ -86,10 +86,11 @@ interface DocConnection {
 interface OpenDoc {
   readonly session: DocSession;
   /**
-   * The doc's kind as it opened, kept with each unsent edit: a rescue copy
-   * is of this kind even once the doc has left the list.
+   * The doc's kind, kept with each unsent edit: a rescue copy is of this
+   * kind even once the doc has left the list. A guess when the doc opened
+   * unlisted, until the list names it (`docsListed`).
    */
-  readonly kind: DocKind;
+  kind: DocKind;
   /** The account's token when the doc opened: the doc closes once the account no longer holds it. */
   readonly token: string;
   /** Serializes the steps of the connection and of the window's edits, so frames leave in order. */
@@ -554,7 +555,8 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
             (doc) => doc.id === docId,
           );
           // As listed; for a doc the list no longer has, as its unsent edits
-          // say; else a prose doc, as the session reads a doc of no kind.
+          // say; else a prose doc, as the session reads a doc of no kind,
+          // until the list names it (`docsListed`).
           const kind =
             listed?.kind ?? (yield* cache.unsentDocKind(accountId, workspaceId, docId)) ?? "doc";
           const session = makeDocSession({
@@ -650,9 +652,6 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
       Effect.gen(function* () {
         const open = openDocOf(accountId, workspaceId, docId);
         if (open !== undefined) {
-          const listedKind = (yield* cache.docList(accountId, workspaceId))?.docs.find(
-            (doc) => doc.id === docId,
-          )?.kind;
           return yield* open.lock.withPermits(1)(
             Effect.sync(() => {
               const { session } = open;
@@ -664,7 +663,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
                 ? ({ status: "error", message: docNotices.nothingToSave } as const)
                 : ({
                     status: "done",
-                    value: { seqs, bytes: session.encode(), kind: listedKind ?? open.kind },
+                    value: { seqs, bytes: session.encode(), kind: open.kind },
                   } as const);
             }),
           );
@@ -765,6 +764,33 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
       );
 
     /**
+     * The list names each doc's kind: unsent edits kept under another (a doc
+     * opened before it was listed) take it, and so does the open doc, under
+     * its lock so no edit is written under the old kind meanwhile.
+     */
+    const docsListed = (accountId: string, workspaceId: string, docs: ReadonlyArray<Doc>) =>
+      oneAtATime(
+        Effect.gen(function* () {
+          const unsent = new Set(yield* cache.docIdsWithUnsent(accountId, workspaceId));
+          for (const doc of docs) {
+            const open = openDocOf(accountId, workspaceId, doc.id);
+            const retag = Effect.gen(function* () {
+              if (open !== undefined) {
+                open.kind = doc.kind;
+              }
+              // Rows already of this kind are left as they are.
+              yield* cache.setUnsentDocKind(accountId, workspaceId, doc.id, doc.kind);
+            });
+            if (open !== undefined) {
+              yield* open.lock.withPermits(1)(retag);
+            } else if (unsent.has(doc.id)) {
+              yield* retag;
+            }
+          }
+        }),
+      );
+
+    /**
      * Closes an open doc whose account no longer holds the token it opened
      * with, or whose workspace is gone; reconnects one whose connection
      * stopped while its account was being checked, once it is `signed-in`.
@@ -848,6 +874,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         }),
       saveUnsentDocCopy,
       discardUnsentDocUpdates,
+      docsListed,
       followUnsent: (follower) =>
         unsentFollowers.follow(({ accountId, workspaceId }) => follower(accountId, workspaceId)),
       needsSaveAtQuit: Effect.sync(() => current !== undefined || stepsUnderWay > 0),
@@ -900,6 +927,12 @@ export class DocSync extends Context.Service<
       accountId: string,
       workspaceId: string,
       docId: string,
+    ): Effect.Effect<void>;
+    /** The server listed the workspace's `docs`: unsent edits and the open doc take their kinds. */
+    docsListed(
+      accountId: string,
+      workspaceId: string,
+      docs: ReadonlyArray<Doc>,
     ): Effect.Effect<void>;
     /** Runs `follower` whenever a workspace's docs with unsent edits may have changed. */
     followUnsent(

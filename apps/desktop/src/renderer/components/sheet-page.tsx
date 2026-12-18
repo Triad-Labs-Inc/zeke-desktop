@@ -105,7 +105,7 @@ function SheetHeader({
   const line = [spaceName, edited].filter((part) => part !== null).join(" · ");
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-4">
-      <KindTile kind="sheets" size="narrow" />
+      <KindTile kind="sheets" size="header" />
       <div className="flex min-w-0 flex-col">
         <h1 className="truncate text-[15px]/5 font-semibold text-foreground">
           {docTitleOf(doc?.title ?? "")}

@@ -35,13 +35,11 @@ export function docListStandingOf(workspace: DocsController["workspace"]): DocLi
   if (workspace === undefined) {
     return "none";
   }
-  if (workspace.status === "loaded" && !workspace.fromCache) {
-    return "current";
-  }
+  // A cached copy is all there will be once the server could not be reached.
   if (workspace.fromCache) {
     return workspace.error !== null ? "current" : "cached";
   }
-  return "none";
+  return workspace.status === "loaded" ? "current" : "none";
 }
 
 export function docEditorOf(kind: DocKind | undefined, list: DocListStanding): DocEditor {

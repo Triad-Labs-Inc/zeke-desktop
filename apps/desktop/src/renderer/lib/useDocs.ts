@@ -81,8 +81,8 @@ export interface DocsController {
     options?: DocsActionOptions,
   ) => Promise<ActionError>;
   /**
-   * A new document in a Space, opened at once: an untitled doc with its
-   * title focused, or with `kind: "sheets"` "Untitled sheet". Its sentence
+   * A new document in a Space, opened at once: "Untitled doc" with its
+   * title selected, or with `kind: "sheets"` "Untitled sheet". Its sentence
    * when it fails is the caller's to show.
    */
   readonly createSpaceDoc: (spaceId: string, kind?: CreatableDocKind) => Promise<ActionError>;

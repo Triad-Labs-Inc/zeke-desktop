@@ -392,7 +392,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       }
       created += 1;
       const sheet = args[3] === "sheets";
-      const doc = fakeDoc(`d-new-${created}`, sheet ? "Untitled sheet" : "", {
+      const doc = fakeDoc(`d-new-${created}`, sheet ? "Untitled sheet" : "Untitled doc", {
         spaceId: args[2],
         isShared: true,
         ...(sheet ? { kind: "sheets" as const } : {}),

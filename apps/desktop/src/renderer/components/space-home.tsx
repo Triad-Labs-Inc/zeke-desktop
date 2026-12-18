@@ -57,7 +57,7 @@ import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
  * never its owner.
  * Tabs filter by kind with counts; Sort and the search box order and
  * narrow the list within the Space. New makes a doc or a sheet in it and
- * opens it ("Untitled sheet", with one empty sheet), or moves one of the
+ * opens it ("Untitled doc", or "Untitled sheet" with one empty sheet), or moves one of the
  * person's own documents here (`move-here-dialog.tsx`); Slides joins the
  * menu with the PR that opens decks. A Space with nothing in it offers the
  * same as its next step (A3). The

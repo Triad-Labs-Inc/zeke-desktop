@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { docMaxUpdateBytes, docSendDelayMillis } from "@zeke/doc-sync";
-import { docLiveCheckPath } from "@zeke/shared";
+import { type Doc, docLiveCheckPath } from "@zeke/shared";
 import { docFormatVersion } from "@zeke/shared/docRules";
 import { docSyncCloseCodes } from "@zeke/shared/docSyncProtocol";
 import { DateTime, Effect, Fiber } from "effect";
@@ -77,35 +77,40 @@ const typeInWindow = (window: ReturnType<typeof makeWindow>, text: string) =>
     yield* settle;
   });
 
+/** `doc` as the server lists it to Ada. */
+const listedDoc = (doc: FakeDoc): Doc => {
+  const at = DateTime.makeUnsafe(Date.UTC(2026, 11, 1));
+  return {
+    _tag: "Doc",
+    id: doc.id,
+    kind: doc.kind ?? "doc",
+    spaceId: null,
+    title: doc.title,
+    ownerId: doc.ownerId,
+    ownerName: "Owner",
+    isOwner: doc.ownerId === ada.id,
+    isShared: doc.access.size > 0,
+    hasPublicLink: false,
+    role: doc.ownerId === ada.id ? "edit" : (doc.access.get(ada.id) ?? "view"),
+    folderId: null,
+    sharedChannelIds: [],
+    sharedChannels: [],
+    sharedPeople: [],
+    formatVersion: doc.formatVersion,
+    createdAt: at,
+    updatedAt: at,
+    editedAt: at,
+  };
+};
+
 /**
  * The workspace's doc list in the cache, as `Docs` keeps it: how an open
  * doc knows Ada's role on it before the room says, so she can edit offline.
  */
 const listInCache = (setup: Setup, docs: ReadonlyArray<FakeDoc>) =>
   Effect.gen(function* () {
-    const at = DateTime.makeUnsafe(Date.UTC(2026, 11, 1));
     yield* (yield* Cache).saveDocList(ada.id, setup.engine, {
-      docs: docs.map((doc) => ({
-        _tag: "Doc" as const,
-        id: doc.id,
-        kind: doc.kind ?? ("doc" as const),
-        spaceId: null,
-        title: doc.title,
-        ownerId: doc.ownerId,
-        ownerName: "Owner",
-        isOwner: doc.ownerId === ada.id,
-        isShared: doc.access.size > 0,
-        hasPublicLink: false,
-        role: doc.ownerId === ada.id ? ("edit" as const) : (doc.access.get(ada.id) ?? "view"),
-        folderId: null,
-        sharedChannelIds: [],
-        sharedChannels: [],
-        sharedPeople: [],
-        formatVersion: doc.formatVersion,
-        createdAt: at,
-        updatedAt: at,
-        editedAt: at,
-      })),
+      docs: docs.map(listedDoc),
       folders: [],
     });
   });
@@ -448,6 +453,41 @@ describe("DocSync", () => {
           Y.applyUpdate(expected, unsent);
           assert.deepStrictEqual(Y.encodeStateVector(copy), Y.encodeStateVector(expected));
           assert.strictEqual(docText(copy), "Q3 figures");
+        }),
+      );
+    }),
+  );
+
+  it.effect("gives a doc opened before it was listed the listed kind, open or closed", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const book = setup.routes.addDoc(setup.engine, ada, "Budget");
+      book.kind = "sheets";
+      setup.room.noAcks = true;
+      yield* run(setup, (events) =>
+        Effect.gen(function* () {
+          const docSync = yield* DocSync;
+          const cache = yield* Cache;
+          const kindOf = (doc: FakeDoc) => cache.unsentDocKind(ada.id, setup.engine, doc.id);
+          // No list yet (a restart before it loaded): the open doc's kind is a guess.
+          const opened = yield* openAsAda(setup, book);
+          const window = makeWindow(events);
+          window.catchUp();
+          yield* waitForState(events, "editable", (state) => state.canEdit);
+          yield* typeInWindow(window, "Q3");
+          yield* waitForState(events, "one unsent edit", (state) => state.unsentCount === 1);
+          assert.strictEqual(yield* kindOf(book), "doc");
+          yield* docSync.docsListed(ada.id, setup.engine, [listedDoc(book)]);
+          assert.strictEqual(yield* kindOf(book), "sheets");
+          // Edits after it are kept under the listed kind too.
+          yield* typeInWindow(window, " figures");
+          yield* waitForState(events, "two unsent edits", (state) => state.unsentCount === 2);
+          assert.strictEqual(yield* kindOf(book), "sheets");
+
+          // A closed doc's unsent edits take the listed kind as well.
+          yield* docSync.closeDoc(opened.sessionId);
+          yield* docSync.docsListed(ada.id, setup.engine, [{ ...listedDoc(book), kind: "doc" }]);
+          assert.strictEqual(yield* kindOf(book), "doc");
         }),
       );
     }),

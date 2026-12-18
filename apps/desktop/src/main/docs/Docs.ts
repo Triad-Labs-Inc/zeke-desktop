@@ -239,6 +239,7 @@ const makeDocs = Effect.gen(function* () {
         yield* updateFor(accountId, workspaceId, (latest) =>
           withLoaded(latest, number, answer.success),
         );
+        yield* docSync.docsListed(accountId, workspaceId, answer.success.docs);
         const latest = yield* current;
         if (
           isDocsOf(latest, accountId, workspaceId) &&
@@ -648,8 +649,8 @@ export class Docs extends Context.Service<
       },
     ): Effect.Effect<DocsAnswer<Doc>>;
     /**
-     * A new document of `kind` in a Space (its editors only): an untitled
-     * prose doc, or "Untitled sheet" with one empty sheet
+     * A new document of `kind` in a Space (its editors only): "Untitled
+     * doc", or "Untitled sheet" with one empty sheet
      * (`newSpaceDocs.ts`). It joins this list at once, which a Space's
      * home, the sidebar and ⌘T all read.
      */

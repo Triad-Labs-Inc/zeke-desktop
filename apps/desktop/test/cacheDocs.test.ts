@@ -672,6 +672,45 @@ describe("the doc cache, through Cache", () => {
     busy.database.close();
   });
 
+  it("carry a kind this app does not know as it is, and read it as none", () => {
+    const from = openFresh();
+    from.database.docs.appendUnsent(engine, notesId, bytes(1), 1, "sheets");
+    from.database.close();
+    // A newer app's kind, written behind this one's back.
+    const raw = new DatabaseSync(from.filePath);
+    raw.exec("UPDATE unsent_doc_updates SET kind = 'canvas'");
+    raw.close();
+    const carried = readCarriedFrom(from.filePath, ada).docs;
+    assert.deepStrictEqual(
+      carried.updates.map((each) => each.kind),
+      ["canvas"],
+    );
+
+    const to = openFresh();
+    to.database.docs.carryDocs(carried);
+    assert.strictEqual(to.database.docs.unsentKind(engine, notesId), undefined);
+    // Carried on again, it is still that kind.
+    to.database.close();
+    assert.deepStrictEqual(
+      readCarriedFrom(to.filePath, ada).docs.updates.map((each) => each.kind),
+      ["canvas"],
+    );
+  });
+
+  it("give every unsent edit of a doc the kind its list names", () => {
+    const { database } = openFresh();
+    database.docs.appendUnsent(engine, notesId, bytes(1), 1, "doc");
+    database.docs.appendUnsent(engine, notesId, bytes(2), 2, "doc");
+    database.docs.appendUnsent(engine, planId, bytes(3), 3, "doc");
+    database.docs.setUnsentKind(engine, notesId, "sheets");
+    assert.strictEqual(database.docs.unsentKind(engine, notesId), "sheets");
+    assert.strictEqual(database.docs.unsentKind(engine, planId), "doc");
+    // Its oldest edit too, so the latest is not the only one of the kind.
+    database.docs.deleteUnsent(engine, notesId, [2]);
+    assert.strictEqual(database.docs.unsentKind(engine, notesId), "sheets");
+    database.close();
+  });
+
   it("drop the snapshots of docs a refreshed list no longer has, unless they have unsent edits", () => {
     const { database } = openFresh();
     database.docs.saveDocList(

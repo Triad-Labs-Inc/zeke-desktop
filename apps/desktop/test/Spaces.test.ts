@@ -450,7 +450,10 @@ describe("Spaces", () => {
               request.method === "POST" &&
               request.path === spaceDocsPath(setup.engine, setup.research.id),
           );
-          assert.deepStrictEqual(JSON.parse(posted[0]?.body ?? "{}"), { title: "", kind: "doc" });
+          assert.deepStrictEqual(JSON.parse(posted[0]?.body ?? "{}"), {
+            title: "Untitled doc",
+            kind: "doc",
+          });
 
           const refused = yield* docs.createSpaceDoc(ada.id, setup.engine, board.id);
           assert.deepStrictEqual(refused, {

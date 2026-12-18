@@ -143,6 +143,8 @@ function OpenDocPage({
   useEffect(() => {
     if (focusRequest !== null) {
       titleRef.current?.focus();
+      // A new Space doc is named "Untitled doc": typing replaces the name.
+      titleRef.current?.select();
     }
   }, [focusRequest]);
 

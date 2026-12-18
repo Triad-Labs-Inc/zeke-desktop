@@ -264,8 +264,8 @@ export interface DocsZekeApi {
     request: { readonly title?: string; readonly folderId?: string | null },
   ): Promise<DocsAnswer<DocEncoded>>;
   /**
-   * A new document in a Space (its editors only): an untitled prose doc,
-   * or with `kind: "sheets"` "Untitled sheet" with one empty sheet.
+   * A new document in a Space (its editors only): "Untitled doc", or with
+   * `kind: "sheets"` "Untitled sheet" with one empty sheet.
    */
   createSpaceDoc(
     accountId: string,

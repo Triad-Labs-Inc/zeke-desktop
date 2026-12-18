@@ -52,13 +52,15 @@ export interface CachedDoc {
  * An unsent edit as a reduction carries it to another file (`queueFiles.ts`).
  * Its `seq` goes with it: an open doc may have sent it with that number as
  * its `clientSeq`, and takes it out by that number when the room stores it.
+ * Its `kind` is carried as the file holds it, even one this app does not
+ * know: only `unsentKind` reads it as a `DocKind`.
  */
 export interface CarriedDocUpdate {
   readonly seq: number;
   readonly workspaceId: string;
   readonly docId: string;
   readonly update: Uint8Array;
-  readonly kind: DocKind;
+  readonly kind: string;
   readonly createdAt: number;
 }
 
@@ -146,13 +148,13 @@ export const toCarriedDocUpdates = (
     const workspaceId = row["workspace_id"];
     const docId = row["doc_id"];
     const update = updateOf(row["update_bytes"]);
-    const rawKind = row["kind"];
-    const kind = typeof rawKind === "string" && isDocKind(rawKind) ? rawKind : "doc";
+    const kind = row["kind"];
     const createdAt = row["created_at"];
     return typeof seq === "number" &&
       typeof workspaceId === "string" &&
       typeof docId === "string" &&
       update !== undefined &&
+      typeof kind === "string" &&
       typeof createdAt === "number"
       ? [{ seq, workspaceId, docId, update, kind, createdAt }]
       : [];
@@ -245,6 +247,10 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
     unsentKind: database.prepare(
       `SELECT kind FROM unsent_doc_updates
        WHERE workspace_id = ? AND doc_id = ? ORDER BY seq DESC LIMIT 1`,
+    ),
+    setUnsentKind: database.prepare(
+      `UPDATE unsent_doc_updates SET kind = ?
+       WHERE workspace_id = ? AND doc_id = ? AND kind <> ?`,
     ),
     unsentDocIds: database.prepare(
       "SELECT DISTINCT doc_id FROM unsent_doc_updates WHERE workspace_id = ? ORDER BY doc_id",
@@ -393,6 +399,11 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
     unsentKind: (workspaceId: string, docId: string): DocKind | undefined => {
       const kind = statements.unsentKind.get(workspaceId, docId)?.["kind"];
       return typeof kind === "string" && isDocKind(kind) ? kind : undefined;
+    },
+
+    /** Names `kind` as the doc's on each of its unsent edits; durable, as they are. */
+    setUnsentKind: (workspaceId: string, docId: string, kind: DocKind) => {
+      durably(() => statements.setUnsentKind.run(kind, workspaceId, docId, kind));
     },
 
     /** The docs of the workspace with unsent edits. */

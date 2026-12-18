@@ -4,7 +4,7 @@ import { type StudioSheetsWorkbook, studioSheetsSchemaVersion } from "@zeke/shar
 import { Effect } from "effect";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
-import { newSheetTitle, newSpaceDocRequest } from "../src/main/docs/newSpaceDocs.ts";
+import { newDocTitle, newSheetTitle, newSpaceDocRequest } from "../src/main/docs/newSpaceDocs.ts";
 import { WorkbookCalc } from "../src/main/docs/WorkbookCalc.ts";
 import { workbookNotCalculated } from "../src/workbookIpc.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
@@ -145,8 +145,8 @@ describe("A new sheet in a Space", () => {
       workbook.sheets.map((sheet) => [sheet.sheetId, sheet.name, Object.keys(sheet.cells)]),
       [["s-first", "Sheet1", []]],
     );
-    // A new doc is untitled and empty, as before kinds.
-    assert.deepStrictEqual(newSpaceDocRequest("doc"), { title: "", kind: "doc" });
+    // A new doc is empty, as "Untitled doc".
+    assert.deepStrictEqual(newSpaceDocRequest("doc"), { title: newDocTitle, kind: "doc" });
   });
 });
 

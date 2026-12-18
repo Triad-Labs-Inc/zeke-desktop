@@ -300,7 +300,7 @@ describe("A Space's home (A2)", () => {
     await waitFor(() => expect(zeke.docCalls.some((call) => call.name === "openDoc")).toBe(true));
     // The doc is the docs list's at once: back in the Space, it is listed.
     await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
-    expect(rowsOf(await homeOf("Q1 planning"))).toContain("Untitled");
+    expect(rowsOf(await homeOf("Q1 planning"))).toContain("Untitled doc");
   });
 
   it("says why a doc could not be made in the Space, where New is", async () => {
