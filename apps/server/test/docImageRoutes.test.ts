@@ -653,9 +653,10 @@ describe("doc images in a version's copy", () => {
           // The comment stays with the original.
           const ydoc = new Y.Doc();
           Y.applyUpdate(ydoc, seed?.update ?? new Uint8Array());
-          assert.notInclude(
+          // A whole word: a copied image's new random id may hold "c-1" inside it.
+          assert.notMatch(
             JSON.stringify(ydoc.getXmlFragment(docYjsFragmentName).toJSON()),
-            "c-1",
+            /\bc-1\b/,
           );
           ydoc.destroy();
 
