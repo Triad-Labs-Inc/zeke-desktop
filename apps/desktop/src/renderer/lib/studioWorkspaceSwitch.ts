@@ -1,4 +1,5 @@
 import type { StudioScope } from "@zeke/shared";
+import { sameStudioScope } from "@zeke/shared/studioState";
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
 
@@ -31,12 +32,18 @@ export const afterStudioSaves = async <T>(action: () => Promise<T>): Promise<T> 
 export const selectWorkspaceAfterStudioSaves = (accountId: string, workspaceId: string) =>
   afterStudioSaves(() => window.zeke.selectWorkspace(accountId, workspaceId));
 
-/** Signs out once every open Studio editor has saved, dropping the account's held edits. */
+/**
+ * Signs out once every open Studio editor has saved. A save refused while
+ * the account signs out is dropped, and its held edits only once the sign
+ * out succeeded: a failed one keeps them.
+ */
 export const signOutAfterStudioSaves = (accountId: string) =>
   afterStudioSaves(async () => {
-    clearPendingDocSavesForAccount(accountId);
+    signedOutAccounts.add(accountId);
     try {
-      return await window.zeke.signOut(accountId);
+      const answer = await window.zeke.signOut(accountId);
+      clearPendingDocSavesForAccount(accountId);
+      return answer;
     } catch (error: unknown) {
       signedOutAccounts.delete(accountId);
       throw error;
@@ -69,16 +76,29 @@ const replaying = new Map<string, Promise<void>>();
 // not held. One is open again when a workspace of it is active again.
 const signedOutAccounts = new Set<string>();
 
-/** Holds `request` until `scope` is active again; a later one for the same doc replaces it. */
-export const stashPendingDocSave = (scope: StudioScope, request: StudioDocumentPatchRequest) => {
+/**
+ * Holds `request` until `scope` is active again; a later one for the same
+ * doc replaces it. When `scope` is already active again (the app moved
+ * away and back while the save was on its way), it is sent at once.
+ */
+export const stashPendingDocSave = (
+  scope: StudioScope,
+  request: StudioDocumentPatchRequest,
+  activeScope: StudioScope | null,
+  patchDocument: PatchDocument,
+) => {
   if (signedOutAccounts.has(scope.accountId)) {
     return;
   }
   pendingDocSaves.set(pendingKeyOf(scope, request.fileId), { scope, request });
+  if (sameStudioScope(activeScope, scope)) {
+    void flushPendingDocSavesForScope(scope, patchDocument);
+  }
 };
 
-/** Answers whether failing with `error` means the held save can never succeed. */
-const isTransient = (error: string) => error === "scope_mismatch" || error === "not_signed_in";
+/** Answers whether failing with `error` means the held save may still succeed once its workspace is active. */
+export const isTransientPendingDocSaveError = (error: string) =>
+  error === "scope_mismatch" || error === "not_signed_in";
 
 /** Sends every save held for `scope`, now the active workspace. */
 export const flushPendingDocSavesForScope = (
@@ -96,10 +116,13 @@ export const flushPendingDocSavesForScope = (
       try {
         const answer = await patchDocument(pending.request, pending.scope);
         // A newer edit stashed meanwhile is kept for the next time.
-        if (pendingDocSaves.get(key) === pending && (answer.ok || !isTransient(answer.error))) {
+        if (
+          pendingDocSaves.get(key) === pending &&
+          (answer.ok || !isTransientPendingDocSaveError(answer.error))
+        ) {
           pendingDocSaves.delete(key);
         }
-        if (!answer.ok && !isTransient(answer.error)) {
+        if (!answer.ok && !isTransientPendingDocSaveError(answer.error)) {
           console.error("A held Studio doc edit could not be saved", answer.message);
         }
       } catch (error: unknown) {

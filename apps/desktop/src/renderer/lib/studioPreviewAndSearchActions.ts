@@ -931,6 +931,11 @@ export const createStudioPreviewAndSearchActions = (
             expectedScope: state.scope,
           });
           if (get().scopeGeneration !== gen) {
+            // Saved in the workspace it was sent to: the editor must not hold
+            // it again, and the now-active workspace's state is not its.
+            if (answer.ok) {
+              return answer;
+            }
             return {
               ok: false,
               error: "scope_mismatch",

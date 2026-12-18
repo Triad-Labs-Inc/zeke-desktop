@@ -10,6 +10,7 @@ import type {
 import { studioDocBodyOf } from "@zeke/shared/studioDocs";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { StudioFilesView } from "../src/renderer/components/studio/studio-files-view.tsx";
@@ -282,7 +283,12 @@ const spyOnNetwork = () => {
   return calls;
 };
 
-const launch = (options: { readonly publish?: (request: StudioPublishRequest) => void } = {}) => {
+const launch = (
+  options: {
+    readonly publish?: (request: StudioPublishRequest) => void;
+    readonly strict?: boolean;
+  } = {},
+) => {
   const library = fakeLibrary();
   const zeke = stubZeke({
     spaces: adaSpaces([fakeSpaceSummary("s-ops", "Operations")]),
@@ -304,12 +310,13 @@ const launch = (options: { readonly publish?: (request: StudioPublishRequest) =>
       fileVersionsById: {},
     });
   });
-  render(
+  const panes = (
     <div className="flex">
       <StudioFilesView />
       <StudioPreviewPane />
-    </div>,
+    </div>
   );
+  render(options.strict === true ? <StrictMode>{panes}</StrictMode> : panes);
   return { library, zeke, user: userEvent.setup() };
 };
 
@@ -602,6 +609,71 @@ describe("A private doc in Studio", () => {
     expect(library.patches.slice(saves)).toHaveLength(1);
     expect(library.patches[saves]).toMatchObject({ fileId: "doc-1", expectedScope: scope });
     expect(pendingDocSaveCountForTests()).toBe(0);
+  }, 20_000);
+
+  it("keeps saving under StrictMode, which runs the editor's effects twice", async () => {
+    const { library, user } = launch({ strict: true });
+    const body = await writeNewDoc(user, library);
+    await user.click(body);
+    await user.keyboard(" and still saving");
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("and still saving"));
+  }, 20_000);
+
+  it("keeps an edit when no workspace is active for a moment, and saves it on return", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    await user.click(body);
+    await user.keyboard(" kept while signed out");
+    const saves = library.patches.length;
+    act(() => {
+      studioStore.getState().actions.setScope(null);
+    });
+    await waitFor(() => expect(screen.queryByTestId("studio-doc-editor")).toBeNull());
+    await waitFor(() => expect(pendingDocSaveCountForTests()).toBe(1));
+    expect(library.patches.slice(saves)).toHaveLength(0);
+
+    act(() => {
+      studioStore.getState().actions.setScope(scope);
+    });
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("kept while signed out"));
+    expect(library.patches.slice(saves)).toHaveLength(1);
+    expect(pendingDocSaveCountForTests()).toBe(0);
+  }, 20_000);
+
+  it("does not hold again a save that arrived after the workspace moved", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    await user.click(body);
+    await user.keyboard(" saved as it moved");
+    const saves = library.patches.length;
+    const otherScope = { accountId: "ada-id", workspaceId: "w-other" } as const;
+    const zeke = window.zeke;
+    const patch = zeke.patchStudioDocument.bind(zeke);
+    vi.spyOn(zeke, "patchStudioDocument").mockImplementation(async (request) => {
+      const answer = await patch(request);
+      // Main saved it, then the app moved before the answer came back.
+      studioStore.getState().actions.setScope(otherScope);
+      return answer;
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await waitFor(() => expect(screen.queryByTestId("studio-doc-editor")).toBeNull());
+    expect(library.latestText("doc-1")).toContain("saved as it moved");
+    expect(library.patches.slice(saves)).toHaveLength(1);
+    expect(pendingDocSaveCountForTests()).toBe(0);
+    expect(studioStore.getState().fileVersionsById["doc-1"]).toBeUndefined();
+
+    act(() => {
+      studioStore.getState().actions.setScope(scope);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(library.patches.slice(saves)).toHaveLength(1);
   }, 20_000);
 
   it("drops an account's held edits when it signs out", async () => {

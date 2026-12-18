@@ -3,6 +3,7 @@ import { workspaceNameMaxLength } from "@zeke/shared/workspaceNames";
 import { canChangeWorkspaceIcon, canRenameWorkspace } from "@zeke/shared/workspacePermissions";
 import { type ChangeEvent, type FormEvent, useId, useRef, useState } from "react";
 import { isWorkspaceSectionListed } from "../lib/settingsSections.ts";
+import { afterStudioSaves } from "../lib/studioWorkspaceSwitch.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -110,7 +111,7 @@ export function WorkspaceSettings({
     setSubmitted(true);
     setPending(true);
     const deleted = await workspaces.act(() =>
-      window.zeke.deleteWorkspace(target.accountId, target.workspaceId),
+      afterStudioSaves(() => window.zeke.deleteWorkspace(target.accountId, target.workspaceId)),
     );
     if (!mounted.current || opening !== openings.current) {
       return;

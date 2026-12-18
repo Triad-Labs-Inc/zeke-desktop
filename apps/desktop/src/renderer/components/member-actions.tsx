@@ -1,5 +1,6 @@
 import { type FormEvent, useId, useState } from "react";
 import { dayInputValue, todayInputValue } from "../lib/days.ts";
+import { afterStudioSaves } from "../lib/studioWorkspaceSwitch.ts";
 import type { Member, MembersController, WorkspaceMembers } from "../lib/useMembers.ts";
 import { Notice } from "./notice.tsx";
 import {
@@ -203,7 +204,9 @@ export function LeaveWorkspace({
             <AlertDialogAction
               action={() =>
                 members.act(() =>
-                  window.zeke.leaveWorkspace(workspace.accountId, workspace.workspaceId),
+                  afterStudioSaves(() =>
+                    window.zeke.leaveWorkspace(workspace.accountId, workspace.workspaceId),
+                  ),
                 )
               }
             >

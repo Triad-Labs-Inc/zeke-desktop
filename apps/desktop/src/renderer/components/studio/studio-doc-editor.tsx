@@ -19,8 +19,13 @@ import {
   studioDocSaveOps,
   studioDocTitleOf,
 } from "../../lib/studioDocEditing.ts";
+import { studioStore } from "../../lib/studioStore.ts";
 import type { StudioStoreActions } from "../../lib/studioStoreTypes.ts";
-import { saveBeforeWorkspaceSwitch, stashPendingDocSave } from "../../lib/studioWorkspaceSwitch.ts";
+import {
+  isTransientPendingDocSaveError,
+  saveBeforeWorkspaceSwitch,
+  stashPendingDocSave,
+} from "../../lib/studioWorkspaceSwitch.ts";
 import { cn } from "../../lib/utils.ts";
 import {
   acceptOutsideFileDragOver,
@@ -153,6 +158,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
   const blocked = useRef(false);
   const chain = useRef<Promise<boolean>>(Promise.resolve(true));
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedYdoc = useRef<Y.Doc | null>(null);
 
   const runSave = useCallback(async (): Promise<boolean> => {
     if (readOnly || changes.current === savedChanges.current) {
@@ -178,10 +184,16 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     setStatus("saving");
     const answer = await latest.current.onPatchDocument(request, docScope);
     if (!answer.ok) {
-      if (answer.error === "scope_mismatch" && docScope !== undefined) {
-        // The workspace moved before this save arrived: it is held and sent
-        // when the doc's own workspace is active again.
-        stashPendingDocSave(docScope, request);
+      if (isTransientPendingDocSaveError(answer.error) && docScope !== undefined) {
+        // The workspace moved (or none is active for a moment) before this
+        // save arrived: it is held and sent when the doc's own workspace is
+        // active, at once if it already is again.
+        stashPendingDocSave(
+          docScope,
+          request,
+          studioStore.getState().scope,
+          latest.current.onPatchDocument,
+        );
       } else if (answer.error === "version_conflict") {
         blocked.current = true;
         setConflict({
@@ -251,10 +263,20 @@ export const StudioDocEditor = memo(function StudioDocEditor({
 
   // A Y.Doc replaced by an outside version, or the closed doc's, is done
   // with once the last save of it (queued by the effect above) has read it.
+  // StrictMode runs this cleanup and the effect again at once on the same
+  // Y.Doc, which is then still shown and must stay alive.
   useEffect(() => {
-    const destroy = () => ydoc.destroy();
+    mountedYdoc.current = ydoc;
+    const destroyIfUnmounted = () => {
+      if (mountedYdoc.current !== ydoc) {
+        ydoc.destroy();
+      }
+    };
     return () => {
-      void chain.current.then(destroy, destroy);
+      if (mountedYdoc.current === ydoc) {
+        mountedYdoc.current = null;
+      }
+      void chain.current.then(destroyIfUnmounted, destroyIfUnmounted);
     };
   }, [ydoc]);
 
