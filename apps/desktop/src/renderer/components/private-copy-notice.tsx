@@ -34,6 +34,7 @@ export function PrivateCopyNotice({
   docKind,
   title,
   spaceName,
+  count,
 }: {
   copy: PrivateCopyController;
   docKind: DocKind;
@@ -41,13 +42,23 @@ export function PrivateCopyNotice({
   title: string;
   /** Its Space's name; `null` for a document in no Space. */
   spaceName: string | null;
+  /** How many parts it has, for a kind whose confirmation counts them (a deck's slides). */
+  count?: number;
 }) {
   const status = copy.status;
   if (status.step === "idle") {
     return null;
   }
   if (status.step === "confirming") {
-    return <PrivateCopyDialog copy={copy} docKind={docKind} title={title} spaceName={spaceName} />;
+    return (
+      <PrivateCopyDialog
+        copy={copy}
+        docKind={docKind}
+        title={title}
+        spaceName={spaceName}
+        count={count}
+      />
+    );
   }
   return <PrivateCopyToast copy={copy} />;
 }
@@ -57,13 +68,17 @@ function PrivateCopyDialog({
   docKind,
   title,
   spaceName,
+  count,
 }: {
   copy: PrivateCopyController;
   docKind: DocKind;
   title: string;
   spaceName: string | null;
+  count: number | undefined;
 }) {
   const kind = studioPrivateCopyKindOf(docKind);
+  const copied =
+    kind?.copiedCount !== undefined && count !== undefined ? kind.copiedCount(count) : kind?.copied;
   const [name, setName] = useState(() => studioPrivateCopyDefaultName(title));
   const nameId = useId();
   const shown = title.trim() === "" ? "Untitled" : title.trim();
@@ -111,7 +126,7 @@ function PrivateCopyDialog({
             />
           </section>
           <ul aria-label="What the copy holds" className="flex flex-col gap-1 text-[13px]/5">
-            {kind === undefined ? null : <SummaryLine mark="✓" text={kind.copied} />}
+            {copied === undefined ? null : <SummaryLine mark="✓" text={copied} />}
             <SummaryLine
               mark="–"
               text={`Comments and version history stay in ${spaceName ?? "the original"}`}

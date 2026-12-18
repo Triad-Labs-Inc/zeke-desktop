@@ -4,8 +4,14 @@ import {
   rebuildDocYjsUpdate,
   rewriteDocImageIdsInYjsUpdate,
 } from "@zeke/doc-format";
+import { deckFromYjsUpdate } from "@zeke/doc-format/deckEditing";
 import { workbookFromYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import { validateStudioSheetsWorkbook } from "@zeke/shared/studioSheets";
+import {
+  collectReferencedSlideAssetIds,
+  type StudioSlidesDeck,
+  validateStudioSlidesDeck,
+} from "@zeke/shared/studioSlides";
 import { type DocKind, docStartFormatVersion, isDocKind } from "@zeke/shared/docRules";
 import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { StudioDocumentAssetRef } from "@zeke/shared/studioDocumentContracts";
@@ -25,6 +31,9 @@ import { hasDocBlocks, normalizePrivateDocUpdate } from "./studioDocYjs.ts";
  * chart bindings (`workbookFromYjsUpdate`); the Space's comments and
  * version history are not in its Yjs state and so never come along, and
  * its values are calculated afresh by Studio's engine when it is saved.
+ * A deck keeps its slides, objects, speaker notes, layouts and theme
+ * (`deckFromYjsUpdate`); its comment anchors sit in a root of their own
+ * that the deck reader never reads, so they never come along either.
  *
  * A kind whose documents hold images says which images a state names
  * (`collectImageIds`); `studioPrivateCopy.ts` downloads and checks each,
@@ -133,6 +142,88 @@ const docBody = (
   return { initialBody: { ...body }, assets };
 };
 
+/** The deck a Space deck's state reads as, or `null` when Yjs cannot apply it or it has no slide. */
+const readSpaceDeck = (state: Uint8Array): StudioSlidesDeck | null => {
+  let deck;
+  try {
+    deck = deckFromYjsUpdate(state);
+  } catch {
+    return null;
+  }
+  return deck.slides.length === 0 ? null : deck;
+};
+
+/**
+ * The Space image ids a deck's slides show (backgrounds and pictures), in
+ * slide order: only those the copy holds, so no image is added to Studio
+ * that the copy would not name.
+ */
+const deckImageIds = (state: Uint8Array): ReadonlyArray<string> => {
+  const deck = readSpaceDeck(state);
+  return deck === null ? [] : [...collectReferencedSlideAssetIds(deck)];
+};
+
+/**
+ * A Space deck as a Studio deck: every slide, object, speaker note, layout
+ * and the theme as the deck reader reads them (charts stay inline, as a
+ * Space deck holds them), each picture named by the asset the copy
+ * declares for it. Never its comment anchors (`deckFromYjsUpdate` reads
+ * only the deck's own roots) or its history (the body is plain JSON).
+ * `null` when it holds no slide, an image was not added, or the result is
+ * not a deck Studio would save.
+ */
+const deckBody = (
+  state: Uint8Array,
+  importedImages: ReadonlyMap<string, ImportedPrivateCopyImage>,
+) => {
+  const deck = readSpaceDeck(state);
+  if (deck === null) {
+    return null;
+  }
+  const idMap = new Map<string, string>();
+  const assets: Array<StudioDocumentAssetRef> = [];
+  for (const imageId of collectReferencedSlideAssetIds(deck)) {
+    // The copy downloads each image under its lowercase Space id.
+    const image = importedImages.get(imageId.toLowerCase());
+    if (image === undefined) {
+      return null;
+    }
+    idMap.set(imageId, image.assetId);
+    if (!assets.some((asset) => asset.assetId === image.assetId)) {
+      assets.push({
+        assetId: image.assetId,
+        libraryFileId: image.libraryFileId,
+        mimeType: image.mimeType,
+      });
+    }
+  }
+  const named: StudioSlidesDeck = {
+    ...deck,
+    slides: deck.slides.map((slide) => ({
+      ...slide,
+      ...(slide.background?.assetId === undefined
+        ? {}
+        : {
+            background: {
+              ...slide.background,
+              assetId: idMap.get(slide.background.assetId) ?? slide.background.assetId,
+            },
+          }),
+      elements: slide.elements.map((element) =>
+        element.kind === "image"
+          ? { ...element, assetId: idMap.get(element.assetId) ?? element.assetId }
+          : element,
+      ),
+    })),
+  };
+  // As Studio reads the saved file (`extractSlidesDeckFromEnvelope`): charts only inline.
+  const validated = validateStudioSlidesDeck(named, {
+    assetIds: new Set(assets.map((asset) => asset.assetId)),
+    chartIds: new Set(),
+  });
+  return validated.ok ? { initialBody: { deck: validated.value }, assets } : null;
+};
+
 const converters: StudioPrivateCopyConverters = {
   sheets: {
     convert: (state) => {
@@ -143,6 +234,10 @@ const converters: StudioPrivateCopyConverters = {
   doc: {
     collectImageIds: collectDocImageIdsFromYjsUpdate,
     convert: docBody,
+  },
+  slides: {
+    collectImageIds: deckImageIds,
+    convert: deckBody,
   },
 };
 

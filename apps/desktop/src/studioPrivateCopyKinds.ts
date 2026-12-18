@@ -6,7 +6,6 @@ import type { StudioDocumentKind } from "@zeke/shared/studioDocumentContracts";
  * there. The window's "Take a private copy", its confirmation and the main
  * process's save read only this, so a kind joins by adding an entry here
  * and its converter in `main/studio/studioPrivateCopyConverters.ts`.
- * Workbooks and prose docs are copied for now; decks follow.
  */
 export interface StudioPrivateCopyKind {
   /** The Studio document kind it becomes. */
@@ -15,6 +14,11 @@ export interface StudioPrivateCopyKind {
   readonly noun: string;
   /** What the copy holds, in the confirmation's words (board E30). */
   readonly copied: string;
+  /**
+   * The same with the number of its parts, where E30 counts them ("All 12
+   * slides, …"), for a page that knows it.
+   */
+  readonly copiedCount?: (count: number) => string;
   /** Whether Studio's agents can edit it there, which the confirmation then says. */
   readonly agentsCanEdit: boolean;
 }
@@ -32,6 +36,16 @@ export const studioPrivateCopyKinds: Partial<Record<DocKind, StudioPrivateCopyKi
     noun: "doc",
     copied: "Document text, formatting and images",
     agentsCanEdit: false,
+  },
+  slides: {
+    studioKind: "slides",
+    noun: "deck",
+    copied: "All slides, speaker notes and pictures",
+    copiedCount: (count) =>
+      count === 1
+        ? "The slide, its speaker notes and pictures"
+        : `All ${count} slides, speaker notes and pictures`,
+    agentsCanEdit: true,
   },
 };
 
