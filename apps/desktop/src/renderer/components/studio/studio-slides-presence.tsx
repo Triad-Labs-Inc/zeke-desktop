@@ -13,6 +13,7 @@ import {
   slideTextCaretOf,
 } from "../../lib/deckPresence.ts";
 import { cn } from "../../lib/utils.ts";
+import { maxPresenceFaces } from "../doc-presence.tsx";
 
 /**
  * Other people in a shared deck (board B13): on the slide, each one's
@@ -195,7 +196,7 @@ export function SlideThumbPresence({
         compact ? "left-[78px]" : "left-[146px]",
       )}
     >
-      {people.slice(0, 5).map((person) => (
+      {people.slice(0, maxPresenceFaces).map((person) => (
         <span
           key={person.userId}
           className="size-3.5 shrink-0 rounded-full border-[1.5px] border-white"

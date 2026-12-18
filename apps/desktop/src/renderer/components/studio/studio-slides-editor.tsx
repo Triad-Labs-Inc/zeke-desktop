@@ -411,6 +411,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     textTools.setEditing(null);
     setTableCell(null);
   }
+  // Typing stops at once when the role no longer allows editing.
+  if (!canEdit && textTools.editing !== null) {
+    textTools.setEditing(null);
+  }
   const { onTextCaret, onSlide, slidePresence } = useSlidesPlace({
     presence,
     slideId: currentSlide?.id,
@@ -1127,6 +1131,9 @@ function useSlidesPlace(input: {
   const { presence, slideId, selection, editingId } = input;
   const onPlace = presence?.onPlace;
   const others = presence?.others ?? noOthers;
+  // Read at each place, so a new `onPlace` never ends the old place with a
+  // `null` and sends it again: only leaving the editor sends `null`.
+  const onPlaceNow = useRef(onPlace);
   const caret = useRef<{
     readonly objectId: string;
     readonly anchor: number;
@@ -1135,14 +1142,19 @@ function useSlidesPlace(input: {
   const where = useRef({ slideId, selection, editingId });
   const tell = useCallback(() => {
     const now = where.current;
-    if (onPlace === undefined || now.slideId === undefined) {
+    const send = onPlaceNow.current;
+    if (send === undefined || now.slideId === undefined) {
       return;
     }
     const typing =
       now.editingId !== undefined && caret.current?.objectId === now.editingId
         ? caret.current
         : null;
-    onPlace(deckPlaceOf({ slideId: now.slideId, objectIds: now.selection, text: typing }));
+    send(deckPlaceOf({ slideId: now.slideId, objectIds: now.selection, text: typing }));
+  }, []);
+  // Before the effect below, so its place goes to the latest `onPlace`.
+  useEffect(() => {
+    onPlaceNow.current = onPlace;
   }, [onPlace]);
   useEffect(() => {
     where.current = { slideId, selection, editingId };
@@ -1151,7 +1163,7 @@ function useSlidesPlace(input: {
     }
     tell();
   }, [tell, slideId, selection, editingId]);
-  useEffect(() => (onPlace === undefined ? undefined : () => onPlace(null)), [onPlace]);
+  useEffect(() => () => onPlaceNow.current?.(null), []);
   const onTextCaret = useCallback(
     (objectId: string, anchor: number, head: number) => {
       caret.current = { objectId, anchor, head };

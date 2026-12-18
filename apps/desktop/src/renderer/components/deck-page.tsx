@@ -17,6 +17,7 @@ import {
 } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
+import { slideOfPerson } from "../lib/deckPresence.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { slideOfSearchExcerpt, takeDeckSearchHit } from "../lib/deckSearchHit.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
@@ -35,8 +36,8 @@ import { useSpaceDeck, useSpaceSlidesSession } from "../lib/useSpaceDeck.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { docBannerWords, docNoticeOf } from "./doc-banners.tsx";
 import { DeckBars, deckBarOf, DeckGone, deckToolbarDimmedOf } from "./deck-banners.tsx";
-import { DeckPresence } from "./deck-presence.tsx";
 import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
+import { EditorPresence, type PresencePick } from "./doc-presence.tsx";
 import { syncWordOf } from "./doc-save-word.tsx";
 import {
   DocumentFrame,
@@ -275,15 +276,17 @@ function DeckEditor({
   const initialSlideId = shownBefore ?? searchHit.initialSlideId;
   const targetSlideId = shownBefore === undefined ? searchHit.targetSlideId : undefined;
   const { collaborators, onPlace } = useSessionDeckPresence(frame.store);
+  // Kept the same as the others move: the editor's place goes through it.
+  const onDeckPlace = useCallback(
+    (slides: Parameters<typeof onPlace>[0]) => {
+      if (slides !== null) slideShown.set(slides.slideId);
+      onPlace(slides);
+    },
+    [onPlace, slideShown],
+  );
   const presence = useMemo(
-    () => ({
-      others: collaborators,
-      onPlace: (slides: Parameters<typeof onPlace>[0]) => {
-        if (slides !== null) slideShown.set(slides.slideId);
-        onPlace(slides);
-      },
-    }),
-    [collaborators, onPlace, slideShown],
+    () => ({ others: collaborators, onPlace: onDeckPlace }),
+    [collaborators, onDeckPlace],
   );
   const role = useDocSessionValue(frame.store, (snapshot) => snapshot.state?.role ?? null);
   // A viewer's or commenter's line (C17, C18); else the toolbar, dimmed while
@@ -314,6 +317,16 @@ function DeckEditor({
     (slideId: string) => setJumpToSlide((last) => ({ slideId, serial: (last?.serial ?? 0) + 1 })),
     [],
   );
+  const pickFace = useMemo(
+    (): PresencePick => ({
+      label: (name) => `Go to ${name}'s slide`,
+      of: (personId) => {
+        const slideId = slideOfPerson(collaborators, personId);
+        return slideId === undefined ? undefined : () => goToSlide(slideId);
+      },
+    }),
+    [collaborators, goToSlide],
+  );
   return (
     <StudioSlidesEditor
       session={session}
@@ -325,12 +338,7 @@ function DeckEditor({
       headerLead={<DeckTitle frame={frame} docs={docs} docId={docId} edited />}
       headerTrail={
         <>
-          <DeckPresence
-            store={frame.store}
-            userId={userId}
-            collaborators={collaborators}
-            onGoToSlide={goToSlide}
-          />
+          <EditorPresence store={frame.store} userId={userId} fadeWhileAway pick={pickFace} />
           <DeckSyncWord store={frame.store} />
         </>
       }
@@ -787,7 +795,8 @@ function NoSlides({
     session === null ? noUndo : () => session.getSnapshot().canUndo,
   );
   useEffect(() => {
-    if (session === null) return undefined;
+    // A viewer's or commenter's ⌘Z stays the window's own.
+    if (session === null || !canEdit) return undefined;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || isTypingTarget(event.target)) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return;
@@ -800,7 +809,7 @@ function NoSlides({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [session]);
+  }, [session, canEdit]);
   return (
     <div className="flex flex-1 flex-col items-start gap-3 px-6 pt-6">
       {banners}

@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DocLocalPlace, DocSessionState } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
+import { slidesCursorSendMs } from "../src/renderer/lib/deckPresence.ts";
 import {
   channelsView,
   docsNav,
@@ -34,7 +35,7 @@ import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
  * header, a face that goes to its person's slide, dots on the thumbnails
  * of the slides people are on, their selections as frames in their
  * colour with their names, and their carets where they type; this
- * window's place sent as it moves (never a viewer's), faces faded while
+ * window's place sent as it moves (a viewer's held back in main), faces faded while
  * offline (C19), and the slide shown held by its id while others add,
  * delete and move slides.
  */
@@ -288,6 +289,33 @@ describe("Others in a Space deck (B13)", () => {
     );
   }, 20_000);
 
+  it("sends nothing more as the others move: no place cleared and sent again", async () => {
+    const { zeke } = launch();
+    await openQ4();
+    await waitFor(() =>
+      expect(placeOf(zeke)).toEqual({ slideId: "slide-intro", objectIds: [], text: null }),
+    );
+    vi.useFakeTimers();
+    // Past the sender's wait, so a cleared place would go at once.
+    act(() => {
+      vi.advanceTimersByTime(slidesCursorSendMs);
+    });
+    const sent = zeke.docCursors.length;
+    const { cursor, arrive } = others(zeke);
+    arrive();
+    act(() =>
+      cursor("c-priya", "u-priya", "Priya Raman", {
+        slideId: "slide-close",
+        objectIds: [],
+        text: null,
+      }),
+    );
+    act(() => {
+      vi.advanceTimersByTime(slidesCursorSendMs);
+    });
+    expect(zeke.docCursors.slice(sent)).toEqual([]);
+  }, 20_000);
+
   it("fades the faces while offline, when who is here is unknown (C19)", async () => {
     const { zeke, setState } = launch();
     const { main } = await openQ4();
@@ -302,17 +330,28 @@ describe("Others in a Space deck (B13)", () => {
 });
 
 describe("A viewer in a Space deck", () => {
-  it("sees the others, and never sends a place of their own", async () => {
+  it("sees the others, and tells main only the slide shown, never a selection or caret", async () => {
     const { zeke } = launch("view");
     const { main } = await openQ4();
+    vi.useFakeTimers();
     others(zeke).arrive();
     expect(
       within(rail(main)).getByRole("img", {
         name: "Priya Raman and Jonah Okafor are on this slide",
       }),
     ).toBeTruthy();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 150)));
-    expect(zeke.docCursors).toEqual([]);
+    act(() => {
+      vi.advanceTimersByTime(slidesCursorSendMs);
+    });
+    // Main's session keeps a viewer's place from the room (docSession.test.ts),
+    // and sends the latest once a role allows it.
+    expect(zeke.docCursors.length).toBeGreaterThan(0);
+    for (const { place } of zeke.docCursors) {
+      expect(place).toEqual({
+        kind: "slides",
+        slides: { slideId: "slide-intro", objectIds: [], text: null },
+      });
+    }
   }, 20_000);
 });
 

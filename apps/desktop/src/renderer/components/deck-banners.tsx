@@ -44,15 +44,17 @@ export const deckToolbarDimmedOf = (snapshot: DocSessionSnapshot): boolean => {
   return bar?.kind === "rescue" || bar?.kind === "size-reached";
 };
 
+const slidesWords = docBannerWords("slides");
+
 /** The deck bars' sentences (C20a, C21). */
 export const deckBarWords = {
-  ...docBannerWords("slides").rescue,
+  ...slidesWords.rescue,
   rescueKept:
     "The edits you made while offline couldn't be saved to it. They are kept on this computer.",
-  saveCopy: docBannerWords("slides").saveCopy,
+  saveCopy: slidesWords.saveCopy,
   sizeNear: "This deck is nearly at its size limit.",
   sizeNearAdvice: "Smaller pictures, or moving some slides to a new deck, will make room.",
-  sizeReached: docBannerWords("slides").sizeReached,
+  sizeReached: slidesWords.sizeReached,
   sizeReachedStill: "You can still read, present and export it.",
 } as const;
 
@@ -148,7 +150,7 @@ export function DeckGone({ status }: { status: "access-ended" | "deleted" }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-16 text-center">
       <h1 className="font-display text-lg/6 font-bold text-foreground">
-        {docBannerWords("slides").goneTitle[status]}
+        {slidesWords.goneTitle[status]}
       </h1>
       <p className="max-w-sm text-sm/5 text-muted-foreground">
         Pick another document in the sidebar, or start a new one.

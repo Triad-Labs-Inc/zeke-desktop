@@ -17,14 +17,10 @@ import {
   studioSlideTextMetrics,
   type StudioSlideTextParagraph,
 } from "@zeke/shared/studioSlides";
+import { makeCursorSender } from "./cursorSender.ts";
 
-/**
- * Who else is where in a deck (board B13), plain TypeScript without
- * React: the others' slides, selections and carets as the room relays
- * them (the open doc's cursor store, kept in memory only), this window's
- * own place, sent at most ten times a second, and where a caret falls in
- * a text box.
- */
+// Who else is where in a deck (board B13). The others' places live in
+// memory only (the open doc's cursor store), never in the cache.
 
 /** Someone else's place in the deck: one connection, with its person's colour. */
 export interface DeckCollaborator {
@@ -138,66 +134,20 @@ export function deckPlaceOf(input: {
 /** How often, at most, the window's place goes to main: the room takes about ten a second. */
 export const slidesCursorSendMs = 100;
 
-const samePlace = (a: DocSlidesCursor | null, b: DocSlidesCursor | null) =>
-  a === b ||
-  (a !== null &&
-    b !== null &&
-    a.slideId === b.slideId &&
-    a.objectIds.length === b.objectIds.length &&
-    a.objectIds.every((id, index) => id === b.objectIds[index]) &&
-    a.text?.objectId === b.text?.objectId &&
-    a.text?.anchor === b.text?.anchor &&
-    a.text?.head === b.text?.head);
+const sameSlides = (a: DocSlidesCursor, b: DocSlidesCursor) =>
+  a.slideId === b.slideId &&
+  a.objectIds.length === b.objectIds.length &&
+  a.objectIds.every((id, index) => id === b.objectIds[index]) &&
+  a.text?.objectId === b.text?.objectId &&
+  a.text?.anchor === b.text?.anchor &&
+  a.text?.head === b.text?.head;
 
 /**
  * Sends the window's place through `send`, at most once every
- * {@link slidesCursorSendMs}: a burst (typing, a drag) sends its first and
- * its last place, and a place equal to the last one sent is not sent again.
+ * {@link slidesCursorSendMs} ({@link makeCursorSender}).
  */
-export function makeSlidesCursorSender(send: (slides: DocSlidesCursor | null) => void) {
-  let last: { readonly slides: DocSlidesCursor | null } | undefined;
-  let lastAt = Number.NEGATIVE_INFINITY;
-  let waiting: { readonly slides: DocSlidesCursor | null } | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let disposed = false;
-  const flush = () => {
-    timer = undefined;
-    if (waiting === undefined) {
-      return;
-    }
-    const { slides } = waiting;
-    waiting = undefined;
-    if (last !== undefined && samePlace(last.slides, slides)) {
-      return;
-    }
-    last = { slides };
-    lastAt = Date.now();
-    send(slides);
-  };
-  return {
-    place: (slides: DocSlidesCursor | null) => {
-      if (disposed) {
-        return;
-      }
-      waiting = { slides };
-      if (timer !== undefined) {
-        return;
-      }
-      const wait = lastAt + slidesCursorSendMs - Date.now();
-      if (wait <= 0) {
-        flush();
-      } else {
-        timer = setTimeout(flush, wait);
-      }
-    },
-    /** Sends what is waiting now, then nothing more. */
-    dispose: () => {
-      clearTimeout(timer);
-      flush();
-      disposed = true;
-    },
-  };
-}
+export const makeSlidesCursorSender = (send: (slides: DocSlidesCursor | null) => void) =>
+  makeCursorSender(send, sameSlides, slidesCursorSendMs);
 
 const paragraphText = (paragraph: StudioSlideTextParagraph) =>
   paragraph.runs.map((run) => run.text).join("");

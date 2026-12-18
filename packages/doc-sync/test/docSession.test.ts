@@ -568,6 +568,18 @@ describe("presence in an open doc", () => {
     assert.deepStrictEqual(doc.cursor({ kind: "slides", slides: typing }).frames, []);
   });
 
+  it("keeps a deck viewer's latest place, and sends it once when a role allows it", () => {
+    const doc = ofKind("slides", 1);
+    doc.receive(hello("view"));
+    const first = { slideId: "slide-intro", objectIds: [], text: null };
+    const latest = { slideId: "slide-revenue", objectIds: [], text: null };
+    assert.deepStrictEqual(doc.cursor({ kind: "slides", slides: first }).frames, []);
+    assert.deepStrictEqual(doc.cursor({ kind: "slides", slides: latest }).frames, []);
+    assert.deepStrictEqual(decoded(doc.receive(hello("comment")).frames), [
+      { kind: "Cursor", anchor: null, head: null, slides: latest },
+    ]);
+  });
+
   it("drops a workbook's or a deck's refused edits once, and keeps a prose doc's for a rescue", () => {
     for (const [doc, drops] of [
       [workbook(1), true],
