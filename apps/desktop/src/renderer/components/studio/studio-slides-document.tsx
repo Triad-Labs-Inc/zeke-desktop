@@ -1,11 +1,10 @@
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
   StudioDocumentIpcAnswer,
   StudioDocumentPatchResult,
   StudioLibraryFileSlidesPreviewPayload,
 } from "../../../studioIpc.ts";
-import { useSlidesSession } from "../../lib/slidesSession.ts";
 import {
   createStudioSlidesSession,
   makeStudioSlidesSave,
@@ -87,7 +86,11 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
     }
   }, [payload, session]);
 
-  const { addedImages } = useSlidesSession(session);
+  // Only the previews, so an edit, drag or save state does not render the document again.
+  const addedImages = useSyncExternalStore(
+    session.subscribe,
+    () => session.getSnapshot().addedImages,
+  );
   useReloadForMissingPreviews({
     payload,
     addedImages,
