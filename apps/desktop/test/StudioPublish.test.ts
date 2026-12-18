@@ -455,7 +455,9 @@ describe("Publishing a Studio workbook to a Space", () => {
         assert.strictEqual(first.status, "failed");
         if (first.status === "failed") {
           assert.strictEqual(first.reason, "unreachable");
-          assert.include(first.message, "Nothing was published");
+          // The server may have taken it: never "nothing was published".
+          assert.notInclude(first.message, "Nothing was published");
+          assert.include(first.message, "may already be in the Space");
         }
         // Try again, twice at once: one request, under the same id.
         const [second, third] = yield* Effect.all(
@@ -474,6 +476,143 @@ describe("Publishing a Studio workbook to a Space", () => {
         );
         const copies = yield* deps.listCopies(created.file.fileId, scopeA);
         assert.strictEqual(copies.length, 1);
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect(
+    "after an unsure end (unreachable or Cancel), opening the dialog again reuses the request id until a sure answer",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const started = Promise.withResolvers<void>();
+          const server = makeServer((sent, index) => {
+            if (index === 0) {
+              return Promise.resolve(json(503, {}));
+            }
+            if (index === 1) {
+              return new Promise<Response>((_resolve, reject) => {
+                started.resolve();
+                sent.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+              });
+            }
+            return publishedAnswer(sent);
+          });
+          const deps = yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 });
+          const created = yield* createWorkbook("Summary", sampleWorkbook);
+          const fileId = created.file.fileId;
+          const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+          const firstId = crypto.randomUUID();
+
+          const unreachable = yield* publisher.publish(request(fileId, { requestId: firstId }));
+          assert.strictEqual(
+            unreachable.status === "failed" ? unreachable.reason : "",
+            "unreachable",
+          );
+
+          // The dialog closed and opened again, with a new id and a new title: then Cancel.
+          const reopenedId = crypto.randomUUID();
+          const running = yield* Effect.forkChild(
+            publisher.publish(request(fileId, { requestId: reopenedId, title: "Renamed" })),
+          );
+          yield* Effect.promise(() => started.promise);
+          assert.isTrue(yield* publisher.cancel(reopenedId));
+          assert.deepStrictEqual(yield* Fiber.join(running), { status: "cancelled" });
+
+          // Opened once more: still the first id, so the server never makes a second copy.
+          const finalId = crypto.randomUUID();
+          const done = yield* publisher.publish(request(fileId, { requestId: finalId }));
+          assert.strictEqual(done.status, "published");
+          assert.strictEqual(done.status === "published" ? done.copy.requestId : "", firstId);
+          assert.deepStrictEqual(
+            server.sent.map((sent) => bytesOf(sent).body.requestId),
+            [firstId, firstId, firstId],
+          );
+
+          // Published: the next publish of the file is a new one, under the window's id.
+          const nextId = crypto.randomUUID();
+          yield* publisher.publish(request(fileId, { requestId: nextId }));
+          assert.strictEqual(bytesOf(server.sent[3]!).body.requestId, nextId);
+          // Another Space never shares the file's kept id.
+          const otherId = crypto.randomUUID();
+          yield* publisher.publish(request(fileId, { requestId: otherId, spaceId: "space-other" }));
+          assert.strictEqual(bytesOf(server.sent[4]!).body.requestId, otherId);
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect("a sure refusal from the server forgets the kept request id", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const answers = [
+          () => Promise.resolve(json(503, {})),
+          () =>
+            Promise.resolve(
+              json(400, {
+                _tag: "InvalidWorkspaceRequest",
+                message:
+                  "This document is too large: its saved state is over 1.5 MB, the most one shared document can hold. Make it smaller and try again.",
+              }),
+            ),
+          () => Promise.resolve(json(503, {})),
+          () =>
+            Promise.resolve(
+              json(403, { _tag: "SpaceActionNotAllowed", message: "Not allowed in this Space." }),
+            ),
+        ];
+        const server = makeServer((sent, index) => answers[index]?.() ?? publishedAnswer(sent));
+        const deps = yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 });
+        const created = yield* createWorkbook("Summary", sampleWorkbook);
+        const fileId = created.file.fileId;
+        const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+        const [first, second, third, fourth, fifth] = [
+          crypto.randomUUID(),
+          crypto.randomUUID(),
+          crypto.randomUUID(),
+          crypto.randomUUID(),
+          crypto.randomUUID(),
+        ];
+
+        yield* publisher.publish(request(fileId, { requestId: first }));
+        const tooLarge = yield* publisher.publish(request(fileId, { requestId: second }));
+        assert.strictEqual(tooLarge.status === "failed" ? tooLarge.reason : "", "too-large");
+        yield* publisher.publish(request(fileId, { requestId: third }));
+        const forbidden = yield* publisher.publish(request(fileId, { requestId: fourth }));
+        assert.strictEqual(forbidden.status === "failed" ? forbidden.reason : "", "not-allowed");
+        yield* publisher.publish(request(fileId, { requestId: fifth }));
+        assert.deepStrictEqual(
+          server.sent.map((sent) => bytesOf(sent).body.requestId),
+          [first, first, third, third, fifth],
+        );
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("says a refusal that is not about size without the size limit", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const server = makeServer(() =>
+          Promise.resolve(
+            json(400, {
+              _tag: "InvalidWorkspaceRequest",
+              message:
+                "This request id was already used to publish something else. Start a new publish with a new request id.",
+            }),
+          ),
+        );
+        const deps = yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 });
+        const created = yield* createWorkbook("Summary", sampleWorkbook);
+        const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+        const answer = yield* publisher.publish(request(created.file.fileId));
+        assert.strictEqual(answer.status, "failed");
+        if (answer.status !== "failed") return;
+        assert.strictEqual(answer.reason, "refused");
+        assert.notInclude(answer.message, "MB");
+        assert.notInclude(answer.message, "too large");
+        assert.include(answer.message, "Nothing was published");
       }).pipe(Effect.scoped, Effect.provide(harness.layer));
     }),
   );
@@ -587,6 +726,16 @@ describe("Publishing a Studio workbook to a Space", () => {
         });
         const copies = yield* store.listPublishedCopies(scopeA, "file-1");
         assert.strictEqual(copies.length, 1);
+        yield* store.rememberPendingPublish(scopeA, {
+          fileId: "file-1",
+          spaceId,
+          requestId: "r2",
+          startedAt: "2026-12-18T10:00:00.000Z",
+        });
+        assert.strictEqual(
+          yield* store.pendingPublishOf(scopeA, { fileId: "file-1", spaceId }),
+          "r2",
+        );
       }).pipe(Effect.provide(StudioStore.layer({ storageRoot })));
     }),
   );

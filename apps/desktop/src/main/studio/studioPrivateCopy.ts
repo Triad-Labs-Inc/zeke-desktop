@@ -16,6 +16,7 @@ import { studioPrivateCopyKindOf, studioPrivateCopyNotices } from "../../studioP
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import { StudioStore } from "./store/StudioStore.ts";
 import { Studio, type StudioService } from "./Studio.ts";
+import { studioStoreFailed } from "./studioCallParts.ts";
 import { convertForPrivateCopy } from "./studioPrivateCopyConverters.ts";
 
 /**
@@ -122,11 +123,11 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
           defaultExtensionForDocumentKind(studioKind),
         ).pipe(
           Effect.map((relativePath) => ({ ok: true as const, data: relativePath })),
-          Effect.orElseSucceed(() => storeFailed),
+          Effect.orElseSucceed(() => studioStoreFailed),
         ),
       );
       if (!picked.ok) {
-        return picked === storeFailed
+        return picked === studioStoreFailed
           ? failed("failed", studioPrivateCopyNotices.failed)
           : failed("studio-unavailable", studioPrivateCopyNotices.studioUnavailable);
       }
@@ -158,7 +159,7 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
           })
           .pipe(
             Effect.as({ ok: true as const, data: null }),
-            Effect.orElseSucceed(() => storeFailed),
+            Effect.orElseSucceed(() => studioStoreFailed),
           ),
       );
       if (!recorded.ok) {
@@ -173,15 +174,13 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
       .inActiveScope(expectedScope, (scope) =>
         store.getCopiedFrom(scope, fileId).pipe(
           Effect.map((from) => ({ ok: true as const, data: from })),
-          Effect.orElseSucceed(() => storeFailed),
+          Effect.orElseSucceed(() => studioStoreFailed),
         ),
       )
       .pipe(Effect.map((answer) => (answer.ok ? answer.data : null)));
 
   return { take, copiedFrom };
 };
-
-const storeFailed = { ok: false, error: "storage_error", message: "" } as const;
 
 export class StudioPrivateCopy extends Context.Service<StudioPrivateCopy, StudioPrivateCopier>()(
   "@zeke/desktop/StudioPrivateCopy",

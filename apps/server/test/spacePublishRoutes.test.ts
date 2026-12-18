@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { findSpaceAccessForUser } from "@zeke/db";
+import { findSpaceAccessForUser, startSpacePublish } from "@zeke/db";
+import { ageSpacePublishesForTests } from "@zeke/db/testing";
 import { workbookToYjsUpdate } from "@zeke/doc-format/workbook";
 import {
   Doc,
@@ -7,13 +8,18 @@ import {
   docLiveSocketPath,
   docPath,
   InvalidWorkspaceRequest,
+  leaveWorkspacePath,
   type PublishToSpaceRequest,
   SearchResults,
   SpaceActionNotAllowed,
   SpaceDocList,
   spaceDocsPath,
+  spaceLeavePath,
+  spacePath,
   SpaceNotFound,
   spacePublishPath,
+  workspaceMemberPath,
+  workspacePath,
   workspaceSearchPath,
   WorkspacesUnavailable,
 } from "@zeke/shared";
@@ -26,9 +32,11 @@ import { seededCreateMaxBodySize } from "../src/docSeeding.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { Spaces } from "../src/Spaces.ts";
 import { publishToSpace } from "../src/spacePublish.ts";
+import { abandonedPublishesSweep } from "../src/spacesSweep.ts";
+import { makeSweepBudget } from "../src/sweepBudget.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 import { makeRecordingDocRooms } from "./testDocRooms.ts";
-import { get, send } from "./testDocRoutes.ts";
+import { get, remove, send } from "./testDocRoutes.ts";
 import { bearer, expectJson, onDatabase, type Team, timeout } from "./testRoutes.ts";
 import {
   createSpace,
@@ -145,6 +153,32 @@ const publishWith = (
       Effect.provideService(Rooms, team.rooms),
     );
   });
+
+/**
+ * A publish by `session` started and stopped before seeding, as a Worker
+ * that stops does: answers its doc id, whose room a clean-up must wipe.
+ */
+const startedOnly = (team: Team, session: TestSession, spaceId: string) =>
+  onDatabase(
+    team.database,
+    Effect.gen(function* () {
+      const { access } = yield* findSpaceAccessForUser({
+        workspaceId: team.workspaceId,
+        userId: session.user.id,
+        spaceId,
+      });
+      const started = yield* startSpacePublish(access, {
+        requestId: crypto.randomUUID(),
+        kind: "sheets",
+      });
+      assert.strictEqual(started.kind, "pending");
+      return started.kind === "pending" ? started.docId : "";
+    }),
+  ).pipe(Effect.orDie);
+
+/** A write that answers 200, whatever its body. */
+const answeredOk = (response: Response) =>
+  Effect.sync(() => assert.strictEqual(response.status, 200));
 
 /** A room copy for the seed `input`, as a real room stores it. */
 const storeSeed = (team: Team, input: Parameters<DocRoomTransport["seedSnapshot"]>[0]) =>
@@ -334,7 +368,8 @@ describe("publishing a workbook into a Space", () => {
           ).pipe(Effect.flip);
           assert.instanceOf(gone, SpaceNotFound);
           assert.deepStrictEqual(yield* docsInSpace(team, people.creator, spaceId), []);
-          assert.strictEqual(team.recordedDocRooms.deleted.length, 2);
+          // Wiped by the removal itself, and again by the failed publish.
+          assert.strictEqual(new Set(team.recordedDocRooms.deleted).size, 2);
 
           // Given edit back, the same request id starts over with a new doc.
           yield* memberSet(team, people.creator, spaceId, people.editor.user.id, "edit");
@@ -359,7 +394,8 @@ describe("publishing a workbook into a Space", () => {
               400,
               InvalidWorkspaceRequest,
             );
-            assert.include(refused.message, "too large to publish");
+            assert.include(refused.message, "too large:");
+            assert.notInclude(refused.message, "publish");
             assert.include(refused.message, `${docMaxEncodedBytes / 1_000_000} MB`);
           }
           assert.deepStrictEqual(team.recordedDocRooms.seeds, []);
@@ -496,6 +532,192 @@ describe("publishing a workbook into a Space", () => {
           // The room it reaches holds the published state.
           const copy = team.recordedDocRooms.snapshots.get(doc.id);
           assert.isTrue(copy !== undefined && copy !== "unreachable" && copy.kind === "sheets");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "refuses a bad title before anything is created or seeded",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          for (const title of ["x".repeat(1000), "Bad\u0000title"]) {
+            yield* expectJson(
+              yield* publish(team, people.editor, spaceId, {
+                ...publishBody(crypto.randomUUID()),
+                title,
+              }),
+              400,
+              InvalidWorkspaceRequest,
+            );
+          }
+          assert.deepStrictEqual(team.recordedDocRooms.seeds, []);
+          assert.deepStrictEqual(team.recordedDocRooms.deleted, []);
+          assert.deepStrictEqual(yield* docsInSpace(team, people.creator, spaceId), []);
+          // Nothing was started: the hourly sweep has nothing of it to drop.
+          assert.deepStrictEqual(
+            yield* Spaces.fromDatabase(team.database, {
+              sweepOnly: [team.workspaceId],
+            }).sweepAbandonedPublishes(100),
+            [],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "wipes the rooms of unfinished publishes when the Space is deleted, never a finished one's",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          const doc = yield* published(
+            team,
+            people.editor,
+            spaceId,
+            publishBody(crypto.randomUUID()),
+          );
+          const editorPending = yield* startedOnly(team, people.editor, spaceId);
+          const creatorPending = yield* startedOnly(team, people.creator, spaceId);
+          yield* answeredOk(
+            yield* remove(team, people.creator, spacePath(team.workspaceId, spaceId)),
+          );
+          assert.sameMembers(team.recordedDocRooms.deleted, [editorPending, creatorPending]);
+          assert.notInclude(team.recordedDocRooms.deleted, doc.id);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "wipes only a person's unfinished publishes when they leave or are removed from the Space",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          const doc = yield* published(
+            team,
+            people.editor,
+            spaceId,
+            publishBody(crypto.randomUUID()),
+          );
+          const editorPending = yield* startedOnly(team, people.editor, spaceId);
+          const creatorPending = yield* startedOnly(team, people.creator, spaceId);
+
+          yield* answeredOk(
+            yield* removeMember(team, people.creator, spaceId, people.editor.user.id),
+          );
+          assert.deepStrictEqual(team.recordedDocRooms.deleted, [editorPending]);
+
+          yield* memberSet(team, people.creator, spaceId, people.editor.user.id, "edit");
+          yield* answeredOk(
+            yield* send(team, people.creator, "POST", spaceLeavePath(team.workspaceId, spaceId)),
+          );
+          assert.deepStrictEqual(team.recordedDocRooms.deleted, [editorPending, creatorPending]);
+          // The finished publish is the Space's doc: it stays, room and all.
+          assert.deepStrictEqual(yield* docsInSpace(team, people.editor, spaceId), [doc.id]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "wipes a person's unfinished publishes when they leave or are removed from the workspace",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          const doc = yield* published(
+            team,
+            people.editor,
+            spaceId,
+            publishBody(crypto.randomUUID()),
+          );
+          const editorPending = yield* startedOnly(team, people.editor, spaceId);
+          const creatorPending = yield* startedOnly(team, people.creator, spaceId);
+
+          yield* answeredOk(
+            yield* remove(
+              team,
+              team.ada,
+              workspaceMemberPath(team.workspaceId, people.editor.user.id),
+            ),
+          );
+          assert.deepStrictEqual(team.recordedDocRooms.deleted, [editorPending]);
+
+          yield* answeredOk(
+            yield* send(team, people.creator, "POST", leaveWorkspacePath(team.workspaceId)),
+          );
+          assert.deepStrictEqual(team.recordedDocRooms.deleted, [editorPending, creatorPending]);
+          assert.notInclude(team.recordedDocRooms.deleted, doc.id);
+          assert.deepStrictEqual(yield* docsInSpace(team, people.viewer, spaceId), [doc.id]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "wipes the rooms of unfinished publishes when the workspace is deleted",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          const doc = yield* published(
+            team,
+            people.editor,
+            spaceId,
+            publishBody(crypto.randomUUID()),
+          );
+          const pending = yield* startedOnly(team, people.editor, spaceId);
+          yield* answeredOk(yield* remove(team, team.ada, workspacePath(team.workspaceId)));
+          assert.sameMembers(team.recordedDocRooms.deleted, [doc.id, pending]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "wipes abandoned publishes of everyone in the hourly sweep, within the run's budget",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          const doc = yield* published(
+            team,
+            people.editor,
+            spaceId,
+            publishBody(crypto.randomUUID()),
+          );
+          const editorOld = yield* startedOnly(team, people.editor, spaceId);
+          const creatorOld = yield* startedOnly(team, people.creator, spaceId);
+          const fresh = yield* startedOnly(team, people.editor, spaceId);
+          yield* onDatabase(
+            team.database,
+            ageSpacePublishesForTests({ docIds: [editorOld, creatorOld, doc.id], hoursAgo: 48 }),
+          ).pipe(Effect.orDie);
+          const spaces = Spaces.fromDatabase(team.database, { sweepOnly: [team.workspaceId] });
+          const sweep = (calls: number) =>
+            Effect.gen(function* () {
+              const budget = makeSweepBudget(calls);
+              yield* abandonedPublishesSweep(spaces, budget).pipe(
+                Effect.provideService(DocRooms, team.recordedDocRooms.docRooms),
+              );
+              return budget.left();
+            });
+
+          // A run with no calls left drops nothing, so no room goes unwiped.
+          assert.strictEqual(yield* sweep(0), 0);
+          assert.deepStrictEqual(team.recordedDocRooms.deleted, []);
+          assert.strictEqual(yield* sweep(1), 0);
+          assert.strictEqual(team.recordedDocRooms.deleted.length, 1);
+          assert.strictEqual(yield* sweep(10), 9);
+          assert.sameMembers(team.recordedDocRooms.deleted, [editorOld, creatorOld]);
+          assert.notInclude(team.recordedDocRooms.deleted, fresh);
+          assert.notInclude(team.recordedDocRooms.deleted, doc.id);
+          assert.deepStrictEqual(yield* docsInSpace(team, people.viewer, spaceId), [doc.id]);
         }),
       ),
     timeout,

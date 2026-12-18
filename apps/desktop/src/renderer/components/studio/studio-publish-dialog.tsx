@@ -1,4 +1,5 @@
 import type { StudioScope } from "@zeke/shared";
+import { studioMaxDocumentTitleLength } from "@zeke/shared/studioDocumentContracts";
 import { CheckIcon, MinusIcon } from "lucide-react";
 import { useId } from "react";
 import type { StudioPublishedCopy } from "../../../studioPublishIpc.ts";
@@ -93,7 +94,7 @@ function PublishForm({
           <DialogDescription className="text-sm/5">
             {step.cancelling
               ? "Stopping…"
-              : `Sending a copy of this ${kind.noun}. It shows in the Space once it is whole.`}
+              : `Sending a copy of this ${kind.noun}. It appears in the Space when it's done.`}
           </DialogDescription>
         </DialogHeader>
         <div className="px-6 py-2">
@@ -266,7 +267,7 @@ function ChooseForm({
           <Input
             id={titleId}
             value={title}
-            maxLength={200}
+            maxLength={studioMaxDocumentTitleLength}
             onValueChange={(value) => onEditTitle(value)}
           />
         </section>

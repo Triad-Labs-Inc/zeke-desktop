@@ -18,7 +18,12 @@ import {
 } from "./jsonRoutes.ts";
 import { Members } from "./Members.ts";
 import { Slack } from "./Slack.ts";
-import { docIdsBeforeChange, tellDocRolesOfUser, tellSpacesSettled } from "./tellDocRooms.ts";
+import {
+  docIdsBeforeChange,
+  tellDocRolesOfUser,
+  tellDocsDeleted,
+  tellSpacesSettled,
+} from "./tellDocRooms.ts";
 import { tellAccessEnded, tellNotesChanged } from "./tellRooms.ts";
 import { Workspaces } from "./Workspaces.ts";
 
@@ -126,6 +131,7 @@ export const removeMember = (rawWorkspaceId: string, targetUserId: string) =>
     yield* tellAccessEnded(member, targetUserId);
     yield* tellDocRolesOfUser(member, targetUserId, docIds);
     yield* tellSpacesSettled(member, departure.spaces, departure.spaceMemberUserIds);
+    yield* tellDocsDeleted(departure.droppedPublishDocIds);
     return yield* memberListResponse(yield* members.list(member));
   });
 
@@ -142,6 +148,7 @@ export const leave = (rawWorkspaceId: string) =>
     yield* tellAccessEnded(member, member.userId);
     yield* tellDocRolesOfUser(member, member.userId, docIds);
     yield* tellSpacesSettled(member, departure.spaces, departure.spaceMemberUserIds);
+    yield* tellDocsDeleted(departure.droppedPublishDocIds);
     const remaining = yield* workspaces.list(user);
     return yield* encodeWorkspaceList(
       { _tag: "WorkspaceList", workspaces: remaining.map(toWorkspace) },

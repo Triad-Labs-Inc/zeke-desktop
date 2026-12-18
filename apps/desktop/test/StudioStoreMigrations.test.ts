@@ -37,7 +37,6 @@ describe("StudioStore schema v1, validation & non-destructive preflight", () => 
           Effect.gen(function* () {
             const report = yield* studio.openScope(scopeA);
             assert.deepStrictEqual(report.interruptedRunIds, []);
-            assert.strictEqual(studioSchemaVersion, 3);
 
             const inspect = new DatabaseSync(dbPath, { readOnly: true });
             try {

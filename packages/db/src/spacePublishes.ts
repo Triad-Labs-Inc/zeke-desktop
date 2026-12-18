@@ -6,6 +6,7 @@ import {
   type DatabaseError,
   drizzleOf,
   inTransaction,
+  onlyWorkspacesOf,
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
@@ -39,15 +40,21 @@ import { uuidShape, type NotAWorkspaceMember } from "./workspaces.ts";
  * Any step may stop and be retried with the same request id: each one
  * picks up what the last left. A publish that fails is dropped
  * ({@link dropSpacePublish}) and its room wiped, so a retry starts over;
- * one nobody retries is dropped by the publisher's next publish after
- * {@link spacePublishAbandonedAfterMs}.
+ * one nobody retries is dropped after {@link spacePublishAbandonedAfterMs},
+ * by the publisher's next publish or the hourly sweep
+ * ({@link sweepAbandonedSpacePublishes}). Deleting the Space or the
+ * workspace, or the publisher leaving either, drops their unfinished
+ * publishes too (`spacePublishDrops.ts`), and the caller wipes the rooms.
+ *
+ * #441 (uploaded images) and #435 will extend this contract and the
+ * cleanup of abandoned publishes to the images a publish uploads.
  *
  * A request id is the publisher's own in one workspace, so nobody can
  * reach another person's. Sent again for another Space or another kind, it
  * is {@link SpacePublishRequestReused}, never answered with the first doc.
  */
 
-/** How long a publish may stay unfinished before the publisher's next publish drops it. */
+/** How long a publish may stay unfinished before it counts as abandoned and is dropped. */
 export const spacePublishAbandonedAfterMs = 24 * 60 * 60 * 1000;
 
 /** The request id was already used by this person for a publish into another Space or of another kind. */
@@ -289,27 +296,35 @@ export const finishSpacePublish = (
 
 /**
  * Drops the publisher's unfinished publish of `requestId`, for a publish
- * that failed, so a retry starts over. Answers what became of it:
- * `dropped` (and its doc id) or `gone` when it was not there, whose room
- * the caller wipes, since no doc can ever take that id now; `finished`
- * when another request finished it, whose room is the doc's and is kept.
- * Needs no role: it only ever removes the person's own unfinished row.
+ * that failed, so a retry starts over. `docId` is the doc id the failed
+ * attempt worked on: a row for the same request id under another doc id
+ * is a newer attempt's (this one's row was dropped and started over
+ * meanwhile), and is left alone. Answers what became of it: `dropped`
+ * (and its doc id) or `gone` when it was not there (or is a newer
+ * attempt's), whose room the caller wipes, since no doc can ever take
+ * that id now; `finished` when another request finished it, whose room is
+ * the doc's and is kept. Needs no role: it only ever removes the person's
+ * own unfinished row.
  */
 export const dropSpacePublish = (
   access: SpaceAccess,
-  requestId: string,
+  input: { readonly requestId: string; readonly docId: string },
 ): Effect.Effect<"dropped" | "gone" | "finished", DatabaseError, Database> =>
   Effect.gen(function* () {
-    if (!uuidShape.test(requestId)) {
+    if (!uuidShape.test(input.requestId) || !uuidShape.test(input.docId)) {
       return "gone";
     }
+    const attempt = and(
+      requestScope(access, input.requestId),
+      eq(spacePublishes.docId, input.docId),
+    );
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const [row] = yield* tx
           .select({ finishedAt: spacePublishes.finishedAt })
           .from(spacePublishes)
-          .where(requestScope(access, requestId))
+          .where(attempt)
           .for("update");
         if (row === undefined) {
           return "gone" as const;
@@ -317,8 +332,53 @@ export const dropSpacePublish = (
         if (row.finishedAt !== null) {
           return "finished" as const;
         }
-        yield* tx.delete(spacePublishes).where(requestScope(access, requestId));
+        yield* tx.delete(spacePublishes).where(attempt);
         return "dropped" as const;
       }).pipe(Effect.mapError(toDatabaseError)),
     );
   }).pipe(Effect.withSpan("dropSpacePublish"));
+
+/** How many abandoned publishes one run of {@link sweepAbandonedSpacePublishes} drops. */
+const abandonedPublishesPerSweep = 200;
+
+/**
+ * The hourly sweep for publishes left unfinished for longer than
+ * {@link spacePublishAbandonedAfterMs}, across every workspace and person:
+ * drops at most `limit` of them, oldest first, and answers their doc ids
+ * for the caller to wipe their rooms. `onlyWorkspaceIds` keeps it to those
+ * workspaces: tests share one Postgres, and one test's sweep must not take
+ * another's.
+ */
+export const sweepAbandonedSpacePublishes = (
+  options: { readonly limit?: number; readonly onlyWorkspaceIds?: ReadonlyArray<string> } = {},
+): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const limit = options.limit ?? abandonedPublishesPerSweep;
+    if (limit < 1) {
+      return [];
+    }
+    const drizzle = drizzleOf(yield* Database);
+    // Skips rows a publish holds, so the sweep never waits on one.
+    const rows = yield* drizzle
+      .execute<{ readonly doc_id: string }>(
+        sql`with abandoned as (
+              select workspace_id, user_id, request_id
+              from ${spacePublishes}
+              where finished_at is null
+                and created_at < now() - make_interval(secs => ${spacePublishAbandonedAfterMs / 1000})
+                and ${onlyWorkspacesOf(options.onlyWorkspaceIds)}
+              order by created_at
+              limit ${limit}
+              for update skip locked
+            )
+            delete from ${spacePublishes} as publish
+            using abandoned
+            where publish.workspace_id = abandoned.workspace_id
+              and publish.user_id = abandoned.user_id
+              and publish.request_id = abandoned.request_id
+            returning publish.doc_id`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.doc_id).toSorted();
+  }).pipe(Effect.withSpan("sweepAbandonedSpacePublishes"));

@@ -594,3 +594,22 @@ export const withIconReason = <Failure>(refusal: Failure, body: unknown): Failur
 
 /** What every route under a workspace can refuse with: a role that may not, or a bad request. */
 export const notAllowedOrInvalid = [notAllowed, invalidRequest] as const;
+
+/**
+ * `refusal`, with the server's own sentence when it is the
+ * `InvalidWorkspaceRequest` a publish into a Space answered, so the
+ * publish can tell a document over the size limit from any other refusal
+ * (`studioPublish.ts`). Used only by `publishToSpace`.
+ */
+export const withPublishRefusalSentence = <Failure>(refusal: Failure, body: unknown): Failure => {
+  if (!(refusal instanceof InvalidWorkspaceRequest)) {
+    return refusal;
+  }
+  const sentence = Schema.decodeUnknownOption(RefusalMessageBody)(body);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the very refusal the call listed, with the server's sentence
+  return (
+    Option.isSome(sentence)
+      ? new InvalidWorkspaceRequest({ message: sentence.value.message })
+      : refusal
+  ) as Failure;
+};

@@ -29,6 +29,7 @@ import {
   spaceLastEditor,
   spaceMemberNotAddable,
   spaceNotAllowed,
+  withPublishRefusalSentence,
 } from "../serverRefusals.ts";
 import {
   bearer,
@@ -256,6 +257,7 @@ export const makeSpacesApi = ({ sendReadingRefusals }: ServerApiTransport): Spac
         { ...jsonRequest("POST", body, bearer(token)), timeout: publishToSpaceTimeout },
         spaceRefusals,
         decodeDoc,
+        withPublishRefusalSentence,
       );
     }),
 });

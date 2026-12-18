@@ -17,7 +17,6 @@ import {
   type StudioDocumentPatchResult,
   StudioDocumentReadRequestSchema,
   type StudioDocumentReadResult,
-  StudioFileId,
   type StudioHandoffPreview,
   type StudioLibraryFile,
   StudioLibraryFileFilter,
@@ -27,7 +26,6 @@ import {
   StudioProvider,
   type StudioRun,
   StudioRunId,
-  WorkspaceId,
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
 import {
@@ -49,6 +47,7 @@ import {
   type StudioStartNewChatWithFileResult,
 } from "../../studioIpc.ts";
 import { Studio } from "./Studio.ts";
+import { ExpectedScope, SafeStudioFileId } from "./studioCallParts.ts";
 import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
 
 /**
@@ -62,14 +61,6 @@ import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
 const SafeStudioChatId = StudioChatId.pipe(
   Schema.check(Schema.makeFilter((value) => isSafeIdSegment(value), { title: "SafeStudioChatId" })),
 );
-const SafeStudioFileId = StudioFileId.pipe(
-  Schema.check(Schema.makeFilter((value) => isSafeIdSegment(value), { title: "SafeStudioFileId" })),
-);
-
-const ExpectedScopeSchema = Schema.Struct({
-  accountId: AccountId,
-  workspaceId: WorkspaceId,
-});
 
 const NonBlankPrompt = Schema.String.check(
   Schema.isMinLength(1),
@@ -80,7 +71,7 @@ const NonBlankPrompt = Schema.String.check(
 const decodeChatIdRequest = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: SafeStudioChatId,
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -88,7 +79,7 @@ const decodeCreateChat = Schema.decodeUnknownOption(
   Schema.Struct({
     title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
     lastTarget: Schema.optionalKey(Schema.NullOr(RunTarget)),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -97,14 +88,14 @@ const decodeUpdateDraft = Schema.decodeUnknownOption(
     chatId: SafeStudioChatId,
     draftText: Schema.String.check(Schema.isMaxLength(100_000)),
     lastTarget: Schema.optionalKey(Schema.NullOr(RunTarget)),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
 const decodeVisibleChat = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: Schema.NullOr(SafeStudioChatId),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -135,7 +126,7 @@ const decodePreviewHandoff = Schema.decodeUnknownOption(
     chatId: SafeStudioChatId,
     target: RunTarget,
     prompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(100_000))),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -148,14 +139,14 @@ const decodeStartRun = Schema.decodeUnknownOption(
     attachments: Schema.optionalKey(
       Schema.Array(SafeStudioAttachmentRef).check(Schema.isMaxLength(32)),
     ),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
 const decodeCancelRun = Schema.decodeUnknownOption(
   Schema.Struct({
     runId: StudioRunId,
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -165,7 +156,7 @@ const decodeDecideApproval = Schema.decodeUnknownOption(
     approvalId: StudioApprovalId,
     decision: StudioApprovalDecision,
     decisionNote: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2_000)))),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -175,7 +166,7 @@ const decodeRecoverRun = Schema.decodeUnknownOption(
     runId: StudioRunId,
     mode: Schema.Literals(["retry", "continue"]),
     clientRequestId: StudioClientRequestId,
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -188,7 +179,7 @@ const decodeProviderAction = Schema.decodeUnknownOption(
     provider: StudioProvider,
     action: Schema.Literals(studioProviderActionKinds),
     authUrl: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2048)))),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -197,7 +188,7 @@ const decodeAccountAction = Schema.decodeUnknownOption(Schema.Struct({ accountId
 const decodePickAttachments = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: Schema.NullOr(SafeStudioChatId),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -211,7 +202,7 @@ const decodeImportAttachments = Schema.decodeUnknownOption(
         Schema.makeFilter((value) => !value.includes("\0"), { title: "SafeFilePath" }),
       ),
     ).check(Schema.isMaxLength(32)),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -220,7 +211,7 @@ const decodeImportSlidesImage = Schema.decodeUnknownOption(
   Schema.Struct({
     name: Schema.String.check(Schema.isMaxLength(255)),
     bytes: Schema.Uint8Array,
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -232,7 +223,7 @@ const decodeListLibraryFiles = Schema.decodeUnknownOption(
     limit: Schema.optionalKey(
       Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(1_000)),
     ),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -244,7 +235,7 @@ const decodeSearchLibraryFiles = Schema.decodeUnknownOption(
     limit: Schema.optionalKey(
       Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(500)),
     ),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -253,14 +244,14 @@ const decodeStartNewChatWithFile = Schema.decodeUnknownOption(
     fileId: SafeStudioFileId,
     title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
     lastTarget: Schema.optionalKey(Schema.NullOr(RunTarget)),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
 const decodeListLibraryFileVersions = Schema.decodeUnknownOption(
   Schema.Struct({
     fileId: SafeStudioFileId,
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -268,7 +259,7 @@ const decodeRestoreLibraryFileVersion = Schema.decodeUnknownOption(
   Schema.Struct({
     fileId: SafeStudioFileId,
     versionNumber: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -276,14 +267,14 @@ const decodeLibraryFileOptionalVersion = Schema.decodeUnknownOption(
   Schema.Struct({
     fileId: SafeStudioFileId,
     versionNumber: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
 const decodeCreateDocumentIpc = Schema.decodeUnknownOption(
   Schema.Struct({
     ...StudioDocumentCreateRequestSchema.fields,
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -293,7 +284,7 @@ const decodeReadDocumentIpc = Schema.decodeUnknownOption(
   Schema.Struct({
     ...StudioDocumentReadRequestSchema.fields,
     fileId: SafeStudioFileId,
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -301,7 +292,7 @@ const decodePatchDocumentIpc = Schema.decodeUnknownOption(
   Schema.Struct({
     ...StudioDocumentPatchRequestSchema.fields,
     fileId: SafeStudioFileId,
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 
@@ -309,7 +300,7 @@ const decodeExportDocumentIpc = Schema.decodeUnknownOption(
   Schema.Struct({
     ...StudioDocumentExportRequestSchema.fields,
     fileId: SafeStudioFileId,
-    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
 

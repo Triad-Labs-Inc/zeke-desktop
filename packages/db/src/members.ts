@@ -26,6 +26,7 @@ import {
   settleSpacesAfterDeparture,
 } from "./spaceSettling.ts";
 import { endSlackMatchesOf } from "./slack/slackPeopleMatches.ts";
+import { dropUnfinishedPublishesLocked } from "./spacePublishDrops.ts";
 import {
   addToGeneralChannel,
   InvalidGuestAccessEnd,
@@ -72,6 +73,11 @@ export interface WorkspaceDeparture {
    * settled.
    */
   readonly spaceMemberUserIds: ReadonlyArray<string>;
+  /**
+   * The rooms of unfinished publishes the departure dropped (the person's
+   * own, and any in a Space it deleted): wipe them.
+   */
+  readonly droppedPublishDocIds: ReadonlyArray<string>;
 }
 
 /**
@@ -84,6 +90,8 @@ const departLocked = (tx: Transaction, workspaceId: string, userId: string) =>
   Effect.gen(function* () {
     const slackTokens = yield* takeSlackTokensOf(tx, workspaceId, userId);
     const spaceIds = yield* lockSpacesOfDeparting(tx, workspaceId, userId);
+    // The member row's delete would cascade these away without telling anyone.
+    const ownDropped = yield* dropUnfinishedPublishesLocked(tx, { workspaceId, userId });
     yield* tx
       .delete(workspaceMembers)
       .where(
@@ -108,6 +116,10 @@ const departLocked = (tx: Transaction, workspaceId: string, userId: string) =>
       slackTokens,
       spaces,
       spaceMemberUserIds: remaining.map((row) => row.userId).toSorted(),
+      droppedPublishDocIds: [
+        ...ownDropped,
+        ...spaces.flatMap((space) => (space.kind === "deleted" ? space.droppedPublishDocIds : [])),
+      ],
     };
   });
 

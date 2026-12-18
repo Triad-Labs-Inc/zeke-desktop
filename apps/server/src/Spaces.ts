@@ -32,6 +32,7 @@ import {
   type SpaceUpdated,
   setSpaceMember,
   startSpacePublish,
+  sweepAbandonedSpacePublishes,
   sweepSpacesWithoutEditor,
   updateSpace,
   type WorkspaceMember,
@@ -104,7 +105,8 @@ const memberNotAddable = new SpaceMemberNotAddable({
 // Only a user id no person can have (a NUL in it) reaches removal's refusal.
 const invalidMember = new InvalidWorkspaceRequest({ message: "Not a valid person." });
 
-const invalidTitle = new InvalidWorkspaceRequest({
+/** A doc title over `docTitleMaxLength` or with a NUL character. */
+export const invalidTitle = new InvalidWorkspaceRequest({
   message: `A doc title can be at most ${docTitleMaxLength} characters, with no NUL character.`,
 });
 
@@ -241,10 +243,13 @@ export class Spaces extends Context.Service<
       InvalidWorkspaceRequest | SpaceActionNotAllowed | SpaceNotFound | Unavailable
     >;
 
-    /** Drops the person's own unfinished publish of `requestId` (`dropSpacePublish`). */
+    /**
+     * Drops the person's own unfinished publish of `requestId`, as long as
+     * it is still the attempt on `docId` (`dropSpacePublish`).
+     */
     readonly dropPublish: (
       access: SpaceAccess,
-      requestId: string,
+      input: { readonly requestId: string; readonly docId: string },
     ) => Effect.Effect<"dropped" | "gone" | "finished", Unavailable>;
 
     /** Adds a member or changes their role; its editors only. */
@@ -302,6 +307,15 @@ export class Spaces extends Context.Service<
      * answers none, and the next run goes on.
      */
     readonly sweep: Effect.Effect<ReadonlyArray<SpaceEditorPromoted>>;
+
+    /**
+     * The hourly sweep of abandoned publishes
+     * (`sweepAbandonedSpacePublishes`): drops at most `limit` publishes left
+     * unfinished for a day, anyone's, and answers their doc ids, whose
+     * rooms the caller wipes. It never fails: a failure is logged, answers
+     * none, and the next run goes on.
+     */
+    readonly sweepAbandonedPublishes: (limit: number) => Effect.Effect<ReadonlyArray<string>>;
   }
 >()("@zeke/server/Spaces") {
   /** For a server without a database: every call answers 503, as `Docs.unavailable`. */
@@ -323,6 +337,7 @@ export class Spaces extends Context.Service<
     leave: () => Effect.fail(workspacesUnavailable),
     moveDoc: () => Effect.fail(workspacesUnavailable),
     sweep: Effect.succeed([]),
+    sweepAbandonedPublishes: () => Effect.succeed([]),
   });
 
   /**
@@ -417,8 +432,8 @@ export class Spaces extends Context.Service<
           }),
         ),
 
-      dropPublish: (access, requestId) =>
-        run(dropSpacePublish(access, requestId)).pipe(Effect.catchTags(databaseFailures)),
+      dropPublish: (access, input) =>
+        run(dropSpacePublish(access, input)).pipe(Effect.catchTags(databaseFailures)),
 
       setMember: (access, input) =>
         run(setSpaceMember(access, input)).pipe(
@@ -465,6 +480,16 @@ export class Spaces extends Context.Service<
           ),
         ),
       ),
+
+      sweepAbandonedPublishes: (limit) =>
+        run(sweepAbandonedSpacePublishes({ limit, ...only })).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              "The abandoned Space publishes sweep failed; the next run goes on.",
+              cause,
+            ).pipe(Effect.as<ReadonlyArray<string>>([])),
+          ),
+        ),
     });
   };
 }

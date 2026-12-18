@@ -32,7 +32,7 @@ import {
 import { requestedDocKinds, signedInMember, signedInMemberAndDoc } from "./signedInRequests.ts";
 import { publishToSpaceRoute } from "./spacePublish.ts";
 import { spaceActionNotAllowed, Spaces } from "./Spaces.ts";
-import { tellDocAccessChanged, tellSpaceChanged } from "./tellDocRooms.ts";
+import { tellDocAccessChanged, tellDocsDeleted, tellSpaceChanged } from "./tellDocRooms.ts";
 import { tellInboxChanged } from "./tellOwnRooms.ts";
 import { tellDocsChanged, tellSpaceMembershipChanged, tellSpacesChanged } from "./tellRooms.ts";
 
@@ -180,6 +180,7 @@ const deleteSpace = (rawWorkspaceId: string, rawSpaceId: string) =>
     const deleted = yield* (yield* Spaces).delete(access);
     // Its documents are Private to their owners now: the others lose them.
     yield* tellSpaceChanged(member, deleted);
+    yield* tellDocsDeleted(deleted.droppedPublishDocIds);
     return yield* encodeSpaceDeleted({ _tag: "SpaceDeleted", id: deleted.id }, privateResponse);
   });
 
@@ -235,6 +236,7 @@ const removeSpaceMember = (rawWorkspaceId: string, rawSpaceId: string, rawUserId
     yield* requireJsonContentType;
     const removed = yield* (yield* Spaces).removeMember(access, rawUserId);
     yield* tellSpaceChanged(member, removed);
+    yield* tellDocsDeleted(removed.droppedPublishDocIds);
     return yield* encodeSpaceDetails(toSpaceDetails(removed.space), privateResponse);
   });
 
@@ -245,6 +247,7 @@ const leaveSpace = (rawWorkspaceId: string, rawSpaceId: string) =>
     yield* requireJsonContentType;
     const left = yield* (yield* Spaces).leave(access);
     yield* tellSpaceChanged(member, left);
+    yield* tellDocsDeleted(left.droppedPublishDocIds);
     return yield* encodeSpaceLeft({ _tag: "SpaceLeft", id: left.spaceId }, privateResponse);
   });
 

@@ -6,6 +6,7 @@ import type {
   StudioPublishFailureReason,
   StudioPublishZekeApi,
 } from "../../studioPublishIpc.ts";
+import { studioPublishNotices } from "../../studioPublishKinds.ts";
 import { makeClientRequestId } from "./studioStoreTypes.ts";
 
 /**
@@ -17,7 +18,10 @@ import { makeClientRequestId } from "./studioStoreTypes.ts";
  * dialog opens, kept through a failure, a Cancel and Try again (so the
  * server answers the same document, never a second one), and made anew
  * when the Space or the title changes. Closing the dialog drops it; it
- * opens with a new one.
+ * opens with a new one. When a publish of the file into a Space ended
+ * without a sure answer (the server unreachable, or Cancel), the main
+ * process keeps its request id and sends that one instead, whatever the
+ * window's, until the server answers for sure (`studioPublish.ts`).
  */
 
 export type StudioPublishStep =
@@ -44,8 +48,6 @@ export type StudioPublishAction =
   | { readonly type: "cancelling" }
   | { readonly type: "answered"; readonly answer: StudioPublishAnswer }
   | { readonly type: "back" };
-
-export const studioPublishCancelledNotice = "Publishing stopped.";
 
 export const initialStudioPublishState = (
   title: string,
@@ -100,7 +102,7 @@ export const studioPublishReducer = (
         return { ...state, current: { step: "published", copy: answer.copy } };
       }
       if (answer.status === "cancelled") {
-        return { ...state, current: { step: "choose", notice: studioPublishCancelledNotice } };
+        return { ...state, current: { step: "choose", notice: studioPublishNotices.cancelled } };
       }
       return {
         ...state,
@@ -108,16 +110,21 @@ export const studioPublishReducer = (
       };
     }
     case "back":
-      break;
+      return state.current.step === "failed"
+        ? { ...state, current: { step: "choose", notice: null } }
+        : state;
   }
-  return state.current.step === "failed"
-    ? { ...state, current: { step: "choose", notice: null } }
-    : state;
+  // A new action fails to compile here until it is handled above.
+  return action satisfies never;
 };
 
-/** Whether Try again can send the same publish again as it is. */
+/**
+ * Whether Try again can send the same publish again as it is: only after
+ * the network or the server failed (`StudioPublishFailureReason`). Any
+ * other reason needs a change first, made from Back.
+ */
 export const canTryAgain = (reason: StudioPublishFailureReason) =>
-  reason === "unreachable" || reason === "failed" || reason === "not-signed-in";
+  reason === "unreachable" || reason === "failed";
 
 /** A Space the person can publish into. */
 export interface StudioPublishTarget {
@@ -232,7 +239,7 @@ export function useStudioPublish(options: {
             answer: {
               status: "failed",
               reason: "failed",
-              message: "Publishing didn't work. Nothing was published. Try again in a moment.",
+              message: studioPublishNotices.failed,
             },
           });
         }

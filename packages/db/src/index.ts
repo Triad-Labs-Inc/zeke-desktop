@@ -266,6 +266,7 @@ export {
   SpacePublishRequestReused,
   type SpacePublishStarted,
   startSpacePublish,
+  sweepAbandonedSpacePublishes,
 } from "./spacePublishes.ts";
 export {
   DocVersionNotFound,

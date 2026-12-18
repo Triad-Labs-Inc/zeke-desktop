@@ -8,8 +8,10 @@ import type { StudioScope } from "@zeke/shared";
  *
  * The window makes the request id (a UUID) once per publish the person
  * starts and sends it again unchanged on Try again, so a retry answers the
- * same document instead of making a second one. The session token never
- * leaves the main process.
+ * same document instead of making a second one. When an earlier publish of
+ * the same file into the same Space ended without a sure answer, the main
+ * process sends that one's request id instead, until the server answers
+ * for sure. The session token never leaves the main process.
  */
 
 export const StudioPublishIpcChannel = {
@@ -42,7 +44,7 @@ export interface StudioPublishedCopy {
 }
 
 export interface StudioPublishRequest {
-  /** Made by the window once per publish, sent again on Try again. */
+  /** Made by the window once per publish, sent again on Try again (and to Cancel). */
   readonly requestId: string;
   readonly fileId: string;
   readonly spaceId: string;
@@ -51,17 +53,20 @@ export interface StudioPublishRequest {
 }
 
 /**
- * Why a publish did not finish. `too-large` and `not-publishable` are
- * found before anything is sent; the rest come from the server or the
- * network. Only `unreachable` and `failed` are worth trying again as they
- * are; the others need a change first.
+ * Why a publish did not finish. `not-publishable` and `studio-unavailable`
+ * are found before anything is sent, and `too-large` either before or by
+ * the server; the rest come from the server or the network. Only
+ * `unreachable` and `failed` are worth trying again as they are; the
+ * others need a change first (`canTryAgain` in `renderer/lib/studioPublish.ts`).
  */
 export type StudioPublishFailureReason =
   | "too-large"
   | "not-publishable"
+  | "studio-unavailable"
   | "not-signed-in"
   | "space-gone"
   | "not-allowed"
+  | "refused"
   | "unreachable"
   | "failed";
 

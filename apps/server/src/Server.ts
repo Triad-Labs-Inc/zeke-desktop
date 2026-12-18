@@ -55,7 +55,7 @@ import { makePushDelivery, type PushResult } from "./push/pushService.ts";
 import { PushDevices } from "./PushDevices.ts";
 import { Rooms } from "./Rooms.ts";
 import { RoutingNotes } from "./RoutingNotes.ts";
-import { spacesSweep } from "./spacesSweep.ts";
+import { abandonedPublishesSweep, spacesSweep } from "./spacesSweep.ts";
 import { tellSlackChange } from "./tellRooms.ts";
 import {
   type ConnectedServerDatabase,
@@ -469,6 +469,9 @@ export default class Server extends Cloudflare.Worker<Server>()(
             // "Keep messages" (`messageRetentionSweep.ts`): after the files
             // sweep, so the bytes it leaves wait for the next run's.
             retentionSweep(store, messageFiles, budget).pipe(Effect.provideService(Rooms, rooms)),
+            // Space publishes left unfinished for a day: their rooms are
+            // wiped, from what the run has left, before the Spaces sweep.
+            abandonedPublishesSweep(spaces, budget).pipe(Effect.provideService(DocRooms, docRooms)),
             // Spaces left with members but no editor, as when an editor's
             // guest access ended, get one; their rooms hear of it from what
             // the run has left, last, so they never crowd out the above.

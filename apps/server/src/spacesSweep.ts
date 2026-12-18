@@ -67,3 +67,29 @@ export const tellSweepSpacesPromoted = (
 /** The hourly Spaces sweep with its notices, from what `budget` has left. */
 export const spacesSweep = (spaces: Spaces["Service"], budget: SweepBudget) =>
   spaces.sweep.pipe(Effect.flatMap((promoted) => tellSweepSpacesPromoted(promoted, budget)));
+
+/** The most abandoned publishes one hourly run drops, each one a call to its room. */
+const abandonedPublishesPerRun = 100;
+
+/**
+ * The hourly sweep of abandoned Space publishes (`Spaces.sweepAbandonedPublishes`):
+ * publishes left unfinished for a day, anyone's, are dropped and their
+ * rooms wiped (`DocRooms.docDeleted`, which leaves a room it cannot reach
+ * to the doc projection queue). It drops only as many as the run's
+ * `budget` has calls left for, so no dropped publish's room goes unwiped;
+ * the rest wait for the next run.
+ */
+export const abandonedPublishesSweep = (spaces: Spaces["Service"], budget: SweepBudget) =>
+  Effect.gen(function* () {
+    const limit = Math.min(abandonedPublishesPerRun, budget.left());
+    if (limit < 1) {
+      return;
+    }
+    const docIds = yield* spaces.sweepAbandonedPublishes(limit);
+    budget.spend(docIds.length);
+    const docRooms = yield* DocRooms;
+    yield* Effect.forEach(docIds, (docId) => docRooms.docDeleted(docId), {
+      concurrency: docRoomsAtOnce,
+      discard: true,
+    });
+  });

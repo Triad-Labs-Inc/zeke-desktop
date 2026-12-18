@@ -8,11 +8,34 @@ import { assertBoundedString, assertIsoTimestamp, assertNonEmptyId } from "./stu
  * Space's copy never learns of it, and nothing syncs between the two. One
  * row per publish request, so a retry that answered the same document
  * records it once.
+ *
+ * Beside it, the request id of a publish of a file into a Space whose
+ * outcome is not known yet (the server unreachable, or Cancel after it was
+ * sent): the next publish of that file into that Space reuses it, so the
+ * server answers the copy it may already have made instead of a second
+ * one. It is forgotten once the server answers for sure.
  */
 
 export interface RecordPublishedCopyInput extends StudioPublishedCopy {
   readonly fileId: string;
 }
+
+/** A file and the Space it is published into. */
+export interface PendingPublishKey {
+  readonly fileId: string;
+  readonly spaceId: string;
+}
+
+export interface RememberPendingPublishInput extends PendingPublishKey {
+  readonly requestId: string;
+  /** ISO 8601, UTC. */
+  readonly startedAt: string;
+}
+
+const assertKey = (key: PendingPublishKey) => {
+  assertNonEmptyId("library_file", "fileId", key.fileId);
+  assertNonEmptyId("library_file", "spaceId", key.spaceId);
+};
 
 export const makePublishOps = (deps: {
   readonly db: DatabaseSync;
@@ -32,6 +55,18 @@ export const makePublishOps = (deps: {
     WHERE file_id = ?
     ORDER BY published_at DESC, request_id DESC
     LIMIT 20
+  `);
+  const pendingStmt = db.prepare(`
+    SELECT request_id FROM pending_publishes WHERE file_id = ? AND space_id = ?
+  `);
+  // The first request id stays until it is forgotten: a later one never replaces it.
+  const rememberStmt = db.prepare(`
+    INSERT INTO pending_publishes (file_id, space_id, request_id, started_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT (file_id, space_id) DO NOTHING
+  `);
+  const forgetStmt = db.prepare(`
+    DELETE FROM pending_publishes WHERE file_id = ? AND space_id = ? AND request_id = ?
   `);
 
   return {
@@ -65,6 +100,25 @@ export const makePublishOps = (deps: {
           title: readTextColumn(dbPath, row.title),
           publishedAt: readTextColumn(dbPath, row.published_at),
         }));
+      }),
+    pendingPublishOf: (key: PendingPublishKey): string | null =>
+      runOp("pending_publish_of", () => {
+        assertKey(key);
+        const row = pendingStmt.get(key.fileId, key.spaceId);
+        return row === undefined ? null : readTextColumn(dbPath, row.request_id);
+      }),
+    rememberPendingPublish: (input: RememberPendingPublishInput): void =>
+      runOp("remember_pending_publish", () => {
+        assertKey(input);
+        assertNonEmptyId("library_file", "requestId", input.requestId);
+        assertIsoTimestamp("library_file", "startedAt", input.startedAt);
+        rememberStmt.run(input.fileId, input.spaceId, input.requestId, input.startedAt);
+      }),
+    /** Forgets the pending publish, only while it is still `requestId`'s. */
+    forgetPendingPublish: (input: PendingPublishKey & { readonly requestId: string }): void =>
+      runOp("forget_pending_publish", () => {
+        assertKey(input);
+        forgetStmt.run(input.fileId, input.spaceId, input.requestId);
       }),
   };
 };

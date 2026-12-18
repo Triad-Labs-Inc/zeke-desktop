@@ -4,13 +4,18 @@ import { Effect } from "effect";
 import { Database, drizzleOf, toDatabaseError } from "../src/Database.ts";
 import {
   createSpace,
+  deleteSpace,
+  deleteWorkspace,
   type DocBlockInput,
   dropSpacePublish,
   finishSpacePublish,
+  leaveSpace,
+  leaveWorkspace,
   listDocBlocks,
   listSpaceDocs,
   NoSpaceAccess,
   removeSpaceMember,
+  removeWorkspaceMember,
   type SearchDocHitDetails,
   searchWorkspace,
   type SpaceAccess,
@@ -19,6 +24,7 @@ import {
   SpaceRoleNotAllowed,
   setSpaceMember,
   startSpacePublish,
+  sweepAbandonedSpacePublishes,
 } from "../src/index.ts";
 import { makeSpaceTeam } from "./spaceFixtures.ts";
 import { atLocalDatabase, timeout } from "./testDatabase.ts";
@@ -56,6 +62,33 @@ const pendingOf = (started: Effect.Success<ReturnType<typeof startSpacePublish>>
   assert.strictEqual(started.kind, "pending");
   return started.kind === "pending" ? started.docId : "";
 };
+
+/** Makes the unfinished publish of `docId` look started two days ago. */
+const abandon = (docId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .execute(
+        sql`update space_publishes set created_at = now() - interval '2 days'
+          where doc_id = ${docId}::uuid`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** Starts a publish into `access`'s Space and answers its doc id, unfinished. */
+const startOne = (access: SpaceAccess) =>
+  Effect.map(
+    startSpacePublish(access, { requestId: crypto.randomUUID(), kind: "sheets" }),
+    pendingOf,
+  );
+
+/** Starts and finishes a publish into `access`'s Space, answering its doc's id. */
+const publishOne = (access: SpaceAccess) =>
+  Effect.gen(function* () {
+    const requestId = crypto.randomUUID();
+    yield* startSpacePublish(access, { requestId, kind: "sheets" });
+    return (yield* finishSpacePublish(access, finishInput(requestId))).doc.id;
+  });
 
 const makePublishTeam = Effect.gen(function* () {
   const team = yield* makeSpaceTeam("Publishers");
@@ -137,7 +170,7 @@ describe("publishing into a Space", () => {
           assert.strictEqual(finishedAgain.doc.id, docId);
           assert.deepStrictEqual(finishedAgain.affectedUserIds, []);
           // A failure elsewhere never drops a finished publish.
-          assert.strictEqual(yield* dropSpacePublish(access, requestId), "finished");
+          assert.strictEqual(yield* dropSpacePublish(access, { requestId, docId }), "finished");
           assert.deepStrictEqual(yield* sheetsIn(viewerAccess), [docId]);
         }),
       ),
@@ -212,7 +245,9 @@ describe("publishing into a Space", () => {
           // Lowered to viewer between starting and writing the doc.
           const access = yield* team.spaceOf(team.editor, team.spaceId);
           const lowered = crypto.randomUUID();
-          yield* startSpacePublish(access, { requestId: lowered, kind: "sheets" });
+          const loweredDocId = pendingOf(
+            yield* startSpacePublish(access, { requestId: lowered, kind: "sheets" }),
+          );
           const second = yield* team.add("Second editor");
           yield* setSpaceMember(access, { userId: second, role: "edit" });
           const secondAccess = yield* team.spaceOf(second, team.spaceId);
@@ -221,19 +256,29 @@ describe("publishing into a Space", () => {
             yield* finishSpacePublish(access, finishInput(lowered)).pipe(Effect.flip),
             SpaceRoleNotAllowed,
           );
-          assert.strictEqual(yield* dropSpacePublish(access, lowered), "dropped");
+          assert.strictEqual(
+            yield* dropSpacePublish(access, { requestId: lowered, docId: loweredDocId }),
+            "dropped",
+          );
           assert.deepStrictEqual(yield* sheetsIn(secondAccess), []);
 
           // Taken out of the Space between starting and writing the doc.
           yield* setSpaceMember(secondAccess, { userId: team.editor, role: "edit" });
           const removed = crypto.randomUUID();
-          yield* startSpacePublish(access, { requestId: removed, kind: "sheets" });
-          yield* removeSpaceMember(secondAccess, { userId: team.editor });
+          const removedDocId = pendingOf(
+            yield* startSpacePublish(access, { requestId: removed, kind: "sheets" }),
+          );
+          // Removal drops their unfinished publish with them, for its room to be wiped.
+          const removal = yield* removeSpaceMember(secondAccess, { userId: team.editor });
+          assert.deepStrictEqual(removal.droppedPublishDocIds, [removedDocId]);
           assert.instanceOf(
             yield* finishSpacePublish(access, finishInput(removed)).pipe(Effect.flip),
             NoSpaceAccess,
           );
-          assert.strictEqual(yield* dropSpacePublish(access, removed), "dropped");
+          assert.strictEqual(
+            yield* dropSpacePublish(access, { requestId: removed, docId: removedDocId }),
+            "gone",
+          );
           assert.deepStrictEqual(yield* sheetsIn(secondAccess), []);
 
           // A dropped publish cannot be finished by a straggler.
@@ -282,8 +327,14 @@ describe("publishing into a Space", () => {
             yield* startSpacePublish(secondAccess, { requestId, kind: "sheets" }),
           );
           assert.notStrictEqual(theirs, doc.id);
-          assert.strictEqual(yield* dropSpacePublish(secondAccess, requestId), "dropped");
-          assert.strictEqual(yield* dropSpacePublish(secondAccess, requestId), "gone");
+          assert.strictEqual(
+            yield* dropSpacePublish(secondAccess, { requestId, docId: theirs }),
+            "dropped",
+          );
+          assert.strictEqual(
+            yield* dropSpacePublish(secondAccess, { requestId, docId: theirs }),
+            "gone",
+          );
           assert.deepStrictEqual(yield* sheetsIn(access), [doc.id]);
         }),
       ),
@@ -301,19 +352,197 @@ describe("publishing into a Space", () => {
           const staleDocId = pendingOf(
             yield* startSpacePublish(access, { requestId: stale, kind: "sheets" }),
           );
-          const drizzle = drizzleOf(yield* Database);
-          yield* drizzle
-            .execute(
-              sql`update space_publishes set created_at = now() - interval '2 days'
-                where doc_id = ${staleDocId}::uuid`,
-            )
-            .pipe(Effect.mapError(toDatabaseError));
+          yield* abandon(staleDocId);
           const fresh = yield* startSpacePublish(access, {
             requestId: crypto.randomUUID(),
             kind: "sheets",
           });
           assert.deepStrictEqual(fresh.abandonedDocIds, [staleDocId]);
-          assert.strictEqual(yield* dropSpacePublish(access, stale), "gone");
+          assert.strictEqual(
+            yield* dropSpacePublish(access, { requestId: stale, docId: staleDocId }),
+            "gone",
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "never lets a failed attempt drop a newer attempt with the same request id",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makePublishTeam;
+          const access = yield* team.spaceOf(team.editor, team.spaceId);
+          const requestId = crypto.randomUUID();
+          const older = pendingOf(yield* startSpacePublish(access, { requestId, kind: "sheets" }));
+          assert.strictEqual(
+            yield* dropSpacePublish(access, { requestId, docId: older }),
+            "dropped",
+          );
+          const newer = pendingOf(yield* startSpacePublish(access, { requestId, kind: "sheets" }));
+          assert.notStrictEqual(newer, older);
+          // The older attempt fails late: the newer one is not its to drop.
+          assert.strictEqual(yield* dropSpacePublish(access, { requestId, docId: older }), "gone");
+          const { doc } = yield* finishSpacePublish(access, finishInput(requestId));
+          assert.strictEqual(doc.id, newer);
+          assert.deepStrictEqual(yield* sheetsIn(access), [newer]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "drops the Space's unfinished publishes, anyone's, when the Space is deleted",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makePublishTeam;
+          const access = yield* team.spaceOf(team.editor, team.spaceId);
+          const second = yield* team.add("Second editor");
+          yield* setSpaceMember(access, { userId: second, role: "edit" });
+          const secondAccess = yield* team.spaceOf(second, team.spaceId);
+          const finished = yield* publishOne(access);
+          const mine = yield* startOne(access);
+          const theirs = yield* startOne(secondAccess);
+          const elsewhere = yield* startOne(yield* team.spaceOf(team.editor, team.otherId));
+
+          const deleted = yield* deleteSpace(access);
+          assert.deepStrictEqual(deleted.droppedPublishDocIds, [mine, theirs].toSorted());
+          // The finished one is a real doc, moved out of the Space as every other.
+          assert.deepStrictEqual(deleted.docIds, [finished]);
+          // Another Space's publish is left alone: only it is left to sweep.
+          yield* Effect.forEach([mine, theirs, elsewhere], abandon, { discard: true });
+          assert.deepStrictEqual(
+            yield* sweepAbandonedSpacePublishes({ onlyWorkspaceIds: [team.workspaceId] }),
+            [elsewhere],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "drops only a person's unfinished publishes when they leave or are removed from the Space",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makePublishTeam;
+          const access = yield* team.spaceOf(team.editor, team.spaceId);
+          const second = yield* team.add("Second editor");
+          yield* setSpaceMember(access, { userId: second, role: "edit" });
+          const secondAccess = yield* team.spaceOf(second, team.spaceId);
+
+          const keptDoc = yield* publishOne(secondAccess);
+          const secondPending = yield* startOne(secondAccess);
+          const editorPending = yield* startOne(access);
+          const removal = yield* removeSpaceMember(access, { userId: second });
+          assert.deepStrictEqual(removal.droppedPublishDocIds, [secondPending]);
+
+          yield* setSpaceMember(access, { userId: second, role: "edit" });
+          const left = yield* leaveSpace(access);
+          assert.deepStrictEqual(left.droppedPublishDocIds, [editorPending]);
+
+          // Their finished publish stays in the Space, whole.
+          assert.deepStrictEqual(yield* sheetsIn(yield* team.spaceOf(second, team.spaceId)), [
+            keptDoc,
+          ]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "drops a person's unfinished publishes when they leave or are removed from the workspace",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makePublishTeam;
+          const access = yield* team.spaceOf(team.editor, team.spaceId);
+          const second = yield* team.add("Second editor");
+          yield* setSpaceMember(access, { userId: second, role: "edit" });
+          const secondAccess = yield* team.spaceOf(second, team.spaceId);
+
+          const keptDoc = yield* publishOne(secondAccess);
+          const secondPending = yield* startOne(secondAccess);
+          const editorPending = yield* startOne(access);
+          const removed = yield* removeWorkspaceMember(yield* team.memberOf(team.owner), second);
+          assert.deepStrictEqual(removed.droppedPublishDocIds, [secondPending]);
+
+          const left = yield* leaveWorkspace(yield* team.memberOf(team.editor));
+          assert.deepStrictEqual(left.droppedPublishDocIds, [editorPending]);
+
+          // The finished publish is the Space's doc, and stays.
+          assert.deepStrictEqual(yield* sheetsIn(yield* team.spaceOf(team.viewer, team.spaceId)), [
+            keptDoc,
+          ]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "hands back the rooms of unfinished publishes when the workspace is deleted",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makePublishTeam;
+          const access = yield* team.spaceOf(team.editor, team.spaceId);
+          const finished = yield* publishOne(access);
+          const pending = yield* startOne(access);
+          const deleted = yield* deleteWorkspace(yield* team.memberOf(team.owner));
+          assert.sameMembers([...deleted.docIds], [finished, pending]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "sweeps abandoned publishes of every person, leaving fresh and finished ones",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makePublishTeam;
+          const access = yield* team.spaceOf(team.editor, team.spaceId);
+          const second = yield* team.add("Second editor");
+          yield* setSpaceMember(access, { userId: second, role: "edit" });
+          const secondAccess = yield* team.spaceOf(second, team.spaceId);
+
+          const mine = yield* startOne(access);
+          const theirs = yield* startOne(secondAccess);
+          const freshRequest = crypto.randomUUID();
+          const fresh = pendingOf(
+            yield* startSpacePublish(access, { requestId: freshRequest, kind: "sheets" }),
+          );
+          const finishedRequest = crypto.randomUUID();
+          const finished = pendingOf(
+            yield* startSpacePublish(access, { requestId: finishedRequest, kind: "sheets" }),
+          );
+          yield* finishSpacePublish(access, finishInput(finishedRequest));
+          for (const docId of [mine, theirs, finished]) {
+            yield* abandon(docId);
+          }
+
+          // Another workspace's sweep never reaches this one's.
+          assert.deepStrictEqual(
+            yield* sweepAbandonedSpacePublishes({ onlyWorkspaceIds: [crypto.randomUUID()] }),
+            [],
+          );
+          const only = { onlyWorkspaceIds: [team.workspaceId] };
+          assert.deepStrictEqual(yield* sweepAbandonedSpacePublishes({ ...only, limit: 0 }), []);
+          assert.deepStrictEqual(
+            yield* sweepAbandonedSpacePublishes(only),
+            [mine, theirs].toSorted(),
+          );
+          assert.deepStrictEqual(yield* sweepAbandonedSpacePublishes(only), []);
+          // The fresh one is still there to finish, and the finished doc stays.
+          assert.strictEqual(
+            pendingOf(
+              yield* startSpacePublish(access, { requestId: freshRequest, kind: "sheets" }),
+            ),
+            fresh,
+          );
+          assert.deepStrictEqual(yield* sheetsIn(access), [finished]);
         }),
       ),
     timeout,

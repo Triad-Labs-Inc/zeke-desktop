@@ -25,6 +25,7 @@ import {
   SpaceRoleNotAllowed,
 } from "./spaces.ts";
 import { isShareablePerson, unionOf } from "./shareTargets.ts";
+import { dropUnfinishedPublishesLocked } from "./spacePublishDrops.ts";
 import type { NotAWorkspaceMember } from "./workspaces.ts";
 
 /**
@@ -60,11 +61,15 @@ export interface SpaceMemberSet extends SpaceMembershipChanged {
 export interface SpaceMemberRemoved extends SpaceMembershipChanged {
   readonly space: SpaceDetails;
   readonly removed: boolean;
+  /** The rooms of the person's unfinished publishes into the Space, dropped now: wipe them. */
+  readonly droppedPublishDocIds: ReadonlyArray<string>;
 }
 
 /** What {@link leaveSpace} answers. */
 export interface LeftSpace extends SpaceMembershipChanged {
   readonly spaceId: string;
+  /** The rooms of the person's unfinished publishes into the Space, dropped now: wipe them. */
+  readonly droppedPublishDocIds: ReadonlyArray<string>;
 }
 
 /**
@@ -108,6 +113,12 @@ const removeMemberLocked = (
       )
       .returning({ userId: spaceMembers.userId })
       .pipe(Effect.mapError(toDatabaseError));
+    // Without the Space they can never finish; finished ones are the Space's docs.
+    const droppedPublishDocIds = yield* dropUnfinishedPublishesLocked(tx, {
+      workspaceId,
+      spaceId,
+      userId: targetUserId,
+    });
     const docIds = yield* readSpaceDocIds(tx, workspaceId, spaceId);
     const remaining = members.filter((member) => member.userId !== targetUserId);
     const removed = deleted.length > 0;
@@ -118,6 +129,7 @@ const removeMemberLocked = (
       // Nobody's view changed when there was no one to remove.
       changedUserIds: removed ? [targetUserId] : [],
       affectedUserIds: removed ? members.map((member) => member.userId).toSorted() : [],
+      droppedPublishDocIds,
     };
   });
 
@@ -274,6 +286,7 @@ export const leaveSpace = (
           docIds: result.docIds,
           affectedUserIds: result.affectedUserIds,
           changedUserIds: result.changedUserIds,
+          droppedPublishDocIds: result.droppedPublishDocIds,
         };
       }),
     );

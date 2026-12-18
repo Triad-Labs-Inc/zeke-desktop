@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { OpenDocContext } from "../src/renderer/components/doc-message-card.tsx";
 import { StudioPublishBar } from "../src/renderer/components/studio/studio-publish-bar.tsx";
 import {
+  canTryAgain,
   editableSpacesFor,
   initialStudioPublishState,
   studioPublishReducer,
@@ -15,7 +16,7 @@ import type {
   StudioPublishRequest,
   StudioPublishZekeApi,
 } from "../src/studioPublishIpc.ts";
-import { studioPublishDefaultTitle } from "../src/studioPublishKinds.ts";
+import { studioPublishDefaultTitle, studioPublishNotices } from "../src/studioPublishKinds.ts";
 import { adaSpaces, fakeSpaceSummary } from "./fakeSpaces.ts";
 import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
@@ -88,7 +89,7 @@ describe("Publish request ids", () => {
     let state = studioPublishReducer(start, { type: "start" });
     state = studioPublishReducer(state, { type: "cancelling" });
     state = studioPublishReducer(state, { type: "answered", answer: { status: "cancelled" } });
-    expect(state.current).toEqual({ step: "choose", notice: "Publishing stopped." });
+    expect(state.current).toEqual({ step: "choose", notice: studioPublishNotices.cancelled });
     state = studioPublishReducer(state, { type: "start" });
     state = studioPublishReducer(state, {
       type: "answered",
@@ -137,6 +138,32 @@ describe("Publish request ids", () => {
   it("names the copy after the file, without Studio's extension", () => {
     expect(studioPublishDefaultTitle("Q4 forecast.sheets.json")).toBe("Q4 forecast");
     expect(studioPublishDefaultTitle("Budget.xlsx")).toBe("Budget.xlsx");
+    expect(studioPublishDefaultTitle("Board deck.SLIDES.JSON")).toBe("Board deck");
+    expect(studioPublishDefaultTitle("notes.json")).toBe("notes.json");
+  });
+
+  it("offers Try again only where sending the same publish again can help", () => {
+    expect(canTryAgain("unreachable")).toBe(true);
+    expect(canTryAgain("failed")).toBe(true);
+    for (const reason of [
+      "too-large",
+      "not-publishable",
+      "studio-unavailable",
+      "not-signed-in",
+      "space-gone",
+      "not-allowed",
+      "refused",
+    ] as const) {
+      expect([reason, canTryAgain(reason)]).toEqual([reason, false]);
+    }
+  });
+
+  it("never says nothing was published when the server may have the copy", () => {
+    for (const notice of [studioPublishNotices.unreachable, studioPublishNotices.cancelled]) {
+      expect(notice).not.toContain("Nothing was published");
+      expect(notice).toContain("duplicate");
+    }
+    expect(studioPublishNotices.refused).not.toContain("MB");
   });
 });
 
@@ -199,21 +226,23 @@ describe("Publish to Space dialog", () => {
 
     // Progress, then Cancel: the same publish stops.
     expect(await screen.findByText("Publishing to Finance")).toBeTruthy();
+    expect(screen.getByText(/It appears in the Space when it's done\./)).toBeTruthy();
     expect(screen.getByRole("progressbar")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(fake.cancels).toEqual([fake.requests[0]?.requestId]);
     await fake.answer({ status: "cancelled" });
-    expect(await screen.findByText("Publishing stopped.")).toBeTruthy();
+    expect(await screen.findByText(studioPublishNotices.cancelled)).toBeTruthy();
 
     // Publishing again as it was is the same publish: the same id.
     await user.click(screen.getByRole("button", { name: "Publish" }));
     await fake.answer({
       status: "failed",
       reason: "unreachable",
-      message: "Zeke could not reach the server. Nothing was published. Try again in a moment.",
+      message: studioPublishNotices.unreachable,
     });
     expect(await screen.findByText("Not published")).toBeTruthy();
-    expect(screen.getByRole("alert").textContent).toContain("Nothing was published");
+    expect(screen.getByRole("alert").textContent).toContain("may already be in the Space");
+    expect(screen.getByRole("alert").textContent).not.toContain("Nothing was published");
     await user.click(screen.getByRole("button", { name: "Try again" }));
     await fake.answer({
       status: "published",
@@ -284,6 +313,50 @@ describe("Publish to Space dialog", () => {
     await user.click(screen.getByRole("button", { name: "Publish" }));
     expect(fake.requests).toHaveLength(2);
     expect(fake.requests[1]!.requestId).not.toBe(fake.requests[0]!.requestId);
+  });
+
+  it("after Cancel, opening the dialog again publishes the same file into the same Space", async () => {
+    stubZeke({ spaces: spacesView });
+    const user = userEvent.setup();
+    const fake = makeApi();
+    renderBar(fake.api);
+    await user.click(await screen.findByRole("button", { name: "Publish to Space" }));
+    await user.click(screen.getByRole("radio", { name: "Finance" }));
+    await user.click(screen.getByRole("button", { name: "Publish" }));
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    await fake.answer({ status: "cancelled" });
+    expect(await screen.findByText(studioPublishNotices.cancelled)).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await user.click(screen.getByRole("button", { name: "Publish to Space" }));
+    await user.click(screen.getByRole("radio", { name: "Finance" }));
+    await user.click(screen.getByRole("button", { name: "Publish" }));
+    // The window's id is new; the main process sends the kept one for this
+    // file and Space instead (`StudioPublish.test.ts`), so nothing doubles.
+    expect(fake.requests.map(({ fileId, spaceId }) => ({ fileId, spaceId }))).toEqual([
+      { fileId: "file-1", spaceId: "s-fin" },
+      { fileId: "file-1", spaceId: "s-fin" },
+    ]);
+  });
+
+  it("offers Back, not Try again, when Studio is not open or the Space refused the copy", async () => {
+    stubZeke({ spaces: spacesView });
+    const user = userEvent.setup();
+    const fake = makeApi();
+    renderBar(fake.api);
+    await user.click(await screen.findByRole("button", { name: "Publish to Space" }));
+    await user.click(screen.getByRole("radio", { name: "Finance" }));
+    for (const [reason, message] of [
+      ["studio-unavailable", studioPublishNotices.studioUnavailable],
+      ["refused", studioPublishNotices.refused],
+    ] as const) {
+      await user.click(screen.getByRole("button", { name: "Publish" }));
+      await fake.answer({ status: "failed", reason, message });
+      expect(screen.getByRole("alert").textContent).toBe(message);
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Back" }));
+    }
   });
 
   it("says so calmly when no Space can take it", async () => {

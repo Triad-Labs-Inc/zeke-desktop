@@ -12,8 +12,9 @@
  * always keeps at least the difference.
  *
  * The doc images sweep (`DocMedia.sweep`) takes its few store calls from
- * the same budget, between the two, and the Spaces sweep's room notices
- * (`tellSweepSpacesPromoted` in `spacesSweep.ts`) take what is left after both. The other
+ * the same budget, between the two; the wipes of abandoned Space publishes'
+ * rooms and the Spaces sweep's room notices (`abandonedPublishesSweep` and
+ * `tellSweepSpacesPromoted` in `spacesSweep.ts`) take what is left after both. The other
  * sweeps (custom emoji, Slack, link previews) are bounded by their own
  * limits (their batches, time budgets and `revokesPerClaim`-like caps) and
  * are not counted here: they make few calls an hour beside these, and

@@ -259,6 +259,9 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       searchLibraryFiles: lift((db) => db.searchLibraryFiles),
       recordPublishedCopy: lift((db) => db.recordPublishedCopy),
       listPublishedCopies: lift((db) => db.listPublishedCopies),
+      pendingPublishOf: lift((db) => db.pendingPublishOf),
+      rememberPendingPublish: lift((db) => db.rememberPendingPublish),
+      forgetPendingPublish: lift((db) => db.forgetPendingPublish),
       recordCopiedFrom: lift((db) => db.recordCopiedFrom),
       getCopiedFrom: lift((db) => db.getCopiedFrom),
     };

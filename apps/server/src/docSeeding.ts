@@ -19,9 +19,13 @@ import { liveUnavailable } from "./Rooms.ts";
  * kept version's copy (`docVersionRoutes.ts`) and a create with a seed
  * (`docRoutes.ts`, `spaceRoutes.ts`). The state goes to the new doc's
  * empty room only (`DocRooms.seedSnapshot`, which refuses any room that
- * already holds state), read by the doc's kind (`docKindFormats.ts`). A
- * new doc that could not be started is deleted, never left blank or half
- * made.
+ * already holds state), read by the doc's kind (`docKindFormats.ts`). On
+ * these routes the doc exists before its room holds state, and a new doc
+ * that could not be started is deleted, never left blank or half made.
+ *
+ * Publishing into a Space (`spacePublish.ts`) reads its seed here too, but
+ * goes the other way round: it reserves the doc id in `space_publishes`,
+ * seeds the room first, and only then inserts the doc.
  */
 
 /**
@@ -42,7 +46,7 @@ const invalidSeed = new InvalidWorkspaceRequest({
  * whether its own size or its size without comment marks is over.
  */
 export const seedTooLarge = new InvalidWorkspaceRequest({
-  message: `This document is too large to publish: its saved state is over ${docMaxEncodedBytes / 1_000_000} MB, the most one shared document can hold. Make it smaller and try again.`,
+  message: `This document is too large: its saved state is over ${docMaxEncodedBytes / 1_000_000} MB, the most one shared document can hold. Make it smaller and try again.`,
 });
 
 /** A seed as the new doc's room takes it. */
@@ -163,8 +167,10 @@ export const seedNewDocRoom = (
  * created. `create` makes the doc at the seed's stored format, so an app
  * that cannot read it opens it read-only; the new doc's room then takes
  * the seed ({@link seedNewDocRoom}), and a doc whose room refuses it is
- * deleted. The doc exists before its room holds state, as a version's
- * copy does: a room is only ever seeded for a doc Postgres already has.
+ * deleted. On this route the doc exists before its room holds state, as
+ * a version's copy does: a room is only ever seeded for a doc Postgres
+ * already has (a Space publish, `spacePublish.ts`, reserves its id in
+ * `space_publishes` and seeds first instead).
  */
 export const createDocFromRequest = <
   Created extends { readonly doc: { readonly id: string; readonly kind: DocKind } },

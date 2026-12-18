@@ -1,4 +1,3 @@
-import { AccountId, StudioFileId, WorkspaceId } from "@zeke/shared";
 import { studioMaxDocumentTitleLength } from "@zeke/shared/studioDocumentContracts";
 import { Effect, Option, Schema } from "effect";
 import {
@@ -7,7 +6,7 @@ import {
   type StudioPublishedCopy,
   StudioPublishIpcChannel,
 } from "../../studioPublishIpc.ts";
-import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
+import { ExpectedScope, SafeStudioFileId } from "./studioCallParts.ts";
 import { StudioPublish } from "./studioPublish.ts";
 
 /**
@@ -17,13 +16,7 @@ import { StudioPublish } from "./studioPublish.ts";
  * never comes from or goes to the window.
  */
 
-const SafeStudioFileId = StudioFileId.pipe(
-  Schema.check(Schema.makeFilter((value) => isSafeIdSegment(value), { title: "SafeStudioFileId" })),
-);
-
 const RequestId = Schema.String.check(Schema.isUUID());
-
-const ExpectedScope = Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId });
 
 const decodePublish = Schema.decodeUnknownOption(
   Schema.Struct({

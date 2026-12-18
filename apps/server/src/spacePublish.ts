@@ -1,6 +1,6 @@
 import type { DocSummary, SpaceAccess, WorkspaceMember } from "@zeke/db";
 import { Doc, InvalidWorkspaceRequest, PublishToSpaceRequest } from "@zeke/shared";
-import { canEditWithDocRole } from "@zeke/shared/docRules";
+import { canEditWithDocRole, normalizeDocTitle } from "@zeke/shared/docRules";
 import { Effect, Schema } from "effect";
 import { HttpServerError, RequestParseError } from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -13,7 +13,7 @@ import { docKindFormatOf } from "./docs/docKindFormats.ts";
 import { toDoc } from "./docWire.ts";
 import { privateResponse, requireJsonContentType } from "./jsonRoutes.ts";
 import { liveUnavailable } from "./Rooms.ts";
-import { spaceActionNotAllowed, Spaces } from "./Spaces.ts";
+import { invalidTitle, spaceActionNotAllowed, Spaces } from "./Spaces.ts";
 import { tellDocsChanged } from "./tellRooms.ts";
 
 /**
@@ -23,9 +23,9 @@ import { tellDocsChanged } from "./tellRooms.ts";
  * steps and what a retry picks up are at the top of `spacePublishes.ts` in
  * `@zeke/db`; in short:
  *
- * 1. The `edit` role is checked, then the seed is read (`readSeed`), so a
- *    viewer's seed is never decoded and a document over the size limit is
- *    refused before anything is created.
+ * 1. The `edit` role is checked, then the title and the seed are read
+ *    (`readSeed`), so a viewer's seed is never decoded, and a bad title or
+ *    a document over the size limit is refused before anything is created.
  * 2. The publish is started, or found: its doc id comes from our row.
  * 3. That id's room is seeded (`DocRooms.seedSnapshot`). A room that
  *    refuses already holds a state: this publish's own, from a try that
@@ -83,8 +83,14 @@ export const publishToSpace = (
   body: PublishToSpaceRequest,
 ) =>
   Effect.gen(function* () {
+    // The route checks this too; here for callers that skip the route.
     if (!canEditWithDocRole(access.spaceRole)) {
       return yield* spaceActionNotAllowed;
+    }
+    // Checked again when the publish finishes; first here, so a bad title
+    // never leaves a seeded room behind.
+    if (normalizeDocTitle(body.title ?? "") === null) {
+      return yield* invalidTitle;
     }
     const read = yield* readSeed(body.kind, body.seed);
     const spaces = yield* Spaces;
@@ -109,7 +115,7 @@ export const publishToSpace = (
     const giveUp = <E>(error: E) =>
       Effect.gen(function* () {
         const dropped = yield* spaces
-          .dropPublish(access, body.requestId)
+          .dropPublish(access, { requestId: body.requestId, docId })
           .pipe(Effect.orElseSucceed(() => "unknown" as const));
         // A finished publish's room is its doc's; one still recorded is a retry's.
         if (dropped === "dropped" || dropped === "gone") {

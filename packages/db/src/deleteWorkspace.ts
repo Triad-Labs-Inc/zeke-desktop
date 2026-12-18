@@ -25,6 +25,7 @@ import {
 } from "./schema.ts";
 import { queueWorkspaceSlackTokensInTx } from "./slack/slackConnections.ts";
 import { lockSlackOf } from "./slack/slackLock.ts";
+import { dropUnfinishedPublishesLocked } from "./spacePublishDrops.ts";
 import {
   activeMember,
   NotAWorkspaceMember,
@@ -40,7 +41,11 @@ export interface DeletedWorkspace {
   readonly revokedSlackTokens: ReadonlyArray<string>;
   /** The store key of the workspace's picture, for the server to delete; `null` for none. */
   readonly iconKey: string | null;
-  /** The workspace's docs, which the delete cascades away, so the server wipes their rooms. */
+  /**
+   * The workspace's docs, which the delete cascades away, and the doc ids
+   * of its unfinished Space publishes, whose rooms may hold a seeded state:
+   * the server wipes all their rooms.
+   */
   readonly docIds: ReadonlyArray<string>;
 }
 
@@ -262,6 +267,10 @@ export const deleteWorkspace = (
           .from(docs)
           .where(eq(docs.workspaceId, member.workspaceId))
           .pipe(Effect.mapError(toDatabaseError));
+        // Every member row is locked above, so no publish starts meanwhile.
+        const unfinishedPublishes = yield* dropUnfinishedPublishesLocked(tx, {
+          workspaceId: member.workspaceId,
+        });
 
         yield* tx
           .delete(workspaces)
@@ -272,7 +281,7 @@ export const deleteWorkspace = (
           memberUserIds: lockedMembers.map((row) => row.userId),
           revokedSlackTokens,
           iconKey: lockedWorkspace.iconKey,
-          docIds: deletedDocs.map((row) => row.id),
+          docIds: [...deletedDocs.map((row) => row.id), ...unfinishedPublishes],
         };
       }),
     );

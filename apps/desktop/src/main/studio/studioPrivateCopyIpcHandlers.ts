@@ -1,4 +1,4 @@
-import { AccountId, DocId, StudioFileId, WorkspaceId } from "@zeke/shared";
+import { DocId } from "@zeke/shared";
 import { docKinds } from "@zeke/shared/docRules";
 import { Effect, Option, Schema } from "effect";
 import {
@@ -8,7 +8,7 @@ import {
   StudioPrivateCopyIpcChannel,
 } from "../../studioPrivateCopyIpc.ts";
 import { studioPrivateCopyNotices } from "../../studioPrivateCopyKinds.ts";
-import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
+import { ExpectedScope, SafeStudioFileId } from "./studioCallParts.ts";
 import { StudioPrivateCopy } from "./studioPrivateCopy.ts";
 
 /**
@@ -16,12 +16,6 @@ import { StudioPrivateCopy } from "./studioPrivateCopy.ts";
  * window names must be the active Studio scope (`inActiveScope` refuses
  * any other), so a copy only ever lands in the workspace it was taken in.
  */
-
-const SafeStudioFileId = StudioFileId.pipe(
-  Schema.check(Schema.makeFilter((value) => isSafeIdSegment(value), { title: "SafeStudioFileId" })),
-);
-
-const ExpectedScope = Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId });
 
 const decodeTake = Schema.decodeUnknownOption(
   Schema.Struct({

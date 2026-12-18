@@ -169,8 +169,14 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       );
     `);
   },
-  // Migration 2 (user_version 1 -> 2): where library files were published
-  // into a Space, kept on this computer only (`studioPublishOps.ts`).
+  // Migration 2 (user_version 1 -> 2): Spaces, kept on this computer only.
+  // `published_copies`: where library files were published into a Space
+  // (`studioPublishOps.ts`). `pending_publishes`: the request id of a
+  // publish whose outcome is not known yet, per file and Space, so trying
+  // again never makes a second copy (`studioPublishOps.ts`); the database
+  // is one workspace's, so the workspace is implied. `copied_from`: which
+  // Space document a library file is a private copy of
+  // (`studioCopiedFromOps.ts`).
   (database) => {
     database.exec(`
       CREATE TABLE published_copies (
@@ -183,12 +189,13 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
         published_at TEXT NOT NULL
       ) STRICT;
       CREATE INDEX published_copies_file_idx ON published_copies (file_id, published_at DESC);
-    `);
-  },
-  // Migration 3 (user_version 2 -> 3): which Space document a library file
-  // is a private copy of, kept on this computer only (`studioCopiedFromOps.ts`).
-  (database) => {
-    database.exec(`
+      CREATE TABLE pending_publishes (
+        file_id TEXT NOT NULL REFERENCES library_files (file_id) ON DELETE CASCADE,
+        space_id TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        PRIMARY KEY (file_id, space_id)
+      ) STRICT;
       CREATE TABLE copied_from (
         file_id TEXT PRIMARY KEY REFERENCES library_files (file_id) ON DELETE CASCADE,
         doc_id TEXT NOT NULL,
@@ -317,6 +324,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "title",
     "published_at",
   ],
+  pending_publishes: ["file_id", "space_id", "request_id", "started_at"],
   copied_from: ["file_id", "doc_id", "space_id", "space_name", "title", "copied_at"],
 };
 
@@ -325,7 +333,8 @@ export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExp
 /** The schema version that added each table after the first. */
 const studioTableAddedIn: Readonly<Record<string, number>> = {
   published_copies: 2,
-  copied_from: 3,
+  pending_publishes: 2,
+  copied_from: 2,
 };
 
 /**

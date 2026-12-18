@@ -57,6 +57,7 @@ import {
   customEmoji,
   docImages,
   slackEmojiImports,
+  spacePublishes,
 } from "./schema.ts";
 import { maxSlackHistoryHolds } from "./slack/slackHistory.ts";
 import { lockSlackOf } from "./slack/slackLock.ts";
@@ -458,6 +459,23 @@ export const ageDocImagesForTests = (input: {
             }),
       })
       .where(inArray(docImages.id, [...input.imageIds]))
+      .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+  });
+
+/**
+ * Moves the start of the Space publishes of `docIds` back by `hoursAgo`
+ * hours, so a test can sweep them as abandoned. For tests only.
+ */
+export const ageSpacePublishesForTests = (input: {
+  readonly docIds: ReadonlyArray<string>;
+  readonly hoursAgo: number;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .update(spacePublishes)
+      .set({ createdAt: sql`now() - make_interval(hours => ${input.hoursAgo})` })
+      .where(inArray(spacePublishes.docId, [...input.docIds]))
       .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
   });
 
