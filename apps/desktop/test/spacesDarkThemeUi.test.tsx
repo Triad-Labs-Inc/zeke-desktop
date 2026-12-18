@@ -315,6 +315,62 @@ describe("The Slides editor in the dark theme (F32b)", () => {
     },
   );
 
+  it("draws the marquee, the frame of a box being typed in and a table's cell in your selection's ink, ringed", () => {
+    stubWindowWidth(1_400);
+    renderEditor({
+      ...deckIn(defaultStudioSlideTheme),
+      slides: [
+        {
+          id: "slide-1",
+          elements: [
+            textBox("a", "Alpha", 100, 100),
+            {
+              id: "t1",
+              kind: "table",
+              x: 600,
+              y: 300,
+              width: 400,
+              height: 120,
+              rows: [["1", "2"]],
+            },
+          ],
+        },
+      ],
+    });
+    const el = stage();
+    el.setPointerCapture = () => undefined;
+    vi.spyOn(el, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, studioSlideWidth, studioSlideHeight),
+    );
+    fireEvent.pointerDown(el, { pointerId: 1, button: 0, clientX: 40, clientY: 600 });
+    fireEvent.pointerMove(el, { pointerId: 1, clientX: 300, clientY: 700 });
+    const marquee = screen.getByTestId("slides-marquee");
+    expect(marquee.className).toContain("border-slide-selection");
+    expect(marquee.className).toContain("bg-slide-selection/10");
+    expect(marquee.className).toContain("shadow-slide-selection");
+    expect(marquee.className).not.toContain("foreground");
+    fireEvent.pointerUp(el, { pointerId: 1, clientX: 300, clientY: 700 });
+
+    stage().focus();
+    fireEvent.keyDown(stage(), { key: "Tab" });
+    fireEvent.keyDown(stage(), { key: "Enter" });
+    const editFrame = screen.getByTestId("slides-edit-frame");
+    expect(editFrame.className).toContain("border-slide-selection");
+    expect(editFrame.className).toContain("shadow-slide-selection");
+    expect(editFrame.className).not.toContain("foreground");
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text box" }), { key: "Escape" });
+
+    // From the text box, Tab selects the table and Enter types in its first cell.
+    stage().focus();
+    fireEvent.keyDown(stage(), { key: "Tab" });
+    fireEvent.keyDown(stage(), { key: "Enter" });
+    const cell = screen.getByTestId("slides-table-cell-editor");
+    expect(cell.className).toContain("outline-slide-selection");
+    expect(cell.className).not.toContain("foreground");
+    expect(cell.style.boxShadow).toContain("var(--slide-selection-ring)");
+    expect(lightOnlyClassesIn(editorRegion())).toEqual([]);
+  });
+
   it("opens the narrow Format drawer and the filmstrip on dark surfaces", () => {
     stubWindowWidth(900);
     renderEditor(deckIn(defaultStudioSlideTheme));

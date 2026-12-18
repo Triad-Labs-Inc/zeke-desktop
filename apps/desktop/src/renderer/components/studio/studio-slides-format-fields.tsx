@@ -1,6 +1,13 @@
 import { roundTenth } from "@zeke/shared/studioSlidesGeometry";
 import type { StudioSlideTextAlign, StudioSlideTheme } from "@zeke/shared/studioSlides";
-import { type KeyboardEvent, type ReactNode, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
@@ -159,12 +166,32 @@ export function SlideAlignControl({
 /**
  * Typing changes nothing until Enter or leaving the field; Escape puts the
  * value back and keeps the editor open. While something is typed and not yet
- * applied, undo is the field's own.
+ * applied, undo is the field's own. A field that goes away mid-edit, as the
+ * Format panel does when the window narrows, applies what was typed: no blur
+ * comes then.
  */
 const useDraft = (shown: string, commit: (typed: string) => void) => {
   const [draft, setDraft] = useState<string | null>(null);
+  const pending = useRef<{ draft: string | null; commit: (typed: string) => void }>({
+    draft: null,
+    commit,
+  });
+  useLayoutEffect(() => {
+    pending.current = { draft, commit };
+  });
+  useEffect(
+    () => () => {
+      const left = pending.current;
+      pending.current = { draft: null, commit: left.commit };
+      if (left.draft !== null) {
+        left.commit(left.draft);
+      }
+    },
+    [],
+  );
   const finish = () => {
     if (draft !== null) {
+      pending.current = { draft: null, commit };
       setDraft(null);
       commit(draft);
     }
@@ -176,6 +203,7 @@ const useDraft = (shown: string, commit: (typed: string) => void) => {
     } else if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      pending.current = { draft: null, commit };
       setDraft(null);
     } else if (
       draft !== null &&

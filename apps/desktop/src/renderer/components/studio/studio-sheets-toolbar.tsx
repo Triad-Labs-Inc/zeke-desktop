@@ -10,6 +10,7 @@ import {
   AlignRightIcon,
   BarChart3Icon,
   BoldIcon,
+  CheckIcon,
   ChevronDownIcon,
   DownloadIcon,
   FilterIcon,
@@ -440,7 +441,11 @@ const alignChoices: ReadonlyArray<{
   { align: "right", label: "Align right", Icon: AlignRightIcon },
 ];
 
-/** The alignment buttons folded into one menu, its button showing the cell's alignment. */
+/**
+ * The alignment buttons folded into one menu, its button showing the cell's
+ * alignment. Plain items rather than radio ones: choosing the current
+ * alignment again still applies it to the whole selection, as the buttons do.
+ */
 function AlignMenu({
   align,
   onSetAlign,
@@ -466,19 +471,23 @@ function AlignMenu({
         <ChevronDownIcon aria-hidden="true" className="size-3! text-muted-foreground" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        <DropdownMenuRadioGroup<StudioSheetCellAlign | "">
-          value={align ?? ""}
-          onValueChange={(next) => {
-            if (next !== "") onSetAlign(next);
-          }}
-        >
-          {alignChoices.map(({ align: each, label, Icon }) => (
-            <DropdownMenuRadioItem key={each} value={each} label={label} closeOnSelect>
-              <Icon aria-hidden="true" className="size-3.5" />
-              {label}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
+        {alignChoices.map(({ align: each, label, Icon }) => (
+          <DropdownMenuItem
+            key={each}
+            label={label}
+            data-current={each === align ? "" : undefined}
+            onSelect={() => {
+              onSetAlign(each);
+            }}
+            className="pr-7 data-current:font-medium"
+          >
+            <Icon aria-hidden="true" className="size-3.5" />
+            {label}
+            {each === align ? (
+              <CheckIcon aria-hidden="true" className="absolute right-2 size-3.5!" />
+            ) : null}
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );

@@ -4,26 +4,16 @@ import type {
   StudioSlideResolvedAsset,
   StudioSlidesDeck,
 } from "@zeke/shared/studioSlides";
-import { ChevronDownIcon, EllipsisIcon, PlusIcon } from "lucide-react";
-import { type DragEvent, type KeyboardEvent, memo, useRef, useState } from "react";
-import { useAfterMenuClose } from "../../lib/useAfterMenuClose.ts";
+import { ChevronDownIcon, PlusIcon } from "lucide-react";
+import { memo } from "react";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from "../ui/dropdown-menu.tsx";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "../ui/dropdown-menu.tsx";
 import type { SlidePresencePerson } from "../../lib/deckPresence.ts";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
 import { SlideThumbPresence } from "./studio-slides-presence.tsx";
 import { SlideLayoutItems, slideLayoutMenuClassName } from "./studio-slides-layouts.tsx";
+import { SlideMenu, useSlideListControls } from "./studio-slides-list-controls.tsx";
 
 export interface StudioSlidesRailProps {
   readonly deck: StudioSlidesDeck;
@@ -51,14 +41,6 @@ export interface StudioSlidesRailProps {
   readonly onCommentOnSlide?: (slideId: string) => void;
 }
 
-const slideDragType = "application/x-zeke-slide";
-
-/** Where a dragged slide lands: above this slide, or below it past its middle. */
-const dropIndexFor = (event: DragEvent<HTMLLIElement>, index: number): number => {
-  const rect = event.currentTarget.getBoundingClientRect();
-  return event.clientY < rect.top + rect.height / 2 ? index : index + 1;
-};
-
 /**
  * The slides down the left of the editor. Click or the arrow keys select a
  * slide; right-click or ⋯ opens its menu, where a new slide or a change of
@@ -82,99 +64,18 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
   slidePresence,
   onCommentOnSlide,
 }: StudioSlidesRailProps) {
-  const [menuSlideId, setMenuSlideId] = useState<string | null>(null);
-  // "Comment on slide" runs once its menu has closed, so the menu gives the
-  // focus back to its button before the comment's box takes it.
-  const afterMenu = useAfterMenuClose();
-  const hasMenu = canEdit || onCommentOnSlide !== undefined;
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dropIndex, setDropIndex] = useState<number | null>(null);
-  const buttonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const list = useSlideListControls({
+    deck,
+    currentIndex,
+    canEdit,
+    onSelect,
+    onMove,
+    onDuplicate,
+    onDelete,
+    axis: "vertical",
+    hasMenu: canEdit || onCommentOnSlide !== undefined,
+  });
   const slideCount = deck.slides.length;
-
-  const focusSlide = (index: number) => {
-    const slide = deck.slides[index];
-    if (slide !== undefined) {
-      onSelect(index);
-      buttonRefs.current.get(slide.id)?.focus();
-    }
-  };
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLOListElement>) => {
-    const current = deck.slides[currentIndex];
-    // A slide's open menu shows inside its row; its keys are the menu's own.
-    if (
-      current === undefined ||
-      (event.target instanceof Element && event.target.closest('[role="menu"]') !== null)
-    ) {
-      return;
-    }
-    const mod = event.metaKey || event.ctrlKey;
-    if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-      if (!canEdit) {
-        return;
-      }
-      event.preventDefault();
-      const target = currentIndex + (event.key === "ArrowUp" ? -1 : 1);
-      if (target >= 0 && target < slideCount) {
-        onMove(current.id, target);
-        onSelect(target);
-      }
-      return;
-    }
-    if (mod && event.key.toLowerCase() === "d") {
-      if (canEdit) {
-        event.preventDefault();
-        onDuplicate(current.id);
-      }
-      return;
-    }
-    if (event.key === "Delete" || event.key === "Backspace") {
-      if (canEdit && slideCount > 1) {
-        event.preventDefault();
-        onDelete(current.id);
-      }
-      return;
-    }
-    if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
-      event.preventDefault();
-      focusSlide(Math.max(0, currentIndex - 1));
-    } else if (event.key === "ArrowDown" || event.key === "ArrowRight") {
-      event.preventDefault();
-      focusSlide(Math.min(slideCount - 1, currentIndex + 1));
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      focusSlide(0);
-    } else if (event.key === "End") {
-      event.preventDefault();
-      focusSlide(slideCount - 1);
-    }
-  };
-
-  const finishDrag = () => {
-    setDraggingId(null);
-    setDropIndex(null);
-  };
-
-  const handleDrop = (event: DragEvent<HTMLLIElement>, index: number) => {
-    const slideId = event.dataTransfer.getData(slideDragType) || draggingId;
-    const target = dropIndexFor(event, index);
-    finishDrag();
-    if (slideId === null || slideId.length === 0) {
-      return;
-    }
-    event.preventDefault();
-    const from = deck.slides.findIndex((slide) => slide.id === slideId);
-    if (from < 0) {
-      return;
-    }
-    // Landing below its own place shifts every later index up by one.
-    const toIndex = target > from ? target - 1 : target;
-    if (toIndex !== from) {
-      onMove(slideId, toIndex);
-      onSelect(toIndex);
-    }
-  };
 
   return (
     <nav
@@ -186,39 +87,20 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
     >
       <ol
         aria-label="Slides"
-        onKeyDown={handleKeyDown}
+        onKeyDown={list.onKeyDown}
         className={cn("flex flex-col", compact ? "gap-2.5" : "gap-3")}
       >
         {deck.slides.map((slide, index) => {
           const active = index === currentIndex;
           const label = slide.title ?? `Slide ${index + 1}`;
-          const menuOpen = menuSlideId === slide.id;
+          const menuOpen = list.menuSlideId === slide.id;
           return (
             <li
               key={slide.id}
-              draggable={canEdit}
-              onDragStart={(event) => {
-                event.dataTransfer.setData(slideDragType, slide.id);
-                event.dataTransfer.effectAllowed = "move";
-                setDraggingId(slide.id);
-              }}
-              onDragOver={(event) => {
-                if (draggingId === null) {
-                  return;
-                }
-                event.preventDefault();
-                setDropIndex(dropIndexFor(event, index));
-              }}
-              onDrop={(event) => handleDrop(event, index)}
-              onDragEnd={finishDrag}
-              onContextMenu={(event) => {
-                event.preventDefault();
-                onSelect(index);
-                setMenuSlideId(slide.id);
-              }}
+              {...list.itemProps(slide.id, index)}
               className="group/slide relative flex gap-1.5"
             >
-              {dropIndex === index ? <DropLine edge="top" /> : null}
+              {list.dropIndex === index ? <DropLine edge="top" /> : null}
               {!compact ? (
                 <span
                   aria-hidden="true"
@@ -231,18 +113,12 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
                 </span>
               ) : null}
               <button
-                ref={(el) => {
-                  if (el === null) {
-                    buttonRefs.current.delete(slide.id);
-                  } else {
-                    buttonRefs.current.set(slide.id, el);
-                  }
-                }}
+                ref={list.buttonRef(slide.id)}
                 type="button"
                 tabIndex={active ? 0 : -1}
                 aria-current={active ? "true" : undefined}
                 aria-label={`Slide ${index + 1}: ${label}`}
-                aria-keyshortcuts={canEdit ? "Alt+ArrowUp Alt+ArrowDown Meta+D Delete" : undefined}
+                aria-keyshortcuts={list.keyShortcuts}
                 onClick={() => onSelect(index)}
                 className={cn(
                   "block shrink-0 overflow-hidden rounded-[4px] outline-offset-1 focus-visible:outline-2 focus-visible:outline-ring",
@@ -252,7 +128,7 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
                     : menuOpen
                       ? "outline-2 outline-muted-foreground"
                       : "",
-                  draggingId === slide.id ? "opacity-50" : "",
+                  list.draggingId === slide.id ? "opacity-50" : "",
                 )}
               >
                 <StudioSlideCanvas
@@ -264,88 +140,26 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
                   className="rounded-[4px]"
                 />
               </button>
-              {hasMenu ? (
-                <DropdownMenu
+              {canEdit || onCommentOnSlide !== undefined ? (
+                <SlideMenu
+                  slide={slide}
+                  index={index}
+                  slideCount={slideCount}
+                  canEdit={canEdit}
                   open={menuOpen}
-                  onOpenChange={(open) => {
-                    afterMenu.onOpenChange(open);
-                    setMenuSlideId(open ? slide.id : null);
-                  }}
-                  onOpenChangeComplete={afterMenu.onOpenChangeComplete}
-                >
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="md"
-                        tabIndex={-1}
-                        aria-label={`More for slide ${index + 1}`}
-                        className={cn(
-                          "absolute top-1 right-1 size-6 p-0 opacity-0 shadow-xs group-hover/slide:opacity-100 focus-visible:opacity-100 [&_svg]:size-3.5",
-                          menuOpen ? "opacity-100" : "",
-                        )}
-                      />
-                    }
-                  >
-                    <EllipsisIcon aria-hidden="true" />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-[220px]">
-                    {canEdit ? (
-                      <>
-                        <DropdownMenuSub>
-                          <DropdownMenuSubTrigger>New slide after</DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent className={slideLayoutMenuClassName}>
-                            <SlideLayoutItems
-                              current={undefined}
-                              onChoose={(layout) => onAddAfter(index, layout)}
-                            />
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                        <DropdownMenuItem label="Duplicate" onClick={() => onDuplicate(slide.id)}>
-                          Duplicate
-                          <DropdownMenuShortcut>⌘D</DropdownMenuShortcut>
-                        </DropdownMenuItem>
-                        <DropdownMenuSub>
-                          <DropdownMenuSubTrigger>Change layout</DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent className={slideLayoutMenuClassName}>
-                            <SlideLayoutItems
-                              current={slide.layout}
-                              onChoose={(layout) => onChangeLayout(slide.id, layout)}
-                            />
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      </>
-                    ) : null}
-                    {onCommentOnSlide === undefined ? null : (
-                      <DropdownMenuItem
-                        label="Comment on slide"
-                        onClick={() => afterMenu.afterClose(() => onCommentOnSlide(slide.id))}
-                      >
-                        Comment on slide
-                      </DropdownMenuItem>
-                    )}
-                    {canEdit ? (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          variant="destructive"
-                          label="Delete slide"
-                          disabled={slideCount <= 1}
-                          onClick={() => onDelete(slide.id)}
-                        >
-                          Delete slide
-                          <DropdownMenuShortcut>⌫</DropdownMenuShortcut>
-                        </DropdownMenuItem>
-                      </>
-                    ) : null}
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                  onOpenChange={(open) => list.setMenuSlideId(open ? slide.id : null)}
+                  triggerClassName="top-1 right-1 size-6 [&_svg]:size-3.5"
+                  onAddAfter={onAddAfter}
+                  onDuplicate={onDuplicate}
+                  onChangeLayout={onChangeLayout}
+                  onDelete={onDelete}
+                  {...(onCommentOnSlide === undefined ? {} : { onCommentOnSlide })}
+                />
               ) : null}
               {slidePresence === undefined ? null : (
                 <SlideThumbPresence people={slidePresence.get(slide.id)} compact={compact} />
               )}
-              {dropIndex === index + 1 && index === slideCount - 1 ? (
+              {list.dropIndex === index + 1 && index === slideCount - 1 ? (
                 <DropLine edge="bottom" />
               ) : null}
             </li>

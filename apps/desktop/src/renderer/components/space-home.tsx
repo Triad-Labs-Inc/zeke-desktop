@@ -70,7 +70,7 @@ import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
  * from the docs list (the sidebar's and ⌘T's too), each from this
  * computer's cache first, so it shows offline. Below 760 pixels of column,
  * and in a window under 1,100 px, where the Docs sidebar folds away and the
- * column is wider again (F31b), each row becomes
+ * column is wider again (F31b; `data-narrow`), each row becomes
  * two lines, the faces collapse to one with the count, the access line
  * keeps only the role and Sort folds away. The arrow keys
  * move between the rows, Enter opens one.
@@ -130,7 +130,6 @@ export function SpaceHome({
     }
   }, [unopened, spaceId, openHome]);
 
-  const narrow = useNarrowSidebar();
   const [movingHere, setMovingHere] = useState(false);
   const create = async (kind: CreatableDocKind) => {
     setNotice(null);
@@ -146,7 +145,7 @@ export function SpaceHome({
 
   if (view.kind === "gone") {
     return (
-      <HomeFrame name={name} docs={docs} narrow={narrow}>
+      <HomeFrame name={name} docs={docs}>
         {notices}
         <div className="flex flex-col items-start gap-3 py-10">
           <p className="text-sm/5 text-muted-foreground">This Space is not available any more.</p>
@@ -162,7 +161,6 @@ export function SpaceHome({
     <HomeFrame
       name={name}
       docs={docs}
-      narrow={narrow}
       faces={
         home?.details === null || home?.details === undefined ? null : (
           <div className="flex shrink-0 items-center gap-2.5">
@@ -172,11 +170,7 @@ export function SpaceHome({
               onClick={() => docs.showSpaceMembers(spaceId)}
               className="rounded-md focus-visible:outline-2 focus-visible:outline-ring"
             >
-              <Faces
-                members={home.details.members}
-                count={home.details.memberCount}
-                narrow={narrow}
-              />
+              <Faces members={home.details.members} count={home.details.memberCount} />
             </button>
             <Button
               variant="outline"
@@ -200,36 +194,18 @@ export function SpaceHome({
       }
     >
       {notices}
-      <header
-        className={cn(
-          "flex flex-col gap-2.5 pb-6 @max-[760px]:gap-1.5 @max-[760px]:pb-[18px]",
-          narrow && "gap-1.5 pb-[18px]",
-        )}
-      >
-        <span
-          className={cn(
-            "flex size-[52px] items-center justify-center rounded-[12px] bg-muted text-foreground @max-[760px]:hidden",
-            narrow && "hidden",
-          )}
-        >
+      <header className="flex flex-col gap-2.5 pb-6 @max-[760px]:gap-1.5 group-data-[narrow]/space:gap-1.5 @max-[760px]:pb-[18px] group-data-[narrow]/space:pb-[18px]">
+        <span className="flex size-[52px] items-center justify-center rounded-[12px] bg-muted text-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
           <SpaceIcon className="size-[26px]" strokeWidth={1.7} />
         </span>
         <h1
           tabIndex={-1}
-          className={cn(
-            "font-display text-[36px]/[44px] font-bold tracking-[-0.02em] text-foreground outline-hidden @max-[760px]:text-[30px]/[38px]",
-            narrow && "text-[30px]/[38px]",
-          )}
+          className="font-display text-[36px]/[44px] font-bold tracking-[-0.02em] text-foreground outline-hidden @max-[760px]:text-[30px]/[38px] group-data-[narrow]/space:text-[30px]/[38px]"
         >
           {name}
         </h1>
         {space?.description === null || space?.description === undefined ? null : (
-          <p
-            className={cn(
-              "text-[15px]/[22px] text-muted-foreground @max-[760px]:text-sm/[21px]",
-              narrow && "text-sm/[21px]",
-            )}
-          >
+          <p className="text-[15px]/[22px] text-muted-foreground @max-[760px]:text-sm/[21px] group-data-[narrow]/space:text-sm/[21px]">
             {space.description}
           </p>
         )}
@@ -238,12 +214,10 @@ export function SpaceHome({
             <RoleIcon role={space.role} />
             <span>
               {roleLine(space.role)}
-              {narrow ? null : (
-                <span className="@max-[760px]:hidden">
-                  {" · "}
-                  {accessNote(space.createdBy === viewerId)}
-                </span>
-              )}
+              <span className="@max-[760px]:hidden group-data-[narrow]/space:hidden">
+                {" · "}
+                {accessNote(space.createdBy === viewerId)}
+              </span>
             </span>
           </p>
         )}
@@ -298,11 +272,9 @@ export function SpaceHome({
                   className="w-48"
                 />
               ) : null}
-              {narrow ? null : (
-                <span className="contents @max-[760px]:hidden">
-                  <SortMenu sort={sort} onSort={setSort} />
-                </span>
-              )}
+              <span className="contents @max-[760px]:hidden group-data-[narrow]/space:hidden">
+                <SortMenu sort={sort} onSort={setSort} />
+              </span>
               {searching ? null : (
                 <Button
                   variant="ghost"
@@ -319,7 +291,6 @@ export function SpaceHome({
           </div>
           <DocRows
             rows={rows}
-            narrow={narrow}
             viewerId={viewerId}
             hereNowOf={docs.spaces.hereNowOf}
             onOpen={(docId) => docs.open(docId)}
@@ -358,28 +329,23 @@ interface Creation {
 function HomeFrame({
   name,
   docs,
-  narrow,
   faces = null,
   children,
 }: {
   name: string;
   docs: DocsController;
-  /** A window under 1,100 px (F31b). */
-  narrow: boolean;
   faces?: ReactNode;
   children: ReactNode;
 }) {
+  const narrow = useNarrowSidebar();
   return (
     <main
       aria-label={name === "" ? "Space" : name}
-      className="@container flex min-w-0 flex-1 flex-col overflow-y-auto bg-background"
+      // A window under 1,100 px lays the page out as a column under 760 px does.
+      data-narrow={narrow ? "" : undefined}
+      className="group/space @container flex min-w-0 flex-1 flex-col overflow-y-auto bg-background"
     >
-      <div
-        className={cn(
-          "flex h-11 shrink-0 items-center justify-between gap-3 px-4 @max-[760px]:px-3.5",
-          narrow && "px-3.5",
-        )}
-      >
+      <div className="flex h-11 shrink-0 items-center justify-between gap-3 px-4 @max-[760px]:px-3.5 group-data-[narrow]/space:px-3.5">
         <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm/5">
           <DocsSidebarToggle />
           <button
@@ -387,7 +353,7 @@ function HomeFrame({
             onClick={() => docs.showSpaces({ kind: "overview" })}
             className="flex shrink-0 items-center gap-2 rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
-            {narrow ? null : <SpaceIcon className="size-[15px] @max-[760px]:hidden" />}
+            <SpaceIcon className="size-[15px] @max-[760px]:hidden group-data-[narrow]/space:hidden" />
             Spaces
           </button>
           <ChevronRightIcon
@@ -401,12 +367,7 @@ function HomeFrame({
         </nav>
         {faces}
       </div>
-      <div
-        className={cn(
-          "flex justify-center px-10 pt-7 pb-10 @max-[760px]:px-7 @max-[760px]:pt-[18px]",
-          narrow && "px-7 pt-[18px]",
-        )}
-      >
+      <div className="flex justify-center px-10 pt-7 pb-10 @max-[760px]:px-7 group-data-[narrow]/space:px-7 @max-[760px]:pt-[18px] group-data-[narrow]/space:pt-[18px]">
         <div className="flex w-full max-w-[960px] flex-col">{children}</div>
       </div>
     </main>
@@ -417,38 +378,29 @@ function HomeFrame({
 function Faces({
   members,
   count,
-  narrow,
 }: {
   members: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
   count: number;
-  narrow: boolean;
 }) {
   const first = members[0];
   return (
     <div aria-hidden="true" className="flex shrink-0 items-center gap-2">
-      {narrow ? null : (
-        <>
-          <span className="flex @max-[760px]:hidden">
-            {members.slice(0, 4).map((member, index) => (
-              <span
-                key={member.userId}
-                className={cn("rounded-full border-2 border-background", index > 0 && "-ml-1.5")}
-              >
-                <InitialAvatar userId={member.userId} name={member.name} size="quote" />
-              </span>
-            ))}
+      <span className="flex @max-[760px]:hidden group-data-[narrow]/space:hidden">
+        {members.slice(0, 4).map((member, index) => (
+          <span
+            key={member.userId}
+            className={cn("rounded-full border-2 border-background", index > 0 && "-ml-1.5")}
+          >
+            <InitialAvatar userId={member.userId} name={member.name} size="quote" />
           </span>
-          <span className="text-[13px]/5 text-muted-foreground @max-[760px]:hidden">
-            {memberCountLabel(count)}
-          </span>
-        </>
-      )}
+        ))}
+      </span>
+      <span className="text-[13px]/5 text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
+        {memberCountLabel(count)}
+      </span>
       <span
         data-testid="space-faces-folded"
-        className={cn(
-          "hidden items-center gap-1 rounded-full bg-muted py-0.5 pr-2 pl-0.5 @max-[760px]:flex",
-          narrow && "flex",
-        )}
+        className="hidden items-center gap-1 rounded-full bg-muted py-0.5 pr-2 pl-0.5 @max-[760px]:flex group-data-[narrow]/space:flex"
       >
         {first === undefined ? null : (
           <span aria-hidden="true" className="contents">
@@ -637,15 +589,12 @@ function EmptySpace({
  */
 function DocRows({
   rows,
-  narrow,
   viewerId,
   hereNowOf,
   onOpen,
   emptyLine,
 }: {
   rows: ReadonlyArray<DocEncoded>;
-  /** A window under 1,100 px: two-line rows and no header row (F31b). */
-  narrow: boolean;
   viewerId: string;
   /** How many people have a doc open now ("here now"). */
   hereNowOf: (doc: DocEncoded) => number;
@@ -666,17 +615,15 @@ function DocRows({
   };
   return (
     <div className="flex flex-col">
-      {narrow ? null : (
-        <div
-          aria-hidden="true"
-          className="flex h-9 items-center border-b border-border text-[13px]/[18px] text-muted-foreground @max-[760px]:hidden"
-        >
-          <span className="flex-1 pl-2">Name</span>
-          <span className="w-[110px] shrink-0">Kind</span>
-          <span className="w-[200px] shrink-0">Last edited by</span>
-          <span className="w-[110px] shrink-0">Edited</span>
-        </div>
-      )}
+      <div
+        aria-hidden="true"
+        className="flex h-9 items-center border-b border-border text-[13px]/[18px] text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden"
+      >
+        <span className="flex-1 pl-2">Name</span>
+        <span className="w-[110px] shrink-0">Kind</span>
+        <span className="w-[200px] shrink-0">Last edited by</span>
+        <span className="w-[110px] shrink-0">Edited</span>
+      </div>
       {rows.length === 0 ? (
         <p className="py-6 text-sm/5 text-muted-foreground">{emptyLine}</p>
       ) : (
@@ -685,7 +632,6 @@ function DocRows({
             <DocListRow
               key={doc.id}
               doc={doc}
-              narrow={narrow}
               viewerId={viewerId}
               now={now}
               hereNow={hereNowOf(doc)}
@@ -716,14 +662,12 @@ function nextRowOf(key: string, at: number, count: number): number | null {
 
 function DocListRow({
   doc,
-  narrow,
   viewerId,
   now,
   hereNow,
   onOpen,
 }: {
   doc: DocEncoded;
-  narrow: boolean;
   viewerId: string;
   now: number;
   hereNow: number;
@@ -739,42 +683,35 @@ function DocListRow({
         type="button"
         data-row=""
         onClick={onOpen}
-        className={cn(
-          "flex h-11 w-full items-center text-left hover:bg-accent/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @max-[760px]:h-14 @max-[760px]:gap-3",
-          narrow && "h-14 gap-3",
-        )}
+        className="flex h-11 w-full items-center text-left hover:bg-accent/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @max-[760px]:h-14 group-data-[narrow]/space:h-14 @max-[760px]:gap-3 group-data-[narrow]/space:gap-3"
       >
-        {narrow ? null : (
-          <>
-            <span className="flex min-w-0 flex-1 items-center gap-2.5 pl-2 @max-[760px]:hidden">
-              <KindTile kind={kind} />
-              <span className="truncate text-sm/5 font-medium text-foreground">
-                {docTitleOf(doc.title)}
+        <span className="flex min-w-0 flex-1 items-center gap-2.5 pl-2 @max-[760px]:hidden group-data-[narrow]/space:hidden">
+          <KindTile kind={kind} />
+          <span className="truncate text-sm/5 font-medium text-foreground">
+            {docTitleOf(doc.title)}
+          </span>
+          <HereNowBadge count={hereNow} size="home" />
+        </span>
+        <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
+          {kindLabel(kind)}
+        </span>
+        <span className="flex w-[200px] shrink-0 items-center gap-2 @max-[760px]:hidden group-data-[narrow]/space:hidden">
+          {editor === null ? null : (
+            <>
+              <span aria-hidden="true" className="contents">
+                <InitialAvatar userId={editor.userId} name={editor.name} size="xs" />
               </span>
-              <HereNowBadge count={hereNow} size="home" />
-            </span>
-            <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden">
-              {kindLabel(kind)}
-            </span>
-            <span className="flex w-[200px] shrink-0 items-center gap-2 @max-[760px]:hidden">
-              {editor === null ? null : (
-                <>
-                  <span aria-hidden="true" className="contents">
-                    <InitialAvatar userId={editor.userId} name={editor.name} size="xs" />
-                  </span>
-                  <span className="truncate text-sm/5 text-foreground">{editorName}</span>
-                </>
-              )}
-            </span>
-            <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden">
-              {when}
-            </span>
-          </>
-        )}
+              <span className="truncate text-sm/5 text-foreground">{editorName}</span>
+            </>
+          )}
+        </span>
+        <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
+          {when}
+        </span>
         {/* The narrow window's two lines (F31b): the kind tile keeps its icon at full size. */}
         <span
           data-testid="space-row-lines"
-          className={narrow ? "contents" : "hidden @max-[760px]:contents"}
+          className="hidden @max-[760px]:contents group-data-[narrow]/space:contents"
         >
           <KindTile kind={kind} size="narrow" />
           <span className="flex min-w-0 flex-1 flex-col">

@@ -1,36 +1,21 @@
-import { ChevronDownIcon, ChevronUpIcon, EllipsisIcon, PlusIcon } from "lucide-react";
-import { type DragEvent, type KeyboardEvent, memo, useRef, useState } from "react";
+import { ChevronDownIcon, ChevronUpIcon, PlusIcon } from "lucide-react";
+import { memo, type RefObject } from "react";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from "../ui/dropdown-menu.tsx";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "../ui/dropdown-menu.tsx";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
 import { SlideThumbPresence } from "./studio-slides-presence.tsx";
 import { SlideLayoutItems, slideLayoutMenuClassName } from "./studio-slides-layouts.tsx";
+import { SlideMenu, useSlideListControls } from "./studio-slides-list-controls.tsx";
 import type { StudioSlidesRailProps } from "./studio-slides-rail.tsx";
 
 export interface StudioSlidesFilmstripProps extends Omit<StudioSlidesRailProps, "compact"> {
   /** Whether the speaker notes show over the filmstrip. */
   readonly notesOpen: boolean;
   readonly onNotesOpenChange: (open: boolean) => void;
+  /** The Notes button, where focus returns when the notes fold away. */
+  readonly notesButtonRef: RefObject<HTMLButtonElement | null>;
 }
-
-const slideDragType = "application/x-zeke-slide";
-
-/** Where a dragged slide lands: before this slide, or after it past its middle. */
-const dropIndexFor = (event: DragEvent<HTMLLIElement>, index: number): number => {
-  const rect = event.currentTarget.getBoundingClientRect();
-  return event.clientX < rect.left + rect.width / 2 ? index : index + 1;
-};
 
 /**
  * The slides in a row under the slide, in place of the rail, when the
@@ -54,99 +39,19 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
   slidePresence,
   notesOpen,
   onNotesOpenChange,
+  notesButtonRef,
 }: StudioSlidesFilmstripProps) {
-  const [menuSlideId, setMenuSlideId] = useState<string | null>(null);
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dropIndex, setDropIndex] = useState<number | null>(null);
-  const buttonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const list = useSlideListControls({
+    deck,
+    currentIndex,
+    canEdit,
+    onSelect,
+    onMove,
+    onDuplicate,
+    onDelete,
+    axis: "horizontal",
+  });
   const slideCount = deck.slides.length;
-
-  const focusSlide = (index: number) => {
-    const slide = deck.slides[index];
-    if (slide !== undefined) {
-      onSelect(index);
-      const button = buttonRefs.current.get(slide.id);
-      button?.focus();
-      button?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    }
-  };
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLOListElement>) => {
-    const current = deck.slides[currentIndex];
-    if (
-      current === undefined ||
-      (event.target instanceof Element && event.target.closest('[role="menu"]') !== null)
-    ) {
-      return;
-    }
-    const mod = event.metaKey || event.ctrlKey;
-    const back = event.key === "ArrowLeft" || event.key === "ArrowUp";
-    const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
-    if (event.altKey && (back || forward)) {
-      if (!canEdit) {
-        return;
-      }
-      event.preventDefault();
-      const target = currentIndex + (back ? -1 : 1);
-      if (target >= 0 && target < slideCount) {
-        onMove(current.id, target);
-        onSelect(target);
-      }
-      return;
-    }
-    if (mod && event.key.toLowerCase() === "d") {
-      if (canEdit) {
-        event.preventDefault();
-        onDuplicate(current.id);
-      }
-      return;
-    }
-    if (event.key === "Delete" || event.key === "Backspace") {
-      if (canEdit && slideCount > 1) {
-        event.preventDefault();
-        onDelete(current.id);
-      }
-      return;
-    }
-    if (back) {
-      event.preventDefault();
-      focusSlide(Math.max(0, currentIndex - 1));
-    } else if (forward) {
-      event.preventDefault();
-      focusSlide(Math.min(slideCount - 1, currentIndex + 1));
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      focusSlide(0);
-    } else if (event.key === "End") {
-      event.preventDefault();
-      focusSlide(slideCount - 1);
-    }
-  };
-
-  const finishDrag = () => {
-    setDraggingId(null);
-    setDropIndex(null);
-  };
-
-  const handleDrop = (event: DragEvent<HTMLLIElement>, index: number) => {
-    const slideId = event.dataTransfer.getData(slideDragType) || draggingId;
-    const target = dropIndexFor(event, index);
-    finishDrag();
-    if (slideId === null || slideId.length === 0) {
-      return;
-    }
-    event.preventDefault();
-    const from = deck.slides.findIndex((slide) => slide.id === slideId);
-    if (from < 0) {
-      return;
-    }
-    // Landing after its own place shifts every later index down by one.
-    const toIndex = target > from ? target - 1 : target;
-    if (toIndex !== from) {
-      onMove(slideId, toIndex);
-      onSelect(toIndex);
-    }
-  };
 
   return (
     <nav
@@ -161,55 +66,27 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
         {currentIndex + 1} / {slideCount}
       </span>
       <ol
-        aria-label="Slides"
-        onKeyDown={handleKeyDown}
+        onKeyDown={list.onKeyDown}
         className="flex min-w-0 items-center gap-2 overflow-x-auto py-1 pr-0.5 pl-0.5 [scrollbar-width:none]"
       >
         {deck.slides.map((slide, index) => {
           const active = index === currentIndex;
           const label = slide.title ?? `Slide ${index + 1}`;
-          const menuOpen = menuSlideId === slide.id;
+          const menuOpen = list.menuSlideId === slide.id;
           return (
             <li
               key={slide.id}
-              draggable={canEdit}
-              onDragStart={(event) => {
-                event.dataTransfer.setData(slideDragType, slide.id);
-                event.dataTransfer.effectAllowed = "move";
-                setDraggingId(slide.id);
-              }}
-              onDragOver={(event) => {
-                if (draggingId === null) {
-                  return;
-                }
-                event.preventDefault();
-                setDropIndex(dropIndexFor(event, index));
-              }}
-              onDrop={(event) => handleDrop(event, index)}
-              onDragEnd={finishDrag}
-              onContextMenu={(event) => {
-                event.preventDefault();
-                onSelect(index);
-                setMenuSlideId(slide.id);
-              }}
+              {...list.itemProps(slide.id, index)}
               className="group/slide relative flex shrink-0"
             >
-              {dropIndex === index ? <DropLine edge="start" /> : null}
+              {list.dropIndex === index ? <DropLine edge="start" /> : null}
               <button
-                ref={(el) => {
-                  if (el === null) {
-                    buttonRefs.current.delete(slide.id);
-                  } else {
-                    buttonRefs.current.set(slide.id, el);
-                  }
-                }}
+                ref={list.buttonRef(slide.id)}
                 type="button"
                 tabIndex={active ? 0 : -1}
                 aria-current={active ? "true" : undefined}
                 aria-label={`Slide ${index + 1}: ${label}`}
-                aria-keyshortcuts={
-                  canEdit ? "Alt+ArrowLeft Alt+ArrowRight Meta+D Delete" : undefined
-                }
+                aria-keyshortcuts={list.keyShortcuts}
                 onClick={() => onSelect(index)}
                 className={cn(
                   "block h-[45px] w-20 shrink-0 overflow-hidden rounded-[3px] outline-offset-1 focus-visible:outline-2 focus-visible:outline-ring",
@@ -218,7 +95,7 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
                     : menuOpen
                       ? "outline-2 outline-muted-foreground"
                       : "border border-border",
-                  draggingId === slide.id ? "opacity-50" : "",
+                  list.draggingId === slide.id ? "opacity-50" : "",
                 )}
               >
                 <StudioSlideCanvas
@@ -231,67 +108,26 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
                 />
               </button>
               {canEdit ? (
-                <DropdownMenu
+                <SlideMenu
+                  slide={slide}
+                  index={index}
+                  slideCount={slideCount}
+                  canEdit={canEdit}
                   open={menuOpen}
-                  onOpenChange={(open) => setMenuSlideId(open ? slide.id : null)}
-                >
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="md"
-                        tabIndex={-1}
-                        aria-label={`More for slide ${index + 1}`}
-                        className={cn(
-                          "absolute top-0.5 right-0.5 size-5 p-0 opacity-0 shadow-xs group-hover/slide:opacity-100 focus-visible:opacity-100 [&_svg]:size-3",
-                          menuOpen ? "opacity-100" : "",
-                        )}
-                      />
-                    }
-                  >
-                    <EllipsisIcon aria-hidden="true" />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-[220px]">
-                    <DropdownMenuSub>
-                      <DropdownMenuSubTrigger>New slide after</DropdownMenuSubTrigger>
-                      <DropdownMenuSubContent className={slideLayoutMenuClassName}>
-                        <SlideLayoutItems
-                          current={undefined}
-                          onChoose={(layout) => onAddAfter(index, layout)}
-                        />
-                      </DropdownMenuSubContent>
-                    </DropdownMenuSub>
-                    <DropdownMenuItem label="Duplicate" onClick={() => onDuplicate(slide.id)}>
-                      Duplicate
-                      <DropdownMenuShortcut>⌘D</DropdownMenuShortcut>
-                    </DropdownMenuItem>
-                    <DropdownMenuSub>
-                      <DropdownMenuSubTrigger>Change layout</DropdownMenuSubTrigger>
-                      <DropdownMenuSubContent className={slideLayoutMenuClassName}>
-                        <SlideLayoutItems
-                          current={slide.layout}
-                          onChoose={(layout) => onChangeLayout(slide.id, layout)}
-                        />
-                      </DropdownMenuSubContent>
-                    </DropdownMenuSub>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      variant="destructive"
-                      label="Delete slide"
-                      disabled={slideCount <= 1}
-                      onClick={() => onDelete(slide.id)}
-                    >
-                      Delete slide
-                      <DropdownMenuShortcut>⌫</DropdownMenuShortcut>
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                  onOpenChange={(open) => list.setMenuSlideId(open ? slide.id : null)}
+                  triggerClassName="top-0.5 right-0.5 size-5 [&_svg]:size-3"
+                  onAddAfter={onAddAfter}
+                  onDuplicate={onDuplicate}
+                  onChangeLayout={onChangeLayout}
+                  onDelete={onDelete}
+                />
               ) : null}
               {slidePresence === undefined ? null : (
                 <SlideThumbPresence people={slidePresence.get(slide.id)} compact />
               )}
-              {dropIndex === index + 1 && index === slideCount - 1 ? <DropLine edge="end" /> : null}
+              {list.dropIndex === index + 1 && index === slideCount - 1 ? (
+                <DropLine edge="end" />
+              ) : null}
             </li>
           );
         })}
@@ -321,6 +157,7 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
       ) : null}
       <span aria-hidden="true" className="grow" />
       <Button
+        ref={notesButtonRef}
         type="button"
         variant="ghost"
         size="md"

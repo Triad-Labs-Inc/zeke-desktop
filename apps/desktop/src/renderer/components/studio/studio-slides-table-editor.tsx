@@ -170,7 +170,7 @@ export const StudioSlidesTableCellEditor = memo(function StudioSlidesTableCellEd
         onDoubleClick={(event) => event.stopPropagation()}
         onChange={(event) => changeText(event.target.value)}
         onKeyDown={onKeyDown}
-        className="pointer-events-auto absolute block resize-none overflow-hidden border-0 bg-transparent outline-solid outline-foreground"
+        className="pointer-events-auto absolute block resize-none overflow-hidden border-0 bg-transparent outline-solid outline-slide-selection"
         style={{
           left: column.x - table.x,
           top: row.y - table.y,
@@ -179,6 +179,8 @@ export const StudioSlidesTableCellEditor = memo(function StudioSlidesTableCellEd
           outlineWidth: 1.5 / scale,
           // Drawn inside the cell, so the box's clip never cuts it at the table's edge.
           outlineOffset: -1.5 / scale,
+          // A light ring just inside it in dark, so it reads on dark slides too.
+          boxShadow: `inset 0 0 0 ${2.5 / scale}px var(--slide-selection-ring)`,
           padding: `${studioSlideTableCellPadding.y}px ${studioSlideTableCellPadding.x}px`,
           fontFamily: theme.sansFont,
           fontSize,

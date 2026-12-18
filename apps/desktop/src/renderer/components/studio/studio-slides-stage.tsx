@@ -562,11 +562,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     }
     // Editing ended mid-gesture (a role lowered): a move, resize or turn stops unsaved.
     if (!canEdit && gesture.kind !== "marquee" && gesture.kind !== "press") {
-      if (keepDragWhenLocked) {
-        keepLockedDrag.current();
-      } else {
-        cancelGesture();
-      }
+      cancelGesture();
       return;
     }
     if (gesture.kind === "marquee") {
@@ -1039,7 +1035,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         {drag?.ghost != null ? (
           <div
             data-testid="slides-drag-ghost"
-            className="absolute border border-dashed border-muted-foreground/70"
+            className="absolute border border-dashed border-slide-selection/70 shadow-slide-selection"
             style={{
               left: drag.ghost.x * scale - 4,
               top: drag.ghost.y * scale - 4,
@@ -1072,7 +1068,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         {marquee !== null ? (
           <div
             data-testid="slides-marquee"
-            className="absolute border border-foreground bg-foreground/5"
+            className="absolute border border-slide-selection bg-slide-selection/10 shadow-slide-selection"
             style={{
               left: marquee.x * scale,
               top: marquee.y * scale,

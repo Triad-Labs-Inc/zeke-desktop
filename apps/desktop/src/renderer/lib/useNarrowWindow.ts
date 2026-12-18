@@ -11,19 +11,43 @@ export const narrowEditorBreakpoint = 1_180;
 export const narrowSidebarBreakpoint = 1_100;
 export const readOnlySlidesBreakpoint = 760;
 
+/**
+ * One `MediaQueryList` per query for each `matchMedia`, so reading the
+ * snapshot on every render asks the browser nothing new. Keyed by the
+ * function itself: a test that stubs `matchMedia` gets lists of its own.
+ */
+const mediaLists = new WeakMap<typeof window.matchMedia, Map<string, MediaQueryList>>();
+
+const mediaListOf = (query: string): MediaQueryList | null => {
+  const matchMedia = typeof window.matchMedia === "function" ? window.matchMedia : null;
+  if (matchMedia === null) {
+    return null;
+  }
+  let lists = mediaLists.get(matchMedia);
+  if (lists === undefined) {
+    lists = new Map();
+    mediaLists.set(matchMedia, lists);
+  }
+  let list = lists.get(query);
+  if (list === undefined) {
+    list = matchMedia.call(window, query);
+    lists.set(query, list);
+  }
+  return list;
+};
+
 /** True while the window is narrower than `width` CSS pixels. */
 const narrowerThan = (width: number) => {
   const query = `(max-width: ${width - 0.02}px)`;
-  const mediaOf = () => (typeof window.matchMedia === "function" ? window.matchMedia(query) : null);
   const subscribe = (listener: () => void) => {
-    const media = mediaOf();
+    const media = mediaListOf(query);
     if (media === null) {
       return () => {};
     }
     media.addEventListener("change", listener);
     return () => media.removeEventListener("change", listener);
   };
-  const matches = () => mediaOf()?.matches ?? false;
+  const matches = () => mediaListOf(query)?.matches ?? false;
   return () => useSyncExternalStore(subscribe, matches);
 };
 

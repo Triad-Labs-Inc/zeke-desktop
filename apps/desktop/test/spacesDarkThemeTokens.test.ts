@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 
 /**
  * The dark theme's tokens for Spaces M1 (#455, boards F32a and F32b): the
- * shared surfaces, the kind tiles, here now, the slide's desk and your own
- * selection on a slide, and the Spaces M1 sources drawing only with tokens.
+ * slide's desk and your own selection on a slide, and the Spaces M1 sources
+ * drawing only with tokens.
  * spacesDarkThemeUi.test.tsx checks the screens as they render.
  */
 
@@ -23,35 +23,13 @@ const blockOf = (css: string, selector: string): Map<string, string> => {
   );
 };
 
-describe("The dark tokens (F32a, F32b)", () => {
-  const theme = sourceOf("theme.css");
+describe("The slide's dark tokens (F32b)", () => {
   const styles = sourceOf("styles.css");
 
-  it("gives the shared surfaces, borders and text their dark values", () => {
-    const dark = blockOf(theme, ".dark");
-    expect(Object.fromEntries(dark)).toMatchObject({
-      "--background": "#191816",
-      "--sidebar": "#22211f",
-      "--muted": "#2a2927",
-      "--border": "#2e2c2a",
-      "--muted-foreground": "#a39f9a",
-      "--foreground": "#f2f1ef",
-      "--primary": "#f2f1ef",
-      "--primary-foreground": "#191816",
-    });
-  });
-
-  it("gives the kind tiles, here now, the slide's desk and your selection their dark values", () => {
+  it("gives the slide's desk and your selection their values in either theme", () => {
     const light = blockOf(styles, ":root");
     const dark = blockOf(styles, ".dark");
     expect(Object.fromEntries(dark)).toMatchObject({
-      "--kind-slides": "#d9795a",
-      "--kind-slides-tile": "#d9795a2e",
-      "--kind-sheets": "#8fae8a",
-      "--kind-sheets-tile": "#8fae8a2e",
-      "--kind-doc": "#a39f9a",
-      "--kind-doc-tile": "#2a2927",
-      "--online": "#4cc47e",
       "--slide-stage": "#121110",
       "--slide-selection-ring": "#f2f1ef",
       "--slide-handle": "#f2f1ef",

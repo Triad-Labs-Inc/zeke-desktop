@@ -101,6 +101,7 @@ const renderEditor = (session: StudioSlidesSession) =>
     />,
   );
 
+/** The filmstrip, or the rail where the window is wide. */
 const filmstrip = () => screen.getByRole("navigation", { name: "Slides" });
 const slideButtons = () => within(filmstrip()).getAllByRole("button", { name: /^Slide \d+:/ });
 const currentSlideNumber = () =>
@@ -155,6 +156,11 @@ describe("A 900 px window", () => {
     expect(notesArea().value).toBe("First");
     fireEvent.keyDown(notesField()!, { key: "Escape" });
     expect(notesField()).toBeNull();
+    expect(document.activeElement).toBe(notes);
+    fireEvent.click(notes);
+    fireEvent.click(screen.getByRole("button", { name: "Hide speaker notes" }));
+    expect(notesField()).toBeNull();
+    expect(document.activeElement).toBe(notes);
     fireEvent.click(notes);
     fireEvent.click(notes);
     expect(notesField()).toBeNull();
@@ -197,6 +203,35 @@ describe("A 900 px window", () => {
   });
 });
 
+describe("A narrow Studio pane in a wide window", () => {
+  it("keeps the rail, with small tiles, and the speaker notes, and folds Format into a drawer", () => {
+    stubWindowWidth(1_400);
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly #measured: (entries: ReadonlyArray<{ contentRect: { width: number } }>) => void;
+        constructor(
+          measured: (entries: ReadonlyArray<{ contentRect: { width: number } }>) => void,
+        ) {
+          this.#measured = measured;
+        }
+        observe() {
+          this.#measured([{ contentRect: { width: 900 } }]);
+        }
+        disconnect() {}
+      },
+    );
+    renderEditor(makeSession());
+    expect(screen.queryByTestId("slides-filmstrip")).toBeNull();
+    expect(filmstrip().className).toContain("w-[118px]");
+    expect(slideButtons()).toHaveLength(3);
+    expect(notesArea().value).toBe("First");
+    expect(formatDrawer()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Format" }));
+    expect(formatDrawer()).toBeTruthy();
+  });
+});
+
 describe("A window under 760 px", () => {
   it("shows the deck read-only and asks for a wider window, with slides, notes and Present still there", () => {
     stubWindowWidth(740);
@@ -213,6 +248,12 @@ describe("A window under 760 px", () => {
 
     fireEvent.click(slideButtons()[2]!);
     expect(currentSlideNumber()).toBe(3);
+    // A right-click selects the slide; there is no menu to open or outline left behind.
+    fireEvent.contextMenu(slideButtons()[1]!.closest("li")!);
+    expect(currentSlideNumber()).toBe(2);
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(slideButtons()[2]!);
+    expect(slideButtons()[1]!.className).not.toContain("outline-muted-foreground");
     fireEvent.click(slideButtons()[0]!);
     fireEvent.click(within(filmstrip()).getByRole("button", { name: "Notes" }));
     expect(notesArea().readOnly).toBe(true);
@@ -272,8 +313,8 @@ describe("A window under 760 px", () => {
     composing.data = "Alpha 画";
     document.getSelection()!.collapse(composing, composing.data.length);
     await settle();
-    fireEvent.compositionEnd(editor, { data: "画" });
 
+    // The composition has not ended when the box goes away.
     window.resize(740);
     expect(screen.queryByRole("textbox", { name: "Text box" })).toBeNull();
     await settle();
@@ -284,6 +325,27 @@ describe("A window under 760 px", () => {
     expect(notesArea().value).toBe("First, then the plan");
     expect(notesArea().readOnly).toBe(true);
   });
+});
+
+describe("A typed value in the Format panel", () => {
+  it.each([900, 740])(
+    "is applied when the window shrinks to %i px before Enter or leaving the field",
+    (width) => {
+      const window = stubWindowWidth(1_400);
+      const session = makeSession();
+      renderEditor(session);
+      stage().focus();
+      fireEvent.keyDown(stage(), { key: "Tab" });
+      const x = screen.getByRole("textbox", { name: "X position" });
+      x.focus();
+      fireEvent.change(x, { target: { value: "160" } });
+      expect(first(session).elements[0]).toMatchObject({ x: 100 });
+
+      window.resize(width);
+      expect(screen.queryByRole("textbox", { name: "X position" })).toBeNull();
+      expect(first(session).elements[0]).toMatchObject({ x: 160, y: 100 });
+    },
+  );
 });
 
 const published: StudioPublishedCopy = {

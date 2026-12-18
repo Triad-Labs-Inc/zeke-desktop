@@ -9,6 +9,7 @@ import { createContext, type RefObject, use, useEffect, useMemo, useRef, useStat
 export interface DocsSidebarOverlay {
   readonly open: boolean;
   readonly toggle: () => void;
+  /** Closes it from a click beside it, giving the toggle focus back as Escape does. */
   readonly close: () => void;
   readonly toggleRef: RefObject<HTMLButtonElement | null>;
 }
@@ -65,7 +66,10 @@ export function useDocsSidebarOverlay(
         ? {
             open: shown,
             toggle: () => setOpen((was) => !was),
-            close: () => setOpen(false),
+            close: () => {
+              setOpen(false);
+              toggleRef.current?.focus();
+            },
             toggleRef,
           }
         : null,

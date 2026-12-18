@@ -208,7 +208,7 @@ export function DeckMenuItems({
     <>
       {separated ? <DropdownMenuSeparator /> : null}
       {narrow && onHistory !== null ? (
-        <DropdownMenuItem onClick={() => then(onHistory)}>History</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => then(onHistory)}>History</DropdownMenuItem>
       ) : null}
       <DropdownMenuItem
         disabled={onPrivateCopy === null}

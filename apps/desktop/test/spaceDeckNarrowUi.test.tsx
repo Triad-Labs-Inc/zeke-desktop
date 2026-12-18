@@ -179,6 +179,18 @@ describe("A Space deck in a 900 px window", () => {
     expect(await screen.findByRole("complementary", { name: "History" })).toBeTruthy();
   }, 20_000);
 
+  it("shows the Docs sidebar toggle in the header, which opens the sidebar over the deck", async () => {
+    stubWindowWidth(900);
+    launch();
+    const { user, main } = await openQ4();
+    const toggle = within(header(main)).getByRole("button", { name: "Show Docs sidebar" });
+    expect(screen.queryByRole("navigation", { name: "Docs" })).toBeNull();
+    await user.click(toggle);
+    expect(await screen.findByTestId("docs-sidebar-backdrop")).toBeTruthy();
+    expect(docsNav()).toBeTruthy();
+    expect(toggle.getAttribute("aria-label")).toBe("Hide Docs sidebar");
+  }, 20_000);
+
   it("keeps History in the header and every face in a wide window", async () => {
     stubWindowWidth(1_400);
     const { zeke } = launch();

@@ -689,7 +689,12 @@ function DeckEditor({
       resolvedAssets={resolvedAssets}
       output={output}
       busy={false}
-      headerLead={<DeckTitle frame={frame} docs={docs} docId={docId} edited />}
+      headerLead={
+        <>
+          <DocsSidebarToggle />
+          <DeckTitle frame={frame} docs={docs} docId={docId} edited />
+        </>
+      }
       headerTrail={
         <>
           {/* A private deck is its owner's alone: no faces (A7). */}

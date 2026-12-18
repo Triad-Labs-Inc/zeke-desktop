@@ -106,33 +106,47 @@ describe.each([900, 740])("A Space's home in a %i px window (F31b)", (width) => 
     const user = userEvent.setup();
     const home = await openQ1(user);
 
+    // jsdom applies no stylesheet: the page says it is narrow, and the narrow
+    // column's classes (`@max-[760px]:`) apply to it as well.
+    expect(home.hasAttribute("data-narrow")).toBe(true);
+
     // No header row of columns; each row's second line has its kind, editor and when.
-    expect(within(home).queryByText("Last edited by")).toBeNull();
+    expect(within(home).getByText("Last edited by").parentElement!.className).toContain(
+      "group-data-[narrow]/space:hidden",
+    );
     const rows = within(within(home).getByRole("list", { name: "Documents" })).getAllByRole(
       "button",
     );
     expect(rows).toHaveLength(2);
     const lines = within(firstRow(rows)).getByTestId("space-row-lines");
-    expect(lines.className).toBe("contents");
+    expect(lines.className).toContain("group-data-[narrow]/space:contents");
     expect(lines.textContent).toContain("Q4 business review");
     expect(lines.textContent).toContain("Slides · Priya Raman ·");
     // The kind tile keeps its full size and icon (28, 15).
     const tile = lines.querySelector("span[aria-hidden='true']");
     expect(tile?.className).toContain("size-7");
     expect(tile?.querySelector("svg")?.getAttribute("class")).toContain("size-[15px]");
-    // Each title shows once: the wide row's cells are gone.
-    expect(within(firstRow(rows)).getAllByText("Q4 business review")).toHaveLength(1);
+    // The wide row's cells fold away.
+    for (const cell of [...firstRow(rows).children].filter((child) => child !== lines)) {
+      expect(cell.className).toContain("group-data-[narrow]/space:hidden");
+    }
 
     // One face and the count, then Members.
     const faces = within(home).getByRole("button", { name: "Members, 6 members" });
-    expect(within(faces).getByTestId("space-faces-folded").className).toContain("flex");
-    expect(within(faces).queryByText("6 members")).toBeNull();
+    expect(within(faces).getByTestId("space-faces-folded").className).toContain(
+      "group-data-[narrow]/space:flex",
+    );
+    expect(within(faces).getByText("6 members").className).toContain(
+      "group-data-[narrow]/space:hidden",
+    );
     expect(within(faces).getByTestId("space-faces-folded").textContent).toContain("6");
     expect(within(home).getByRole("button", { name: "Members" })).toBeTruthy();
 
     // The access line keeps the role alone.
     expect(within(home).getByText("You can edit")).toBeTruthy();
-    expect(within(home).queryByText(/Priya Raman made this Space|You made this Space/)).toBeNull();
+    expect(within(home).getByText(/role applies to every document/).className).toContain(
+      "group-data-[narrow]/space:hidden",
+    );
 
     // The tabs and New are as they are in a wide window.
     const tabs = within(home).getByRole("tablist", { name: "Kinds" });
@@ -157,11 +171,12 @@ describe("A Space's home in a wide window", () => {
     launch();
     const user = userEvent.setup();
     const home = await openQ1(user);
+    expect(home.hasAttribute("data-narrow")).toBe(false);
     expect(within(home).getByText("Last edited by")).toBeTruthy();
     const rows = within(within(home).getByRole("list", { name: "Documents" })).getAllByRole(
       "button",
     );
-    expect(within(firstRow(rows)).getByTestId("space-row-lines").className).toContain("hidden");
+    expect(within(firstRow(rows)).getByTestId("space-row-lines").className).toMatch(/^hidden /);
     const faces = within(home).getByRole("button", { name: "Members, 6 members" });
     expect(within(faces).getByText("6 members")).toBeTruthy();
     expect(within(home).queryByRole("button", { name: "Show Docs sidebar" })).toBeNull();
@@ -204,6 +219,7 @@ describe.each([900, 740])("The Docs sidebar in a %i px window (F31b)", (width) =
     await user.click(screen.getByTestId("docs-sidebar-backdrop"));
     expect(columnOf().hidden).toBe(true);
     expect(screen.queryByTestId("docs-sidebar-backdrop")).toBeNull();
+    expect(document.activeElement).toBe(toggle);
 
     // Opening a doc from it closes it too, and the doc's bar has the toggle.
     await user.click(toggle);
@@ -230,11 +246,12 @@ describe.each([900, 740])("The Docs sidebar in a %i px window (F31b)", (width) =
     expect(columnOf().className).not.toContain("absolute");
     expect(screen.queryByTestId("docs-sidebar-backdrop")).toBeNull();
     expect(within(home).queryByRole("button", { name: /Docs sidebar/ })).toBeNull();
-    expect(within(home).getByText("Last edited by")).toBeTruthy();
+    expect(home.hasAttribute("data-narrow")).toBe(false);
 
     // Narrow again, it starts folded.
     window.resize(width);
     expect(columnOf().hidden).toBe(true);
+    expect(home.hasAttribute("data-narrow")).toBe(true);
 
     // Home keeps its sidebar in its column at any width.
     const places = screen.getByRole("navigation", { name: "Places" });

@@ -294,7 +294,12 @@ export interface StudioSlidesPresence {
   readonly onPlace: (place: DocSlidesCursor | null) => void;
 }
 
-/** Below this width the rail shows small tiles, as in a narrow Studio pane. */
+/**
+ * Below this pane width (a narrow Studio pane) the rail shows small tiles
+ * and the Format panel is a drawer. A window under 1,180 px goes further:
+ * the slides become a filmstrip under the slide and the speaker notes open
+ * over it from its Notes (F31a).
+ */
 const compactEditorWidth = 1_100;
 
 /** In a narrow window, a pane at least this wide keeps the text tools in the toolbar (F31a). */
@@ -469,6 +474,11 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const toolbarText =
     !compact || (windowCompact && (paneWidth === null || paneWidth >= roomyToolbarWidth));
   const [notesOpen, setNotesOpen] = useState(false);
+  const notesButtonRef = useRef<HTMLButtonElement | null>(null);
+  const foldNotes = useCallback(() => {
+    setNotesOpen(false);
+    notesButtonRef.current?.focus();
+  }, []);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const slideCount = deck.slides.length;
@@ -1257,7 +1267,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
 
             {alternateView ?? (
               <div className="relative flex min-h-0 flex-1">
-                {compact ? null : (
+                {windowCompact ? null : (
                   <StudioSlidesRail
                     deck={deck}
                     charts={liveCharts}
@@ -1347,7 +1357,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                       }}
                     />
                   ) : null}
-                  {currentSlide !== undefined && !compact ? (
+                  {currentSlide !== undefined && !windowCompact ? (
                     <StudioSlidesNotes
                       key={currentSlide.id}
                       slideNumber={safeIndex + 1}
@@ -1356,13 +1366,13 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                       onChange={setNotes}
                     />
                   ) : null}
-                  {currentSlide !== undefined && compact && notesOpen ? (
+                  {currentSlide !== undefined && windowCompact && notesOpen ? (
                     // Over the filmstrip, opened by its Notes; Escape folds them away.
                     <div
                       onKeyDown={(event) => {
                         if (event.key === "Escape" && !event.defaultPrevented) {
                           event.preventDefault();
-                          setNotesOpen(false);
+                          foldNotes();
                         }
                       }}
                       className="flex shrink-0 flex-col"
@@ -1373,11 +1383,11 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                         notes={currentSlide.notes ?? ""}
                         canEdit={canEdit}
                         onChange={setNotes}
-                        onFold={() => setNotesOpen(false)}
+                        onFold={foldNotes}
                       />
                     </div>
                   ) : null}
-                  {compact ? (
+                  {windowCompact ? (
                     <StudioSlidesFilmstrip
                       deck={deck}
                       charts={liveCharts}
@@ -1393,6 +1403,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                       onMove={moveSlide}
                       notesOpen={notesOpen}
                       onNotesOpenChange={setNotesOpen}
+                      notesButtonRef={notesButtonRef}
                     />
                   ) : null}
                 </div>

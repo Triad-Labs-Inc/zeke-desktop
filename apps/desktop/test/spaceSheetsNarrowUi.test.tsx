@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 import { workbookToYjsUpdate } from "@zeke/doc-format/workbookEditing";
-import { type StudioSheetsWorkbook, studioSheetsSchemaVersion } from "@zeke/shared/studioSheets";
+import {
+  type StudioSheetCellAlign,
+  type StudioSheetsWorkbook,
+  studioSheetsSchemaVersion,
+} from "@zeke/shared/studioSheets";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DocEncoded } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
+import { StudioSheetsToolbar } from "../src/renderer/components/studio/studio-sheets-toolbar.tsx";
 import {
   channelsView,
   docsNav,
@@ -137,12 +142,12 @@ describe.each([900, 740])("A Space workbook in a %i px window", (width) => {
       expect(within(toolbar).getByRole("button", { name })).toBeTruthy();
     }
     await user.click(within(toolbar).getByRole("button", { name: "Align" }));
-    const choices = await screen.findAllByRole("menuitemradio");
-    expect(choices.map((choice) => choice.textContent)).toEqual([
-      "Align left",
-      "Align center",
-      "Align right",
-    ]);
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((choice) => choice.textContent),
+    ).toEqual(["Align left", "Align center", "Align right"]);
   }, 20_000);
 
   it("offers a viewer no History, and Take a private copy shortened in the header and in ⋯", async () => {
@@ -156,6 +161,47 @@ describe.each([900, 740])("A Space workbook in a %i px window", (width) => {
     expect(screen.queryByRole("menuitem", { name: "History" })).toBeNull();
     expect(screen.getByRole("menuitem", { name: "Take a private copy to Studio" })).toBeTruthy();
   }, 20_000);
+});
+
+describe("The narrow Align menu", () => {
+  it("applies the current alignment again, as for a selection of mixed cells", async () => {
+    stubWindowWidth(900);
+    const onSetAlign = vi.fn<(align: StudioSheetCellAlign) => void>();
+    render(
+      <StudioSheetsToolbar
+        readOnly={false}
+        saving={false}
+        activeCell={{ input: "Team plan", style: { align: "center" } }}
+        frozenRows={0}
+        frozenCols={0}
+        activeRow={0}
+        activeCol={0}
+        canUndo={false}
+        canRedo={false}
+        filterOpen={false}
+        filterActive={false}
+        chartsOpen={false}
+        chartCount={0}
+        formulaErrorCount={0}
+        onUndo={() => undefined}
+        onRedo={() => undefined}
+        onApplyNumberFormat={() => undefined}
+        onToggleBold={() => undefined}
+        onToggleItalic={() => undefined}
+        onSetAlign={onSetAlign}
+        onSetFreeze={() => undefined}
+        onToggleFilter={() => undefined}
+        onToggleCharts={() => undefined}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Align" }));
+    const current = await screen.findByRole("menuitem", { name: "Align center" });
+    expect(current.hasAttribute("data-current")).toBe(true);
+    await user.click(current);
+    expect(onSetAlign).toHaveBeenCalledExactlyOnceWith("center");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
 });
 
 describe("A Space workbook in a wide window", () => {

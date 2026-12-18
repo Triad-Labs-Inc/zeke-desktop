@@ -48,12 +48,12 @@ const boxStyle = (box: SlideBox, scale: number, pad: number) => ({
   transform: box.rotation !== 0 ? `rotate(${box.rotation}deg)` : undefined,
 });
 
-/** The thin grey line, without handles, round a text box being edited. */
+/** The thin line, without handles, round a text box being edited. */
 export function EditFrame({ box, scale }: { readonly box: SlideBox; readonly scale: number }) {
   return (
     <div
       data-testid="slides-edit-frame"
-      className="absolute border border-muted-foreground"
+      className="absolute border border-slide-selection shadow-slide-selection"
       style={boxStyle(box, scale, framePadPx)}
     />
   );
