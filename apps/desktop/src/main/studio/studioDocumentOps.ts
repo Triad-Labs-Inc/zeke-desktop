@@ -847,94 +847,98 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
                 ),
               );
 
-          const handler = registry.get(document.kind);
-          if (handler?.prepareExport !== undefined) {
-            const renderThunk = yield* handler.prepareExport({
-              scope: ctx.scope,
-              document,
-              file,
-              version,
-              format: req.format,
-              ...(req.chartId !== undefined ? { chartId: req.chartId } : {}),
-              ...(req.sheetId !== undefined ? { sheetId: req.sheetId } : {}),
-              store,
-              directories,
-            });
-            if (renderThunk !== undefined) {
-              return { ok: true as const, render: reporting(renderThunk) };
+          const pick = Effect.gen(function* () {
+            const handler = registry.get(document.kind);
+            if (handler?.prepareExport !== undefined) {
+              const renderThunk = yield* handler.prepareExport({
+                scope: ctx.scope,
+                document,
+                file,
+                version,
+                format: req.format,
+                ...(req.chartId !== undefined ? { chartId: req.chartId } : {}),
+                ...(req.sheetId !== undefined ? { sheetId: req.sheetId } : {}),
+                store,
+                directories,
+              });
+              if (renderThunk !== undefined) {
+                return { ok: true as const, render: renderThunk };
+              }
             }
-          }
 
-          if (handler?.exportDocument !== undefined) {
-            const custom = yield* handler.exportDocument({
-              scope: ctx.scope,
-              document,
-              file,
-              version,
-              format: req.format,
-              ...(req.chartId !== undefined ? { chartId: req.chartId } : {}),
-              ...(req.sheetId !== undefined ? { sheetId: req.sheetId } : {}),
-              store,
-              directories,
-            });
-            if (custom !== undefined) {
-              return { ok: true as const, render: reporting(() => Effect.succeed(custom)) };
+            if (handler?.exportDocument !== undefined) {
+              const custom = yield* handler.exportDocument({
+                scope: ctx.scope,
+                document,
+                file,
+                version,
+                format: req.format,
+                ...(req.chartId !== undefined ? { chartId: req.chartId } : {}),
+                ...(req.sheetId !== undefined ? { sheetId: req.sheetId } : {}),
+                store,
+                directories,
+              });
+              if (custom !== undefined) {
+                return { ok: true as const, render: () => Effect.succeed(custom) };
+              }
             }
-          }
 
-          const stem = sanitizeDocumentFileStem(document.title);
-          if (req.format === "json") {
-            const contentUtf8 = canonicalJsonStringify(document);
-            const result: StudioDocumentOpResult<StudioDocumentExportResult> = {
-              ok: true as const,
-              data: {
-                fileId: file.fileId,
-                versionId: version.versionId,
-                versionNumber: version.versionNumber,
-                format: "json" as const,
-                mimeType: "application/json",
-                fileName: `${stem}.json`,
-                encoding: "utf8" as const,
-                contentUtf8,
-                byteLength: Buffer.byteLength(contentUtf8, "utf8"),
-              },
-            };
-            return { ok: true as const, render: reporting(() => Effect.succeed(result)) };
-          }
-
-          if (req.format === "svg") {
-            const chart = findChartInDocument(document, req.chartId);
-            if (chart === undefined) {
-              return failDocOp(
-                "not_found",
-                req.chartId !== undefined
-                  ? `Chart "${req.chartId}" was not found in document.`
-                  : "Document contains no charts to export as SVG.",
-              );
+            const stem = sanitizeDocumentFileStem(document.title);
+            if (req.format === "json") {
+              const contentUtf8 = canonicalJsonStringify(document);
+              const result: StudioDocumentOpResult<StudioDocumentExportResult> = {
+                ok: true as const,
+                data: {
+                  fileId: file.fileId,
+                  versionId: version.versionId,
+                  versionNumber: version.versionNumber,
+                  format: "json" as const,
+                  mimeType: "application/json",
+                  fileName: `${stem}.json`,
+                  encoding: "utf8" as const,
+                  contentUtf8,
+                  byteLength: Buffer.byteLength(contentUtf8, "utf8"),
+                },
+              };
+              return { ok: true as const, render: () => Effect.succeed(result) };
             }
-            const svg = renderStudioChartSvg(chart);
-            const safeChartStem = sanitizeDocumentFileStem(chart.id);
-            const result: StudioDocumentOpResult<StudioDocumentExportResult> = {
-              ok: true as const,
-              data: {
-                fileId: file.fileId,
-                versionId: version.versionId,
-                versionNumber: version.versionNumber,
-                format: "svg" as const,
-                mimeType: "image/svg+xml",
-                fileName: `${stem}-${safeChartStem}.svg`,
-                encoding: "utf8" as const,
-                contentUtf8: svg,
-                byteLength: Buffer.byteLength(svg, "utf8"),
-              },
-            };
-            return { ok: true as const, render: reporting(() => Effect.succeed(result)) };
-          }
 
-          return failDocOp(
-            "unsupported_format",
-            `Export format "${req.format}" is not yet supported for "${document.kind}" documents.`,
-          );
+            if (req.format === "svg") {
+              const chart = findChartInDocument(document, req.chartId);
+              if (chart === undefined) {
+                return failDocOp(
+                  "not_found",
+                  req.chartId !== undefined
+                    ? `Chart "${req.chartId}" was not found in document.`
+                    : "Document contains no charts to export as SVG.",
+                );
+              }
+              const svg = renderStudioChartSvg(chart);
+              const safeChartStem = sanitizeDocumentFileStem(chart.id);
+              const result: StudioDocumentOpResult<StudioDocumentExportResult> = {
+                ok: true as const,
+                data: {
+                  fileId: file.fileId,
+                  versionId: version.versionId,
+                  versionNumber: version.versionNumber,
+                  format: "svg" as const,
+                  mimeType: "image/svg+xml",
+                  fileName: `${stem}-${safeChartStem}.svg`,
+                  encoding: "utf8" as const,
+                  contentUtf8: svg,
+                  byteLength: Buffer.byteLength(svg, "utf8"),
+                },
+              };
+              return { ok: true as const, render: () => Effect.succeed(result) };
+            }
+
+            return failDocOp(
+              "unsupported_format",
+              `Export format "${req.format}" is not yet supported for "${document.kind}" documents.`,
+            );
+          });
+          const prepared = yield* pick;
+          return prepared.ok ? { ...prepared, render: reporting(prepared.render) } : prepared;
         }),
       );
     });

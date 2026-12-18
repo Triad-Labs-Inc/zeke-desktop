@@ -742,6 +742,47 @@ describe("the Slides editor in the Studio preview pane", () => {
   });
 });
 
+describe("an export's warnings", () => {
+  it("are left unshown when the person opens another version while the export runs", async () => {
+    let answer: (() => void) | undefined;
+    stubZeke({
+      studioHandlers: {
+        saveStudioDocumentExportToDownloads: () =>
+          new Promise((resolve) => {
+            answer = () =>
+              resolve({
+                ok: true,
+                data: {
+                  exportId: "export-1",
+                  fileName: "q4-review.pptx",
+                  folderName: "Downloads",
+                  versionNumber: 2,
+                  isLatestVersion: true,
+                  warnings: ["One chart was drawn as a picture."],
+                },
+              });
+          }),
+      },
+    });
+    const file = deckFile("file-deck-switch", "ver-2");
+    const v1 = deckVersion(file.fileId, 1);
+    const v2 = deckVersion(file.fileId, 2);
+    slideStore(deckPayload(file, v2, true), [v2, v1], null);
+    const exported = studioStore
+      .getState()
+      .actions.exportDocumentToDownloads(file.fileId, "pptx", 2);
+    // The person opens version 1 while the live deck's export runs.
+    act(() => {
+      studioStore.setState({ previewTarget: { fileId: file.fileId, versionNumber: 1 } });
+    });
+    await act(async () => {
+      answer?.();
+      await exported;
+    });
+    expect(studioStore.getState().previewDisclosure).toBeNull();
+  });
+});
+
 /** A deck opened at version 1 whose later version shows a picture with no preview. */
 const openWithCutPicture = () => {
   const file = deckFile("file-deck-cut", "ver-1");

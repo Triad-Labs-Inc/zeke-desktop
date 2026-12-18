@@ -997,6 +997,8 @@ export const createStudioPreviewAndSearchActions = (
         }
         const gen = state.scopeGeneration;
         const stillInScope = () => get().scopeGeneration === gen;
+        // The preview the export starts from, which its warnings belong to.
+        const startedTarget = state.previewTarget;
         set({ busyAction: true });
         try {
           const answer = await api.saveStudioDocumentExportToDownloads({
@@ -1012,15 +1014,21 @@ export const createStudioPreviewAndSearchActions = (
             set({ busyAction: false });
             return { ok: false, message: answer.message };
           }
-          // Over the preview open now, as it names its version: an agent may
-          // save a newer one while the export runs.
-          const openTarget = get().previewTarget;
-          const disclosure = exportDisclosure(
-            fileId,
-            openTarget?.fileId === fileId ? openTarget.versionNumber : null,
-            answer.data.fileName,
-            answer.data.warnings,
-          );
+          // Only while the preview the export started from is still open, keyed
+          // to its version: an agent may save a newer one meanwhile.
+          const openNow = get().previewTarget;
+          const fromOpenPreview =
+            startedTarget?.fileId === fileId &&
+            openNow?.fileId === fileId &&
+            openNow.versionNumber === startedTarget.versionNumber;
+          const disclosure = fromOpenPreview
+            ? exportDisclosure(
+                fileId,
+                startedTarget.versionNumber,
+                answer.data.fileName,
+                answer.data.warnings,
+              )
+            : null;
           set(
             disclosure !== null
               ? { busyAction: false, previewDisclosure: disclosure }
@@ -1028,8 +1036,7 @@ export const createStudioPreviewAndSearchActions = (
           );
           // A PDF export keeps a copy beside the version: an open live deck
           // reloads in place, so its ⋯ menu offers the PDF copy at once.
-          const target = get().previewTarget;
-          if (format === "pdf" && target?.fileId === fileId && target.versionNumber === null) {
+          if (format === "pdf" && fromOpenPreview && startedTarget.versionNumber === null) {
             void openFilePreviewInternal(fileId, null, null, true);
           }
           return { ok: true, saved: answer.data };
