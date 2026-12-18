@@ -30,6 +30,7 @@ import type {
   SlidesSessionProblem,
   SlidesSessionSnapshot,
 } from "./slidesSession.ts";
+import { chooseDeclaredAssets } from "./studioSlidesAssetChoice.ts";
 
 /**
  * The Studio implementation of the slides session. Edits show at once and
@@ -48,6 +49,8 @@ import type {
  */
 
 export const studioSlidesUndoLimit = 100;
+/** How many pictures nothing shows or may bring back a save still declares, the newest. */
+export const keptUnusedAssets = 16;
 const slideImageTypes: ReadonlySet<string> = new Set(studioSlideImageMimeTypes);
 const mergeWindowMs = 1_500;
 
@@ -59,7 +62,6 @@ const dataUrlOf = (mimeType: string, bytes: Uint8Array): string => {
   }
   return `data:${mimeType};base64,${btoa(binary)}`;
 };
-export const keptUnusedAssets = 16;
 
 export interface StudioSlidesVersion {
   readonly deck: StudioSlidesDeck;
@@ -211,30 +213,17 @@ export const createStudioSlidesSession = (
 
   /** The pictures to declare with a save of `saved`, by the rule above. */
   const assetsToDeclare = (saved: StudioSlidesDeck): ReadonlyArray<string> => {
-    const known = [...new Set([...declaredIds, ...takenAssets.keys()])];
-    const inDeck = usedIds(saved);
     const inHistory = new Set<string>();
     for (const entry of [...undoStack, ...redoStack]) {
       for (const id of usedIds(entry.before)) inHistory.add(id);
       for (const id of usedIds(entry.after)) inHistory.add(id);
     }
-    const newestFirst = known.toReversed();
-    const keep = new Set(known.filter((id) => inDeck.has(id)));
-    const fill = (ids: ReadonlyArray<string>, most: number) => {
-      for (const id of ids) {
-        if (keep.size >= studioMaxDocumentAssets || most <= 0) return;
-        if (!keep.has(id)) {
-          keep.add(id);
-          most -= 1;
-        }
-      }
-    };
-    fill(
-      newestFirst.filter((id) => inHistory.has(id)),
-      Number.POSITIVE_INFINITY,
-    );
-    fill(newestFirst, keptUnusedAssets);
-    return known.filter((id) => keep.has(id));
+    return chooseDeclaredAssets({
+      known: [...new Set([...declaredIds, ...takenAssets.keys()])],
+      shown: usedIds(saved),
+      wanted: inHistory,
+      spare: keptUnusedAssets,
+    });
   };
 
   function buildSnapshot(): SlidesSessionSnapshot {
