@@ -183,15 +183,25 @@ export function useSheetGridComments({
 
   const [revealTarget, setRevealTarget] = useState<SheetRevealTarget | null>(null);
   const revealRequests = useRef(0);
+  const revealCells = useCallback(
+    (
+      target: Pick<WorkbookCommentAnchorPlace, "sheetId" | "start"> & {
+        readonly end?: string | null | undefined;
+      },
+    ) => {
+      const range = sheetCommentRange(target);
+      if (range === null) return;
+      revealRequests.current += 1;
+      setRevealTarget({ sheetId: target.sheetId, ...range, request: revealRequests.current });
+    },
+    [],
+  );
   const reveal = useCallback(
     (commentId: string) => {
       const anchor = anchors.get(commentId);
-      const range = anchor === undefined ? null : sheetCommentRange(anchor);
-      if (anchor === undefined || range === null) return;
-      revealRequests.current += 1;
-      setRevealTarget({ sheetId: anchor.sheetId, ...range, request: revealRequests.current });
+      if (anchor !== undefined) revealCells(anchor);
     },
-    [anchors],
+    [anchors, revealCells],
   );
   const sideSelect = side.select;
   const selectThread = useCallback(
@@ -266,7 +276,12 @@ export function useSheetGridComments({
         you={you}
         draft={draft}
         onDraftDone={onDraftDone}
-        onCreated={(made) => focusThread(made.id)}
+        onCreated={(made, target) => {
+          // Back to the draft's cells, which may be on a sheet the person left
+          // since, so the new thread shows where it was anchored.
+          revealCells(target);
+          focusThread(made.id);
+        }}
         onClose={side.close}
         drawer={narrow}
       />

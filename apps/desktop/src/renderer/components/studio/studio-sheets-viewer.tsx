@@ -435,6 +435,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
     if (editingRef.current !== null) commitActiveEdit(editingRef.current);
   }, [commitActiveEdit]);
   const sheetIds = useMemo(() => workbook.sheets.map((sheet) => sheet.sheetId), [workbook.sheets]);
+  const clearFilter = useCallback(() => setColumnFilter((prev) => ({ ...prev, query: "" })), []);
   const sheetComments = useStudioSheetsComments({
     comments,
     revealTarget,
@@ -443,9 +444,13 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
     selection,
     normSelection,
     scrollerRef,
+    gridRowCount: dimensions.rowCount,
+    gridColCount: dimensions.colCount,
+    visibleRowSet,
     onBeforeMove: commitBeforeMove,
     onSelectRange: setSelection,
     onSwitchSheet: switchToSheet,
+    onClearFilter: clearFilter,
     onScrollTo: scrollCellIntoView,
   });
   const onCommentKeyDown = sheetComments.onGridKeyDown;

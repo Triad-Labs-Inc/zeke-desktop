@@ -399,6 +399,32 @@ describe("An editor's comments on a Space workbook (D26, B13, B14)", () => {
     expect(zeke.docUpdates).toEqual([]);
   }, 20_000);
 
+  it("brings a comment sent from another sheet back to its cells, so This sheet still shows it", async () => {
+    const zeke = launch();
+    const { user, main } = await openSheet();
+    await waitForButton(main);
+    fireEvent.pointerDown(cell("E5"), { button: 0 });
+    commentKey(await gridOf(main));
+    await waitFor(() => expect(draftBox()).not.toBeNull());
+
+    // The box stays open while the person looks at another sheet.
+    await user.click(within(main).getByRole("tab", { name: /Hiring/ }));
+    await gridOf(main, "Hiring");
+    const box = draftBox()!;
+    expect(within(box).getByText("E5 · Services, Q4")).toBeTruthy();
+    await user.type(within(box).getByRole("combobox", { name: "Comment" }), "Check this");
+    await user.click(within(box).getByRole("button", { name: "Comment" }));
+
+    await waitFor(() => expect(callsOf(zeke, "createDocComment")).toHaveLength(1));
+    await gridOf(main, "Model");
+    await waitFor(() => expect(selectedRefs()).toEqual(["E5"]));
+    fromRoom(zeke, (room) => {
+      applyWorkbookCommentAnchorToYDoc(room, { sheetId: "s-model", start: "E5" }, madeId);
+    });
+    await waitFor(() => expect(cardOf(madeId).getAttribute("aria-expanded")).toBe("true"));
+    expect(within(shownPanel()).getByText("This sheet · 3 open")).toBeTruthy();
+  }, 20_000);
+
   it("comments on a range from the right-click menu, and drops the box on Cancel", async () => {
     const zeke = launch();
     const { user, main } = await openSheet();

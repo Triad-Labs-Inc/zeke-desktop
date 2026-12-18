@@ -181,6 +181,32 @@ const selectedRefs = () =>
   );
 const commentKey = { code: "KeyM", key: "µ", altKey: true, metaKey: true };
 
+const px = (value: string) => Number.parseFloat(value) || 0;
+/** Makes `scroller` clamp its scroll offsets to the rows and columns it draws, as a browser does. */
+const clampScrollToContent = (scroller: HTMLElement) => {
+  let top = 0;
+  let left = 0;
+  Object.defineProperty(scroller, "scrollTop", {
+    configurable: true,
+    get: () => top,
+    set: (value: number) => {
+      const height = [...scroller.querySelectorAll<HTMLElement>("tr")].reduce(
+        (sum, row) => sum + px(row.style.height),
+        0,
+      );
+      top = Math.max(0, Math.min(value, height));
+    },
+  });
+  Object.defineProperty(scroller, "scrollLeft", {
+    configurable: true,
+    get: () => left,
+    set: (value: number) => {
+      const width = px(scroller.querySelector<HTMLElement>("table")?.style.width ?? "0");
+      left = Math.max(0, Math.min(value, width));
+    },
+  });
+};
+
 describe("comments in a workbook's grid", () => {
   it("draws no comment marks, menu or keys in Studio's grid", () => {
     renderGrid();
@@ -356,6 +382,72 @@ describe("comments in a workbook's grid", () => {
       },
     });
     expect(grid("Model")).toBeTruthy();
+    expect(selectedRefs()).toEqual(["E5"]);
+  });
+
+  it("scrolls to a thread's distant cells only once the grid has grown to them", () => {
+    const { rerender } = renderGrid({ comments: commentsOf() });
+    const scroller = grid("Model");
+    // As a browser does, a scroll clamps to the content the grid draws now.
+    clampScrollToContent(scroller);
+    rerender({
+      revealTarget: {
+        sheetId: "s-model",
+        startRow: 300,
+        startCol: 40,
+        endRow: 300,
+        endCol: 40,
+        request: 1,
+      },
+    });
+    expect(selectedRefs()).toEqual(["AN300"]);
+    expect(scroller.scrollTop).toBeGreaterThan(280 * 20);
+    expect(scroller.scrollLeft).toBeGreaterThan(30 * 60);
+  });
+
+  it("clears a column filter that hides a thread's cells, then selects them", () => {
+    const { rerender } = renderGrid({ comments: commentsOf() });
+    fireEvent.click(screen.getByRole("button", { name: "Filter column" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter column values" }), {
+      target: { value: "Line" },
+    });
+    expect(document.querySelector('td[data-cell-ref="E5"]')).toBeNull();
+
+    rerender({
+      revealTarget: {
+        sheetId: "s-model",
+        startRow: 5,
+        startCol: 5,
+        endRow: 5,
+        endCol: 5,
+        request: 1,
+      },
+    });
+    expect(
+      screen.getByRole<HTMLInputElement>("textbox", { name: "Filter column values" }).value,
+    ).toBe("");
+    expect(selectedRefs()).toEqual(["E5"]);
+  });
+
+  it("keeps a column filter that leaves a thread's cells shown", () => {
+    const { rerender } = renderGrid({ comments: commentsOf() });
+    fireEvent.click(screen.getByRole("button", { name: "Filter column" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter column values" }), {
+      target: { value: "Serv" },
+    });
+    rerender({
+      revealTarget: {
+        sheetId: "s-model",
+        startRow: 5,
+        startCol: 5,
+        endRow: 5,
+        endCol: 5,
+        request: 1,
+      },
+    });
+    expect(
+      screen.getByRole<HTMLInputElement>("textbox", { name: "Filter column values" }).value,
+    ).toBe("Serv");
     expect(selectedRefs()).toEqual(["E5"]);
   });
 

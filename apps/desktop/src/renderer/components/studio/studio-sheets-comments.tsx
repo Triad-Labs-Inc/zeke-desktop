@@ -332,9 +332,13 @@ export function useStudioSheetsComments({
   selection,
   normSelection,
   scrollerRef,
+  gridRowCount,
+  gridColCount,
+  visibleRowSet,
   onBeforeMove,
   onSelectRange,
   onSwitchSheet,
+  onClearFilter,
   onScrollTo,
 }: {
   comments: StudioSheetsCommentProps | null | undefined;
@@ -344,10 +348,16 @@ export function useStudioSheetsComments({
   selection: SheetSelectionRange;
   normSelection: NormalizedSheetRange;
   scrollerRef: RefObject<HTMLDivElement | null>;
+  /** The rows and columns the grid draws now. */
+  gridRowCount: number;
+  gridColCount: number;
+  /** The rows a column filter leaves shown; `undefined` with no filter on. */
+  visibleRowSet: ReadonlySet<number> | undefined;
   /** Ends a cell edit before the selection moves. */
   onBeforeMove: () => void;
   onSelectRange: (next: SheetSelectionRange) => void;
   onSwitchSheet: (sheetId: string) => void;
+  onClearFilter: () => void;
   onScrollTo: (row: number, col: number) => void;
 }) {
   const sheetId = activeSheet?.sheetId;
@@ -443,8 +453,41 @@ export function useStudioSheetsComments({
       />
     );
 
+  // The scroll to a request's cells waits for a render that draws them: a
+  // scroll asked for before the grid grows to them (or before a filter
+  // hiding them is cleared) is clamped by the browser to the old size. It
+  // is dropped once the person moves on (another sheet, another cell).
+  // Declared before the effect that sets it, so it first runs in the render
+  // after, once the selection and the grid's size are those of the request.
+  const pendingScroll = useRef<{
+    readonly sheetId: string;
+    readonly row: number;
+    readonly col: number;
+  } | null>(null);
+  useEffect(() => {
+    const pending = pendingScroll.current;
+    if (pending === null) return;
+    if (
+      sheetId !== pending.sheetId ||
+      selection.anchor.row !== pending.row ||
+      selection.anchor.col !== pending.col
+    ) {
+      pendingScroll.current = null;
+      return;
+    }
+    const drawn =
+      pending.row <= gridRowCount &&
+      pending.col <= gridColCount &&
+      (visibleRowSet === undefined || visibleRowSet.has(pending.row));
+    if (!drawn) return;
+    pendingScroll.current = null;
+    onScrollTo(pending.row, pending.col);
+  });
+
   // Each request is followed once: to its sheet first, then (once that
-  // sheet shows) its cells. A request for a sheet the workbook lacks is dropped.
+  // sheet shows) its cells. A request for a sheet the workbook lacks is
+  // dropped. A column filter that hides any of the cells is cleared, so the
+  // selection stays on them.
   const followed = useRef(0);
   useEffect(() => {
     if (revealTarget === null || revealTarget === undefined) return;
@@ -460,12 +503,34 @@ export function useStudioSheetsComments({
     }
     followed.current = revealTarget.request;
     onBeforeMove();
+    if (visibleRowSet !== undefined) {
+      for (let row = revealTarget.startRow; row <= revealTarget.endRow; row += 1) {
+        if (!visibleRowSet.has(row)) {
+          onClearFilter();
+          break;
+        }
+      }
+    }
+    // A new selection always renders again, which runs the scroll above.
     onSelectRange({
       anchor: { row: revealTarget.startRow, col: revealTarget.startCol },
       focus: { row: revealTarget.endRow, col: revealTarget.endCol },
     });
-    onScrollTo(revealTarget.startRow, revealTarget.startCol);
-  }, [revealTarget, sheetId, sheetIds, onBeforeMove, onSelectRange, onSwitchSheet, onScrollTo]);
+    pendingScroll.current = {
+      sheetId: revealTarget.sheetId,
+      row: revealTarget.startRow,
+      col: revealTarget.startCol,
+    };
+  }, [
+    revealTarget,
+    sheetId,
+    sheetIds,
+    visibleRowSet,
+    onBeforeMove,
+    onClearFilter,
+    onSelectRange,
+    onSwitchSheet,
+  ]);
 
   return {
     marks: hasComments ? marks : null,
