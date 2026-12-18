@@ -18,6 +18,9 @@ import {
 const chartLeftOutReasons = ["changed", "limit", "pictures"] as const;
 export type ChartLeftOut = (typeof chartLeftOutReasons)[number];
 
+export const isChartLeftOut = (why: string): why is ChartLeftOut =>
+  chartLeftOutReasons.some((known) => known === why);
+
 interface ChartTarget {
   readonly slideId: string;
   readonly elementId: string;
@@ -72,8 +75,7 @@ export interface ChartReapplyTracker {
     command: StudioSlidesCommand,
     mineBefore: StudioSlidesDeck,
     mineAfter: StudioSlidesDeck,
-    /** Why reapply left it out; a reason that is not a chart's is ignored. */
-    why: string,
+    why: ChartLeftOut,
   ) => void;
 }
 
@@ -113,12 +115,8 @@ export const chartReapplyTracker = (): ChartReapplyTracker => {
     command: StudioSlidesCommand,
     mineBefore: StudioSlidesDeck,
     mineAfter: StudioSlidesDeck,
-    reason: string,
+    why: ChartLeftOut,
   ): void => {
-    const why = chartLeftOutReasons.find((known) => known === reason);
-    if (why === undefined) {
-      return;
-    }
     if (
       isStudioSlidesChartCommand(command) &&
       !dataChanged.has(chartKey(command)) &&

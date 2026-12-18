@@ -1,4 +1,4 @@
-import type { StudioSlideBackground, StudioSlidesDeck } from "@zeke/shared/studioSlides";
+import type { StudioSlidesDeck } from "@zeke/shared/studioSlides";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import {
   missingStudioSlideLayoutRoles,
@@ -25,9 +25,6 @@ export const studioSlidesLayoutNotReapplied =
 
 export type SlideLeftOut = "theme" | "background" | "layout";
 
-const backgroundOf = (deck: StudioSlidesDeck, slideId: string): StudioSlideBackground | undefined =>
-  deck.slides.find((slide) => slide.id === slideId)?.background;
-
 /**
  * Whether the other writer changed the slide's background between the
  * version the person edited (`base`) and theirs. A colour their theme change
@@ -44,7 +41,7 @@ const otherWriterChangedBackground = (
   if (theirSlide === undefined) {
     return false;
   }
-  const before = backgroundOf(base, slideId);
+  const before = base.slides.find((slide) => slide.id === slideId)?.background;
   const after = theirSlide.background;
   if (before?.assetId !== after?.assetId) {
     return true;

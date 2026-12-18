@@ -38,6 +38,7 @@ import {
   chartReapplyTracker,
   chartReasonForRefusal,
   type ChartLeftOut,
+  isChartLeftOut,
 } from "./studioSlidesReapplyCharts.ts";
 import {
   type SlideLeftOut,
@@ -520,7 +521,9 @@ export const createStudioSlidesSession = (
           const why = reason ?? slideWhy;
           if (why !== null) {
             reasonsLeftOut.add(why);
-            charts.leftOut(command, madeBefore, made, why);
+            if (isChartLeftOut(why)) {
+              charts.leftOut(command, madeBefore, made, why);
+            }
           }
         };
         if (otherWriterChangedCells(command, madeBefore, next)) {
