@@ -251,9 +251,9 @@ const atCharacterStart = (text: string, at: number): number => {
 
 /**
  * Replaces UTF-16 units `from` to `to` of a cell's text with `text`, as a
- * person's typing does, so an edit replayed on a newer version keeps what
- * another writer changed elsewhere in the cell. A range past the cell's end
- * is held to it. `text` is already free of characters a deck cannot hold.
+ * person's typing does, keeping the rest of the cell's text. A range past the
+ * cell's end is held to it. `text` is already free of characters a deck
+ * cannot hold.
  */
 export const editStudioSlideTableCell = (
   table: StudioSlideTableElement,

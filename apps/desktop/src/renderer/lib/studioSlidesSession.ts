@@ -64,6 +64,47 @@ import {
 export const studioSlidesUndoLimit = 100;
 const slideImageTypes: ReadonlySet<string> = new Set(studioSlideImageMimeTypes);
 const mergeWindowMs = 1_500;
+export const studioSlidesTableEditsNotReapplied =
+  "Some of your table changes weren't reapplied because someone else changed that table's cells.";
+
+/** The table a command reaches by row and column number, or null for any other command. */
+const tableAddressedByIndex = (
+  command: StudioSlidesCommand,
+): { readonly slideId: string; readonly elementId: string } | null => {
+  switch (command.type) {
+    case "edit_table_cell":
+    case "insert_table_row":
+    case "remove_table_row":
+    case "insert_table_column":
+    case "remove_table_column":
+    case "fill_table_cells":
+    case "align_table_column":
+      return command;
+    default:
+      return null;
+  }
+};
+
+const tableRows = (
+  deck: StudioSlidesDeck,
+  slideId: string,
+  elementId: string,
+): ReadonlyArray<ReadonlyArray<string>> | null => {
+  const el = deck.slides
+    .find((slide) => slide.id === slideId)
+    ?.elements.find((candidate) => candidate.id === elementId);
+  return el?.kind === "table" ? el.rows : null;
+};
+
+const sameCells = (
+  a: ReadonlyArray<ReadonlyArray<string>> | null,
+  b: ReadonlyArray<ReadonlyArray<string>> | null,
+): boolean =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a.length === b.length &&
+    a.every((row, r) => row.length === b[r]!.length && row.every((text, c) => text === b[r]![c])));
 
 /** A picture's bytes as a data URL, in chunks so a large one never overflows the call stack. */
 const dataUrlOf = (mimeType: string, bytes: Uint8Array): string => {
@@ -377,16 +418,37 @@ export const createStudioSlidesSession = (
 
   const reapplyOnto = (version: StudioSlidesVersion) => {
     const edits = pending;
+    const madeOn = base.deck;
+    // Table commands name cells by row and column number, and a deck carries
+    // no lasting id for a row or column. Once another writer changed a
+    // table's cells, a number may name a different cell (rows inserted,
+    // removed or sorted), so the person's commands on that table are left out
+    // rather than written into the wrong cell.
+    const otherWriterChangedCells = (command: StudioSlidesCommand): boolean => {
+      const table = tableAddressedByIndex(command);
+      return (
+        table !== null &&
+        !sameCells(
+          tableRows(madeOn, table.slideId, table.elementId),
+          tableRows(version.deck, table.slideId, table.elementId),
+        )
+      );
+    };
     // Adopted first, so each command is judged against the pictures it declares.
     adopt(version);
     const replayed: Array<StudioSlidesCommand> = [];
     let next = version.deck;
     let tooMany = false;
+    let tableEditsLeftOut = false;
     for (const edit of edits) {
       if (edit.kind !== "commands") {
         continue;
       }
       for (const command of edit.commands) {
+        if (otherWriterChangedCells(command)) {
+          tableEditsLeftOut = true;
+          continue;
+        }
         // A command whose target the other writer removed is skipped, as is
         // one past the picture limit `apply` keeps; the rest still apply.
         // Commands replay in the order they were made, so one past the limit
@@ -405,8 +467,12 @@ export const createStudioSlidesSession = (
     }
     deck = next;
     pending = replayed.length > 0 ? [{ kind: "commands", commands: replayed }] : [];
-    if (tooMany) {
-      notice = { message: studioSlideImageRefusals.notReapplied };
+    const leftOut = [
+      ...(tooMany ? [studioSlideImageRefusals.notReapplied] : []),
+      ...(tableEditsLeftOut ? [studioSlidesTableEditsNotReapplied] : []),
+    ];
+    if (leftOut.length > 0) {
+      notice = { message: leftOut.join(" ") };
     }
     scheduleSave(0);
   };

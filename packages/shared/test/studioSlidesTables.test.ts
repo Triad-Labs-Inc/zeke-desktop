@@ -102,11 +102,11 @@ describe("table cells", () => {
     expect(validateStudioSlidesDeck(deckWith(after)).ok).toBe(true);
   });
 
-  it("edits only the range typing changed, so another writer's change to the cell survives a replay", () => {
+  it("edits only the range typing changed, keeping the rest of the cell's text", () => {
     const typed = studioSlideTableCellChange("Revenue", "Revenue 2026");
     expect(typed).toEqual({ from: 7, to: 7, text: " 2026" });
     expect(studioSlideTableCellChange("Revenue", "Revnue")).toEqual({ from: 3, to: 4, text: "" });
-    // An agent's version added a unit meanwhile; the replay keeps both changes.
+    // The cell gained a unit since the change was measured; both are kept.
     const prefixed = studioSlideTableCellChange("Revenue", "Q4 Revenue");
     const replayed = tableOf(
       run(table([["Revenue (USD)"]]), {

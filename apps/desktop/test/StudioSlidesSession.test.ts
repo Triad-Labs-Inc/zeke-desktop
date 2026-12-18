@@ -8,6 +8,7 @@ import {
   studioMaxSlideImageBytes,
   studioSlideImageRefusals,
   type StudioSlidesDeck,
+  type StudioSlideTableElement,
 } from "@zeke/shared";
 import { Effect } from "effect";
 import { readFileSync } from "node:fs";
@@ -20,6 +21,7 @@ import {
   type StudioSlidesImportImage,
   type StudioSlidesSave,
   type StudioSlidesSession,
+  studioSlidesTableEditsNotReapplied,
   studioSlidesUndoLimit,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import type { SlidesSessionProblem } from "../src/renderer/lib/slidesSession.ts";
@@ -244,6 +246,73 @@ const retitleSlide2 = (deck: StudioSlidesDeck, title: string): StudioSlidesDeck 
   ...deck,
   slides: deck.slides.map((slide) => (slide.id === "slide-2" ? { ...slide, title } : slide)),
 });
+
+/** The rich deck with a table of regions on its second slide. */
+const makeTableDeck = (): StudioSlidesDeck => {
+  const deck = makeRichDeck();
+  const table: StudioSlideTableElement = {
+    id: "s2-table",
+    kind: "table",
+    x: 48,
+    y: 80,
+    width: 540,
+    height: 300,
+    rows: [
+      ["Region", "Q3", "Q4"],
+      ["North America", "$110M", "$142M"],
+      ["Europe", "$64M", "$78M"],
+    ],
+  };
+  return {
+    ...deck,
+    slides: deck.slides.map((slide) =>
+      slide.id === "slide-2" ? { ...slide, elements: [...slide.elements, table] } : slide,
+    ),
+  };
+};
+
+const regionTable = (deck: StudioSlidesDeck): StudioSlideTableElement => {
+  const el = deck.slides[1]!.elements.find((candidate) => candidate.id === "s2-table");
+  if (el?.kind !== "table") throw new Error("No table.");
+  return el;
+};
+
+const withRegionRows = (
+  deck: StudioSlidesDeck,
+  rows: (rows: ReadonlyArray<ReadonlyArray<string>>) => ReadonlyArray<ReadonlyArray<string>>,
+): StudioSlidesDeck => ({
+  ...deck,
+  slides: deck.slides.map((slide) =>
+    slide.id === "slide-2"
+      ? {
+          ...slide,
+          elements: slide.elements.map((el) =>
+            el.kind === "table" ? { ...el, rows: rows(el.rows) } : el,
+          ),
+        }
+      : slide,
+  ),
+});
+
+/** A session on the rich deck whose saves always succeed, and wait a minute to start. */
+const openUnsavedSession = () => {
+  const saved: Array<StudioSlidesDeck> = [];
+  const session = createStudioSlidesSession({
+    deck: makeTableDeck(),
+    assets: [],
+    versionId: "v1",
+    versionNumber: 1,
+    canEdit: true,
+    saveDelayMs: 60_000,
+    save: async (deck) => {
+      saved.push(deck);
+      return { ok: true, versionId: `mine-${saved.length}`, versionNumber: 10 + saved.length };
+    },
+    requestLatest: () => undefined,
+    importImage: takeIntoLibrary(),
+  });
+  return { session, saved };
+};
 
 describe("Studio slides session", () => {
   it.effect("saves edits on its own, one at a time, each on the version it was made on", () =>
@@ -1381,6 +1450,94 @@ describe("Studio slides session", () => {
       assert.strictEqual(imports, 0);
     }),
   );
+
+  describe("reapplying table edits onto another writer's version", () => {
+    const tableTarget = { slideId: "slide-2", elementId: "s2-table" } as const;
+    // The person renames Europe, the third row, while it waits to save.
+    const renameEurope = {
+      type: "edit_table_cell",
+      ...tableTarget,
+      row: 2,
+      column: 0,
+      from: 0,
+      to: 6,
+      text: "EMEA",
+    } as const;
+    const agentChanges = [
+      {
+        name: "deletes a row above",
+        rows: (rows: ReadonlyArray<ReadonlyArray<string>>) => [rows[0]!, rows[2]!],
+      },
+      {
+        name: "inserts a row above",
+        rows: (rows: ReadonlyArray<ReadonlyArray<string>>) => [
+          rows[0]!,
+          ["APAC", "$40M", "$51M"],
+          ...rows.slice(1),
+        ],
+      },
+      {
+        name: "deletes the edited row",
+        rows: (rows: ReadonlyArray<ReadonlyArray<string>>) => rows.slice(0, 2),
+      },
+      {
+        name: "deletes the edited column",
+        rows: (rows: ReadonlyArray<ReadonlyArray<string>>) => rows.map((row) => row.slice(1)),
+      },
+    ];
+
+    for (const change of agentChanges) {
+      it.effect(`leaves the person's cell edit out when an agent ${change.name}`, () =>
+        Effect.gen(function* () {
+          const { session, saved } = openUnsavedSession();
+          assert.isNull(session.apply([renameEurope]));
+          const theirs = withRegionRows(makeTableDeck(), change.rows);
+          session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+          expectConflict(session.getSnapshot().problem).reapply?.();
+
+          const after = session.getSnapshot();
+          assert.deepStrictEqual(regionTable(after.deck).rows, regionTable(theirs).rows);
+          assert.strictEqual(after.notice?.message, studioSlidesTableEditsNotReapplied);
+          yield* Effect.promise(() => session.whenSaved());
+          assert.isFalse(saved.some((deck) => regionTable(deck).rows.flat().includes("EMEA")));
+        }),
+      );
+    }
+
+    it.effect("never removes the agent's inserted row in place of the one the person removed", () =>
+      Effect.gen(function* () {
+        const { session } = openUnsavedSession();
+        assert.isNull(session.apply([{ type: "remove_table_row", ...tableTarget, row: 1 }]));
+        const theirs = withRegionRows(makeTableDeck(), (rows) => [
+          rows[0]!,
+          ["APAC", "$40M", "$51M"],
+          ...rows.slice(1),
+        ]);
+        session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+        expectConflict(session.getSnapshot().problem).reapply?.();
+        assert.deepStrictEqual(
+          regionTable(session.getSnapshot().deck).rows,
+          regionTable(theirs).rows,
+        );
+      }),
+    );
+
+    it.effect("reapplies the cell edit when the agent changed something else", () =>
+      Effect.gen(function* () {
+        const { session, saved } = openUnsavedSession();
+        assert.isNull(session.apply([renameEurope]));
+        const theirs = retitleSlide2(makeTableDeck(), "From the agent");
+        session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+        expectConflict(session.getSnapshot().problem).reapply?.();
+
+        assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+        const last = saved.at(-1)!;
+        assert.strictEqual(last.slides[1]!.title, "From the agent");
+        assert.deepStrictEqual(regionTable(last).rows[2], ["EMEA", "$64M", "$78M"]);
+        assert.isNull(session.getSnapshot().notice);
+      }),
+    );
+  });
 
   it("keeps editor components on the slides session alone, never Studio IPC", () => {
     const editorFiles = [
