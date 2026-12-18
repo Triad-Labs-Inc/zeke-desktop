@@ -60,9 +60,10 @@ export interface StudioSlidesAssetPatch {
 /**
  * The part of a save's picture changes one patch holds, with the deck's own
  * replacement taking one of `studioMaxDocumentPatchOps` operations: every
- * picture the deck shows, the removals that make room for them, then the
- * newest other pictures to declare that fit, then the oldest other removals
- * that fit. A removal left out waits for a later save.
+ * picture the deck shows and the removals required to make room for them,
+ * then the newest other pictures to declare that fit with their own required
+ * removals, then the oldest other removals in the spare operations. A removal
+ * left out waits for a later save.
  */
 export const fitAssetChangesToPatch = ({
   declaredCount,
@@ -71,15 +72,16 @@ export const fitAssetChangesToPatch = ({
   shown,
 }: StudioSlidesAssetPatch): { declare: ReadonlyArray<string>; remove: ReadonlyArray<string> } => {
   const opsLeft = studioMaxDocumentPatchOps - 1;
-  const roomNeeded = (declaring: number) =>
+  const removalsRequired = (declaring: number) =>
     Math.max(0, declaredCount + declaring - studioMaxDocumentAssets);
   const sent = new Set(declare.filter((id) => shown.has(id)));
   for (const id of declare.toReversed()) {
     if (sent.has(id)) continue;
     const declaring = sent.size + 1;
-    if (declaring + roomNeeded(declaring) > opsLeft) break;
+    if (declaring + removalsRequired(declaring) > opsLeft) break;
     sent.add(id);
   }
-  const removeCount = Math.min(remove.length, Math.max(roomNeeded(sent.size), opsLeft - sent.size));
+  const spareOps = opsLeft - sent.size;
+  const removeCount = Math.min(remove.length, Math.max(removalsRequired(sent.size), spareOps));
   return { declare: declare.filter((id) => sent.has(id)), remove: remove.slice(0, removeCount) };
 };
