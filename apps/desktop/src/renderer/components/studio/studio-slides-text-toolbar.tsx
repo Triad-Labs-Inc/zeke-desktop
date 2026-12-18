@@ -69,7 +69,6 @@ export const keepTextFocus = (event: MouseEvent) => event.preventDefault();
 
 export const slideTextToolClass =
   "size-[30px] shrink-0 p-0 text-[15px]/[18px] text-foreground/75 aria-pressed:bg-accent aria-pressed:text-foreground";
-const toolClass = slideTextToolClass;
 
 /** The lines an alignment icon draws, left, centred or right. */
 export const slideAlignIconPath = (align: StudioSlideTextAlign): string =>
@@ -108,7 +107,7 @@ export function SlideMarkButton({
       disabled={disabled}
       onMouseDown={keepTextFocus}
       onClick={() => onPress(mark)}
-      className={toolClass}
+      className={slideTextToolClass}
     >
       <span aria-hidden="true" className={glyphClass}>
         {glyph}
@@ -140,7 +139,7 @@ export function SlideBulletsButton({
       disabled={disabled}
       onMouseDown={keepTextFocus}
       onClick={onPress}
-      className={toolClass}
+      className={slideTextToolClass}
     >
       <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
         <circle cx="5" cy="7" r="1.5" fill="currentColor" />
@@ -298,7 +297,7 @@ export function StudioSlidesTextToolbar({
               size="md"
               aria-label="Alignment"
               disabled={disabled}
-              className={toolClass}
+              className={slideTextToolClass}
             />
           }
         >
@@ -360,7 +359,7 @@ export function ColourMenu({
             aria-label="Text colour"
             aria-haspopup="dialog"
             disabled={disabled}
-            className={`${toolClass} flex-col gap-px`}
+            className={`${slideTextToolClass} flex-col gap-px`}
           />
         }
       >

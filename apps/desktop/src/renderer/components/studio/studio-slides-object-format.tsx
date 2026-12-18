@@ -5,6 +5,7 @@ import type {
 import { probeDataUrlDimensions } from "@zeke/shared/studioRasterDimensions";
 import {
   studioMaxSlideAltLength,
+  studioMaxSlideCellLength,
   studioMaxSlideImageCrop,
   type StudioSlideImageCrop,
   type StudioSlideImageElement,
@@ -170,7 +171,7 @@ export function ShapeFormat({
           name="Text inside"
           value={label?.text ?? ""}
           placeholder="No text"
-          maxLength={2_000}
+          maxLength={studioMaxSlideCellLength}
           disabled={disabled}
           onCommit={(text) => changeLabel({ text })}
         />
