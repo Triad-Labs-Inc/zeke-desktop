@@ -198,6 +198,19 @@ describe("change layout", () => {
     expect(next.slides[0]!.layout).toBe("titleAndChart");
   });
 
+  it("measures a turned object by the area it really covers", () => {
+    // Turned a quarter, this box covers about 36% of Two columns' left body box.
+    const turned: StudioSlideElement = { ...text("turned", 80, 176, 536, 240), rotation: 90 };
+    const deck = deckOf([{ id: "s1", elements: [turned] }]);
+    const roles = missingStudioSlideLayoutRoles(deck.slides[0]!, "twoColumns", deck.theme);
+    expect(roles).toContain("body");
+    // Upright, the same box covers half of it, so the body box is there.
+    const upright = deckOf([{ id: "s1", elements: [text("upright", 80, 176, 536, 240)] }]);
+    expect(
+      missingStudioSlideLayoutRoles(upright.slides[0]!, "twoColumns", upright.theme),
+    ).not.toContain("body");
+  });
+
   it("works on a slide an agent made with no layout", () => {
     const agentSlide: StudioSlide = {
       id: "agent-1",

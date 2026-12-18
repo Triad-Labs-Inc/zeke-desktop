@@ -7,6 +7,7 @@ import {
   boxCorners,
   moveBox,
   normalizeRotation,
+  rectOverlapWithBox,
   rectTouchesBox,
   resizeBox,
   rotationTowards,
@@ -270,5 +271,23 @@ describe("hit tests, bounds and group scaling", () => {
       width: 300,
       height: 0,
     });
+  });
+});
+
+describe("rectOverlapWithBox", () => {
+  const rect = { x: 0, y: 0, width: 100, height: 100 };
+  it("is the shared rectangle for an upright box", () => {
+    expect(
+      rectOverlapWithBox(rect, { x: 50, y: 50, width: 100, height: 100, rotation: 0 }),
+    ).toBeCloseTo(2500);
+    expect(rectOverlapWithBox(rect, { x: 200, y: 0, width: 10, height: 10, rotation: 0 })).toBe(0);
+  });
+  it("follows a turned box's corners, not its upright bounds", () => {
+    // A square turned 45° about the rectangle's centre is a diamond inside it.
+    const diamond = { x: 25, y: 25, width: 50, height: 50, rotation: 45 };
+    expect(rectOverlapWithBox(rect, diamond)).toBeCloseTo(2500);
+    // Its upright bounds would count about 70.7² ≈ 5000.
+    const corner = { x: -25, y: -25, width: 50, height: 50, rotation: 45 };
+    expect(rectOverlapWithBox(rect, corner)).toBeCloseTo(625);
   });
 });

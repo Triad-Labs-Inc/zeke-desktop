@@ -1,4 +1,5 @@
 import { newStudioSlideChart } from "./studioSlidesCharts.ts";
+import { elementBox, rectOverlapWithBox } from "./studioSlidesGeometry.ts";
 import {
   type StudioSlide,
   type StudioSlideElement,
@@ -232,15 +233,9 @@ const fillsRole = (role: StudioSlideLayoutRole, el: StudioSlideElement): boolean
   }
 };
 
-/** How much of `box` the element covers, as a share of the box's area. */
-const coveredShare = (box: StarterRect, el: StudioSlideElement): number => {
-  const across = Math.min(box.x + box.width, el.x + el.width) - Math.max(box.x, el.x);
-  const down = Math.min(box.y + box.height, el.y + el.height) - Math.max(box.y, el.y);
-  if (across <= 0 || down <= 0) {
-    return 0;
-  }
-  return (across * down) / (box.width * box.height);
-};
+/** How much of `box` the element covers, turned as it is, as a share of the box's area. */
+const coveredShare = (box: StarterRect, el: StudioSlideElement): number =>
+  rectOverlapWithBox(box, elementBox(el)) / (box.width * box.height);
 
 /** A starter box is there when an object of its kind covers at least half of it. */
 const isPlaced = (box: StarterBox, slide: StudioSlide): boolean =>

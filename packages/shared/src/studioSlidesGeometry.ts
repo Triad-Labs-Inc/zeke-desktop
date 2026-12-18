@@ -249,6 +249,75 @@ export const rectTouchesBox = (rect: SlideRect, box: SlideBox): boolean => {
   );
 };
 
+/** A polygon's area, from its corners in order. */
+const polygonArea = (points: ReadonlyArray<SlidePoint>): number => {
+  let twice = 0;
+  for (let i = 0; i < points.length; i += 1) {
+    const a = points[i]!;
+    const b = points[(i + 1) % points.length]!;
+    twice += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(twice) / 2;
+};
+
+/** The part of a convex polygon on the inner side of one edge of an upright rectangle. */
+const clipPolygon = (
+  points: ReadonlyArray<SlidePoint>,
+  inside: (p: SlidePoint) => boolean,
+  crossing: (from: SlidePoint, to: SlidePoint) => SlidePoint,
+): ReadonlyArray<SlidePoint> => {
+  const kept: Array<SlidePoint> = [];
+  for (let i = 0; i < points.length; i += 1) {
+    const current = points[i]!;
+    const previous = points[(i + points.length - 1) % points.length]!;
+    if (inside(current)) {
+      if (!inside(previous)) kept.push(crossing(previous, current));
+      kept.push(current);
+    } else if (inside(previous)) {
+      kept.push(crossing(previous, current));
+    }
+  }
+  return kept;
+};
+
+/** Where the segment from `from` to `to` crosses the upright line at `x`, or the level line at `y`. */
+const atX = (from: SlidePoint, to: SlidePoint, x: number): SlidePoint => ({
+  x,
+  y: from.y + ((to.y - from.y) * (x - from.x)) / (to.x - from.x),
+});
+const atY = (from: SlidePoint, to: SlidePoint, y: number): SlidePoint => ({
+  x: from.x + ((to.x - from.x) * (y - from.y)) / (to.y - from.y),
+  y,
+});
+
+/** How much area a turned box shares with an upright rectangle, in square slide units. */
+export const rectOverlapWithBox = (rect: SlideRect, box: SlideBox): number => {
+  const right = rect.x + rect.width;
+  const bottom = rect.y + rect.height;
+  let points = boxCorners(box);
+  points = clipPolygon(
+    points,
+    (p) => p.x >= rect.x,
+    (a, b) => atX(a, b, rect.x),
+  );
+  points = clipPolygon(
+    points,
+    (p) => p.x <= right,
+    (a, b) => atX(a, b, right),
+  );
+  points = clipPolygon(
+    points,
+    (p) => p.y >= rect.y,
+    (a, b) => atY(a, b, rect.y),
+  );
+  points = clipPolygon(
+    points,
+    (p) => p.y <= bottom,
+    (a, b) => atY(a, b, bottom),
+  );
+  return points.length < 3 ? 0 : polygonArea(points);
+};
+
 /** The rectangle spanned by two points, in either order. */
 export const rectBetween = (a: SlidePoint, b: SlidePoint): SlideRect => ({
   x: Math.min(a.x, b.x),
