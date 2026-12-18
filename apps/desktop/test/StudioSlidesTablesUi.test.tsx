@@ -119,6 +119,22 @@ describe("inserting a table", () => {
     expect(document.activeElement).toBe(cellEditor());
     expect(within(panel()).getByRole("heading", { name: "Table · row 1, column 1" })).toBeTruthy();
   });
+
+  it("picks a size from the keyboard: the arrows move across and down, Enter inserts", () => {
+    const session = makeSession(deckWith([]));
+    renderEditor(session);
+    fireEvent.click(screen.getByRole("button", { name: "Insert" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Table" }));
+    const picker = screen.getByRole("group", { name: "Table size" });
+    within(picker).getByRole("menuitem", { name: "1 by 1 table" }).focus();
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("3 by 2 table");
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    expect(table(session).rows).toHaveLength(3);
+    expect(table(session).rows[0]).toHaveLength(2);
+  });
 });
 
 describe("typing in cells", () => {

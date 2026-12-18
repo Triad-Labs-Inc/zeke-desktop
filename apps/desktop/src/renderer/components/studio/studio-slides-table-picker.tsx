@@ -26,6 +26,18 @@ export function SlideTableSizePicker({
   const [size, setSize] = useState({ rows: 1, columns: 1 });
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // The menu presses the item it highlighted, which the arrows here do not
+    // move, so Enter and Space press the focused cell instead.
+    if (event.key === "Enter" || event.key === " ") {
+      const cell =
+        event.target instanceof HTMLElement ? event.target.closest("[data-table-size]") : null;
+      if (cell instanceof HTMLElement) {
+        event.preventDefault();
+        event.stopPropagation();
+        cell.click();
+      }
+      return;
+    }
     const step = arrowSteps[event.key];
     if (step === undefined) {
       return;
