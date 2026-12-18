@@ -11,6 +11,7 @@ import {
 import {
   hasCell,
   type StudioSlideTableCell,
+  studioSlideTableCellChange,
   studioSlideTableColumnAlign,
   studioSlideTableLayout,
   studioSlideTableRowKind,
@@ -57,8 +58,8 @@ export const nextSlideTableCell = (
 };
 
 /**
- * Types in one table cell, in place over the slide. Each change is a
- * `set_table_cell` edit; a run of typing in one cell is one undo step. The
+ * Types in one table cell, in place over the slide. Each change is an
+ * `edit_table_cell` edit; a run of typing in one cell is one undo step. The
  * text shown is always the deck's, so an undo or someone else's version shows
  * at once. Tab moves to the next cell and Tab in the last cell adds a row;
  * Escape stops typing and leaves the table selected.
@@ -104,20 +105,25 @@ export const StudioSlidesTableCellEditor = memo(function StudioSlidesTableCellEd
     return null;
   }
 
-  const setText = (text: string) =>
-    apply(
+  const cellText = table.rows[cell.row]?.[cell.column] ?? "";
+  // Only the change typing made, against the text the person saw, so an
+  // agent's edit elsewhere in the cell survives a replay onto its version.
+  const changeText = (text: string) => {
+    const change = studioSlideTableCellChange(cellText, text);
+    return apply(
       [
         {
-          type: "set_table_cell",
+          type: "edit_table_cell",
           slideId,
           elementId: table.id,
           row: cell.row,
           column: cell.column,
-          text,
+          ...change,
         },
       ],
       { mergeKey: `cell:${slideId}:${table.id}:${cell.row}:${cell.column}` },
     );
+  };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Escape") {
@@ -165,13 +171,13 @@ export const StudioSlidesTableCellEditor = memo(function StudioSlidesTableCellEd
         data-testid="slides-table-cell-editor"
         aria-label={`Row ${cell.row + 1}, column ${cell.column + 1}`}
         aria-keyshortcuts="Tab Shift+Tab Escape"
-        value={table.rows[cell.row]?.[cell.column] ?? ""}
+        value={cellText}
         maxLength={studioMaxSlideCellLength}
         spellCheck
         // Presses inside the cell place the caret; they are not slide gestures.
         onPointerDown={(event) => event.stopPropagation()}
         onDoubleClick={(event) => event.stopPropagation()}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => changeText(event.target.value)}
         onKeyDown={onKeyDown}
         className="pointer-events-auto absolute block resize-none overflow-hidden border-0 bg-transparent outline-solid outline-foreground"
         style={{

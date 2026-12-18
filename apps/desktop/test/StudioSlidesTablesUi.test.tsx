@@ -217,6 +217,28 @@ describe("typing in cells", () => {
     expect(screen.getByText(`A table holds at most ${studioMaxTableRows} rows.`)).toBeTruthy();
   });
 
+  it("keeps an agent's change to the same cell when the person's typing is reapplied", () => {
+    const session = makeSession(deckWith([tableOf([["Revenue", "b"]])]));
+    renderEditor(session);
+    editFirstCell();
+    type("Q4 Revenue");
+    // The agent added a unit to the cell before the person's typing was saved.
+    act(() => {
+      session.receiveVersion({
+        deck: deckWith([tableOf([["Revenue (USD)", "b"]])]),
+        assets: [],
+        versionId: "agent-2",
+        versionNumber: 2,
+      });
+    });
+    const problem = session.getSnapshot().problem;
+    expect(problem?.kind).toBe("conflict");
+    act(() => {
+      if (problem?.kind === "conflict") problem.reapply?.();
+    });
+    expect(table(session).rows[0]![0]).toBe("Q4 Revenue (USD)");
+  });
+
   it("leaves ⌃M to the cell being typed in", () => {
     const session = makeSession(deckWith([tableOf(grid(2, 2))]));
     renderEditor(session);

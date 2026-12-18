@@ -10,6 +10,7 @@ import {
 } from "./studioSlidesGeometry.ts";
 import {
   alignStudioSlideTableColumn,
+  editStudioSlideTableCell,
   fillStudioSlideTableCells,
   insertStudioSlideTableColumn,
   insertStudioSlideTableRow,
@@ -235,6 +236,17 @@ export type StudioSlidesCommand =
       readonly elementId: string;
       readonly row: number;
       readonly column: number;
+      readonly text: string;
+    }
+  | {
+      /** Replaces UTF-16 units `from` to `to` of one cell's text, as typing does. */
+      readonly type: "edit_table_cell";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly row: number;
+      readonly column: number;
+      readonly from: number;
+      readonly to: number;
       readonly text: string;
     }
   | {
@@ -964,6 +976,15 @@ export const applyStudioSlidesCommand = (
         setStudioSlideTableCell(
           table,
           { row: command.row, column: command.column },
+          stripDisallowed(command.text).replaceAll(/\r\n?/g, "\n"),
+        ),
+      );
+    case "edit_table_cell":
+      return withTableElement(deck, command.slideId, command.elementId, (table) =>
+        editStudioSlideTableCell(
+          table,
+          { row: command.row, column: command.column },
+          { from: command.from, to: command.to },
           stripDisallowed(command.text).replaceAll(/\r\n?/g, "\n"),
         ),
       );

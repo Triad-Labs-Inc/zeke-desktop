@@ -238,6 +238,66 @@ export const setStudioSlideTableCell = (
   return fitted({ ...table, rows });
 };
 
+/** `at` moved back off the second half of a two-unit character, so a cut never splits one. */
+const atCharacterStart = (text: string, at: number): number => {
+  const unit = text.charCodeAt(at);
+  return at > 0 && at < text.length && unit >= 0xdc00 && unit <= 0xdfff ? at - 1 : at;
+};
+
+/**
+ * Replaces UTF-16 units `from` to `to` of a cell's text with `text`, as a
+ * person's typing does, so an edit replayed on a newer version keeps what
+ * another writer changed elsewhere in the cell. A range past the cell's end
+ * is held to it. `text` is already free of characters a deck cannot hold.
+ */
+export const editStudioSlideTableCell = (
+  table: StudioSlideTableElement,
+  cell: StudioSlideTableCell,
+  range: { readonly from: number; readonly to: number },
+  text: string,
+): StudioSlideTableElement | string => {
+  if (!hasCell(table, cell)) {
+    return "That cell no longer exists.";
+  }
+  const current = table.rows[cell.row]![cell.column]!;
+  const held = (at: number) =>
+    atCharacterStart(
+      current,
+      Number.isFinite(at) ? Math.min(current.length, Math.max(0, Math.trunc(at))) : 0,
+    );
+  const from = held(range.from);
+  const to = Math.max(from, held(range.to));
+  return setStudioSlideTableCell(table, cell, current.slice(0, from) + text + current.slice(to));
+};
+
+/**
+ * The one range typing changed, turning `before` into `after`: what the
+ * two share at the start and the end is left out.
+ */
+export const studioSlideTableCellChange = (
+  before: string,
+  after: string,
+): { readonly from: number; readonly to: number; readonly text: string } => {
+  let start = 0;
+  const shortest = Math.min(before.length, after.length);
+  while (start < shortest && before[start] === after[start]) {
+    start += 1;
+  }
+  start = atCharacterStart(before, start);
+  let end = 0;
+  while (
+    end < shortest - start &&
+    before[before.length - 1 - end] === after[after.length - 1 - end]
+  ) {
+    end += 1;
+  }
+  // The shared end starts on a whole character in both, as they agree there.
+  while (end > 0 && atCharacterStart(before, before.length - end) !== before.length - end) {
+    end -= 1;
+  }
+  return { from: start, to: before.length - end, text: after.slice(start, after.length - end) };
+};
+
 /** A row of empty cells that becomes row `at`. */
 export const insertStudioSlideTableRow = (
   table: StudioSlideTableElement,

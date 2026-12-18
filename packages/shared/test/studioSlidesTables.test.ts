@@ -19,6 +19,7 @@ import {
 import {
   newStudioSlideTable,
   studioSlideTableCellAt,
+  studioSlideTableCellChange,
   studioSlideTableLayout,
   studioSlideTableTextAnchor,
 } from "../src/studioSlidesTables.ts";
@@ -106,6 +107,53 @@ describe("table cells", () => {
     const after = tableOf(result);
     expect(after.rows[0]![0]).toBe("a".repeat(studioMaxSlideCellLength - 1));
     expect(validateStudioSlidesDeck(deckWith(after)).ok).toBe(true);
+  });
+
+  it("edits only the range typing changed, so another writer's change to the cell survives a replay", () => {
+    const typed = studioSlideTableCellChange("Revenue", "Revenue 2026");
+    expect(typed).toEqual({ from: 7, to: 7, text: " 2026" });
+    expect(studioSlideTableCellChange("Revenue", "Revnue")).toEqual({ from: 3, to: 4, text: "" });
+    // An agent's version added a unit meanwhile; the replay keeps both changes.
+    const prefixed = studioSlideTableCellChange("Revenue", "Q4 Revenue");
+    const replayed = tableOf(
+      run(table([["Revenue (USD)"]]), {
+        type: "edit_table_cell",
+        ...target,
+        row: 0,
+        column: 0,
+        ...prefixed,
+      }),
+    );
+    expect(replayed.rows[0]![0]).toBe("Q4 Revenue (USD)");
+    // A range past the cell's end is held to it.
+    const held = tableOf(
+      run(table([["ab"]]), {
+        type: "edit_table_cell",
+        ...target,
+        row: 0,
+        column: 0,
+        from: 9,
+        to: 12,
+        text: "c",
+      }),
+    );
+    expect(held.rows[0]![0]).toBe("abc");
+  });
+
+  it("never splits a two-unit character when finding or applying a change", () => {
+    expect(studioSlideTableCellChange("a😀", "a😃")).toEqual({ from: 1, to: 3, text: "😃" });
+    const edited = tableOf(
+      run(table([["😀"]]), {
+        type: "edit_table_cell",
+        ...target,
+        row: 0,
+        column: 0,
+        from: 1,
+        to: 1,
+        text: "x",
+      }),
+    );
+    expect(edited.rows[0]![0]).toBe("x😀");
   });
 
   it("refuses a cell that is not there", () => {
