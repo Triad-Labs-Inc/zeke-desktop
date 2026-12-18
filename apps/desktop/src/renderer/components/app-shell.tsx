@@ -319,7 +319,12 @@ export function AppShell() {
               />
               {docsOverlay === null ? <SidebarResizer sidebar={sidebarWidth} /> : null}
             </div>
-            <div hidden={settingsOpen} className="flex min-w-0 flex-1">
+            <div
+              hidden={settingsOpen}
+              // Out of the tab order behind the open Docs sidebar, where it can't be seen.
+              inert={docsOverlay?.open === true}
+              className="flex min-w-0 flex-1"
+            >
               {/* Its own state, so an upload's progress renders only the message boxes. */}
               <AttachmentsProvider>
                 {/* Its own state too, so a download's progress or the large view renders no row. */}

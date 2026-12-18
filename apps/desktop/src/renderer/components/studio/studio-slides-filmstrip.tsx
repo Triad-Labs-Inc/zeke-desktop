@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronUpIcon, PlusIcon } from "lucide-react";
-import { memo, type RefObject } from "react";
+import { memo, type RefObject, useEffect, useRef } from "react";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "../ui/dropdown-menu.tsx";
@@ -52,6 +52,15 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
     axis: "horizontal",
   });
   const slideCount = deck.slides.length;
+  // Keeps the chosen slide in the strip when it changes from elsewhere (search,
+  // a collaborator, a narrowed window); arrow keys scroll it themselves.
+  const strip = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    strip.current?.children
+      .item(currentIndex)
+      ?.querySelector('[aria-current="true"]')
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [currentIndex]);
 
   return (
     <nav
@@ -66,6 +75,7 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
         {currentIndex + 1} / {slideCount}
       </span>
       <ol
+        ref={strip}
         onKeyDown={list.onKeyDown}
         className="flex min-w-0 items-center gap-2 overflow-x-auto py-1 pr-0.5 pl-0.5 [scrollbar-width:none]"
       >

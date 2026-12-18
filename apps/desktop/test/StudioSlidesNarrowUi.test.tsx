@@ -203,6 +203,27 @@ describe("A 900 px window", () => {
   });
 });
 
+describe("The filmstrip", () => {
+  it("scrolls the chosen slide into view when it changes from elsewhere", () => {
+    stubWindowWidth(900);
+    const scrolled: Array<Element> = [];
+    // jsdom has no scrollIntoView; Electron's window has.
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element) {
+        scrolled.push(this);
+      },
+    });
+    const session = makeSession();
+    renderEditor(session);
+    expect(scrolled.at(-1)).toBe(slideButtons()[0]);
+    fireEvent.click(slideButtons()[2]!);
+    expect(currentSlideNumber()).toBe(3);
+    expect(scrolled.at(-1)).toBe(slideButtons()[2]);
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+});
+
 describe("A narrow Studio pane in a wide window", () => {
   it("keeps the rail, with small tiles, and the speaker notes, and folds Format into a drawer", () => {
     stubWindowWidth(1_400);

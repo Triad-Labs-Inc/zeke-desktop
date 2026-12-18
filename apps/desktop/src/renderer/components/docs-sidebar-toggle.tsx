@@ -41,8 +41,15 @@ export function useDocsSidebarOverlay(
   }
   const shown = folded && open;
   const toggleRef = useRef<HTMLButtonElement>(null);
+  // The page under the open sidebar is inert (app shell), so the toggle can
+  // take focus back only once it has closed and rendered.
+  const focusToggle = useRef(false);
   useEffect(() => {
     if (!shown) {
+      if (focusToggle.current) {
+        focusToggle.current = false;
+        toggleRef.current?.focus();
+      }
       return undefined;
     }
     sidebar.current?.focus();
@@ -54,8 +61,8 @@ export function useDocsSidebarOverlay(
       if (event.key !== "Escape" || event.defaultPrevented || inLayer) {
         return;
       }
+      focusToggle.current = true;
       setOpen(false);
-      toggleRef.current?.focus();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
@@ -67,8 +74,8 @@ export function useDocsSidebarOverlay(
             open: shown,
             toggle: () => setOpen((was) => !was),
             close: () => {
+              focusToggle.current = true;
               setOpen(false);
-              toggleRef.current?.focus();
             },
             toggleRef,
           }

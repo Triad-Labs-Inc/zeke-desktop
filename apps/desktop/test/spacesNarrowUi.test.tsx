@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { type UserEvent, userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
@@ -57,7 +57,7 @@ const model = fakeDoc("d-model", "FY27 revenue model", {
 const notes = fakeDoc("d-notes", "My notes");
 
 const launch = () => {
-  stubZeke({
+  const zeke = stubZeke({
     view: oneAccount,
     workspaces: workspacesAs(),
     channels: channelsView(),
@@ -76,6 +76,7 @@ const launch = () => {
     },
   });
   render(<App />);
+  return zeke;
 };
 
 /** The sidebar column, folded or not. */
@@ -203,6 +204,8 @@ describe.each([900, 740])("The Docs sidebar in a %i px window (F31b)", (width) =
     await user.click(toggle);
     expect(columnOf().hidden).toBe(false);
     expect(document.activeElement).toBe(column());
+    // The page under it is out of the tab order while it shows.
+    expect(home.closest("[inert]")).not.toBeNull();
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(toggle.getAttribute("aria-label")).toBe("Hide Docs sidebar");
     await user.click(toggle);
@@ -219,6 +222,7 @@ describe.each([900, 740])("The Docs sidebar in a %i px window (F31b)", (width) =
     await user.click(screen.getByTestId("docs-sidebar-backdrop"));
     expect(columnOf().hidden).toBe(true);
     expect(screen.queryByTestId("docs-sidebar-backdrop")).toBeNull();
+    expect(home.closest("[inert]")).toBeNull();
     expect(document.activeElement).toBe(toggle);
 
     // Opening a doc from it closes it too, and the doc's bar has the toggle.
@@ -275,6 +279,22 @@ describe.each([900, 740])("The Docs sidebar in a %i px window (F31b)", (width) =
     expect(columnOf().hidden).toBe(true);
     expect(within(overview).getByRole("button", { name: "Show Docs sidebar" })).toBeTruthy();
     expect(within(overview).getByRole("button", { name: "New Space" })).toBeTruthy();
+  }, 20_000);
+
+  it("has the toggle while an open doc waits for the docs list", async () => {
+    stubWindowWidth(width);
+    const zeke = launch();
+    const user = userEvent.setup();
+    await openDocsSidebar(user);
+    await user.click(within(docsNav()).getByRole("button", { name: /^My notes/ }));
+    await screen.findByRole("main", { name: "My notes" });
+    // The list goes back to loading without the doc, so its kind is not known yet.
+    const empty = engineDocs([]);
+    const workspace = empty.workspace!;
+    act(() => zeke.pushDocs({ ...empty, workspace: { ...workspace, status: "loading" } }));
+    const waiting = await screen.findByRole("main", { name: "Opening" });
+    await user.click(within(waiting).getByRole("button", { name: "Show Docs sidebar" }));
+    expect(columnOf().hidden).toBe(false);
   }, 20_000);
 });
 
