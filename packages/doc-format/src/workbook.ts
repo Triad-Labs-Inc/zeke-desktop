@@ -4,27 +4,21 @@
  */
 export {
   idRefsToSheetNames,
-  isWorkbookFormulaInput,
   sheetNamesToIdRefs,
   type WorkbookSheetName,
 } from "./workbookFormulas.ts";
 export {
+  applyUntrustedWorkbookPatchOpsToYDoc,
   applyWorkbookPatchOpsToYDoc,
   readWorkbookFromYDoc,
-  workbookCellKey,
-  workbookCellProperties,
-  workbookCellsMapName,
   workbookFormatVersionKey,
   workbookFromYjsUpdate,
   workbookRootNames,
-  workbookSheetMapName,
   workbookToYjsUpdate,
   writeWorkbookToYDoc,
-  type WorkbookCellProperty,
 } from "./workbookYjs.ts";
 export {
   extractWorkbookBlocks,
   inspectWorkbookUpdateFormat,
-  type WorkbookBlock,
   workbookSearchTextMaxLength,
 } from "./workbookReading.ts";

@@ -46,21 +46,6 @@ const idRefsIn = (formula: string): ReadonlySet<string> => {
   return found;
 };
 
-const plainSignedNumberPattern =
-  /^[+-](?:(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
-
-/** Whether a cell's typed text is a formula, as Studio Sheets reads it. */
-export const isWorkbookFormulaInput = (input: string): boolean => {
-  const trimmed = input.trim();
-  if (trimmed.startsWith("=")) {
-    return true;
-  }
-  if (trimmed.startsWith("+") || trimmed.startsWith("-")) {
-    return !(plainSignedNumberPattern.test(trimmed) && Number.isFinite(Number(trimmed)));
-  }
-  return false;
-};
-
 /**
  * `formula` with each reference to a sheet in `sheets` by name replaced by
  * its id ref. String literals are left alone; a name no sheet has stays a

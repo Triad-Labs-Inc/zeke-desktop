@@ -1,4 +1,4 @@
-import { docStartFormatVersion } from "@zeke/shared/docRules";
+import { docKindFormatVersions, docStartFormatVersion } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -41,12 +41,17 @@ describe("a workbook's readable copy", () => {
       charts: [],
     });
     expect(blocks).toEqual([
-      { blockId: "sheet-1", kind: "table", text: "Sales\nRegion\tRep\nNorth\tAda\nTotal" },
-      { blockId: "sheet-2", kind: "table", text: "Empty" },
+      {
+        blockId: "sheet-1",
+        kind: "table",
+        position: 0,
+        text: "Sales\nRegion\tRep\nNorth\tAda\nTotal",
+      },
+      { blockId: "sheet-2", kind: "table", position: 1, text: "Empty" },
     ]);
   });
 
-  it("keeps at most workbookSearchTextMaxLength characters of cell text over all sheets", () => {
+  it("keeps at most workbookSearchTextMaxLength characters over all sheets, names included", () => {
     const blocks = extractWorkbookBlocks({
       ...salesWorkbook(4_000),
       sheets: [
@@ -54,9 +59,25 @@ describe("a workbook's readable copy", () => {
         { sheetId: "sheet-2", name: "Later", index: 1, cells: { A1: { input: "far" } } },
       ],
     });
-    expect(blocks[0]?.text.length).toBe("Sales\n".length + workbookSearchTextMaxLength);
+    expect(blocks[0]?.text.length).toBe(workbookSearchTextMaxLength);
     expect(blocks[0]?.text.startsWith("Sales\nDate\tRegion\tRep")).toBe(true);
-    expect(blocks[1]).toEqual({ blockId: "sheet-2", kind: "table", text: "Later" });
+    expect(blocks[1]).toEqual({ blockId: "sheet-2", kind: "table", position: 1, text: "" });
+  });
+
+  it("counts sheet names toward the limit, so many named sheets cannot pass it", () => {
+    const name = "N".repeat(31);
+    const blocks = extractWorkbookBlocks({
+      schemaVersion: 1,
+      sheets: Array.from({ length: 5_000 }, (_, index) => ({
+        sheetId: `s-${index}`,
+        name: `${name.slice(0, 31 - String(index).length)}${index}`,
+        index,
+        cells: {},
+      })),
+      charts: [],
+    });
+    const total = blocks.reduce((sum, block) => sum + block.text.length, 0);
+    expect(total).toBe(workbookSearchTextMaxLength);
   });
 });
 
@@ -80,10 +101,31 @@ describe("the stored format a workbook update needs", () => {
     expect(inspectWorkbookUpdateFormat(Uint8Array.from([255, 1, 2]))).toBeNull();
   });
 
-  it("is the version a newer format announces, and the update is refused when it is not one", () => {
-    expect(inspectWorkbookUpdateFormat(announcing(2))?.requiredFormatVersion).toBe(2);
-    expect(inspectWorkbookUpdateFormat(announcing("2"))).toBeNull();
-    expect(inspectWorkbookUpdateFormat(announcing(0))).toBeNull();
+  it("is the version an update announces when this code knows it", () => {
+    expect(inspectWorkbookUpdateFormat(announcing(docKindFormatVersions.sheets))).toEqual({
+      empty: false,
+      requiredFormatVersion: docKindFormatVersions.sheets,
+    });
+  });
+
+  it("refuses an update announcing a version this code does not know, or not a version", () => {
+    for (const version of [
+      docKindFormatVersions.sheets + 1,
+      2 ** 53 - 1,
+      Number.MAX_VALUE,
+      Infinity,
+      1.5,
+      0,
+      -1,
+      "2",
+      null,
+      [2],
+    ]) {
+      expect(inspectWorkbookUpdateFormat(announcing(version))).toBeNull();
+    }
+    const binary = new Y.Doc();
+    binary.getMap(workbookRootNames.meta).set(workbookFormatVersionKey, Uint8Array.of(2));
+    expect(inspectWorkbookUpdateFormat(Y.encodeStateAsUpdate(binary))).toBeNull();
   });
 });
 
@@ -97,7 +139,7 @@ describe("how many cells fit", () => {
    * written fresh in one transaction. An edited workbook keeps a small
    * record of each overwritten entry, so it fits somewhat fewer.
    *
-   * - 80% of docMaxEncodedBytes: 1,748 rows + header = 17,490 cells (1,199,798 bytes).
+   * - 80% of docMaxEncodedBytes: 1,748 rows + header = 17,490 cells (1,199,797 bytes).
    * - 100% of docMaxEncodedBytes: 2,177 rows + header = 21,780 cells (1,499,669 bytes).
    */
   it("is 17,490 populated cells at 80% of the size limit", () => {

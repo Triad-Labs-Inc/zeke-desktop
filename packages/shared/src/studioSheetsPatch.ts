@@ -430,7 +430,8 @@ export const rewriteSheetReferencesInFormula = (
 const plainSignedNumberPattern =
   /^[+-](?:(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
 
-const isFormulaInput = (input: string): boolean => {
+/** Whether a cell's typed text is a formula, as Studio Sheets reads it. */
+export const isFormulaInput = (input: string): boolean => {
   const trimmed = input.trim();
   if (trimmed.length === 0) {
     return false;

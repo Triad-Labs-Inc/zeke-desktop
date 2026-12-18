@@ -4,10 +4,12 @@ import {
   collectDocLinkPreviewUrlsFromYjsUpdate,
   decodeYDocFromUpdate,
   extractDocBlocks,
+  inspectYjsUpdate,
   inspectYjsUpdateFormat,
   readProseMirrorDocFromYDoc,
   rewriteDocImageIdsInYjsUpdate,
   stripCommentMarksFromYjsUpdate,
+  type YjsUpdateFormat,
 } from "@zeke/doc-format";
 import {
   extractWorkbookBlocks,
@@ -16,7 +18,7 @@ import {
 } from "@zeke/doc-format/workbook";
 import { type DocKind, docStartFormatVersion } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
-import * as Y from "yjs";
+import type * as Y from "yjs";
 
 /**
  * What the server does with a document's Yjs state, by its kind (`docs.kind`).
@@ -33,9 +35,7 @@ export interface DocKindFormat {
    * `null` when `update` is not a Yjs update; else whether it is empty and
    * the lowest stored format that reads it.
    */
-  readonly inspectUpdate: (
-    update: Uint8Array,
-  ) => { readonly empty: boolean; readonly requiredFormatVersion: number } | null;
+  readonly inspectUpdate: (update: Uint8Array) => YjsUpdateFormat | null;
   /**
    * The readable copy's blocks of a whole state, `null` when it does not
    * read. A kind with no reader yet reads every state as no blocks.
@@ -59,36 +59,30 @@ export interface DocKindFormat {
 }
 
 /** Reads `update` as any Yjs update, at the first stored format. */
-export const inspectPlainYjsUpdate = (
-  update: Uint8Array,
-): { readonly empty: boolean; readonly requiredFormatVersion: number } | null => {
-  try {
-    const decoded = Y.decodeUpdate(update);
-    return {
-      empty: decoded.structs.length === 0 && decoded.ds.clients.size === 0,
-      requiredFormatVersion: docStartFormatVersion,
-    };
-  } catch {
-    return null;
-  }
-};
+export const inspectPlainYjsUpdate = (update: Uint8Array): YjsUpdateFormat | null =>
+  inspectYjsUpdate(update, () => docStartFormatVersion);
 
-/** The blocks of a prose doc's whole state, or `null` when the doc format cannot read it. */
-const readProseBlocks = (update: Uint8Array): ReadonlyArray<DocBlockInput> | null => {
-  let ydoc: Y.Doc | undefined;
-  try {
-    ydoc = decodeYDocFromUpdate(update);
-    return extractDocBlocks(readProseMirrorDocFromYDoc(ydoc));
-  } catch {
-    return null;
-  } finally {
-    ydoc?.destroy();
-  }
-};
+/**
+ * The blocks `read` finds in a whole state, or `null` when the state does
+ * not apply or `read` throws.
+ */
+const readBlocksWith =
+  (read: (ydoc: Y.Doc) => ReadonlyArray<DocBlockInput>) =>
+  (update: Uint8Array): ReadonlyArray<DocBlockInput> | null => {
+    let ydoc: Y.Doc | undefined;
+    try {
+      ydoc = decodeYDocFromUpdate(update);
+      return read(ydoc);
+    } catch {
+      return null;
+    } finally {
+      ydoc?.destroy();
+    }
+  };
 
 const proseFormat: DocKindFormat = {
   inspectUpdate: inspectYjsUpdateFormat,
-  readBlocks: readProseBlocks,
+  readBlocks: readBlocksWith((ydoc) => extractDocBlocks(readProseMirrorDocFromYDoc(ydoc))),
   marksComments: true,
   hasPublicPage: true,
   stripCommentAnchors: stripCommentMarksFromYjsUpdate,
@@ -116,24 +110,11 @@ const formatlessKind: DocKindFormat = {
   collectLinkPreviewUrls: () => [],
 };
 
-/** The blocks of a workbook's whole state (`workbookYjs.ts` in `@zeke/doc-format`). */
-const readWorkbookBlocks = (update: Uint8Array): ReadonlyArray<DocBlockInput> | null => {
-  let ydoc: Y.Doc | undefined;
-  try {
-    ydoc = decodeYDocFromUpdate(update);
-    return extractWorkbookBlocks(readWorkbookFromYDoc(ydoc));
-  } catch {
-    return null;
-  } finally {
-    ydoc?.destroy();
-  }
-};
-
 /** A workbook: plain Yjs in the workbook layout, read for search, no comment anchors or images. */
 const workbookFormat: DocKindFormat = {
   ...formatlessKind,
   inspectUpdate: inspectWorkbookUpdateFormat,
-  readBlocks: readWorkbookBlocks,
+  readBlocks: readBlocksWith((ydoc) => extractWorkbookBlocks(readWorkbookFromYDoc(ydoc))),
 };
 
 export const docKindFormats: Readonly<Record<DocKind, DocKindFormat>> = {

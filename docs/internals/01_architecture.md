@@ -51,6 +51,14 @@ both keep their edit, and two writing the same property converge on one. Formula
 stable sheet id inside Yjs (`workbookFormulas.ts`), so a rename never races a formula being typed.
 Calculated values are never stored: each client works them out. Cells are keyed by address and nothing
 moves them, so inserting or deleting rows and columns is not something a Space workbook can say.
+A deleted sheet keeps a `deleted: true` tombstone in its `sheet:<id>` map, so a reorder sent at the
+same moment, which lists it again, cannot bring it back.
+
+How big a workbook fits in `docMaxEncodedBytes` (1,500,000 bytes), measured on the ten-column sales
+workbook in `packages/doc-format/test/workbookCapacityFixture.ts` and pinned by
+`workbookReading.test.ts`: 17,490 populated cells (1,748 rows and a header, 1,199,797 bytes) at 80%
+of the limit, and 21,780 (2,177 rows and a header, 1,499,669 bytes) at 100%. These are for a freshly
+encoded workbook; an edited one also keeps a record of each overwritten entry, so it fits fewer.
 
 The one owner-approved local-only exception is **Agentic Studio** state in the desktop app.
 Private Studio chats, runs, approvals, provider session references, and the scoped private file

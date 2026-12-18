@@ -1,20 +1,23 @@
 import {
   refreshWorkbookChartSpecs,
+  studioMaxSheetCells,
+  studioMaxSheetCharts,
+  studioMaxSheets,
   type StudioSheetsWorkbook,
   validateStudioSheetsWorkbook,
 } from "@zeke/shared/studioSheets";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
+  applyUntrustedWorkbookPatchOpsToYDoc,
   applyWorkbookPatchOpsToYDoc,
   readWorkbookFromYDoc,
-  workbookCellsMapName,
   workbookFromYjsUpdate,
   workbookRootNames,
-  workbookSheetMapName,
   workbookToYjsUpdate,
   writeWorkbookToYDoc,
 } from "../src/workbook.ts";
+import { workbookCellsMapName, workbookSheetMapName } from "../src/workbookYjs.ts";
 
 /**
  * A Space workbook's Yjs layout (`workbookYjs.ts`): the conversion both
@@ -236,14 +239,14 @@ describe("clearing a cell", () => {
     ).toEqual(["A1.bold", "A1.input"]);
   });
 
-  it("deleting a sheet empties its maps and drops it from the order", () => {
+  it("deleting a sheet empties its maps but a tombstone and drops it from the order", () => {
     const ydoc = new Y.Doc();
     writeWorkbookToYDoc(ydoc, typedWorkbook);
     expect(applyWorkbookPatchOpsToYDoc(ydoc, [{ op: "delete_sheet", sheetId: "sheet:3" }]).ok).toBe(
       true,
     );
     expect(ydoc.getMap(workbookCellsMapName("sheet:3")).size).toBe(0);
-    expect(ydoc.getMap(workbookSheetMapName("sheet:3")).size).toBe(0);
+    expect(ydoc.getMap(workbookSheetMapName("sheet:3")).toJSON()).toEqual({ deleted: true });
     const read = readWorkbookFromYDoc(ydoc);
     expect(read.sheets.map((sheet) => sheet.sheetId)).toEqual(["sheet-1", "sheet-2"]);
     expect(read.sheets[0]?.cells["B3"]?.input).toBe("=SUM(#REF!)");
@@ -262,7 +265,7 @@ describe("rows and columns", () => {
       { op: "insert_columns", sheetId: "sheet-1", column: "B", count: 1 },
       { op: "delete_columns", sheetId: "sheet-1", column: "B", count: 1 },
     ]) {
-      const result = applyWorkbookPatchOpsToYDoc(ydoc, [op]);
+      const result = applyUntrustedWorkbookPatchOpsToYDoc(ydoc, [op]);
       expect(result).toMatchObject({ ok: false, code: "invalid_payload" });
     }
     expect(Y.encodeStateVector(ydoc)).toEqual(before);
@@ -319,6 +322,180 @@ describe("two people editing one cell at once", () => {
     exchange(ada, bram);
     const read = readWorkbookFromYDoc(ada);
     expect(read.sheets.map((sheet) => sheet.name)).toEqual(["Summary", "Plan", "Sheet1"]);
+    expect(validateStudioSheetsWorkbook(read).ok).toBe(true);
+  });
+});
+
+describe("a sheet deleted while someone else reorders the sheets", () => {
+  it("stays deleted on both sides: the reorder cannot bring back a ghost sheet", () => {
+    const [ada, bram] = synced();
+    applyWorkbookPatchOpsToYDoc(ada, [{ op: "delete_sheet", sheetId: "sheet-2" }]);
+    applyWorkbookPatchOpsToYDoc(bram, [
+      { op: "reorder_sheets", sheetIds: ["sheet:3", "sheet-2", "sheet-1"] },
+    ]);
+    exchange(ada, bram);
+    // Bram's reorder listed sheet-2 again; its tombstone keeps it out.
+    expect(bram.getArray<unknown>(workbookRootNames.sheetOrder).toArray().includes("sheet-2")).toBe(
+      true,
+    );
+    for (const doc of [ada, bram]) {
+      const read = readWorkbookFromYDoc(doc);
+      expect(read.sheets.map((sheet) => sheet.sheetId).toSorted()).toEqual(["sheet-1", "sheet:3"]);
+      expect(read.sheets.map((sheet) => sheet.name)).not.toContain("Sheet1");
+      expect(validateStudioSheetsWorkbook(read).ok).toBe(true);
+    }
+    expect(readWorkbookFromYDoc(ada)).toEqual(readWorkbookFromYDoc(bram));
+  });
+
+  it("stays deleted when someone renames it at the same time", () => {
+    const [ada, bram] = synced();
+    applyWorkbookPatchOpsToYDoc(ada, [{ op: "delete_sheet", sheetId: "sheet-2" }]);
+    applyWorkbookPatchOpsToYDoc(bram, [{ op: "rename_sheet", sheetId: "sheet-2", name: "Plan" }]);
+    exchange(ada, bram);
+    expect(readWorkbookFromYDoc(ada).sheets.map((sheet) => sheet.sheetId)).toEqual([
+      "sheet-1",
+      "sheet:3",
+    ]);
+    expect(readWorkbookFromYDoc(bram)).toEqual(readWorkbookFromYDoc(ada));
+  });
+});
+
+describe("two people adding a sheet without naming its id", () => {
+  it("gives each a random id, so both sheets stay", () => {
+    const [ada, bram] = synced();
+    const fromAda = applyWorkbookPatchOpsToYDoc(ada, [{ op: "add_sheet", name: "Ada" }]);
+    const fromBram = applyWorkbookPatchOpsToYDoc(bram, [{ op: "add_sheet", name: "Bram" }]);
+    exchange(ada, bram);
+    const adaId = fromAda.ok ? fromAda.workbook.sheets.at(-1)?.sheetId : undefined;
+    const bramId = fromBram.ok ? fromBram.workbook.sheets.at(-1)?.sheetId : undefined;
+    expect(adaId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(bramId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(adaId).not.toBe(bramId);
+    const read = readWorkbookFromYDoc(ada);
+    expect(read.sheets.map((sheet) => sheet.name).toSorted()).toEqual(
+      ["Ada", "Bram", "Data", "Q1 Budget", "Summary"].toSorted(),
+    );
+    expect(readWorkbookFromYDoc(bram)).toEqual(read);
+  });
+});
+
+/** What `edit` adds to `ydoc`, as entries keyed `<root>/<key>`. */
+const writtenBy = (ydoc: Y.Doc, edit: () => void): Array<string> => {
+  const before = Y.encodeStateVector(ydoc);
+  edit();
+  const written: Array<string> = [];
+  for (const struct of Y.decodeUpdate(Y.encodeStateAsUpdate(ydoc, before)).structs) {
+    if (struct instanceof Y.Item) {
+      const parent: unknown = struct.parent;
+      written.push(`${typeof parent === "string" ? parent : "?"}/${struct.parentSub ?? ""}`);
+    }
+  }
+  return written;
+};
+
+describe("an edit of cells alone", () => {
+  it("writes only the edited cell's changed entries", () => {
+    const ydoc = new Y.Doc();
+    writeWorkbookToYDoc(ydoc, typedWorkbook);
+    const written = writtenBy(ydoc, () => {
+      applyWorkbookPatchOpsToYDoc(ydoc, [
+        { op: "set_cell", sheetId: "sheet-1", cell: "A2", input: "North-East" },
+      ]);
+    });
+    // An overwrite names its parent by the entry it replaces, so only its count shows.
+    expect(written).toHaveLength(1);
+    expect(readWorkbookFromYDoc(ydoc).sheets[0]?.cells["A2"]).toEqual({ input: "North-East" });
+  });
+
+  it("keeps a cell property this code does not know through edits of the known ones", () => {
+    const ydoc = new Y.Doc();
+    writeWorkbookToYDoc(ydoc, typedWorkbook);
+    const cells = ydoc.getMap<unknown>(workbookCellsMapName("sheet-1"));
+    cells.set("A1.underline", true);
+    cells.set("B1.underline", true);
+    expect(
+      writtenBy(ydoc, () => {
+        applyWorkbookPatchOpsToYDoc(ydoc, [
+          { op: "set_cell", sheetId: "sheet-1", cell: "A1", style: { bold: false } },
+          { op: "set_cell", sheetId: "sheet-1", cell: "B1", input: "Sum" },
+        ]);
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(cells.get("A1.underline")).toBe(true);
+    expect(cells.get("B1.underline")).toBe(true);
+    expect(cells.get("A1.bold")).toBe(false);
+    expect(cells.get("B1.input")).toBe("Sum");
+    // Clearing the cell takes every known entry and leaves the unknown one.
+    applyWorkbookPatchOpsToYDoc(ydoc, [
+      { op: "set_cell", sheetId: "sheet-1", cell: "A1", input: null },
+    ]);
+    expect([...cells.keys()].filter((key) => key.startsWith("A1."))).toEqual(["A1.underline"]);
+  });
+
+  it("writes nothing for a chart set again with its keys in another order", () => {
+    const ydoc = new Y.Doc();
+    writeWorkbookToYDoc(ydoc, typedWorkbook);
+    const chart = typedWorkbook.charts[0]!;
+    const reordered = Object.fromEntries(Object.entries(chart).toReversed());
+    expect(
+      writtenBy(ydoc, () => {
+        applyUntrustedWorkbookPatchOpsToYDoc(ydoc, [
+          { op: "upsert_sheet_chart", chart: reordered },
+        ]);
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("an edit of a workbook's structure", () => {
+  it("never writes the name the reader made up for a sheet whose own name is taken", () => {
+    const [ada, bram] = synced();
+    applyWorkbookPatchOpsToYDoc(ada, [{ op: "rename_sheet", sheetId: "sheet-2", name: "Plan" }]);
+    applyWorkbookPatchOpsToYDoc(bram, [{ op: "rename_sheet", sheetId: "sheet:3", name: "plan" }]);
+    exchange(ada, bram);
+    applyWorkbookPatchOpsToYDoc(ada, [{ op: "set_freeze", sheetId: "sheet-1", frozenRows: 3 }]);
+    expect(ada.getMap(workbookSheetMapName("sheet:3")).get("name")).toBe("plan");
+    expect(readWorkbookFromYDoc(ada).sheets[2]?.name).toBe("Sheet1");
+  });
+});
+
+describe("a document past Studio Sheets' limits", () => {
+  it("reads a huge, repetitive sheet order once per id, at most studioMaxSheets sheets", () => {
+    const ydoc = new Y.Doc();
+    writeWorkbookToYDoc(ydoc, typedWorkbook);
+    const order = ydoc.getArray<unknown>(workbookRootNames.sheetOrder);
+    const ids = Array.from({ length: studioMaxSheets + 50 }, (_, index) => `extra-${index}`);
+    order.push(Array.from({ length: 200_000 }, (_, index) => ids[index % ids.length]!));
+    const started = performance.now();
+    const read = readWorkbookFromYDoc(ydoc);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(read.sheets).toHaveLength(studioMaxSheets);
+    expect(read.sheets.slice(0, 3).map((sheet) => sheet.sheetId)).toEqual([
+      "sheet-1",
+      "sheet-2",
+      "sheet:3",
+    ]);
+    expect(new Set(read.sheets.map((sheet) => sheet.sheetId)).size).toBe(studioMaxSheets);
+    expect(validateStudioSheetsWorkbook(read).ok).toBe(true);
+  });
+
+  it("reads at most studioMaxSheetCells cells and studioMaxSheetCharts charts", () => {
+    const ydoc = new Y.Doc();
+    writeWorkbookToYDoc(ydoc, typedWorkbook);
+    ydoc.transact(() => {
+      const cells = ydoc.getMap<unknown>(workbookCellsMapName("sheet:3"));
+      for (let row = 1; row <= studioMaxSheetCells / 4 + 10; row += 1) {
+        for (const column of "ABCD") cells.set(`${column}${row}.input`, "x");
+      }
+      const charts = ydoc.getMap<unknown>(workbookRootNames.charts);
+      for (let index = 0; index < studioMaxSheetCharts + 5; index += 1) {
+        charts.set(`more-${index}`, { ...typedWorkbook.charts[1], id: `more-${index}` });
+      }
+    });
+    const read = readWorkbookFromYDoc(ydoc);
+    const cellCount = read.sheets.reduce((sum, sheet) => sum + Object.keys(sheet.cells).length, 0);
+    expect(cellCount).toBe(studioMaxSheetCells);
+    expect(read.charts).toHaveLength(studioMaxSheetCharts);
     expect(validateStudioSheetsWorkbook(read).ok).toBe(true);
   });
 });

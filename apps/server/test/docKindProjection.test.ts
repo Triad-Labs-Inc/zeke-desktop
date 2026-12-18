@@ -9,6 +9,7 @@ import {
 } from "@zeke/db";
 import { applyWorkbookPatchOpsToYDoc, workbookFromYjsUpdate } from "@zeke/doc-format/workbook";
 import type { DocKind } from "@zeke/shared/docRules";
+import type { StudioSheetPatchOp } from "@zeke/shared/studioSheets";
 import { encodeDocSyncFrame } from "@zeke/shared/docSyncProtocol";
 import { Effect } from "effect";
 import * as Y from "yjs";
@@ -55,7 +56,7 @@ const workbookWithRoom = (team: Team, roomKind: DocKind) =>
     const ydoc = new Y.Doc();
     const setCell = (key: string, value: string, now: number) => {
       const before = Y.encodeStateVector(ydoc);
-      const ops =
+      const ops: ReadonlyArray<StudioSheetPatchOp> =
         ydoc.getArray("sheetOrder").length === 0
           ? [{ op: "add_sheet", sheetId: "sheet-1", name: "Budget" }]
           : [];

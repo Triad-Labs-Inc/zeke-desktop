@@ -10,6 +10,7 @@ export {
   requiredDocFormatVersionOfNodeName,
   type ExtractedDocBlock,
 } from "./docReading.ts";
+export { inspectYjsUpdate, type YjsUpdateFormat } from "./yjsUpdateFormat.ts";
 export {
   buildDocSchema,
   createCollaborativeDocExtensions,

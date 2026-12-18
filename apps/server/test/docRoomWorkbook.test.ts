@@ -6,7 +6,8 @@ import {
   workbookRootNames,
   workbookToYjsUpdate,
 } from "@zeke/doc-format/workbook";
-import type { StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
+import { docKindFormatVersions } from "@zeke/shared/docRules";
+import type { StudioSheetPatchOp, StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { makeDocRoomCore } from "../src/docs/docRoomCore.ts";
@@ -60,7 +61,7 @@ const workbookRoom = (count: number) => {
   room.core.receive(clients[0]!.socket, frame({ kind: "Update", clientSeq: 0, update: base }), now);
 
   /** Sends what `client` changed with `ops` since `before`, as its editor would. */
-  const edit = (client: Client, ops: ReadonlyArray<unknown>) => {
+  const edit = (client: Client, ops: ReadonlyArray<StudioSheetPatchOp>) => {
     const before = Y.encodeStateVector(client.doc);
     expect(applyWorkbookPatchOpsToYDoc(client.doc, ops)).toMatchObject({ ok: true });
     const update = Y.encodeStateAsUpdate(client.doc, before);
@@ -203,16 +204,29 @@ describe("a Space workbook's room", () => {
     expect(Object.keys(workbook.sheets[0]?.cells ?? {})).toHaveLength(compactAfterRows);
   });
 
-  it("raises its stored format when an update announces a newer workbook format", () => {
+  it("refuses an update announcing a workbook format it does not know, keeping its stored one", () => {
     const { room, client } = workbookRoom(1);
-    const doc = new Y.Doc();
-    doc.getMap(workbookRootNames.meta).set(workbookFormatVersionKey, 2);
-    const update = Y.encodeStateAsUpdate(doc);
-    room.core.receive(
-      client(0).socket,
-      frame({ kind: "Update", clientSeq: 1, update }),
-      start + 10,
-    );
-    expect(room.storage.readMeta()?.formatVersion).toBe(2);
+    const stored = room.storage.readMeta()?.formatVersion;
+    expect(stored).toBe(docKindFormatVersions.sheets);
+    for (const [clientSeq, version] of [
+      [1, docKindFormatVersions.sheets + 1],
+      [2, 2 ** 53 - 1],
+    ] as const) {
+      const doc = new Y.Doc();
+      doc.getMap(workbookRootNames.meta).set(workbookFormatVersionKey, version);
+      room.core.receive(
+        client(0).socket,
+        frame({ kind: "Update", clientSeq, update: Y.encodeStateAsUpdate(doc) }),
+        start + 10 + clientSeq,
+      );
+      expect(client(0).socket.frames.at(-1)).toMatchObject({
+        kind: "Error",
+        code: "invalid_frame",
+        clientSeq,
+      });
+    }
+    expect(room.storage.readMeta()?.formatVersion).toBe(stored);
+    const snapshot = room.core.readSnapshot();
+    expect(workbookFromYjsUpdate(snapshot?.update ?? new Uint8Array())).toEqual(baseWorkbook);
   });
 });

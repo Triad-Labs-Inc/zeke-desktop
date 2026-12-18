@@ -5,10 +5,9 @@ import {
   idRefsToSheetNames,
   readWorkbookFromYDoc,
   sheetNamesToIdRefs,
-  workbookCellsMapName,
-  workbookSheetMapName,
   workbookToYjsUpdate,
 } from "../src/workbook.ts";
+import { workbookCellsMapName, workbookSheetMapName } from "../src/workbookYjs.ts";
 
 /**
  * Formulas in a Space workbook name other sheets by stable sheet id inside
@@ -97,6 +96,21 @@ const exchange = (a: Y.Doc, b: Y.Doc) => {
   Y.applyUpdate(b, fromA);
 };
 const formulaIn = (doc: Y.Doc) => readWorkbookFromYDoc(doc).sheets[0]?.cells["B1"]?.input;
+
+describe("a typed reference to a sheet", () => {
+  it("reads back spelled as the sheet's name, whatever case or quotes it was typed with", () => {
+    const [ada] = synced();
+    applyWorkbookPatchOpsToYDoc(ada, [
+      { op: "set_cell", sheetId: "sheet-1", cell: "B1", input: "=budget!A1" },
+      { op: "set_cell", sheetId: "sheet-1", cell: "B2", input: "='Budget'!A1" },
+      { op: "set_cell", sheetId: "sheet-1", cell: "B3", input: "=BUDGET!A1+'budget'!A2" },
+    ]);
+    const cells = readWorkbookFromYDoc(ada).sheets[0]?.cells;
+    expect(cells?.["B1"]?.input).toBe("=Budget!A1");
+    expect(cells?.["B2"]?.input).toBe("=Budget!A1");
+    expect(cells?.["B3"]?.input).toBe("=Budget!A1+Budget!A2");
+  });
+});
 
 describe("renaming a sheet while someone types a formula that refers to it", () => {
   it("keeps the formula pointing at the renamed sheet when both happen at once", () => {

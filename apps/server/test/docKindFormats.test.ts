@@ -64,7 +64,7 @@ describe("a workbook's format", () => {
 
   it("reads its cell text into one block per sheet", () => {
     expect(docKindFormats.sheets.readBlocks(workbook)).toEqual([
-      { blockId: "sheet-1", kind: "table", text: "Budget\nRevenue\t42" },
+      { blockId: "sheet-1", kind: "table", position: 0, text: "Budget\nRevenue\t42" },
     ]);
   });
 
@@ -79,11 +79,9 @@ describe("a workbook's format", () => {
       requiredFormatVersion: 1,
     });
     const newer = new Y.Doc();
+    // A version newer than this code knows would turn the workbook read-only for good.
     newer.getMap(workbookRootNames.meta).set(workbookFormatVersionKey, 2);
-    expect(docKindFormats.sheets.inspectUpdate(Y.encodeStateAsUpdate(newer))).toEqual({
-      empty: false,
-      requiredFormatVersion: 2,
-    });
+    expect(docKindFormats.sheets.inspectUpdate(Y.encodeStateAsUpdate(newer))).toBeNull();
     expect(docKindFormats.sheets.inspectUpdate(Uint8Array.from([255, 1, 2, 3]))).toBeNull();
   });
 
@@ -98,7 +96,7 @@ describe("a workbook's format", () => {
         charts: [],
       }),
     );
-    expect(blocks?.[0]?.text.length).toBe("Long\n".length + workbookSearchTextMaxLength);
+    expect(blocks?.[0]?.text.length).toBe(workbookSearchTextMaxLength);
   });
 
   it("is copied whole: no anchors to strip, no images or link previews", () => {
