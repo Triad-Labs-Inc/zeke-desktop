@@ -7,8 +7,10 @@ import {
   checkStudioSlideOverflow,
   type StudioSlide,
   type StudioSlideElement,
+  type StudioSlideLayoutId,
   type StudioSlideResolvedAsset,
 } from "@zeke/shared/studioSlides";
+import { studioSlideLayoutName } from "@zeke/shared/studioSlidesLayouts";
 import {
   AlertTriangleIcon,
   ChevronDownIcon,
@@ -67,7 +69,9 @@ import { StudioSlidesNotes } from "./studio-slides-notes.tsx";
 import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
 import { SlidesChartDataOverlay, useChartDataGrid } from "./studio-slides-chart-overlay.tsx";
-import { StudioSlidesFormatPanel } from "./studio-slides-format-panel.tsx";
+import { type SlidesFormatTab, StudioSlidesFormatPanel } from "./studio-slides-format-panel.tsx";
+import { fallbackSlideLayout, SlideLayoutMenu } from "./studio-slides-layouts.tsx";
+import { SlideThemeMenu } from "./studio-slides-theme-menu.tsx";
 import {
   isNewSlideKey,
   slideInsertForKey,
@@ -133,8 +137,6 @@ export interface StudioSlidesEditorProps {
 const compactEditorWidth = 1_100;
 
 const newSlideId = (): string => `slide-${crypto.randomUUID()}`;
-
-const blankSlide = (): StudioSlide => ({ id: newSlideId(), elements: [] });
 
 /** Undo with ⌘Z, redo with ⇧⌘Z or ⌘Y; true when the key was one of them. */
 const undoRedoKey = (
@@ -213,6 +215,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   // In a narrow pane the Format panel opens over the slide only when asked,
   // and hides while nothing is selected, as during a box selection.
   const [formatOpen, setFormatOpen] = useState(false);
+  const [panelTab, setPanelTab] = useState<SlidesFormatTab>("format");
   // Several objects align to their own bounds unless switched to the slide.
   const [alignToSlide, setAlignToSlide] = useState(false);
   // The objects chosen on the current slide; a new slide starts with none.
@@ -229,6 +232,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const chooseObjects = useCallback(
     (ids: ReadonlyArray<string>) => {
       choose(ids);
+      // Choosing an object shows what it can change.
+      if (ids.length > 0) {
+        setPanelTab("format");
+      }
       setTableCell((cell) => (cell !== null && ids.includes(cell.elementId) ? cell : null));
     },
     [choose],
@@ -258,7 +265,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       ? []
       : elementsBottomUp(currentSlide.elements).filter((el) => ids.has(el.id));
   }, [currentSlide, selection]);
-  const formatShown = formatOpen && selectedElements.length > 0;
+  // A narrow pane's drawer hides while nothing is selected, as during a box
+  // selection, unless it shows the slide's own tab.
+  const formatShown = formatOpen && (selectedElements.length > 0 || panelTab === "slide");
   const textTools = useSlideTextTools({ slide: currentSlide, selected: selectedElements, apply });
   if (currentSlide?.id !== selectionSlideId) {
     setSelectionSlideId(currentSlide?.id);
@@ -317,13 +326,44 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     return () => observer.disconnect();
   }, []);
 
+  /** Adds a slide after slide `index`, from `layout` or else the layout that slide has. */
   const addSlideAfter = useCallback(
-    (index: number) => {
-      if (apply([{ type: "add_slide", index: index + 1, slide: blankSlide() }])) {
+    (index: number, layout?: StudioSlideLayoutId) => {
+      const from = layout ?? readDeck().slides[index]?.layout ?? fallbackSlideLayout;
+      const command = {
+        type: "add_layout_slide",
+        index: index + 1,
+        slideId: newSlideId(),
+        layout: from,
+      } as const;
+      if (apply([command])) {
         setCurrentIndex(index + 1);
       }
     },
-    [apply],
+    [apply, readDeck],
+  );
+
+  /** Adds the boxes of `layout` the slide lacks; says so when it lacks none. */
+  const changeLayout = useCallback(
+    (slideId: string, layout: StudioSlideLayoutId) => {
+      const before = readDeck().slides.find((slide) => slide.id === slideId);
+      const command = {
+        type: "apply_layout",
+        slideId,
+        layout,
+        idPrefix: `el-${crypto.randomUUID()}`,
+      } as const;
+      if (!apply([command]) || before === undefined) {
+        return;
+      }
+      const after = readDeck().slides.find((slide) => slide.id === slideId);
+      if (after?.elements.length === before.elements.length) {
+        setNotice(
+          `${studioSlideLayoutName(layout)} adds no boxes here: the slide already has every box it places.`,
+        );
+      }
+    },
+    [apply, readDeck],
   );
 
   const duplicateSlide = useCallback(
@@ -647,6 +687,19 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         </Toolbar>
         <div className="flex shrink-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
           {!canEdit ? <span>Read-only</span> : null}
+          {canEdit && currentSlide !== undefined ? (
+            <div className="flex items-center gap-0.5 text-foreground">
+              <SlideLayoutMenu
+                current={currentSlide.layout}
+                onChoose={(layout) => changeLayout(currentSlide.id, layout)}
+                trigger="Layout"
+              />
+              <SlideThemeMenu
+                theme={deck.theme}
+                onChoose={(theme) => apply([{ type: "set_theme", theme }])}
+              />
+            </div>
+          ) : null}
           {problem?.kind === "conflict" && bannerProblem === null ? (
             <Button
               type="button"
@@ -670,8 +723,13 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               variant="ghost"
               size="md"
               aria-pressed={formatShown}
-              disabled={selectedElements.length === 0}
-              onClick={() => setFormatOpen((open) => !open)}
+              onClick={() => {
+                // With nothing selected, the drawer opens on the slide's own tab.
+                if (!formatShown && selectedElements.length === 0) {
+                  setPanelTab("slide");
+                }
+                setFormatOpen(!formatShown);
+              }}
               className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
             >
               Format
@@ -735,6 +793,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             compact={compact}
             onSelect={setCurrentIndex}
             onAddAfter={addSlideAfter}
+            onChangeLayout={changeLayout}
             onDuplicate={duplicateSlide}
             onDelete={deleteSlide}
             onMove={moveSlide}
@@ -818,6 +877,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             <div className={compact ? "absolute inset-y-0 right-0 z-10 flex shadow-lg" : "flex"}>
               <StudioSlidesFormatPanel
                 slide={currentSlide}
+                slideNumber={safeIndex + 1}
+                tab={panelTab}
+                onTabChange={setPanelTab}
                 selected={selectedElements}
                 canEdit={canEdit}
                 alignToSlide={alignToSlide}

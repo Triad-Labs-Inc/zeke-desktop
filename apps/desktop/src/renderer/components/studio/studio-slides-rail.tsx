@@ -1,6 +1,10 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
-import type { StudioSlideResolvedAsset, StudioSlidesDeck } from "@zeke/shared/studioSlides";
-import { EllipsisIcon, PlusIcon } from "lucide-react";
+import type {
+  StudioSlideLayoutId,
+  StudioSlideResolvedAsset,
+  StudioSlidesDeck,
+} from "@zeke/shared/studioSlides";
+import { ChevronDownIcon, EllipsisIcon, PlusIcon } from "lucide-react";
 import { type DragEvent, type KeyboardEvent, memo, useRef, useState } from "react";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -10,9 +14,13 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
+import { SlideLayoutItems, slideLayoutMenuClassName } from "./studio-slides-layouts.tsx";
 
 export interface StudioSlidesRailProps {
   readonly deck: StudioSlidesDeck;
@@ -23,7 +31,10 @@ export interface StudioSlidesRailProps {
   /** Small tiles without numbers, for a narrow editor. */
   readonly compact: boolean;
   readonly onSelect: (index: number) => void;
-  readonly onAddAfter: (index: number) => void;
+  /** Adds a slide after slide `index`, from `layout`. */
+  readonly onAddAfter: (index: number, layout: StudioSlideLayoutId) => void;
+  /** Adds the boxes of `layout` the slide lacks. */
+  readonly onChangeLayout: (slideId: string, layout: StudioSlideLayoutId) => void;
   readonly onDuplicate: (slideId: string) => void;
   readonly onDelete: (slideId: string) => void;
   readonly onMove: (slideId: string, toIndex: number) => void;
@@ -39,7 +50,8 @@ const dropIndexFor = (event: DragEvent<HTMLLIElement>, index: number): number =>
 
 /**
  * The slides down the left of the editor. Click or the arrow keys select a
- * slide; right-click or ⋯ opens its menu. Drag a slide, or press ⌥↑ and ⌥↓,
+ * slide; right-click or ⋯ opens its menu, where a new slide or a change of
+ * layout picks from the layouts. Drag a slide, or press ⌥↑ and ⌥↓,
  * to move it; a line shows where it will land. ⌘D duplicates and Delete
  * removes the selected slide.
  */
@@ -52,6 +64,7 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
   compact,
   onSelect,
   onAddAfter,
+  onChangeLayout,
   onDuplicate,
   onDelete,
   onMove,
@@ -253,13 +266,28 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
                     <EllipsisIcon aria-hidden="true" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-[220px]">
-                    <DropdownMenuItem onClick={() => onAddAfter(index)}>
-                      New slide after
-                    </DropdownMenuItem>
+                    <DropdownMenuSub>
+                      <DropdownMenuSubTrigger>New slide after</DropdownMenuSubTrigger>
+                      <DropdownMenuSubContent className={slideLayoutMenuClassName}>
+                        <SlideLayoutItems
+                          current={undefined}
+                          onChoose={(layout) => onAddAfter(index, layout)}
+                        />
+                      </DropdownMenuSubContent>
+                    </DropdownMenuSub>
                     <DropdownMenuItem label="Duplicate" onClick={() => onDuplicate(slide.id)}>
                       Duplicate
                       <DropdownMenuShortcut>⌘D</DropdownMenuShortcut>
                     </DropdownMenuItem>
+                    <DropdownMenuSub>
+                      <DropdownMenuSubTrigger>Change layout</DropdownMenuSubTrigger>
+                      <DropdownMenuSubContent className={slideLayoutMenuClassName}>
+                        <SlideLayoutItems
+                          current={slide.layout}
+                          onChoose={(layout) => onChangeLayout(slide.id, layout)}
+                        />
+                      </DropdownMenuSubContent>
+                    </DropdownMenuSub>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
                       variant="destructive"
@@ -281,19 +309,31 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
         })}
       </ol>
       {canEdit ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="md"
-          onClick={() => onAddAfter(currentIndex)}
-          className={cn(
-            "mt-3 h-[30px] shrink-0 justify-start gap-1.5 text-[13px] font-medium text-foreground/80 [&_svg]:size-3.5 [&_svg]:text-muted-foreground",
-            compact ? "px-1" : "pl-[22px]",
-          )}
-        >
-          <PlusIcon aria-hidden="true" />
-          New slide
-        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="md"
+                className={cn(
+                  "mt-3 h-[30px] shrink-0 justify-start gap-1.5 text-[13px] font-medium text-foreground/80 [&_svg]:size-3.5 [&_svg]:text-muted-foreground",
+                  compact ? "px-1" : "pl-[22px]",
+                )}
+              />
+            }
+          >
+            <PlusIcon aria-hidden="true" />
+            New slide
+            <ChevronDownIcon aria-hidden="true" className="size-3!" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className={slideLayoutMenuClassName}>
+            <SlideLayoutItems
+              current={undefined}
+              onChoose={(layout) => onAddAfter(currentIndex, layout)}
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
       ) : null}
     </nav>
   );

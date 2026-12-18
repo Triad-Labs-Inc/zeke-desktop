@@ -804,6 +804,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         className="h-full w-full rounded-none border-0 shadow-none"
         editingTextId={edited?.id ?? null}
         editingCell={editedTable !== null ? tableCell : null}
+        emptyTextHints={canEdit}
       />
       {edited !== null ? (
         // In slide units, scaled with the slide, so the text matches it at any zoom.
