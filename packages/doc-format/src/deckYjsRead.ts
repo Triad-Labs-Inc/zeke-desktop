@@ -104,8 +104,8 @@ const requiredProperties: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * A set that also holds every id of `below` without copying it: each
- * element is checked against the deck read so far, in time of its own.
+ * A set whose `has` answers for the ids of `below` too, without copying
+ * them: it holds and iterates only the ids added to it.
  */
 class SetOver extends Set<string> {
   readonly #below: ReadonlySet<string>;

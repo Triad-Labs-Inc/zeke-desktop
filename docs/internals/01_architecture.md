@@ -70,10 +70,10 @@ sent at the same time name nothing and need no tombstone. A write deletes only w
 read held, so an object two edits made unreadable together, or one past Studio's limits, stays in the
 document; the editor must read, apply and write with no update in between (`writeDeckToYDoc`). A new
 slide or element needs a random id; two people picking the same one would each overwrite the other's.
-A picture's `assetId` in a Space
-deck is a `doc_images` id, and since only apps that open decks are ever sent one, a deck's image does
-not raise its stored format (`docImageFormatVersionOf`). A dense 80-slide deck (`denseDeck` in
-`packages/doc-format/test/deckFixtures.ts`) encodes to 321,750 bytes, 21.45% of `docMaxEncodedBytes`.
+A picture's `assetId` in a Space deck is a `doc_images` id, and since only apps that open decks are
+ever sent one, a deck's image does not raise its stored format (`docImageFormatVersionOf`). A dense
+80-slide deck (`denseDeck` in `packages/doc-format/test/deckFixtures.ts`) encodes to 321,750 bytes,
+21.45% of `docMaxEncodedBytes`.
 
 The one owner-approved local-only exception is **Agentic Studio** state in the desktop app.
 Private Studio chats, runs, approvals, provider session references, and the scoped private file

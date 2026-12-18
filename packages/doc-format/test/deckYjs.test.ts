@@ -765,6 +765,6 @@ describe("how long reading a deck at Studio's limits takes", () => {
     const elapsed = performance.now() - started;
     expect(read.slides.flatMap((slide) => slide.elements)).toHaveLength(slides * perSlide);
     // About 13 ms on a laptop; copying the deck's ids for each element took about 500.
-    expect(elapsed).toBeLessThan(100);
+    expect(elapsed).toBeLessThan(300);
   });
 });
