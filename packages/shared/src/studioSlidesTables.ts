@@ -163,7 +163,8 @@ const fitted = (table: StudioSlideTableElement): StudioSlideTableElement => {
 
 const columnCount = (table: StudioSlideTableElement): number => table.rows[0]?.length ?? 0;
 
-const hasCell = (table: StudioSlideTableElement, cell: StudioSlideTableCell): boolean =>
+/** Whether the table still has this cell; an undo or another writer may have removed it. */
+export const hasCell = (table: StudioSlideTableElement, cell: StudioSlideTableCell): boolean =>
   Number.isInteger(cell.row) &&
   Number.isInteger(cell.column) &&
   cell.row >= 0 &&

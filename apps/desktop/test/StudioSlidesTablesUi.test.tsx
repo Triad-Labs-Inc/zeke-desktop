@@ -11,7 +11,7 @@ import {
   studioSlideWidth,
 } from "@zeke/shared/studioSlides";
 import { studioSlideTableLayout } from "@zeke/shared/studioSlidesTables";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
 import {
@@ -215,6 +215,47 @@ describe("typing in cells", () => {
     tab();
     expect(table(full).rows).toHaveLength(studioMaxTableRows);
     expect(screen.getByText(`A table holds at most ${studioMaxTableRows} rows.`)).toBeTruthy();
+  });
+
+  it("forgets a cell an undo or another writer removed, everywhere at once", () => {
+    const session = makeSession(deckWith([tableOf(grid(2, 2))]));
+    renderEditor(session);
+    editFirstCell();
+    for (let i = 0; i < 4; i += 1) {
+      tab();
+    }
+    expect(within(panel()).getByRole("heading", { name: "Table · row 3, column 1" })).toBeTruthy();
+    undo();
+    expect(table(session).rows).toHaveLength(2);
+    // No cell is chosen: the panel, the stage and the editor all agree.
+    expect(within(panel()).getByRole("heading", { name: "Table" })).toBeTruthy();
+    expect(screen.queryByTestId("slides-table-cell-editor")).toBeNull();
+    expect(within(panel()).queryByRole("button", { name: "Row above" })).toBeNull();
+    // A redo brings the row back without taking the person back into it.
+    fireEvent.keyDown(stage(), { key: "z", metaKey: true, shiftKey: true });
+    expect(table(session).rows).toHaveLength(3);
+    expect(screen.queryByTestId("slides-table-cell-editor")).toBeNull();
+    expect(within(panel()).getByRole("heading", { name: "Table" })).toBeTruthy();
+  });
+
+  it("forgets a cell an agent's version removed", () => {
+    const session = makeSession(deckWith([tableOf(grid(3, 2))]));
+    renderEditor(session);
+    editFirstCell();
+    for (let i = 0; i < 4; i += 1) {
+      tab();
+    }
+    expect(cellEditor().getAttribute("aria-label")).toBe("Row 3, column 1");
+    act(() => {
+      session.receiveVersion({
+        deck: deckWith([tableOf(grid(2, 2))]),
+        assets: [],
+        versionId: "agent-2",
+        versionNumber: 2,
+      });
+    });
+    expect(screen.queryByTestId("slides-table-cell-editor")).toBeNull();
+    expect(within(panel()).getByRole("heading", { name: "Table" })).toBeTruthy();
   });
 
   it("stops typing with Escape and keeps the table selected; Escape never closes the deck", () => {

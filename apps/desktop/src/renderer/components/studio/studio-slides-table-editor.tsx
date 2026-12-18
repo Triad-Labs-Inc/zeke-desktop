@@ -1,4 +1,5 @@
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import type { StudioSlideElement } from "@zeke/shared/studioSlides";
 import {
   studioMaxSlideCellLength,
   studioSlideTableCellPadding,
@@ -8,6 +9,7 @@ import {
   type StudioSlideTheme,
 } from "@zeke/shared/studioSlides";
 import {
+  hasCell,
   type StudioSlideTableCell,
   studioSlideTableColumnAlign,
   studioSlideTableLayout,
@@ -20,6 +22,21 @@ import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
 export interface SlideTableCellEditing extends StudioSlideTableCell {
   readonly elementId: string;
 }
+
+/**
+ * The cell being typed in if its table on the slide still has it, else null:
+ * a cell that an undo or another writer removed is no chosen cell anywhere.
+ */
+export const liveSlideTableCell = (
+  elements: ReadonlyArray<StudioSlideElement>,
+  cell: SlideTableCellEditing | null,
+): SlideTableCellEditing | null => {
+  if (cell === null) {
+    return null;
+  }
+  const table = elements.find((el) => el.id === cell.elementId);
+  return table?.kind === "table" && hasCell(table, cell) ? cell : null;
+};
 
 /**
  * The cell Tab moves to, or Shift-Tab back to: along the row, then to the

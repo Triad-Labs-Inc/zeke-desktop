@@ -92,7 +92,7 @@ import {
   distributions,
 } from "./studio-slides-object-actions.ts";
 import { type SlidesZoom, StudioSlidesStage } from "./studio-slides-stage.tsx";
-import type { SlideTableCellEditing } from "./studio-slides-table-editor.tsx";
+import { liveSlideTableCell, type SlideTableCellEditing } from "./studio-slides-table-editor.tsx";
 import { StudioSlidesTextToolbar } from "./studio-slides-text-toolbar.tsx";
 import { useSlideTextTools } from "./studio-slides-text-tools.ts";
 
@@ -263,6 +263,11 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     setChosen([]);
     setFormatOpen(false);
     textTools.setEditing(null);
+    setTableCell(null);
+  }
+  // A cell an undo or another writer removed ends typing, so a redo never brings it back.
+  const liveTableCell = liveSlideTableCell(currentSlide?.elements ?? [], tableCell);
+  if (tableCell !== null && liveTableCell === null) {
     setTableCell(null);
   }
   const chartIds = useMemo(
@@ -782,7 +787,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   onPastePictures={(files) => {
                     void inserts.insertPictures(files);
                   }}
-                  tableCell={tableCell}
+                  tableCell={liveTableCell}
                   onTableCellChange={setTableCell}
                 />
               ) : null}
@@ -810,7 +815,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 theme={deck.theme}
                 images={images}
                 textTools={panelTextTools}
-                tableCell={tableCell}
+                tableCell={liveTableCell}
                 onTableCellChange={setTableCell}
                 drawer={compact ? { onClose: () => setFormatOpen(false) } : null}
                 onReplaceImage={() => {
