@@ -1,5 +1,6 @@
 import { SearchResults, type WorkspaceSearchOptions, workspaceSearchPath } from "@zeke/shared";
 import { type Effect, Schema } from "effect";
+import { desktopDocKinds } from "../../desktopDocKinds.ts";
 import { noSuchWorkspace } from "../serverRefusals.ts";
 import { bearer, type ServerApiTransport } from "./transport.ts";
 import type { WorkspaceCallFailure } from "./types.ts";
@@ -22,7 +23,8 @@ export interface SearchApi {
 export const makeSearchApi = ({ sendReadingRefusals }: ServerApiTransport): SearchApi => ({
   searchWorkspace: (token, workspaceId, options) =>
     sendReadingRefusals(
-      workspaceSearchPath(workspaceId, options),
+      // This build opens workbooks too: the Docs tab finds them.
+      workspaceSearchPath(workspaceId, { ...options, kinds: desktopDocKinds }),
       { method: "GET", headers: bearer(token) },
       [noSuchWorkspace],
       decodeSearchResults,

@@ -17,6 +17,8 @@ import type {
   PickedDocImage,
   WorkspacePublicDocLinksEncoded,
 } from "../src/docsIpc.ts";
+import type { StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
+import type { WorkbookCalcAnswer, WorkbookZekeApi } from "../src/workbookIpc.ts";
 
 /**
  * Docs' part of the fake `window.zeke` (`stubZeke`): a small in-memory
@@ -42,12 +44,16 @@ import type {
  * the picker answers `pickedImages`, saving and copying answer done, the
  * doc's previews are `linkPreviews` (`setLinkPreviews` changes them), and
  * resolving answers the page `resolvable` has for the link, or `null`.
+ * A Space workbook's calculation answers `calculateWorkbook`'s, or the
+ * workbook as it is.
  */
 
-export type DocsCall = Exclude<
-  keyof DocsZekeApi,
-  "docs" | "onDocsChanged" | "onDocSessionEvent" | "onDocCommentsChanged"
->;
+export type DocsCall =
+  | Exclude<
+      keyof DocsZekeApi,
+      "docs" | "onDocsChanged" | "onDocSessionEvent" | "onDocCommentsChanged"
+    >
+  | keyof WorkbookZekeApi;
 
 export interface DocsCallRecord {
   readonly name: DocsCall;
@@ -64,6 +70,15 @@ export interface FakeDocsOptions {
   readonly openState?: (base: DocSessionState) => DocSessionState;
   /** What `openDoc` answers instead of opening. */
   readonly openDocAnswer?: DocOpenAnswer;
+  /** The copy a doc opens with (this computer's cache); an empty doc when left out. */
+  readonly openDocSnapshot?: (docId: string) => Uint8Array | undefined;
+  /**
+   * What `calculateWorkbook` answers for the workbook it is given; by
+   * default the workbook as it is, every input its own value.
+   */
+  readonly calculateWorkbook?: (
+    workbook: StudioSheetsWorkbook,
+  ) => Promise<WorkbookCalcAnswer> | WorkbookCalcAnswer;
   /**
    * The doc's details, for `getDocDetails` and every sharing call, which
    * are recorded; those calls are refused without it.
@@ -355,7 +370,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       ? { status: "done", value: workspaceLinks }
       : { status: "error", message: publicLinksFailure };
 
-  const api: DocsZekeApi = {
+  const api: DocsZekeApi & WorkbookZekeApi = {
     docs: () => Promise.resolve(view),
     refreshDocs: (...args) => {
       record("refreshDocs", args);
@@ -376,7 +391,12 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
         return Promise.resolve(options.createSpaceDocAnswer);
       }
       created += 1;
-      const doc = fakeDoc(`d-new-${created}`, "", { spaceId: args[2], isShared: true });
+      const sheet = args[3] === "sheets";
+      const doc = fakeDoc(`d-new-${created}`, sheet ? "Untitled sheet" : "", {
+        spaceId: args[2],
+        isShared: true,
+        ...(sheet ? { kind: "sheets" as const } : {}),
+      });
       change((docs) => ({ docs: [doc, ...docs] }));
       return Promise.resolve({ status: "done", value: doc });
     },
@@ -505,9 +525,15 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       return Promise.resolve({
         status: "opened",
         sessionId: state.sessionId,
-        snapshot: Y.encodeStateAsUpdate(new Y.Doc()),
+        snapshot: options.openDocSnapshot?.(docId) ?? Y.encodeStateAsUpdate(new Y.Doc()),
         state,
       });
+    },
+    calculateWorkbook: (workbook) => {
+      record("calculateWorkbook", [workbook]);
+      return Promise.resolve(
+        options.calculateWorkbook?.(workbook) ?? { status: "done", value: workbook },
+      );
     },
     closeDoc: (sessionId) => {
       closedSessions.push(sessionId);

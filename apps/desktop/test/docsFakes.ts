@@ -654,6 +654,8 @@ export type DocRoutes = ReturnType<typeof installDocRoutes>;
 
 /** One socket the app opened to a doc, as the fake room sees it. */
 export interface FakeDocSocket {
+  /** The address it opened, query included; empty for a room peer. */
+  readonly url: string;
   readonly docId: string;
   readonly userId: string | undefined;
   readonly headers: Record<string, string>;
@@ -756,6 +758,7 @@ export const makeFakeDocRoom = (server: FakeServer, routes: DocRoutes) => {
       doc !== undefined &&
       routes.roleOf(doc, user.id) !== undefined;
     const socket: FakeDocSocket = {
+      url,
       docId,
       userId: user?.id,
       headers,
@@ -831,6 +834,47 @@ export const makeFakeDocRoom = (server: FakeServer, routes: DocRoutes) => {
           socket.send({ kind: "Update", clientSeq: 0, update });
         }
       }
+    },
+    /**
+     * A second person's client in the doc, as another computer would be:
+     * its own copy, kept in step with the room while connected (the room's
+     * relays applied, its own edits sent as they are made), and caught up
+     * both ways when it connects again. `userId` needs `edit` on the doc.
+     */
+    peer: (docId: string, userId: string) => {
+      const ydoc = new Y.Doc();
+      let connected = true;
+      const socket: FakeDocSocket = {
+        url: "",
+        docId,
+        userId,
+        headers: {},
+        accepted: true,
+        received: [],
+        closedByApp: false,
+        closedByRoom: false,
+        send: (frame) => {
+          if (connected && frame.kind === "Update") Y.applyUpdate(ydoc, frame.update, room);
+        },
+        close: () => undefined,
+      };
+      room.sockets.push(socket);
+      Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(ydocOf(docId)), room);
+      ydoc.on("update", (update: Uint8Array, origin: unknown) => {
+        if (connected && origin !== room) receiveUpdate(socket, update, 0);
+      });
+      return {
+        ydoc,
+        disconnect: () => {
+          connected = false;
+        },
+        connect: () => {
+          connected = true;
+          const shared = ydocOf(docId);
+          receiveUpdate(socket, Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(shared)), 0);
+          Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(shared, Y.encodeStateVector(ydoc)), room);
+        },
+      };
     },
     /** The person's role changed (or `null`: lost): a fresh `Hello`, or a close with `accessEnded`. */
     setRole: (docId: string, userId: string, role: DocRole | null) => {

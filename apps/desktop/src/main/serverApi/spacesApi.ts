@@ -19,6 +19,7 @@ import {
   workspaceSpacesPath,
 } from "@zeke/shared";
 import { Effect, Schema } from "effect";
+import { withDesktopDocKinds } from "../../desktopDocKinds.ts";
 import {
   docNotAllowed,
   noSuchDoc,
@@ -221,7 +222,7 @@ export const makeSpacesApi = ({ sendReadingRefusals }: ServerApiTransport): Spac
     Effect.gen(function* () {
       const body = yield* encodeBody(encodeMoveDocToSpace({ spaceId }));
       return yield* sendReadingRefusals(
-        docSpacePlacePath(workspaceId, docId),
+        withDesktopDocKinds(docSpacePlacePath(workspaceId, docId)),
         jsonRequest("PUT", body, bearer(token)),
         moveRefusals,
         decodeDocDetails,

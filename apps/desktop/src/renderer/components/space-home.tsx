@@ -1,5 +1,6 @@
 import type { DocRole } from "@zeke/shared";
 import {
+  ArrowRightIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   EyeIcon,
@@ -40,8 +41,10 @@ import {
   DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
+import { MoveHereDialog } from "./move-here-dialog.tsx";
 import { SpaceMenu } from "./space-dialogs.tsx";
 import { SearchInput } from "./ui/search-input.tsx";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
@@ -52,9 +55,11 @@ import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
  * A document whose latest editor is not recorded leaves that cell empty,
  * never its owner.
  * Tabs filter by kind with counts; Sort and the search box order and
- * narrow the list within the Space. New makes a doc in it (Doc only at
- * this stage; Slides and Sheet join the menu with the PRs that open them).
- * A Space with nothing in it offers New doc as its next step (A3). The
+ * narrow the list within the Space. New makes a doc or a sheet in it and
+ * opens it ("Untitled sheet", with one empty sheet), or moves one of the
+ * person's own documents here (`move-here-dialog.tsx`); Slides joins the
+ * menu with the PR that opens decks. A Space with nothing in it offers the
+ * same as its next step (A3). The
  * page bar's faces and Members open its Members (A5), and its ⋯ renames,
  * describes or deletes it (`space-dialogs.tsx`), as the person may.
  *
@@ -120,9 +125,16 @@ export function SpaceHome({
     }
   }, [unopened, spaceId, openHome]);
 
-  const newDoc = async () => {
+  const [movingHere, setMovingHere] = useState(false);
+  const create = async (kind: "doc" | "sheets") => {
     setNotice(null);
-    setNotice(await docs.createSpaceDoc(spaceId));
+    setNotice(await docs.createSpaceDoc(spaceId, kind));
+  };
+  const creation = {
+    creating: docs.creating,
+    onNewDoc: () => void create("doc"),
+    onNewSheet: () => void create("sheets"),
+    onMoveHere: () => setMovingHere(true),
   };
 
   if (view.kind === "gone") {
@@ -222,7 +234,7 @@ export function SpaceHome({
           Loading this Space…
         </p>
       ) : view.kind === "failed" ? null : view.kind === "empty" ? (
-        <EmptySpace canCreate={canCreate} creating={docs.creating} onNewDoc={() => void newDoc()} />
+        <EmptySpace canCreate={canCreate} {...creation} />
       ) : (
         <>
           <div className="flex items-end justify-between gap-3 border-b border-border">
@@ -268,9 +280,7 @@ export function SpaceHome({
                   <SearchIcon aria-hidden="true" className="size-4" />
                 </Button>
               )}
-              {canCreate ? (
-                <NewMenu creating={docs.creating} onNewDoc={() => void newDoc()} />
-              ) : null}
+              {canCreate ? <NewMenu {...creation} /> : null}
             </div>
           </div>
           <DocRows
@@ -286,8 +296,23 @@ export function SpaceHome({
           />
         </>
       )}
+      <MoveHereDialog
+        docs={docs}
+        spaceId={spaceId}
+        spaceName={name}
+        open={movingHere}
+        onClose={() => setMovingHere(false)}
+      />
     </HomeFrame>
   );
+}
+
+/** What a Space's New offers (A2) and its empty state too (A3). */
+interface Creation {
+  creating: boolean;
+  onNewDoc: () => void;
+  onNewSheet: () => void;
+  onMoveHere: () => void;
 }
 
 /** The page bar (Spaces › name, the faces and count) and the 960 column under it. */
@@ -412,8 +437,8 @@ function SortMenu({ sort, onSort }: { sort: SpaceSort; onSort: (sort: SpaceSort)
   );
 }
 
-/** New ▾ and its menu (board A2): Doc at this stage. */
-function NewMenu({ creating, onNewDoc }: { creating: boolean; onNewDoc: () => void }) {
+/** New ▾ and its menu (board A2): Doc, Sheet, then Move a document here…. */
+function NewMenu({ creating, onNewDoc, onNewSheet, onMoveHere }: Creation) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -435,21 +460,44 @@ function NewMenu({ creating, onNewDoc }: { creating: boolean; onNewDoc: () => vo
             <span className="text-xs/4 text-muted-foreground">Writing, notes, plans</span>
           </span>
         </DropdownMenuItem>
+        <DropdownMenuItem label="Sheet" onSelect={onNewSheet} className="gap-2.5 p-2">
+          <KindTile kind="sheets" />
+          <span className="flex flex-col">
+            <span className="text-sm/5 font-medium text-foreground">Sheet</span>
+            <span className="text-xs/4 text-muted-foreground">Numbers, tables, charts</span>
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator className="my-1" />
+        <DropdownMenuItem
+          label="Move a document here…"
+          onSelect={onMoveHere}
+          className="gap-2.5 p-2"
+        >
+          <span className="flex w-6 shrink-0 justify-center">
+            <ArrowRightIcon
+              aria-hidden="true"
+              strokeWidth={2.2}
+              className="size-3.5 text-muted-foreground"
+            />
+          </span>
+          <span className="text-sm/5 font-medium text-foreground">Move a document here…</span>
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-/** The empty Space's next step (board A3): New doc, for who may make one. */
+/**
+ * The empty Space's next step (board A3), for who may make one: New doc,
+ * New sheet, or moving a document they already have here.
+ */
 function EmptySpace({
   canCreate,
   creating,
   onNewDoc,
-}: {
-  canCreate: boolean;
-  creating: boolean;
-  onNewDoc: () => void;
-}) {
+  onNewSheet,
+  onMoveHere,
+}: Creation & { canCreate: boolean }) {
   return (
     <div className="flex flex-col gap-4 border-t border-border pt-8">
       <h2 className="text-[15px]/[22px] font-medium text-foreground">
@@ -469,7 +517,29 @@ function EmptySpace({
               Write notes or a plan together.
             </span>
           </button>
+          <button
+            type="button"
+            disabled={creating}
+            onClick={onNewSheet}
+            className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+          >
+            <KindTile kind="sheets" size="card" />
+            <span className="text-sm/5 font-semibold text-foreground">New sheet</span>
+            <span className="text-[13px]/[19px] text-muted-foreground">
+              Track numbers and make charts.
+            </span>
+          </button>
         </div>
+      ) : null}
+      {canCreate ? (
+        <button
+          type="button"
+          onClick={onMoveHere}
+          className="flex items-center gap-1.5 self-start rounded-sm text-sm/5 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <ArrowRightIcon aria-hidden="true" strokeWidth={2.2} className="size-3.5" />
+          Or move a document you already have into this Space
+        </button>
       ) : null}
     </div>
   );

@@ -38,6 +38,7 @@ import { makeSelectedWorkspaceCore } from "../workspaceLists/selectedWorkspaceLi
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { docNotices, docsNoticeOf } from "./docNotices.ts";
 import { DocSync } from "./DocSync.ts";
+import { type NewSpaceDocKind, newSpaceDocRequest } from "./newSpaceDocs.ts";
 import {
   cachedListOf,
   type DocsState,
@@ -380,12 +381,12 @@ const makeDocs = Effect.gen(function* () {
           withDoc,
         ),
       ),
-    createSpaceDoc: (accountId, workspaceId, spaceId) =>
+    createSpaceDoc: (accountId, workspaceId, spaceId, kind = "doc") =>
       act(
         accountId,
         workspaceId,
         "Creating a doc in a Space",
-        (token) => server.createSpaceDoc(token, workspaceId, spaceId, { title: "", kind: "doc" }),
+        (token) => server.createSpaceDoc(token, workspaceId, spaceId, newSpaceDocRequest(kind)),
         withDoc,
       ),
     renameDoc: (accountId, workspaceId, docId, title) =>
@@ -646,13 +647,16 @@ export class Docs extends Context.Service<
       },
     ): Effect.Effect<DocsAnswer<Doc>>;
     /**
-     * A new, untitled prose doc in a Space (its editors only). It joins this
-     * list at once, which a Space's home, the sidebar and ⌘T all read.
+     * A new document of `kind` in a Space (its editors only): an untitled
+     * prose doc, or "Untitled sheet" with one empty sheet
+     * (`newSpaceDocs.ts`). It joins this list at once, which a Space's
+     * home, the sidebar and ⌘T all read.
      */
     createSpaceDoc(
       accountId: string,
       workspaceId: string,
       spaceId: string,
+      kind?: NewSpaceDocKind,
     ): Effect.Effect<DocsAnswer<Doc>>;
     renameDoc(
       accountId: string,

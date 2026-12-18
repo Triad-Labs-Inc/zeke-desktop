@@ -1,0 +1,118 @@
+import type { StudioChartSpec } from "@zeke/shared/studioCharts";
+import type { StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import type * as Y from "yjs";
+import type { DocSessionState } from "../../docsIpc.ts";
+import {
+  chartsOf,
+  makeSpaceWorkbook,
+  type SpaceWorkbook,
+  withCalculatedValues,
+} from "./spaceWorkbook.ts";
+
+/**
+ * How a Space workbook's page stands (board C22, in "sheet" words):
+ *
+ * - `loading`: nothing to show yet: main has not answered, or this
+ *   computer has no copy and the room's has not arrived. The editor's
+ *   frame shows at once, with grey shapes where the grid will be. A copy
+ *   cached here opens without it.
+ * - `failed`: it could not open, or the connection failed with no copy
+ *   here: Try again, and a way back to the Space.
+ * - `ready`: the grid.
+ */
+export type SheetPageView = "loading" | "failed" | "ready";
+
+export function sheetPageViewOf(input: {
+  /** Why opening failed, or `null`. */
+  readonly error: string | null;
+  readonly state: DocSessionState | null;
+  /** How many sheets the window's copy holds now. */
+  readonly sheetCount: number;
+}): SheetPageView {
+  if (input.error !== null) {
+    return "failed";
+  }
+  if (input.sheetCount > 0) {
+    return "ready";
+  }
+  const state = input.state;
+  if (state === null || state.status === "connecting") {
+    return "loading";
+  }
+  // Synced, or ended: whatever the copy holds is all there is to show.
+  if (state.synced || state.status !== "offline") {
+    return "ready";
+  }
+  return "failed";
+}
+
+/** What `useSpaceWorkbook` gives the page. */
+export interface SpaceWorkbookView {
+  readonly workbook: SpaceWorkbook;
+  /** The inputs with the latest calculated values laid over them. */
+  readonly shown: StudioSheetsWorkbook;
+  readonly charts: ReadonlyArray<StudioChartSpec>;
+  /** Why the last calculation failed, or `null`. */
+  readonly calcProblem: string | null;
+}
+
+const noAnswer = "Zeke could not calculate this sheet. Its values may be out of date.";
+
+/**
+ * The workbook of the window's copy `ydoc` (`spaceWorkbook.ts`), with its
+ * values worked out by main's IronCalc (`calculateWorkbook`) each time
+ * its inputs change, whoever changed them. A burst of changes calculates
+ * once, and only the answer for the latest inputs is kept; until it comes
+ * the grid shows the last values over the new inputs.
+ */
+export function useSpaceWorkbook(ydoc: Y.Doc): SpaceWorkbookView {
+  const workbook = useMemo(() => makeSpaceWorkbook(ydoc), [ydoc]);
+  useEffect(() => () => workbook.destroy(), [workbook]);
+  const inputs = useSyncExternalStore(workbook.subscribe, workbook.inputs);
+  const [calculated, setCalculated] = useState<{
+    readonly of: StudioSheetsWorkbook;
+    readonly value: StudioSheetsWorkbook | null;
+    readonly problem: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (inputs.sheets.length === 0 || calculated?.of === inputs) {
+      return undefined;
+    }
+    let current = true;
+    // A short pause lets a burst of edits (typing, a remote paste) calculate once.
+    const timer = setTimeout(() => {
+      window.zeke.calculateWorkbook(inputs).then(
+        (answer) => {
+          if (!current) return;
+          setCalculated((previous) =>
+            answer.status === "done"
+              ? { of: inputs, value: answer.value, problem: null }
+              : { of: inputs, value: previous?.value ?? null, problem: answer.message },
+          );
+        },
+        (error: unknown) => {
+          console.error("Could not calculate a workbook", error);
+          if (!current) return;
+          setCalculated((previous) => ({
+            of: inputs,
+            value: previous?.value ?? null,
+            problem: noAnswer,
+          }));
+        },
+      );
+    }, 30);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [inputs, calculated]);
+
+  const shown = useMemo(
+    () => withCalculatedValues(inputs, calculated?.value ?? null),
+    [inputs, calculated],
+  );
+  const charts = useMemo(() => chartsOf(shown), [shown]);
+  return { workbook, shown, charts, calcProblem: calculated?.problem ?? null };
+}

@@ -10,6 +10,7 @@ import {
   workspaceInboxReadPath,
 } from "@zeke/shared";
 import { Effect, Schema } from "effect";
+import { desktopDocKinds } from "../../desktopDocKinds.ts";
 import { noSuchChannel, noSuchMessage, noSuchWorkspace } from "../serverRefusals.ts";
 import {
   bearer,
@@ -71,6 +72,7 @@ export const makeInboxApi = ({ sendReadingRefusals }: ServerApiTransport): Inbox
         // This build shows doc comment and doc public link items, so it asks for them.
         includeDocs: true,
         includePublicDocLinks: true,
+        kinds: desktopDocKinds,
         limit: query.limit,
         ...(query.before === undefined ? {} : { before: query.before }),
       }),
@@ -103,6 +105,7 @@ export const makeInboxApi = ({ sendReadingRefusals }: ServerApiTransport): Inbox
       workspaceInboxMarkAllReadPath(workspaceId, {
         includeDocs: true,
         includePublicDocLinks: true,
+        kinds: desktopDocKinds,
       }),
       bodylessJsonRequest("POST", bearer(token)),
       [noSuchWorkspace],

@@ -70,6 +70,14 @@ const decodeDetailsCall = Schema.decodeUnknownOption(
 export const decodeSpaceCall = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, spaceId: Uuid }),
 );
+/** A new document in a Space: a prose doc when `kind` is left out (older windows). */
+const decodeCreateSpaceDoc = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Workspace,
+    spaceId: Uuid,
+    kind: Schema.optionalKey(Schema.Literals(["doc", "sheets"])),
+  }),
+);
 const decodeMoveToSpace = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, docId: Uuid, spaceId: Uuid }),
 );
@@ -256,8 +264,13 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
         docs.createDoc(accountId, workspaceId, request).pipe(Effect.map(encoded(encodeDoc))),
       ),
     [IpcChannel.createSpaceDoc]: (input) =>
-      onValid(decodeSpaceCall(input), "a doc to create", ({ accountId, workspaceId, spaceId }) =>
-        docs.createSpaceDoc(accountId, workspaceId, spaceId).pipe(Effect.map(encoded(encodeDoc))),
+      onValid(
+        decodeCreateSpaceDoc(input),
+        "a doc to create",
+        ({ accountId, workspaceId, spaceId, kind }) =>
+          docs
+            .createSpaceDoc(accountId, workspaceId, spaceId, kind ?? "doc")
+            .pipe(Effect.map(encoded(encodeDoc))),
       ),
     [IpcChannel.renameDoc]: (input) =>
       onValid(decodeTitled(input), "a doc to rename", ({ accountId, workspaceId, docId, title }) =>

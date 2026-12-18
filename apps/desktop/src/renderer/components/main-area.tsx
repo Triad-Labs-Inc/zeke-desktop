@@ -20,6 +20,8 @@ import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
 import { OpenDocContext } from "./doc-message-card.tsx";
 import { CreateSpaceDialog } from "./create-space-dialog.tsx";
 import { DocPage, DocsHome } from "./doc-page.tsx";
+import { SheetPage } from "./sheet-page.tsx";
+import { useOpenDocEditor } from "../lib/docEditors.ts";
 import { SpaceHome } from "./space-home.tsx";
 import { SpaceMembersDialog } from "./space-members-dialog.tsx";
 import { SpacesOverview } from "./spaces-overview.tsx";
@@ -138,6 +140,13 @@ export function MainArea({
         ? "thread"
         : "other",
   );
+  // The open doc opens in its kind's editor, wherever it was opened from.
+  const openDocEditor = useOpenDocEditor(
+    docs.openDocId,
+    docs.openDocId === null ? undefined : docs.kindOf(docs.openDocId),
+    docs.workspace !== undefined &&
+      (docs.workspace.status === "loaded" || docs.workspace.fromCache),
+  );
   // A notification's click shows the channel's page, from Members too.
   useNotificationTarget(messages, pages);
   useFocusAfterSearch(pages.page);
@@ -251,7 +260,26 @@ export function MainArea({
       case "docs": {
         const people = membersOf(members, selected)?.members ?? [];
         const page =
-          docs.openDocId !== null ? (
+          docs.openDocId !== null && openDocEditor === "sheets" ? (
+            <SheetPage
+              key={`${accountId} ${workspaceId} ${docs.openDocId}`}
+              entry={selected}
+              docs={docs}
+              docId={docs.openDocId}
+              notices={notices}
+            />
+          ) : docs.openDocId !== null && openDocEditor === "waiting" ? (
+            <main aria-label="Opening" className="flex min-w-0 flex-1 bg-background" />
+          ) : docs.openDocId !== null && openDocEditor === "none" ? (
+            <main
+              aria-label="Can't open this document"
+              className="flex min-w-0 flex-1 items-center justify-center bg-background px-6"
+            >
+              <p className="text-sm/5 text-muted-foreground">
+                This version of Zeke can't open decks yet.
+              </p>
+            </main>
+          ) : docs.openDocId !== null ? (
             <DocPage
               // A doc of its own each time: the last one closes, this one opens.
               key={`${accountId} ${workspaceId} ${docs.openDocId}`}

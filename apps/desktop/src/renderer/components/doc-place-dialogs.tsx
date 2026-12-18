@@ -69,7 +69,12 @@ function lossesOf<A>(
 
 /** A document's place to change: which, and how. */
 export type DocPlaceRequest =
-  | { readonly kind: "move-to-space"; readonly docId: string }
+  | {
+      readonly kind: "move-to-space";
+      readonly docId: string;
+      /** The Space chosen at first, as from its home's "Move a document here…". */
+      readonly spaceId?: string;
+    }
   | { readonly kind: "make-private"; readonly docId: string };
 
 export function DocPlaceDialogs({
@@ -93,7 +98,13 @@ export function DocPlaceDialogs({
         }}
       >
         {moving === null ? null : (
-          <MoveForm key={moving.id} doc={moving} docs={docs} onDone={onClose} />
+          <MoveForm
+            key={moving.id}
+            doc={moving}
+            docs={docs}
+            initialSpaceId={request?.kind === "move-to-space" ? request.spaceId : undefined}
+            onDone={onClose}
+          />
         )}
       </Dialog>
       <MakePrivateDialog
@@ -108,14 +119,18 @@ export function DocPlaceDialogs({
 function MoveForm({
   doc,
   docs,
+  initialSpaceId,
   onDone,
 }: {
   doc: DocEncoded;
   docs: DocsController;
+  initialSpaceId: string | undefined;
   onDone: () => void;
 }) {
   const targets = moveTargetsOf(docs.spaces.workspace?.spaces ?? [], doc);
-  const [chosenId, setChosenId] = useState<string | null>(targets[0]?.id ?? null);
+  const [chosenId, setChosenId] = useState<string | null>(
+    (targets.find((space) => space.id === initialSpaceId) ?? targets[0])?.id ?? null,
+  );
   const chosen = targets.find((space) => space.id === chosenId) ?? null;
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);

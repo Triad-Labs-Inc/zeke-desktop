@@ -552,6 +552,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
               listed === undefined
                 ? undefined
                 : { role: listed.role, formatVersion: listed.formatVersion },
+            ...(listed === undefined ? {} : { kind: listed.kind }),
           });
           const open: OpenDoc = {
             session,
@@ -707,6 +708,10 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         if (rescue.status === "error") {
           return rescue;
         }
+        // The copy is of the same kind: a workbook's edits saved as a prose doc would not read.
+        const kind = (yield* cache.docList(accountId, workspaceId))?.docs.find(
+          (doc) => doc.id === docId,
+        )?.kind;
         // The upload runs outside `lifecycle`: it may take a while, and
         // opening another doc meanwhile must not wait for it.
         const saved = yield* saveRescueCopy({
@@ -717,6 +722,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           workspaceId,
           title,
           bytes: rescue.value.bytes,
+          ...(kind === undefined ? {} : { kind }),
         });
         if (saved.status === "done") {
           yield* oneAtATime(rescueSaved(accountId, workspaceId, docId, rescue.value.seqs));

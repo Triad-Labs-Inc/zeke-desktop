@@ -266,8 +266,10 @@ describe("A Space's home (A2)", () => {
     expect(document.activeElement).toBe(rows[1]);
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(rows.at(-1));
+    // The last row is a deck, which this build has no editor for: never opened as prose.
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(zeke.docCalls.some((call) => call.name === "openDoc")).toBe(true));
+    expect(await screen.findByText("This version of Zeke can't open decks yet.")).toBeTruthy();
+    expect(zeke.docCalls.some((call) => call.name === "openDoc")).toBe(false);
   });
 
   it("makes a doc in the Space from New, and opens it", async () => {
@@ -278,8 +280,12 @@ describe("A Space's home (A2)", () => {
     const main = await homeOf("Q1 planning");
     await user.click(within(main).getByRole("button", { name: "New" }));
     const items = await screen.findAllByRole("menuitem");
-    // Doc only at this stage.
-    expect(items.map((item) => item.textContent)).toEqual(["DocWriting, notes, plans"]);
+    // Slides joins with the deck editor.
+    expect(items.map((item) => item.textContent)).toEqual([
+      "DocWriting, notes, plans",
+      "SheetNumbers, tables, charts",
+      "Move a document here…",
+    ]);
     const doc = items[0];
     if (doc === undefined) throw new Error("No Doc entry");
     await user.click(doc);
@@ -288,6 +294,7 @@ describe("A Space's home (A2)", () => {
         adaAccount.id,
         engineId,
         q1,
+        "doc",
       ]),
     );
     await waitFor(() => expect(zeke.docCalls.some((call) => call.name === "openDoc")).toBe(true));

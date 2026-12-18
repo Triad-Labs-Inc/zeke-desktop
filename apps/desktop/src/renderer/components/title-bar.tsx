@@ -7,6 +7,7 @@ import { modalDialogIsOpen } from "../lib/modalDialog.ts";
 import { type Location, type Place, sameLocation } from "../lib/navigationHistory.ts";
 import { useMessagePerson } from "../lib/useMessagePerson.ts";
 import { useRecordChannelVisits, useRecordDocVisits } from "../lib/quickSwitcherRecents.ts";
+import { useQuickSwitcherRequests } from "../lib/quickSwitcherRequests.ts";
 import type { SwitcherDoc } from "../lib/quickSwitcher.ts";
 import { docKindOf } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
@@ -201,6 +202,8 @@ function WorkspaceTitleBar({
   };
   const searchHint = useShortcutHint(searchKeys);
   useShortcut(searchKeys, openSearch, { when: noModalDialog });
+  // The Docs sidebar's Search docs.
+  useQuickSwitcherRequests(openSearch);
   useShortcut(searchOtherKeys, openSearch, { when: searchByOtherKeys });
   useShortcut(backKeys, pages.goBack, { when: noModalDialog });
   useShortcut(forwardKeys, pages.goForward, { when: noModalDialog });

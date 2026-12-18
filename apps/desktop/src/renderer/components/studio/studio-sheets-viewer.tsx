@@ -1,4 +1,5 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
+import type { UseSheetsSession } from "../../lib/sheetsSession.ts";
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import {
   formatA1Ref,
@@ -75,6 +76,8 @@ export interface StudioSheetsViewerProps {
     request: StudioDocumentPatchRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
   readonly onReloadLatest: () => Promise<void>;
+  /** What the grid edits through (`sheetsSession.ts`); Studio's when left out. */
+  readonly useSheetsSession?: UseSheetsSession;
 }
 
 export const StudioSheetsViewer = memo(function StudioSheetsViewer({
@@ -89,6 +92,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   onExportSheet,
   onPatchDocument,
   onReloadLatest,
+  useSheetsSession = useStudioSheetsMutations,
 }: StudioSheetsViewerProps) {
   const [activeSheetId, setActiveSheetId] = useState<string>(
     () => workbook.sheets[0]?.sheetId ?? "",
@@ -232,7 +236,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
     [frozenRows, visibleDataRows],
   );
 
-  const mutations = useStudioSheetsMutations({
+  const mutations = useSheetsSession({
     fileId,
     versionId,
     versionNumber,

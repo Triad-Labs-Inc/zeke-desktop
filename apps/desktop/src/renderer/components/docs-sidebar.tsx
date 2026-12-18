@@ -38,6 +38,7 @@ import {
   RowMenu,
 } from "./docs-sidebar-rows.tsx";
 import { SpaceIcon } from "./doc-kind-mark.tsx";
+import { DocsSidebarTopRows } from "./docs-sidebar-top-rows.tsx";
 import { Notice } from "./notice.tsx";
 import { SpaceGroupRow } from "./space-sidebar-rows.tsx";
 import { Button } from "./ui/button.tsx";
@@ -46,7 +47,7 @@ import { DropdownMenuItem } from "./ui/dropdown-menu.tsx";
 /**
  * The Docs place's sidebar, from the boards "1 · Private: only you",
  * "3 · Shared: everything the workspace can see" and A1 "Where Spaces
- * live": Private (its docs, then the person's folders, each opening onto
+ * live": Search docs and Recents (`docs-sidebar-top-rows.tsx`), Private (its docs, then the person's folders, each opening onto
  * its docs), then Spaces (one group per Space, its documents under it; a
  * Space where the person can only view or comment says so in grey), then
  * Shared in channels (the docs shared with people only, then one group
@@ -224,6 +225,12 @@ export function DocsSidebar({
         aria-label="Docs"
         className="-mt-2 flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]"
       >
+        <DocsSidebarTopRows
+          accountId={entry.accountId}
+          workspaceId={entry.workspace.id}
+          docs={workspace?.docs ?? []}
+          onOpenDoc={openDoc}
+        />
         {failed ? (
           <div className="flex flex-wrap items-center gap-x-2 px-2 py-1.5 text-[13px]/4">
             <p className="text-muted-foreground">
