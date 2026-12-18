@@ -199,6 +199,7 @@ export const makeStudioSlidesHandler = (
         scope,
         envelope: document,
         deck,
+        include: "used",
       });
 
       if (format === "pptx") {

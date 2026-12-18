@@ -36,6 +36,7 @@ import {
   type StudioChatPage,
   type StudioDocumentIpcAnswer,
   type StudioImportSpreadsheetCopyResult,
+  type StudioSlidesImageImport,
   StudioIpcChannel,
   type StudioLibraryFilePreviewPayload,
   type StudioOpenLibraryFileResult,
@@ -214,6 +215,15 @@ const decodeImportAttachments = Schema.decodeUnknownOption(
   }),
 );
 
+/** A slide picture's bytes, structured-cloned as a `Uint8Array`; the import checks them again. */
+const decodeImportSlidesImage = Schema.decodeUnknownOption(
+  Schema.Struct({
+    name: Schema.String.check(Schema.isMaxLength(255)),
+    bytes: Schema.Uint8Array,
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+  }),
+);
+
 const decodeListLibraryFiles = Schema.decodeUnknownOption(
   Schema.Struct({
     sourceChatId: Schema.optionalKey(Schema.NullOr(SafeStudioChatId)),
@@ -370,6 +380,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.importStudioAttachments]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>;
+  readonly [StudioIpcChannel.importStudioSlidesImage]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioSlidesImageImport>>;
   readonly [StudioIpcChannel.listStudioLibraryFiles]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
@@ -514,6 +527,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeImportAttachments,
       "import attachments request",
       (req) => studio.importAttachments(req),
+    ),
+
+    [StudioIpcChannel.importStudioSlidesImage]: onValid(
+      decodeImportSlidesImage,
+      "import slides image request",
+      (req) => studio.importSlidesImage(req),
     ),
 
     [StudioIpcChannel.listStudioLibraryFiles]: onValid(

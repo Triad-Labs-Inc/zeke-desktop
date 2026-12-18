@@ -89,6 +89,8 @@ export const createStudioPreloadApi = (
       ...(request.expectedScope !== undefined ? { expectedScope: request.expectedScope } : {}),
     });
   },
+  importStudioSlidesImage: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.importStudioSlidesImage, request),
   listStudioLibraryFiles: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.listStudioLibraryFiles, request ?? {}),
   searchStudioLibraryFiles: (request) =>

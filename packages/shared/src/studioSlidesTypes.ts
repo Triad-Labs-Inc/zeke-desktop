@@ -43,6 +43,11 @@ export const studioMaxSlideCellLength = 2_000;
 export const studioMaxSlideAltLength = 500;
 /** The largest picture a slide takes; larger ones are refused, as previews and exports skip them. */
 export const studioMaxSlideImageBytes = 8 * 1024 * 1024;
+/** Why a picture was refused, the same wherever it is checked. */
+export const studioSlideImageRefusals = {
+  tooLarge: "This picture is larger than 8 MB. Choose a smaller one.",
+  notAPicture: "Slides take PNG, JPEG, GIF and WebP pictures.",
+} as const;
 export const studioMaxSlideFontFamilyLength = 120;
 
 export const studioSlideFontFamilies = ["sans", "serif", "mono"] as const;

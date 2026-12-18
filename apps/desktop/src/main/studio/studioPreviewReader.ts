@@ -538,6 +538,7 @@ const buildSlidesPreviewPayload = (args: {
       scope,
       envelope,
       deck,
+      include: "declared",
       ...(onStoreError !== undefined ? { onStoreError } : {}),
     });
 

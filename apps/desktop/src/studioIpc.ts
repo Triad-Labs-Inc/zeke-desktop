@@ -75,6 +75,7 @@ export const StudioIpcChannel = {
   exportStudioDocument: "studio:export-document",
   saveStudioDocumentExport: "studio:save-document-export",
   importStudioSpreadsheetCopy: "studio:import-spreadsheet-copy",
+  importStudioSlidesImage: "studio:import-slides-image",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
   studioChanged: "studio:changed",
   /** Main -> window: coarse invalidation for hidden chats, scope switches, or crashes. */
@@ -115,6 +116,7 @@ export const studioChannels = [
   StudioIpcChannel.exportStudioDocument,
   StudioIpcChannel.saveStudioDocumentExport,
   StudioIpcChannel.importStudioSpreadsheetCopy,
+  StudioIpcChannel.importStudioSlidesImage,
 ] as const;
 
 export type StudioChannel = (typeof studioChannels)[number];
@@ -375,6 +377,20 @@ export interface StudioPickAttachmentsRequest extends StudioExpectedScopeGuard {
   readonly chatId: string | null;
 }
 
+/** A picture for a slide, as bytes: from a file picker, a drop or a paste. */
+export interface StudioImportSlidesImageRequest extends StudioExpectedScopeGuard {
+  readonly name: string;
+  readonly bytes: Uint8Array;
+}
+
+/** A picture copied into the library, with its data to show at once. */
+export interface StudioSlidesImageImport {
+  readonly libraryFileId: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly dataUrl: string;
+}
+
 export interface StudioImportAttachmentsRequest extends StudioExpectedScopeGuard {
   readonly chatId: string | null;
   readonly filePaths: ReadonlyArray<string>;
@@ -610,6 +626,9 @@ export interface StudioZekeApi {
   readonly importStudioAttachments: (
     request: StudioImportDroppedFilesRequest,
   ) => Promise<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>;
+  readonly importStudioSlidesImage: (
+    request: StudioImportSlidesImageRequest,
+  ) => Promise<StudioAnswer<StudioSlidesImageImport>>;
   readonly listStudioLibraryFiles: (
     request?: StudioListLibraryFilesRequest,
   ) => Promise<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
