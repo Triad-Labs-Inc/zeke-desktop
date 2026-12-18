@@ -629,6 +629,7 @@ const api: ZekeApi = {
   searchDocShareSlackPeople: (accountId, workspaceId, query) =>
     ipcRenderer.invoke(IpcChannel.searchDocShareSlackPeople, { accountId, workspaceId, query }),
   calculateWorkbook: (workbook) => ipcRenderer.invoke(IpcChannel.calculateWorkbook, workbook),
+  exportWorkbookCopy: (request) => ipcRenderer.invoke(IpcChannel.exportWorkbookCopy, request),
   openDoc: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.openDoc, { accountId, workspaceId, docId }),
   closeDoc: (sessionId) => ipcRenderer.invoke(IpcChannel.closeDoc, { sessionId }),

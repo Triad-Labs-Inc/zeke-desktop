@@ -111,6 +111,7 @@ import {
   WorkbookCalc,
   type WorkbookIpcHandlers,
 } from "./docs/WorkbookCalc.ts";
+import { electronWorkbookSaveCopy } from "./docs/workbookSaveDialog.ts";
 import { DocMedia } from "./docs/DocMedia.ts";
 import { type DocMediaIpcHandlers, makeDocMediaIpcHandlers } from "./docs/docMediaIpc.ts";
 import {
@@ -461,6 +462,7 @@ const servicesLayer = (
   // A Space workbook's calculation, in a utility process of its own, as Studio Sheets' is.
   const workbookCalc = WorkbookCalc.layer(
     makeElectronSheetsWorkerFactory(path.join(import.meta.dirname, "studioSheetsWorker.js")),
+    electronWorkbookSaveCopy,
   );
   const studio = studioServiceLayer({
     build,
