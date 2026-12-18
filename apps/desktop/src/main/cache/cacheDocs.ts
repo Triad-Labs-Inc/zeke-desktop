@@ -146,14 +146,13 @@ export const toCarriedDocUpdates = (
     const workspaceId = row["workspace_id"];
     const docId = row["doc_id"];
     const update = updateOf(row["update_bytes"]);
-    const kind = row["kind"];
+    const rawKind = row["kind"];
+    const kind = typeof rawKind === "string" && isDocKind(rawKind) ? rawKind : "doc";
     const createdAt = row["created_at"];
     return typeof seq === "number" &&
       typeof workspaceId === "string" &&
       typeof docId === "string" &&
       update !== undefined &&
-      typeof kind === "string" &&
-      isDocKind(kind) &&
       typeof createdAt === "number"
       ? [{ seq, workspaceId, docId, update, kind, createdAt }]
       : [];

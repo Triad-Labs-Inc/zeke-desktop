@@ -650,6 +650,9 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
       Effect.gen(function* () {
         const open = openDocOf(accountId, workspaceId, docId);
         if (open !== undefined) {
+          const listedKind = (yield* cache.docList(accountId, workspaceId))?.docs.find(
+            (doc) => doc.id === docId,
+          )?.kind;
           return yield* open.lock.withPermits(1)(
             Effect.sync(() => {
               const { session } = open;
@@ -661,7 +664,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
                 ? ({ status: "error", message: docNotices.nothingToSave } as const)
                 : ({
                     status: "done",
-                    value: { seqs, bytes: session.encode(), kind: open.kind },
+                    value: { seqs, bytes: session.encode(), kind: listedKind ?? open.kind },
                   } as const);
             }),
           );

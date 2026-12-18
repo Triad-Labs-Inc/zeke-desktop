@@ -1,6 +1,6 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import type { StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
 import type { DocSessionState } from "../../docsIpc.ts";
 import { workbookNotCalculated } from "../../workbookIpc.ts";
@@ -75,7 +75,7 @@ export function useSpaceWorkbook(ydoc: Y.Doc): SpaceWorkbook | null {
     readonly ydoc: Y.Doc;
     readonly workbook: SpaceWorkbook;
   } | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const workbook = makeSpaceWorkbook(ydoc);
     // oxlint-disable-next-line react/set-state-in-effect -- the workbook holds listeners on `ydoc`: made here, destroyed by this effect's cleanup
     setMade({ ydoc, workbook });

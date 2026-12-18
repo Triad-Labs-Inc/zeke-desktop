@@ -35,10 +35,13 @@ export function docListStandingOf(workspace: DocsController["workspace"]): DocLi
   if (workspace === undefined) {
     return "none";
   }
-  if (workspace.status === "loaded" || (workspace.status === "error" && workspace.fromCache)) {
+  if (workspace.status === "loaded" && !workspace.fromCache) {
     return "current";
   }
-  return workspace.fromCache ? "cached" : "none";
+  if (workspace.fromCache) {
+    return workspace.error !== null ? "current" : "cached";
+  }
+  return "none";
 }
 
 export function docEditorOf(kind: DocKind | undefined, list: DocListStanding): DocEditor {

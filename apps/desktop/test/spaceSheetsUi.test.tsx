@@ -164,10 +164,17 @@ describe("Opening a document by its kind", () => {
     };
     expect(docListStandingOf(undefined)).toBe("none");
     expect(docListStandingOf({ ...view, status: "loading", fromCache: false })).toBe("none");
-    expect(docListStandingOf({ ...view, status: "loading", fromCache: true })).toBe("cached");
-    expect(docListStandingOf({ ...view, status: "loaded", fromCache: false })).toBe("current");
-    // The server could not be reached: the cached list is all there will be.
-    expect(docListStandingOf({ ...view, status: "error", fromCache: true })).toBe("current");
+    // `withCached` produces `status: "loaded", fromCache: true, error: null` while refreshing.
+    expect(docListStandingOf({ ...view, status: "loaded", fromCache: true, error: null })).toBe(
+      "cached",
+    );
+    expect(docListStandingOf({ ...view, status: "loaded", fromCache: false, error: null })).toBe(
+      "current",
+    );
+    // `withLoadFailed` keeps `status: "loaded", fromCache: true` and sets `error`.
+    expect(
+      docListStandingOf({ ...view, status: "loaded", fromCache: true, error: "Network error" }),
+    ).toBe("current");
   });
 
   it("opens a workbook in the grid from its Space and a doc in the prose editor", async () => {
