@@ -1,11 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   findDocAccess,
+  getDocVersion,
   findWorkspaceMember,
   listDocBlocks,
   listDocChanges,
   listDocVersions,
 } from "@zeke/db";
+import { applyWorkbookPatchOpsToYDoc, workbookFromYjsUpdate } from "@zeke/doc-format/workbook";
 import type { DocKind } from "@zeke/shared/docRules";
 import { encodeDocSyncFrame } from "@zeke/shared/docSyncProtocol";
 import { Effect } from "effect";
@@ -20,9 +22,10 @@ import { makeSql } from "./testDocRoomSql.ts";
 import { onDatabase, type Team, timeout, withTeam } from "./testRoutes.ts";
 
 /**
- * The doc projection consumer for a kind with no reader yet: a workbook's
- * room (`docRoomCore.ts` over `node:sqlite`) edited with plain Yjs map
- * updates, its snapshot, and the consumer against the real local Postgres.
+ * The doc projection consumer for a workbook: its room (`docRoomCore.ts`
+ * over `node:sqlite`) edited with plain Yjs updates in the workbook layout
+ * (`workbookYjs.ts` in `@zeke/doc-format`), its snapshot, and the consumer
+ * against the real local Postgres.
  */
 
 const start = 1_800_000_000_000;
@@ -52,7 +55,15 @@ const workbookWithRoom = (team: Team, roomKind: DocKind) =>
     const ydoc = new Y.Doc();
     const setCell = (key: string, value: string, now: number) => {
       const before = Y.encodeStateVector(ydoc);
-      ydoc.getMap("cells").set(key, value);
+      const ops =
+        ydoc.getArray("sheetOrder").length === 0
+          ? [{ op: "add_sheet", sheetId: "sheet-1", name: "Budget" }]
+          : [];
+      const applied = applyWorkbookPatchOpsToYDoc(ydoc, [
+        ...ops,
+        { op: "set_cell", sheetId: "sheet-1", cell: key, input: value },
+      ]);
+      assert.isTrue(applied.ok);
       const update = Y.encodeStateAsUpdate(ydoc, before);
       core.receive(socket, encodeDocSyncFrame({ kind: "Update", clientSeq: 0, update }), now);
     };
@@ -72,32 +83,67 @@ const workbookWithRoom = (team: Team, roomKind: DocKind) =>
       Effect.gen(function* () {
         const access = yield* accessOf;
         return {
-          blocks: yield* listDocBlocks(access),
-          changes: yield* listDocChanges(access),
+          blocks: (yield* listDocBlocks(access)).map(({ blockId, kind, text }) => ({
+            blockId,
+            kind,
+            text,
+          })),
+          changes: (yield* listDocChanges(access)).length,
           versions: (yield* listDocVersions(access)).length,
         };
       }),
     );
-    return { core, setCell, projection, job, readable };
+    /** The workbook each kept version holds, newest first. */
+    const versionWorkbooks = onDatabase(
+      team.database,
+      Effect.gen(function* () {
+        const access = yield* accessOf;
+        const versions = yield* listDocVersions(access);
+        const workbooks = [];
+        for (const version of versions) {
+          const found = yield* getDocVersion(access, version.id);
+          workbooks.push(workbookFromYjsUpdate(found.snapshot).sheets[0]?.cells);
+        }
+        return workbooks;
+      }),
+    );
+    return { core, setCell, projection, job, readable, versionWorkbooks };
   });
 
-describe("projecting a workbook, whose kind has no reader yet", () => {
+describe("projecting a workbook", () => {
   it.live(
-    "keeps a version of each edit and projects no blocks, acknowledging every job once",
+    "reads its cell text into blocks and keeps a version of each edit, acknowledging every job once",
     () =>
       withTeam((team) =>
         Effect.gen(function* () {
           const room = yield* workbookWithRoom(team, "sheets");
           room.setCell("A1", "Revenue", start + 1);
           assert.strictEqual(yield* room.projection.handle(room.job), "ack");
-          assert.deepStrictEqual(yield* room.readable, { blocks: [], changes: [], versions: 1 });
+          const first = { blockId: "sheet-1", kind: "table", text: "Budget\nRevenue" };
+          assert.deepStrictEqual(yield* room.readable, {
+            blocks: [first],
+            changes: 1,
+            versions: 1,
+          });
           // The same job again is done at once: nothing new to keep.
           assert.strictEqual(yield* room.projection.handle(room.job), "ack");
-          assert.deepStrictEqual(yield* room.readable, { blocks: [], changes: [], versions: 1 });
+          assert.deepStrictEqual(yield* room.readable, {
+            blocks: [first],
+            changes: 1,
+            versions: 1,
+          });
           // A later edit, past the versions' interval, keeps one more.
           room.setCell("A2", "Costs", start + 120_000);
           assert.strictEqual(yield* room.projection.handle(room.job), "ack");
-          assert.deepStrictEqual(yield* room.readable, { blocks: [], changes: [], versions: 2 });
+          assert.deepStrictEqual(yield* room.readable, {
+            blocks: [{ ...first, text: "Budget\nRevenue\nCosts" }],
+            changes: 2,
+            versions: 2,
+          });
+          assert.deepStrictEqual(yield* room.versionWorkbooks, [
+            { A1: { input: "Revenue" }, A2: { input: "Costs" } },
+            { A1: { input: "Revenue" } },
+          ]);
         }),
       ),
     timeout,
@@ -111,7 +157,7 @@ describe("projecting a workbook, whose kind has no reader yet", () => {
           const room = yield* workbookWithRoom(team, "doc");
           room.setCell("A1", "Revenue", start + 1);
           assert.strictEqual(yield* room.projection.handle(room.job), "ack");
-          assert.deepStrictEqual(yield* room.readable, { blocks: [], changes: [], versions: 0 });
+          assert.deepStrictEqual(yield* room.readable, { blocks: [], changes: 0, versions: 0 });
         }),
       ),
     timeout,

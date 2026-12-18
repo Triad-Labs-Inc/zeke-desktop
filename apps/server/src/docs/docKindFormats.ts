@@ -9,6 +9,11 @@ import {
   rewriteDocImageIdsInYjsUpdate,
   stripCommentMarksFromYjsUpdate,
 } from "@zeke/doc-format";
+import {
+  extractWorkbookBlocks,
+  inspectWorkbookUpdateFormat,
+  readWorkbookFromYDoc,
+} from "@zeke/doc-format/workbook";
 import { type DocKind, docStartFormatVersion } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import * as Y from "yjs";
@@ -19,7 +24,7 @@ import * as Y from "yjs";
  * all pick their steps here, so a kind's format plugs in by filling in its
  * entry and nothing else changes. Every kind syncs as plain Yjs updates.
  *
- * A kind with no format yet (a deck, a workbook) takes any Yjs update at
+ * A kind with no format yet (a deck) takes any Yjs update at
  * `docStartFormatVersion`, has no reader (its readable copy stays empty
  * while its versions are still kept), no comment anchors and no images.
  */
@@ -111,10 +116,30 @@ const formatlessKind: DocKindFormat = {
   collectLinkPreviewUrls: () => [],
 };
 
+/** The blocks of a workbook's whole state (`workbookYjs.ts` in `@zeke/doc-format`). */
+const readWorkbookBlocks = (update: Uint8Array): ReadonlyArray<DocBlockInput> | null => {
+  let ydoc: Y.Doc | undefined;
+  try {
+    ydoc = decodeYDocFromUpdate(update);
+    return extractWorkbookBlocks(readWorkbookFromYDoc(ydoc));
+  } catch {
+    return null;
+  } finally {
+    ydoc?.destroy();
+  }
+};
+
+/** A workbook: plain Yjs in the workbook layout, read for search, no comment anchors or images. */
+const workbookFormat: DocKindFormat = {
+  ...formatlessKind,
+  inspectUpdate: inspectWorkbookUpdateFormat,
+  readBlocks: readWorkbookBlocks,
+};
+
 export const docKindFormats: Readonly<Record<DocKind, DocKindFormat>> = {
   doc: proseFormat,
   slides: formatlessKind,
-  sheets: formatlessKind,
+  sheets: workbookFormat,
 };
 
 /** The steps for `kind` ({@link docKindFormats}). */

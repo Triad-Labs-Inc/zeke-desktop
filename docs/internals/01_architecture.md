@@ -45,6 +45,13 @@ the stored format an update needs, the projection's reader, comment marks, the p
 stripping and image collection. A new kind plugs in there; one with no format yet takes any Yjs
 update, projects no blocks, and still keeps versions.
 
+A workbook's Yjs layout is `packages/doc-format/src/workbookYjs.ts`. Each cell property (what was
+typed, number format, bold, ...) is its own map entry, so two people formatting and typing in one cell
+both keep their edit, and two writing the same property converge on one. Formulas name other sheets by
+stable sheet id inside Yjs (`workbookFormulas.ts`), so a rename never races a formula being typed.
+Calculated values are never stored: each client works them out. Cells are keyed by address and nothing
+moves them, so inserting or deleting rows and columns is not something a Space workbook can say.
+
 The one owner-approved local-only exception is **Agentic Studio** state in the desktop app.
 Private Studio chats, runs, approvals, provider session references, and the scoped private file
 library (`library_files`, `library_file_versions`, `library_file_search_fts`) live in an

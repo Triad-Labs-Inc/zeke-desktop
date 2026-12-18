@@ -71,6 +71,7 @@
     "./studioFileUrls": "./src/studioFileUrls.ts",
     "./studioSheets": "./src/studioSheets.ts",
     "./studioSheetsCsv": "./src/studioSheetsCsv.ts",
+    "./studioSheetsPatch": "./src/studioSheetsPatch.ts",
     "./StudioSheetsProtocol": "./src/StudioSheetsProtocol.ts",
     "./studioRasterDimensions": "./src/studioRasterDimensions.ts",
     "./studioSlides": "./src/studioSlides.ts",
