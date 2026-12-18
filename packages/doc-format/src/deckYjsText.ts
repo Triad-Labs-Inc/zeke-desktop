@@ -241,9 +241,10 @@ const storableText = (text: string, keepLineBreaks: boolean): string => {
 /**
  * A text box's paragraphs as Studio would store them, read from `text`
  * without writing to it: characters Studio refuses are left out, empty
- * runs dropped and neighbouring runs of one format merged. Reading stops
- * at Studio's limits (`studioMaxSlideTextLength` characters,
- * `studioMaxSlideTextParagraphs` paragraphs), the same text on every client.
+ * runs dropped and neighbouring runs of one format merged. Reading keeps
+ * within Studio's limits (`studioMaxSlideTextLength` characters,
+ * `studioMaxSlideTextParagraphs` paragraphs), the same text on every client:
+ * characters past the first limit are left out, paragraph ends are not.
  */
 export const readDeckParagraphs = (text: Y.Text): Array<StudioSlideTextParagraph> => {
   const paragraphs: Array<StudioSlideTextParagraph> = [];
@@ -286,8 +287,9 @@ export const readDeckParagraphs = (text: Y.Text): Array<StudioSlideTextParagraph
         runs = [];
         if (paragraphs.length >= studioMaxSlideTextParagraphs) break reading;
       }
-      addRun(pieces[index]!, op.attributes);
-      if (budget <= 0) break reading;
+      // Past the character budget only paragraph ends are read, so the
+      // last paragraph keeps its bullet and the empty ones after it stay.
+      if (budget > 0) addRun(pieces[index]!, op.attributes);
     }
   }
   if (runs.length > 0 && paragraphs.length < studioMaxSlideTextParagraphs) {

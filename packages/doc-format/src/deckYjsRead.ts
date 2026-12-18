@@ -54,7 +54,7 @@ export const deckReadLimits: DeckReadLimits = {
  * by whoever adds it, so an unlisted one is only ever kept, never lost.
  * At most `max`.
  */
-const readOrderedIds = (
+export const readOrderedIds = (
   order: ReadonlyArray<unknown>,
   keys: Iterable<string>,
   accept: (id: string) => boolean,

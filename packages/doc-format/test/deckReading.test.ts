@@ -1,6 +1,10 @@
 import { docKindFormatVersions, docStartFormatVersion } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
-import { studioMaxSlides } from "@zeke/shared/studioSlides";
+import {
+  studioMaxElementsPerSlide,
+  studioMaxSlides,
+  type StudioSlidesDeck,
+} from "@zeke/shared/studioSlides";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
@@ -12,8 +16,11 @@ import {
   deckToYjsUpdate,
   extractDeckBlocks,
   inspectDeckUpdateFormat,
+  readDeckFromYDoc,
   rewriteDeckImageIdsInYjsUpdate,
+  writeDeckToYDoc,
 } from "../src/deck.ts";
+import { yMapAt } from "../src/yjsEntries.ts";
 import { denseDeck, everyObjectDeck, validDeck } from "./deckFixtures.ts";
 
 /**
@@ -249,6 +256,226 @@ describe("a deck's pictures", () => {
       "asset-hero",
       "asset-1.png",
     ]);
+  });
+});
+
+/** An image element's entries as the layout stores them. */
+const imageEntries = (assetId: unknown, x = 0): Record<string, unknown> => ({
+  kind: "image",
+  x,
+  y: 0,
+  width: 10,
+  height: 10,
+  assetId,
+});
+
+/** Adds to `elements` (and to `order`, unless `listed` is false) an element of `entries`. */
+const addElement = (
+  elements: Y.Map<unknown>,
+  order: Y.Array<unknown>,
+  id: string,
+  entries: Record<string, unknown>,
+  listed = true,
+) => {
+  const element = new Y.Map<unknown>();
+  elements.set(id, element);
+  for (const [key, value] of Object.entries(entries)) element.set(key, value);
+  if (listed) order.push([id]);
+};
+
+const mapAt = (map: Y.Map<unknown>, key: string): Y.Map<unknown> => {
+  const found = yMapAt(map, key);
+  if (found === undefined) throw new Error(`No ${key}.`);
+  return found;
+};
+
+const slideMapOf = (ydoc: Y.Doc, id: string) =>
+  mapAt(ydoc.getMap<unknown>(deckRootNames.slides), id);
+
+const elementsAndOrderOf = (ydoc: Y.Doc, slideId: string) => {
+  const slide = slideMapOf(ydoc, slideId);
+  const order: unknown = slide.get("elementOrder");
+  if (!(order instanceof Y.Array)) throw new Error(`No element order on ${slideId}.`);
+  const elementOrder: Y.Array<unknown> = order;
+  return { elements: mapAt(slide, "elements"), order: elementOrder };
+};
+
+/** The id a copy gives a picture `deckHidingPictures` holds. */
+const copyOf = (id: string) => id.replace("0a000000", "0b000000");
+
+const hiddenIds = {
+  visible: "0a000000-0000-4000-8000-000000000001",
+  overSlideBackground: "0a000000-0000-4000-8000-000000000002",
+  overSlideImage: "0a000000-0000-4000-8000-000000000003",
+  overElement: "0a000000-0000-4000-8000-000000000004",
+  unreadable: "0a000000-0000-4000-8000-000000000005",
+  unlisted: "0a000000-0000-4000-8000-000000000006",
+};
+
+/**
+ * A full deck (Studio's limit of slides, its first slide full of
+ * elements) whose document also stores pictures no reader shows: on a
+ * slide and elements past the limits (one its slide's order does not
+ * list, read after the listed ones), and on an image element missing its
+ * width.
+ */
+const deckHidingPictures = () => {
+  const deck = validDeck({
+    ...everyObjectDeck,
+    slides: Array.from({ length: studioMaxSlides }, (_unused, slide) => ({
+      id: `slide-${slide}`,
+      ...(slide === 1 ? { background: { assetId: hiddenIds.visible } } : {}),
+      elements: Array.from({ length: slide === 0 ? studioMaxElementsPerSlide : 0 }, (_, index) => ({
+        id: `slide-${slide}-box-${index}`,
+        kind: "shape",
+        shape: "rect",
+        x: index,
+        y: 0,
+        width: 10,
+        height: 10,
+      })),
+    })),
+  });
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(ydoc, deckToYjsUpdate(deck));
+  ydoc.transact(() => {
+    const crowded = elementsAndOrderOf(ydoc, "slide-0");
+    addElement(crowded.elements, crowded.order, "over-image", imageEntries(hiddenIds.overElement));
+    addElement(
+      crowded.elements,
+      crowded.order,
+      "unlisted-image",
+      imageEntries(hiddenIds.unlisted, 20),
+      false,
+    );
+    const roomy = elementsAndOrderOf(ydoc, "slide-2");
+    const unreadable = imageEntries(hiddenIds.unreadable);
+    delete unreadable["width"];
+    addElement(roomy.elements, roomy.order, "unreadable-image", unreadable);
+
+    const over = new Y.Map<unknown>();
+    ydoc.getMap<unknown>(deckRootNames.slides).set("over-slide", over);
+    ydoc.getArray<unknown>(deckRootNames.slideOrder).push(["over-slide"]);
+    over.set("background", { color: "#112233", assetId: hiddenIds.overSlideBackground });
+    const elements = new Y.Map<unknown>();
+    const order = new Y.Array<unknown>();
+    over.set("elements", elements);
+    over.set("elementOrder", order);
+    addElement(elements, order, "over-slide-image", imageEntries(hiddenIds.overSlideImage));
+  });
+  return ydoc;
+};
+
+/** `ydoc`'s deck with `change` made, written back as a client would. */
+const editDeck = (ydoc: Y.Doc, change: (deck: StudioSlidesDeck) => StudioSlidesDeck) => {
+  const before = readDeckFromYDoc(ydoc);
+  writeDeckToYDoc(ydoc, change(before), before);
+};
+
+describe("a deck's pictures no reader shows yet", () => {
+  it("are collected and renamed with the others, and show under their new ids once room frees", () => {
+    const ydoc = deckHidingPictures();
+    const shown = readDeckFromYDoc(ydoc);
+    expect(shown.slides.map((slide) => slide.id)).not.toContain("over-slide");
+    expect(shown.slides[0]?.elements.map((element) => element.id)).not.toContain("over-image");
+    expect(shown.slides[0]?.elements.map((element) => element.id)).not.toContain("unlisted-image");
+    expect(shown.slides[2]?.elements).toEqual([]);
+
+    const update = Y.encodeStateAsUpdate(ydoc);
+    expect(collectDeckImageIdsFromYjsUpdate(update)).toEqual([
+      hiddenIds.overElement,
+      hiddenIds.unlisted,
+      hiddenIds.visible,
+      hiddenIds.unreadable,
+      hiddenIds.overSlideBackground,
+      hiddenIds.overSlideImage,
+    ]);
+
+    const copy = new Y.Doc();
+    Y.applyUpdate(
+      copy,
+      rewriteDeckImageIdsInYjsUpdate(
+        update,
+        new Map(Object.values(hiddenIds).map((id) => [id, copyOf(id)])),
+      ),
+    );
+    expect(collectDeckImageIdsFromYjsUpdate(Y.encodeStateAsUpdate(copy))).toEqual(
+      collectDeckImageIdsFromYjsUpdate(update).map(copyOf),
+    );
+
+    // Deleting a slide and elements frees room for those past the limits.
+    editDeck(copy, (deck) => ({
+      ...deck,
+      slides: deck.slides
+        .filter((slide) => slide.id !== "slide-99")
+        .map((slide) =>
+          slide.id === "slide-0" ? { ...slide, elements: slide.elements.slice(2) } : slide,
+        ),
+    }));
+    const { elements } = elementsAndOrderOf(copy, "slide-2");
+    mapAt(elements, "unreadable-image").set("width", 10);
+    const freed = readDeckFromYDoc(copy);
+    const pictureOf = (slideId: string, elementId: string) => {
+      const element = freed.slides
+        .find((slide) => slide.id === slideId)
+        ?.elements.find((each) => each.id === elementId);
+      return element?.kind === "image" ? element.assetId : undefined;
+    };
+    expect(pictureOf("slide-0", "over-image")).toBe(copyOf(hiddenIds.overElement));
+    expect(pictureOf("slide-2", "unreadable-image")).toBe(copyOf(hiddenIds.unreadable));
+    expect(pictureOf("slide-0", "unlisted-image")).toBe(copyOf(hiddenIds.unlisted));
+    const over = freed.slides.find((slide) => slide.id === "over-slide");
+    expect(over?.background).toEqual({
+      color: "#112233",
+      assetId: copyOf(hiddenIds.overSlideBackground),
+    });
+    expect(pictureOf("over-slide", "over-slide-image")).toBe(copyOf(hiddenIds.overSlideImage));
+  });
+
+  it("drop, hidden or not, an id the copy lacks or that is no image id at all", () => {
+    const ydoc = deckHidingPictures();
+    ydoc.transact(() => {
+      const { elements, order } = elementsAndOrderOf(ydoc, "slide-3");
+      addElement(elements, order, "numbered", imageEntries(7));
+      addElement(elements, order, "blank", imageEntries(""));
+      addElement(elements, order, "shape-with-picture", {
+        kind: "shape",
+        shape: "rect",
+        x: 0,
+        y: 0,
+        width: 10,
+        height: 10,
+        assetId: hiddenIds.visible,
+      });
+      slideMapOf(ydoc, "slide-4").set("background", { color: "#445566", assetId: 9 });
+      slideMapOf(ydoc, "slide-5").set("background", "not a background");
+    });
+    const update = Y.encodeStateAsUpdate(ydoc);
+    // Only non-empty strings are ids; a shape's is one, as a kind change could show it.
+    expect(collectDeckImageIdsFromYjsUpdate(update)).toEqual([
+      hiddenIds.overElement,
+      hiddenIds.unlisted,
+      hiddenIds.visible,
+      hiddenIds.unreadable,
+      hiddenIds.overSlideBackground,
+      hiddenIds.overSlideImage,
+    ]);
+
+    const copy = new Y.Doc();
+    Y.applyUpdate(
+      copy,
+      rewriteDeckImageIdsInYjsUpdate(update, new Map([[hiddenIds.visible, "copied"]])),
+    );
+    expect(collectDeckImageIdsFromYjsUpdate(Y.encodeStateAsUpdate(copy))).toEqual(["copied"]);
+    const { elements } = elementsAndOrderOf(copy, "slide-3");
+    const entryOf = (id: string) => mapAt(elements, id).toJSON();
+    expect(entryOf("numbered")).not.toHaveProperty("assetId");
+    expect(entryOf("blank")).not.toHaveProperty("assetId");
+    expect(entryOf("shape-with-picture")).toHaveProperty("assetId", "copied");
+    expect(slideMapOf(copy, "slide-4").get("background")).toEqual({ color: "#445566" });
+    expect(slideMapOf(copy, "slide-5").get("background")).toBe("not a background");
+    expect(slideMapOf(copy, "over-slide").get("background")).toEqual({ color: "#112233" });
+    expect(slideMapOf(copy, "slide-1").get("background")).toEqual({ assetId: "copied" });
   });
 });
 

@@ -5,6 +5,7 @@ import {
   studioMaxSlideNotesLength,
   studioMaxSlides,
   studioMaxSlideTextLength,
+  studioMaxSlideTextParagraphs,
   type StudioSlide,
   type StudioSlideElement,
   type StudioSlidesDeck,
@@ -387,6 +388,66 @@ describe("a document past Studio Slides' limits", () => {
     ]);
     expect(deck.slides[1]?.notes).toBe("n".repeat(studioMaxSlideNotesLength - 1));
     expect(validDeck(deck)).toEqual(deck);
+  });
+
+  it("keeps a full text box's bullets and the empty paragraphs after it", () => {
+    const full = "a".repeat(studioMaxSlideTextLength);
+    const paragraphs: StudioSlideTextElement["paragraphs"] = [
+      { runs: [{ text: full }], bullet: true },
+      { runs: [] },
+      { runs: [], bullet: true },
+    ];
+    const deck = validDeck({
+      ...everyObjectDeck,
+      slides: [
+        {
+          id: "full",
+          elements: [{ id: "box", kind: "text", x: 0, y: 0, width: 100, height: 100, paragraphs }],
+        },
+      ],
+    });
+    expect(deckFromYjsUpdate(deckToYjsUpdate(deck))).toEqual(deck);
+    expect(textOf(deckFromYjsUpdate(deckToYjsUpdate(deck)), "full", "box").paragraphs).toEqual(
+      paragraphs,
+    );
+  });
+
+  it("leaves out characters past the limit, but not the paragraph ends after them", () => {
+    const ydoc = docOf(everyObjectDeck);
+    const text = textAt(elementMap(ydoc, "slide-section", "el-section-title"), "paragraphs");
+    ydoc.transact(() => {
+      text.delete(0, text.length);
+      text.insert(0, "a".repeat(studioMaxSlideTextLength + 5));
+      text.insert(text.length, "\n", { bullet: true });
+      text.insert(text.length, "more", { bullet: null });
+      text.insert(text.length, "\n", { bullet: true });
+      text.insert(text.length, "\n", { bullet: null });
+    });
+    const read = textOf(readDeckFromYDoc(ydoc), "slide-section", "el-section-title");
+    expect(read.paragraphs).toEqual([
+      { runs: [{ text: "a".repeat(studioMaxSlideTextLength) }], bullet: true },
+      { runs: [], bullet: true },
+      { runs: [] },
+    ]);
+    expect(problemsOf(read)).toEqual([]);
+  });
+
+  it("reads paragraph ends past the character limit only up to the paragraph limit", () => {
+    const ydoc = docOf(everyObjectDeck);
+    const text = textAt(elementMap(ydoc, "slide-section", "el-section-title"), "paragraphs");
+    ydoc.transact(() => {
+      text.delete(0, text.length);
+      text.insert(0, "a".repeat(studioMaxSlideTextLength));
+      text.insert(text.length, "\n".repeat(studioMaxSlideTextParagraphs + 5), { bullet: true });
+    });
+    const read = textOf(readDeckFromYDoc(ydoc), "slide-section", "el-section-title");
+    expect(read.paragraphs).toHaveLength(studioMaxSlideTextParagraphs);
+    expect(read.paragraphs[0]).toEqual({
+      runs: [{ text: "a".repeat(studioMaxSlideTextLength) }],
+      bullet: true,
+    });
+    expect(read.paragraphs.at(-1)).toEqual({ runs: [], bullet: true });
+    expect(problemsOf(read)).toEqual([]);
   });
 
   it("reads each element id once over the deck, at its first place", () => {
