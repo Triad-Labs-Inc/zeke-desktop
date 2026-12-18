@@ -30,13 +30,10 @@ import type {
   SlidesSessionProblem,
   SlidesSessionSnapshot,
 } from "./slidesSession.ts";
-import { studioMaxAssetOpsPerSave } from "./studioSlidesAssetChoice.ts";
 import {
   createStudioSlidesSessionAssets,
   type StudioSlidesAssetChanges,
 } from "./studioSlidesSessionAssets.ts";
-
-export { keptUnusedAssets, type StudioSlidesAssetChanges } from "./studioSlidesSessionAssets.ts";
 
 /**
  * The Studio implementation of the slides session. Edits show at once and
@@ -224,10 +221,8 @@ export const createStudioSlidesSession = (
    * An edit may not bring in more pictures than one save can declare, with
    * the removals that make room for them, unless it needs no more than before.
    */
-  const savesTooMany = (after: StudioSlidesDeck, before: StudioSlidesDeck): boolean => {
-    const needed = pictures.requiredOps(usedIds(after));
-    return needed > studioMaxAssetOpsPerSave && needed > pictures.requiredOps(usedIds(before));
-  };
+  const savesTooMany = (after: StudioSlidesDeck, before: StudioSlidesDeck): boolean =>
+    !pictures.fitsOneSave(usedIds(after), usedIds(before));
 
   /** The pictures the undo history may bring back. */
   const historyIds = (): ReadonlySet<string> => {

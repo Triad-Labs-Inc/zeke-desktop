@@ -4,6 +4,7 @@ import {
   chooseDeclaredAssets,
   fitAssetChangesToPatch,
   requiredAssetOps,
+  studioMaxAssetOpsPerSave,
 } from "./studioSlidesAssetChoice.ts";
 
 /** How many pictures nothing shows or may bring back a save still declares, the newest. */
@@ -42,6 +43,12 @@ export interface StudioSlidesSessionAssets {
    * pictures needs, counting as undeclared any a save in flight may remove.
    */
   readonly requiredOps: (shown: ReadonlySet<string>) => number;
+  /**
+   * Whether an edit from a deck showing `before` to one showing `after` keeps
+   * the next save within one patch: its picture operations fit, or it needs
+   * no more of them than before.
+   */
+  readonly fitsOneSave: (after: ReadonlySet<string>, before: ReadonlySet<string>) => boolean;
   /** The last planned save succeeded. */
   readonly commitSave: () => void;
   /** The last planned save failed; the document still declares what it did. */
@@ -59,10 +66,11 @@ export const createStudioSlidesSessionAssets = (
   opened: ReadonlyArray<StudioDocumentAssetRef>,
 ): StudioSlidesSessionAssets => {
   let previews: Readonly<Record<string, StudioSlideResolvedAsset>> = {};
-  const keepPreviewsOf = (ids: ReadonlySet<string>) => {
-    if (Object.keys(previews).every((id) => ids.has(id))) return;
-    previews = Object.fromEntries(Object.entries(previews).filter(([id]) => ids.has(id)));
+  const keepPreviewsWhere = (keep: (id: string) => boolean) => {
+    if (Object.keys(previews).every(keep)) return;
+    previews = Object.fromEntries(Object.entries(previews).filter(([id]) => keep(id)));
   };
+  const keepPreviewsOf = (ids: ReadonlySet<string>) => keepPreviewsWhere((id) => ids.has(id));
   // The pictures the base version declares, and every picture any version
   // seen here declared or this session took, in the order first seen, each with the
   // file the latest version gave it. Known ones are kept for good, so one a
@@ -83,11 +91,9 @@ export const createStudioSlidesSessionAssets = (
       }
       if (known === undefined) {
         added = true;
-      } else if (Object.hasOwn(previews, asset.assetId)) {
+      } else {
         // A preview of a picture another writer pointed at another file is stale.
-        previews = Object.fromEntries(
-          Object.entries(previews).filter(([id]) => id !== asset.assetId),
-        );
+        keepPreviewsWhere((id) => id !== asset.assetId);
       }
       knownAssets.set(asset.assetId, asset);
     }
@@ -103,6 +109,14 @@ export const createStudioSlidesSessionAssets = (
   // a picture in one patch and show it in a later one.
   let declaredByOthers: ReadonlySet<string> = new Set();
   let sentAssetIds: ReadonlyArray<string> = declaredIds;
+  const requiredOps = (shown: ReadonlySet<string>): number => {
+    const sent = new Set(sentAssetIds);
+    return requiredAssetOps({
+      declared: new Set(declaredIds.filter((id) => sent.has(id))),
+      declaredCount: Math.max(declaredIds.length, sentAssetIds.length),
+      shown,
+    });
+  };
 
   return {
     pictureIds: () => pictureIds,
@@ -149,13 +163,11 @@ export const createStudioSlidesSessionAssets = (
       };
     },
 
-    requiredOps: (shown) => {
-      const sent = new Set(sentAssetIds);
-      return requiredAssetOps({
-        declared: new Set(declaredIds.filter((id) => sent.has(id))),
-        declaredCount: Math.max(declaredIds.length, sentAssetIds.length),
-        shown,
-      });
+    requiredOps,
+
+    fitsOneSave: (after, before) => {
+      const needed = requiredOps(after);
+      return needed <= studioMaxAssetOpsPerSave || needed <= requiredOps(before);
     },
 
     cancelSave: () => {

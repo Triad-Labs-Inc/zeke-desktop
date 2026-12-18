@@ -16,15 +16,17 @@ import { afterEach } from "vitest";
 import { Studio, type StudioService } from "../src/main/studio/Studio.ts";
 import {
   createStudioSlidesSession,
-  keptUnusedAssets,
   makeStudioSlidesSave,
-  type StudioSlidesAssetChanges,
   type StudioSlidesImportImage,
   type StudioSlidesSave,
   type StudioSlidesSession,
   studioSlidesUndoLimit,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import type { SlidesSessionProblem } from "../src/renderer/lib/slidesSession.ts";
+import {
+  keptUnusedAssets,
+  type StudioSlidesAssetChanges,
+} from "../src/renderer/lib/studioSlidesSessionAssets.ts";
 import { cleanupTempDirs } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
 import { makeRichDeck, refuseSlidesImages } from "./studioSlidesFixtures.ts";
