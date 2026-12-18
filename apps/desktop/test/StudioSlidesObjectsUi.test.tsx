@@ -225,6 +225,14 @@ describe("the Insert menu and its shortcuts", () => {
     expect(session.getSnapshot().deck.slides).toHaveLength(2);
     expect(screen.getByRole("group", { name: "Slide 2" })).toBeTruthy();
   });
+
+  it("leaves ⌃M to the field being typed in, such as the speaker notes", () => {
+    const session = makeSession(deckWith([]));
+    renderEditor(session);
+    const notes = screen.getByRole("textbox", { name: "Speaker notes · slide 1" });
+    fireEvent.keyDown(notes, { key: "m", ctrlKey: true });
+    expect(session.getSnapshot().deck.slides).toHaveLength(1);
+  });
 });
 
 describe("pictures", () => {

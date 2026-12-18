@@ -217,6 +217,14 @@ describe("typing in cells", () => {
     expect(screen.getByText(`A table holds at most ${studioMaxTableRows} rows.`)).toBeTruthy();
   });
 
+  it("leaves ⌃M to the cell being typed in", () => {
+    const session = makeSession(deckWith([tableOf(grid(2, 2))]));
+    renderEditor(session);
+    editFirstCell();
+    fireEvent.keyDown(cellEditor(), { key: "m", ctrlKey: true });
+    expect(session.getSnapshot().deck.slides).toHaveLength(1);
+  });
+
   it("forgets a cell an undo or another writer removed, everywhere at once", () => {
     const session = makeSession(deckWith([tableOf(grid(2, 2))]));
     renderEditor(session);

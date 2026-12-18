@@ -395,7 +395,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       inserts.insert(insert);
       return;
     }
-    if (canEdit && isNewSlideKey(event)) {
+    // Like ⌘Enter, never from a field being typed in, such as the notes or a table cell.
+    if (canEdit && isNewSlideKey(event) && !isEditableTarget(event.target)) {
       event.preventDefault();
       addSlideAfter(safeIndex);
       return;
