@@ -55,7 +55,13 @@ const cells = (
   row: number,
   column: number,
   block: ReadonlyArray<ReadonlyArray<string>>,
-): StudioSlidesCommand => ({ type: "edit_chart_cells", ...target, row, column, cells: block });
+): Extract<StudioSlidesCommand, { type: "edit_chart_cells" }> => ({
+  type: "edit_chart_cells",
+  ...target,
+  row,
+  column,
+  cells: block,
+});
 
 describe("chart values", () => {
   it("reads numbers as spreadsheets copy them, and nothing for an empty cell", () => {
@@ -263,11 +269,8 @@ describe("chart data commands", () => {
   });
 
   it("refuses data edits on a chart that shows another chart's data", () => {
-    const pointer: StudioSlideChartElement = {
-      ...newStudioSlideChart("c2", "line"),
-      chart: undefined,
-      chartId: "c1-chart",
-    };
+    const { chart: _inline, ...box } = newStudioSlideChart("c2", "line");
+    const pointer: StudioSlideChartElement = { ...box, chartId: "c1-chart" };
     const shared = deckWith(newStudioSlideChart("c1", "column"), pointer);
     expect(
       refusal(applyStudioSlidesCommand(shared, { ...cells(1, 1, [["9"]]), elementId: "c2" })),
