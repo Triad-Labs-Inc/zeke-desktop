@@ -381,6 +381,97 @@ describe("DocSync", () => {
   );
 
   it.effect(
+    "drops a deck's edits the room refuses when the role goes down, starting over from the room's copy",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const book = gracesDoc(setup, "edit");
+        book.kind = "slides";
+        yield* run(setup, (events) =>
+          Effect.gen(function* () {
+            const docSync = yield* DocSync;
+            yield* openAsAda(setup, book);
+            yield* docSync.docsListed(ada.id, setup.engine, [listedDoc(book)]);
+            const window = makeWindow(events);
+            yield* waitForState(events, "live", (state) => state.status === "live");
+            window.catchUp();
+            // Typed, kept here, and not sent yet when the role goes down.
+            yield* docSync.applyLocalUpdate(window.sessionId, window.type("Mine"));
+            yield* waitForState(events, "unsent", (state) => state.unsentCount === 1);
+            const snapshotsBefore = events.filter((event) => event.kind === "snapshot").length;
+            setup.room.setRole(book.id, ada.id, "view");
+
+            // Never a conflict to rescue: the edit goes, and the copy starts over.
+            yield* waitUntil(
+              "a fresh copy, live again as a viewer",
+              () =>
+                events.filter((event) => event.kind === "snapshot").length > snapshotsBefore &&
+                lastState(events)?.status === "live" &&
+                lastState(events)?.role === "view",
+            );
+            const state = lastState(events);
+            assert.strictEqual(state?.unsentCount, 0);
+            assert.strictEqual(state?.unsentConflict, null);
+            assert.isFalse(state?.canEdit);
+            assert.deepStrictEqual((yield* cachedDoc(setup, book)).unsent, []);
+            window.catchUp();
+            assert.strictEqual(window.text(), "");
+            assert.strictEqual(docText(setup.room.ydocOf(book.id)), "");
+            // The refused edit never went to the room.
+            yield* TestClock.adjust(docSendDelayMillis);
+            yield* settle;
+            assert.strictEqual(docText(setup.room.ydocOf(book.id)), "");
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "keeps a deck's unsent edits for a rescue when access is removed while open, and saves them as a private deck",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const book = gracesDoc(setup, "edit");
+        book.kind = "slides";
+        yield* run(setup, (events) =>
+          Effect.gen(function* () {
+            const docSync = yield* DocSync;
+            setup.room.noAcks = true;
+            yield* openAsAda(setup, book);
+            yield* docSync.docsListed(ada.id, setup.engine, [listedDoc(book)]);
+            const window = makeWindow(events);
+            yield* waitForState(events, "live", (state) => state.status === "live");
+            window.catchUp();
+            yield* typeInWindow(window, "Speaker notes for Q3");
+            yield* waitForState(events, "one unsent edit", (state) => state.unsentCount === 1);
+            setup.room.setRole(book.id, ada.id, null);
+            yield* waitForState(events, "access ended", (state) => state.status === "access-ended");
+            // Kept, never dropped as a lowered role's edits are.
+            yield* TestClock.adjust("2 minutes");
+            yield* settle;
+            assert.include(lastState(events), { hasUnsentRescue: true, unsentCount: 1 });
+            assert.strictEqual((yield* cachedDoc(setup, book)).unsent.length, 1);
+
+            setup.room.noAcks = false;
+            const saved = yield* docSync.saveUnsentDocCopy(
+              ada.id,
+              setup.engine,
+              book.id,
+              "Q4 business review",
+            );
+            if (saved.status !== "done") throw new Error(saved.message);
+            assert.strictEqual(saved.value.kind, "slides");
+            assert.strictEqual(saved.value.spaceId, null);
+            assert.isFalse(saved.value.isShared);
+            assert.isTrue(saved.value.isOwner);
+            assert.strictEqual(docText(setup.room.ydocOf(saved.value.id)), "Speaker notes for Q3");
+            yield* waitForState(events, "no rescue", (state) => !state.hasUnsentRescue);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
     "keeps a workbook's edits made offline for a rescue when they pass the room's size limit, never dropping them",
     () =>
       Effect.gen(function* () {

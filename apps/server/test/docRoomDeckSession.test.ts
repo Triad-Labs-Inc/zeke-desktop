@@ -11,12 +11,13 @@ import {
   type StudioSlidesDeck,
   type StudioSlideTextParagraph,
 } from "@zeke/shared/studioSlides";
-import { encodeDocSyncFrame } from "@zeke/shared/docSyncProtocol";
+import { docSyncCloseCodes, encodeDocSyncFrame } from "@zeke/shared/docSyncProtocol";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 // The client's own sync, as the desktop runs it: the server does not depend
 // on `@zeke/doc-sync`, so this test reads its source (it imports only
 // `@zeke/shared` and `yjs`).
+import { makeDocRescueUpload } from "../../../packages/doc-sync/src/docRescue.ts";
 import { type DocStep, makeDocSession } from "../../../packages/doc-sync/src/docSession.ts";
 import { docId, type FakeSocket, makeRoom, start, workspaceId } from "./testDocRoom.ts";
 
@@ -27,7 +28,10 @@ import { docId, type FakeSocket, makeRoom, start, workspaceId } from "./testDocR
  * window's copy edited by the deck's Yjs writer (`writeDeckToYDoc`, as
  * the Slides editor's session writes it): simultaneous edits, one person
  * offline then reconnecting, and a cold open from this computer's copy.
- * Once synced, both windows and the room read the same deck.
+ * Once synced, both windows and the room read the same deck. A role
+ * lowered with edits not yet sent, and access removed while open, end as
+ * the desktop ends them (#450): the refused edits dropped and the copy
+ * started again from the room's, or kept to save as a new private deck.
  */
 
 const baseDeck: StudioSlidesDeck = {
@@ -90,20 +94,40 @@ const deckRoom = () => {
   interface Client {
     readonly name: string;
     readonly session: ReturnType<typeof makeDocSession>;
-    /** The window's copy (`useDocSession`'s), which the editor writes. */
-    readonly window: Y.Doc;
+    /** The window's copy (`useDocSession`'s), which the editor writes; a new one after a reset. */
+    window: Y.Doc;
     /** The window's edits main has not taken yet. */
     readonly outbox: Array<Uint8Array>;
     socket: FakeSocket | null;
     seen: number;
   }
 
-  /** Does what a step says, as `DocSync.ts` does: frames to the room, an update to the window. */
+  /** A new window's copy of `bytes`, whose own edits go to `client.outbox`. */
+  const windowOf = (client: Pick<Client, "outbox">, bytes: Uint8Array) => {
+    const window = new Y.Doc();
+    Y.applyUpdate(window, bytes, fromRoom);
+    window.on("update", (update: Uint8Array, origin: unknown) => {
+      if (origin !== fromRoom) client.outbox.push(update);
+    });
+    return window;
+  };
+
+  /**
+   * Does what a step says, as `DocSync.ts` does: frames to the room, an
+   * update to the window; refused edits dropped (`dropRefusedEdits`): a
+   * new window's copy, asked of the room again on the same connection.
+   */
   const follow = (client: Client, step: DocStep) => {
     if (step.forward !== undefined) Y.applyUpdate(client.window, step.forward, fromRoom);
     const socket = client.socket;
-    if (socket === null) return;
-    for (const bytes of step.frames) room.core.receive(socket, bytes, tick());
+    if (socket !== null) {
+      for (const bytes of step.frames) room.core.receive(socket, bytes, tick());
+    }
+    if (step.dropRefused && client.session.dropsRefusedEdits()) {
+      client.outbox.splice(0);
+      client.window = windowOf(client, client.session.reset());
+      follow(client, client.session.opened());
+    }
   };
 
   /** A person's client: this computer's copy (`snapshot`) opens at once, before any connection. */
@@ -118,13 +142,9 @@ const deckRoom = () => {
       listed: { role: "edit", formatVersion: 1 },
       kind: "slides",
     });
-    const window = new Y.Doc();
-    Y.applyUpdate(window, session.encode(), fromRoom);
-    const client: Client = { name, session, window, outbox: [], socket: null, seen: 0 };
-    window.on("update", (update: Uint8Array, origin: unknown) => {
-      if (origin !== fromRoom) client.outbox.push(update);
-    });
-    return client;
+    const outbox: Array<Uint8Array> = [];
+    const window = windowOf({ outbox }, session.encode());
+    return { name, session, window, outbox, socket: null, seen: 0 };
   };
 
   /** Delivers what the room sent each connected client, until nobody has anything new. */
@@ -179,13 +199,26 @@ const deckRoom = () => {
     );
   };
 
-  /** Main takes the window's edits (`applyLocalUpdate`), and sends them when it may. */
-  const take = (client: Client) => {
+  /** Main takes the window's edits (`applyLocalUpdate`), not sent yet (its short send delay). */
+  const queue = (client: Client) => {
     for (const update of client.outbox.splice(0)) {
       expect(client.session.applyLocal(update)).toBe("applied");
       follow(client, client.session.addPending(update, undefined));
     }
+  };
+
+  /** Main takes the window's edits (`applyLocalUpdate`), and sends them when it may. */
+  const take = (client: Client) => {
+    queue(client);
     follow(client, client.session.flush());
+  };
+
+  /** A write changed `client`'s role (`null`: access removed), as the Worker tells the room. */
+  const roleChanged = (client: Client, role: "view" | "comment" | null) => {
+    room.core.accessChanged(
+      { readAtMicros: start + 1_000_000, roles: [{ userId: client.name, role }] },
+      tick(),
+    );
   };
 
   const roomDeck = () => {
@@ -205,7 +238,20 @@ const deckRoom = () => {
     return deck;
   };
 
-  return { room, base, open, connect, disconnect, edit, take, pump, converged };
+  return {
+    room,
+    base,
+    open,
+    connect,
+    disconnect,
+    edit,
+    queue,
+    take,
+    pump,
+    converged,
+    roomDeck,
+    roleChanged,
+  };
 };
 
 /** `deck` with `change` made to the element `elementId` of slide 1. */
@@ -334,5 +380,115 @@ describe("a Space deck through the room, with real client sessions", () => {
     const deck = converged([ada, bram]);
     expect(textOf(deck)).toEqual(["Launch plan v2"]);
     expect(slideOf(deck, "slide-1")?.elements[1]).toMatchObject({ x: 900 });
+  });
+
+  it("drops an editor's unsent edits once their role is lowered, and starts their copy again from the room's", () => {
+    const { open, connect, edit, queue, pump, roomDeck, roleChanged, base } = deckRoom();
+    const ada = open("ada", base);
+    const bram = open("bram", base);
+    connect(ada, [ada, bram]);
+    connect(bram, [ada, bram]);
+    // Ada types and moves a box; main holds the edits for its short send delay.
+    edit(ada, typed([{ runs: [{ text: "Launch plan, Ada's draft" }] }]));
+    edit(
+      ada,
+      onElement("badge", (element) => ({ ...element, x: 700 })),
+    );
+    queue(ada);
+    expect(ada.session.state().unsentCount).toBe(2);
+    const shownBefore = ada.window;
+
+    roleChanged(ada, "comment");
+    pump([ada, bram]);
+    // Never a conflict to rescue: the edits go, and the copy is the room's again.
+    expect(ada.session.state()).toMatchObject({
+      status: "live",
+      role: "comment",
+      canEdit: false,
+      synced: true,
+      unsentCount: 0,
+      unsentConflict: null,
+      hasUnsentRescue: false,
+    });
+    expect(ada.window).not.toBe(shownBefore);
+    expect(readDeckFromYDoc(ada.window)).toEqual(baseDeck);
+    expect(roomDeck()).toEqual(baseDeck);
+    expect(readDeckFromYDoc(bram.window)).toEqual(baseDeck);
+    // Nothing more is sent, and an edit made now is refused here, never written.
+    pump([ada, bram]);
+    expect(ada.session.flush().frames).toEqual([]);
+    edit(ada, typed([{ runs: [{ text: "Too late" }] }]));
+    const [late] = ada.outbox.splice(0);
+    expect(ada.session.applyLocal(late!)).toBe("refused");
+    expect(roomDeck()).toEqual(baseDeck);
+  });
+
+  it("refuses an edit sent just after the role is lowered, never storing it, and ignores that late refusal", () => {
+    const { open, connect, edit, take, pump, roomDeck, roleChanged, base } = deckRoom();
+    const ada = open("ada", base);
+    connect(ada, [ada]);
+    // The role goes down in the room before Ada's window hears it, and her edit goes out.
+    roleChanged(ada, "view");
+    edit(ada, typed([{ runs: [{ text: "Sent too late" }] }]));
+    take(ada);
+    expect(ada.socket?.frames.map((frame) => frame.kind)).toContain("Error");
+    // The lowered role drops the edit first; the room's refusal of it after changes nothing.
+    pump([ada]);
+    expect(ada.session.state()).toMatchObject({
+      role: "view",
+      canEdit: false,
+      synced: true,
+      unsentCount: 0,
+      problem: null,
+      unsentConflict: null,
+    });
+    expect(readDeckFromYDoc(ada.window)).toEqual(baseDeck);
+    expect(roomDeck()).toEqual(baseDeck);
+  });
+
+  it("keeps an editor's unsent edits for a rescue when access is removed while open, and saves them as a new private deck", () => {
+    const { open, connect, edit, queue, roomDeck, roleChanged, base } = deckRoom();
+    const ada = open("ada", base);
+    connect(ada, [ada]);
+    edit(ada, typed([{ runs: [{ text: "Launch plan, rescued" }] }]));
+    edit(ada, (deck) => ({
+      ...deck,
+      slides: [...deck.slides, { id: "slide-ada", title: "Kept", elements: [] }],
+    }));
+    queue(ada);
+    roleChanged(ada, null);
+    expect(ada.socket?.closedWith?.code).toBe(docSyncCloseCodes.accessEnded);
+    // As `DocSync.ts` ends it: the edits kept, never dropped.
+    expect(ada.session.end("access-ended")).toBe(true);
+    expect(ada.session.state()).toMatchObject({
+      status: "access-ended",
+      hasUnsentRescue: true,
+      unsentCount: 2,
+    });
+    expect(ada.session.dropsRefusedEdits()).toBe(false);
+    expect(roomDeck()).toEqual(baseDeck);
+
+    // Save as a new private deck (`docRescue.ts`): a new, empty deck's room takes the copy.
+    const copyId = "33333333-3333-4333-8333-333333333333";
+    const copyRoom = makeRoom({ docId: copyId });
+    const socket = copyRoom.connect("edit", {
+      userId: "ada",
+      sessionId: "session-ada-copy",
+      kind: "slides",
+      now: start + 500,
+    });
+    const upload = makeDocRescueUpload(ada.session.encode());
+    let outcome: "done" | "failed" | null = null;
+    for (let seen = 0; outcome === null && seen < socket.frames.length; seen += 1) {
+      const step = upload.receive(encodeDocSyncFrame(socket.frames[seen]!));
+      if (step.kind === "send") copyRoom.core.receive(socket, step.frame, start + 501 + seen);
+      else if (step.kind === "done" || step.kind === "failed") outcome = step.kind;
+    }
+    expect(outcome).toBe("done");
+    const copied = copyRoom.core.readSnapshot();
+    if (copied === null) throw new Error("The copy's room holds nothing.");
+    const deck = deckFromYjsUpdate(copied.update);
+    expect(textOf(deck)).toEqual(["Launch plan, rescued"]);
+    expect(deck.slides.map((slide) => slide.id)).toEqual(["slide-1", "slide-2", "slide-ada"]);
   });
 });

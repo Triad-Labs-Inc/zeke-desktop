@@ -113,6 +113,8 @@ export interface StudioSlidesStageProps {
   /** Every image a pasted object may show: the deck's own. */
   readonly pictureIds: ReadonlySet<string>;
   readonly canEdit: boolean;
+  /** Whether objects can be selected at all: not for a Space deck's viewer (C17). */
+  readonly selectable?: boolean;
   readonly zoom: SlidesZoom;
   /** The selected objects' ids, whole groups only; the editor keeps them, for its Format panel. */
   readonly selection: ReadonlyArray<string>;
@@ -201,6 +203,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   chartIds,
   pictureIds,
   canEdit,
+  selectable = true,
   zoom,
   selection,
   onChosenChange,
@@ -281,9 +284,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       : null;
   // In drawing order, so copies overlap as the originals do.
   const selected = useMemo(() => {
-    const ids = new Set(selection);
+    const ids = new Set(selectable ? selection : []);
     return elementsBottomUp(slide.elements).filter((el) => ids.has(el.id));
-  }, [selection, slide.elements]);
+  }, [selectable, selection, slide.elements]);
   const selectedIds = useMemo(() => selected.map((el) => el.id), [selected]);
   // The selection is exactly one group: it turns, and reads, as one.
   const oneGroup = isOneGroup(selected);
@@ -351,8 +354,8 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       onEditingChange(null);
     }
     const point = toSlide(event);
-    // A read-only deck still selects, so objects can be copied out of it.
-    if (event.button !== 0 || point === null) {
+    // A read-only deck still selects, so objects can be copied out of it; a viewer's never does.
+    if (!selectable || event.button !== 0 || point === null) {
       return;
     }
     const hit = objectAt(point);
@@ -480,6 +483,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     if (gesture === null || gesture.pointerId !== event.pointerId || point === null) {
       return;
     }
+    // Editing ended mid-gesture (a role lowered): a move, resize or turn stops unsaved.
+    if (!canEdit && gesture.kind !== "marquee" && gesture.kind !== "press") {
+      cancelGesture();
+      return;
+    }
     if (gesture.kind === "marquee") {
       const rect = rectBetween(gesture.start, point);
       setMarquee(rect);
@@ -494,7 +502,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         event.clientX - gesture.startScreen.x,
         event.clientY - gesture.startScreen.y,
       );
-      if (travelled < dragThresholdPx || !gesture.movable) {
+      if (travelled < dragThresholdPx || !gesture.movable || !canEdit) {
         return;
       }
       const { startBoxes } = gesture;
@@ -542,7 +550,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     if (gesture === null || gesture.pointerId !== event.pointerId) {
       return;
     }
-    if (cancelled) {
+    if (cancelled || (!canEdit && gesture.kind !== "marquee" && gesture.kind !== "press")) {
       cancelGesture();
       return;
     }
@@ -673,6 +681,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     }
     const mod = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
+    if (!selectable) {
+      return;
+    }
     if (event.key === "Tab" && !mod && !event.altKey) {
       stepThroughObjects(event);
       return;
