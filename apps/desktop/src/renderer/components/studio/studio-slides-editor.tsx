@@ -3,7 +3,8 @@ import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import type { DocSlidesCursor } from "@zeke/shared/docSyncProtocol";
 import { studioSlidesDrawnCharts } from "@zeke/shared/studioSlidesCharts";
 import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
-import { withWholeGroups } from "@zeke/shared/studioSlidesGroups";
+import { isOneGroup, withWholeGroups } from "@zeke/shared/studioSlidesGroups";
+import { truncateDocCommentQuote } from "@zeke/shared/docRules";
 import {
   checkStudioSlideOverflow,
   type StudioSlide,
@@ -38,7 +39,9 @@ import {
   useRef,
   useState,
 } from "react";
+import type { SlideCommentSelection } from "../../lib/deckComments.ts";
 import { type DeckCollaborator, deckPlaceOf, peopleBySlide } from "../../lib/deckPresence.ts";
+import type { SharePerson } from "../../lib/docShare.ts";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
 import { useAfterMenuClose } from "../../lib/useAfterMenuClose.ts";
 import type { SlidesOutput } from "../../lib/slidesOutput.ts";
@@ -86,6 +89,12 @@ import {
   StudioSlidesFormatPanel,
 } from "./studio-slides-format-panel.tsx";
 import type { SlideCommentMarks } from "./studio-slides-comment-pins.tsx";
+import {
+  type SlideCommentAction,
+  type SlideCommentDraft,
+  SlideCommentDraftBox,
+} from "./studio-slides-comment-draft.tsx";
+import type { CommentAuthor } from "../comment-thread.tsx";
 import { SlideLayoutMenu } from "./studio-slides-layouts.tsx";
 import { SlideThemeMenu } from "./studio-slides-theme-menu.tsx";
 import {
@@ -113,7 +122,12 @@ import {
   ungroupCommand,
   distributions,
 } from "./studio-slides-object-actions.ts";
-import { type SlidesZoom, StudioSlidesStage } from "./studio-slides-stage.tsx";
+import {
+  type SlideBoxTextRange,
+  type SlideTextEditing,
+  type SlidesZoom,
+  StudioSlidesStage,
+} from "./studio-slides-stage.tsx";
 import { liveSlideTableCell, type SlideTableCellEditing } from "./studio-slides-table-editor.tsx";
 import { StudioSlidesTextToolbar } from "./studio-slides-text-toolbar.tsx";
 import { useSlideTextTools } from "./studio-slides-text-tools.ts";
@@ -237,6 +251,19 @@ export interface StudioSlidesComments {
   readonly marks: SlideCommentMarks;
   /** Told the slide shown each time it changes (`null` with no slide), so `panel` follows it. */
   readonly onSlideShown: (slideId: string | null) => void;
+  /** Who writes a new comment, and the people `@` can name in it. */
+  readonly you: CommentAuthor;
+  readonly people: ReadonlyArray<SharePerson>;
+  /**
+   * Makes a new comment on `target`, quoting `quote`: answers `null` once
+   * made (the host then shows it in the comments), else one calm sentence.
+   */
+  readonly create: (input: {
+    readonly target: SlideCommentSelection;
+    readonly quote: string;
+    readonly body: string;
+    readonly mentionedUserIds: ReadonlyArray<string>;
+  }) => Promise<string | null>;
 }
 
 /** What `renderToolbar` gets: the toolbar row, and the zoom menu on its own. */
@@ -245,6 +272,8 @@ export interface SlidesToolbarSlot {
   /** The toolbar shown but out of reach, all but its zoom. */
   readonly dimmedToolbar: ReactNode;
   readonly zoom: ReactNode;
+  /** Starting a comment on what is selected, where comments may be written; else `null`. */
+  readonly comment: SlideCommentAction | null;
 }
 
 /** A shared deck's people, for the editor (`presence`). */
@@ -257,6 +286,27 @@ export interface StudioSlidesPresence {
 const compactEditorWidth = 1_100;
 
 const newSlideId = (): string => `slide-${crypto.randomUUID()}`;
+
+/**
+ * ⌥⌘M (⌥Ctrl+M off a Mac), which starts a comment. Read by `code`: on a
+ * Mac, ⌥M types "µ", so `key` never says M.
+ */
+const isCommentKey = (
+  event: Pick<globalThis.KeyboardEvent, "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+): boolean =>
+  event.code === "KeyM" && event.altKey && (event.metaKey || event.ctrlKey) && !event.shiftKey;
+
+/**
+ * The one object a comment on `selected` goes on: the object itself, or a
+ * group's topmost member (an anchor names one object); `null` for nothing
+ * or several unrelated objects.
+ */
+const commentedObjectOf = (
+  selected: ReadonlyArray<StudioSlideElement>,
+): StudioSlideElement | null => {
+  if (selected.length === 1) return selected[0] ?? null;
+  return isOneGroup(selected) ? (selected.at(-1) ?? null) : null;
+};
 
 /** Undo with ⌘Z, redo with ⇧⌘Z or ⌘Y; true when the key was one of them. */
 const undoRedoKey = (
@@ -411,6 +461,15 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const [selectionSlideId, setSelectionSlideId] = useState(currentSlide?.id);
   // The table cell being typed in; it ends when its table is no longer chosen.
   const [tableCell, setTableCell] = useState<SlideTableCellEditing | null>(null);
+  // A commenter's text box open to select text in (C18); an editor types in theirs instead.
+  const [reading, setReading] = useState<SlideTextEditing | null>(null);
+  // The text selected in the box being edited or read; read only while that box is open.
+  const [textRange, setTextRange] = useState<SlideBoxTextRange | null>(null);
+  // A new comment being written, and a serial so each one starts with an empty box.
+  const [draft, setDraft] = useState<{
+    readonly draft: SlideCommentDraft;
+    readonly serial: number;
+  } | null>(null);
   const chooseObjects = useCallback(
     (ids: ReadonlyArray<string>) => {
       choose(ids);
@@ -463,11 +522,41 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     setFormatOpen(false);
     textTools.setEditing(null);
     setTableCell(null);
+    setReading(null);
   }
   // Typing stops at once when the role no longer allows editing.
   if (!canEdit && textTools.editing !== null) {
     textTools.setEditing(null);
   }
+  // Reading is a commenter's: it ends once the person may edit, or may no longer comment.
+  if (reading !== null && (canEdit || comments === undefined || !selectable)) {
+    setReading(null);
+  }
+  // A draft ends with its slide, and as soon as the person may no longer comment.
+  if (
+    draft !== null &&
+    (comments === undefined || draft.draft.target.slideId !== currentSlide?.id)
+  ) {
+    setDraft(null);
+  }
+  const openBoxId = textTools.editing?.elementId ?? reading?.elementId;
+  const liveTextRange = textRange !== null && textRange.elementId === openBoxId ? textRange : null;
+  const onTextRange = useCallback((range: SlideBoxTextRange) => {
+    setTextRange((current) =>
+      current !== null &&
+      current.elementId === range.elementId &&
+      current.from === range.from &&
+      current.to === range.to &&
+      current.text === range.text
+        ? current
+        : range,
+    );
+  }, []);
+  const commentsOn = comments !== undefined;
+  const textReading = useMemo(
+    () => (!commentsOn || canEdit ? undefined : { reading, onReadingChange: setReading }),
+    [commentsOn, canEdit, reading],
+  );
   const comment = useCommentsSide(comments, currentSlide?.id ?? null, setPanelTab, setFormatOpen);
   const { onTextCaret, onSlide, slidePresence } = useSlidesPlace({
     presence,
@@ -508,6 +597,73 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           onBoxText: textTools.setBoxText,
         }
       : null;
+
+  // What a new comment goes on now: the text selected in a box, else the selected object.
+  const commentStart =
+    comments === undefined || currentSlide === undefined
+      ? null
+      : commentStartOf(currentSlide.id, liveTextRange, selectedElements);
+  const setTextEditing = textTools.setEditing;
+  /** Opens the box of a new comment; typing or reading in a box ends, so its text shows as the slide draws it. */
+  const openDraft = useCallback(
+    (next: SlideCommentDraft) => {
+      setTextEditing(null);
+      setReading(null);
+      setTableCell(null);
+      setDraft((current) => ({ draft: next, serial: (current?.serial ?? 0) + 1 }));
+    },
+    [setTextEditing],
+  );
+  const startComment = () => {
+    if (commentStart !== null) openDraft(commentStart);
+  };
+  const commentAction: SlideCommentAction | null =
+    comments === undefined ? null : { enabled: commentStart !== null, start: startComment };
+  // The same function while comments stay on, so the rail's thumbnails never draw again for it.
+  const commentOnSlide = useCallback(
+    (index: number) => {
+      const slide = session.getSnapshot().deck.slides[index];
+      if (slide === undefined) return;
+      goToSlide(index);
+      openDraft({ target: { slideId: slide.id, elementId: null, text: null }, quote: "" });
+    },
+    [session, goToSlide, openDraft],
+  );
+  const focusSlide = () =>
+    rootRef.current
+      ?.querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')
+      ?.focus({ preventScroll: true });
+  const shownDraft = draft;
+  const commentDraft =
+    shownDraft === null || comments === undefined || currentSlide === undefined
+      ? null
+      : {
+          draft: shownDraft.draft,
+          box: (
+            <SlideCommentDraftBox
+              key={shownDraft.serial}
+              draft={shownDraft.draft}
+              element={currentSlide.elements.find(
+                (element) => element.id === shownDraft.draft.target.elementId,
+              )}
+              slideNumber={safeIndex + 1}
+              you={comments.you}
+              people={comments.people}
+              onSend={async (body, mentionedUserIds) => {
+                const { target, quote } = shownDraft.draft;
+                const failure = await comments.create({ target, quote, body, mentionedUserIds });
+                if (failure === null) {
+                  setDraft((current) => (current?.serial === shownDraft.serial ? null : current));
+                }
+                return failure;
+              }}
+              onCancel={() => {
+                setDraft(null);
+                focusSlide();
+              }}
+            />
+          ),
+        };
 
   useLayoutEffect(() => {
     const el = rootRef.current;
@@ -617,6 +773,14 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     // The cover's keys are its own: never an undo or a new slide in the deck hidden under it.
     if (covered) {
+      return;
+    }
+    // From anywhere in the editor, the text being typed or read included; left alone where nothing may be commented.
+    if (isCommentKey(event)) {
+      if (comments !== undefined) {
+        event.preventDefault();
+        startComment();
+      }
       return;
     }
     if (undoRedoKey(session, event)) {
@@ -972,6 +1136,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           <div hidden={covered} className="flex min-h-0 min-w-0 flex-1 flex-col">
             {(renderToolbar ?? defaultToolbar)({
               zoom: toolbarZoom ? <ZoomMenu zoom={zoom} onZoomChange={setZoom} /> : null,
+              comment: commentAction,
               toolbar: toolbarRow(false),
               dimmedToolbar: toolbarRow(true),
             })}
@@ -1036,6 +1201,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   onDuplicate={duplicateSlide}
                   onDelete={deleteSlide}
                   onMove={moveSlide}
+                  {...(commentsOn ? { onCommentOnSlide: commentOnSlide } : {})}
                 />
                 <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
                   <div
@@ -1085,6 +1251,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                         {...(onSlide === undefined ? {} : { presence: onSlide })}
                         {...(onTextCaret === undefined ? {} : { onTextCaret })}
                         {...(comments === undefined ? {} : { comments: comments.marks })}
+                        {...(textReading === undefined ? {} : { textReading })}
+                        {...(commentsOn ? { onTextRange } : {})}
+                        commentDraft={commentDraft}
                       />
                     ) : null}
                   </div>
@@ -1139,6 +1308,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                       tableCell={liveTableCell}
                       onTableCellChange={setTableCell}
                       chartTools={chartData.panel}
+                      comment={commentAction ?? undefined}
                       drawer={
                         compact
                           ? {
@@ -1278,6 +1448,24 @@ function useCommentsSide(
   );
   return { shown, onTabChange, close, tab };
 }
+
+/** What a new comment would go on: the text selected in a box, else the selected object. */
+const commentStartOf = (
+  slideId: string,
+  range: SlideBoxTextRange | null,
+  selected: ReadonlyArray<StudioSlideElement>,
+): SlideCommentDraft | null => {
+  if (range !== null && range.from < range.to) {
+    return {
+      target: { slideId, elementId: range.elementId, text: { from: range.from, to: range.to } },
+      quote: truncateDocCommentQuote(range.text),
+    };
+  }
+  const object = commentedObjectOf(selected);
+  return object === null
+    ? null
+    : { target: { slideId, elementId: object.id, text: null }, quote: "" };
+};
 
 /** The toolbar as it is, where no host puts anything in its place. */
 const defaultToolbar = (slot: SlidesToolbarSlot): ReactNode => slot.toolbar;

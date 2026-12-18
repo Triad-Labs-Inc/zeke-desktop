@@ -28,7 +28,11 @@ export interface DocCommentsController {
   /** Only before the first answer: a reload keeps showing what is there. */
   readonly loading: boolean;
   readonly error: string | null;
-  readonly createComment: (input: NewDocCommentInput) => Promise<string | null>;
+  /** `onCreated` hears the comment made, before the answer, such as to select it. */
+  readonly createComment: (
+    input: NewDocCommentInput,
+    onCreated?: (comment: DocCommentEncoded) => void,
+  ) => Promise<string | null>;
   readonly replyToComment: (
     commentId: string,
     input: NewDocCommentReplyInput,
@@ -162,13 +166,13 @@ export function useDocComments({
   );
 
   const createComment = useCallback(
-    (input: NewDocCommentInput) =>
+    (input: NewDocCommentInput, onCreated?: (comment: DocCommentEncoded) => void) =>
       run(
         () => window.zeke.createDocComment(accountId, workspaceId, docId, input),
-        (comment: DocCommentEncoded) => (comments) => [
-          ...comments.filter((each) => each.id !== comment.id),
-          comment,
-        ],
+        (comment: DocCommentEncoded) => {
+          onCreated?.(comment);
+          return (comments) => [...comments.filter((each) => each.id !== comment.id), comment];
+        },
       ),
     [run, accountId, workspaceId, docId],
   );

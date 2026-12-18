@@ -70,6 +70,28 @@ export function BoxOutline({ box, scale }: { readonly box: SlideBox; readonly sc
   );
 }
 
+/**
+ * A commenter's selection (board C18): a thin ink outline round what is
+ * selected, with no handle or knob, since nothing can be moved, resized
+ * or turned.
+ */
+export function CommentSelectionFrame({
+  box,
+  scale,
+}: {
+  readonly box: SlideBox;
+  readonly scale: number;
+}) {
+  return (
+    <div
+      data-testid="slides-selection-frame"
+      data-look="comment"
+      className="absolute border border-foreground"
+      style={boxStyle(box, scale, framePadPx)}
+    />
+  );
+}
+
 export function SelectionFrame({
   box,
   scale,

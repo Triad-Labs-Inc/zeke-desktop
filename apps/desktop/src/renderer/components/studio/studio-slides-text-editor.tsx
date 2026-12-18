@@ -1,7 +1,7 @@
 import { baseKeymap, toggleMark } from "@tiptap/pm/commands";
 import { keymap } from "@tiptap/pm/keymap";
 import { type Node, Slice } from "@tiptap/pm/model";
-import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
+import { EditorState, Plugin, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, EditorView } from "@tiptap/pm/view";
 import {
   findStudioSlideElement,
@@ -17,7 +17,14 @@ import {
   studioSlideTextMetrics,
   type StudioSlideTheme,
 } from "@zeke/shared/studioSlides";
-import { memo, type PointerEvent, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  type KeyboardEvent,
+  memo,
+  type PointerEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import {
   docPositionOf,
   droppedSpaces,
@@ -51,6 +58,17 @@ export interface SlideTextControls {
   readonly focus: () => void;
 }
 
+/**
+ * The text selected in a box, as offsets in its text with its paragraphs
+ * joined by one line break each (as its Yjs text keeps them), and the
+ * text itself; `from === to` for a caret.
+ */
+export interface SlideTextRange {
+  readonly from: number;
+  readonly to: number;
+  readonly text: string;
+}
+
 /** Where editing starts: at a point on screen, or at the end of the text. */
 export type SlideTextEditStart =
   | { readonly kind: "point"; readonly clientX: number; readonly clientY: number }
@@ -79,6 +97,14 @@ export interface StudioSlidesTextEditorProps {
    * shared deck; Studio has none.
    */
   readonly onCaret?: (anchor: number, head: number) => void;
+  /** The selected text as it changes, such as for a comment on it. */
+  readonly onRange?: (range: SlideTextRange) => void;
+  /**
+   * Text to select, never to change (a commenter's, C18): no typing,
+   * pasting, cutting, dropping or formatting, and no toolbar controls.
+   * Escape still ends it.
+   */
+  readonly readOnly?: boolean;
 }
 
 /** A font's ascent and descent as fractions of its size, which place its baseline in a line. */
@@ -312,7 +338,10 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
   onEnd,
   onShortcut,
   onCaret,
+  onRange,
+  readOnly = false,
 }: StudioSlidesTextEditorProps) {
+  const boxRef = useRef<HTMLDivElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   // The view's callbacks read the latest props through this.
@@ -328,6 +357,8 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
     onEnd,
     onShortcut,
     onCaret,
+    onRange,
+    readOnly,
   };
   const latest = useRef(props);
   useLayoutEffect(() => {
@@ -389,16 +420,28 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
         return true;
       },
     });
+    // Fixed for the editor's life: a box opened to read is never one to type in.
+    const readOnlyView = first.readOnly;
     const view: EditorView = new EditorView(mount, {
+      editable: () => !readOnlyView,
       state: EditorState.create({
         doc: slideTextDoc(first.element.paragraphs),
-        plugins: [textKeymap, keymap(baseKeymap)],
+        plugins: [
+          // Read-only, only the deck's own text ever changes the document.
+          new Plugin({
+            filterTransaction: (tr) =>
+              !readOnlyView || !tr.docChanged || tr.getMeta(fromDeck) === true,
+          }),
+          textKeymap,
+          keymap(baseKeymap),
+        ],
       }),
       attributes: (state) => ({
         class: "slide-text-editor",
         role: "textbox",
         "aria-multiline": "true",
         "aria-label": "Text box",
+        ...(readOnlyView ? { "aria-readonly": "true" } : {}),
         style: slideTextEditorStyle(
           { ...latest.current.element, paragraphs: slideTextParagraphs(state.doc) },
           latest.current.theme,
@@ -449,6 +492,7 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
         // The view shows the change first, so a deck update it causes finds them equal.
         view.updateState(next);
         if (
+          !readOnlyView &&
           tr.docChanged &&
           tr.getMeta(fromDeck) !== true &&
           !composition.holdOrSendChange(view, tr)
@@ -458,14 +502,26 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
           const pasted = ["paste", "drop", "cut"].includes(String(tr.getMeta("uiEvent")));
           send(commands, typing && !pasted);
         }
-        latest.current.onFormatChange(selectionFormat(view.state));
-        const { doc, selection } = view.state;
-        latest.current.onCaret?.(
-          textOffsetAt(doc, selection.anchor),
-          textOffsetAt(doc, selection.head),
-        );
+        if (!readOnlyView) {
+          latest.current.onFormatChange(selectionFormat(view.state));
+        }
+        tellSelection();
       },
     });
+
+    /** The caret or selection, to the others and to whoever comments on it. */
+    const tellSelection = () => {
+      const { doc, selection } = view.state;
+      latest.current.onCaret?.(
+        textOffsetAt(doc, selection.anchor),
+        textOffsetAt(doc, selection.head),
+      );
+      latest.current.onRange?.({
+        from: textOffsetAt(doc, selection.from),
+        to: textOffsetAt(doc, selection.to),
+        text: doc.textBetween(selection.from, selection.to, "\n"),
+      });
+    };
 
     const target = () => ({
       slideId: latest.current.slideId,
@@ -495,13 +551,18 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
     } else {
       view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
     }
-    view.focus();
-    first.onControls({
-      toggleMark: (mark) => run(toggleMark(slideTextSchema.marks[mark]))(),
-      setColor: (color) => run(setColorCommand(color))(),
-      toggleBullets: run(toggleBulletsCommand),
-      focus: () => view.focus(),
-    });
+    if (readOnlyView) {
+      // A view that cannot be typed in takes no focus: its box holds the keys, Escape included.
+      boxRef.current?.focus({ preventScroll: true });
+    } else {
+      view.focus();
+      first.onControls({
+        toggleMark: (mark) => run(toggleMark(slideTextSchema.marks[mark]))(),
+        setColor: (color) => run(setColorCommand(color))(),
+        toggleBullets: run(toggleBulletsCommand),
+        focus: () => view.focus(),
+      });
+    }
     // Picks up the measured font once it has loaded.
     void document.fonts.ready.then(() => {
       if (!view.isDestroyed) {
@@ -509,7 +570,7 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
       }
     });
     return () => {
-      first.onControls(null);
+      if (!readOnlyView) first.onControls(null);
       viewRef.current = null;
       // Editing can end before a composition's text was sent: a press elsewhere, a slide switch.
       composition.flush(view);
@@ -536,13 +597,25 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
   }, [element]);
 
   const rotation = element.rotation ?? 0;
+  const onReadOnlyKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      latest.current.onEnd();
+    }
+  };
   return (
     <div
+      ref={boxRef}
       data-testid="slides-text-editor"
+      data-read-only={readOnly ? "true" : undefined}
+      // Read-only, the box itself holds the keys, which ProseMirror leaves alone.
+      tabIndex={readOnly ? -1 : undefined}
+      onKeyDown={readOnly ? onReadOnlyKeyDown : undefined}
       // Presses inside the text place the caret; they are not slide gestures.
       onPointerDown={(event: PointerEvent<HTMLDivElement>) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
-      className="pointer-events-auto absolute cursor-text"
+      className="pointer-events-auto absolute cursor-text outline-none"
       style={{
         left: element.x,
         top: element.y,

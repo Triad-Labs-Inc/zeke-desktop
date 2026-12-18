@@ -146,7 +146,7 @@ export function SlideCommentPinsLayer({
 }
 
 /** A commented range of a text box's text: a clay tint and underline per line, turned with the box. */
-function CommentUnderline({
+export function CommentUnderline({
   element,
   range,
   scale,

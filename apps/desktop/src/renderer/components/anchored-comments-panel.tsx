@@ -80,6 +80,23 @@ export function AnchoredCommentsPanel<TAnchor>({
   );
   const list = useRef<HTMLDivElement>(null);
 
+  // A request to focus a resolved thread (an Inbox link) shows the resolved
+  // ones, once per request, as soon as the thread is listed among them.
+  const [expandedFor, setExpandedFor] = useState(0);
+  if (focusRequest !== 0 && focusRequest !== expandedFor && activeCommentId !== null) {
+    const isActive = (thread: AnchoredThread<TAnchor>) => thread.comment.id === activeCommentId;
+    const resolved =
+      mode === "scope" ? view.currentResolved : view.allResolved.flatMap((group) => group.threads);
+    const open =
+      mode === "scope" ? view.currentOpen : view.allOpen.flatMap((group) => group.threads);
+    if (resolved.some(isActive)) {
+      setExpandedFor(focusRequest);
+      setShowResolved(true);
+    } else if (open.some(isActive)) {
+      setExpandedFor(focusRequest);
+    }
+  }
+
   const openCount = mode === "scope" ? view.counts.openInScope : view.counts.open;
   const resolvedCount = mode === "scope" ? view.counts.resolvedInScope : view.counts.resolved;
   const resolvedShown = showResolved && resolvedCount > 0;

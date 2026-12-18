@@ -19,7 +19,7 @@ import {
 import type { DeckCommentAnchorPlace } from "@zeke/doc-format/deckEditing";
 import { LockIcon } from "lucide-react";
 import type { DocEncoded } from "../../docsIpc.ts";
-import { deckCommentsView } from "../lib/deckComments.ts";
+import { buildSlideCommentAnchor, deckCommentsView } from "../lib/deckComments.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
 import { slideOfPerson } from "../lib/deckPresence.ts";
 import { docTitleOf, spaceIdOf } from "../lib/docsSidebar.ts";
@@ -638,7 +638,12 @@ function DeckEditor({
   const renderToolbar = useCallback(
     (slot: SlidesToolbarSlot) =>
       readOnlyRole !== undefined ? (
-        <StudioSlidesRoleBar role={readOnlyRole} spaceName={spaceName} zoom={slot.zoom} />
+        <StudioSlidesRoleBar
+          role={readOnlyRole}
+          spaceName={spaceName}
+          zoom={slot.zoom}
+          comment={slot.comment}
+        />
       ) : dimmed ? (
         slot.dimmedToolbar
       ) : (
@@ -669,6 +674,7 @@ function DeckEditor({
     comments,
     deck,
     people,
+    userId,
     goToSlide,
     focus: docs.commentFocus?.docId === docId ? docs.commentFocus : null,
     // A viewer or a private deck never shows an Inbox comment: the request is dropped.
@@ -733,6 +739,8 @@ interface DeckComments {
   /** Where each comment stands now in the window's copy, by comment id. */
   readonly anchors: ReadonlyMap<string, DeckCommentAnchorPlace>;
   readonly side: DeckCommentsSide;
+  /** The window's copy of the deck, which a new comment's anchor is read against. */
+  readonly ydoc: DocSessionSnapshot["ydoc"];
 }
 
 /**
@@ -772,7 +780,7 @@ function useDeckComments({
   });
   const anchors = useDeckCommentAnchors(ydoc, enabled);
   const side = useDeckCommentsSide(enabled, opensAtFirst);
-  return { enabled, controller, anchors, side };
+  return { enabled, controller, anchors, side, ydoc };
 }
 
 /** What the comments beside the deck show, and how they open and close. */
@@ -841,12 +849,15 @@ function useDeckCommentsSide(enabled: boolean, opensAtFirst: boolean): DeckComme
  * may not comment: the deck's threads placed once (`deckCommentsView`)
  * for the header's count, the panel and the pins. A thread picked on
  * another slide brings its slide; an Inbox comment opens the comments at
- * it, on its slide, once they have loaded.
+ * it, on its slide, once they have loaded. A new comment's anchor is
+ * read from the window's copy as it is sent; once made, the comments
+ * open at it.
  */
 function useDeckEditorComments({
   comments,
   deck,
   people,
+  userId,
   goToSlide,
   focus,
   refusesFocus,
@@ -855,12 +866,14 @@ function useDeckEditorComments({
   comments: DeckComments;
   deck: StudioSlidesDeck;
   people: ReadonlyArray<SharePerson>;
+  /** The person writing: this window's account. */
+  userId: string;
   goToSlide: (slideId: string) => void;
   focus: CommentFocus | null;
   refusesFocus: boolean;
   clearFocus: (request: number) => void;
 }): StudioSlidesComments | undefined {
-  const { enabled, controller, anchors, side } = comments;
+  const { enabled, controller, anchors, side, ydoc } = comments;
   // The slide the editor shows, as it last said (`onSlideShown`).
   const [shownSlideId, setShownSlideId] = useState<string | null>(null);
   const view = useMemo(
@@ -916,6 +929,26 @@ function useDeckEditorComments({
     clearFocus(focus.request);
   }, [focus, refusesFocus, enabled, loading, anchors, sideFocus, goToSlide, clearFocus]);
 
+  const you = useMemo(
+    () => ({ userId, name: people.find((person) => person.isYou)?.name ?? "You" }),
+    [userId, people],
+  );
+  const createComment = controller.createComment;
+  const create = useCallback(
+    (input: Parameters<StudioSlidesComments["create"]>[0]) =>
+      createComment(
+        {
+          body: input.body,
+          quote: input.quote,
+          // A target no longer in the copy puts the comment on the deck as a whole.
+          anchor: ydoc === null ? null : buildSlideCommentAnchor(ydoc, input.target),
+          mentionedUserIds: input.mentionedUserIds,
+        },
+        (made) => sideFocus(made.id),
+      ),
+    [createComment, ydoc, sideFocus],
+  );
+
   if (view === null || marks === null) return undefined;
   return {
     open: side.open,
@@ -936,6 +969,9 @@ function useDeckEditorComments({
     ),
     marks,
     onSlideShown: setShownSlideId,
+    you,
+    people,
+    create,
   };
 }
 

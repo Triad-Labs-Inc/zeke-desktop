@@ -20,6 +20,7 @@ import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
 import { Button } from "../ui/button.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs.tsx";
 import { ChartFormat } from "./studio-slides-chart-format.tsx";
+import type { SlideCommentAction } from "./studio-slides-comment-draft.tsx";
 import type { SlideChartPanelTools } from "./studio-slides-chart-overlay.tsx";
 import { NumberField, PanelButton } from "./studio-slides-format-fields.tsx";
 import {
@@ -90,6 +91,8 @@ export interface StudioSlidesFormatPanelProps {
   readonly onTableCellChange: (cell: SlideTableCellEditing) => void;
   /** The chart data grid's state, for a selected chart. */
   readonly chartTools: SlideChartPanelTools;
+  /** Arrange's Comment button (board B7), where comments may be written; none in Studio. */
+  readonly comment?: SlideCommentAction | undefined;
 }
 
 const kindName: Readonly<Record<StudioSlideElement["kind"], string>> = {
@@ -174,6 +177,7 @@ function SelectionFormat({
   tableCell,
   onTableCellChange,
   chartTools,
+  comment,
 }: StudioSlidesFormatPanelProps) {
   const [lockRatio, setLockRatio] = useState(false);
   const boxes = selected.map(elementBox);
@@ -401,6 +405,11 @@ function SelectionFormat({
           >
             Send backward
           </PanelButton>
+          {comment === undefined ? null : (
+            <PanelButton disabled={!comment.enabled} onClick={comment.start}>
+              Comment
+            </PanelButton>
+          )}
           <PanelButton
             disabled={!canEdit || !canGroup(selected)}
             onClick={() => apply([groupCommand(slide, selected)])}
