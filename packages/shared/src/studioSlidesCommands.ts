@@ -309,6 +309,12 @@ export type StudioSlidesCommand =
       readonly column: number;
       readonly align: StudioSlideTextAlign;
     }
+  | {
+      /** Sets a slide's background colour; null returns it to the theme's. */
+      readonly type: "set_background";
+      readonly slideId: string;
+      readonly color: string | null;
+    }
   | StudioSlidesLayoutCommand
   | StudioSlidesThemeCommand
   | StudioSlidesChartCommand;
@@ -801,6 +807,24 @@ const mergeElementChanges = (
 
 // ---- Commands ----------------------------------------------------------------
 
+/** The slide with its background colour set, or returned to the theme's when null; any picture stays. */
+const withBackground = (slide: StudioSlide, color: string | null): StudioSlide => {
+  if ((slide.background?.color ?? null) === color) {
+    return slide;
+  }
+  const { background, ...rest } = slide;
+  const assetId = background?.assetId;
+  return assetId === undefined && color === null
+    ? rest
+    : {
+        ...rest,
+        background: {
+          ...(assetId !== undefined ? { assetId } : {}),
+          ...(color !== null ? { color } : {}),
+        },
+      };
+};
+
 const addSlide = (
   deck: StudioSlidesDeck,
   at: number,
@@ -898,8 +922,9 @@ const applyCommand = (
         command.index,
         newStudioSlideFromLayout(command.layout, command.slideId, deck.theme),
       );
-    case "apply_layout":
-    case "set_background": {
+    case "set_background":
+      return withSlide(deck, command.slideId, (slide) => withBackground(slide, command.color));
+    case "apply_layout": {
       const taken = deckIds(deck);
       return withSlide(deck, command.slideId, (slide) =>
         applyStudioSlidesLayoutCommand(slide, command, deck.theme, (id) => taken.has(id)),

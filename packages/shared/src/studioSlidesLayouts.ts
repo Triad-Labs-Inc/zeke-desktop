@@ -33,33 +33,47 @@ export const fallbackStudioSlideLayout: StudioSlideLayoutId = "titleAndBody";
 export type StudioSlideLayoutRole =
   "title" | "subtitle" | "body" | "body2" | "chart" | "number" | "image";
 
+interface StarterRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 interface StarterBox {
   readonly role: StudioSlideLayoutRole;
-  /** The starter box, with `id` filled in later. */
+  /** Where the box sits. */
+  readonly rect: StarterRect;
+  /** The box itself, given its id. */
   readonly make: (id: string) => StudioSlideElement;
 }
 
+/** A starter text box's place and how it is made, for a `StarterBox`. */
 const textBox = (
-  box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+  rect: StarterRect,
   style: Omit<
     StudioSlideTextElement,
     "id" | "kind" | "paragraphs" | "x" | "y" | "width" | "height"
   >,
   bullets = false,
-): ((id: string) => StudioSlideTextElement) => {
-  return (id) => ({
+): Omit<StarterBox, "role"> => ({
+  rect,
+  make: (id) => ({
     id,
     kind: "text",
-    ...box,
+    ...rect,
     paragraphs: bullets ? [{ runs: [], bullet: true }] : [],
     ...style,
-  });
-};
+  }),
+});
 
 const topTitle = textBox(
   { x: 80, y: 48, width: 1120, height: 104 },
   { fontSize: 40, fontWeight: "bold", verticalAlign: "bottom" },
 );
+
+const chartRect: StarterRect = { x: 80, y: 176, width: 1120, height: 480 };
+const imageRect: StarterRect = { x: 704, y: 80, width: 496, height: 560 };
 
 /**
  * The starter boxes of a layout in a theme. `dark` says the slide's
@@ -77,7 +91,7 @@ const starterBoxes = (
       return [
         {
           role: "title",
-          make: textBox(
+          ...textBox(
             { x: 96, y: 220, width: 1088, height: 150 },
             {
               fontSize: 56,
@@ -90,7 +104,7 @@ const starterBoxes = (
         },
         {
           role: "subtitle",
-          make: textBox(
+          ...textBox(
             { x: 96, y: 390, width: 1088, height: 80 },
             {
               fontSize: 24,
@@ -102,29 +116,29 @@ const starterBoxes = (
       ];
     case "titleAndBody":
       return [
-        { role: "title", make: topTitle },
+        { role: "title", ...topTitle },
         {
           role: "body",
-          make: textBox({ x: 80, y: 176, width: 1120, height: 480 }, { fontSize: 24 }, true),
+          ...textBox({ x: 80, y: 176, width: 1120, height: 480 }, { fontSize: 24 }, true),
         },
       ];
     case "twoColumns":
       return [
-        { role: "title", make: topTitle },
+        { role: "title", ...topTitle },
         {
           role: "body",
-          make: textBox({ x: 80, y: 176, width: 536, height: 480 }, { fontSize: 24 }, true),
+          ...textBox({ x: 80, y: 176, width: 536, height: 480 }, { fontSize: 24 }, true),
         },
         {
           role: "body2",
-          make: textBox({ x: 664, y: 176, width: 536, height: 480 }, { fontSize: 24 }, true),
+          ...textBox({ x: 664, y: 176, width: 536, height: 480 }, { fontSize: 24 }, true),
         },
       ];
     case "section":
       return [
         {
           role: "title",
-          make: textBox(
+          ...textBox(
             { x: 96, y: 400, width: 1088, height: 200 },
             { fontSize: 56, fontWeight: "bold", verticalAlign: "bottom", ...onDark },
           ),
@@ -132,23 +146,18 @@ const starterBoxes = (
       ];
     case "titleAndChart":
       return [
-        { role: "title", make: topTitle },
+        { role: "title", ...topTitle },
         {
           role: "chart",
-          make: (id) => ({
-            ...newStudioSlideChart(id, "column"),
-            x: 80,
-            y: 176,
-            width: 1120,
-            height: 480,
-          }),
+          rect: chartRect,
+          make: (id) => ({ ...newStudioSlideChart(id, "column"), ...chartRect }),
         },
       ];
     case "bigNumber":
       return [
         {
           role: "number",
-          make: textBox(
+          ...textBox(
             { x: 96, y: 150, width: 1088, height: 260 },
             {
               fontSize: 160,
@@ -161,7 +170,7 @@ const starterBoxes = (
         },
         {
           role: "subtitle",
-          make: textBox(
+          ...textBox(
             { x: 96, y: 430, width: 1088, height: 100 },
             {
               fontSize: 28,
@@ -175,33 +184,21 @@ const starterBoxes = (
       return [
         {
           role: "title",
-          make: textBox(
+          ...textBox(
             { x: 80, y: 80, width: 560, height: 120 },
             { fontSize: 40, fontWeight: "bold", verticalAlign: "bottom", ...onDark },
           ),
         },
         {
           role: "body",
-          make: textBox(
-            { x: 80, y: 224, width: 560, height: 416 },
-            { fontSize: 24, ...onDark },
-            true,
-          ),
+          ...textBox({ x: 80, y: 224, width: 560, height: 416 }, { fontSize: 24, ...onDark }, true),
         },
         {
           // A plain box where the picture goes: a slide shows a picture only
           // once one is chosen, so the starter box holds none.
           role: "image",
-          make: (id) => ({
-            id,
-            kind: "shape",
-            shape: "rect",
-            x: 704,
-            y: 80,
-            width: 496,
-            height: 560,
-            fill: theme.surface,
-          }),
+          rect: imageRect,
+          make: (id) => ({ id, kind: "shape", shape: "rect", ...imageRect, fill: theme.surface }),
         },
       ];
     case "blank":
@@ -226,7 +223,7 @@ const fillsRole = (role: StudioSlideLayoutRole, el: StudioSlideElement): boolean
 };
 
 /** How much of `box` the element covers, as a share of the box's area. */
-const coveredShare = (box: StudioSlideElement, el: StudioSlideElement): number => {
+const coveredShare = (box: StarterRect, el: StudioSlideElement): number => {
   const across = Math.min(box.x + box.width, el.x + el.width) - Math.max(box.x, el.x);
   const down = Math.min(box.y + box.height, el.y + el.height) - Math.max(box.y, el.y);
   if (across <= 0 || down <= 0) {
@@ -236,11 +233,8 @@ const coveredShare = (box: StudioSlideElement, el: StudioSlideElement): number =
 };
 
 /** A starter box is there when an object of its kind covers at least half of it. */
-const isPlaced = (
-  box: StudioSlideElement,
-  role: StudioSlideLayoutRole,
-  slide: StudioSlide,
-): boolean => slide.elements.some((el) => fillsRole(role, el) && coveredShare(box, el) >= 0.5);
+const isPlaced = (box: StarterBox, slide: StudioSlide): boolean =>
+  slide.elements.some((el) => fillsRole(box.role, el) && coveredShare(box.rect, el) >= 0.5);
 
 /** Whether a slide's background is the theme's text colour, the dark of a Section slide. */
 const hasDarkBackground = (slide: StudioSlide, theme: StudioSlideTheme): boolean =>
@@ -272,39 +266,32 @@ export const missingStudioSlideLayoutRoles = (
   theme: StudioSlideTheme,
 ): ReadonlyArray<StudioSlideLayoutRole> =>
   starterBoxes(layout, theme, hasDarkBackground(slide, theme))
-    .filter((box) => !isPlaced(box.make("probe"), box.role, slide))
+    .filter((box) => !isPlaced(box, slide))
     .map((box) => box.role);
 
-/** The slide commands about a slide's layout and background. */
-export type StudioSlidesLayoutCommand =
-  | {
-      /**
-       * Gives a slide a layout and adds the starter boxes for `roles`, the
-       * parts the person saw missing, never moving or removing what is on
-       * it. The roles travel with the command, so replaying it onto another
-       * writer's newer deck adds the same boxes, with the same ids, or none.
-       */
-      readonly type: "apply_layout";
-      readonly slideId: string;
-      readonly layout: StudioSlideLayoutId;
-      readonly roles: ReadonlyArray<StudioSlideLayoutRole>;
-      /** Added boxes get ids made from it. */
-      readonly idPrefix: string;
-    }
-  | {
-      /** Sets a slide's background colour; null returns it to the theme's. */
-      readonly type: "set_background";
-      readonly slideId: string;
-      readonly color: string | null;
-    };
+/** The slide command that gives a slide a layout. */
+export type StudioSlidesLayoutCommand = {
+  /**
+   * Gives a slide a layout and adds the starter boxes for `roles`, the
+   * parts the person saw missing, never moving or removing what is on
+   * it. The roles travel with the command, so replaying it onto another
+   * writer's newer deck adds the same boxes, with the same ids, or none.
+   */
+  readonly type: "apply_layout";
+  readonly slideId: string;
+  readonly layout: StudioSlideLayoutId;
+  readonly roles: ReadonlyArray<StudioSlideLayoutRole>;
+  /** Added boxes get ids made from it. */
+  readonly idPrefix: string;
+};
 
 /** The ids `apply_layout` gives the boxes it adds. */
 export const studioSlideLayoutBoxIds = (
-  command: Extract<StudioSlidesLayoutCommand, { readonly type: "apply_layout" }>,
+  command: StudioSlidesLayoutCommand,
 ): ReadonlyArray<string> => command.roles.map((role) => `${command.idPrefix}-${role}`);
 
 /**
- * The slide after a layout or background command, or why it cannot change.
+ * The slide after a layout command, or why it cannot change.
  * `idInUse` says whether an id is taken anywhere in the deck.
  */
 export const applyStudioSlidesLayoutCommand = (
@@ -313,41 +300,21 @@ export const applyStudioSlidesLayoutCommand = (
   theme: StudioSlideTheme,
   idInUse: (id: string) => boolean,
 ): StudioSlide | string => {
-  switch (command.type) {
-    case "apply_layout": {
-      const wanted = new Set(command.roles);
-      const added = starterBoxes(command.layout, theme, hasDarkBackground(slide, theme))
-        .filter((box) => wanted.has(box.role))
-        .map((box) => box.make(`${command.idPrefix}-${box.role}`));
-      if (added.length !== wanted.size) {
-        return "That layout has no such box.";
-      }
-      if (slide.elements.length + added.length > studioMaxElementsPerSlide) {
-        return `This slide has no room for that layout's boxes. A slide holds at most ${studioMaxElementsPerSlide} objects.`;
-      }
-      if (added.some((el) => idInUse(el.id))) {
-        return "That object id is already in use.";
-      }
-      if (added.length === 0 && slide.layout === command.layout) {
-        return slide;
-      }
-      return { ...slide, layout: command.layout, elements: [...slide.elements, ...added] };
-    }
-    case "set_background": {
-      if ((slide.background?.color ?? null) === command.color) {
-        return slide;
-      }
-      const { background: oldBackground, ...rest } = slide;
-      const assetId = oldBackground?.assetId;
-      const background = {
-        ...(assetId !== undefined ? { assetId } : {}),
-        ...(command.color !== null ? { color: command.color } : {}),
-      };
-      return Object.keys(background).length > 0 ? { ...rest, background } : rest;
-    }
-    default: {
-      const exhaustive: never = command;
-      return exhaustive;
-    }
+  const wanted = new Set(command.roles);
+  const added = starterBoxes(command.layout, theme, hasDarkBackground(slide, theme))
+    .filter((box) => wanted.has(box.role))
+    .map((box) => box.make(`${command.idPrefix}-${box.role}`));
+  if (added.length !== wanted.size) {
+    return "That layout has no such box.";
   }
+  if (slide.elements.length + added.length > studioMaxElementsPerSlide) {
+    return `This slide has no room for that layout's boxes. A slide holds at most ${studioMaxElementsPerSlide} objects.`;
+  }
+  if (added.some((el) => idInUse(el.id))) {
+    return "That object id is already in use.";
+  }
+  if (added.length === 0 && slide.layout === command.layout) {
+    return slide;
+  }
+  return { ...slide, layout: command.layout, elements: [...slide.elements, ...added] };
 };
