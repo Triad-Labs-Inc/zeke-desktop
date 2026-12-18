@@ -138,4 +138,21 @@ describe("picture frames in the post-process step", () => {
     assert.include(framed, picture("Image 2"));
     assert.strictEqual(framePicturesXml(xml, new Map()), xml);
   });
+
+  it("borders a round picture and keeps it round", () => {
+    const round = picture("StudioPicture-1-1").replace('prst="rect"', 'prst="ellipse"');
+    const framed = framePicturesXml(
+      round,
+      new Map([
+        [
+          "StudioPicture-1-1",
+          { cornerAdjust: 20_000, border: { color: "c2603f", widthEmu: 38_100 } },
+        ],
+      ]),
+    );
+    assert.include(
+      framed,
+      '<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom><a:ln w="38100"><a:solidFill><a:srgbClr val="C2603F"/></a:solidFill></a:ln>',
+    );
+  });
 });

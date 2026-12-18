@@ -336,11 +336,13 @@ export interface PptxPictureFrame {
 }
 
 const pictureCloseToken = "</p:pic>";
-const rectGeometryPattern = /<a:prstGeom prst="rect">\s*<a:avLst\/>\s*<\/a:prstGeom>/;
+// PptxGenJS writes `ellipse` for a round picture (`rounding: true`), else `rect`.
+const pictureGeometryPattern = /<a:prstGeom prst="(rect|ellipse)">\s*<a:avLst\/>\s*<\/a:prstGeom>/;
 
 /**
  * Gives each `<p:pic>` named in `framesByName` rounded corners (a `roundRect`
  * geometry in place of `rect`) and a border (an `<a:ln>` after the geometry).
+ * A round picture keeps its `ellipse` and takes only the border.
  */
 export const framePicturesXml = (
   slideXml: string,
@@ -352,7 +354,8 @@ export const framePicturesXml = (
   return slideXml.replace(/<p:pic>[\s\S]*?<\/p:pic>/g, (pictureXml) => {
     const name = /<p:cNvPr\b[^>]*\bname="([^"]+)"/.exec(pictureXml)?.[1];
     const frame = name !== undefined ? framesByName.get(name) : undefined;
-    if (frame === undefined || !rectGeometryPattern.test(pictureXml)) {
+    const shape = pictureGeometryPattern.exec(pictureXml)?.[1];
+    if (frame === undefined || shape === undefined) {
       return pictureXml;
     }
     const adjust =
@@ -360,14 +363,16 @@ export const framePicturesXml = (
         ? Math.round(Math.min(50_000, Math.max(0, frame.cornerAdjust)))
         : 0;
     const geometry =
-      adjust > 0
-        ? `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${adjust}"/></a:avLst></a:prstGeom>`
-        : `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`;
+      shape === "ellipse"
+        ? `<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>`
+        : adjust > 0
+          ? `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${adjust}"/></a:avLst></a:prstGeom>`
+          : `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`;
     const border =
       frame.border !== undefined && /^[0-9A-F]{6}$/i.test(frame.border.color)
         ? `<a:ln w="${Math.max(0, Math.round(frame.border.widthEmu))}"><a:solidFill><a:srgbClr val="${frame.border.color.toUpperCase()}"/></a:solidFill></a:ln>`
         : "";
-    const framed = pictureXml.replace(rectGeometryPattern, `${geometry}${border}`);
+    const framed = pictureXml.replace(pictureGeometryPattern, `${geometry}${border}`);
     return framed.endsWith(pictureCloseToken) ? framed : pictureXml;
   });
 };
