@@ -624,7 +624,13 @@ describe("the Slides editor in the Studio preview pane", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "PowerPoint" }));
     await waitFor(() => {
       const call = zeke.studioCalls.find((c) => c.name === "saveStudioDocumentExportToDownloads");
-      expect(call?.args[0]).toEqual({ fileId: file.fileId, format: "pptx", expectedScope: scopeA });
+      // Exactly the version on screen, which holds every saved change.
+      expect(call?.args[0]).toEqual({
+        fileId: file.fileId,
+        format: "pptx",
+        versionNumber: 1,
+        expectedScope: scopeA,
+      });
     });
     // The confirmation names the file and shows it in Finder.
     const toast = (await screen.findByText("export.pptx saved")).closest<HTMLElement>(
@@ -696,6 +702,7 @@ describe("the Slides editor in the Studio preview pane", () => {
         fileId: file.fileId,
         format: "pptx",
         versionNumber: 1,
+        versionInName: true,
         expectedScope: scopeA,
       });
     });
@@ -743,8 +750,10 @@ const openWithCutPicture = () => {
       onPatchDocument={async () => ({ ok: false, error: "internal_error", message: "No." })}
       onRefreshLatest={onRefreshLatest}
       onImportImage={refuseSlidesImages}
-      onExport={async () => ({ ok: false, message: "Not in this test." })}
+      presenter={undefined}
+      exportToDownloads={async () => ({ ok: false, message: "Not in this test." })}
       onShowExport={() => undefined}
+      exportBusy={{ get: () => false, subscribe: () => () => undefined }}
       onClose={() => undefined}
     />
   );

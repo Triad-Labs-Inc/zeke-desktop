@@ -6,7 +6,7 @@
 export const PresenterWindowChannel = {
   load: "slidesPresenter:presenter:load",
   step: "slidesPresenter:presenter:step",
-  goTo: "slidesPresenter:presenter:goTo",
+  jump: "slidesPresenter:presenter:jump",
   swapScreens: "slidesPresenter:presenter:swapScreens",
   end: "slidesPresenter:presenter:end",
   // What the main process tells it: the index of the slide on screen.

@@ -38,13 +38,21 @@ export interface SlidesPresenterStart {
 }
 
 export type SlidesPresenterStartAnswer =
-  { readonly ok: true } | { readonly ok: false; readonly message: string };
+  | {
+      readonly ok: true;
+      /** Names this presentation in `SlidesPresenterEnded`. */
+      readonly presentationId: number;
+    }
+  | { readonly ok: false; readonly message: string };
 
 /** Where the presentation ended, so the editor returns to that slide. */
 export interface SlidesPresenterEnded {
+  readonly presentationId: number;
   readonly slideId: string | null;
   readonly index: number;
 }
+
+export type SlidesPresenterJump = "first" | "last";
 
 /** Everything the presenter window shows, notes included. */
 export interface PresenterViewLoad extends SlidesPresenterStart {
@@ -76,7 +84,8 @@ export interface PresenterWindowApi {
   onSlideChanged(listener: (index: number) => void): () => void;
   /** Moves forward with 1 and back with -1. */
   step(delta: 1 | -1): void;
-  goTo(index: number): void;
+  /** Goes to the first or the last slide. */
+  jump(to: SlidesPresenterJump): void;
   swapScreens(): void;
   end(): void;
 }
@@ -88,5 +97,7 @@ export interface AudienceWindowApi {
   onSlideChanged(listener: (slide: AudienceSlide) => void): () => void;
   /** Moves forward with 1 and back with -1. */
   step(delta: 1 | -1): void;
+  /** Goes to the first or the last slide. */
+  jump(to: SlidesPresenterJump): void;
   end(): void;
 }

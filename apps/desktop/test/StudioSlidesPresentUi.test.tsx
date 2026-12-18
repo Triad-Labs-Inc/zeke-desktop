@@ -296,3 +296,54 @@ describe("a new version while presenting", () => {
     expect(currentSlideNumber()).toBe(3);
   });
 });
+
+describe("starting presenter view twice", () => {
+  it("starts it once for a double click or a held ⌘↵, and hears only its own end", async () => {
+    const presenter = fakePresenterApi({ offered: true });
+    const { session } = makeSession();
+    renderEditor(session, fakeSlidesOutput({ presenter: presenter.api }));
+    await act(async () => undefined);
+
+    await act(async () => {
+      const present = screen.getByRole("button", { name: "Present" });
+      fireEvent.click(present);
+      fireEvent.click(present);
+      fireEvent.keyDown(editorRegion(), { key: "Enter", metaKey: true });
+      fireEvent.keyDown(editorRegion(), { key: "Enter", metaKey: true, repeat: true });
+    });
+    expect(presenter.started).toHaveLength(1);
+
+    // An older presentation's end moves nothing.
+    act(() => presenter.end({ slideId: slideIds[2]!, index: 2 }, 99));
+    expect(currentSlideNumber()).toBe(1);
+    act(() => presenter.end({ slideId: slideIds[2]!, index: 2 }));
+    expect(currentSlideNumber()).toBe(3);
+
+    // Once it has ended, Present starts a new one.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    });
+    expect(presenter.started).toHaveLength(2);
+  });
+});
+
+describe("the version an export takes", () => {
+  it("is the one that holds every saved change, or the one on screen", async () => {
+    const { session, save } = makeSession();
+    expect(await session.whenSavedVersion()).toBe(1);
+
+    session.apply([{ type: "set_notes", slideId: slideIds[0]!, notes: "New notes" }]);
+    expect(await session.whenSavedVersion()).toBe(2);
+    expect(save).toHaveBeenCalledTimes(1);
+
+    // Another writer's newer version, with nothing left to save, is the one on screen.
+    act(() => {
+      session.receiveVersion({ deck, assets: [], versionId: "ver-3", versionNumber: 3 });
+    });
+    expect(await session.whenSavedVersion()).toBe(3);
+
+    save.mockResolvedValueOnce({ ok: false, conflict: false, message: "Disk full." });
+    session.apply([{ type: "set_notes", slideId: slideIds[0]!, notes: "Again" }]);
+    expect(await session.whenSavedVersion()).toBeNull();
+  });
+});

@@ -35,3 +35,43 @@ export const presentationKeyAction = (
       return null;
   }
 };
+
+/** What a presentation does for its keys. */
+export interface PresentationMoves {
+  /** Forward with 1, back with -1. */
+  readonly step: (delta: 1 | -1) => void;
+  readonly jump: (to: "first" | "last") => void;
+  readonly end: () => void;
+}
+
+/**
+ * Does what the key asks of `moves`; true when it asked something, so the
+ * caller may stop the key going further. Space and Return on a button or a
+ * link press that instead.
+ */
+export const runPresentationKey = (event: KeyboardEvent, moves: PresentationMoves): boolean => {
+  const action = presentationKeyAction(event);
+  const onButton = event.target instanceof Element && event.target.closest("button, a") !== null;
+  if (action === null || (onButton && (event.key === " " || event.key === "Enter"))) {
+    return false;
+  }
+  event.preventDefault();
+  switch (action) {
+    case "next":
+      moves.step(1);
+      break;
+    case "previous":
+      moves.step(-1);
+      break;
+    case "first":
+      moves.jump("first");
+      break;
+    case "last":
+      moves.jump("last");
+      break;
+    case "end":
+      moves.end();
+      break;
+  }
+  return true;
+};

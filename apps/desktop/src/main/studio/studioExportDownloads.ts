@@ -6,6 +6,7 @@ import type {
   StudioDocumentIpcAnswer,
   StudioExportDocumentIpcRequest,
   StudioSavedExport,
+  StudioSaveExportToDownloadsRequest,
 } from "../../studioIpc.ts";
 import { writeDownload } from "../messageFiles/downloadFiles.ts";
 import { safeDownloadName } from "../messageFiles/messageFileLists.ts";
@@ -32,10 +33,11 @@ export const makeStudioExportDownloads = (deps: {
   const saved = new Map<string, string>();
 
   const saveToDownloads = (
-    request: StudioExportDocumentIpcRequest,
+    request: StudioSaveExportToDownloadsRequest,
   ): Effect.Effect<StudioDocumentIpcAnswer<StudioSavedExport>> =>
     Effect.gen(function* () {
-      const exported = yield* deps.exportDocument(request);
+      const { versionInName, ...exportRequest } = request;
+      const exported = yield* deps.exportDocument(exportRequest);
       if (!exported.ok) {
         return exported;
       }
@@ -52,7 +54,12 @@ export const makeStudioExportDownloads = (deps: {
         data.encoding === "base64" && data.contentBase64 !== undefined
           ? Buffer.from(data.contentBase64, "base64")
           : Buffer.from(data.contentUtf8 ?? "", "utf8");
-      const name = safeDownloadName(defaultSaveFileNameFor(data.fileName, request.versionNumber));
+      const name = safeDownloadName(
+        defaultSaveFileNameFor(
+          data.fileName,
+          versionInName === true ? request.versionNumber : undefined,
+        ),
+      );
       const written = yield* Effect.promise(() =>
         writeDownload({
           folder,

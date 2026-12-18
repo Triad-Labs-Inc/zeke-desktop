@@ -1,8 +1,13 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
-import type { StudioSlideResolvedAsset, StudioSlidesDeck } from "@zeke/shared/studioSlides";
+import {
+  clampSlideIndex,
+  type StudioSlideResolvedAsset,
+  type StudioSlidesDeck,
+} from "@zeke/shared/studioSlides";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type SlidesOutput,
+  type SlidesPresentation,
   type SlidesPresentationEnd,
   useSlidesOutput,
 } from "../../lib/slidesOutput.ts";
@@ -15,12 +20,7 @@ import {
  */
 
 /** A presentation in this window: the deck as it was when it started. */
-export interface InWindowPresentation {
-  readonly deck: StudioSlidesDeck;
-  readonly charts: ReadonlyArray<StudioChartSpec>;
-  readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
-  readonly startIndex: number;
-}
+export type InWindowPresentation = Omit<SlidesPresentation, "title">;
 
 /**
  * Where the editor goes once a presentation ends: the slide it ended on, in
@@ -28,11 +28,14 @@ export interface InWindowPresentation {
  */
 export const slideIndexAfterPresenting = (
   deck: StudioSlidesDeck,
-  end: SlidesPresentationEnd,
+  end: Pick<SlidesPresentationEnd, "slideId" | "index">,
 ): number => {
   const byId = end.slideId === null ? -1 : deck.slides.findIndex((s) => s.id === end.slideId);
-  return byId >= 0 ? byId : Math.max(0, Math.min(deck.slides.length - 1, end.index));
+  return byId >= 0 ? byId : clampSlideIndex(deck.slides.length, end.index);
 };
+
+/** Presenter view this editor started: starting, or running as the main process named it. */
+type OnScreens = { readonly kind: "starting" } | { readonly kind: "running"; readonly id: number };
 
 export const useSlidesPresenting = (args: {
   readonly output: SlidesOutput;
@@ -48,49 +51,65 @@ export const useSlidesPresenting = (args: {
   const { presenterViewOffered } = useSlidesOutput(output);
   const [presenterViewOn, setPresenterViewOn] = useState(true);
   const [inWindow, setInWindow] = useState<InWindowPresentation | null>(null);
-  // Whether presenter view, which this editor started, still runs.
-  const onScreens = useRef(false);
+  const onScreens = useRef<OnScreens | null>(null);
+  const closed = useRef(false);
 
   useEffect(
     () =>
       output.onPresenterViewEnded((end) => {
-        if (onScreens.current) {
-          onScreens.current = false;
+        // Only the end of the presentation this editor has running now.
+        const now = onScreens.current;
+        if (now?.kind === "running" && now.id === end.presentationId) {
+          onScreens.current = null;
           goToSlide(slideIndexAfterPresenting(readDeck(), end));
         }
       }),
     [output, readDeck, goToSlide],
   );
 
-  // Closing the deck ends the presenter view it started.
-  useEffect(
-    () => () => {
-      if (onScreens.current) {
-        onScreens.current = false;
+  // Closing the deck ends the presenter view it started, also one still starting.
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+      if (onScreens.current?.kind === "running") {
         output.endPresenterView();
       }
-    },
-    [output],
-  );
+      onScreens.current = null;
+    };
+  }, [output]);
 
   const present = useCallback(
     (startIndex: number) => {
+      // One presentation at a time: a second press or a held key does nothing.
+      if (onScreens.current !== null || inWindow !== null) {
+        return;
+      }
       const shown: InWindowPresentation = { deck: readDeck(), charts, resolvedAssets, startIndex };
       if (!(presenterViewOffered && presenterViewOn)) {
         setInWindow(shown);
         return;
       }
-      onScreens.current = true;
-      void output.startPresenterView({ title, ...shown }).then((problem) => {
-        if (problem !== null) {
-          onScreens.current = false;
-          onNotice(problem);
+      onScreens.current = { kind: "starting" };
+      void output.startPresenterView({ title, ...shown }).then((answer) => {
+        if (closed.current) {
+          if (answer.ok) {
+            output.endPresenterView();
+          }
+          return;
+        }
+        if (answer.ok) {
+          onScreens.current = { kind: "running", id: answer.presentationId };
+        } else {
+          onScreens.current = null;
+          onNotice(answer.message);
           setInWindow(shown);
         }
       });
     },
     [
       charts,
+      inWindow,
       onNotice,
       output,
       presenterViewOffered,

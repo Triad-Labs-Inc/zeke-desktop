@@ -16,7 +16,11 @@ import {
 } from "../../slidesPresenterIpc.ts";
 import { isAppSender } from "../appPage.ts";
 import { ipcSenderOf, sendToAppWindows } from "../appWindows.ts";
-import { decodeSlidesPresenterStart } from "./presenterRequests.ts";
+import {
+  decodePresenterJump,
+  decodePresenterStep,
+  decodeSlidesPresenterStart,
+} from "./presenterRequests.ts";
 import {
   type PresentationDisplay,
   type PresentationRole,
@@ -49,20 +53,15 @@ const electronDisplays = Layer.succeed(
   }),
 );
 
-/** Covers the window's display, menu bar and Dock included, at once and without an animation. */
-const fillDisplay = (window: BrowserWindow) => {
+/**
+ * Covers the window's display, menu bar and Dock included, or stops: on
+ * macOS at once, without the animation of a full-screen space.
+ */
+const setFillsDisplay = (window: BrowserWindow, on: boolean) => {
   if (onMac) {
-    window.setSimpleFullScreen(true);
+    window.setSimpleFullScreen(on);
   } else {
-    window.setFullScreen(true);
-  }
-};
-
-const leaveFullScreen = (window: BrowserWindow) => {
-  if (onMac) {
-    window.setSimpleFullScreen(false);
-  } else {
-    window.setFullScreen(false);
+    window.setFullScreen(on);
   }
 };
 
@@ -107,7 +106,7 @@ const electronPresentationWindows = (presentPageUrl: string) =>
               Effect.runFork(closed(id));
             });
             window.once("ready-to-show", () => {
-              fillDisplay(window);
+              setFillsDisplay(window, true);
               // The audience window never takes the keys from the presenter's.
               if (role === "presenter") {
                 window.show();
@@ -121,9 +120,9 @@ const electronPresentationWindows = (presentPageUrl: string) =>
               moveTo: (to: PresentationDisplay) =>
                 Effect.sync(() => {
                   if (!window.isDestroyed()) {
-                    leaveFullScreen(window);
+                    setFillsDisplay(window, false);
                     window.setBounds(to.bounds);
-                    fillDisplay(window);
+                    setFillsDisplay(window, true);
                   }
                 }),
               send: (channel: string, payload: unknown) =>
@@ -145,14 +144,19 @@ const electronPresentationWindows = (presentPageUrl: string) =>
     }),
   );
 
-const electronListener = (appPageUrl: string) =>
+/** `onEnded` runs as each presentation ends, before the app window hears of it. */
+const electronListener = (appPageUrl: string, onEnded: () => void) =>
   Layer.succeed(
     PresenterListener,
     PresenterListener.of({
       offeredChanged: (offered) =>
         sendToAppWindows(appPageUrl, SlidesPresenterChannel.presenterViewOfferedChanged, offered),
       ended: (ended) =>
-        sendToAppWindows(appPageUrl, SlidesPresenterChannel.presenterViewEnded, ended),
+        Effect.sync(onEnded).pipe(
+          Effect.andThen(
+            sendToAppWindows(appPageUrl, SlidesPresenterChannel.presenterViewEnded, ended),
+          ),
+        ),
     }),
   );
 
@@ -166,9 +170,6 @@ const mainFrameSenderId = (event: IpcMainEvent | IpcMainInvokeEvent): number | n
     ? event.sender.id
     : null;
 };
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null;
 
 const notStarted = (message: string): SlidesPresenterStartAnswer => ({ ok: false, message });
 
@@ -184,13 +185,19 @@ const fork = (effect: Effect.Effect<void>) => {
  */
 export const startSlidesPresenter = (appPageUrl: string, presentPageUrl: string) =>
   Effect.gen(function* () {
+    // Stops following the app window that started the running presentation.
+    let releaseOpener: (() => void) | null = null;
+    const forgetOpener = () => {
+      releaseOpener?.();
+      releaseOpener = null;
+    };
     const presenter = Context.get(
       yield* Layer.build(
         SlidesPresenter.layer.pipe(
           Layer.provide([
             electronDisplays,
             electronPresentationWindows(presentPageUrl),
-            electronListener(appPageUrl),
+            electronListener(appPageUrl, forgetOpener),
           ]),
         ),
       ),
@@ -210,12 +217,32 @@ export const startSlidesPresenter = (appPageUrl: string, presentPageUrl: string)
           if (show === null) {
             return notStarted("This deck could not be presented.");
           }
-          const opener = BrowserWindow.fromWebContents(event.sender);
-          const openerDisplayId =
-            opener === null ? null : screen.getDisplayMatching(opener.getBounds()).id;
+          const contents = event.sender;
+          const openerWindow = BrowserWindow.fromWebContents(contents);
+          const opener = {
+            id: contents.id,
+            displayId:
+              openerWindow === null ? null : screen.getDisplayMatching(openerWindow.getBounds()).id,
+          };
+          // The app window closing (or only hiding, on macOS) or its page
+          // going away ends the presentation it started.
+          const gone = () => fork(presenter.openerGone(opener.id));
           return run(
-            presenter.start(show, openerDisplayId).pipe(
-              Effect.as<SlidesPresenterStartAnswer>({ ok: true }),
+            presenter.start(show, opener).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  openerWindow?.once("close", gone);
+                  contents.once("destroyed", gone);
+                  releaseOpener = () => {
+                    openerWindow?.off("close", gone);
+                    contents.off("destroyed", gone);
+                  };
+                }),
+              ),
+              Effect.map((presentationId): SlidesPresenterStartAnswer => ({
+                ok: true,
+                presentationId,
+              })),
               Effect.catch((error) =>
                 Effect.succeed(
                   notStarted(
@@ -247,21 +274,23 @@ export const startSlidesPresenter = (appPageUrl: string, presentPageUrl: string)
         },
       };
 
-    const step = (windowId: number, input: unknown) =>
-      isRecord(input) && (input["delta"] === 1 || input["delta"] === -1)
-        ? presenter.step(windowId, input["delta"])
-        : Effect.void;
+    const step = (windowId: number, input: unknown) => {
+      const delta = decodePresenterStep(input);
+      return delta === null ? Effect.void : presenter.step(windowId, delta);
+    };
+    const jump = (windowId: number, input: unknown) => {
+      const to = decodePresenterJump(input);
+      return to === null ? Effect.void : presenter.jump(windowId, to);
+    };
     // Sent by the presentation windows, which never wait for an answer. Each
     // call is still checked against the window it came from.
     const sends: Record<string, (windowId: number, input: unknown) => Effect.Effect<void>> = {
       [PresenterWindowChannel.step]: step,
-      [PresenterWindowChannel.goTo]: (windowId, input) =>
-        isRecord(input) && typeof input["index"] === "number" && Number.isInteger(input["index"])
-          ? presenter.goTo(windowId, input["index"])
-          : Effect.void,
+      [PresenterWindowChannel.jump]: jump,
       [PresenterWindowChannel.swapScreens]: (windowId) => presenter.swapScreens(windowId),
       [PresenterWindowChannel.end]: (windowId) => presenter.endFrom(windowId),
       [AudienceWindowChannel.step]: step,
+      [AudienceWindowChannel.jump]: jump,
       [AudienceWindowChannel.end]: (windowId) => presenter.endFrom(windowId),
     };
 
@@ -296,6 +325,6 @@ export const startSlidesPresenter = (appPageUrl: string, presentPageUrl: string)
           screen.off("display-added", onDisplaysChanged);
           screen.off("display-removed", onDisplaysChanged);
           app.off("before-quit", onQuit);
-        }).pipe(Effect.andThen(presenter.end)),
+        }).pipe(Effect.andThen(presenter.end), Effect.andThen(Effect.sync(forgetOpener))),
     );
   });

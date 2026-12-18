@@ -35,7 +35,7 @@ const fakePresenterWindow = () => {
       return () => slideListeners.delete(listener);
     },
     step: vi.fn<PresenterWindowApi["step"]>(),
-    goTo: vi.fn<PresenterWindowApi["goTo"]>(),
+    jump: vi.fn<PresenterWindowApi["jump"]>(),
     swapScreens: vi.fn<PresenterWindowApi["swapScreens"]>(),
     end: vi.fn<PresenterWindowApi["end"]>(),
   } satisfies PresenterWindowApi;
@@ -103,9 +103,9 @@ describe("<PresenterView>", () => {
     fireEvent.keyDown(document.body, { key: "ArrowLeft" });
     expect(presenterWindow.api.step).toHaveBeenLastCalledWith(-1);
     fireEvent.keyDown(document.body, { key: "End" });
-    expect(presenterWindow.api.goTo).toHaveBeenLastCalledWith(4);
+    expect(presenterWindow.api.jump).toHaveBeenLastCalledWith("last");
     fireEvent.keyDown(document.body, { key: "Home" });
-    expect(presenterWindow.api.goTo).toHaveBeenLastCalledWith(0);
+    expect(presenterWindow.api.jump).toHaveBeenLastCalledWith("first");
     fireEvent.click(screen.getByRole("button", { name: "Slide 2, click for the next" }));
     expect(presenterWindow.api.step).toHaveBeenLastCalledWith(1);
     fireEvent.click(screen.getByRole("button", { name: "‹ Previous" }));
@@ -120,7 +120,7 @@ describe("<PresenterView>", () => {
 });
 
 describe("<AudienceView>", () => {
-  it("shows only the slide, and moves on with a click or the keys", async () => {
+  it("shows only the slide, and moves with a click or the keys, Home and End included", async () => {
     const slide = deck.slides[0]!;
     const api = {
       load: vi.fn<AudienceWindowApi["load"]>(async () => ({
@@ -131,6 +131,7 @@ describe("<AudienceView>", () => {
       })),
       onSlideChanged: () => () => undefined,
       step: vi.fn<AudienceWindowApi["step"]>(),
+      jump: vi.fn<AudienceWindowApi["jump"]>(),
       end: vi.fn<AudienceWindowApi["end"]>(),
     } satisfies AudienceWindowApi;
     const { container } = render(<AudienceView api={api} />);
@@ -139,8 +140,11 @@ describe("<AudienceView>", () => {
     expect(container.textContent).not.toContain("Speaker");
     fireEvent.click(screen.getByRole("main", { name: "Slides" }));
     fireEvent.keyDown(document.body, { key: "ArrowLeft" });
+    fireEvent.keyDown(document.body, { key: "End" });
+    fireEvent.keyDown(document.body, { key: "Home" });
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(api.step.mock.calls).toEqual([[1], [-1]]);
+    expect(api.jump.mock.calls).toEqual([["last"], ["first"]]);
     expect(api.end).toHaveBeenCalledTimes(1);
   });
 });

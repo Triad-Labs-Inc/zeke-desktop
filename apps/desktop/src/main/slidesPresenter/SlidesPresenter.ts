@@ -1,4 +1,4 @@
-import type { StudioSlide } from "@zeke/shared/studioSlides";
+import { clampSlideIndex, type StudioSlide } from "@zeke/shared/studioSlides";
 import { Context, Data, Effect, Layer, Ref, Semaphore } from "effect";
 import { AudienceWindowChannel } from "../../audienceWindowIpc.ts";
 import { PresenterWindowChannel } from "../../presenterWindowIpc.ts";
@@ -6,6 +6,7 @@ import type {
   AudienceSlide,
   PresenterViewLoad,
   SlidesPresenterEnded,
+  SlidesPresenterJump,
   SlidesPresenterStart,
 } from "../../slidesPresenterIpc.ts";
 
@@ -16,8 +17,9 @@ import type {
  * and windows (`electronServices.ts` has Electron's).
  *
  * The presentation ends, and closes both windows, when either window
- * closes, when one of its displays goes away, when the app window asks
- * (Esc, End, closing the deck) and when the app quits.
+ * closes, when one of its displays goes away, when a presentation window
+ * asks (Escape, or the End button), when the app window that started it
+ * asks or goes away, and when the app quits.
  */
 
 export interface PresentationDisplay {
@@ -78,7 +80,18 @@ export class PresenterViewNotOffered extends Data.TaggedError("PresenterViewNotO
 /** A call from a window that is not one of the running presentation's. */
 export class NoPresentation extends Data.TaggedError("NoPresentation")<{}> {}
 
+/** The app window that started a presentation, as its calls name it. */
+export interface PresentationOpener {
+  /** The id of its page. */
+  readonly id: number;
+  /** The display it is on; presenter view goes there. */
+  readonly displayId: number | null;
+}
+
 interface Running {
+  /** Names this presentation to the app window, so it ignores the end of an older one. */
+  readonly id: number;
+  readonly openerId: number;
   readonly show: SlidesPresenterStart;
   readonly index: number;
   readonly presenter: PresentationWindow;
@@ -88,7 +101,15 @@ interface Running {
 }
 
 const clampIndex = (show: SlidesPresenterStart, index: number) =>
-  Math.max(0, Math.min(show.deck.slides.length - 1, Math.trunc(index)));
+  clampSlideIndex(show.deck.slides.length, index);
+
+/** Which of the presentation's windows `windowId` is, if either. */
+const roleOf = (current: Running | null, windowId: number): PresentationRole | null =>
+  current?.presenter.id === windowId
+    ? "presenter"
+    : current?.audience.id === windowId
+      ? "audience"
+      : null;
 
 /** The slide without its speaker notes, which only the presenter window may see. */
 const withoutNotes = (slide: StudioSlide): StudioSlide => {
@@ -128,6 +149,7 @@ const makeSlidesPresenter = Effect.gen(function* () {
   const listener = yield* PresenterListener;
 
   const running = yield* Ref.make<Running | null>(null);
+  const lastPresentationId = yield* Ref.make(0);
   const offeredBefore = yield* Ref.make((yield* displays.all).length >= 2);
   // One change at a time: a window's close can arrive while another call runs.
   const lock = yield* Semaphore.make(1);
@@ -141,6 +163,7 @@ const makeSlidesPresenter = Effect.gen(function* () {
       yield* current.presenter.close;
       yield* current.audience.close;
       yield* listener.ended({
+        presentationId: current.id,
         slideId: current.show.deck.slides[current.index]?.id ?? null,
         index: current.index,
       });
@@ -154,16 +177,8 @@ const makeSlidesPresenter = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const current = yield* Ref.get(running);
-      if (current === null) {
-        return;
-      }
-      const role: PresentationRole | null =
-        current.presenter.id === windowId
-          ? "presenter"
-          : current.audience.id === windowId
-            ? "audience"
-            : null;
-      if (role !== null && roles.includes(role)) {
+      const role = roleOf(current, windowId);
+      if (current !== null && role !== null && roles.includes(role)) {
         yield* use(current);
       }
     }).pipe(Semaphore.withPermit(lock));
@@ -185,14 +200,14 @@ const makeSlidesPresenter = Effect.gen(function* () {
   const windowClosed = (windowId: number) =>
     withOwnWindow(windowId, ["presenter", "audience"], endRunning);
 
-  const start = (show: SlidesPresenterStart, openerDisplayId: number | null) =>
+  const start = (show: SlidesPresenterStart, opener: PresentationOpener) =>
     Effect.gen(function* () {
       const before = yield* Ref.get(running);
       if (before !== null) {
         yield* endRunning(before);
       }
       const all = yield* displays.all;
-      const presenterDisplay = all.find((display) => display.id === openerDisplayId) ?? all[0];
+      const presenterDisplay = all.find((display) => display.id === opener.displayId) ?? all[0];
       const audienceDisplay = all.find((display) => display.id !== presenterDisplay?.id);
       if (presenterDisplay === undefined || audienceDisplay === undefined) {
         return yield* new PresenterViewNotOffered();
@@ -201,7 +216,10 @@ const makeSlidesPresenter = Effect.gen(function* () {
       const audience = yield* windows
         .open("audience", audienceDisplay, windowClosed)
         .pipe(Effect.tapError(() => presenter.close));
-      return yield* Ref.set(running, {
+      const id = yield* Ref.updateAndGet(lastPresentationId, (n) => n + 1);
+      yield* Ref.set(running, {
+        id,
+        openerId: opener.id,
         show,
         index: clampIndex(show, show.startIndex),
         presenter,
@@ -209,6 +227,7 @@ const makeSlidesPresenter = Effect.gen(function* () {
         presenterDisplay,
         audienceDisplay,
       });
+      return id;
     }).pipe(Semaphore.withPermit(lock));
 
   const end = Effect.gen(function* () {
@@ -235,8 +254,7 @@ const makeSlidesPresenter = Effect.gen(function* () {
   const loadFor = <A>(windowId: number, role: PresentationRole, view: (current: Running) => A) =>
     Effect.gen(function* () {
       const current = yield* Ref.get(running);
-      const own = role === "presenter" ? current?.presenter : current?.audience;
-      if (current === null || own?.id !== windowId) {
+      if (current === null || roleOf(current, windowId) !== role) {
         return yield* new NoPresentation();
       }
       return view(current);
@@ -272,14 +290,23 @@ const makeSlidesPresenter = Effect.gen(function* () {
       })),
     loadAudience: (windowId) =>
       loadFor(windowId, "audience", (current) => audienceSlideAt(current.show, current.index)),
-    goTo: (windowId, index) =>
-      withOwnWindow(windowId, ["presenter"], (current) => showIndex(current, index)),
+    jump: (windowId, to) =>
+      withOwnWindow(windowId, ["presenter", "audience"], (current) =>
+        showIndex(current, to === "first" ? 0 : current.show.deck.slides.length - 1),
+      ),
     step: (windowId, delta) =>
       withOwnWindow(windowId, ["presenter", "audience"], (current) =>
         showIndex(current, current.index + delta),
       ),
     swapScreens,
     endFrom: (windowId) => withOwnWindow(windowId, ["presenter", "audience"], endRunning),
+    openerGone: (openerId) =>
+      Effect.gen(function* () {
+        const current = yield* Ref.get(running);
+        if (current?.openerId === openerId) {
+          yield* endRunning(current);
+        }
+      }).pipe(Semaphore.withPermit(lock)),
   });
 });
 
@@ -294,20 +321,21 @@ export class SlidesPresenter extends Context.Service<
      */
     start(
       show: SlidesPresenterStart,
-      openerDisplayId: number | null,
-    ): Effect.Effect<void, PresenterViewNotOffered | PresentationWindowFailed>;
+      opener: PresentationOpener,
+    ): Effect.Effect<number, PresenterViewNotOffered | PresentationWindowFailed>;
     /** Ends the presentation, if one runs: for the app window and the app's quit. */
     readonly end: Effect.Effect<void>;
     readonly displaysChanged: Effect.Effect<void>;
     windowClosed(windowId: number): Effect.Effect<void>;
     loadPresenter(windowId: number): Effect.Effect<PresenterViewLoad, NoPresentation>;
     loadAudience(windowId: number): Effect.Effect<AudienceSlide, NoPresentation>;
-    /** From the presenter window only. */
-    goTo(windowId: number, index: number): Effect.Effect<void>;
+    jump(windowId: number, to: SlidesPresenterJump): Effect.Effect<void>;
     step(windowId: number, delta: 1 | -1): Effect.Effect<void>;
     /** From the presenter window only. */
     swapScreens(windowId: number): Effect.Effect<void>;
     endFrom(windowId: number): Effect.Effect<void>;
+    /** The app window that started the presentation closed or went away: it ends too. */
+    openerGone(openerId: number): Effect.Effect<void>;
   }
 >()("@zeke/desktop/SlidesPresenter") {
   static readonly layer = Layer.effect(SlidesPresenter, makeSlidesPresenter);

@@ -232,6 +232,12 @@ export interface StudioSlidesSessionOptions {
 export interface StudioSlidesSession extends SlidesSession {
   /** The host saw a saved version of this deck, ours or someone else's. */
   readonly receiveVersion: (version: StudioSlidesVersion) => void;
+  /**
+   * Once every change is saved: the number of the version that holds them,
+   * or of the one on screen when there was nothing to save; `null` if a
+   * change could not be saved.
+   */
+  readonly whenSavedVersion: () => Promise<number | null>;
 }
 
 /** Saves a deck through Studio's versioned document patch. */
@@ -723,6 +729,8 @@ export const createStudioSlidesSession = (
         savedWaiters.push(resolve);
       });
     },
+
+    whenSavedVersion: async () => ((await session.whenSaved()) ? base.versionNumber : null),
 
     receiveVersion: (version) => {
       // Whose version it is does not matter: it says which files are gone now.

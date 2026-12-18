@@ -30,7 +30,7 @@ export const fakePresenterApi = (options: { readonly offered?: boolean } = {}) =
     startPresenterView: async (request) => {
       started.push(request);
       return offered
-        ? { ok: true }
+        ? { ok: true, presentationId: started.length }
         : { ok: false, message: "Presenter view needs a second display." };
     },
     endPresenterView: async () => {
@@ -49,8 +49,9 @@ export const fakePresenterApi = (options: { readonly offered?: boolean } = {}) =
       offered = next;
       for (const listener of offeredListeners) listener(next);
     },
-    end(ended: SlidesPresenterEnded) {
-      for (const listener of endedListeners) listener(ended);
+    /** Ends presentation `presentationId`, the latest started by default, at a slide. */
+    end(at: Omit<SlidesPresenterEnded, "presentationId">, presentationId = started.length) {
+      for (const listener of endedListeners) listener({ ...at, presentationId });
     },
     listenerCount: () => offeredListeners.size + endedListeners.size,
   };
@@ -65,6 +66,7 @@ export const fakeSlidesOutput = (
 ): SlidesOutput =>
   createWindowSlidesOutput({
     presenter: options.presenter,
+    busy: { get: () => false, subscribe: () => () => undefined },
     exportDeck:
       options.exportDeck ??
       (async () => ({ ok: false, message: "Export is not part of this test." })),

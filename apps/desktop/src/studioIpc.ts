@@ -577,6 +577,11 @@ export interface StudioExportDocumentIpcRequest
 export interface StudioSaveDocumentExportIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentExportRequest {}
 
+export interface StudioSaveExportToDownloadsRequest extends StudioSaveDocumentExportIpcRequest {
+  /** Adds "-vN" to the file's name, as for an older version. */
+  readonly versionInName?: boolean;
+}
+
 /** An export written to the Downloads folder. */
 export interface StudioSavedExport {
   /** Names the export to show it in Finder; the page never learns its path. */
@@ -694,7 +699,7 @@ export interface StudioZekeApi {
     request: StudioImportSpreadsheetCopyRequest,
   ) => Promise<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
   readonly saveStudioDocumentExportToDownloads: (
-    request: StudioSaveDocumentExportIpcRequest,
+    request: StudioSaveExportToDownloadsRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioSavedExport>>;
   readonly showStudioDocumentExport: (
     request: StudioShowDocumentExportRequest,

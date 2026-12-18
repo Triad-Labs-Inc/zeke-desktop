@@ -407,7 +407,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   );
 
   const { exporting } = useSlidesOutput(output);
-  const exports = useSlidesExport({ output, whenSaved: session.whenSaved, onNotice: setNotice });
+  const exports = useSlidesExport({ output, onNotice: setNotice });
   const presenting = useSlidesPresenting({
     output,
     title,

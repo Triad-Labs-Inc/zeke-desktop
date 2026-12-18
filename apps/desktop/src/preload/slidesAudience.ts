@@ -14,6 +14,7 @@ const api: AudienceWindowApi = {
     };
   },
   step: (delta) => ipcRenderer.send(AudienceWindowChannel.step, { delta }),
+  jump: (to) => ipcRenderer.send(AudienceWindowChannel.jump, { to }),
   end: () => ipcRenderer.send(AudienceWindowChannel.end),
 };
 

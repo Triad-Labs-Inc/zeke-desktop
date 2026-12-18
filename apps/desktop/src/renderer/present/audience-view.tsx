@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import type { AudienceSlide, AudienceWindowApi } from "../../slidesPresenterIpc.ts";
 import { StudioSlideCanvas } from "../components/studio/studio-slide-canvas.tsx";
-import { presentationKeyAction } from "../lib/presentationKeys.ts";
+import { runPresentationKey } from "../lib/presentationKeys.ts";
 
 /**
  * The audience window: the slide on screen, filling the display, and
- * nothing else. A click, the arrow keys or Space move on; Escape ends.
+ * nothing else. A click, the arrow keys or Space move on, Home and End go
+ * to the first and last slide, and Escape ends.
  */
 export function AudienceView({ api }: { readonly api: AudienceWindowApi }) {
   const [shown, setShown] = useState<AudienceSlide | null>(null);
@@ -26,18 +27,7 @@ export function AudienceView({ api }: { readonly api: AudienceWindowApi }) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const action = presentationKeyAction(event);
-      if (action === null) {
-        return;
-      }
-      event.preventDefault();
-      if (action === "end") {
-        api.end();
-      } else if (action === "next") {
-        api.step(1);
-      } else if (action === "previous") {
-        api.step(-1);
-      }
+      runPresentationKey(event, api);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

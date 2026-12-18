@@ -1,5 +1,5 @@
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
   StudioDocumentIpcAnswer,
   StudioDocumentPatchResult,
@@ -11,10 +11,10 @@ import {
   makeStudioSlidesSave,
   type StudioSlidesImportImage,
 } from "../../lib/studioSlidesSession.ts";
-import type { SlidesExportFormat } from "../../lib/slidesOutput.ts";
-import type { StudioDownloadsExportAnswer } from "../../lib/studioStoreTypes.ts";
+import type { SlidesPresenterZekeApi } from "../../../slidesPresenterIpc.ts";
+import type { StudioStoreActions } from "../../lib/studioStoreTypes.ts";
 import { useReloadForMissingPreviews } from "../../lib/useReloadForMissingPreviews.ts";
-import { createWindowSlidesOutput } from "../../lib/windowSlidesOutput.ts";
+import { createWindowSlidesOutput, type SlidesExportBusy } from "../../lib/windowSlidesOutput.ts";
 import { PdfPreview } from "../file-preview/pdf-preview.tsx";
 import { type SlidesEditorMenuGroup, StudioSlidesEditor } from "./studio-slides-editor.tsx";
 
@@ -29,9 +29,12 @@ export interface StudioSlidesDocumentProps {
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
   readonly onRefreshLatest: () => Promise<void>;
   readonly onImportImage: StudioSlidesImportImage;
-  /** Exports the version shown to the Downloads folder. */
-  readonly onExport: (format: SlidesExportFormat) => Promise<StudioDownloadsExportAnswer>;
+  /** The window's presenter view calls, if it has them. */
+  readonly presenter: SlidesPresenterZekeApi | undefined;
+  readonly exportToDownloads: StudioStoreActions["exportDocumentToDownloads"];
   readonly onShowExport: (exportId: string) => void;
+  /** Whether Studio is busy, as an export makes it. */
+  readonly exportBusy: SlidesExportBusy;
   readonly onOpenExternal?: (() => Promise<void>) | undefined;
   readonly onClose: () => void;
 }
@@ -49,33 +52,14 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   onPatchDocument,
   onRefreshLatest,
   onImportImage,
-  onExport,
+  presenter,
+  exportToDownloads,
   onShowExport,
+  exportBusy,
   onOpenExternal,
   onClose,
 }: StudioSlidesDocumentProps) {
   const [showPdf, setShowPdf] = useState(false);
-  // The output lives as long as the editor; it exports through the latest props.
-  const exportRef = useRef({ onExport, onShowExport });
-  exportRef.current = { onExport, onShowExport };
-  const [output] = useState(() =>
-    createWindowSlidesOutput({
-      presenter: window.zeke,
-      exportDeck: async (format) => {
-        const answer = await exportRef.current.onExport(format);
-        if (!answer.ok) {
-          return answer;
-        }
-        const { exportId, fileName, folderName } = answer.saved;
-        return {
-          ok: true,
-          fileName,
-          folderName,
-          show: () => exportRef.current.onShowExport(exportId),
-        };
-      },
-    }),
-  );
   const [session] = useState(() =>
     createStudioSlidesSession({
       deck: payload.deck,
@@ -92,6 +76,31 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
         void onRefreshLatest();
       },
       importImage: onImportImage,
+    }),
+  );
+
+  // Like the session, made once: the host keys this document by file and version.
+  const [output] = useState(() =>
+    createWindowSlidesOutput({
+      presenter,
+      busy: exportBusy,
+      exportDeck: async (format) => {
+        const versionNumber = await session.whenSavedVersion();
+        if (versionNumber === null) {
+          return { ok: false, message: "Save your changes before exporting." };
+        }
+        const answer = await exportToDownloads(
+          payload.fileId,
+          format,
+          versionNumber,
+          historicalVersionNumber !== null,
+        );
+        if (!answer.ok) {
+          return answer;
+        }
+        const { exportId, fileName, folderName } = answer.saved;
+        return { ok: true, fileName, folderName, show: () => onShowExport(exportId) };
+      },
     }),
   );
 

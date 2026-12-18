@@ -6,6 +6,7 @@
 export const AudienceWindowChannel = {
   load: "slidesPresenter:audience:load",
   step: "slidesPresenter:audience:step",
+  jump: "slidesPresenter:audience:jump",
   end: "slidesPresenter:audience:end",
   // What the main process tells it: the slide on screen, without its notes.
   slideChanged: "slidesPresenter:audience:slideChanged",

@@ -39,6 +39,9 @@ const show: SlidesPresenterStart = {
   startIndex: 0,
 };
 
+/** The app window that starts each presentation, on the laptop's display. */
+const fromLaptop = { id: 7, displayId: 1 };
+
 const laptop: PresentationDisplay = { id: 1, bounds: { x: 0, y: 0, width: 1512, height: 982 } };
 const projector: PresentationDisplay = {
   id: 2,
@@ -141,7 +144,7 @@ describe("SlidesPresenter", () => {
     return Effect.gen(function* () {
       const presenter = yield* SlidesPresenter;
       assert.isFalse(yield* presenter.offered);
-      const started = yield* Effect.exit(presenter.start(show, laptop.id));
+      const started = yield* Effect.exit(presenter.start(show, fromLaptop));
       assert.isTrue(Exit.isFailure(started));
       assert.lengthOf(openWindows(), 0);
 
@@ -156,7 +159,7 @@ describe("SlidesPresenter", () => {
     const { layer, windowFor } = makePresenterWorld([projector, laptop]);
     return Effect.gen(function* () {
       const presenter = yield* SlidesPresenter;
-      yield* presenter.start({ ...show, startIndex: 1 }, laptop.id);
+      yield* presenter.start({ ...show, startIndex: 1 }, fromLaptop);
       const presenterWindow = windowFor("presenter");
       const audienceWindow = windowFor("audience");
       assert.strictEqual(presenterWindow.display.id, laptop.id);
@@ -175,7 +178,7 @@ describe("SlidesPresenter", () => {
     const { layer, windowFor } = makePresenterWorld([laptop, projector]);
     return Effect.gen(function* () {
       const presenter = yield* SlidesPresenter;
-      yield* presenter.start({ ...show, startIndex: 1 }, laptop.id);
+      yield* presenter.start({ ...show, startIndex: 1 }, fromLaptop);
       const presenterWindow = windowFor("presenter");
       const audienceWindow = windowFor("audience");
 
@@ -207,11 +210,11 @@ describe("SlidesPresenter", () => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("moves between slides within the deck; only the presenter jumps", () => {
+  it.effect("moves between slides within the deck from either window", () => {
     const { layer, windowFor } = makePresenterWorld([laptop, projector]);
     return Effect.gen(function* () {
       const presenter = yield* SlidesPresenter;
-      yield* presenter.start(show, laptop.id);
+      yield* presenter.start(show, fromLaptop);
       const presenterWindow = windowFor("presenter");
       const audienceWindow = windowFor("audience");
       const index = () =>
@@ -219,10 +222,13 @@ describe("SlidesPresenter", () => {
 
       yield* presenter.step(presenterWindow.id, -1);
       assert.strictEqual(yield* index(), 0);
-      yield* presenter.goTo(audienceWindow.id, 3);
-      assert.strictEqual(yield* index(), 0);
-      yield* presenter.goTo(presenterWindow.id, 99);
+      yield* presenter.jump(audienceWindow.id, "last");
       assert.strictEqual(yield* index(), show.deck.slides.length - 1);
+      yield* presenter.jump(presenterWindow.id, "first");
+      assert.strictEqual(yield* index(), 0);
+      yield* presenter.jump(999, "last");
+      assert.strictEqual(yield* index(), 0);
+      yield* presenter.jump(presenterWindow.id, "last");
       yield* presenter.step(audienceWindow.id, 1);
       assert.strictEqual(yield* index(), show.deck.slides.length - 1);
       yield* presenter.step(999, -1);
@@ -234,13 +240,15 @@ describe("SlidesPresenter", () => {
     const { world, layer, windowFor, openWindows } = makePresenterWorld([laptop, projector]);
     return Effect.gen(function* () {
       const presenter = yield* SlidesPresenter;
-      yield* presenter.start(show, laptop.id);
+      yield* presenter.start(show, fromLaptop);
       yield* presenter.step(windowFor("presenter").id, 1);
       yield* windowFor("audience").closeByHand;
       assert.lengthOf(openWindows(), 0);
-      assert.deepStrictEqual(world.ended, [{ slideId: show.deck.slides[1]!.id, index: 1 }]);
+      assert.deepStrictEqual(world.ended, [
+        { presentationId: 1, slideId: show.deck.slides[1]!.id, index: 1 },
+      ]);
 
-      yield* presenter.start(show, laptop.id);
+      yield* presenter.start(show, fromLaptop);
       yield* windowFor("presenter").closeByHand;
       assert.lengthOf(openWindows(), 0);
       assert.lengthOf(world.ended, 2);
@@ -251,7 +259,7 @@ describe("SlidesPresenter", () => {
     const { world, layer, openWindows } = makePresenterWorld([laptop, projector]);
     return Effect.gen(function* () {
       const presenter = yield* SlidesPresenter;
-      yield* presenter.start(show, laptop.id);
+      yield* presenter.start(show, fromLaptop);
       world.displays = [laptop];
       yield* presenter.displaysChanged;
       assert.lengthOf(openWindows(), 0);
@@ -265,32 +273,57 @@ describe("SlidesPresenter", () => {
     const { world, layer, windowFor, openWindows } = makePresenterWorld([laptop, projector]);
     return Effect.gen(function* () {
       const presenter = yield* SlidesPresenter;
-      yield* presenter.start(show, laptop.id);
+      yield* presenter.start(show, fromLaptop);
       yield* presenter.end;
       assert.lengthOf(openWindows(), 0);
       yield* presenter.end;
       assert.lengthOf(world.ended, 1);
 
       // Escape or End in a presentation window.
-      yield* presenter.start(show, laptop.id);
+      yield* presenter.start(show, fromLaptop);
       yield* presenter.endFrom(windowFor("audience").id);
       assert.lengthOf(openWindows(), 0);
       assert.lengthOf(world.ended, 2);
 
       // Starting again ends the presentation already running.
-      yield* presenter.start(show, laptop.id);
-      yield* presenter.start(show, laptop.id);
+      yield* presenter.start(show, fromLaptop);
+      yield* presenter.start(show, fromLaptop);
       assert.lengthOf(openWindows(), 2);
       assert.lengthOf(world.ended, 3);
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect(
+    "ends when the app window that started it goes away, and names each presentation",
+    () => {
+      const { world, layer, openWindows } = makePresenterWorld([laptop, projector]);
+      return Effect.gen(function* () {
+        const presenter = yield* SlidesPresenter;
+        const first = yield* presenter.start(show, fromLaptop);
+        // Another window's page going away changes nothing.
+        yield* presenter.openerGone(8);
+        assert.lengthOf(openWindows(), 2);
+        yield* presenter.openerGone(fromLaptop.id);
+        assert.lengthOf(openWindows(), 0);
+        assert.strictEqual(world.ended[0]?.presentationId, first);
+
+        const second = yield* presenter.start(show, fromLaptop);
+        assert.notStrictEqual(second, first);
+        yield* presenter.end;
+        assert.deepStrictEqual(
+          world.ended.map((ended) => ended.presentationId),
+          [first, second],
+        );
+      }).pipe(Effect.provide(layer));
+    },
+  );
 
   it.effect("leaves no window open when the audience window cannot open", () => {
     const { world, layer, openWindows } = makePresenterWorld([laptop, projector]);
     world.failAudience = true;
     return Effect.gen(function* () {
       const presenter = yield* SlidesPresenter;
-      const started = yield* Effect.exit(presenter.start(show, laptop.id));
+      const started = yield* Effect.exit(presenter.start(show, fromLaptop));
       assert.isTrue(Exit.isFailure(started));
       assert.lengthOf(openWindows(), 0);
     }).pipe(Effect.provide(layer));

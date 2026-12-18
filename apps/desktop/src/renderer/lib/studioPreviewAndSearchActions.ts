@@ -2,11 +2,17 @@ import type { StudioLibraryFile, StudioLibraryFileFilter } from "@zeke/shared";
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import type { StoreApi } from "zustand/vanilla";
-import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
+import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
+import type {
+  StudioDocumentIpcAnswer,
+  StudioDocumentPatchResult,
+  StudioZekeApi,
+} from "../../studioIpc.ts";
 import { livePreviewPayloadAfterPatch, refreshesLivePreviewInPlace } from "./studioLivePreview.ts";
 import type {
   StudioApiProvider,
   StudioFilesUiFilter,
+  StudioPreviewDisclosure,
   StudioStoreActions,
   StudioStoreSlice,
 } from "./studioStoreTypes.ts";
@@ -88,6 +94,21 @@ export interface StudioPreviewAndSearchActionsDeps {
   readonly listFileVersions: (fileId: string) => Promise<unknown>;
 }
 
+/** Whether the window's API also has presenter view's calls, as the app's window does. */
+const hasSlidesPresenter = (api: StudioZekeApi): api is StudioZekeApi & SlidesPresenterZekeApi =>
+  "startPresenterView" in api;
+
+/** What an export's warnings show over the preview it came from; `null` when it has none. */
+const exportDisclosure = (
+  fileId: string,
+  versionNumber: number | null,
+  fileName: string,
+  warnings: ReadonlyArray<string> | undefined,
+): StudioPreviewDisclosure | null =>
+  warnings !== undefined && warnings.length > 0
+    ? { fileId, versionNumber, title: `Exported ${fileName}`, warnings }
+    : null;
+
 export const createStudioPreviewAndSearchActions = (
   deps: StudioPreviewAndSearchActionsDeps,
 ): {
@@ -106,6 +127,7 @@ export const createStudioPreviewAndSearchActions = (
     | "patchDocument"
     | "exportDocumentToDownloads"
     | "showDocumentExport"
+    | "slidesPresenter"
     | "openSourceChat"
     | "setFileSearchQuery"
     | "setFileSearchFilter"
@@ -661,15 +683,12 @@ export const createStudioPreviewAndSearchActions = (
               return {
                 busyAction: false,
                 actionError: null,
-                previewDisclosure:
-                  warnings !== undefined && warnings.length > 0
-                    ? {
-                        fileId,
-                        versionNumber: targetVersion,
-                        title: `Exported ${answer.data.fileName ?? format.toUpperCase()}`,
-                        warnings,
-                      }
-                    : null,
+                previewDisclosure: exportDisclosure(
+                  fileId,
+                  targetVersion,
+                  answer.data.fileName ?? format.toUpperCase(),
+                  warnings,
+                ),
               };
             }
             return {
@@ -980,39 +999,42 @@ export const createStudioPreviewAndSearchActions = (
 
       searchLibraryFiles,
 
-      exportDocumentToDownloads: async (fileId, format, versionNumber) => {
+      exportDocumentToDownloads: async (fileId, format, versionNumber, versionInName) => {
         const api = getApi();
         const state = get();
         if (api === undefined || state.scope === null) {
           return { ok: false, message: "Sign in and select a workspace to use Studio." };
         }
         const gen = state.scopeGeneration;
+        const stillInScope = () => get().scopeGeneration === gen;
         set({ busyAction: true });
         try {
           const answer = await api.saveStudioDocumentExportToDownloads({
             fileId,
             format,
-            ...(versionNumber !== undefined ? { versionNumber } : {}),
+            versionNumber,
+            ...(versionInName ? { versionInName } : {}),
             expectedScope: state.scope,
           });
-          if (get().scopeGeneration !== gen) {
+          if (!stillInScope()) {
             return { ok: false, message: "Active workspace changed. Please try again." };
           }
-          set({ busyAction: false });
           if (!answer.ok) {
+            set({ busyAction: false });
             return { ok: false, message: answer.message };
           }
-          const warnings = answer.data.warnings;
-          if (warnings !== undefined && warnings.length > 0) {
-            set({
-              previewDisclosure: {
-                fileId,
-                versionNumber: versionNumber ?? null,
-                title: `Exported ${answer.data.fileName}`,
-                warnings,
-              },
-            });
-          }
+          // The live preview's disclosure names no version; an older version's names its own.
+          const disclosure = exportDisclosure(
+            fileId,
+            versionInName ? versionNumber : null,
+            answer.data.fileName,
+            answer.data.warnings,
+          );
+          set(
+            disclosure !== null
+              ? { busyAction: false, previewDisclosure: disclosure }
+              : { busyAction: false },
+          );
           // A PDF export keeps a copy beside the version: an open live deck
           // reloads in place, so its ⋯ menu offers the PDF copy at once.
           const target = get().previewTarget;
@@ -1021,11 +1043,16 @@ export const createStudioPreviewAndSearchActions = (
           }
           return { ok: true, saved: answer.data };
         } catch {
-          if (get().scopeGeneration === gen) {
+          if (stillInScope()) {
             set({ busyAction: false });
           }
           return { ok: false, message: "Could not export this file." };
         }
+      },
+
+      slidesPresenter: () => {
+        const api = getApi();
+        return api !== undefined && hasSlidesPresenter(api) ? api : undefined;
       },
 
       showDocumentExport: async (exportId) => {

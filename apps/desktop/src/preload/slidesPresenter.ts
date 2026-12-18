@@ -13,7 +13,7 @@ const api: PresenterWindowApi = {
     };
   },
   step: (delta) => ipcRenderer.send(PresenterWindowChannel.step, { delta }),
-  goTo: (index) => ipcRenderer.send(PresenterWindowChannel.goTo, { index }),
+  jump: (to) => ipcRenderer.send(PresenterWindowChannel.jump, { to }),
   swapScreens: () => ipcRenderer.send(PresenterWindowChannel.swapScreens),
   end: () => ipcRenderer.send(PresenterWindowChannel.end),
 };

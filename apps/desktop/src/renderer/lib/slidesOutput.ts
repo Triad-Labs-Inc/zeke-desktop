@@ -1,6 +1,9 @@
-import type { StudioChartSpec } from "@zeke/shared/studioCharts";
-import type { StudioSlideResolvedAsset, StudioSlidesDeck } from "@zeke/shared/studioSlides";
 import { useSyncExternalStore } from "react";
+import type {
+  SlidesPresenterEnded,
+  SlidesPresenterStart,
+  SlidesPresenterStartAnswer,
+} from "../../slidesPresenterIpc.ts";
 
 /**
  * How a deck leaves the Slides editor: presenter view on two displays, and
@@ -10,19 +13,10 @@ import { useSyncExternalStore } from "react";
  */
 
 /** What presenter view shows: the deck as it is when presenting starts. */
-export interface SlidesPresentation {
-  readonly title: string;
-  readonly deck: StudioSlidesDeck;
-  readonly charts: ReadonlyArray<StudioChartSpec>;
-  readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
-  readonly startIndex: number;
-}
+export type SlidesPresentation = SlidesPresenterStart;
 
-/** The slide a presentation ended on. */
-export interface SlidesPresentationEnd {
-  readonly slideId: string | null;
-  readonly index: number;
-}
+/** The presentation that ended, and the slide it ended on. */
+export type SlidesPresentationEnd = SlidesPresenterEnded;
 
 export type SlidesExportFormat = "pdf" | "pptx";
 
@@ -40,17 +34,24 @@ export type SlidesExportAnswer =
 export interface SlidesOutputSnapshot {
   /** A second display is there, so presenter view can open. */
   readonly presenterViewOffered: boolean;
+  /** An export is under way. */
   readonly exporting: boolean;
 }
 
 export interface SlidesOutput {
   readonly getSnapshot: () => SlidesOutputSnapshot;
   readonly subscribe: (listener: () => void) => () => void;
-  /** Opens presenter view; resolves with why it could not, or `null`. */
-  readonly startPresenterView: (presentation: SlidesPresentation) => Promise<string | null>;
+  /** Opens presenter view; the answer names the presentation, or says why it could not. */
+  readonly startPresenterView: (
+    presentation: SlidesPresentation,
+  ) => Promise<SlidesPresenterStartAnswer>;
   readonly endPresenterView: () => void;
-  /** Hears where presenter view ended, however it ended. */
+  /** Hears each presentation's end, however it ended. */
   readonly onPresenterViewEnded: (listener: (end: SlidesPresentationEnd) => void) => () => void;
+  /**
+   * Exports the deck once every change is saved: exactly the version that
+   * holds them, or the one on screen when there was nothing to save.
+   */
   readonly exportDeck: (format: SlidesExportFormat) => Promise<SlidesExportAnswer>;
 }
 

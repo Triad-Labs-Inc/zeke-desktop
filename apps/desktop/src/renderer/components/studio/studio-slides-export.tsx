@@ -19,23 +19,19 @@ interface SavedExport {
 }
 
 /**
- * Export from the ⋯ menu: waits for every change to save, exports, and
- * confirms with the file's name and Show in Finder.
+ * Export from the ⋯ menu: the output waits for every change to save and
+ * exports the version that holds them; this confirms with the file's name
+ * and Show in Finder.
  */
 export const useSlidesExport = (args: {
   readonly output: SlidesOutput;
-  readonly whenSaved: () => Promise<boolean>;
   readonly onNotice: (message: string) => void;
 }) => {
-  const { output, whenSaved, onNotice } = args;
+  const { output, onNotice } = args;
   const [saved, setSaved] = useState<SavedExport | null>(null);
 
   const exportDeck = useCallback(
     async (format: SlidesExportFormat) => {
-      if (!(await whenSaved())) {
-        onNotice("Save your changes before exporting.");
-        return;
-      }
       const answer = await output.exportDeck(format);
       if (answer.ok) {
         const { fileName, folderName, show } = answer;
@@ -44,7 +40,7 @@ export const useSlidesExport = (args: {
         onNotice(answer.message);
       }
     },
-    [onNotice, output, whenSaved],
+    [onNotice, output],
   );
 
   return { exportDeck, saved, dismiss: useCallback(() => setSaved(null), []) };

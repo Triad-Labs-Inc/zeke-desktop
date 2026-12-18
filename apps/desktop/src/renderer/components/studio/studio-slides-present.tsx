@@ -8,7 +8,7 @@ import { ChevronLeftIcon, ChevronRightIcon, Minimize2Icon } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
-import { presentationKeyAction } from "../../lib/presentationKeys.ts";
+import { runPresentationKey } from "../../lib/presentationKeys.ts";
 import { Button } from "../ui/button.tsx";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
 
@@ -21,9 +21,6 @@ export interface StudioSlidesPresentationProps {
   /** Called with the slide shown when the presentation ends. */
   readonly onExit: (slideIndex: number) => void;
 }
-
-const isButtonOrLinkTarget = (target: EventTarget | null): boolean =>
-  target instanceof Element && target.closest("button, a") !== null;
 
 const focusableSelector =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -190,24 +187,16 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
         focusables[next]?.focus();
         return;
       }
-      const action = presentationKeyAction(event);
-      if (action === null || isEditableTarget(event.target)) {
+      if (isEditableTarget(event.target)) {
         return;
       }
-      // Space and Return on a button press that button.
-      if ((event.key === " " || event.key === "Enter") && isButtonOrLinkTarget(event.target)) {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      if (action === "next") {
-        step(1);
-      } else if (action === "previous") {
-        step(-1);
-      } else if (action === "first") {
-        setIndex(0);
-      } else if (action === "last") {
-        setIndex(slideCount - 1);
+      const moves = {
+        step,
+        jump: (to: "first" | "last") => setIndex(to === "first" ? 0 : slideCount - 1),
+        end: exit,
+      };
+      if (runPresentationKey(event, moves)) {
+        event.stopPropagation();
       }
     };
     window.addEventListener("keydown", onWindowKeyDown, true);

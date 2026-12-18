@@ -42,6 +42,7 @@ import type {
   StudioRevealLibraryFileResult,
   StudioSaveDocumentExportIpcRequest,
   StudioSavedExport,
+  StudioSaveExportToDownloadsRequest,
   StudioSaveLibraryFileCopyRequest,
   StudioSaveLibraryFileCopyResult,
   StudioSearchLibraryFilesRequest,
@@ -150,7 +151,7 @@ export interface StudioFileOperationsService {
   ) => Effect.Effect<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
   /** Exports to the Downloads folder under a free name; see `studioExportDownloads.ts`. */
   readonly saveDocumentExportToDownloads: (
-    request: StudioSaveDocumentExportIpcRequest,
+    request: StudioSaveExportToDownloadsRequest,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioSavedExport>>;
   readonly showDocumentExport: (
     request: StudioShowDocumentExportRequest,
@@ -969,7 +970,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
         );
       }),
 
-    saveDocumentExportToDownloads: (request: StudioSaveDocumentExportIpcRequest) =>
+    saveDocumentExportToDownloads: (request: StudioSaveExportToDownloadsRequest) =>
       enabled ? exportDownloads.saveToDownloads(request) : Effect.succeed(studioDisabledAnswer()),
 
     showDocumentExport: (request: StudioShowDocumentExportRequest) =>

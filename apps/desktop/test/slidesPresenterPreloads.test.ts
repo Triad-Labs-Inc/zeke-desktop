@@ -44,11 +44,17 @@ const call = (api: ExposedApi | undefined, name: string, ...args: Array<unknown>
 };
 
 describe("the audience window's preload", () => {
-  it("exposes only the slide on screen, moving on and ending", async () => {
+  it("exposes only the slide on screen, moving and ending", async () => {
     await import("../src/preload/slidesAudience.ts");
     expect([...exposed.keys()]).toEqual(["zekeAudience"]);
     const api = exposed.get("zekeAudience");
-    expect(Object.keys(api ?? {}).toSorted()).toEqual(["end", "load", "onSlideChanged", "step"]);
+    expect(Object.keys(api ?? {}).toSorted()).toEqual([
+      "end",
+      "jump",
+      "load",
+      "onSlideChanged",
+      "step",
+    ]);
     await call(api, "load");
     call(api, "onSlideChanged", () => undefined);
     call(api, "step", 1);
@@ -66,7 +72,7 @@ describe("the presenter window's preload", () => {
     const api = exposed.get("zekePresenter");
     expect(Object.keys(api ?? {}).toSorted()).toEqual([
       "end",
-      "goTo",
+      "jump",
       "load",
       "onSlideChanged",
       "step",

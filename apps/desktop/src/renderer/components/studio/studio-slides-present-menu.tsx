@@ -13,11 +13,14 @@ import {
 export const presentShortcut = "Meta+Enter";
 export const presentFromStartShortcut = "Shift+Meta+Enter";
 
-/** ⌘↵ presents from the current slide, ⇧⌘↵ from the start; never from a field being typed in. */
+/**
+ * ⌘↵ presents from the current slide, ⇧⌘↵ from the start; never from a
+ * field being typed in, nor again while the keys are held down.
+ */
 export const presentKeyStart = (
-  event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+  event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "repeat">,
 ): "current" | "start" | null => {
-  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key !== "Enter") {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key !== "Enter" || event.repeat) {
     return null;
   }
   return event.shiftKey ? "start" : "current";

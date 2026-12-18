@@ -313,6 +313,15 @@ const decodeExportDocumentIpc = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeExportToDownloadsIpc = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...StudioDocumentExportRequestSchema.fields,
+    fileId: SafeStudioFileId,
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+    versionInName: Schema.optionalKey(Schema.Boolean),
+  }),
+);
+
 const decodeShowDocumentExport = Schema.decodeUnknownOption(
   Schema.Struct({ exportId: Schema.String }),
 );
@@ -634,7 +643,7 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
     ),
 
     [StudioIpcChannel.saveStudioDocumentExportToDownloads]: (input) => {
-      const parsed = decodeExportDocumentIpc(input);
+      const parsed = decodeExportToDownloadsIpc(input);
       return Option.isSome(parsed)
         ? studio.saveDocumentExportToDownloads(parsed.value)
         : invalidRequest("save document export request");
