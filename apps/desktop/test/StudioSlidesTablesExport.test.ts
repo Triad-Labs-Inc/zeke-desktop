@@ -17,6 +17,16 @@ import { openSafeZip } from "../src/office/ooxmlZip.ts";
 
 const target = { slideId: "s1", elementId: "t1" } as const;
 
+const replaceCell = (row: number, column: number, text: string): StudioSlidesCommand => ({
+  type: "edit_table_cell",
+  from: 0,
+  to: Number.MAX_SAFE_INTEGER,
+  ...target,
+  row,
+  column,
+  text,
+});
+
 /** A table made in the editor: typed cells, a row added, a cell filled, lines between rows only. */
 const editedDeck = (more: ReadonlyArray<StudioSlidesCommand> = []): StudioSlidesDeck => {
   const deck: StudioSlidesDeck = {
@@ -26,24 +36,15 @@ const editedDeck = (more: ReadonlyArray<StudioSlidesCommand> = []): StudioSlides
     theme: defaultStudioSlideTheme,
     slides: [{ id: "s1", elements: [newStudioSlideTable("t1", 2, 3)] }],
   };
-  const cell = (row: number, column: number, text: string): StudioSlidesCommand => ({
-    type: "edit_table_cell",
-    from: 0,
-    to: Number.MAX_SAFE_INTEGER,
-    ...target,
-    row,
-    column,
-    text,
-  });
   const result = applyStudioSlidesCommands(deck, [
-    cell(0, 0, "Plan"),
-    cell(0, 1, "Seats"),
-    cell(0, 2, "MRR"),
-    cell(1, 0, "Team"),
-    cell(1, 1, "4,120"),
-    cell(1, 2, "$74k"),
+    replaceCell(0, 0, "Plan"),
+    replaceCell(0, 1, "Seats"),
+    replaceCell(0, 2, "MRR"),
+    replaceCell(1, 0, "Team"),
+    replaceCell(1, 1, "4,120"),
+    replaceCell(1, 2, "$74k"),
     { type: "insert_table_row", ...target, at: 2 },
-    cell(2, 0, "Business"),
+    replaceCell(2, 0, "Business"),
     { type: "fill_table_cells", ...target, cells: [{ row: 2, column: 0 }], fill: "#F6E6DF" },
     { type: "update_element", ...target, kind: "table", changes: { borders: "rows" } },
     ...more,
@@ -172,15 +173,7 @@ describe("exporting a table edited on a slide", () => {
         commands.push({ type: "insert_table_row", ...target, at: row });
       }
       for (let row = 0; row < studioMaxTableRows; row += 1) {
-        commands.push({
-          type: "edit_table_cell",
-          from: 0,
-          to: Number.MAX_SAFE_INTEGER,
-          ...target,
-          row,
-          column: 0,
-          text: tall,
-        });
+        commands.push(replaceCell(row, 0, tall));
       }
       const deck = editedDeck(commands);
       const el = tableIn(deck);

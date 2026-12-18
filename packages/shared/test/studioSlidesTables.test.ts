@@ -47,6 +47,16 @@ const deckWith = (el: StudioSlideTableElement): StudioSlidesDeck => ({
 
 const target = { slideId: "s1", elementId: "t1" } as const;
 
+const replaceCell = (row: number, column: number, text: string): StudioSlidesCommand => ({
+  type: "edit_table_cell",
+  from: 0,
+  to: Number.MAX_SAFE_INTEGER,
+  ...target,
+  row,
+  column,
+  text,
+});
+
 const tableOf = (result: StudioSlidesCommandResult): StudioSlideTableElement => {
   if (!result.ok) {
     throw new Error(result.message);
@@ -69,62 +79,24 @@ const grid = (rows: number, columns: number) =>
 describe("table cells", () => {
   it("replaces one cell's text and the table grows to fit a longer one", () => {
     const before = table(grid(2, 2), { height: 10 });
-    const after = tableOf(
-      run(before, {
-        type: "edit_table_cell",
-        from: 0,
-        to: Number.MAX_SAFE_INTEGER,
-        ...target,
-        row: 1,
-        column: 0,
-        text: "Business",
-      }),
-    );
+    const after = tableOf(run(before, replaceCell(1, 0, "Business")));
     expect(after.rows).toEqual([
       ["0.0", "0.1"],
       ["Business", "1.1"],
     ]);
     expect(after.height).toBeCloseTo(studioSlideTableLayout(after).contentHeight, 1);
-    const wrapped = tableOf(
-      run(after, {
-        type: "edit_table_cell",
-        from: 0,
-        to: Number.MAX_SAFE_INTEGER,
-        ...target,
-        row: 1,
-        column: 1,
-        text: "a\nb\nc",
-      }),
-    );
+    const wrapped = tableOf(run(after, replaceCell(1, 1, "a\nb\nc")));
     expect(wrapped.height).toBeGreaterThan(after.height);
   });
 
   it("drops characters a deck cannot hold and keeps line breaks", () => {
-    const after = tableOf(
-      run(table(grid(1, 1)), {
-        type: "edit_table_cell",
-        from: 0,
-        to: Number.MAX_SAFE_INTEGER,
-        ...target,
-        row: 0,
-        column: 0,
-        text: "a\u0000b\r\nc",
-      }),
-    );
+    const after = tableOf(run(table(grid(1, 1)), replaceCell(0, 0, "a\u0000b\r\nc")));
     expect(after.rows[0]![0]).toBe("ab\nc");
   });
 
   it("cuts a cell's text at the limit without splitting a character in two", () => {
     const text = `${"a".repeat(studioMaxSlideCellLength - 1)}😀b`;
-    const result = run(table(grid(1, 1)), {
-      type: "edit_table_cell",
-      from: 0,
-      to: Number.MAX_SAFE_INTEGER,
-      ...target,
-      row: 0,
-      column: 0,
-      text,
-    });
+    const result = run(table(grid(1, 1)), replaceCell(0, 0, text));
     const after = tableOf(result);
     expect(after.rows[0]![0]).toBe("a".repeat(studioMaxSlideCellLength - 1));
     expect(validateStudioSlidesDeck(deckWith(after)).ok).toBe(true);
@@ -178,15 +150,7 @@ describe("table cells", () => {
   });
 
   it("refuses a cell that is not there", () => {
-    const result = run(table(grid(2, 2)), {
-      type: "edit_table_cell",
-      from: 0,
-      to: Number.MAX_SAFE_INTEGER,
-      ...target,
-      row: 2,
-      column: 0,
-      text: "x",
-    });
+    const result = run(table(grid(2, 2)), replaceCell(2, 0, "x"));
     expect(result).toEqual({ ok: false, message: "That cell no longer exists." });
   });
 });
