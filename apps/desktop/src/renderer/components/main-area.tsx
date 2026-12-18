@@ -14,14 +14,15 @@ import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { useNotificationTarget } from "../lib/useNotificationTarget.ts";
 import { useReportShownPage } from "../lib/useUnread.ts";
 import { useConversationDocsTab } from "../lib/useConversationDocsTab.ts";
-import { findSelectedEntry } from "../lib/workspaces.ts";
+import type { DocShareSources } from "../lib/docShare.ts";
+import { type AccountWorkspace, findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelBrowsePage } from "./channel-browse.tsx";
 import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
 import { OpenDocContext } from "./doc-message-card.tsx";
 import { CreateSpaceDialog } from "./create-space-dialog.tsx";
 import { DocPage, DocsHome } from "./doc-page.tsx";
 import { SheetPage } from "./sheet-page.tsx";
-import { useOpenDocEditor } from "../lib/docEditors.ts";
+import { type DocEditor, docListStandingOf, useOpenDocEditor } from "../lib/docEditors.ts";
 import { SpaceHome } from "./space-home.tsx";
 import { SpaceMembersDialog } from "./space-members-dialog.tsx";
 import { SpacesOverview } from "./spaces-overview.tsx";
@@ -144,8 +145,7 @@ export function MainArea({
   const openDocEditor = useOpenDocEditor(
     docs.openDocId,
     docs.openDocId === null ? undefined : docs.kindOf(docs.openDocId),
-    docs.workspace !== undefined &&
-      (docs.workspace.status === "loaded" || docs.workspace.fromCache),
+    docListStandingOf(docs.workspace),
   );
   // A notification's click shows the channel's page, from Members too.
   useNotificationTarget(messages, pages);
@@ -260,29 +260,11 @@ export function MainArea({
       case "docs": {
         const people = membersOf(members, selected)?.members ?? [];
         const page =
-          docs.openDocId !== null && openDocEditor === "sheets" ? (
-            <SheetPage
-              key={`${accountId} ${workspaceId} ${docs.openDocId}`}
-              entry={selected}
-              docs={docs}
-              docId={docs.openDocId}
-              notices={notices}
-            />
-          ) : docs.openDocId !== null && openDocEditor === "waiting" ? (
-            <main aria-label="Opening" className="flex min-w-0 flex-1 bg-background" />
-          ) : docs.openDocId !== null && openDocEditor === "none" ? (
-            <main
-              aria-label="Can't open this document"
-              className="flex min-w-0 flex-1 items-center justify-center bg-background px-6"
-            >
-              <p className="text-sm/5 text-muted-foreground">
-                This version of Zeke can't open decks yet.
-              </p>
-            </main>
-          ) : docs.openDocId !== null ? (
-            <DocPage
+          docs.openDocId !== null ? (
+            <DocEditorFor
               // A doc of its own each time: the last one closes, this one opens.
               key={`${accountId} ${workspaceId} ${docs.openDocId}`}
+              editor={openDocEditor}
               entry={selected}
               docs={docs}
               docId={docs.openDocId}
@@ -407,4 +389,50 @@ function QuietPage({ title, line, notices }: { title: string; line: string; noti
       </div>
     </main>
   );
+}
+
+/** The open doc, in the editor of its kind (`docEditors.ts`). */
+function DocEditorFor({
+  editor,
+  entry,
+  docs,
+  docId,
+  notices,
+  shareSources,
+}: {
+  editor: DocEditor;
+  entry: AccountWorkspace;
+  docs: DocsController;
+  docId: string;
+  notices: ReactNode;
+  shareSources: DocShareSources;
+}) {
+  switch (editor) {
+    case "doc":
+      return (
+        <DocPage
+          entry={entry}
+          docs={docs}
+          docId={docId}
+          notices={notices}
+          shareSources={shareSources}
+        />
+      );
+    case "sheets":
+      return <SheetPage entry={entry} docs={docs} docId={docId} notices={notices} />;
+    case "waiting":
+      return <main aria-label="Opening" className="flex min-w-0 flex-1 bg-background" />;
+    case "none":
+      return (
+        <main
+          aria-label="Can't open this document"
+          className="flex min-w-0 flex-1 items-center justify-center bg-background px-6"
+        >
+          <p className="text-sm/5 text-muted-foreground">
+            This version of Zeke can't open decks yet.
+          </p>
+        </main>
+      );
+  }
+  return editor satisfies never;
 }

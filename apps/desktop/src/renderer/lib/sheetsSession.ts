@@ -1,30 +1,37 @@
 import type {
+  StudioDocumentPatchRequest,
+  StudioDocumentVersionMeta,
+} from "@zeke/shared/studioDocumentContracts";
+import type {
   StudioSheetCellAlign,
   StudioSheetChartBinding,
   StudioSheetPatchOp,
   StudioSheetsWorkbook,
 } from "@zeke/shared/studioSheets";
-import type { StudioDocumentPatchResult } from "../../studioIpc.ts";
-import type { SheetUndoEntry } from "./studioSheetsGridModel.ts";
-import type {
-  SheetsConflictState,
-  UseStudioSheetsMutationsOptions,
-} from "./useStudioSheetsMutations.ts";
+import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
+import type { SheetSelectionRange, SheetUndoEntry } from "./studioSheetsGridModel.ts";
 
 /**
  * The one interface the Sheets grid (`studio-sheets-viewer.tsx`) edits
- * through, so it never sees how or where a workbook is kept:
+ * through, so it never sees how or where a workbook is kept. A session is
+ * a small storage port ({@link SheetsStoragePort}) under the grid's
+ * commands (`useSheetCommands.ts`), which build the same operations for
+ * every storage (`studioSheetsGridModel.ts`):
  *
  * - Studio's (`useStudioSheetsMutations`) saves versions of a private
  *   `.sheets.json`, with conflicts when another save came first.
  * - A Space's (`useSpaceSheetsSession`) writes each operation into the
  *   live document's Yjs copy, where simultaneous edits merge; it has no
  *   versions and never a conflict, and its undo is the standard Yjs undo.
- *
- * The grid builds the same operations for both (`studioSheetsGridModel.ts`).
  */
 
-/** How the grid hands a session its operations; see `useStudioSheetsMutations`. */
+/** A Studio version an edit starts on; `null`s before the first. */
+export interface SheetsVersion {
+  readonly versionId: string | null;
+  readonly versionNumber: number | null;
+}
+
+/** How the grid hands a session its operations. */
 export interface SheetsEnqueueOptions {
   readonly ops?: ReadonlyArray<StudioSheetPatchOp>;
   /** Builds the operations from the workbook as the session holds it when they run. */
@@ -33,16 +40,61 @@ export interface SheetsEnqueueOptions {
     readonly undoEntry?: SheetUndoEntry | null;
   } | null;
   readonly undoEntry?: SheetUndoEntry | null;
+  /** `none` keeps the edit out of undo (adding and deleting sheets). */
   readonly historyMode?: "record" | "undo" | "redo" | "none";
-  /** The Studio version an edit was started on; a Space session has none. */
-  readonly explicitBaseVersion?: {
-    readonly versionId: string | null;
-    readonly versionNumber: number | null;
-  };
+  /** Studio only: the version an edit was started on. */
+  readonly explicitBaseVersion?: SheetsVersion;
   readonly allowDuringConflict?: boolean;
-  readonly onCommitted?: (result: StudioDocumentPatchResult) => void;
+  /** Runs once the edit is kept. */
+  readonly onCommitted?: () => void;
 }
 
+export interface SheetsConflictState {
+  readonly message: string;
+  readonly latestVersion: StudioDocumentVersionMeta | undefined;
+  readonly pendingOps: ReadonlyArray<StudioSheetPatchOp>;
+  readonly canReapply: boolean;
+}
+
+/** Studio only: its versions, and what it offers when another save came first. */
+export interface StudioConflictControls {
+  readonly conflict: SheetsConflictState | null;
+  readonly dismissConflict: () => void;
+  readonly reloadLatest: () => void;
+  readonly reapplyConflict: () => void;
+  readonly versionSnapshot: () => SheetsVersion;
+  /** Resolves once every edit so far is saved; `false` if one could not be. */
+  readonly flushPendingSaves: () => Promise<boolean>;
+}
+
+/** Where a workbook is kept, as the grid's commands see it. */
+export interface SheetsStoragePort {
+  readonly enqueue: (options: SheetsEnqueueOptions) => Promise<boolean>;
+  readonly undo: () => void;
+  readonly redo: () => void;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly saving: boolean;
+  readonly errorMessage: string | null;
+  readonly showError: (message: string) => void;
+  readonly dismissError: () => void;
+  /** Drops what undo holds of a deleted sheet, for an undo that cannot follow it. */
+  readonly forgetSheet?: (sheetId: string) => void;
+  readonly conflict?: StudioConflictControls;
+}
+
+/** The grid's state its commands work on. */
+export interface SheetsGridOptions {
+  readonly activeSheetId: string | undefined;
+  readonly selection: SheetSelectionRange;
+  readonly visibleRowSet: ReadonlySet<number> | undefined;
+  readonly visibleRowOrder: ReadonlyArray<number> | undefined;
+  readonly readOnly: boolean;
+  readonly onSelectRange: (next: SheetSelectionRange) => void;
+  readonly onSwitchSheet: (sheetId: string) => void;
+}
+
+/** What the grid edits through. */
 export interface SheetsSession {
   readonly saving: boolean;
   readonly canUndo: boolean;
@@ -53,10 +105,7 @@ export interface SheetsSession {
   readonly dismissConflict: () => void;
   readonly dismissError: () => void;
   /** The Studio version an edit starts on; `null`s in a Space. */
-  readonly getVersionSnapshot: () => {
-    readonly versionId: string | null;
-    readonly versionNumber: number | null;
-  };
+  readonly getVersionSnapshot: () => SheetsVersion;
   /** Resolves once every edit so far is kept; `false` if one could not be. */
   readonly flushPendingSaves: () => Promise<boolean>;
   readonly enqueueSheetOps: (options: SheetsEnqueueOptions) => Promise<boolean>;
@@ -79,8 +128,25 @@ export interface SheetsSession {
   readonly handleReapplyConflict: () => void;
 }
 
-/** What the grid gives a session: the workbook it shows, its selection and callbacks. */
-export type SheetsSessionOptions = UseStudioSheetsMutationsOptions;
+/** How Studio keeps a workbook: versions it saves and reloads. */
+export interface StudioSheetsSaving {
+  readonly versionId: string | null;
+  readonly versionNumber: number | null;
+  readonly onPatchDocument: (
+    request: StudioDocumentPatchRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  readonly onReloadLatest: () => Promise<void>;
+}
+
+/** What the grid gives its session: Studio's saving only when the grid is Studio's. */
+export interface SheetsSessionOptions extends SheetsGridOptions {
+  readonly fileId: string;
+  readonly workbook: StudioSheetsWorkbook;
+  readonly versionId?: StudioSheetsSaving["versionId"] | undefined;
+  readonly versionNumber?: StudioSheetsSaving["versionNumber"] | undefined;
+  readonly onPatchDocument?: StudioSheetsSaving["onPatchDocument"] | undefined;
+  readonly onReloadLatest?: StudioSheetsSaving["onReloadLatest"] | undefined;
+}
 
 /**
  * A hook that makes the session the grid edits through. The grid calls
@@ -88,3 +154,14 @@ export type SheetsSessionOptions = UseStudioSheetsMutationsOptions;
  * the grid's whole life.
  */
 export type UseSheetsSession = (options: SheetsSessionOptions) => SheetsSession;
+
+/** The grid's props saying how it edits: Studio's saving, or a session of its own. */
+export type SheetsSessionSource =
+  | (StudioSheetsSaving & { readonly useSheetsSession?: undefined })
+  | {
+      readonly useSheetsSession: UseSheetsSession;
+      readonly versionId?: undefined;
+      readonly versionNumber?: undefined;
+      readonly onPatchDocument?: undefined;
+      readonly onReloadLatest?: undefined;
+    };

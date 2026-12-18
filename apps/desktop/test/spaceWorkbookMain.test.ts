@@ -5,8 +5,10 @@ import { Effect } from "effect";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
 import { newSheetTitle, newSpaceDocRequest } from "../src/main/docs/newSpaceDocs.ts";
-import { WorkbookCalc, workbookNotCalculated } from "../src/main/docs/WorkbookCalc.ts";
+import { WorkbookCalc } from "../src/main/docs/WorkbookCalc.ts";
+import { workbookNotCalculated } from "../src/workbookIpc.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
+import { withDocKindsOnDocRoutes } from "../src/main/serverApi/docKindsRoutes.ts";
 import { makeSpaceWorkbook, withCalculatedValues } from "../src/renderer/lib/spaceWorkbook.ts";
 import { scheme } from "./accountsFakes.ts";
 import { removeCacheFolders } from "./cacheFakes.ts";
@@ -77,6 +79,44 @@ describe("This build asks for doc and sheets", () => {
       // Its own query stays: the share dialog's channel members.
       assert.strictEqual(asked[2]?.searchParams.get("channelMembers"), "1");
     }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("and on no other route: some refuse a query name they do not know", () => {
+    const { asked, layer } = recordingServer();
+    return Effect.gen(function* () {
+      const server = yield* ServerApi;
+      const calls: ReadonlyArray<Effect.Effect<unknown, unknown>> = [
+        server.listSpaces("t", workspaceId),
+        server.getSpace("t", workspaceId, spaceId),
+        server.createDocFolder("t", workspaceId, "Drafts"),
+      ];
+      for (const call of calls) {
+        yield* Effect.ignore(call);
+      }
+      assert.strictEqual(asked.length, calls.length);
+      for (const url of asked) {
+        assert.deepStrictEqual(kindsOf(url), [], url.pathname);
+      }
+    }).pipe(Effect.provide(layer));
+  });
+
+  it("once, and only where a route of docs is asked for", () => {
+    const doc = `/api/workspaces/${workspaceId}/docs/${docId}`;
+    assert.strictEqual(withDocKindsOnDocRoutes(doc), `${doc}?kinds=doc,sheets`);
+    assert.strictEqual(
+      withDocKindsOnDocRoutes(`${doc}?channelMembers=1`),
+      `${doc}?channelMembers=1&kinds=doc,sheets`,
+    );
+    // A route that names its kinds already keeps them.
+    assert.strictEqual(withDocKindsOnDocRoutes(`${doc}?kinds=doc`), `${doc}?kinds=doc`);
+    assert.strictEqual(
+      withDocKindsOnDocRoutes(`/api/workspaces/${workspaceId}/doc-folders`),
+      `/api/workspaces/${workspaceId}/doc-folders`,
+    );
+    assert.strictEqual(
+      withDocKindsOnDocRoutes(`/api/workspaces/${workspaceId}/inbox/read`),
+      `/api/workspaces/${workspaceId}/inbox/read`,
+    );
   });
 
   it.effect("on the doc's live connection", () =>

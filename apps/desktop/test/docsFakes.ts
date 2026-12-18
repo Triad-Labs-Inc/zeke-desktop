@@ -49,6 +49,8 @@ export interface FakeDoc {
   publicLinkBy?: TestUser;
   /** The Space it was moved into (`spacesFakes.ts`); none by default. */
   spaceId?: string | null;
+  /** Its kind; a prose doc when left out. */
+  kind?: "doc" | "slides" | "sheets";
 }
 
 export interface FakeFolder {
@@ -72,6 +74,7 @@ const RouteBody = Schema.fromJsonString(
     target: Schema.optionalKey(Schema.Struct({ userId: Schema.optionalKey(Schema.String) })),
     role: Schema.optionalKey(DocRole),
     enabled: Schema.optionalKey(Schema.Boolean),
+    kind: Schema.optionalKey(Schema.String),
   }),
 );
 
@@ -217,6 +220,7 @@ export const installDocRoutes = (server: FakeServer) => {
   const docOf = (doc: FakeDoc, userId: string) => ({
     _tag: "Doc",
     id: doc.id,
+    kind: doc.kind ?? "doc",
     spaceId: doc.spaceId ?? null,
     title: doc.title,
     ownerId: doc.ownerId,
@@ -423,6 +427,7 @@ export const installDocRoutes = (server: FakeServer) => {
       if (method === "POST") {
         const doc = routes.addDoc(workspace.id, user, parsed.title ?? "");
         if (typeof parsed.folderId === "string") doc.folderId = parsed.folderId;
+        if (parsed.kind === "slides" || parsed.kind === "sheets") doc.kind = parsed.kind;
         return json(200, docOf(doc, user.id));
       }
       return new Response("Not found", { status: 404 });

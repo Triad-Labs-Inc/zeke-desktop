@@ -29,10 +29,11 @@ import { type DocCommentsController, useDocComments } from "../lib/useDocComment
 import { useDocMedia } from "../lib/useDocMedia.ts";
 import { useDocVersions } from "../lib/useDocVersions.ts";
 import type { CommentFocus, DocsController } from "../lib/useDocs.ts";
-import { type DocSessionStore, useDocSession, useDocSessionValue } from "../lib/useDocSession.ts";
+import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.ts";
 import { useNow } from "../lib/useNow.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
-import { DocBanners, DocGone } from "./doc-banners.tsx";
+import { DocGone } from "./doc-banners.tsx";
+import { useDocumentAttempt, useDocumentFrame } from "./document-frame.tsx";
 import { type CommentDraft, DocCommentsPanel } from "./doc-comments-panel.tsx";
 import { DocHistoryPanel, DocVersionPreviewView } from "./doc-history-panel.tsx";
 import { DocPageBar } from "./doc-page-bar.tsx";
@@ -81,9 +82,7 @@ export function DocPage(props: {
   /** The people and channels the share menu offers. */
   shareSources: DocShareSources;
 }) {
-  // Each attempt is a page and a session of its own.
-  const [attempt, setAttempt] = useState(0);
-  const reopen = useCallback(() => setAttempt((current) => current + 1), []);
+  const { attempt, reopen } = useDocumentAttempt();
   return <OpenDocPage key={attempt} {...props} onReopen={reopen} />;
 }
 
@@ -102,18 +101,7 @@ function OpenDocPage({
   shareSources: DocShareSources;
   onReopen: () => void;
 }) {
-  const store = useDocSession(entry.accountId, entry.workspace.id, docId);
-  const listed = docs.workspace?.docs.find((doc) => doc.id === docId);
-  // The doc as last listed, for a doc that leaves the list (deleted, access ended).
-  const [known, setKnown] = useState(listed);
-  if (listed !== undefined && listed !== known) {
-    setKnown(listed);
-  }
-  const doc = listed ?? known;
-  const gone = useDocSessionValue(
-    store,
-    (snapshot) => docCapabilitiesOf(snapshot.state, undefined).gone,
-  );
+  const { store, listed, doc, title, gone, banners } = useDocumentFrame(entry, docs, docId);
   // Ended with unsent edits too, while the page offers to save or discard
   // them (`gone` is `null` then).
   const ended = useDocSessionValue(
@@ -225,7 +213,6 @@ function OpenDocPage({
     return null;
   };
 
-  const title = doc?.title ?? "";
   const canDropImages = canEditBody && preview === null;
   return (
     <main aria-label={docTitleOf(title)} className="flex min-w-0 flex-1 bg-background">
@@ -286,11 +273,7 @@ function OpenDocPage({
             ) : (
               <div className="px-6 pt-7 pb-24">
                 <article className="mx-auto flex w-full max-w-[680px] flex-col">
-                  <DocBanners
-                    store={store}
-                    onSaveCopy={() => docs.saveUnsentCopy(docId, title)}
-                    onDiscard={() => docs.discardUnsent(docId)}
-                  />
+                  {banners}
                   <DocTitle
                     docId={docId}
                     doc={doc}

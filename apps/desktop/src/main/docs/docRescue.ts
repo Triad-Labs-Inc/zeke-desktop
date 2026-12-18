@@ -6,8 +6,7 @@ import {
 } from "@zeke/doc-sync";
 import type { Doc } from "@zeke/shared";
 import type { DocKind } from "@zeke/shared/docRules";
-import { docLiveSocketUrl } from "@zeke/shared/docUrls";
-import { withDesktopDocKinds } from "../../desktopDocKinds.ts";
+import { desktopDocLiveSocketUrl } from "../serverApi/docKindsRoutes.ts";
 import { Effect, Queue, Result } from "effect";
 import type { DocsAnswer } from "../../docsIpc.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
@@ -37,7 +36,7 @@ const uploadDocState = (
   Effect.scoped(
     Effect.gen(function* () {
       const socket = yield* docSocket.open(
-        withDesktopDocKinds(docLiveSocketUrl(address, target.workspaceId, target.docId)),
+        desktopDocLiveSocketUrl(address, target.workspaceId, target.docId),
         target.token,
       );
       const upload = makeDocRescueUpload(update);
@@ -77,8 +76,8 @@ export const saveRescueCopy = (options: {
   readonly workspaceId: string;
   readonly title: string;
   readonly bytes: Uint8Array;
-  /** The kind of the doc the edits are of; a prose doc when left out. */
-  readonly kind?: DocKind;
+  /** The kind of the doc the edits are of: the copy is of the same kind. */
+  readonly kind: DocKind;
 }): Effect.Effect<DocsAnswer<Doc>> =>
   Effect.gen(function* () {
     const { server, token, workspaceId, bytes } = options;
@@ -89,7 +88,7 @@ export const saveRescueCopy = (options: {
     const created = yield* server
       .createDoc(token, workspaceId, {
         title: copyTitleOf(options.title),
-        ...(options.kind === undefined ? {} : { kind: options.kind }),
+        kind: options.kind,
       })
       .pipe(Effect.result);
     if (Result.isFailure(created)) {

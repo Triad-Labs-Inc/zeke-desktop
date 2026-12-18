@@ -88,7 +88,7 @@ const listInCache = (setup: Setup, docs: ReadonlyArray<FakeDoc>) =>
       docs: docs.map((doc) => ({
         _tag: "Doc" as const,
         id: doc.id,
-        kind: "doc" as const,
+        kind: doc.kind ?? ("doc" as const),
         spaceId: null,
         title: doc.title,
         ownerId: doc.ownerId,
@@ -399,6 +399,58 @@ describe("DocSync", () => {
           }),
         );
       }),
+  );
+
+  it.effect("saves a workbook's unsent edits as a workbook once it has left the docs list", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const book = setup.routes.addDoc(setup.engine, ada, "Budget");
+      book.kind = "sheets";
+      setup.room.hang = true;
+      let unsent: Uint8Array = new Uint8Array(0);
+      yield* run(setup, (events) =>
+        Effect.gen(function* () {
+          yield* listInCache(setup, [setup.notes, book]);
+          const opened = yield* openAsAda(setup, book);
+          const window = makeWindow(events);
+          window.catchUp();
+          yield* typeInWindow(window, "Q3 figures");
+          yield* waitForState(events, "one unsent edit", (state) => state.unsentCount === 1);
+          yield* (yield* DocSync).closeDoc(opened.sessionId);
+          const kept = yield* cachedDoc(setup, book);
+          unsent = Y.mergeUpdates([
+            ...(kept.snapshot === undefined ? [] : [kept.snapshot]),
+            ...kept.unsent.map((each) => each.update),
+          ]);
+        }),
+      );
+      // Deleted elsewhere: the next list no longer has it.
+      book.deleted = true;
+      setup.room.hang = false;
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* listInCache(setup, [setup.notes]);
+          const saved = yield* (yield* DocSync).saveUnsentDocCopy(
+            ada.id,
+            setup.engine,
+            book.id,
+            "Budget",
+          );
+          if (saved.status !== "done") throw new Error(saved.message);
+          assert.strictEqual(saved.value.kind, "sheets");
+          assert.strictEqual(
+            setup.routes.docs.find((doc) => doc.id === saved.value.id)?.kind,
+            "sheets",
+          );
+          // The copy holds exactly the workbook's unsent state.
+          const copy = setup.room.ydocOf(saved.value.id);
+          const expected = new Y.Doc();
+          Y.applyUpdate(expected, unsent);
+          assert.deepStrictEqual(Y.encodeStateVector(copy), Y.encodeStateVector(expected));
+          assert.strictEqual(docText(copy), "Q3 figures");
+        }),
+      );
+    }),
   );
 
   it.effect("opens a doc of a newer format read-only", () =>
@@ -858,6 +910,7 @@ describe("DocSync", () => {
             setup.engine,
             setup.notes.id,
             window.type(" later"),
+            "doc",
           );
           const upload = setup.room.sockets.find((socket) => socket.docId !== setup.notes.id);
           upload?.send({ kind: "Ack", clientSeq: 1 });

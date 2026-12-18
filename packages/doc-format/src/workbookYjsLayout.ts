@@ -3,6 +3,7 @@ import type {
   StudioSheetCellStyle,
   StudioSheetChartBinding,
   StudioSheetNamedRange,
+  StudioSheetPatchOp,
 } from "@zeke/shared/studioSheets";
 import type * as Y from "yjs";
 
@@ -56,8 +57,43 @@ export const workbookRootNames = {
  */
 export const workbookFormatVersionKey = (version: number): string => `formatVersion.${version}`;
 
-export const workbookSheetMapName = (sheetId: string): string => `sheet:${sheetId}`;
-export const workbookCellsMapName = (sheetId: string): string => `cells:${sheetId}`;
+const sheetMapPrefix = "sheet:";
+const cellsMapPrefix = "cells:";
+
+export const workbookSheetMapName = (sheetId: string): string => `${sheetMapPrefix}${sheetId}`;
+export const workbookCellsMapName = (sheetId: string): string => `${cellsMapPrefix}${sheetId}`;
+
+/**
+ * Every root type a workbook edit of `ydoc` can write: those the doc holds
+ * now, and the sheet and cells maps that `pendingOps` are about to add. A
+ * `Y.UndoManager` of workbook edits keeps them all in its scope, so it
+ * must be given the new sheets' maps before the ops are written.
+ */
+export const workbookRootTypes = (
+  ydoc: Y.Doc,
+  pendingOps: ReadonlyArray<StudioSheetPatchOp> = [],
+): Array<Y.Array<unknown> | Y.Map<unknown>> => {
+  const names = new Set(ydoc.share.keys());
+  names.add(workbookRootNames.sheetOrder);
+  for (const op of pendingOps) {
+    if (op.op === "add_sheet" && op.sheetId !== undefined) {
+      names.add(workbookSheetMapName(op.sheetId));
+      names.add(workbookCellsMapName(op.sheetId));
+    }
+  }
+  return [...names].flatMap((name): Array<Y.Array<unknown> | Y.Map<unknown>> => {
+    if (name === workbookRootNames.sheetOrder || name === workbookRootNames.chartOrder) {
+      return [ydoc.getArray<unknown>(name)];
+    }
+    const isMap =
+      name === workbookRootNames.meta ||
+      name === workbookRootNames.charts ||
+      name === workbookRootNames.namedRanges ||
+      name.startsWith(sheetMapPrefix) ||
+      name.startsWith(cellsMapPrefix);
+    return isMap ? [ydoc.getMap<unknown>(name)] : [];
+  });
+};
 
 /** The sheet map entry that marks a deleted sheet. */
 export const workbookSheetDeletedKey = "deleted";

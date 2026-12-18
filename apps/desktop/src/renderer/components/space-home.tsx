@@ -9,6 +9,7 @@ import {
   SearchIcon,
 } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import {
@@ -126,7 +127,7 @@ export function SpaceHome({
   }, [unopened, spaceId, openHome]);
 
   const [movingHere, setMovingHere] = useState(false);
-  const create = async (kind: "doc" | "sheets") => {
+  const create = async (kind: CreatableDocKind) => {
     setNotice(null);
     setNotice(await docs.createSpaceDoc(spaceId, kind));
   };

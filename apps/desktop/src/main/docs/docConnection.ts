@@ -11,8 +11,7 @@ import {
 } from "@zeke/doc-sync";
 import { DocNotFound, NotSignedIn, WorkspaceNotFound } from "@zeke/shared";
 import { docPing } from "@zeke/shared/docSyncProtocol";
-import { docLiveSocketUrl } from "@zeke/shared/docUrls";
-import { withDesktopDocKinds } from "../../desktopDocKinds.ts";
+import { desktopDocLiveSocketUrl } from "../serverApi/docKindsRoutes.ts";
 import {
   openWithinMillis,
   pauseBeforeReconnect,
@@ -153,7 +152,7 @@ export const makeDocConnectionRunner = (options: {
     Effect.scoped(
       Effect.gen(function* () {
         const socket = yield* docSocket.open(
-          withDesktopDocKinds(docLiveSocketUrl(address, target.workspaceId, target.docId)),
+          desktopDocLiveSocketUrl(address, target.workspaceId, target.docId),
           token,
         );
         const first = yield* Queue.take(socket.events).pipe(

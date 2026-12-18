@@ -38,7 +38,8 @@ import { makeSelectedWorkspaceCore } from "../workspaceLists/selectedWorkspaceLi
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { docNotices, docsNoticeOf } from "./docNotices.ts";
 import { DocSync } from "./DocSync.ts";
-import { type NewSpaceDocKind, newSpaceDocRequest } from "./newSpaceDocs.ts";
+import type { CreatableDocKind } from "../../desktopDocKinds.ts";
+import { newSpaceDocRequest } from "./newSpaceDocs.ts";
 import {
   cachedListOf,
   type DocsState,
@@ -656,7 +657,7 @@ export class Docs extends Context.Service<
       accountId: string,
       workspaceId: string,
       spaceId: string,
-      kind?: NewSpaceDocKind,
+      kind?: CreatableDocKind,
     ): Effect.Effect<DocsAnswer<Doc>>;
     renameDoc(
       accountId: string,

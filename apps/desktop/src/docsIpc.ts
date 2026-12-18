@@ -16,6 +16,7 @@ import type {
   WorkspacePublicDocLinks,
 } from "@zeke/shared";
 import type { DocSessionState, DocSessionStatus } from "@zeke/doc-sync";
+import type { CreatableDocKind } from "./desktopDocKinds.ts";
 import type { DocPresencePerson, DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
 
 export type { DocPresencePerson, DocRemoteCursor, DocSessionState, DocSessionStatus };
@@ -270,7 +271,7 @@ export interface DocsZekeApi {
     accountId: string,
     workspaceId: string,
     spaceId: string,
-    kind?: "doc" | "sheets",
+    kind?: CreatableDocKind,
   ): Promise<DocsAnswer<DocEncoded>>;
   renameDoc(
     accountId: string,

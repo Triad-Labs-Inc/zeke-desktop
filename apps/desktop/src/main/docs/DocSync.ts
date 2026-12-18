@@ -10,6 +10,7 @@ import {
   mergedDocState,
 } from "@zeke/doc-sync";
 import type { Doc } from "@zeke/shared";
+import type { DocKind } from "@zeke/shared/docRules";
 import { reconnectDelayMillis, stableAfterMillis } from "@zeke/shared/reconnectTimings";
 import { Clock, Context, Effect, Fiber, Layer, Queue, Random, Semaphore } from "effect";
 import { randomUUID } from "node:crypto";
@@ -84,6 +85,11 @@ interface DocConnection {
 /** One doc open here. */
 interface OpenDoc {
   readonly session: DocSession;
+  /**
+   * The doc's kind as it opened, kept with each unsent edit: a rescue copy
+   * is of this kind even once the doc has left the list.
+   */
+  readonly kind: DocKind;
   /** The account's token when the doc opened: the doc closes once the account no longer holds it. */
   readonly token: string;
   /** Serializes the steps of the connection and of the window's edits, so frames leave in order. */
@@ -272,7 +278,13 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           // fall back to individual updates (each already <= docMaxUpdateBytes) if so.
           const toPersist = merged.length <= docMaxUpdateBytes ? [merged] : group;
           for (const entry of toPersist) {
-            const seq = yield* cache.appendUnsentDocUpdate(accountId, workspaceId, docId, entry);
+            const seq = yield* cache.appendUnsentDocUpdate(
+              accountId,
+              workspaceId,
+              docId,
+              entry,
+              open.kind,
+            );
             if (seq === undefined) {
               yield* Effect.logWarning(
                 "The local cache could not keep a doc edit; it is kept in memory until it is sent.",
@@ -541,6 +553,10 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           const listed = (yield* cache.docList(accountId, workspaceId))?.docs.find(
             (doc) => doc.id === docId,
           );
+          // As listed; for a doc the list no longer has, as its unsent edits
+          // say; else a prose doc, as the session reads a doc of no kind.
+          const kind =
+            listed?.kind ?? (yield* cache.unsentDocKind(accountId, workspaceId, docId)) ?? "doc";
           const session = makeDocSession({
             sessionId: randomUUID(),
             accountId,
@@ -552,10 +568,11 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
               listed === undefined
                 ? undefined
                 : { role: listed.role, formatVersion: listed.formatVersion },
-            ...(listed === undefined ? {} : { kind: listed.kind }),
+            kind,
           });
           const open: OpenDoc = {
             session,
+            kind,
             token: lookup.session.token,
             lock: yield* Semaphore.make(1),
             local: yield* Queue.unbounded<Uint8Array>(),
@@ -642,12 +659,17 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
               const seqs = session.pending().map((each) => each.seq);
               return seqs.length === 0
                 ? ({ status: "error", message: docNotices.nothingToSave } as const)
-                : ({ status: "done", value: { seqs, bytes: session.encode() } } as const);
+                : ({
+                    status: "done",
+                    value: { seqs, bytes: session.encode(), kind: open.kind },
+                  } as const);
             }),
           );
         }
         const cached = yield* cache.cachedDoc(accountId, workspaceId, docId);
-        if (cached.unsent.length === 0) {
+        // Kept with the edits, so known even once the doc has left the list.
+        const kind = yield* cache.unsentDocKind(accountId, workspaceId, docId);
+        if (cached.unsent.length === 0 || kind === undefined) {
           return { status: "error", message: docNotices.nothingToSave } as const;
         }
         return {
@@ -655,6 +677,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           value: {
             seqs: cached.unsent.map((each) => each.seq),
             bytes: mergedDocState(cached.snapshot, cached.unsent),
+            kind,
           },
         } as const;
       });
@@ -708,10 +731,6 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         if (rescue.status === "error") {
           return rescue;
         }
-        // The copy is of the same kind: a workbook's edits saved as a prose doc would not read.
-        const kind = (yield* cache.docList(accountId, workspaceId))?.docs.find(
-          (doc) => doc.id === docId,
-        )?.kind;
         // The upload runs outside `lifecycle`: it may take a while, and
         // opening another doc meanwhile must not wait for it.
         const saved = yield* saveRescueCopy({
@@ -722,7 +741,8 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           workspaceId,
           title,
           bytes: rescue.value.bytes,
-          ...(kind === undefined ? {} : { kind }),
+          // Of the same kind: a workbook's edits saved as a prose doc would not read.
+          kind: rescue.value.kind,
         });
         if (saved.status === "done") {
           yield* oneAtATime(rescueSaved(accountId, workspaceId, docId, rescue.value.seqs));

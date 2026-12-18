@@ -2,6 +2,7 @@ import {
   applyWorkbookPatchOpsToYDoc,
   readWorkbookFromYDoc,
   workbookRootNames,
+  workbookRootTypes,
 } from "@zeke/doc-format/workbookEditing";
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import {
@@ -56,20 +57,6 @@ export interface SpaceWorkbook {
   readonly destroy: () => void;
 }
 
-/** Whether a root type of the doc is one a workbook edit writes (`workbookYjsLayout.ts`). */
-const isMapRoot = (name: string) =>
-  name === workbookRootNames.meta ||
-  name === workbookRootNames.charts ||
-  name === workbookRootNames.namedRanges ||
-  name.startsWith("sheet:") ||
-  name.startsWith("cells:");
-const isArrayRoot = (name: string) =>
-  name === workbookRootNames.sheetOrder || name === workbookRootNames.chartOrder;
-
-/** The sheet ids the ops make: their maps must be in undo's scope before they are written. */
-const newSheetIdsOf = (ops: ReadonlyArray<StudioSheetPatchOp>) =>
-  ops.flatMap((op) => (op.op === "add_sheet" && op.sheetId !== undefined ? [op.sheetId] : []));
-
 export function makeSpaceWorkbook(ydoc: Y.Doc): SpaceWorkbook {
   const undo = new Y.UndoManager(ydoc.getArray(workbookRootNames.sheetOrder), {
     trackedOrigins: new Set([undoableOrigin]),
@@ -79,21 +66,9 @@ export function makeSpaceWorkbook(ydoc: Y.Doc): SpaceWorkbook {
   const listeners = new Set<() => void>();
   let inputs: StudioSheetsWorkbook | null = null;
 
-  /** Brings every workbook root the doc has, and the new sheets' ones, into undo's scope. */
-  const scopeAll = (newSheetIds: ReadonlyArray<string>) => {
-    const names = new Set(ydoc.share.keys());
-    names.add(workbookRootNames.sheetOrder);
-    for (const sheetId of newSheetIds) {
-      names.add(`sheet:${sheetId}`);
-      names.add(`cells:${sheetId}`);
-    }
-    for (const name of names) {
-      if (isArrayRoot(name)) {
-        undo.addToScope(ydoc.getArray(name));
-      } else if (isMapRoot(name)) {
-        undo.addToScope(ydoc.getMap(name));
-      }
-    }
+  /** Brings every workbook root the doc has, and those `ops` add, into undo's scope. */
+  const scopeAll = (ops: ReadonlyArray<StudioSheetPatchOp> = []) => {
+    undo.addToScope(workbookRootTypes(ydoc, ops));
   };
 
   const tell = () => {
@@ -116,7 +91,7 @@ export function makeSpaceWorkbook(ydoc: Y.Doc): SpaceWorkbook {
       return inputs;
     },
     apply: (ops, options) => {
-      scopeAll(newSheetIdsOf(ops));
+      scopeAll(ops);
       let result: StudioSheetPatchApplyResult | undefined;
       ydoc.transact(
         () => {
@@ -128,11 +103,11 @@ export function makeSpaceWorkbook(ydoc: Y.Doc): SpaceWorkbook {
       return result!;
     },
     undo: () => {
-      scopeAll([]);
+      scopeAll();
       return undo.undo() !== null;
     },
     redo: () => {
-      scopeAll([]);
+      scopeAll();
       return undo.redo() !== null;
     },
     canUndo: () => undo.canUndo(),

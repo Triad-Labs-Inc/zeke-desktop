@@ -16,5 +16,9 @@ export {
   workbookToYjsUpdate,
   writeWorkbookToYDoc,
 } from "./workbookYjs.ts";
-export { workbookFormatVersionKey, workbookRootNames } from "./workbookYjsLayout.ts";
+export {
+  workbookFormatVersionKey,
+  workbookRootNames,
+  workbookRootTypes,
+} from "./workbookYjsLayout.ts";
 export { readWorkbookFromYDoc } from "./workbookYjsRead.ts";

@@ -20,6 +20,10 @@ export const workbookChannels = [WorkbookIpcChannel.calculateWorkbook] as const;
 
 export type WorkbookChannel = (typeof workbookChannels)[number];
 
+/** Said when a workbook could not be calculated, by main or over IPC; its inputs still show. */
+export const workbookNotCalculated =
+  "Zeke could not calculate this sheet. Its values may be out of date.";
+
 /** A calculated workbook, or one calm sentence saying why not. Never a thrown error. */
 export type WorkbookCalcAnswer =
   | { readonly status: "done"; readonly value: StudioSheetsWorkbook }

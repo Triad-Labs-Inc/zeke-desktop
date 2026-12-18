@@ -2,9 +2,7 @@ import { workbookToYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import type { CreateSpaceDocRequest } from "@zeke/shared";
 import { studioSheetsSchemaVersion } from "@zeke/shared/studioSheets";
 import { randomUUID } from "node:crypto";
-
-/** The kinds a Space's New menu makes in this build. */
-export type NewSpaceDocKind = "doc" | "sheets";
+import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 
 /** What a new workbook in a Space is called until someone renames it (board A2). */
 export const newSheetTitle = "Untitled sheet";
@@ -17,7 +15,7 @@ export const newSheetTitle = "Untitled sheet";
  * every Space workbook's new sheet's is (`applyWorkbookPatchOpsToYDoc`).
  */
 export const newSpaceDocRequest = (
-  kind: NewSpaceDocKind,
+  kind: CreatableDocKind,
   sheetId: string = randomUUID(),
 ): typeof CreateSpaceDocRequest.Type =>
   kind === "doc"

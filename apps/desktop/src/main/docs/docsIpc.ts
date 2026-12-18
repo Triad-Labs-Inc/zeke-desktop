@@ -34,6 +34,7 @@ import type {
   DocVersionListEncoded,
   WorkspacePublicDocLinksEncoded,
 } from "../../docsIpc.ts";
+import { creatableDocKinds } from "../../desktopDocKinds.ts";
 import { IpcChannel } from "../../ipc.ts";
 import { Docs } from "./Docs.ts";
 import { DocSync } from "./DocSync.ts";
@@ -75,7 +76,7 @@ const decodeCreateSpaceDoc = Schema.decodeUnknownOption(
   Schema.Struct({
     ...Workspace,
     spaceId: Uuid,
-    kind: Schema.optionalKey(Schema.Literals(["doc", "sheets"])),
+    kind: Schema.optionalKey(Schema.Literals(creatableDocKinds)),
   }),
 );
 const decodeMoveToSpace = Schema.decodeUnknownOption(

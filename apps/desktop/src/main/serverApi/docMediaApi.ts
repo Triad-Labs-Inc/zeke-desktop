@@ -11,7 +11,6 @@ import {
 } from "@zeke/shared";
 import type { LinkPreviewPicture } from "@zeke/shared/linkPreviewRules";
 import { Effect, Schema } from "effect";
-import { withDesktopDocKinds } from "../../desktopDocKinds.ts";
 import {
   docNotAllowed,
   noSuchDoc,
@@ -95,7 +94,7 @@ export const makeDocMediaApi = ({
 }: ServerApiTransport): DocMediaApi => ({
   uploadDocImage: (token, workspaceId, docId, bytes) =>
     sendReadingRefusals(
-      withDesktopDocKinds(docImagesPath(workspaceId, docId)),
+      docImagesPath(workspaceId, docId),
       {
         method: "POST",
         headers: { "content-type": "application/octet-stream", ...bearer(token) },
@@ -108,22 +107,22 @@ export const makeDocMediaApi = ({
     ),
 
   readDocImage: (token, workspaceId, docId, imageId) =>
-    openFileBody(withDesktopDocKinds(docImagePath(workspaceId, docId, imageId)), token, [
+    openFileBody(docImagePath(workspaceId, docId, imageId), token, [
       noSuchWorkspace,
       noSuchDoc,
       noSuchDocImage,
     ]),
 
   readDocLinkPreviewPicture: (token, workspaceId, docId, pageId, picture) =>
-    openFileBody(
-      withDesktopDocKinds(docLinkPreviewPicturePath(workspaceId, docId, pageId, picture)),
-      token,
-      [noSuchWorkspace, noSuchDoc, noSuchDocLinkPreview],
-    ),
+    openFileBody(docLinkPreviewPicturePath(workspaceId, docId, pageId, picture), token, [
+      noSuchWorkspace,
+      noSuchDoc,
+      noSuchDocLinkPreview,
+    ]),
 
   listDocLinkPreviews: (token, workspaceId, docId) =>
     sendReadingRefusals(
-      withDesktopDocKinds(docLinkPreviewsPath(workspaceId, docId)),
+      docLinkPreviewsPath(workspaceId, docId),
       { method: "GET", headers: bearer(token) },
       docRefusals,
       decodePreviewList,
@@ -133,7 +132,7 @@ export const makeDocMediaApi = ({
     Effect.gen(function* () {
       const body = yield* encodeBody(encodeResolve({ url }));
       return yield* sendReadingRefusals(
-        withDesktopDocKinds(docLinkPreviewsResolvePath(workspaceId, docId)),
+        docLinkPreviewsResolvePath(workspaceId, docId),
         // The server reads the page before it answers: as long as a file's step.
         { ...jsonRequest("POST", body, bearer(token)), timeout: "60 seconds" },
         [...docRefusals, noSuchDocLinkPreview],

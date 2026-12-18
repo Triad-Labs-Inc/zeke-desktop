@@ -1,3 +1,4 @@
+import type { DocKind } from "@zeke/shared/docRules";
 import { Clock, Effect } from "effect";
 import type { CacheDatabase } from "./cacheDatabase.ts";
 import type { CachedDoc, CachedDocList } from "./cacheDocs.ts";
@@ -21,19 +22,29 @@ export interface DocCacheMethods {
   saveDocList(accountId: string, workspaceId: string, list: CachedDocList): Effect.Effect<void>;
   /** The doc's snapshot and its unsent edits, oldest first; nothing for none. */
   cachedDoc(accountId: string, workspaceId: string, docId: string): Effect.Effect<CachedDoc>;
+  /**
+   * The kind of the doc its unsent edits are of, kept with them: known
+   * even once the doc has left the list. `undefined` when it has none.
+   */
+  unsentDocKind(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+  ): Effect.Effect<DocKind | undefined>;
   /** The docs of the workspace with unsent edits. */
   docIdsWithUnsent(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<string>>;
   /**
    * Adds an unsent edit, creating the file if needed, and schedules a
    * debounced WAL checkpoint (`checkpoint_fullfsync`, flushed at quit);
    * answers its `seq` (the frame's `clientSeq`), or `undefined` when it could
-   * not be written (no file to use, a full disk).
+   * not be written (no file to use, a full disk). `kind` is the doc's.
    */
   appendUnsentDocUpdate(
     accountId: string,
     workspaceId: string,
     docId: string,
     update: Uint8Array,
+    kind: DocKind,
   ): Effect.Effect<number | undefined>;
   /** Takes out the doc's unsent edits `seqs`: the room stored them. */
   deleteUnsentDocUpdates(
@@ -107,13 +118,19 @@ export const makeDocCache = ({
       : withFile(accountId, { create: false, fallback: noCachedDoc }, (database) =>
           database.docs.cachedDoc(workspaceId, docId),
         ),
+  unsentDocKind: (accountId, workspaceId, docId) =>
+    isHidden(accountId, workspaceId)
+      ? Effect.undefined
+      : withFile(accountId, { create: false, fallback: undefined }, (database) =>
+          database.docs.unsentKind(workspaceId, docId),
+        ),
   docIdsWithUnsent: (accountId, workspaceId) =>
     isHidden(accountId, workspaceId)
       ? Effect.succeed([])
       : withFile(accountId, { create: false, fallback: [] }, (database) =>
           database.docs.docIdsWithUnsent(workspaceId),
         ),
-  appendUnsentDocUpdate: (accountId, workspaceId, docId, update) =>
+  appendUnsentDocUpdate: (accountId, workspaceId, docId, update, kind) =>
     Effect.gen(function* () {
       if (isHidden(accountId, workspaceId)) {
         return undefined;
@@ -122,7 +139,7 @@ export const makeDocCache = ({
       const seq = yield* withFile(
         accountId,
         { create: true, fallback: undefined as number | undefined },
-        (database) => database.docs.appendUnsent(workspaceId, docId, update, now),
+        (database) => database.docs.appendUnsent(workspaceId, docId, update, now, kind),
       );
       if (seq !== undefined) {
         yield* scheduleCheckpoint(accountId);
@@ -161,6 +178,7 @@ export const disabledDocCache: DocCacheMethods = {
   docList: () => Effect.undefined,
   saveDocList: () => Effect.void,
   cachedDoc: () => Effect.succeed(noCachedDoc),
+  unsentDocKind: () => Effect.undefined,
   docIdsWithUnsent: () => Effect.succeed([]),
   appendUnsentDocUpdate: () => Effect.undefined,
   deleteUnsentDocUpdates: () => Effect.void,

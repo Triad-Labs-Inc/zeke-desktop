@@ -3,10 +3,11 @@ import { workbookToYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import { type StudioSheetsWorkbook, studioSheetsSchemaVersion } from "@zeke/shared/studioSheets";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { App } from "../src/renderer/App.tsx";
-import { docEditorOf } from "../src/renderer/lib/docEditors.ts";
+import { docEditorOf, docListStandingOf } from "../src/renderer/lib/docEditors.ts";
 import {
   channelsView,
   docsNav,
@@ -88,7 +89,10 @@ const calculate = (workbook: StudioSheetsWorkbook) => {
   return { status: "done", value: { ...workbook, sheets } } as const;
 };
 
-const launch = (options: Parameters<typeof stubZeke>[0] = {}) => {
+const launch = (
+  options: Parameters<typeof stubZeke>[0] = {},
+  { strict = false }: { readonly strict?: boolean } = {},
+) => {
   const zeke = stubZeke({
     view: oneAccount,
     workspaces: workspacesAs(),
@@ -106,7 +110,16 @@ const launch = (options: Parameters<typeof stubZeke>[0] = {}) => {
     calculateWorkbook: calculate,
     ...options,
   });
-  render(<App />);
+  // StrictMode as the app runs in development (`main.tsx`): every effect runs twice on mount.
+  render(
+    strict ? (
+      <StrictMode>
+        <App />
+      </StrictMode>
+    ) : (
+      <App />
+    ),
+  );
   return zeke;
 };
 
@@ -128,13 +141,33 @@ const sheetOpen = async (title: string) => {
 
 describe("Opening a document by its kind", () => {
   it("picks the editor from the kind, and waits while it is not known", () => {
-    expect(docEditorOf("sheets", true)).toBe("sheets");
-    expect(docEditorOf("doc", true)).toBe("doc");
-    expect(docEditorOf(undefined, false)).toBe("waiting");
-    // Gone from a loaded list: the prose page says so and offers any rescue.
-    expect(docEditorOf(undefined, true)).toBe("doc");
+    expect(docEditorOf("sheets", "current")).toBe("sheets");
+    expect(docEditorOf("doc", "current")).toBe("doc");
+    expect(docEditorOf("sheets", "cached")).toBe("sheets");
+    expect(docEditorOf(undefined, "none")).toBe("waiting");
+    // Gone from the server's list: the prose page says so and offers any rescue.
+    expect(docEditorOf(undefined, "current")).toBe("doc");
     // No deck editor in this build: never the prose editor.
-    expect(docEditorOf("slides", true)).toBe("none");
+    expect(docEditorOf("slides", "current")).toBe("none");
+  });
+
+  it("waits while only this computer's list is shown: a new workbook may be missing from it", () => {
+    expect(docEditorOf(undefined, "cached")).toBe("waiting");
+    const view = {
+      accountId: "a",
+      workspaceId: "w",
+      docs: [],
+      folders: [],
+      reloading: false,
+      error: null,
+      unsentDocIds: [],
+    };
+    expect(docListStandingOf(undefined)).toBe("none");
+    expect(docListStandingOf({ ...view, status: "loading", fromCache: false })).toBe("none");
+    expect(docListStandingOf({ ...view, status: "loading", fromCache: true })).toBe("cached");
+    expect(docListStandingOf({ ...view, status: "loaded", fromCache: false })).toBe("current");
+    // The server could not be reached: the cached list is all there will be.
+    expect(docListStandingOf({ ...view, status: "error", fromCache: true })).toBe("current");
   });
 
   it("opens a workbook in the grid from its Space and a doc in the prose editor", async () => {
@@ -309,6 +342,51 @@ describe("A Space workbook's grid", () => {
     fireEvent.contextMenu(cell("B1"));
     expect(screen.queryByRole("menuitem", { name: /insert|row|column/i })).toBeNull();
     expect(main.textContent).not.toMatch(/insert (row|column)|delete (row|column)/i);
+  }, 20_000);
+
+  it("stays live under StrictMode: edits show, calculate, and undo", async () => {
+    const zeke = launch({}, { strict: true });
+    const user = userEvent.setup();
+    await openDocsPlace(user);
+    const home = await openSpace(user, "Q1 planning");
+    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    const main = await sheetOpen("FY27 revenue model");
+    await waitFor(() => expect(cell("B2").textContent).toBe("1482"));
+
+    const grid = within(main).getByRole("grid", { name: "Spreadsheet Model" });
+    fireEvent.pointerDown(cell("B1"), { button: 0 });
+    fireEvent.keyDown(grid, { key: "8" });
+    const editor = screen.getByTestId("sheet-cell-editor");
+    fireEvent.change(editor, { target: { value: "800" } });
+    fireEvent.keyDown(editor, { key: "Enter" });
+    await waitFor(() => expect(cell("B1").textContent).toBe("800"));
+    await waitFor(() => expect(cell("B2").textContent).toBe("1600"));
+    expect(zeke.docUpdates.length).toBeGreaterThan(0);
+
+    fireEvent.keyDown(grid, { key: "z", metaKey: true });
+    await waitFor(() => expect(cell("B1").textContent).toBe("741"));
+    await waitFor(() => expect(cell("B2").textContent).toBe("1482"));
+  }, 20_000);
+
+  it("lets an editor add a sheet to a workbook left with none, which opens in the grid", async () => {
+    const empty = workbookToYjsUpdate({ ...fy27Workbook, sheets: [] });
+    const zeke = launch({ openDocSnapshot: (docId) => (docId === fy27.id ? empty : undefined) });
+    const user = userEvent.setup();
+    await openDocsPlace(user);
+    const home = await openSpace(user, "Q1 planning");
+    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    const main = await screen.findByRole("main", { name: "FY27 revenue model" });
+    expect(await within(main).findByText("This sheet has nothing in it.")).toBeTruthy();
+
+    await user.click(within(main).getByRole("button", { name: "Add sheet" }));
+    expect(await within(main).findByRole("grid", { name: "Spreadsheet Sheet1" })).toBeTruthy();
+    const sent = new Y.Doc();
+    Y.applyUpdate(sent, empty);
+    for (const { update } of zeke.docUpdates) Y.applyUpdate(sent, update);
+    const order = sent.getArray<string>("sheetOrder").toArray();
+    expect(order).toHaveLength(1);
+    // A random id, so two people recovering the workbook at once never pick the same one.
+    expect(order[0]).toMatch(/^[0-9a-f-]{36}$/);
   }, 20_000);
 });
 

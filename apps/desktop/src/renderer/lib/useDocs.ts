@@ -1,5 +1,6 @@
 import type { DocKind, DocsViewEncoded } from "@zeke/shared";
 import { useState } from "react";
+import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded, DocsAnswer } from "../../docsIpc.ts";
 import { useMainProcessView } from "./useMainProcessView.ts";
 import { type SpacesController, type SpacesPage, useSpaces } from "./useSpaces.ts";
@@ -84,7 +85,7 @@ export interface DocsController {
    * title focused, or with `kind: "sheets"` "Untitled sheet". Its sentence
    * when it fails is the caller's to show.
    */
-  readonly createSpaceDoc: (spaceId: string, kind?: "doc" | "sheets") => Promise<ActionError>;
+  readonly createSpaceDoc: (spaceId: string, kind?: CreatableDocKind) => Promise<ActionError>;
   /**
    * The kind of a doc: as the list says, or as its create answered while
    * the list does not hold it yet; `undefined` when neither knows it.

@@ -39,6 +39,7 @@ import {
   ServerUnreachable,
   type WorkspaceCallFailure,
 } from "./types.ts";
+import { withDocKindsOnDocRoutes } from "./docKindsRoutes.ts";
 
 /** How long one request may take before the server counts as unreachable. */
 const requestTimeout = "15 seconds";
@@ -262,7 +263,7 @@ export const makeServerApiTransport = ({ serverAddress, scheme, fetch }: ServerA
       if (serverAddress === undefined) {
         return yield* new ServerUnreachable({ reason: "no-server" });
       }
-      const url = new URL(path, serverAddress);
+      const url = new URL(withDocKindsOnDocRoutes(path), serverAddress);
       return yield* Effect.tryPromise({
         try: async (signal): Promise<{ readonly status: number; readonly body: unknown }> => {
           const response = await fetch(url, {
@@ -347,7 +348,7 @@ export const makeServerApiTransport = ({ serverAddress, scheme, fetch }: ServerA
       if (serverAddress === undefined) {
         return yield* new ServerUnreachable({ reason: "no-server" });
       }
-      const url = new URL(path, serverAddress);
+      const url = new URL(withDocKindsOnDocRoutes(path), serverAddress);
       const controller = new AbortController();
       const cancel = () => controller.abort();
       const answer = yield* Effect.tryPromise({

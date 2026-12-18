@@ -1,16 +1,26 @@
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import type * as Y from "yjs";
 import type { DocEncoded } from "../../docsIpc.ts";
-import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
+import type { SpaceWorkbook } from "../lib/spaceWorkbook.ts";
+import { generateNextSheetName } from "../lib/studioSheetsGridModel.ts";
 import type { DocsController } from "../lib/useDocs.ts";
-import { type DocSessionStore, useDocSession, useDocSessionValue } from "../lib/useDocSession.ts";
+import { useDocSessionValue } from "../lib/useDocSession.ts";
 import { useNow } from "../lib/useNow.ts";
-import { makeUseSpaceSheetsSession } from "../lib/useSpaceSheetsSession.ts";
-import { sheetPageViewOf, useSpaceWorkbook } from "../lib/useSpaceWorkbook.ts";
+import {
+  makeUseSpaceSheetsSession,
+  spaceNewSheetId,
+  spaceSheetEditRefused,
+} from "../lib/useSpaceSheetsSession.ts";
+import { sheetPageViewOf, useSpaceWorkbook, useWorkbookValues } from "../lib/useSpaceWorkbook.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
-import { DocBanners, DocGone } from "./doc-banners.tsx";
+import {
+  DocumentFrame,
+  type DocumentFrameState,
+  useDocumentAttempt,
+  useDocumentFrame,
+} from "./document-frame.tsx";
 import { KindTile } from "./doc-kind-mark.tsx";
 import { StudioSheetsViewer } from "./studio/studio-sheets-viewer.tsx";
 import { Button } from "./ui/button.tsx";
@@ -38,8 +48,7 @@ export function SheetPage(props: {
   docId: string;
   notices: ReactNode;
 }) {
-  const [attempt, setAttempt] = useState(0);
-  const reopen = useCallback(() => setAttempt((current) => current + 1), []);
+  const { attempt, reopen } = useDocumentAttempt();
   return <OpenSheetPage key={attempt} {...props} onReopen={reopen} />;
 }
 
@@ -56,54 +65,29 @@ function OpenSheetPage({
   notices: ReactNode;
   onReopen: () => void;
 }) {
-  const store = useDocSession(entry.accountId, entry.workspace.id, docId);
-  const listed = docs.workspace?.docs.find((doc) => doc.id === docId);
-  // The doc as last listed, for a doc that leaves the list (deleted, access ended).
-  const [known, setKnown] = useState(listed);
-  if (listed !== undefined && listed !== known) {
-    setKnown(listed);
-  }
-  const doc = listed ?? known;
-  const ydoc = useDocSessionValue(store, (snapshot) => snapshot.ydoc);
-  const gone = useDocSessionValue(
-    store,
-    (snapshot) => docCapabilitiesOf(snapshot.state, undefined).gone,
-  );
-  const space = docs.spaces.summaryOf(doc?.spaceId ?? null);
-  const title = docTitleOf(doc?.title ?? "");
+  const frame = useDocumentFrame(entry, docs, docId);
+  const ydoc = useDocSessionValue(frame.store, (snapshot) => snapshot.ydoc);
+  const title = docTitleOf(frame.title);
   return (
-    <main aria-label={title} className="flex min-w-0 flex-1 flex-col bg-background">
-      <SheetHeader doc={doc} spaceName={space?.name ?? null} />
-      {notices === null ? null : <div className="px-4 pt-2">{notices}</div>}
-      {gone !== null ? (
-        <DocGone status={gone} />
-      ) : ydoc === null ? (
+    <DocumentFrame
+      frame={frame}
+      header={<SheetHeader doc={frame.doc} spaceName={frame.space?.name ?? null} />}
+      notices={notices}
+    >
+      {ydoc === null ? (
         <SheetLoading title={title} />
       ) : (
         <SheetBody
           // A new copy (after unsent edits were discarded): a new grid, with its own undo.
           key={ydoc.guid}
           ydoc={ydoc}
-          store={store}
+          frame={frame}
           docId={docId}
           title={title}
-          banners={
-            <DocBanners
-              store={store}
-              onSaveCopy={() => docs.saveUnsentCopy(docId, doc?.title ?? "")}
-              onDiscard={() => docs.discardUnsent(docId)}
-            />
-          }
           onTryAgain={onReopen}
-          spaceName={space?.name ?? null}
-          onBackToSpace={
-            doc?.spaceId === null || doc?.spaceId === undefined
-              ? null
-              : () => docs.showSpaces({ kind: "space", spaceId: doc.spaceId! })
-          }
         />
       )}
-    </main>
+    </DocumentFrame>
   );
 }
 
@@ -187,63 +171,65 @@ function SheetFailed({
   );
 }
 
-/** Studio refuses nothing here: a Space session never saves through Studio. */
-const noStudioSaves = () =>
-  Promise.resolve({
-    ok: false,
-    error: "invalid_request",
-    message: "A Space workbook saves as you edit.",
-  } as const);
-const nothingToReload = () => Promise.resolve();
-
 function SheetBody({
   ydoc,
-  store,
-  docId,
-  title,
-  banners,
-  spaceName,
-  onTryAgain,
-  onBackToSpace,
+  ...props
 }: {
   ydoc: Y.Doc;
-  store: DocSessionStore;
+  frame: DocumentFrameState;
   docId: string;
   title: string;
-  banners: ReactNode;
-  spaceName: string | null;
   onTryAgain: () => void;
-  onBackToSpace: (() => void) | null;
 }) {
-  const { workbook, shown, charts, calcProblem } = useSpaceWorkbook(ydoc);
+  const workbook = useSpaceWorkbook(ydoc);
+  return workbook === null ? (
+    <SheetLoading title={props.title} />
+  ) : (
+    <SheetWorkbook workbook={workbook} {...props} />
+  );
+}
+
+function SheetWorkbook({
+  workbook,
+  frame,
+  docId,
+  title,
+  onTryAgain,
+}: {
+  workbook: SpaceWorkbook;
+  frame: DocumentFrameState;
+  docId: string;
+  title: string;
+  onTryAgain: () => void;
+}) {
+  const { shown, charts, calcProblem } = useWorkbookValues(workbook);
   const useSheetsSession = useMemo(() => makeUseSpaceSheetsSession(workbook), [workbook]);
-  const error = useDocSessionValue(store, (snapshot) => snapshot.error);
-  const state = useDocSessionValue(store, (snapshot) => snapshot.state);
+  const error = useDocSessionValue(frame.store, (snapshot) => snapshot.error);
+  const state = useDocSessionValue(frame.store, (snapshot) => snapshot.state);
   const canEdit = state?.canEdit === true;
-  const view = sheetPageViewOf({ error, state, sheetCount: shown.sheets.length });
-  // A workbook the room has sent once never goes back to loading.
-  const [wasReady, setWasReady] = useState(false);
-  if (view === "ready" && !wasReady) {
-    setWasReady(true);
+  const [everReady, setEverReady] = useState(false);
+  const view = sheetPageViewOf({ error, state, sheetCount: shown.sheets.length, everReady });
+  if (view === "ready" && !everReady) {
+    setEverReady(true);
   }
-  if (view === "failed" && !wasReady) {
+  if (view === "failed") {
     return (
-      <SheetFailed spaceName={spaceName} onTryAgain={onTryAgain} onBackToSpace={onBackToSpace} />
+      <SheetFailed
+        spaceName={frame.space?.name ?? null}
+        onTryAgain={onTryAgain}
+        onBackToSpace={frame.backToSpace}
+      />
     );
   }
-  if (view === "loading" || shown.sheets.length === 0) {
-    return view === "loading" ? (
-      <SheetLoading title={title} />
-    ) : (
-      <div className="flex flex-1 flex-col px-6 pt-6">
-        {banners}
-        <p className="text-sm/5 text-muted-foreground">This sheet has nothing in it.</p>
-      </div>
-    );
+  if (view === "loading") {
+    return <SheetLoading title={title} />;
+  }
+  if (shown.sheets.length === 0) {
+    return <NoSheets workbook={workbook} canEdit={canEdit} banners={frame.banners} />;
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="px-4 empty:hidden [&>*]:mt-3 [&>*]:mb-0">{banners}</div>
+      <div className="px-4 empty:hidden [&>*]:mt-3 [&>*]:mb-0">{frame.banners}</div>
       {calcProblem === null ? null : (
         <p role="status" className="px-4 pt-2 text-[13px]/5 text-muted-foreground">
           {calcProblem}
@@ -251,16 +237,45 @@ function SheetBody({
       )}
       <StudioSheetsViewer
         fileId={docId}
-        versionId={null}
-        versionNumber={null}
         workbook={shown}
         charts={charts}
         title={title}
         readOnly={!canEdit}
-        onPatchDocument={noStudioSaves}
-        onReloadLatest={nothingToReload}
         useSheetsSession={useSheetsSession}
       />
+    </div>
+  );
+}
+
+/**
+ * A workbook with no sheet left (people deleted the last ones at once):
+ * an editor can add a new, empty one, which opens in the grid.
+ */
+function NoSheets({
+  workbook,
+  canEdit,
+  banners,
+}: {
+  workbook: SpaceWorkbook;
+  canEdit: boolean;
+  banners: ReactNode;
+}) {
+  const [refused, setRefused] = useState(false);
+  const addSheet = () => {
+    const sheetId = spaceNewSheetId();
+    const name = generateNextSheetName(workbook.inputs().sheets);
+    // Never undone, as adding a sheet from the tabs is not.
+    const result = workbook.apply([{ op: "add_sheet", sheetId, name }], { undoable: false });
+    setRefused(!result.ok);
+  };
+  return (
+    <div className="flex flex-1 flex-col items-start gap-3 px-6 pt-6">
+      {banners}
+      <p className="text-sm/5 text-muted-foreground">This sheet has nothing in it.</p>
+      {canEdit ? <Button onClick={addSheet}>Add sheet</Button> : null}
+      {refused ? (
+        <p className="text-[13px]/5 text-muted-foreground">{spaceSheetEditRefused}</p>
+      ) : null}
     </div>
   );
 }

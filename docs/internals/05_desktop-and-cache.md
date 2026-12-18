@@ -15,8 +15,9 @@
   (`spaceWorkbook.ts`, with the standard `Y.UndoManager` over this person's edits only), and its
   values come from main's IronCalc worker (`WorkbookCalc.ts`) on the inputs that copy reads;
   calculated values are never stored. The desktop names the kinds it opens (`desktopDocKinds.ts`)
-  on every route that lists, searches or opens docs, the socket included: a route asked without
-  them answers as for an older build, which never sees a workbook.
+  on every route that lists, searches or opens docs, the socket included, in one place
+  (`docKindsRoutes.ts`): a route asked without them answers as for an older build, which never
+  sees a workbook.
 - **Preload (`apps/desktop/src/preload`):** Thin typed bridge exposing `window.zeke` (`src/ipc.ts`).
   Every IPC handler checks `appPage.ts` so only the app's own page and frame can call main.
 - **Renderer (`apps/desktop/src/renderer`):** Plain React with zero credentials, zero Node APIs,

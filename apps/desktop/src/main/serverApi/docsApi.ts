@@ -63,7 +63,6 @@ import {
   type ServerApiTransport,
 } from "./transport.ts";
 import type { DocDetailsReadOptions } from "../../docsIpc.ts";
-import { withDesktopDocKinds } from "../../desktopDocKinds.ts";
 import type { DocsCallFailure } from "./types.ts";
 
 const decodeDoc = Schema.decodeUnknownEffect(Doc);
@@ -273,7 +272,7 @@ export interface DocsApi {
 export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsApi => ({
   listDocs: (token, workspaceId) =>
     sendReadingRefusals(
-      withDesktopDocKinds(workspaceDocsPath(workspaceId)),
+      workspaceDocsPath(workspaceId),
       { method: "GET", headers: bearer(token) },
       [noSuchWorkspace],
       decodeDocList,
@@ -281,11 +280,9 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
 
   getDoc: (token, workspaceId, docId, options) =>
     sendReadingRefusals(
-      withDesktopDocKinds(
-        options?.channelMembers === true
-          ? `${docPath(workspaceId, docId)}?${docChannelMembersQueryName}=1`
-          : docPath(workspaceId, docId),
-      ),
+      options?.channelMembers === true
+        ? `${docPath(workspaceId, docId)}?${docChannelMembersQueryName}=1`
+        : docPath(workspaceId, docId),
       { method: "GET", headers: bearer(token) },
       docRefusals,
       decodeDocDetails,
@@ -307,7 +304,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
     Effect.gen(function* () {
       const body = yield* encodeBody(encodeRenameDoc({ title }));
       return yield* sendReadingRefusals(
-        withDesktopDocKinds(docPath(workspaceId, docId)),
+        docPath(workspaceId, docId),
         jsonRequest("PATCH", body, bearer(token)),
         docRefusals,
         decodeDoc,
@@ -318,7 +315,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
     Effect.gen(function* () {
       const body = yield* encodeBody(encodeMoveDoc({ folderId }));
       return yield* sendReadingRefusals(
-        withDesktopDocKinds(docFolderPlacePath(workspaceId, docId)),
+        docFolderPlacePath(workspaceId, docId),
         jsonRequest("PUT", body, bearer(token)),
         [...docRefusals, noSuchDocFolder],
         decodeDoc,
@@ -327,7 +324,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
 
   deleteDoc: (token, workspaceId, docId) =>
     sendReadingRefusals(
-      withDesktopDocKinds(docPath(workspaceId, docId)),
+      docPath(workspaceId, docId),
       bodylessJsonRequest("DELETE", bearer(token)),
       docRefusals,
       decodeDocDeleted,
@@ -337,7 +334,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
     Effect.gen(function* () {
       const body = yield* encodeBody(encodeShareDoc(request));
       return yield* sendReadingRefusals(
-        withDesktopDocKinds(docSharePath(workspaceId, docId)),
+        docSharePath(workspaceId, docId),
         jsonRequest("POST", body, bearer(token)),
         docRefusals,
         decodeDocDetails,
@@ -348,7 +345,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
     Effect.gen(function* () {
       const body = yield* encodeBody(encodeUnshareDoc(request));
       return yield* sendReadingRefusals(
-        withDesktopDocKinds(docUnsharePath(workspaceId, docId)),
+        docUnsharePath(workspaceId, docId),
         jsonRequest("POST", body, bearer(token)),
         docRefusals,
         decodeDocDetails,
@@ -357,7 +354,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
 
   makeDocPrivate: (token, workspaceId, docId) =>
     sendReadingRefusals(
-      withDesktopDocKinds(docMakePrivatePath(workspaceId, docId)),
+      docMakePrivatePath(workspaceId, docId),
       bodylessJsonRequest("POST", bearer(token)),
       docRefusals,
       decodeDocDetails,
@@ -367,7 +364,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
     Effect.gen(function* () {
       const body = yield* encodeBody(encodeSetPublicLink({ enabled }));
       return yield* sendReadingRefusals(
-        withDesktopDocKinds(docPublicLinkPath(workspaceId, docId)),
+        docPublicLinkPath(workspaceId, docId),
         jsonRequest("POST", body, bearer(token)),
         [...docRefusals, publicDocLinksDisabled],
         decodeDocDetails,
@@ -406,7 +403,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
 
   checkDocLive: (token, workspaceId, docId) =>
     sendReadingRefusals(
-      withDesktopDocKinds(docLiveCheckPath(workspaceId, docId)),
+      docLiveCheckPath(workspaceId, docId),
       bodylessJsonRequest("POST", bearer(token)),
       [noSuchWorkspace, noSuchDoc],
       decodeDocLiveChecked,
@@ -414,7 +411,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
 
   listDocComments: (token, workspaceId, docId) =>
     sendReadingRefusals(
-      withDesktopDocKinds(docCommentsPath(workspaceId, docId)),
+      docCommentsPath(workspaceId, docId),
       { method: "GET", headers: bearer(token) },
       docRefusals,
       decodeDocCommentList,
@@ -424,7 +421,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
     Effect.gen(function* () {
       const body = yield* encodeBody(encodeCreateComment(request));
       return yield* sendReadingRefusals(
-        withDesktopDocKinds(docCommentsPath(workspaceId, docId)),
+        docCommentsPath(workspaceId, docId),
         jsonRequest("POST", body, bearer(token)),
         docRefusals,
         decodeDocComment,
@@ -435,7 +432,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
     Effect.gen(function* () {
       const body = yield* encodeBody(encodeCreateReply(request));
       return yield* sendReadingRefusals(
-        withDesktopDocKinds(docCommentRepliesPath(workspaceId, docId, commentId)),
+        docCommentRepliesPath(workspaceId, docId, commentId),
         jsonRequest("POST", body, bearer(token)),
         commentRefusals,
         decodeDocCommentReply,
@@ -446,7 +443,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
     Effect.gen(function* () {
       const body = yield* encodeBody(encodeResolveComment({ resolved }));
       return yield* sendReadingRefusals(
-        withDesktopDocKinds(docCommentResolvePath(workspaceId, docId, commentId)),
+        docCommentResolvePath(workspaceId, docId, commentId),
         jsonRequest("POST", body, bearer(token)),
         commentRefusals,
         decodeDocComment,
@@ -455,7 +452,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
 
   listDocVersions: (token, workspaceId, docId) =>
     sendReadingRefusals(
-      withDesktopDocKinds(docVersionsPath(workspaceId, docId)),
+      docVersionsPath(workspaceId, docId),
       { method: "GET", headers: bearer(token) },
       docRefusals,
       decodeDocVersionList,
@@ -463,7 +460,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
 
   getDocVersion: (token, workspaceId, docId, versionId) =>
     sendReadingRefusals(
-      withDesktopDocKinds(docVersionPath(workspaceId, docId, versionId)),
+      docVersionPath(workspaceId, docId, versionId),
       { method: "GET", headers: bearer(token) },
       versionRefusals,
       decodeDocVersionDetail,
@@ -471,7 +468,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
 
   copyDocVersion: (token, workspaceId, docId, versionId) =>
     sendReadingRefusals(
-      withDesktopDocKinds(docVersionCopyPath(workspaceId, docId, versionId)),
+      docVersionCopyPath(workspaceId, docId, versionId),
       jsonRequest("POST", "{}", bearer(token)),
       versionRefusals,
       decodeDoc,
