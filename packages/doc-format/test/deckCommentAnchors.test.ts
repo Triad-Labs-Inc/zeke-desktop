@@ -4,6 +4,7 @@ import * as Y from "yjs";
 import {
   applyDeckCommentAnchorToYDoc,
   collectDeckImageIdsFromYjsUpdate,
+  deckCommentAnchorFor,
   deckCommentTextRange,
   deckFormatVersionKey,
   deckFromYjsUpdate,
@@ -216,6 +217,56 @@ describe("anchoring a comment on a deck", () => {
   });
 });
 
+describe("the anchor a new comment asks for", () => {
+  it("names the slide, the object, or a range of a text box's text, which the room accepts", () => {
+    const ydoc = docOf();
+    const before = Y.encodeStateAsUpdate(ydoc);
+    expect(deckCommentAnchorFor(ydoc, { slideId })).toEqual({ slideId });
+    expect(deckCommentAnchorFor(ydoc, { slideId, elementId: shapeId })).toEqual({
+      slideId,
+      elementId: shapeId,
+    });
+    const onText = deckCommentAnchorFor(ydoc, { slideId, elementId: textId, from: 8, to: 12 });
+    expect(onText).toEqual({
+      slideId,
+      elementId: textId,
+      range: deckCommentTextRange(paragraphsOf(ydoc), 8, 12),
+    });
+    // Reading never writes the deck.
+    expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
+
+    expect(applyDeckCommentAnchorToYDoc(ydoc, onText!, commentC)).not.toBeNull();
+    expect(textOf(ydoc, readDeckCommentAnchors(ydoc).get(commentC)?.range ?? null)).toBe("grew");
+  });
+
+  it("is null for a target not in the deck or a range that is not one of a text box's text", () => {
+    const ydoc = docOf();
+    const length = paragraphsOf(ydoc).length;
+    const refused = [
+      { slideId: "slide-missing" },
+      { slideId, elementId: "el-missing" },
+      { slideId, elementId: "el-section-title" },
+      { slideId: "slide/../1" },
+      { slideId, elementId: "x".repeat(10_000) },
+      // A range needs an object, both ends, and a text box.
+      { slideId, from: 0, to: 4 },
+      { slideId, elementId: textId, from: 8 },
+      { slideId, elementId: textId, to: 12 },
+      { slideId, elementId: shapeId, from: 0, to: 1 },
+      // Empty, reversed, outside the text, not whole offsets.
+      { slideId, elementId: textId, from: 8, to: 8 },
+      { slideId, elementId: textId, from: 12, to: 8 },
+      { slideId, elementId: textId, from: -1, to: 4 },
+      { slideId, elementId: textId, from: 0, to: length + 1 },
+      { slideId, elementId: textId, from: 0.5, to: 4 },
+    ];
+    for (const target of refused) expect(deckCommentAnchorFor(ydoc, target)).toBeNull();
+    expect(
+      deckCommentAnchorFor(ydoc, { slideId, elementId: textId, from: 0, to: length }),
+    ).not.toBeNull();
+  });
+});
+
 describe("a text anchor while people type", () => {
   it("follows text typed before, inside and after it, alone or at once with another", () => {
     const ydoc = anchoredDoc();
@@ -354,6 +405,7 @@ describe("a deck's converters with anchors", () => {
     expect(editing.readDeckCommentAnchors).toBe(readDeckCommentAnchors);
     expect(editing.stripDeckCommentAnchorsFromYjsUpdate).toBe(stripDeckCommentAnchorsFromYjsUpdate);
     expect(editing.deckCommentTextRange).toBe(deckCommentTextRange);
+    expect(editing.deckCommentAnchorFor).toBe(deckCommentAnchorFor);
   });
 });
 

@@ -406,6 +406,50 @@ describe("Docs", () => {
             anchor: { start: "AQID", end: "AQIE" },
             mentionedUserIds: [],
           });
+
+          // A deck's place (a slide, an object, a range of its text) passes
+          // through to the room as it was sent.
+          const slideAnchor = {
+            kind: "slide",
+            slideId: "slide-a",
+            elementId: "el-text",
+            range: { start: "AQID", end: "AQIE" },
+          } as const;
+          const onSlide = yield* handlers[IpcChannel.createDocComment]({
+            ...doc,
+            input: {
+              body: "On a slide",
+              quote: "Hello",
+              anchor: slideAnchor,
+              mentionedUserIds: [],
+            },
+          });
+          if (onSlide.status !== "done") throw new Error(onSlide.message);
+          assert.deepStrictEqual(JSON.parse(posts()[2]?.body ?? "{}"), {
+            body: "On a slide",
+            quote: "Hello",
+            anchor: slideAnchor,
+            mentionedUserIds: [],
+          });
+          assert.deepStrictEqual(setup.routes.commentAnchors.get(onSlide.value.id), slideAnchor);
+          // A range names the object it is in.
+          assert.deepStrictEqual(
+            yield* handlers[IpcChannel.createDocComment]({
+              ...doc,
+              input: {
+                body: "Hi",
+                quote: "",
+                anchor: {
+                  kind: "slide",
+                  slideId: "slide-a",
+                  range: { start: "AQID", end: "AQIE" },
+                },
+                mentionedUserIds: [],
+              },
+            }),
+            { status: "error", message: notValidSentence },
+          );
+          assert.strictEqual(posts().length, 3);
         }),
       );
     }),

@@ -1,0 +1,201 @@
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  AnchoredCommentsView,
+  AnchoredThread,
+  AnchoredThreadGroup,
+} from "../lib/anchoredComments.ts";
+import type { SharePerson } from "../lib/docShare.ts";
+import type { DocCommentsController } from "../lib/useDocComments.ts";
+import { cn } from "../lib/utils.ts";
+import { CommentThreadCard } from "./comment-thread.tsx";
+import { Notice } from "./notice.tsx";
+
+/**
+ * The comments of a document whose comments stand on its parts (a deck's
+ * slides, a workbook's sheets), from boards B13 and B14: a summary of the
+ * part shown ("This slide · 2 open") with a switch to the whole document,
+ * then its open threads in reading order, each with its pin's number and
+ * what it is on. The selected thread opens with its replies, a reply box
+ * and its own Resolve button; the others show their first message and how
+ * many replies. Under them, "N resolved …" shows the resolved ones.
+ *
+ * Kind-neutral: every word comes from {@link AnchoredCommentsCopy} and
+ * `labelOf`, so a deck (`deck-comments-panel.tsx`) and a workbook each
+ * wrap it with their own.
+ */
+
+/** Which threads the panel lists: the part on screen, or the whole document's. */
+export type AnchoredCommentsMode = "scope" | "all";
+
+/** The panel's words, by kind of document. */
+export interface AnchoredCommentsCopy {
+  /** "This slide · 2 open", "All slides · 3 open". */
+  readonly summary: (mode: AnchoredCommentsMode, openCount: number) => string;
+  /** The switch to the other mode: "All slides" in `scope`, "This slide" in `all`. */
+  readonly switchTo: (mode: AnchoredCommentsMode) => string;
+  /** "1 resolved on this slide", "3 resolved in this deck". */
+  readonly resolved: (mode: AnchoredCommentsMode, count: number) => string;
+  /** The same button once the resolved threads show: "Hide resolved". */
+  readonly hideResolved: string;
+  /** A part's heading in the whole document's list ("Slide 3"); `null` for threads on no part. */
+  readonly scopeHeading: (scopeId: string | null) => string;
+  /** Nothing open: "No open comments on this slide.", "No open comments." */
+  readonly empty: (mode: AnchoredCommentsMode) => string;
+  readonly loading: string;
+}
+
+export function AnchoredCommentsPanel<TAnchor>({
+  view,
+  mode,
+  onModeChange,
+  copy,
+  labelOf,
+  comments,
+  people,
+  activeCommentId,
+  onSelectComment,
+  composer,
+  focusRequest = 0,
+}: {
+  view: AnchoredCommentsView<TAnchor>;
+  mode: AnchoredCommentsMode;
+  onModeChange: (mode: AnchoredCommentsMode) => void;
+  copy: AnchoredCommentsCopy;
+  /** What a thread is on, as its card says it ("On the chart"), in `mode`. */
+  labelOf: (thread: AnchoredThread<TAnchor>, mode: AnchoredCommentsMode) => string;
+  comments: DocCommentsController;
+  /** The workspace's people, for `@` and for naming mentions. */
+  people: ReadonlyArray<SharePerson>;
+  activeCommentId: string | null;
+  onSelectComment: (commentId: string) => void;
+  /** The box of a new comment being written, shown above the threads; `null` for none. */
+  composer?: ReactNode;
+  /** New each time the selected thread should take the focus (picked on the canvas). */
+  focusRequest?: number | undefined;
+}) {
+  const [showResolved, setShowResolved] = useState(false);
+  const namesById = useMemo(
+    () => new Map(people.map((person) => [person.userId, person.name])),
+    [people],
+  );
+  const list = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (focusRequest === 0 || activeCommentId === null) return;
+    const card = [
+      ...(list.current?.querySelectorAll<HTMLElement>("[data-comment-card]") ?? []),
+    ].find((element) => element.dataset["commentCard"] === activeCommentId);
+    card?.focus();
+  }, [focusRequest, activeCommentId]);
+
+  const openCount = mode === "scope" ? view.counts.openInScope : view.counts.open;
+  const resolvedCount = mode === "scope" ? view.counts.resolvedInScope : view.counts.resolved;
+  const resolvedShown = showResolved && resolvedCount > 0;
+  const nothingOpen = openCount === 0 && (composer ?? null) === null;
+
+  const card = (thread: AnchoredThread<TAnchor>) => {
+    const active = thread.comment.id === activeCommentId;
+    return (
+      <CommentThreadCard
+        key={thread.comment.id}
+        comment={thread.comment}
+        active={active}
+        look="anchored"
+        head={
+          <ThreadHead pinNumber={thread.pinNumber} active={active} label={labelOf(thread, mode)} />
+        }
+        actions={comments}
+        people={people}
+        namesById={namesById}
+        onSelect={() => onSelectComment(thread.comment.id)}
+      />
+    );
+  };
+  const threads = (
+    scoped: ReadonlyArray<AnchoredThread<TAnchor>>,
+    groups: ReadonlyArray<AnchoredThreadGroup<TAnchor>>,
+  ) =>
+    mode === "scope"
+      ? scoped.map(card)
+      : groups.map((group) => (
+          <section
+            key={group.scopeId ?? ""}
+            aria-label={copy.scopeHeading(group.scopeId)}
+            className="flex flex-col gap-[10px]"
+          >
+            <h3 className="px-[6px] pt-1 text-xs/4 font-semibold text-muted-foreground/80">
+              {copy.scopeHeading(group.scopeId)}
+            </h3>
+            {group.threads.map(card)}
+          </section>
+        ));
+
+  return (
+    <section
+      aria-label="Comments"
+      ref={list}
+      className="flex min-h-0 flex-1 flex-col gap-[10px] overflow-y-auto px-[10px] pb-3"
+    >
+      <div className="flex items-center justify-between gap-2 px-[6px] pt-3">
+        <p className="truncate text-xs/4 font-semibold text-muted-foreground/80">
+          {copy.summary(mode, openCount)}
+        </p>
+        <button
+          type="button"
+          onClick={() => onModeChange(mode === "scope" ? "all" : "scope")}
+          className="shrink-0 rounded-sm text-xs/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          {copy.switchTo(mode)}
+        </button>
+      </div>
+      {composer}
+      <Notice text={comments.error} />
+      {comments.loading && comments.comments.length === 0 ? (
+        <p className="px-[6px] text-[13px]/[18px] text-muted-foreground">{copy.loading}</p>
+      ) : null}
+      {nothingOpen && !comments.loading && comments.error === null ? (
+        <p className="px-[6px] text-[13px]/[18px] text-muted-foreground">{copy.empty(mode)}</p>
+      ) : null}
+      {threads(view.currentOpen, view.allOpen)}
+      {resolvedCount > 0 ? (
+        <button
+          type="button"
+          aria-expanded={resolvedShown}
+          onClick={() => setShowResolved(!resolvedShown)}
+          className="self-start rounded-sm px-[6px] py-1 text-left text-[13px]/[18px] text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          {resolvedShown ? copy.hideResolved : copy.resolved(mode, resolvedCount)}
+        </button>
+      ) : null}
+      {resolvedShown ? threads(view.currentResolved, view.allResolved) : null}
+    </section>
+  );
+}
+
+/** A thread's pin number (when it has a pin) and what it is on. */
+function ThreadHead({
+  pinNumber,
+  active,
+  label,
+}: {
+  pinNumber: number | null;
+  active: boolean;
+  label: string;
+}) {
+  return (
+    <span className="flex min-w-0 items-center gap-[6px]">
+      {pinNumber === null ? null : (
+        <span
+          data-pin-number={pinNumber}
+          className={cn(
+            "flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] leading-none font-bold",
+            active ? "bg-foreground text-background" : "bg-clay text-clay-foreground",
+          )}
+        >
+          {pinNumber}
+        </span>
+      )}
+      <span className="truncate text-xs/4 text-muted-foreground">{label}</span>
+    </span>
+  );
+}

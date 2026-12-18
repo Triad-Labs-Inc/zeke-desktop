@@ -6,6 +6,7 @@ import type {
   DocLinkPreviewResolved,
   DocCommentList,
   DocCommentReply,
+  DocCommentRequestAnchor,
   DocDetails,
   DocFolder,
   DocRole,
@@ -157,16 +158,19 @@ export type DocLinkPreviewEncoded = typeof DocLinkPreview.Encoded;
 export type DocLinkPreviewResolvedEncoded = typeof DocLinkPreviewResolved.Encoded;
 
 /**
- * A new comment, as the window sends it: the room marks `anchor`'s text,
- * or it stands on the block `targetBlockId` (an image) as a whole; never
- * both.
+ * A new comment, as the window sends it: the room marks `anchor`'s text
+ * (on a deck: keeps where it stands on a slide), or it stands on the
+ * block `targetBlockId` (an image) as a whole; never both.
  */
 export interface NewDocCommentInput {
   readonly body: string;
   /** The commented text as it reads now (an image's caption, for a block). */
   readonly quote: string;
-  /** Base64 Yjs relative positions; `null` for a comment on a block or the whole doc. */
-  readonly anchor: { readonly start: string; readonly end: string } | null;
+  /**
+   * A prose doc's text (base64 Yjs relative positions), or a deck's place
+   * (`kind: "slide"`); `null` for a comment on a block or the whole doc.
+   */
+  readonly anchor: typeof DocCommentRequestAnchor.Encoded | null;
   /** The block the comment stands on (an image); `null` or left out for text or the doc. */
   readonly targetBlockId?: string | null;
   readonly mentionedUserIds: ReadonlyArray<string>;
