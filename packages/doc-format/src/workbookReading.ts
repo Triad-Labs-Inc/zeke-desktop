@@ -4,7 +4,7 @@ import { isFormulaInput } from "@zeke/shared/studioSheetsPatch";
 import * as Y from "yjs";
 import type { ExtractedDocBlock } from "./docReading.ts";
 import { inspectYjsUpdate, type YjsUpdateFormat } from "./yjsUpdateFormat.ts";
-import { workbookRootNames } from "./workbookYjs.ts";
+import { workbookRootNames } from "./workbookYjsLayout.ts";
 
 /**
  * The most characters of a workbook's readable copy kept for search, over

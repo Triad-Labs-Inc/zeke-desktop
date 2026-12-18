@@ -10,13 +10,12 @@ export {
 export {
   applyUntrustedWorkbookPatchOpsToYDoc,
   applyWorkbookPatchOpsToYDoc,
-  readWorkbookFromYDoc,
-  workbookFormatVersionKey,
   workbookFromYjsUpdate,
-  workbookRootNames,
   workbookToYjsUpdate,
   writeWorkbookToYDoc,
 } from "./workbookYjs.ts";
+export { workbookFormatVersionKey, workbookRootNames } from "./workbookYjsLayout.ts";
+export { readWorkbookFromYDoc } from "./workbookYjsRead.ts";
 export {
   extractWorkbookBlocks,
   inspectWorkbookUpdateFormat,

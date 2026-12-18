@@ -8,7 +8,7 @@ import {
   workbookToYjsUpdate,
 } from "../src/workbook.ts";
 import { shortestFormulaLength } from "../src/workbookFormulas.ts";
-import { workbookCellsMapName, workbookSheetMapName } from "../src/workbookYjs.ts";
+import { workbookCellsMapName, workbookSheetMapName } from "../src/workbookYjsLayout.ts";
 
 /**
  * Formulas in a Space workbook name other sheets by stable sheet id inside

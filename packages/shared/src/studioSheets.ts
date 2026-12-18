@@ -451,12 +451,15 @@ export const validateRowHeightEntry = (
 /**
  * One named range, its scope among `sheetIds`, or `null` (with an issue
  * pushed). Duplicates across ranges are the caller's to find.
+ * `allowLongFormula` skips only the formula length limit, for a reader that
+ * has checked the length its own way.
  */
 export const validateNamedRange = (
   raw: unknown,
   path: string,
   sheetIds: ReadonlySet<string>,
   push: IssuePush,
+  options?: { readonly allowLongFormula?: boolean },
 ): StudioSheetNamedRange | null => {
   if (!isPlainSheetRecord(raw)) {
     push(path, "invalid_payload", "Named range must be an object.");
@@ -474,7 +477,7 @@ export const validateNamedRange = (
     !raw.formula.isWellFormed() ||
     hasControlChars(raw.formula) ||
     raw.formula.trim().length === 0 ||
-    raw.formula.length > studioMaxSheetFormulaLength
+    (options?.allowLongFormula !== true && raw.formula.length > studioMaxSheetFormulaLength)
   ) {
     push(`${path}.formula`, "invalid_payload", "Named range formula is invalid.");
     return null;

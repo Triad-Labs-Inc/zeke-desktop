@@ -15,7 +15,7 @@ import { compactAfterRows, makeDocRoomStorage } from "../src/docs/docRoomStorage
 import { type FakeSocket, frame, makeRoom, start } from "./testDocRoom.ts";
 
 /**
- * A Space workbook (`workbookYjs.ts` in `@zeke/doc-format`) edited by many
+ * A Space workbook (`workbookYjsLayout.ts` in `@zeke/doc-format`) edited by many
  * people at once on the real `DocRoomCore` and storage: every client sends
  * its own plain Yjs update before seeing anyone else's, the room relays
  * them, and every client and the room end with the same workbook.

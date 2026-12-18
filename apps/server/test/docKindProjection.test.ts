@@ -25,7 +25,7 @@ import { onDatabase, type Team, timeout, withTeam } from "./testRoutes.ts";
 /**
  * The doc projection consumer for a workbook: its room (`docRoomCore.ts`
  * over `node:sqlite`) edited with plain Yjs updates in the workbook layout
- * (`workbookYjs.ts` in `@zeke/doc-format`), its snapshot, and the consumer
+ * (`workbookYjsLayout.ts` in `@zeke/doc-format`), its snapshot, and the consumer
  * against the real local Postgres.
  */
 

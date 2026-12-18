@@ -21,15 +21,11 @@ import {
   workbookToYjsUpdate,
   writeWorkbookToYDoc,
 } from "../src/workbook.ts";
-import {
-  readWorkbookFromYDocWithin,
-  workbookCellsMapName,
-  workbookReadLimits,
-  workbookSheetMapName,
-} from "../src/workbookYjs.ts";
+import { workbookCellsMapName, workbookSheetMapName } from "../src/workbookYjsLayout.ts";
+import { readWorkbookFromYDocWithin, workbookReadLimits } from "../src/workbookYjsRead.ts";
 
 /**
- * A Space workbook's Yjs layout (`workbookYjs.ts`): the conversion both
+ * A Space workbook's Yjs layout (`workbookYjsLayout.ts`): the conversion both
  * ways, what is and is not stored, and that concurrent edits to one cell's
  * different properties both survive.
  */
