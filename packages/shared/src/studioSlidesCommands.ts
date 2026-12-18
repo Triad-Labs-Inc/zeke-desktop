@@ -311,6 +311,8 @@ export type StudioSlidesCommand =
       readonly row: number;
       readonly column: number;
       readonly cells: ReadonlyArray<ReadonlyArray<string>>;
+      /** The chart keeps only the rows and series the block reaches. */
+      readonly fit?: true;
     }
   | {
       /** Adds a row of empty values that becomes category `at`. */
@@ -1133,6 +1135,7 @@ const applyCommand = (
           chart,
           { row: command.row, column: command.column },
           command.cells,
+          command.fit === true,
         ),
       );
     case "insert_chart_category":

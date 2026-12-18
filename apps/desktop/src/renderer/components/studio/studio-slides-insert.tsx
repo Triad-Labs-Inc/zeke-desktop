@@ -1,4 +1,8 @@
 import type { StudioSlideShapeKind } from "@zeke/shared/studioSlides";
+import {
+  studioSlideChartPickerKinds,
+  type StudioSlideChartPickerKind,
+} from "@zeke/shared/studioSlidesCharts";
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "../ui/button.tsx";
@@ -24,7 +28,8 @@ export type SlideInsert =
   | { readonly kind: "image" }
   | { readonly kind: "shape"; readonly shape: SlideInsertShape }
   | { readonly kind: "line" }
-  | { readonly kind: "table"; readonly rows: number; readonly columns: number };
+  | { readonly kind: "table"; readonly rows: number; readonly columns: number }
+  | { readonly kind: "chart"; readonly chartKind: StudioSlideChartPickerKind };
 
 /** ⌃M adds a slide: the design's ⌘M is macOS's Minimize. */
 export const newSlideShortcut = "Control+M";
@@ -80,6 +85,36 @@ function ShapeItems({ onInsert }: { readonly onInsert: (insert: SlideInsert) => 
         aria-hidden="true"
         className={`${choice.icon} shrink-0 border-[1.6px] border-foreground/70`}
       />
+      {choice.label}
+    </DropdownMenuItem>
+  ));
+}
+
+/** A small drawing of each chart type, beside its name. */
+const chartIcon: Readonly<Record<StudioSlideChartPickerKind, string>> = {
+  column: "M5 20V11M10 20V6M15 20v-7M20 20V9",
+  line: "m3 17 5-6 4 3 8-9",
+  pie: "M12 4a8 8 0 1 0 8 8h-8zM15 2.6A8 8 0 0 1 21.4 9H15z",
+  area: "M3 20v-6l5-5 4 3 9-7v15z",
+};
+
+function ChartItems({ onInsert }: { readonly onInsert: (insert: SlideInsert) => void }) {
+  return studioSlideChartPickerKinds.map((choice) => (
+    <DropdownMenuItem
+      key={choice.kind}
+      onClick={() => onInsert({ kind: "chart", chartKind: choice.kind })}
+      className="gap-2.5"
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true" className="size-4 shrink-0 text-foreground/70">
+        <path
+          d={chartIcon[choice.kind]}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.9}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
       {choice.label}
     </DropdownMenuItem>
   ));
@@ -182,6 +217,27 @@ export function StudioSlidesInsertTools({
               <path d="M5 19 19 5" {...strokeProps} strokeWidth={2} />
             </svg>
           </InsertIcon>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="md"
+                  aria-label="Chart"
+                  title="Chart"
+                  className={iconClass}
+                />
+              }
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 4v16h16M8 16v-5M12 16V8M16 16v-3" {...strokeProps} />
+              </svg>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-[160px]">
+              <ChartItems onInsert={onInsert} />
+            </DropdownMenuContent>
+          </DropdownMenu>
         </>
       )}
       <DropdownMenu>
@@ -224,6 +280,12 @@ export function StudioSlidesInsertTools({
               <SlideTableSizePicker
                 onPick={(rows, columns) => onInsert({ kind: "table", rows, columns })}
               />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>Chart</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="w-[160px]">
+              <ChartItems onInsert={onInsert} />
             </DropdownMenuSubContent>
           </DropdownMenuSub>
           <DropdownMenuSeparator />

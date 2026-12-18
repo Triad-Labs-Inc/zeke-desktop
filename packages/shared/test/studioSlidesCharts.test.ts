@@ -133,6 +133,23 @@ describe("chart data commands", () => {
     expect(validateStudioSlidesDeck(next).ok).toBe(true);
   });
 
+  it("takes a whole copied table in place of the chart's data", () => {
+    const next = applied(
+      applyStudioSlidesCommand(deck, {
+        ...cells(0, 0, [
+          ["Quarter", "Revenue"],
+          ["H1", "4.5"],
+          ["H2", "5.7"],
+        ]),
+        fit: true,
+      }),
+    );
+    const chart = chartOf(next);
+    expect(chart.categories).toEqual(["H1", "H2"]);
+    expect(chart.series).toEqual([{ id: "series-1", name: "Revenue", values: [4.5, 5.7] }]);
+    expect(validateStudioSlidesDeck(next).ok).toBe(true);
+  });
+
   it("refuses a block past a chart's rows or a pie's one series, changing nothing", () => {
     const tall = Array.from({ length: studioChartMaxCategories + 1 }, () => ["x", "1"]);
     expect(refusal(applyStudioSlidesCommand(deck, cells(1, 0, tall)))).toBe(

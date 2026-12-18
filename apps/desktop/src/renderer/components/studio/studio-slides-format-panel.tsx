@@ -18,6 +18,7 @@ import { XIcon } from "lucide-react";
 import { type KeyboardEvent, memo, type ReactNode, useState } from "react";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
 import { Button } from "../ui/button.tsx";
+import { ChartFormat } from "./studio-slides-chart-format.tsx";
 import { NumberField, PanelButton } from "./studio-slides-format-fields.tsx";
 import {
   ImageFormat,
@@ -69,6 +70,10 @@ export interface StudioSlidesFormatPanelProps {
   /** The table cell being typed in, which the table's row and column actions act on. */
   readonly tableCell: SlideTableCellEditing | null;
   readonly onTableCellChange: (cell: SlideTableCellEditing) => void;
+  /** Whether the chart data grid is open for the selected chart. */
+  readonly chartDataOpen: boolean;
+  /** Opens or closes the chart data grid for the selected chart. */
+  readonly onToggleChartData: () => void;
 }
 
 const kindName: Readonly<Record<StudioSlideElement["kind"], string>> = {
@@ -122,6 +127,8 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   onReplaceImage,
   tableCell,
   onTableCellChange,
+  chartDataOpen,
+  onToggleChartData,
 }: StudioSlidesFormatPanelProps) {
   const [lockRatio, setLockRatio] = useState(false);
   const boxes = selected.map(elementBox);
@@ -272,6 +279,18 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
             canEdit={canEdit}
             apply={apply}
             onCellChange={(cell) => onTableCellChange({ elementId: one.id, ...cell })}
+          />
+        ) : null}
+
+        {one?.kind === "chart" ? (
+          <ChartFormat
+            slideId={slide.id}
+            element={one}
+            theme={theme}
+            canEdit={canEdit}
+            apply={apply}
+            dataOpen={chartDataOpen}
+            onEditData={onToggleChartData}
           />
         ) : null}
 

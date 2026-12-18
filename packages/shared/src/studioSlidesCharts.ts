@@ -171,12 +171,15 @@ const negativeInPie = "A pie chart's values can't be negative.";
 /**
  * Writes a block of cells from `at`, as typing one cell or pasting many does,
  * adding rows and series the block reaches past. A value that is not a
- * number is left empty; an empty series name keeps the name it had.
+ * number is left empty; an empty series name keeps the name it had. With
+ * `fit` the chart keeps only the rows and series the block reaches, as pasting
+ * a whole table in place of the chart's data does.
  */
 export const writeStudioSlideChartCells = (
   chart: StudioChartSpec,
   at: StudioSlideChartGridCell,
   cells: ReadonlyArray<ReadonlyArray<string>>,
+  fit = false,
 ): StudioChartSpec | string => {
   if (!studioSlideChartDataEditable(chart)) {
     return notEditable;
@@ -190,21 +193,23 @@ export const writeStudioSlideChartCells = (
   if (cells.length === 0 || width === 0) {
     return chart;
   }
-  const categoryCount = Math.max(chart.categories.length, top + cells.length - 1);
-  const seriesCount = Math.max(chart.series.length, left + width - 1);
+  const reachedRows = Math.max(1, top + cells.length - 1);
+  const reachedSeries = Math.max(1, left + width - 1);
+  const categoryCount = fit ? reachedRows : Math.max(chart.categories.length, reachedRows);
+  const seriesCount = fit ? reachedSeries : Math.max(chart.series.length, reachedSeries);
   if (categoryCount > studioChartMaxCategories) {
     return tooManyRows;
   }
   if (seriesCount > studioSlideChartMaxSeries(chart.kind)) {
     return tooManySeries(chart.kind);
   }
-  const categories = [...chart.categories];
+  const categories = chart.categories.slice(0, categoryCount);
   while (categories.length < categoryCount) {
     categories.push("");
   }
-  const series: Array<StudioChartSeries> = chart.series.map((s) => ({
+  const series: Array<StudioChartSeries> = chart.series.slice(0, seriesCount).map((s) => ({
     ...s,
-    values: [...s.values, ...Array.from({ length: categoryCount - s.values.length }, () => null)],
+    values: Array.from({ length: categoryCount }, (_, i) => s.values[i] ?? null),
   }));
   while (series.length < seriesCount) {
     series.push(newSeries(series, categoryCount));

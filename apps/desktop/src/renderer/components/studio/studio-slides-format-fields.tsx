@@ -267,6 +267,7 @@ export function TextField({
   placeholder,
   maxLength,
   disabled,
+  layout = "boxed",
   onCommit,
 }: {
   readonly name: string;
@@ -274,6 +275,8 @@ export function TextField({
   readonly placeholder?: string;
   readonly maxLength: number;
   readonly disabled: boolean;
+  /** "boxed" fills the panel's width with a border; "row" sits at a row's right end, as a chart's title. */
+  readonly layout?: "boxed" | "row";
   readonly onCommit: (value: string) => void;
 }) {
   const field = useDraft(value, (typed) => {
@@ -288,7 +291,12 @@ export function TextField({
       maxLength={maxLength}
       placeholder={placeholder}
       {...field}
-      className="h-[30px] w-full rounded-[5px] border border-border bg-transparent px-2 text-[13px]/[18px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60"
+      className={cn(
+        "rounded-[5px] bg-transparent px-2 text-[13px]/[18px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60",
+        layout === "row"
+          ? "h-7 w-[180px] text-right hover:bg-muted focus:bg-muted"
+          : "h-[30px] w-full border border-border",
+      )}
     />
   );
 }
