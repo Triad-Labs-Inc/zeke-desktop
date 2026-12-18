@@ -250,6 +250,32 @@ describe("chart edits in the Studio slides session", () => {
     expect(after.notice?.message).toBe(studioSlidesChartLimitNotReapplied);
   });
 
+  it("leaves out edits to a chart the limit kept from being added, for the limit alone", () => {
+    const { session } = openSession(agentCharts(62));
+    const added = newStudioSlideChart("new", "pie");
+    expect(session.apply([{ type: "add_element", slideId: "slide-1", element: added }])).toBeNull();
+    const intoAdded: StudioSlidesCommand = {
+      type: "edit_chart_cells",
+      slideId: "slide-1",
+      elementId: "new",
+      row: 1,
+      column: 1,
+      cells: [["9"]],
+    };
+    expect(session.apply([intoAdded])).toBeNull();
+    session.receiveVersion({
+      deck: makeChartDeck(),
+      assets: [],
+      otherCharts: agentCharts(63),
+      versionId: "a2",
+      versionNumber: 2,
+    });
+    expectConflict(session.getSnapshot().problem).reapply?.();
+    const after = session.getSnapshot();
+    expect(after.deck).toEqual(makeChartDeck());
+    expect(after.notice?.message).toBe(studioSlidesChartLimitNotReapplied);
+  });
+
   it("says why it left out chart edits another writer's version refuses", () => {
     const refusedBy = [
       {
