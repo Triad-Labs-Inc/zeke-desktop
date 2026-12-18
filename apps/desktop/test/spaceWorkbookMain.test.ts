@@ -1,11 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
 import { workbookFromYjsUpdate } from "@zeke/doc-format/workbookEditing";
-import { type StudioSheetsWorkbook, studioSheetsSchemaVersion } from "@zeke/shared/studioSheets";
+import {
+  type StudioSheetsWorkbook,
+  studioMaxSheetFormulaLength,
+  studioSheetsSchemaVersion,
+} from "@zeke/shared/studioSheets";
 import { Effect } from "effect";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
 import { newDocTitle, newSheetTitle, newSpaceDocRequest } from "../src/main/docs/newSpaceDocs.ts";
-import { WorkbookCalc } from "../src/main/docs/WorkbookCalc.ts";
+import { validateWorkbookCalcInput, WorkbookCalc } from "../src/main/docs/WorkbookCalc.ts";
 import { workbookNotCalculated } from "../src/workbookIpc.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { withDocKindsOnDocRoutes } from "../src/main/serverApi/docKindsRoutes.ts";
@@ -155,6 +159,86 @@ describe("A Space workbook's calculation", () => {
     Effect.gen(function* () {
       const calc = yield* WorkbookCalc;
       const answer = yield* calc.calculate({ sheets: "no" });
+      assert.deepStrictEqual(answer, { status: "error", message: workbookNotCalculated });
+    }).pipe(Effect.provide(WorkbookCalc.layer())),
+  );
+
+  it.effect("still calculates a formula a sheet rename took past the length limit", () =>
+    Effect.gen(function* () {
+      const adaDoc = new Y.Doc();
+      const ada = makeSpaceWorkbook(adaDoc);
+      const bramDoc = new Y.Doc();
+      const bram = makeSpaceWorkbook(bramDoc);
+      const exchange = () => {
+        Y.applyUpdate(bramDoc, Y.encodeStateAsUpdate(adaDoc));
+        Y.applyUpdate(adaDoc, Y.encodeStateAsUpdate(bramDoc));
+      };
+      assert.isTrue(
+        ada.apply(
+          [
+            { op: "add_sheet", sheetId: "s-one", name: "Sheet1" },
+            { op: "add_sheet", sheetId: "s-a", name: "A" },
+            { op: "set_cell", sheetId: "s-a", cell: "A1", input: "2" },
+          ],
+          { undoable: false },
+        ).ok,
+      );
+      exchange();
+      // Ada types `=SUM(A!A1,A!A1,…)`, as long as it gets within the limit,
+      // while Bram renames the sheet it names.
+      const terms = Math.floor((studioMaxSheetFormulaLength - 6) / 5);
+      const formula = `=SUM(${Array.from({ length: terms }, () => "A!A1").join(",")})`;
+      assert.isTrue(
+        ada.apply([
+          { op: "set_cell", sheetId: "s-one", cell: "B1", input: formula },
+          { op: "set_named_range", name: "Long", formula: formula.slice(1) },
+        ]).ok,
+      );
+      assert.isTrue(
+        bram.apply([{ op: "rename_sheet", sheetId: "s-a", name: "Quarterly Revenue" }]).ok,
+      );
+      exchange();
+      bram.destroy();
+      const inputs = ada.inputs();
+      ada.destroy();
+      const read = inputs.sheets[0]?.cells["B1"]?.input ?? "";
+      assert.isAbove(read.length, studioMaxSheetFormulaLength);
+      assert.strictEqual(read, formula.replaceAll("A!A1", "'Quarterly Revenue'!A1"));
+
+      // The named range reads as long too, and passes the window's checks;
+      // IronCalc itself takes only references as a named range's formula.
+      const checked = validateWorkbookCalcInput(inputs);
+      assert.isTrue(checked.ok);
+      if (checked.ok) {
+        assert.strictEqual(checked.value.sheets[0]?.cells["B1"]?.input, read);
+        assert.strictEqual(checked.value.namedRanges?.[0]?.formula, read.slice(1));
+      }
+
+      const calc = yield* WorkbookCalc;
+      const { namedRanges: _, ...withoutRange } = inputs;
+      const answer = yield* calc.calculate(withoutRange);
+      assert.strictEqual(answer.status, "done");
+      if (answer.status !== "done") return;
+      assert.strictEqual(answer.value.sheets[0]?.cells["B1"]?.input, read);
+      assert.strictEqual(answer.value.sheets[0]?.cells["B1"]?.value, terms * 2);
+    }).pipe(Effect.provide(WorkbookCalc.layer())),
+  );
+
+  it.effect("refuses a long formula no sheet rename explains", () =>
+    Effect.gen(function* () {
+      const calc = yield* WorkbookCalc;
+      const answer = yield* calc.calculate({
+        schemaVersion: studioSheetsSchemaVersion,
+        sheets: [
+          {
+            sheetId: "s-one",
+            name: "Sheet1",
+            index: 0,
+            cells: { A1: { input: `=${"1+".repeat(studioMaxSheetFormulaLength)}1` } },
+          },
+        ],
+        charts: [],
+      });
       assert.deepStrictEqual(answer, { status: "error", message: workbookNotCalculated });
     }).pipe(Effect.provide(WorkbookCalc.layer())),
   );

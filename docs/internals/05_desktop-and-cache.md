@@ -11,13 +11,14 @@
   reaches it over async binary IPC, never `sendSync`, so typing never waits on main
   ([DocSync.ts](../../apps/desktop/src/main/docs/DocSync.ts)). Unsent doc edits survive like unsent
   messages: a token dropped without the person choosing it, or a cache file set aside, keeps them.
-  Every doc kind syncs this way. A Space workbook's grid writes its edits into the window's copy
-  (`spaceWorkbook.ts`, with the standard `Y.UndoManager` over this person's edits only), and its
-  values come from main's IronCalc worker (`WorkbookCalc.ts`) on the inputs that copy reads;
-  calculated values are never stored. The desktop names the kinds it opens (`desktopDocKinds.ts`)
-  on every route that lists, searches or opens docs, the socket included, in one place
-  (`docKindsRoutes.ts`): a route asked without them answers as for an older build, which never
-  sees a workbook.
+  Every doc kind syncs this way. A workbook's calculated values never go into its Yjs copy: each
+  client recalculates them from the inputs it reads, with main's IronCalc
+  ([WorkbookCalc.ts](../../apps/desktop/src/main/docs/WorkbookCalc.ts)). An open doc's session owns
+  its kind, and unsent edits keep the kind beside them
+  ([docCache.ts](../../apps/desktop/src/main/cache/docCache.ts)), so a rescue copy keeps its kind
+  after the doc leaves the list. A docs route asked without the desktop's kinds answers as for an
+  older build, which never sees a workbook
+  ([docKindsRoutes.ts](../../apps/desktop/src/main/serverApi/docKindsRoutes.ts)).
 - **Preload (`apps/desktop/src/preload`):** Thin typed bridge exposing `window.zeke` (`src/ipc.ts`).
   Every IPC handler checks `appPage.ts` so only the app's own page and frame can call main.
 - **Renderer (`apps/desktop/src/renderer`):** Plain React with zero credentials, zero Node APIs,

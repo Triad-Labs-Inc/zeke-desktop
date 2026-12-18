@@ -316,6 +316,9 @@ describe("The Docs sidebar's top rows (A1 to A3)", () => {
   });
 });
 
+/** Longer than the grid's pause before it calculates. */
+const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
+
 describe("A Space workbook's grid", () => {
   it("writes each edit into the doc as Yjs and shows the calculated values; no row or column inserts", async () => {
     const zeke = launch();
@@ -373,6 +376,52 @@ describe("A Space workbook's grid", () => {
     fireEvent.keyDown(grid, { key: "z", metaKey: true });
     await waitFor(() => expect(cell("B1").textContent).toBe("741"));
     await waitFor(() => expect(cell("B2").textContent).toBe("1482"));
+  }, 20_000);
+
+  it("calculates one at a time, and after a slow one only the newest edit", async () => {
+    const asked: Array<{
+      readonly workbook: StudioSheetsWorkbook;
+      readonly answer: () => void;
+    }> = [];
+    launch({
+      calculateWorkbook: (workbook) =>
+        new Promise((resolve) => {
+          asked.push({ workbook, answer: () => resolve(calculate(workbook)) });
+        }),
+    });
+    const user = userEvent.setup();
+    await openDocsPlace(user);
+    const home = await openSpace(user, "Q1 planning");
+    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    const main = await sheetOpen("FY27 revenue model");
+    await waitFor(() => expect(asked).toHaveLength(1));
+
+    const grid = within(main).getByRole("grid", { name: "Spreadsheet Model" });
+    for (const typed of ["800", "900", "950"]) {
+      fireEvent.pointerDown(cell("B1"), { button: 0 });
+      fireEvent.keyDown(grid, { key: typed[0]! });
+      const editor = screen.getByTestId("sheet-cell-editor");
+      fireEvent.change(editor, { target: { value: typed } });
+      fireEvent.keyDown(editor, { key: "Enter" });
+      await waitFor(() => expect(cell("B1").textContent).toBe(typed));
+      // Each edit's pause passes, and still the first calculation is the only one.
+      await pause();
+    }
+    expect(asked).toHaveLength(1);
+
+    // The first answer is for inputs since replaced: it is not shown, and
+    // the newest inputs calculate next, the edits between them never.
+    asked[0]!.answer();
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(asked[1]!.workbook.sheets[0]?.cells["B1"]?.input).toBe("950");
+    expect(cell("B2").textContent).not.toBe("1482");
+    await pause();
+    expect(asked).toHaveLength(2);
+
+    asked[1]!.answer();
+    await waitFor(() => expect(cell("B2").textContent).toBe("1900"));
+    await pause();
+    expect(asked).toHaveLength(2);
   }, 20_000);
 
   it("lets an editor add a sheet to a workbook left with none, which opens in the grid", async () => {

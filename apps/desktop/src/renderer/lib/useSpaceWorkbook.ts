@@ -1,9 +1,9 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import type { StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
-import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
 import type { DocSessionState } from "../../docsIpc.ts";
-import { workbookNotCalculated } from "../../workbookIpc.ts";
+import { type WorkbookCalcAnswer, workbookNotCalculated } from "../../workbookIpc.ts";
 import {
   chartsOf,
   makeSpaceWorkbook,
@@ -88,11 +88,66 @@ export function useSpaceWorkbook(ydoc: Y.Doc): SpaceWorkbook | null {
 }
 
 /**
+ * Main's calculation of one page's inputs, one at a time: while one is
+ * calculating, newer inputs wait in a single slot, each replacing the one
+ * before, so a burst of edits never queues stale work in main's worker
+ * (whose queue is bounded, and whose timeout fails every waiting request).
+ * An answer is passed on only when no newer inputs wait for their turn.
+ */
+interface WorkbookCalcQueue {
+  readonly request: (inputs: StudioSheetsWorkbook) => void;
+  readonly dispose: () => void;
+}
+
+function makeWorkbookCalcQueue(
+  answered: (of: StudioSheetsWorkbook, answer: WorkbookCalcAnswer) => void,
+): WorkbookCalcQueue {
+  let running: StudioSheetsWorkbook | null = null;
+  let waiting: StudioSheetsWorkbook | null = null;
+  let live = true;
+  const run = (inputs: StudioSheetsWorkbook) => {
+    running = inputs;
+    void window.zeke
+      .calculateWorkbook(inputs)
+      .catch((error: unknown): WorkbookCalcAnswer => {
+        console.error("Could not calculate a workbook", error);
+        return { status: "error", message: workbookNotCalculated };
+      })
+      .then((answer) => {
+        running = null;
+        if (!live) return;
+        const next = waiting;
+        waiting = null;
+        if (next === null) {
+          answered(inputs, answer);
+        } else {
+          run(next);
+        }
+      });
+  };
+  return {
+    request: (inputs) => {
+      if (!live) return;
+      if (running === null) {
+        run(inputs);
+      } else {
+        // Inputs already calculating need not wait again.
+        waiting = inputs === running ? null : inputs;
+      }
+    },
+    dispose: () => {
+      live = false;
+      waiting = null;
+    },
+  };
+}
+
+/**
  * `workbook`'s inputs with its values worked out by main's IronCalc
  * (`calculateWorkbook`) each time its inputs change, whoever changed them.
- * A burst of changes calculates once, and only the answer for the latest
- * inputs is kept; until it comes the grid shows the last values over the
- * new inputs.
+ * A burst of changes calculates once, one calculation at a time, and only
+ * the answer for the latest inputs is kept ({@link makeWorkbookCalcQueue});
+ * until it comes the grid shows the last values over the new inputs.
  */
 export function useWorkbookValues(workbook: SpaceWorkbook): SpaceWorkbookView {
   const inputs = useSyncExternalStore(workbook.subscribe, workbook.inputs);
@@ -101,39 +156,41 @@ export function useWorkbookValues(workbook: SpaceWorkbook): SpaceWorkbookView {
     readonly value: StudioSheetsWorkbook | null;
     readonly problem: string | null;
   } | null>(null);
+  // The calculations of this page's workbook: a new workbook (or an unmount) drops the old one's.
+  const queue = useRef<{ readonly of: SpaceWorkbook; readonly queue: WorkbookCalcQueue } | null>(
+    null,
+  );
+  useEffect(
+    () => () => {
+      queue.current?.queue.dispose();
+      queue.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     if (inputs.sheets.length === 0 || calculated?.of === inputs) {
       return undefined;
     }
-    let current = true;
     // A short pause lets a burst of edits (typing, a remote paste) calculate once.
     const timer = setTimeout(() => {
-      window.zeke.calculateWorkbook(inputs).then(
-        (answer) => {
-          if (!current) return;
-          setCalculated((previous) =>
-            answer.status === "done"
-              ? { of: inputs, value: answer.value, problem: null }
-              : { of: inputs, value: previous?.value ?? null, problem: answer.message },
-          );
-        },
-        (error: unknown) => {
-          console.error("Could not calculate a workbook", error);
-          if (!current) return;
-          setCalculated((previous) => ({
-            of: inputs,
-            value: previous?.value ?? null,
-            problem: workbookNotCalculated,
-          }));
-        },
-      );
+      if (queue.current?.of !== workbook) {
+        queue.current?.queue.dispose();
+        queue.current = {
+          of: workbook,
+          queue: makeWorkbookCalcQueue((of, answer) => {
+            setCalculated((previous) =>
+              answer.status === "done"
+                ? { of, value: answer.value, problem: null }
+                : { of, value: previous?.value ?? null, problem: answer.message },
+            );
+          }),
+        };
+      }
+      queue.current.queue.request(inputs);
     }, 30);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [inputs, calculated]);
+    return () => clearTimeout(timer);
+  }, [workbook, inputs, calculated]);
 
   const shown = useMemo(
     () => withCalculatedValues(inputs, calculated?.value ?? null),

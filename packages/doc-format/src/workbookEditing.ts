@@ -7,6 +7,7 @@
 export {
   idRefsToSheetNames,
   sheetNamesToIdRefs,
+  shortestFormulaLength,
   type WorkbookSheetName,
 } from "./workbookFormulas.ts";
 export {
