@@ -697,14 +697,33 @@ describe("the doc cache, through Cache", () => {
     );
   });
 
-  it("give every unsent edit of a doc the kind its list names", () => {
-    const { database } = openFresh();
+  it("give the unsent edits of each listed doc the kind its list names, in one write", () => {
+    const { filePath, database } = openFresh();
     database.docs.appendUnsent(engine, notesId, bytes(1), 1, "doc");
     database.docs.appendUnsent(engine, notesId, bytes(2), 2, "doc");
     database.docs.appendUnsent(engine, planId, bytes(3), 3, "doc");
-    database.docs.setUnsentKind(engine, notesId, "sheets");
+    database.docs.appendUnsent(engine, otherId, bytes(4), 4, "doc");
+    database.docs.appendUnsent(compilers, notesId, bytes(5), 5, "doc");
+    const listed = new Map([
+      [notesId, "sheets" as const],
+      [planId, "doc" as const],
+    ]);
+
+    // Another connection holds the write lock: a list that changes no kind
+    // writes nothing, so it never waits for it; one that does fails busy.
+    const other = new DatabaseSync(filePath);
+    other.exec("BEGIN IMMEDIATE");
+    database.docs.setUnsentKinds(engine, new Map([[notesId, "doc"]]));
+    assert.throws(() => database.docs.setUnsentKinds(engine, listed));
+    other.exec("ROLLBACK");
+    other.close();
+
+    database.docs.setUnsentKinds(engine, listed);
     assert.strictEqual(database.docs.unsentKind(engine, notesId), "sheets");
     assert.strictEqual(database.docs.unsentKind(engine, planId), "doc");
+    // A doc the list does not name, or another workspace's, keeps its kind.
+    assert.strictEqual(database.docs.unsentKind(engine, otherId), "doc");
+    assert.strictEqual(database.docs.unsentKind(compilers, notesId), "doc");
     // Its oldest edit too, so the latest is not the only one of the kind.
     database.docs.deleteUnsent(engine, notesId, [2]);
     assert.strictEqual(database.docs.unsentKind(engine, notesId), "sheets");

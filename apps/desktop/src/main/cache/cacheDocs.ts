@@ -248,6 +248,9 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
       `SELECT kind FROM unsent_doc_updates
        WHERE workspace_id = ? AND doc_id = ? ORDER BY seq DESC LIMIT 1`,
     ),
+    unsentKinds: database.prepare(
+      "SELECT DISTINCT doc_id, kind FROM unsent_doc_updates WHERE workspace_id = ?",
+    ),
     setUnsentKind: database.prepare(
       `UPDATE unsent_doc_updates SET kind = ?
        WHERE workspace_id = ? AND doc_id = ? AND kind <> ?`,
@@ -401,9 +404,29 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
       return typeof kind === "string" && isDocKind(kind) ? kind : undefined;
     },
 
-    /** Names `kind` as the doc's on each of its unsent edits; durable, as they are. */
-    setUnsentKind: (workspaceId: string, docId: string, kind: DocKind) => {
-      durably(() => statements.setUnsentKind.run(kind, workspaceId, docId, kind));
+    /**
+     * Names each listed doc's kind (`kinds`, by doc id) on its unsent edits,
+     * in one durable write, as they are. None of another kind: nothing is
+     * written, so a list load takes no write lock.
+     */
+    setUnsentKinds: (workspaceId: string, kinds: ReadonlyMap<string, DocKind>) => {
+      const stale = new Map<string, DocKind>();
+      for (const row of statements.unsentKinds.all(workspaceId)) {
+        const listed = kinds.get(textOf(row["doc_id"]));
+        if (listed !== undefined && row["kind"] !== listed) {
+          stale.set(textOf(row["doc_id"]), listed);
+        }
+      }
+      if (stale.size === 0) {
+        return;
+      }
+      durably(() =>
+        inTransaction(database, () => {
+          for (const [docId, kind] of stale) {
+            statements.setUnsentKind.run(kind, workspaceId, docId, kind);
+          }
+        }),
+      );
     },
 
     /** The docs of the workspace with unsent edits. */

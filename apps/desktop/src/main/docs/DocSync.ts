@@ -10,7 +10,6 @@ import {
   mergedDocState,
 } from "@zeke/doc-sync";
 import type { Doc } from "@zeke/shared";
-import type { DocKind } from "@zeke/shared/docRules";
 import { reconnectDelayMillis, stableAfterMillis } from "@zeke/shared/reconnectTimings";
 import { Clock, Context, Effect, Fiber, Layer, Queue, Random, Semaphore } from "effect";
 import { randomUUID } from "node:crypto";
@@ -84,13 +83,8 @@ interface DocConnection {
 
 /** One doc open here. */
 interface OpenDoc {
+  /** Owns the doc's kind too (`session.kind()`): a rescue copy is of it even once the doc has left the list. */
   readonly session: DocSession;
-  /**
-   * The doc's kind, kept with each unsent edit: a rescue copy is of this
-   * kind even once the doc has left the list. A guess when the doc opened
-   * unlisted, until the list names it (`docsListed`).
-   */
-  kind: DocKind;
   /** The account's token when the doc opened: the doc closes once the account no longer holds it. */
   readonly token: string;
   /** Serializes the steps of the connection and of the window's edits, so frames leave in order. */
@@ -284,7 +278,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
               workspaceId,
               docId,
               entry,
-              open.kind,
+              open.session.kind(),
             );
             if (seq === undefined) {
               yield* Effect.logWarning(
@@ -574,7 +568,6 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           });
           const open: OpenDoc = {
             session,
-            kind,
             token: lookup.session.token,
             lock: yield* Semaphore.make(1),
             local: yield* Queue.unbounded<Uint8Array>(),
@@ -663,7 +656,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
                 ? ({ status: "error", message: docNotices.nothingToSave } as const)
                 : ({
                     status: "done",
-                    value: { seqs, bytes: session.encode(), kind: open.kind },
+                    value: { seqs, bytes: session.encode(), kind: session.kind() },
                   } as const);
             }),
           );
@@ -771,22 +764,22 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
     const docsListed = (accountId: string, workspaceId: string, docs: ReadonlyArray<Doc>) =>
       oneAtATime(
         Effect.gen(function* () {
-          const unsent = new Set(yield* cache.docIdsWithUnsent(accountId, workspaceId));
-          for (const doc of docs) {
-            const open = openDocOf(accountId, workspaceId, doc.id);
-            const retag = Effect.gen(function* () {
-              if (open !== undefined) {
-                open.kind = doc.kind;
-              }
-              // Rows already of this kind are left as they are.
-              yield* cache.setUnsentDocKind(accountId, workspaceId, doc.id, doc.kind);
-            });
-            if (open !== undefined) {
-              yield* open.lock.withPermits(1)(retag);
-            } else if (unsent.has(doc.id)) {
-              yield* retag;
-            }
-          }
+          const kinds = new Map(docs.map((doc) => [doc.id, doc.kind]));
+          const retag = cache.setUnsentDocKinds(accountId, workspaceId, kinds);
+          const open = current;
+          const kind =
+            open === undefined ||
+            open.session.accountId !== accountId ||
+            open.session.workspaceId !== workspaceId
+              ? undefined
+              : kinds.get(open.session.docId);
+          yield* open === undefined || kind === undefined
+            ? retag
+            : open.lock.withPermits(1)(
+                Effect.suspend(() => act(open, open.session.setKind(kind))).pipe(
+                  Effect.andThen(retag),
+                ),
+              );
         }),
       );
 

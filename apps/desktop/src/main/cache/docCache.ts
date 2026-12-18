@@ -31,12 +31,11 @@ export interface DocCacheMethods {
     workspaceId: string,
     docId: string,
   ): Effect.Effect<DocKind | undefined>;
-  /** Names `kind` as the doc's on each of its unsent edits: the list has told its kind. */
-  setUnsentDocKind(
+  /** Names each listed doc's kind (`kinds`, by doc id) on its unsent edits: the list has told them. */
+  setUnsentDocKinds(
     accountId: string,
     workspaceId: string,
-    docId: string,
-    kind: DocKind,
+    kinds: ReadonlyMap<string, DocKind>,
   ): Effect.Effect<void>;
   /** The docs of the workspace with unsent edits. */
   docIdsWithUnsent(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<string>>;
@@ -131,11 +130,11 @@ export const makeDocCache = ({
       : withFile(accountId, { create: false, fallback: undefined }, (database) =>
           database.docs.unsentKind(workspaceId, docId),
         ),
-  setUnsentDocKind: (accountId, workspaceId, docId, kind) =>
+  setUnsentDocKinds: (accountId, workspaceId, kinds) =>
     isHidden(accountId, workspaceId)
       ? Effect.void
       : withFile(accountId, { create: false, fallback: undefined }, (database) =>
-          database.docs.setUnsentKind(workspaceId, docId, kind),
+          database.docs.setUnsentKinds(workspaceId, kinds),
         ),
   docIdsWithUnsent: (accountId, workspaceId) =>
     isHidden(accountId, workspaceId)
@@ -192,7 +191,7 @@ export const disabledDocCache: DocCacheMethods = {
   saveDocList: () => Effect.void,
   cachedDoc: () => Effect.succeed(noCachedDoc),
   unsentDocKind: () => Effect.undefined,
-  setUnsentDocKind: () => Effect.void,
+  setUnsentDocKinds: () => Effect.void,
   docIdsWithUnsent: () => Effect.succeed([]),
   appendUnsentDocUpdate: () => Effect.undefined,
   deleteUnsentDocUpdates: () => Effect.void,

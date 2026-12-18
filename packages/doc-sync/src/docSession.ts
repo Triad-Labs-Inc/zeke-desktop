@@ -176,7 +176,8 @@ export interface DocSessionInit {
   readonly listed: { readonly role: DocAccessRole; readonly formatVersion: number } | undefined;
   /**
    * The document's kind, whose formats decide whether this app may edit it
-   * (`isKnownDocFormat`); a prose doc when left out.
+   * (`isKnownDocFormat`); a prose doc when left out. A guess for a doc
+   * opened unlisted, until the list names it ({@link DocSession.setKind}).
    */
   readonly kind?: DocKind;
   /** The sentences `problem` uses; {@link docSyncNotices} (this computer's) when left out. */
@@ -247,11 +248,11 @@ export const makeDocSession = (init: DocSessionInit) => {
   let presence: DocPresenceNow = nobody;
   /** The window's own cursor, sent again on each new connection; `null` when it has none. */
   let localCursor: { readonly anchor: string; readonly head: string } | null = null;
+  let docKind: DocKind = init.kind ?? "doc";
 
   const role = (): DocAccessRole | null => roomRole ?? init.listed?.role ?? null;
   const unsupportedFormat = () =>
-    roomProtocolNewer ||
-    !isKnownDocFormat(roomFormat ?? init.listed?.formatVersion ?? 0, init.kind);
+    roomProtocolNewer || !isKnownDocFormat(roomFormat ?? init.listed?.formatVersion ?? 0, docKind);
   const ended = () => status === "access-ended" || status === "deleted" || status === "closed";
   const canEdit = () => !ended() && !unsupportedFormat() && role() === "edit";
   const canSend = () => live && canEdit() && !tooLarge && unsentConflict === null;
@@ -500,6 +501,33 @@ export const makeDocSession = (init: DocSessionInit) => {
 
     /** Whether the person may edit the doc now: `edit`, a format this app knows, access not ended. */
     canEdit,
+
+    /** The doc's kind: each unsent edit is kept under it, and a rescue copy is of it. */
+    kind: (): DocKind => docKind,
+
+    /**
+     * The list named the doc's kind (it opened unlisted, as a guess): its
+     * format is judged under it from now on, and edits it may now send go.
+     */
+    setKind: (listed: DocKind): DocStep => {
+      if (listed === docKind) {
+        return nothing;
+      }
+      const before = state();
+      docKind = listed;
+      if (live) {
+        // As the room's `Hello` would have judged it under this kind.
+        unsentConflict = canEdit() ? null : pending.length > 0 ? "read-only" : unsentConflict;
+      }
+      const after = state();
+      return step({
+        frames: flush(),
+        stateChanged:
+          before.canEdit !== after.canEdit ||
+          before.unsupportedFormat !== after.unsupportedFormat ||
+          before.problem !== after.problem,
+      });
+    },
 
     /**
      * Takes the unsent edits `seqs` out (saved elsewhere, as a copy);

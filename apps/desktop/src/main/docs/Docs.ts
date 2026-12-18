@@ -239,7 +239,11 @@ const makeDocs = Effect.gen(function* () {
         yield* updateFor(accountId, workspaceId, (latest) =>
           withLoaded(latest, number, answer.success),
         );
-        yield* docSync.docsListed(accountId, workspaceId, answer.success.docs);
+        // Forked: the list's freshness never waits on an open or close of a doc.
+        yield* Effect.forkIn(
+          docSync.docsListed(accountId, workspaceId, answer.success.docs),
+          scope,
+        );
         const latest = yield* current;
         if (
           isDocsOf(latest, accountId, workspaceId) &&

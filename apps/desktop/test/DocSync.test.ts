@@ -1,9 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import { docMaxUpdateBytes, docSendDelayMillis } from "@zeke/doc-sync";
-import { type Doc, docLiveCheckPath } from "@zeke/shared";
+import { Doc, docLiveCheckPath } from "@zeke/shared";
 import { docFormatVersion } from "@zeke/shared/docRules";
 import { docSyncCloseCodes } from "@zeke/shared/docSyncProtocol";
-import { DateTime, Effect, Fiber } from "effect";
+import { Effect, Fiber, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
@@ -15,6 +15,7 @@ import { DocSync } from "../src/main/docs/DocSync.ts";
 import { ada, settle, holdRequests, json, requestUrl, waitForView } from "./accountsFakes.ts";
 import { removeCacheFolders } from "./cacheFakes.ts";
 import { docText, type FakeDoc, updatesOn } from "./docsFakes.ts";
+import { fakeDoc } from "./fakeDocs.ts";
 import {
   adaWorld,
   cachedDoc,
@@ -78,30 +79,19 @@ const typeInWindow = (window: ReturnType<typeof makeWindow>, text: string) =>
   });
 
 /** `doc` as the server lists it to Ada. */
-const listedDoc = (doc: FakeDoc): Doc => {
-  const at = DateTime.makeUnsafe(Date.UTC(2026, 11, 1));
-  return {
-    _tag: "Doc",
-    id: doc.id,
-    kind: doc.kind ?? "doc",
-    spaceId: null,
-    title: doc.title,
-    ownerId: doc.ownerId,
-    ownerName: "Owner",
-    isOwner: doc.ownerId === ada.id,
-    isShared: doc.access.size > 0,
-    hasPublicLink: false,
-    role: doc.ownerId === ada.id ? "edit" : (doc.access.get(ada.id) ?? "view"),
-    folderId: null,
-    sharedChannelIds: [],
-    sharedChannels: [],
-    sharedPeople: [],
-    formatVersion: doc.formatVersion,
-    createdAt: at,
-    updatedAt: at,
-    editedAt: at,
-  };
-};
+const listedDoc = (doc: FakeDoc): Doc =>
+  Schema.decodeSync(Doc)(
+    fakeDoc(doc.id, doc.title, {
+      kind: doc.kind ?? "doc",
+      spaceId: null,
+      ownerId: doc.ownerId,
+      ownerName: "Owner",
+      isOwner: doc.ownerId === ada.id,
+      isShared: doc.access.size > 0,
+      role: doc.ownerId === ada.id ? "edit" : (doc.access.get(ada.id) ?? "view"),
+      formatVersion: doc.formatVersion,
+    }),
+  );
 
 /**
  * The workspace's doc list in the cache, as `Docs` keeps it: how an open
@@ -479,6 +469,8 @@ describe("DocSync", () => {
           assert.strictEqual(yield* kindOf(book), "doc");
           yield* docSync.docsListed(ada.id, setup.engine, [listedDoc(book)]);
           assert.strictEqual(yield* kindOf(book), "sheets");
+          // A format a workbook has: still editable under its listed kind.
+          assert.isTrue(lastState(events)?.canEdit);
           // Edits after it are kept under the listed kind too.
           yield* typeInWindow(window, " figures");
           yield* waitForState(events, "two unsent edits", (state) => state.unsentCount === 2);
@@ -488,6 +480,27 @@ describe("DocSync", () => {
           yield* docSync.closeDoc(opened.sessionId);
           yield* docSync.docsListed(ada.id, setup.engine, [{ ...listedDoc(book), kind: "doc" }]);
           assert.strictEqual(yield* kindOf(book), "doc");
+        }),
+      );
+    }),
+  );
+
+  it.effect("judges an open doc's format under the kind its list names", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const book = setup.routes.addDoc(setup.engine, ada, "Budget");
+      book.kind = "sheets";
+      // A format a prose doc has, newer than any a workbook has.
+      book.formatVersion = docFormatVersion;
+      yield* run(setup, (events) =>
+        Effect.gen(function* () {
+          // Opened unlisted, as a prose doc: editable.
+          yield* openAsAda(setup, book);
+          yield* waitForState(events, "editable", (state) => state.canEdit);
+          yield* (yield* DocSync).docsListed(ada.id, setup.engine, [listedDoc(book)]);
+          const state = lastState(events);
+          assert.isTrue(state?.unsupportedFormat);
+          assert.isFalse(state?.canEdit);
         }),
       );
     }),
