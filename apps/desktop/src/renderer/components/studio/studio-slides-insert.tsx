@@ -26,6 +26,23 @@ export type SlideInsert =
   | { readonly kind: "line" }
   | { readonly kind: "table"; readonly rows: number; readonly columns: number };
 
+/** ⌃M adds a slide: the design's ⌘M is macOS's Minimize. */
+export const newSlideShortcut = "Control+M";
+
+/** Whether a key press is ⌃M, the new-slide shortcut. */
+export const isNewSlideKey = (event: {
+  readonly key: string;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly shiftKey: boolean;
+}): boolean =>
+  event.ctrlKey &&
+  !event.metaKey &&
+  !event.altKey &&
+  !event.shiftKey &&
+  event.key.toLowerCase() === "m";
+
 /** T inserts a text box and L a line, while the slide or the editor has the keys. */
 export const slideInsertForKey = (event: {
   readonly key: string;
@@ -210,7 +227,14 @@ export function StudioSlidesInsertTools({
             </DropdownMenuSubContent>
           </DropdownMenuSub>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={onNewSlide}>New slide</DropdownMenuItem>
+          <DropdownMenuItem
+            label="New slide"
+            aria-keyshortcuts={newSlideShortcut}
+            onClick={onNewSlide}
+          >
+            <span className="flex-1">New slide</span>
+            <span className="text-muted-foreground">⌃M</span>
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </>

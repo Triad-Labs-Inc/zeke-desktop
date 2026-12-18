@@ -208,8 +208,22 @@ describe("the Insert menu and its shortcuts", () => {
     const session = makeSession(deckWith([]));
     renderEditor(session);
     openInsertMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "New slide" }));
+    const item = screen.getByRole("menuitem", { name: /^New slide/ });
+    // ⌘M is macOS's Minimize, so the menu shows Control-M.
+    expect(item.textContent).toContain("⌃M");
+    expect(item.getAttribute("aria-keyshortcuts")).toBe("Control+M");
+    fireEvent.click(item);
     expect(session.getSnapshot().deck.slides).toHaveLength(2);
+  });
+
+  it("adds a new slide after the current one with ⌃M, but not with ⌘M", () => {
+    const session = makeSession(deckWith([]));
+    renderEditor(session);
+    fireEvent.keyDown(stage(), { key: "m", metaKey: true });
+    expect(session.getSnapshot().deck.slides).toHaveLength(1);
+    fireEvent.keyDown(stage(), { key: "m", ctrlKey: true });
+    expect(session.getSnapshot().deck.slides).toHaveLength(2);
+    expect(screen.getByRole("group", { name: "Slide 2" })).toBeTruthy();
   });
 });
 

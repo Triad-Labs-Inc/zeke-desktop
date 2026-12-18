@@ -66,7 +66,11 @@ import { StudioSlidesNotes } from "./studio-slides-notes.tsx";
 import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
 import { StudioSlidesFormatPanel } from "./studio-slides-format-panel.tsx";
-import { slideInsertForKey, StudioSlidesInsertTools } from "./studio-slides-insert.tsx";
+import {
+  isNewSlideKey,
+  slideInsertForKey,
+  StudioSlidesInsertTools,
+} from "./studio-slides-insert.tsx";
 import {
   pictureFiles,
   slideImageAccept,
@@ -384,6 +388,11 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     if (insert !== null) {
       event.preventDefault();
       inserts.insert(insert);
+      return;
+    }
+    if (canEdit && isNewSlideKey(event)) {
+      event.preventDefault();
+      addSlideAfter(safeIndex);
       return;
     }
     const mod = event.metaKey || event.ctrlKey;
