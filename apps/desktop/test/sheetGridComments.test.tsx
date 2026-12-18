@@ -227,6 +227,17 @@ describe("comments in a workbook's grid", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
+  it("closes the hovered corner's card when anything scrolls, since the card stays put", () => {
+    renderGrid({ comments: commentsOf() });
+    fireEvent.pointerEnter(corner("E5")!);
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    fireEvent.scroll(grid());
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.pointerEnter(corner("E5")!);
+    fireEvent.wheel(grid());
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("tints the selected range's cells and frames its edges in ink", () => {
     renderGrid({ comments: commentsOf({ activeCommentId: "c-range" }) });
     expect(frameOf("B2")?.dataset["edges"]).toBe("top left");
@@ -296,6 +307,11 @@ describe("comments in a workbook's grid", () => {
     expect(slot.comment?.enabled).toBe(true);
     act(() => slot.comment?.start());
     expect(comments.onStartComment).toHaveBeenCalledTimes(2);
+    // The action stays the same as the selection moves, and starts on the latest one.
+    fireEvent.pointerDown(cell("D4"), { button: 0 });
+    expect(slots.at(-1)!.comment).toBe(slot.comment);
+    act(() => slot.comment?.start());
+    expect(comments.onStartComment).toHaveBeenLastCalledWith({ sheetId: "s-model", start: "D4" });
   });
 
   it("gives a toolbar no comment action without comments", () => {

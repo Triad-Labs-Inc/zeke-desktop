@@ -138,11 +138,10 @@ describe("a workbook's format", () => {
       end: "C1",
     });
     const whole = readWholeState(docKindFormats.sheets, Y.encodeStateAsUpdate(ydoc));
-    expect(whole?.imageIds).toEqual([]);
-    expect(Buffer.from(whole?.stripped ?? []).toString("latin1")).not.toContain(commentId);
-    expect(workbookFromYjsUpdate(whole?.stripped ?? workbook)).toEqual(
-      workbookFromYjsUpdate(workbook),
-    );
+    expect(whole).not.toBeNull();
+    expect(whole!.imageIds).toEqual([]);
+    expect(Buffer.from(whole!.stripped).toString("latin1")).not.toContain(commentId);
+    expect(workbookFromYjsUpdate(whole!.stripped)).toEqual(workbookFromYjsUpdate(workbook));
   });
 
   it("anchors only a cell of a sheet it holds, never another kind's anchor", () => {

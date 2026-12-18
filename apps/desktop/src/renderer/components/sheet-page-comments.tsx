@@ -240,7 +240,7 @@ export function useSheetGridComments({
         : {
             threads,
             activeCommentId,
-            onSelectComment: (commentId) => focusThread(commentId),
+            onSelectComment: focusThread,
             onStartComment: startComment,
           },
     [view, threads, activeCommentId, focusThread, startComment],

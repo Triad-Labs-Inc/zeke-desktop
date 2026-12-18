@@ -448,6 +448,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
     onSwitchSheet: switchToSheet,
     onScrollTo: scrollCellIntoView,
   });
+  const onCommentKeyDown = sheetComments.onGridKeyDown;
 
   const cancelActiveEdit = useCallback(() => {
     cancelOnBlurRef.current = true;
@@ -543,7 +544,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   const handleGridKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (editingRef.current !== null || activeSheet === undefined) return;
-      if (sheetComments.onGridKeyDown(event)) return;
+      if (onCommentKeyDown(event)) return;
       const mod = event.metaKey || event.ctrlKey;
       const lowerKey = event.key.toLowerCase();
 
@@ -678,7 +679,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
       readOnly,
       scrollCellIntoView,
       selection,
-      sheetComments,
+      onCommentKeyDown,
       visibleRowOrder,
       visibleRowSet,
     ],

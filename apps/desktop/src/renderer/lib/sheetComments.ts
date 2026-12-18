@@ -74,17 +74,12 @@ export const sheetCommentTargetFromSelection = (
 export function sheetCommentRules(
   sheetIds: ReadonlyArray<string>,
 ): AnchoredCommentRules<WorkbookCommentAnchorPlace> {
-  const ranges = new Map<WorkbookCommentAnchorPlace, NormalizedSheetRange | null>();
-  const rangeOf = (place: WorkbookCommentAnchorPlace) => {
-    if (!ranges.has(place)) ranges.set(place, sheetCommentRange(place));
-    return ranges.get(place) ?? null;
-  };
   return {
     scopeOf: (place) => place.sheetId,
     scopeOrder: sheetIds,
     compareAnchors: (a, b) => {
-      const rangeA = rangeOf(a);
-      const rangeB = rangeOf(b);
+      const rangeA = sheetCommentRange(a);
+      const rangeB = sheetCommentRange(b);
       if (rangeA === null || rangeB === null) return 0;
       return (
         rangeA.startRow - rangeB.startRow ||

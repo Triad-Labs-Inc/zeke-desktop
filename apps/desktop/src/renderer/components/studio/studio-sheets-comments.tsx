@@ -5,7 +5,9 @@ import {
   type MouseEvent,
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -169,6 +171,18 @@ function SheetCellCommentCorner({
     const fits = right + previewWidthPx <= window.innerWidth;
     setHoverAt({ left: fits ? right : Math.max(0, rect.left - previewWidthPx), top: rect.top });
   };
+  // The card is fixed to where the corner was: a scroll would leave it behind.
+  const previewOpen = hoverAt !== null;
+  useEffect(() => {
+    if (!previewOpen) return undefined;
+    const dismiss = () => setHoverAt(null);
+    window.addEventListener("scroll", dismiss, { capture: true, passive: true });
+    window.addEventListener("wheel", dismiss, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("scroll", dismiss, { capture: true });
+      window.removeEventListener("wheel", dismiss, { capture: true });
+    };
+  }, [previewOpen]);
   return (
     <>
       <button
@@ -353,41 +367,65 @@ export function useStudioSheetsComments({
     readonly target: SheetCommentTarget;
   } | null>(null);
 
-  const startOnSelection = () => {
-    if (comments === null || comments === undefined || sheetId === undefined) return;
-    comments.onStartComment(sheetCommentTargetFromSelection(sheetId, selection));
-  };
+  // The latest selection and callbacks, read when a key, a menu or a button
+  // acts, so the handlers below stay the same across renders and the grid's
+  // memoised rows and the role bar never redraw for them.
+  const latest = useRef({
+    comments,
+    sheetId,
+    selection,
+    normSelection,
+    onBeforeMove,
+    onSelectRange,
+  });
+  useLayoutEffect(() => {
+    latest.current = { comments, sheetId, selection, normSelection, onBeforeMove, onSelectRange };
+  });
 
-  const action: SheetCommentAction | null =
-    comments === null || comments === undefined
-      ? null
-      : { enabled: sheetId !== undefined, start: startOnSelection };
+  const startOnSelection = useCallback(() => {
+    const now = latest.current;
+    if (now.comments === null || now.comments === undefined || now.sheetId === undefined) return;
+    now.comments.onStartComment(sheetCommentTargetFromSelection(now.sheetId, now.selection));
+  }, []);
+
+  const hasComments = comments !== null && comments !== undefined;
+  const hasSheet = sheetId !== undefined;
+  const action = useMemo<SheetCommentAction | null>(
+    () => (hasComments ? { enabled: hasSheet, start: startOnSelection } : null),
+    [hasComments, hasSheet, startOnSelection],
+  );
 
   /** Handles ⌥⌘M on the grid; `true` when the key was the grid's to take. */
-  const onGridKeyDown = (event: KeyboardEvent<HTMLDivElement>): boolean => {
-    if (comments === null || comments === undefined || !isCommentKey(event)) return false;
-    event.preventDefault();
-    startOnSelection();
-    return true;
-  };
+  const onGridKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>): boolean => {
+      if (!hasComments || !isCommentKey(event)) return false;
+      event.preventDefault();
+      startOnSelection();
+      return true;
+    },
+    [hasComments, startOnSelection],
+  );
 
-  const onCellContextMenu =
-    comments === null || comments === undefined || sheetId === undefined
-      ? undefined
-      : (event: MouseEvent<HTMLTableCellElement>, row: number, col: number) => {
-          event.preventDefault();
-          onBeforeMove();
-          // A press inside the selection comments on all of it; outside, on that cell.
-          const next = isCellInRange(row, col, normSelection)
-            ? selection
-            : { anchor: { row, col }, focus: { row, col } };
-          if (next !== selection) onSelectRange(next);
-          setMenu({
-            x: event.clientX,
-            y: event.clientY,
-            target: sheetCommentTargetFromSelection(sheetId, next),
-          });
-        };
+  const contextMenu = useCallback(
+    (event: MouseEvent<HTMLTableCellElement>, row: number, col: number) => {
+      const now = latest.current;
+      if (now.sheetId === undefined) return;
+      event.preventDefault();
+      now.onBeforeMove();
+      // A press inside the selection comments on all of it; outside, on that cell.
+      const next = isCellInRange(row, col, now.normSelection)
+        ? now.selection
+        : { anchor: { row, col }, focus: { row, col } };
+      if (next !== now.selection) now.onSelectRange(next);
+      setMenu({
+        x: event.clientX,
+        y: event.clientY,
+        target: sheetCommentTargetFromSelection(now.sheetId, next),
+      });
+    },
+    [],
+  );
+  const onCellContextMenu = hasComments && hasSheet ? contextMenu : undefined;
 
   const menuElement: ReactNode =
     menu === null || comments === null || comments === undefined ? null : (
@@ -430,7 +468,7 @@ export function useStudioSheetsComments({
   }, [revealTarget, sheetId, sheetIds, onBeforeMove, onSelectRange, onSwitchSheet, onScrollTo]);
 
   return {
-    marks: comments === null || comments === undefined ? null : marks,
+    marks: hasComments ? marks : null,
     onSelectComment: comments?.onSelectComment,
     action,
     onGridKeyDown,

@@ -710,8 +710,8 @@ export const makeDocRoomCore = (input: {
      * that would take the doc past {@link docMaxCommentMarkBytes} (the
      * comment stays in Postgres, unanchored). A mark changes no block, so
      * it owes no projection and leaves the doc's edit time alone. A kind
-     * whose format anchors no comments (a workbook) is `false` too; each
-     * kind writes its own anchor (`commentAnchors.apply`).
+     * whose format anchors no comments is `false` too; each kind writes
+     * its own anchor (`commentAnchors.apply`).
      */
     addCommentMark: (mark: DocCommentMarkRequest, now: number): boolean => {
       const anchors = docKindFormatOf(roomKind()).commentAnchors;

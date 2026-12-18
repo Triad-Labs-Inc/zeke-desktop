@@ -315,6 +315,75 @@ describe("an anchor while people edit the workbook", () => {
   });
 });
 
+/** Whether any transaction `edit` runs on `ydoc` was one that can move an anchor. */
+const changedBy = (ydoc: Y.Doc, edit: () => void): boolean => {
+  const seen: Array<boolean> = [];
+  const listen = (transaction: Y.Transaction) =>
+    seen.push(editing.workbookCommentAnchorsChangedBy(transaction));
+  ydoc.on("afterTransaction", listen);
+  try {
+    edit();
+  } finally {
+    ydoc.off("afterTransaction", listen);
+  }
+  expect(seen.length).toBeGreaterThan(0);
+  return seen.includes(true);
+};
+
+describe("which edits can move an anchor", () => {
+  it("is false for cell, size, chart and name edits", () => {
+    const ydoc = anchoredDoc();
+    for (const op of [
+      { op: "set_cell", sheetId: "sheet-1", cell: "B3", input: "41" },
+      { op: "set_cells", sheetId: "sheet:2", cells: { C4: { input: "x" } } },
+      { op: "set_named_range", name: "Other", formula: "Summary!$A$1" },
+      { op: "remove_sheet_chart", chartId: "chart-1" },
+    ] as const) {
+      expect(changedBy(ydoc, () => applyWorkbookPatchOpsToYDoc(ydoc, [op]))).toBe(false);
+    }
+  });
+
+  it("is true for an anchor added here or in another copy", () => {
+    const ydoc = docOf();
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(ydoc));
+    expect(
+      changedBy(ydoc, () =>
+        applyWorkbookCommentAnchorToYDoc(ydoc, { sheetId: "sheet-1", start: "B3" }, commentA),
+      ),
+    ).toBe(true);
+    const delta = applyWorkbookCommentAnchorToYDoc(
+      other,
+      { sheetId: "sheet:2", start: "A1" },
+      commentB,
+    );
+    expect(changedBy(ydoc, () => Y.applyUpdate(ydoc, delta!))).toBe(true);
+    expect([...readWorkbookCommentAnchors(ydoc).keys()]).toEqual([commentA, commentB]);
+  });
+
+  it("is true for an anchor's entry changed or deleted", () => {
+    const ydoc = anchoredDoc();
+    const anchors = ydoc.getMap<unknown>(workbookRootNames.commentAnchors);
+    expect(changedBy(ydoc, () => anchors.set(commentA, { sheetId: "sheet-1", start: "C3" }))).toBe(
+      true,
+    );
+    expect(changedBy(ydoc, () => anchors.delete(commentB))).toBe(true);
+  });
+
+  it("is true for a sheet added, renamed, moved or deleted", () => {
+    const ydoc = anchoredDoc();
+    for (const op of [
+      { op: "add_sheet", sheetId: "sheet-3", name: "More" },
+      { op: "rename_sheet", sheetId: "sheet-1", name: "Overview" },
+      { op: "reorder_sheets", sheetIds: ["sheet:2", "sheet-1", "sheet-3"] },
+      { op: "delete_sheet", sheetId: "sheet-1" },
+    ] as const) {
+      expect(changedBy(ydoc, () => applyWorkbookPatchOpsToYDoc(ydoc, [op]))).toBe(true);
+    }
+    expect([...readWorkbookCommentAnchors(ydoc).keys()]).toEqual([commentC]);
+  });
+});
+
 describe("undo in a workbook with anchors", () => {
   it("never takes an anchor away: it is outside what undo tracks", () => {
     const ydoc = docOf();

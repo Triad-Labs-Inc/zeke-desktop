@@ -69,6 +69,9 @@ const cellsMapPrefix = "cells:";
 export const isWorkbookSheetRootName = (name: string): boolean =>
   name.startsWith(sheetMapPrefix) || name.startsWith(cellsMapPrefix);
 
+/** Whether root `name` is a sheet's own map (its name, deleted mark, sizes), not its cells. */
+export const isWorkbookSheetMapName = (name: string): boolean => name.startsWith(sheetMapPrefix);
+
 export const workbookSheetMapName = (sheetId: string): string => `${sheetMapPrefix}${sheetId}`;
 export const workbookCellsMapName = (sheetId: string): string => `${cellsMapPrefix}${sheetId}`;
 

@@ -1,7 +1,11 @@
 import { formatA1Ref, isSafeSheetId, parseA1Ref } from "@zeke/shared/studioSheets";
 import * as Y from "yjs";
 import { updateOfTransaction } from "./yjsEntries.ts";
-import { isWorkbookSheetRootName, workbookRootNames } from "./workbookYjsLayout.ts";
+import {
+  isWorkbookSheetMapName,
+  isWorkbookSheetRootName,
+  workbookRootNames,
+} from "./workbookYjsLayout.ts";
 import { readLiveSheetIds } from "./workbookYjsRead.ts";
 
 /**
@@ -158,20 +162,70 @@ export const readWorkbookCommentAnchors = (
   return places;
 };
 
+/** A Yjs type, as far as finding its root goes. */
+interface NestedType {
+  readonly parent: NestedType | null;
+}
+
+/** The root type `type` belongs to. */
+const rootOf = (type: NestedType): NestedType => {
+  let at = type;
+  for (let parent = at.parent; parent !== null; parent = at.parent) at = parent;
+  return at;
+};
+
+/**
+ * Whether `transaction` can have changed what {@link readWorkbookCommentAnchors}
+ * answers: it touched the anchors, the sheet order or a sheet's own map
+ * (where a deleted sheet is marked). A cell edit touches none of them.
+ */
+export const workbookCommentAnchorsChangedBy = (transaction: Y.Transaction): boolean => {
+  if (transaction.changed.size === 0) return false;
+  const roots = new Set<NestedType>();
+  for (const type of transaction.changed.keys()) roots.add(rootOf(type));
+  for (const [name, type] of transaction.doc.share) {
+    if (!roots.has(type)) continue;
+    if (
+      name === workbookCommentAnchorsRootName ||
+      name === workbookRootNames.sheetOrder ||
+      isWorkbookSheetMapName(name)
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
 /** A copy of `value` to put in another document: a Yjs type cloned, any other value as it is. */
 const copyOf = (value: unknown): unknown =>
   value instanceof Y.AbstractType ? value.clone() : value;
 
-const workbookMapRoots: ReadonlySet<string> = new Set([
-  workbookRootNames.meta,
-  workbookRootNames.charts,
-  workbookRootNames.namedRanges,
-]);
+type WorkbookRootName = (typeof workbookRootNames)[keyof typeof workbookRootNames];
 
-const workbookArrayRoots: ReadonlySet<string> = new Set([
-  workbookRootNames.sheetOrder,
-  workbookRootNames.chartOrder,
-]);
+/**
+ * How the stripper handles each named root: copied as a map or an array, or
+ * left out. Exhaustive, so a new root in `workbookRootNames` fails to compile
+ * until it says which.
+ */
+const workbookRootKinds: Readonly<Record<WorkbookRootName, "map" | "array" | "strip">> = {
+  [workbookRootNames.meta]: "map",
+  [workbookRootNames.sheetOrder]: "array",
+  [workbookRootNames.charts]: "map",
+  [workbookRootNames.chartOrder]: "array",
+  [workbookRootNames.namedRanges]: "map",
+  [workbookRootNames.commentAnchors]: "strip",
+};
+
+const isWorkbookRootName = (name: string): name is WorkbookRootName =>
+  Object.hasOwn(workbookRootKinds, name);
+
+/** How the stripper handles the root `name`: sheet roots are maps; `undefined` for a root the layout does not write. */
+const workbookRootKindOf = (name: string): "map" | "array" | "strip" | undefined =>
+  isWorkbookRootName(name)
+    ? workbookRootKinds[name]
+    : isWorkbookSheetRootName(name)
+      ? "map"
+      : undefined;
 
 /**
  * A workbook's whole state with no comment anchor, for a copy (a kept
@@ -199,20 +253,17 @@ export const stripWorkbookCommentAnchorsFromYjsUpdate = (update: Uint8Array): Ui
     }
     if (!source.share.has(workbookCommentAnchorsRootName)) return update;
     const names = [...source.share.keys()];
-    for (const name of names) {
-      const known =
-        name === workbookCommentAnchorsRootName ||
-        workbookMapRoots.has(name) ||
-        workbookArrayRoots.has(name) ||
-        isWorkbookSheetRootName(name);
-      if (!known) throw new Error("Not a workbook state.");
-    }
+    const kinds = names.map((name) => {
+      const kind = workbookRootKindOf(name);
+      if (kind === undefined) throw new Error("Not a workbook state.");
+      return { name, kind };
+    });
     const target = new Y.Doc();
     try {
       target.transact(() => {
-        for (const name of names) {
-          if (name === workbookCommentAnchorsRootName) continue;
-          if (workbookArrayRoots.has(name)) {
+        for (const { name, kind } of kinds) {
+          if (kind === "strip") continue;
+          if (kind === "array") {
             const items = source.getArray<unknown>(name).toArray();
             target.getArray<unknown>(name).insert(0, items.map(copyOf));
             continue;

@@ -28,6 +28,7 @@ export {
   readWorkbookCommentAnchors,
   stripWorkbookCommentAnchorsFromYjsUpdate,
   workbookCommentAnchorFor,
+  workbookCommentAnchorsChangedBy,
   type WorkbookCommentAnchorCells,
   type WorkbookCommentAnchorPlace,
 } from "./workbookCommentAnchors.ts";

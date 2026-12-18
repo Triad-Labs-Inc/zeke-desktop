@@ -99,7 +99,7 @@ describe("a workbook's comment anchors in the window", () => {
     const unsubscribe = vi.spyOn(ydoc, "off");
     rerender({ enabled: false });
     expect(result.current.size).toBe(0);
-    expect(unsubscribe).toHaveBeenCalledWith("update", expect.any(Function));
+    expect(unsubscribe).toHaveBeenCalledWith("afterTransaction", expect.any(Function));
   });
 
   it("is empty with no workbook open", () => {
