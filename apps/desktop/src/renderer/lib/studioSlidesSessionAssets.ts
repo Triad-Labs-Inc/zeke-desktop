@@ -45,11 +45,10 @@ export interface StudioSlidesSessionAssets {
    */
   readonly fitsOneSave: (after: ReadonlySet<string>, before: ReadonlySet<string>) => boolean;
   /**
-   * The last planned save succeeded and declares `saved`, or what it sent
-   * when absent: main may have dropped a picture whose library file is gone
-   * that nothing shows.
+   * The last planned save succeeded and declares `saved`: main may have
+   * dropped a picture whose library file is gone that nothing shows.
    */
-  readonly commitSave: (saved?: ReadonlyArray<StudioDocumentAssetRef>) => void;
+  readonly commitSave: (saved: ReadonlyArray<StudioDocumentAssetRef>) => void;
   /** The last planned save failed; the document still declares what it did. */
   readonly cancelSave: () => void;
   /** The session now starts from a version that declares these pictures. */
@@ -188,9 +187,8 @@ export const createStudioSlidesSessionAssets = (
     },
 
     commitSave: (saved) => {
-      const savedIds = saved === undefined ? undefined : new Set(uniqueIds(saved));
-      declaredIds =
-        savedIds === undefined ? sentAssetIds : sentAssetIds.filter((id) => savedIds.has(id));
+      const savedIds = new Set(uniqueIds(saved));
+      declaredIds = sentAssetIds.filter((id) => savedIds.has(id));
       for (const id of sentTaken) takenUnsaved.delete(id);
       keepPreviewsOfDeclaredOrTaken();
     },

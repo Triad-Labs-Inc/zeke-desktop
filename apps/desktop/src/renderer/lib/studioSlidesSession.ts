@@ -149,9 +149,9 @@ export type StudioSlidesSaveAnswer =
       readonly versionNumber: number;
       /**
        * The pictures the saved version declares, which main may have pruned
-       * of ones whose file is gone; absent, it declares what the save sent.
+       * of ones whose file is gone.
        */
-      readonly assets?: ReadonlyArray<StudioDocumentAssetRef>;
+      readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
     }
   | {
       readonly ok: false;

@@ -42,11 +42,11 @@ describe("the slides session's pictures", () => {
     pictures.markUnavailable(["gone"]);
     const whileShown = pictures.planSave({ shown: new Set(["gone"]), history: new Set() });
     expect(whileShown.remove).toEqual([]);
-    pictures.commitSave();
+    pictures.commitSave([ref("gone"), ref("kept")]);
     // Undo may bring it back, but main drops a gone file nothing shows; spare room removes it.
     const unshown = pictures.planSave({ shown: new Set(), history: new Set(["gone", "kept"]) });
     expect(unshown.remove).toEqual(["gone"]);
-    pictures.commitSave();
+    pictures.commitSave([ref("kept")]);
     // Shown again, it is declared again.
     expect(pictures.planSave({ shown: new Set(["gone"]), history: new Set() }).declare).toEqual([
       ref("gone"),
@@ -82,4 +82,5 @@ describe("the slides session's pictures", () => {
     expect(plan.remove).toEqual(gone.slice(0, 100));
     expect(plan.declare.map((asset) => asset.assetId)).toEqual(fresh(99));
   });
+
 });

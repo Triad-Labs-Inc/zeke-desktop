@@ -22,6 +22,7 @@ import {
   type StudioSlidesSession,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
+import { declaredAfter, savedAnswer } from "./studioSlidesFixtures.ts";
 
 installDialogShims();
 
@@ -78,22 +79,26 @@ const importAsLibrary: StudioSlidesImportImage = async ({ bytes }) => ({
 const makeSession = (
   deck: StudioSlidesDeck,
   importImage: StudioSlidesImportImage = importAsLibrary,
-): StudioSlidesSession =>
-  createStudioSlidesSession({
-    // As a saved version does, it declares every picture its deck shows.
-    assets: [...collectReferencedSlideAssetIds(deck)].map((assetId) => ({
-      assetId,
-      libraryFileId: `library-${assetId}`,
-    })),
+): StudioSlidesSession => {
+  // As a saved version does, it declares every picture its deck shows.
+  const assets = [...collectReferencedSlideAssetIds(deck)].map((assetId) => ({
+    assetId,
+    libraryFileId: `library-${assetId}`,
+  }));
+  return createStudioSlidesSession({
+    assets,
     deck,
     versionId: "ver-1",
     versionNumber: 1,
     canEdit: true,
-    save: vi.fn<StudioSlidesSave>(async () => ({ ok: true, versionId: "ver-2", versionNumber: 2 })),
+    save: vi.fn<StudioSlidesSave>(async (_deck, _base, changes) =>
+      savedAnswer(2, declaredAfter(assets, changes), "ver-2"),
+    ),
     requestLatest: () => undefined,
     importImage,
     saveDelayMs: 60_000,
   });
+};
 
 const renderEditor = (session: StudioSlidesSession, resolvedAssets = {}) =>
   render(

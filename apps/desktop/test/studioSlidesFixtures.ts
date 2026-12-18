@@ -1,5 +1,6 @@
 import {
   defaultStudioSlideTheme,
+  type StudioDocumentAssetRef,
   type StudioSlidesDeck,
   type StudioSlidesDeckV1,
   studioSlideHeight,
@@ -8,7 +9,11 @@ import {
   studioSlideWidth,
   validateStudioSlidesDeck,
 } from "@zeke/shared";
-import type { StudioSlidesImportImage } from "../src/renderer/lib/studioSlidesSession.ts";
+import type {
+  StudioSlidesImportImage,
+  StudioSlidesSaveAnswer,
+} from "../src/renderer/lib/studioSlidesSession.ts";
+import type { StudioSlidesAssetChanges } from "../src/renderer/lib/studioSlidesSessionAssets.ts";
 
 /**
  * Deck fixtures shared by the Slides tests. The version 1 fixtures are migrated
@@ -524,3 +529,19 @@ export const chartEntriesInOrder = (entryNames: Iterable<string>): ReadonlyArray
 /** A session's picture import for tests that take no pictures. */
 export const refuseSlidesImages: StudioSlidesImportImage = () =>
   Promise.resolve({ ok: false, error: "invalid_request", message: "No pictures in this test." });
+
+/** Main's answer to a save whose version declares `assets`. */
+export const savedAnswer = (
+  versionNumber: number,
+  assets: ReadonlyArray<StudioDocumentAssetRef>,
+  versionId = `v${versionNumber}`,
+): StudioSlidesSaveAnswer => ({ ok: true, versionId, versionNumber, assets });
+
+/** The pictures a version declares once a save's changes apply to `declared`. */
+export const declaredAfter = (
+  declared: ReadonlyArray<StudioDocumentAssetRef>,
+  changes: StudioSlidesAssetChanges,
+): ReadonlyArray<StudioDocumentAssetRef> => [
+  ...declared.filter((asset) => !changes.remove.includes(asset.assetId)),
+  ...changes.declare,
+];

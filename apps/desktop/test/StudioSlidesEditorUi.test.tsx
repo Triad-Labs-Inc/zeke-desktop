@@ -19,7 +19,13 @@ import type {
   StudioResolvedPreviewAsset,
 } from "../src/studioIpc.ts";
 import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
-import { makeViewerDeckV1, migrateV1Deck, refuseSlidesImages } from "./studioSlidesFixtures.ts";
+import {
+  declaredAfter,
+  makeViewerDeckV1,
+  migrateV1Deck,
+  refuseSlidesImages,
+  savedAnswer,
+} from "./studioSlidesFixtures.ts";
 
 installDialogShims();
 
@@ -64,9 +70,9 @@ const makeSession = (
   let version = 1;
   const save =
     options.save ??
-    vi.fn<StudioSlidesSave>(async () => {
+    vi.fn<StudioSlidesSave>(async (_deck, _base, changes) => {
       version += 1;
-      return { ok: true, versionId: `ver-${version}`, versionNumber: version };
+      return savedAnswer(version, declaredAfter(declaredAssets, changes), `ver-${version}`);
     });
   const session = createStudioSlidesSession({
     assets: declaredAssets,
@@ -577,7 +583,7 @@ describe("<StudioSlidesEditor>", () => {
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     unmount();
     await act(async () => {
-      answers[0]!({ ok: true, versionId: "ver-2", versionNumber: 2 });
+      answers[0]!(savedAnswer(2, declaredAssets, "ver-2"));
     });
     expect(onClose).not.toHaveBeenCalled();
   });

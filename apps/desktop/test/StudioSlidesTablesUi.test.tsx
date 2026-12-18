@@ -23,6 +23,7 @@ import {
   studioSlidesTableEditsNotReapplied,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
+import { savedAnswer } from "./studioSlidesFixtures.ts";
 
 installDialogShims();
 
@@ -61,7 +62,7 @@ const makeSession = (deck: StudioSlidesDeck): StudioSlidesSession =>
     versionId: "ver-1",
     versionNumber: 1,
     canEdit: true,
-    save: vi.fn<StudioSlidesSave>(async () => ({ ok: true, versionId: "ver-2", versionNumber: 2 })),
+    save: vi.fn<StudioSlidesSave>(async () => savedAnswer(2, [], "ver-2")),
     requestLatest: () => undefined,
     importImage: vi.fn<StudioSlidesImportImage>(),
     saveDelayMs: 60_000,

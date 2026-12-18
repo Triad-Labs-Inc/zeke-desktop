@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   collectReferencedSlideAssetIds,
   extractSlidesDeckFromEnvelope,
+  type StudioDocumentAssetRef,
   studioDocumentSchemaVersion,
   studioMaxDocumentAssets,
   studioMaxDocumentPatchOps,
@@ -20,6 +21,7 @@ import {
   makeStudioSlidesSave,
   type StudioSlidesImportImage,
   type StudioSlidesSave,
+  type StudioSlidesSaveAnswer,
   type StudioSlidesSession,
   studioSlidesTableEditsNotReapplied,
   studioSlidesUndoLimit,
@@ -32,7 +34,12 @@ import {
 } from "../src/renderer/lib/studioSlidesSessionAssets.ts";
 import { cleanupTempDirs } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
-import { makeRichDeck, refuseSlidesImages } from "./studioSlidesFixtures.ts";
+import {
+  declaredAfter,
+  makeRichDeck,
+  refuseSlidesImages,
+  savedAnswer,
+} from "./studioSlidesFixtures.ts";
 
 afterEach(() => {
   cleanupTempDirs();
@@ -319,6 +326,7 @@ const copyRows = (deck: StudioSlidesDeck) => {
 /** A session on the rich deck whose saves always succeed, and wait a minute to start. */
 const openUnsavedSession = () => {
   const saved: Array<StudioSlidesDeck> = [];
+  let declared: ReadonlyArray<StudioDocumentAssetRef> = [];
   const session = createStudioSlidesSession({
     deck: makeTableDeck(),
     assets: [],
@@ -326,9 +334,10 @@ const openUnsavedSession = () => {
     versionNumber: 1,
     canEdit: true,
     saveDelayMs: 60_000,
-    save: async (deck) => {
+    save: async (deck, _base, changes) => {
       saved.push(deck);
-      return { ok: true, versionId: `mine-${saved.length}`, versionNumber: 10 + saved.length };
+      declared = declaredAfter(declared, changes);
+      return savedAnswer(10 + saved.length, declared, `mine-${saved.length}`);
     },
     requestLatest: () => undefined,
     importImage: takeIntoLibrary(),
@@ -513,8 +522,7 @@ describe("Studio slides session", () => {
   it.effect("judges a version that arrived mid-save before saving the next edit", () =>
     Effect.gen(function* () {
       const deck = makeRichDeck();
-      const saves: Array<(answer: { ok: true; versionId: string; versionNumber: number }) => void> =
-        [];
+      const saves: Array<(answer: StudioSlidesSaveAnswer) => void> = [];
       const session = createStudioSlidesSession({
         deck,
         assets: [],
@@ -535,7 +543,7 @@ describe("Studio slides session", () => {
       session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Second" }]);
       // An agent saves v3 while our v2 is on its way.
       session.receiveVersion({ deck, assets: [], versionId: "agent-v3", versionNumber: 3 });
-      saves[0]!({ ok: true, versionId: "v2", versionNumber: 2 });
+      saves[0]!(savedAnswer(2, []));
       yield* Effect.promise(settle);
       // The second edit is not saved over the agent's version; the person chooses.
       assert.strictEqual(saves.length, 1);
@@ -758,17 +766,18 @@ describe("Studio slides session", () => {
   it.effect("removes declared pictures nothing uses, keeping the most recent", () =>
     Effect.gen(function* () {
       const assetIds = Array.from({ length: 40 }, (_, i) => `old-${i + 1}`);
+      const assets = assetIds.map((assetId) => ({ assetId, libraryFileId: `lib-${assetId}` }));
       const sent: Array<StudioSlidesAssetChanges> = [];
       const session = createStudioSlidesSession({
         deck: withPhoto(makeRichDeck(), "old-1"),
-        assets: assetIds.map((assetId) => ({ assetId, libraryFileId: `lib-${assetId}` })),
+        assets,
         versionId: "v1",
         versionNumber: 1,
         canEdit: true,
         saveDelayMs: 0,
-        save: (_deck, _base, assets) => {
-          sent.push(assets);
-          return Promise.resolve({ ok: true, versionId: "v2", versionNumber: 2 });
+        save: (_deck, _base, changes) => {
+          sent.push(changes);
+          return Promise.resolve(savedAnswer(2, declaredAfter(assets, changes)));
         },
         requestLatest: () => undefined,
         importImage: refuseSlidesImages,
@@ -996,7 +1005,8 @@ describe("Studio slides session", () => {
         versionNumber: 1,
         canEdit: true,
         saveDelayMs: 0,
-        save: () => Promise.resolve({ ok: true, versionId: "v2", versionNumber: 2 }),
+        save: (_deck, _base, changes) =>
+          Promise.resolve(savedAnswer(2, declaredAfter(assets, changes))),
         requestLatest: () => undefined,
         importImage: takeIntoLibrary(),
       });
@@ -1016,6 +1026,10 @@ describe("Studio slides session", () => {
   it.effect("keeps the pictures an agent's version declared for it to show later", () =>
     Effect.gen(function* () {
       const sent: Array<StudioSlidesAssetChanges> = [];
+      const agentAssets = Array.from({ length: keptUnusedAssets + 4 }, (_, i) => ({
+        assetId: `agent-${i}`,
+        libraryFileId: `lib-agent-${i}`,
+      }));
       const session = createStudioSlidesSession({
         deck: makeRichDeck(),
         assets: [],
@@ -1023,17 +1037,14 @@ describe("Studio slides session", () => {
         versionNumber: 1,
         canEdit: true,
         saveDelayMs: 0,
-        save: (_deck, _base, assets) => {
-          sent.push(assets);
-          return Promise.resolve({ ok: true, versionId: "v3", versionNumber: 3 });
+        // The save is made on the agent's version.
+        save: (_deck, _base, changes) => {
+          sent.push(changes);
+          return Promise.resolve(savedAnswer(3, declaredAfter(agentAssets, changes)));
         },
         requestLatest: () => undefined,
         importImage: refuseSlidesImages,
       });
-      const agentAssets = Array.from({ length: keptUnusedAssets + 4 }, (_, i) => ({
-        assetId: `agent-${i}`,
-        libraryFileId: `lib-agent-${i}`,
-      }));
       session.receiveVersion({
         deck: makeRichDeck(),
         assets: agentAssets,
@@ -1054,25 +1065,31 @@ describe("Studio slides session", () => {
       }));
       const sent: Array<StudioSlidesAssetChanges> = [];
       let version = 2;
+      let declared: ReadonlyArray<StudioDocumentAssetRef> = [
+        { assetId: "photo", libraryFileId: "lib-first" },
+        ...spares,
+      ];
       const session = createStudioSlidesSession({
         deck: makeRichDeck(),
-        assets: [{ assetId: "photo", libraryFileId: "lib-first" }, ...spares],
+        assets: declared,
         versionId: "v1",
         versionNumber: 1,
         canEdit: true,
         saveDelayMs: 0,
-        save: (_deck, _base, assets) => {
-          sent.push(assets);
+        save: (_deck, _base, changes) => {
+          sent.push(changes);
           version += 1;
-          return Promise.resolve({ ok: true, versionId: `v${version}`, versionNumber: version });
+          declared = declaredAfter(declared, changes);
+          return Promise.resolve(savedAnswer(version, declared));
         },
         requestLatest: () => undefined,
         importImage: refuseSlidesImages,
       });
       // An agent points the picture at another file.
+      declared = [{ assetId: "photo", libraryFileId: "lib-second" }, ...spares];
       session.receiveVersion({
         deck: makeRichDeck(),
-        assets: [{ assetId: "photo", libraryFileId: "lib-second" }, ...spares],
+        assets: declared,
         versionId: "agent-v2",
         versionNumber: 2,
       });
