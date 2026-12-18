@@ -85,6 +85,12 @@ import {
   type StudioProjection,
 } from "./studioProjection.ts";
 import { importSlidesImageToLibrary } from "./studioSlidesImageImport.ts";
+import {
+  type ImportedDocImage,
+  importDocImagesToLibrary,
+  purgeLibraryFiles,
+  readLibraryDocImage,
+} from "./studioDocImages.ts";
 import { listLibraryFileVersions, restoreLibraryFileVersion } from "./studioVersionHistory.ts";
 
 /**
@@ -103,6 +109,32 @@ export interface StudioFileOperationsService {
   readonly importSlidesImage: (
     request: StudioImportSlidesImageRequest,
   ) => Effect.Effect<StudioAnswer<StudioSlidesImageImport>>;
+  /**
+   * The checked bytes of a library image (`studioDocImages.ts`), or `null`
+   * for one gone or not an image a doc takes: a publish's images. Main
+   * process only.
+   */
+  readonly readLibraryDocImage: (request: {
+    readonly expectedScope: StudioScope;
+    readonly libraryFileId: string;
+  }) => Effect.Effect<StudioAnswer<Uint8Array | null>>;
+  /**
+   * Adds images to the library, all or none, without telling the window
+   * yet (`importDocImagesToLibrary`): a private copy's images. Main process only.
+   */
+  readonly importDocImages: (request: {
+    readonly expectedScope: StudioScope;
+    readonly images: ReadonlyArray<Uint8Array>;
+  }) => Effect.Effect<StudioAnswer<ReadonlyArray<ImportedDocImage>>>;
+  /**
+   * Settles the images `importDocImages` added: kept and shown in the
+   * window's library, or removed as if never added. Main process only.
+   */
+  readonly settleImportedDocImages: (request: {
+    readonly expectedScope: StudioScope;
+    readonly fileIds: ReadonlyArray<string>;
+    readonly keep: boolean;
+  }) => Effect.Effect<StudioAnswer<null>>;
   readonly listLibraryFiles: (
     request?: StudioListLibraryFilesRequest,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
@@ -396,6 +428,51 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
           onVersionCommitted: (committedScope, file, version) => {
             indexer.enqueue(committedScope, file, version);
           },
+        }),
+      ),
+
+    readLibraryDocImage: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        readLibraryDocImage({
+          store,
+          directories,
+          scope,
+          libraryFileId: request.libraryFileId,
+        }).pipe(Effect.map((bytes) => ({ ok: true as const, data: bytes }))),
+      ),
+
+    importDocImages: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        importDocImagesToLibrary({
+          store,
+          directories,
+          scope,
+          images: request.images,
+          fileLock,
+          onStoreError: recordScopeError,
+          onVersionCommitted: (committedScope, file, version) => {
+            indexer.enqueue(committedScope, file, version);
+          },
+        }),
+      ),
+
+    settleImportedDocImages: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        Effect.gen(function* () {
+          if (!request.keep) {
+            yield* purgeLibraryFiles({ store, directories, scope, fileIds: request.fileIds });
+            return { ok: true as const, data: null };
+          }
+          const files = yield* Effect.forEach(request.fileIds, (fileId) =>
+            store.getLibraryFile(scope, fileId).pipe(Effect.orElseSucceed(() => undefined)),
+          );
+          const patches = files.flatMap((file) =>
+            file === undefined ? [] : [{ kind: "library_file_upserted" as const, file }],
+          );
+          if (patches.length > 0) {
+            yield* projection.emitScopePatches(scope, patches);
+          }
+          return { ok: true as const, data: null };
         }),
       ),
 

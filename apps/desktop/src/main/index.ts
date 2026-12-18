@@ -506,9 +506,10 @@ const servicesLayer = (
     workbookLayers,
     studio,
     studioPublish,
-    // A private copy of a Space document goes into Studio's library alone.
+    // A private copy of a Space document goes into Studio's library alone;
+    // the server is asked only for the images it names.
     StudioPrivateCopy.layer.pipe(
-      Layer.provide([Layer.succeed(StudioStore, studioBootstrap.store), studio]),
+      Layer.provide([server, Layer.succeed(StudioStore, studioBootstrap.store), studio]),
     ),
   ).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),

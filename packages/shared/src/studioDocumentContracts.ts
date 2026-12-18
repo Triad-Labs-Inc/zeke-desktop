@@ -158,6 +158,8 @@ export interface StudioDocumentCreateRequest {
   readonly relativePath?: string;
   readonly initialDocument?: StudioDocumentEnvelope;
   readonly initialBody?: Readonly<Record<string, unknown>>;
+  /** Library images the new document declares, with `initialBody` (a private copy's). */
+  readonly initialAssets?: ReadonlyArray<StudioDocumentAssetRef>;
   readonly chatId?: string;
 }
 

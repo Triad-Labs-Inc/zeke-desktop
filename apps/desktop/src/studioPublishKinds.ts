@@ -77,6 +77,9 @@ export const studioPublishNotices = {
   copyDeleted: "The earlier copy was deleted from the Space. Publish again to create a new one.",
   notAllowed: "You can no longer edit this Space, so nothing was published to it.",
   refused: "The Space could not take this copy. Nothing was published.",
+  imageUnavailable:
+    "An image in this file couldn't be read, or isn't a PNG, JPEG, GIF or WebP a Space can show. Nothing was published.",
+  storageFull: "This workspace's file storage is full, so nothing was published.",
   failed: "Publishing didn't work. Try again in a moment.",
   unreachable:
     "Could not reach the server. Your copy may already be in the Space. Try again to check without making a duplicate.",

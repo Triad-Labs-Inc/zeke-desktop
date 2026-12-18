@@ -53,6 +53,8 @@ export const seedTooLarge = new InvalidWorkspaceRequest({
 export interface ReadSeed {
   readonly update: Uint8Array;
   readonly formatVersion: number;
+  /** The images the seed names, each once: always none unless `allowImages`. */
+  readonly imageIds: ReadonlyArray<string>;
 }
 
 /** Whether `update` without its comment marks is over `docMaxEncodedBytes`, for a seed that did not read. */
@@ -70,9 +72,15 @@ const strippedTooLarge = (format: DocKindFormat, update: Uint8Array) => {
  * and after its comment marks are taken off by the kind's step (as a
  * version's copy's are), in a stored format the server knows for the
  * kind, holding no images or link previews (those belong to another doc).
- * Anything else is a bad request.
+ * Anything else is a bad request. A Space publish passes `allowImages`:
+ * its images were staged for it first, and are checked against its own
+ * when it finishes (`spacePublish.ts`); link previews are never taken.
  */
-export const readSeed = (kind: DocKind, seed: DocSeed) =>
+export const readSeed = (
+  kind: DocKind,
+  seed: DocSeed,
+  options: { readonly allowImages?: boolean } = {},
+) =>
   Effect.gen(function* () {
     const decoded = Base64.decode(seed.snapshot);
     if (Result.isFailure(decoded)) {
@@ -101,10 +109,17 @@ export const readSeed = (kind: DocKind, seed: DocSeed) =>
     if (whole === null) {
       return yield* strippedTooLarge(format, update) ? seedTooLarge : invalidSeed;
     }
-    if (whole.imageIds.length > 0 || whole.previewUrls.length > 0) {
+    if (
+      (whole.imageIds.length > 0 && options.allowImages !== true) ||
+      whole.previewUrls.length > 0
+    ) {
       return yield* invalidSeed;
     }
-    return { update: whole.stripped, formatVersion } satisfies ReadSeed;
+    return {
+      update: whole.stripped,
+      formatVersion,
+      imageIds: [...new Set(whole.imageIds)],
+    } satisfies ReadSeed;
   });
 
 /**

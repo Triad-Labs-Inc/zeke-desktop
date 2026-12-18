@@ -18,7 +18,20 @@ import { type StudioPublishKind, studioPublishKindOf } from "../../studioPublish
  * never the envelope's id, title or metadata (which can name the file it
  * was imported from), and nothing of the library, chats or history around
  * it. Its size is checked here, before anything is sent.
+ *
+ * A kind whose documents hold images reports the images its seed names
+ * (`images`): only those the document shows, never the rest of its
+ * declared assets. The seed is built with a local id for each, and built
+ * again for the wire with the id the Space gave each staged image
+ * (`withImageIds`, `studioPublish.ts`): the library file id, the asset id
+ * and any file name never leave this computer.
  */
+
+/** One image a seed names: its local id in the seed, and the library file holding it. */
+export interface StudioPublishImageRef {
+  readonly localId: string;
+  readonly libraryFileId: string;
+}
 
 export type StudioPublishSeed =
   | {
@@ -32,16 +45,33 @@ export type StudioPublishSeed =
        * build writes under a new Yjs client id.
        */
       readonly sha256: string;
+      /** The images the seed names, each local id once; none for a kind without images. */
+      readonly images: ReadonlyArray<StudioPublishImageRef>;
+      /**
+       * The seed with each image's local id replaced by `serverIdOf`'s, or
+       * `null` when it cannot be built or is over the size limit.
+       */
+      readonly withImageIds: (serverIdOf: (localId: string) => string) => Uint8Array | null;
     }
   | { readonly ok: false; readonly reason: "not-publishable" | "too-large" };
 
-interface SeedBuilder {
-  readonly build: (envelope: StudioDocumentEnvelope) => Uint8Array | null;
+/** How one kind builds its seed. */
+export interface StudioPublishSeedBuilder {
+  /**
+   * The seed of `envelope`; `imageIdOf` names each image in it (its local
+   * id when left out).
+   */
+  readonly build: (
+    envelope: StudioDocumentEnvelope,
+    imageIdOf?: (localId: string) => string,
+  ) => Uint8Array | null;
   /** What a seed holds, as the Space reads it, in a form that is the same for the same content. */
   readonly contentOf: (update: Uint8Array) => string;
+  /** The images the document shows, for a kind that holds images. */
+  readonly imagesOf?: (envelope: StudioDocumentEnvelope) => ReadonlyArray<StudioPublishImageRef>;
 }
 
-const seedBuilders: Partial<Record<StudioPublishKind["docKind"], SeedBuilder>> = {
+const seedBuilders: Partial<Record<StudioPublishKind["docKind"], StudioPublishSeedBuilder>> = {
   sheets: {
     build: (envelope) => {
       const workbook = extractSheetsWorkbookFromEnvelope(envelope);
@@ -52,9 +82,12 @@ const seedBuilders: Partial<Record<StudioPublishKind["docKind"], SeedBuilder>> =
 };
 
 /** The seed of `envelope` for its Space kind, or why it cannot be published. */
-export const buildStudioPublishSeed = (envelope: StudioDocumentEnvelope): StudioPublishSeed => {
+export const buildStudioPublishSeed = (
+  envelope: StudioDocumentEnvelope,
+  builders: Partial<Record<StudioPublishKind["docKind"], StudioPublishSeedBuilder>> = seedBuilders,
+): StudioPublishSeed => {
   const kind = studioPublishKindOf(envelope.kind);
-  const builder = kind === undefined ? undefined : seedBuilders[kind.docKind];
+  const builder = kind === undefined ? undefined : builders[kind.docKind];
   if (kind === undefined || builder === undefined) {
     return { ok: false, reason: "not-publishable" };
   }
@@ -71,5 +104,21 @@ export const buildStudioPublishSeed = (envelope: StudioDocumentEnvelope): Studio
     update,
     formatVersion: newestDocFormatVersionOf(kind.docKind),
     sha256: createHash("sha256").update(builder.contentOf(update)).digest("hex"),
+    images: uniqueByLocalId(builder.imagesOf?.(envelope) ?? []),
+    withImageIds: (serverIdOf) => {
+      const rebuilt = builder.build(envelope, serverIdOf);
+      return rebuilt === null || rebuilt.byteLength > docMaxEncodedBytes ? null : rebuilt;
+    },
   };
+};
+
+const uniqueByLocalId = (refs: ReadonlyArray<StudioPublishImageRef>) => {
+  const seen = new Set<string>();
+  return refs.filter((ref) => {
+    if (seen.has(ref.localId)) {
+      return false;
+    }
+    seen.add(ref.localId);
+    return true;
+  });
 };

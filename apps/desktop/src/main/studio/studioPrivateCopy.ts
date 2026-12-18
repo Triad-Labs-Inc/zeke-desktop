@@ -4,6 +4,7 @@ import {
   sanitizeDocumentFileStem,
   studioMaxDocumentTitleLength,
 } from "@zeke/shared/studioDocumentContracts";
+import { docImageMaxBytes, docMaxImagesPerPublish } from "@zeke/shared/docImageRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { Context, Effect, Layer } from "effect";
 import type {
@@ -13,11 +14,21 @@ import type {
   StudioPrivateCopyRequest,
 } from "../../studioPrivateCopyIpc.ts";
 import { studioPrivateCopyKindOf, studioPrivateCopyNotices } from "../../studioPrivateCopyKinds.ts";
+import { Accounts } from "../accounts/Accounts.ts";
+import { findSession } from "../accounts/accountSessions.ts";
+import { readPictureBody } from "../pictureMemory/pictureMemory.ts";
+import { ServerApi } from "../ServerApi.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import { StudioStore } from "./store/StudioStore.ts";
 import { Studio, type StudioService } from "./Studio.ts";
 import { studioStoreFailed } from "./studioCallParts.ts";
-import { convertForPrivateCopy } from "./studioPrivateCopyConverters.ts";
+import { checkDocImage, type CheckedDocImage } from "./studioDocImages.ts";
+import {
+  convertForPrivateCopy,
+  type ImportedPrivateCopyImage,
+  privateCopyImageIds,
+  type StudioPrivateCopyConverters,
+} from "./studioPrivateCopyConverters.ts";
 
 /**
  * Taking a private copy of a Space document into Studio, the same way for
@@ -34,20 +45,55 @@ import { convertForPrivateCopy } from "./studioPrivateCopyConverters.ts";
  *    file, in the library list at once, that chats and agents can work on.
  * 4. Where it came from is recorded on the new file, on this computer only.
  *
- * Nothing here calls the server: the Space never learns a copy was taken.
+ * A document with images (a kind whose converter collects some) has every
+ * image it names downloaded from the server first, with the account's
+ * session in this process, and each one checked by its bytes (PNG, JPEG,
+ * GIF or WebP within `docImageRules.ts`); one that fails stops the copy
+ * before Studio is touched. Then they are added to the library, all or
+ * none (`importDocImages`), and the document names them as its assets. A
+ * failure after that, the document's save included, removes every image
+ * this copy added: nothing is left behind in Studio.
+ *
+ * Reading the images is the only call to the server, an ordinary read by
+ * a member: the Space never learns a copy was taken.
  * Nothing here logs a title, a name or an id.
  */
+
+/** The most image bytes one copy holds in memory while it downloads them. */
+export const studioPrivateCopyMaxImageBytes = 256 * 1024 * 1024;
 
 /** The most a window's state may hold: a Space document is at most `docMaxEncodedBytes`, plus unsent edits. */
 export const studioPrivateCopyMaxStateBytes = 2 * docMaxEncodedBytes;
 
 export interface StudioPrivateCopierDeps {
-  readonly studio: Pick<StudioService, "inActiveScope" | "createDocument">;
+  readonly studio: Pick<
+    StudioService,
+    "inActiveScope" | "createDocument" | "importDocImages" | "settleImportedDocImages"
+  >;
   readonly store: Pick<
     StudioStoreService,
     "listActiveRelativePathsEndingWith" | "recordCopiedFrom" | "getCopiedFrom"
   >;
   readonly now: () => Date;
+  /** The session of `accountId`, which never leaves this process; needed for a document with images. */
+  readonly tokenFor?: (
+    accountId: string,
+  ) => Effect.Effect<
+    | { readonly found: true; readonly token: string }
+    | { readonly found: false; readonly notice: string }
+  >;
+  /**
+   * The bytes of one image of the Space document, at most
+   * `docImageMaxBytes`, or `null` when the server has none or the read failed.
+   */
+  readonly readImage?: (
+    token: string,
+    workspaceId: string,
+    docId: string,
+    imageId: string,
+  ) => Effect.Effect<Uint8Array | null>;
+  /** Each kind's converter; the app's own when left out. */
+  readonly converters?: StudioPrivateCopyConverters;
 }
 
 export interface StudioPrivateCopier {
@@ -103,12 +149,63 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
       if (request.state.byteLength > studioPrivateCopyMaxStateBytes) {
         return failed("not-copyable", studioPrivateCopyNotices.notCopyable(noun));
       }
-      const converted = convertForPrivateCopy(request.docKind, request.state);
-      if (!converted.ok) {
+      const imageIds = privateCopyImageIds(request.docKind, request.state, deps.converters);
+      // With no image, the body is read here, before Studio is touched; with
+      // images, once they are in the library, and read here for its kind.
+      const plain = convertForPrivateCopy(
+        request.docKind,
+        request.state,
+        new Map(),
+        deps.converters,
+      );
+      if (
+        imageIds === null ||
+        imageIds.length > docMaxImagesPerPublish ||
+        (imageIds.length === 0 && !plain.ok)
+      ) {
         yield* Effect.logWarning("A Space document could not be read for a private copy.");
         return failed("not-copyable", studioPrivateCopyNotices.notCopyable(noun));
       }
-      const studioKind = converted.kind.studioKind;
+      const copyKind = studioPrivateCopyKindOf(request.docKind);
+      if (copyKind === undefined) {
+        return failed("not-copyable", studioPrivateCopyNotices.notCopyable(noun));
+      }
+
+      // Every image downloaded and checked before anything is added.
+      const downloaded: Array<{
+        readonly imageId: string;
+        readonly bytes: Uint8Array;
+        readonly checked: CheckedDocImage;
+      }> = [];
+      if (imageIds.length > 0) {
+        if (deps.tokenFor === undefined || deps.readImage === undefined) {
+          return failed("failed", studioPrivateCopyNotices.imagesUnavailable);
+        }
+        const session = yield* deps.tokenFor(request.expectedScope.accountId);
+        if (!session.found) {
+          return failed("failed", session.notice);
+        }
+        let held = 0;
+        for (const imageId of imageIds) {
+          const bytes = yield* deps.readImage(
+            session.token,
+            request.expectedScope.workspaceId,
+            request.docId,
+            imageId,
+          );
+          const checked = bytes === null ? null : checkDocImage(bytes);
+          if (bytes === null || checked === null) {
+            yield* Effect.logWarning("An image of a Space document could not be downloaded.");
+            return failed("failed", studioPrivateCopyNotices.imagesUnavailable);
+          }
+          held += bytes.byteLength;
+          if (held > studioPrivateCopyMaxImageBytes) {
+            return failed("not-copyable", studioPrivateCopyNotices.notCopyable(noun));
+          }
+          downloaded.push({ imageId, bytes, checked });
+        }
+      }
+      const studioKind = copyKind.studioKind;
       const title = copyTitleOf(request.title);
 
       const picked = yield* studio.inActiveScope(request.expectedScope, (scope) =>
@@ -128,20 +225,81 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
           : failed("studio-unavailable", studioPrivateCopyNotices.studioUnavailable);
       }
 
-      const created = yield* studio.createDocument({
-        expectedScope: request.expectedScope,
-        kind: studioKind,
-        title,
-        relativePath: picked.data,
-        initialBody: converted.initialBody,
-      });
-      if (!created.ok) {
-        yield* Effect.logWarning(`A private copy was not saved to Studio: ${created.error}`);
-        return created.error === "invalid_payload" || created.error === "limit_exceeded"
-          ? failed("not-copyable", studioPrivateCopyNotices.notCopyable(noun))
-          : failed("failed", studioPrivateCopyNotices.failed);
+      // The images into the library, all or none; then the document names them.
+      let importedFileIds: ReadonlyArray<string> = [];
+      let converted = plain;
+      if (downloaded.length > 0) {
+        const imported = yield* studio.importDocImages({
+          expectedScope: request.expectedScope,
+          images: downloaded.map((image) => image.bytes),
+        });
+        if (!imported.ok) {
+          yield* Effect.logWarning(
+            `A private copy's images were not added to Studio: ${imported.error}`,
+          );
+          return failed("failed", studioPrivateCopyNotices.failed);
+        }
+        importedFileIds = imported.data.map((image) => image.libraryFileId);
+        const importedImages = new Map<string, ImportedPrivateCopyImage>(
+          downloaded.map((image, index) => [
+            image.imageId,
+            {
+              assetId: crypto.randomUUID(),
+              libraryFileId: imported.data[index]?.libraryFileId ?? "",
+              ...image.checked,
+            },
+          ]),
+        );
+        converted = convertForPrivateCopy(
+          request.docKind,
+          request.state,
+          importedImages,
+          deps.converters,
+        );
       }
-      const file = created.data.file;
+      const settleImages = (keep: boolean) =>
+        importedFileIds.length === 0
+          ? Effect.void
+          : studio
+              .settleImportedDocImages({
+                expectedScope: request.expectedScope,
+                fileIds: importedFileIds,
+                keep,
+              })
+              .pipe(Effect.asVoid);
+
+      let saved = false;
+      const created = yield* Effect.gen(function* () {
+        if (!converted.ok) {
+          yield* Effect.logWarning("A Space document could not be read for a private copy.");
+          return failed("not-copyable", studioPrivateCopyNotices.notCopyable(noun));
+        }
+        const answer = yield* studio.createDocument({
+          expectedScope: request.expectedScope,
+          kind: studioKind,
+          title,
+          relativePath: picked.data,
+          initialBody: converted.initialBody,
+          ...(converted.assets.length > 0 ? { initialAssets: converted.assets } : {}),
+        });
+        if (!answer.ok) {
+          yield* Effect.logWarning(`A private copy was not saved to Studio: ${answer.error}`);
+          return answer.error === "invalid_payload" || answer.error === "limit_exceeded"
+            ? failed("not-copyable", studioPrivateCopyNotices.notCopyable(noun))
+            : failed("failed", studioPrivateCopyNotices.failed);
+        }
+        saved = true;
+        return answer.data.file;
+      }).pipe(
+        // Stopped before the document was saved: its images go too.
+        Effect.onInterrupt(() => (saved ? Effect.void : settleImages(false))),
+      );
+      if (!saved || "status" in created) {
+        yield* settleImages(false);
+        return "status" in created ? created : failed("failed", studioPrivateCopyNotices.failed);
+      }
+      yield* settleImages(true);
+      const file = created;
 
       const recorded = yield* studio.inActiveScope(request.expectedScope, (scope) =>
         store
@@ -186,8 +344,26 @@ export class StudioPrivateCopy extends Context.Service<StudioPrivateCopy, Studio
     Effect.gen(function* () {
       const studio = yield* Studio;
       const store = yield* StudioStore;
+      const accounts = yield* Accounts;
+      const server = yield* ServerApi;
       return StudioPrivateCopy.of(
-        makeStudioPrivateCopier({ studio, store, now: () => new Date() }),
+        makeStudioPrivateCopier({
+          studio,
+          store,
+          now: () => new Date(),
+          tokenFor: (accountId) =>
+            Effect.map(findSession(accounts, accountId), (lookup) =>
+              lookup.found
+                ? ({ found: true, token: lookup.session.token } as const)
+                : ({ found: false, notice: lookup.notice } as const),
+            ),
+          readImage: (token, workspaceId, docId, imageId) =>
+            server.readDocImage(token, workspaceId, docId, imageId).pipe(
+              Effect.flatMap((body) => readPictureBody(body, docImageMaxBytes)),
+              Effect.map((bytes) => bytes ?? null),
+              Effect.catch(() => Effect.succeed(null)),
+            ),
+        }),
       );
     }),
   );

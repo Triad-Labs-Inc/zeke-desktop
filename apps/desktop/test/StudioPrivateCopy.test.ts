@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
+import { ServerApi } from "../src/main/ServerApi.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { StudioStoreIOError } from "../src/main/studio/store/studioStoreErrors.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
@@ -481,7 +482,21 @@ describe("Taking a private copy of a Space workbook into Studio", () => {
         });
         assert.strictEqual(from?.spaceName, "Finance");
         assert.isNull(yield* handlers["studio:get-copied-from"]({ fileId: "../x" }));
-      }).pipe(Effect.provide(StudioPrivateCopy.layer.pipe(Layer.provideMerge(harness.layer))));
+      }).pipe(
+        Effect.provide(
+          StudioPrivateCopy.layer.pipe(
+            Layer.provideMerge(harness.layer),
+            // A workbook names no image: the server is never asked.
+            Layer.provide(
+              ServerApi.layer({
+                serverAddress: "https://zeke.test",
+                scheme: "zeke-test",
+                fetch: () => Promise.reject(new Error("no server in this test")),
+              }),
+            ),
+          ),
+        ),
+      );
     }),
   );
 });

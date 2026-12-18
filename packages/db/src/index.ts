@@ -263,11 +263,21 @@ export {
   spacePublishAbandonedAfterMs,
   SpacePublishDropped,
   type SpacePublishFinished,
+  SpacePublishImageMissing,
   SpacePublishRequestReused,
   type SpacePublishStarted,
   startSpacePublish,
   sweepAbandonedSpacePublishes,
 } from "./spacePublishes.ts";
+export {
+  listStagedPublishImageIds,
+  markStagedPublishImageReady,
+  markStagedPublishImagesRemoving,
+  type SpacePublishImageStaging,
+  SpacePublishImagesTooMany,
+  stageSpacePublishImage,
+  type StagedPublishImage,
+} from "./spacePublishImages.ts";
 export {
   DocVersionNotFound,
   type DocVersionDetailRow,

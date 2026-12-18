@@ -591,7 +591,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         docId: initialDoc?.docId ?? fileId,
         title: req.title,
         elements: initialDoc?.elements ?? [],
-        assets: initialDoc?.assets ?? [],
+        assets: req.initialAssets ?? initialDoc?.assets ?? [],
         charts: initialDoc?.charts ?? [],
         metadata: initialDoc?.metadata ?? {},
         ...(req.initialBody !== undefined

@@ -122,7 +122,12 @@ export {
   UpdateSpaceRequest,
   workspaceSpacesPath,
 } from "./Spaces.ts";
-export { PublishToSpaceRequest, spacePublishPath } from "./SpacePublishes.ts";
+export {
+  PublishToSpaceRequest,
+  SpacePublishImageResult,
+  spacePublishImagePath,
+  spacePublishPath,
+} from "./SpacePublishes.ts";
 export {
   CreateDocCommentReplyRequest,
   CreateDocCommentRequest,

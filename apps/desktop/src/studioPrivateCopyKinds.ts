@@ -33,4 +33,6 @@ export const studioPrivateCopyNotices = {
   notCopyable: (noun: string) => `This ${noun} can't be copied into Studio.`,
   studioUnavailable: "Studio isn't open for this workspace, so nothing was copied.",
   failed: "The private copy couldn't be saved. Nothing was added to Studio. Try again in a moment.",
+  imagesUnavailable:
+    "The images in this document couldn't be downloaded. Nothing was added to Studio. Try again in a moment.",
 } as const;

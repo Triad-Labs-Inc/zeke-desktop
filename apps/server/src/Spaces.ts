@@ -66,6 +66,12 @@ export const publishRequestReused = new InvalidWorkspaceRequest({
     "This request id was already used to publish something else. Start a new publish with a new request id.",
 });
 
+/** A seed naming an image that was not staged for this publish by its publisher. */
+export const publishImageMissing = new InvalidWorkspaceRequest({
+  message:
+    "The document names an image that was not uploaded for this publish. Nothing was published.",
+});
+
 /** An unfinished publish that failed elsewhere meanwhile: a retry starts over. */
 export const publishDropped = new WorkspacesUnavailable({
   message: "This publish did not finish. Try again to start it over.",
@@ -239,6 +245,8 @@ export class Spaces extends Context.Service<
         readonly editedAt: Date;
         readonly editedByUserId?: string | null | undefined;
         readonly snapshot: Uint8Array;
+        /** The images the state names, each staged for this publish. */
+        readonly imageIds?: ReadonlyArray<string>;
       },
     ) => Effect.Effect<
       SpacePublishFinished,
@@ -431,6 +439,7 @@ export class Spaces extends Context.Service<
             DocTitleNotValid: () => Effect.fail(invalidTitle),
             SpacePublishRequestReused: () => Effect.fail(publishRequestReused),
             SpacePublishDropped: () => Effect.fail(publishDropped),
+            SpacePublishImageMissing: () => Effect.fail(publishImageMissing),
           }),
         ),
 

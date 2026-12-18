@@ -17,10 +17,14 @@ import {
   spaceMemberPath,
   spaceMembersPath,
   spacePath,
+  SpacePublishImageResult,
+  spacePublishImagePath,
   spacePublishPath,
+  type StoragePoolFull,
   UpdateSpaceRequest,
   workspaceSpacesPath,
 } from "@zeke/shared";
+import type { DocKind } from "@zeke/shared/docRules";
 import { Effect, Schema } from "effect";
 import {
   docNotAllowed,
@@ -30,6 +34,7 @@ import {
   spaceLastEditor,
   spaceMemberNotAddable,
   spaceNotAllowed,
+  storagePoolFull,
   withPublishRefusalSentence,
 } from "../serverRefusals.ts";
 import {
@@ -37,6 +42,7 @@ import {
   bodylessJsonRequest,
   encodeBody,
   jsonRequest,
+  pieceTimeout,
   type ServerApiTransport,
 } from "./transport.ts";
 import type { DocsCallFailure, SpacesCallFailure } from "./types.ts";
@@ -44,6 +50,7 @@ import type { DocsCallFailure, SpacesCallFailure } from "./types.ts";
 const decodeSpaceList = Schema.decodeUnknownEffect(SpaceList);
 const decodeSpaceDetails = Schema.decodeUnknownEffect(SpaceDetails);
 const decodeDoc = Schema.decodeUnknownEffect(Doc);
+const decodePublishImage = Schema.decodeUnknownEffect(SpacePublishImageResult);
 const decodeDocDetails = Schema.decodeUnknownEffect(DocDetails);
 const decodeSpaceDeleted = Schema.decodeUnknownEffect(SpaceDeleted);
 const decodeSpaceLeft = Schema.decodeUnknownEffect(SpaceLeft);
@@ -153,6 +160,21 @@ export interface SpacesApi {
     spaceId: string,
     request: PublishToSpaceRequest,
   ): Effect.Effect<Doc, SpacesCallFailure | DocNotFound>;
+  /**
+   * Stages one image of a publish (editors), before the seed that names it
+   * is sent: its raw bytes under the publish's request id and the
+   * client's slot id for it, nothing else. The same slot sent again
+   * answers the same image; a publish already finished stores nothing.
+   */
+  stageSpacePublishImage(
+    token: string,
+    workspaceId: string,
+    spaceId: string,
+    requestId: string,
+    slotId: string,
+    kind: DocKind,
+    bytes: Uint8Array,
+  ): Effect.Effect<SpacePublishImageResult, SpacesCallFailure | StoragePoolFull>;
 }
 
 export const makeSpacesApi = ({ sendReadingRefusals }: ServerApiTransport): SpacesApi => ({
@@ -262,4 +284,18 @@ export const makeSpacesApi = ({ sendReadingRefusals }: ServerApiTransport): Spac
         withPublishRefusalSentence,
       );
     }),
+
+  stageSpacePublishImage: (token, workspaceId, spaceId, requestId, slotId, kind, bytes) =>
+    sendReadingRefusals(
+      spacePublishImagePath(workspaceId, spaceId, requestId, slotId, kind),
+      {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream", ...bearer(token) },
+        body: bytes,
+        // Up to `docImageMaxBytes` in one request, as long as a file's piece.
+        timeout: pieceTimeout,
+      },
+      [...spaceRefusals, storagePoolFull],
+      decodePublishImage,
+    ),
 });
