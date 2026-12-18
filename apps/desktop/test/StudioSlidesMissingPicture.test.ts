@@ -140,6 +140,43 @@ describe("a save never fails because a picture's file is gone", () => {
           ]);
           assert.isFalse(otherScope.ok);
           if (!otherScope.ok) assert.strictEqual(otherScope.error, "unauthorized_asset");
+
+          // A missing file whose recorded path leaves this scope's folder is never gone.
+          for (const [escapeFileId, storagePath] of [
+            ["escape-up", "library/../../escape/current/missing.png"],
+            ["escape-absolute", path.join(externalDir, "missing.png")],
+          ] as const) {
+            yield* store.commitLibraryFileWithVersion(scopeA, {
+              file: {
+                fileId: escapeFileId,
+                sourceChatId: null,
+                origin: "generated",
+                relativePath: "missing.png",
+                storagePath,
+                originalPath: storagePath,
+                displayName: "missing.png",
+                mimeType: "image/png",
+                sizeBytes: 10,
+              },
+              version: {
+                versionNumber: 1,
+                runId: null,
+                snapshotPath: `library/${escapeFileId}/versions/v1.png`,
+                sha256: `escape-sha-${escapeFileId}`,
+                sizeBytes: 10,
+                pinned: true,
+              },
+            });
+            const escaped = yield* patch([
+              {
+                op: "upsert_asset",
+                asset: { assetId: "escaped", libraryFileId: escapeFileId, mimeType: "image/png" },
+              },
+              { op: "replace_body", body: { deck: withPicture(plain, "escaped") } },
+            ]);
+            assert.isFalse(escaped.ok);
+            if (!escaped.ok) assert.strictEqual(escaped.error, "unauthorized_asset");
+          }
         }).pipe(Effect.provide(harness.layer));
       }),
   );

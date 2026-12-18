@@ -26,7 +26,6 @@ import { Effect } from "effect";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, createReadStream } from "node:fs";
 import { open, rm } from "node:fs/promises";
-import path from "node:path";
 import { lstatIfExists, openFileNoFollow } from "../../studio/fsHelpers.ts";
 import { assertContainedPath } from "../../studio/pathContainment.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
@@ -845,11 +844,14 @@ export const authorizeDocumentAssets = (args: {
         if (record.deletedAt !== null) {
           return true;
         }
-        const segments = record.storagePath.split("/");
-        if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
-          return false;
-        }
-        return lstatIfExists(path.join(directories.scopeDir(scope), ...segments)) === undefined;
+        // `validateAttachmentRelativePath` refuses a missing leaf, so the gone
+        // check walks the same containment with a missing tail allowed.
+        const contained = yield* Effect.try(() =>
+          assertContainedPath(directories.scopeDir(scope), record.storagePath, {
+            allowNonExistent: true,
+          }),
+        ).pipe(Effect.orElseSucceed(() => undefined));
+        return contained !== undefined && lstatIfExists(contained) === undefined;
       });
 
     for (const asset of doc.assets) {
