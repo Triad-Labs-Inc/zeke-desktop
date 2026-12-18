@@ -1,7 +1,9 @@
 import { collectReferencedSlideAssetIds } from "@zeke/shared/studioSlides";
+import { isPlainObject } from "@zeke/shared/studioSlidesElementValidation";
 import * as Y from "yjs";
-import { deckRootNames, deckSlideKeys, yMapAt } from "./deckYjsLayout.ts";
+import { deckRootNames, deckSlideKeys } from "./deckYjsLayout.ts";
 import { readDeckFromYDoc } from "./deckYjsRead.ts";
+import { yMapAt, yMapsIn } from "./yjsEntries.ts";
 
 /**
  * The pictures of a deck's Yjs state. In a Space deck a picture's
@@ -27,11 +29,6 @@ export const collectDeckImageIdsFromYjsUpdate = (update: Uint8Array): ReadonlyAr
   }
 };
 
-const yMaps = (map: Y.Map<unknown> | undefined): Array<Y.Map<unknown>> =>
-  map === undefined
-    ? []
-    : [...map.values()].filter((value): value is Y.Map<unknown> => value instanceof Y.Map);
-
 /**
  * A deck's whole state with each picture's id replaced by the one `idMap`
  * gives it, for a copy whose images were copied under new ids. A picture
@@ -51,21 +48,24 @@ export const rewriteDeckImageIdsInYjsUpdate = (
     const rewrite = (current: unknown): string | undefined =>
       typeof current === "string" ? idMap.get(current) : undefined;
     ydoc.transact(() => {
-      for (const slide of yMaps(ydoc.getMap<unknown>(deckRootNames.slides))) {
+      for (const slide of yMapsIn(ydoc.getMap<unknown>(deckRootNames.slides))) {
         const background: unknown = slide.get(deckSlideKeys.background);
-        if (typeof background === "object" && background !== null && "assetId" in background) {
-          const { assetId, ...rest } = background as Record<string, unknown>;
+        if (isPlainObject(background) && "assetId" in background) {
+          const { assetId, ...rest } = background;
           const next = rewrite(assetId);
-          slide.set(
-            deckSlideKeys.background,
-            next === undefined ? rest : { ...rest, assetId: next },
-          );
+          if (next !== assetId) {
+            slide.set(
+              deckSlideKeys.background,
+              next === undefined ? rest : { ...rest, assetId: next },
+            );
+          }
         }
-        for (const element of yMaps(yMapAt(slide, deckSlideKeys.elements))) {
+        for (const element of yMapsIn(yMapAt(slide, deckSlideKeys.elements))) {
           if (element.get("kind") !== "image" || !element.has("assetId")) continue;
-          const next = rewrite(element.get("assetId"));
+          const current = element.get("assetId");
+          const next = rewrite(current);
           if (next === undefined) element.delete("assetId");
-          else element.set("assetId", next);
+          else if (next !== current) element.set("assetId", next);
         }
       }
     });

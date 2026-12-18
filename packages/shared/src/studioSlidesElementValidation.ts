@@ -67,7 +67,8 @@ export const isFiniteInRange = (value: unknown, min: number, max: number): value
 export const isSafeIdString = (value: unknown): value is string =>
   typeof value === "string" && isSafeDocumentId(value);
 
-const isXmlDisallowedCodeUnit = (code: number): boolean =>
+/** A UTF-16 code unit XML refuses: control characters but tab and line breaks, U+FFFE, U+FFFF. */
+export const isXmlDisallowedCodeUnit = (code: number): boolean =>
   code <= 0x08 ||
   code === 0x0b ||
   code === 0x0c ||

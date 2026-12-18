@@ -5,6 +5,7 @@ import {
   type StudioSlideTextParagraph,
   type StudioSlideTextRun,
 } from "@zeke/shared/studioSlides";
+import { isXmlDisallowedCodeUnit } from "@zeke/shared/studioSlidesElementValidation";
 import { keepWholeCharacters } from "@zeke/shared/studioSlidesPlainText";
 import type * as Y from "yjs";
 import { deckTextFormat } from "./deckYjsLayout.ts";
@@ -220,13 +221,7 @@ export const writeDeckNotes = (text: Y.Text, notes: string): void => {
 };
 
 const isXmlDisallowed = (code: number, keepLineBreaks: boolean) =>
-  code <= 0x08 ||
-  code === 0x0b ||
-  code === 0x0c ||
-  (!keepLineBreaks && (code === 0x0a || code === 0x0d)) ||
-  (code >= 0x0e && code <= 0x1f) ||
-  code === 0xfffe ||
-  code === 0xffff;
+  isXmlDisallowedCodeUnit(code) || (!keepLineBreaks && (code === 0x0a || code === 0x0d));
 
 /**
  * `text` as a deck holds it: no character Studio refuses (control

@@ -1,5 +1,5 @@
 import type { StudioSlideElement } from "@zeke/shared/studioSlides";
-import * as Y from "yjs";
+import { isPlainValue, type PlainValue } from "./yjsEntries.ts";
 import { formatVersionMarkerKey } from "./yjsUpdateFormat.ts";
 
 /**
@@ -36,6 +36,18 @@ import { formatVersionMarkerKey } from "./yjsUpdateFormat.ts";
  *
  * An entry the reader does not know is kept through edits of its element.
  * Empty notes read as none, as Studio's `set_notes` stores them.
+ *
+ * What the reader skips stays in the document: a slide or element past
+ * Studio's limits, and an element two edits made unreadable together (a
+ * line made zero wide by one person and zero high by another). A write
+ * deletes only what the deck it last read held, and keeps the skipped
+ * ids in their order, so nothing is lost for want of being read.
+ *
+ * Studio's limits hold under concurrent edits: two people adding the last
+ * free slide (or element on a slide) at once both keep theirs in the
+ * document, and every client reads the same ones, the first by order
+ * (then by id for unlisted ones). The others are read again as soon as
+ * deleting frees their room.
  */
 
 export const deckRootNames = {
@@ -70,58 +82,80 @@ export const tableGridProperties = ["rows", "columnWidths", "columnAligns", "cel
 /** A chart's properties kept together in its `chartContent` value. */
 export const chartContentProperties = ["chartId", "chart"] as const;
 
+/** Every property name of some kind of element in deck JSON. */
+type DeckElementPropertyName = StudioSlideElement extends infer Element
+  ? Element extends unknown
+    ? keyof Element
+    : never
+  : never;
+
 /**
- * Every property name an element of any kind has in deck JSON, but its id
- * and the grouped ones: a write removes those of them its element lacks,
- * and keeps any other entry.
+ * Each element property but its id, so the compiler names one added to
+ * `StudioSlideElement` until it is listed here, and one listed that no
+ * element has.
+ */
+const elementProperties = {
+  kind: true,
+  x: true,
+  y: true,
+  width: true,
+  height: true,
+  rotation: true,
+  opacity: true,
+  zIndex: true,
+  groupId: true,
+  paragraphs: true,
+  fontSize: true,
+  fontWeight: true,
+  align: true,
+  verticalAlign: true,
+  color: true,
+  backgroundColor: true,
+  borderColor: true,
+  borderRadius: true,
+  padding: true,
+  lineHeight: true,
+  fontFamily: true,
+  shape: true,
+  fill: true,
+  stroke: true,
+  strokeWidth: true,
+  label: true,
+  arrowStart: true,
+  arrowEnd: true,
+  assetId: true,
+  fit: true,
+  crop: true,
+  alt: true,
+  rows: true,
+  headerRow: true,
+  columnWidths: true,
+  headerFill: true,
+  headerColor: true,
+  stripeFill: true,
+  cellColor: true,
+  borders: true,
+  columnAligns: true,
+  cellFills: true,
+  chartId: true,
+  chart: true,
+} as const satisfies Record<Exclude<DeckElementPropertyName, "id">, true>;
+
+const groupedProperties: ReadonlySet<string> = new Set([
+  ...tableGridProperties,
+  ...chartContentProperties,
+]);
+
+/**
+ * The entries an element of any kind can hold for its properties: each
+ * one but its id and the grouped ones, and the groups. A write removes
+ * those of them its element lacks, and keeps any other entry.
  */
 export const deckElementPropertyNames: ReadonlySet<string> = new Set([
-  "kind",
-  "x",
-  "y",
-  "width",
-  "height",
-  "rotation",
-  "opacity",
-  "zIndex",
-  "groupId",
-  "fontSize",
-  "fontWeight",
-  "align",
-  "verticalAlign",
-  "color",
-  "backgroundColor",
-  "borderColor",
-  "borderRadius",
-  "padding",
-  "lineHeight",
-  "fontFamily",
-  "shape",
-  "fill",
-  "stroke",
-  "strokeWidth",
-  "label",
-  "arrowStart",
-  "arrowEnd",
-  "assetId",
-  "fit",
-  "crop",
-  "alt",
-  "headerRow",
-  "headerFill",
-  "headerColor",
-  "stripeFill",
-  "cellColor",
-  "borders",
-  deckElementKeys.paragraphs,
+  ...Object.keys(elementProperties).filter((name) => !groupedProperties.has(name)),
   deckElementKeys.tableGrid,
   deckElementKeys.chartContent,
 ]);
-
-type PlainValue = string | number | boolean | object;
-
-const isPlainValue = (value: unknown): value is PlainValue =>
-  value !== null && ["string", "number", "boolean", "object"].includes(typeof value);
 
 /**
  * The entries an element is stored as, but its paragraphs: its properties
@@ -164,15 +198,3 @@ export const deckTextFormat = {
   runColor: "color",
   bullet: "bullet",
 } as const;
-
-/** The Y.Map at `key` in `map`, if it holds one. */
-export const yMapAt = (map: Y.Map<unknown>, key: string): Y.Map<unknown> | undefined => {
-  const value = map.get(key);
-  return value instanceof Y.Map ? value : undefined;
-};
-
-/** The Y.Text at `key` in `map`, if it holds one. */
-export const yTextAt = (map: Y.Map<unknown>, key: string): Y.Text | undefined => {
-  const value = map.get(key);
-  return value instanceof Y.Text ? value : undefined;
-};

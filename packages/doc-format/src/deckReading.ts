@@ -1,6 +1,6 @@
 import { docKindFormatVersions } from "@zeke/shared/docRules";
 import type { StudioSlide, StudioSlideElement, StudioSlidesDeck } from "@zeke/shared/studioSlides";
-import { keepWholeCharacters } from "@zeke/shared/studioSlidesPlainText";
+import { keepWholeCharacters, oneLineStudioSlideText } from "@zeke/shared/studioSlidesPlainText";
 import type { ExtractedDocBlock } from "./docReading.ts";
 import { deckRootNames } from "./deckYjsLayout.ts";
 import { inspectFormatMarkedYjsUpdate, type YjsUpdateFormat } from "./yjsUpdateFormat.ts";
@@ -13,7 +13,7 @@ import { inspectFormatMarkedYjsUpdate, type YjsUpdateFormat } from "./yjsUpdateF
 export const deckSearchTextMaxLength = 100_000;
 
 /** One line, its tabs and line breaks as spaces, so a table's cells stay one row each. */
-const oneLine = (text: string) => text.replace(/[\t\r\n]+/g, " ").trim();
+const oneLine = (text: string) => oneLineStudioSlideText(text).trim();
 
 /** The text a person reads in `element`, one line per paragraph or table row. */
 const elementText = (element: StudioSlideElement): ReadonlyArray<string> => {

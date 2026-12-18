@@ -4,7 +4,7 @@ import {
   InvalidWorkspaceRequest,
   ResolveDocLinkPreviewRequest,
 } from "@zeke/shared";
-import { canEditWithDocRole } from "@zeke/shared/docRules";
+import { canEditWithDocRole, docKindListsLinkPreviews } from "@zeke/shared/docRules";
 import { linkPreviewPictures } from "@zeke/shared/linkPreviewPictures";
 import { type LinkPreviewPicture, linkPreviewUrlOf } from "@zeke/shared/linkPreviewRules";
 import { fileContentTypes } from "@zeke/shared/messageFileRules";
@@ -38,9 +38,10 @@ import { tellDocFormatRaised } from "./tellDocRooms.ts";
  *   and editors only. The link must be one a message's preview would read
  *   (`linkPreviewUrlOf`: a public web address, never Zeke's own, never a
  *   one-time link), else 400. With the workspace's "Show link previews"
- *   off, nothing is fetched and it answers the one 404
- *   `DocLinkPreviewNotFound`; so it does when the editor's limit of page
- *   reads let no read through and the workspace never read the page.
+ *   off, or for a deck or workbook (`docKindListsLinkPreviews`), nothing
+ *   is fetched and it answers the one 404 `DocLinkPreviewNotFound`; so it
+ *   does when the editor's limit of page reads let no read through and the
+ *   workspace never read the page.
  *   Otherwise the page is read as a message's is (`LinkPreviews.readDocPage`:
  *   every address checked, at most one read per page and workspace at a
  *   time), listed on the doc (`DocMedia.attachLinkPreview`, which raises
@@ -90,6 +91,10 @@ const resolvePreview = (rawWorkspaceId: string, rawDocId: string) =>
     const url = linkPreviewUrlOf(body.url);
     if (url === undefined) {
       return yield* noPreviewForLink;
+    }
+    // A deck or workbook lists no previews: nothing is fetched for one.
+    if (!docKindListsLinkPreviews(access.docKind)) {
+      return yield* docLinkPreviewNotFound;
     }
     const read = yield* (yield* LinkPreviews).readDocPage(access, url, yield* Rooms);
     if (read === "off") {

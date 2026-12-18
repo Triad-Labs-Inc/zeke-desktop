@@ -30,10 +30,9 @@ import {
   deckRootNames,
   deckSlideKeys,
   tableGridProperties,
-  yMapAt,
-  yTextAt,
 } from "./deckYjsLayout.ts";
 import { readDeckNotes, readDeckParagraphs } from "./deckYjsText.ts";
+import { yMapAt, yTextAt } from "./yjsEntries.ts";
 
 /** Reading a Space deck from its Yjs layout (`deckYjsLayout.ts`). */
 
@@ -81,8 +80,12 @@ const readOrderedIds = (
 
 const ignoreIssue = () => {};
 
-/** A path's first property after `prefix` (`p.label.text` is `label`); `""` for `prefix` itself. */
-const propertyOfPath = (path: string, prefix: string): string =>
+/**
+ * A path's first property after `prefix` (`p.label.text` is `label`); `""`
+ * for `prefix` itself. It relies on `validateSlideElement` naming an issue
+ * `<elPath>.<property>…` (`[` for an index), which `deckYjs.test.ts` pins.
+ */
+export const propertyOfPath = (path: string, prefix: string): string =>
   path.slice(prefix.length + 1).split(/[.[]/, 1)[0] ?? "";
 
 /** Properties without which an element is not one of its kind. */
@@ -99,6 +102,23 @@ const requiredProperties: ReadonlySet<string> = new Set([
   "assetId",
   "rows",
 ]);
+
+/**
+ * A set that also holds every id of `below` without copying it: each
+ * element is checked against the deck read so far, in time of its own.
+ */
+class SetOver extends Set<string> {
+  readonly #below: ReadonlySet<string>;
+
+  constructor(below: ReadonlySet<string>) {
+    super();
+    this.#below = below;
+  }
+
+  override has(value: string): boolean {
+    return super.has(value) || this.#below.has(value);
+  }
+}
 
 /** What the deck read so far holds, for the ids Studio wants unique over the deck. */
 interface Seen {
@@ -117,13 +137,21 @@ const checkElement = (raw: Record<string, unknown>, seen: Seen): StudioSlideElem
   const path = "e";
   const attempt = (candidate: Record<string, unknown>) => {
     const problems = new Set<string>();
+    // Only this element's ids are added here; `seen` takes them once it is read.
+    const elementIds = new SetOver(seen.elementIds);
+    const inlineChartIds = new SetOver(seen.inlineChartIds);
     const context: ElementValidationContext = {
       push: (issuePath) => problems.add(propertyOfPath(issuePath, path)),
-      seenElementIds: new Set(seen.elementIds),
-      seenInlineChartIds: new Set(seen.inlineChartIds),
+      seenElementIds: elementIds,
+      seenInlineChartIds: inlineChartIds,
       pendingChartRefs: [],
     };
-    return { element: validateSlideElement(candidate, path, context), problems, context };
+    return {
+      element: validateSlideElement(candidate, path, context),
+      problems,
+      elementIds,
+      inlineChartIds,
+    };
   };
   let checked = attempt(raw);
   if (checked.problems.size > 0) {
@@ -133,8 +161,8 @@ const checkElement = (raw: Record<string, unknown>, seen: Seen): StudioSlideElem
     checked = attempt(kept);
     if (checked.problems.size > 0) return null;
   }
-  for (const id of checked.context.seenElementIds) seen.elementIds.add(id);
-  for (const id of checked.context.seenInlineChartIds) seen.inlineChartIds.add(id);
+  for (const id of checked.elementIds) seen.elementIds.add(id);
+  for (const id of checked.inlineChartIds) seen.inlineChartIds.add(id);
   return checked.element;
 };
 

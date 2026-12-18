@@ -170,11 +170,19 @@ export const newestDocFormatVersionOf = (kind: DocKind): number => docKindFormat
 
 /**
  * The stored format a doc of `kind` needs once it holds an image: a prose
- * doc rises to {@link docMediaFormatVersion}; a deck's first layout holds
- * pictures already, and only apps that open decks are sent one.
+ * doc rises to {@link docMediaFormatVersion}. A deck's and a workbook's
+ * first layouts ({@link docStartFormatVersion}) stay as they are: a deck's
+ * holds pictures already, and only apps that open that kind are sent one.
  */
 export const docImageFormatVersionOf = (kind: DocKind): number =>
   kind === "doc" ? docMediaFormatVersion : docStartFormatVersion;
+
+/**
+ * Whether a doc of `kind` lists link previews: only a prose doc has
+ * preview blocks. Listing one raises a doc to {@link docMediaFormatVersion},
+ * past what a deck or workbook layout knows, which would leave it read-only.
+ */
+export const docKindListsLinkPreviews = (kind: DocKind): boolean => kind === "doc";
 
 /**
  * The shortest time between two versions the server keeps of one doc, in

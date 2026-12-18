@@ -1,13 +1,16 @@
 import {
   defaultStudioSlideTheme,
   replaceSlideInDeck,
+  studioMaxElementsPerSlide,
   studioMaxSlideNotesLength,
+  studioMaxSlides,
   studioMaxSlideTextLength,
   type StudioSlide,
   type StudioSlideElement,
   type StudioSlidesDeck,
   type StudioSlideTextElement,
 } from "@zeke/shared/studioSlides";
+import { validateSlideElement } from "@zeke/shared/studioSlidesElementValidation";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
@@ -17,8 +20,8 @@ import {
   readDeckFromYDoc,
   writeDeckToYDoc,
 } from "../src/deck.ts";
-import { yMapAt, yTextAt } from "../src/deckYjsLayout.ts";
-import { readDeckFromYDocWithin } from "../src/deckYjsRead.ts";
+import { propertyOfPath, readDeckFromYDocWithin } from "../src/deckYjsRead.ts";
+import { yMapAt, yTextAt } from "../src/yjsEntries.ts";
 import { denseDeck, everyObjectDeck, everyObjectSlide, validDeck } from "./deckFixtures.ts";
 
 /**
@@ -568,5 +571,200 @@ describe("two people changing a deck's slides at once", () => {
     }));
     expect(elementMap(ydoc, "slide-section", "el-section-title").has("paragraphs")).toBe(false);
     expect(readDeckFromYDoc(ydoc).slides[2]?.elements[0]).toMatchObject({ kind: "shape" });
+  });
+});
+
+/** The ids `slideId`'s element order lists, as stored. */
+const elementOrderOf = (ydoc: Y.Doc, slideId: string) => {
+  const order = slideMap(ydoc, slideId).get("elementOrder");
+  if (!(order instanceof Y.Array)) throw new Error(`No element order on ${slideId}.`);
+  const ids: ReadonlyArray<unknown> = order.toArray();
+  return ids;
+};
+
+/** A slide `id` of `elements` small boxes. */
+const boxesSlide = (id: string, elements: number): StudioSlide => ({
+  id,
+  elements: Array.from({ length: elements }, (_, index) => ({
+    id: `${id}-box-${index}`,
+    kind: "shape",
+    shape: "rect",
+    x: index,
+    y: 0,
+    width: 10,
+    height: 10,
+  })),
+});
+
+/** The ids of the elements `ydoc` reads on `slideId`. */
+const elementIdsOf = (ydoc: Y.Doc, slideId: string) =>
+  readDeckFromYDoc(ydoc)
+    .slides.find((slide) => slide.id === slideId)
+    ?.elements.map((element) => element.id);
+
+/** `deck` without the element `elementId`. */
+const withoutElement = (deck: StudioSlidesDeck, elementId: string): StudioSlidesDeck => ({
+  ...deck,
+  slides: deck.slides.map((slide) => ({
+    ...slide,
+    elements: slide.elements.filter((element) => element.id !== elementId),
+  })),
+});
+
+/** The properties `validateSlideElement` finds a problem in, as the reader names them. */
+const problemsOf = (raw: unknown) => {
+  const problems: Array<string> = [];
+  validateSlideElement(raw, "e", {
+    push: (path) => problems.push(propertyOfPath(path, "e")),
+    seenElementIds: new Set(),
+    seenInlineChartIds: new Set(),
+    pendingChartRefs: [],
+  });
+  return problems;
+};
+
+describe("what the reader skips", () => {
+  /** `everyObjectDeck` with its line drawn diagonally, 100 wide and 50 high. */
+  const diagonalLineDeck = validDeck({
+    ...everyObjectDeck,
+    slides: everyObjectDeck.slides.map((slide) => ({
+      ...slide,
+      elements: slide.elements.map((element) =>
+        element.id === "el-line" ? { ...element, width: 100, height: 50 } : element,
+      ),
+    })),
+  });
+
+  it("keeps a line two people flattened at once through the next edit of its slide", () => {
+    const [ada, bram] = twoCopies(diagonalLineDeck);
+    editElement(ada, "slide-every", "el-line", (element) => ({ ...element, height: 0 }));
+    editElement(bram, "slide-every", "el-line", (element) => ({ ...element, width: 0 }));
+    exchange(ada, bram);
+    // Zero wide and zero high, the line is not one Studio reads.
+    expect(elementIdsOf(ada, "slide-every")).not.toContain("el-line");
+
+    editElement(ada, "slide-every", "el-shape", (element) => ({ ...element, x: 5 }));
+    withSlides(bram, (slides) => slides.map((slide) => ({ ...slide, title: "Renamed" })));
+    writeDeckToYDoc(ada, readDeckFromYDoc(ada));
+    exchange(ada, bram);
+    for (const ydoc of [ada, bram]) {
+      const line = elementMap(ydoc, "slide-every", "el-line");
+      expect(line.get("width")).toBe(0);
+      expect(line.get("height")).toBe(0);
+      expect(elementOrderOf(ydoc, "slide-every")).toEqual([
+        "el-text",
+        "el-shape",
+        "el-line",
+        "el-image",
+        "el-table",
+        "el-chart",
+      ]);
+    }
+    expect(elementIdsOf(ada, "slide-every")).toContain("el-shape");
+    expect(readDeckFromYDoc(bram)).toEqual(readDeckFromYDoc(ada));
+  });
+
+  it("still deletes an element it read, with or without the deck it read", () => {
+    const ydoc = docOf(diagonalLineDeck);
+    elementMap(ydoc, "slide-every", "el-line").set("x", Number.NaN);
+    const read = readDeckFromYDoc(ydoc);
+    writeDeckToYDoc(ydoc, withoutElement(read, "el-shape"), read);
+    writeDeckToYDoc(ydoc, withoutElement(withoutElement(read, "el-shape"), "el-table"));
+    const elements = elementsOf(ydoc, "slide-every");
+    expect(elements.has("el-shape")).toBe(false);
+    expect(elements.has("el-table")).toBe(false);
+    expect(elements.has("el-line")).toBe(true);
+    expect(elementOrderOf(ydoc, "slide-every")).toEqual([
+      "el-text",
+      "el-line",
+      "el-image",
+      "el-chart",
+    ]);
+  });
+
+  it("keeps the elements and slides past Studio's limits that two people added at once", () => {
+    const base = validDeck({
+      ...everyObjectDeck,
+      slides: [
+        boxesSlide("crowded", studioMaxElementsPerSlide - 1),
+        ...Array.from({ length: studioMaxSlides - 2 }, (_, index) => boxesSlide(`s${index}`, 0)),
+      ],
+    });
+    const [ada, bram] = twoCopies(base);
+    const add = (ydoc: Y.Doc, who: string) =>
+      withSlides(ydoc, (slides) => [
+        ...slides.map((each) =>
+          each.id === "crowded"
+            ? { ...each, elements: [...each.elements, { ...boxesSlide(who, 1).elements[0]! }] }
+            : each,
+        ),
+        boxesSlide(`${who}-slide`, 0),
+      ]);
+    add(ada, "ada");
+    add(bram, "bram");
+    exchange(ada, bram);
+    const deck = readDeckFromYDoc(ada);
+    expect(deck.slides).toHaveLength(studioMaxSlides);
+    expect(deck.slides[0]?.elements).toHaveLength(studioMaxElementsPerSlide);
+    expect(readDeckFromYDoc(bram)).toEqual(deck);
+
+    withSlides(ada, (slides) => slides.map((each) => ({ ...each, title: "Edited" })));
+    writeDeckToYDoc(bram, readDeckFromYDoc(bram));
+    exchange(ada, bram);
+    for (const ydoc of [ada, bram]) {
+      const slides = ydoc.getMap<unknown>(deckRootNames.slides);
+      expect(slides.has("ada-slide") && slides.has("bram-slide")).toBe(true);
+      expect(elementsOf(ydoc, "crowded").has("ada-box-0")).toBe(true);
+      expect(elementsOf(ydoc, "crowded").has("bram-box-0")).toBe(true);
+      expect(ydoc.getArray<unknown>(deckRootNames.slideOrder).length).toBe(studioMaxSlides + 1);
+    }
+
+    // Deleting a slide frees room for the one past the limit.
+    withSlides(ada, (slides) => slides.filter((each) => each.id !== "s0"));
+    expect(readDeckFromYDoc(ada).slides.map((each) => each.id)).toContain("bram-slide");
+  });
+});
+
+describe("reading an element Studio's check finds a problem in", () => {
+  const shape = { id: "s", kind: "shape", shape: "rect", x: 0, y: 0, width: 10, height: 10 };
+
+  it("names a nested optional property by its own, and a required one by its name", () => {
+    expect(problemsOf({ ...shape, label: { text: 7 } })).toEqual(["label"]);
+    expect(problemsOf({ ...shape, width: undefined })).toEqual(["width"]);
+    expect(problemsOf({ ...shape, kind: "text", paragraphs: [{ runs: [{ text: 1 }] }] })).toEqual([
+      "paragraphs",
+    ]);
+    expect(problemsOf({ ...shape, kind: "table", rows: "x" })).toEqual(["rows"]);
+    expect(problemsOf("not an element")).toEqual([""]);
+  });
+
+  it("leaves out an optional property that does not check, and skips one missing a required one", () => {
+    const ydoc = docOf(everyObjectDeck);
+    elementMap(ydoc, "slide-every", "el-shape").set("label", { text: 7 });
+    elementMap(ydoc, "slide-every", "el-line").delete("width");
+    const elements = readDeckFromYDoc(ydoc).slides[0]?.elements ?? [];
+    expect(elements.map((element) => element.id)).not.toContain("el-line");
+    const read = elements.find((element) => element.id === "el-shape");
+    expect(read).toBeDefined();
+    expect(read).not.toHaveProperty("label");
+  });
+});
+
+describe("how long reading a deck at Studio's limits takes", () => {
+  it("reads 100 slides of 80 elements each in linear time", () => {
+    const slides = studioMaxSlides;
+    const perSlide = studioMaxElementsPerSlide;
+    const deck = validDeck({
+      ...everyObjectDeck,
+      slides: Array.from({ length: slides }, (_, slide) => boxesSlide(`slide-${slide}`, perSlide)),
+    });
+    const ydoc = docOf(deck);
+    readDeckFromYDoc(ydoc);
+    const started = performance.now();
+    const read = readDeckFromYDoc(ydoc);
+    const elapsed = performance.now() - started;
+    expect(read.slides.flatMap((slide) => slide.elements)).toHaveLength(slides * perSlide);
+    // About 13 ms on a laptop; copying the deck's ids for each element took about 500.
+    expect(elapsed).toBeLessThan(100);
   });
 });

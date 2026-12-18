@@ -66,8 +66,11 @@ that carries its bullet), so people moving, restyling and typing in one object a
 table's grid and a chart are one value each: rows, widths, alignments and fills must agree in shape,
 so two people editing one table at once get the last write. Unlike a workbook's sheets, slides and
 elements are maps nested in `slides` and `elements`: deleting one deletes its map, so edits and moves
-sent at the same time name nothing and need no tombstone. A new slide or element needs a random id;
-two people picking the same one would each overwrite the other's. A picture's `assetId` in a Space
+sent at the same time name nothing and need no tombstone. A write deletes only what the deck it last
+read held, so an object two edits made unreadable together, or one past Studio's limits, stays in the
+document; the editor must read, apply and write with no update in between (`writeDeckToYDoc`). A new
+slide or element needs a random id; two people picking the same one would each overwrite the other's.
+A picture's `assetId` in a Space
 deck is a `doc_images` id, and since only apps that open decks are ever sent one, a deck's image does
 not raise its stored format (`docImageFormatVersionOf`). A dense 80-slide deck (`denseDeck` in
 `packages/doc-format/test/deckFixtures.ts`) encodes to 321,750 bytes, 21.45% of `docMaxEncodedBytes`.

@@ -8,6 +8,7 @@ import {
 } from "@zeke/doc-format/deck";
 import { docKindFormatVersions } from "@zeke/shared/docRules";
 import {
+  defaultStudioSlideTheme,
   replaceSlideInDeck,
   type StudioSlide,
   type StudioSlideElement,
@@ -31,17 +32,7 @@ const baseDeck: StudioSlidesDeck = {
   schemaVersion: 2,
   width: 1280,
   height: 720,
-  theme: {
-    background: "#ffffff",
-    surface: "#f7f6f3",
-    foreground: "#37352f",
-    mutedForeground: "#72716e",
-    accent: "#5b6b8c",
-    border: "#e9e9e7",
-    sansFont: "Geist, system-ui, sans-serif",
-    serifFont: "Georgia, ui-serif, serif",
-    monoFont: "Geist Mono, ui-monospace, monospace",
-  },
+  theme: defaultStudioSlideTheme,
   slides: [
     {
       id: "slide-1",

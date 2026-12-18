@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { docMaxLinkPreviewsPerDoc } from "@zeke/shared/docLinkPreviewRules";
-import { docMediaFormatVersion } from "@zeke/shared/docRules";
+import type { DocKind } from "@zeke/shared/docRules";
+import { docMediaFormatVersion, docStartFormatVersion } from "@zeke/shared/docRules";
 import { sql } from "drizzle-orm";
 import { Effect, Result } from "effect";
 import { Database, drizzleOf, toDatabaseError } from "../src/Database.ts";
@@ -57,9 +58,9 @@ const makeTeam = (name = "Fernhill") =>
     const memberOf = (userId: string) => findWorkspaceMember({ workspaceId: workspace.id, userId });
     const docOf = (userId: string, docId: string) =>
       Effect.flatMap(memberOf(userId), (member) => findDocAccess(member, docId));
-    const owned = (userId: string, title = "Reading list") =>
+    const owned = (userId: string, title = "Reading list", kind: DocKind = "doc") =>
       Effect.gen(function* () {
-        const doc = yield* createDoc(yield* memberOf(userId), { title });
+        const doc = yield* createDoc(yield* memberOf(userId), { title, kind });
         return yield* docOf(userId, doc.id);
       });
     /** The workspace's page of `url`, read as the server reads one. */
@@ -418,6 +419,36 @@ describe("doc link previews", () => {
           const mayaOwn = yield* team.owned(maya, "Maya's");
           assert.isDefined(yield* failureOf(copyDocLinkPreviews(source, mayaOwn, [listed])));
           assert.strictEqual(yield* listedCount(mayaOwn.docId), 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "lists no page on a deck or workbook, whose format no preview may raise",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam();
+          const url = "https://kestrel.example.com/";
+          yield* team.readPage(url);
+          const source = yield* team.owned(team.founder, "Notes");
+          yield* attachDocLinkPreview(source, url);
+          for (const kind of ["slides", "sheets"] as const) {
+            const target = yield* team.owned(team.founder, "Plan", kind);
+            assert.instanceOf(
+              yield* failureOf(attachDocLinkPreview(target, url)),
+              DocLinkPreviewNotFound,
+            );
+            assert.deepStrictEqual(yield* copyDocLinkPreviews(source, target, [url]), {
+              copied: 0,
+              formatVersion: docStartFormatVersion,
+              formatVersionUpgraded: false,
+            });
+            const after = yield* team.docOf(team.founder, target.docId);
+            assert.strictEqual(after.formatVersion, docStartFormatVersion);
+            assert.strictEqual(yield* listedCount(target.docId), 0);
+          }
         }),
       ),
     timeout,

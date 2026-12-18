@@ -44,8 +44,8 @@ import { checkStorageTakes, type StoragePoolFull } from "./workspaceStorage.ts";
  *   (`docImageFormatVersionOf`), checks the workspace's storage pool
  *   (`checkStorageTakes`, whose row is the last lock) and inserts the row
  *   `storing`, counted toward the pool and read by nobody. The server
- *   writes the row before the bytes,
- *   then marks it `ready` ({@link markDocImageReady}), or `removing`
+ *   writes the row before the bytes, then marks it `ready`
+ *   ({@link markDocImageReady}), or `removing`
  *   ({@link markDocImagesRemoving}) when storing them fails, so no stored
  *   byte is ever without a row. A row left `storing` (a request cut off,
  *   an undo that failed) is marked `removing` by the sweep after

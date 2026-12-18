@@ -13,6 +13,7 @@ import {
   workbookToYjsUpdate,
 } from "@zeke/doc-format/workbook";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
+import { defaultStudioSlideTheme } from "@zeke/shared/studioSlides";
 import * as Y from "yjs";
 import { docKindFormats, readWholeState } from "../src/docs/docKindFormats.ts";
 
@@ -123,17 +124,7 @@ describe("a deck's format", () => {
     schemaVersion: 2,
     width: 1280,
     height: 720,
-    theme: {
-      background: "#ffffff",
-      surface: "#f7f6f3",
-      foreground: "#37352f",
-      mutedForeground: "#72716e",
-      accent: "#5b6b8c",
-      border: "#e9e9e7",
-      sansFont: "Geist, system-ui, sans-serif",
-      serifFont: "Georgia, ui-serif, serif",
-      monoFont: "Geist Mono, ui-monospace, monospace",
-    },
+    theme: defaultStudioSlideTheme,
     slides: [
       {
         id: "slide-1",
