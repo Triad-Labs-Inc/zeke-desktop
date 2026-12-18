@@ -716,6 +716,52 @@ describe("A private doc in Studio", () => {
     expect(screen.queryByText("The document changed.")).toBeNull();
   }, 20_000);
 
+  it("retries a refused save in its own chain once its workspace is active again, with no false conflict", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const saves = library.patches.length;
+    const before = library.latestOf("doc-1").version.versionNumber;
+    const zeke = window.zeke;
+    const patch = zeke.patchStudioDocument.bind(zeke);
+    let refused = false;
+    vi.spyOn(zeke, "patchStudioDocument").mockImplementation(async (request, ...rest) => {
+      if (!refused) {
+        // The app moved away and back while this save was on its way.
+        refused = true;
+        return { ok: false, error: "scope_mismatch", message: "Another workspace is active." };
+      }
+      return patch(request, ...rest);
+    });
+    await user.click(body);
+    await user.keyboard(" retried");
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("retried"));
+    await waitFor(() =>
+      expect(screen.getByTestId("studio-doc-save-word").textContent).toBe("Saved"),
+    );
+    expect(library.patches.slice(saves)).toHaveLength(1);
+    expect(library.patches[saves]!.expectedBaseVersionNumber).toBe(before);
+    expect(pendingDocSaveCountForTests()).toBe(0);
+
+    // The preview of its own saved version is not taken for an outside edit.
+    await act(async () => {
+      await studioStore.getState().actions.refreshLivePreview("doc-1");
+    });
+    expect(screen.queryByTestId("docs-conflict-banner")).toBeNull();
+
+    await user.click(body);
+    await user.keyboard(" and after");
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("retried and after"));
+    expect(library.patches.at(-1)!.expectedBaseVersionNumber).toBe(before + 1);
+    expect(screen.queryByTestId("docs-conflict-banner")).toBeNull();
+    expect(screen.queryByText("The document changed.")).toBeNull();
+  }, 20_000);
+
   it("drops an account's held edits when it signs out", async () => {
     const { library, user } = launch();
     const body = await writeNewDoc(user, library);

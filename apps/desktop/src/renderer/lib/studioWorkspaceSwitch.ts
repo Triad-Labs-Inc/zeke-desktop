@@ -1,5 +1,4 @@
 import type { StudioScope } from "@zeke/shared";
-import { sameStudioScope } from "@zeke/shared/studioState";
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
 
@@ -78,22 +77,14 @@ const signedOutAccounts = new Set<string>();
 
 /**
  * Holds `request` until `scope` is active again; a later one for the same
- * doc replaces it. When `scope` is already active again (the app moved
- * away and back while the save was on its way), it is sent at once.
+ * doc replaces it. It is never sent from here: an editor that is still open
+ * retries in its own save chain, so its base version moves with the save.
  */
-export const stashPendingDocSave = (
-  scope: StudioScope,
-  request: StudioDocumentPatchRequest,
-  activeScope: StudioScope | null,
-  patchDocument: PatchDocument,
-) => {
+export const stashPendingDocSave = (scope: StudioScope, request: StudioDocumentPatchRequest) => {
   if (signedOutAccounts.has(scope.accountId)) {
     return;
   }
   pendingDocSaves.set(pendingKeyOf(scope, request.fileId), { scope, request });
-  if (sameStudioScope(activeScope, scope)) {
-    void flushPendingDocSavesForScope(scope, patchDocument);
-  }
 };
 
 /** Answers whether failing with `error` means the held save may still succeed once its workspace is active. */

@@ -1,6 +1,7 @@
 import type { StudioDocumentAssetRef, StudioScope } from "@zeke/shared";
 import { DocEditor, type DocEditorHandle, type DocImageAdapter } from "@zeke/doc-editor";
 import { studioMaxDocumentTitleLength } from "@zeke/shared/studioDocumentContracts";
+import { sameStudioScope } from "@zeke/shared/studioState";
 import {
   type KeyboardEvent,
   memo,
@@ -187,21 +188,27 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     if (docScope !== undefined) {
       dropPendingDocSave(docScope, fileId);
     }
-    const answer = await latest.current.onPatchDocument(request, docScope);
+    let answer = await latest.current.onPatchDocument(request, docScope);
+    if (
+      !answer.ok &&
+      isTransientPendingDocSaveError(answer.error) &&
+      docScope !== undefined &&
+      changes.current === upTo &&
+      sameStudioScope(studioStore.getState().scope, docScope)
+    ) {
+      // The doc's own workspace is already active again: retry once inside
+      // the save chain, so the base version and saved count move with it
+      // before any preview refresh is compared against them.
+      answer = await latest.current.onPatchDocument(request, docScope);
+    }
     if (!answer.ok) {
       if (isTransientPendingDocSaveError(answer.error) && docScope !== undefined) {
         // The workspace moved (or none is active for a moment) before this
         // save arrived: it is held and sent when the doc's own workspace is
-        // active, at once if it already is again. When edits were made
-        // since, a newer save of the whole doc follows on `chain` and
-        // holding this one would race it.
+        // active. When edits were made since, a newer save of the whole doc
+        // follows on `chain` and holding this one would race it.
         if (changes.current === upTo) {
-          stashPendingDocSave(
-            docScope,
-            request,
-            studioStore.getState().scope,
-            latest.current.onPatchDocument,
-          );
+          stashPendingDocSave(docScope, request);
         }
       } else if (answer.error === "version_conflict") {
         blocked.current = true;
