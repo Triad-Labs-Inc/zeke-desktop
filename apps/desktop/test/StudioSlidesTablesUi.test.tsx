@@ -19,6 +19,7 @@ import {
   type StudioSlidesImportImage,
   type StudioSlidesSave,
   type StudioSlidesSession,
+  studioSlidesTableEditsNotReapplied,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
 
@@ -217,7 +218,7 @@ describe("typing in cells", () => {
     expect(screen.getByText(`A table holds at most ${studioMaxTableRows} rows.`)).toBeTruthy();
   });
 
-  it("keeps an agent's change to the same cell when the person's typing is reapplied", () => {
+  it("keeps an agent's change to the table's cells over the person's reapplied typing, and says so", () => {
     const session = makeSession(deckWith([tableOf([["Revenue", "b"]])]));
     renderEditor(session);
     editFirstCell();
@@ -236,7 +237,9 @@ describe("typing in cells", () => {
     act(() => {
       if (problem?.kind === "conflict") problem.reapply?.();
     });
-    expect(table(session).rows[0]![0]).toBe("Q4 Revenue (USD)");
+    // Merging the two could drop the agent's text, so the person's typing is left out.
+    expect(table(session).rows[0]![0]).toBe("Revenue (USD)");
+    expect(session.getSnapshot().notice?.message).toBe(studioSlidesTableEditsNotReapplied);
   });
 
   it("leaves ⌃M to the cell being typed in", () => {
