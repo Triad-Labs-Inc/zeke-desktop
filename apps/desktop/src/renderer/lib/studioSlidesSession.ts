@@ -516,10 +516,7 @@ export const createStudioSlidesSession = (
       return null;
     },
 
-    addImage: async (
-      image: File,
-      imageOptions?: SlidesImageOptions,
-    ): Promise<SlidesImageAnswer> => {
+    addImage: async (image: File, imageOptions: SlidesImageOptions): Promise<SlidesImageAnswer> => {
       if (!options.canEdit) {
         return { ok: false, message: "This deck is read-only." };
       }
@@ -530,8 +527,7 @@ export const createStudioSlidesSession = (
       if (image.size > studioMaxSlideImageBytes) {
         return { ok: false, message: studioSlideImageRefusals.tooLarge };
       }
-      const adding = imageOptions?.replacing === true ? 0 : 1 + (imageOptions?.alongside ?? 0);
-      if (usedIds(deck).size + adding > studioMaxDocumentAssets) {
+      if (usedIds(deck).size + imageOptions.adds > studioMaxDocumentAssets) {
         return { ok: false, message: studioSlideImageRefusals.tooMany };
       }
       const bytes = new Uint8Array(await image.arrayBuffer());

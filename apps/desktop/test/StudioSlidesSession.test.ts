@@ -506,7 +506,7 @@ describe("Studio slides session", () => {
       Effect.gen(function* () {
         const { session, fileId, agentEdit, deliverLatest } = yield* openDeck(studio);
         const picture = new File([tinyPng], "offsite.png", { type: "image/png" });
-        const taken = yield* Effect.promise(() => session.addImage(picture));
+        const taken = yield* Effect.promise(() => session.addImage(picture, { adds: 1 }));
         assert.isTrue(taken.ok);
         if (!taken.ok) return;
         assert.deepStrictEqual(taken.size, { width: 1, height: 1 });
@@ -573,7 +573,7 @@ describe("Studio slides session", () => {
       });
       const shown = ["old-1"];
       for (let i = 0; i < studioMaxDocumentAssets + 40; i += 1) {
-        const taken = yield* Effect.promise(() => session.addImage(pngFile()));
+        const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
         if (!taken.ok) throw new Error(taken.message);
         shown.push(taken.assetId);
         session.apply([
@@ -612,7 +612,7 @@ describe("Studio slides session", () => {
       });
       session.apply([{ type: "remove_elements", slideId: "slide-1", elementIds: ["photo"] }]);
       for (let i = 0; i < keptUnusedAssets + 4; i += 1) {
-        const taken = yield* Effect.promise(() => session.addImage(pngFile()));
+        const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
         if (!taken.ok) throw new Error(taken.message);
       }
       session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Pictures taken" }]);
@@ -636,7 +636,7 @@ describe("Studio slides session", () => {
         const taken: Array<string> = [];
         for (let i = 0; i < keptUnusedAssets + 2; i += 1) {
           const answer = yield* Effect.promise(() =>
-            session.addImage(new File([tinyPng], `p${i}.png`, { type: "image/png" })),
+            session.addImage(new File([tinyPng], `p${i}.png`, { type: "image/png" }), { adds: 1 }),
           );
           if (!answer.ok) throw new Error(answer.message);
           taken.push(answer.assetId);
@@ -700,7 +700,7 @@ describe("Studio slides session", () => {
         { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-0"] },
       ]);
       assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
-      const taken = yield* Effect.promise(() => session.addImage(pngFile()));
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
       if (!taken.ok) throw new Error(taken.message);
       session.apply([
         {
@@ -816,7 +816,7 @@ describe("Studio slides session", () => {
       session.apply([
         { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-0"] },
       ]);
-      const taken = yield* Effect.promise(() => session.addImage(pngFile()));
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
       if (!taken.ok) throw new Error(taken.message);
       const photo = { kind: "image" as const, x: 0, y: 0, width: 9, height: 9 };
       session.apply([
@@ -898,7 +898,7 @@ describe("Studio slides session", () => {
       session.apply([
         { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-0"] },
       ]);
-      const taken = yield* Effect.promise(() => session.addImage(pngFile()));
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
       if (!taken.ok) throw new Error(taken.message);
       const photo = { kind: "image" as const, x: 0, y: 0, width: 9, height: 9 };
       assert.isNull(
@@ -945,7 +945,7 @@ describe("Studio slides session", () => {
         importImage: takeIntoLibrary(),
       });
       for (let i = 0; i < 6; i += 1) {
-        const taken = yield* Effect.promise(() => session.addImage(pngFile()));
+        const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
         if (!taken.ok) throw new Error(taken.message);
         assert.isNull(
           session.apply([
@@ -997,7 +997,9 @@ describe("Studio slides session", () => {
       });
       const answers = [];
       for (let alongside = 0; alongside < 3; alongside += 1) {
-        answers.push(yield* Effect.promise(() => session.addImage(pngFile(), { alongside })));
+        answers.push(
+          yield* Effect.promise(() => session.addImage(pngFile(), { adds: alongside + 1 })),
+        );
       }
       assert.deepStrictEqual(
         answers.map((answer) => answer.ok),
@@ -1021,7 +1023,7 @@ describe("Studio slides session", () => {
         requestLatest: () => undefined,
         importImage: takeIntoLibrary(),
       });
-      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { replacing: true }));
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 0 }));
       if (!taken.ok) throw new Error(taken.message);
       assert.isNull(
         session.apply([
@@ -1053,9 +1055,7 @@ describe("Studio slides session", () => {
         requestLatest: () => undefined,
         importImage: refuseSlidesImages,
       });
-      const answer = yield* Effect.promise(() =>
-        session.addImage(new File([tinyPng], "p.png", { type: "image/png" })),
-      );
+      const answer = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
       assert.deepStrictEqual(answer, { ok: false, message: studioSlideImageRefusals.tooMany });
     }),
   );
@@ -1077,7 +1077,7 @@ describe("Studio slides session", () => {
         },
       });
       const huge = new File([new Uint8Array(studioMaxSlideImageBytes + 1)], "huge.png");
-      const answer = yield* Effect.promise(() => session.addImage(huge));
+      const answer = yield* Effect.promise(() => session.addImage(huge, { adds: 1 }));
       assert.deepStrictEqual(answer, { ok: false, message: studioSlideImageRefusals.tooLarge });
       assert.strictEqual(imports, 0);
     }),

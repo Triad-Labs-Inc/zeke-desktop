@@ -111,7 +111,6 @@ export interface StudioSlidesEditorProps {
   /** Under the title, such as "Studio · Only you". */
   readonly subtitle: string;
   readonly charts: ReadonlyArray<StudioChartSpec>;
-  /** Every image file the document declares, previewed or not. */
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   readonly exporting: boolean;
   readonly onExportPdf: () => Promise<void>;
@@ -741,7 +740,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   charts={charts}
                   resolvedAssets={images}
                   chartIds={chartIds}
-                  assetIds={pictureIds}
+                  pictureIds={pictureIds}
                   canEdit={canEdit}
                   zoom={zoom}
                   selection={selection}

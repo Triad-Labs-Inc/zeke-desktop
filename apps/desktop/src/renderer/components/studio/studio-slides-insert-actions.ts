@@ -88,10 +88,9 @@ export const useSlideInsertActions = ({
     }> = [];
     let refusal: string | null = null;
     for (const file of files) {
-      const answer = await session.addImage(
-        file,
-        purpose === "replace" ? { replacing: true } : { alongside: taken.length },
-      );
+      const answer = await session.addImage(file, {
+        adds: purpose === "replace" ? 0 : taken.length + 1,
+      });
       if (answer.ok) {
         taken.push({ assetId: answer.assetId, size: answer.size });
       } else {

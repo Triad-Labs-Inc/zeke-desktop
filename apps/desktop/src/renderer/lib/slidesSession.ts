@@ -66,10 +66,11 @@ export type SlidesImageAnswer =
   | { readonly ok: false; readonly message: string };
 
 export interface SlidesImageOptions {
-  /** Pictures already taken for the same edit, which it adds along with this one. */
-  readonly alongside?: number;
-  /** The picture takes the place of one the deck shows, so it adds none. */
-  readonly replacing?: boolean;
+  /**
+   * How many pictures the edit that will show this one adds to the deck,
+   * counting this one and any taken for it before: 0 when it replaces one.
+   */
+  readonly adds: number;
 }
 
 export interface SlidesSession {
@@ -88,7 +89,7 @@ export interface SlidesSession {
    * object: an image element that shows it is a separate, undoable edit.
    * It refuses one the deck has no room to show.
    */
-  readonly addImage: (image: File, options?: SlidesImageOptions) => Promise<SlidesImageAnswer>;
+  readonly addImage: (image: File, options: SlidesImageOptions) => Promise<SlidesImageAnswer>;
   readonly undo: () => void;
   readonly redo: () => void;
   /** Resolves once every change so far is saved; `false` if one could not be. */

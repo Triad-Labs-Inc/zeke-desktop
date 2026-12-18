@@ -104,7 +104,7 @@ export interface StudioSlidesStageProps {
   /** Every chart id a pasted chart may point to: the document's and the deck's inline ones. */
   readonly chartIds: ReadonlySet<string>;
   /** Every image a pasted object may show: the deck's own. */
-  readonly assetIds: ReadonlySet<string>;
+  readonly pictureIds: ReadonlySet<string>;
   readonly canEdit: boolean;
   readonly zoom: SlidesZoom;
   /** The selected objects' ids, whole groups only; the editor keeps them, for its Format panel. */
@@ -185,7 +185,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   charts,
   resolvedAssets,
   chartIds,
-  assetIds,
+  pictureIds,
   canEdit,
   zoom,
   selection,
@@ -516,7 +516,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   const pasteElements = (copied: ReadonlyArray<StudioSlideElement>) => {
     const plan = planSlidePaste(copied, {
       slide,
-      assetIds,
+      assetIds: pictureIds,
       chartIds,
       newId: newElementId,
     });
