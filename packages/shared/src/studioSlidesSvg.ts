@@ -8,6 +8,11 @@ import {
   validateStudioChartSpec,
 } from "./studioCharts.ts";
 import {
+  studioSlideCroppedPictureRect,
+  studioSlideLineDrawing,
+  studioSlideLineWeight,
+} from "./studioSlidesObjects.ts";
+import {
   layoutStudioSlideText,
   studioSlideFontCss,
   studioSlideFontWeightNumber,
@@ -183,7 +188,14 @@ const renderShapeElementSvg = (
   let geometry: string;
   if (el.shape === "line") {
     const lineStroke = stroke === "none" ? safeSvgColor(theme.border, "#D1D5DB") : stroke;
-    geometry = `<line x1="${round2(el.x)}" y1="${round2(el.y)}" x2="${round2(el.x + el.width)}" y2="${round2(el.y + el.height)}" stroke="${lineStroke}" stroke-width="${round2(Math.max(1, strokeWidth))}" stroke-linecap="round"/>`;
+    const drawing = studioSlideLineDrawing(el);
+    geometry = [
+      `<line x1="${round2(drawing.from.x)}" y1="${round2(drawing.from.y)}" x2="${round2(drawing.to.x)}" y2="${round2(drawing.to.y)}" stroke="${lineStroke}" stroke-width="${round2(studioSlideLineWeight(el))}" stroke-linecap="round"/>`,
+      ...drawing.heads.map(
+        (head) =>
+          `<polygon data-arrow-head="" points="${head.map((p) => `${round2(p.x)},${round2(p.y)}`).join(" ")}" fill="${lineStroke}"/>`,
+      ),
+    ].join("");
   } else if (el.shape === "ellipse") {
     geometry = `<ellipse cx="${round2(el.x + el.width / 2)}" cy="${round2(el.y + el.height / 2)}" rx="${round2(el.width / 2)}" ry="${round2(el.height / 2)}" fill="${fill}" stroke="${stroke}" stroke-width="${round2(strokeWidth)}"/>`;
   } else {
@@ -252,14 +264,22 @@ const renderImageElementSvg = (
     ].join("");
   }
 
-  const preserveAspectRatio = el.fit === "cover" ? "xMidYMid slice" : "xMidYMid meet";
+  const cropped = studioSlideCroppedPictureRect(el);
+  const picture = cropped ?? el;
+  const preserveAspectRatio =
+    cropped !== null ? "none" : el.fit === "cover" ? "xMidYMid slice" : "xMidYMid meet";
   const titleNode =
     el.alt !== undefined && el.alt.length > 0 ? `<title>${escapeSvgText(el.alt)}</title>` : "";
+  const border =
+    el.stroke !== undefined && isValidStudioChartHexColor(el.stroke)
+      ? `<rect x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(el.height)}" rx="${round2(radius)}" fill="none" stroke="${el.stroke}" stroke-width="${round2(el.strokeWidth ?? 1)}"/>`
+      : "";
 
   return [
     `<g>`,
     `<defs><clipPath id="${clipId}"><rect x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(el.height)}" rx="${round2(radius)}"/></clipPath></defs>`,
-    `<image href="${href}" x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(el.height)}" preserveAspectRatio="${preserveAspectRatio}" clip-path="url(#${clipId})" data-asset-id="${escapeSvgText(el.assetId)}">${titleNode}</image>`,
+    `<image href="${href}" x="${round2(picture.x)}" y="${round2(picture.y)}" width="${round2(picture.width)}" height="${round2(picture.height)}" preserveAspectRatio="${preserveAspectRatio}" clip-path="url(#${clipId})" data-asset-id="${escapeSvgText(el.assetId)}">${titleNode}</image>`,
+    border,
     `</g>`,
   ].join("");
 };

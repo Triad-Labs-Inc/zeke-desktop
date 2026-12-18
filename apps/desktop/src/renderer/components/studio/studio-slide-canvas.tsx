@@ -27,6 +27,11 @@ import {
   wrapStudioSlideText,
 } from "@zeke/shared/studioSlides";
 import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
+import {
+  studioSlideCroppedPictureRect,
+  studioSlideLineDrawing,
+  studioSlideLineWeight,
+} from "@zeke/shared/studioSlidesObjects";
 import { memo, useId, useMemo } from "react";
 import { cn } from "../../lib/utils.ts";
 import { StudioChartSvgPrimitives } from "./studio-chart-svg.tsx";
@@ -165,16 +170,28 @@ function ShapeElementSvg({
 
   let geometryNode = null;
   if (el.shape === "line") {
+    const lineColor = stroke === "none" ? theme.border : stroke;
+    const drawing = studioSlideLineDrawing(el);
     geometryNode = (
-      <line
-        x1={el.x}
-        y1={el.y}
-        x2={el.x + el.width}
-        y2={el.y + el.height}
-        stroke={stroke === "none" ? theme.border : stroke}
-        strokeWidth={Math.max(1, strokeWidth)}
-        strokeLinecap="round"
-      />
+      <>
+        <line
+          x1={drawing.from.x}
+          y1={drawing.from.y}
+          x2={drawing.to.x}
+          y2={drawing.to.y}
+          stroke={lineColor}
+          strokeWidth={studioSlideLineWeight(el)}
+          strokeLinecap="round"
+        />
+        {drawing.heads.map((head, idx) => (
+          <polygon
+            key={idx}
+            data-arrow-head=""
+            points={head.map((point) => `${point.x},${point.y}`).join(" ")}
+            fill={lineColor}
+          />
+        ))}
+      </>
     );
   } else if (el.shape === "ellipse") {
     geometryNode = (
@@ -296,6 +313,8 @@ function ImageElementSvg({
     );
   }
 
+  const cropped = studioSlideCroppedPictureRect(el);
+  const picture = cropped ?? el;
   return (
     <g>
       <defs>
@@ -305,16 +324,30 @@ function ImageElementSvg({
       </defs>
       <image
         href={asset.dataUrl}
-        x={el.x}
-        y={el.y}
-        width={el.width}
-        height={el.height}
-        preserveAspectRatio={el.fit === "cover" ? "xMidYMid slice" : "xMidYMid meet"}
+        x={picture.x}
+        y={picture.y}
+        width={picture.width}
+        height={picture.height}
+        preserveAspectRatio={
+          cropped !== null ? "none" : el.fit === "cover" ? "xMidYMid slice" : "xMidYMid meet"
+        }
         clipPath={`url(#${clipId})`}
         data-asset-id={el.assetId}
       >
         {el.alt !== undefined && el.alt.length > 0 ? <title>{el.alt}</title> : null}
       </image>
+      {el.stroke !== undefined ? (
+        <rect
+          x={el.x}
+          y={el.y}
+          width={el.width}
+          height={el.height}
+          rx={radius}
+          fill="none"
+          stroke={el.stroke}
+          strokeWidth={el.strokeWidth ?? 1}
+        />
+      ) : null}
     </g>
   );
 }
