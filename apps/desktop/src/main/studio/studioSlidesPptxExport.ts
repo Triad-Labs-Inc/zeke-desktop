@@ -37,7 +37,11 @@ import {
   sanitizeXmlText,
   toPptxBase64Data,
 } from "./studioPptxHelpers.ts";
-import { patchPptxSlides } from "./studioPptxPostProcess.ts";
+import {
+  patchPptxSlides,
+  type PptxPictureFrame,
+  type PptxSlidePatches,
+} from "./studioPptxPostProcess.ts";
 import { probeRasterDimensions } from "./studioRasterDimensions.ts";
 
 /**
@@ -216,12 +220,15 @@ const addShapeElement = (
         }
       : undefined;
 
+  const isLine = el.shape === "line";
   const line: PptxGenJS.ShapeLineProps | undefined =
     strokeColor !== undefined
       ? {
           color: safeHex6(strokeColor, safeHex6(theme.border)),
           width: strokeWidthPt ?? 1.5,
           ...(transparency !== undefined ? { transparency } : {}),
+          ...(isLine && el.arrowStart === true ? { beginArrowType: "triangle" } : {}),
+          ...(isLine && el.arrowEnd === true ? { endArrowType: "triangle" } : {}),
         }
       : undefined;
 
@@ -263,11 +270,16 @@ const addShapeElement = (
   });
 };
 
+/** EMUs in one point, as OOXML measures line widths. */
+const emuPerPt = 12_700;
+
 const addImageElement = (
   slide: PptxGenJS.Slide,
   el: StudioSlideImageElement,
   theme: StudioSlideTheme,
   resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>,
+  /** Names a picture whose corners or border the post-process step draws. */
+  registerPictureFrame?: (frame: PptxPictureFrame) => string,
 ): void => {
   const asset = getOwnResolvedAsset(resolvedAssets, el.assetId);
   const boxXIn = pxToIn(el.x);
@@ -311,7 +323,21 @@ const addImageElement = (
   let h = boxHIn;
   let sizing: PptxGenJS.ImageProps["sizing"];
 
-  if (natural !== null) {
+  if (el.crop !== undefined) {
+    // The cropped part fills the box: PptxGenJS crops the whole picture,
+    // sized so that part is exactly the box.
+    const pictureW = boxWIn / (1 - el.crop.left - el.crop.right);
+    const pictureH = boxHIn / (1 - el.crop.top - el.crop.bottom);
+    w = pictureW;
+    h = pictureH;
+    sizing = {
+      type: "crop",
+      x: el.crop.left * pictureW,
+      y: el.crop.top * pictureH,
+      w: boxWIn,
+      h: boxHIn,
+    };
+  } else if (natural !== null) {
     const natAspect = natural.width / natural.height;
     const boxAspect = boxWIn / boxHIn;
     if (fit === "contain") {
@@ -339,6 +365,25 @@ const addImageElement = (
   }
 
   const altText = el.alt !== undefined ? sanitizeXmlText(el.alt) : "";
+  // The size the picture is drawn at, which its corners are rounded to: the
+  // box when cropped or covering, else the letterboxed picture.
+  const drawnWIn = sizing !== undefined ? boxWIn : w;
+  const drawnHIn = sizing !== undefined ? boxHIn : h;
+  const drawnMinSidePx = Math.max(1, Math.min(drawnWIn, drawnHIn) * 96);
+  const radiusPx = finiteOr(el.borderRadius, 0);
+  const frame: PptxPictureFrame = {
+    ...(!isCircular && radiusPx > 0 ? { cornerAdjust: (radiusPx / drawnMinSidePx) * 100_000 } : {}),
+    ...(el.stroke !== undefined
+      ? {
+          border: {
+            color: safeHex6(el.stroke),
+            widthEmu: pxToPt(finiteOr(el.strokeWidth, 1)) * emuPerPt,
+          },
+        }
+      : {}),
+  };
+  const framed = frame.cornerAdjust !== undefined || frame.border !== undefined;
+  const objectName = framed ? registerPictureFrame?.(frame) : undefined;
   slide.addImage({
     data: toPptxBase64Data(asset.dataUrl),
     x,
@@ -350,6 +395,7 @@ const addImageElement = (
     ...(rotation !== undefined ? { rotate: rotation } : {}),
     ...(isCircular ? { rounding: true } : {}),
     ...(transparency !== undefined ? { transparency } : {}),
+    ...(objectName !== undefined ? { objectName } : {}),
   });
 };
 
@@ -821,11 +867,16 @@ export const exportSlidesToPptxEffect = (args: {
         const defaultFace = mapFontFace("sans", deck.theme);
         pptx.theme = { headFontFace: defaultFace, bodyFontFace: defaultFace };
 
-        const rotationsBySlidePath = new Map<string, Map<string, number>>();
+        const patchesBySlidePath = new Map<string, PptxSlidePatches>();
         for (let slideIdx = 0; slideIdx < deck.slides.length; slideIdx += 1) {
           const slideSpec = deck.slides[slideIdx]!;
           const slideNumber = slideIdx + 1;
-          const slideEntryPath = `ppt/slides/slide${slideNumber}.xml`;
+          const frameRotations = new Map<string, number>();
+          const pictureFrames = new Map<string, PptxPictureFrame>();
+          patchesBySlidePath.set(`ppt/slides/slide${slideNumber}.xml`, {
+            frameRotations,
+            pictureFrames,
+          });
           let frameSeq = 0;
           const registerGraphicFrameRotation = (
             kind: "Table" | "Chart",
@@ -833,12 +884,13 @@ export const exportSlidesToPptxEffect = (args: {
           ): string => {
             frameSeq += 1;
             const name = `Studio${kind}-${slideNumber}-${frameSeq}`;
-            let slideMap = rotationsBySlidePath.get(slideEntryPath);
-            if (slideMap === undefined) {
-              slideMap = new Map<string, number>();
-              rotationsBySlidePath.set(slideEntryPath, slideMap);
-            }
-            slideMap.set(name, Math.round(rotationDeg * 60_000));
+            frameRotations.set(name, Math.round(rotationDeg * 60_000));
+            return name;
+          };
+          const registerPictureFrame = (frame: PptxPictureFrame): string => {
+            frameSeq += 1;
+            const name = `StudioPicture-${slideNumber}-${frameSeq}`;
+            pictureFrames.set(name, frame);
             return name;
           };
 
@@ -885,7 +937,7 @@ export const exportSlidesToPptxEffect = (args: {
                 addShapeElement(slide, el, deck.theme);
                 break;
               case "image":
-                addImageElement(slide, el, deck.theme, resolvedAssets);
+                addImageElement(slide, el, deck.theme, resolvedAssets, registerPictureFrame);
                 break;
               case "table":
                 addTableElement(slide, el, deck.theme, registerGraphicFrameRotation);
@@ -914,7 +966,7 @@ export const exportSlidesToPptxEffect = (args: {
         if (generated === null) {
           throw new Error("Unexpected PptxGenJS output type.");
         }
-        return patchPptxSlides(generated, rotationsBySlidePath);
+        return patchPptxSlides(generated, patchesBySlidePath);
       },
       catch: () =>
         new StudioSlidesPptxExportError({

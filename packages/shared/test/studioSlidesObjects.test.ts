@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   defaultStudioSlideTheme,
+  renderStudioSlidesPrintHtml,
   renderStudioSlideSvg,
   type StudioSlideImageElement,
   type StudioSlideShapeElement,
@@ -96,5 +97,32 @@ describe("picture crop", () => {
       'x="-50" y="-100" width="600" height="400" preserveAspectRatio="none" clip-path="url(#s0-clip-0)"',
     );
     expect(svg).toContain('fill="none" stroke="#C2603F" stroke-width="3"');
+  });
+});
+
+describe("PDF print page", () => {
+  it("keeps the crop and the arrowheads the PDF is printed from", () => {
+    const html = renderStudioSlidesPrintHtml({
+      title: "Objects",
+      deck: {
+        schemaVersion: 2,
+        width: 1280,
+        height: 720,
+        theme: defaultStudioSlideTheme,
+        slides: [
+          {
+            id: "s1",
+            elements: [
+              { ...line, arrowStart: true },
+              { ...photo, crop: { left: 0.25, top: 0.5, right: 0.25, bottom: 0 } },
+            ],
+          },
+        ],
+      },
+      charts: [],
+      resolvedAssets: { photo: { dataUrl: pngDataUrl, mimeType: "image/png" } },
+    });
+    expect(html.match(/data-arrow-head/g)).toHaveLength(1);
+    expect(html).toContain('x="-50" y="-100" width="600" height="400" preserveAspectRatio="none"');
   });
 });

@@ -1,0 +1,140 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  defaultStudioSlideTheme,
+  type StudioSlideElement,
+  type StudioSlidesDeck,
+} from "@zeke/shared/studioSlides";
+import { Effect } from "effect";
+import { framePicturesXml } from "../src/main/studio/studioPptxPostProcess.ts";
+import { exportSlidesToPptxEffect } from "../src/main/studio/studioSlidesPptxExport.ts";
+import { openSafeZip } from "../src/office/ooxmlZip.ts";
+
+const pngDataUrl =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+const deckOf = (elements: ReadonlyArray<StudioSlideElement>): StudioSlidesDeck => ({
+  schemaVersion: 2,
+  width: 1280,
+  height: 720,
+  theme: defaultStudioSlideTheme,
+  slides: [{ id: "s1", elements }],
+});
+
+const slideXml = (elements: ReadonlyArray<StudioSlideElement>) =>
+  Effect.gen(function* () {
+    const exported = yield* exportSlidesToPptxEffect({
+      title: "Objects",
+      deck: deckOf(elements),
+      charts: [],
+      resolvedAssets: { photo: { dataUrl: pngDataUrl, mimeType: "image/png" } },
+    });
+    const zip = openSafeZip(exported.bytes);
+    return yield* Effect.promise(() => zip.readEntryText("ppt/slides/slide1.xml"));
+  });
+
+/** The `<p:pic>` whose description is `alt`. */
+const pictureXml = (xml: string, alt: string): string => {
+  const at = xml.indexOf(`descr="${alt}"`);
+  assert.isAbove(at, -1, `no picture described "${alt}"`);
+  return xml.slice(xml.lastIndexOf("<p:pic>", at), xml.indexOf("</p:pic>", at));
+};
+
+describe("PowerPoint export of lines and pictures", () => {
+  it.effect("keeps a line's arrow ends", () =>
+    Effect.gen(function* () {
+      const xml = yield* slideXml([
+        {
+          id: "arrow",
+          kind: "shape",
+          shape: "line",
+          x: 100,
+          y: 100,
+          width: 300,
+          height: 0,
+          stroke: "#C2603F",
+          arrowEnd: true,
+        },
+        {
+          id: "both",
+          kind: "shape",
+          shape: "line",
+          x: 100,
+          y: 300,
+          width: 300,
+          height: 0,
+          arrowStart: true,
+          arrowEnd: true,
+        },
+      ]);
+      assert.strictEqual(xml.match(/<a:tailEnd type="triangle"\/>/g)?.length, 2);
+      assert.strictEqual(xml.match(/<a:headEnd type="triangle"\/>/g)?.length, 1);
+    }),
+  );
+
+  it.effect("keeps a picture's crop, its description, rounded corners and border", () =>
+    Effect.gen(function* () {
+      const xml = yield* slideXml([
+        {
+          id: "cropped",
+          kind: "image",
+          assetId: "photo",
+          x: 96,
+          y: 96,
+          width: 300,
+          height: 200,
+          crop: { left: 0.25, top: 0.1, right: 0.25, bottom: 0.3 },
+          alt: "The team at the offsite",
+        },
+        {
+          id: "framed",
+          kind: "image",
+          assetId: "photo",
+          x: 500,
+          y: 96,
+          width: 400,
+          height: 200,
+          fit: "cover",
+          borderRadius: 20,
+          stroke: "#C2603F",
+          strokeWidth: 4,
+          alt: "Framed",
+        },
+      ]);
+
+      const cropped = pictureXml(xml, "The team at the offsite");
+      assert.include(cropped, '<a:srcRect l="25000" r="25000" t="10000" b="30000"/>');
+      // The cropped part fills the box: 300 × 200 slide units, 9525 EMU each
+      // (inches are kept to four places).
+      assert.match(cropped, /<a:ext cx="2857500" cy="19049\d\d"\/>/);
+      assert.include(cropped, '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>');
+
+      const framed = pictureXml(xml, "Framed");
+      // A 20-unit radius on a 200-unit short side is a tenth: adj 10000.
+      assert.include(
+        framed,
+        '<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 10000"/></a:avLst></a:prstGeom>',
+      );
+      // 4 slide units are 3 pt, 38100 EMU.
+      assert.include(
+        framed,
+        '<a:ln w="38100"><a:solidFill><a:srgbClr val="C2603F"/></a:solidFill></a:ln>',
+      );
+    }),
+  );
+});
+
+describe("picture frames in the post-process step", () => {
+  const picture = (name: string) =>
+    `<p:pic><p:nvPicPr><p:cNvPr id="2" name="${name}" descr=""/></p:nvPicPr><p:spPr><a:xfrm/> <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
+
+  it("frames only the pictures it names and caps the corner at a half side", () => {
+    const xml = `${picture("StudioPicture-1-1")}${picture("Image 2")}`;
+    const framed = framePicturesXml(
+      xml,
+      new Map([["StudioPicture-1-1", { cornerAdjust: 80_000 }]]),
+    );
+    assert.include(framed, '<a:gd name="adj" fmla="val 50000"/>');
+    assert.include(framed, picture("Image 2"));
+    assert.strictEqual(framePicturesXml(xml, new Map()), xml);
+  });
+});
