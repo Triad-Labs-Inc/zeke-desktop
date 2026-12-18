@@ -65,4 +65,87 @@ describe("DocSync presence", () => {
       );
     }),
   );
+
+  it.effect("passes a deck's slide places both ways, and clears them", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, (events) =>
+        Effect.gen(function* () {
+          const { sessionId } = yield* openAsAda(setup, setup.notes);
+          yield* waitForState(events, "live", (state) => state.status === "live");
+          const docSync = yield* DocSync;
+          const typing = {
+            slideId: "slide-revenue",
+            objectIds: ["el-side"],
+            text: { objectId: "el-side", anchor: 4, head: 9 },
+          };
+          yield* docSync.sendCursor(sessionId, { kind: "slides", slides: typing });
+          const socket = setup.room.openSockets(setup.notes.id)[0];
+          yield* waitUntil("the slide place sent", () =>
+            (socket?.received ?? []).some(
+              (frame) =>
+                typeof frame !== "string" &&
+                frame.kind === "Cursor" &&
+                frame.slides?.text?.head === 9 &&
+                frame.anchor === null,
+            ),
+          );
+
+          // Grace's place reaches the window, then clears.
+          const people = [{ userId: grace.id, name: "Grace" }];
+          socket?.send({ kind: "Presence", people, cursorConnections: ["c-grace"] });
+          const graces = { slideId: "slide-close", objectIds: ["el-a", "el-b"], text: null };
+          socket?.send({
+            kind: "RemoteCursor",
+            connectionId: "c-grace",
+            userId: grace.id,
+            name: "Grace",
+            anchor: null,
+            head: null,
+            slides: graces,
+          });
+          yield* waitUntil("Grace's slide forwarded", () =>
+            events.some(
+              (event) =>
+                event.kind === "cursor" &&
+                event.cursor.connectionId === "c-grace" &&
+                event.cursor.slides?.slideId === "slide-close" &&
+                event.cursor.slides.objectIds.length === 2,
+            ),
+          );
+          socket?.send({
+            kind: "RemoteCursor",
+            connectionId: "c-grace",
+            userId: grace.id,
+            name: "Grace",
+            anchor: null,
+            head: null,
+          });
+          yield* waitUntil("Grace's slide cleared", () => {
+            const last = events.findLast((event) => event.kind === "cursor");
+            return (
+              last?.kind === "cursor" &&
+              last.cursor.connectionId === "c-grace" &&
+              last.cursor.slides === undefined
+            );
+          });
+
+          // Leaving the deck clears this window's place for the others.
+          yield* docSync.sendCursor(sessionId, null);
+          yield* waitUntil("the cleared place sent", () => {
+            const last = (socket?.received ?? []).findLast(
+              (frame) => typeof frame !== "string" && frame.kind === "Cursor",
+            );
+            return (
+              last !== undefined &&
+              typeof last !== "string" &&
+              last.kind === "Cursor" &&
+              last.slides === undefined &&
+              last.anchor === null
+            );
+          });
+        }),
+      );
+    }),
+  );
 });

@@ -19,7 +19,9 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
+import type { SlidePresencePerson } from "../../lib/deckPresence.ts";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
+import { SlideThumbPresence } from "./studio-slides-presence.tsx";
 import { SlideLayoutItems, slideLayoutMenuClassName } from "./studio-slides-layouts.tsx";
 
 export interface StudioSlidesRailProps {
@@ -38,6 +40,8 @@ export interface StudioSlidesRailProps {
   readonly onDuplicate: (slideId: string) => void;
   readonly onDelete: (slideId: string) => void;
   readonly onMove: (slideId: string, toIndex: number) => void;
+  /** Who else is on each slide of a shared deck, by slide id, for its dots; none in Studio. */
+  readonly slidePresence?: ReadonlyMap<string, ReadonlyArray<SlidePresencePerson>>;
 }
 
 const slideDragType = "application/x-zeke-slide";
@@ -68,6 +72,7 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
   onDuplicate,
   onDelete,
   onMove,
+  slidePresence,
 }: StudioSlidesRailProps) {
   const [menuSlideId, setMenuSlideId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -305,6 +310,9 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
                   </DropdownMenuContent>
                 </DropdownMenu>
               ) : null}
+              {slidePresence === undefined ? null : (
+                <SlideThumbPresence people={slidePresence.get(slide.id)} compact={compact} />
+              )}
               {dropIndex === index + 1 && index === slideCount - 1 ? (
                 <DropLine edge="bottom" />
               ) : null}

@@ -548,6 +548,26 @@ describe("presence in an open doc", () => {
     assert.deepStrictEqual(doc.cursor({ kind: "cells", cells: typing }).frames, []);
   });
 
+  it("sends a deck window's slide, and its caret only while it may edit", () => {
+    const doc = ofKind("slides", 1);
+    const typing = {
+      slideId: "slide-revenue",
+      objectIds: ["el-side"],
+      text: { objectId: "el-side", anchor: 3, head: 9 },
+    };
+    assert.deepStrictEqual(doc.cursor({ kind: "slides", slides: typing }).frames, []);
+    assert.deepStrictEqual(decoded(doc.receive(hello("edit")).frames), [
+      { kind: "Cursor", anchor: null, head: null, slides: typing },
+    ]);
+    // Down to comment: the slide and selection go again without the caret.
+    assert.deepStrictEqual(decoded(doc.receive(hello("comment")).frames), [
+      { kind: "Cursor", anchor: null, head: null, slides: { ...typing, text: null } },
+    ]);
+    // Down to view: nothing at all.
+    assert.deepStrictEqual(doc.receive(hello("view")).frames, []);
+    assert.deepStrictEqual(doc.cursor({ kind: "slides", slides: typing }).frames, []);
+  });
+
   it("drops a workbook's or a deck's refused edits once, and keeps a prose doc's for a rescue", () => {
     for (const [doc, drops] of [
       [workbook(1), true],

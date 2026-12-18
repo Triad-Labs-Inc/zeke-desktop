@@ -85,11 +85,17 @@ export const docMaxCursorEditingLength = 500;
 /** The largest row or column number a cells cursor names. */
 export const docMaxCursorCellIndex = 1_048_576;
 
+/** The most objects a deck cursor names as selected; a larger selection sends its first ones. */
+export const docMaxCursorSlideObjects = 16;
+
+/** The largest character offset a deck cursor's caret names in its text box. */
+export const docMaxCursorTextOffset = 1_000_000;
+
 /**
  * Where someone is in a workbook, carried beside (not instead of) a prose
  * cursor's positions: one sheet, a range of cells (1-based, start before
  * end), and what they are typing into the range's first cell (`null` when
- * not typing). Slides can add a place of its own the same way.
+ * not typing). A deck's place travels the same way (`DocSlidesCursor`).
  */
 export interface DocCellsCursor {
   readonly sheetId: string;
@@ -98,6 +104,27 @@ export interface DocCellsCursor {
   readonly endRow: number;
   readonly endCol: number;
   readonly editing: string | null;
+}
+
+/**
+ * Where someone is in a deck, carried beside a cursor's positions as a
+ * workbook's cells are: one slide by id, the objects they selected on it
+ * (at most {@link docMaxCursorSlideObjects}), and while they type in a
+ * text box, its object and their caret or selection there (`null` when
+ * not typing). The caret's `anchor` and `head` are UTF-16 offsets in the
+ * box's text with its paragraphs joined by one line break each.
+ */
+export interface DocSlidesCursor {
+  readonly slideId: string;
+  readonly objectIds: ReadonlyArray<string>;
+  readonly text: DocSlidesCursorText | null;
+}
+
+/** A caret (`anchor` equal to `head`) or selection in one text box of a deck. */
+export interface DocSlidesCursorText {
+  readonly objectId: string;
+  readonly anchor: number;
+  readonly head: number;
 }
 
 /** One person in a doc right now, as the room names them. */
@@ -117,14 +144,20 @@ export interface DocRemoteCursor {
   readonly head: string | null;
   /** Their place in a workbook; absent outside one, and when the cursor left. */
   readonly cells?: DocCellsCursor;
+  /** Their place in a deck; absent outside one, and when the cursor left. */
+  readonly slides?: DocSlidesCursor;
 }
 
-/** Whether a cursor shows anywhere: a prose caret or selection, or cells. */
+/** Whether a cursor shows anywhere: a prose caret or selection, cells, or a slide. */
 export const docCursorHasPlace = (cursor: {
   readonly anchor: string | null;
   readonly head: string | null;
   readonly cells?: DocCellsCursor | undefined;
-}): boolean => (cursor.anchor !== null && cursor.head !== null) || cursor.cells !== undefined;
+  readonly slides?: DocSlidesCursor | undefined;
+}): boolean =>
+  (cursor.anchor !== null && cursor.head !== null) ||
+  cursor.cells !== undefined ||
+  cursor.slides !== undefined;
 
 /** `cursor` gone from the doc: who it was, with no place. */
 export const clearedCursorOf = (cursor: DocRemoteCursor): DocRemoteCursor => ({
@@ -144,6 +177,7 @@ export const clearedCursorOf = (cursor: DocRemoteCursor): DocRemoteCursor => ({
 export type DocLocalPlace =
   | { readonly kind: "text"; readonly anchor: string; readonly head: string }
   | { readonly kind: "cells"; readonly cells: DocCellsCursor }
+  | { readonly kind: "slides"; readonly slides: DocSlidesCursor }
   | null;
 
 /** Why the room refused a frame without closing the connection. */
@@ -174,8 +208,10 @@ export type DocSyncErrorCode = (typeof docSyncErrorCodes)[number];
  *   (`cursorConnections`). A client drops every cursor not listed, so a
  *   cursor the room forgot (after hibernation) never stays on screen.
  * - `Cursor`: from a client: its own caret or selection (both `null` on
- *   blur), or its cells in a workbook (`cells`). It names nobody; the room
- *   knows who sent it.
+ *   blur), its cells in a workbook (`cells`), or its slide in a deck
+ *   (`slides`). It names nobody; the room knows who sent it. A reader
+ *   ignores a field it does not know, so an older app reads a deck's
+ *   cursor as one with no place.
  * - `RemoteCursor`: from the room: someone else's `Cursor`, with who sent
  *   it, stamped by the room from the connection. Two kinds rather than
  *   one with optional fields, so a client can never name someone else.
@@ -208,6 +244,7 @@ export type DocSyncFrame =
       readonly anchor: string | null;
       readonly head: string | null;
       readonly cells?: DocCellsCursor;
+      readonly slides?: DocSlidesCursor;
     }
   | ({ readonly kind: "RemoteCursor" } & DocRemoteCursor);
 
@@ -277,6 +314,67 @@ const readCellsCursor = (value: unknown): DocCellsCursor | null => {
 /** Whether `value` is exactly one cells cursor (the frame reader's own check). */
 export const isDocCellsCursor = (value: unknown): value is DocCellsCursor =>
   readCellsCursor(value) !== null;
+
+const isTextOffset = (value: unknown): value is number =>
+  typeof value === "number" &&
+  Number.isInteger(value) &&
+  value >= 0 &&
+  value <= docMaxCursorTextOffset;
+
+/** The deck cursor `value` holds, or `null` when it is not exactly one. */
+const readSlidesCursor = (value: unknown): DocSlidesCursor | null => {
+  if (!isJsonObject(value)) {
+    return null;
+  }
+  const { slideId, objectIds, text } = value;
+  if (
+    !isDocPresenceId(slideId) ||
+    !Array.isArray(objectIds) ||
+    objectIds.length > docMaxCursorSlideObjects ||
+    !(objectIds as ReadonlyArray<unknown>).every(isDocPresenceId)
+  ) {
+    return null;
+  }
+  if (text === null) {
+    return { slideId, objectIds: objectIds as ReadonlyArray<string>, text: null };
+  }
+  if (
+    !isJsonObject(text) ||
+    !isDocPresenceId(text["objectId"]) ||
+    !isTextOffset(text["anchor"]) ||
+    !isTextOffset(text["head"])
+  ) {
+    return null;
+  }
+  return {
+    slideId,
+    objectIds: objectIds as ReadonlyArray<string>,
+    text: { objectId: text["objectId"], anchor: text["anchor"], head: text["head"] },
+  };
+};
+
+/** Whether `value` is exactly one deck cursor (the frame reader's own check). */
+export const isDocSlidesCursor = (value: unknown): value is DocSlidesCursor =>
+  readSlidesCursor(value) !== null;
+
+/** `slides` as a frame's JSON carries it: only the known fields, and nothing when absent. */
+const slidesJson = (slides: DocSlidesCursor | undefined) =>
+  slides === undefined
+    ? {}
+    : {
+        slides: {
+          slideId: slides.slideId,
+          objectIds: [...slides.objectIds],
+          text:
+            slides.text === null
+              ? null
+              : {
+                  objectId: slides.text.objectId,
+                  anchor: slides.text.anchor,
+                  head: slides.text.head,
+                },
+        },
+      };
 
 /** `cells` as a frame's JSON carries it: only the known fields, and nothing when absent. */
 const cellsJson = (cells: DocCellsCursor | undefined) =>
@@ -361,6 +459,7 @@ export const encodeDocSyncFrame = (frame: DocSyncFrame): Uint8Array => {
         anchor: frame.anchor,
         head: frame.head,
         ...cellsJson(frame.cells),
+        ...slidesJson(frame.slides),
       });
     case "RemoteCursor":
       return withJson(kindBytes.RemoteCursor, {
@@ -370,6 +469,7 @@ export const encodeDocSyncFrame = (frame: DocSyncFrame): Uint8Array => {
         anchor: frame.anchor,
         head: frame.head,
         ...cellsJson(frame.cells),
+        ...slidesJson(frame.slides),
       });
   }
   return frame satisfies never;
@@ -503,12 +603,17 @@ export const decodeDocSyncFrame = (bytes: Uint8Array): DocSyncFrame | null => {
         return null;
       }
       const cells = json["cells"] === undefined ? undefined : readCellsCursor(json["cells"]);
-      if (cells === null) {
+      const slides = json["slides"] === undefined ? undefined : readSlidesCursor(json["slides"]);
+      if (cells === null || slides === null) {
         return null;
       }
-      return cells === undefined
-        ? { kind: "Cursor", anchor: json["anchor"], head: json["head"] }
-        : { kind: "Cursor", anchor: json["anchor"], head: json["head"], cells };
+      return {
+        kind: "Cursor",
+        anchor: json["anchor"],
+        head: json["head"],
+        ...(cells === undefined ? {} : { cells }),
+        ...(slides === undefined ? {} : { slides }),
+      };
     }
     case kindBytes.RemoteCursor: {
       const json = readJsonObject(body);
@@ -523,7 +628,8 @@ export const decodeDocSyncFrame = (bytes: Uint8Array): DocSyncFrame | null => {
         return null;
       }
       const cells = json["cells"] === undefined ? undefined : readCellsCursor(json["cells"]);
-      if (cells === null) {
+      const slides = json["slides"] === undefined ? undefined : readSlidesCursor(json["slides"]);
+      if (cells === null || slides === null) {
         return null;
       }
       return {
@@ -534,6 +640,7 @@ export const decodeDocSyncFrame = (bytes: Uint8Array): DocSyncFrame | null => {
         anchor: json["anchor"],
         head: json["head"],
         ...(cells === undefined ? {} : { cells }),
+        ...(slides === undefined ? {} : { slides }),
       };
     }
     default:

@@ -421,8 +421,9 @@ export const makeDocSession = (init: DocSessionInit) => {
 
   /**
    * The window's place as a frame (`null`s when it has none), when the room
-   * should hear it now. What it types into a cell goes only while it may
-   * edit: a value it cannot save never shows on the others' screens.
+   * should hear it now. What it types into a cell, or its caret in a deck's
+   * text box, goes only while it may edit: typing it cannot save never
+   * shows on the others' screens.
    */
   const cursorFrames = (): ReadonlyArray<Uint8Array> => {
     if (!showsCursor()) {
@@ -437,6 +438,17 @@ export const makeDocSession = (init: DocSessionInit) => {
           anchor: null,
           head: null,
           cells: canEdit() || cells.editing === null ? cells : { ...cells, editing: null },
+        }),
+      ];
+    }
+    if (place?.kind === "slides") {
+      const { slides } = place;
+      return [
+        encodeDocSyncFrame({
+          kind: "Cursor",
+          anchor: null,
+          head: null,
+          slides: canEdit() || slides.text === null ? slides : { ...slides, text: null },
         }),
       ];
     }

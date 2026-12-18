@@ -84,7 +84,9 @@ import {
   type SlideTextEditStart,
   StudioSlidesTextEditor,
 } from "./studio-slides-text-editor.tsx";
+import type { DeckCollaborator } from "../../lib/deckPresence.ts";
 import type { SlideTextFormatState } from "../../lib/slideText.ts";
+import { SlidesPresenceOverlay } from "./studio-slides-presence.tsx";
 import { studioSlideTableHasCell, studioSlideTableCellAt } from "@zeke/shared/studioSlidesTables";
 import {
   type SlideTableCellEditing,
@@ -136,6 +138,10 @@ export interface StudioSlidesStageProps {
   /** The table cell being typed in; the editor keeps it, for its Format panel. */
   readonly tableCell: SlideTableCellEditing | null;
   readonly onTableCellChange: (cell: SlideTableCellEditing | null) => void;
+  /** The others on this slide in a shared deck, drawn over it; none in Studio. */
+  readonly presence?: ReadonlyArray<DeckCollaborator>;
+  /** The caret in the text box being typed in, for the others in a shared deck. */
+  readonly onTextCaret?: (objectId: string, anchor: number, head: number) => void;
 }
 
 /** Screen pixels a press may wander before it counts as a drag. */
@@ -209,6 +215,8 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   onPastePictures,
   tableCell,
   onTableCellChange,
+  presence,
+  onTextCaret,
 }: StudioSlidesStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
@@ -255,6 +263,14 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   );
   const editedElement = editing === null ? undefined : elementsById.get(editing.elementId);
   const edited = canEdit && editedElement?.kind === "text" ? editedElement : null;
+  const editedId = edited?.id;
+  const onEditedCaret = useMemo(
+    () =>
+      onTextCaret === undefined || editedId === undefined
+        ? undefined
+        : (anchor: number, head: number) => onTextCaret(editedId, anchor, head),
+    [onTextCaret, editedId],
+  );
   const cellTable = tableCell === null ? undefined : elementsById.get(tableCell.elementId);
   const editedTable =
     canEdit &&
@@ -828,6 +844,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
             onControls={onTextControls}
             onEnd={endEditing}
             onShortcut={onTextShortcut}
+            {...(onEditedCaret === undefined ? {} : { onCaret: onEditedCaret })}
           />
         </div>
       ) : null}
@@ -854,6 +871,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         </div>
       ) : null}
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-visible">
+        {presence === undefined || presence.length === 0 ? null : (
+          <SlidesPresenceOverlay collaborators={presence} elements={slide.elements} scale={scale} />
+        )}
         {selected.length > 1
           ? selected.map((el) => <BoxOutline key={el.id} box={shownBox(el)} scale={scale} />)
           : null}

@@ -94,7 +94,9 @@ export const maxFramesPerWindow = 120;
 
 /**
  * The largest frame read as a cursor: two positions, a workbook's cells
- * with a typed value (`docMaxCursorEditingLength`, escaped), and their JSON.
+ * with a typed value (`docMaxCursorEditingLength`, escaped), or a deck's
+ * slide with its selected objects (`docMaxCursorSlideObjects`) and caret,
+ * and their JSON.
  */
 const maxCursorFrameBytes = 8192;
 

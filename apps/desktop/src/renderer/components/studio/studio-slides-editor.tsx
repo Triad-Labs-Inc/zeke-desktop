@@ -1,5 +1,6 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import type { DocSlidesCursor } from "@zeke/shared/docSyncProtocol";
 import { studioSlidesDrawnCharts } from "@zeke/shared/studioSlidesCharts";
 import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
 import { withWholeGroups } from "@zeke/shared/studioSlidesGroups";
@@ -37,6 +38,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { type DeckCollaborator, deckPlaceOf, peopleBySlide } from "../../lib/deckPresence.ts";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
 import type { SlidesOutput } from "../../lib/slidesOutput.ts";
 import {
@@ -44,6 +46,7 @@ import {
   type SlidesSessionProblem,
   useSlidesSession,
 } from "../../lib/slidesSession.ts";
+import { type CurrentSlide, currentSlideAt, followCurrentSlide } from "../../lib/slidesCurrent.ts";
 import { useLeaveAfterSave } from "../../lib/useLeaveAfterSave.ts";
 import {
   AlertDialog,
@@ -158,6 +161,31 @@ export interface StudioSlidesEditorProps {
    * slides since the editor opened.
    */
   readonly targetSlideId?: string;
+  /**
+   * A slide to move to now, as if the person chose it: each new `serial`
+   * moves there once (such as a collaborator's face clicked in a Space
+   * deck's header).
+   */
+  readonly jumpToSlide?: { readonly slideId: string; readonly serial: number };
+  /**
+   * Keeps the current slide by its id rather than its place, so slides
+   * others add, delete or move never change it; when it is deleted, the
+   * one after it (or the last) shows. Studio keeps it by place.
+   */
+  readonly followSlideById?: boolean;
+  /**
+   * The others in a shared deck and where this window's place goes; none
+   * in Studio. The others show on the slides they are on and on the
+   * current slide; this window's slide, selection and caret go to
+   * `onPlace` as they change (`null` once the editor is gone).
+   */
+  readonly presence?: StudioSlidesPresence;
+}
+
+/** A shared deck's people, for the editor (`presence`). */
+export interface StudioSlidesPresence {
+  readonly others: ReadonlyArray<DeckCollaborator>;
+  readonly onPlace: (place: DocSlidesCursor | null) => void;
 }
 
 /** Below this width the rail shows small tiles, as in a narrow Studio pane. */
@@ -211,6 +239,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   belowHeader,
   initialSlideId,
   targetSlideId,
+  jumpToSlide,
+  followSlideById = false,
+  presence,
 }: StudioSlidesEditorProps) {
   const {
     deck,
@@ -229,26 +260,51 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const { leave, leaving, asking, confirmLeave, cancelLeave } = useLeaveAfterSave(
     session.whenSaved,
   );
-  const [currentIndex, setCurrentIndex] = useState(() =>
-    initialSlideId === undefined
-      ? 0
-      : Math.max(
-          0,
-          deck.slides.findIndex((slide) => slide.id === initialSlideId),
-        ),
+  // The slide shown. With `followSlideById`, held by its id: another writer
+  // adding, deleting or moving slides never changes it (`followCurrentSlide`);
+  // otherwise by its place, as Studio always has.
+  const [slideShown, setSlideShown] = useState<CurrentSlide>(() =>
+    currentSlideAt(
+      deck.slides,
+      initialSlideId === undefined
+        ? 0
+        : Math.max(
+            0,
+            deck.slides.findIndex((slide) => slide.id === initialSlideId),
+          ),
+    ),
   );
+  const followed = followSlideById ? followCurrentSlide(deck.slides, slideShown) : slideShown;
+  if (followed !== slideShown) {
+    setSlideShown(followed);
+  }
+  const currentIndex = followed.index;
   // Whether the person moved between slides themselves: then no `targetSlideId` moves them.
   const [personMoved, setPersonMoved] = useState(false);
-  const goToSlide = useCallback((index: number) => {
-    setPersonMoved(true);
-    setCurrentIndex(index);
-  }, []);
+  // Read against the deck as it is now, which an edit just made may be newer than this render's.
+  const goToSlide = useCallback(
+    (index: number) => {
+      setPersonMoved(true);
+      setSlideShown(currentSlideAt(session.getSnapshot().deck.slides, index));
+    },
+    [session],
+  );
   const [shownTarget, setShownTarget] = useState(initialSlideId);
   if (!personMoved && targetSlideId !== undefined && targetSlideId !== shownTarget) {
     const index = deck.slides.findIndex((slide) => slide.id === targetSlideId);
     if (index >= 0) {
       setShownTarget(targetSlideId);
-      setCurrentIndex(index);
+      setSlideShown({ slideId: targetSlideId, index });
+    }
+  }
+  // Each new request (a face clicked in the host's header) moves to its slide, as the person's own move.
+  const [shownJump, setShownJump] = useState(jumpToSlide?.serial);
+  if (jumpToSlide !== undefined && jumpToSlide.serial !== shownJump) {
+    setShownJump(jumpToSlide.serial);
+    const index = deck.slides.findIndex((slide) => slide.id === jumpToSlide.slideId);
+    if (index >= 0) {
+      setPersonMoved(true);
+      setSlideShown({ slideId: jumpToSlide.slideId, index });
     }
   }
   const [ownNotice, setNotice] = useState<string | null>(null);
@@ -327,6 +383,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     textTools.setEditing(null);
     setTableCell(null);
   }
+  const { onTextCaret, onSlide, slidePresence } = useSlidesPlace({
+    presence,
+    slideId: currentSlide?.id,
+    selection,
+    editingId: textTools.editing?.elementId,
+  });
   // A cell an undo or another writer removed ends typing, so a redo never brings it back.
   const liveTableCell = liveSlideTableCell(currentSlide?.elements ?? [], tableCell);
   if (tableCell !== null && liveTableCell === null) {
@@ -832,6 +894,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             currentIndex={safeIndex}
             canEdit={canEdit}
             compact={compact}
+            {...(slidePresence === undefined ? {} : { slidePresence })}
             onSelect={goToSlide}
             onAddAfter={addSlideAfter}
             onChangeLayout={changeLayout}
@@ -883,6 +946,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   }}
                   tableCell={liveTableCell}
                   onTableCellChange={setTableCell}
+                  {...(onSlide === undefined ? {} : { presence: onSlide })}
+                  {...(onTextCaret === undefined ? {} : { onTextCaret })}
                 />
               ) : null}
             </div>
@@ -1007,6 +1072,71 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
 const zoomChoices: ReadonlyArray<SlidesZoom> = ["fit", 0.5, 0.75, 1, 1.5, 2];
 
 const zoomLabel = (zoom: SlidesZoom) => (zoom === "fit" ? "Fit" : `${Math.round(zoom * 100)}%`);
+
+const noOthers: ReadonlyArray<DeckCollaborator> = [];
+
+/**
+ * A shared deck's side of the editor (`presence`; nothing in Studio): the
+ * others on the current slide and on each slide, and this window's place
+ * told to `onPlace` as it moves. The caret in a text box being typed in
+ * goes from the text editor straight to `onPlace`, never through a render.
+ */
+function useSlidesPlace(input: {
+  readonly presence: StudioSlidesPresence | undefined;
+  readonly slideId: string | undefined;
+  readonly selection: ReadonlyArray<string>;
+  readonly editingId: string | undefined;
+}) {
+  const { presence, slideId, selection, editingId } = input;
+  const onPlace = presence?.onPlace;
+  const others = presence?.others ?? noOthers;
+  const caret = useRef<{
+    readonly objectId: string;
+    readonly anchor: number;
+    readonly head: number;
+  } | null>(null);
+  const where = useRef({ slideId, selection, editingId });
+  const tell = useCallback(() => {
+    const now = where.current;
+    if (onPlace === undefined || now.slideId === undefined) {
+      return;
+    }
+    const typing =
+      now.editingId !== undefined && caret.current?.objectId === now.editingId
+        ? caret.current
+        : null;
+    onPlace(deckPlaceOf({ slideId: now.slideId, objectIds: now.selection, text: typing }));
+  }, [onPlace]);
+  useEffect(() => {
+    where.current = { slideId, selection, editingId };
+    if (editingId === undefined) {
+      caret.current = null;
+    }
+    tell();
+  }, [tell, slideId, selection, editingId]);
+  useEffect(() => (onPlace === undefined ? undefined : () => onPlace(null)), [onPlace]);
+  const onTextCaret = useCallback(
+    (objectId: string, anchor: number, head: number) => {
+      caret.current = { objectId, anchor, head };
+      tell();
+    },
+    [tell],
+  );
+  const slidePresence = useMemo(
+    () => (presence === undefined ? undefined : peopleBySlide(others)),
+    [presence, others],
+  );
+  const onSlide = useMemo(
+    () =>
+      presence === undefined ? undefined : others.filter((each) => each.slides.slideId === slideId),
+    [presence, others, slideId],
+  );
+  return {
+    onTextCaret: presence === undefined ? undefined : onTextCaret,
+    onSlide,
+    slidePresence,
+  };
+}
 
 /**
  * The toolbar's Align and Arrange menus, for the selected objects. In a narrow

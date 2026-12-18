@@ -28,10 +28,12 @@ import {
   type DocSessionStore,
   useDocSessionValue,
 } from "../lib/useDocSession.ts";
+import { useSessionDeckPresence } from "../lib/useDeckPresence.ts";
 import { useNow } from "../lib/useNow.ts";
 import { useSpaceDeck, useSpaceSlidesSession } from "../lib/useSpaceDeck.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { docBannerWords, docNoticeOf } from "./doc-banners.tsx";
+import { DeckPresence } from "./deck-presence.tsx";
 import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
 import { syncWordOf } from "./doc-save-word.tsx";
 import {
@@ -155,6 +157,7 @@ function DeckBody({
     return (
       <DocumentFrame frame={frame} header={null} notices={null}>
         <DeckEditor
+          userId={entry.accountId}
           frame={frame}
           docs={docs}
           docId={docId}
@@ -193,6 +196,7 @@ function DeckBody({
 }
 
 function DeckEditor({
+  userId,
   frame,
   docs,
   docId,
@@ -203,6 +207,7 @@ function DeckEditor({
   title,
   searchExcerpt,
 }: {
+  userId: string;
   frame: DocumentFrameState;
   docs: DocsController;
   docId: string;
@@ -250,6 +255,17 @@ function DeckEditor({
     spaceDeck,
     searchExcerpt,
   );
+  const { collaborators, onPlace } = useSessionDeckPresence(frame.store);
+  const presence = useMemo(() => ({ others: collaborators, onPlace }), [collaborators, onPlace]);
+  // A face clicked: its person's slide, once per click.
+  const [jumpToSlide, setJumpToSlide] = useState<{
+    readonly slideId: string;
+    readonly serial: number;
+  }>();
+  const goToSlide = useCallback(
+    (slideId: string) => setJumpToSlide((last) => ({ slideId, serial: (last?.serial ?? 0) + 1 })),
+    [],
+  );
   return (
     <StudioSlidesEditor
       session={session}
@@ -259,7 +275,17 @@ function DeckEditor({
       output={output}
       busy={false}
       headerLead={<DeckTitle frame={frame} docs={docs} docId={docId} edited />}
-      headerTrail={<DeckSyncWord store={frame.store} />}
+      headerTrail={
+        <>
+          <DeckPresence
+            store={frame.store}
+            userId={userId}
+            collaborators={collaborators}
+            onGoToSlide={goToSlide}
+          />
+          <DeckSyncWord store={frame.store} />
+        </>
+      }
       belowHeader={
         <>
           {notices === null ? null : <div className="px-4 pt-2 empty:hidden">{notices}</div>}
@@ -268,6 +294,9 @@ function DeckEditor({
       }
       {...(initialSlideId === undefined ? {} : { initialSlideId })}
       {...(targetSlideId === undefined ? {} : { targetSlideId })}
+      {...(jumpToSlide === undefined ? {} : { jumpToSlide })}
+      followSlideById
+      presence={presence}
     />
   );
 }

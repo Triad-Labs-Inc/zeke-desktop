@@ -425,3 +425,132 @@ describe("people's cells in a workbook", () => {
     expect(remoteCursors(priya)).toEqual([]);
   });
 });
+
+// On the revenue slide with the chart selected, or typing in the side text.
+const slides = (typing = false) => ({
+  slideId: "slide-revenue",
+  objectIds: typing ? ["el-side"] : ["el-chart"],
+  text: typing ? { objectId: "el-side", anchor: 24, head: 31 } : null,
+});
+
+const slidesCursor = (typing = false) =>
+  frame({ kind: "Cursor", anchor: null, head: null, slides: slides(typing) });
+
+describe("people's places in a deck", () => {
+  it("relays an editor's slide, selection and caret, stamped with who they are", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya", userName: "Priya" });
+    const jonah = room.connect("edit", { userId: "jonah", userName: "Jonah" });
+    room.core.receive(jonah, slidesCursor(true), start + 1);
+    expect(remoteCursors(priya)).toEqual([
+      {
+        kind: "RemoteCursor",
+        connectionId: idOf(jonah),
+        userId: "jonah",
+        name: "Jonah",
+        anchor: null,
+        head: null,
+        slides: slides(true),
+      },
+    ]);
+    expect(remoteCursors(jonah)).toEqual([]);
+    // A late joiner sees where they are; moving to another slide replaces it.
+    const late = room.connect("view", { userId: "late", now: start + 2 });
+    expect(remoteCursors(late)).toMatchObject([{ userId: "jonah", slides: slides(true) }]);
+    room.core.receive(
+      jonah,
+      frame({
+        kind: "Cursor",
+        anchor: null,
+        head: null,
+        slides: { slideId: "slide-close", objectIds: [], text: null },
+      }),
+      start + 3,
+    );
+    expect(remoteCursors(priya).at(-1)).toMatchObject({
+      userId: "jonah",
+      slides: { slideId: "slide-close", objectIds: [], text: null },
+    });
+    // Leaving the deck clears it.
+    room.core.receive(jonah, cursor(null), start + 4);
+    expect(remoteCursors(priya).at(-1)).not.toHaveProperty("slides");
+    const later = room.connect("edit", { userId: "later", now: start + 5 });
+    expect(remoteCursors(later)).toEqual([]);
+  });
+
+  it("never relays a viewer's slide", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const viewer = room.connect("view", { userId: "jonah" });
+    room.core.receive(viewer, slidesCursor(), start + 1);
+    room.core.receive(viewer, slidesCursor(true), start + 2);
+    expect(remoteCursors(priya)).toEqual([]);
+    const late = room.connect("edit", { userId: "late", now: start + 3 });
+    expect(remoteCursors(late)).toEqual([]);
+  });
+
+  it("relays a commenter's slide and selection without a caret", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const alex = room.connect("comment", { userId: "alex" });
+    room.core.receive(alex, slidesCursor(true), start + 1);
+    expect(remoteCursors(priya)).toMatchObject([
+      { userId: "alex", slides: { ...slides(true), text: null } },
+    ]);
+  });
+
+  it("takes a downgraded editor's place off everyone's screen at once", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const jonah = room.connect("edit", { userId: "jonah" });
+    const alex = room.connect("edit", { userId: "alex" });
+
+    room.core.receive(jonah, slidesCursor(true), start + 1);
+    room.core.accessChanged(
+      { readAtMicros: start + 10, roles: [{ userId: "jonah", role: "view" }] },
+      start + 2,
+    );
+    expect(remoteCursors(priya).at(-1)).toEqual({
+      kind: "RemoteCursor",
+      connectionId: idOf(jonah),
+      userId: "jonah",
+      name: "Name jonah",
+      anchor: null,
+      head: null,
+    });
+    expect(lastCursorConnections(priya)).not.toContain(idOf(jonah));
+    // A viewer's place sent after is ignored.
+    room.core.receive(jonah, slidesCursor(), start + 3);
+    expect(remoteCursors(priya).at(-1)).not.toHaveProperty("slides");
+
+    // Access removed: gone too, and a late joiner sees nobody.
+    room.core.receive(alex, slidesCursor(), start + 4);
+    expect(remoteCursors(priya).at(-1)).toMatchObject({ userId: "alex", slides: slides() });
+    room.core.accessChanged(
+      { readAtMicros: start + 20, roles: [{ userId: "alex", role: null }] },
+      start + 5,
+    );
+    expect(remoteCursors(priya).at(-1)).toMatchObject({ userId: "alex", anchor: null });
+    expect(remoteCursors(priya).at(-1)).not.toHaveProperty("slides");
+    const late = room.connect("edit", { userId: "late", now: start + 6 });
+    expect(remoteCursors(late)).toEqual([]);
+  });
+
+  it("refuses a slide place that is not exactly one", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const jonah = room.connect("edit", { userId: "jonah" });
+    room.core.receive(
+      jonah,
+      frame({
+        kind: "Cursor",
+        anchor: null,
+        head: null,
+        slides: { ...slides(), slideId: "" },
+      }),
+      start + 1,
+    );
+    expect(jonah.frames.at(-1)).toMatchObject({ kind: "Error", code: "invalid_frame" });
+    expect(remoteCursors(priya)).toEqual([]);
+  });
+});
