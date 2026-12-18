@@ -306,11 +306,14 @@ const addImageElement = (
 
   const transparency = opacityToTransparency(el.opacity);
   const rotation = safeRotation(el.rotation);
+  const boxMinSidePx = Math.min(
+    Math.max(1, finiteOr(el.width, 1)),
+    Math.max(1, finiteOr(el.height, 1)),
+  );
   const isCircular =
     el.borderRadius !== undefined &&
     Number.isFinite(el.borderRadius) &&
-    el.borderRadius >=
-      Math.min(Math.max(1, finiteOr(el.width, 1)), Math.max(1, finiteOr(el.height, 1))) / 2;
+    el.borderRadius >= boxMinSidePx / 2;
 
   const commaIdx = asset.dataUrl.indexOf(",");
   const rawBytes = commaIdx >= 0 ? Buffer.from(asset.dataUrl.slice(commaIdx + 1), "base64") : null;
@@ -404,10 +407,6 @@ const addImageElement = (
     ...(objectName !== undefined ? { objectName } : {}),
   });
   if (borderOnBox) {
-    const boxMinSidePx = Math.max(
-      1,
-      Math.min(Math.max(1, finiteOr(el.width, 1)), Math.max(1, finiteOr(el.height, 1))),
-    );
     slide.addShape(radiusPx > 0 ? "roundRect" : "rect", {
       x: boxXIn,
       y: boxYIn,
