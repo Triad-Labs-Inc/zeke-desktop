@@ -53,6 +53,8 @@ export const makeStudioExportDownloads = (deps: {
           ? Buffer.from(data.contentBase64, "base64")
           : Buffer.from(data.contentUtf8 ?? "", "utf8");
       // An older version's file says which version it is, as Save a copy's does.
+      // `prepareExport` always reports it; the shared contract keeps it optional
+      // for exports that never pass through there, such as the runner's.
       const isLatestVersion = data.isLatestVersion !== false;
       const name = safeDownloadName(
         defaultSaveFileNameFor(data.fileName, isLatestVersion ? undefined : data.versionNumber),

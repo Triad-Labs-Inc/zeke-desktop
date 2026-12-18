@@ -1012,10 +1012,12 @@ export const createStudioPreviewAndSearchActions = (
             set({ busyAction: false });
             return { ok: false, message: answer.message };
           }
-          // Shown over the preview it came from: the live one names no version.
+          // Over the preview open now, as it names its version: an agent may
+          // save a newer one while the export runs.
+          const openTarget = get().previewTarget;
           const disclosure = exportDisclosure(
             fileId,
-            answer.data.isLatestVersion ? null : answer.data.versionNumber,
+            openTarget?.fileId === fileId ? openTarget.versionNumber : null,
             answer.data.fileName,
             answer.data.warnings,
           );

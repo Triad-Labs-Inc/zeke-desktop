@@ -48,20 +48,21 @@ export const useSlidesExport = (args: {
 
 /** The ⋯ menu's Export group. */
 export function SlidesExportItems({
-  exporting,
+  busy,
   onExport,
 }: {
-  readonly exporting: boolean;
+  /** The host is busy with an action, such as an export: Export waits. */
+  readonly busy: boolean;
   readonly onExport: (format: SlidesExportFormat) => void;
 }) {
   return (
     <DropdownMenuGroup>
       <DropdownMenuLabel>Export</DropdownMenuLabel>
-      <DropdownMenuItem disabled={exporting} onSelect={() => onExport("pdf")}>
+      <DropdownMenuItem disabled={busy} onSelect={() => onExport("pdf")}>
         PDF
         <DropdownMenuShortcut>.pdf</DropdownMenuShortcut>
       </DropdownMenuItem>
-      <DropdownMenuItem disabled={exporting} onSelect={() => onExport("pptx")}>
+      <DropdownMenuItem disabled={busy} onSelect={() => onExport("pptx")}>
         PowerPoint
         <DropdownMenuShortcut>.pptx</DropdownMenuShortcut>
       </DropdownMenuItem>

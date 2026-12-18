@@ -542,7 +542,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-52">
               <SlidesExportItems
-                exporting={busy}
+                busy={busy}
                 onExport={(format) => void exports.exportDeck(format)}
               />
               {compact ? (

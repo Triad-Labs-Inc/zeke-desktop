@@ -202,22 +202,20 @@ const makeSlidesPresenter = Effect.gen(function* () {
       );
     });
 
-  /** Ends presentation `presentationId`, if it is the one running. */
-  const end = (presentationId: number) =>
+  /** Ends the running presentation when `match` says it is the one. */
+  const endWhere = (match: (current: Running) => boolean) =>
     Effect.gen(function* () {
       const current = yield* Ref.get(running);
-      if (current?.id === presentationId) {
+      if (current !== null && match(current)) {
         yield* endRunning(current);
       }
     }).pipe(Semaphore.withPermit(lock));
 
+  /** Ends presentation `presentationId`, if it is the one running. */
+  const end = (presentationId: number) => endWhere((current) => current.id === presentationId);
+
   /** Ends whichever presentation runs. */
-  const endAny = Effect.gen(function* () {
-    const current = yield* Ref.get(running);
-    if (current !== null) {
-      yield* endRunning(current);
-    }
-  }).pipe(Semaphore.withPermit(lock));
+  const endAny = endWhere(() => true);
 
   const windowClosed = (windowId: number) =>
     withOwnWindow(windowId, ["presenter", "audience"], endRunning);

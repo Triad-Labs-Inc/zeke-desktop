@@ -707,6 +707,39 @@ describe("the Slides editor in the Studio preview pane", () => {
       });
     });
   });
+
+  it("shows an export's warnings over the live deck when an agent saved a newer version meanwhile", async () => {
+    stubZeke({
+      studioHandlers: {
+        // Version 1 exported, while an agent's version 2 became the newest.
+        saveStudioDocumentExportToDownloads: async () => ({
+          ok: true,
+          data: {
+            exportId: "export-1",
+            fileName: "q4-review-v1.pptx",
+            folderName: "Downloads",
+            versionNumber: 1,
+            isLatestVersion: false,
+            warnings: ["One chart was drawn as a picture."],
+          },
+        }),
+      },
+    });
+    const file = deckFile("file-deck-warn", "ver-1");
+    const version = deckVersion(file.fileId, 1);
+    slideStore(deckPayload(file, version, true), [version], null);
+    render(<StudioPreviewPane />);
+    openMoreMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "PowerPoint" }));
+    await waitFor(() => {
+      expect(studioStore.getState().previewDisclosure).toEqual({
+        fileId: file.fileId,
+        versionNumber: null,
+        title: "Exported q4-review-v1.pptx",
+        warnings: ["One chart was drawn as a picture."],
+      });
+    });
+  });
 });
 
 /** A deck opened at version 1 whose later version shows a picture with no preview. */
