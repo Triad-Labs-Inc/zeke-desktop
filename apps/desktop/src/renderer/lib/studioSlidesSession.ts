@@ -13,6 +13,7 @@ import {
 import {
   applyStudioSlidesCommand,
   applyStudioSlidesCommands,
+  findStudioSlideElement,
   type StudioSlidesCommand,
 } from "@zeke/shared/studioSlidesCommands";
 import type {
@@ -89,13 +90,10 @@ const tableAddressedByIndex = (
 
 const tableRows = (
   deck: StudioSlidesDeck,
-  slideId: string,
-  elementId: string,
+  table: { readonly slideId: string; readonly elementId: string },
 ): ReadonlyArray<ReadonlyArray<string>> | null => {
-  const el = deck.slides
-    .find((slide) => slide.id === slideId)
-    ?.elements.find((candidate) => candidate.id === elementId);
-  return el?.kind === "table" ? el.rows : null;
+  const element = findStudioSlideElement(deck, table.slideId, table.elementId);
+  return element?.kind === "table" ? element.rows : null;
 };
 
 const sameCells = (
@@ -420,21 +418,23 @@ export const createStudioSlidesSession = (
 
   const reapplyOnto = (version: StudioSlidesVersion) => {
     const edits = pending;
-    const madeOn = base.deck;
     // Table commands name cells by row and column number, and a deck carries
-    // no lasting id for a row or column. Once another writer changed a
-    // table's cells, a number may name a different cell (rows inserted,
-    // removed or sorted), so the person's commands on that table are left out
-    // rather than written into the wrong cell.
-    const otherWriterChangedCells = (command: StudioSlidesCommand): boolean => {
+    // no lasting id for a row or column. Each command is judged against the
+    // deck the person's own commands made on the old base (`made`), so a
+    // table those commands created, such as a duplicated slide's copy, is
+    // judged too. Once that table's cells differ from the ones on the new
+    // version, a number may name a different cell (rows inserted, removed or
+    // sorted), so the command is left out rather than written into the wrong
+    // cell. A table the other writer removed is skipped below like any
+    // removed target.
+    let made = base.deck;
+    const otherWriterChangedCells = (command: StudioSlidesCommand, onto: StudioSlidesDeck) => {
       const table = tableAddressedByIndex(command);
-      return (
-        table !== null &&
-        !sameCells(
-          tableRows(madeOn, table.slideId, table.elementId),
-          tableRows(version.deck, table.slideId, table.elementId),
-        )
-      );
+      if (table === null) {
+        return false;
+      }
+      const rows = tableRows(onto, table);
+      return rows !== null && !sameCells(tableRows(made, table), rows);
     };
     // Adopted first, so each command is judged against the pictures it declares.
     adopt(version);
@@ -447,7 +447,12 @@ export const createStudioSlidesSession = (
         continue;
       }
       for (const command of edit.commands) {
-        if (otherWriterChangedCells(command)) {
+        const changedCells = otherWriterChangedCells(command, next);
+        const madeResult = applyStudioSlidesCommand(made, command);
+        if (madeResult.ok) {
+          made = madeResult.deck;
+        }
+        if (changedCells) {
           tableEditsLeftOut = true;
           continue;
         }

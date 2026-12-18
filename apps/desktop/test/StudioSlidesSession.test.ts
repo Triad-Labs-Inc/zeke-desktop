@@ -1584,6 +1584,81 @@ describe("Studio slides session", () => {
         assert.isNull(session.getSnapshot().notice);
       }),
     );
+
+    it.effect("skips the cell edit without the table notice when the agent removed the table", () =>
+      Effect.gen(function* () {
+        const { session } = openUnsavedSession();
+        assert.isNull(session.apply([renameEurope]));
+        const table = makeTableDeck();
+        const theirs = {
+          ...table,
+          slides: table.slides.map((slide) => ({
+            ...slide,
+            elements: slide.elements.filter((el) => el.id !== "s2-table"),
+          })),
+        };
+        session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+        expectConflict(session.getSnapshot().problem).reapply?.();
+
+        const after = session.getSnapshot();
+        assert.deepStrictEqual(after.deck, theirs);
+        assert.isNull(after.notice);
+      }),
+    );
+
+    // The person duplicates the slide and renames the copy's Europe row.
+    const duplicateAndRenameCopy = [
+      { type: "duplicate_slide", slideId: "slide-2", newSlideId: "copy" },
+      {
+        ...renameEurope,
+        slideId: "copy",
+        elementId: `copy-${makeTableDeck().slides[1]!.elements.length}`,
+      },
+    ] as const;
+    const copyRows = (deck: StudioSlidesDeck) => {
+      const copy = deck.slides.find((slide) => slide.id === "copy")!;
+      const el = copy.elements.find((candidate) => candidate.kind === "table");
+      if (el?.kind !== "table") throw new Error("No copied table.");
+      return el.rows;
+    };
+
+    it.effect(
+      "leaves out an edit in a duplicated slide's table whose original the agent changed",
+      () =>
+        Effect.gen(function* () {
+          const { session, saved } = openUnsavedSession();
+          assert.isNull(session.apply(duplicateAndRenameCopy));
+          const theirs = withRegionRows(makeTableDeck(), (rows) => [
+            rows[0]!,
+            ["APAC", "$40M", "$51M"],
+            ...rows.slice(1),
+          ]);
+          session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+          expectConflict(session.getSnapshot().problem).reapply?.();
+
+          const after = session.getSnapshot();
+          assert.deepStrictEqual(copyRows(after.deck), regionTable(theirs).rows);
+          assert.strictEqual(after.notice?.message, studioSlidesTableEditsNotReapplied);
+          assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+          assert.deepStrictEqual(copyRows(saved.at(-1)!), regionTable(theirs).rows);
+        }),
+    );
+
+    it.effect(
+      "reapplies an edit in a duplicated slide's table whose original the agent left alone",
+      () =>
+        Effect.gen(function* () {
+          const { session, saved } = openUnsavedSession();
+          assert.isNull(session.apply(duplicateAndRenameCopy));
+          const theirs = retitleSlide2(makeTableDeck(), "From the agent");
+          session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+          expectConflict(session.getSnapshot().problem).reapply?.();
+
+          assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+          assert.deepStrictEqual(copyRows(saved.at(-1)!)[2], ["EMEA", "$64M", "$78M"]);
+          assert.isNull(session.getSnapshot().notice);
+        }),
+    );
   });
 
   it("keeps editor components on the slides session alone, never Studio IPC", () => {
