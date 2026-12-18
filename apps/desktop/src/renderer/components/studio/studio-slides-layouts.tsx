@@ -1,20 +1,12 @@
-import type { StudioSlideLayoutId } from "@zeke/shared/studioSlides";
-import { studioSlideLayouts } from "@zeke/shared/studioSlidesLayouts";
-import { ChevronDownIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { type StudioSlideLayoutId, studioSlideLayoutIds } from "@zeke/shared/studioSlides";
+import { studioSlideLayoutNames } from "@zeke/shared/studioSlidesLayouts";
 import { cn } from "../../lib/utils.ts";
-import { Button } from "../ui/button.tsx";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup } from "../ui/dropdown-menu.tsx";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "../ui/dropdown-menu.tsx";
-
-/** The layout a slide with none takes for a new slide after it, as an agent's slides have none. */
-export const fallbackSlideLayout: StudioSlideLayoutId = "titleAndBody";
+  SlidePickerHeading,
+  SlidePickerTile,
+  SlidePickerTrigger,
+} from "./studio-slides-picker.tsx";
 
 // The design's fixed sketch colours: a layout's look, whatever the deck's theme.
 const ink = "bg-[#37352f]";
@@ -106,33 +98,19 @@ export function SlideLayoutItems({
 }) {
   return (
     <DropdownMenuGroup>
-      <DropdownMenuLabel className="px-0 pt-0 pb-2.5 text-[12px]/4 font-semibold tracking-normal normal-case text-muted-foreground">
-        Layouts
-      </DropdownMenuLabel>
+      <SlidePickerHeading>Layouts</SlidePickerHeading>
       <div className="flex flex-wrap gap-2.5">
-        {studioSlideLayouts.map((layout) => {
-          const isCurrent = layout.id === current;
-          return (
-            <DropdownMenuItem
-              key={layout.id}
-              label={layout.name}
-              aria-current={isCurrent ? "true" : undefined}
-              onClick={() => onChoose(layout.id)}
-              className={cn(
-                "w-[98px] flex-col items-stretch gap-1 p-0 text-[12px]/4 text-foreground data-highlighted:bg-transparent",
-                "data-highlighted:[&>span:first-child]:outline-2 data-highlighted:[&>span:first-child]:outline-ring",
-                isCurrent
-                  ? "font-semibold [&>span:first-child]:outline-2 [&>span:first-child]:outline-offset-1 [&>span:first-child]:outline-foreground"
-                  : "",
-              )}
-            >
-              <span aria-hidden="true" className="flex flex-col rounded-[4px]">
-                <LayoutSketch layout={layout.id} />
-              </span>
-              <span className="truncate">{layout.name}</span>
-            </DropdownMenuItem>
-          );
-        })}
+        {studioSlideLayoutIds.map((layout) => (
+          <SlidePickerTile
+            key={layout}
+            name={studioSlideLayoutNames[layout]}
+            current={layout === current}
+            className="w-[98px]"
+            onChoose={() => onChoose(layout)}
+          >
+            <LayoutSketch layout={layout} />
+          </SlidePickerTile>
+        ))}
       </div>
     </DropdownMenuGroup>
   );
@@ -148,28 +126,13 @@ export const slideLayoutMenuClassName = "w-[452px] rounded-[10px] p-3";
 export function SlideLayoutMenu({
   current,
   onChoose,
-  trigger,
 }: {
   readonly current: StudioSlideLayoutId | undefined;
   readonly onChoose: (layout: StudioSlideLayoutId) => void;
-  /** The trigger's text, "Layout" in the toolbar. */
-  readonly trigger: ReactNode;
 }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="md"
-            className="h-[30px] gap-1 px-2 text-[13px] font-normal text-foreground/75 [&_svg]:size-2.5"
-          />
-        }
-      >
-        {trigger}
-        <ChevronDownIcon aria-hidden="true" />
-      </DropdownMenuTrigger>
+      <SlidePickerTrigger>Layout</SlidePickerTrigger>
       <DropdownMenuContent align="end" className={slideLayoutMenuClassName}>
         <SlideLayoutItems current={current} onChoose={onChoose} />
       </DropdownMenuContent>

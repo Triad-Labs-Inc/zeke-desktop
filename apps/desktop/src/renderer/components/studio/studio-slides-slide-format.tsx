@@ -1,5 +1,5 @@
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
-import { studioSlideLayoutName } from "@zeke/shared/studioSlidesLayouts";
+import { studioSlideLayoutNames } from "@zeke/shared/studioSlidesLayouts";
 import type { StudioSlide, StudioSlideTheme } from "@zeke/shared/studioSlides";
 import { ColourField, FormatRow, FormatSection } from "./studio-slides-format-fields.tsx";
 
@@ -46,7 +46,7 @@ export function SlideFormat({
       </FormatSection>
       <FormatSection label="Layout" heading="Layout" last>
         <p className="text-[13px]/[18px] text-foreground">
-          {slide.layout !== undefined ? studioSlideLayoutName(slide.layout) : "None"}
+          {slide.layout !== undefined ? studioSlideLayoutNames[slide.layout] : "None"}
         </p>
         <p className="text-muted-foreground">
           Change it from the Layout menu or the slide's menu. It only adds missing boxes.

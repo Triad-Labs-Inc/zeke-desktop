@@ -10,7 +10,11 @@ import {
   type StudioSlideLayoutId,
   type StudioSlideResolvedAsset,
 } from "@zeke/shared/studioSlides";
-import { studioSlideLayoutName } from "@zeke/shared/studioSlidesLayouts";
+import {
+  fallbackStudioSlideLayout,
+  missingStudioSlideLayoutRoles,
+  studioSlideLayoutNames,
+} from "@zeke/shared/studioSlidesLayouts";
 import {
   AlertTriangleIcon,
   ChevronDownIcon,
@@ -70,7 +74,7 @@ import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
 import { SlidesChartDataOverlay, useChartDataGrid } from "./studio-slides-chart-overlay.tsx";
 import { type SlidesFormatTab, StudioSlidesFormatPanel } from "./studio-slides-format-panel.tsx";
-import { fallbackSlideLayout, SlideLayoutMenu } from "./studio-slides-layouts.tsx";
+import { SlideLayoutMenu } from "./studio-slides-layouts.tsx";
 import { SlideThemeMenu } from "./studio-slides-theme-menu.tsx";
 import {
   isNewSlideKey,
@@ -329,7 +333,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   /** Adds a slide after slide `index`, from `layout` or else the layout that slide has. */
   const addSlideAfter = useCallback(
     (index: number, layout?: StudioSlideLayoutId) => {
-      const from = layout ?? readDeck().slides[index]?.layout ?? fallbackSlideLayout;
+      const from = layout ?? readDeck().slides[index]?.layout ?? fallbackStudioSlideLayout;
       const command = {
         type: "add_layout_slide",
         index: index + 1,
@@ -346,20 +350,22 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   /** Adds the boxes of `layout` the slide lacks; says so when it lacks none. */
   const changeLayout = useCallback(
     (slideId: string, layout: StudioSlideLayoutId) => {
-      const before = readDeck().slides.find((slide) => slide.id === slideId);
+      const now = readDeck();
+      const slide = now.slides.find((candidate) => candidate.id === slideId);
+      if (slide === undefined) {
+        return;
+      }
+      const roles = missingStudioSlideLayoutRoles(slide, layout, now.theme);
       const command = {
         type: "apply_layout",
         slideId,
         layout,
+        roles,
         idPrefix: `el-${crypto.randomUUID()}`,
       } as const;
-      if (!apply([command]) || before === undefined) {
-        return;
-      }
-      const after = readDeck().slides.find((slide) => slide.id === slideId);
-      if (after?.elements.length === before.elements.length) {
+      if (apply([command]) && roles.length === 0) {
         setNotice(
-          `${studioSlideLayoutName(layout)} adds no boxes here: the slide already has every box it places.`,
+          `${studioSlideLayoutNames[layout]} adds no boxes here: the slide already has every box it places.`,
         );
       }
     },
@@ -692,7 +698,6 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               <SlideLayoutMenu
                 current={currentSlide.layout}
                 onChoose={(layout) => changeLayout(currentSlide.id, layout)}
-                trigger="Layout"
               />
               <SlideThemeMenu
                 theme={deck.theme}
