@@ -369,11 +369,11 @@ describe("DocSync", () => {
             setup.room.noAcks = false;
             const saved = yield* docSync.saveUnsentDocCopy(ada.id, setup.engine, book.id, "Budget");
             if (saved.status !== "done") throw new Error(saved.message);
-            assert.strictEqual(saved.value.kind, "sheets");
-            assert.strictEqual(saved.value.spaceId, null);
-            assert.isFalse(saved.value.isShared);
-            assert.isTrue(saved.value.isOwner);
-            assert.strictEqual(docText(setup.room.ydocOf(saved.value.id)), "Q3 figures");
+            assert.strictEqual(saved.value.doc.kind, "sheets");
+            assert.strictEqual(saved.value.doc.spaceId, null);
+            assert.isFalse(saved.value.doc.isShared);
+            assert.isTrue(saved.value.doc.isOwner);
+            assert.strictEqual(docText(setup.room.ydocOf(saved.value.doc.id)), "Q3 figures");
             yield* waitForState(events, "no rescue", (state) => !state.hasUnsentRescue);
           }),
         );
@@ -460,11 +460,14 @@ describe("DocSync", () => {
               "Q4 business review",
             );
             if (saved.status !== "done") throw new Error(saved.message);
-            assert.strictEqual(saved.value.kind, "slides");
-            assert.strictEqual(saved.value.spaceId, null);
-            assert.isFalse(saved.value.isShared);
-            assert.isTrue(saved.value.isOwner);
-            assert.strictEqual(docText(setup.room.ydocOf(saved.value.id)), "Speaker notes for Q3");
+            assert.strictEqual(saved.value.doc.kind, "slides");
+            assert.strictEqual(saved.value.doc.spaceId, null);
+            assert.isFalse(saved.value.doc.isShared);
+            assert.isTrue(saved.value.doc.isOwner);
+            assert.strictEqual(
+              docText(setup.room.ydocOf(saved.value.doc.id)),
+              "Speaker notes for Q3",
+            );
             yield* waitForState(events, "no rescue", (state) => !state.hasUnsentRescue);
           }),
         );
@@ -510,8 +513,8 @@ describe("DocSync", () => {
             setup.room.maxDocBytes = docMaxEncodedBytes;
             const saved = yield* docSync.saveUnsentDocCopy(ada.id, setup.engine, book.id, "Budget");
             if (saved.status !== "done") throw new Error(saved.message);
-            assert.strictEqual(saved.value.kind, "sheets");
-            assert.strictEqual(docText(setup.room.ydocOf(saved.value.id)), "x".repeat(2_000));
+            assert.strictEqual(saved.value.doc.kind, "sheets");
+            assert.strictEqual(docText(setup.room.ydocOf(saved.value.doc.id)), "x".repeat(2_000));
           }),
         );
       }),
@@ -756,9 +759,9 @@ describe("DocSync", () => {
               "Notes",
             );
             if (saved.status !== "done") throw new Error(saved.message);
-            assert.strictEqual(saved.value.title, "Notes (copy)");
-            assert.isFalse(saved.value.isShared);
-            assert.strictEqual(docText(setup.room.ydocOf(saved.value.id)), "Base unsaved");
+            assert.strictEqual(saved.value.doc.title, "Notes (copy)");
+            assert.isFalse(saved.value.doc.isShared);
+            assert.strictEqual(docText(setup.room.ydocOf(saved.value.doc.id)), "Base unsaved");
             assert.deepStrictEqual(yield* cachedDoc(setup, setup.notes), {
               snapshot: undefined,
               unsent: [],
@@ -841,13 +844,13 @@ describe("DocSync", () => {
             "Budget",
           );
           if (saved.status !== "done") throw new Error(saved.message);
-          assert.strictEqual(saved.value.kind, "sheets");
+          assert.strictEqual(saved.value.doc.kind, "sheets");
           assert.strictEqual(
-            setup.routes.docs.find((doc) => doc.id === saved.value.id)?.kind,
+            setup.routes.docs.find((doc) => doc.id === saved.value.doc.id)?.kind,
             "sheets",
           );
           // The copy holds exactly the workbook's unsent state.
-          const copy = setup.room.ydocOf(saved.value.id);
+          const copy = setup.room.ydocOf(saved.value.doc.id);
           const expected = new Y.Doc();
           Y.applyUpdate(expected, unsent);
           assert.deepStrictEqual(Y.encodeStateVector(copy), Y.encodeStateVector(expected));
@@ -1378,7 +1381,7 @@ describe("DocSync", () => {
           upload?.send({ kind: "Ack", clientSeq: 1 });
           const saved = yield* Fiber.join(saving);
           if (saved.status !== "done") throw new Error(saved.message);
-          assert.strictEqual(docText(setup.room.ydocOf(saved.value.id)), "Saved");
+          assert.strictEqual(docText(setup.room.ydocOf(saved.value.doc.id)), "Saved");
           const after = yield* cachedDoc(setup, setup.notes);
           assert.deepStrictEqual(
             after.unsent.map((each) => each.seq),

@@ -8,19 +8,27 @@ import {
 import {
   Doc,
   DocActionNotAllowed,
+  DocDetails,
+  DocList,
+  DocNotFound,
   docImagePath,
   docImagesPath,
   DocImageUploaded,
+  docPath,
   docPublicLinkPath,
   docVersionCopyPath,
+  DocVersionDetail,
   DocVersionList,
+  docVersionPath,
   docVersionsPath,
   spaceDocsPath,
+  workspaceDocsPath,
 } from "@zeke/shared";
 import { docImageStoreKey } from "@zeke/shared/docImageRules";
 import { docStartFormatVersion } from "@zeke/shared/docRules";
 import { defaultStudioSlideTheme, type StudioSlidesDeck } from "@zeke/shared/studioSlides";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
+import { Base64 } from "effect/encoding";
 import type { TestSession } from "./testBetterAuth.ts";
 import { createDoc, get, send } from "./testDocRoutes.ts";
 import { bearer, expectJson, onDatabase, type Team, timeout } from "./testRoutes.ts";
@@ -78,6 +86,7 @@ const deckShowing = (backgroundId: string, imageIds: ReadonlyArray<string>): Stu
     {
       id: "slide-1",
       title: "Roadmap",
+      notes: "Say when each part ships.",
       background: { color: "#ffffff", assetId: backgroundId },
       elements: [
         {
@@ -103,6 +112,35 @@ const deckShowing = (backgroundId: string, imageIds: ReadonlyArray<string>): Stu
     },
   ],
 });
+
+/** Keeps a version of `docId` showing `deck`, as the projection does. */
+const keepDeckVersion = (team: Team, docId: string, deck: StudioSlidesDeck) =>
+  onDatabase(
+    team.database,
+    projectDocBlocks({
+      workspaceId: team.workspaceId,
+      docId,
+      formatVersion: docStartFormatVersion,
+      kind: "slides",
+      blocks: [{ blockId: "slide-1", kind: "paragraph", text: "Roadmap" }],
+      editedAt: new Date(Date.now() + 60_000),
+      snapshot: deckToYjsUpdate(deck),
+    }),
+  );
+
+/** A deck's details, as its editor reads them. */
+const deckDetailsOf = (team: Team, session: TestSession, docId: string) =>
+  Effect.flatMap(get(team, session, withAllKinds(docPath(team.workspaceId, docId))), (answer) =>
+    expectJson(answer, 200, DocDetails),
+  );
+
+const decodeSnapshot = (base64: string) => {
+  const decoded = Base64.decode(base64);
+  if (Result.isFailure(decoded)) {
+    throw new Error("The snapshot is not base64.");
+  }
+  return decoded.success;
+};
 
 describe("a deck's pictures", () => {
   it.live(
@@ -138,18 +176,8 @@ describe("copying a deck's version", () => {
           // Another deck's picture is never copied, and the copy does not name it.
           const stranger = crypto.randomUUID();
           const kept = deckShowing(background.image.id, [photo.image.id, stranger]);
-          yield* onDatabase(
-            team.database,
-            projectDocBlocks({
-              workspaceId: team.workspaceId,
-              docId: deck.id,
-              formatVersion: docStartFormatVersion,
-              kind: "slides",
-              blocks: [{ blockId: "slide-1", kind: "paragraph", text: "Roadmap" }],
-              editedAt: new Date(Date.now() + 60_000),
-              snapshot: deckToYjsUpdate(kept),
-            }),
-          );
+          yield* keepDeckVersion(team, deck.id, kept);
+          const deckBefore = yield* deckDetailsOf(team, people.editor, deck.id);
           const versions = yield* expectJson(
             yield* get(
               team,
@@ -176,8 +204,17 @@ describe("copying a deck's version", () => {
           );
           assert.strictEqual(copy.kind, "slides");
           assert.strictEqual(copy.spaceId, null);
+          assert.isNull(copy.folderId);
+          assert.strictEqual(copy.ownerId, people.editor.user.id);
+          assert.isTrue(copy.isOwner);
+          assert.isFalse(copy.isShared);
+          assert.strictEqual(copy.role, "edit");
           assert.strictEqual(copy.title, "Roadmap (copy)");
           assert.strictEqual(copy.formatVersion, docStartFormatVersion);
+          // Only the new deck's room was seeded: the live deck's was never reached.
+          assert.strictEqual(team.recordedDocRooms.seeds.length, 1);
+          assert.deepStrictEqual(team.recordedDocRooms.connects, []);
+          assert.deepStrictEqual(team.recordedDocRooms.deleted, []);
 
           const [seed] = team.recordedDocRooms.seeds;
           assert.strictEqual(seed?.docId, copy.id);
@@ -213,6 +250,88 @@ describe("copying a deck's version", () => {
             withAllKinds(docImagePath(team.workspaceId, deck.id, copiedPhoto)),
           );
           assert.strictEqual(elsewhere.status, 404);
+
+          // The live deck, its pictures and its version are as they were.
+          assert.deepStrictEqual(yield* deckDetailsOf(team, people.editor, deck.id), deckBefore);
+          for (const id of [background.image.id, photo.image.id]) {
+            const original = yield* get(
+              team,
+              people.editor,
+              withAllKinds(docImagePath(team.workspaceId, deck.id, id)),
+            );
+            assert.strictEqual(original.status, 200);
+          }
+          const reread = yield* expectJson(
+            yield* get(
+              team,
+              people.editor,
+              withAllKinds(docVersionPath(team.workspaceId, deck.id, version.id)),
+            ),
+            200,
+            DocVersionDetail,
+          );
+          assert.deepStrictEqual(deckFromYjsUpdate(decodeSnapshot(reread.snapshot)), kept);
+
+          // The copy is the editor's alone: nobody else in the Space lists it.
+          const creatorList = yield* expectJson(
+            yield* get(team, people.creator, withAllKinds(workspaceDocsPath(team.workspaceId))),
+            200,
+            DocList,
+          );
+          assert.isFalse(creatorList.docs.some((doc) => doc.id === copy.id));
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("a deck's History", () => {
+  it.live(
+    "is for who may edit: viewers and commenters are refused, outsiders never see it",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          const deck = yield* createInSpace(team, people.editor, spaceId);
+          const kept = deckShowing(crypto.randomUUID(), []);
+          yield* keepDeckVersion(team, deck.id, kept);
+          const listPath = withAllKinds(docVersionsPath(team.workspaceId, deck.id));
+          const listed = yield* expectJson(
+            yield* get(team, people.editor, listPath),
+            200,
+            DocVersionList,
+          );
+          const [version] = listed.versions;
+          if (version === undefined) {
+            throw new Error("No version was kept.");
+          }
+          const readPath = withAllKinds(docVersionPath(team.workspaceId, deck.id, version.id));
+          const copyPath = withAllKinds(docVersionCopyPath(team.workspaceId, deck.id, version.id));
+          // The editor and the Space's creator read the version as it was kept.
+          for (const session of [people.editor, people.creator]) {
+            const detail = yield* expectJson(
+              yield* get(team, session, readPath),
+              200,
+              DocVersionDetail,
+            );
+            assert.deepStrictEqual(deckFromYjsUpdate(decodeSnapshot(detail.snapshot)), kept);
+          }
+          for (const session of [people.viewer, people.commenter]) {
+            yield* expectJson(yield* get(team, session, listPath), 403, DocActionNotAllowed);
+            yield* expectJson(yield* get(team, session, readPath), 403, DocActionNotAllowed);
+            yield* expectJson(
+              yield* send(team, session, "POST", copyPath, {}),
+              403,
+              DocActionNotAllowed,
+            );
+          }
+          yield* expectJson(yield* get(team, people.outsider, listPath), 404, DocNotFound);
+          yield* expectJson(yield* get(team, people.outsider, readPath), 404, DocNotFound);
+          yield* expectJson(
+            yield* send(team, people.outsider, "POST", copyPath, {}),
+            404,
+            DocNotFound,
+          );
+          assert.deepStrictEqual(team.recordedDocRooms.seeds, []);
         }),
       ),
     timeout,

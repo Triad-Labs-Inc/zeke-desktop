@@ -18,6 +18,7 @@ import { Cache } from "../src/main/cache/Cache.ts";
 import { type DocCommentsChange, Docs, DocsListener } from "../src/main/docs/Docs.ts";
 import { docNotices } from "../src/main/docs/docNotices.ts";
 import { makeDocsIpcHandlers, notValidSentence } from "../src/main/docs/docsIpc.ts";
+import { DocMediaPictures } from "../src/main/docMediaPictures/DocMediaPictures.ts";
 import { DocSync, DocSyncListener } from "../src/main/docs/DocSync.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
@@ -121,7 +122,12 @@ const run = <A, E>(
     fetch: setup.world.server.fetch,
   });
   const docSync = DocSync.layer({ serverAddress: serverAddressOf() }).pipe(
-    Layer.provide([server, setup.docRoom.layer, docSyncListener]),
+    Layer.provide([
+      server,
+      setup.docRoom.layer,
+      docSyncListener,
+      DocMediaPictures.layer.pipe(Layer.provide(server)),
+    ]),
   );
   return Effect.gen(function* () {
     yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));

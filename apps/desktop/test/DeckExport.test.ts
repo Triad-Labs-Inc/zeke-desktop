@@ -102,6 +102,7 @@ const setUp = (options: { readonly downloads?: "none" } = {}) => {
             : { status: "not-found" };
         }),
       serveLinkPreviewPicture: () => Effect.succeed({ status: "not-found" }),
+      keptImage: () => Effect.succeed(undefined),
     }),
   );
   const layer = DeckExport.layer(shell).pipe(Layer.provide(pictures));

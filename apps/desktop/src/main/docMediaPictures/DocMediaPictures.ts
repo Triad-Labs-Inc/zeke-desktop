@@ -12,6 +12,7 @@ import {
   makePictureMemory,
   type PictureAnswer,
   pictureOfBody,
+  type ShownPicture,
 } from "../pictureMemory/pictureMemory.ts";
 import type { DocPictureReadFailure, FileBody } from "../ServerApi.ts";
 import { ServerApi } from "../ServerApi.ts";
@@ -48,6 +49,9 @@ export const cacheMaxBytes = 96 * 1024 * 1024;
  */
 export const readTimeoutMillis = 120_000;
 
+/** The name memory keeps a doc's image under, in its workspace. */
+const imageName = (place: DocImagePlace) => `doc-image/${place.docId}/${place.imageId}`;
+
 const isDocImageShown = (width: number, height: number) =>
   width <= docImageMaxSide && height <= docImageMaxSide && width * height <= docImageMaxPixels;
 
@@ -80,6 +84,11 @@ export class DocMediaPictures extends Context.Service<
     readonly serveLinkPreviewPicture: (
       place: DocLinkPreviewPicturePlace,
     ) => Effect.Effect<PictureAnswer>;
+    /**
+     * The image at `place` only when memory holds its bytes now, else
+     * `undefined`; never asks the server.
+     */
+    readonly keptImage: (place: DocImagePlace) => Effect.Effect<ShownPicture | undefined>;
   }
 >()("@zeke/desktop/DocMediaPictures") {
   static readonly layer = Layer.effect(
@@ -94,7 +103,7 @@ export class DocMediaPictures extends Context.Service<
       });
 
       const serveImage = (place: DocImagePlace) =>
-        memory.serve(place, `doc-image/${place.docId}/${place.imageId}`, (token) =>
+        memory.serve(place, imageName(place), (token) =>
           checked(
             server.readDocImage(token, place.workspaceId, place.docId, place.imageId),
             docImageMaxBytes,
@@ -120,7 +129,9 @@ export class DocMediaPictures extends Context.Service<
             ),
         );
 
-      return DocMediaPictures.of({ serveImage, serveLinkPreviewPicture });
+      const keptImage = (place: DocImagePlace) => memory.kept(place, imageName(place));
+
+      return DocMediaPictures.of({ serveImage, serveLinkPreviewPicture, keptImage });
     }),
   );
 }

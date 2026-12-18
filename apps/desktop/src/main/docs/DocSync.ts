@@ -16,11 +16,12 @@ import { reconnectDelayMillis, stableAfterMillis } from "@zeke/shared/reconnectT
 import { Clock, Context, Effect, Fiber, Layer, Queue, Random, Semaphore } from "effect";
 import { randomUUID } from "node:crypto";
 import * as Y from "yjs";
-import type { DocOpenAnswer, DocsAnswer, DocSessionEvent } from "../../docsIpc.ts";
+import type { DocOpenAnswer, DocsAnswer, DocSessionEvent, SavedDocCopy } from "../../docsIpc.ts";
 import { Accounts } from "../accounts/Accounts.ts";
 import { findSession } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
 import { makeCoalesced } from "../coalesced.ts";
+import { DocMediaPictures } from "../docMediaPictures/DocMediaPictures.ts";
 import { makeFollowers } from "../followers.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
@@ -127,6 +128,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
     const server = yield* ServerApi;
     const cache = yield* Cache;
     const docSocket = yield* DocSocket;
+    const pictures = yield* DocMediaPictures;
     const listener = yield* DocSyncListener;
     const scope = yield* Effect.scope;
     const coalesced = yield* makeCoalesced(scope);
@@ -760,7 +762,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
       workspaceId: string,
       docId: string,
       title: string,
-    ): Effect.Effect<DocsAnswer<Doc>> =>
+    ): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>> =>
       Effect.gen(function* () {
         if (serverAddress === undefined) {
           return { status: "error", message: docNotices.noServer } as const;
@@ -785,6 +787,12 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           bytes: rescue.value.bytes,
           // Of the same kind: a workbook's edits saved as a prose doc would not read.
           kind: rescue.value.kind,
+          // Only what this computer holds now: the person may have lost the doc.
+          keptImage: (imageId) =>
+            Effect.map(
+              pictures.keptImage({ accountId, workspaceId, docId, imageId }),
+              (picture) => picture?.bytes,
+            ),
         });
         if (saved.status === "done") {
           yield* oneAtATime(rescueSaved(accountId, workspaceId, docId, rescue.value.seqs));
@@ -954,7 +962,7 @@ export class DocSync extends Context.Service<
       workspaceId: string,
       docId: string,
       title: string,
-    ): Effect.Effect<DocsAnswer<Doc>>;
+    ): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>>;
     /** Forgets the doc's unsent edits and copy; an open doc starts again from the room's. */
     discardUnsentDocUpdates(
       accountId: string,

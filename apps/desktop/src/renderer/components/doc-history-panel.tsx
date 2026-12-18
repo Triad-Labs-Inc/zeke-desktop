@@ -40,11 +40,14 @@ export function DocHistoryPanel({
   versions,
   currentTitle,
   onClose,
+  footnote,
 }: {
   versions: DocVersionsController;
   /** The doc's title now: a version's title shows only when it differs. */
   currentTitle: string;
   onClose: () => void;
+  /** A quiet line under the versions, such as how to bring back what a deck lost (B15). */
+  footnote?: string;
 }) {
   const now = useNow(60_000);
   return (
@@ -116,6 +119,11 @@ export function DocHistoryPanel({
           </ul>
         )}
       </div>
+      {footnote === undefined ? null : (
+        <p className="shrink-0 border-t border-border px-4 py-3 text-xs/4 text-muted-foreground">
+          {footnote}
+        </p>
+      )}
     </aside>
   );
 }

@@ -40,6 +40,7 @@ import {
 } from "react";
 import { type DeckCollaborator, deckPlaceOf, peopleBySlide } from "../../lib/deckPresence.ts";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
+import { useAfterMenuClose } from "../../lib/useAfterMenuClose.ts";
 import type { SlidesOutput } from "../../lib/slidesOutput.ts";
 import {
   type SlidesSession,
@@ -139,6 +140,12 @@ export interface StudioSlidesEditorProps {
   readonly busy: boolean;
   /** More of the host's own actions for the ⋯ menu, after Export. */
   readonly menuGroups?: ReadonlyArray<SlidesEditorMenuGroup>;
+  /**
+   * More of the host's own items at the ⋯ menu's end, such as a Space
+   * deck's Move and Delete. `then` runs what an item chose once the menu
+   * has closed, so a dialog it opens takes the focus.
+   */
+  readonly moreMenu?: (then: (run: () => void) => void) => ReactNode;
   /** Shown in place of the slides, such as a PDF copy of the deck. */
   readonly alternateView?: ReactNode;
   readonly onClose?: () => void;
@@ -152,6 +159,16 @@ export interface StudioSlidesEditorProps {
   readonly headerTrail?: ReactNode;
   /** Right under the header, such as the host's banners. */
   readonly belowHeader?: ReactNode;
+  /** Leaves the header out: a deck shown under another editor's header, such as an older version. */
+  readonly hideHeader?: boolean;
+  /**
+   * Shown in place of the toolbar and the slides, which stay mounted but
+   * hidden (their slide, selection and undo kept), such as an older
+   * version of the deck. While it shows, the editor's own keys rest.
+   */
+  readonly cover?: ReactNode;
+  /** At the right of everything under the header, such as the History panel. */
+  readonly sidePanel?: ReactNode;
   /** The slide shown first, by id: the first slide when it is not in the deck. */
   readonly initialSlideId?: string;
   /**
@@ -198,6 +215,8 @@ export interface StudioSlidesEditorProps {
 /** What `renderToolbar` gets: the toolbar row, and the zoom menu on its own. */
 export interface SlidesToolbarSlot {
   readonly toolbar: ReactNode;
+  /** The toolbar shown but out of reach, all but its zoom. */
+  readonly dimmedToolbar: ReactNode;
   readonly zoom: ReactNode;
 }
 
@@ -251,11 +270,15 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   output,
   busy,
   menuGroups = [],
+  moreMenu,
   alternateView,
   onClose,
   headerLead,
   headerTrail,
   belowHeader,
+  hideHeader = false,
+  cover,
+  sidePanel,
   initialSlideId,
   targetSlideId,
   jumpToSlide,
@@ -279,6 +302,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   // The problem whose banner the person closed; a new problem shows again.
   const [closedProblem, setClosedProblem] = useState<SlidesSessionProblem | null>(null);
   const bannerProblem = problem !== null && problem !== closedProblem ? problem : null;
+  // What a host's ⋯ item chose, once the menu has closed (`moreMenu`).
+  const moreAfterMenu = useAfterMenuClose();
   const { leave, leaving, asking, confirmLeave, cancelLeave } = useLeaveAfterSave(
     session.whenSaved,
   );
@@ -559,7 +584,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     onNotice: setNotice,
   });
 
+  const covered = cover !== undefined && cover !== null;
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // The cover's keys are its own: never an undo or a new slide in the deck hidden under it.
+    if (covered) {
+      return;
+    }
     if (undoRedoKey(session, event)) {
       return;
     }
@@ -598,7 +628,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         event.target instanceof Node && rootRef.current?.contains(event.target) === true;
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.target === document.body && pressedInEditor) {
+      if (event.target === document.body && pressedInEditor && !covered) {
         undoRedoKey(session, event);
       }
     };
@@ -608,7 +638,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [session]);
+  }, [session, covered]);
 
   /** A press on the grey around the slide is a press on nothing: it clears the selection and keeps the keys on the slide. */
   const onSurroundPointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -634,6 +664,157 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     [currentSlide],
   );
 
+  // Dimmed (a Space deck that is full, or whose edits wait to be rescued),
+  // its editing controls are out of reach of pointer and keyboard alike,
+  // but the zoom stays in reach to read the deck by.
+  // Without the header there is no ⋯ to hold the zoom, so a narrow pane keeps it here.
+  const toolbarZoom = !compact || hideHeader;
+  const toolbarRow = (dimmed: boolean): ReactNode => {
+    // Scrolls sideways rather than push the status past the pane's edge.
+    const tools = (
+      <Toolbar aria-label="Edit" className="min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]">
+        <ToolbarButton
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-label="Undo"
+              aria-keyshortcuts="Meta+Z"
+              disabled={!canUndo}
+              onClick={session.undo}
+              className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
+            />
+          }
+        >
+          <Undo2Icon aria-hidden="true" />
+        </ToolbarButton>
+        <ToolbarButton
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-label="Redo"
+              aria-keyshortcuts="Shift+Meta+Z"
+              disabled={!canRedo}
+              onClick={session.redo}
+              className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
+            />
+          }
+        >
+          <Redo2Icon aria-hidden="true" />
+        </ToolbarButton>
+        {!toolbarZoom || dimmed ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />}
+        {canEdit && currentSlide !== undefined ? (
+          <>
+            <ToolbarSeparator />
+            <StudioSlidesInsertTools
+              compact={compact}
+              onInsert={inserts.insert}
+              onNewSlide={() => addSlideAfter(safeIndex)}
+            />
+          </>
+        ) : null}
+        {canEdit && currentSlide !== undefined && !compact ? (
+          // In a narrow pane the text tools are in the Format drawer, as in the design.
+          <StudioSlidesTextToolbar
+            box={textTools.box}
+            theme={deck.theme}
+            format={textTools.format}
+            onToggleMark={textTools.toggleMark}
+            onColor={textTools.setColor}
+            onToggleBullets={textTools.toggleBullets}
+            onBoxText={textTools.setBoxText}
+          />
+        ) : null}
+        {canEdit && currentSlide !== undefined && compact ? <ToolbarSeparator /> : null}
+        {canEdit && currentSlide !== undefined ? (
+          <ObjectMenus
+            compact={compact}
+            slide={currentSlide}
+            selected={selectedElements}
+            alignToSlide={alignToSlide}
+            onAlignToSlideChange={setAlignToSlide}
+            apply={apply}
+          />
+        ) : null}
+      </Toolbar>
+    );
+    const status = (
+      <div className="flex shrink-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
+        {!canEdit ? <span>Read-only</span> : null}
+        {canEdit && currentSlide !== undefined ? (
+          <div className="flex items-center gap-0.5 text-foreground">
+            <SlideLayoutMenu
+              current={currentSlide.layout}
+              onChoose={(layout) => changeLayout(currentSlide.id, layout)}
+            />
+            <SlideThemeMenu
+              theme={deck.theme}
+              onChoose={(theme) => apply([{ type: "set_theme", theme }])}
+            />
+          </div>
+        ) : null}
+        {problem?.kind === "conflict" && bannerProblem === null ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            onClick={() => setClosedProblem(null)}
+            className="h-6 px-2 text-[11px]"
+          >
+            Not saved
+          </Button>
+        ) : saving ? (
+          <span role="status">Saving…</span>
+        ) : null}
+        {overflow.length > 0 ? (
+          <OverflowBadge slideNumber={safeIndex + 1} issues={overflow} compact={compact} />
+        ) : null}
+        {compact && formatPanel ? (
+          // At the end, as in the narrow design, where the tools' scrolling never hides it.
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-pressed={formatShown}
+            onClick={() => {
+              // With nothing selected, the drawer opens on the slide's own tab.
+              if (!formatShown && selectedElements.length === 0) {
+                setPanelTab("slide");
+              }
+              setFormatOpen(!formatShown);
+            }}
+            className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+          >
+            Format
+          </Button>
+        ) : null}
+      </div>
+    );
+    return (
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-2.5">
+        {dimmed ? (
+          <div
+            inert
+            data-testid="slides-toolbar-dimmed"
+            className="flex min-w-0 flex-1 items-center justify-between gap-2 opacity-35"
+          >
+            {tools}
+            {status}
+          </div>
+        ) : (
+          <>
+            {tools}
+            {status}
+          </>
+        )}
+        {dimmed && toolbarZoom ? <ZoomMenu zoom={zoom} onZoomChange={setZoom} /> : null}
+      </div>
+    );
+  };
+
   return (
     <div
       ref={rootRef}
@@ -644,409 +825,302 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       tabIndex={-1}
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px] outline-none"
     >
-      <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
-        {headerLead ?? (
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-clay/15 text-clay">
-              <PresentationIcon aria-hidden="true" className="size-4" />
-            </span>
-            <div className="flex min-w-0 flex-col">
-              <h2 className="truncate text-[15px]/5 font-semibold text-foreground">{title}</h2>
-              <span className="flex items-center gap-[5px] truncate text-[12px]/4 text-muted-foreground">
-                <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
-                {subtitle}
+      {hideHeader ? null : (
+        <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+          {headerLead ?? (
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-clay/15 text-clay">
+                <PresentationIcon aria-hidden="true" className="size-4" />
               </span>
+              <div className="flex min-w-0 flex-col">
+                <h2 className="truncate text-[15px]/5 font-semibold text-foreground">{title}</h2>
+                <span className="flex items-center gap-[5px] truncate text-[12px]/4 text-muted-foreground">
+                  <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
+                  {subtitle}
+                </span>
+              </div>
             </div>
-          </div>
-        )}
-        <div className="flex shrink-0 items-center gap-2">
-          {headerTrail}
-          <SlidesPresentMenu
-            currentNumber={safeIndex + 1}
-            presenterViewOffered={presenting.presenterViewOffered}
-            presenterViewOn={presenting.presenterViewOn}
-            onPresenterViewChange={presenting.setPresenterViewOn}
-            onPresent={(from) => presenting.present(from === "start" ? 0 : safeIndex)}
-          />
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="md"
-                  aria-label="More"
-                  className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
-                />
-              }
+          )}
+          <div className="flex shrink-0 items-center gap-2">
+            {headerTrail}
+            <SlidesPresentMenu
+              currentNumber={safeIndex + 1}
+              presenterViewOffered={presenting.presenterViewOffered}
+              presenterViewOn={presenting.presenterViewOn}
+              onPresenterViewChange={presenting.setPresenterViewOn}
+              onPresent={(from) => presenting.present(from === "start" ? 0 : safeIndex)}
+            />
+            <DropdownMenu
+              onOpenChange={moreAfterMenu.onOpenChange}
+              onOpenChangeComplete={moreAfterMenu.onOpenChangeComplete}
             >
-              <EllipsisIcon aria-hidden="true" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-52">
-              <SlidesExportItems
-                busy={busy}
-                onExport={(format) => void exports.exportDeck(format)}
-              />
-              {compact ? (
-                // A narrow pane's toolbar has no room for zoom, as in the design.
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuRadioGroup
-                    value={zoomLabel(zoom)}
-                    onValueChange={(label) =>
-                      setZoom(zoomChoices.find((choice) => zoomLabel(choice) === label) ?? "fit")
-                    }
-                  >
-                    <DropdownMenuLabel>Zoom</DropdownMenuLabel>
-                    {zoomChoices.map((choice) => (
-                      <DropdownMenuRadioItem
-                        key={zoomLabel(choice)}
-                        value={zoomLabel(choice)}
-                        closeOnSelect
-                      >
-                        {zoomLabel(choice)}
-                      </DropdownMenuRadioItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </>
-              ) : null}
-              {menuGroups.map((group, groupIndex) => (
-                <DropdownMenuGroup key={group.label ?? groupIndex}>
-                  <DropdownMenuSeparator />
-                  {group.label !== undefined ? (
-                    <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
-                  ) : null}
-                  {group.items.map((item) => (
-                    <DropdownMenuItem
-                      key={item.label}
-                      disabled={item.disabled === true}
-                      onSelect={() =>
-                        item.leavesEditor === true ? leave(item.onSelect) : item.onSelect()
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    ref={moreAfterMenu.trigger}
+                    type="button"
+                    variant="ghost"
+                    size="md"
+                    aria-label="More"
+                    className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+                  />
+                }
+              >
+                <EllipsisIcon aria-hidden="true" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-52">
+                <SlidesExportItems
+                  busy={busy}
+                  onExport={(format) => void exports.exportDeck(format)}
+                />
+                {compact ? (
+                  // A narrow pane's toolbar has no room for zoom, as in the design.
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuRadioGroup
+                      value={zoomLabel(zoom)}
+                      onValueChange={(label) =>
+                        setZoom(zoomChoices.find((choice) => zoomLabel(choice) === label) ?? "fit")
                       }
                     >
-                      {item.label}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          {onClose !== undefined ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              aria-label="Close"
-              aria-busy={leaving}
-              onClick={() => leave(onClose)}
-              className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
-            >
-              <XIcon aria-hidden="true" />
-            </Button>
-          ) : null}
-        </div>
-      </header>
-      {belowHeader}
+                      <DropdownMenuLabel>Zoom</DropdownMenuLabel>
+                      {zoomChoices.map((choice) => (
+                        <DropdownMenuRadioItem
+                          key={zoomLabel(choice)}
+                          value={zoomLabel(choice)}
+                          closeOnSelect
+                        >
+                          {zoomLabel(choice)}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </>
+                ) : null}
+                {menuGroups.map((group, groupIndex) => (
+                  <DropdownMenuGroup key={group.label ?? groupIndex}>
+                    <DropdownMenuSeparator />
+                    {group.label !== undefined ? (
+                      <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
+                    ) : null}
+                    {group.items.map((item) => (
+                      <DropdownMenuItem
+                        key={item.label}
+                        disabled={item.disabled === true}
+                        onSelect={() =>
+                          item.leavesEditor === true ? leave(item.onSelect) : item.onSelect()
+                        }
+                      >
+                        {item.label}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuGroup>
+                ))}
+                {moreMenu?.(moreAfterMenu.afterClose)}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {onClose !== undefined ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="md"
+                aria-label="Close"
+                aria-busy={leaving}
+                onClick={() => leave(onClose)}
+                className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+              >
+                <XIcon aria-hidden="true" />
+              </Button>
+            ) : null}
+          </div>
+        </header>
+      )}
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {belowHeader}
+          {cover}
+          <div hidden={covered} className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {(renderToolbar ?? defaultToolbar)({
+              zoom: toolbarZoom ? <ZoomMenu zoom={zoom} onZoomChange={setZoom} /> : null,
+              toolbar: toolbarRow(false),
+              dimmedToolbar: toolbarRow(true),
+            })}
 
-      {(renderToolbar ?? defaultToolbar)({
-        zoom: compact ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />,
-        toolbar: (
-          <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-2.5">
-            {/* Scrolls sideways rather than push the status past the pane's edge. */}
-            <Toolbar
-              aria-label="Edit"
-              className="min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]"
-            >
-              <ToolbarButton
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="md"
-                    aria-label="Undo"
-                    aria-keyshortcuts="Meta+Z"
-                    disabled={!canUndo}
-                    onClick={session.undo}
-                    className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
-                  />
-                }
+            {bannerProblem?.kind === "conflict" ? (
+              <StudioConflictBanner
+                documentNoun="deck"
+                message={bannerProblem.message}
+                latestVersionNumber={bannerProblem.latestVersionNumber}
+                onReloadLatest={bannerProblem.reload}
+                onReapplyEdit={bannerProblem.reapply}
+                onDismiss={() => setClosedProblem(bannerProblem)}
+              />
+            ) : null}
+            {bannerProblem?.kind === "error" ? (
+              <StudioErrorBanner
+                documentNoun="deck"
+                message={bannerProblem.message}
+                onDismiss={() => setClosedProblem(bannerProblem)}
+              />
+            ) : null}
+            {notice !== null ? (
+              <div
+                role="status"
+                className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-1.5 text-[12px]/4 text-foreground"
               >
-                <Undo2Icon aria-hidden="true" />
-              </ToolbarButton>
-              <ToolbarButton
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="md"
-                    aria-label="Redo"
-                    aria-keyshortcuts="Shift+Meta+Z"
-                    disabled={!canRedo}
-                    onClick={session.redo}
-                    className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
-                  />
-                }
-              >
-                <Redo2Icon aria-hidden="true" />
-              </ToolbarButton>
-              {compact ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />}
-              {canEdit && currentSlide !== undefined ? (
-                <>
-                  <ToolbarSeparator />
-                  <StudioSlidesInsertTools
-                    compact={compact}
-                    onInsert={inserts.insert}
-                    onNewSlide={() => addSlideAfter(safeIndex)}
-                  />
-                </>
-              ) : null}
-              {canEdit && currentSlide !== undefined && !compact ? (
-                // In a narrow pane the text tools are in the Format drawer, as in the design.
-                <StudioSlidesTextToolbar
-                  box={textTools.box}
-                  theme={deck.theme}
-                  format={textTools.format}
-                  onToggleMark={textTools.toggleMark}
-                  onColor={textTools.setColor}
-                  onToggleBullets={textTools.toggleBullets}
-                  onBoxText={textTools.setBoxText}
-                />
-              ) : null}
-              {canEdit && currentSlide !== undefined && compact ? <ToolbarSeparator /> : null}
-              {canEdit && currentSlide !== undefined ? (
-                <ObjectMenus
-                  compact={compact}
-                  slide={currentSlide}
-                  selected={selectedElements}
-                  alignToSlide={alignToSlide}
-                  onAlignToSlideChange={setAlignToSlide}
-                  apply={apply}
-                />
-              ) : null}
-            </Toolbar>
-            <div className="flex shrink-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
-              {!canEdit ? <span>Read-only</span> : null}
-              {canEdit && currentSlide !== undefined ? (
-                <div className="flex items-center gap-0.5 text-foreground">
-                  <SlideLayoutMenu
-                    current={currentSlide.layout}
-                    onChoose={(layout) => changeLayout(currentSlide.id, layout)}
-                  />
-                  <SlideThemeMenu
-                    theme={deck.theme}
-                    onChoose={(theme) => apply([{ type: "set_theme", theme }])}
-                  />
-                </div>
-              ) : null}
-              {problem?.kind === "conflict" && bannerProblem === null ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="md"
-                  onClick={() => setClosedProblem(null)}
-                  className="h-6 px-2 text-[11px]"
-                >
-                  Not saved
-                </Button>
-              ) : saving ? (
-                <span role="status">Saving…</span>
-              ) : null}
-              {overflow.length > 0 ? (
-                <OverflowBadge slideNumber={safeIndex + 1} issues={overflow} compact={compact} />
-              ) : null}
-              {compact && formatPanel ? (
-                // At the end, as in the narrow design, where the tools' scrolling never hides it.
+                <span>{notice}</span>
                 <Button
                   type="button"
                   variant="ghost"
                   size="md"
-                  aria-pressed={formatShown}
+                  aria-label="Dismiss"
                   onClick={() => {
-                    // With nothing selected, the drawer opens on the slide's own tab.
-                    if (!formatShown && selectedElements.length === 0) {
-                      setPanelTab("slide");
+                    // Close only the notice showing, so a session notice under the
+                    // editor's own shows next.
+                    if (ownNotice !== null) {
+                      setNotice(null);
+                    } else {
+                      setClosedNotice(sessionNotice);
                     }
-                    setFormatOpen(!formatShown);
                   }}
-                  className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+                  className="size-6 p-0 [&_svg]:size-3.5"
                 >
-                  Format
+                  <XIcon aria-hidden="true" />
                 </Button>
-              ) : null}
-            </div>
-          </div>
-        ),
-      })}
+              </div>
+            ) : null}
 
-      {bannerProblem?.kind === "conflict" ? (
-        <StudioConflictBanner
-          documentNoun="deck"
-          message={bannerProblem.message}
-          latestVersionNumber={bannerProblem.latestVersionNumber}
-          onReloadLatest={bannerProblem.reload}
-          onReapplyEdit={bannerProblem.reapply}
-          onDismiss={() => setClosedProblem(bannerProblem)}
-        />
-      ) : null}
-      {bannerProblem?.kind === "error" ? (
-        <StudioErrorBanner
-          documentNoun="deck"
-          message={bannerProblem.message}
-          onDismiss={() => setClosedProblem(bannerProblem)}
-        />
-      ) : null}
-      {notice !== null ? (
-        <div
-          role="status"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-1.5 text-[12px]/4 text-foreground"
-        >
-          <span>{notice}</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="md"
-            aria-label="Dismiss"
-            onClick={() => {
-              // Close only the notice showing, so a session notice under the
-              // editor's own shows next.
-              if (ownNotice !== null) {
-                setNotice(null);
-              } else {
-                setClosedNotice(sessionNotice);
-              }
-            }}
-            className="size-6 p-0 [&_svg]:size-3.5"
-          >
-            <XIcon aria-hidden="true" />
-          </Button>
-        </div>
-      ) : null}
-
-      {alternateView ?? (
-        <div className="relative flex min-h-0 flex-1">
-          <StudioSlidesRail
-            deck={deck}
-            charts={liveCharts}
-            resolvedAssets={images}
-            currentIndex={safeIndex}
-            canEdit={canEdit}
-            compact={compact}
-            {...(slidePresence === undefined ? {} : { slidePresence })}
-            onSelect={goToSlide}
-            onAddAfter={addSlideAfter}
-            onChangeLayout={changeLayout}
-            onDuplicate={duplicateSlide}
-            onDelete={deleteSlide}
-            onMove={moveSlide}
-          />
-          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-            <div
-              onPointerDown={onSurroundPointerDown}
-              onDragOver={(event) => {
-                if (canEdit && event.dataTransfer.types.includes("Files")) {
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "copy";
-                }
-              }}
-              onDrop={(event) => {
-                if (canEdit && event.dataTransfer.files.length > 0) {
-                  event.preventDefault();
-                  void inserts.insertPictures(pictureFiles(event.dataTransfer.files));
-                }
-              }}
-              className="flex min-h-0 flex-1 overflow-auto bg-muted px-6 pb-6 pt-10 [container-type:size]"
-            >
-              {currentSlide !== undefined ? (
-                <StudioSlidesStage
-                  key={currentSlide.id}
-                  slide={currentSlide}
-                  slideNumber={safeIndex + 1}
-                  theme={deck.theme}
+            {alternateView ?? (
+              <div className="relative flex min-h-0 flex-1">
+                <StudioSlidesRail
+                  deck={deck}
                   charts={liveCharts}
                   resolvedAssets={images}
-                  chartIds={chartIds}
-                  pictureIds={pictureIds}
+                  currentIndex={safeIndex}
                   canEdit={canEdit}
-                  selectable={selectable}
-                  zoom={zoom}
-                  selection={selection}
-                  onChosenChange={chooseObjects}
-                  apply={apply}
-                  readDeck={readDeck}
-                  onNotice={setNotice}
-                  editing={textTools.editing}
-                  onEditingChange={textTools.setEditing}
-                  onTextFormatChange={textTools.onFormatChange}
-                  onTextControls={textTools.onControls}
-                  onTextShortcut={textTools.runShortcut}
-                  onPastePictures={(files) => {
-                    void inserts.insertPictures(files);
-                  }}
-                  tableCell={liveTableCell}
-                  onTableCellChange={setTableCell}
-                  {...(onSlide === undefined ? {} : { presence: onSlide })}
-                  {...(onTextCaret === undefined ? {} : { onTextCaret })}
+                  compact={compact}
+                  {...(slidePresence === undefined ? {} : { slidePresence })}
+                  onSelect={goToSlide}
+                  onAddAfter={addSlideAfter}
+                  onChangeLayout={changeLayout}
+                  onDuplicate={duplicateSlide}
+                  onDelete={deleteSlide}
+                  onMove={moveSlide}
                 />
-              ) : null}
-            </div>
-            {chartData.open !== null && currentSlide !== undefined ? (
-              <SlidesChartDataOverlay
-                compact={compact}
-                slideId={currentSlide.id}
-                elementId={chartData.open.element.id}
-                chart={chartData.open.chart}
-                canEdit={canEdit}
-                apply={apply}
-                onNotice={setNotice}
-                onClose={() => {
-                  chartData.close();
-                  rootRef.current
-                    ?.querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')
-                    ?.focus({ preventScroll: true });
-                }}
-              />
-            ) : null}
-            {currentSlide !== undefined ? (
-              <StudioSlidesNotes
-                key={currentSlide.id}
-                slideNumber={safeIndex + 1}
-                notes={currentSlide.notes ?? ""}
-                canEdit={canEdit}
-                onChange={setNotes}
-              />
-            ) : null}
+                <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+                  <div
+                    onPointerDown={onSurroundPointerDown}
+                    onDragOver={(event) => {
+                      if (canEdit && event.dataTransfer.types.includes("Files")) {
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = "copy";
+                      }
+                    }}
+                    onDrop={(event) => {
+                      if (canEdit && event.dataTransfer.files.length > 0) {
+                        event.preventDefault();
+                        void inserts.insertPictures(pictureFiles(event.dataTransfer.files));
+                      }
+                    }}
+                    className="flex min-h-0 flex-1 overflow-auto bg-muted px-6 pb-6 pt-10 [container-type:size]"
+                  >
+                    {currentSlide !== undefined ? (
+                      <StudioSlidesStage
+                        key={currentSlide.id}
+                        slide={currentSlide}
+                        slideNumber={safeIndex + 1}
+                        theme={deck.theme}
+                        charts={liveCharts}
+                        resolvedAssets={images}
+                        chartIds={chartIds}
+                        pictureIds={pictureIds}
+                        canEdit={canEdit}
+                        selectable={selectable}
+                        zoom={zoom}
+                        selection={selection}
+                        onChosenChange={chooseObjects}
+                        apply={apply}
+                        readDeck={readDeck}
+                        onNotice={setNotice}
+                        editing={textTools.editing}
+                        onEditingChange={textTools.setEditing}
+                        onTextFormatChange={textTools.onFormatChange}
+                        onTextControls={textTools.onControls}
+                        onTextShortcut={textTools.runShortcut}
+                        onPastePictures={(files) => {
+                          void inserts.insertPictures(files);
+                        }}
+                        tableCell={liveTableCell}
+                        onTableCellChange={setTableCell}
+                        {...(onSlide === undefined ? {} : { presence: onSlide })}
+                        {...(onTextCaret === undefined ? {} : { onTextCaret })}
+                      />
+                    ) : null}
+                  </div>
+                  {chartData.open !== null && currentSlide !== undefined ? (
+                    <SlidesChartDataOverlay
+                      compact={compact}
+                      slideId={currentSlide.id}
+                      elementId={chartData.open.element.id}
+                      chart={chartData.open.chart}
+                      canEdit={canEdit}
+                      apply={apply}
+                      onNotice={setNotice}
+                      onClose={() => {
+                        chartData.close();
+                        rootRef.current
+                          ?.querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')
+                          ?.focus({ preventScroll: true });
+                      }}
+                    />
+                  ) : null}
+                  {currentSlide !== undefined ? (
+                    <StudioSlidesNotes
+                      key={currentSlide.id}
+                      slideNumber={safeIndex + 1}
+                      notes={currentSlide.notes ?? ""}
+                      canEdit={canEdit}
+                      onChange={setNotes}
+                    />
+                  ) : null}
+                </div>
+                {currentSlide !== undefined && formatPanel && (!compact || formatShown) ? (
+                  // Beside the slide when there is room; over its right side in a narrow pane.
+                  <div
+                    className={compact ? "absolute inset-y-0 right-0 z-10 flex shadow-lg" : "flex"}
+                  >
+                    <StudioSlidesFormatPanel
+                      slide={currentSlide}
+                      slideNumber={safeIndex + 1}
+                      tab={panelTab}
+                      onTabChange={setPanelTab}
+                      selected={selectedElements}
+                      canEdit={canEdit}
+                      alignToSlide={alignToSlide}
+                      onAlignToSlideChange={setAlignToSlide}
+                      apply={apply}
+                      theme={deck.theme}
+                      images={images}
+                      textTools={panelTextTools}
+                      tableCell={liveTableCell}
+                      onTableCellChange={setTableCell}
+                      chartTools={chartData.panel}
+                      drawer={compact ? { onClose: () => setFormatOpen(false) } : null}
+                      onReplaceImage={() => {
+                        const only =
+                          selectedElements.length === 1 ? selectedElements[0] : undefined;
+                        if (only?.kind === "image") {
+                          inserts.replacePicture(only.id);
+                        }
+                      }}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            )}
           </div>
-          {currentSlide !== undefined && formatPanel && (!compact || formatShown) ? (
-            // Beside the slide when there is room; over its right side in a narrow pane.
-            <div className={compact ? "absolute inset-y-0 right-0 z-10 flex shadow-lg" : "flex"}>
-              <StudioSlidesFormatPanel
-                slide={currentSlide}
-                slideNumber={safeIndex + 1}
-                tab={panelTab}
-                onTabChange={setPanelTab}
-                selected={selectedElements}
-                canEdit={canEdit}
-                alignToSlide={alignToSlide}
-                onAlignToSlideChange={setAlignToSlide}
-                apply={apply}
-                theme={deck.theme}
-                images={images}
-                textTools={panelTextTools}
-                tableCell={liveTableCell}
-                onTableCellChange={setTableCell}
-                chartTools={chartData.panel}
-                drawer={compact ? { onClose: () => setFormatOpen(false) } : null}
-                onReplaceImage={() => {
-                  const only = selectedElements.length === 1 ? selectedElements[0] : undefined;
-                  if (only?.kind === "image") {
-                    inserts.replacePicture(only.id);
-                  }
-                }}
-              />
-            </div>
-          ) : null}
         </div>
-      )}
+        {sidePanel}
+      </div>
 
       {/* Every picture chosen from a file, to insert or to replace one, comes in here. */}
       <input

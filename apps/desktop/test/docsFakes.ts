@@ -176,6 +176,8 @@ export const installDocRoutes = (server: FakeServer) => {
     uploads: [] as Array<Uint8Array>,
     /** Whether the workspace's storage is full: uploads answer `StoragePoolFull`. */
     storageFull: false,
+    /** How many of the next uploads are refused as not an image (`InvalidWorkspaceRequest`). */
+    imagesRefused: 0,
     /** Each doc's listed link previews, by doc id. */
     previews: new Map<string, Array<FakeDocLinkPreview>>(),
     /** Whether the workspace shows link previews. */
@@ -521,6 +523,10 @@ export const installDocRoutes = (server: FakeServer) => {
       }
       if (bytes === undefined || bytes.length === 0) {
         return json(400, { _tag: "InvalidWorkspaceRequest", message: "Send bytes." });
+      }
+      if (routes.imagesRefused > 0) {
+        routes.imagesRefused -= 1;
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Not an image." });
       }
       routes.uploads.push(bytes);
       routes.next += 1;

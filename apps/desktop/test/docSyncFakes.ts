@@ -2,6 +2,7 @@ import { Effect, Layer, Random } from "effect";
 import type { DocSessionEvent, DocSessionState } from "../src/docsIpc.ts";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
+import { DocMediaPictures } from "../src/main/docMediaPictures/DocMediaPictures.ts";
 import { DocSync, DocSyncListener } from "../src/main/docs/DocSync.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
@@ -72,7 +73,7 @@ export const gracesDoc = (setup: Setup, role: "view" | "edit") => {
   return plan;
 };
 
-export type Services = DocSync | Workspaces | Accounts | Cache;
+export type Services = DocSync | DocMediaPictures | Workspaces | Accounts | Cache;
 
 /**
  * Runs `use` once Ada is signed in and her workspaces are listed,
@@ -118,6 +119,7 @@ export const run = <A, E>(
     Effect.provide(
       DocSync.layer({ serverAddress: serverAddressOf() }).pipe(
         Layer.provide([server, setup.room.layer, listener]),
+        Layer.provideMerge(DocMediaPictures.layer.pipe(Layer.provide(server))),
         Layer.provideMerge(workspacesLayer(setup.world, makeWorkspacesWorld())),
       ),
     ),
