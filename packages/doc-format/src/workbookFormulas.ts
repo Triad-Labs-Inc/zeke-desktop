@@ -1,0 +1,126 @@
+import { rewriteSheetReferencesInFormula, studioMaxSheetIdLength } from "@zeke/shared/studioSheets";
+import { invalidateDeletedSheetReferencesInFormula } from "@zeke/shared/studioSheetsPatch";
+
+/**
+ * A Space workbook stores each sheet reference in a formula by the sheet's
+ * stable id, not its name, so renaming a sheet changes only the sheet's
+ * name entry and never a formula someone else is typing at the same time.
+ *
+ * In the shared document `=Budget!A1` is kept as `='<id ref>'!A1`, where
+ * the id ref is U+0001 followed by the sheet id in hex. Typed text cannot
+ * hold U+0001 (`hasControlChars`), so an id ref never meets a real name,
+ * and hex keeps ids that differ only in case, or hold `:`, apart in the
+ * Excel reference grammar (sheet names compare without case and `:`
+ * separates a 3D range).
+ */
+
+/** One sheet as references name it. */
+export interface WorkbookSheetName {
+  readonly sheetId: string;
+  readonly name: string;
+}
+
+const idRefMark = "\u0001";
+const hexDigits = "0123456789abcdef";
+
+const idRefOf = (sheetId: string): string => {
+  let hex = "";
+  for (const char of sheetId) {
+    hex += (char.codePointAt(0) ?? 0).toString(16).padStart(2, "0");
+  }
+  return `${idRefMark}${hex}`;
+};
+
+/** Every id ref left in `formula`, each once. */
+const idRefsIn = (formula: string): ReadonlySet<string> => {
+  const found = new Set<string>();
+  let start = formula.indexOf(idRefMark);
+  while (start >= 0) {
+    let end = start + 1;
+    while (end < formula.length && hexDigits.includes(formula[end] ?? "")) {
+      end += 1;
+    }
+    found.add(formula.slice(start, end));
+    start = formula.indexOf(idRefMark, end);
+  }
+  return found;
+};
+
+/** The most hex digits an id ref of a valid sheet id has: two per character. */
+const maxIdRefDigits = studioMaxSheetIdLength * 2;
+
+/**
+ * The length a stored `formula` reads as when every sheet it names has a
+ * one-character name, the shortest a sheet name can be. A formula was no
+ * longer than Studio's limit when it was typed, whatever its sheets were
+ * called, and renaming a sheet never changes this length; the text it
+ * reads as can grow past the limit. Counting stops once past `max`, so a
+ * huge stored string costs no more than about `max` id refs to measure.
+ */
+export const shortestFormulaLength = (formula: string, max: number): number => {
+  let length = 0;
+  let index = 0;
+  while (index < formula.length && length <= max) {
+    const char = formula[index];
+    if (char === idRefMark) {
+      let end = index + 1;
+      while (
+        end < formula.length &&
+        end - index <= maxIdRefDigits &&
+        hexDigits.includes(formula[end] ?? "")
+      ) {
+        end += 1;
+      }
+      // The quotes around an id ref are not typed: a one-character name needs none.
+      if (formula[end] === "'") end += 1;
+      length += 1;
+      index = end;
+    } else {
+      if (!(char === "'" && formula[index + 1] === idRefMark)) length += 1;
+      index += 1;
+    }
+  }
+  return length;
+};
+
+/**
+ * `formula` with each reference to a sheet in `sheets` by name replaced by
+ * its id ref. String literals are left alone; a name no sheet has stays a
+ * name.
+ */
+export const sheetNamesToIdRefs = (
+  formula: string,
+  sheets: ReadonlyArray<WorkbookSheetName>,
+): string => {
+  if (!formula.includes("!")) {
+    return formula;
+  }
+  let out = formula;
+  for (const sheet of sheets) {
+    out = rewriteSheetReferencesInFormula(out, sheet.name, idRefOf(sheet.sheetId));
+  }
+  return out;
+};
+
+/**
+ * `formula` with each id ref replaced by its sheet's current name, and
+ * each reference to a sheet no longer in `sheets` turned into `#REF!`
+ * (`refersToGoneSheet`).
+ */
+export const idRefsToSheetNames = (
+  formula: string,
+  sheets: ReadonlyArray<WorkbookSheetName>,
+): { readonly formula: string; readonly refersToGoneSheet: boolean } => {
+  if (!formula.includes(idRefMark)) {
+    return { formula, refersToGoneSheet: false };
+  }
+  let out = formula;
+  for (const sheet of sheets) {
+    out = rewriteSheetReferencesInFormula(out, idRefOf(sheet.sheetId), sheet.name);
+  }
+  const gone = idRefsIn(out);
+  for (const idRef of gone) {
+    out = invalidateDeletedSheetReferencesInFormula(out, idRef);
+  }
+  return { formula: out, refersToGoneSheet: gone.size > 0 };
+};

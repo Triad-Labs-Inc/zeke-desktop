@@ -368,6 +368,137 @@ export const normalizeColumnWidthKey = (rawKey: string | number): string | null 
   return col !== null ? String(col) : null;
 };
 
+type IssuePush = (path: string, code: StudioSheetsValidationIssueCode, message: string) => void;
+
+/** A sheet's `frozenRows` or `frozenCols`, or `null` (with an issue pushed) when out of bounds. */
+export const validateFrozen = (
+  raw: unknown,
+  field: "frozenRows" | "frozenCols",
+  path: string,
+  push: IssuePush,
+): number | null => {
+  const max = field === "frozenRows" ? studioMaxSheetFrozenRows : studioMaxSheetFrozenCols;
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0) {
+    push(path, "invalid_payload", `${field} must be a non-negative integer.`);
+    return null;
+  }
+  if (raw > max) {
+    push(path, "limit_exceeded", `${field} exceeds maximum of ${max}.`);
+    return null;
+  }
+  return raw;
+};
+
+/**
+ * One `columnWidths` entry: its column as a number (`normalizeColumnWidthKey`)
+ * and its width rounded to hundredths, or `null` (with an issue pushed).
+ */
+export const validateColumnWidthEntry = (
+  rawKey: string,
+  raw: unknown,
+  path: string,
+  push: IssuePush,
+): { readonly column: string; readonly width: number } | null => {
+  const column = normalizeColumnWidthKey(rawKey);
+  if (column === null) {
+    push(path, "invalid_payload", `Invalid column key "${rawKey}".`);
+    return null;
+  }
+  if (
+    typeof raw !== "number" ||
+    !Number.isFinite(raw) ||
+    raw < studioMinSheetColumnWidth ||
+    raw > studioMaxSheetColumnWidth
+  ) {
+    push(
+      path,
+      "invalid_payload",
+      `Column width must be between ${studioMinSheetColumnWidth} and ${studioMaxSheetColumnWidth}.`,
+    );
+    return null;
+  }
+  return { column, width: Math.round(raw * 100) / 100 };
+};
+
+/** One `rowHeights` entry: its row and its height rounded to hundredths, or `null` (with an issue pushed). */
+export const validateRowHeightEntry = (
+  rawKey: string,
+  raw: unknown,
+  path: string,
+  push: IssuePush,
+): { readonly row: string; readonly height: number } | null => {
+  const rowNum = /^[1-9][0-9]{0,5}$/.test(rawKey) ? Number.parseInt(rawKey, 10) : null;
+  if (rowNum === null || rowNum < 1 || rowNum > studioMaxSheetRows) {
+    push(path, "invalid_payload", `Invalid row key "${rawKey}".`);
+    return null;
+  }
+  if (
+    typeof raw !== "number" ||
+    !Number.isFinite(raw) ||
+    raw < studioMinSheetRowHeight ||
+    raw > studioMaxSheetRowHeight
+  ) {
+    push(
+      path,
+      "invalid_payload",
+      `Row height must be between ${studioMinSheetRowHeight} and ${studioMaxSheetRowHeight}.`,
+    );
+    return null;
+  }
+  return { row: String(rowNum), height: Math.round(raw * 100) / 100 };
+};
+
+/**
+ * One named range, its scope among `sheetIds`, or `null` (with an issue
+ * pushed). Duplicates across ranges are the caller's to find.
+ * `allowLongFormula` skips only the formula length limit, for a reader that
+ * has checked the length its own way.
+ */
+export const validateNamedRange = (
+  raw: unknown,
+  path: string,
+  sheetIds: ReadonlySet<string>,
+  push: IssuePush,
+  options?: { readonly allowLongFormula?: boolean },
+): StudioSheetNamedRange | null => {
+  if (!isPlainSheetRecord(raw)) {
+    push(path, "invalid_payload", "Named range must be an object.");
+    return null;
+  }
+  if (!checkObjectKeys(raw, namedRangeAllowedKeys, path, push)) {
+    return null;
+  }
+  if (!isValidNamedRangeName(raw.name)) {
+    push(`${path}.name`, "invalid_payload", `Invalid named range name "${String(raw.name)}".`);
+    return null;
+  }
+  if (
+    typeof raw.formula !== "string" ||
+    !raw.formula.isWellFormed() ||
+    hasControlChars(raw.formula) ||
+    raw.formula.trim().length === 0 ||
+    (options?.allowLongFormula !== true && raw.formula.length > studioMaxSheetFormulaLength)
+  ) {
+    push(`${path}.formula`, "invalid_payload", "Named range formula is invalid.");
+    return null;
+  }
+  if (raw.scopeSheetId !== undefined) {
+    if (!isSafeSheetId(raw.scopeSheetId) || !sheetIds.has(raw.scopeSheetId)) {
+      push(
+        `${path}.scopeSheetId`,
+        "invalid_payload",
+        `Named range references unknown sheetId "${typeof raw.scopeSheetId === "string" ? raw.scopeSheetId : typeof raw.scopeSheetId}".`,
+      );
+      return null;
+    }
+  }
+  return {
+    name: raw.name,
+    formula: raw.formula,
+    ...(raw.scopeSheetId !== undefined ? { scopeSheetId: raw.scopeSheetId } : {}),
+  };
+};
+
 export const validateChartBinding = (
   raw: unknown,
   path: string,
@@ -828,51 +959,14 @@ export const validateStudioSheetsWorkbook = (input: unknown): StudioSheetsValida
         push(`${sPath}.index`, "invalid_payload", "Sheet index must be a non-negative integer.");
       }
 
-      let frozenRows: number | undefined;
-      if (rawSheet.frozenRows !== undefined) {
-        if (
-          typeof rawSheet.frozenRows !== "number" ||
-          !Number.isInteger(rawSheet.frozenRows) ||
-          rawSheet.frozenRows < 0
-        ) {
-          push(
-            `${sPath}.frozenRows`,
-            "invalid_payload",
-            "frozenRows must be a non-negative integer.",
-          );
-        } else if (rawSheet.frozenRows > studioMaxSheetFrozenRows) {
-          push(
-            `${sPath}.frozenRows`,
-            "limit_exceeded",
-            `frozenRows exceeds maximum of ${studioMaxSheetFrozenRows}.`,
-          );
-        } else {
-          frozenRows = rawSheet.frozenRows;
-        }
-      }
-
-      let frozenCols: number | undefined;
-      if (rawSheet.frozenCols !== undefined) {
-        if (
-          typeof rawSheet.frozenCols !== "number" ||
-          !Number.isInteger(rawSheet.frozenCols) ||
-          rawSheet.frozenCols < 0
-        ) {
-          push(
-            `${sPath}.frozenCols`,
-            "invalid_payload",
-            "frozenCols must be a non-negative integer.",
-          );
-        } else if (rawSheet.frozenCols > studioMaxSheetFrozenCols) {
-          push(
-            `${sPath}.frozenCols`,
-            "limit_exceeded",
-            `frozenCols exceeds maximum of ${studioMaxSheetFrozenCols}.`,
-          );
-        } else {
-          frozenCols = rawSheet.frozenCols;
-        }
-      }
+      const frozenRows =
+        rawSheet.frozenRows === undefined
+          ? null
+          : validateFrozen(rawSheet.frozenRows, "frozenRows", `${sPath}.frozenRows`, push);
+      const frozenCols =
+        rawSheet.frozenCols === undefined
+          ? null
+          : validateFrozen(rawSheet.frozenCols, "frozenCols", `${sPath}.frozenCols`, push);
 
       let columnWidths: Record<string, number> | undefined;
       if (rawSheet.columnWidths !== undefined) {
@@ -889,27 +983,14 @@ export const validateStudioSheetsWorkbook = (input: unknown): StudioSheetsValida
             );
           } else {
             for (const rawKey of keys) {
-              const normKey = normalizeColumnWidthKey(rawKey);
-              const val = rawSheet.columnWidths[rawKey];
-              if (normKey === null) {
-                push(
-                  `${sPath}.columnWidths.${rawKey}`,
-                  "invalid_payload",
-                  `Invalid column key "${rawKey}".`,
-                );
-              } else if (
-                typeof val !== "number" ||
-                !Number.isFinite(val) ||
-                val < studioMinSheetColumnWidth ||
-                val > studioMaxSheetColumnWidth
-              ) {
-                push(
-                  `${sPath}.columnWidths.${rawKey}`,
-                  "invalid_payload",
-                  `Column width must be between ${studioMinSheetColumnWidth} and ${studioMaxSheetColumnWidth}.`,
-                );
-              } else {
-                nextWidths[normKey] = Math.round(val * 100) / 100;
+              const entry = validateColumnWidthEntry(
+                rawKey,
+                rawSheet.columnWidths[rawKey],
+                `${sPath}.columnWidths.${rawKey}`,
+                push,
+              );
+              if (entry !== null) {
+                nextWidths[entry.column] = entry.width;
               }
             }
             if (Object.keys(nextWidths).length > 0) {
@@ -935,27 +1016,14 @@ export const validateStudioSheetsWorkbook = (input: unknown): StudioSheetsValida
             );
           } else {
             for (const rawKey of keys) {
-              const rowNum = /^[1-9][0-9]{0,5}$/.test(rawKey) ? Number.parseInt(rawKey, 10) : null;
-              const val = rawSheet.rowHeights[rawKey];
-              if (rowNum === null || rowNum < 1 || rowNum > studioMaxSheetRows) {
-                push(
-                  `${sPath}.rowHeights.${rawKey}`,
-                  "invalid_payload",
-                  `Invalid row key "${rawKey}".`,
-                );
-              } else if (
-                typeof val !== "number" ||
-                !Number.isFinite(val) ||
-                val < studioMinSheetRowHeight ||
-                val > studioMaxSheetRowHeight
-              ) {
-                push(
-                  `${sPath}.rowHeights.${rawKey}`,
-                  "invalid_payload",
-                  `Row height must be between ${studioMinSheetRowHeight} and ${studioMaxSheetRowHeight}.`,
-                );
-              } else {
-                nextHeights[String(rowNum)] = Math.round(val * 100) / 100;
+              const entry = validateRowHeightEntry(
+                rawKey,
+                rawSheet.rowHeights[rawKey],
+                `${sPath}.rowHeights.${rawKey}`,
+                push,
+              );
+              if (entry !== null) {
+                nextHeights[entry.row] = entry.height;
               }
             }
             if (Object.keys(nextHeights).length > 0) {
@@ -1004,8 +1072,8 @@ export const validateStudioSheetsWorkbook = (input: unknown): StudioSheetsValida
         sheetId,
         name,
         index: sIdx,
-        ...(frozenRows !== undefined ? { frozenRows } : {}),
-        ...(frozenCols !== undefined ? { frozenCols } : {}),
+        ...(frozenRows !== null ? { frozenRows } : {}),
+        ...(frozenCols !== null ? { frozenCols } : {}),
         ...(columnWidths !== undefined ? { columnWidths } : {}),
         ...(rowHeights !== undefined ? { rowHeights } : {}),
         cells,
@@ -1027,56 +1095,18 @@ export const validateStudioSheetsWorkbook = (input: unknown): StudioSheetsValida
       namedRanges = [];
       const seenNames = new Set<string>();
       for (let i = 0; i < input.namedRanges.length; i += 1) {
-        const nr: unknown = input.namedRanges[i];
         const nrPath = `namedRanges[${i}]`;
-        if (!isPlainSheetRecord(nr)) {
-          push(nrPath, "invalid_payload", "Named range must be an object.");
+        const nr = validateNamedRange(input.namedRanges[i], nrPath, seenSheetIds, push);
+        if (nr === null) {
           continue;
         }
-        if (!checkObjectKeys(nr, namedRangeAllowedKeys, nrPath, push)) {
-          continue;
-        }
-        if (!isValidNamedRangeName(nr.name)) {
-          push(
-            `${nrPath}.name`,
-            "invalid_payload",
-            `Invalid named range name "${String(nr.name)}".`,
-          );
-          continue;
-        }
-        if (
-          typeof nr.formula !== "string" ||
-          !nr.formula.isWellFormed() ||
-          hasControlChars(nr.formula) ||
-          nr.formula.trim().length === 0 ||
-          nr.formula.length > studioMaxSheetFormulaLength
-        ) {
-          push(`${nrPath}.formula`, "invalid_payload", "Named range formula is invalid.");
-          continue;
-        }
-        let scopeSheetId: string | undefined;
-        if (nr.scopeSheetId !== undefined) {
-          if (!isSafeSheetId(nr.scopeSheetId) || !seenSheetIds.has(nr.scopeSheetId)) {
-            push(
-              `${nrPath}.scopeSheetId`,
-              "invalid_payload",
-              `Named range references unknown sheetId "${typeof nr.scopeSheetId === "string" ? nr.scopeSheetId : typeof nr.scopeSheetId}".`,
-            );
-            continue;
-          }
-          scopeSheetId = nr.scopeSheetId;
-        }
-        const dedupeKey = `${scopeSheetId ?? "*"}:${nr.name.toLowerCase()}`;
+        const dedupeKey = `${nr.scopeSheetId ?? "*"}:${nr.name.toLowerCase()}`;
         if (seenNames.has(dedupeKey)) {
           push(`${nrPath}.name`, "invalid_payload", `Duplicate named range "${nr.name}".`);
           continue;
         }
         seenNames.add(dedupeKey);
-        namedRanges.push({
-          name: nr.name,
-          formula: nr.formula,
-          ...(scopeSheetId !== undefined ? { scopeSheetId } : {}),
-        });
+        namedRanges.push(nr);
       }
     }
   }

@@ -143,9 +143,10 @@ export const docTableFormatVersion = 3;
 
 /**
  * The newest stored format of each kind this code reads and writes. A deck
- * or a workbook has no format of its own yet: it stays at
- * {@link docStartFormatVersion} until its kind defines one, and a client
- * that meets a higher one than it knows for the kind opens it read-only.
+ * has no format of its own yet, and a workbook's first layout
+ * (`workbookYjsLayout.ts` in `@zeke/doc-format`) is {@link docStartFormatVersion};
+ * a client that meets a higher one than it knows for the kind opens it
+ * read-only.
  */
 export const docKindFormatVersions: Readonly<Record<DocKind, number>> = {
   doc: docFormatVersion,

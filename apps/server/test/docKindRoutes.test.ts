@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { projectDocBlocks } from "@zeke/db";
 import { commentMarkAttrKey, docYjsFragmentName } from "@zeke/doc-format";
+import { workbookFromYjsUpdate, workbookToYjsUpdate } from "@zeke/doc-format/workbook";
 import {
   Doc,
   DocComment,
@@ -320,7 +321,24 @@ describe("copying a workbook's version", () => {
             200,
             Doc,
           );
-          const kept = cells({ A1: "Revenue", B1: "42" });
+          const keptWorkbook = {
+            schemaVersion: 1 as const,
+            sheets: [
+              {
+                sheetId: "sheet-1",
+                name: "Budget",
+                index: 0,
+                frozenRows: 1,
+                cells: {
+                  A1: { input: "Revenue", style: { bold: true } },
+                  B1: { input: "42", numberFormat: "$#,##0" },
+                  C1: { input: "=B1*2" },
+                },
+              },
+            ],
+            charts: [],
+          };
+          const kept = workbookToYjsUpdate(keptWorkbook);
           yield* onDatabase(
             team.database,
             projectDocBlocks({
@@ -363,10 +381,10 @@ describe("copying a workbook's version", () => {
           const [seed] = team.recordedDocRooms.seeds;
           assert.strictEqual(seed?.docId, copy.id);
           assert.strictEqual(seed?.kind, "sheets");
-          assert.deepStrictEqual(cellsOf(seed?.update ?? new Uint8Array()), {
-            A1: "Revenue",
-            B1: "42",
-          });
+          assert.deepStrictEqual(
+            workbookFromYjsUpdate(seed?.update ?? new Uint8Array()),
+            keptWorkbook,
+          );
         }),
       ),
     timeout,

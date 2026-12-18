@@ -10,6 +10,7 @@ import * as Y from "yjs";
 import { blockIdOf, carriesBlockId } from "./blockIds.ts";
 import { buildDocSchema, docHeadingLevels, docYjsFragmentName } from "./docSchema.ts";
 import { docTableNodeNames } from "./docTableNodes.ts";
+import { inspectYjsUpdate, type YjsUpdateFormat } from "./yjsUpdateFormat.ts";
 
 const mediaNodeNames: ReadonlySet<string> = new Set(["docImage", "docLinkPreview"]);
 const tableNodeNameSet: ReadonlySet<string> = new Set(docTableNodeNames);
@@ -26,34 +27,16 @@ export const requiredDocFormatVersionOfNodeName = (nodeName: string): number => 
 };
 
 /**
- * Inspects a raw Yjs update in a single `Y.decodeUpdate` pass without building
- * a `Y.Doc`: returns `null` if the bytes are not a valid Yjs update, otherwise
- * whether it is empty and the highest `docFormatVersion` required by any
- * `Y.XmlElement` it introduces.
+ * Inspects a raw Yjs update of a prose doc ({@link inspectYjsUpdate}): the
+ * stored format it needs is the highest any `Y.XmlElement` it introduces
+ * needs.
  */
-export const inspectYjsUpdateFormat = (
-  update: Uint8Array,
-): { readonly empty: boolean; readonly requiredFormatVersion: number } | null => {
-  try {
-    const decoded = Y.decodeUpdate(update);
-    const empty = decoded.structs.length === 0 && decoded.ds.clients.size === 0;
-    let requiredFormatVersion: number = docStartFormatVersion;
-    for (const struct of decoded.structs) {
-      if (struct instanceof Y.Item && struct.content instanceof Y.ContentType) {
-        const type = struct.content.type;
-        if (type instanceof Y.XmlElement) {
-          const needed = requiredDocFormatVersionOfNodeName(type.nodeName);
-          if (needed > requiredFormatVersion) {
-            requiredFormatVersion = needed;
-          }
-        }
-      }
-    }
-    return { empty, requiredFormatVersion };
-  } catch {
-    return null;
-  }
-};
+export const inspectYjsUpdateFormat = (update: Uint8Array): YjsUpdateFormat | null =>
+  inspectYjsUpdate(update, (item) =>
+    item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlElement
+      ? requiredDocFormatVersionOfNodeName(item.content.type.nodeName)
+      : docStartFormatVersion,
+  );
 
 /**
  * Applies a stored Yjs update to a fresh local `Y.Doc` and returns it. The
