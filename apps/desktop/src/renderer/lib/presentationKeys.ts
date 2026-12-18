@@ -1,3 +1,5 @@
+import type { SlidesPresenterJump } from "../../slidesPresenterIpc.ts";
+
 /** What a key does while presenting, in the window and in presenter view alike. */
 export type PresentationKeyAction = "next" | "previous" | "first" | "last" | "end";
 
@@ -40,7 +42,7 @@ export const presentationKeyAction = (
 export interface PresentationMoves {
   /** Forward with 1, back with -1. */
   readonly step: (delta: 1 | -1) => void;
-  readonly jump: (to: "first" | "last") => void;
+  readonly jump: (to: SlidesPresenterJump) => void;
   readonly end: () => void;
 }
 

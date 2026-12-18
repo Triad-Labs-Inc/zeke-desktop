@@ -17,12 +17,14 @@ import {
 import { isAppSender } from "../appPage.ts";
 import { ipcSenderOf, sendToAppWindows } from "../appWindows.ts";
 import {
+  decodePresentationId,
   decodePresenterJump,
   decodePresenterStep,
   decodeSlidesPresenterStart,
 } from "./presenterRequests.ts";
 import {
   type PresentationDisplay,
+  type PresentationOpener,
   type PresentationRole,
   PresentationWindowFailed,
   PresentationWindows,
@@ -144,19 +146,14 @@ const electronPresentationWindows = (presentPageUrl: string) =>
     }),
   );
 
-/** `onEnded` runs as each presentation ends, before the app window hears of it. */
-const electronListener = (appPageUrl: string, onEnded: () => void) =>
+const electronListener = (appPageUrl: string) =>
   Layer.succeed(
     PresenterListener,
     PresenterListener.of({
       offeredChanged: (offered) =>
         sendToAppWindows(appPageUrl, SlidesPresenterChannel.presenterViewOfferedChanged, offered),
       ended: (ended) =>
-        Effect.sync(onEnded).pipe(
-          Effect.andThen(
-            sendToAppWindows(appPageUrl, SlidesPresenterChannel.presenterViewEnded, ended),
-          ),
-        ),
+        sendToAppWindows(appPageUrl, SlidesPresenterChannel.presenterViewEnded, ended),
     }),
   );
 
@@ -186,18 +183,13 @@ const fork = (effect: Effect.Effect<void>) => {
 export const startSlidesPresenter = (appPageUrl: string, presentPageUrl: string) =>
   Effect.gen(function* () {
     // Stops following the app window that started the running presentation.
-    let releaseOpener: (() => void) | null = null;
-    const forgetOpener = () => {
-      releaseOpener?.();
-      releaseOpener = null;
-    };
     const presenter = Context.get(
       yield* Layer.build(
         SlidesPresenter.layer.pipe(
           Layer.provide([
             electronDisplays,
             electronPresentationWindows(presentPageUrl),
-            electronListener(appPageUrl, forgetOpener),
+            electronListener(appPageUrl),
           ]),
         ),
       ),
@@ -219,26 +211,23 @@ export const startSlidesPresenter = (appPageUrl: string, presentPageUrl: string)
           }
           const contents = event.sender;
           const openerWindow = BrowserWindow.fromWebContents(contents);
-          const opener = {
-            id: contents.id,
+          const opener: PresentationOpener = {
             displayId:
               openerWindow === null ? null : screen.getDisplayMatching(openerWindow.getBounds()).id,
+            watchGone: (gone) => {
+              const onGone = () => fork(gone);
+              return Effect.sync(() => {
+                openerWindow?.once("close", onGone);
+                contents.once("destroyed", onGone);
+                return () => {
+                  openerWindow?.off("close", onGone);
+                  contents.off("destroyed", onGone);
+                };
+              });
+            },
           };
-          // The app window closing (or only hiding, on macOS) or its page
-          // going away ends the presentation it started.
-          const gone = () => fork(presenter.openerGone(opener.id));
           return run(
             presenter.start(show, opener).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  openerWindow?.once("close", gone);
-                  contents.once("destroyed", gone);
-                  releaseOpener = () => {
-                    openerWindow?.off("close", gone);
-                    contents.off("destroyed", gone);
-                  };
-                }),
-              ),
               Effect.map((presentationId): SlidesPresenterStartAnswer => ({
                 ok: true,
                 presentationId,
@@ -255,9 +244,10 @@ export const startSlidesPresenter = (appPageUrl: string, presentPageUrl: string)
             ),
           );
         },
-        [SlidesPresenterChannel.endPresenterView]: async (event) => {
-          if (fromApp(event)) {
-            await run(presenter.end);
+        [SlidesPresenterChannel.endPresenterView]: async (event, input) => {
+          const presentationId = decodePresentationId(input);
+          if (fromApp(event) && presentationId !== null) {
+            await run(presenter.end(presentationId));
           }
         },
         [PresenterWindowChannel.load]: async (event) => {
@@ -295,7 +285,7 @@ export const startSlidesPresenter = (appPageUrl: string, presentPageUrl: string)
     };
 
     const onDisplaysChanged = () => fork(presenter.displaysChanged);
-    const onQuit = () => fork(presenter.end);
+    const onQuit = () => fork(presenter.end());
 
     yield* Effect.acquireRelease(
       Effect.sync(() => {
@@ -325,6 +315,6 @@ export const startSlidesPresenter = (appPageUrl: string, presentPageUrl: string)
           screen.off("display-added", onDisplaysChanged);
           screen.off("display-removed", onDisplaysChanged);
           app.off("before-quit", onQuit);
-        }).pipe(Effect.andThen(presenter.end), Effect.andThen(Effect.sync(forgetOpener))),
+        }).pipe(Effect.andThen(presenter.end())),
     );
   });

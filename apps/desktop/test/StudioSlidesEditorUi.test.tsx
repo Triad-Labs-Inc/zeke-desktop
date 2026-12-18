@@ -102,6 +102,7 @@ const renderEditor = (
       charts={[revenueChart]}
       resolvedAssets={resolvedAssets}
       output={overrides.output ?? fakeSlidesOutput()}
+      exporting={false}
       {...(overrides.onClose !== undefined ? { onClose: overrides.onClose } : {})}
     />,
   );
@@ -702,7 +703,6 @@ describe("the Slides editor in the Studio preview pane", () => {
         fileId: file.fileId,
         format: "pptx",
         versionNumber: 1,
-        versionInName: true,
         expectedScope: scopeA,
       });
     });
@@ -753,7 +753,7 @@ const openWithCutPicture = () => {
       presenter={undefined}
       exportToDownloads={async () => ({ ok: false, message: "Not in this test." })}
       onShowExport={() => undefined}
-      exportBusy={{ get: () => false, subscribe: () => () => undefined }}
+      exporting={false}
       onClose={() => undefined}
     />
   );

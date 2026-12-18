@@ -12,12 +12,6 @@ import type {
  * Presenting on one screen needs nothing from here: the editor draws it.
  */
 
-/** What presenter view shows: the deck as it is when presenting starts. */
-export type SlidesPresentation = SlidesPresenterStart;
-
-/** The presentation that ended, and the slide it ended on. */
-export type SlidesPresentationEnd = SlidesPresenterEnded;
-
 export type SlidesExportFormat = "pdf" | "pptx";
 
 export type SlidesExportAnswer =
@@ -34,8 +28,6 @@ export type SlidesExportAnswer =
 export interface SlidesOutputSnapshot {
   /** A second display is there, so presenter view can open. */
   readonly presenterViewOffered: boolean;
-  /** An export is under way. */
-  readonly exporting: boolean;
 }
 
 export interface SlidesOutput {
@@ -43,11 +35,12 @@ export interface SlidesOutput {
   readonly subscribe: (listener: () => void) => () => void;
   /** Opens presenter view; the answer names the presentation, or says why it could not. */
   readonly startPresenterView: (
-    presentation: SlidesPresentation,
+    presentation: SlidesPresenterStart,
   ) => Promise<SlidesPresenterStartAnswer>;
-  readonly endPresenterView: () => void;
+  /** Ends presentation `presentationId`, if it still runs. */
+  readonly endPresenterView: (presentationId: number) => void;
   /** Hears each presentation's end, however it ended. */
-  readonly onPresenterViewEnded: (listener: (end: SlidesPresentationEnd) => void) => () => void;
+  readonly onPresenterViewEnded: (listener: (end: SlidesPresenterEnded) => void) => () => void;
   /**
    * Exports the deck once every change is saved: exactly the version that
    * holds them, or the one on screen when there was nothing to save.

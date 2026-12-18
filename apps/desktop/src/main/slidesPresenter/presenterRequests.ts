@@ -73,3 +73,9 @@ export const decodePresenterStep = (input: unknown): 1 | -1 | null =>
 /** A presentation window's jump to the first or last slide, else `null`. */
 export const decodePresenterJump = (input: unknown): SlidesPresenterJump | null =>
   Option.getOrNull(Option.map(decodeJump(input), (request) => request.to));
+
+const decodeEnd = Schema.decodeUnknownOption(Schema.Struct({ presentationId: Schema.Int }));
+
+/** The presentation the app window asks to end, else `null`. */
+export const decodePresentationId = (input: unknown): number | null =>
+  Option.getOrNull(Option.map(decodeEnd(input), (request) => request.presentationId));

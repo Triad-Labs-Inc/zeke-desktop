@@ -240,6 +240,13 @@ export interface StudioSlidesSession extends SlidesSession {
   readonly whenSavedVersion: () => Promise<number | null>;
 }
 
+/** How a session's changes stood when they settled. */
+interface Settled {
+  readonly saved: boolean;
+  /** The version that holds them. */
+  readonly versionNumber: number | null;
+}
+
 /** Saves a deck through Studio's versioned document patch. */
 export const makeStudioSlidesSave =
   (
@@ -312,7 +319,10 @@ export const createStudioSlidesSession = (
   let latest: StudioSlidesVersion | null = null;
   let awaitingLatest: "reload" | "reapply" | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
-  let savedWaiters: Array<(saved: boolean) => void> = [];
+  // Each told, once the changes settle, whether they saved and the version
+  // that holds them, read then: before a version another writer saved
+  // meanwhile is taken.
+  let savedWaiters: Array<(settled: Settled) => void> = [];
   // The host may show our own new version before the save call returns; a
   // version that arrives mid-save is judged once the save has settled.
   let arrivedDuringSave: StudioSlidesVersion | null = null;
@@ -373,17 +383,36 @@ export const createStudioSlidesSession = (
 
   const isSettled = (): boolean => pending.length === 0 && !saving;
 
+  const settledNow = (): Settled => ({
+    saved: problem === null,
+    versionNumber: base.versionNumber,
+  });
+
+  /** Resolves once every change so far settles, with how things stood then. */
+  const whenSettled = (): Promise<Settled> => {
+    if (pending.length > 0 && !saving) {
+      cancelSave();
+      void saveNow();
+    }
+    if (isSettled() || problem !== null) {
+      return Promise.resolve(settledNow());
+    }
+    return new Promise((resolve) => {
+      savedWaiters.push(resolve);
+    });
+  };
+
   const changed = () => {
     snapshot = buildSnapshot();
     for (const listener of listeners) {
       listener();
     }
     if (isSettled() || problem !== null) {
-      const saved = problem === null;
+      const settled = settledNow();
       const waiters = savedWaiters;
       savedWaiters = [];
       for (const resolve of waiters) {
-        resolve(saved);
+        resolve(settled);
       }
     }
   };
@@ -717,20 +746,12 @@ export const createStudioSlidesSession = (
       scheduleSave();
     },
 
-    whenSaved: () => {
-      if (pending.length > 0 && !saving) {
-        cancelSave();
-        void saveNow();
-      }
-      if (isSettled() || problem !== null) {
-        return Promise.resolve(problem === null);
-      }
-      return new Promise((resolve) => {
-        savedWaiters.push(resolve);
-      });
-    },
+    whenSaved: async () => (await whenSettled()).saved,
 
-    whenSavedVersion: async () => ((await session.whenSaved()) ? base.versionNumber : null),
+    whenSavedVersion: async () => {
+      const settled = await whenSettled();
+      return settled.saved ? settled.versionNumber : null;
+    },
 
     receiveVersion: (version) => {
       // Whose version it is does not matter: it says which files are gone now.

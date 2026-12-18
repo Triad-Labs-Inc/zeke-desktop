@@ -80,18 +80,22 @@ export class PresenterViewNotOffered extends Data.TaggedError("PresenterViewNotO
 /** A call from a window that is not one of the running presentation's. */
 export class NoPresentation extends Data.TaggedError("NoPresentation")<{}> {}
 
-/** The app window that started a presentation, as its calls name it. */
+/** The app window that starts a presentation. */
 export interface PresentationOpener {
-  /** The id of its page. */
-  readonly id: number;
   /** The display it is on; presenter view goes there. */
   readonly displayId: number | null;
+  /**
+   * Runs `gone` once the window closes (or only hides, on macOS) or its page
+   * goes away; the answer stops watching.
+   */
+  readonly watchGone: (gone: Effect.Effect<void>) => Effect.Effect<() => void>;
 }
 
 interface Running {
   /** Names this presentation to the app window, so it ignores the end of an older one. */
   readonly id: number;
-  readonly openerId: number;
+  /** Stops watching the app window that started it. */
+  readonly releaseOpener: () => void;
   readonly show: SlidesPresenterStart;
   readonly index: number;
   readonly presenter: PresentationWindow;
@@ -160,6 +164,7 @@ const makeSlidesPresenter = Effect.gen(function* () {
   const endRunning = (current: Running) =>
     Effect.gen(function* () {
       yield* Ref.set(running, null);
+      current.releaseOpener();
       yield* current.presenter.close;
       yield* current.audience.close;
       yield* listener.ended({
@@ -197,6 +202,15 @@ const makeSlidesPresenter = Effect.gen(function* () {
       );
     });
 
+  /** Ends presentation `presentationId`, or whichever runs when none is named. */
+  const end = (presentationId?: number) =>
+    Effect.gen(function* () {
+      const current = yield* Ref.get(running);
+      if (current !== null && (presentationId === undefined || presentationId === current.id)) {
+        yield* endRunning(current);
+      }
+    }).pipe(Semaphore.withPermit(lock));
+
   const windowClosed = (windowId: number) =>
     withOwnWindow(windowId, ["presenter", "audience"], endRunning);
 
@@ -217,9 +231,11 @@ const makeSlidesPresenter = Effect.gen(function* () {
         .open("audience", audienceDisplay, windowClosed)
         .pipe(Effect.tapError(() => presenter.close));
       const id = yield* Ref.updateAndGet(lastPresentationId, (n) => n + 1);
+      // Watched while the lock is held, so no end can come between.
+      const releaseOpener = yield* opener.watchGone(end(id));
       yield* Ref.set(running, {
         id,
-        openerId: opener.id,
+        releaseOpener,
         show,
         index: clampIndex(show, show.startIndex),
         presenter,
@@ -229,13 +245,6 @@ const makeSlidesPresenter = Effect.gen(function* () {
       });
       return id;
     }).pipe(Semaphore.withPermit(lock));
-
-  const end = Effect.gen(function* () {
-    const current = yield* Ref.get(running);
-    if (current !== null) {
-      yield* endRunning(current);
-    }
-  }).pipe(Semaphore.withPermit(lock));
 
   /** A display came or went: says whether presenter view is offered, and ends one that lost a display. */
   const displaysChanged = Effect.gen(function* () {
@@ -300,13 +309,6 @@ const makeSlidesPresenter = Effect.gen(function* () {
       ),
     swapScreens,
     endFrom: (windowId) => withOwnWindow(windowId, ["presenter", "audience"], endRunning),
-    openerGone: (openerId) =>
-      Effect.gen(function* () {
-        const current = yield* Ref.get(running);
-        if (current?.openerId === openerId) {
-          yield* endRunning(current);
-        }
-      }).pipe(Semaphore.withPermit(lock)),
   });
 });
 
@@ -323,8 +325,11 @@ export class SlidesPresenter extends Context.Service<
       show: SlidesPresenterStart,
       opener: PresentationOpener,
     ): Effect.Effect<number, PresenterViewNotOffered | PresentationWindowFailed>;
-    /** Ends the presentation, if one runs: for the app window and the app's quit. */
-    readonly end: Effect.Effect<void>;
+    /**
+     * Ends presentation `presentationId` if it still runs, as the app window
+     * asks; with no id, whichever runs, as the app's quit does.
+     */
+    end(presentationId?: number): Effect.Effect<void>;
     readonly displaysChanged: Effect.Effect<void>;
     windowClosed(windowId: number): Effect.Effect<void>;
     loadPresenter(windowId: number): Effect.Effect<PresenterViewLoad, NoPresentation>;
@@ -334,8 +339,6 @@ export class SlidesPresenter extends Context.Service<
     /** From the presenter window only. */
     swapScreens(windowId: number): Effect.Effect<void>;
     endFrom(windowId: number): Effect.Effect<void>;
-    /** The app window that started the presentation closed or went away: it ends too. */
-    openerGone(openerId: number): Effect.Effect<void>;
   }
 >()("@zeke/desktop/SlidesPresenter") {
   static readonly layer = Layer.effect(SlidesPresenter, makeSlidesPresenter);

@@ -68,6 +68,7 @@ const renderEditor = (session: StudioSlidesSession) =>
       charts={[]}
       resolvedAssets={{}}
       output={fakeSlidesOutput()}
+      exporting={false}
       onClose={onClose}
     />,
   );
@@ -240,6 +241,7 @@ describe("a chart that shows another chart's data", () => {
         charts={[outside]}
         resolvedAssets={{}}
         output={fakeSlidesOutput()}
+        exporting={false}
         onClose={onClose}
       />,
     );

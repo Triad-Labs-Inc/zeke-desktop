@@ -14,7 +14,7 @@ import {
 import type { SlidesPresenterZekeApi } from "../../../slidesPresenterIpc.ts";
 import type { StudioStoreActions } from "../../lib/studioStoreTypes.ts";
 import { useReloadForMissingPreviews } from "../../lib/useReloadForMissingPreviews.ts";
-import { createWindowSlidesOutput, type SlidesExportBusy } from "../../lib/windowSlidesOutput.ts";
+import { createWindowSlidesOutput } from "../../lib/windowSlidesOutput.ts";
 import { PdfPreview } from "../file-preview/pdf-preview.tsx";
 import { type SlidesEditorMenuGroup, StudioSlidesEditor } from "./studio-slides-editor.tsx";
 
@@ -31,10 +31,10 @@ export interface StudioSlidesDocumentProps {
   readonly onImportImage: StudioSlidesImportImage;
   /** The window's presenter view calls, if it has them. */
   readonly presenter: SlidesPresenterZekeApi | undefined;
+  /** Studio is busy, as with an export. */
+  readonly exporting: boolean;
   readonly exportToDownloads: StudioStoreActions["exportDocumentToDownloads"];
   readonly onShowExport: (exportId: string) => void;
-  /** Whether Studio is busy, as an export makes it. */
-  readonly exportBusy: SlidesExportBusy;
   readonly onOpenExternal?: (() => Promise<void>) | undefined;
   readonly onClose: () => void;
 }
@@ -53,9 +53,9 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   onRefreshLatest,
   onImportImage,
   presenter,
+  exporting,
   exportToDownloads,
   onShowExport,
-  exportBusy,
   onOpenExternal,
   onClose,
 }: StudioSlidesDocumentProps) {
@@ -83,18 +83,12 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   const [output] = useState(() =>
     createWindowSlidesOutput({
       presenter,
-      busy: exportBusy,
       exportDeck: async (format) => {
         const versionNumber = await session.whenSavedVersion();
         if (versionNumber === null) {
           return { ok: false, message: "Save your changes before exporting." };
         }
-        const answer = await exportToDownloads(
-          payload.fileId,
-          format,
-          versionNumber,
-          historicalVersionNumber !== null,
-        );
+        const answer = await exportToDownloads(payload.fileId, format, versionNumber);
         if (!answer.ok) {
           return answer;
         }
@@ -170,6 +164,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       charts={payload.charts}
       resolvedAssets={payload.resolvedAssets}
       output={output}
+      exporting={exporting}
       menuGroups={groups}
       alternateView={
         showPdf && companionPdfBytes !== undefined ? (

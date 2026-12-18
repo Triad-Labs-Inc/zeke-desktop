@@ -2,12 +2,7 @@ import type { StudioLibraryFile, StudioLibraryFileFilter } from "@zeke/shared";
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import type { StoreApi } from "zustand/vanilla";
-import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
-import type {
-  StudioDocumentIpcAnswer,
-  StudioDocumentPatchResult,
-  StudioZekeApi,
-} from "../../studioIpc.ts";
+import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
 import { livePreviewPayloadAfterPatch, refreshesLivePreviewInPlace } from "./studioLivePreview.ts";
 import type {
   StudioApiProvider,
@@ -94,10 +89,6 @@ export interface StudioPreviewAndSearchActionsDeps {
   readonly listFileVersions: (fileId: string) => Promise<unknown>;
 }
 
-/** Whether the window's API also has presenter view's calls, as the app's window does. */
-const hasSlidesPresenter = (api: StudioZekeApi): api is StudioZekeApi & SlidesPresenterZekeApi =>
-  "startPresenterView" in api;
-
 /** What an export's warnings show over the preview it came from; `null` when it has none. */
 const exportDisclosure = (
   fileId: string,
@@ -127,7 +118,6 @@ export const createStudioPreviewAndSearchActions = (
     | "patchDocument"
     | "exportDocumentToDownloads"
     | "showDocumentExport"
-    | "slidesPresenter"
     | "openSourceChat"
     | "setFileSearchQuery"
     | "setFileSearchFilter"
@@ -999,7 +989,7 @@ export const createStudioPreviewAndSearchActions = (
 
       searchLibraryFiles,
 
-      exportDocumentToDownloads: async (fileId, format, versionNumber, versionInName) => {
+      exportDocumentToDownloads: async (fileId, format, versionNumber) => {
         const api = getApi();
         const state = get();
         if (api === undefined || state.scope === null) {
@@ -1012,8 +1002,7 @@ export const createStudioPreviewAndSearchActions = (
           const answer = await api.saveStudioDocumentExportToDownloads({
             fileId,
             format,
-            versionNumber,
-            ...(versionInName ? { versionInName } : {}),
+            ...(versionNumber !== undefined ? { versionNumber } : {}),
             expectedScope: state.scope,
           });
           if (!stillInScope()) {
@@ -1023,10 +1012,11 @@ export const createStudioPreviewAndSearchActions = (
             set({ busyAction: false });
             return { ok: false, message: answer.message };
           }
-          // The live preview's disclosure names no version; an older version's names its own.
+          // Shown over the preview it came from: a live one names no version.
+          const target = get().previewTarget;
           const disclosure = exportDisclosure(
             fileId,
-            versionInName ? versionNumber : null,
+            target?.fileId === fileId ? target.versionNumber : null,
             answer.data.fileName,
             answer.data.warnings,
           );
@@ -1037,7 +1027,6 @@ export const createStudioPreviewAndSearchActions = (
           );
           // A PDF export keeps a copy beside the version: an open live deck
           // reloads in place, so its ⋯ menu offers the PDF copy at once.
-          const target = get().previewTarget;
           if (format === "pdf" && target?.fileId === fileId && target.versionNumber === null) {
             void openFilePreviewInternal(fileId, null, null, true);
           }
@@ -1048,11 +1037,6 @@ export const createStudioPreviewAndSearchActions = (
           }
           return { ok: false, message: "Could not export this file." };
         }
-      },
-
-      slidesPresenter: () => {
-        const api = getApi();
-        return api !== undefined && hasSlidesPresenter(api) ? api : undefined;
       },
 
       showDocumentExport: async (exportId) => {

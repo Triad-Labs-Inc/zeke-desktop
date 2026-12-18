@@ -73,7 +73,8 @@ export interface SlidesPresenterZekeApi {
   isPresenterViewOffered(): Promise<boolean>;
   onPresenterViewOfferedChanged(listener: (offered: boolean) => void): () => void;
   startPresenterView(request: SlidesPresenterStart): Promise<SlidesPresenterStartAnswer>;
-  endPresenterView(): Promise<void>;
+  /** Ends presentation `presentationId`, if it still runs. */
+  endPresenterView(presentationId: number): Promise<void>;
   onPresenterViewEnded(listener: (ended: SlidesPresenterEnded) => void): () => void;
 }
 

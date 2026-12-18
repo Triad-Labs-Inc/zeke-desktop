@@ -6,7 +6,6 @@ import type {
   StudioDocumentIpcAnswer,
   StudioExportDocumentIpcRequest,
   StudioSavedExport,
-  StudioSaveExportToDownloadsRequest,
 } from "../../studioIpc.ts";
 import { writeDownload } from "../messageFiles/downloadFiles.ts";
 import { safeDownloadName } from "../messageFiles/messageFileLists.ts";
@@ -27,17 +26,20 @@ export const makeStudioExportDownloads = (deps: {
   readonly exportDocument: (
     request: StudioExportDocumentIpcRequest,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
+  /** The file's newest version number, or `null` when it cannot be read. */
+  readonly latestVersionNumber: (
+    request: StudioExportDocumentIpcRequest,
+  ) => Effect.Effect<number | null>;
   readonly directories: StudioDirectoriesService;
 }) => {
   // Export id to the file's path, oldest first.
   const saved = new Map<string, string>();
 
   const saveToDownloads = (
-    request: StudioSaveExportToDownloadsRequest,
+    request: StudioExportDocumentIpcRequest,
   ): Effect.Effect<StudioDocumentIpcAnswer<StudioSavedExport>> =>
     Effect.gen(function* () {
-      const { versionInName, ...exportRequest } = request;
-      const exported = yield* deps.exportDocument(exportRequest);
+      const exported = yield* deps.exportDocument(request);
       if (!exported.ok) {
         return exported;
       }
@@ -54,11 +56,11 @@ export const makeStudioExportDownloads = (deps: {
         data.encoding === "base64" && data.contentBase64 !== undefined
           ? Buffer.from(data.contentBase64, "base64")
           : Buffer.from(data.contentUtf8 ?? "", "utf8");
+      // An older version's file says which version it is, as Save a copy's does.
+      const latest = yield* deps.latestVersionNumber(request);
+      const older = latest !== null && data.versionNumber < latest;
       const name = safeDownloadName(
-        defaultSaveFileNameFor(
-          data.fileName,
-          versionInName === true ? request.versionNumber : undefined,
-        ),
+        defaultSaveFileNameFor(data.fileName, older ? data.versionNumber : undefined),
       );
       const written = yield* Effect.promise(() =>
         writeDownload({

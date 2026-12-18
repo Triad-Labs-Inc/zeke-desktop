@@ -42,7 +42,6 @@ import type {
   StudioRevealLibraryFileResult,
   StudioSaveDocumentExportIpcRequest,
   StudioSavedExport,
-  StudioSaveExportToDownloadsRequest,
   StudioSaveLibraryFileCopyRequest,
   StudioSaveLibraryFileCopyResult,
   StudioSearchLibraryFilesRequest,
@@ -151,7 +150,7 @@ export interface StudioFileOperationsService {
   ) => Effect.Effect<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
   /** Exports to the Downloads folder under a free name; see `studioExportDownloads.ts`. */
   readonly saveDocumentExportToDownloads: (
-    request: StudioSaveExportToDownloadsRequest,
+    request: StudioSaveDocumentExportIpcRequest,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioSavedExport>>;
   readonly showDocumentExport: (
     request: StudioShowDocumentExportRequest,
@@ -282,6 +281,19 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
 
   const exportDownloads = makeStudioExportDownloads({
     exportDocument: (request) => publicApi.exportDocument(request),
+    latestVersionNumber: (request) =>
+      publicApi
+        .listLibraryFileVersions({
+          fileId: request.fileId,
+          ...(request.expectedScope !== undefined ? { expectedScope: request.expectedScope } : {}),
+        })
+        .pipe(
+          Effect.map((answer) =>
+            answer.ok && answer.data.length > 0
+              ? Math.max(...answer.data.map((version) => version.versionNumber))
+              : null,
+          ),
+        ),
     directories,
   });
 
@@ -970,7 +982,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
         );
       }),
 
-    saveDocumentExportToDownloads: (request: StudioSaveExportToDownloadsRequest) =>
+    saveDocumentExportToDownloads: (request: StudioSaveDocumentExportIpcRequest) =>
       enabled ? exportDownloads.saveToDownloads(request) : Effect.succeed(studioDisabledAnswer()),
 
     showDocumentExport: (request: StudioShowDocumentExportRequest) =>

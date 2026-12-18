@@ -84,6 +84,7 @@ const renderEditor = (session: StudioSlidesSession, title = "Q4 Review") =>
       charts={[]}
       resolvedAssets={{}}
       output={fakeSlidesOutput()}
+      exporting={false}
     />,
   );
 
@@ -162,6 +163,7 @@ describe("editing objects on the slide", () => {
         charts={[]}
         resolvedAssets={{}}
         output={fakeSlidesOutput()}
+        exporting={false}
         onClose={onClose}
       />,
     );
@@ -253,6 +255,7 @@ describe("editing objects on the slide", () => {
           charts={[]}
           resolvedAssets={{}}
           output={fakeSlidesOutput()}
+          exporting={false}
         />
         <StudioSlidesEditor
           session={deckB}
@@ -261,6 +264,7 @@ describe("editing objects on the slide", () => {
           charts={[]}
           resolvedAssets={{}}
           output={fakeSlidesOutput()}
+          exporting={false}
         />
       </>,
     );

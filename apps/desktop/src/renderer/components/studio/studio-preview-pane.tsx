@@ -1,6 +1,5 @@
 import { memo, useCallback, useMemo } from "react";
-import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
-import type { SlidesExportBusy } from "../../lib/windowSlidesOutput.ts";
+import { studioWindowApi, useStudioStore } from "../../lib/studioStore.ts";
 import { FilePreviewShell } from "../file-preview/file-preview-shell.tsx";
 import {
   type FilePreviewActions,
@@ -19,12 +18,6 @@ import type { SlidesEditorMenuGroup, SlidesEditorMenuItem } from "./studio-slide
  * Reads only preview + library metadata slices so streaming `text_delta`
  * updates in the adjacent chat viewport never re-render the preview pane.
  */
-/** Studio is busy exporting while `busyAction` is on, as an export turns it on. */
-const studioExportBusy: SlidesExportBusy = {
-  get: () => studioStore.getState().busyAction,
-  subscribe: (listener) => studioStore.subscribe(listener),
-};
-
 export const StudioPreviewPane = memo(function StudioPreviewPane() {
   const previewTarget = useStudioStore((s) => s.previewTarget);
   const previewState = useStudioStore((s) => s.previewState);
@@ -272,10 +265,10 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
         onPatchDocument={actions.patchDocument}
         onRefreshLatest={handleRefreshLatest}
         onImportImage={actions.importSlidesImage}
-        presenter={actions.slidesPresenter()}
+        presenter={studioWindowApi()}
+        exporting={busyAction}
         exportToDownloads={actions.exportDocumentToDownloads}
         onShowExport={(exportId) => void actions.showDocumentExport(exportId)}
-        exportBusy={studioExportBusy}
         onOpenExternal={previewActions.onOpenExternal}
         onClose={previewActions.onClose}
       />

@@ -20,7 +20,8 @@ export const createSlidesPresenterPreloadApi = (
   },
   startPresenterView: (request) =>
     ipcRenderer.invoke(SlidesPresenterChannel.startPresenterView, request),
-  endPresenterView: () => ipcRenderer.invoke(SlidesPresenterChannel.endPresenterView),
+  endPresenterView: (presentationId) =>
+    ipcRenderer.invoke(SlidesPresenterChannel.endPresenterView, { presentationId }),
   onPresenterViewEnded: (listener) => {
     const handler = (_event: IpcRendererEvent, ended: SlidesPresenterEnded) => listener(ended);
     ipcRenderer.on(SlidesPresenterChannel.presenterViewEnded, handler);

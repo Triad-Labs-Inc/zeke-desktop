@@ -198,6 +198,28 @@ describe("exports of a hand-built deck holding every kind of object", () => {
         ]);
         const unknown = yield* studio.showDocumentExport({ exportId: "not-one" });
         assert.deepStrictEqual(unknown, { ok: true, data: { shown: false } });
+
+        // Once there is a newer version, an older one's file says which it is.
+        const patched = yield* studio.patchDocument({
+          fileId: created.data.file.fileId,
+          expectedBaseVersionId: created.data.version.versionId,
+          ops: [{ op: "set_title", title: "Every object, again" }],
+        });
+        assert.isTrue(patched.ok);
+        const older = yield* studio.saveDocumentExportToDownloads({
+          fileId: created.data.file.fileId,
+          format: "pptx",
+          versionNumber: 1,
+          expectedScope: scopeA,
+        });
+        assert.strictEqual(older.ok ? older.data.fileName : older.message, "Every-object-v1.pptx");
+        const latest = yield* studio.saveDocumentExportToDownloads({
+          fileId: created.data.file.fileId,
+          format: "pptx",
+          versionNumber: 2,
+          expectedScope: scopeA,
+        });
+        assert.isTrue(latest.ok && !latest.data.fileName.includes("-v2"));
       }).pipe(Effect.provide(harness.layer));
     }),
   );

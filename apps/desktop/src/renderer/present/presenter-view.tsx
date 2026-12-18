@@ -1,4 +1,3 @@
-import { clampSlideIndex } from "@zeke/shared/studioSlides";
 import { useEffect, useState } from "react";
 import type { PresenterViewLoad, PresenterWindowApi } from "../../slidesPresenterIpc.ts";
 import { StudioSlideCanvas } from "../components/studio/studio-slide-canvas.tsx";
@@ -57,9 +56,8 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
     return <main aria-label="Presenter view" className="h-screen bg-[#191816]" />;
   }
   const slideCount = show.deck.slides.length;
-  const shownIndex = clampSlideIndex(slideCount, index);
-  const slide = show.deck.slides[shownIndex];
-  const next = show.deck.slides[shownIndex + 1];
+  const slide = show.deck.slides[index];
+  const next = show.deck.slides[index + 1];
   if (slide === undefined) {
     return null;
   }
@@ -92,8 +90,8 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
           </span>
         </div>
         <p className="min-w-0 truncate text-[14px]/5 text-[#A39F9A]">
-          {show.title} · slide{" "}
-          <span className="font-semibold text-[#F2F1EF]">{shownIndex + 1}</span> of {slideCount}
+          {show.title} · slide <span className="font-semibold text-[#F2F1EF]">{index + 1}</span> of{" "}
+          {slideCount}
         </p>
         <div className="flex items-center gap-2">
           <button type="button" className={barButton} onClick={() => api.swapScreens()}>
@@ -120,7 +118,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
             >
               <button
                 type="button"
-                aria-label={`Slide ${shownIndex + 1}, click for the next`}
+                aria-label={`Slide ${index + 1}, click for the next`}
                 onClick={() => api.step(1)}
                 className="aspect-video w-full overflow-hidden rounded-[4px] outline-none focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60"
               >
@@ -135,7 +133,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
               <div className="flex items-center justify-center gap-3 pt-1">
                 <button
                   type="button"
-                  disabled={shownIndex === 0}
+                  disabled={index === 0}
                   onClick={() => api.step(-1)}
                   className="rounded-lg border border-[#4A4744] px-3.5 py-[5px] text-[13px]/5 text-[#F2F1EF] outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60 disabled:opacity-40"
                 >
@@ -154,7 +152,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
           </div>
         </section>
         <section aria-label="Next and notes" className="flex min-w-0 flex-[504] flex-col gap-3">
-          <h2 className={label}>{next !== undefined ? `Next · ${shownIndex + 2}` : "Next"}</h2>
+          <h2 className={label}>{next !== undefined ? `Next · ${index + 2}` : "Next"}</h2>
           {next !== undefined ? (
             <div className="aspect-video w-full shrink-0 overflow-hidden rounded-[4px]">
               <StudioSlideCanvas

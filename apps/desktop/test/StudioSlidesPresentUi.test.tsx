@@ -56,6 +56,7 @@ const renderEditor = (
       charts={[]}
       resolvedAssets={{}}
       output={output}
+      exporting={false}
       onClose={onClose}
     />,
   );
@@ -238,7 +239,7 @@ describe("presenter view", () => {
     });
     expect(presenter.started).toHaveLength(1);
     unmount();
-    expect(presenter.endCalls()).toBe(1);
+    expect(presenter.endedIds).toEqual([1]);
     expect(presenter.listenerCount()).toBe(0);
   });
 });
@@ -345,5 +346,65 @@ describe("the version an export takes", () => {
     save.mockResolvedValueOnce({ ok: false, conflict: false, message: "Disk full." });
     session.apply([{ type: "set_notes", slideId: slideIds[0]!, notes: "Again" }]);
     expect(await session.whenSavedVersion()).toBeNull();
+  });
+});
+
+describe("presenter view's answer coming late", () => {
+  it("ends only its own presentation when the deck closed before the answer", async () => {
+    const presenter = fakePresenterApi({ offered: true, holdStarts: true });
+    const { session } = makeSession();
+    const { unmount } = renderEditor(session, fakeSlidesOutput({ presenter: presenter.api }));
+    await act(async () => undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    unmount();
+    await act(async () => {
+      presenter.answerStart();
+    });
+    expect(presenter.endedIds).toEqual([1]);
+  });
+
+  it("is not left presenting when its presentation ended before the answer", async () => {
+    const presenter = fakePresenterApi({ offered: true, holdStarts: true });
+    const { session } = makeSession();
+    renderEditor(session, fakeSlidesOutput({ presenter: presenter.api }));
+    await act(async () => undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    // Its window closed at once, before the answer reached the editor.
+    act(() => presenter.end({ slideId: slideIds[3]!, index: 3 }, 1));
+    await act(async () => {
+      presenter.answerStart();
+    });
+    expect(currentSlideNumber()).toBe(4);
+
+    // Present works again.
+    fireEvent.click(screen.getByRole("button", { name: "Present" }));
+    expect(presenter.started).toHaveLength(2);
+  });
+});
+
+describe("the version an export takes, when another writer saves meanwhile", () => {
+  it("is the one the person's save made, not the one that arrived during it", async () => {
+    let arrive: (() => void) | undefined;
+    const save = vi.fn<StudioSlidesSave>(async () => {
+      // Another writer's version reaches the host while the save is under way.
+      arrive?.();
+      return savedAnswer(2, [], "ver-2");
+    });
+    const session = createStudioSlidesSession({
+      assets: [],
+      deck,
+      versionId: "ver-1",
+      versionNumber: 1,
+      canEdit: true,
+      save,
+      requestLatest: () => undefined,
+      importImage: refuseSlidesImages,
+      saveDelayMs: 0,
+    });
+    arrive = () => {
+      session.receiveVersion({ deck, assets: [], versionId: "ver-3", versionNumber: 3 });
+    };
+    session.apply([{ type: "set_notes", slideId: slideIds[0]!, notes: "Mine" }]);
+    expect(await session.whenSavedVersion()).toBe(2);
   });
 });

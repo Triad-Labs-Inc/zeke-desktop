@@ -8,6 +8,7 @@ import { ChevronLeftIcon, ChevronRightIcon, Minimize2Icon } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
+import type { SlidesPresenterJump } from "../../../slidesPresenterIpc.ts";
 import { runPresentationKey } from "../../lib/presentationKeys.ts";
 import { Button } from "../ui/button.tsx";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
@@ -192,7 +193,8 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
       }
       const moves = {
         step,
-        jump: (to: "first" | "last") => setIndex(to === "first" ? 0 : slideCount - 1),
+        jump: (to: SlidesPresenterJump) => setIndex(to === "first" ? 0 : slideCount - 1),
+        // Never reached: Escape is handled above, so this overlay can stop it first.
         end: exit,
       };
       if (runPresentationKey(event, moves)) {

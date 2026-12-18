@@ -110,6 +110,7 @@ const renderEditor = (session: StudioSlidesSession, resolvedAssets = {}) =>
       charts={[]}
       resolvedAssets={resolvedAssets}
       output={fakeSlidesOutput()}
+      exporting={false}
     />,
   );
 

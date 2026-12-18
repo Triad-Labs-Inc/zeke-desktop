@@ -4,6 +4,7 @@ import { Effect, Exit, Layer } from "effect";
 import { decodeSlidesPresenterStart } from "../src/main/slidesPresenter/presenterRequests.ts";
 import {
   type PresentationDisplay,
+  type PresentationOpener,
   type PresentationRole,
   PresentationWindowFailed,
   PresentationWindows,
@@ -40,7 +41,18 @@ const show: SlidesPresenterStart = {
 };
 
 /** The app window that starts each presentation, on the laptop's display. */
-const fromLaptop = { id: 7, displayId: 1 };
+const opener = { gone: Effect.void, watching: 0 };
+const fromLaptop: PresentationOpener = {
+  displayId: 1,
+  watchGone: (gone) =>
+    Effect.sync(() => {
+      opener.gone = gone;
+      opener.watching += 1;
+      return () => {
+        opener.watching -= 1;
+      };
+    }),
+};
 
 const laptop: PresentationDisplay = { id: 1, bounds: { x: 0, y: 0, width: 1512, height: 982 } };
 const projector: PresentationDisplay = {
@@ -274,9 +286,9 @@ describe("SlidesPresenter", () => {
     return Effect.gen(function* () {
       const presenter = yield* SlidesPresenter;
       yield* presenter.start(show, fromLaptop);
-      yield* presenter.end;
+      yield* presenter.end();
       assert.lengthOf(openWindows(), 0);
-      yield* presenter.end;
+      yield* presenter.end();
       assert.lengthOf(world.ended, 1);
 
       // Escape or End in a presentation window.
@@ -299,17 +311,23 @@ describe("SlidesPresenter", () => {
       const { world, layer, openWindows } = makePresenterWorld([laptop, projector]);
       return Effect.gen(function* () {
         const presenter = yield* SlidesPresenter;
+        // Earlier tests leave their presentations running in their own worlds.
+        opener.watching = 0;
         const first = yield* presenter.start(show, fromLaptop);
-        // Another window's page going away changes nothing.
-        yield* presenter.openerGone(8);
-        assert.lengthOf(openWindows(), 2);
-        yield* presenter.openerGone(fromLaptop.id);
+        assert.strictEqual(opener.watching, 1);
+        // The app window closing, as Electron reports it.
+        yield* opener.gone;
         assert.lengthOf(openWindows(), 0);
+        assert.strictEqual(opener.watching, 0);
         assert.strictEqual(world.ended[0]?.presentationId, first);
 
         const second = yield* presenter.start(show, fromLaptop);
         assert.notStrictEqual(second, first);
-        yield* presenter.end;
+        // A late request to end the first presentation leaves the second running.
+        yield* presenter.end(first);
+        assert.lengthOf(openWindows(), 2);
+        yield* presenter.end(second);
+        assert.strictEqual(opener.watching, 0);
         assert.deepStrictEqual(
           world.ended.map((ended) => ended.presentationId),
           [first, second],

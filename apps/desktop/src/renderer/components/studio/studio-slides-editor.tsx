@@ -38,7 +38,7 @@ import {
   useState,
 } from "react";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
-import { type SlidesOutput, useSlidesOutput } from "../../lib/slidesOutput.ts";
+import type { SlidesOutput } from "../../lib/slidesOutput.ts";
 import {
   type SlidesSession,
   type SlidesSessionProblem,
@@ -132,6 +132,8 @@ export interface StudioSlidesEditorProps {
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   /** Presenter view and export, which the host supplies like the session. */
   readonly output: SlidesOutput;
+  /** The host is busy, as with an export: Export waits. */
+  readonly exporting: boolean;
   /** More of the host's own actions for the ⋯ menu, after Export. */
   readonly menuGroups?: ReadonlyArray<SlidesEditorMenuGroup>;
   /** Shown in place of the slides, such as a PDF copy of the deck. */
@@ -181,6 +183,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   charts,
   resolvedAssets,
   output,
+  exporting,
   menuGroups = [],
   alternateView,
   onClose,
@@ -406,7 +409,6 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     [apply, currentSlide],
   );
 
-  const { exporting } = useSlidesOutput(output);
   const exports = useSlidesExport({ output, onNotice: setNotice });
   const presenting = useSlidesPresenting({
     output,

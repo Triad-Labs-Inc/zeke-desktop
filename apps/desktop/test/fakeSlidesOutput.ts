@@ -15,12 +15,20 @@ import { createWindowSlidesOutput } from "../src/renderer/lib/windowSlidesOutput
  * second display is there is set by the test, which also ends presenter
  * view as the main process would.
  */
-export const fakePresenterApi = (options: { readonly offered?: boolean } = {}) => {
+export const fakePresenterApi = (
+  options: {
+    readonly offered?: boolean;
+    /** Each start answers only once the test calls `answerStart`. */
+    readonly holdStarts?: boolean;
+  } = {},
+) => {
   let offered = options.offered ?? false;
+  const heldAnswers: Array<() => void> = [];
   const offeredListeners = new Set<(offered: boolean) => void>();
   const endedListeners = new Set<(ended: SlidesPresenterEnded) => void>();
   const started: Array<SlidesPresenterStart> = [];
-  let endCalls = 0;
+  /** The presentations the window asked to end, in order. */
+  const endedIds: Array<number> = [];
   const api: SlidesPresenterZekeApi = {
     isPresenterViewOffered: async () => offered,
     onPresenterViewOfferedChanged: (listener) => {
@@ -29,12 +37,16 @@ export const fakePresenterApi = (options: { readonly offered?: boolean } = {}) =
     },
     startPresenterView: async (request) => {
       started.push(request);
+      const presentationId = started.length;
+      if (options.holdStarts === true) {
+        await new Promise<void>((resolve) => heldAnswers.push(resolve));
+      }
       return offered
-        ? { ok: true, presentationId: started.length }
+        ? { ok: true, presentationId }
         : { ok: false, message: "Presenter view needs a second display." };
     },
-    endPresenterView: async () => {
-      endCalls += 1;
+    endPresenterView: async (presentationId) => {
+      endedIds.push(presentationId);
     },
     onPresenterViewEnded: (listener) => {
       endedListeners.add(listener);
@@ -44,7 +56,9 @@ export const fakePresenterApi = (options: { readonly offered?: boolean } = {}) =
   return {
     api,
     started,
-    endCalls: () => endCalls,
+    endedIds,
+    /** Answers the oldest start still held. */
+    answerStart: () => heldAnswers.shift()?.(),
     setOffered(next: boolean) {
       offered = next;
       for (const listener of offeredListeners) listener(next);
@@ -66,7 +80,6 @@ export const fakeSlidesOutput = (
 ): SlidesOutput =>
   createWindowSlidesOutput({
     presenter: options.presenter,
-    busy: { get: () => false, subscribe: () => () => undefined },
     exportDeck:
       options.exportDeck ??
       (async () => ({ ok: false, message: "Export is not part of this test." })),

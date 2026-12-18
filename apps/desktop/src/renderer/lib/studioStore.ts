@@ -8,6 +8,7 @@ import { capPermissionMode } from "@zeke/shared/studioState";
 import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
+import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 import type { StudioAnswer, StudioZekeApi } from "../../studioIpc.ts";
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import {
@@ -50,8 +51,14 @@ export {
  * Plain React + Zustand — ZERO Effect imports.
  */
 
-const defaultApiProvider: StudioApiProvider = () =>
+/**
+ * The window's own API: Studio's calls, and presenter view's, which a deck
+ * opened from Studio presents through.
+ */
+export const studioWindowApi = (): (StudioZekeApi & SlidesPresenterZekeApi) | undefined =>
   typeof window !== "undefined" ? window.zeke : undefined;
+
+const defaultApiProvider: StudioApiProvider = studioWindowApi;
 
 export const createStudioStore = (
   getApi: StudioApiProvider = defaultApiProvider,

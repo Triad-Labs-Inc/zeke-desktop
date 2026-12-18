@@ -38,7 +38,6 @@ import type {
   StudioSlidesImageImport,
   StudioZekeApi,
 } from "../../studioIpc.ts";
-import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 
 /**
  * State, action, and initial-slice definitions for Studio's scoped Zustand store.
@@ -228,19 +227,12 @@ export interface StudioStoreActions {
   readonly patchDocument: (
     request: StudioDocumentPatchRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
-  /**
-   * Exports exactly version `versionNumber` to the Downloads folder; the
-   * answer names the file. `versionInName` adds "-vN" to the name, for an
-   * older version.
-   */
+  /** Exports to the Downloads folder; the answer names the file and how to show it. */
   readonly exportDocumentToDownloads: (
     fileId: string,
     format: StudioDocumentExportFormat,
-    versionNumber: number,
-    versionInName: boolean,
+    versionNumber?: number,
   ) => Promise<StudioDownloadsExportAnswer>;
-  /** The window's presenter view calls, for a deck's presenter view. */
-  readonly slidesPresenter: () => SlidesPresenterZekeApi | undefined;
   /** Shows an export from `exportDocumentToDownloads` in Finder. */
   readonly showDocumentExport: (exportId: string) => Promise<void>;
   readonly setActiveView: (view: StudioActiveView) => void;

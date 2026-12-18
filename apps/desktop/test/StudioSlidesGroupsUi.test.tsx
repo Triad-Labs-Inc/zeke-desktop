@@ -66,6 +66,7 @@ const editor = (session: StudioSlidesSession, title: string) => (
     charts={[]}
     resolvedAssets={{}}
     output={fakeSlidesOutput()}
+    exporting={false}
   />
 );
 

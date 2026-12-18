@@ -5,12 +5,8 @@ import {
   type StudioSlidesDeck,
 } from "@zeke/shared/studioSlides";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  type SlidesOutput,
-  type SlidesPresentation,
-  type SlidesPresentationEnd,
-  useSlidesOutput,
-} from "../../lib/slidesOutput.ts";
+import type { SlidesPresenterEnded, SlidesPresenterStart } from "../../../slidesPresenterIpc.ts";
+import { type SlidesOutput, useSlidesOutput } from "../../lib/slidesOutput.ts";
 
 /**
  * Presenting reads the deck and never changes it. It shows the deck as it
@@ -20,7 +16,7 @@ import {
  */
 
 /** A presentation in this window: the deck as it was when it started. */
-export type InWindowPresentation = Omit<SlidesPresentation, "title">;
+export type InWindowPresentation = Omit<SlidesPresenterStart, "title">;
 
 /**
  * Where the editor goes once a presentation ends: the slide it ended on, in
@@ -28,14 +24,20 @@ export type InWindowPresentation = Omit<SlidesPresentation, "title">;
  */
 export const slideIndexAfterPresenting = (
   deck: StudioSlidesDeck,
-  end: Pick<SlidesPresentationEnd, "slideId" | "index">,
+  end: Pick<SlidesPresenterEnded, "slideId" | "index">,
 ): number => {
   const byId = end.slideId === null ? -1 : deck.slides.findIndex((s) => s.id === end.slideId);
   return byId >= 0 ? byId : clampSlideIndex(deck.slides.length, end.index);
 };
 
-/** Presenter view this editor started: starting, or running as the main process named it. */
-type OnScreens = { readonly kind: "starting" } | { readonly kind: "running"; readonly id: number };
+/**
+ * Presenter view this editor started: starting, with any presentation's end
+ * heard meanwhile (it may turn out to be this one), or running as the main
+ * process named it.
+ */
+type OnScreens =
+  | { readonly kind: "starting"; readonly endsHeard: ReadonlyArray<SlidesPresenterEnded> }
+  | { readonly kind: "running"; readonly id: number };
 
 export const useSlidesPresenting = (args: {
   readonly output: SlidesOutput;
@@ -59,7 +61,9 @@ export const useSlidesPresenting = (args: {
       output.onPresenterViewEnded((end) => {
         // Only the end of the presentation this editor has running now.
         const now = onScreens.current;
-        if (now?.kind === "running" && now.id === end.presentationId) {
+        if (now?.kind === "starting") {
+          onScreens.current = { kind: "starting", endsHeard: [...now.endsHeard, end] };
+        } else if (now?.kind === "running" && now.id === end.presentationId) {
           onScreens.current = null;
           goToSlide(slideIndexAfterPresenting(readDeck(), end));
         }
@@ -73,7 +77,7 @@ export const useSlidesPresenting = (args: {
     return () => {
       closed.current = true;
       if (onScreens.current?.kind === "running") {
-        output.endPresenterView();
+        output.endPresenterView(onScreens.current.id);
       }
       onScreens.current = null;
     };
@@ -90,15 +94,24 @@ export const useSlidesPresenting = (args: {
         setInWindow(shown);
         return;
       }
-      onScreens.current = { kind: "starting" };
+      onScreens.current = { kind: "starting", endsHeard: [] };
       void output.startPresenterView({ title, ...shown }).then((answer) => {
         if (closed.current) {
+          // Only this deck's own presentation: another deck may run one by now.
           if (answer.ok) {
-            output.endPresenterView();
+            output.endPresenterView(answer.presentationId);
           }
           return;
         }
-        if (answer.ok) {
+        const heard = onScreens.current?.kind === "starting" ? onScreens.current.endsHeard : [];
+        const ended = answer.ok
+          ? heard.find((end) => end.presentationId === answer.presentationId)
+          : undefined;
+        if (ended !== undefined) {
+          // It ended before its answer came.
+          onScreens.current = null;
+          goToSlide(slideIndexAfterPresenting(readDeck(), ended));
+        } else if (answer.ok) {
           onScreens.current = { kind: "running", id: answer.presentationId };
         } else {
           onScreens.current = null;
@@ -109,6 +122,7 @@ export const useSlidesPresenting = (args: {
     },
     [
       charts,
+      goToSlide,
       inWindow,
       onNotice,
       output,

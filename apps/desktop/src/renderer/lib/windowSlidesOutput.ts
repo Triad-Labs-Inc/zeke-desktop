@@ -6,66 +6,49 @@ import type {
   SlidesOutputSnapshot,
 } from "./slidesOutput.ts";
 
-/** Whether the host is busy with an export, and every change of it. */
-export interface SlidesExportBusy {
-  readonly get: () => boolean;
-  readonly subscribe: (listener: () => void) => () => void;
-}
-
 /**
  * A `SlidesOutput` for a deck in this window: presenter view through the
- * main process, export through `exportDeck`, both supplied by the host,
- * which also says when it is busy exporting. It follows whether presenter
- * view is offered, and the host's busy state, only while something listens.
+ * main process, export through `exportDeck`, both supplied by the host. It
+ * follows whether presenter view is offered only while something listens.
  */
 export const createWindowSlidesOutput = (options: {
   /** The window's presenter view calls; `undefined` where there are none. */
   readonly presenter: SlidesPresenterZekeApi | undefined;
   readonly exportDeck: (format: SlidesExportFormat) => Promise<SlidesExportAnswer>;
-  readonly busy: SlidesExportBusy;
 }): SlidesOutput => {
-  const { presenter, busy } = options;
-  let offered = false;
-  let snapshot: SlidesOutputSnapshot = { presenterViewOffered: false, exporting: busy.get() };
+  const { presenter } = options;
+  let snapshot: SlidesOutputSnapshot = { presenterViewOffered: false };
   const listeners = new Set<() => void>();
   let stopFollowing: (() => void) | null = null;
 
-  const notify = () => {
-    for (const listener of listeners) {
-      listener();
+  const update = (offered: boolean) => {
+    if (snapshot.presenterViewOffered !== offered) {
+      snapshot = { presenterViewOffered: offered };
+      for (const listener of listeners) {
+        listener();
+      }
     }
   };
 
   const follow = () => {
+    if (presenter === undefined) {
+      return;
+    }
     let current = true;
-    const stopBusy = busy.subscribe(notify);
-    const stopOffered =
-      presenter?.onPresenterViewOfferedChanged((next) => {
-        offered = next;
-        notify();
-      }) ?? (() => undefined);
-    void presenter?.isPresenterViewOffered().then((next) => {
+    const stop = presenter.onPresenterViewOfferedChanged(update);
+    void presenter.isPresenterViewOffered().then((offered) => {
       if (current) {
-        offered = next;
-        notify();
+        update(offered);
       }
     });
     stopFollowing = () => {
       current = false;
-      stopBusy();
-      stopOffered();
+      stop();
     };
   };
 
   return {
-    // A new object only when something changed, as `useSyncExternalStore` needs.
-    getSnapshot: () => {
-      const exporting = busy.get();
-      if (snapshot.presenterViewOffered !== offered || snapshot.exporting !== exporting) {
-        snapshot = { presenterViewOffered: offered, exporting };
-      }
-      return snapshot;
-    },
+    getSnapshot: () => snapshot,
     subscribe: (listener) => {
       listeners.add(listener);
       if (listeners.size === 1) {
@@ -83,8 +66,8 @@ export const createWindowSlidesOutput = (options: {
       presenter === undefined
         ? { ok: false, message: "Presenter view is not available here." }
         : presenter.startPresenterView(presentation),
-    endPresenterView: () => {
-      void presenter?.endPresenterView();
+    endPresenterView: (presentationId) => {
+      void presenter?.endPresenterView(presentationId);
     },
     onPresenterViewEnded: (listener) => presenter?.onPresenterViewEnded(listener) ?? (() => {}),
     exportDeck: options.exportDeck,
