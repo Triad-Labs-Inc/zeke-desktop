@@ -3,11 +3,20 @@ import {
   rebuildDocYjsUpdate,
   rewriteDocImageIdsInYjsUpdate,
 } from "@zeke/doc-format";
+import { deckFromYjsUpdate, deckToYjsUpdate } from "@zeke/doc-format/deckEditing";
 import { workbookFromYjsUpdate, workbookToYjsUpdate } from "@zeke/doc-format/workbookEditing";
+import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import { extractStudioDocBodyFromEnvelope } from "@zeke/shared/studioDocs";
 import type { StudioDocumentEnvelope } from "@zeke/shared/studioDocumentContracts";
 import { newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import { extractSheetsWorkbookFromEnvelope } from "@zeke/shared/studioSheets";
+import {
+  collectEnvelopeAndDeckCharts,
+  collectReferencedSlideAssetIds,
+  extractSlidesDeckFromEnvelope,
+  type StudioSlidesDeck,
+} from "@zeke/shared/studioSlides";
+import { studioSlidesInlineCharts } from "@zeke/shared/studioSlidesCharts";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { createHash } from "node:crypto";
 import { type StudioPublishKind, studioPublishKindOf } from "../../studioPublishKinds.ts";
@@ -30,6 +39,10 @@ import {
  * was imported from), and nothing of the library, chats or history around
  * it. A prose doc sends its blocks, marks and images, written afresh so
  * none of its editing history leaves, never comment marks or link previews.
+ * A deck sends its slides, objects, speaker notes and theme in the Space
+ * deck layout (`deckToYjsUpdate`), with the data of each chart its slides
+ * show from outside the deck written into the slides; never the charts
+ * no slide shows, and no comment anchors (a Studio deck holds none).
  * Its size is checked here, before anything is sent.
  *
  * A kind whose documents hold images reports the images its seed names
@@ -139,6 +152,116 @@ const buildDocSeed = (
   }
 };
 
+/**
+ * `deck` with each chart object that shows a chart held outside the deck
+ * (`charts`: the envelope's) given that chart's data, as a Space deck holds
+ * no charts outside its slides. A chart several objects show is written
+ * into the first of them; the others keep showing it by id, from there, as
+ * they followed it in Studio.
+ */
+const withOutsideChartsInlined = (
+  deck: StudioSlidesDeck,
+  charts: ReadonlyArray<StudioChartSpec>,
+): StudioSlidesDeck => {
+  const inDeck = new Set(studioSlidesInlineCharts(deck).map((chart) => chart.id));
+  const outside = new Map(
+    charts.filter((chart) => !inDeck.has(chart.id)).map((chart) => [chart.id, chart]),
+  );
+  const placed = new Set<string>();
+  return {
+    ...deck,
+    slides: deck.slides.map((slide) => ({
+      ...slide,
+      elements: slide.elements.map((element) => {
+        if (element.kind !== "chart" || element.chart !== undefined) {
+          return element;
+        }
+        const chart = element.chartId === undefined ? undefined : outside.get(element.chartId);
+        if (chart === undefined || placed.has(chart.id)) {
+          return element;
+        }
+        placed.add(chart.id);
+        return { ...element, chart };
+      }),
+    })),
+  };
+};
+
+/**
+ * A Studio deck as a Space takes it ({@link withOutsideChartsInlined}), and
+ * the pictures its slides show (backgrounds and image objects), in slide
+ * order; `null` when the deck does not read, has no slides, or shows a
+ * picture it does not declare.
+ */
+const deckSourceOf = (envelope: StudioDocumentEnvelope) => {
+  const deck = extractSlidesDeckFromEnvelope(envelope);
+  if (deck === null || deck.slides.length === 0) {
+    return null;
+  }
+  const declared = new Map(envelope.assets.map((asset) => [asset.assetId, asset]));
+  const images: Array<StudioPublishImageRef> = [];
+  for (const localId of collectReferencedSlideAssetIds(deck)) {
+    const asset = declared.get(localId);
+    if (asset === undefined) {
+      return null;
+    }
+    images.push({ localId, libraryFileId: asset.libraryFileId });
+  }
+  return {
+    deck: withOutsideChartsInlined(deck, collectEnvelopeAndDeckCharts(envelope, deck)),
+    images,
+  };
+};
+
+/** `deck` with each picture's id (a slide background's, an image object's) replaced by `idOf`'s. */
+const withPictureIds = (
+  deck: StudioSlidesDeck,
+  idOf: (id: string) => string,
+): StudioSlidesDeck => ({
+  ...deck,
+  slides: deck.slides.map((slide) => ({
+    ...slide,
+    ...(slide.background?.assetId === undefined
+      ? {}
+      : { background: { ...slide.background, assetId: idOf(slide.background.assetId) } }),
+    elements: slide.elements.map((element) =>
+      element.kind === "image" ? { ...element, assetId: idOf(element.assetId) } : element,
+    ),
+  })),
+});
+
+/** A deck's seed: a new Yjs document in the Space deck layout, each picture named by `imageIdOf`. */
+const buildDeckSeed = (
+  envelope: StudioDocumentEnvelope,
+  imageIdOf?: (localId: string) => string,
+): Uint8Array | null => {
+  const source = deckSourceOf(envelope);
+  if (source === null) {
+    return null;
+  }
+  try {
+    const deck = imageIdOf === undefined ? source.deck : withPictureIds(source.deck, imageIdOf);
+    return deckToYjsUpdate(deck);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * What a deck seed holds, with each picture's id replaced by its rank among
+ * the seed's picture ids, sorted (`#0`, `#1`, …): the same for the same
+ * deck however its pictures are named, while the publish's hash pairs each
+ * id, in that sorted order, with its bytes' hash (`seedSha256` in
+ * `studioPublish.ts`), so two pictures swapping places is still a change.
+ */
+const deckContentOf = (update: Uint8Array): string => {
+  const deck = deckFromYjsUpdate(update);
+  const ranks = new Map(
+    [...collectReferencedSlideAssetIds(deck)].toSorted().map((id, rank) => [id, `#${rank}`]),
+  );
+  return JSON.stringify(withPictureIds(deck, (id) => ranks.get(id) ?? "#"));
+};
+
 const seedBuilders: Partial<Record<StudioPublishKind["docKind"], StudioPublishSeedBuilder>> = {
   sheets: {
     build: (envelope) => {
@@ -153,6 +276,12 @@ const seedBuilders: Partial<Record<StudioPublishKind["docKind"], StudioPublishSe
     // hashes each image's bytes into the seed's hash itself.
     contentOf: privateDocContentOf,
     imagesOf: (envelope) => docSourceOf(envelope)?.images ?? [],
+  },
+  slides: {
+    build: buildDeckSeed,
+    // Picture ids are left out, as a prose doc's image ids are.
+    contentOf: deckContentOf,
+    imagesOf: (envelope) => deckSourceOf(envelope)?.images ?? [],
   },
 };
 

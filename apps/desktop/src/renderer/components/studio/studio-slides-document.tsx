@@ -1,3 +1,4 @@
+import type { StudioScope } from "@zeke/shared";
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
@@ -15,7 +16,15 @@ import type { SlidesPresenterZekeApi } from "../../../slidesPresenterIpc.ts";
 import type { StudioStoreActions } from "../../lib/studioStoreTypes.ts";
 import { useReloadForMissingPreviews } from "../../lib/useReloadForMissingPreviews.ts";
 import { createWindowSlidesOutput } from "../../lib/windowSlidesOutput.ts";
+import { studioNameWithoutExtension } from "../../../studioPublishKinds.ts";
 import { PdfPreview } from "../file-preview/pdf-preview.tsx";
+import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
+import {
+  type StudioPublishBarApi,
+  StudioPublishButton,
+  StudioPublishedLine,
+  useStudioPublish,
+} from "./studio-publish-bar.tsx";
 import { type SlidesEditorMenuGroup, StudioSlidesEditor } from "./studio-slides-editor.tsx";
 
 export interface StudioSlidesDocumentProps {
@@ -37,12 +46,18 @@ export interface StudioSlidesDocumentProps {
   readonly onShowExport: (exportId: string) => void;
   readonly onOpenExternal?: (() => Promise<void>) | undefined;
   readonly onClose: () => void;
+  /** The Studio scope the deck is read in: publishing goes to one of its Spaces. */
+  readonly scope?: StudioScope | null;
+  /** The publish calls, the window's own when left out. */
+  readonly publishApi?: StudioPublishBarApi;
 }
 
 /**
  * A Studio deck in the Slides editor: makes the Studio slides session for the
  * open file and passes it every version the preview shows, so an agent's
- * newer version reaches the editor while it stays open.
+ * newer version reaches the editor while it stays open. Its latest version
+ * offers "Publish to a Space" where Share sits in a Space, and says under
+ * its name where and when it was last published (boards E27–E29).
  */
 export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   payload,
@@ -58,6 +73,8 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   onShowExport,
   onOpenExternal,
   onClose,
+  scope = null,
+  publishApi,
 }: StudioSlidesDocumentProps) {
   const [showPdf, setShowPdf] = useState(false);
   const [session] = useState(() =>
@@ -133,6 +150,15 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
     onRefreshLatest,
   });
 
+  const publish = useStudioPublish({
+    fileId: payload.fileId,
+    documentKind: "slides",
+    scope,
+    ...(publishApi === undefined ? {} : { api: publishApi }),
+  });
+  // Publishing reads the latest saved version, so only it offers to.
+  const publishable = publish !== null && historicalVersionNumber === null && payload.isLatest;
+
   const companionPdfBytes = payload.companionPdfBytes;
   const groups = useMemo<ReadonlyArray<SlidesEditorMenuGroup>>(
     () =>
@@ -157,10 +183,28 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       session={session}
       title={title}
       subtitle={
-        historicalVersionNumber !== null
-          ? `Studio · Version ${historicalVersionNumber}, read-only`
-          : "Studio · Only you"
+        historicalVersionNumber !== null ? (
+          `Studio · Version ${historicalVersionNumber}, read-only`
+        ) : publishable && publish.latest !== undefined ? (
+          <>
+            <span className="shrink-0">Studio · Only you</span>
+            <span aria-hidden="true">·</span>
+            <StudioPublishedLine publish={publish} />
+          </>
+        ) : (
+          "Studio · Only you"
+        )
       }
+      headerTrail={
+        publishable ? (
+          <StudioPublishButton
+            publish={publish}
+            title={studioNameWithoutExtension(title)}
+            onBeforePublish={session.whenSaved}
+          />
+        ) : undefined
+      }
+      belowHeader={<StudioCopiedFromNote fileId={payload.fileId} scope={scope} />}
       charts={payload.charts}
       resolvedAssets={payload.resolvedAssets}
       output={output}

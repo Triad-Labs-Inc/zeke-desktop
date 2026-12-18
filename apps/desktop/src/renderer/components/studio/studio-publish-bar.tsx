@@ -2,7 +2,7 @@ import type { SpacesViewEncoded, StudioScope } from "@zeke/shared";
 import { LockIcon } from "lucide-react";
 import { memo, type ReactNode, use, useCallback, useEffect, useMemo, useState } from "react";
 import type { StudioPublishedCopy, StudioPublishZekeApi } from "../../../studioPublishIpc.ts";
-import { studioPublishKindOf } from "../../../studioPublishKinds.ts";
+import { type StudioPublishKind, studioPublishKindOf } from "../../../studioPublishKinds.ts";
 import { publishedDay, publishSpacesFor } from "../../lib/studioPublish.ts";
 import { useMainProcessView } from "../../lib/useMainProcessView.ts";
 import { OpenDocContext } from "../doc-message-card.tsx";
@@ -15,7 +15,10 @@ import { StudioPublishDialog } from "./studio-publish-dialog.tsx";
  * (boards E27 and E29): "Studio · Only you" with a lock, where and when it
  * was last published, from this computer's record ("Published to Q1
  * planning on 17 Dec"), and "Publish to a Space" where Share sits in a
- * Space. It shows nothing for a kind that cannot be published.
+ * Space. It shows nothing for a kind that cannot be published. A deck
+ * shows the same parts in its editor's header instead (E27–E28):
+ * {@link useStudioPublish}, {@link StudioPublishedLine} and
+ * {@link StudioPublishButton}.
  */
 
 const getSpaces = () => window.zeke.spaces();
@@ -26,6 +29,163 @@ export type StudioPublishBarApi = Pick<
   StudioPublishZekeApi,
   "publishStudioDocument" | "cancelStudioPublish" | "listStudioPublishedCopies"
 >;
+
+/** Where a Studio document can go and where it went, for the bar or a deck's header. */
+export interface StudioPublishState {
+  readonly kind: StudioPublishKind;
+  readonly scope: StudioScope;
+  readonly fileId: string;
+  readonly api: StudioPublishBarApi;
+  readonly spaces: ReturnType<typeof publishSpacesFor>;
+  /** The newest copy this computer published, if any. */
+  readonly latest: StudioPublishedCopy | undefined;
+  readonly onPublished: (copy: StudioPublishedCopy) => void;
+}
+
+/**
+ * The publish state of the Studio file `fileId`, or `null` for a kind that
+ * cannot be published or without a Studio scope.
+ */
+export const useStudioPublish = ({
+  fileId,
+  documentKind,
+  scope,
+  api = window.zeke,
+}: {
+  readonly fileId: string;
+  readonly documentKind: string;
+  readonly scope: StudioScope | null;
+  readonly api?: StudioPublishBarApi;
+}): StudioPublishState | null => {
+  const kind = studioPublishKindOf(documentKind);
+  const { view } = useMainProcessView("Spaces", getSpaces, onSpacesChanged);
+  const spaces = useMemo(() => publishSpacesFor(view, scope), [view, scope]);
+
+  const accountId = scope?.accountId;
+  const workspaceId = scope?.workspaceId;
+  // The copies read for one file in one scope: another file's never show.
+  const listKey =
+    kind === undefined || accountId === undefined || workspaceId === undefined
+      ? null
+      : `${accountId}\n${workspaceId}\n${fileId}`;
+  const [held, setHeld] = useState<{
+    readonly key: string;
+    readonly copies: ReadonlyArray<StudioPublishedCopy>;
+  } | null>(null);
+  useEffect(() => {
+    let active = true;
+    if (listKey !== null && accountId !== undefined && workspaceId !== undefined) {
+      api.listStudioPublishedCopies({ fileId, expectedScope: { accountId, workspaceId } }).then(
+        (listed) => {
+          if (active) setHeld({ key: listKey, copies: listed });
+        },
+        () => {
+          if (active) setHeld({ key: listKey, copies: [] });
+        },
+      );
+    }
+    return () => {
+      active = false;
+    };
+  }, [api, fileId, listKey, accountId, workspaceId]);
+
+  const onPublished = useCallback(
+    (copy: StudioPublishedCopy) => {
+      if (listKey === null) return;
+      setHeld((current) => ({
+        key: listKey,
+        copies: [
+          copy,
+          ...(current?.key === listKey ? current.copies : []).filter(
+            (each) => each.requestId !== copy.requestId,
+          ),
+        ],
+      }));
+    },
+    [listKey],
+  );
+  const latest = held !== null && held.key === listKey ? held.copies[0] : undefined;
+
+  return useMemo(
+    () =>
+      kind === undefined || scope === null
+        ? null
+        : { kind, scope, fileId, api, spaces, latest, onPublished },
+    [kind, scope, fileId, api, spaces, latest, onPublished],
+  );
+};
+
+/** "Published to Q1 planning on 17 Dec", opening the copy where it can; nothing before a publish. */
+export const StudioPublishedLine = memo(function StudioPublishedLine({
+  publish,
+}: {
+  readonly publish: StudioPublishState;
+}) {
+  const openDoc = use(OpenDocContext);
+  const { latest } = publish;
+  if (latest === undefined) {
+    return null;
+  }
+  return (
+    <StudioPublishedNote
+      spaceName={latest.spaceName}
+      publishedWhen={publishedDay(latest.publishedAt)}
+      onOpen={openDoc === null ? undefined : () => openDoc(latest.docId)}
+    />
+  );
+});
+
+/** "Publish to a Space" and the dialog it opens (board E29). */
+export const StudioPublishButton = memo(function StudioPublishButton({
+  publish,
+  title,
+  onBeforePublish,
+}: {
+  readonly publish: StudioPublishState;
+  /** The name the copy starts with. */
+  readonly title: string;
+  /**
+   * Saves the editor's last edits first, since publishing reads the latest
+   * saved version; the dialog opens only once they are saved.
+   */
+  readonly onBeforePublish?: (() => Promise<boolean>) | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  const openDoc = use(OpenDocContext);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="md"
+        onClick={() => {
+          if (onBeforePublish === undefined) {
+            setOpen(true);
+            return;
+          }
+          void onBeforePublish().then((saved) => {
+            if (saved) setOpen(true);
+          });
+        }}
+        className="h-auto shrink-0 rounded-lg px-3 py-[5px] text-sm/5 font-medium"
+      >
+        Publish to a Space
+      </Button>
+      <StudioPublishDialog
+        open={open}
+        onClose={() => setOpen(false)}
+        kind={publish.kind}
+        fileId={publish.fileId}
+        defaultTitle={title}
+        scope={publish.scope}
+        spaces={publish.spaces}
+        api={publish.api}
+        onPublished={publish.onPublished}
+        onOpenDoc={openDoc ?? undefined}
+      />
+    </>
+  );
+});
 
 export const StudioPublishBar = memo(function StudioPublishBar({
   fileId,
@@ -50,42 +210,10 @@ export const StudioPublishBar = memo(function StudioPublishBar({
   readonly onBeforePublish?: () => Promise<boolean>;
   readonly api?: StudioPublishBarApi;
 }) {
-  const kind = studioPublishKindOf(documentKind);
-  const [open, setOpen] = useState(false);
-  const [copies, setCopies] = useState<ReadonlyArray<StudioPublishedCopy>>([]);
-  const openDoc = use(OpenDocContext);
-  const { view } = useMainProcessView("Spaces", getSpaces, onSpacesChanged);
-  const spaces = useMemo(() => publishSpacesFor(view, scope), [view, scope]);
-
-  const accountId = scope?.accountId;
-  const workspaceId = scope?.workspaceId;
-  useEffect(() => {
-    let active = true;
-    if (kind === undefined || accountId === undefined || workspaceId === undefined) {
-      setCopies([]);
-    } else {
-      api.listStudioPublishedCopies({ fileId, expectedScope: { accountId, workspaceId } }).then(
-        (listed) => {
-          if (active) setCopies(listed);
-        },
-        () => {
-          if (active) setCopies([]);
-        },
-      );
-    }
-    return () => {
-      active = false;
-    };
-  }, [api, fileId, kind, accountId, workspaceId]);
-
-  const onPublished = useCallback((copy: StudioPublishedCopy) => {
-    setCopies((held) => [copy, ...held.filter((each) => each.requestId !== copy.requestId)]);
-  }, []);
-
-  if (kind === undefined || scope === null) {
+  const publish = useStudioPublish({ fileId, documentKind, scope, api });
+  if (publish === null) {
     return null;
   }
-  const latest = copies[0];
   return (
     <div
       data-testid="studio-publish-bar"
@@ -100,46 +228,14 @@ export const StudioPublishBar = memo(function StudioPublishBar({
             {status}
           </>
         )}
-        {latest === undefined ? null : (
+        {publish.latest === undefined ? null : (
           <>
             <span aria-hidden="true">·</span>
-            <StudioPublishedNote
-              spaceName={latest.spaceName}
-              publishedWhen={publishedDay(latest.publishedAt)}
-              onOpen={openDoc === null ? undefined : () => openDoc(latest.docId)}
-            />
+            <StudioPublishedLine publish={publish} />
           </>
         )}
       </p>
-      <Button
-        type="button"
-        variant="outline"
-        size="md"
-        onClick={() => {
-          if (onBeforePublish === undefined) {
-            setOpen(true);
-            return;
-          }
-          void onBeforePublish().then((saved) => {
-            if (saved) setOpen(true);
-          });
-        }}
-        className="h-auto shrink-0 rounded-lg px-3 py-[5px] text-sm/5 font-medium"
-      >
-        Publish to a Space
-      </Button>
-      <StudioPublishDialog
-        open={open}
-        onClose={() => setOpen(false)}
-        kind={kind}
-        fileId={fileId}
-        defaultTitle={title}
-        scope={scope}
-        spaces={spaces}
-        api={api}
-        onPublished={onPublished}
-        onOpenDoc={openDoc ?? undefined}
-      />
+      <StudioPublishButton publish={publish} title={title} onBeforePublish={onBeforePublish} />
     </div>
   );
 });

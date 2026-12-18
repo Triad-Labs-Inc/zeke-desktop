@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { docMediaFormatVersion } from "@zeke/shared/docRules";
+import { docMediaFormatVersion, docStartFormatVersion, type DocKind } from "@zeke/shared/docRules";
 import { storagePoolMinimumBytes } from "@zeke/shared/storagePool";
 import { sql } from "drizzle-orm";
 import { Effect, Predicate, Result } from "effect";
@@ -17,12 +17,14 @@ import {
   findDocImage,
   findPublicDocImage,
   finishSpacePublish,
+  listDocBlocks,
   listStagedPublishImageIds,
   markDocImageReady,
   markOrphanDocImagesRemoving,
   markStagedPublishImageReady,
   markStagedPublishImagesRemoving,
   removeSpaceMember,
+  searchWorkspace,
   setDocPublicLink,
   setSpaceMember,
   type SpaceAccess,
@@ -76,11 +78,16 @@ const makeTeam = Effect.gen(function* () {
 });
 
 /** Stages one image in `slot` and marks it ready, as the server does once its bytes are stored. */
-const stageReady = (access: SpaceAccess, requestId: string, slot = crypto.randomUUID()) =>
+const stageReady = (
+  access: SpaceAccess,
+  requestId: string,
+  slot = crypto.randomUUID(),
+  kind: DocKind = "doc",
+) =>
   Effect.gen(function* () {
     const staged = yield* stageSpacePublishImage(access, {
       requestId,
-      kind: "doc",
+      kind,
       slot,
       ...png,
     });
@@ -468,6 +475,61 @@ describe("images staged for a Space publish", () => {
           });
           assert.strictEqual(yield* statusOf(team.workspaceId, kept.imageId), "ready");
           assert.strictEqual(yield* workspaceStorageForTests(team.workspaceId), png.size);
+        }),
+      ),
+    timeout,
+  );
+  it.live(
+    "a deck's pictures keep it at its first format, readable and found by search at once",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const requestId = crypto.randomUUID();
+          const picture = yield* stageReady(team.access, requestId, undefined, "slides");
+          const slideBlocks: ReadonlyArray<DocBlockInput> = [
+            { blockId: "slide-1", kind: "paragraph", text: "Competitor pricing quokkaplan" },
+          ];
+          const finished = yield* finishSpacePublish(team.access, {
+            ...finishInput(requestId, picture.docId, [picture.imageId]),
+            kind: "slides",
+            title: "Leadership deck",
+            blocks: slideBlocks,
+          });
+          // A deck's layout holds pictures at its first format: an app that
+          // knows only that one still edits it.
+          assert.strictEqual(finished.doc.formatVersion, docStartFormatVersion);
+          assert.strictEqual(finished.doc.kind, "slides");
+          const rows = yield* rowsOf(team.workspaceId);
+          assert.strictEqual(rows.find((row) => row.id === picture.imageId)?.doc_id, picture.docId);
+          const viewerDoc = yield* team.docOf(team.viewer, picture.docId);
+          assert.deepStrictEqual(
+            (yield* listDocBlocks(viewerDoc)).map((block) => block.text),
+            ["Competitor pricing quokkaplan"],
+          );
+          const results = yield* searchWorkspace(yield* team.memberOf(team.viewer), {
+            tab: "docs",
+            text: "quokkaplan",
+            hasFile: false,
+            hasLink: false,
+            fileType: "all",
+            sort: "newest",
+            limit: 50,
+            docKinds: ["slides"],
+          });
+          assert.deepStrictEqual(
+            results.hits.flatMap((hit) => (hit.kind === "doc" ? [hit.docId] : [])),
+            [picture.docId],
+          );
+
+          // A prose doc's images still raise it to the media format.
+          const docRequest = crypto.randomUUID();
+          const image = yield* stageReady(team.access, docRequest);
+          const doc = yield* finishSpacePublish(
+            team.access,
+            finishInput(docRequest, image.docId, [image.imageId]),
+          );
+          assert.strictEqual(doc.doc.formatVersion, docMediaFormatVersion);
         }),
       ),
     timeout,

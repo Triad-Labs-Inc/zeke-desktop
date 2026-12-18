@@ -131,7 +131,7 @@ export interface StudioSlidesEditorProps {
   readonly session: SlidesSession;
   readonly title: string;
   /** Under the title, such as "Studio · Only you"; unused with `headerLead`. */
-  readonly subtitle?: string;
+  readonly subtitle?: ReactNode;
   readonly charts: ReadonlyArray<StudioChartSpec>;
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   /** Presenter view and export, which the host supplies like the session. */
