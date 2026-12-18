@@ -330,6 +330,86 @@ describe("a save never fails because a picture's file is gone", () => {
   );
 
   it.effect(
+    "refuses a gone picture nothing shows that the request itself declares, and drops one the base version declared",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        const externalDir = makeTempDir("zeke-slides-new-gone-");
+        const liveA = path.join(externalDir, "live.png");
+        const gonePng = path.join(externalDir, "gone.png");
+        writeFileSync(liveA, tinyPngBytes);
+        writeFileSync(gonePng, tinyPngBytes);
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+
+          const imported = yield* studio.importAttachments({
+            chatId: null,
+            filePaths: [liveA, gonePng],
+          });
+          assert.isTrue(imported.ok);
+          if (!imported.ok) return;
+          const liveFileId = imported.data[0]!.fileId!;
+          const goneFileId = imported.data[1]!.fileId!;
+          yield* store.deleteLibraryFile(scopeA, goneFileId);
+
+          const plain = createDefaultStudioSlidesDeck("New gone");
+          const envelope = (assets: ReadonlyArray<{ assetId: string; libraryFileId: string }>) => ({
+            schemaVersion: 1 as const,
+            kind: "slides" as const,
+            docId: "new-gone",
+            title: "New gone",
+            elements: [],
+            assets: assets.map((asset) => ({ ...asset, mimeType: "image/png" })),
+            charts: [],
+            metadata: {},
+            body: { deck: plain },
+          });
+
+          // A new document has no base, so declaring the gone picture is refused.
+          const createdGone = yield* studio.createDocument({
+            kind: "slides",
+            title: "New gone",
+            initialDocument: envelope([{ assetId: "gone", libraryFileId: goneFileId }]),
+          });
+          assert.isFalse(createdGone.ok);
+          if (!createdGone.ok) assert.strictEqual(createdGone.error, "unauthorized_asset");
+
+          const created = yield* studio.createDocument({
+            kind: "slides",
+            title: "New gone",
+            initialDocument: envelope([{ assetId: "pic", libraryFileId: liveFileId }]),
+          });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+          const fileId = created.data.file.fileId;
+          const versionId = created.data.version.versionId;
+          const patch = (ops: ReadonlyArray<StudioDocumentPatchOp>) =>
+            studio.patchDocument({ fileId, expectedBaseVersionId: versionId, ops: [...ops] });
+
+          // A patch that declares it, under a new id or one the base points elsewhere, is refused.
+          for (const assetId of ["gone", "pic"]) {
+            const declared = yield* patch([
+              {
+                op: "upsert_asset",
+                asset: { assetId, libraryFileId: goneFileId, mimeType: "image/png" },
+              },
+            ]);
+            assert.isFalse(declared.ok);
+            if (!declared.ok) assert.strictEqual(declared.error, "unauthorized_asset");
+          }
+
+          // Once the base's own picture is gone, a save drops its declaration.
+          yield* store.deleteLibraryFile(scopeA, liveFileId);
+          const dropped = yield* patch([{ op: "replace_body", body: { deck: plain } }]);
+          assert.isTrue(dropped.ok);
+          if (dropped.ok) assert.deepStrictEqual(dropped.data.document.assets, []);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
     "reports an unshown picture whose file is gone even after the others used up the preview budget",
     () =>
       Effect.gen(function* () {

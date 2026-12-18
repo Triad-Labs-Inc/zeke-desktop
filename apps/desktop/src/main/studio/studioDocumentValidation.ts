@@ -811,23 +811,30 @@ const isGoneFromOwnLibrary = (args: {
  * from this scope's own library, so a save never fails over a deleted picture
  * and spends no patch operation on dropping it. Only a kind that says which
  * assets it shows drops any; an envelope element's asset counts as shown.
+ * Only a declaration the base version already held is dropped: one the
+ * request itself adds is still refused, so its sender learns the file is gone.
  */
 export const dropGoneUnshownAssets = (args: {
   readonly store: StudioStoreService;
   readonly directories: StudioDirectoriesService;
   readonly scope: StudioScope;
   readonly doc: StudioDocumentEnvelope;
+  readonly baseAssets: StudioDocumentEnvelope["assets"];
   readonly shownAssetIds: ReadonlySet<string> | undefined;
 }): Effect.Effect<StudioDocumentEnvelope> =>
   Effect.gen(function* () {
-    const { store, directories, scope, doc, shownAssetIds } = args;
-    if (shownAssetIds === undefined) {
+    const { store, directories, scope, doc, baseAssets, shownAssetIds } = args;
+    if (shownAssetIds === undefined || baseAssets.length === 0) {
       return doc;
     }
+    const baseLibraryFileIds = new Map(
+      baseAssets.map((asset) => [asset.assetId, asset.libraryFileId]),
+    );
     const elementAssetIds = new Set(doc.elements.flatMap((element) => element.assetId ?? []));
     const dropped = new Set<string>();
     for (const asset of doc.assets) {
       if (
+        baseLibraryFileIds.get(asset.assetId) === asset.libraryFileId &&
         !shownAssetIds.has(asset.assetId) &&
         !elementAssetIds.has(asset.assetId) &&
         isSafeLibraryAssetFileId(asset.libraryFileId) &&
