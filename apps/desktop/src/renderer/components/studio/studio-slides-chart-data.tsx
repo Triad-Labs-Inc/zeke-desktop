@@ -407,60 +407,57 @@ const sameChartDataRowProps = (a: ChartDataRowProps, b: ChartDataRowProps): bool
   );
 
 /** One row of the grid. It redraws only when its own text changes, so typing stays quick in a long table. */
-const ChartDataRow = memo(
-  function ChartDataRow({
-    row,
-    texts,
-    categoryName,
-    seriesNames,
-    canEdit,
-    onFocusCell,
-    onType,
-  }: ChartDataRowProps) {
-    return (
-      <tr className={cn("border-b border-border", row === 0 ? "bg-muted/70" : null)}>
-        {texts.map((text, column) =>
-          row === 0 && column === 0 ? (
-            <th
-              key="corner"
-              scope="col"
-              className="w-[110px] border-r border-border px-2.5 py-1.5 text-left font-normal text-muted-foreground"
-            >
-              Category
-            </th>
-          ) : (
-            <td
-              key={column}
-              className={cn(
-                "p-0",
-                column === 0 ? "w-[110px] border-r border-border" : "min-w-[72px]",
-              )}
-            >
-              <ChartDataCell
-                cell={{ row, column }}
-                // Opening the grid puts the keys in its first value, so the
-                // keyboard alone can edit it.
-                autoFocus={row === 1 && column === 1}
-                text={text}
-                label={
-                  row === 0
-                    ? `Series ${column} name`
-                    : column === 0
-                      ? `Row ${row} label`
-                      : `${categoryName || `Row ${row}`}, ${seriesNames[column - 1] ?? `Series ${column}`}`
-                }
-                canEdit={canEdit}
-                onFocusCell={onFocusCell}
-                onType={(typed) => onType({ row, column }, typed)}
-              />
-            </td>
-          ),
-        )}
-      </tr>
-    );
-  },
-  sameChartDataRowProps,
-);
+const ChartDataRow = memo(function ChartDataRow({
+  row,
+  texts,
+  categoryName,
+  seriesNames,
+  canEdit,
+  onFocusCell,
+  onType,
+}: ChartDataRowProps) {
+  return (
+    <tr className={cn("border-b border-border", row === 0 ? "bg-muted/70" : null)}>
+      {texts.map((text, column) =>
+        row === 0 && column === 0 ? (
+          <th
+            key="corner"
+            scope="col"
+            className="w-[110px] border-r border-border px-2.5 py-1.5 text-left font-normal text-muted-foreground"
+          >
+            Category
+          </th>
+        ) : (
+          <td
+            key={column}
+            className={cn(
+              "p-0",
+              column === 0 ? "w-[110px] border-r border-border" : "min-w-[72px]",
+            )}
+          >
+            <ChartDataCell
+              cell={{ row, column }}
+              // Opening the grid puts the keys in its first value, so the
+              // keyboard alone can edit it.
+              autoFocus={row === 1 && column === 1}
+              text={text}
+              label={
+                row === 0
+                  ? `Series ${column} name`
+                  : column === 0
+                    ? `Row ${row} label`
+                    : `${categoryName || `Row ${row}`}, ${seriesNames[column - 1] ?? `Series ${column}`}`
+              }
+              canEdit={canEdit}
+              onFocusCell={onFocusCell}
+              onType={(typed) => onType({ row, column }, typed)}
+            />
+          </td>
+        ),
+      )}
+    </tr>
+  );
+}, sameChartDataRowProps);
 
 /**
  * One cell. Typed text the chart takes is applied as it is typed and keeps
