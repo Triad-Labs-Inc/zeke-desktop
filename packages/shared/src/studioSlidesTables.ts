@@ -221,7 +221,7 @@ const keepWholeCharacters = (text: string, length: number): string => {
 };
 
 /** `text` is already free of characters a deck cannot hold. */
-export const setStudioSlideTableCell = (
+const setStudioSlideTableCell = (
   table: StudioSlideTableElement,
   cell: StudioSlideTableCell,
   text: string,

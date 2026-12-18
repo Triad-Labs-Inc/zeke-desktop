@@ -27,7 +27,9 @@ const editedDeck = (more: ReadonlyArray<StudioSlidesCommand> = []): StudioSlides
     slides: [{ id: "s1", elements: [newStudioSlideTable("t1", 2, 3)] }],
   };
   const cell = (row: number, column: number, text: string): StudioSlidesCommand => ({
-    type: "set_table_cell",
+    type: "edit_table_cell",
+    from: 0,
+    to: Number.MAX_SAFE_INTEGER,
     ...target,
     row,
     column,
@@ -170,7 +172,15 @@ describe("exporting a table edited on a slide", () => {
         commands.push({ type: "insert_table_row", ...target, at: row });
       }
       for (let row = 0; row < studioMaxTableRows; row += 1) {
-        commands.push({ type: "set_table_cell", ...target, row, column: 0, text: tall });
+        commands.push({
+          type: "edit_table_cell",
+          from: 0,
+          to: Number.MAX_SAFE_INTEGER,
+          ...target,
+          row,
+          column: 0,
+          text: tall,
+        });
       }
       const deck = editedDeck(commands);
       const el = tableIn(deck);

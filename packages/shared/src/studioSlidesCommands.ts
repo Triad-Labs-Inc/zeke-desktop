@@ -16,7 +16,6 @@ import {
   insertStudioSlideTableRow,
   removeStudioSlideTableColumn,
   removeStudioSlideTableRow,
-  setStudioSlideTableCell,
   type StudioSlideTableCell,
 } from "./studioSlidesTables.ts";
 import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
@@ -228,15 +227,6 @@ export type StudioSlidesCommand =
       readonly fromParagraph: number;
       readonly toParagraph: number;
       readonly bullet: boolean;
-    }
-  | {
-      /** Replaces one table cell's text; the table grows or shrinks to fit its rows. */
-      readonly type: "set_table_cell";
-      readonly slideId: string;
-      readonly elementId: string;
-      readonly row: number;
-      readonly column: number;
-      readonly text: string;
     }
   | {
       /** Replaces UTF-16 units `from` to `to` of one cell's text, as typing does. */
@@ -969,14 +959,6 @@ export const applyStudioSlidesCommand = (
           command.fromParagraph,
           command.toParagraph,
           command.bullet,
-        ),
-      );
-    case "set_table_cell":
-      return withTableElement(deck, command.slideId, command.elementId, (table) =>
-        setStudioSlideTableCell(
-          table,
-          { row: command.row, column: command.column },
-          stripDisallowed(command.text).replaceAll(/\r\n?/g, "\n"),
         ),
       );
     case "edit_table_cell":

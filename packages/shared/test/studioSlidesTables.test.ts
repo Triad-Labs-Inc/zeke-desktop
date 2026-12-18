@@ -67,10 +67,18 @@ const grid = (rows: number, columns: number) =>
   );
 
 describe("table cells", () => {
-  it("sets one cell's text and the table grows to fit a longer one", () => {
+  it("replaces one cell's text and the table grows to fit a longer one", () => {
     const before = table(grid(2, 2), { height: 10 });
     const after = tableOf(
-      run(before, { type: "set_table_cell", ...target, row: 1, column: 0, text: "Business" }),
+      run(before, {
+        type: "edit_table_cell",
+        from: 0,
+        to: Number.MAX_SAFE_INTEGER,
+        ...target,
+        row: 1,
+        column: 0,
+        text: "Business",
+      }),
     );
     expect(after.rows).toEqual([
       ["0.0", "0.1"],
@@ -78,7 +86,15 @@ describe("table cells", () => {
     ]);
     expect(after.height).toBeCloseTo(studioSlideTableLayout(after).contentHeight, 1);
     const wrapped = tableOf(
-      run(after, { type: "set_table_cell", ...target, row: 1, column: 1, text: "a\nb\nc" }),
+      run(after, {
+        type: "edit_table_cell",
+        from: 0,
+        to: Number.MAX_SAFE_INTEGER,
+        ...target,
+        row: 1,
+        column: 1,
+        text: "a\nb\nc",
+      }),
     );
     expect(wrapped.height).toBeGreaterThan(after.height);
   });
@@ -86,7 +102,9 @@ describe("table cells", () => {
   it("drops characters a deck cannot hold and keeps line breaks", () => {
     const after = tableOf(
       run(table(grid(1, 1)), {
-        type: "set_table_cell",
+        type: "edit_table_cell",
+        from: 0,
+        to: Number.MAX_SAFE_INTEGER,
         ...target,
         row: 0,
         column: 0,
@@ -99,7 +117,9 @@ describe("table cells", () => {
   it("cuts a cell's text at the limit without splitting a character in two", () => {
     const text = `${"a".repeat(studioMaxSlideCellLength - 1)}😀b`;
     const result = run(table(grid(1, 1)), {
-      type: "set_table_cell",
+      type: "edit_table_cell",
+      from: 0,
+      to: Number.MAX_SAFE_INTEGER,
       ...target,
       row: 0,
       column: 0,
@@ -159,7 +179,9 @@ describe("table cells", () => {
 
   it("refuses a cell that is not there", () => {
     const result = run(table(grid(2, 2)), {
-      type: "set_table_cell",
+      type: "edit_table_cell",
+      from: 0,
+      to: Number.MAX_SAFE_INTEGER,
       ...target,
       row: 2,
       column: 0,
