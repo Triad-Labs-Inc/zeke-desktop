@@ -120,12 +120,20 @@ export const groupForFrames = <A extends { readonly update: Uint8Array }>(
  *
  * - `keep-for-rescue`: a prose doc keeps them on screen, to save as a new
  *   private doc or discard.
- * - `drop`: a workbook has no place to show edits nobody else will see:
+ * - `drop`: a deck or a workbook has no place to show edits nobody else will see:
  *   ones made on a live connection go, and its copy starts again from the
  *   room's. Ones made offline (or kept from an earlier session) are never
  *   dropped unasked: they wait for a rescue, as a prose doc's do.
  */
 export type DocRefusedEdits = "keep-for-rescue" | "drop";
 
-export const refusedEditsOf = (kind: DocKind): DocRefusedEdits =>
-  kind === "sheets" ? "drop" : "keep-for-rescue";
+export const refusedEditsOf = (kind: DocKind): DocRefusedEdits => {
+  switch (kind) {
+    case "doc":
+      return "keep-for-rescue";
+    case "sheets":
+    case "slides":
+      return "drop";
+  }
+  return kind satisfies never;
+};

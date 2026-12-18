@@ -1,4 +1,5 @@
 import { DocRole } from "@zeke/shared";
+import { docImageFormatVersionOf } from "@zeke/shared/docRules";
 import {
   decodeDocSyncFrame,
   type DocSyncFrame,
@@ -525,7 +526,8 @@ export const installDocRoutes = (server: FakeServer) => {
       routes.next += 1;
       const id = docUuid(routes.next);
       routes.images.set(id, { docId: doc.id, bytes, type: "image/png" });
-      doc.formatVersion = Math.max(doc.formatVersion, 2);
+      // As the server's: a deck's or a workbook's layout keeps its format.
+      doc.formatVersion = Math.max(doc.formatVersion, docImageFormatVersionOf(doc.kind ?? "doc"));
       return json(200, {
         _tag: "DocImageUploaded",
         image: {

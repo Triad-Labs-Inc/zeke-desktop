@@ -186,6 +186,23 @@ describe("Uploading a doc image", () => {
     }),
   );
 
+  it.effect("keeps a deck's stored format as it is: a deck's layout holds pictures already", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.notes.kind = "slides";
+      const answer = yield* run(
+        setup,
+        Effect.flatMap(handlers, (answers) =>
+          answers[IpcChannel.uploadDocImage]({ ...call(setup), bytes: pngOf(64, 48) }),
+        ),
+      );
+      assert.strictEqual(answer.status, "done");
+      if (answer.status !== "done") return;
+      assert.strictEqual(answer.value.formatVersion, 1);
+      assert.strictEqual(setup.notes.formatVersion, 1);
+    }),
+  );
+
   it.effect(
     "refuses what is not an image before asking, and says the server's refusals calmly",
     () =>

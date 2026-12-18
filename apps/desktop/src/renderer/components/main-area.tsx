@@ -22,6 +22,7 @@ import { OpenDocContext } from "./doc-message-card.tsx";
 import { CreateSpaceDialog } from "./create-space-dialog.tsx";
 import { DocPage, DocsHome } from "./doc-page.tsx";
 import { SheetPage } from "./sheet-page.tsx";
+import { DeckPage } from "./deck-page.tsx";
 import { type DocEditor, docListStandingOf, useOpenDocEditor } from "../lib/docEditors.ts";
 import { SpaceHome } from "./space-home.tsx";
 import { SpaceMembersDialog } from "./space-members-dialog.tsx";
@@ -420,6 +421,8 @@ function DocEditorFor({
       );
     case "sheets":
       return <SheetPage entry={entry} docs={docs} docId={docId} notices={notices} />;
+    case "slides":
+      return <DeckPage entry={entry} docs={docs} docId={docId} notices={notices} />;
     case "waiting":
       return <main aria-label="Opening" className="flex min-w-0 flex-1 bg-background" />;
     case "none":
@@ -429,7 +432,7 @@ function DocEditorFor({
           className="flex min-w-0 flex-1 items-center justify-center bg-background px-6"
         >
           <p className="text-sm/5 text-muted-foreground">
-            This version of Zeke can't open decks yet.
+            This version of Zeke can't open this document.
           </p>
         </main>
       );

@@ -266,10 +266,13 @@ describe("A Space's home (A2)", () => {
     expect(document.activeElement).toBe(rows[1]);
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(rows.at(-1));
-    // The last row is a deck, which this build has no editor for: never opened as prose.
+    // The last row is a deck: it opens in the Slides editor, never as prose.
     await user.keyboard("{Enter}");
-    expect(await screen.findByText("This version of Zeke can't open decks yet.")).toBeTruthy();
-    expect(zeke.docCalls.some((call) => call.name === "openDoc")).toBe(false);
+    const deck = await screen.findByRole("main", { name: "Q4 business review" });
+    // This fake's copy is empty: the deck page offers its first slide.
+    expect(await within(deck).findByText("This deck has no slides.")).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    await waitFor(() => expect(zeke.docCalls.some((call) => call.name === "openDoc")).toBe(true));
   });
 
   it("makes a doc in the Space from New, and opens it", async () => {
@@ -280,10 +283,10 @@ describe("A Space's home (A2)", () => {
     const main = await homeOf("Q1 planning");
     await user.click(within(main).getByRole("button", { name: "New" }));
     const items = await screen.findAllByRole("menuitem");
-    // Slides joins with the deck editor.
     expect(items.map((item) => item.textContent)).toEqual([
       "DocWriting, notes, plans",
       "SheetNumbers, tables, charts",
+      "SlidesDecks to present",
       "Move a document here…",
     ]);
     const doc = items[0];

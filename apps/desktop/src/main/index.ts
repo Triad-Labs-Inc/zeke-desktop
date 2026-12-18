@@ -37,6 +37,7 @@ import {
   docsChannels,
   spacesChannels,
   workbookChannels,
+  deckChannels,
   workspaceStorageChannels,
   messageRetentionChannels,
   unreadChannels,
@@ -107,6 +108,9 @@ import { DocSocket } from "./docs/DocSocket.ts";
 import { DocSync } from "./docs/DocSync.ts";
 import { type DocsIpcHandlers, makeDocsIpcHandlers } from "./docs/docsIpc.ts";
 import { WorkbookCalc } from "./docs/WorkbookCalc.ts";
+import { DeckExport } from "./docs/DeckExport.ts";
+import { electronDeckExportShell } from "./docs/deckExportShell.ts";
+import { type DeckIpcHandlers, makeDeckIpcHandlers } from "./docs/deckIpcHandlers.ts";
 import { WorkbookExport } from "./docs/WorkbookExport.ts";
 import { makeWorkbookIpcHandlers, type WorkbookIpcHandlers } from "./docs/workbookIpcHandlers.ts";
 import { electronWorkbookSaveCopy } from "./docs/workbookSaveDialog.ts";
@@ -465,6 +469,8 @@ const servicesLayer = (
       ),
     ),
   );
+  // A Space deck's export and its pictures for presenter view, read with the account's token.
+  const deckExport = DeckExport.layer(electronDeckExportShell);
   const studio = studioServiceLayer({
     build,
     storageFolder,
@@ -480,6 +486,7 @@ const servicesLayer = (
     spaces,
     docMedia,
     workbookLayers,
+    deckExport,
     studio,
   ).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),
@@ -588,6 +595,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const spacesHandlers = Promise.withResolvers<SpacesIpcHandlers>();
     const docMediaHandlers = Promise.withResolvers<DocMediaIpcHandlers>();
     const workbookHandlers = Promise.withResolvers<WorkbookIpcHandlers>();
+    const deckHandlers = Promise.withResolvers<DeckIpcHandlers>();
     const studioHandlers = Promise.withResolvers<StudioIpcHandlers>();
     // The window's doc edits come by `send`, not `invoke` (typing never
     // waits on main). Until the services are ready no doc is open, so
@@ -640,6 +648,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(spacesChannels, spacesHandlers.promise);
     answerWindowCalls(docMediaChannels, docMediaHandlers.promise);
     answerWindowCalls(workbookChannels, workbookHandlers.promise);
+    answerWindowCalls(deckChannels, deckHandlers.promise);
     answerWindowCalls(studioChannels, studioHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
@@ -805,6 +814,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       spacesHandlers.resolve(yield* makeSpacesIpcHandlers);
       docMediaHandlers.resolve(yield* makeDocMediaIpcHandlers);
       workbookHandlers.resolve(yield* makeWorkbookIpcHandlers);
+      deckHandlers.resolve(yield* makeDeckIpcHandlers);
       const studioService = yield* Studio;
       studioBootstrap.setActiveRunCountSource(() => studioService.activeRunCount());
       studioHandlers.resolve(yield* makeStudioIpcHandlers);

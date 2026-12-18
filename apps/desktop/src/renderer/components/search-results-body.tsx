@@ -2,6 +2,7 @@ import type { ParsedSearchQuery } from "@zeke/shared/searchQuery";
 import { type ReactNode, useState } from "react";
 import type { SearchHitEncoded } from "../../searchIpc.ts";
 import { isConversation, otherOfOneToOne } from "../lib/conversations.ts";
+import { rememberDeckSearchHit } from "../lib/deckSearchHit.ts";
 import {
   personDetailOf,
   recoveryActionsOf,
@@ -300,7 +301,18 @@ function HitCard({
     return <FileCard hit={hit} context={context} onJump={() => onOpen(openingOf(hit))} />;
   }
   if (isHit(hit, "SearchDocHit")) {
-    return <DocCard hit={hit} context={context} onOpen={() => onOpenDoc(hit.docId)} />;
+    return (
+      <DocCard
+        hit={hit}
+        context={context}
+        onOpen={() => {
+          // A deck opens at the slide the hit found. Called for every doc hit
+          // (not only decks) so opening another kind of doc forgets an earlier one.
+          rememberDeckSearchHit(hit);
+          onOpenDoc(hit.docId);
+        }}
+      />
+    );
   }
   if (isHit(hit, "SearchChannelHit")) {
     // Joined or a public one only viewed: the main process shows either.

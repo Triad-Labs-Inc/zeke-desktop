@@ -149,8 +149,7 @@ describe("Opening a document by its kind", () => {
     expect(docEditorOf(undefined, "none")).toBe("waiting");
     // Gone from the server's list: the prose page says so and offers any rescue.
     expect(docEditorOf(undefined, "current")).toBe("doc");
-    // No deck editor in this build: never the prose editor.
-    expect(docEditorOf("slides", "current")).toBe("none");
+    expect(docEditorOf("slides", "current")).toBe("slides");
   });
 
   it("waits while only this computer's list is shown: a new workbook may be missing from it", () => {
@@ -241,7 +240,7 @@ describe("Opening a document by its kind", () => {
 });
 
 describe("A Space's New and its empty state (A2, A3)", () => {
-  it("offers Sheet and Move a document here…, and makes Untitled sheet and opens it", async () => {
+  it("offers Sheet, Slides and Move a document here…, and makes Untitled sheet and opens it", async () => {
     const zeke = launch({
       openDocSnapshot: (docId) =>
         docId === "d-new-1"
@@ -260,6 +259,7 @@ describe("A Space's New and its empty state (A2, A3)", () => {
     expect(items.map((item) => item.textContent)).toEqual([
       "DocWriting, notes, plans",
       "SheetNumbers, tables, charts",
+      "SlidesDecks to present",
       "Move a document here…",
     ]);
     await user.click(screen.getByRole("menuitem", { name: /^Sheet/ }));

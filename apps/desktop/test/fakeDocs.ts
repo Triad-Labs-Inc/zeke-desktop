@@ -25,6 +25,12 @@ import type {
   WorkbookExportRequest,
   WorkbookZekeApi,
 } from "../src/workbookIpc.ts";
+import type {
+  DeckExportAnswer,
+  DeckExportRequest,
+  DeckPicturesRequest,
+  DeckZekeApi,
+} from "../src/deckIpc.ts";
 
 /**
  * Docs' part of the fake `window.zeke` (`stubZeke`): a small in-memory
@@ -59,7 +65,8 @@ export type DocsCall =
       keyof DocsZekeApi,
       "docs" | "onDocsChanged" | "onDocSessionEvent" | "onDocCommentsChanged"
     >
-  | keyof WorkbookZekeApi;
+  | keyof WorkbookZekeApi
+  | keyof DeckZekeApi;
 
 export interface DocsCallRecord {
   readonly name: DocsCall;
@@ -89,6 +96,14 @@ export interface FakeDocsOptions {
   readonly exportWorkbookCopy?: (
     request: WorkbookExportRequest,
   ) => Promise<WorkbookExportAnswer> | WorkbookExportAnswer;
+  /** What `exportDeckCopy` answers; by default saved in Downloads under the title. */
+  readonly exportDeckCopy?: (
+    request: DeckExportRequest,
+  ) => Promise<DeckExportAnswer> | DeckExportAnswer;
+  /** What `readDeckPictures` answers; by default a tiny PNG for each image asked. */
+  readonly readDeckPictures?: (
+    request: DeckPicturesRequest,
+  ) => Awaited<ReturnType<DeckZekeApi["readDeckPictures"]>>;
   /**
    * The doc's details, for `getDocDetails` and every sharing call, which
    * are recorded; those calls are refused without it.
@@ -376,7 +391,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       ? { status: "done", value: workspaceLinks }
       : { status: "error", message: publicLinksFailure };
 
-  const api: DocsZekeApi & WorkbookZekeApi = {
+  const api: DocsZekeApi & WorkbookZekeApi & DeckZekeApi = {
     docs: () => Promise.resolve(view),
     refreshDocs: (...args) => {
       record("refreshDocs", args);
@@ -397,11 +412,12 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
         return Promise.resolve(options.createSpaceDocAnswer);
       }
       created += 1;
-      const sheet = args[3] === "sheets";
-      const doc = fakeDoc(`d-new-${created}`, sheet ? "Untitled sheet" : "Untitled doc", {
+      const kind = args[3] ?? "doc";
+      const titles = { doc: "Untitled doc", sheets: "Untitled sheet", slides: "Untitled deck" };
+      const doc = fakeDoc(`d-new-${created}`, titles[kind], {
         spaceId: args[2],
         isShared: true,
-        ...(sheet ? { kind: "sheets" as const } : {}),
+        ...(kind === "doc" ? {} : { kind }),
       });
       change((docs) => ({ docs: [doc, ...docs] }));
       return Promise.resolve({ status: "done", value: doc });
@@ -550,6 +566,33 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
           fileName: `${request.title}.${request.format}`,
           warnings: [],
         },
+      );
+    },
+    exportDeckCopy: (request) => {
+      record("exportDeckCopy", [request]);
+      return Promise.resolve(
+        options.exportDeckCopy?.(request) ?? {
+          status: "saved",
+          exportId: `export-${request.format}`,
+          fileName: `${request.title}.${request.format}`,
+          folderName: "Downloads",
+        },
+      );
+    },
+    showDeckExport: (exportId) => {
+      record("showDeckExport", [exportId]);
+      return Promise.resolve(true);
+    },
+    readDeckPictures: (request) => {
+      record("readDeckPictures", [request]);
+      return Promise.resolve(
+        options.readDeckPictures?.(request) ??
+          Object.fromEntries(
+            request.imageIds.map((imageId) => [
+              imageId,
+              { dataUrl: "data:image/png;base64,iVBORw0KGgo=", mimeType: "image/png" },
+            ]),
+          ),
       );
     },
     closeDoc: (sessionId) => {
