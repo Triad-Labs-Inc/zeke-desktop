@@ -61,11 +61,11 @@ export function SlidesExportItems({
   return (
     <DropdownMenuGroup>
       <DropdownMenuLabel>Export</DropdownMenuLabel>
-      <DropdownMenuItem disabled={exporting} onClick={() => onExport("pdf")}>
+      <DropdownMenuItem disabled={exporting} onSelect={() => onExport("pdf")}>
         PDF
         <DropdownMenuShortcut>.pdf</DropdownMenuShortcut>
       </DropdownMenuItem>
-      <DropdownMenuItem disabled={exporting} onClick={() => onExport("pptx")}>
+      <DropdownMenuItem disabled={exporting} onSelect={() => onExport("pptx")}>
         PowerPoint
         <DropdownMenuShortcut>.pptx</DropdownMenuShortcut>
       </DropdownMenuItem>

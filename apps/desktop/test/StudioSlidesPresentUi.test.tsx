@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { StudioSlidesDeck } from "@zeke/shared/studioSlides";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
 import type { SlidesOutput } from "../src/renderer/lib/slidesOutput.ts";
@@ -149,6 +150,35 @@ describe("presenting in the window", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Present from the start" }));
     expect(presentedLine()).toContain("Slide 1 of 5");
     press("Escape");
+  });
+});
+
+describe("from the keyboard alone", () => {
+  it("opens the Present and ⋯ menus and chooses in them with the keys", async () => {
+    const user = userEvent.setup();
+    const exportDeck = vi.fn<SlidesOutput["exportDeck"]>(async () => ({
+      ok: true,
+      fileName: "Q4 Review.pptx",
+      folderName: "Downloads",
+      show: () => undefined,
+    }));
+    const { session } = makeSession();
+    renderEditor(session, fakeSlidesOutput({ exportDeck }));
+
+    screen.getByRole("button", { name: "More" }).focus();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menu");
+    await user.keyboard("{ArrowDown}{Enter}");
+    await waitFor(() => expect(exportDeck).toHaveBeenCalledWith("pptx"));
+    expect(await screen.findByText("Q4 Review.pptx saved")).toBeTruthy();
+
+    screen.getByRole("button", { name: "Present options" }).focus();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menu");
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(presentedLine()).toContain("Slide 1 of 5");
+    await user.keyboard("{ArrowRight}{Escape}");
+    expect(currentSlideNumber()).toBe(2);
   });
 });
 

@@ -4,11 +4,18 @@ import { StudioSlideCanvas } from "../components/studio/studio-slide-canvas.tsx"
 import { presentationKeyAction } from "../lib/presentationKeys.ts";
 import { formatPresenterTime, usePresenterTimer } from "./presenter-timer.ts";
 
+/** The keys start on the page itself, never on a button the person did not choose. */
+const focusOnShow = (main: HTMLElement | null) => {
+  main?.focus();
+};
+
 const barButton =
   "rounded-lg border border-[#4A4744] px-3 py-[5px] text-[13px]/5 text-[#F2F1EF] outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60";
 const textButton =
   "rounded-sm text-[13px]/[18px] text-[#A39F9A] outline-none hover:text-[#F2F1EF] focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60";
 const label = "text-[12px]/4 font-semibold text-[#A39F9A]";
+/** The height of the Previous and Next row and the gap above it, in pixels. */
+const navHeight = 46;
 
 /**
  * The presenter window, on the person's own screen: a timer, where they
@@ -77,8 +84,10 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
 
   return (
     <main
+      ref={focusOnShow}
+      tabIndex={-1}
       aria-label="Presenter view"
-      className="flex h-screen flex-col overflow-hidden bg-[#191816] font-sans text-[#F2F1EF] select-none"
+      className="flex h-screen flex-col overflow-hidden bg-[#191816] font-sans text-[#F2F1EF] outline-none select-none"
     >
       <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#2E2C2A] px-7">
         <div className="flex items-center gap-4">
@@ -120,40 +129,45 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
       <div className="flex min-h-0 flex-1 gap-7 p-7">
         <section aria-label="Now" className="flex min-w-0 flex-[880] flex-col gap-3">
           <h2 className={label}>Now</h2>
-          <div className="flex min-h-0 flex-1 items-start justify-center [container-type:size]">
-            <button
-              type="button"
-              aria-label={`Slide ${index + 1}, click for the next`}
-              onClick={() => api.step(1)}
-              className="aspect-video overflow-hidden rounded-[4px] outline-none focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60"
-              style={{ width: "min(100cqw, calc(100cqh * 16 / 9))" }}
+          {/* The slide as large as fits, with Previous and Next right under it. */}
+          <div className="min-h-0 flex-1 [container-type:size]">
+            <div
+              className="flex flex-col gap-3"
+              style={{ width: `min(100cqw, calc((100cqh - ${navHeight}px) * 16 / 9))` }}
             >
-              <StudioSlideCanvas
-                slide={slide}
-                theme={show.deck.theme}
-                charts={show.charts}
-                resolvedAssets={show.resolvedAssets}
-                className="h-full w-full"
-              />
-            </button>
-          </div>
-          <div className="flex items-center justify-center gap-3 pt-1">
-            <button
-              type="button"
-              disabled={index === 0}
-              onClick={() => api.step(-1)}
-              className="rounded-lg border border-[#4A4744] px-3.5 py-[5px] text-[13px]/5 text-[#F2F1EF] outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60 disabled:opacity-40"
-            >
-              ‹ Previous
-            </button>
-            <button
-              type="button"
-              disabled={next === undefined}
-              onClick={() => api.step(1)}
-              className="rounded-lg bg-[#F2F1EF] px-3.5 py-[5px] text-[13px]/5 font-semibold text-[#191816] outline-none hover:bg-white focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60 disabled:opacity-40"
-            >
-              Next ›
-            </button>
+              <button
+                type="button"
+                aria-label={`Slide ${index + 1}, click for the next`}
+                onClick={() => api.step(1)}
+                className="aspect-video w-full overflow-hidden rounded-[4px] outline-none focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60"
+              >
+                <StudioSlideCanvas
+                  slide={slide}
+                  theme={show.deck.theme}
+                  charts={show.charts}
+                  resolvedAssets={show.resolvedAssets}
+                  className="h-full w-full"
+                />
+              </button>
+              <div className="flex items-center justify-center gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={index === 0}
+                  onClick={() => api.step(-1)}
+                  className="rounded-lg border border-[#4A4744] px-3.5 py-[5px] text-[13px]/5 text-[#F2F1EF] outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60 disabled:opacity-40"
+                >
+                  ‹ Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={next === undefined}
+                  onClick={() => api.step(1)}
+                  className="rounded-lg bg-[#F2F1EF] px-3.5 py-[5px] text-[13px]/5 font-semibold text-[#191816] outline-none hover:bg-white focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60 disabled:opacity-40"
+                >
+                  Next ›
+                </button>
+              </div>
+            </div>
           </div>
         </section>
         <section aria-label="Next and notes" className="flex min-w-0 flex-[504] flex-col gap-3">

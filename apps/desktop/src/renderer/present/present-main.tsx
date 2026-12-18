@@ -13,6 +13,9 @@ if (root === null) {
 
 const presenter = window.zekePresenter;
 const audience = window.zekeAudience;
+if (presenter !== undefined) {
+  document.title = "Presenter view";
+}
 
 createRoot(root).render(
   <StrictMode>

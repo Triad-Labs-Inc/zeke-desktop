@@ -576,7 +576,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                     <DropdownMenuItem
                       key={item.label}
                       disabled={item.disabled === true}
-                      onClick={() =>
+                      onSelect={() =>
                         item.leavesEditor === true ? leave(item.onSelect) : item.onSelect()
                       }
                     >

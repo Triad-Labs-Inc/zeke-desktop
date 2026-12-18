@@ -72,14 +72,14 @@ export function SlidesPresentMenu({
         <DropdownMenuContent align="end" className="w-[290px]">
           <DropdownMenuItem
             aria-keyshortcuts={presentShortcut}
-            onClick={() => onPresent("current")}
+            onSelect={() => onPresent("current")}
           >
             Present from slide {currentNumber}
             <DropdownMenuShortcut>⌘↵</DropdownMenuShortcut>
           </DropdownMenuItem>
           <DropdownMenuItem
             aria-keyshortcuts={presentFromStartShortcut}
-            onClick={() => onPresent("start")}
+            onSelect={() => onPresent("start")}
           >
             Present from the start
             <DropdownMenuShortcut>⇧⌘↵</DropdownMenuShortcut>
