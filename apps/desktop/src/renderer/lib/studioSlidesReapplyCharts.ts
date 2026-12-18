@@ -15,7 +15,11 @@ import {
  * chart, the deck holds as many charts or as much chart data as it can, or
  * the deck can show no more pictures.
  */
-export type ChartLeftOut = "changed" | "limit" | "pictures";
+const chartLeftOutReasons = ["changed", "limit", "pictures"] as const;
+export type ChartLeftOut = (typeof chartLeftOutReasons)[number];
+
+export const isChartLeftOut = (why: string): why is ChartLeftOut =>
+  chartLeftOutReasons.some((known) => known === why);
 
 interface ChartTarget {
   readonly slideId: string;

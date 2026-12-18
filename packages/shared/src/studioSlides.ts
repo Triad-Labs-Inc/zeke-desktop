@@ -7,10 +7,10 @@ import {
   isXmlSafeString,
   validateSlideElement,
 } from "./studioSlidesElementValidation.ts";
+import { validateStudioSlideTheme } from "./studioSlidesThemes.ts";
 import {
   defaultStudioSlideTheme,
   studioMaxElementsPerSlide,
-  studioMaxSlideFontFamilyLength,
   studioMaxSlideNotesLength,
   studioMaxSlides,
   studioMaxSlideTitleLength,
@@ -18,12 +18,13 @@ import {
   type StudioSlideBackground,
   type StudioSlideElement,
   studioSlideHeight,
+  type StudioSlideLayoutId,
+  studioSlideLayoutIds,
   type StudioSlidesDeck,
   studioSlidesSchemaVersion,
   type StudioSlidesValidationIssue,
   type StudioSlidesValidationIssueCode,
   type StudioSlidesValidationResult,
-  type StudioSlideTheme,
   studioSlideWidth,
   type ValidateStudioSlidesOptions,
 } from "./studioSlidesTypes.ts";
@@ -87,6 +88,8 @@ export {
   type StudioSlideImageElement,
   type StudioSlideImageFit,
   studioSlideImageFits,
+  type StudioSlideLayoutId,
+  studioSlideLayoutIds,
   type StudioSlideOverflowIssue,
   type StudioSlideOverflowKind,
   type StudioSlideOverflowSeverity,
@@ -177,65 +180,7 @@ export const validateStudioSlidesDeck = (
     push("height", "invalid_payload", `Slides deck height must be ${studioSlideHeight}.`);
   }
 
-  let theme: StudioSlideTheme = { ...defaultStudioSlideTheme };
-  if (input.theme !== undefined) {
-    if (!isPlainObject(input.theme)) {
-      push("theme", "invalid_payload", "Slides deck theme must be an object.");
-    } else {
-      const t = input.theme;
-      const colorKeys = [
-        "background",
-        "surface",
-        "foreground",
-        "mutedForeground",
-        "accent",
-        "border",
-      ] as const;
-      const resolvedColors: Record<(typeof colorKeys)[number], string> = {
-        background: defaultStudioSlideTheme.background,
-        surface: defaultStudioSlideTheme.surface,
-        foreground: defaultStudioSlideTheme.foreground,
-        mutedForeground: defaultStudioSlideTheme.mutedForeground,
-        accent: defaultStudioSlideTheme.accent,
-        border: defaultStudioSlideTheme.border,
-      };
-      for (const key of colorKeys) {
-        const val = t[key];
-        if (val !== undefined) {
-          if (!isValidStudioChartHexColor(val)) {
-            push(`theme.${key}`, "invalid_payload", `theme.${key} must be a #RRGGBB hex color.`);
-          } else {
-            resolvedColors[key] = val;
-          }
-        }
-      }
-      const fontKeys = ["sansFont", "serifFont", "monoFont"] as const;
-      const resolvedFonts: Record<(typeof fontKeys)[number], string> = {
-        sansFont: defaultStudioSlideTheme.sansFont,
-        serifFont: defaultStudioSlideTheme.serifFont,
-        monoFont: defaultStudioSlideTheme.monoFont,
-      };
-      for (const key of fontKeys) {
-        const val = t[key];
-        if (val !== undefined) {
-          if (
-            !isXmlSafeString(val) ||
-            val.trim().length === 0 ||
-            val.length > studioMaxSlideFontFamilyLength
-          ) {
-            push(
-              `theme.${key}`,
-              "invalid_payload",
-              `theme.${key} must be a non-empty XML-safe string (max ${studioMaxSlideFontFamilyLength} chars).`,
-            );
-          } else {
-            resolvedFonts[key] = val;
-          }
-        }
-      }
-      theme = { ...resolvedColors, ...resolvedFonts };
-    }
-  }
+  const theme = validateStudioSlideTheme(input.theme, push);
 
   const rawSlides = input.slides;
   const validatedSlides: Array<StudioSlide> = [];
@@ -306,6 +251,12 @@ export const validateStudioSlidesDeck = (
         }
       }
 
+      // A layout this build does not know, such as one an agent made up, is
+      // dropped: the slide simply has none.
+      const layout: StudioSlideLayoutId | undefined = studioSlideLayoutIds.find(
+        (id) => id === rawSlide.layout,
+      );
+
       let background: StudioSlideBackground | undefined;
       if (rawSlide.background !== undefined) {
         if (!isPlainObject(rawSlide.background)) {
@@ -375,6 +326,7 @@ export const validateStudioSlidesDeck = (
       validatedSlides.push({
         id: slideId,
         ...(slideTitle !== undefined ? { title: slideTitle } : {}),
+        ...(layout !== undefined ? { layout } : {}),
         ...(background !== undefined ? { background } : {}),
         ...(slideNotes !== undefined ? { notes: slideNotes } : {}),
         elements: validatedElements,

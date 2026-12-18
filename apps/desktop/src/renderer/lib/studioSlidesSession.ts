@@ -38,7 +38,15 @@ import {
   chartReapplyTracker,
   chartReasonForRefusal,
   type ChartLeftOut,
+  isChartLeftOut,
 } from "./studioSlidesReapplyCharts.ts";
+import {
+  type SlideLeftOut,
+  slideReapplyTracker,
+  studioSlidesBackgroundNotReapplied,
+  studioSlidesLayoutNotReapplied,
+  studioSlidesThemeNotReapplied,
+} from "./studioSlidesReapplySlides.ts";
 import {
   createStudioSlidesSessionAssets,
   type StudioSlidesAssetChanges,
@@ -80,8 +88,11 @@ const mergeWindowMs = 1_500;
 export const studioSlidesTableEditsNotReapplied =
   "Some of your table changes weren't reapplied because someone else changed that table's cells.";
 
-/** Why reapply left out an edit: another writer changed the table cells it edits, or a chart reason. */
-type ReapplyLeftOut = ChartLeftOut | "tables";
+/**
+ * Why reapply left out an edit: another writer changed the table cells it
+ * edits, a chart reason, or a theme, background or layout reason.
+ */
+type ReapplyLeftOut = ChartLeftOut | SlideLeftOut | "tables";
 
 /** The table a command reaches by row and column number, or null for any other command. */
 const tableAddressedByIndex = (
@@ -492,6 +503,7 @@ export const createStudioSlidesSession = (
     let next = version.deck;
     const reasonsLeftOut = new Set<ReapplyLeftOut>();
     const charts = chartReapplyTracker();
+    const slides = slideReapplyTracker(made, version.deck);
     for (const edit of edits) {
       if (edit.kind !== "commands") {
         continue;
@@ -502,14 +514,30 @@ export const createStudioSlidesSession = (
         if (madeResult.ok) {
           made = madeResult.deck;
         }
+        // Every left-out command goes through here, so each tracker learns
+        // of it; `reason` is null when nothing says why beyond the command.
+        const leaveOut = (reason: ReapplyLeftOut | null) => {
+          const slideWhy = slides.leftOut(command);
+          const why = reason ?? slideWhy;
+          if (why !== null) {
+            reasonsLeftOut.add(why);
+            if (isChartLeftOut(why)) {
+              charts.leftOut(command, madeBefore, made, why);
+            }
+          }
+        };
         if (otherWriterChangedCells(command, madeBefore, next)) {
-          reasonsLeftOut.add("tables");
+          leaveOut("tables");
+          continue;
+        }
+        const slideReason = slides.judge(command, next);
+        if (slideReason !== null) {
+          leaveOut(slideReason);
           continue;
         }
         const judged = charts.judge(command, madeBefore, next);
         if (judged !== null) {
-          reasonsLeftOut.add(judged);
-          charts.leftOut(command, madeBefore, made, judged);
+          leaveOut(judged);
           continue;
         }
         // A command whose target the other writer removed is skipped, as is
@@ -518,16 +546,11 @@ export const createStudioSlidesSession = (
         // is left out even when a later delete would have made room.
         const result = applyStudioSlidesCommand(next, command, commandContext);
         if (!result.ok) {
-          const why = chartReasonForRefusal(command, result);
-          if (why !== null) {
-            reasonsLeftOut.add(why);
-            charts.leftOut(command, madeBefore, made, why);
-          }
+          leaveOut(chartReasonForRefusal(command, result));
           continue;
         }
         if (showsTooMany(result.deck, next) || savesTooMany(result.deck, next)) {
-          reasonsLeftOut.add("pictures");
-          charts.leftOut(command, madeBefore, made, "pictures");
+          leaveOut("pictures");
           continue;
         }
         next = result.deck;
@@ -539,6 +562,9 @@ export const createStudioSlidesSession = (
     const leftOut = [
       ...(reasonsLeftOut.has("pictures") ? [studioSlideImageRefusals.notReapplied] : []),
       ...(reasonsLeftOut.has("tables") ? [studioSlidesTableEditsNotReapplied] : []),
+      ...(reasonsLeftOut.has("theme") ? [studioSlidesThemeNotReapplied] : []),
+      ...(reasonsLeftOut.has("background") ? [studioSlidesBackgroundNotReapplied] : []),
+      ...(reasonsLeftOut.has("layout") ? [studioSlidesLayoutNotReapplied] : []),
       ...(reasonsLeftOut.has("changed") ? [studioSlidesChartEditsNotReapplied] : []),
       ...(reasonsLeftOut.has("limit") ? [studioSlidesChartLimitNotReapplied] : []),
     ];

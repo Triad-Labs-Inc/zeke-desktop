@@ -7,6 +7,11 @@ import {
 } from "./studioSlidesCharts.ts";
 import { withWholeGroups } from "./studioSlidesGroups.ts";
 import {
+  applyStudioSlidesLayoutCommand,
+  newStudioSlideFromLayout,
+  type StudioSlidesLayoutCommand,
+} from "./studioSlidesLayouts.ts";
+import {
   elementBox,
   elementsBottomUp,
   minElementSize,
@@ -26,10 +31,15 @@ import {
 } from "./studioSlidesTables.ts";
 import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
 import {
+  applyStudioSlidesThemeCommand,
+  type StudioSlidesThemeCommand,
+} from "./studioSlidesThemes.ts";
+import {
   type StudioSlide,
   type StudioSlideChartElement,
   type StudioSlideElement,
   type StudioSlideImageElement,
+  type StudioSlideLayoutId,
   studioMaxElementsPerSlide,
   studioMaxSlideNotesLength,
   studioMaxSlides,
@@ -151,6 +161,14 @@ export type StudioSlidesCommand =
       readonly slideId: string;
       /** The copy's id; its elements get ids made from it. */
       readonly newSlideId: string;
+    }
+  | {
+      /** Adds a slide made from a layout, in the deck's theme as it is when applied. */
+      readonly type: "add_layout_slide";
+      readonly index: number;
+      /** The new slide's id; its starter boxes get ids made from it. */
+      readonly slideId: string;
+      readonly layout: StudioSlideLayoutId;
     }
   | { readonly type: "remove_slide"; readonly slideId: string }
   | { readonly type: "move_slide"; readonly slideId: string; readonly toIndex: number }
@@ -291,6 +309,14 @@ export type StudioSlidesCommand =
       readonly column: number;
       readonly align: StudioSlideTextAlign;
     }
+  | {
+      /** Sets a slide's background colour; null returns it to the theme's. */
+      readonly type: "set_background";
+      readonly slideId: string;
+      readonly color: string | null;
+    }
+  | StudioSlidesLayoutCommand
+  | StudioSlidesThemeCommand
   | StudioSlidesChartCommand;
 
 /** What a command is judged against besides the deck: charts the document holds outside it. */
@@ -781,6 +807,24 @@ const mergeElementChanges = (
 
 // ---- Commands ----------------------------------------------------------------
 
+/** The slide with its background colour set, or returned to the theme's when null; any picture stays. */
+const withBackground = (slide: StudioSlide, color: string | null): StudioSlide => {
+  if ((slide.background?.color ?? null) === color) {
+    return slide;
+  }
+  const { background, ...rest } = slide;
+  const assetId = background?.assetId;
+  return assetId === undefined && color === null
+    ? rest
+    : {
+        ...rest,
+        background: {
+          ...(assetId !== undefined ? { assetId } : {}),
+          ...(color !== null ? { color } : {}),
+        },
+      };
+};
+
 const addSlide = (
   deck: StudioSlidesDeck,
   at: number,
@@ -840,6 +884,8 @@ const duplicateSlide = (
 /** Commands that can add charts or chart data, so they are held to the deck's chart limits. */
 const addsChartData: ReadonlySet<StudioSlidesCommand["type"]> = new Set([
   "add_slide",
+  "add_layout_slide",
+  "apply_layout",
   "duplicate_slide",
   "add_element",
   "update_element",
@@ -870,6 +916,24 @@ const applyCommand = (
       return addSlide(deck, command.index, command.slide);
     case "duplicate_slide":
       return duplicateSlide(deck, command.slideId, command.newSlideId);
+    case "add_layout_slide":
+      return addSlide(
+        deck,
+        command.index,
+        newStudioSlideFromLayout(command.layout, command.slideId, deck.theme),
+      );
+    case "set_background":
+      return withSlide(deck, command.slideId, (slide) => withBackground(slide, command.color));
+    case "apply_layout": {
+      const taken = deckIds(deck);
+      return withSlide(deck, command.slideId, (slide) =>
+        applyStudioSlidesLayoutCommand(slide, command, deck.theme, (id) => taken.has(id)),
+      );
+    }
+    case "set_theme": {
+      const next = applyStudioSlidesThemeCommand(deck, command);
+      return typeof next === "string" ? refuse(next) : { ok: true, deck: next };
+    }
     case "remove_slide": {
       const removing = findSlide(deck, command.slideId);
       if (removing === undefined) {

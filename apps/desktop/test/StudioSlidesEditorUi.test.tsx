@@ -277,6 +277,7 @@ describe("<StudioSlidesEditor>", () => {
     renderEditor(session);
 
     fireEvent.click(screen.getByRole("button", { name: "New slide" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Title and body" }));
     expect(railButtons()).toHaveLength(6);
     expect(currentSlideNumber()).toBe(2);
 
@@ -650,6 +651,7 @@ describe("the Slides editor in the Studio preview pane", () => {
       </StrictMode>,
     );
     fireEvent.click(screen.getByRole("button", { name: "New slide" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Blank" }));
     await waitFor(() => {
       const call = zeke.studioCalls.find((c) => c.name === "patchStudioDocument");
       expect(call?.args[0]).toMatchObject({

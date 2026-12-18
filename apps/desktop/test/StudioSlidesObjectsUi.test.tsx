@@ -610,7 +610,7 @@ describe("the Format panel's Text section", () => {
 
     selectFirst();
     fireEvent.click(screen.getByRole("button", { name: "Format" }));
-    expect(within(panel()).getByText("Format · Text box")).toBeTruthy();
+    expect(within(panel()).getByRole("heading", { name: "Text box" })).toBeTruthy();
     fireEvent.click(within(panel()).getByRole("button", { name: "Bold" }));
     expect(only(session)).toMatchObject({ paragraphs: [{ runs: [{ bold: true }] }] });
     fireEvent.click(within(panel()).getByRole("button", { name: "Bullets" }));

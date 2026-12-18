@@ -57,6 +57,59 @@ export interface StudioSlideCanvasProps {
   readonly editingTextId?: string | null;
   /** A table cell being typed in: its text is left out, as the editor draws it in place. */
   readonly editingCell?: (StudioSlideTableCell & { readonly elementId: string }) | null;
+  /**
+   * Outlines each empty text box, such as a layout's starter box, with a
+   * hint to type in it. Only the editor shows them; thumbnails, presenting
+   * and exports never do.
+   */
+  readonly emptyTextHints?: boolean;
+}
+
+const isEmptyText = (el: StudioSlideTextElement): boolean =>
+  el.paragraphs.every((paragraph) => paragraph.runs.every((run) => run.text.length === 0));
+
+/** An empty text box's outline and hint, in the theme's muted colour. */
+function EmptyTextHint({
+  el,
+  theme,
+}: {
+  readonly el: StudioSlideTextElement;
+  readonly theme: StudioSlideTheme;
+}) {
+  const fontSize = Math.min(el.fontSize ?? 24, 40);
+  const align = el.align ?? "left";
+  const inset = 12;
+  const x =
+    align === "center"
+      ? el.x + el.width / 2
+      : align === "right"
+        ? el.x + el.width - inset
+        : el.x + inset;
+  return (
+    <g data-empty-text-hint="" aria-hidden="true">
+      <rect
+        x={el.x}
+        y={el.y}
+        width={el.width}
+        height={el.height}
+        fill="none"
+        stroke={theme.mutedForeground}
+        strokeOpacity={0.5}
+        strokeDasharray="6 6"
+        vectorEffect="non-scaling-stroke"
+      />
+      <text
+        x={x}
+        y={el.y + el.height / 2 + fontSize * 0.35}
+        textAnchor={align === "center" ? "middle" : align === "right" ? "end" : "start"}
+        fill={theme.mutedForeground}
+        fontFamily={studioSlideFontCss(el.fontFamily ?? "sans", theme)}
+        fontSize={fontSize}
+      >
+        Click to add text
+      </text>
+    </g>
+  );
 }
 
 const safeRasterDataUrlPattern = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
@@ -577,6 +630,7 @@ const SlideElementSvg = memo(function SlideElementSvg({
   clipId,
   hideText,
   hiddenCell,
+  hint,
 }: {
   readonly el: StudioSlideElement;
   readonly theme: StudioSlideTheme;
@@ -585,6 +639,7 @@ const SlideElementSvg = memo(function SlideElementSvg({
   readonly clipId: string;
   readonly hideText: boolean;
   readonly hiddenCell: StudioSlideTableCell | null;
+  readonly hint: boolean;
 }) {
   const transform =
     el.rotation !== undefined && el.rotation !== 0
@@ -598,7 +653,10 @@ const SlideElementSvg = memo(function SlideElementSvg({
       transform={transform}
     >
       {el.kind === "text" ? (
-        <TextElementSvg el={el} theme={theme} clipId={clipId} hideText={hideText} />
+        <>
+          <TextElementSvg el={el} theme={theme} clipId={clipId} hideText={hideText} />
+          {hint && !hideText && isEmptyText(el) ? <EmptyTextHint el={el} theme={theme} /> : null}
+        </>
       ) : el.kind === "shape" ? (
         <ShapeElementSvg el={el} theme={theme} clipId={clipId} />
       ) : el.kind === "image" ? (
@@ -625,6 +683,7 @@ export const StudioSlideCanvas = memo(function StudioSlideCanvas({
   className,
   editingTextId = null,
   editingCell = null,
+  emptyTextHints = false,
 }: StudioSlideCanvasProps) {
   const idPrefix = useId().replaceAll(":", "");
 
@@ -670,6 +729,7 @@ export const StudioSlideCanvas = memo(function StudioSlideCanvas({
           clipId={`${idPrefix}-clip-${idx}`}
           hideText={el.id === editingTextId}
           hiddenCell={el.id === editingCell?.elementId ? editingCell : null}
+          hint={emptyTextHints}
         />
       ))}
     </svg>
