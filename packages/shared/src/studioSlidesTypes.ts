@@ -324,6 +324,8 @@ export const resolveStudioTableColumnWidths = (
 
 /** A table cell's text inset, across and down, in slide units; every renderer uses it. */
 export const studioSlideTableCellPadding = { x: 10, y: 8 } as const;
+/** How round a table's corners are, in slide units; the table is clipped to them. */
+export const studioSlideTableCornerRadius = 4;
 export const studioSlideTableDefaultFontSize = 14;
 /** A table line's height as a multiple of its font size. */
 export const studioSlideTableLineHeight = 1.3;

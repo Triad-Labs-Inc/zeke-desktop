@@ -102,6 +102,7 @@ export {
   type StudioSlideTableBorders,
   studioSlideTableBorders,
   studioSlideTableCellPadding,
+  studioSlideTableCornerRadius,
   studioSlideTableDefaultFontSize,
   studioSlideTableLineHeight,
   type StudioSlideTableElement,

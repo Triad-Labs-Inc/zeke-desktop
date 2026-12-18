@@ -3,6 +3,7 @@ import type { StudioSlideElement } from "@zeke/shared/studioSlides";
 import {
   studioMaxSlideCellLength,
   studioSlideTableCellPadding,
+  studioSlideTableCornerRadius,
   studioSlideTableDefaultFontSize,
   type StudioSlideTableElement,
   studioSlideTableLineHeight,
@@ -89,8 +90,7 @@ export const StudioSlidesTableCellEditor = memo(function StudioSlidesTableCellEd
   }
 
   const cellText = table.rows[cell.row]?.[cell.column] ?? "";
-  // Only the change typing made, against the text the person saw, so an
-  // agent's edit elsewhere in the cell survives a replay onto its version.
+  // Only the change typing made, against the text the person saw.
   const changeText = (text: string) => {
     const change = studioSlideTableCellChange(cellText, text);
     return apply(
@@ -137,14 +137,18 @@ export const StudioSlidesTableCellEditor = memo(function StudioSlidesTableCellEd
   const header = studioSlideTableRowKind(table, cell.row) === "header";
   const rotation = table.rotation ?? 0;
   return (
-    // The table's own box, turned as it is, so the cell sits where the slide draws it.
+    // The table's own box, turned as it is, so the cell sits where the slide
+    // draws it, and clipped as the slide clips the table, so rows a shorter
+    // box hides stay hidden while typing.
     <div
-      className="pointer-events-none absolute"
+      data-testid="slides-table-cell-editor-box"
+      className="pointer-events-none absolute overflow-hidden"
       style={{
         left: table.x,
         top: table.y,
         width: table.width,
         height: table.height,
+        borderRadius: studioSlideTableCornerRadius,
         opacity: table.opacity,
         transform: rotation !== 0 ? `rotate(${rotation}deg)` : undefined,
       }}
@@ -169,6 +173,8 @@ export const StudioSlidesTableCellEditor = memo(function StudioSlidesTableCellEd
           width: column.width,
           height: row.height,
           outlineWidth: 1.5 / scale,
+          // Drawn inside the cell, so the box's clip never cuts it at the table's edge.
+          outlineOffset: -1.5 / scale,
           padding: `${studioSlideTableCellPadding.y}px ${studioSlideTableCellPadding.x}px`,
           fontFamily: theme.sansFont,
           fontSize,

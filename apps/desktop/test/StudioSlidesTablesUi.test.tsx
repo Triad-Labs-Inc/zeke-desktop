@@ -7,6 +7,7 @@ import {
   studioSlideHeight,
   type StudioSlidesDeck,
   studioSlidesSchemaVersion,
+  studioSlideTableCornerRadius,
   type StudioSlideTableElement,
   studioSlideWidth,
 } from "@zeke/shared/studioSlides";
@@ -157,6 +158,26 @@ describe("typing in cells", () => {
     // The deck's text shows at once in the cell being typed in.
     tab(true);
     expect(cellEditor()).toHaveProperty("value", "0.0");
+  });
+
+  it("clips a cell partly below a shortened table to the table's box, as the slide does", () => {
+    const rows = grid(3, 2);
+    const layout = studioSlideTableLayout(tableOf(rows));
+    // The box ends halfway down the second row.
+    const height = layout.rows[1]!.y - 100 + layout.rows[1]!.height / 2;
+    const session = makeSession(deckWith([{ ...tableOf(rows), height }]));
+    renderEditor(session);
+    editFirstCell();
+    tab();
+    tab();
+    expect(cellEditor().getAttribute("aria-label")).toBe("Row 2, column 1");
+    // The field keeps the whole row; the table's box around it clips it.
+    expect(Number.parseFloat(cellEditor().style.height)).toBeCloseTo(layout.rows[1]!.height);
+    const box = screen.getByTestId("slides-table-cell-editor-box");
+    expect(box.contains(cellEditor())).toBe(true);
+    expect(box.className).toContain("overflow-hidden");
+    expect(Number.parseFloat(box.style.height)).toBeCloseTo(height);
+    expect(box.style.borderRadius).toBe(`${studioSlideTableCornerRadius}px`);
   });
 
   it("types in the cell a click lands on, also on a turned table; a drag moves the table instead", () => {

@@ -37,6 +37,7 @@ import {
   type StudioSlideShapeElement,
   type StudioSlideTableElement,
   studioSlideTableCellPadding,
+  studioSlideTableCornerRadius,
   studioSlideTableDefaultFontSize,
   studioSlideTableLineHeight,
   type StudioSlideTextElement,
@@ -314,7 +315,7 @@ const renderTableElementSvg = (
 
   const parts: Array<string> = [
     `<g>`,
-    `<defs><clipPath id="${clipId}"><rect x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(el.height)}" rx="4"/></clipPath></defs>`,
+    `<defs><clipPath id="${clipId}"><rect x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(el.height)}" rx="${studioSlideTableCornerRadius}"/></clipPath></defs>`,
     `<g clip-path="url(#${clipId})">`,
     `<rect x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(renderedHeight)}" fill="${bgFill}"/>`,
   ];
@@ -377,7 +378,7 @@ const renderTableElementSvg = (
 
   if (lines.frame) {
     parts.push(
-      `<rect x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(renderedHeight)}" rx="4" fill="none" stroke="${borderColor}" stroke-width="1.25"/>`,
+      `<rect x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(renderedHeight)}" rx="${studioSlideTableCornerRadius}" fill="none" stroke="${borderColor}" stroke-width="1.25"/>`,
     );
   }
   parts.push(`</g></g>`);
