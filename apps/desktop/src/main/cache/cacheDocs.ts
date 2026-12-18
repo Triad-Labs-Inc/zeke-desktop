@@ -412,9 +412,10 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
     setUnsentKinds: (workspaceId: string, kinds: ReadonlyMap<string, DocKind>) => {
       const stale = new Map<string, DocKind>();
       for (const row of statements.unsentKinds.all(workspaceId)) {
-        const listed = kinds.get(textOf(row["doc_id"]));
+        const docId = textOf(row["doc_id"]);
+        const listed = kinds.get(docId);
         if (listed !== undefined && row["kind"] !== listed) {
-          stale.set(textOf(row["doc_id"]), listed);
+          stale.set(docId, listed);
         }
       }
       if (stale.size === 0) {

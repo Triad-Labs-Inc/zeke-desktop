@@ -369,6 +369,25 @@ export const makeDocSession = (init: DocSessionInit) => {
     }
   };
 
+  /** Judges unsent edits again on a live connection, after whether the person may edit could have changed. */
+  const rejudgeEditing = (couldEdit: boolean) => {
+    if (!canEdit()) {
+      // No edit can follow to clear it.
+      editTooLarge = false;
+      if (pending.length > 0) {
+        unsentConflict = "read-only";
+      }
+      return;
+    }
+    unsentConflict = null;
+    if (!couldEdit) {
+      // Edit access came back on this connection: edits the room
+      // refused as `read_only` go again.
+      sent = new Set();
+      frames = [];
+    }
+  };
+
   const receiveFrame = (frame: DocSyncFrame): DocStep => {
     switch (frame.kind) {
       case "Hello": {
@@ -381,21 +400,7 @@ export const makeDocSession = (init: DocSessionInit) => {
           live = true;
           status = "live";
         }
-        if (!canEdit()) {
-          // No edit can follow to clear it.
-          editTooLarge = false;
-        }
-        if (canEdit()) {
-          unsentConflict = null;
-          if (!couldEdit) {
-            // Edit access came back on this connection: edits the room
-            // refused as `read_only` go again.
-            sent = new Set();
-            frames = [];
-          }
-        } else if (pending.length > 0) {
-          unsentConflict = "read-only";
-        }
+        rejudgeEditing(couldEdit);
         // A fresh connection has no cursor to clear: send only a real one.
         return step({
           frames: localCursor === null ? flush() : [...flush(), ...cursorFrames()],
@@ -513,20 +518,13 @@ export const makeDocSession = (init: DocSessionInit) => {
       if (listed === docKind) {
         return nothing;
       }
-      const before = state();
+      const couldEdit = canEdit();
       docKind = listed;
       if (live) {
         // As the room's `Hello` would have judged it under this kind.
-        unsentConflict = canEdit() ? null : pending.length > 0 ? "read-only" : unsentConflict;
+        rejudgeEditing(couldEdit);
       }
-      const after = state();
-      return step({
-        frames: flush(),
-        stateChanged:
-          before.canEdit !== after.canEdit ||
-          before.unsupportedFormat !== after.unsupportedFormat ||
-          before.problem !== after.problem,
-      });
+      return step({ frames: flush(), stateChanged: true });
     },
 
     /**

@@ -239,11 +239,13 @@ const makeDocs = Effect.gen(function* () {
         yield* updateFor(accountId, workspaceId, (latest) =>
           withLoaded(latest, number, answer.success),
         );
-        // Forked: the list's freshness never waits on an open or close of a doc.
+        // Forked: the list's freshness never waits on an open or close of a
+        // doc. Kinds never change which docs have unsent edits, so
+        // `refreshUnsent` need not wait either.
         yield* Effect.forkIn(
           docSync.docsListed(accountId, workspaceId, answer.success.docs),
           scope,
-        );
+        ).pipe(Effect.asVoid);
         const latest = yield* current;
         if (
           isDocsOf(latest, accountId, workspaceId) &&

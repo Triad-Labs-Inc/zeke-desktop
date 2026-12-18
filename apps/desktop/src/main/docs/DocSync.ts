@@ -757,29 +757,24 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
       );
 
     /**
-     * The list names each doc's kind: unsent edits kept under another (a doc
-     * opened before it was listed) take it, and so does the open doc, under
-     * its lock so no edit is written under the old kind meanwhile.
+     * The list names each doc's kind: the open doc takes it under its lock,
+     * so later edits are written under the new kind, and so do unsent edits
+     * kept under another (a doc opened before it was listed). `oneAtATime`
+     * keeps a rescue, open, or close of a doc ordered with the retag.
      */
     const docsListed = (accountId: string, workspaceId: string, docs: ReadonlyArray<Doc>) =>
       oneAtATime(
         Effect.gen(function* () {
           const kinds = new Map(docs.map((doc) => [doc.id, doc.kind]));
-          const retag = cache.setUnsentDocKinds(accountId, workspaceId, kinds);
-          const open = current;
-          const kind =
-            open === undefined ||
-            open.session.accountId !== accountId ||
-            open.session.workspaceId !== workspaceId
+          const open =
+            current === undefined
               ? undefined
-              : kinds.get(open.session.docId);
-          yield* open === undefined || kind === undefined
-            ? retag
-            : open.lock.withPermits(1)(
-                Effect.suspend(() => act(open, open.session.setKind(kind))).pipe(
-                  Effect.andThen(retag),
-                ),
-              );
+              : openDocOf(accountId, workspaceId, current.session.docId);
+          const kind = open === undefined ? undefined : kinds.get(open.session.docId);
+          if (open !== undefined && kind !== undefined) {
+            yield* run(open, (session) => session.setKind(kind));
+          }
+          yield* cache.setUnsentDocKinds(accountId, workspaceId, kinds);
         }),
       );
 

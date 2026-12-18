@@ -293,11 +293,16 @@ describe("docSession", () => {
     doc.receive(hello("edit", 2));
     assert.strictEqual(doc.kind(), "doc");
     assert.isTrue(doc.state().canEdit);
+    const edit = typed(new Y.Doc(), "unsent");
+    doc.applyLocal(edit);
+    doc.addPending(edit, 1);
     const named = doc.setKind("sheets");
     assert.isTrue(named.stateChanged);
     assert.strictEqual(doc.kind(), "sheets");
     assert.isTrue(doc.state().unsupportedFormat);
     assert.isFalse(doc.state().canEdit);
+    // Its unsent edit can no longer go, as the room's `Hello` would judge it.
+    assert.strictEqual(doc.state().unsentConflict, "read-only");
     // Named the kind it has, nothing changes.
     assert.isFalse(doc.setKind("sheets").stateChanged);
 
