@@ -8,6 +8,7 @@ import {
 import { Effect } from "effect";
 import { afterEach } from "vitest";
 import { Studio } from "../src/main/studio/Studio.ts";
+import { studioMaxSlidesUnusedAssetsPreviewBytes } from "../src/main/studio/studioSlidesAssets.ts";
 import { cleanupTempDirs } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
@@ -146,5 +147,46 @@ describe("pictures for slides", () => {
           );
         }).pipe(Effect.provide(harness.layer));
       }),
+  );
+
+  it.effect("reads only the newest few pictures a reopened deck no longer shows", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        // Each picture is a third of the budget for unused ones.
+        const picture = new Uint8Array(Math.floor(studioMaxSlidesUnusedAssetsPreviewBytes / 3));
+        picture.set(tinyPng);
+        const assets = [];
+        for (let i = 0; i < 5; i += 1) {
+          const imported = yield* studio.importSlidesImage({ name: `p${i}.png`, bytes: picture });
+          if (!imported.ok) return assert.fail(imported.message);
+          assets.push({ assetId: `cut-${i}`, libraryFileId: imported.data.libraryFileId });
+        }
+        const created = yield* studio.createDocument({
+          kind: "slides",
+          title: "Cut pictures",
+          initialDocument: {
+            schemaVersion: 1,
+            kind: "slides",
+            docId: "cut-pictures",
+            title: "Cut pictures",
+            elements: [],
+            assets,
+            charts: [],
+            metadata: {},
+            body: { deck: deckWith([]) },
+          },
+        });
+        if (!created.ok) return assert.fail(created.message);
+        const reopened = yield* studio.readLibraryFilePreview({ fileId: created.data.file.fileId });
+        if (!reopened.ok || reopened.data.kind !== "slides") return assert.fail("No deck.");
+        assert.deepStrictEqual(Object.keys(reopened.data.resolvedAssets).sort(), [
+          "cut-2",
+          "cut-3",
+          "cut-4",
+        ]);
+      }).pipe(Effect.provide(harness.layer));
+    }),
   );
 });

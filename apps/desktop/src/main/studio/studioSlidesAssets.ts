@@ -34,6 +34,8 @@ import { readFileBytesNoFollowAsync, resolveContainedLibraryFile } from "./studi
 
 export const studioMaxSlidesAssetPreviewBytes = studioMaxSlideImageBytes;
 export const studioMaxSlidesTotalAssetsPreviewBytes = 24 * 1024 * 1024;
+/** Of that, what pictures the deck no longer shows may take: enough for the few just cut. */
+export const studioMaxSlidesUnusedAssetsPreviewBytes = 4 * 1024 * 1024;
 
 export const resolveStudioSlidesAssets = (args: {
   readonly store: StudioStoreService;
@@ -51,11 +53,13 @@ export const resolveStudioSlidesAssets = (args: {
     const resolvedAssets: Record<string, StudioResolvedPreviewAsset> = {};
     const seenAssetIds = new Set<string>();
     let totalAssetBytes = 0;
-    // Used pictures first, so ones the deck no longer shows never take their budget.
+    let unusedAssetBytes = 0;
+    // Used pictures first, so ones the deck no longer shows never take their
+    // budget; then unused ones newest first, as the editor keeps the newest.
     const ordered = [
       ...envelope.assets.filter((asset) => referencedAssetIds.has(asset.assetId)),
       ...(include === "declared"
-        ? envelope.assets.filter((asset) => !referencedAssetIds.has(asset.assetId))
+        ? envelope.assets.filter((asset) => !referencedAssetIds.has(asset.assetId)).reverse()
         : []),
     ];
 
@@ -68,7 +72,13 @@ export const resolveStudioSlidesAssets = (args: {
         continue;
       }
       seenAssetIds.add(asset.assetId);
-      const remainingBudget = studioMaxSlidesTotalAssetsPreviewBytes - totalAssetBytes;
+      const used = referencedAssetIds.has(asset.assetId);
+      const remainingBudget = Math.min(
+        studioMaxSlidesTotalAssetsPreviewBytes - totalAssetBytes,
+        used
+          ? Number.POSITIVE_INFINITY
+          : studioMaxSlidesUnusedAssetsPreviewBytes - unusedAssetBytes,
+      );
       if (remainingBudget <= 0) {
         break;
       }
@@ -100,6 +110,9 @@ export const resolveStudioSlidesAssets = (args: {
       }
       const detectedMime = fileContentTypes[detectedKind];
       totalAssetBytes += assetRead.bytes.byteLength;
+      if (!used) {
+        unusedAssetBytes += assetRead.bytes.byteLength;
+      }
       const base64 = Buffer.from(assetRead.bytes).toString("base64");
       Object.defineProperty(resolvedAssets, asset.assetId, {
         value: {
