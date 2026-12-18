@@ -305,6 +305,11 @@ describe("A Space deck's History (B15)", () => {
   );
 });
 
+/** The part of a ResizeObserver callback the slides editor reads. */
+type MeasuredWidth = (
+  entries: ReadonlyArray<{ readonly contentRect: { readonly width: number } }>,
+) => void;
+
 describe("A deck version's preview", () => {
   it("draws the version's own Y.Doc with its pictures at the deck's image addresses, and never writes to it", async () => {
     const place = {
@@ -347,5 +352,59 @@ describe("A deck version's preview", () => {
     await user.keyboard("{Escape}");
     expect(onBack).toHaveBeenCalledTimes(1);
     ydoc.destroy();
+  }, 20_000);
+
+  it("keeps the zoom in reach in a narrow pane, where no ⋯ holds it", async () => {
+    // History open beside the deck in a laptop-sized window leaves the preview under 1,100 px.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly #cb: MeasuredWidth;
+        constructor(cb: MeasuredWidth) {
+          this.#cb = cb;
+        }
+        observe() {
+          this.#cb([{ contentRect: { width: 900 } }]);
+        }
+        disconnect() {}
+      },
+    );
+    const ydoc = new Y.Doc();
+    Y.applyUpdate(
+      ydoc,
+      Uint8Array.from(atob(older.snapshot), (char) => char.charCodeAt(0)),
+    );
+    try {
+      render(
+        <DeckVersionPreview
+          preview={{
+            status: "ready",
+            versionId: older.id,
+            version: { ...older, _tag: "DocVersionSummary" },
+            ydoc,
+          }}
+          place={{
+            accountId: "ada-id",
+            workspaceId: "40000000-0000-4000-8000-000000000001",
+            docId: "40000000-0000-4000-8000-000000000002",
+          }}
+          onBack={() => {}}
+          onOpenAsNewDeck={() => Promise.resolve(null)}
+        />,
+      );
+      const version = await screen.findByRole("region", { name: "Version of Q4 business review" });
+      const dimmed = within(version).getByTestId("slides-toolbar-dimmed");
+      expect(dimmed.hasAttribute("inert")).toBe(true);
+      expect(within(version).queryByRole("button", { name: "More" })).toBeNull();
+      const zoom = within(version).getByRole("button", { name: "Zoom, Fit" });
+      expect(dimmed.contains(zoom)).toBe(false);
+      const user = userEvent.setup();
+      await user.click(zoom);
+      await user.click(await screen.findByRole("menuitem", { name: "50%" }));
+      expect(within(version).getByRole("button", { name: "Zoom, 50%" })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+      ydoc.destroy();
+    }
   }, 20_000);
 });

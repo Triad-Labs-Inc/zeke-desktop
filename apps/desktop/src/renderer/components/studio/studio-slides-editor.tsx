@@ -667,6 +667,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   // Dimmed (a Space deck that is full, or whose edits wait to be rescued),
   // its editing controls are out of reach of pointer and keyboard alike,
   // but the zoom stays in reach to read the deck by.
+  // Without the header there is no ⋯ to hold the zoom, so a narrow pane keeps it here.
+  const toolbarZoom = !compact || hideHeader;
   const toolbarRow = (dimmed: boolean): ReactNode => {
     // Scrolls sideways rather than push the status past the pane's edge.
     const tools = (
@@ -703,7 +705,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         >
           <Redo2Icon aria-hidden="true" />
         </ToolbarButton>
-        {compact || dimmed ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />}
+        {!toolbarZoom || dimmed ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />}
         {canEdit && currentSlide !== undefined ? (
           <>
             <ToolbarSeparator />
@@ -808,7 +810,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             {status}
           </>
         )}
-        {dimmed && !compact ? <ZoomMenu zoom={zoom} onZoomChange={setZoom} /> : null}
+        {dimmed && toolbarZoom ? <ZoomMenu zoom={zoom} onZoomChange={setZoom} /> : null}
       </div>
     );
   };
@@ -938,7 +940,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           {cover}
           <div hidden={covered} className="flex min-h-0 min-w-0 flex-1 flex-col">
             {(renderToolbar ?? defaultToolbar)({
-              zoom: compact ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />,
+              zoom: toolbarZoom ? <ZoomMenu zoom={zoom} onZoomChange={setZoom} /> : null,
               toolbar: toolbarRow(false),
               dimmedToolbar: toolbarRow(true),
             })}
