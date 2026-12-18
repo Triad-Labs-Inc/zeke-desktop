@@ -12,7 +12,7 @@ export interface StudioSlidesAssetChoice {
    * does not show it.
    */
   readonly keepable: ReadonlySet<string>;
-  /** Kept pictures to keep first, such as ones undo may bring back. */
+  /** Of the keepable pictures, ones to keep first, such as ones undo may bring back. */
   readonly wanted: ReadonlySet<string>;
   /** How many more keepable ones, the newest, to keep though nothing wants them. */
   readonly spare: number;
@@ -21,7 +21,7 @@ export interface StudioSlidesAssetChoice {
 /**
  * The pictures a save of a deck declares, oldest first: every one it shows,
  * then while the document holds fewer than `studioMaxDocumentAssets` the
- * newest wanted ones, then the newest `spare` others it may keep.
+ * newest wanted ones it may keep, then the newest `spare` others.
  */
 export const chooseDeclaredAssets = ({
   known,
@@ -32,17 +32,13 @@ export const chooseDeclaredAssets = ({
 }: StudioSlidesAssetChoice): ReadonlyArray<string> => {
   const keep = new Set(known.filter((id) => shown.has(id)));
   const newestFirst = known.filter((id) => keepable.has(id) && !keep.has(id)).toReversed();
-  for (const id of newestFirst) {
+  const ordered = [
+    ...newestFirst.filter((id) => wanted.has(id)),
+    ...newestFirst.filter((id) => !wanted.has(id)).slice(0, spare),
+  ];
+  for (const id of ordered) {
     if (keep.size >= studioMaxDocumentAssets) break;
-    if (wanted.has(id)) keep.add(id);
-  }
-  let spareLeft = spare;
-  for (const id of newestFirst) {
-    if (keep.size >= studioMaxDocumentAssets || spareLeft === 0) break;
-    if (!keep.has(id)) {
-      keep.add(id);
-      spareLeft -= 1;
-    }
+    keep.add(id);
   }
   return known.filter((id) => keep.has(id));
 };
