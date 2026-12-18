@@ -28,47 +28,12 @@ import {
   workbookSheetMapName,
 } from "./workbookYjsLayout.ts";
 import { readWorkbookFromYDoc } from "./workbookYjsRead.ts";
+import { sameValue, setEntry } from "./yjsEntries.ts";
 
 /**
  * Writing a Space workbook to its Yjs layout (`workbookYjsLayout.ts`):
  * whole workbooks, and patch ops written by the parts they change.
  */
-
-type EntryValue = string | number | boolean | object;
-
-/** Structural equality of stored values, regardless of key order. */
-const sameValue = (a: unknown, b: unknown): boolean => {
-  if (a === b) {
-    return true;
-  }
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return (
-      Array.isArray(a) &&
-      Array.isArray(b) &&
-      a.length === b.length &&
-      a.every((value, index) => sameValue(value, b[index]))
-    );
-  }
-  if (!isPlainSheetRecord(a) || !isPlainSheetRecord(b)) {
-    return false;
-  }
-  const keys = Object.keys(a).filter((key) => a[key] !== undefined);
-  return (
-    keys.length === Object.keys(b).filter((key) => b[key] !== undefined).length &&
-    keys.every((key) => Object.hasOwn(b, key) && sameValue(a[key], b[key]))
-  );
-};
-
-/** Sets `key` to `value`, or deletes it when `value` is undefined, only when that changes it. */
-const setEntry = (map: Y.Map<unknown>, key: string, value: EntryValue | undefined) => {
-  if (value === undefined) {
-    if (map.has(key)) {
-      map.delete(key);
-    }
-  } else if (!sameValue(map.get(key), value)) {
-    map.set(key, value);
-  }
-};
 
 const clearMap = (map: Y.Map<unknown>) => {
   // Deleting inside a transaction keeps the entry Yjs iterates over.

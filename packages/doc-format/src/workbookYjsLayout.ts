@@ -6,6 +6,7 @@ import type {
   StudioSheetPatchOp,
 } from "@zeke/shared/studioSheets";
 import type * as Y from "yjs";
+import { formatVersionMarkerKey } from "./yjsUpdateFormat.ts";
 
 /**
  * How a Space workbook is kept in a Yjs document. `workbookYjsRead.ts`
@@ -50,12 +51,11 @@ export const workbookRootNames = {
 } as const;
 
 /**
- * The meta entry a format `version` newer than the first sets to `true`.
- * Each version has its own key and none is ever overwritten: a raw update
- * that overwrites an entry does not name the entry's key
- * (`inspectWorkbookUpdateFormat` reads updates raw).
+ * The meta entry a format `version` newer than the first sets to `true`
+ * (`formatVersionMarkerKey`: each version its own key, never overwritten,
+ * as `inspectWorkbookUpdateFormat` reads updates raw).
  */
-export const workbookFormatVersionKey = (version: number): string => `formatVersion.${version}`;
+export const workbookFormatVersionKey = formatVersionMarkerKey;
 
 const sheetMapPrefix = "sheet:";
 const cellsMapPrefix = "cells:";

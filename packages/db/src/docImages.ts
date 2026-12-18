@@ -6,7 +6,7 @@ import {
 } from "@zeke/shared/docImageRules";
 import {
   canEditWithDocRole,
-  docMediaFormatVersion,
+  docImageFormatVersionOf,
   isValidDocPublicLinkToken,
 } from "@zeke/shared/docRules";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
@@ -40,11 +40,12 @@ import { checkStorageTakes, type StoragePoolFull } from "./workspaceStorage.ts";
  *
  * - **Adding.** An editor (`edit` on the doc, read again under the doc's
  *   lock) adds an image with {@link createDocImage}: one transaction that
- *   locks the doc, raises its stored format to `docMediaFormatVersion`,
- *   checks the workspace's storage pool (`checkStorageTakes`, whose row
- *   is the last lock) and inserts the row `storing`, counted toward the
- *   pool and read by nobody. The server writes the row before the bytes,
- *   then marks it `ready` ({@link markDocImageReady}), or `removing`
+ *   locks the doc, raises its stored format to what an image needs
+ *   (`docImageFormatVersionOf`), checks the workspace's storage pool
+ *   (`checkStorageTakes`, whose row is the last lock) and inserts the row
+ *   `storing`, counted toward the pool and read by nobody. The server
+ *   writes the row before the bytes, then marks it `ready`
+ *   ({@link markDocImageReady}), or `removing`
  *   ({@link markDocImagesRemoving}) when storing them fails, so no stored
  *   byte is ever without a row. A row left `storing` (a request cut off,
  *   an undo that failed) is marked `removing` by the sweep after
@@ -167,8 +168,9 @@ const uuidsOf = (ids: ReadonlyArray<string>) => [
  * type of `docImageContentTypes`, a size and sides within
  * `docImageRules.ts` ({@link DocImageNotValid} otherwise). Refused with
  * `StoragePoolFull` when the workspace's pool cannot take it. Raises the
- * doc's stored format to `docMediaFormatVersion`. The row is `storing`
- * until the server stored the bytes ({@link markDocImageReady}).
+ * doc's stored format to what an image needs (`docImageFormatVersionOf`).
+ * The row is `storing` until the server stored the bytes
+ * ({@link markDocImageReady}).
  */
 export const createDocImage = (
   access: DocAccess,
@@ -200,7 +202,11 @@ export const createDocImage = (
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const locked = yield* lockDocForEdit(tx, access);
-        const format = yield* raiseDocFormatVersion(tx, locked, docMediaFormatVersion);
+        const format = yield* raiseDocFormatVersion(
+          tx,
+          locked,
+          docImageFormatVersionOf(locked.docKind),
+        );
         yield* checkStorageTakes(tx, locked.workspaceId, input.size);
         const id = crypto.randomUUID();
         const [created] = yield* tx
@@ -297,11 +303,12 @@ export const findPublicDocImage = (
  * image of the source among the ids (others are skipped) gets a new row
  * `storing` under the target, with a new id and store key, counted toward the pool
  * at once (`StoragePoolFull` when the pool cannot take them all), and the
- * target's stored format rises to `docMediaFormatVersion` when there is
- * one. Answers each clone with the image it copies, in the order of the
- * source ids, for the server to copy the bytes and rewrite the ids in the
- * copied text: then {@link markDocImagesReady}, or
- * {@link markDocImagesRemoving} when a copy fails.
+ * target's stored format rises to what an image needs
+ * (`docImageFormatVersionOf`) when there is one. Answers each clone with
+ * the image it copies, in the order of the source ids, for the server to
+ * copy the bytes and rewrite the ids in the copied text: then
+ * {@link markDocImagesReady}, or {@link markDocImagesRemoving} when a copy
+ * fails.
  */
 export const cloneDocImagesForCopy = (
   source: DocAccess,
@@ -351,7 +358,11 @@ export const cloneDocImagesForCopy = (
         const ordered = sources.toSorted(
           (left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0),
         );
-        const format = yield* raiseDocFormatVersion(tx, locked, docMediaFormatVersion);
+        const format = yield* raiseDocFormatVersion(
+          tx,
+          locked,
+          docImageFormatVersionOf(locked.docKind),
+        );
         yield* checkStorageTakes(
           tx,
           locked.workspaceId,

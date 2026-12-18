@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  collectDeckImageIdsFromYjsUpdate,
+  deckFormatVersionKey,
+  deckFromYjsUpdate,
+  deckRootNames,
+  deckToYjsUpdate,
+} from "@zeke/doc-format/deck";
+import {
   workbookFormatVersionKey,
   workbookRootNames,
   workbookSearchTextMaxLength,
   workbookToYjsUpdate,
 } from "@zeke/doc-format/workbook";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
+import { defaultStudioSlideTheme } from "@zeke/shared/studioSlides";
 import * as Y from "yjs";
 import { docKindFormats, readWholeState } from "../src/docs/docKindFormats.ts";
 
@@ -107,5 +115,85 @@ describe("a workbook's format", () => {
     });
     expect(docKindFormats.sheets.marksComments).toBe(false);
     expect(docKindFormats.sheets.hasPublicPage).toBe(false);
+  });
+});
+
+describe("a deck's format", () => {
+  const imageId = "8b4c55d6-61ac-4c7a-9f56-1c0c3ab0f002";
+  const deck = deckToYjsUpdate({
+    schemaVersion: 2,
+    width: 1280,
+    height: 720,
+    theme: defaultStudioSlideTheme,
+    slides: [
+      {
+        id: "slide-1",
+        title: "Kickoff",
+        notes: "Mention the budget.",
+        elements: [
+          {
+            id: "title",
+            kind: "text",
+            x: 0,
+            y: 0,
+            width: 600,
+            height: 100,
+            paragraphs: [{ runs: [{ text: "Launch " }, { text: "plan", bold: true }] }],
+          },
+          {
+            id: "photo",
+            kind: "image",
+            x: 0,
+            y: 200,
+            width: 300,
+            height: 200,
+            assetId: imageId,
+            alt: "Team photo",
+          },
+        ],
+      },
+    ],
+  });
+
+  it("reads its slides' text and notes into one block per slide", () => {
+    expect(docKindFormats.slides.readBlocks(deck)).toEqual([
+      {
+        blockId: "slide-1",
+        kind: "paragraph",
+        position: 0,
+        text: "Kickoff\nLaunch plan\nTeam photo\nMention the budget.",
+      },
+    ]);
+  });
+
+  it("reads no blocks from Yjs that is not a deck, and none from bytes that are not Yjs", () => {
+    expect(docKindFormats.slides.readBlocks(cell())).toEqual([]);
+    expect(docKindFormats.slides.readBlocks(Uint8Array.from([255, 1, 2, 3]))).toBeNull();
+  });
+
+  it("checks the stored format an update needs", () => {
+    expect(docKindFormats.slides.inspectUpdate(deck)).toEqual({
+      empty: false,
+      requiredFormatVersion: 1,
+    });
+    const newer = new Y.Doc();
+    // A version newer than this code knows would turn the deck read-only for good.
+    newer.getMap(deckRootNames.meta).set(deckFormatVersionKey(2), true);
+    expect(docKindFormats.slides.inspectUpdate(Y.encodeStateAsUpdate(newer))).toBeNull();
+    expect(docKindFormats.slides.inspectUpdate(Uint8Array.from([255, 1, 2, 3]))).toBeNull();
+  });
+
+  it("is copied with its pictures' images, with no anchors and no public page", () => {
+    expect(readWholeState(docKindFormats.slides, deck)).toEqual({
+      stripped: deck,
+      imageIds: [imageId],
+      previewUrls: [],
+    });
+    const copiedId = "0f0f0f0f-1111-4222-8333-444444444444";
+    const copied = docKindFormats.slides.rewriteImageIds(deck, new Map([[imageId, copiedId]]));
+    expect(collectDeckImageIdsFromYjsUpdate(copied)).toEqual([copiedId]);
+    expect(deckFromYjsUpdate(copied).slides[0]?.elements[1]).toMatchObject({ assetId: copiedId });
+    expect(docKindFormats.slides.marksComments).toBe(false);
+    expect(docKindFormats.slides.hasPublicPage).toBe(false);
   });
 });

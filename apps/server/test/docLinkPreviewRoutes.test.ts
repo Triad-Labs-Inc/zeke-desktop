@@ -12,12 +12,13 @@ import {
   docLinkPreviewsPath,
   docLinkPreviewsResolvePath,
   DocNotFound,
+  docPath,
   docPublicLinkPath,
   InvalidWorkspaceRequest,
   publicDocLinkPreviewPicturePath,
   WorkspaceNotFound,
 } from "@zeke/shared";
-import { docMediaFormatVersion } from "@zeke/shared/docRules";
+import { docMediaFormatVersion, docStartFormatVersion } from "@zeke/shared/docRules";
 import { Effect } from "effect";
 import * as Y from "yjs";
 import { LinkPreviews } from "../src/LinkPreviews.ts";
@@ -35,6 +36,7 @@ import {
   timeout,
   withTeam,
 } from "./testRoutes.ts";
+import { withAllKinds } from "./testSpaceRoutes.ts";
 
 /**
  * A doc's link previews through the routes, against the real local
@@ -351,6 +353,41 @@ describe("doc link preview routes", () => {
             ),
             [],
           );
+          assert.deepStrictEqual(team.recordedDocRooms.formatChanges, []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "lists no preview on a deck or workbook, fetching nothing and leaving its format",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const site = makeSite();
+          site.answers.set(story, storyPage);
+          const fetch = previewsFetch(team, site, makeCache().cache);
+          for (const kind of ["slides", "sheets"] as const) {
+            const doc = yield* createDoc(team, team.linus, { title: "Plan", kind });
+            // Asked as an app that opens every kind, so the doc itself is found.
+            yield* expectJson(
+              yield* fetch(
+                withAllKinds(docLinkPreviewsResolvePath(team.workspaceId, doc.id)),
+                jsonRequest("POST", team.linus.token, { url: story }),
+              ),
+              404,
+              DocLinkPreviewNotFound,
+            );
+            const details = yield* expectJson(
+              yield* fetch(withAllKinds(docPath(team.workspaceId, doc.id)), {
+                headers: bearer(team.linus.token),
+              }),
+              200,
+              DocDetails,
+            );
+            assert.strictEqual(details.formatVersion, docStartFormatVersion);
+          }
+          assert.deepStrictEqual(site.fetched, []);
           assert.deepStrictEqual(team.recordedDocRooms.formatChanges, []);
         }),
       ),

@@ -42,12 +42,12 @@ Worker so channel access checks and limits cannot be bypassed:
   sweep after 15 minutes. The sweep deletes a `removing` row's bytes only after a 15-minute grace,
   because a doc deleted mid-upload marks the row before the store's write lands. Kinds are read
   from bytes (PNG, JPEG, GIF, WebP only; never SVG or HTML).
-- New docs start at format 1 (`docStartFormatVersion`); the first image or preview raises the doc to
-  `docMediaFormatVersion`. Every upload and resolve then awaits telling the doc's room before it
-  answers, not only the one that raised it (a concurrent upload can answer first), and the room
-  sends connected sessions a fresh `Hello` so apps that cannot draw media turn read-only at once
-  instead of dropping blocks. The room only ever raises its stored format (a connect or check read
-  before a raise is stale).
+- New docs start at format 1 (`docStartFormatVersion`); the first image or preview raises a prose
+  doc to `docMediaFormatVersion` (a deck's format holds pictures from the start). Every upload and
+  resolve then awaits telling the doc's room before it answers, not only the one that raised it (a
+  concurrent upload can answer first), and the room sends connected sessions a fresh `Hello` so apps
+  that cannot draw media turn read-only at once instead of dropping blocks. The room only ever raises
+  its stored format (a connect or check read before a raise is stale).
 - Media blocks are never parsed from HTML (`parseHTML` returns no rules): a paste could otherwise
   add another doc's image, or an unresolved preview, to a doc still at format 1. Pasted image files
   and links go through the upload and resolve routes instead.

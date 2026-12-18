@@ -153,9 +153,9 @@ export const docMediaFormatVersion = 2;
 export const docTableFormatVersion = 3;
 
 /**
- * The newest stored format of each kind this code reads and writes. A deck
- * has no format of its own yet, and a workbook's first layout
- * (`workbookYjsLayout.ts` in `@zeke/doc-format`) is {@link docStartFormatVersion};
+ * The newest stored format of each kind this code reads and writes. A
+ * deck's first layout (`deckYjsLayout.ts` in `@zeke/doc-format`) and a
+ * workbook's (`workbookYjsLayout.ts`) are {@link docStartFormatVersion};
  * a client that meets a higher one than it knows for the kind opens it
  * read-only.
  */
@@ -167,6 +167,22 @@ export const docKindFormatVersions: Readonly<Record<DocKind, number>> = {
 
 /** The newest stored format of `kind` this code knows ({@link docKindFormatVersions}). */
 export const newestDocFormatVersionOf = (kind: DocKind): number => docKindFormatVersions[kind];
+
+/**
+ * The stored format a doc of `kind` needs once it holds an image: a prose
+ * doc rises to {@link docMediaFormatVersion}. A deck's and a workbook's
+ * first layouts ({@link docStartFormatVersion}) stay as they are: a deck's
+ * holds pictures already, and only apps that open that kind are sent one.
+ */
+export const docImageFormatVersionOf = (kind: DocKind): number =>
+  kind === "doc" ? docMediaFormatVersion : docStartFormatVersion;
+
+/**
+ * Whether a doc of `kind` lists link previews: only a prose doc has
+ * preview blocks. Listing one raises a doc to {@link docMediaFormatVersion},
+ * past what a deck or workbook layout knows, which would leave it read-only.
+ */
+export const docKindListsLinkPreviews = (kind: DocKind): boolean => kind === "doc";
 
 /**
  * The shortest time between two versions the server keeps of one doc, in

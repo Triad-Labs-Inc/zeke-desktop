@@ -45,8 +45,8 @@ const typed = (ydoc: Y.Doc, text: string) => {
   return Y.encodeStateAsUpdate(ydoc, before);
 };
 
-/** A workbook's session, listed at `formatVersion`. */
-const workbook = (formatVersion: number) =>
+/** A session of a doc of `kind`, listed at `formatVersion`. */
+const ofKind = (kind: "slides" | "sheets", formatVersion: number) =>
   makeDocSession({
     sessionId: "s",
     accountId: "a",
@@ -55,8 +55,11 @@ const workbook = (formatVersion: number) =>
     snapshot: undefined,
     unsent: [],
     listed: { role: "edit", formatVersion },
-    kind: "sheets",
+    kind,
   });
+
+/** A workbook's session, listed at `formatVersion`. */
+const workbook = (formatVersion: number) => ofKind("sheets", formatVersion);
 
 const session = (listedRole: "view" | "edit" | null = "edit") =>
   makeDocSession({
@@ -287,6 +290,18 @@ describe("docSession", () => {
     const prose = session();
     prose.receive(hello("edit", 2));
     assert.isFalse(prose.state().unsupportedFormat);
+  });
+
+  it("opens a deck read-only at a format its kind does not know, from the list or the room", () => {
+    assert.isTrue(ofKind("slides", 1).state().canEdit);
+    const listedNewer = ofKind("slides", 2);
+    assert.isTrue(listedNewer.state().unsupportedFormat);
+    assert.isFalse(listedNewer.state().canEdit);
+    const newer = ofKind("slides", 1);
+    newer.receive(hello("edit", 2));
+    assert.isTrue(newer.state().unsupportedFormat);
+    assert.isFalse(newer.state().canEdit);
+    assert.strictEqual(newer.applyLocal(typed(new Y.Doc(), "x")), "refused");
   });
 
   it("judges its format under the kind the list names once it does", () => {

@@ -1,6 +1,7 @@
 import { docMaxLinkPreviewsPerDoc } from "@zeke/shared/docLinkPreviewRules";
 import {
   canEditWithDocRole,
+  docKindListsLinkPreviews,
   docMediaFormatVersion,
   isValidDocPublicLinkToken,
 } from "@zeke/shared/docRules";
@@ -165,9 +166,11 @@ const readPublicListedPages = (token: string, where: SQL | undefined) =>
  * reads under the doc's lock), and raises the doc's stored format to
  * `docMediaFormatVersion`. The page must already have a row (the server
  * claims the read first): {@link DocLinkPreviewNotFound} when it has none
- * or the workspace's switch is off. Listing a page the doc lists already
- * changes nothing; a new one past `docMaxLinkPreviewsPerDoc` is refused
- * with {@link DocLinkPreviewLimitReached}, counted under the doc's lock.
+ * or the workspace's switch is off, and for a deck or workbook, which
+ * lists none (`docKindListsLinkPreviews`). Listing a page the doc lists
+ * already changes nothing; a new one past `docMaxLinkPreviewsPerDoc` is
+ * refused with {@link DocLinkPreviewLimitReached}, counted under the
+ * doc's lock.
  */
 export const attachDocLinkPreview = (
   access: DocAccess,
@@ -185,6 +188,9 @@ export const attachDocLinkPreview = (
   Effect.gen(function* () {
     if (!canEditWithDocRole(access.docRole)) {
       return yield* new DocRoleNotAllowed();
+    }
+    if (!docKindListsLinkPreviews(access.docKind)) {
+      return yield* new DocLinkPreviewNotFound();
     }
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
@@ -256,8 +262,9 @@ const textArray = (urls: ReadonlyArray<string>) =>
  * otherwise; the target's role is read again under its lock). A page the
  * source does not list is skipped, so a copy shows only what the original
  * did; at most `docMaxLinkPreviewsPerDoc` pages in all. Raises the
- * target's stored format to `docMediaFormatVersion` when it lists one.
- * One statement after the lock.
+ * target's stored format to `docMediaFormatVersion` when it lists one; a
+ * deck or workbook target lists none (`docKindListsLinkPreviews`). One
+ * statement after the lock.
  */
 export const copyDocLinkPreviews = (
   source: DocAccess,
@@ -276,7 +283,7 @@ export const copyDocLinkPreviews = (
       return yield* new DocRoleNotAllowed();
     }
     const wanted = [...new Set(urls)];
-    if (wanted.length === 0) {
+    if (wanted.length === 0 || !docKindListsLinkPreviews(target.docKind)) {
       return { copied: 0, formatVersion: target.formatVersion, formatVersionUpgraded: false };
     }
     const drizzle = drizzleOf(yield* Database);

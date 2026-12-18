@@ -1,9 +1,8 @@
-import { docKindFormatVersions, docStartFormatVersion } from "@zeke/shared/docRules";
+import { docKindFormatVersions } from "@zeke/shared/docRules";
 import { parseA1Ref, type StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
 import { isFormulaInput } from "@zeke/shared/studioSheetsPatch";
-import * as Y from "yjs";
 import type { ExtractedDocBlock } from "./docReading.ts";
-import { inspectYjsUpdate, type YjsUpdateFormat } from "./yjsUpdateFormat.ts";
+import { inspectFormatMarkedYjsUpdate, type YjsUpdateFormat } from "./yjsUpdateFormat.ts";
 import { workbookRootNames } from "./workbookYjsLayout.ts";
 
 /**
@@ -75,36 +74,10 @@ export const extractWorkbookBlocks = (
   });
 };
 
-const formatVersionKeyPrefix = "formatVersion";
-const formatVersionKeyPattern = /^formatVersion\.([1-9][0-9]{0,8})$/;
-
 /**
- * Inspects a raw Yjs update of a workbook ({@link inspectYjsUpdate}). A
- * workbook format newer than the first announces itself by setting the
- * `workbook` map's `formatVersion.<n>` to `true`
- * (`workbookFormatVersionKey`), so an app that knows an older one turns
- * read-only before it gets the update; the highest `<n>` wins. Each
- * version has its own key because an update that overwrites an entry does
- * not name the entry's key. An update that sets any `formatVersion` entry
- * but to a version this code knows is refused: one that named a version
- * far in the future would turn the workbook read-only for good.
+ * Inspects a raw Yjs update of a workbook ({@link inspectFormatMarkedYjsUpdate}):
+ * a workbook format newer than the first sets the `workbook` map's
+ * `formatVersion.<n>` (`workbookFormatVersionKey`).
  */
 export const inspectWorkbookUpdateFormat = (update: Uint8Array): YjsUpdateFormat | null =>
-  inspectYjsUpdate(update, (item) => {
-    // A decoded update names a root parent by its name, which Yjs types as a type.
-    const parent: unknown = item.parent;
-    const key = item.parentSub;
-    if (
-      parent !== workbookRootNames.meta ||
-      key === null ||
-      !key.startsWith(formatVersionKeyPrefix) ||
-      item.content instanceof Y.ContentDeleted
-    ) {
-      return docStartFormatVersion;
-    }
-    const version = Number(formatVersionKeyPattern.exec(key)?.[1] ?? Number.NaN);
-    const values = item.content instanceof Y.ContentAny ? item.content.getContent() : [];
-    return values.length === 1 && values[0] === true && version <= docKindFormatVersions.sheets
-      ? version
-      : null;
-  });
+  inspectFormatMarkedYjsUpdate(update, workbookRootNames.meta, docKindFormatVersions.sheets);
