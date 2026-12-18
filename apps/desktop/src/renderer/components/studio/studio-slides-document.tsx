@@ -6,6 +6,7 @@ import type {
   StudioLibraryFileSlidesPreviewPayload,
 } from "../../../studioIpc.ts";
 import {
+  chartsOutsideDeck,
   createStudioSlidesSession,
   makeStudioSlidesSave,
   type StudioSlidesImportImage,
@@ -59,6 +60,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       ...(payload.unavailableAssetIds !== undefined
         ? { unavailableAssetIds: payload.unavailableAssetIds }
         : {}),
+      otherCharts: chartsOutsideDeck(payload.charts, payload.deck),
       versionId: payload.versionId,
       versionNumber: payload.versionNumber,
       canEdit: historicalVersionNumber === null && payload.isLatest,
@@ -86,6 +88,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
         ...(payload.unavailableAssetIds !== undefined
           ? { unavailableAssetIds: payload.unavailableAssetIds }
           : {}),
+        otherCharts: chartsOutsideDeck(payload.charts, payload.deck),
         versionId: payload.versionId,
         versionNumber: payload.versionNumber,
       });

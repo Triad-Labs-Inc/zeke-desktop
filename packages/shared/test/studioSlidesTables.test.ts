@@ -15,6 +15,7 @@ import {
   applyStudioSlidesCommand,
   type StudioSlidesCommand,
   type StudioSlidesCommandResult,
+  studioSlidesDeckOnly,
 } from "../src/studioSlidesCommands.ts";
 import {
   newStudioSlideTable,
@@ -70,7 +71,7 @@ const tableOf = (result: StudioSlidesCommandResult): StudioSlideTableElement => 
 };
 
 const run = (el: StudioSlideTableElement, command: StudioSlidesCommand) =>
-  applyStudioSlidesCommand(deckWith(el), command);
+  applyStudioSlidesCommand(deckWith(el), command, studioSlidesDeckOnly);
 
 const grid = (rows: number, columns: number) =>
   Array.from({ length: rows }, (_row, r) =>

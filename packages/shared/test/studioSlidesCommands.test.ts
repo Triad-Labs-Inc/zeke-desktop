@@ -19,6 +19,7 @@ import {
   applyStudioSlidesCommands,
   type StudioSlidesCommand,
   type StudioSlidesCommandResult,
+  studioSlidesDeckOnly,
 } from "../src/studioSlidesCommands.ts";
 
 const textBox = (
@@ -76,7 +77,7 @@ const paragraphsOf = (deck: StudioSlidesDeck, slideId = "s1", elementId = "t1") 
 };
 
 const run = (command: StudioSlidesCommand, deck = baseDeck) =>
-  applyStudioSlidesCommand(deck, command);
+  applyStudioSlidesCommand(deck, command, studioSlidesDeckOnly);
 
 describe("slide commands", () => {
   it("adds a slide at a clamped index and refuses duplicate ids and the slide limit", () => {
@@ -343,13 +344,17 @@ describe("element commands", () => {
       }),
     );
     const deck = applied(
-      applyStudioSlidesCommand(withLine, {
-        type: "update_element",
-        kind: "shape",
-        slideId: "s2",
-        elementId: "l1",
-        changes: { arrowEnd: undefined, arrowStart: true, stroke: undefined },
-      }),
+      applyStudioSlidesCommand(
+        withLine,
+        {
+          type: "update_element",
+          kind: "shape",
+          slideId: "s2",
+          elementId: "l1",
+          changes: { arrowEnd: undefined, arrowStart: true, stroke: undefined },
+        },
+        studioSlidesDeckOnly,
+      ),
     );
     expect(deck.slides[1]!.elements[0]).toEqual({
       id: "l1",
@@ -714,18 +719,26 @@ describe("text commands", () => {
 describe("applyStudioSlidesCommands", () => {
   it("applies in order and stops at the first refusal", () => {
     const deck = applied(
-      applyStudioSlidesCommands(baseDeck, [
-        { type: "remove_slide", slideId: "s3" },
-        { type: "set_notes", slideId: "s2", notes: "n" },
-      ]),
+      applyStudioSlidesCommands(
+        baseDeck,
+        [
+          { type: "remove_slide", slideId: "s3" },
+          { type: "set_notes", slideId: "s2", notes: "n" },
+        ],
+        studioSlidesDeckOnly,
+      ),
     );
     expect(deck.slides.map((s) => s.id)).toEqual(["s1", "s2"]);
     expect(
       refusal(
-        applyStudioSlidesCommands(baseDeck, [
-          { type: "remove_slide", slideId: "s3" },
-          { type: "remove_slide", slideId: "s3" },
-        ]),
+        applyStudioSlidesCommands(
+          baseDeck,
+          [
+            { type: "remove_slide", slideId: "s3" },
+            { type: "remove_slide", slideId: "s3" },
+          ],
+          studioSlidesDeckOnly,
+        ),
       ),
     ).toBe("That slide no longer exists.");
   });

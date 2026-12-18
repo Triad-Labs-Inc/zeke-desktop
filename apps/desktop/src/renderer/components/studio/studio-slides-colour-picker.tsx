@@ -12,6 +12,20 @@ export const slideThemeColours = (theme: StudioSlideTheme) => [
   { name: "Background", color: theme.background },
 ];
 
+/** The swatches a colour popover offers, under a small heading. */
+export interface SlideColourChoiceList {
+  readonly heading: string;
+  readonly colours: ReadonlyArray<{ readonly name: string; readonly color: string }>;
+}
+
+/** An action that returns a colour to the one it has when none is chosen, such as a chart's default. */
+export interface SlideColourReset {
+  readonly label: string;
+  /** Whether no colour is chosen now. */
+  readonly pressed: boolean;
+  readonly onReset: () => void;
+}
+
 /** The colours chosen lately, newest first, kept while the picker that shows them stays mounted. */
 export const useRecentColours = () => {
   const [recent, setRecent] = useState<ReadonlyArray<string>>([]);
@@ -23,23 +37,30 @@ export const useRecentColours = () => {
 };
 
 /**
- * What a colour popover holds: the theme's colours, recent ones, any custom
- * value, and None where a colour may be left out.
+ * What a colour popover holds: the theme's colours or `choices`, recent ones,
+ * any custom value, None where a colour may be left out, and `reset` where a
+ * colour returns to a default.
  */
 export function SlideColourChoices({
   theme,
   shown,
   recent = [],
+  choices,
   onColor,
   onNone,
+  reset,
 }: {
   readonly theme: StudioSlideTheme;
   /** The colour now, pressed among the swatches; null for none or mixed. */
   readonly shown: string | null;
   readonly recent?: ReadonlyArray<string>;
+  /** The swatches offered; the theme's colours when left out. */
+  readonly choices?: SlideColourChoiceList | undefined;
   readonly onColor: (color: string) => void;
-  readonly onNone?: () => void;
+  readonly onNone?: (() => void) | undefined;
+  readonly reset?: SlideColourReset | undefined;
 }) {
+  const offered = choices ?? { heading: "Theme colours", colours: slideThemeColours(theme) };
   const [custom, setCustom] = useState("");
   const swatch = (name: string, color: string) => (
     <button
@@ -64,9 +85,9 @@ export function SlideColourChoices({
   };
   return (
     <>
-      <span className="font-semibold text-muted-foreground">Theme colours</span>
-      <div className="flex gap-2">
-        {slideThemeColours(theme).map(({ name, color }) => swatch(name, color))}
+      <span className="font-semibold text-muted-foreground">{offered.heading}</span>
+      <div className="flex flex-wrap gap-2">
+        {offered.colours.map(({ name, color }) => swatch(name, color))}
       </div>
       {recent.length > 0 ? (
         <>
@@ -83,6 +104,16 @@ export function SlideColourChoices({
           className="rounded-[5px] px-1 py-0.5 text-left text-[13px]/[18px] text-foreground hover:bg-muted aria-pressed:font-semibold focus-visible:outline-2 focus-visible:outline-ring"
         >
           None
+        </button>
+      ) : null}
+      {reset !== undefined ? (
+        <button
+          type="button"
+          aria-pressed={reset.pressed}
+          onClick={reset.onReset}
+          className="rounded-[5px] px-1 py-0.5 text-left text-[13px]/[18px] text-foreground hover:bg-muted aria-pressed:font-semibold focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          {reset.label}
         </button>
       ) : null}
       <label className="flex items-center justify-between gap-2 text-[13px]/[18px] text-foreground">

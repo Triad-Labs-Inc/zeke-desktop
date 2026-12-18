@@ -6,7 +6,9 @@ import { Button } from "../ui/button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
 import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
 import {
+  type SlideColourChoiceList,
   SlideColourChoices,
+  type SlideColourReset,
   slideThemeColours,
   useRecentColours,
 } from "./studio-slides-colour-picker.tsx";
@@ -267,6 +269,7 @@ export function TextField({
   placeholder,
   maxLength,
   disabled,
+  layout = "boxed",
   onCommit,
 }: {
   readonly name: string;
@@ -274,6 +277,8 @@ export function TextField({
   readonly placeholder?: string;
   readonly maxLength: number;
   readonly disabled: boolean;
+  /** "boxed" fills the panel's width with a border; "row" sits at a row's right end, as a chart's title. */
+  readonly layout?: "boxed" | "row";
   readonly onCommit: (value: string) => void;
 }) {
   const field = useDraft(value, (typed) => {
@@ -288,7 +293,12 @@ export function TextField({
       maxLength={maxLength}
       placeholder={placeholder}
       {...field}
-      className="h-[30px] w-full rounded-[5px] border border-border bg-transparent px-2 text-[13px]/[18px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60"
+      className={cn(
+        "rounded-[5px] bg-transparent px-2 text-[13px]/[18px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60",
+        layout === "row"
+          ? "h-7 w-[180px] text-right hover:bg-muted focus:bg-muted"
+          : "h-[30px] w-full border border-border",
+      )}
     />
   );
 }
@@ -300,23 +310,32 @@ export const slideColourName = (color: string, theme: StudioSlideTheme): string 
 
 /**
  * A colour as a swatch and its name, which opens the colour choices. With
- * `onNone` it also offers None, as a border may have.
+ * `onNone` it also offers None, as a border may have; with `reset`, a way
+ * back to a default colour, as a chart's series has.
  */
 export function ColourField({
   name,
   color,
   theme,
   disabled,
+  label,
+  choices,
   onColor,
   onNone,
+  reset,
 }: {
   readonly name: string;
   /** Null for none, or for mixed colours where there is no None. */
   readonly color: string | null;
   readonly theme: StudioSlideTheme;
   readonly disabled: boolean;
+  /** Shown on the button in place of the colour's name, such as a chart series' name. */
+  readonly label?: string;
+  /** The swatches offered; the theme's colours when left out. */
+  readonly choices?: SlideColourChoiceList;
   readonly onColor: (color: string) => void;
   readonly onNone?: () => void;
+  readonly reset?: SlideColourReset;
 }) {
   const [open, setOpen] = useState(false);
   const { recent, remember } = useRecentColours();
@@ -345,7 +364,7 @@ export function ColourField({
             style={{ backgroundColor: color }}
           />
         ) : null}
-        <span className="truncate">{shownName}</span>
+        <span className="truncate">{label ?? shownName}</span>
       </PopoverTrigger>
       <PopoverContent
         aria-label={name}
@@ -357,19 +376,31 @@ export function ColourField({
           theme={theme}
           shown={color}
           recent={recent}
+          choices={choices}
+          reset={
+            reset === undefined
+              ? undefined
+              : {
+                  ...reset,
+                  onReset: () => {
+                    reset.onReset();
+                    setOpen(false);
+                  },
+                }
+          }
           onColor={(chosen) => {
             onColor(chosen);
             remember(chosen);
             setOpen(false);
           }}
-          {...(onNone !== undefined
-            ? {
-                onNone: () => {
+          onNone={
+            onNone === undefined
+              ? undefined
+              : () => {
                   onNone();
                   setOpen(false);
-                },
-              }
-            : {})}
+                }
+          }
         />
       </PopoverContent>
     </Popover>

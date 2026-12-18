@@ -1,5 +1,6 @@
 import { isValidStudioChartHexColor } from "./studioChartSpec.ts";
 import { elementBox, pointInUnturnedBox, type SlidePoint } from "./studioSlidesGeometry.ts";
+import { keepWholeCharacters } from "./studioSlidesPlainText.ts";
 import {
   computeStudioTableRowHeights,
   resolveStudioTableColumnWidths,
@@ -222,19 +223,6 @@ const removeAt = <T>(items: ReadonlyArray<T>, at: number): ReadonlyArray<T> =>
 
 const clampInsert = (at: number, length: number): number =>
   Number.isFinite(at) ? Math.min(length, Math.max(0, Math.trunc(at))) : length;
-
-/**
- * At most `length` UTF-16 units of `text`, never ending halfway through a
- * character such as an emoji, whose lone half a deck refuses.
- */
-const keepWholeCharacters = (text: string, length: number): string => {
-  if (text.length <= length) {
-    return text;
-  }
-  const last = text.charCodeAt(length - 1);
-  const endsOnHighSurrogate = last >= 0xd800 && last <= 0xdbff;
-  return text.slice(0, endsOnHighSurrogate ? length - 1 : length);
-};
 
 /** `text` is already free of characters a deck cannot hold. */
 const setStudioSlideTableCell = (

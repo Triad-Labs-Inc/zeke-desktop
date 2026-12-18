@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   applyStudioSlidesCommands,
   type StudioSlidesCommand,
+  studioSlidesDeckOnly,
 } from "@zeke/shared/studioSlidesCommands";
 import {
   defaultStudioSlideTheme,
@@ -36,19 +37,23 @@ const editedDeck = (more: ReadonlyArray<StudioSlidesCommand> = []): StudioSlides
     theme: defaultStudioSlideTheme,
     slides: [{ id: "s1", elements: [newStudioSlideTable("t1", 2, 3)] }],
   };
-  const result = applyStudioSlidesCommands(deck, [
-    replaceCell(0, 0, "Plan"),
-    replaceCell(0, 1, "Seats"),
-    replaceCell(0, 2, "MRR"),
-    replaceCell(1, 0, "Team"),
-    replaceCell(1, 1, "4,120"),
-    replaceCell(1, 2, "$74k"),
-    { type: "insert_table_row", ...target, at: 2 },
-    replaceCell(2, 0, "Business"),
-    { type: "fill_table_cells", ...target, cells: [{ row: 2, column: 0 }], fill: "#F6E6DF" },
-    { type: "update_element", ...target, kind: "table", changes: { borders: "rows" } },
-    ...more,
-  ]);
+  const result = applyStudioSlidesCommands(
+    deck,
+    [
+      replaceCell(0, 0, "Plan"),
+      replaceCell(0, 1, "Seats"),
+      replaceCell(0, 2, "MRR"),
+      replaceCell(1, 0, "Team"),
+      replaceCell(1, 1, "4,120"),
+      replaceCell(1, 2, "$74k"),
+      { type: "insert_table_row", ...target, at: 2 },
+      replaceCell(2, 0, "Business"),
+      { type: "fill_table_cells", ...target, cells: [{ row: 2, column: 0 }], fill: "#F6E6DF" },
+      { type: "update_element", ...target, kind: "table", changes: { borders: "rows" } },
+      ...more,
+    ],
+    studioSlidesDeckOnly,
+  );
   if (!result.ok) {
     throw new Error(result.message);
   }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { planSlidePaste } from "../src/studioSlidesClipboard.ts";
-import { applyStudioSlidesCommand } from "../src/studioSlidesCommands.ts";
+import { applyStudioSlidesCommand, studioSlidesDeckOnly } from "../src/studioSlidesCommands.ts";
 import { selectionUnits, withWholeGroups } from "../src/studioSlidesGroups.ts";
 import { rotateBoxAbout } from "../src/studioSlidesGeometry.ts";
 import { validateStudioSlidesDeck } from "../src/studioSlides.ts";
@@ -36,7 +36,7 @@ const applied = (
   deck: StudioSlidesDeck,
   command: Parameters<typeof applyStudioSlidesCommand>[1],
 ) => {
-  const result = applyStudioSlidesCommand(deck, command);
+  const result = applyStudioSlidesCommand(deck, command, studioSlidesDeckOnly);
   if (!result.ok) {
     throw new Error(result.message);
   }
@@ -63,20 +63,28 @@ describe("grouping", () => {
 
   it("refuses one object or a group id in use, and ungroups every group touched", () => {
     const deck = deckWith([shape("a", "g1"), shape("b", "g1"), shape("c")]);
-    const refused = applyStudioSlidesCommand(deck, {
-      type: "group_elements",
-      slideId: "s1",
-      elementIds: ["c"],
-      groupId: "g3",
-    });
-    expect(refused).toEqual({ ok: false, message: "Select two or more objects to group them." });
-    expect(
-      applyStudioSlidesCommand(deck, {
+    const refused = applyStudioSlidesCommand(
+      deck,
+      {
         type: "group_elements",
         slideId: "s1",
-        elementIds: ["c", "a"],
-        groupId: "g1",
-      }),
+        elementIds: ["c"],
+        groupId: "g3",
+      },
+      studioSlidesDeckOnly,
+    );
+    expect(refused).toEqual({ ok: false, message: "Select two or more objects to group them." });
+    expect(
+      applyStudioSlidesCommand(
+        deck,
+        {
+          type: "group_elements",
+          slideId: "s1",
+          elementIds: ["c", "a"],
+          groupId: "g1",
+        },
+        studioSlidesDeckOnly,
+      ),
     ).toMatchObject({ ok: true });
     const ungrouped = applied(deck, { type: "ungroup_elements", slideId: "s1", elementIds: ["a"] });
     expect(groupsOf(ungrouped)).toEqual({ a: null, b: null, c: null });
@@ -88,7 +96,11 @@ describe("grouping", () => {
     const checked = validateStudioSlidesDeck(old);
     expect(checked.ok && checked.value).toEqual(old);
     expect(
-      applyStudioSlidesCommand(old, { type: "ungroup_elements", slideId: "s1", elementIds: ["a"] }),
+      applyStudioSlidesCommand(
+        old,
+        { type: "ungroup_elements", slideId: "s1", elementIds: ["a"] },
+        studioSlidesDeckOnly,
+      ),
     ).toEqual({ ok: true, deck: old });
   });
 

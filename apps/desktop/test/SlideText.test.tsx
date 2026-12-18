@@ -2,6 +2,7 @@ import { EditorState, TextSelection } from "@tiptap/pm/state";
 import {
   applyStudioSlidesCommands,
   type StudioSlidesCommand,
+  studioSlidesDeckOnly,
 } from "@zeke/shared/studioSlidesCommands";
 import {
   defaultStudioSlideTheme,
@@ -43,7 +44,7 @@ const applied = (
   paragraphs: ReadonlyArray<StudioSlideTextParagraph>,
   commands: ReadonlyArray<StudioSlidesCommand>,
 ) => {
-  const result = applyStudioSlidesCommands(deckOf(paragraphs), commands);
+  const result = applyStudioSlidesCommands(deckOf(paragraphs), commands, studioSlidesDeckOnly);
   if (!result.ok) {
     throw new Error(result.message);
   }

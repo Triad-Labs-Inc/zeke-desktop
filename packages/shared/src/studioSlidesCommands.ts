@@ -1,4 +1,10 @@
+import type { StudioChartSpec } from "./studioCharts.ts";
 import { validateStudioSlide } from "./studioSlides.ts";
+import {
+  applyStudioSlidesChartCommand,
+  type StudioSlidesChartCommand,
+  studioSlidesChartLimitRefusal,
+} from "./studioSlidesCharts.ts";
 import { withWholeGroups } from "./studioSlidesGroups.ts";
 import {
   elementBox,
@@ -284,11 +290,28 @@ export type StudioSlidesCommand =
       readonly elementId: string;
       readonly column: number;
       readonly align: StudioSlideTextAlign;
-    };
+    }
+  | StudioSlidesChartCommand;
+
+/** What a command is judged against besides the deck: charts the document holds outside it. */
+export interface StudioSlidesCommandContext {
+  readonly otherCharts: ReadonlyArray<StudioChartSpec>;
+}
+
+/**
+ * The context for a caller whose document holds no charts outside the deck,
+ * as tests do. The editor passes its document's own charts instead.
+ */
+export const studioSlidesDeckOnly: StudioSlidesCommandContext = { otherCharts: [] };
 
 export type StudioSlidesCommandResult =
   | { readonly ok: true; readonly deck: StudioSlidesDeck }
-  | { readonly ok: false; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly message: string;
+      /** Refused for the charts or chart data the deck would hold, not for the command's own target. */
+      readonly chartLimit?: true;
+    };
 
 const refuse = (message: string): StudioSlidesCommandResult => ({ ok: false, message });
 
@@ -463,6 +486,38 @@ const withTableElement = (
       ...slide,
       elements: slide.elements.map((candidate) =>
         candidate.id === elementId ? clampGeometry(table) : candidate,
+      ),
+    };
+  });
+
+const withChartElement = (
+  deck: StudioSlidesDeck,
+  slideId: string,
+  elementId: string,
+  update: (chart: StudioChartSpec) => StudioChartSpec | string,
+): StudioSlidesCommandResult =>
+  withSlide(deck, slideId, (slide) => {
+    const el = slide.elements.find((candidate) => candidate.id === elementId);
+    if (el === undefined) {
+      return "That chart no longer exists.";
+    }
+    if (el.kind !== "chart") {
+      return "Only a chart has chart data.";
+    }
+    if (el.chart === undefined) {
+      return "This chart shows another chart's data. Change that chart instead.";
+    }
+    const chart = update(el.chart);
+    if (typeof chart === "string") {
+      return chart;
+    }
+    if (chart === el.chart) {
+      return slide;
+    }
+    return {
+      ...slide,
+      elements: slide.elements.map((candidate) =>
+        candidate.id === elementId ? { ...el, chart } : candidate,
       ),
     };
   });
@@ -782,7 +837,31 @@ const duplicateSlide = (
   return addSlide(deck, index + 1, { ...original, id: newSlideId, elements });
 };
 
+/** Commands that can add charts or chart data, so they are held to the deck's chart limits. */
+const addsChartData: ReadonlySet<StudioSlidesCommand["type"]> = new Set([
+  "add_slide",
+  "duplicate_slide",
+  "add_element",
+  "update_element",
+  "edit_chart_cells",
+  "insert_chart_category",
+  "insert_chart_series",
+]);
+
 export const applyStudioSlidesCommand = (
+  deck: StudioSlidesDeck,
+  command: StudioSlidesCommand,
+  context: StudioSlidesCommandContext,
+): StudioSlidesCommandResult => {
+  const result = applyCommand(deck, command);
+  if (!result.ok || result.deck === deck || !addsChartData.has(command.type)) {
+    return result;
+  }
+  const refusal = studioSlidesChartLimitRefusal(result.deck, deck, context.otherCharts);
+  return refusal === null ? result : { ok: false, message: refusal, chartLimit: true };
+};
+
+const applyCommand = (
   deck: StudioSlidesDeck,
   command: StudioSlidesCommand,
 ): StudioSlidesCommandResult => {
@@ -998,6 +1077,16 @@ export const applyStudioSlidesCommand = (
       return withTableElement(deck, command.slideId, command.elementId, (table) =>
         alignStudioSlideTableColumn(table, command.column, command.align),
       );
+    case "edit_chart_cells":
+    case "insert_chart_category":
+    case "remove_chart_category":
+    case "insert_chart_series":
+    case "remove_chart_series":
+    case "format_chart":
+    case "colour_chart":
+      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
+        applyStudioSlidesChartCommand(chart, command),
+      );
     default: {
       const exhaustive: never = command;
       return exhaustive;
@@ -1009,10 +1098,11 @@ export const applyStudioSlidesCommand = (
 export const applyStudioSlidesCommands = (
   deck: StudioSlidesDeck,
   commands: ReadonlyArray<StudioSlidesCommand>,
+  context: StudioSlidesCommandContext,
 ): StudioSlidesCommandResult => {
   let current = deck;
   for (const command of commands) {
-    const result = applyStudioSlidesCommand(current, command);
+    const result = applyStudioSlidesCommand(current, command, context);
     if (!result.ok) {
       return result;
     }

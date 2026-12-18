@@ -53,6 +53,12 @@ export interface SlidesApplyOptions {
    * typing in the speaker notes.
    */
   readonly mergeKey?: string;
+  /**
+   * Joins an edit to the newest undo step when that step has the same
+   * `mergeKey`, however long apart they are. The key then names one stretch
+   * of editing, such as one visit to a cell, so a pause never splits it.
+   */
+  readonly mergeAcrossPauses?: true;
 }
 
 /** A picture taken for the deck: the asset id an image element shows it by. */

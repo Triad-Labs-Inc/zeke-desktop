@@ -695,21 +695,66 @@ export const studioMaxSlidesExportTableCells = 20_000;
 export type StudioSlidesExportBudgetResult =
   { readonly ok: true } | { readonly ok: false; readonly message: string };
 
-/**
- * O(elements) pre-materialization expansion guard preventing a small deck with
- * many repeated chart/table references from exploding into hundreds of megabytes
- * of SVG markup or embedded OOXML workbooks before output size checks run.
- */
-export const checkStudioSlidesExportBudget = (
-  deck: StudioSlidesDeck,
+/** The document's charts by id, the first of any repeated id winning, as a chart object looks them up. */
+export const studioSlidesChartsById = (
   charts: ReadonlyArray<StudioChartSpec>,
-): StudioSlidesExportBudgetResult => {
+): ReadonlyMap<string, StudioChartSpec> => {
   const chartById = new Map<string, StudioChartSpec>();
   for (const chart of charts) {
     if (!chartById.has(chart.id)) {
       chartById.set(chart.id, chart);
     }
   }
+  return chartById;
+};
+
+/** The data points one chart object draws, as export counts them; none when its chart is missing. */
+export const studioSlideChartElementDataPoints = (
+  el: StudioSlideChartElement,
+  chartById: ReadonlyMap<string, StudioChartSpec>,
+): number => {
+  const spec = el.chart ?? (el.chartId !== undefined ? chartById.get(el.chartId) : undefined);
+  if (spec === undefined) {
+    return 0;
+  }
+  let points = 0;
+  for (const series of spec.series) {
+    points += series.values.length;
+  }
+  return Math.max(points, spec.categories.length);
+};
+
+/** The chart objects a deck places and the data points they draw, as the export budget counts them. */
+export const countStudioSlidesChartLoad = (
+  deck: StudioSlidesDeck,
+  charts: ReadonlyArray<StudioChartSpec>,
+): { readonly placements: number; readonly points: number } => {
+  const chartById = studioSlidesChartsById(charts);
+  let placements = 0;
+  let points = 0;
+  for (const slide of deck.slides) {
+    for (const el of slide.elements) {
+      if (el.kind === "chart") {
+        placements += 1;
+        points += studioSlideChartElementDataPoints(el, chartById);
+      }
+    }
+  }
+  return { placements, points };
+};
+
+/**
+ * O(elements) pre-materialization expansion guard preventing a small deck with
+ * many repeated chart/table references from exploding into hundreds of megabytes
+ * of SVG markup or embedded OOXML workbooks before output size checks run.
+ * Counts charts as countStudioSlidesChartLoad does, through the same
+ * per-object helper, so the editor's limits match what export accepts.
+ */
+export const checkStudioSlidesExportBudget = (
+  deck: StudioSlidesDeck,
+  charts: ReadonlyArray<StudioChartSpec>,
+): StudioSlidesExportBudgetResult => {
+  const chartById = studioSlidesChartsById(charts);
 
   let chartInstances = 0;
   let chartDataPoints = 0;
@@ -725,19 +770,12 @@ export const checkStudioSlidesExportBudget = (
             message: `Slides export exceeds maximum of ${studioMaxSlidesExportChartInstances} chart placements.`,
           };
         }
-        const spec = el.chart ?? (el.chartId !== undefined ? chartById.get(el.chartId) : undefined);
-        if (spec !== undefined) {
-          let points = 0;
-          for (const series of spec.series) {
-            points += series.values.length;
-          }
-          chartDataPoints += Math.max(points, spec.categories.length);
-          if (chartDataPoints > studioMaxSlidesExportChartDataPoints) {
-            return {
-              ok: false,
-              message: `Slides export exceeds maximum of ${studioMaxSlidesExportChartDataPoints} cumulative chart data points.`,
-            };
-          }
+        chartDataPoints += studioSlideChartElementDataPoints(el, chartById);
+        if (chartDataPoints > studioMaxSlidesExportChartDataPoints) {
+          return {
+            ok: false,
+            message: `Slides export exceeds maximum of ${studioMaxSlidesExportChartDataPoints} cumulative chart data points.`,
+          };
         }
       } else if (el.kind === "table") {
         for (const row of el.rows) {

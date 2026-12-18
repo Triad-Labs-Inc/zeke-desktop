@@ -1,5 +1,6 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import { studioSlidesDrawnCharts } from "@zeke/shared/studioSlidesCharts";
 import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
 import { withWholeGroups } from "@zeke/shared/studioSlidesGroups";
 import {
@@ -65,6 +66,7 @@ import { StudioConflictBanner, StudioErrorBanner } from "./studio-document-banne
 import { StudioSlidesNotes } from "./studio-slides-notes.tsx";
 import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
+import { SlidesChartDataOverlay, useChartDataGrid } from "./studio-slides-chart-overlay.tsx";
 import { StudioSlidesFormatPanel } from "./studio-slides-format-panel.tsx";
 import {
   isNewSlideKey,
@@ -270,18 +272,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   if (tableCell !== null && liveTableCell === null) {
     setTableCell(null);
   }
-  const chartIds = useMemo(
-    () =>
-      new Set([
-        ...charts.map((chart) => chart.id),
-        ...deck.slides.flatMap((slide) =>
-          slide.elements.flatMap((el) =>
-            el.kind === "chart" && el.chart !== undefined ? [el.chart.id] : [],
-          ),
-        ),
-      ]),
-    [charts, deck.slides],
-  );
+  const liveCharts = useMemo(() => studioSlidesDrawnCharts(deck, charts), [deck, charts]);
+  const chartIds = useMemo(() => new Set(liveCharts.map((chart) => chart.id)), [liveCharts]);
+  const chartData = useChartDataGrid({ deck, selected: selectedElements });
   const images = useMemo(
     () => ({ ...resolvedAssets, ...addedImages }),
     [resolvedAssets, addedImages],
@@ -735,7 +728,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         <div className="relative flex min-h-0 flex-1">
           <StudioSlidesRail
             deck={deck}
-            charts={charts}
+            charts={liveCharts}
             resolvedAssets={images}
             currentIndex={safeIndex}
             canEdit={canEdit}
@@ -746,7 +739,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             onDelete={deleteSlide}
             onMove={moveSlide}
           />
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
             <div
               onPointerDown={onSurroundPointerDown}
               onDragOver={(event) => {
@@ -769,7 +762,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   slide={currentSlide}
                   slideNumber={safeIndex + 1}
                   theme={deck.theme}
-                  charts={charts}
+                  charts={liveCharts}
                   resolvedAssets={images}
                   chartIds={chartIds}
                   pictureIds={pictureIds}
@@ -793,6 +786,23 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 />
               ) : null}
             </div>
+            {chartData.open !== null && currentSlide !== undefined ? (
+              <SlidesChartDataOverlay
+                compact={compact}
+                slideId={currentSlide.id}
+                elementId={chartData.open.element.id}
+                chart={chartData.open.chart}
+                canEdit={canEdit}
+                apply={apply}
+                onNotice={setNotice}
+                onClose={() => {
+                  chartData.close();
+                  rootRef.current
+                    ?.querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')
+                    ?.focus({ preventScroll: true });
+                }}
+              />
+            ) : null}
             {currentSlide !== undefined ? (
               <StudioSlidesNotes
                 key={currentSlide.id}
@@ -818,6 +828,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 textTools={panelTextTools}
                 tableCell={liveTableCell}
                 onTableCellChange={setTableCell}
+                chartTools={chartData.panel}
                 drawer={compact ? { onClose: () => setFormatOpen(false) } : null}
                 onReplaceImage={() => {
                   const only = selectedElements.length === 1 ? selectedElements[0] : undefined;
@@ -872,7 +883,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         <StudioSlidesPresentation
           slides={deck.slides}
           theme={deck.theme}
-          charts={charts}
+          charts={liveCharts}
           resolvedAssets={images}
           startIndex={presentingFrom}
           onExit={(lastIndex) => {

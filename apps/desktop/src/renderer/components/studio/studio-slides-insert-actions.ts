@@ -12,6 +12,7 @@ import {
   newStudioSlideShape,
   newStudioSlideTextBox,
 } from "@zeke/shared/studioSlidesObjects";
+import { newStudioSlideChart } from "@zeke/shared/studioSlidesCharts";
 import { newStudioSlideTable } from "@zeke/shared/studioSlidesTables";
 import { type ChangeEvent, type RefObject, useRef } from "react";
 import type { SlidesSession } from "../../lib/slidesSession.ts";
@@ -44,7 +45,7 @@ export interface SlideInsertActions {
 }
 
 /**
- * Inserting text boxes, shapes, lines, tables and pictures. Each insert is one edit,
+ * Inserting text boxes, shapes, lines, tables, charts and pictures. Each insert is one edit,
  * so one undo step; a picture is taken by the session first, then placed.
  */
 export const useSlideInsertActions = ({
@@ -175,6 +176,9 @@ export const useSlideInsertActions = ({
         if (add(slideId, [newStudioSlideTable(id, what.rows, what.columns)])) {
           editTable(id);
         }
+        return;
+      case "chart":
+        add(slideId, [newStudioSlideChart(id, what.chartKind)]);
         return;
       default: {
         const exhaustive: never = what;
