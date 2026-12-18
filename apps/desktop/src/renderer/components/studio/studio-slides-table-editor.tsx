@@ -17,6 +17,7 @@ import {
   studioSlideTableColumnAlign,
   studioSlideTableLayout,
   studioSlideTableRowKind,
+  studioSlideTableRowShown,
 } from "@zeke/shared/studioSlidesTables";
 import { type KeyboardEvent, memo, useLayoutEffect, useRef } from "react";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
@@ -123,7 +124,7 @@ export const StudioSlidesTableCellEditor = memo(function StudioSlidesTableCellEd
     event.stopPropagation();
     const next = nextSlideTableCell(table, cell, event.shiftKey);
     if (next !== null) {
-      if (layout.rows[next.row]!.y < table.y + table.height) {
+      if (studioSlideTableRowShown(table, layout.rows[next.row]!)) {
         onMove(next);
       }
       return;

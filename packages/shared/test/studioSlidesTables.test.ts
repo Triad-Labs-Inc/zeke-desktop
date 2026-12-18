@@ -22,6 +22,7 @@ import {
   studioSlideTableCellAt,
   studioSlideTableCellChange,
   studioSlideTableLayout,
+  studioSlideTableRowShown,
   studioSlideTableTextAnchor,
 } from "../src/studioSlidesTables.ts";
 
@@ -337,6 +338,17 @@ describe("table layout", () => {
     // Turned half a turn, the last cell sits where the first one was.
     const turned = { ...t, rotation: 180 };
     expect(studioSlideTableCellAt(turned, middleOf(0, 0))).toEqual({ row: 2, column: 1 });
+  });
+
+  it("shows a row partly inside a shortened box, and not one starting at its bottom edge", () => {
+    const full = newStudioSlideTable("t1", 3, 2);
+    const rows = studioSlideTableLayout(full).rows;
+    const t = { ...full, height: rows[2]!.y - full.y };
+    expect(studioSlideTableRowShown(t, rows[1]!)).toBe(true);
+    expect(studioSlideTableRowShown(t, rows[2]!)).toBe(false);
+    expect(studioSlideTableRowShown({ ...t, height: t.height + 1 }, rows[2]!)).toBe(true);
+    const bottomEdge = { x: t.x + 1, y: rows[2]!.y };
+    expect(studioSlideTableCellAt(t, bottomEdge)).toBeNull();
   });
 
   it("makes a new table that fits the slide and the format", () => {

@@ -48,6 +48,16 @@ export const studioSlideTableLayout = (table: StudioSlideTableElement): StudioSl
   return { columns, rows, contentHeight: y - table.y };
 };
 
+/**
+ * Whether a shortened table's box shows a row: the slide clips rows to the
+ * box, so a row partly inside counts, and one starting at or below its bottom
+ * edge does not.
+ */
+export const studioSlideTableRowShown = (
+  table: StudioSlideTableElement,
+  row: { readonly y: number },
+): boolean => row.y < table.y + table.height;
+
 /** The cell under a slide point, or null when the point misses every cell. */
 export const studioSlideTableCellAt = (
   table: StudioSlideTableElement,
@@ -60,7 +70,9 @@ export const studioSlideTableCellAt = (
   const layout = studioSlideTableLayout(table);
   const row = layout.rows.findIndex((r) => local.y >= r.y && local.y < r.y + r.height);
   const column = layout.columns.findIndex((c) => local.x >= c.x && local.x < c.x + c.width);
-  return row < 0 || column < 0 ? null : { row, column };
+  return row < 0 || column < 0 || !studioSlideTableRowShown(table, layout.rows[row]!)
+    ? null
+    : { row, column };
 };
 
 /** What a row is drawn as: the header, a striped row, or a plain one. */
