@@ -1,5 +1,4 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
-import { studioSlidesInlineCharts } from "@zeke/shared/studioSlidesCharts";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
 import { withWholeGroups } from "@zeke/shared/studioSlidesGroups";
@@ -66,7 +65,7 @@ import { StudioConflictBanner, StudioErrorBanner } from "./studio-document-banne
 import { StudioSlidesNotes } from "./studio-slides-notes.tsx";
 import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
-import { StudioSlidesChartData } from "./studio-slides-chart-data.tsx";
+import { SlidesChartDataOverlay, useSlidesChartData } from "./studio-slides-chart-overlay.tsx";
 import { StudioSlidesFormatPanel } from "./studio-slides-format-panel.tsx";
 import {
   isNewSlideKey,
@@ -272,28 +271,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   if (tableCell !== null && liveTableCell === null) {
     setTableCell(null);
   }
-  // The document's charts with the deck's own as they are now, so a chart
-  // that shows another's data follows its edits.
-  const liveCharts = useMemo(() => {
-    const byId = new Map(charts.map((chart) => [chart.id, chart]));
-    for (const chart of studioSlidesInlineCharts(deck)) {
-      byId.set(chart.id, chart);
-    }
-    return [...byId.values()];
-  }, [charts, deck]);
-  const chartIds = useMemo(() => new Set(liveCharts.map((chart) => chart.id)), [liveCharts]);
-  // The chart whose data grid is open; it closes when that chart is no longer the selection.
-  const [chartDataFor, setChartDataFor] = useState<string | null>(null);
-  const onlySelected = selectedElements.length === 1 ? selectedElements[0] : undefined;
-  const chartData =
-    onlySelected?.kind === "chart" &&
-    onlySelected.id === chartDataFor &&
-    onlySelected.chart !== undefined
-      ? { element: onlySelected, chart: onlySelected.chart }
-      : null;
-  if (chartDataFor !== null && chartData === null) {
-    setChartDataFor(null);
-  }
+  const chartData = useSlidesChartData({ deck, charts, selected: selectedElements });
+  const { liveCharts, chartIds } = chartData;
   const images = useMemo(
     () => ({ ...resolvedAssets, ...addedImages }),
     [resolvedAssets, addedImages],
@@ -805,32 +784,22 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 />
               ) : null}
             </div>
-            {chartData !== null && currentSlide !== undefined ? (
-              // Beside the Format panel, over the slide's corner; on the left in
-              // a narrow pane, where the Format drawer covers the right.
-              <div
-                className={
-                  compact
-                    ? "absolute left-3 top-3 z-20 flex max-h-full"
-                    : "absolute right-3 top-3 z-20 flex max-h-full"
-                }
-              >
-                <StudioSlidesChartData
-                  key={chartData.element.id}
-                  slideId={currentSlide.id}
-                  elementId={chartData.element.id}
-                  chart={chartData.chart}
-                  canEdit={canEdit}
-                  apply={apply}
-                  onNotice={setNotice}
-                  onClose={() => {
-                    setChartDataFor(null);
-                    rootRef.current
-                      ?.querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')
-                      ?.focus({ preventScroll: true });
-                  }}
-                />
-              </div>
+            {chartData.open !== null && currentSlide !== undefined ? (
+              <SlidesChartDataOverlay
+                compact={compact}
+                slideId={currentSlide.id}
+                elementId={chartData.open.element.id}
+                chart={chartData.open.chart}
+                canEdit={canEdit}
+                apply={apply}
+                onNotice={setNotice}
+                onClose={() => {
+                  chartData.close();
+                  rootRef.current
+                    ?.querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')
+                    ?.focus({ preventScroll: true });
+                }}
+              />
             ) : null}
             {currentSlide !== undefined ? (
               <StudioSlidesNotes
@@ -857,12 +826,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 textTools={panelTextTools}
                 tableCell={liveTableCell}
                 onTableCellChange={setTableCell}
-                chartDataOpen={chartData !== null}
-                onToggleChartData={() =>
-                  setChartDataFor((open) =>
-                    open === null && onlySelected?.kind === "chart" ? onlySelected.id : null,
-                  )
-                }
+                chartTools={chartData.panel}
                 drawer={compact ? { onClose: () => setFormatOpen(false) } : null}
                 onReplaceImage={() => {
                   const only = selectedElements.length === 1 ? selectedElements[0] : undefined;

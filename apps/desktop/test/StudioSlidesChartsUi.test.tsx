@@ -181,6 +181,48 @@ describe("inserting a chart", () => {
   });
 });
 
+/** A chart object that shows the chart `chartId`, at the slide's corner. */
+const pointer = (chartId: string): StudioSlideElement => {
+  const { chart: _inline, ...box } = newStudioSlideChart("p", "line");
+  return { ...box, x: 0, y: 0, chartId };
+};
+/** Selects the chart that shows another's data, the first object or the next. */
+const selectPointer = () => {
+  stage().focus();
+  fireEvent.keyDown(stage(), { key: "Tab" });
+  if (within(panel()).queryByRole("button", { name: "Edit data" }) !== null) {
+    fireEvent.keyDown(stage(), { key: "Tab" });
+  }
+};
+
+describe("a chart that shows another chart's data", () => {
+  it("points to the chart on a slide that changes it", () => {
+    renderEditor(makeSession(deckWith([pointer("c1-chart"), newStudioSlideChart("c1", "column")])));
+    selectPointer();
+    expect(within(panel()).getByText(/Select that chart to change it/)).toBeTruthy();
+  });
+
+  it("says a chart saved outside the slides can't be edited here", () => {
+    const outside = newStudioSlideChart("doc", "line").chart!;
+    render(
+      <StudioSlidesEditor
+        session={makeSession(deckWith([pointer(outside.id)]))}
+        title="Q4 Review"
+        subtitle="Studio · Only you"
+        charts={[outside]}
+        resolvedAssets={{}}
+        exporting={false}
+        onExportPdf={async () => undefined}
+        onExportPptx={async () => undefined}
+        onClose={onClose}
+      />,
+    );
+    selectPointer();
+    expect(within(panel()).getByText(/saved with the document, outside the slides/)).toBeTruthy();
+    expect(within(panel()).queryByText(/Select that chart/)).toBeNull();
+  });
+});
+
 describe("a chart's colours", () => {
   it("gives a series a colour, and returns it to the chart's default colour", () => {
     const session = makeSession(deckWith([newStudioSlideChart("c1", "column")]));

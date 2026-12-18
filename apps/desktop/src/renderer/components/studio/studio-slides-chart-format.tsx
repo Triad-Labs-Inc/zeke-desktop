@@ -97,6 +97,7 @@ export function ChartFormat({
   apply,
   dataOpen,
   onEditData,
+  sourceOnSlide,
 }: {
   readonly slideId: string;
   readonly element: StudioSlideChartElement;
@@ -106,6 +107,8 @@ export function ChartFormat({
   /** Whether the chart data grid is open beside the panel. */
   readonly dataOpen: boolean;
   readonly onEditData: () => void;
+  /** For a chart that shows another's data: whether that chart is on one of the deck's slides. */
+  readonly sourceOnSlide: boolean;
 }) {
   const labelsId = useId();
   const legendId = useId();
@@ -114,7 +117,9 @@ export function ChartFormat({
     return (
       <FormatSection label="Chart" heading="Chart">
         <p className="text-muted-foreground">
-          This chart shows another chart's data. Select that chart to change it.
+          {sourceOnSlide
+            ? "This chart shows another chart's data. Select that chart to change it."
+            : "This chart shows a chart saved with the document, outside the slides. Its data can't be edited here."}
         </p>
       </FormatSection>
     );
