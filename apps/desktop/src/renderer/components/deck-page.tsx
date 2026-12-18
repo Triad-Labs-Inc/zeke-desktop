@@ -8,6 +8,8 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useCallback,
+  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -176,7 +178,9 @@ function DeckBody({
       ) : (
         <NoSlides
           spaceDeck={spaceDeck}
+          session={session}
           canEdit={canEdit}
+          canEditNow={canEditNow}
           banners={<DeckBanners frame={frame} spaceDeck={spaceDeck} />}
         />
       )}
@@ -219,21 +223,28 @@ function DeckEditor({
       ),
     [pictureKey, place],
   );
-  // Made again after a rename, so an export takes the new name.
+  // The same output across renames: a new one reads as the deck closing,
+  // which ends presenter view (`useSlidesPresenting`). It reads the name
+  // at each export instead, as the layout effect below last gave it.
+  const titleNow = useMemo(() => latestValue(""), []);
+  useLayoutEffect(() => {
+    titleNow.set(title);
+  }, [titleNow, title]);
   const output = useMemo(
     () =>
       makeSpaceDeckOutput({
         zeke: window.zeke,
         presenter: window.zeke,
         place,
-        title: () => title,
+        title: titleNow.get,
         readDeck: () => session.getSnapshot().deck,
       }),
-    [place, session, title],
+    [place, session, titleNow],
   );
-  // Read once, as the editor opens: the slide a search hit found.
-  const [initialSlideId] = useState(() =>
-    searchExcerpt === null ? undefined : slideOfSearchExcerpt(spaceDeck.deck(), searchExcerpt),
+  const { initialSlideId, targetSlideId } = useSearchHitSlide(
+    frame.store,
+    spaceDeck,
+    searchExcerpt,
   );
   return (
     <StudioSlidesEditor
@@ -252,9 +263,48 @@ function DeckEditor({
         </>
       }
       {...(initialSlideId === undefined ? {} : { initialSlideId })}
+      {...(targetSlideId === undefined ? {} : { targetSlideId })}
     />
   );
 }
+
+/**
+ * The slide a search hit found. A deck opens from this computer's copy
+ * before the room's arrives, and that copy may not have the hit's text
+ * yet: the editor opens at the slide the copy has (`initialSlideId`),
+ * and once the deck has synced the hit is looked for again in the latest
+ * copy (`targetSlideId`), once. The editor moves there only if the
+ * person has not moved between slides meanwhile.
+ */
+function useSearchHitSlide(
+  store: DocSessionStore,
+  spaceDeck: SpaceDeck,
+  searchExcerpt: string | null,
+): { readonly initialSlideId: string | undefined; readonly targetSlideId: string | undefined } {
+  const synced = useDocSessionValue(store, (snapshot) => snapshot.state?.synced === true);
+  const [initialSlideId] = useState(() =>
+    searchExcerpt === null ? undefined : slideOfSearchExcerpt(spaceDeck.deck(), searchExcerpt),
+  );
+  // `undefined` until the deck has synced, then the latest copy's answer.
+  const [settled, setSettled] = useState<{ readonly slideId: string | undefined } | undefined>(
+    () => (searchExcerpt === null || synced ? { slideId: initialSlideId } : undefined),
+  );
+  if (settled === undefined && synced && searchExcerpt !== null) {
+    setSettled({ slideId: slideOfSearchExcerpt(spaceDeck.deck(), searchExcerpt) });
+  }
+  return { initialSlideId, targetSlideId: settled?.slideId };
+}
+
+/** A value read later than it was given, such as the deck's name at an export. */
+const latestValue = <A,>(initial: A) => {
+  let now = initial;
+  return {
+    get: (): A => now,
+    set: (next: A) => {
+      now = next;
+    },
+  };
+};
 
 /** A Space deck has no charts outside its slides. */
 const noCharts: ReadonlyArray<never> = [];
@@ -517,24 +567,75 @@ function DeckFailed({
   );
 }
 
+const noUndo = () => false;
+const noSubscribe = () => () => undefined;
+
+/** Whether keys pressed in `target` are its own to type with, such as the name's box. */
+const isTypingTarget = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.isContentEditable ||
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement);
+
 /**
  * A deck with no slide left (people deleted the last ones at once): an
- * editor can put one back, a title slide, which opens in the editor.
+ * editor can put one back, a title slide, which opens in the editor, or
+ * undo their own deletion (Undo, ⌘Z), which brings back their slide.
  */
 function NoSlides({
   spaceDeck,
+  session,
   canEdit,
+  canEditNow,
   banners,
 }: {
   spaceDeck: SpaceDeck;
+  session: ReturnType<typeof useSpaceSlidesSession>;
   canEdit: boolean;
+  /** Read at each click: a role lost before the re-render never writes into the copy. */
+  canEditNow: () => boolean;
   banners: ReactNode;
 }) {
+  const canUndo = useSyncExternalStore(
+    session?.subscribe ?? noSubscribe,
+    session === null ? noUndo : () => session.getSnapshot().canUndo,
+  );
+  useEffect(() => {
+    if (session === null) return undefined;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || isTypingTarget(event.target)) return;
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return;
+      event.preventDefault();
+      if (event.shiftKey) {
+        session.redo();
+      } else {
+        session.undo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [session]);
   return (
     <div className="flex flex-1 flex-col items-start gap-3 px-6 pt-6">
       {banners}
       <p className="text-sm/5 text-muted-foreground">This deck has no slides.</p>
-      {canEdit ? <Button onClick={() => spaceDeck.addInitialSlide()}>Add slide</Button> : null}
+      {canEdit ? (
+        <div className="flex gap-2">
+          <Button
+            onClick={() => {
+              if (canEditNow()) spaceDeck.addInitialSlide();
+            }}
+          >
+            Add slide
+          </Button>
+          {canUndo && session !== null ? (
+            <Button variant="outline" onClick={() => session.undo()}>
+              Undo
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

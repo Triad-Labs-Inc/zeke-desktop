@@ -151,6 +151,13 @@ export interface StudioSlidesEditorProps {
   readonly belowHeader?: ReactNode;
   /** The slide shown first, by id: the first slide when it is not in the deck. */
   readonly initialSlideId?: string;
+  /**
+   * A slide to move to once the deck holds it, after `initialSlideId`
+   * (such as a search hit's, found again in a copy that arrived later).
+   * Each new id moves there only while the person has not moved between
+   * slides since the editor opened.
+   */
+  readonly targetSlideId?: string;
 }
 
 /** Below this width the rail shows small tiles, as in a narrow Studio pane. */
@@ -203,6 +210,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   headerTrail,
   belowHeader,
   initialSlideId,
+  targetSlideId,
 }: StudioSlidesEditorProps) {
   const {
     deck,
@@ -229,6 +237,20 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           deck.slides.findIndex((slide) => slide.id === initialSlideId),
         ),
   );
+  // Whether the person moved between slides themselves: then no `targetSlideId` moves them.
+  const [personMoved, setPersonMoved] = useState(false);
+  const goToSlide = useCallback((index: number) => {
+    setPersonMoved(true);
+    setCurrentIndex(index);
+  }, []);
+  const [shownTarget, setShownTarget] = useState(initialSlideId);
+  if (!personMoved && targetSlideId !== undefined && targetSlideId !== shownTarget) {
+    const index = deck.slides.findIndex((slide) => slide.id === targetSlideId);
+    if (index >= 0) {
+      setShownTarget(targetSlideId);
+      setCurrentIndex(index);
+    }
+  }
   const [ownNotice, setNotice] = useState<string | null>(null);
   // The session's notice the person closed; a new one shows again.
   const [closedNotice, setClosedNotice] = useState<typeof sessionNotice>(null);
@@ -366,10 +388,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         layout: from,
       } as const;
       if (apply([command])) {
-        setCurrentIndex(index + 1);
+        goToSlide(index + 1);
       }
     },
-    [apply, readDeck],
+    [apply, readDeck, goToSlide],
   );
 
   /** Adds the boxes of `layout` the slide lacks; says so when it lacks none. */
@@ -401,10 +423,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     (slideId: string) => {
       const index = deck.slides.findIndex((slide) => slide.id === slideId);
       if (apply([{ type: "duplicate_slide", slideId, newSlideId: newSlideId() }])) {
-        setCurrentIndex(index + 1);
+        goToSlide(index + 1);
       }
     },
-    [apply, deck.slides],
+    [apply, deck.slides, goToSlide],
   );
 
   const deleteSlide = useCallback(
@@ -439,7 +461,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     readDeck,
     charts: liveCharts,
     resolvedAssets: images,
-    goToSlide: setCurrentIndex,
+    goToSlide,
     onNotice: setNotice,
   });
 
@@ -810,7 +832,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             currentIndex={safeIndex}
             canEdit={canEdit}
             compact={compact}
-            onSelect={setCurrentIndex}
+            onSelect={goToSlide}
             onAddAfter={addSlideAfter}
             onChangeLayout={changeLayout}
             onDuplicate={duplicateSlide}

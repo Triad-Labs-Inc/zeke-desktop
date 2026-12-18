@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { deckRootNames, deckToYjsUpdate } from "@zeke/doc-format/deckEditing";
+import { deckRootNames, deckToYjsUpdate, writeDeckToYDoc } from "@zeke/doc-format/deckEditing";
 import { docImageUrl } from "@zeke/shared/docImageRules";
 import {
   defaultStudioSlideTheme,
@@ -168,6 +168,92 @@ const sentOver = (zeke: ReturnType<typeof stubZeke>, base: Uint8Array) => {
   return sent;
 };
 
+/** A search hit on Q4 business review, with `excerpt` from its best block. */
+const q4Hit = (excerpt: string): Extract<SearchHitEncoded, { _tag: "SearchDocHit" }> => ({
+  _tag: "SearchDocHit",
+  docId: q4.id,
+  docKind: "slides",
+  spaceId: q1,
+  title: q4.title,
+  ownerId: adaAccount.id,
+  ownerName: "Ada Lovelace",
+  isOwner: true,
+  isShared: true,
+  role: "edit",
+  sharedChannelNames: [],
+  excerpt,
+  excerptCutBefore: true,
+  excerptCut: true,
+  editedAt: q4.editedAt,
+  updatedAt: q4.updatedAt,
+});
+
+/** Answers the Docs tab with `hit` (and nothing on the other tabs). */
+const searchAnswerOf =
+  (
+    hit: SearchHitEncoded,
+  ): NonNullable<NonNullable<Parameters<typeof stubZeke>[0]>["searchAnswer"]> =>
+  (options) => ({
+    status: "loaded",
+    results: {
+      _tag: "SearchResults",
+      tab: options.tab ?? "messages",
+      hits: options.tab === "docs" ? [hit] : [],
+      nextCursor: null,
+    },
+  });
+
+/** Searches for `words` and opens the one doc hit. */
+const openSearchHit = async (user: ReturnType<typeof userEvent.setup>, words: string) => {
+  await user.click(await screen.findByRole("button", { name: "Search Analytical Engine" }));
+  const dialog = await screen.findByRole("dialog", { name: "Search Analytical Engine" });
+  await user.type(
+    within(dialog).getByRole("combobox", { name: "Jump to a channel or person" }),
+    words,
+  );
+  await user.keyboard("{Control>}{Enter}{/Control}");
+  const results = await screen.findByRole("main", { name: "Search results" });
+  await user.click(within(results).getByRole("tab", { name: "Docs" }));
+  const card = await waitFor(() => {
+    const found = results.querySelector<HTMLElement>('[data-search-hit="doc"]');
+    if (found === null) throw new Error("No doc card yet");
+    return found;
+  });
+  await user.click(card);
+};
+
+/** Q4 as an older copy on this computer has it: no activation number yet, and a third slide. */
+const q4Older: StudioSlidesDeck = {
+  ...q4Deck,
+  slides: [
+    q4Deck.slides[0]!,
+    { id: "slide-numbers", title: "Numbers", elements: [textBox("el-numbers", "Numbers TBD")] },
+    { id: "slide-close", title: "Thanks", elements: [textBox("el-close", "Thank you")] },
+  ],
+};
+
+/** The older copy, as this computer's cache holds it. */
+const q4OlderSnapshot = deckToYjsUpdate(q4Older);
+
+/** The room's copy arriving over the older one: an update with `latest`, then synced. */
+const roomCopyArrives = (
+  zeke: ReturnType<typeof stubZeke>,
+  setState: (change: (state: DocSessionState) => DocSessionState) => void,
+  latest: StudioSlidesDeck,
+) => {
+  const room = new Y.Doc();
+  Y.applyUpdate(room, q4OlderSnapshot);
+  writeDeckToYDoc(room, latest);
+  act(() =>
+    zeke.pushDocSessionEvent({
+      kind: "update",
+      sessionId: "s-1",
+      update: Y.encodeStateAsUpdate(room),
+    }),
+  );
+  setState((state) => ({ ...state, synced: true }));
+};
+
 describe("Opening a deck", () => {
   it("opens a deck in the Slides editor, never as prose", () => {
     expect(docEditorOf("slides", "current")).toBe("slides");
@@ -227,53 +313,48 @@ describe("Opening a deck", () => {
   }, 20_000);
 
   it("opens from a search hit at the slide the hit found", async () => {
-    const hit: Extract<SearchHitEncoded, { _tag: "SearchDocHit" }> = {
-      _tag: "SearchDocHit",
-      docId: q4.id,
-      docKind: "slides",
-      spaceId: q1,
-      title: q4.title,
-      ownerId: adaAccount.id,
-      ownerName: "Ada Lovelace",
-      isOwner: true,
-      isShared: true,
-      role: "edit",
-      sharedChannelNames: [],
-      excerpt: "wants the activation number",
-      excerptCutBefore: true,
-      excerptCut: true,
-      editedAt: q4.editedAt,
-      updatedAt: q4.updatedAt,
-    };
-    launch({
-      searchAnswer: (options) => ({
-        status: "loaded",
-        results: {
-          _tag: "SearchResults",
-          tab: options.tab ?? "messages",
-          hits: options.tab === "docs" ? [hit] : [],
-          nextCursor: null,
-        },
-      }),
-    });
+    launch({ searchAnswer: searchAnswerOf(q4Hit("wants the activation number")) });
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Search Analytical Engine" }));
-    const dialog = await screen.findByRole("dialog", { name: "Search Analytical Engine" });
-    await user.type(
-      within(dialog).getByRole("combobox", { name: "Jump to a channel or person" }),
-      "activation",
-    );
-    await user.keyboard("{Control>}{Enter}{/Control}");
-    const results = await screen.findByRole("main", { name: "Search results" });
-    await user.click(within(results).getByRole("tab", { name: "Docs" }));
-    const card = await waitFor(() => {
-      const found = results.querySelector<HTMLElement>('[data-search-hit="doc"]');
-      if (found === null) throw new Error("No doc card yet");
-      return found;
-    });
-    await user.click(card);
+    await openSearchHit(user, "activation");
     const main = await deckOpen("Q4 business review");
     expect(currentSlideNumber(main)).toBe(2);
+  }, 20_000);
+
+  it("moves to a search hit's slide once the deck syncs when this computer's copy lacks it", async () => {
+    const { zeke, setState } = launchWithState({
+      searchAnswer: searchAnswerOf(q4Hit("wants the activation number")),
+      openDocSnapshot: (docId) => (docId === q4.id ? q4OlderSnapshot : undefined),
+      openState: (base) => ({ ...base, synced: false }),
+    });
+    const user = userEvent.setup();
+    await openSearchHit(user, "activation");
+    const main = await deckOpen("Q4 business review");
+    // The older copy has no such text yet: the first slide, for now.
+    expect(currentSlideNumber(main)).toBe(1);
+
+    roomCopyArrives(zeke, setState, q4Deck);
+    await waitFor(() => expect(railButtons(main)).toHaveLength(2));
+    expect(currentSlideNumber(main)).toBe(2);
+  }, 20_000);
+
+  it("leaves a person on the slide they moved to before the deck synced", async () => {
+    const { zeke, setState } = launchWithState({
+      searchAnswer: searchAnswerOf(q4Hit("wants the activation number")),
+      openDocSnapshot: (docId) => (docId === q4.id ? q4OlderSnapshot : undefined),
+      openState: (base) => ({ ...base, synced: false }),
+    });
+    const user = userEvent.setup();
+    await openSearchHit(user, "activation");
+    const main = await deckOpen("Q4 business review");
+    await user.click(railButtons(main)[2]!);
+    expect(currentSlideNumber(main)).toBe(3);
+
+    roomCopyArrives(zeke, setState, {
+      ...q4Deck,
+      slides: [...q4Deck.slides, q4Older.slides[2]!],
+    });
+    expect(railButtons(main)).toHaveLength(3);
+    expect(currentSlideNumber(main)).toBe(3);
   }, 20_000);
 
   it("finds a hit's slide by its text, whatever the spacing and case", () => {
@@ -534,6 +615,93 @@ describe("A Space deck's states", () => {
     expect(within(main).queryByRole("button", { name: "Add slide" })).toBeNull();
   });
 
+  it("offers Undo on a deck emptied under the person, which brings back their slide", async () => {
+    const zeke = launch();
+    const user = userEvent.setup();
+    let main = await openQ4(user);
+    // The person deletes the first slide while someone else deletes the second.
+    fireEvent.keyDown(railButtons(main)[0]!, { key: "Delete" });
+    expect(railButtons(main)).toHaveLength(1);
+    const room = sentOver(zeke, q4Snapshot);
+    writeDeckToYDoc(room, { ...q4Deck, slides: [] });
+    act(() =>
+      zeke.pushDocSessionEvent({
+        kind: "update",
+        sessionId: "s-1",
+        update: Y.encodeStateAsUpdate(room),
+      }),
+    );
+    expect(await within(main).findByText("This deck has no slides.")).toBeTruthy();
+    await user.click(within(main).getByRole("button", { name: "Undo" }));
+    main = await deckOpen("Q4 business review");
+    expect(railButtons(main)).toHaveLength(1);
+    const after = sentOver(zeke, Y.encodeStateAsUpdate(room));
+    expect(after.getArray<string>(deckRootNames.slideOrder).toArray()).toEqual(["slide-intro"]);
+  }, 20_000);
+
+  it("undoes with ⌘Z on an emptied deck, but not while typing the deck's name", async () => {
+    const zeke = launch();
+    const user = userEvent.setup();
+    const main = await openQ4(user);
+    fireEvent.keyDown(railButtons(main)[0]!, { key: "Delete" });
+    const room = sentOver(zeke, q4Snapshot);
+    writeDeckToYDoc(room, { ...q4Deck, slides: [] });
+    act(() =>
+      zeke.pushDocSessionEvent({
+        kind: "update",
+        sessionId: "s-1",
+        update: Y.encodeStateAsUpdate(room),
+      }),
+    );
+    expect(await within(main).findByText("This deck has no slides.")).toBeTruthy();
+    await user.click(within(main).getByRole("button", { name: "Q4 business review" }));
+    const box = within(main).getByRole("textbox", { name: "Deck name" });
+    fireEvent.keyDown(box, { key: "z", metaKey: true });
+    expect(within(main).getByText("This deck has no slides.")).toBeTruthy();
+    fireEvent.keyDown(box, { key: "Escape" });
+
+    fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+    await deckOpen("Q4 business review");
+    const after = sentOver(zeke, Y.encodeStateAsUpdate(room));
+    expect(after.getArray<string>(deckRootNames.slideOrder).toArray()).toEqual(["slide-intro"]);
+  }, 20_000);
+
+  it("puts no slide back when the person can no longer edit at the click", async () => {
+    const empty = deckToYjsUpdate({ ...q4Deck, slides: [] });
+    const zeke = launch({ openDocSnapshot: (docId) => (docId === q4.id ? empty : undefined) });
+    const user = userEvent.setup();
+    await openDocsPlace(user);
+    const home = await openSpace(user, "Q1 planning");
+    await user.click(within(home).getByRole("button", { name: /Q4 business review/ }));
+    const main = await screen.findByRole("main", { name: "Q4 business review" });
+    const add = await within(main).findByRole("button", { name: "Add slide" });
+    // Main says the role is gone; the click comes before the page has heard it.
+    act(() => {
+      zeke.pushDocSessionEvent({
+        kind: "state",
+        state: {
+          sessionId: "s-1",
+          accountId: adaAccount.id,
+          workspaceId: engineId,
+          docId: q4.id,
+          status: "live",
+          role: "view",
+          canEdit: false,
+          unsupportedFormat: false,
+          synced: true,
+          unsentCount: 0,
+          unsentConflict: null,
+          hasUnsentRescue: false,
+          problem: null,
+          sizeLimit: "under",
+        },
+      });
+      fireEvent.click(add);
+    });
+    expect(zeke.docUpdates).toHaveLength(0);
+    expect(within(main).getByText("This deck has no slides.")).toBeTruthy();
+  });
+
   it("opens a deck of a newer format read-only, saying so", async () => {
     const zeke = launch({
       openState: (base) => ({ ...base, canEdit: false, unsupportedFormat: true }),
@@ -626,6 +794,32 @@ describe("A Space deck's output", () => {
     await waitFor(() => expect(zeke.presenter.started).toHaveLength(1));
     expect(zeke.presenter.started[0]).toMatchObject({ title: "Q4 business review", startIndex: 0 });
     expect(zeke.presenter.started[0]?.deck.slides).toHaveLength(2);
+  }, 20_000);
+
+  it("keeps presenter view running when the deck is renamed, and exports under the new name", async () => {
+    const zeke = launch({ presenterViewOffered: true });
+    const user = userEvent.setup();
+    const main = await openQ4(user);
+    await act(async () => undefined);
+    await act(async () => {
+      fireEvent.click(within(main).getByRole("button", { name: "Present" }));
+    });
+    await waitFor(() => expect(zeke.presenter.started).toHaveLength(1));
+
+    await user.click(within(main).getByRole("button", { name: "Q4 business review" }));
+    const box = within(main).getByRole("textbox", { name: "Deck name" });
+    await user.clear(box);
+    await user.type(box, "Q4 board review{Enter}");
+    expect(await within(main).findByRole("heading", { name: "Q4 board review" })).toBeTruthy();
+    expect(zeke.presenter.endedIds).toEqual([]);
+
+    await user.click(within(main).getByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("menuitem", { name: /PDF/ }));
+    await waitFor(() =>
+      expect(zeke.docCalls.find((call) => call.name === "exportDeckCopy")?.args[0]).toMatchObject({
+        title: "Q4 board review",
+      }),
+    );
   }, 20_000);
 });
 
