@@ -12,6 +12,13 @@ import {
   type YjsUpdateFormat,
 } from "@zeke/doc-format";
 import {
+  collectDeckImageIdsFromYjsUpdate,
+  extractDeckBlocks,
+  inspectDeckUpdateFormat,
+  readDeckFromYDoc,
+  rewriteDeckImageIdsInYjsUpdate,
+} from "@zeke/doc-format/deck";
+import {
   extractWorkbookBlocks,
   inspectWorkbookUpdateFormat,
   readWorkbookFromYDoc,
@@ -26,9 +33,9 @@ import type * as Y from "yjs";
  * all pick their steps here, so a kind's format plugs in by filling in its
  * entry and nothing else changes. Every kind syncs as plain Yjs updates.
  *
- * A kind with no format yet (a deck) takes any Yjs update at
- * `docStartFormatVersion`, has no reader (its readable copy stays empty
- * while its versions are still kept), no comment anchors and no images.
+ * A kind with no format takes any Yjs update at `docStartFormatVersion`,
+ * has no reader (its readable copy stays empty while its versions are
+ * still kept), no comment anchors and no images.
  */
 export interface DocKindFormat {
   /**
@@ -117,9 +124,21 @@ const workbookFormat: DocKindFormat = {
   readBlocks: readBlocksWith((ydoc) => extractWorkbookBlocks(readWorkbookFromYDoc(ydoc))),
 };
 
+/**
+ * A deck: plain Yjs in the deck layout, read for search, with its pictures'
+ * doc images; no comment anchors yet.
+ */
+const deckFormat: DocKindFormat = {
+  ...formatlessKind,
+  inspectUpdate: inspectDeckUpdateFormat,
+  readBlocks: readBlocksWith((ydoc) => extractDeckBlocks(readDeckFromYDoc(ydoc))),
+  collectImageIds: collectDeckImageIdsFromYjsUpdate,
+  rewriteImageIds: rewriteDeckImageIdsInYjsUpdate,
+};
+
 export const docKindFormats: Readonly<Record<DocKind, DocKindFormat>> = {
   doc: proseFormat,
-  slides: formatlessKind,
+  slides: deckFormat,
   sheets: workbookFormat,
 };
 

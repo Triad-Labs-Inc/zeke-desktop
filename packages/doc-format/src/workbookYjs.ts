@@ -37,7 +37,7 @@ import { readWorkbookFromYDoc } from "./workbookYjsRead.ts";
 type EntryValue = string | number | boolean | object;
 
 /** Structural equality of stored values, regardless of key order. */
-const sameValue = (a: unknown, b: unknown): boolean => {
+export const sameValue = (a: unknown, b: unknown): boolean => {
   if (a === b) {
     return true;
   }
