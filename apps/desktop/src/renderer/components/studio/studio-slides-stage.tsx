@@ -87,6 +87,7 @@ import {
 import type { DeckCollaborator } from "../../lib/deckPresence.ts";
 import type { SlideTextFormatState } from "../../lib/slideText.ts";
 import { SlidesPresenceOverlay } from "./studio-slides-presence.tsx";
+import { type SlideCommentMarks, SlideCommentPinsLayer } from "./studio-slides-comment-pins.tsx";
 import { studioSlideTableHasCell, studioSlideTableCellAt } from "@zeke/shared/studioSlidesTables";
 import {
   type SlideTableCellEditing,
@@ -144,6 +145,8 @@ export interface StudioSlidesStageProps {
   readonly presence?: ReadonlyArray<DeckCollaborator>;
   /** The caret in the text box being typed in, for the others in a shared deck. */
   readonly onTextCaret?: (objectId: string, anchor: number, head: number) => void;
+  /** A Space deck's comment pins and underlines on this slide; none in Studio or for a viewer. */
+  readonly comments?: SlideCommentMarks;
 }
 
 /** Screen pixels a press may wander before it counts as a drag. */
@@ -220,6 +223,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   onTableCellChange,
   presence,
   onTextCaret,
+  comments,
 }: StudioSlidesStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
@@ -881,6 +885,15 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
           />
         </div>
       ) : null}
+      {comments === undefined ? null : (
+        // Under the selection's frame, so a pin on an object's corner never hides its handle.
+        <SlideCommentPinsLayer
+          marks={comments}
+          slideId={slide.id}
+          elements={slide.elements}
+          scale={scale}
+        />
+      )}
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-visible">
         {presence === undefined || presence.length === 0 ? null : (
           <SlidesPresenceOverlay collaborators={presence} elements={slide.elements} scale={scale} />

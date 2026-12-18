@@ -17,6 +17,8 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.tsx"
  *   in a Space (A7).
  * - History, for who may edit it (`onHistory`; viewers and commenters
  *   never see it).
+ * - Comments, with the deck's open threads, for who may comment on a
+ *   Space deck (`comments`; never a viewer or a private deck).
  * - In a Space, Share, which opens the Space's Members, for who may edit;
  *   a viewer or commenter gets "Take a private copy" there instead, and
  *   no Share (C17, C18). Outside a Space the deck is its owner's alone:
@@ -35,6 +37,7 @@ export function DeckHeaderActions({
   historyOpen,
   onHistory,
   onPrivateCopy,
+  comments = null,
   ask,
   withMenu,
 }: {
@@ -49,6 +52,8 @@ export function DeckHeaderActions({
   onHistory: (() => void) | null;
   /** Asks to take a private copy into Studio; `null` while one cannot be taken. */
   onPrivateCopy: (() => void) | null;
+  /** The Comments button; `null` offers none (a viewer, a private deck, outside the editor). */
+  comments?: DeckCommentsButtonState | null;
   ask: (request: DocDialogRequest) => void;
   withMenu: boolean;
 }) {
@@ -77,6 +82,7 @@ export function DeckHeaderActions({
           History
         </button>
       )}
+      {comments === null ? null : <DeckCommentsButton {...comments} />}
       {spaceId !== null && readOnly ? (
         <Button
           variant="outline"
@@ -125,6 +131,50 @@ export function DeckHeaderActions({
         </RowMenu>
       ) : null}
     </>
+  );
+}
+
+/** What the header's Comments button shows and does. */
+export interface DeckCommentsButtonState {
+  readonly open: boolean;
+  /** Open threads in the whole deck, those no longer on a slide included. */
+  readonly openCount: number;
+  readonly onToggle: () => void;
+}
+
+/**
+ * Opens and closes the deck's comments (B7, B13, C18): a speech bubble
+ * and, when there are any, the deck's open threads.
+ */
+function DeckCommentsButton({ open, openCount, onToggle }: DeckCommentsButtonState) {
+  return (
+    <button
+      type="button"
+      aria-label={openCount > 0 ? `Comments, ${openCount} open` : "Comments"}
+      aria-pressed={open}
+      onClick={onToggle}
+      className={cn(
+        "flex h-8 shrink-0 items-center gap-[5px] rounded-lg px-2 text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+        open && "bg-muted text-foreground",
+      )}
+    >
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.9}
+        strokeLinejoin="round"
+        className="size-[18px] shrink-0"
+      >
+        <path d="M4 5h16v11H9l-5 4z" />
+      </svg>
+      {openCount > 0 ? (
+        <span aria-hidden="true" className="text-[13px] leading-[18px]">
+          {openCount}
+        </span>
+      ) : null}
+    </button>
   );
 }
 

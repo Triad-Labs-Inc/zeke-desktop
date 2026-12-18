@@ -213,6 +213,11 @@ describe("A viewer (C17)", () => {
     expect(editToolbar(main)).toBeNull();
     expect(formatPanel(main)).toBeNull();
     expect(within(main).queryByRole("button", { name: "Format" })).toBeNull();
+    // No comments of any kind: no button, panel or pins, and none asked for.
+    expect(within(main).queryByRole("button", { name: /^Comments/ })).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Comments" })).toBeNull();
+    expect(screen.queryAllByTestId("slides-comment-pin")).toHaveLength(0);
+    expect(zeke.docCalls.some((call) => call.name === "listDocComments")).toBe(false);
 
     // Nothing is selectable: Tab and ⌘A pick nothing.
     stage().focus();

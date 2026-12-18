@@ -80,7 +80,12 @@ import { useSlidesPresenting } from "./studio-slides-presenting.ts";
 import { SlidesExportItems, SlidesExportToast, useSlidesExport } from "./studio-slides-export.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
 import { SlidesChartDataOverlay, useChartDataGrid } from "./studio-slides-chart-overlay.tsx";
-import { type SlidesFormatTab, StudioSlidesFormatPanel } from "./studio-slides-format-panel.tsx";
+import {
+  SlidesCommentsPanel,
+  type SlidesPanelTab,
+  StudioSlidesFormatPanel,
+} from "./studio-slides-format-panel.tsx";
+import type { SlideCommentMarks } from "./studio-slides-comment-pins.tsx";
 import { SlideLayoutMenu } from "./studio-slides-layouts.tsx";
 import { SlideThemeMenu } from "./studio-slides-theme-menu.tsx";
 import {
@@ -210,6 +215,28 @@ export interface StudioSlidesEditorProps {
    * the zoom (`slot.zoom`, `null` in a narrow pane, whose ⋯ has it).
    */
   readonly renderToolbar?: (slot: SlidesToolbarSlot) => ReactNode;
+  /**
+   * A Space deck's comments, for who may comment (boards B13, C18); none
+   * in Studio, an older version, a private deck, or for a viewer. An
+   * editor gets a Comments tab after Format and Slide; with no Format
+   * panel (a commenter) the comments are the whole right panel.
+   */
+  readonly comments?: StudioSlidesComments;
+}
+
+/** A Space deck's comments in the editor (`comments`): its tab or panel, and its pins. */
+export interface StudioSlidesComments {
+  /** Whether the comments show: the host's Comments button and the tab both set it. */
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  /** Open threads in the whole deck, said beside the tab's name. */
+  readonly openCount: number;
+  /** The tab's content: the threads of the slide `onSlideShown` last named, or the deck's. */
+  readonly panel: ReactNode;
+  /** The pins, underlines and outline drawn over the slide being edited. */
+  readonly marks: SlideCommentMarks;
+  /** Told the slide shown each time it changes (`null` with no slide), so `panel` follows it. */
+  readonly onSlideShown: (slideId: string | null) => void;
 }
 
 /** What `renderToolbar` gets: the toolbar row, and the zoom menu on its own. */
@@ -287,6 +314,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   selectable = true,
   formatPanel = true,
   renderToolbar,
+  comments,
 }: StudioSlidesEditorProps) {
   const {
     deck,
@@ -369,7 +397,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   // In a narrow pane the Format panel opens over the slide only when asked,
   // and hides while nothing is selected, as during a box selection.
   const [formatOpen, setFormatOpen] = useState(false);
-  const [panelTab, setPanelTab] = useState<SlidesFormatTab>("format");
+  const [panelTab, setPanelTab] = useState<Exclude<SlidesPanelTab, "comments">>("format");
   // Several objects align to their own bounds unless switched to the slide.
   const [alignToSlide, setAlignToSlide] = useState(false);
   // The objects chosen on the current slide; a new slide starts with none.
@@ -440,6 +468,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   if (!canEdit && textTools.editing !== null) {
     textTools.setEditing(null);
   }
+  const comment = useCommentsSide(comments, currentSlide?.id ?? null, setPanelTab, setFormatOpen);
   const { onTextCaret, onSlide, slidePresence } = useSlidesPlace({
     presence,
     slideId: currentSlide?.id,
@@ -784,6 +813,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               if (!formatShown && selectedElements.length === 0) {
                 setPanelTab("slide");
               }
+              // The drawer shows one tab: Format there takes the comments' place.
+              if (!formatShown) comment.close();
               setFormatOpen(!formatShown);
             }}
             className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
@@ -1053,6 +1084,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                         onTableCellChange={setTableCell}
                         {...(onSlide === undefined ? {} : { presence: onSlide })}
                         {...(onTextCaret === undefined ? {} : { onTextCaret })}
+                        {...(comments === undefined ? {} : { comments: comments.marks })}
                       />
                     ) : null}
                   </div>
@@ -1083,7 +1115,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                     />
                   ) : null}
                 </div>
-                {currentSlide !== undefined && formatPanel && (!compact || formatShown) ? (
+                {currentSlide !== undefined &&
+                formatPanel &&
+                (!compact || formatShown || comment.shown) ? (
                   // Beside the slide when there is room; over its right side in a narrow pane.
                   <div
                     className={compact ? "absolute inset-y-0 right-0 z-10 flex shadow-lg" : "flex"}
@@ -1091,8 +1125,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                     <StudioSlidesFormatPanel
                       slide={currentSlide}
                       slideNumber={safeIndex + 1}
-                      tab={panelTab}
-                      onTabChange={setPanelTab}
+                      tab={comment.shown ? "comments" : panelTab}
+                      onTabChange={comment.onTabChange}
+                      comments={comment.tab}
                       selected={selectedElements}
                       canEdit={canEdit}
                       alignToSlide={alignToSlide}
@@ -1104,7 +1139,16 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                       tableCell={liveTableCell}
                       onTableCellChange={setTableCell}
                       chartTools={chartData.panel}
-                      drawer={compact ? { onClose: () => setFormatOpen(false) } : null}
+                      drawer={
+                        compact
+                          ? {
+                              onClose: () => {
+                                setFormatOpen(false);
+                                comment.close();
+                              },
+                            }
+                          : null
+                      }
                       onReplaceImage={() => {
                         const only =
                           selectedElements.length === 1 ? selectedElements[0] : undefined;
@@ -1113,6 +1157,18 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                         }
                       }}
                     />
+                  </div>
+                ) : null}
+                {!formatPanel && comments !== undefined && comment.shown ? (
+                  <div
+                    className={compact ? "absolute inset-y-0 right-0 z-10 flex shadow-lg" : "flex"}
+                  >
+                    <SlidesCommentsPanel
+                      openCount={comments.openCount}
+                      drawer={compact ? { onClose: comment.close } : null}
+                    >
+                      {comments.panel}
+                    </SlidesCommentsPanel>
                   </div>
                 ) : null}
               </div>
@@ -1180,6 +1236,48 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     </div>
   );
 });
+
+/**
+ * The editor's side of a Space deck's comments (`comments`): the slide
+ * shown told to the host, and the panel's tabs. Choosing Format or Slide
+ * closes the comments; choosing Comments opens them.
+ */
+function useCommentsSide(
+  comments: StudioSlidesComments | undefined,
+  slideId: string | null,
+  setPanelTab: (tab: Exclude<SlidesPanelTab, "comments">) => void,
+  setFormatOpen: (open: boolean) => void,
+) {
+  const onSlideShown = comments?.onSlideShown;
+  useEffect(() => {
+    onSlideShown?.(slideId);
+  }, [onSlideShown, slideId]);
+  const shown = comments?.open === true;
+  const onOpenChange = comments?.onOpenChange;
+  const onTabChange = useCallback(
+    (tab: SlidesPanelTab) => {
+      if (tab === "comments") {
+        onOpenChange?.(true);
+        return;
+      }
+      if (shown) {
+        onOpenChange?.(false);
+        // In a narrow pane the drawer stays open, on the tab chosen.
+        setFormatOpen(true);
+      }
+      setPanelTab(tab);
+    },
+    [onOpenChange, shown, setPanelTab, setFormatOpen],
+  );
+  const close = useCallback(() => onOpenChange?.(false), [onOpenChange]);
+  const openCount = comments?.openCount;
+  const content = comments?.panel;
+  const tab = useMemo(
+    () => (openCount === undefined ? undefined : { openCount, content }),
+    [openCount, content],
+  );
+  return { shown, onTabChange, close, tab };
+}
 
 /** The toolbar as it is, where no host puts anything in its place. */
 const defaultToolbar = (slot: SlidesToolbarSlot): ReactNode => slot.toolbar;

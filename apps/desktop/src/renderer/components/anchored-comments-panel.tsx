@@ -80,18 +80,31 @@ export function AnchoredCommentsPanel<TAnchor>({
   );
   const list = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (focusRequest === 0 || activeCommentId === null) return;
-    const card = [
-      ...(list.current?.querySelectorAll<HTMLElement>("[data-comment-card]") ?? []),
-    ].find((element) => element.dataset["commentCard"] === activeCommentId);
-    card?.focus();
-  }, [focusRequest, activeCommentId]);
-
   const openCount = mode === "scope" ? view.counts.openInScope : view.counts.open;
   const resolvedCount = mode === "scope" ? view.counts.resolvedInScope : view.counts.resolved;
   const resolvedShown = showResolved && resolvedCount > 0;
   const nothingOpen = openCount === 0 && (composer ?? null) === null;
+  const listed =
+    mode === "scope"
+      ? [...view.currentOpen, ...(resolvedShown ? view.currentResolved : [])]
+      : [...view.allOpen, ...(resolvedShown ? view.allResolved : [])].flatMap(
+          (group) => group.threads,
+        );
+  const activeListed = listed.some((thread) => thread.comment.id === activeCommentId);
+
+  // Each request focuses once, as soon as its card is listed: a thread on
+  // another slide is listed only once that slide shows.
+  const focusedRequest = useRef(0);
+  useEffect(() => {
+    if (focusRequest === 0 || focusRequest === focusedRequest.current) return;
+    if (activeCommentId === null || !activeListed) return;
+    const card = [
+      ...(list.current?.querySelectorAll<HTMLElement>("[data-comment-card]") ?? []),
+    ].find((element) => element.dataset["commentCard"] === activeCommentId);
+    if (card === undefined) return;
+    focusedRequest.current = focusRequest;
+    card.focus();
+  }, [focusRequest, activeCommentId, activeListed]);
 
   const card = (thread: AnchoredThread<TAnchor>) => {
     const active = thread.comment.id === activeCommentId;

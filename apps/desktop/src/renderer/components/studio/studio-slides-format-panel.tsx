@@ -49,14 +49,23 @@ import {
   turnCommand,
 } from "./studio-slides-object-actions.ts";
 
-/** The panel's tabs: the selection's format, or the slide's own. */
-export type SlidesFormatTab = "format" | "slide";
+/** The panel's tabs: the selection's format, the slide's own, or a Space deck's comments. */
+export type SlidesPanelTab = "format" | "slide" | "comments";
+
+/** A Space deck's Comments tab in the panel; none in Studio. */
+export interface SlidesCommentsTab {
+  /** Open threads in the whole deck, said beside the tab's name when there are any. */
+  readonly openCount: number;
+  readonly content: ReactNode;
+}
 
 export interface StudioSlidesFormatPanelProps {
   readonly slide: StudioSlide;
   readonly slideNumber: number;
-  readonly tab: SlidesFormatTab;
-  readonly onTabChange: (tab: SlidesFormatTab) => void;
+  readonly tab: SlidesPanelTab;
+  readonly onTabChange: (tab: SlidesPanelTab) => void;
+  /** A third tab, after Format and Slide, for a Space deck's editor. */
+  readonly comments?: SlidesCommentsTab | undefined;
   /** The selected objects, in drawing order; may be empty. */
   readonly selected: ReadonlyArray<StudioSlideElement>;
   readonly canEdit: boolean;
@@ -123,10 +132,18 @@ const alignIcon: Readonly<Record<SlideAlignment, ReadonlyArray<string>>> = {
 export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel(
   props: StudioSlidesFormatPanelProps,
 ) {
-  const { slide, slideNumber, tab, onTabChange, theme, canEdit, apply, drawer } = props;
+  const { slide, slideNumber, tab, onTabChange, theme, canEdit, apply, drawer, comments } = props;
+  const shown = tab === "comments" && comments === undefined ? "format" : tab;
   return (
-    <FormatPanelShell tab={tab} onTabChange={onTabChange} drawer={drawer}>
-      {tab === "slide" ? (
+    <FormatPanelShell
+      tab={shown}
+      onTabChange={onTabChange}
+      drawer={drawer}
+      commentsCount={comments?.openCount ?? null}
+    >
+      {shown === "comments" ? (
+        comments?.content
+      ) : shown === "slide" ? (
         <SlideFormat
           slide={slide}
           slideNumber={slideNumber}
@@ -412,11 +429,14 @@ function FormatPanelShell({
   tab,
   onTabChange,
   drawer,
+  commentsCount,
   children,
 }: {
-  readonly tab: SlidesFormatTab;
-  readonly onTabChange: (tab: SlidesFormatTab) => void;
+  readonly tab: SlidesPanelTab;
+  readonly onTabChange: (tab: SlidesPanelTab) => void;
   readonly drawer: { readonly onClose: () => void } | null;
+  /** The open threads beside the Comments tab; `null` for no Comments tab. */
+  readonly commentsCount: number | null;
   readonly children: ReactNode;
 }) {
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -429,7 +449,7 @@ function FormatPanelShell({
   };
   return (
     <aside
-      aria-label="Format"
+      aria-label={tab === "comments" ? "Comments" : "Format"}
       onKeyDown={onKeyDown}
       className={
         drawer !== null
@@ -437,12 +457,12 @@ function FormatPanelShell({
           : "flex w-[296px] shrink-0 flex-col overflow-y-auto border-l border-border bg-background text-[12px]/4"
       }
     >
-      <Tabs<SlidesFormatTab>
+      <Tabs<SlidesPanelTab>
         value={tab}
         onValueChange={(value) => {
           if (value !== null) onTabChange(value);
         }}
-        className="gap-0"
+        className={tab === "comments" ? "min-h-0 flex-1 gap-0" : "gap-0"}
       >
         <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
           <TabsList aria-label="Format panel" className="h-11 gap-4">
@@ -452,6 +472,11 @@ function FormatPanelShell({
             <TabsTrigger value="slide" className="h-11 text-[13px]">
               Slide
             </TabsTrigger>
+            {commentsCount === null ? null : (
+              <TabsTrigger value="comments" className="h-11 text-[13px]">
+                {commentsTabLabel(commentsCount)}
+              </TabsTrigger>
+            )}
           </TabsList>
           {drawer !== null ? (
             <Button
@@ -466,10 +491,75 @@ function FormatPanelShell({
             </Button>
           ) : null}
         </div>
-        <TabsContent value={tab} className="rounded-none focus-visible:outline-offset-[-2px]">
+        <TabsContent
+          value={tab}
+          className={
+            tab === "comments"
+              ? "flex min-h-0 flex-1 flex-col rounded-none focus-visible:outline-offset-[-2px]"
+              : "rounded-none focus-visible:outline-offset-[-2px]"
+          }
+        >
           {children}
         </TabsContent>
       </Tabs>
+    </aside>
+  );
+}
+
+/** "Comments", with the open threads beside it when there are any (board B13: "Comments 3"). */
+const commentsTabLabel = (openCount: number): string =>
+  openCount > 0 ? `Comments ${openCount}` : "Comments";
+
+/**
+ * A commenter's whole right panel (board C18): the deck's comments under
+ * a Comments heading drawn as the editor's tab, with nothing that changes
+ * the deck (no Format or Slide tab). In a narrow pane it is a drawer
+ * that closes with ✕ or Escape.
+ */
+export function SlidesCommentsPanel({
+  openCount,
+  drawer,
+  children,
+}: {
+  readonly openCount: number;
+  readonly drawer: { readonly onClose: () => void } | null;
+  readonly children: ReactNode;
+}) {
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (drawer !== null && event.key === "Escape" && !event.defaultPrevented) {
+      event.preventDefault();
+      event.stopPropagation();
+      drawer.onClose();
+    }
+  };
+  return (
+    <aside
+      aria-label="Comments"
+      onKeyDown={onKeyDown}
+      className={
+        drawer !== null
+          ? "flex w-[280px] shrink-0 flex-col border-l border-border bg-background"
+          : "flex w-[296px] shrink-0 flex-col border-l border-border bg-background"
+      }
+    >
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
+        <h2 className="flex h-11 items-center gap-1.5 border-b-2 border-foreground text-[13px] font-semibold text-foreground">
+          {commentsTabLabel(openCount)}
+        </h2>
+        {drawer !== null ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-label="Close comments"
+            onClick={drawer.onClose}
+            className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+          >
+            <XIcon aria-hidden="true" />
+          </Button>
+        ) : null}
+      </div>
+      {children}
     </aside>
   );
 }
