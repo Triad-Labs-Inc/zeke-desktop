@@ -265,6 +265,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       forgetPendingPublish: lift((db) => db.forgetPendingPublish),
       recordCopiedFrom: lift((db) => db.recordCopiedFrom),
       getCopiedFrom: lift((db) => db.getCopiedFrom),
+      listCopiedFrom: lift((db) => db.listCopiedFrom),
     };
 
     return service;

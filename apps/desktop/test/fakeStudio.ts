@@ -572,6 +572,12 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         options.studioPrivateCopyHandlers?.getStudioCopiedFrom?.(request) ?? Promise.resolve(null)
       );
     },
+    listStudioCopiedFrom: (request) => {
+      record("listStudioCopiedFrom", request);
+      return (
+        options.studioPrivateCopyHandlers?.listStudioCopiedFrom?.(request) ?? Promise.resolve([])
+      );
+    },
   };
 
   return {

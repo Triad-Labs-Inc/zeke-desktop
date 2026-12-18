@@ -10,7 +10,7 @@ import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.t
  */
 export function syncWordOf(
   state: DocSessionState | null,
-  options: { readonly saved?: boolean } = {},
+  options: { readonly saved?: boolean; readonly offline?: boolean } = {},
 ): string | null {
   if (state === null || isEnded(state)) {
     return null;
@@ -18,7 +18,7 @@ export function syncWordOf(
   if (state.unsentConflict !== null) {
     return "Sync paused";
   }
-  if (state.status === "offline") {
+  if (state.status === "offline" && options.offline !== false) {
     return "Offline";
   }
   if (state.unsentCount > 0 && state.sizeLimit === "reached") {
@@ -36,12 +36,17 @@ export function syncWordOf(
 export function SyncWord({
   store,
   saved = false,
+  offline = true,
 }: {
   store: DocSessionStore;
   /** Whether to say "Saved" once every edit is stored (the sheet's header, D23). */
   saved?: boolean;
+  /** Whether to say "Offline": not where the page's status line says it (the sheet's, C19). */
+  offline?: boolean;
 }) {
-  const word = useDocSessionValue(store, (snapshot) => syncWordOf(snapshot.state, { saved }));
+  const word = useDocSessionValue(store, (snapshot) =>
+    syncWordOf(snapshot.state, { saved, offline }),
+  );
   return (
     <p
       role="status"

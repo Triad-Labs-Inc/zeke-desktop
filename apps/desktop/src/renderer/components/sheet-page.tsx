@@ -7,17 +7,18 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { LockIcon } from "lucide-react";
 import * as Y from "yjs";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { workbookNotExported } from "../../workbookIpc.ts";
-import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
-import { docTitleOf } from "../lib/docsSidebar.ts";
+import { docCapabilitiesOf, isEnded } from "../lib/docCapabilities.ts";
+import { docTitleOf, spaceIdOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
 import { canTakePrivateCopyOf, usePrivateCopy } from "../lib/studioPrivateCopy.ts";
 import type { SpaceWorkbook } from "../lib/spaceWorkbook.ts";
 import { generateNextSheetName } from "../lib/studioSheetsGridModel.ts";
 import type { DocsController } from "../lib/useDocs.ts";
-import { useDocSessionValue } from "../lib/useDocSession.ts";
+import { shallowEqual, useDocSessionValue } from "../lib/useDocSession.ts";
 import { useDocVersions } from "../lib/useDocVersions.ts";
 import { useNow } from "../lib/useNow.ts";
 import {
@@ -28,6 +29,7 @@ import {
 import { useSessionSheetsPresence } from "../lib/useSheetsPresence.ts";
 import { sheetPageViewOf, useSpaceWorkbook, useWorkbookValues } from "../lib/useSpaceWorkbook.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import type { DocSessionState } from "../../docsIpc.ts";
 import {
   DocumentFrame,
   type DocumentFrameState,
@@ -47,6 +49,7 @@ import { StudioSheetsRoleBar } from "./studio/studio-sheets-role-bar.tsx";
 import type { SheetsToolbarSlot } from "./studio/studio-sheets-toolbar.tsx";
 import { StudioSheetsViewer } from "./studio/studio-sheets-viewer.tsx";
 import { Button } from "./ui/button.tsx";
+import { cn } from "../lib/utils.ts";
 
 /**
  * A workbook in a Space (board D23): the editor's header (kind tile, name,
@@ -56,9 +59,11 @@ import { Button } from "./ui/button.tsx";
  * is the docs' (`useDocSession`): it opens at once from this computer's
  * cache, edits made offline wait in main and go once it reconnects, and a
  * rescue of unsent edits works as a doc's does. Every banner and page
- * says "sheet" (`useDocumentFrame`'s kind): offline (C19), access removed
- * with edits to rescue over a dimmed toolbar or with nothing to keep
- * (C20), and the size limit's warning and its end (C21, D25).
+ * says "sheet" (`useDocumentFrame`'s kind): offline and reconnecting in
+ * the header's status line, with the faces faded and no banner (C19),
+ * access removed with edits to rescue in a bar over a dimmed toolbar or
+ * with nothing to keep (C20), and the size limit's warning and its end,
+ * which dims the toolbar too (C21, D25).
  *
  * While nothing can show yet the frame shows with grey shapes where the
  * grid will be, and if it cannot open it says so with Try again and a way
@@ -91,7 +96,7 @@ function OpenSheetPage({
   notices: ReactNode;
   onReopen: () => void;
 }) {
-  const frame = useDocumentFrame(entry, docs, docId, { kind: "sheets", offlineBanner: true });
+  const frame = useDocumentFrame(entry, docs, docId, { kind: "sheets" });
   const store = frame.store;
   const ydoc = useDocSessionValue(store, (snapshot) => snapshot.ydoc);
   const title = docTitleOf(frame.title);
@@ -106,6 +111,19 @@ function OpenSheetPage({
   const [activeSheetId, setActiveSheetId] = useState<string | undefined>(undefined);
   const exporting = useSheetExport(frame.title, workbook, activeSheetId);
   const privateCopy = useSheetPrivateCopy(entry, frame, docId, ydoc, workbook);
+  const connection = useDocSessionValue(
+    store,
+    (snapshot) => sheetConnectionOf(snapshot.state),
+    shallowEqual,
+  );
+  const sessionRole = useDocSessionValue(store, (snapshot) => snapshot.state?.role ?? null);
+  const role = sessionRole ?? listedRole;
+  // Loading (C22a): the header shows no actions until the session says something.
+  const opening = useDocSessionValue(
+    store,
+    (snapshot) => snapshot.state === null && snapshot.error === null,
+  );
+  const quiet = opening || workbook === null || frame.gone !== null;
   return (
     <DocumentFrame
       frame={frame}
@@ -113,23 +131,38 @@ function OpenSheetPage({
         <SheetHeader
           doc={frame.doc}
           spaceName={frame.space?.name ?? null}
-          presence={<EditorPresence store={store} userId={entry.accountId} />}
-          saveWord={<SyncWord store={store} saved />}
+          connection={frame.gone === null ? connection : null}
+          presence={
+            frame.gone !== null ? null : (
+              <div
+                className={cn(
+                  "flex shrink-0 transition-opacity",
+                  connection.kind !== null && "opacity-40",
+                )}
+              >
+                <EditorPresence store={store} userId={entry.accountId} />
+              </div>
+            )
+          }
+          saveWord={frame.gone !== null ? null : <SyncWord store={store} saved offline={false} />}
           actions={
-            <SheetHeaderActions
-              entry={entry}
-              doc={frame.doc}
-              docs={docs}
-              historyOpen={history.open}
-              onHistory={canSeeHistory ? history.toggle : null}
-              onExport={exporting.run}
-              onPrivateCopy={privateCopy.take}
-            />
+            quiet ? null : (
+              <SheetHeaderActions
+                entry={entry}
+                doc={frame.doc}
+                docs={docs}
+                readOnly={role === "view" || role === "comment"}
+                historyOpen={history.open}
+                onHistory={canSeeHistory ? history.toggle : null}
+                onExport={exporting.run}
+                onPrivateCopy={privateCopy.ask}
+              />
+            )
           }
         />
       }
       notices={
-        exporting.said === null && privateCopy.copy.status.step === "idle" ? (
+        exporting.said === null ? (
           notices
         ) : (
           <>
@@ -148,11 +181,16 @@ function OpenSheetPage({
                 </Button>
               </div>
             )}
-            <PrivateCopyNotice copy={privateCopy.copy} />
           </>
         )
       }
     >
+      <PrivateCopyNotice
+        copy={privateCopy.copy}
+        docKind="sheets"
+        title={title}
+        spaceName={frame.space?.name ?? null}
+      />
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           {history.preview === null ? null : (
@@ -175,7 +213,6 @@ function OpenSheetPage({
                 title={title}
                 onTryAgain={onReopen}
                 onActiveSheetChange={setActiveSheetId}
-                onPrivateCopy={privateCopy.take}
               />
             )}
           </div>
@@ -306,11 +343,12 @@ function useSheetExport(
 const noSubscribe = () => () => {};
 
 /**
- * "Take a private copy" (#439), for everyone who can open the sheet, from
- * the ⋯ and a viewer's or commenter's line: the window's Yjs copy as it is
- * when asked goes to main, which saves it into Studio's library. Nothing is
- * written to the sheet or its room. `take` is `null` while a copy cannot be
- * taken (`canTakePrivateCopyOf`): opening, gone, a newer format, or no sheet.
+ * "Take a private copy" (#439, E30), for everyone who can open the sheet,
+ * from the ⋯ and a viewer's or commenter's header: it asks to confirm and
+ * name the copy, then the window's Yjs copy as it is then goes to main,
+ * which saves it into Studio's library. Nothing is written to the sheet or
+ * its room. `ask` is `null` while a copy cannot be taken
+ * (`canTakePrivateCopyOf`): opening, gone, a newer format, or no sheet.
  */
 function useSheetPrivateCopy(
   entry: AccountWorkspace,
@@ -337,33 +375,78 @@ function useSheetPrivateCopy(
     () => (ydoc === null ? null : Y.encodeStateAsUpdate(ydoc)),
   );
   const can = canTakePrivateCopyOf("sheets", state, sheetCount > 0);
-  return { copy, take: can && copy.status.step !== "saving" ? copy.take : null };
+  return { copy, ask: can && copy.status.step !== "saving" ? copy.ask : null };
 }
 
+/** Down or coming back (C19), with the edits waiting to save; nothing while live or ended. */
+export interface SheetConnection {
+  readonly kind: "offline" | "reconnecting" | null;
+  readonly unsent: number;
+}
+
+export const sheetConnectionOf = (state: DocSessionState | null): SheetConnection => {
+  if (state === null || isEnded(state)) {
+    return { kind: null, unsent: 0 };
+  }
+  if (state.status === "offline") {
+    return { kind: "offline", unsent: state.unsentCount };
+  }
+  // Retrying once the room's copy had arrived; the first open is loading.
+  if (state.status === "connecting" && state.synced) {
+    return { kind: "reconnecting", unsent: state.unsentCount };
+  }
+  return { kind: null, unsent: 0 };
+};
+
+const editsOf = (count: number) => `${count} ${count === 1 ? "edit" : "edits"}`;
+
+/** The status line's words for a connection that is down (C19a) or coming back (C19b). */
+export const sheetConnectionWords = ({ kind, unsent }: SheetConnection): string | null =>
+  kind === "offline"
+    ? unsent > 0
+      ? `Offline · ${editsOf(unsent)} will save when you reconnect`
+      : "Offline"
+    : kind === "reconnecting"
+      ? unsent > 0
+        ? `Reconnecting… · ${editsOf(unsent)} waiting to save`
+        : "Reconnecting…"
+      : null;
+
 /**
- * The editor's header (D23): kind tile, name, and the Space with when it
- * was last edited; at the right, the live save word ("Saved", "Saving…",
- * "Offline"), the faces of who else is here, then History, Share (or
- * Move to a Space) and the ⋯ (`SheetHeaderActions`).
+ * The editor's header (D23): kind tile, name, and under it the Space with
+ * when it was last edited, or, while the connection is down or coming
+ * back, that and the edits waiting (C19); a sheet in no Space says it is
+ * private to you, with a lock (A7). At the right, the live save word
+ * ("Saved", "Saving…"), the faces of who else is here, then
+ * `SheetHeaderActions`: none while it opens (C22a) or once it is gone
+ * (C20b).
  */
 function SheetHeader({
   doc,
   spaceName,
+  connection,
   presence,
   saveWord,
   actions,
 }: {
   doc: DocEncoded | undefined;
   spaceName: string | null;
+  /** `null` once the sheet is gone. */
+  connection: SheetConnection | null;
   presence: ReactNode;
   saveWord: ReactNode;
-  /** History, Share or Move to a Space, and the ⋯ (`SheetHeaderActions`). */
+  /** History, Share or Move to a Space, and the ⋯ (`SheetHeaderActions`); `null` for none. */
   actions: ReactNode;
 }) {
   const now = useNow(60_000);
   const then = doc === undefined ? Number.NaN : Date.parse(doc.editedAt);
   const edited = Number.isNaN(then) ? null : `Edited ${relativeTime(then, now)}`;
-  const line = [spaceName, edited].filter((part) => part !== null).join(" · ");
+  const isPrivate = doc !== undefined && spaceIdOf(doc) === null;
+  const where = isPrivate ? "Private to you" : spaceName;
+  const waiting = connection === null ? null : sheetConnectionWords(connection);
+  const line = [where, waiting === null ? edited : null]
+    .filter((part) => part !== null)
+    .join(" · ");
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-4">
       <KindTile kind="sheets" size="header" />
@@ -371,7 +454,20 @@ function SheetHeader({
         <h1 className="truncate text-[15px]/5 font-semibold text-foreground">
           {docTitleOf(doc?.title ?? "")}
         </h1>
-        {line === "" ? null : <p className="truncate text-xs/4 text-muted-foreground">{line}</p>}
+        {line === "" && waiting === null ? null : (
+          <p className="flex min-w-0 items-center gap-1 text-xs/4 text-muted-foreground">
+            {isPrivate ? <LockIcon aria-hidden="true" className="size-[11px] shrink-0" /> : null}
+            <span className="truncate">
+              {line}
+              {waiting === null ? null : (
+                <>
+                  {line === "" ? null : " · "}
+                  <span className="text-mention">{waiting}</span>
+                </>
+              )}
+            </span>
+          </p>
+        )}
       </div>
       {saveWord}
       {presence}
@@ -442,7 +538,6 @@ function SheetWorkbook({
   title,
   onTryAgain,
   onActiveSheetChange,
-  onPrivateCopy,
 }: {
   workbook: SpaceWorkbook;
   frame: DocumentFrameState;
@@ -450,8 +545,6 @@ function SheetWorkbook({
   title: string;
   onTryAgain: () => void;
   onActiveSheetChange: (sheetId: string) => void;
-  /** A viewer's or commenter's line offers it too; `null` while it cannot be taken. */
-  onPrivateCopy: (() => void) | null;
 }) {
   const { shown, charts, calcProblem } = useWorkbookValues(workbook);
   const store = frame.store;
@@ -463,11 +556,11 @@ function SheetWorkbook({
   const error = useDocSessionValue(store, (snapshot) => snapshot.error);
   const state = useDocSessionValue(store, (snapshot) => snapshot.state);
   const canEdit = state?.canEdit === true;
-  // Edits kept for a rescue (C20): the banner sits over a dimmed toolbar.
-  const rescuing = useDocSessionValue(
-    store,
-    (snapshot) => docNoticeOf(snapshot)?.kind === "rescue",
-  );
+  // Edits kept for a rescue (C20), or no room for more (C21b): the bar sits over a dimmed toolbar.
+  const dimmed = useDocSessionValue(store, (snapshot) => {
+    const kind = docNoticeOf(snapshot)?.kind;
+    return kind === "rescue" || kind === "size-reached";
+  });
   const role = state?.role ?? null;
   // A viewer's or commenter's line (D24); any other read-only grid keeps the toolbar.
   const readOnlyRole = role === "view" || role === "comment" ? role : undefined;
@@ -481,9 +574,8 @@ function SheetWorkbook({
           filterOpen={slot.filterOpen}
           filterActive={slot.filterActive}
           onToggleFilter={slot.onToggleFilter}
-          onPrivateCopy={onPrivateCopy}
         />
-      ) : rescuing ? (
+      ) : dimmed ? (
         // Shown, but out of reach of pointer and keyboard alike.
         <div inert data-testid="sheets-toolbar-dimmed" className="opacity-50">
           {slot.toolbar}
@@ -491,7 +583,7 @@ function SheetWorkbook({
       ) : (
         slot.toolbar
       ),
-    [onPrivateCopy, readOnlyRole, rescuing, spaceName],
+    [dimmed, readOnlyRole, spaceName],
   );
   const [everReady, setEverReady] = useState(false);
   const view = sheetPageViewOf({ error, state, sheetCount: shown.sheets.length, everReady });
@@ -515,7 +607,7 @@ function SheetWorkbook({
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="px-4 empty:hidden [&>*]:mt-3 [&>*]:mb-0">{frame.banners}</div>
+      <div className="flex shrink-0 flex-col empty:hidden">{frame.banners}</div>
       {calcProblem === null ? null : (
         <p role="status" className="px-4 pt-2 text-[13px]/5 text-muted-foreground">
           {calcProblem}

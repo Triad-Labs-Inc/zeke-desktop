@@ -1,9 +1,9 @@
 import type { SpacesViewEncoded, StudioScope } from "@zeke/shared";
-import { UploadIcon } from "lucide-react";
+import { LockIcon } from "lucide-react";
 import { memo, use, useCallback, useEffect, useMemo, useState } from "react";
 import type { StudioPublishedCopy, StudioPublishZekeApi } from "../../../studioPublishIpc.ts";
 import { studioPublishKindOf } from "../../../studioPublishKinds.ts";
-import { editableSpacesFor, publishedWhen } from "../../lib/studioPublish.ts";
+import { publishedDay, publishSpacesFor } from "../../lib/studioPublish.ts";
 import { useMainProcessView } from "../../lib/useMainProcessView.ts";
 import { OpenDocContext } from "../doc-message-card.tsx";
 import { Button } from "../ui/button.tsx";
@@ -11,9 +11,11 @@ import { StudioPublishedNote } from "./studio-document-banners.tsx";
 import { StudioPublishDialog } from "./studio-publish-dialog.tsx";
 
 /**
- * The strip above a Studio document that can be published to a Space:
- * where and when it was last published, from this computer's record, and
- * "Publish to Space". It shows nothing for a kind that cannot be published.
+ * The strip above a Studio document that can be published to a Space
+ * (boards E27 and E29): "Studio · Only you" with a lock, where and when it
+ * was last published, from this computer's record ("Published to Q1
+ * planning on 17 Dec"), and "Publish to a Space" where Share sits in a
+ * Space. It shows nothing for a kind that cannot be published.
  */
 
 const getSpaces = () => window.zeke.spaces();
@@ -44,7 +46,7 @@ export const StudioPublishBar = memo(function StudioPublishBar({
   const [copies, setCopies] = useState<ReadonlyArray<StudioPublishedCopy>>([]);
   const openDoc = use(OpenDocContext);
   const { view } = useMainProcessView("Spaces", getSpaces, onSpacesChanged);
-  const spaces = useMemo(() => editableSpacesFor(view, scope), [view, scope]);
+  const spaces = useMemo(() => publishSpacesFor(view, scope), [view, scope]);
 
   const accountId = scope?.accountId;
   const workspaceId = scope?.workspaceId;
@@ -78,25 +80,30 @@ export const StudioPublishBar = memo(function StudioPublishBar({
   return (
     <div
       data-testid="studio-publish-bar"
-      className="flex shrink-0 items-center justify-end gap-2 border-b border-border px-3 py-1.5"
+      className="flex shrink-0 items-center gap-2 border-b border-border px-3.5 py-2"
     >
-      {latest === undefined ? null : (
-        <StudioPublishedNote
-          documentNoun={kind.noun}
-          spaceName={latest.spaceName}
-          publishedWhen={publishedWhen(latest.publishedAt)}
-          onOpen={openDoc === null ? undefined : () => openDoc(latest.docId)}
-        />
-      )}
+      <p className="flex min-w-0 flex-1 items-center gap-1.5 text-xs/4 text-muted-foreground">
+        <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
+        <span className="shrink-0">Studio · Only you</span>
+        {latest === undefined ? null : (
+          <>
+            <span aria-hidden="true">·</span>
+            <StudioPublishedNote
+              spaceName={latest.spaceName}
+              publishedWhen={publishedDay(latest.publishedAt)}
+              onOpen={openDoc === null ? undefined : () => openDoc(latest.docId)}
+            />
+          </>
+        )}
+      </p>
       <Button
         type="button"
         variant="outline"
         size="md"
         onClick={() => setOpen(true)}
-        className="h-6 shrink-0 gap-1 px-2 text-[11px] [&_svg]:size-3"
+        className="h-auto shrink-0 rounded-lg px-3 py-[5px] text-sm/5 font-medium"
       >
-        <UploadIcon aria-hidden="true" />
-        Publish to Space
+        Publish to a Space
       </Button>
       <StudioPublishDialog
         open={open}

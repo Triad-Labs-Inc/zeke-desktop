@@ -9,12 +9,18 @@ import * as Y from "yjs";
 import type { DocEncoded, DocSessionState } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
 import { StudioCopiedFromNote } from "../src/renderer/components/studio/studio-copied-from-note.tsx";
+import { copiedWhen } from "../src/renderer/components/studio/studio-file-card.tsx";
+import { StudioFilesView } from "../src/renderer/components/studio/studio-files-view.tsx";
 import { canTakePrivateCopyOf } from "../src/renderer/lib/studioPrivateCopy.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import type {
   StudioPrivateCopyAnswer,
   StudioPrivateCopyRequest,
 } from "../src/studioPrivateCopyIpc.ts";
+import {
+  studioPrivateCopyDefaultName,
+  studioPrivateCopyKindOf,
+} from "../src/studioPrivateCopyKinds.ts";
 import {
   channelsView,
   docsNav,
@@ -30,11 +36,12 @@ import { adaSpaces, fakeSpaceDetails, fakeSpaceSummary } from "./fakeSpaces.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
 /**
- * "Take a private copy" of a Space workbook into Studio (#439): offered to
- * everyone who can open the sheet, from the ⋯ and a viewer's or
- * commenter's line; it sends the window's Yjs copy to main, says it is
- * saving, then saved with Open in Studio (which opens the copy there), or
- * why not with Try again. Nothing reaches the sheet or its room.
+ * "Take a private copy" of a Space workbook into Studio (#439, board E30):
+ * offered to everyone who can open the sheet, from the ⋯ and a viewer's or
+ * commenter's header; it asks to confirm and name the copy, sends the
+ * window's Yjs copy to main, then a dark toast says it is saving, saved
+ * with Open (which shows the copy in Studio), or why not with Try again.
+ * Nothing reaches the sheet or its room.
  */
 
 installDialogShims();
@@ -159,11 +166,27 @@ const header = (main: HTMLElement) => {
 
 const openMenu = async (user: ReturnType<typeof userEvent.setup>, main: HTMLElement) => {
   await user.click(within(header(main)).getByRole("button", { name: "Sheet options" }));
-  return screen.findByRole("menuitem", { name: "Take a private copy" });
+  return screen.findByRole("menuitem", { name: "Take a private copy to Studio" });
 };
 
+/** The confirmation (board E30): its name field, then Take a copy. */
+const confirmCopy = async (user: ReturnType<typeof userEvent.setup>, name?: string) => {
+  const dialog = await screen.findByRole("dialog", { name: "Take a private copy" });
+  const field = within(dialog).getByLabelText("Name in Studio");
+  if (name !== undefined) {
+    await user.clear(field);
+    await user.type(field, name);
+  }
+  await user.click(within(dialog).getByRole("button", { name: "Take a copy" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+};
+
+const toast = (main: HTMLElement) => within(main).findByTestId("private-copy-toast");
+
 const isDisabled = (item: HTMLElement) =>
-  item.getAttribute("aria-disabled") === "true" || item.hasAttribute("data-disabled");
+  item.getAttribute("aria-disabled") === "true" ||
+  item.hasAttribute("data-disabled") ||
+  item.hasAttribute("disabled");
 
 /** The docs calls that write to a doc, its room or its Space. */
 const writes = (zeke: ReturnType<typeof launch>["zeke"]) =>
@@ -176,27 +199,44 @@ const writes = (zeke: ReturnType<typeof launch>["zeke"]) =>
 
 describe("Take a private copy of a Space sheet", () => {
   it.each(["edit", "comment", "view"] as const)(
-    "saves the %s role's copy into Studio, says so, and Open in Studio opens it there",
+    "asks the %s role to confirm and name the copy, saves it into Studio, and Open shows it there",
     async (role) => {
       const { zeke, requests } = launch(role);
       const { user, main } = await openSheet();
       const writesBefore = writes(zeke).length;
       const item = await openMenu(user, main);
       expect(isDisabled(item)).toBe(false);
-      expect(item.textContent).toBe("Take a private copy");
+      expect(item.textContent).toBe("Take a private copy to Studio");
       await user.click(item);
 
-      expect(
-        await within(main).findByText(
-          "Saved a private copy to Studio. Only you can see it, and changes to it stay out of this sheet.",
-        ),
-      ).toBeTruthy();
+      const dialog = await screen.findByRole("dialog", { name: "Take a private copy" });
+      expect(dialog.textContent).toContain(
+        "A copy of “FY27 revenue model” goes to your Studio. Only you can open it, and your agents can work on it there.",
+      );
+      const field = within(dialog).getByLabelText("Name in Studio");
+      expect(field).toHaveProperty("value", "FY27 revenue model (my copy)");
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      const lines = within(dialog).getByRole("list", { name: "What the copy holds" });
+      expect(lines.textContent).toContain("✓All sheets, formulas, formatting and charts");
+      expect(lines.textContent).toContain("–Comments and version history stay in Q1 planning");
+      expect(lines.textContent).toContain("–The two copies don't sync after this");
+      // Nothing is sent before the person confirms.
+      expect(requests).toHaveLength(0);
+      await confirmCopy(user, "FY27 for me");
+
+      const said = await toast(main);
+      await waitFor(() => expect(said.textContent).toContain("Copy saved to Studio"));
+      expect(said.getAttribute("role")).toBe("status");
+      expect(said.textContent).toContain("FY27-revenue-model");
+      expect(said.textContent).not.toContain(".sheets.json");
       expect(requests).toHaveLength(1);
       const sent = requests[0]!;
       expect(sent.expectedScope.accountId).toBe(adaAccount.id);
       expect(sent.expectedScope.workspaceId).not.toBe("");
       expect(sent.docId).toBe(sheetId);
       expect(sent.docKind).toBe("sheets");
+      // The copy's name is the person's; where it came from keeps the sheet's title.
+      expect(sent.copyTitle).toBe("FY27 for me");
       expect(sent.title).toBe("FY27 revenue model");
       expect(sent.spaceId).toBe(q1);
       expect(sent.spaceName).toBe("Q1 planning");
@@ -209,7 +249,7 @@ describe("Take a private copy of a Space sheet", () => {
       expect(zeke.docUpdates).toHaveLength(0);
       expect(writes(zeke)).toHaveLength(writesBefore);
 
-      await user.click(within(main).getByRole("button", { name: "Open in Studio" }));
+      await user.click(within(said).getByRole("button", { name: "Open" }));
       await waitFor(() => {
         const studio = studioStore.getState();
         expect(studio.activeView).toBe("files");
@@ -222,20 +262,42 @@ describe("Take a private copy of a Space sheet", () => {
     20_000,
   );
 
+  it("Cancel in the confirmation takes no copy", async () => {
+    const { requests } = launch("view");
+    const { user, main } = await openSheet();
+    await user.click(await openMenu(user, main));
+    const dialog = await screen.findByRole("dialog", { name: "Take a private copy" });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(requests).toHaveLength(0);
+    expect(within(main).queryByTestId("private-copy-toast")).toBeNull();
+  }, 20_000);
+
   it.each(["comment", "view"] as const)(
-    "offers the %s role a copy from its line too",
+    "puts Take a private copy where Share goes for the %s role, with no Share",
     async (role) => {
       const { requests } = launch(role);
       const { user, main } = await openSheet();
+      expect(within(header(main)).queryByRole("button", { name: "Share" })).toBeNull();
       const line = within(main).getByTestId("sheets-role-bar");
-      await user.click(within(line).getByRole("button", { name: "Take a private copy" }));
+      expect(within(line).queryByRole("button", { name: /private copy/ })).toBeNull();
+      await user.click(within(header(main)).getByRole("button", { name: "Take a private copy" }));
+      await confirmCopy(user);
       await waitFor(() => expect(requests).toHaveLength(1));
-      expect(await within(main).findByRole("button", { name: "Open in Studio" })).toBeTruthy();
+      expect(requests[0]!.copyTitle).toBe("FY27 revenue model (my copy)");
+      expect(within(await toast(main)).getByRole("button", { name: "Open" })).toBeTruthy();
     },
     20_000,
   );
 
-  it("says it is saving, then why it was not saved, with Try again", async () => {
+  it("keeps Share, not a copy button, in an editor's header", async () => {
+    launch("edit");
+    const { main } = await openSheet();
+    expect(within(header(main)).getByRole("button", { name: "Share" })).toBeTruthy();
+    expect(within(header(main)).queryByRole("button", { name: "Take a private copy" })).toBeNull();
+  }, 20_000);
+
+  it("says it is saving, then that it was not saved, with Try again under the same name", async () => {
     let answers = 0;
     const saving = Promise.withResolvers<StudioPrivateCopyAnswer>();
     const { requests } = launch("view", {
@@ -248,9 +310,8 @@ describe("Take a private copy of a Space sheet", () => {
     });
     const { user, main } = await openSheet();
     await user.click(await openMenu(user, main));
-    expect(
-      await within(main).findByText("Saving a private copy of this sheet to Studio…"),
-    ).toBeTruthy();
+    await confirmCopy(user, "Mine");
+    expect((await toast(main)).textContent).toContain("Saving a copy to Studio…");
     // Not offered twice while one saves.
     expect(isDisabled(await openMenu(user, main))).toBe(true);
     await user.keyboard("{Escape}");
@@ -261,16 +322,20 @@ describe("Take a private copy of a Space sheet", () => {
       message:
         "The private copy couldn't be saved. Nothing was added to Studio. Try again in a moment.",
     });
-    const said = await within(main).findByText(
-      "The private copy couldn't be saved. Nothing was added to Studio. Try again in a moment.",
+    await waitFor(async () =>
+      expect((await toast(main)).textContent).toContain("Couldn't copy to Studio"),
     );
-    expect(said.getAttribute("role")).toBe("alert");
-    expect(within(main).queryByRole("button", { name: "Open in Studio" })).toBeNull();
-    await user.click(within(main).getByRole("button", { name: "Try again" }));
-    expect(await within(main).findByRole("button", { name: "Open in Studio" })).toBeTruthy();
+    const failed = await toast(main);
+    expect(failed.textContent).toContain("Check your connection and try again.");
+    expect(within(failed).queryByRole("button", { name: "Open" })).toBeNull();
+    await user.click(within(failed).getByRole("button", { name: "Try again" }));
+    await waitFor(async () =>
+      expect((await toast(main)).textContent).toContain("Copy saved to Studio"),
+    );
     expect(requests).toHaveLength(2);
-    await user.click(within(main).getByRole("button", { name: "Dismiss" }));
-    expect(within(main).queryByRole("button", { name: "Open in Studio" })).toBeNull();
+    expect(requests[1]!.copyTitle).toBe("Mine");
+    await user.click(within(await toast(main)).getByRole("button", { name: "Dismiss" }));
+    expect(within(main).queryByTestId("private-copy-toast")).toBeNull();
   }, 20_000);
 
   it("offers no Try again when trying again cannot help", async () => {
@@ -284,8 +349,11 @@ describe("Take a private copy of a Space sheet", () => {
     });
     const { user, main } = await openSheet();
     await user.click(await openMenu(user, main));
-    expect(await within(main).findByText("This sheet can't be copied into Studio.")).toBeTruthy();
-    expect(within(main).queryByRole("button", { name: "Try again" })).toBeNull();
+    await confirmCopy(user);
+    await waitFor(async () =>
+      expect((await toast(main)).textContent).toContain("This sheet can't be copied into Studio."),
+    );
+    expect(within(await toast(main)).queryByRole("button", { name: "Try again" })).toBeNull();
   }, 20_000);
 
   it("is not offered for a sheet with nothing in it, or in a format this app can't read", async () => {
@@ -303,8 +371,21 @@ describe("Take a private copy of a Space sheet", () => {
     });
     const opened = await openSheet(false);
     expect(isDisabled(await openMenu(opened.user, opened.main))).toBe(true);
+    expect(
+      isDisabled(within(header(opened.main)).getByRole("button", { name: "Take a private copy" })),
+    ).toBe(true);
     expect(unsupported.requests).toHaveLength(0);
   }, 20_000);
+});
+
+describe("The confirmation's words", () => {
+  it("starts the name with the title and never says agents edit a prose doc", () => {
+    expect(studioPrivateCopyDefaultName("Q4 review")).toBe("Q4 review (my copy)");
+    expect(studioPrivateCopyDefaultName("  ")).toBe("Untitled (my copy)");
+    expect(studioPrivateCopyKindOf("sheets")?.agentsCanEdit).toBe(true);
+    expect(studioPrivateCopyKindOf("doc")?.agentsCanEdit).toBe(false);
+    expect(studioPrivateCopyKindOf("doc")?.copied).toBe("Document text, formatting and images");
+  });
 });
 
 const sessionState = (overrides: Partial<DocSessionState> = {}): DocSessionState => ({
@@ -376,7 +457,7 @@ describe("A private copy in Studio", () => {
     );
     const note = await screen.findByTestId("studio-copied-from-note");
     expect(note.textContent).toMatch(
-      /^A private copy of "FY27 revenue model" in Q1 planning, taken .+\. Changes here stay in Studio\.$/,
+      /^A private copy of “FY27 revenue model” in Q1 planning, taken .+\. Changes here stay in Studio\.$/,
     );
     expect(asked).toEqual([{ fileId: copyFileId, expectedScope: scope }]);
   });
@@ -397,5 +478,46 @@ describe("A private copy in Studio", () => {
     );
     await waitFor(() => expect(asked).toBe(1));
     expect(screen.queryByTestId("studio-copied-from-note")).toBeNull();
+  });
+});
+
+describe("A private copy in Studio's Files", () => {
+  it("says where each copy came from in its row, from one call for the whole list", async () => {
+    const listed: Array<unknown> = [];
+    stubZeke({
+      studioSnapshot: { ...emptyStudioSnapshot(), libraryFiles: [copyFile] },
+      studioPrivateCopyHandlers: {
+        listStudioCopiedFrom: (request) => {
+          listed.push(request);
+          return Promise.resolve([
+            {
+              fileId: copyFileId,
+              docId: sheetId,
+              spaceId: q1,
+              spaceName: "Q1 planning",
+              title: "FY27 revenue model",
+              copiedAt: new Date().toISOString(),
+            },
+          ]);
+        },
+      },
+    });
+    const scope = { accountId: adaAccount.id, workspaceId: "w-1" };
+    studioStore.getState().actions.setScope(scope);
+    studioStore.getState().actions.setVisible(true);
+    await studioStore.getState().actions.loadSnapshot();
+    render(<StudioFilesView />);
+    const card = await screen.findByLabelText("File: FY27-revenue-model.sheets.json");
+    await waitFor(() => expect(card.textContent).toContain("copied from Q1 planning today"));
+    expect(listed).toEqual([{ expectedScope: scope }]);
+    studioStore.getState().actions.resetForTests();
+  });
+
+  it("says when a copy was taken in plain words", () => {
+    const now = new Date(2026, 11, 18, 15, 0);
+    expect(copiedWhen(new Date(2026, 11, 18, 9, 0).toISOString(), now)).toBe("today");
+    expect(copiedWhen(new Date(2026, 11, 17, 23, 0).toISOString(), now)).toBe("yesterday");
+    expect(copiedWhen(new Date(2026, 11, 2, 12, 0).toISOString(), now)).toMatch(/^on /);
+    expect(copiedWhen("not a date", now)).toBe("");
   });
 });

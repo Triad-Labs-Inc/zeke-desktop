@@ -7,11 +7,13 @@ import {
 import { docImageMaxBytes, docMaxImagesPerPublish } from "@zeke/shared/docImageRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { Context, Effect, Layer } from "effect";
-import type {
-  StudioCopiedFrom,
-  StudioPrivateCopyAnswer,
-  StudioPrivateCopyFailureReason,
-  StudioPrivateCopyRequest,
+import {
+  type StudioCopiedFrom,
+  type StudioCopiedFromEntry,
+  studioCopiedFromListLimit,
+  type StudioPrivateCopyAnswer,
+  type StudioPrivateCopyFailureReason,
+  type StudioPrivateCopyRequest,
 } from "../../studioPrivateCopyIpc.ts";
 import { studioPrivateCopyKindOf, studioPrivateCopyNotices } from "../../studioPrivateCopyKinds.ts";
 import { Accounts } from "../accounts/Accounts.ts";
@@ -72,7 +74,7 @@ export interface StudioPrivateCopierDeps {
   >;
   readonly store: Pick<
     StudioStoreService,
-    "listActiveRelativePathsEndingWith" | "recordCopiedFrom" | "getCopiedFrom"
+    "listActiveRelativePathsEndingWith" | "recordCopiedFrom" | "getCopiedFrom" | "listCopiedFrom"
   >;
   readonly now: () => Date;
   /** The session of `accountId`, which never leaves this process; needed for a document with images. */
@@ -102,6 +104,9 @@ export interface StudioPrivateCopier {
     fileId: string,
     expectedScope: StudioScope | undefined,
   ) => Effect.Effect<StudioCopiedFrom | null>;
+  readonly listCopiedFrom: (
+    expectedScope: StudioScope,
+  ) => Effect.Effect<ReadonlyArray<StudioCopiedFromEntry>>;
 }
 
 const failed = (
@@ -206,7 +211,7 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
         }
       }
       const studioKind = copyKind.studioKind;
-      const title = copyTitleOf(request.title);
+      const title = copyTitleOf(request.copyTitle ?? request.title);
 
       const picked = yield* studio.inActiveScope(request.expectedScope, (scope) =>
         pickFreeRelativePath(
@@ -333,7 +338,17 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
       )
       .pipe(Effect.map((answer) => (answer.ok ? answer.data : null)));
 
-  return { take, copiedFrom };
+  const listCopiedFrom = (expectedScope: StudioScope) =>
+    studio
+      .inActiveScope(expectedScope, (scope) =>
+        store.listCopiedFrom(scope, studioCopiedFromListLimit).pipe(
+          Effect.map((entries) => ({ ok: true as const, data: entries })),
+          Effect.orElseSucceed(() => studioStoreFailed),
+        ),
+      )
+      .pipe(Effect.map((answer) => (answer.ok ? answer.data : [])));
+
+  return { take, copiedFrom, listCopiedFrom };
 };
 
 export class StudioPrivateCopy extends Context.Service<StudioPrivateCopy, StudioPrivateCopier>()(

@@ -128,7 +128,7 @@ const menuItems = async (user: ReturnType<typeof userEvent.setup>, main: HTMLEle
   return within(menu)
     .getAllByRole("menuitem")
     .map((item) => ({
-      name: item.textContent,
+      name: item.getAttribute("aria-label") ?? item.textContent,
       disabled: item.getAttribute("aria-disabled") === "true" || item.hasAttribute("data-disabled"),
     }));
 };
@@ -136,7 +136,7 @@ const menuItems = async (user: ReturnType<typeof userEvent.setup>, main: HTMLEle
 const everyoneCanOpen = [
   { name: "Export a copy to XLSX", disabled: false },
   { name: "Export a copy to CSV", disabled: false },
-  { name: "Take a private copy", disabled: false },
+  { name: "Take a private copy to Studio", disabled: false },
 ];
 
 describe("The sheet's ⋯ for each role (D25)", () => {
@@ -147,13 +147,13 @@ describe("The sheet's ⋯ for each role (D25)", () => {
         ...everyoneCanOpen,
         { name: "Move to another Space…", disabled: false },
         { name: "Make private", disabled: false },
-        { name: "Delete", disabled: false },
+        { name: "Delete sheet", disabled: false },
       ],
     ],
     ["editor", everyoneCanOpen],
     ["commenter", everyoneCanOpen],
     ["viewer", everyoneCanOpen],
-    ["creator", [...everyoneCanOpen, { name: "Delete", disabled: false }]],
+    ["creator", [...everyoneCanOpen, { name: "Delete sheet", disabled: false }]],
   ] as const)(
     "offers the %s what they may do",
     async (person, expected) => {
@@ -184,7 +184,7 @@ describe("The sheet's ⋯ for each role (D25)", () => {
     ).toBeTruthy();
     await user.keyboard("{Escape}");
     await menuItems(user, main);
-    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+    await user.click(screen.getByRole("menuitem", { name: "Delete sheet" }));
     expect(
       await screen.findByRole("alertdialog", { name: /Delete “FY27 revenue model”/ }),
     ).toBeTruthy();
@@ -340,14 +340,24 @@ describe("A private sheet outside a Space (AC8, A7)", () => {
     expect(bar.queryByRole("button", { name: "Share" })).toBeNull();
     expect(bar.queryByText(/public link/i)).toBeNull();
     expect(bar.getByRole("button", { name: "History" })).toBeTruthy();
+    // A7: private to you, with a lock, and how sheets are shared.
+    expect(header(main).textContent).toContain("Private to you · Edited");
+    expect(bar.getByText("Decks and sheets are shared by putting them in a Space.")).toBeTruthy();
+    expect(bar.getByRole("button", { name: "Move to a Space" }).querySelector("svg")).toBeTruthy();
     const items = (await menuItems(user, main)).map((item) => item.name);
     expect(items).toEqual([
       "Export a copy to XLSX",
       "Export a copy to CSV",
-      "Take a private copy",
+      "Take a private copy to Studio",
       "Move to a Space…",
-      "Delete",
+      "Delete sheet",
     ]);
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getByRole("group", { name: "Export" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Export a copy to XLSX" }).textContent).toBe(
+      "XLSX.xlsx",
+    );
+    expect(within(menu).getAllByRole("separator")).toHaveLength(2);
     expect(items.some((name) => name !== null && /share|link|private$/i.test(name))).toBe(false);
     await user.keyboard("{Escape}");
     await user.click(bar.getByRole("button", { name: "Move to a Space" }));

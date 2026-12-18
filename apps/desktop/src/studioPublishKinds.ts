@@ -24,25 +24,25 @@ export interface StudioPublishKind {
   readonly neverIncluded: ReadonlyArray<string>;
 }
 
-const neverIncluded = [
-  "Chats and prompts",
+/** What never leaves this computer, in the publish dialog's words (board E29). */
+const neverIncludedFor = (noun: string) => [
+  "This chat and your prompts",
   "Other files in your library",
-  "Version history",
-  "This file's place in Studio",
-] as const;
+  `The ${noun}'s version history`,
+];
 
 export const studioPublishKinds: Partial<Record<StudioDocumentKind, StudioPublishKind>> = {
   sheets: {
     docKind: "sheets",
     noun: "sheet",
     included: ["Sheets, inputs and formulas", "Formatting", "Charts"],
-    neverIncluded: ["The original imported file", "Calculated values", ...neverIncluded],
+    neverIncluded: neverIncludedFor("sheet"),
   },
   doc: {
     docKind: "doc",
     noun: "doc",
     included: ["Document text and formatting", "Images"],
-    neverIncluded: [...neverIncluded],
+    neverIncluded: neverIncludedFor("doc"),
   },
 };
 

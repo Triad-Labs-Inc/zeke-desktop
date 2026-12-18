@@ -111,7 +111,8 @@ export function DocumentFrame({
   return (
     <main
       aria-label={docTitleOf(frame.title)}
-      className="flex min-w-0 flex-1 flex-col bg-background"
+      // `relative`: a page's toasts sit at its bottom left (`PrivateCopyNotice`).
+      className="relative flex min-w-0 flex-1 flex-col bg-background"
     >
       {header}
       {notices === null ? null : <div className="px-4 pt-2">{notices}</div>}

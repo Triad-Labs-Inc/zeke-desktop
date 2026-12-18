@@ -16,11 +16,13 @@ import type { DocKind } from "@zeke/shared/docRules";
 export const StudioPrivateCopyIpcChannel = {
   takeStudioPrivateCopy: "studio:take-private-copy",
   getStudioCopiedFrom: "studio:get-copied-from",
+  listStudioCopiedFrom: "studio:list-copied-from",
 } as const;
 
 export const studioPrivateCopyChannels = [
   StudioPrivateCopyIpcChannel.takeStudioPrivateCopy,
   StudioPrivateCopyIpcChannel.getStudioCopiedFrom,
+  StudioPrivateCopyIpcChannel.listStudioCopiedFrom,
 ] as const;
 
 export type StudioPrivateCopyChannel = (typeof studioPrivateCopyChannels)[number];
@@ -38,12 +40,23 @@ export interface StudioCopiedFrom {
   readonly copiedAt: string;
 }
 
+/** One library file's origin, as the Files list shows it. */
+export interface StudioCopiedFromEntry extends StudioCopiedFrom {
+  readonly fileId: string;
+}
+
+/** The most origins `listStudioCopiedFrom` answers, newest first. */
+export const studioCopiedFromListLimit = 2_000;
+
 export interface StudioPrivateCopyRequest {
   /** The Studio scope the copy goes to: the workspace the document is in. */
   readonly expectedScope: StudioScope;
   readonly docId: string;
   readonly docKind: DocKind;
+  /** The document's title, kept as where the copy came from. */
   readonly title: string;
+  /** The copy's name in Studio, as the person chose it; the document's title when left out. */
+  readonly copyTitle?: string;
   readonly spaceId: string | null;
   readonly spaceName: string;
   /** The whole Yjs state of the window's copy (`Y.encodeStateAsUpdate`). */
@@ -76,6 +89,10 @@ export interface StudioGetCopiedFromRequest {
   readonly expectedScope?: StudioScope;
 }
 
+export interface StudioListCopiedFromRequest {
+  readonly expectedScope: StudioScope;
+}
+
 export interface StudioPrivateCopyZekeApi {
   readonly takeStudioPrivateCopy: (
     request: StudioPrivateCopyRequest,
@@ -84,4 +101,8 @@ export interface StudioPrivateCopyZekeApi {
   readonly getStudioCopiedFrom: (
     request: StudioGetCopiedFromRequest,
   ) => Promise<StudioCopiedFrom | null>;
+  /** Every live library file's origin, at once; empty when Studio is not open. */
+  readonly listStudioCopiedFrom: (
+    request: StudioListCopiedFromRequest,
+  ) => Promise<ReadonlyArray<StudioCopiedFromEntry>>;
 }

@@ -141,17 +141,22 @@ export const studioPublishReducer = (
   return action satisfies never;
 };
 
-/** A Space the person can publish into. */
+/** A Space of the Studio workspace, as the publish dialog lists it. */
 export interface StudioPublishTarget {
   readonly id: string;
   readonly name: string;
+  readonly memberCount: number;
+  /** The person's role in it: only `edit` can take a copy. */
+  readonly role: "edit" | "comment" | "view";
 }
 
 /**
- * The Spaces of the Studio scope's workspace where the person can edit,
- * by name; `undefined` while the list is not loaded for that workspace.
+ * The Spaces of the Studio scope's workspace, the ones where the person can
+ * edit first, each by name: the others are listed too, dimmed, so nobody
+ * wonders where a Space went (board E29). `undefined` while the list is not
+ * loaded for that workspace.
  */
-export const editableSpacesFor = (
+export const publishSpacesFor = (
   view: SpacesViewEncoded | undefined,
   scope: StudioScope | null,
 ): ReadonlyArray<StudioPublishTarget> | undefined => {
@@ -168,10 +173,20 @@ export const editableSpacesFor = (
     return undefined;
   }
   return workspace.spaces
-    .filter((space) => space.role === "edit")
-    .map((space) => ({ id: space.id, name: space.name }))
-    .toSorted((a, b) => a.name.localeCompare(b.name));
+    .map((space) => ({
+      id: space.id,
+      name: space.name,
+      memberCount: space.memberCount,
+      role: space.role,
+    }))
+    .toSorted(
+      (a, b) =>
+        Number(b.role === "edit") - Number(a.role === "edit") || a.name.localeCompare(b.name),
+    );
 };
+
+/** Whether the person can publish into `space`. */
+export const canPublishInto = (space: StudioPublishTarget) => space.role === "edit";
 
 export type StudioPublishApi = Pick<
   StudioPublishZekeApi,
@@ -300,4 +315,12 @@ export const publishedWhen = (publishedAt: string, locale?: string) => {
         hour: "numeric",
         minute: "2-digit",
       });
+};
+
+/** The day a copy was published, as its Studio document says it: "17 Dec". */
+export const publishedDay = (publishedAt: string, locale?: string) => {
+  const date = new Date(publishedAt);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleDateString(locale, { day: "numeric", month: "short" });
 };

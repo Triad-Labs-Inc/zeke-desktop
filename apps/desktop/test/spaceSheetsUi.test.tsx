@@ -458,6 +458,9 @@ describe("A Space workbook loading (C22, in sheet words)", () => {
     const main = await screen.findByRole("main", { name: "FY27 revenue model" });
     expect(within(main).getByRole("heading", { name: "FY27 revenue model" })).toBeTruthy();
     expect(within(main).getByRole("status", { name: "Opening FY27 revenue model…" })).toBeTruthy();
+    // C22a: no actions at the header's right while it opens.
+    const header = main.querySelector("header");
+    expect(header?.querySelector("button")).toBeNull();
   });
 
   it("opens a cached workbook offline without waiting", async () => {

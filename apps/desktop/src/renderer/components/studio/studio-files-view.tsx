@@ -1,6 +1,7 @@
 import type { StudioLibraryFile } from "@zeke/shared";
 import { FileIcon, LoaderCircleIcon, SearchIcon, XIcon } from "lucide-react";
-import { type KeyboardEvent, useEffect, useMemo, useRef } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import type { StudioCopiedFrom, StudioPrivateCopyZekeApi } from "../../../studioPrivateCopyIpc.ts";
 import { matchesUiFileFilter } from "../../lib/studioPreviewAndSearchActions.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import type { StudioFilesUiFilter } from "../../lib/studioStoreTypes.ts";
@@ -32,11 +33,66 @@ interface RenderedFileRow {
 }
 
 /**
+ * Which library files are private copies of a Space document, from one
+ * call for the whole list (never one per row), read again when the
+ * library changes size: a copy just taken shows its origin at once.
+ */
+function useCopiedFromByFile(
+  api: Pick<StudioPrivateCopyZekeApi, "listStudioCopiedFrom">,
+): ReadonlyMap<string, StudioCopiedFrom> {
+  const scope = useStudioStore((s) => s.scope);
+  const fileCount = useStudioStore((s) => s.libraryFiles.length);
+  const accountId = scope?.accountId;
+  const workspaceId = scope?.workspaceId;
+  const key =
+    accountId === undefined || workspaceId === undefined || fileCount === 0
+      ? null
+      : `${accountId} ${workspaceId} ${fileCount}`;
+  // What the last answer said, and for which scope and library size.
+  const [answered, setAnswered] = useState<{
+    readonly key: string;
+    readonly byFile: ReadonlyMap<string, StudioCopiedFrom>;
+  } | null>(null);
+  useEffect(() => {
+    if (key === null || accountId === undefined || workspaceId === undefined) {
+      return undefined;
+    }
+    let active = true;
+    Promise.resolve()
+      .then(() => api.listStudioCopiedFrom({ expectedScope: { accountId, workspaceId } }))
+      .then(
+        (entries) => {
+          if (active) {
+            setAnswered({ key, byFile: new Map(entries.map((entry) => [entry.fileId, entry])) });
+          }
+        },
+        () => {
+          if (active) setAnswered({ key, byFile: noCopies });
+        },
+      );
+    return () => {
+      active = false;
+    };
+  }, [api, key, accountId, workspaceId]);
+  // A new scope shows nothing of the last one's while its answer is on its way.
+  return answered !== null && answered.key.startsWith(`${accountId} ${workspaceId} `)
+    ? answered.byFile
+    : noCopies;
+}
+
+const noCopies: ReadonlyMap<string, StudioCopiedFrom> = new Map();
+
+/**
  * Scope-isolated Private Files browser and local FTS5 search view for Studio.
  * Subscribes only to file/search slices so active streaming `text_delta` updates
  * in background or sibling chats never cause re-renders or lag while searching.
  */
-export function StudioFilesView() {
+export function StudioFilesView({
+  api = window.zeke,
+}: {
+  readonly api?: Pick<StudioPrivateCopyZekeApi, "listStudioCopiedFrom">;
+} = {}) {
+  const copiedFromByFile = useCopiedFromByFile(api);
   const libraryFiles = useStudioStore((s) => s.libraryFiles);
   const fileVersionsById = useStudioStore((s) => s.fileVersionsById);
   const renameAmbiguitiesByFileId = useStudioStore((s) => s.renameAmbiguitiesByFileId);
@@ -245,6 +301,7 @@ export function StudioFilesView() {
                   versions={fileVersionsById[file.fileId]}
                   renameAmbiguity={renameAmbiguitiesByFileId[file.fileId]}
                   snippet={snippet}
+                  copiedFrom={copiedFromByFile.get(file.fileId)}
                   selected={previewFileId === file.fileId}
                   busy={busyAction}
                   onPreview={(fileId, versionNumber) => {
