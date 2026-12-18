@@ -285,8 +285,8 @@ describe("A Space's home (A2)", () => {
     const items = await screen.findAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
       "DocWriting, notes, plans",
+      "SlidesA deck to present",
       "SheetNumbers, tables, charts",
-      "SlidesDecks to present",
       "Move a document here…",
     ]);
     const doc = items[0];

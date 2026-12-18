@@ -272,7 +272,8 @@ describe("Opening a deck", () => {
     expect(within(main).getAllByRole("heading", { name: "Q4 business review" })).toHaveLength(1);
     expect(main.querySelector('svg[data-kind="slides"]')).not.toBeNull();
     expect(within(main).getByText(/^Q1 planning · Edited/)).toBeTruthy();
-    expect(within(main).getByText("Saved")).toBeTruthy();
+    // The save word is silent once saved (B7).
+    expect(within(main).queryByText("Saved")).toBeNull();
     expect(within(main).getByRole("button", { name: "Present" })).toBeTruthy();
     expect(within(main).getByRole("button", { name: "More" })).toBeTruthy();
     // The editor's slides, from this computer's copy.
@@ -374,8 +375,8 @@ describe("A Space's New and its empty state (A2, A3)", () => {
     const items = await screen.findAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
       "DocWriting, notes, plans",
+      "SlidesA deck to present",
       "SheetNumbers, tables, charts",
-      "SlidesDecks to present",
       "Move a document here…",
     ]);
     await user.click(screen.getByRole("menuitem", { name: /^Slides/ }));
@@ -397,7 +398,7 @@ describe("A Space's New and its empty state (A2, A3)", () => {
     await openDocsPlace(user);
     const home = await openSpace(user, "Customer research");
     const card = within(home).getByRole("button", { name: /New slides/ });
-    expect(card.textContent).toBe("New slidesMake a deck to present.");
+    expect(card.textContent).toBe("New slidesBuild a deck to present.");
     await user.click(card);
     await waitFor(() =>
       expect(zeke.docCalls.find((call) => call.name === "createSpaceDoc")?.args).toEqual([
@@ -469,37 +470,33 @@ describe("A Space deck's header", () => {
     expect(within(main).getByRole("heading", { name: "Q4 business review" })).toBeTruthy();
   }, 20_000);
 
-  it("says Saving… and Offline, and under the title how many edits wait while offline", async () => {
+  it("says Saving…, and Offline under the title in place of the last edit, with how many edits wait", async () => {
     const { setState } = launchWithState();
     const user = userEvent.setup();
     const main = await openQ4(user);
-    expect(within(main).getByText("Saved")).toBeTruthy();
+    expect(within(main).getByText(/^Q1 planning · Edited/)).toBeTruthy();
 
     setState((state) => ({ ...state, unsentCount: 1 }));
     expect(within(main).getByText("Saving…")).toBeTruthy();
 
     setState((state) => ({ ...state, status: "offline", unsentCount: 0 }));
-    expect(within(main).getByText("Offline")).toBeTruthy();
     expect(within(main).getByText(deckOfflineLineOf(0))).toBeTruthy();
-    expect(deckOfflineLineOf(0)).toBe(
-      "You're offline. Edits to this deck are kept on this computer and sync when Zeke reconnects.",
-    );
+    expect(deckOfflineLineOf(0)).toBe("Offline");
+    expect(within(main).queryByText(/Edited/)).toBeNull();
 
     setState((state) => ({ ...state, unsentCount: 1 }));
-    expect(
-      within(main).getByText("You're offline. 1 edit waiting to send when Zeke reconnects."),
-    ).toBeTruthy();
+    expect(within(main).getByText("Offline · 1 edit will save when you reconnect")).toBeTruthy();
     setState((state) => ({ ...state, unsentCount: 3 }));
-    expect(
-      within(main).getByText("You're offline. 3 edits waiting to send when Zeke reconnects."),
-    ).toBeTruthy();
-    // Said once: the document's own banners do not say it again.
-    expect(within(main).getAllByText(/You're offline/)).toHaveLength(1);
-
-    // Back online, they send, and the line goes.
-    setState((state) => ({ ...state, status: "live", unsentCount: 0 }));
+    expect(within(main).getByText("Offline · 3 edits will save when you reconnect")).toBeTruthy();
+    // Said once: neither the save word nor the document's own banners say it again.
+    expect(within(main).getAllByText(/Offline/)).toHaveLength(1);
     expect(within(main).queryByText(/You're offline/)).toBeNull();
-    expect(within(main).getByText("Saved")).toBeTruthy();
+
+    // Back online, they send, and the line says the last edit again.
+    setState((state) => ({ ...state, status: "live", unsentCount: 0 }));
+    expect(within(main).queryByText(/Offline/)).toBeNull();
+    expect(within(main).getByText(/^Q1 planning · Edited/)).toBeTruthy();
+    expect(within(main).queryByText("Saved")).toBeNull();
   }, 20_000);
 });
 

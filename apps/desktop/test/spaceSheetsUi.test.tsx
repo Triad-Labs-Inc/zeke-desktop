@@ -258,8 +258,8 @@ describe("A Space's New and its empty state (A2, A3)", () => {
     const items = await screen.findAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
       "DocWriting, notes, plans",
+      "SlidesA deck to present",
       "SheetNumbers, tables, charts",
-      "SlidesDecks to present",
       "Move a document here…",
     ]);
     await user.click(screen.getByRole("menuitem", { name: /^Sheet/ }));

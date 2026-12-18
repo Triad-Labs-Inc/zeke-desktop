@@ -23,13 +23,17 @@ import { relativeTime } from "../lib/relativeTime.ts";
 import { deckPageViewOf, type SpaceDeck } from "../lib/spaceDeck.ts";
 import { makeSpaceDeckOutput } from "../lib/spaceDeckOutput.ts";
 import type { DocsController } from "../lib/useDocs.ts";
-import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.ts";
+import {
+  type DocSessionSnapshot,
+  type DocSessionStore,
+  useDocSessionValue,
+} from "../lib/useDocSession.ts";
 import { useNow } from "../lib/useNow.ts";
 import { useSpaceDeck, useSpaceSlidesSession } from "../lib/useSpaceDeck.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { docBannerWords, docNoticeOf } from "./doc-banners.tsx";
-import { KindTile } from "./doc-kind-mark.tsx";
-import { SyncWord } from "./doc-save-word.tsx";
+import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
+import { syncWordOf } from "./doc-save-word.tsx";
 import {
   DocumentFrame,
   type DocumentFrameState,
@@ -75,7 +79,7 @@ function OpenDeckPage({
   searchExcerpt: string | null;
   onReopen: () => void;
 }) {
-  // The offline line is the deck's own (`DeckOfflineLine`), with its count.
+  // Offline is said in the header's status line, with its count (`DeckStatusLine`).
   const frame = useDocumentFrame(entry, docs, docId, { kind: "slides" });
   const ydoc = useDocSessionValue(frame.store, (snapshot) => snapshot.ydoc);
   const spaceDeck = useSpaceDeck(ydoc);
@@ -254,8 +258,8 @@ function DeckEditor({
       resolvedAssets={resolvedAssets}
       output={output}
       busy={false}
-      headerLead={<DeckTitle frame={frame} docs={docs} docId={docId} />}
-      headerTrail={<SyncWord store={frame.store} saved />}
+      headerLead={<DeckTitle frame={frame} docs={docs} docId={docId} edited />}
+      headerTrail={<DeckSyncWord store={frame.store} />}
       belowHeader={
         <>
           {notices === null ? null : <div className="px-4 pt-2 empty:hidden">{notices}</div>}
@@ -311,7 +315,8 @@ const noCharts: ReadonlyArray<never> = [];
 
 /**
  * The header outside the editor (loading, failed, no slides, gone): the
- * same kind, name and place as the editor's, and the save word.
+ * same kind, name and Space as the editor's (C22: no last edit), and the
+ * save word.
  */
 function DeckHeaderBar({
   frame,
@@ -324,8 +329,8 @@ function DeckHeaderBar({
 }) {
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-3.5">
-      <DeckTitle frame={frame} docs={docs} docId={docId} />
-      <SyncWord store={frame.store} saved />
+      <DeckTitle frame={frame} docs={docs} docId={docId} edited={false} />
+      <DeckSyncWord store={frame.store} />
     </header>
   );
 }
@@ -333,19 +338,21 @@ function DeckHeaderBar({
 const normalTitle = (title: string) => title.replace(/\s+/g, " ").trim();
 
 /**
- * The kind tile, the deck's name and under it its Space and when it was
- * last edited (as a sheet's header, D23). Who may rename it clicks the
- * name: Enter or leaving the box saves it, only when changed, Escape puts
- * it back. A saved name shows until the list has it, or the save fails.
+ * The kind tile, the deck's name and under it its status line (B7, C19).
+ * Who may rename it clicks the name: Enter or leaving the box saves it,
+ * only when changed, Escape puts it back. A saved name shows until the list has it, or the save fails.
  */
 function DeckTitle({
   frame,
   docs,
   docId,
+  edited,
 }: {
   frame: DocumentFrameState;
   docs: DocsController;
   docId: string;
+  /** Whether the line says when the deck was last edited (the editor's, B7). */
+  edited: boolean;
 }) {
   const doc = frame.doc;
   const canRename = useDocSessionValue(
@@ -433,65 +440,100 @@ function DeckTitle({
             )}
           </h1>
         )}
-        <DeckPlaceLine doc={doc} spaceName={frame.space?.name ?? null} />
+        <DeckStatusLine
+          store={frame.store}
+          doc={edited ? doc : undefined}
+          spaceName={frame.space?.name ?? null}
+        />
       </div>
     </div>
   );
 }
 
-/** "Q1 planning · Edited 5 minutes ago": where the deck lives and when it last changed. */
-function DeckPlaceLine({
+/**
+ * The deck's status line (B7, C19): its Space, then while offline (or
+ * coming back) after the room's copy arrived, in clay, how many edits
+ * wait on this computer; otherwise when it was last edited.
+ */
+function DeckStatusLine({
+  store,
   doc,
   spaceName,
 }: {
+  store: DocSessionStore;
+  /** The doc whose last edit to say, if any. */
   doc: DocEncoded | undefined;
   spaceName: string | null;
 }) {
   const now = useNow(60_000);
+  const waiting = useDocSessionValue(store, deckWaitingOf);
   const then = doc === undefined ? Number.NaN : Date.parse(doc.editedAt);
   const edited = Number.isNaN(then) ? null : `Edited ${relativeTime(then, now)}`;
-  const line = [spaceName, edited].filter((part) => part !== null).join(" · ");
-  return line === "" ? null : <p className="truncate text-xs/4 text-muted-foreground">{line}</p>;
+  const offline = waiting === null ? null : deckOfflineLineOf(waiting);
+  const lead = [spaceName, offline === null ? edited : null]
+    .filter((part) => part !== null)
+    .join(" · ");
+  if (lead === "" && offline === null) return null;
+  return (
+    <p className="flex min-w-0 items-center gap-1.5 text-xs/4 text-muted-foreground">
+      {spaceName === null ? null : <SpaceIcon strokeWidth={2.2} className="size-[11px]" />}
+      <span className="truncate">
+        {lead}
+        {lead !== "" && offline !== null ? " · " : null}
+        {offline === null ? null : (
+          <span role="status" className="text-mention">
+            {offline}
+          </span>
+        )}
+      </span>
+    </p>
+  );
 }
 
-/** What the offline line says, by how many edits wait on this computer (board C19). */
+/** How many edits wait here while offline once the room's copy had arrived, else `null`. */
+const deckWaitingOf = (snapshot: DocSessionSnapshot): number | null =>
+  // Nothing the person must read first (a rescue, the limit, a problem).
+  docNoticeOf(snapshot, { offline: true })?.kind === "offline"
+    ? (snapshot.state?.unsentCount ?? 0)
+    : null;
+
+/** What the status line says offline, by how many edits wait on this computer (board C19). */
 export const deckOfflineLineOf = (unsentCount: number): string =>
   unsentCount === 0
-    ? docBannerWords("slides").offline
+    ? "Offline"
     : unsentCount === 1
-      ? "You're offline. 1 edit waiting to send when Zeke reconnects."
-      : `You're offline. ${unsentCount} edits waiting to send when Zeke reconnects.`;
+      ? "Offline · 1 edit will save when you reconnect"
+      : `Offline · ${unsentCount} edits will save when you reconnect`;
+
+/**
+ * The save word, silent once saved (B7, as Docs'): never "Offline" while
+ * the status line says so with its count.
+ */
+function DeckSyncWord({ store }: { store: DocSessionStore }) {
+  const word = useDocSessionValue(store, (snapshot) =>
+    deckWaitingOf(snapshot) === null ? syncWordOf(snapshot.state) : null,
+  );
+  return (
+    <p
+      role="status"
+      className="shrink-0 text-[13px]/5 whitespace-nowrap text-muted-foreground empty:hidden"
+    >
+      {word}
+    </p>
+  );
+}
 
 /**
  * The deck's banners under its header: the document's own (`DocBanners`:
- * a rescue, the size limit, a problem), then while offline how many edits
- * wait here, and a newer format named only in the copy (read-only).
+ * a rescue, the size limit, a problem), then a newer format named only in
+ * the copy (read-only).
  */
 function DeckBanners({ frame, spaceDeck }: { frame: DocumentFrameState; spaceDeck: SpaceDeck }) {
   return (
     <div className="px-4 empty:hidden [&>*]:mt-3 [&>*]:mb-0">
       {frame.banners}
-      <DeckOfflineLine store={frame.store} />
       <NewerDeckFormat store={frame.store} spaceDeck={spaceDeck} />
     </div>
-  );
-}
-
-function DeckOfflineLine({ store }: { store: DocSessionStore }) {
-  const waiting = useDocSessionValue(store, (snapshot) =>
-    // Offline once the room's copy had arrived, and nothing the person must read first.
-    docNoticeOf(snapshot, { offline: true })?.kind === "offline"
-      ? (snapshot.state?.unsentCount ?? 0)
-      : null,
-  );
-  if (waiting === null) return null;
-  return (
-    <p
-      role="status"
-      className="rounded-md border border-border bg-muted/50 px-4 py-3 text-[13px]/5"
-    >
-      {deckOfflineLineOf(waiting)}
-    </p>
   );
 }
 
@@ -510,17 +552,22 @@ function NewerDeckFormat({ store, spaceDeck }: { store: DocSessionStore; spaceDe
   );
 }
 
-/** Loading (C22a): grey shapes where the slides and the slide will be, and one quiet line. */
+/**
+ * Loading (C22a): the editor's frame at once, grey shapes where the
+ * thumbnails and the slide will be, and one quiet line.
+ */
 function DeckLoading({ title }: { title: string }) {
   return (
-    <div role="status" aria-label={`Opening ${title}…`} className="flex min-h-0 flex-1 bg-muted/40">
-      <div className="flex w-[168px] shrink-0 flex-col gap-3 border-r border-border p-3">
-        <span className="aspect-video w-full rounded-[4px] bg-muted" />
-        <span className="aspect-video w-full rounded-[4px] bg-muted/70" />
-        <span className="aspect-video w-full rounded-[4px] bg-muted/50" />
+    <div role="status" aria-label={`Opening ${title}…`} className="flex min-h-0 flex-1 bg-muted">
+      <div className="flex w-[184px] shrink-0 flex-col gap-3 border-r border-border bg-sidebar py-3.5 pr-3 pl-[30px]">
+        <span className="h-20 w-[142px] rounded-[4px] bg-border" />
+        <span className="h-20 w-[142px] rounded-[4px] bg-muted" />
       </div>
-      <div className="flex flex-1 flex-col items-center gap-3.5 px-8 pt-10">
-        <span className="aspect-video w-full max-w-[720px] rounded-md bg-background/70" />
+      <div className="flex min-w-0 flex-1 flex-col items-center gap-3.5 px-8 pt-7">
+        <div className="flex aspect-video w-full max-w-[800px] flex-col gap-3 bg-background/70 px-10 py-[34px]">
+          <span className="h-2.5 w-[90px] rounded-[3px] bg-muted" />
+          <span className="h-7 w-[420px] max-w-full rounded-[4px] bg-muted" />
+        </div>
         <p className="text-[13px]/[18px] text-muted-foreground">Opening {title}…</p>
       </div>
     </div>
@@ -556,9 +603,11 @@ function DeckFailed({
           : error}
       </p>
       <div className="flex gap-2 pt-2">
-        <Button onClick={onTryAgain}>Try again</Button>
+        <Button size="lg" onClick={onTryAgain} className="rounded-md font-semibold">
+          Try again
+        </Button>
         {onBackToSpace === null ? null : (
-          <Button variant="outline" onClick={onBackToSpace}>
+          <Button variant="outline" size="lg" onClick={onBackToSpace} className="rounded-md">
             {spaceName === null ? "Back to the Space" : `Back to ${spaceName}`}
           </Button>
         )}

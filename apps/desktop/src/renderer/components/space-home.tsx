@@ -440,7 +440,7 @@ function SortMenu({ sort, onSort }: { sort: SpaceSort; onSort: (sort: SpaceSort)
   );
 }
 
-/** New ▾ and its menu (board A2): Doc, Sheet, Slides, then Move a document here…. */
+/** New ▾ and its menu (board A2): Doc, Slides, Sheet, then Move a document here…. */
 function NewMenu({ creating, onNewDoc, onNewSheet, onNewSlides, onMoveHere }: Creation) {
   return (
     <DropdownMenu>
@@ -463,18 +463,18 @@ function NewMenu({ creating, onNewDoc, onNewSheet, onNewSlides, onMoveHere }: Cr
             <span className="text-xs/4 text-muted-foreground">Writing, notes, plans</span>
           </span>
         </DropdownMenuItem>
+        <DropdownMenuItem label="Slides" onSelect={onNewSlides} className="gap-2.5 p-2">
+          <KindTile kind="slides" />
+          <span className="flex flex-col">
+            <span className="text-sm/5 font-medium text-foreground">Slides</span>
+            <span className="text-xs/4 text-muted-foreground">A deck to present</span>
+          </span>
+        </DropdownMenuItem>
         <DropdownMenuItem label="Sheet" onSelect={onNewSheet} className="gap-2.5 p-2">
           <KindTile kind="sheets" />
           <span className="flex flex-col">
             <span className="text-sm/5 font-medium text-foreground">Sheet</span>
             <span className="text-xs/4 text-muted-foreground">Numbers, tables, charts</span>
-          </span>
-        </DropdownMenuItem>
-        <DropdownMenuItem label="Slides" onSelect={onNewSlides} className="gap-2.5 p-2">
-          <KindTile kind="slides" />
-          <span className="flex flex-col">
-            <span className="text-sm/5 font-medium text-foreground">Slides</span>
-            <span className="text-xs/4 text-muted-foreground">Decks to present</span>
           </span>
         </DropdownMenuItem>
         <DropdownMenuSeparator className="my-1" />
@@ -499,7 +499,7 @@ function NewMenu({ creating, onNewDoc, onNewSheet, onNewSlides, onMoveHere }: Cr
 
 /**
  * The empty Space's next step (board A3), for who may make one: New doc,
- * New sheet, New slides, or moving a document they already have here.
+ * New slides, New sheet, or moving a document they already have here.
  */
 function EmptySpace({
   canCreate,
@@ -531,6 +531,18 @@ function EmptySpace({
           <button
             type="button"
             disabled={creating}
+            onClick={onNewSlides}
+            className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+          >
+            <KindTile kind="slides" size="card" />
+            <span className="text-sm/5 font-semibold text-foreground">New slides</span>
+            <span className="text-[13px]/[19px] text-muted-foreground">
+              Build a deck to present.
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={creating}
             onClick={onNewSheet}
             className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
           >
@@ -538,18 +550,6 @@ function EmptySpace({
             <span className="text-sm/5 font-semibold text-foreground">New sheet</span>
             <span className="text-[13px]/[19px] text-muted-foreground">
               Track numbers and make charts.
-            </span>
-          </button>
-          <button
-            type="button"
-            disabled={creating}
-            onClick={onNewSlides}
-            className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
-          >
-            <KindTile kind="slides" size="card" />
-            <span className="text-sm/5 font-semibold text-foreground">New slides</span>
-            <span className="text-[13px]/[19px] text-muted-foreground">
-              Make a deck to present.
             </span>
           </button>
         </div>
