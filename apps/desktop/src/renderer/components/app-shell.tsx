@@ -267,7 +267,7 @@ export function AppShell() {
                 data-testid="docs-sidebar-backdrop"
                 onClick={docsOverlay.close}
                 // Over the page, beside the rail's 60 px.
-                className="absolute inset-y-0 right-0 left-[60px] z-20 bg-black/10"
+                className="absolute inset-y-0 right-0 left-[60px] z-20 bg-black/10 dark:bg-black/45"
               />
             ) : null}
             <div

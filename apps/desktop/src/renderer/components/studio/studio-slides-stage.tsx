@@ -938,7 +938,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       onCopy={onCopy}
       onCut={onCut}
       onPaste={onPaste}
-      className="relative m-auto aspect-video shrink-0 touch-none shadow-[0_1px_3px_#37352F1F] outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="relative m-auto aspect-video shrink-0 touch-none shadow-slide outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       style={{
         width:
           zoom === "fit" ? "min(100cqw, calc(100cqh * 16 / 9))" : `${studioSlideWidth * zoom}px`,

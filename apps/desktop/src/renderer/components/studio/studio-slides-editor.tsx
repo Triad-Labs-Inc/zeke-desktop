@@ -1290,7 +1290,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                         void inserts.insertPictures(pictureFiles(event.dataTransfer.files));
                       }
                     }}
-                    className="flex min-h-0 flex-1 overflow-auto bg-muted px-6 pb-6 pt-10 [container-type:size]"
+                    className="flex min-h-0 flex-1 overflow-auto bg-slide-stage px-6 pb-6 pt-10 [container-type:size]"
                   >
                     {currentSlide !== undefined ? (
                       <StudioSlidesStage
