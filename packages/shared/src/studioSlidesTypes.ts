@@ -243,9 +243,27 @@ export type StudioSlideElement =
   | StudioSlideTableElement
   | StudioSlideChartElement;
 
+/**
+ * The layouts a new slide can start from. A layout only places starter boxes;
+ * a slide remembers which one it last took, so a new slide can take it too.
+ */
+export const studioSlideLayoutIds = [
+  "title",
+  "titleAndBody",
+  "twoColumns",
+  "section",
+  "titleAndChart",
+  "bigNumber",
+  "imageAndText",
+  "blank",
+] as const;
+export type StudioSlideLayoutId = (typeof studioSlideLayoutIds)[number];
+
 export interface StudioSlide {
   readonly id: string;
   readonly title?: string;
+  /** The layout the slide last took; absent on slides made without one, as agents make them. */
+  readonly layout?: StudioSlideLayoutId;
   readonly background?: StudioSlideBackground;
   readonly notes?: string;
   readonly elements: ReadonlyArray<StudioSlideElement>;

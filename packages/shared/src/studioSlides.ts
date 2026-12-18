@@ -18,6 +18,8 @@ import {
   type StudioSlideBackground,
   type StudioSlideElement,
   studioSlideHeight,
+  type StudioSlideLayoutId,
+  studioSlideLayoutIds,
   type StudioSlidesDeck,
   studioSlidesSchemaVersion,
   type StudioSlidesValidationIssue,
@@ -87,6 +89,8 @@ export {
   type StudioSlideImageElement,
   type StudioSlideImageFit,
   studioSlideImageFits,
+  type StudioSlideLayoutId,
+  studioSlideLayoutIds,
   type StudioSlideOverflowIssue,
   type StudioSlideOverflowKind,
   type StudioSlideOverflowSeverity,
@@ -306,6 +310,16 @@ export const validateStudioSlidesDeck = (
         }
       }
 
+      let layout: StudioSlideLayoutId | undefined;
+      if (rawSlide.layout !== undefined) {
+        const known = studioSlideLayoutIds.find((id) => id === rawSlide.layout);
+        if (known === undefined) {
+          push(`${slidePath}.layout`, "invalid_payload", "Slide layout is not a known layout.");
+        } else {
+          layout = known;
+        }
+      }
+
       let background: StudioSlideBackground | undefined;
       if (rawSlide.background !== undefined) {
         if (!isPlainObject(rawSlide.background)) {
@@ -375,6 +389,7 @@ export const validateStudioSlidesDeck = (
       validatedSlides.push({
         id: slideId,
         ...(slideTitle !== undefined ? { title: slideTitle } : {}),
+        ...(layout !== undefined ? { layout } : {}),
         ...(background !== undefined ? { background } : {}),
         ...(slideNotes !== undefined ? { notes: slideNotes } : {}),
         elements: validatedElements,
