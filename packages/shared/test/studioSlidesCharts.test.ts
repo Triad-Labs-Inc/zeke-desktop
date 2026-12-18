@@ -26,6 +26,7 @@ import {
   applyStudioSlidesCommands,
   type StudioSlidesCommand,
   type StudioSlidesCommandResult,
+  studioSlidesDeckOnly,
 } from "../src/studioSlidesCommands.ts";
 
 const deckWith = (...elements: ReadonlyArray<StudioSlideChartElement>): StudioSlidesDeck => ({
@@ -100,11 +101,11 @@ describe("chart data commands", () => {
 
   it("types a value, a label and a series name in the grid", () => {
     const next = applied(
-      applyStudioSlidesCommands(deck, [
-        cells(4, 1, [["3.1"]]),
-        cells(1, 0, [["First quarter"]]),
-        cells(0, 1, [["Revenue"]]),
-      ]),
+      applyStudioSlidesCommands(
+        deck,
+        [cells(4, 1, [["3.1"]]), cells(1, 0, [["First quarter"]]), cells(0, 1, [["Revenue"]])],
+        studioSlidesDeckOnly,
+      ),
     );
     const chart = chartOf(next);
     expect(chart.series[0]!.values).toEqual([4, 6, 5, 3.1]);
@@ -115,7 +116,9 @@ describe("chart data commands", () => {
   });
 
   it("empties a value and keeps a series name a block leaves blank", () => {
-    const chart = chartOf(applied(applyStudioSlidesCommand(deck, cells(0, 1, [[""], [""]]))));
+    const chart = chartOf(
+      applied(applyStudioSlidesCommand(deck, cells(0, 1, [[""], [""]]), studioSlidesDeckOnly)),
+    );
     expect(chart.series[0]!.name).toBe("Series 1");
     expect(chart.series[0]!.values[0]).toBeNull();
   });
@@ -132,6 +135,7 @@ describe("chart data commands", () => {
           ["Q4", "3.1", "1.6"],
           ["Q5", "3.3", "1.9"],
         ]),
+        studioSlidesDeckOnly,
       ),
     );
     const chart = chartOf(next);
@@ -146,14 +150,18 @@ describe("chart data commands", () => {
 
   it("takes a whole copied table in place of the chart's data", () => {
     const next = applied(
-      applyStudioSlidesCommand(deck, {
-        ...cells(0, 0, [
-          ["Quarter", "Revenue"],
-          ["H1", "4.5"],
-          ["H2", "5.7"],
-        ]),
-        fit: true,
-      }),
+      applyStudioSlidesCommand(
+        deck,
+        {
+          ...cells(0, 0, [
+            ["Quarter", "Revenue"],
+            ["H1", "4.5"],
+            ["H2", "5.7"],
+          ]),
+          fit: true,
+        },
+        studioSlidesDeckOnly,
+      ),
     );
     const chart = chartOf(next);
     expect(chart.categories).toEqual(["H1", "H2"]);
@@ -163,24 +171,28 @@ describe("chart data commands", () => {
 
   it("refuses a block past a chart's rows or a pie's one series, changing nothing", () => {
     const tall = Array.from({ length: studioChartMaxCategories + 1 }, () => ["x", "1"]);
-    expect(refusal(applyStudioSlidesCommand(deck, cells(1, 0, tall)))).toBe(
+    expect(refusal(applyStudioSlidesCommand(deck, cells(1, 0, tall), studioSlidesDeckOnly))).toBe(
       `A chart holds at most ${studioChartMaxCategories} rows.`,
     );
     const pie = deckWith(newStudioSlideChart("c1", "pie"));
-    expect(refusal(applyStudioSlidesCommand(pie, cells(0, 1, [["A", "B"]])))).toBe(
-      "A pie chart shows one series.",
-    );
-    expect(refusal(applyStudioSlidesCommand(pie, cells(1, 1, [["-2"]])))).toBe(
-      "A pie chart's values can't be negative.",
-    );
+    expect(
+      refusal(applyStudioSlidesCommand(pie, cells(0, 1, [["A", "B"]]), studioSlidesDeckOnly)),
+    ).toBe("A pie chart shows one series.");
+    expect(
+      refusal(applyStudioSlidesCommand(pie, cells(1, 1, [["-2"]]), studioSlidesDeckOnly)),
+    ).toBe("A pie chart's values can't be negative.");
   });
 
   it("adds and removes rows and series, keeping at least one of each", () => {
     const grown = applied(
-      applyStudioSlidesCommands(deck, [
-        { type: "insert_chart_category", ...target, at: 4 },
-        { type: "insert_chart_series", ...target, at: 1 },
-      ]),
+      applyStudioSlidesCommands(
+        deck,
+        [
+          { type: "insert_chart_category", ...target, at: 4 },
+          { type: "insert_chart_series", ...target, at: 1 },
+        ],
+        studioSlidesDeckOnly,
+      ),
     );
     const chart = chartOf(grown);
     expect(chart.categories).toEqual(["Q1", "Q2", "Q3", "Q4", ""]);
@@ -189,16 +201,24 @@ describe("chart data commands", () => {
     expect(validateStudioSlidesDeck(grown).ok).toBe(true);
 
     const shrunk = applied(
-      applyStudioSlidesCommands(grown, [
-        { type: "remove_chart_category", ...target, index: 0 },
-        { type: "remove_chart_series", ...target, index: 0 },
-      ]),
+      applyStudioSlidesCommands(
+        grown,
+        [
+          { type: "remove_chart_category", ...target, index: 0 },
+          { type: "remove_chart_series", ...target, index: 0 },
+        ],
+        studioSlidesDeckOnly,
+      ),
     );
     expect(chartOf(shrunk).categories).toEqual(["Q2", "Q3", "Q4", ""]);
     expect(chartOf(shrunk).series.map((s) => s.name)).toEqual(["Series 2"]);
     expect(
       refusal(
-        applyStudioSlidesCommand(shrunk, { type: "remove_chart_series", ...target, index: 0 }),
+        applyStudioSlidesCommand(
+          shrunk,
+          { type: "remove_chart_series", ...target, index: 0 },
+          studioSlidesDeckOnly,
+        ),
       ),
     ).toBe("A chart keeps at least one series.");
   });
@@ -206,29 +226,43 @@ describe("chart data commands", () => {
   it("switches type, but to a pie only with one series", () => {
     for (const kind of ["line", "pie", "area", "column"] as const) {
       const next = applied(
-        applyStudioSlidesCommand(deck, { type: "format_chart", ...target, changes: { kind } }),
+        applyStudioSlidesCommand(
+          deck,
+          { type: "format_chart", ...target, changes: { kind } },
+          studioSlidesDeckOnly,
+        ),
       );
       expect(chartOf(next).kind).toBe(kind);
     }
-    const two = applied(applyStudioSlidesCommand(deck, cells(0, 2, [["Cost"]])));
+    const two = applied(
+      applyStudioSlidesCommand(deck, cells(0, 2, [["Cost"]]), studioSlidesDeckOnly),
+    );
     expect(
       refusal(
-        applyStudioSlidesCommand(two, {
-          type: "format_chart",
-          ...target,
-          changes: { kind: "pie" },
-        }),
+        applyStudioSlidesCommand(
+          two,
+          {
+            type: "format_chart",
+            ...target,
+            changes: { kind: "pie" },
+          },
+          studioSlidesDeckOnly,
+        ),
       ),
     ).toBe("A pie chart shows one series. Delete the others first.");
   });
 
   it("sets the title, value labels and legend, and removes a cleared title", () => {
     const next = applied(
-      applyStudioSlidesCommand(deck, {
-        type: "format_chart",
-        ...target,
-        changes: { title: "Revenue by quarter, $M", showDataLabels: true, legend: true },
-      }),
+      applyStudioSlidesCommand(
+        deck,
+        {
+          type: "format_chart",
+          ...target,
+          changes: { title: "Revenue by quarter, $M", showDataLabels: true, legend: true },
+        },
+        studioSlidesDeckOnly,
+      ),
     );
     const chart = chartOf(next);
     expect(chart.title).toBe("Revenue by quarter, $M");
@@ -236,11 +270,15 @@ describe("chart data commands", () => {
     expect(studioSlideChartShowsLegend(chart)).toBe(true);
     const cleared = chartOf(
       applied(
-        applyStudioSlidesCommand(next, {
-          type: "format_chart",
-          ...target,
-          changes: { title: "  ", showDataLabels: false, legend: false },
-        }),
+        applyStudioSlidesCommand(
+          next,
+          {
+            type: "format_chart",
+            ...target,
+            changes: { title: "  ", showDataLabels: false, legend: false },
+          },
+          studioSlidesDeckOnly,
+        ),
       ),
     );
     expect(cleared.title).toBeUndefined();
@@ -251,23 +289,31 @@ describe("chart data commands", () => {
   it("colours a series by id and a pie's slice by position", () => {
     const series = chartOf(
       applied(
-        applyStudioSlidesCommand(deck, {
-          type: "colour_chart",
-          ...target,
-          part: { kind: "series", seriesId: "series-1" },
-          color: "#C2603F",
-        }),
+        applyStudioSlidesCommand(
+          deck,
+          {
+            type: "colour_chart",
+            ...target,
+            part: { kind: "series", seriesId: "series-1" },
+            color: "#C2603F",
+          },
+          studioSlidesDeckOnly,
+        ),
       ),
     );
     expect(series.series[0]!.color).toBe("#C2603F");
     const pie = deckWith(newStudioSlideChart("c1", "pie"));
     const sliced = applied(
-      applyStudioSlidesCommand(pie, {
-        type: "colour_chart",
-        ...target,
-        part: { kind: "slice", index: 3 },
-        color: "#C2603F",
-      }),
+      applyStudioSlidesCommand(
+        pie,
+        {
+          type: "colour_chart",
+          ...target,
+          part: { kind: "slice", index: 3 },
+          color: "#C2603F",
+        },
+        studioSlidesDeckOnly,
+      ),
     );
     expect(chartOf(sliced).palette?.[3]).toBe("#C2603F");
     expect(validateStudioSlidesDeck(sliced).ok).toBe(true);
@@ -278,7 +324,13 @@ describe("chart data commands", () => {
     const pointer: StudioSlideChartElement = { ...box, chartId: "c1-chart" };
     const shared = deckWith(newStudioSlideChart("c1", "column"), pointer);
     expect(
-      refusal(applyStudioSlidesCommand(shared, { ...cells(1, 1, [["9"]]), elementId: "c2" })),
+      refusal(
+        applyStudioSlidesCommand(
+          shared,
+          { ...cells(1, 1, [["9"]]), elementId: "c2" },
+          studioSlidesDeckOnly,
+        ),
+      ),
     ).toBe("This chart shows another chart's data. Change that chart instead.");
   });
 
@@ -288,7 +340,9 @@ describe("chart data commands", () => {
     expect(
       sameStudioSlideChartData(
         chart,
-        chartOf(applied(applyStudioSlidesCommand(deck, cells(1, 1, [["9"]])))),
+        chartOf(
+          applied(applyStudioSlidesCommand(deck, cells(1, 1, [["9"]]), studioSlidesDeckOnly)),
+        ),
       ),
     ).toBe(false);
     expect(sameStudioSlideChartData(chart, undefined)).toBe(false);
@@ -313,10 +367,12 @@ describe("chart limits across the deck", () => {
       slideId: "s2",
       element: newStudioSlideChart("extra", "line"),
     };
-    expect(refusal(applyStudioSlidesCommand(full, add))).toBe("A deck holds at most 64 charts.");
+    expect(refusal(applyStudioSlidesCommand(full, add, studioSlidesDeckOnly))).toBe(
+      "A deck holds at most 64 charts.",
+    );
     const outside = chartOf(deckWith(newStudioSlideChart("x", "line")), "x");
     const nearlyFull = manyCharts(63);
-    expect(applyStudioSlidesCommand(nearlyFull, add).ok).toBe(true);
+    expect(applyStudioSlidesCommand(nearlyFull, add, studioSlidesDeckOnly).ok).toBe(true);
     expect(refusal(applyStudioSlidesCommand(nearlyFull, add, { otherCharts: [outside] }))).toBe(
       "A deck holds at most 64 charts.",
     );
@@ -347,10 +403,20 @@ describe("chart limits across the deck", () => {
     const first = filled.slides[0]!.elements[0]!;
     const at = { slideId: "s1", elementId: first.id } as const;
     expect(
-      refusal(applyStudioSlidesCommand(filled, { type: "insert_chart_series", ...at, at: 5 })),
+      refusal(
+        applyStudioSlidesCommand(
+          filled,
+          { type: "insert_chart_series", ...at, at: 5 },
+          studioSlidesDeckOnly,
+        ),
+      ),
     ).toBe("This deck's charts hold as much data as they can. Remove some to add more.");
     expect(
-      applyStudioSlidesCommand(filled, { type: "remove_chart_series", ...at, index: 0 }).ok,
+      applyStudioSlidesCommand(
+        filled,
+        { type: "remove_chart_series", ...at, index: 0 },
+        studioSlidesDeckOnly,
+      ).ok,
     ).toBe(true);
   });
 });

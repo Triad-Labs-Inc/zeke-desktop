@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyStudioSlidesCommand,
   arrangeStudioSlideElements,
+  studioSlidesDeckOnly,
 } from "../src/studioSlidesCommands.ts";
 import {
   alignBoxes,
@@ -187,24 +188,32 @@ describe("arranging layers", () => {
   it("changes nothing when the drawing order stays the same, even with zIndex", () => {
     const deck = deckWith([shape("a"), shape("b", 5)]);
     expect(
-      applyStudioSlidesCommand(deck, {
-        type: "arrange_elements",
-        slideId: "s1",
-        elementIds: ["b"],
-        to: "front",
-      }),
+      applyStudioSlidesCommand(
+        deck,
+        {
+          type: "arrange_elements",
+          slideId: "s1",
+          elementIds: ["b"],
+          to: "front",
+        },
+        studioSlidesDeckOnly,
+      ),
     ).toEqual({ ok: true, deck });
   });
 
   it("writes the new order into the list and drops zIndex, so the SVG draws it", () => {
     // c is drawn on top by its zIndex, though it comes first in the list.
     const deck = deckWith([shape("c", 5), shape("a"), shape("b")]);
-    const result = applyStudioSlidesCommand(deck, {
-      type: "arrange_elements",
-      slideId: "s1",
-      elementIds: ["a"],
-      to: "front",
-    });
+    const result = applyStudioSlidesCommand(
+      deck,
+      {
+        type: "arrange_elements",
+        slideId: "s1",
+        elementIds: ["a"],
+        to: "front",
+      },
+      studioSlidesDeckOnly,
+    );
     if (!result.ok) {
       throw new Error(result.message);
     }

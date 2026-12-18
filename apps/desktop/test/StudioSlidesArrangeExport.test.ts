@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { extractSlidesDeckFromEnvelope, studioDocumentSchemaVersion } from "@zeke/shared";
-import { applyStudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import { applyStudioSlidesCommand, studioSlidesDeckOnly } from "@zeke/shared/studioSlidesCommands";
 import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
 import {
   defaultStudioSlideTheme,
@@ -68,6 +68,7 @@ describe("layer order after arranging", () => {
           elementIds: ["a"],
           to: "front",
         },
+        studioSlidesDeckOnly,
       );
       assert.isTrue(arranged.ok);
       if (!arranged.ok) return;

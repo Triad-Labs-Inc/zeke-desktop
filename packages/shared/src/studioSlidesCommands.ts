@@ -298,6 +298,9 @@ export interface StudioSlidesCommandContext {
   readonly otherCharts: ReadonlyArray<StudioChartSpec>;
 }
 
+/** The context of a deck whose document holds no charts outside it. */
+export const studioSlidesDeckOnly: StudioSlidesCommandContext = { otherCharts: [] };
+
 export type StudioSlidesCommandResult =
   | { readonly ok: true; readonly deck: StudioSlidesDeck }
   | { readonly ok: false; readonly message: string };
@@ -840,7 +843,7 @@ const addsChartData: ReadonlySet<StudioSlidesCommand["type"]> = new Set([
 export const applyStudioSlidesCommand = (
   deck: StudioSlidesDeck,
   command: StudioSlidesCommand,
-  context: StudioSlidesCommandContext = { otherCharts: [] },
+  context: StudioSlidesCommandContext,
 ): StudioSlidesCommandResult => {
   const result = applyCommand(deck, command);
   if (!result.ok || result.deck === deck || !addsChartData.has(command.type)) {
@@ -1087,7 +1090,7 @@ const applyCommand = (
 export const applyStudioSlidesCommands = (
   deck: StudioSlidesDeck,
   commands: ReadonlyArray<StudioSlidesCommand>,
-  context?: StudioSlidesCommandContext,
+  context: StudioSlidesCommandContext,
 ): StudioSlidesCommandResult => {
   let current = deck;
   for (const command of commands) {

@@ -20,6 +20,7 @@ import {
   applyStudioSlidesCommands,
   findStudioSlideElement,
   type StudioSlidesCommand,
+  type StudioSlidesCommandContext,
 } from "@zeke/shared/studioSlidesCommands";
 import type {
   StudioAnswer,
@@ -321,7 +322,7 @@ export const createStudioSlidesSession = (
     versionNumber: number | null;
   } = { deck: options.deck, versionId: options.versionId, versionNumber: options.versionNumber };
   let deck = options.deck;
-  let commandContext = { otherCharts: options.otherCharts ?? [] };
+  let commandContext: StudioSlidesCommandContext = { otherCharts: options.otherCharts ?? [] };
   let pending: Array<PendingEdit> = [];
   let undoStack: Array<HistoryEntry> = [];
   let redoStack: Array<HistoryEntry> = [];
@@ -520,6 +521,8 @@ export const createStudioSlidesSession = (
     // whose table or chart data another writer changed is left out with a
     // notice, as is a chart edit whose chart another writer removed.
     let made = base.deck;
+    // The person's commands were made against the charts the document held then.
+    const madeContext = commandContext;
     // Adopted first, so each command is judged against the pictures it declares.
     adopt(version);
     const replayed: Array<StudioSlidesCommand> = [];
@@ -534,7 +537,7 @@ export const createStudioSlidesSession = (
       for (const command of edit.commands) {
         const changedCells = otherWriterChangedCells(command, made, next);
         const changedChart = otherWriterChangedChart(command, made, next);
-        const madeResult = applyStudioSlidesCommand(made, command);
+        const madeResult = applyStudioSlidesCommand(made, command, madeContext);
         if (madeResult.ok) {
           made = madeResult.deck;
         }

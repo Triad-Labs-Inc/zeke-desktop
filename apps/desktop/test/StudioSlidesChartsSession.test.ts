@@ -59,6 +59,10 @@ const typeValue = (row: number, column: number, text: string): StudioSlidesComma
   cells: [[text]],
 });
 
+/** Charts an agent declared in the document outside the deck. */
+const agentCharts = (count: number): ReadonlyArray<StudioChartSpec> =>
+  Array.from({ length: count }, (_, i) => newStudioSlideChart(`agent-${i}`, "line").chart!);
+
 const expectConflict = (problem: SlidesSessionProblem | null) => {
   if (problem?.kind !== "conflict") {
     throw new Error(`Expected a conflict, got ${problem?.kind ?? "none"}.`);
@@ -209,6 +213,24 @@ describe("chart edits in the Studio slides session", () => {
     ).toBe("A deck holds at most 64 charts.");
     // Changing the deck's own chart adds no chart, so it still applies.
     expect(session.apply([typeValue(1, 1, "2")])).toBeNull();
+  });
+
+  it("counts the latest version's charts outside the deck when it reapplies an edit", () => {
+    // The deck's own chart and 62 of the agent's leave room for one more.
+    const { session } = openSession(agentCharts(62));
+    const added = newStudioSlideChart("new", "pie");
+    expect(session.apply([{ type: "add_element", slideId: "slide-1", element: added }])).toBeNull();
+    // Meanwhile the agent declared a 64th chart outside the deck.
+    session.receiveVersion({
+      deck: makeChartDeck(),
+      assets: [],
+      otherCharts: agentCharts(63),
+      versionId: "a2",
+      versionNumber: 2,
+    });
+    expectConflict(session.getSnapshot().problem).reapply?.();
+    const after = session.getSnapshot();
+    expect(after.deck.slides[0]!.elements.some((el) => el.id === "new")).toBe(false);
   });
 
   it("finds the charts a document holds outside its deck", () => {

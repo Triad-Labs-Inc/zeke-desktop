@@ -11,6 +11,7 @@ import {
 import {
   applyStudioSlidesCommands,
   type StudioSlidesCommand,
+  studioSlidesDeckOnly,
 } from "@zeke/shared/studioSlidesCommands";
 import { Effect } from "effect";
 import { exportSlidesToPptxEffect } from "../src/main/studio/studioSlidesPptxExport.ts";
@@ -68,6 +69,7 @@ const editedDeck = (kind: StudioSlideChartPickerKind): StudioSlidesDeck => {
       slides: [{ id: "s1", elements: [newStudioSlideChart("c1", kind)] }],
     },
     commands,
+    studioSlidesDeckOnly,
   );
   if (!result.ok) {
     throw new Error(result.message);
