@@ -454,11 +454,13 @@ export const colourStudioSlideChart = (
     return `Only the first ${studioChartMaxSeries} slices take their own colour.`;
   }
   const palette = studioSlideChartPalette(chart, fallback);
-  const length = Math.max(palette.length, part.index + 1);
-  const colours = Array.from(
-    { length: Math.min(length, studioChartMaxSeries) },
-    (_, i) => palette[i % palette.length]!,
-  );
+  // A palette too short for this slice grows to cover every slice, each
+  // keeping the colour it draws now, so no other slice changes colour.
+  const length =
+    part.index < palette.length
+      ? palette.length
+      : Math.min(chart.categories.length, studioChartMaxSeries);
+  const colours = Array.from({ length }, (_, i) => palette[i % palette.length]!);
   colours[part.index] = color ?? fallback[part.index % fallback.length]!;
   // The palette is dropped only when every slice then draws its default
   // colour. A palette shorter than the slices repeats over the later ones,

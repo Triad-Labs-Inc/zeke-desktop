@@ -421,6 +421,30 @@ describe("chart data commands", () => {
     expect(reset.palette).toEqual([l0, l1, studioChartDefaultLightPalette[2]]);
   });
 
+  it("keeps every other slice's colour when a slice past the palette takes its own", () => {
+    const base = newStudioSlideChart("c1", "pie");
+    const labels = Array.from({ length: 12 }, (_, i) => `S${i + 1}`);
+    const pie = deckWith({
+      ...base,
+      chart: {
+        ...base.chart!,
+        categories: labels,
+        series: [{ ...base.chart!.series[0]!, values: labels.map((_, i) => i + 1) }],
+      },
+    });
+    const drawn = (deck: StudioSlidesDeck): ReadonlyArray<string> => {
+      const palette = chartOf(deck).palette ?? studioChartDefaultLightPalette;
+      return labels.map((_, i) => palette[i % palette.length]!);
+    };
+    const defaults = drawn(pie);
+    const set = colour(pie, { kind: "slice", index: 9 }, "#C2603F");
+    expect(drawn(set)).toEqual(defaults.map((c, i) => (i === 9 ? "#C2603F" : c)));
+    expect(validateStudioSlidesDeck(set).ok).toBe(true);
+    const reset = colour(set, { kind: "slice", index: 9 }, null);
+    expect(chartOf(reset)).not.toHaveProperty("palette");
+    expect(drawn(reset)).toEqual(defaults);
+  });
+
   it("refuses data edits on a chart that shows another chart's data", () => {
     const { chart: _inline, ...box } = newStudioSlideChart("c2", "line");
     const pointer: StudioSlideChartElement = { ...box, chartId: "c1-chart" };
