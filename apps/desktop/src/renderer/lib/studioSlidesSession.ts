@@ -43,11 +43,11 @@ import {
  * unsaved; otherwise the person chooses to reload or reapply, so their change
  * is never silently replaced. Undo history is cleared whenever another writer
  * changes the deck, so undo never removes an agent's edit. A picture taken for
- * the deck is copied into the library at once and declared by the next save.
+ * the deck is copied into the library at once and declared by the first
+ * save that shows it.
  *
  * Which pictures a save declares: every one the saved deck shows; then, of
- * the ones the document declares or this session has just taken, while there
- * is room, first the ones the undo history may bring back or another writer's
+ * the ones the document already declares, while there is room, first the ones the undo history may bring back or another writer's
  * latest version declared, then up to `keptUnusedAssets` more, the newest, so
  * a picture cut and pasted back after a reopen still shows; the rest are
  * removed, as many as one patch holds, the oldest first, and the rest by later
@@ -651,7 +651,9 @@ export const createStudioSlidesSession = (
 
     receiveVersion: (version) => {
       // Whose version it is does not matter: it says which files are gone now.
+      const previews = pictures.previews();
       pictures.markUnavailable(version.unavailableAssetIds ?? []);
+      if (pictures.previews() !== previews) changed();
       if (saving) {
         arrivedDuringSave = version;
         return;

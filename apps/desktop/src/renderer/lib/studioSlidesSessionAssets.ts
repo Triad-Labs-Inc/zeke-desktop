@@ -7,7 +7,11 @@ import {
   studioMaxAssetOpsPerSave,
 } from "./studioSlidesAssetChoice.ts";
 
-/** How many pictures nothing shows or may bring back a save still declares, the newest. */
+/**
+ * How many declared pictures nothing shows or may bring back a save still
+ * declares, the newest; and how many taken pictures no save has declared keep
+ * their previews.
+ */
 export const keptUnusedAssets = 16;
 
 /** The pictures a save declares and the declared ones it removes. */
@@ -32,9 +36,9 @@ export interface StudioSlidesSavePictures {
 export interface StudioSlidesSessionAssets {
   /** Every picture the deck may show; a new set only when one is added. */
   readonly pictureIds: () => ReadonlySet<string>;
-  /** The previews of pictures this session took, kept while a save may still declare them. */
+  /** The previews of pictures this session took that are declared, or the newest undeclared ones. */
   readonly previews: () => Readonly<Record<string, StudioSlideResolvedAsset>>;
-  /** A picture the session copied into the library; the next save declares it if it may. */
+  /** A picture the session copied into the library; the first save that shows it declares it. */
   readonly take: (asset: StudioDocumentAssetRef, preview: StudioSlideResolvedAsset) => void;
   /** The picture changes a save of a deck sends; `commitSave` once that save succeeds. */
   readonly planSave: (pictures: StudioSlidesSavePictures) => StudioSlidesAssetChanges;
@@ -55,7 +59,10 @@ export interface StudioSlidesSessionAssets {
   readonly cancelSave: () => void;
   /** The session now starts from a version that declares these pictures. */
   readonly adopt: (assets: ReadonlyArray<StudioDocumentAssetRef>) => void;
-  /** The declared pictures whose library file is gone; main drops them once unshown. */
+  /**
+   * The declared pictures whose library file is gone; main drops them once
+   * unshown. Their previews go, so they show as unavailable.
+   */
   readonly markUnavailable: (assetIds: ReadonlyArray<string>) => void;
 }
 
@@ -101,10 +108,11 @@ export const createStudioSlidesSessionAssets = (
     if (added) pictureIds = new Set(knownAssets.keys());
   };
   remember(opened);
-  // Pictures taken since the last save that considered them; that save
-  // declares them or drops them for good.
+  // Pictures taken that no save has declared, oldest first. Only a save that
+  // shows one declares it: main refuses a declaration the base version lacks
+  // of a picture nothing shows whose file is gone, which a taken picture's
+  // may be by then, and no later save would leave that declaration out.
   const takenUnsaved = new Set<string>();
-  let sentTaken: ReadonlySet<string> = new Set();
   // The pictures another writer's version declared that ours did not; kept
   // while there is room until the next such version, as an agent may declare
   // a picture in one patch and show it in a later one.
@@ -158,7 +166,7 @@ export const createStudioSlidesSessionAssets = (
         chooseDeclaredAssets({
           known: [...knownAssets.keys()],
           shown,
-          keepable: new Set([...declaredIds, ...takenUnsaved].filter((id) => !unavailable.has(id))),
+          keepable: new Set(declaredIds.filter((id) => !unavailable.has(id))),
           wanted: new Set([...declaredByOthers, ...history]),
           spare: keptUnusedAssets,
         }),
@@ -183,9 +191,6 @@ export const createStudioSlidesSessionAssets = (
       sentAssetIds = [...knownAssets.keys()].filter((id) =>
         wasDeclared.has(id) ? !removing.has(id) : declaring.has(id),
       );
-      // A taken picture the patch had no room to declare stays taken for the next save.
-      const leftOut = new Set(toDeclare.filter((id) => !declaring.has(id)));
-      sentTaken = new Set([...takenUnsaved].filter((id) => !leftOut.has(id)));
       return {
         declare: fitted.declare.flatMap((id) => {
           const ref = knownAssets.get(id);
@@ -209,7 +214,10 @@ export const createStudioSlidesSessionAssets = (
       const savedIds = new Set(uniqueIds(saved));
       declaredIds = sentAssetIds.filter((id) => savedIds.has(id));
       sentShown = null;
-      for (const id of sentTaken) takenUnsaved.delete(id);
+      for (const id of declaredIds) takenUnsaved.delete(id);
+      const undeclaredTaken = [...takenUnsaved];
+      const overPreviewLimit = Math.max(0, undeclaredTaken.length - keptUnusedAssets);
+      for (const id of undeclaredTaken.slice(0, overPreviewLimit)) takenUnsaved.delete(id);
       keepPreviewsOfDeclaredOrTaken();
     },
 
@@ -225,6 +233,7 @@ export const createStudioSlidesSessionAssets = (
 
     markUnavailable: (assetIds) => {
       unavailable = new Set(assetIds);
+      keepPreviewsWhere((id) => !unavailable.has(id));
     },
   };
 };
