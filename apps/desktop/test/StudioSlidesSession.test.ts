@@ -25,6 +25,7 @@ import {
   studioSlidesUndoLimit,
 } from "../src/renderer/lib/studioSlidesSession.ts";
 import type { SlidesSessionProblem } from "../src/renderer/lib/slidesSession.ts";
+import { studioMaxAssetOpsPerSave } from "../src/renderer/lib/studioSlidesAssetChoice.ts";
 import {
   keptUnusedAssets,
   type StudioSlidesAssetChanges,
@@ -178,7 +179,8 @@ const deckShowing = (count: number) => {
  * Saves as main applies a patch: a document holds at most
  * `studioMaxDocumentAssets`, a patch holds at most `studioMaxDocumentPatchOps`
  * operations, its deck shows only pictures it declares, each id is removed at
- * most once, and a picture whose library file was deleted cannot be declared.
+ * most once, a picture whose library file was deleted cannot be declared, and
+ * one already declared stays only while the deck shows it.
  */
 const mainLikeSave = (
   declaredAtOpen: ReadonlyArray<string>,
@@ -189,13 +191,16 @@ const mainLikeSave = (
     const next = new Set(state.declared);
     for (const id of assets.remove) next.delete(id);
     for (const asset of assets.declare) next.add(asset.assetId);
-    const undeclared = [...collectReferencedSlideAssetIds(deck)].some((id) => !next.has(id));
+    const shown = collectReferencedSlideAssetIds(deck);
+    const undeclared = [...shown].some((id) => !next.has(id));
+    const keepsGone = [...next].some((id) => deletedFiles.has(id) && !shown.has(id));
     const removedTwice = new Set(assets.remove).size < assets.remove.length;
     const deleted = assets.declare.some((asset) => deletedFiles.has(asset.assetId));
     const tooManyOps = assets.remove.length + assets.declare.length + 1 > studioMaxDocumentPatchOps;
     if (
       next.size > studioMaxDocumentAssets ||
       undeclared ||
+      keepsGone ||
       removedTwice ||
       deleted ||
       tooManyOps
@@ -1219,6 +1224,50 @@ describe("Studio slides session", () => {
       yield* Effect.promise(settle);
       assert.isNull(session.getSnapshot().problem);
       assert.isFalse(main.state.declared.has("asset-0"));
+    }),
+  );
+
+  it.effect("removes every unshown picture whose file is gone in the save that unshows it", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(studioMaxDocumentAssets);
+      const gone = assets.slice(0, studioMaxAssetOpsPerSave + 1).map((asset) => asset.assetId);
+      const main = mainLikeSave(
+        assets.map((asset) => asset.assetId),
+        new Set(gone),
+      );
+      const session = createStudioSlidesSession({
+        deck,
+        assets,
+        unavailableAssetIds: gone,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      const removePhotos = (count: number) =>
+        deck.slides.flatMap((slide) => {
+          const ids = slide.elements
+            .filter((el) => el.kind === "image" && gone.slice(0, count).includes(el.assetId))
+            .map((el) => el.id);
+          return ids.length > 0
+            ? [{ type: "remove_elements" as const, slideId: slide.id, elementIds: ids }]
+            : [];
+        });
+      // One more than a save can remove is refused before it is made.
+      assert.strictEqual(
+        session.apply(removePhotos(gone.length)),
+        studioSlideImageRefusals.tooManyAtOnce,
+      );
+      assert.isNull(session.apply(removePhotos(studioMaxAssetOpsPerSave)));
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+      assert.isFalse(
+        gone.slice(0, studioMaxAssetOpsPerSave).some((id) => main.state.declared.has(id)),
+      );
+      assert.isTrue(main.state.declared.has(gone.at(-1)!));
     }),
   );
 

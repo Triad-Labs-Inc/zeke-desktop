@@ -56,7 +56,7 @@ export const studioSlideImageRefusals = {
   notAPicture: "Slides take PNG, JPEG, GIF and WebP pictures.",
   tooMany: "This deck holds as many pictures as it can. Delete one to add another.",
   notReapplied: "Some of your changes weren't reapplied because the deck can't show more pictures.",
-  tooManyAtOnce: "This change brings in too many pictures to save at once. Try fewer at a time.",
+  tooManyAtOnce: "This change touches too many pictures to save at once. Try fewer at a time.",
 } as const;
 export const studioMaxSlideFontFamilyLength = 120;
 

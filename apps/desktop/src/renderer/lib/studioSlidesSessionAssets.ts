@@ -118,6 +118,7 @@ export const createStudioSlidesSessionAssets = (
       declared: new Set(declaredIds.filter((id) => sent.has(id))),
       declaredCount: Math.max(declaredIds.length, sentAssetIds.length),
       shown,
+      unavailable,
     });
   };
 
@@ -143,10 +144,14 @@ export const createStudioSlidesSessionAssets = (
         }),
       );
       const toDeclare = [...toKeep].filter((id) => !wasDeclared.has(id));
+      const toRemove = [...knownAssets.keys()].filter(
+        (id) => wasDeclared.has(id) && !toKeep.has(id),
+      );
       const fitted = fitAssetChangesToPatch({
         declaredCount: declaredIds.length,
         declare: toDeclare,
-        remove: [...knownAssets.keys()].filter((id) => wasDeclared.has(id) && !toKeep.has(id)),
+        mustRemove: toRemove.filter((id) => unavailable.has(id)),
+        remove: toRemove.filter((id) => !unavailable.has(id)),
         shown,
       });
       const declaring = new Set(fitted.declare);
