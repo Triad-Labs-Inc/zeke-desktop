@@ -169,6 +169,46 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       );
     `);
   },
+  // Migration 2 (user_version 1 -> 2): Spaces, kept on this computer only.
+  // `published_copies`: where library files were published into a Space
+  // (`studioPublishOps.ts`). `pending_publishes`: the request id of a
+  // publish whose outcome is not known yet, per file and Space, with the
+  // title and seed it sent, so trying again the same copy never makes a
+  // second one (`studioPublishOps.ts`); the database
+  // is one workspace's, so the workspace is implied. `copied_from`: which
+  // Space document a library file is a private copy of
+  // (`studioCopiedFromOps.ts`).
+  (database) => {
+    database.exec(`
+      CREATE TABLE published_copies (
+        request_id TEXT PRIMARY KEY,
+        file_id TEXT NOT NULL REFERENCES library_files (file_id) ON DELETE CASCADE,
+        space_id TEXT NOT NULL,
+        space_name TEXT NOT NULL,
+        doc_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        published_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX published_copies_file_idx ON published_copies (file_id, published_at DESC);
+      CREATE TABLE pending_publishes (
+        file_id TEXT NOT NULL REFERENCES library_files (file_id) ON DELETE CASCADE,
+        space_id TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        seed_sha256 TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        PRIMARY KEY (file_id, space_id)
+      ) STRICT;
+      CREATE TABLE copied_from (
+        file_id TEXT PRIMARY KEY REFERENCES library_files (file_id) ON DELETE CASCADE,
+        doc_id TEXT NOT NULL,
+        space_id TEXT,
+        space_name TEXT NOT NULL,
+        title TEXT NOT NULL,
+        copied_at TEXT NOT NULL
+      ) STRICT;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -278,8 +318,37 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "created_at",
   ],
   library_file_search_fts: ["file_id", "display_name", "relative_path", "content"],
+  published_copies: [
+    "request_id",
+    "file_id",
+    "space_id",
+    "space_name",
+    "doc_id",
+    "title",
+    "published_at",
+  ],
+  pending_publishes: ["file_id", "space_id", "request_id", "title", "seed_sha256", "started_at"],
+  copied_from: ["file_id", "doc_id", "space_id", "space_name", "title", "copied_at"],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
+
+/** The schema version that added each table after the first. */
+const studioTableAddedIn: Readonly<Record<string, number>> = {
+  published_copies: 2,
+  pending_publishes: 2,
+  copied_from: 2,
+};
+
+/**
+ * The tables and columns a database at `version` holds, so one from an
+ * earlier version is checked against its own layout before it migrates.
+ */
+export const studioExpectedSchemaAt = (version: number): StudioExpectedSchema =>
+  Object.fromEntries(
+    Object.entries(studioExpectedSchema).filter(
+      ([table]) => (studioTableAddedIn[table] ?? 1) <= version,
+    ),
+  );
 
 export const studioSchemaVersion = studioMigrations.length;

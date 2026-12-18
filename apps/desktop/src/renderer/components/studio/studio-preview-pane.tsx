@@ -9,6 +9,9 @@ import {
   isHistoricalPreview,
   previewActiveVersionNumber,
 } from "../file-preview/file-preview-types.ts";
+import { studioPublishDefaultTitle } from "../../../studioPublishKinds.ts";
+import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
+import { StudioPublishBar } from "./studio-publish-bar.tsx";
 import { StudioSheetsViewer } from "./studio-sheets-viewer.tsx";
 import { StudioSlidesDocument } from "./studio-slides-document.tsx";
 import type { SlidesEditorMenuGroup, SlidesEditorMenuItem } from "./studio-slides-editor.tsx";
@@ -26,6 +29,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
   const fileVersionsById = useStudioStore((s) => s.fileVersionsById);
   const busyAction = useStudioStore((s) => s.busyAction);
   const actions = useStudioStore((s) => s.actions);
+  const scope = useStudioStore((s) => s.scope);
 
   const file = useMemo(
     () =>
@@ -273,27 +277,39 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
         onClose={previewActions.onClose}
       />
     ) : readyPayload?.kind === "sheets" ? (
-      <StudioSheetsViewer
-        key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
-        fileId={readyPayload.fileId}
-        versionId={readyPayload.versionId}
-        versionNumber={readyPayload.versionNumber}
-        workbook={readyPayload.workbook}
-        charts={readyPayload.charts}
-        title={source.displayName}
-        readOnly={source.isHistorical === true || !readyPayload.isLatest}
-        exporting={busyAction}
-        onExportSheet={async (format, sheetId) => {
-          await actions.saveDocumentExport(
-            source.id,
-            format,
-            previewTarget?.versionNumber ?? undefined,
-            format === "csv" ? sheetId : undefined,
-          );
-        }}
-        onPatchDocument={actions.patchDocument}
-        onReloadLatest={handleReloadLatest}
-      />
+      <div className="flex min-h-0 flex-1 flex-col">
+        <StudioCopiedFromNote fileId={readyPayload.fileId} scope={scope} />
+        {/* Publishing reads the latest saved version, so only it offers to. */}
+        {source.isHistorical === true || !readyPayload.isLatest ? null : (
+          <StudioPublishBar
+            fileId={readyPayload.fileId}
+            documentKind="sheets"
+            title={studioPublishDefaultTitle(source.displayName)}
+            scope={scope}
+          />
+        )}
+        <StudioSheetsViewer
+          key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
+          fileId={readyPayload.fileId}
+          versionId={readyPayload.versionId}
+          versionNumber={readyPayload.versionNumber}
+          workbook={readyPayload.workbook}
+          charts={readyPayload.charts}
+          title={source.displayName}
+          readOnly={source.isHistorical === true || !readyPayload.isLatest}
+          exporting={busyAction}
+          onExportSheet={async (format, sheetId) => {
+            await actions.saveDocumentExport(
+              source.id,
+              format,
+              previewTarget?.versionNumber ?? undefined,
+              format === "csv" ? sheetId : undefined,
+            );
+          }}
+          onPatchDocument={actions.patchDocument}
+          onReloadLatest={handleReloadLatest}
+        />
+      </div>
     ) : undefined;
 
   const notice =

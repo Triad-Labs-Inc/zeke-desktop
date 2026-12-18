@@ -29,10 +29,13 @@ import {
 } from "./studioLibraryOps.ts";
 import {
   studioExpectedSchema,
+  studioExpectedSchemaAt,
   type StudioExpectedSchema,
   studioMigrations,
   studioSchemaVersion,
 } from "./studioMigrations.ts";
+import { makeCopiedFromOps, type RecordCopiedFromInput } from "./studioCopiedFromOps.ts";
+import { makePublishOps, type RecordPublishedCopyInput } from "./studioPublishOps.ts";
 import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
 import { classifyStudioSqliteError, inStudioTransaction } from "./studioRows.ts";
 import {
@@ -76,6 +79,8 @@ export type {
   ListApprovalsFilter,
   ListLibraryFilesOptions,
   RecordLibraryFileVersionInput,
+  RecordCopiedFromInput,
+  RecordPublishedCopyInput,
   RetireProviderSessionsFilter,
   SearchLibraryFilesOptions,
   StartRunInput,
@@ -170,7 +175,7 @@ const assertSupportedLayout = (
     }
     return foundVersion;
   }
-  verifySchema(database, dbPath, studioExpectedSchema);
+  verifySchema(database, dbPath, studioExpectedSchemaAt(foundVersion));
   if (options?.quickCheck) {
     verifyForeignKeys(database, dbPath);
   }
@@ -294,6 +299,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       runOp,
       runSummaryOf: run.helpers.runSummaryOf,
     });
+    const publish = makePublishOps({ db: database, dbPath, runOp });
+    const copiedFrom = makeCopiedFromOps({ db: database, dbPath, runOp });
 
     return {
       dbPath,
@@ -316,6 +323,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...runStream,
       ...approval,
       ...library,
+      ...publish,
+      ...copiedFrom,
     };
   } catch (error) {
     if (db !== undefined && db.isOpen) {

@@ -99,6 +99,13 @@ with ten blocks or more is refused (`shrink_blocked`) and leaves the copy as it 
 empty read must never wipe what search and agents see. Content the doc format cannot read is
 skipped, never repaired, so the room keeps it intact for a newer client.
 
+A publish into a Space (`spacePublishes.ts`) is the one write whose room holds state before its
+`docs` row exists. Two traps follow. The room's own first projection job finds that doc `missing`
+and is dropped, so the publish must project for itself. And a room whose `docs` row may never
+come must be wiped by whatever drops its unfinished `space_publishes` row (a failed publish, the
+hourly sweep, or a Space, member or workspace going away); never answer a refused seed by
+deleting the doc, since on a retry the room holds this publish's own state.
+
 Message `sequence` numbers are allocated per channel by Postgres inside the write transaction, and
 the server tells clients where to connect, so an individual hot channel can later move to its own
 Durable Object room without changing message semantics.

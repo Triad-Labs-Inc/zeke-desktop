@@ -37,7 +37,6 @@ describe("StudioStore schema v1, validation & non-destructive preflight", () => 
           Effect.gen(function* () {
             const report = yield* studio.openScope(scopeA);
             assert.deepStrictEqual(report.interruptedRunIds, []);
-            assert.strictEqual(studioSchemaVersion, 1);
 
             const inspect = new DatabaseSync(dbPath, { readOnly: true });
             try {
@@ -237,7 +236,7 @@ describe("StudioStore schema v1, validation & non-destructive preflight", () => 
         const dbPathCol = studioDbPath(root, scopeCol);
         const damagedCol = new DatabaseSync(dbPathCol);
         studioMigrations[0]!(damagedCol, dbPathCol);
-        damagedCol.exec(`PRAGMA user_version = ${studioSchemaVersion};`);
+        damagedCol.exec("PRAGMA user_version = 1;");
         damagedCol.exec("ALTER TABLE provider_sessions DROP COLUMN account_fingerprint;");
         damagedCol.close();
         const beforeCol = readFileSync(dbPathCol);
@@ -258,7 +257,7 @@ describe("StudioStore schema v1, validation & non-destructive preflight", () => 
         const damagedFk = new DatabaseSync(dbPathFk);
         damagedFk.exec("PRAGMA foreign_keys = OFF;");
         studioMigrations[0]!(damagedFk, dbPathFk);
-        damagedFk.exec(`PRAGMA user_version = ${studioSchemaVersion};`);
+        damagedFk.exec("PRAGMA user_version = 1;");
         damagedFk.exec(
           `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at)
            VALUES ('orphan-msg', 'missing-chat', 0, NULL, 'user', 'hi', '[]', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,

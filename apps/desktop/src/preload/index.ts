@@ -30,7 +30,11 @@ import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
 import { handedFilesOf } from "./handedFiles.ts";
 import { createSlidesPresenterPreloadApi } from "./slidesPresenterBridge.ts";
-import { createStudioPreloadApi } from "./studioBridge.ts";
+import {
+  createStudioPreloadApi,
+  createStudioPrivateCopyPreloadApi,
+  createStudioPublishPreloadApi,
+} from "./studioBridge.ts";
 import { customEmojiMaxBytes } from "@zeke/shared/customEmojiNames";
 import { workspaceIconMaxBytes } from "@zeke/shared/workspaceIcons";
 
@@ -951,6 +955,8 @@ const api: ZekeApi = {
     };
   },
   ...createStudioPreloadApi(ipcRenderer, (file) => webUtils.getPathForFile(file)),
+  ...createStudioPublishPreloadApi(ipcRenderer),
+  ...createStudioPrivateCopyPreloadApi(ipcRenderer),
   ...createSlidesPresenterPreloadApi(ipcRenderer),
 };
 

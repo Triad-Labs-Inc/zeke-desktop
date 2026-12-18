@@ -260,6 +260,10 @@ export const makeLibraryOps = (args: {
     `SELECT * FROM library_files
       WHERE source_chat_id = ? AND relative_path = ? AND deleted_at IS NULL`,
   );
+  const selectActivePathsEndingWithStmt = db.prepare(
+    `SELECT relative_path FROM library_files
+      WHERE deleted_at IS NULL AND relative_path LIKE ? ESCAPE '\\'`,
+  );
   const selectActiveFilesByChatRefStmt = db.prepare(
     `SELECT * FROM library_files
       WHERE source_chat_id = ?
@@ -611,6 +615,20 @@ export const makeLibraryOps = (args: {
         assertBoundedString("library_file", "relativePath", relativePath, 1, 1024);
         const row = selectActiveFileByChatPathStmt.get(sourceChatId, relativePath);
         return row === undefined ? undefined : decodeLibraryFileRow(dbPath, row);
+      }),
+
+    /**
+     * The relative path of every live file in the library that ends with
+     * `suffix`, with no cap, for picking a name no file has. SQLite's
+     * `LIKE` ignores case for ASCII letters only: give an ASCII suffix.
+     */
+    listActiveRelativePathsEndingWith: (suffix: string): ReadonlyArray<string> =>
+      runOp("list_active_relative_paths_ending_with", () => {
+        assertBoundedString("library_file", "suffix", suffix, 1, 1024);
+        const pattern = `%${suffix.replaceAll(/[\\%_]/g, (ch) => `\\${ch}`)}`;
+        return selectActivePathsEndingWithStmt
+          .all(pattern)
+          .map((row) => readTextColumn(dbPath, row.relative_path, "corrupt_library_relative_path"));
       }),
 
     findActiveLibraryFilesByRef: (

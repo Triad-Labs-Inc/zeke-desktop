@@ -920,7 +920,12 @@ describe("removeWorkspaceMember and addChannelMember at the same moment", () => 
             // The removal always succeeds, so it was never aborted as a deadlock.
             assert.deepStrictEqual(
               removed,
-              Exit.succeed({ slackTokens: [], spaces: [], spaceMemberUserIds: [] }),
+              Exit.succeed({
+                slackTokens: [],
+                spaces: [],
+                spaceMemberUserIds: [],
+                droppedPublishDocIds: [],
+              }),
               `round ${round}`,
             );
             // The add either ran first or found the newcomer gone.

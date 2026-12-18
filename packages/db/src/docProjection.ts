@@ -15,6 +15,7 @@ import {
   type DatabaseError,
   drizzleOf,
   inTransaction,
+  type Transaction,
   toDatabaseError,
 } from "./Database.ts";
 import type { DocAccess } from "./docs.ts";
@@ -213,6 +214,24 @@ const editorOf = (userId: string | null) =>
 /** Rows per insert: five values each, far under Postgres' 65535 bound parameters. */
 const insertChunk = 1000;
 
+/** What {@link projectDocBlocks} projects. */
+export interface DocProjectionInput {
+  readonly workspaceId: string;
+  readonly docId: string;
+  readonly formatVersion: number;
+  /** The doc's kind as its room holds it. */
+  readonly kind: DocKind;
+  readonly blocks: ReadonlyArray<DocBlockInput>;
+  readonly editedAt: Date;
+  /** Who made the edit at `editedAt`, as the room recorded it (see above). */
+  readonly editedByUserId?: string | null | undefined;
+  readonly snapshot?: Uint8Array | undefined;
+  /** Defaults to `docVersionMinIntervalMs`. */
+  readonly versionMinIntervalMs?: number | undefined;
+  /** Defaults to `docMaxVersionsPerDoc`; a test lowers it. */
+  readonly maxVersions?: number | undefined;
+}
+
 /**
  * Replaces the readable copy of the doc `workspaceId`/`docId` with
  * `blocks`, in one transaction under the lock of its `docs` row, and
@@ -255,286 +274,280 @@ const insertChunk = 1000;
  * number) holding this state and time, so the end of every editing burst
  * is kept and no id ever names two states.
  */
-export const projectDocBlocks = (input: {
-  readonly workspaceId: string;
-  readonly docId: string;
-  readonly formatVersion: number;
-  /** The doc's kind as its room holds it. */
-  readonly kind: DocKind;
-  readonly blocks: ReadonlyArray<DocBlockInput>;
-  readonly editedAt: Date;
-  /** Who made the edit at `editedAt`, as the room recorded it (see above). */
-  readonly editedByUserId?: string | null | undefined;
-  readonly snapshot?: Uint8Array | undefined;
-  /** Defaults to `docVersionMinIntervalMs`. */
-  readonly versionMinIntervalMs?: number | undefined;
-  /** Defaults to `docMaxVersionsPerDoc`; a test lowers it. */
-  readonly maxVersions?: number | undefined;
-}): Effect.Effect<DocProjectionResult, DatabaseError, Database> =>
+export const projectDocBlocks = (
+  input: DocProjectionInput,
+): Effect.Effect<DocProjectionResult, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (!uuidShape.test(input.workspaceId) || !uuidShape.test(input.docId)) {
       return { kind: "missing" } as const;
     }
-    const next = toRows(input.blocks);
     const drizzle = drizzleOf(yield* Database);
-    return yield* inTransaction(drizzle, (tx) =>
-      Effect.gen(function* (): Effect.fn.Return<DocProjectionResult, DatabaseError> {
-        const scope = and(
-          eq(docBlocks.workspaceId, input.workspaceId),
-          eq(docBlocks.docId, input.docId),
-        );
-        const [doc] = yield* tx
-          .select({
-            kind: docs.kind,
-            formatVersion: docs.formatVersion,
-            createdAt: docs.createdAt,
-            editedAt: docs.editedAt,
-            editedByUserId: docs.editedByUserId,
-            title: docs.title,
-          })
-          .from(docs)
-          .where(and(eq(docs.workspaceId, input.workspaceId), eq(docs.id, input.docId)))
-          .for("update")
-          .pipe(Effect.mapError(toDatabaseError));
-        if (doc === undefined) {
-          return { kind: "missing" };
-        }
-        if (doc.kind !== input.kind) {
-          return { kind: "wrong_kind" };
-        }
-        const newestFormat = newestDocFormatVersionOf(doc.kind);
-        if (
-          !Number.isSafeInteger(input.formatVersion) ||
-          input.formatVersion < docStartFormatVersion ||
-          input.formatVersion > newestFormat ||
-          doc.formatVersion > newestFormat
-        ) {
-          return { kind: "unsupported_format" };
-        }
-        const [last] = yield* tx
-          .select({ seq: docChanges.seq, kind: docChanges.kind })
-          .from(docChanges)
-          .where(
-            and(eq(docChanges.workspaceId, input.workspaceId), eq(docChanges.docId, input.docId)),
-          )
-          .orderBy(sql`${docChanges.seq} desc`)
-          .limit(1)
-          .pipe(Effect.mapError(toDatabaseError));
-        // Before the first projection `edited_at` is the doc's creation
-        // time by Postgres' clock, not a snapshot's, so it decides nothing.
-        // Only a projection moves `edited_at` (always later), and a doc
-        // with no blocks records no change: either shows one already ran.
-        const projected = last !== undefined || doc.editedAt.getTime() > doc.createdAt.getTime();
-        if (projected && input.editedAt.getTime() < doc.editedAt.getTime()) {
-          return { kind: "stale" };
-        }
-        if (input.formatVersion > doc.formatVersion) {
-          yield* tx
-            .execute(
-              sql`update ${docs} set format_version = greatest(format_version, ${input.formatVersion}::integer)
-                where ${docs.workspaceId} = ${input.workspaceId}::uuid
-                  and ${docs.id} = ${input.docId}::uuid`,
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-        }
-        const nextSeq = (last?.seq ?? 0) + 1;
-        const previous = yield* tx
-          .select({
-            blockId: docBlocks.blockId,
-            kind: docBlocks.kind,
-            position: docBlocks.position,
-            text: docBlocks.text,
-          })
-          .from(docBlocks)
-          .where(scope)
-          .pipe(Effect.mapError(toDatabaseError));
+    return yield* inTransaction(drizzle, (tx) => projectDocBlocksIn(tx, input));
+  }).pipe(Effect.withSpan("projectDocBlocks"));
 
-        if (isDocShrinkBlocked(previous.length, next.length)) {
-          if (last?.kind !== "shrink_blocked") {
-            yield* tx
-              .insert(docChanges)
-              .values({
-                workspaceId: input.workspaceId,
-                docId: input.docId,
-                seq: nextSeq,
-                kind: "shrink_blocked",
-                blockCount: previous.length,
-                blocksAdded: 0,
-                blocksUpdated: 0,
-                blocksRemoved: 0,
-                changedBlockIds: [],
-              })
-              .pipe(Effect.mapError(toDatabaseError));
-          }
-          return {
-            kind: "shrink_blocked",
-            previousCount: previous.length,
-            nextCount: next.length,
-          };
-        }
+/**
+ * {@link projectDocBlocks} inside a transaction the caller holds, for a
+ * write that must project in the same commit (a publish to a Space,
+ * `spacePublishes.ts`). The ids must already be uuids.
+ */
+export const projectDocBlocksIn = (
+  tx: Transaction,
+  input: DocProjectionInput,
+): Effect.Effect<DocProjectionResult, DatabaseError> =>
+  Effect.gen(function* (): Effect.fn.Return<DocProjectionResult, DatabaseError> {
+    const next = toRows(input.blocks);
+    const scope = and(
+      eq(docBlocks.workspaceId, input.workspaceId),
+      eq(docBlocks.docId, input.docId),
+    );
+    const [doc] = yield* tx
+      .select({
+        kind: docs.kind,
+        formatVersion: docs.formatVersion,
+        createdAt: docs.createdAt,
+        editedAt: docs.editedAt,
+        editedByUserId: docs.editedByUserId,
+        title: docs.title,
+      })
+      .from(docs)
+      .where(and(eq(docs.workspaceId, input.workspaceId), eq(docs.id, input.docId)))
+      .for("update")
+      .pipe(Effect.mapError(toDatabaseError));
+    if (doc === undefined) {
+      return { kind: "missing" };
+    }
+    if (doc.kind !== input.kind) {
+      return { kind: "wrong_kind" };
+    }
+    const newestFormat = newestDocFormatVersionOf(doc.kind);
+    if (
+      !Number.isSafeInteger(input.formatVersion) ||
+      input.formatVersion < docStartFormatVersion ||
+      input.formatVersion > newestFormat ||
+      doc.formatVersion > newestFormat
+    ) {
+      return { kind: "unsupported_format" };
+    }
+    const [last] = yield* tx
+      .select({ seq: docChanges.seq, kind: docChanges.kind })
+      .from(docChanges)
+      .where(and(eq(docChanges.workspaceId, input.workspaceId), eq(docChanges.docId, input.docId)))
+      .orderBy(sql`${docChanges.seq} desc`)
+      .limit(1)
+      .pipe(Effect.mapError(toDatabaseError));
+    // Before the first projection `edited_at` is the doc's creation
+    // time by Postgres' clock, not a snapshot's, so it decides nothing.
+    // Only a projection moves `edited_at` (always later), and a doc
+    // with no blocks records no change: either shows one already ran.
+    const projected = last !== undefined || doc.editedAt.getTime() > doc.createdAt.getTime();
+    if (projected && input.editedAt.getTime() < doc.editedAt.getTime()) {
+      return { kind: "stale" };
+    }
+    if (input.formatVersion > doc.formatVersion) {
+      yield* tx
+        .execute(
+          sql`update ${docs} set format_version = greatest(format_version, ${input.formatVersion}::integer)
+            where ${docs.workspaceId} = ${input.workspaceId}::uuid
+              and ${docs.id} = ${input.docId}::uuid`,
+        )
+        .pipe(Effect.mapError(toDatabaseError));
+    }
+    const nextSeq = (last?.seq ?? 0) + 1;
+    const previous = yield* tx
+      .select({
+        blockId: docBlocks.blockId,
+        kind: docBlocks.kind,
+        position: docBlocks.position,
+        text: docBlocks.text,
+      })
+      .from(docBlocks)
+      .where(scope)
+      .pipe(Effect.mapError(toDatabaseError));
 
-        // A formatting-only edit (bold, a link's target) leaves every
-        // block as it was but changes the Yjs state, so a version is kept
-        // whether or not the blocks changed.
-        const keepVersion = Effect.gen(function* () {
-          const snapshot = input.snapshot;
-          if (
-            snapshot === undefined ||
-            snapshot.byteLength === 0 ||
-            snapshot.byteLength > docMaxEncodedBytes
-          ) {
-            return;
-          }
-          const versionScope = and(
-            eq(docVersions.workspaceId, input.workspaceId),
-            eq(docVersions.docId, input.docId),
-          );
-          const [latest] = yield* tx
-            .select({
-              id: docVersions.id,
-              versionNumber: docVersions.versionNumber,
-              title: docVersions.title,
-              formatVersion: docVersions.formatVersion,
-              snapshot: docVersions.snapshot,
-              createdAt: docVersions.createdAt,
-            })
-            .from(docVersions)
-            .where(versionScope)
-            .orderBy(desc(docVersions.versionNumber))
-            .limit(1)
-            .pipe(Effect.mapError(toDatabaseError));
-          if (
-            latest !== undefined &&
-            latest.title === doc.title &&
-            latest.formatVersion === input.formatVersion &&
-            sameBytes(latest.snapshot, snapshot)
-          ) {
-            return;
-          }
-          const minIntervalMs = input.versionMinIntervalMs ?? docVersionMinIntervalMs;
-          const replacesLatest =
-            latest !== undefined &&
-            input.editedAt.getTime() - latest.createdAt.getTime() < minIntervalMs;
-          // A version's bytes never change under its id: a client that
-          // previewed it copies exactly what it saw, or gets not found once
-          // a newer state replaced it under a new id.
-          if (replacesLatest) {
-            yield* tx
-              .delete(docVersions)
-              .where(and(versionScope, eq(docVersions.id, latest.id)))
-              .pipe(Effect.mapError(toDatabaseError));
-          }
-          const versionNumber = replacesLatest
-            ? latest.versionNumber
-            : (latest?.versionNumber ?? 0) + 1;
-          yield* tx
-            .insert(docVersions)
-            .values({
-              workspaceId: input.workspaceId,
-              docId: input.docId,
-              versionNumber,
-              title: doc.title,
-              formatVersion: input.formatVersion,
-              snapshot,
-              byteLength: snapshot.byteLength,
-              createdAt: input.editedAt,
-            })
-            .pipe(Effect.mapError(toDatabaseError));
-          const maxVersions = input.maxVersions ?? docMaxVersionsPerDoc;
-          // Numbers count up by one and only the oldest are ever deleted,
-          // so the newest `maxVersions` are the numbers above this.
-          if (versionNumber > maxVersions) {
-            yield* tx
-              .delete(docVersions)
-              .where(and(versionScope, lte(docVersions.versionNumber, versionNumber - maxVersions)))
-              .pipe(Effect.mapError(toDatabaseError));
-          }
-        });
-
-        const { added, updated, removed } = diffBlocks(previous, next);
-        const editedBy = input.editedByUserId;
-        const moveEditedAt = Effect.gen(function* () {
-          const [moved] = yield* tx
-            .update(docs)
-            .set(
-              editedBy === undefined
-                ? { editedAt: input.editedAt }
-                : { editedAt: input.editedAt, editedByUserId: editorOf(editedBy) },
-            )
-            .where(and(eq(docs.workspaceId, input.workspaceId), eq(docs.id, input.docId)))
-            .returning({ editedByUserId: docs.editedByUserId })
-            .pipe(Effect.mapError(toDatabaseError));
-          if (moved === undefined || moved.editedByUserId === doc.editedByUserId) {
-            return noEditorChange;
-          }
-          return {
-            editorChangedFor: yield* readAudience(tx, input.workspaceId, input.docId),
-          } satisfies EditorChange;
-        });
-        const later = input.editedAt.getTime() > doc.editedAt.getTime();
-        if (added.length === 0 && updated.length === 0 && removed.length === 0) {
-          const editor = later ? yield* moveEditedAt : noEditorChange;
-          yield* keepVersion;
-          return { kind: "unchanged", ...editor };
-        }
-
-        // Unchanged rows keep their positions; every other row is deleted,
-        // then the added and changed ones inserted, so a reorder never
-        // meets the unique (doc, position) or (doc, block) index halfway.
-        const stale = [...removed, ...updated].map((block) => block.blockId);
-        for (let start = 0; start < stale.length; start += insertChunk) {
-          yield* tx
-            .delete(docBlocks)
-            .where(and(scope, inArray(docBlocks.blockId, stale.slice(start, start + insertChunk))))
-            .pipe(Effect.mapError(toDatabaseError));
-        }
-        const fresh = [...added, ...updated];
-        for (let start = 0; start < fresh.length; start += insertChunk) {
-          yield* tx
-            .insert(docBlocks)
-            .values(
-              fresh.slice(start, start + insertChunk).map((block) => ({
-                workspaceId: input.workspaceId,
-                docId: input.docId,
-                blockId: block.blockId,
-                kind: block.kind,
-                position: block.position,
-                text: block.text,
-              })),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-        }
-
-        const changedBlockIds = [...added, ...updated, ...removed]
-          .map((block) => block.blockId)
-          .slice(0, docChangeMaxBlockIds);
+    if (isDocShrinkBlocked(previous.length, next.length)) {
+      if (last?.kind !== "shrink_blocked") {
         yield* tx
           .insert(docChanges)
           .values({
             workspaceId: input.workspaceId,
             docId: input.docId,
             seq: nextSeq,
-            kind: "updated",
-            blockCount: next.length,
-            blocksAdded: added.length,
-            blocksUpdated: updated.length,
-            blocksRemoved: removed.length,
-            changedBlockIds,
+            kind: "shrink_blocked",
+            blockCount: previous.length,
+            blocksAdded: 0,
+            blocksUpdated: 0,
+            blocksRemoved: 0,
+            changedBlockIds: [],
           })
           .pipe(Effect.mapError(toDatabaseError));
-        const editor = later ? yield* moveEditedAt : noEditorChange;
-        yield* keepVersion;
-        return {
-          kind: "updated",
-          seq: nextSeq,
-          blocksAdded: added.length,
-          blocksUpdated: updated.length,
-          blocksRemoved: removed.length,
-          ...editor,
-        };
-      }),
-    );
-  }).pipe(Effect.withSpan("projectDocBlocks"));
+      }
+      return {
+        kind: "shrink_blocked",
+        previousCount: previous.length,
+        nextCount: next.length,
+      };
+    }
+
+    // A formatting-only edit (bold, a link's target) leaves every
+    // block as it was but changes the Yjs state, so a version is kept
+    // whether or not the blocks changed.
+    const keepVersion = Effect.gen(function* () {
+      const snapshot = input.snapshot;
+      if (
+        snapshot === undefined ||
+        snapshot.byteLength === 0 ||
+        snapshot.byteLength > docMaxEncodedBytes
+      ) {
+        return;
+      }
+      const versionScope = and(
+        eq(docVersions.workspaceId, input.workspaceId),
+        eq(docVersions.docId, input.docId),
+      );
+      const [latest] = yield* tx
+        .select({
+          id: docVersions.id,
+          versionNumber: docVersions.versionNumber,
+          title: docVersions.title,
+          formatVersion: docVersions.formatVersion,
+          snapshot: docVersions.snapshot,
+          createdAt: docVersions.createdAt,
+        })
+        .from(docVersions)
+        .where(versionScope)
+        .orderBy(desc(docVersions.versionNumber))
+        .limit(1)
+        .pipe(Effect.mapError(toDatabaseError));
+      if (
+        latest !== undefined &&
+        latest.title === doc.title &&
+        latest.formatVersion === input.formatVersion &&
+        sameBytes(latest.snapshot, snapshot)
+      ) {
+        return;
+      }
+      const minIntervalMs = input.versionMinIntervalMs ?? docVersionMinIntervalMs;
+      const replacesLatest =
+        latest !== undefined &&
+        input.editedAt.getTime() - latest.createdAt.getTime() < minIntervalMs;
+      // A version's bytes never change under its id: a client that
+      // previewed it copies exactly what it saw, or gets not found once
+      // a newer state replaced it under a new id.
+      if (replacesLatest) {
+        yield* tx
+          .delete(docVersions)
+          .where(and(versionScope, eq(docVersions.id, latest.id)))
+          .pipe(Effect.mapError(toDatabaseError));
+      }
+      const versionNumber = replacesLatest
+        ? latest.versionNumber
+        : (latest?.versionNumber ?? 0) + 1;
+      yield* tx
+        .insert(docVersions)
+        .values({
+          workspaceId: input.workspaceId,
+          docId: input.docId,
+          versionNumber,
+          title: doc.title,
+          formatVersion: input.formatVersion,
+          snapshot,
+          byteLength: snapshot.byteLength,
+          createdAt: input.editedAt,
+        })
+        .pipe(Effect.mapError(toDatabaseError));
+      const maxVersions = input.maxVersions ?? docMaxVersionsPerDoc;
+      // Numbers count up by one and only the oldest are ever deleted,
+      // so the newest `maxVersions` are the numbers above this.
+      if (versionNumber > maxVersions) {
+        yield* tx
+          .delete(docVersions)
+          .where(and(versionScope, lte(docVersions.versionNumber, versionNumber - maxVersions)))
+          .pipe(Effect.mapError(toDatabaseError));
+      }
+    });
+
+    const { added, updated, removed } = diffBlocks(previous, next);
+    const editedBy = input.editedByUserId;
+    const moveEditedAt = Effect.gen(function* () {
+      const [moved] = yield* tx
+        .update(docs)
+        .set(
+          editedBy === undefined
+            ? { editedAt: input.editedAt }
+            : { editedAt: input.editedAt, editedByUserId: editorOf(editedBy) },
+        )
+        .where(and(eq(docs.workspaceId, input.workspaceId), eq(docs.id, input.docId)))
+        .returning({ editedByUserId: docs.editedByUserId })
+        .pipe(Effect.mapError(toDatabaseError));
+      if (moved === undefined || moved.editedByUserId === doc.editedByUserId) {
+        return noEditorChange;
+      }
+      return {
+        editorChangedFor: yield* readAudience(tx, input.workspaceId, input.docId),
+      } satisfies EditorChange;
+    });
+    const later = input.editedAt.getTime() > doc.editedAt.getTime();
+    if (added.length === 0 && updated.length === 0 && removed.length === 0) {
+      const editor = later ? yield* moveEditedAt : noEditorChange;
+      yield* keepVersion;
+      return { kind: "unchanged", ...editor };
+    }
+
+    // Unchanged rows keep their positions; every other row is deleted,
+    // then the added and changed ones inserted, so a reorder never
+    // meets the unique (doc, position) or (doc, block) index halfway.
+    const stale = [...removed, ...updated].map((block) => block.blockId);
+    for (let start = 0; start < stale.length; start += insertChunk) {
+      yield* tx
+        .delete(docBlocks)
+        .where(and(scope, inArray(docBlocks.blockId, stale.slice(start, start + insertChunk))))
+        .pipe(Effect.mapError(toDatabaseError));
+    }
+    const fresh = [...added, ...updated];
+    for (let start = 0; start < fresh.length; start += insertChunk) {
+      yield* tx
+        .insert(docBlocks)
+        .values(
+          fresh.slice(start, start + insertChunk).map((block) => ({
+            workspaceId: input.workspaceId,
+            docId: input.docId,
+            blockId: block.blockId,
+            kind: block.kind,
+            position: block.position,
+            text: block.text,
+          })),
+        )
+        .pipe(Effect.mapError(toDatabaseError));
+    }
+
+    const changedBlockIds = [...added, ...updated, ...removed]
+      .map((block) => block.blockId)
+      .slice(0, docChangeMaxBlockIds);
+    yield* tx
+      .insert(docChanges)
+      .values({
+        workspaceId: input.workspaceId,
+        docId: input.docId,
+        seq: nextSeq,
+        kind: "updated",
+        blockCount: next.length,
+        blocksAdded: added.length,
+        blocksUpdated: updated.length,
+        blocksRemoved: removed.length,
+        changedBlockIds,
+      })
+      .pipe(Effect.mapError(toDatabaseError));
+    const editor = later ? yield* moveEditedAt : noEditorChange;
+    yield* keepVersion;
+    return {
+      kind: "updated",
+      seq: nextSeq,
+      blocksAdded: added.length,
+      blocksUpdated: updated.length,
+      blocksRemoved: removed.length,
+      ...editor,
+    };
+  });
 
 /** The readable copy of the doc `access` names, in document order. */
 export const listDocBlocks = (

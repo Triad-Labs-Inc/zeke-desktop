@@ -1,4 +1,4 @@
-import { FilterIcon } from "lucide-react";
+import { CopyIcon, FilterIcon } from "lucide-react";
 import { memo } from "react";
 import { Button } from "../ui/button.tsx";
 
@@ -26,7 +26,8 @@ export const sheetRoleLine = (
 
 /**
  * A viewer's or commenter's workbook (board D24): one calm line in place of
- * the toolbar, then Filter, which filters for this person alone.
+ * the toolbar, then Take a private copy (into Studio, where they can edit
+ * it), and Filter, which filters for this person alone.
  */
 export const StudioSheetsRoleBar = memo(function StudioSheetsRoleBar({
   role,
@@ -34,12 +35,15 @@ export const StudioSheetsRoleBar = memo(function StudioSheetsRoleBar({
   filterOpen,
   filterActive,
   onToggleFilter,
+  onPrivateCopy,
 }: {
   role: SheetReadOnlyRole;
   spaceName: string | null;
   filterOpen: boolean;
   filterActive: boolean;
   onToggleFilter: () => void;
+  /** Saves a private copy into Studio; left out, or `null` while one cannot be taken. */
+  onPrivateCopy?: (() => void) | null;
 }) {
   const line = sheetRoleLine(role, spaceName);
   return (
@@ -54,6 +58,19 @@ export const StudioSheetsRoleBar = memo(function StudioSheetsRoleBar({
       <p className="min-w-0 flex-1 truncate text-[13px]/[18px] text-muted-foreground">
         {line.text}
       </p>
+      {onPrivateCopy === undefined ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="md"
+          disabled={onPrivateCopy === null}
+          onClick={() => onPrivateCopy?.()}
+          className="h-6 shrink-0 gap-1 px-2 text-[11px] [&_svg]:size-3"
+        >
+          <CopyIcon aria-hidden="true" />
+          <span>Take a private copy</span>
+        </Button>
+      )}
       <Button
         type="button"
         variant={filterOpen || filterActive ? "secondary" : "ghost"}

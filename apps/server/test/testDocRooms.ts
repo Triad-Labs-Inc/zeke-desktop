@@ -32,6 +32,12 @@ export interface RecordedDocRooms {
   readonly seeds: Array<DocSeedRequest>;
   /** How the next seeds are answered: taken (`true`), refused (`false`), or the room unreachable. */
   readonly seedAnswer: { current: boolean | "unreachable" };
+  /**
+   * When `true`, the rooms seed as a real one does: a room with no copy
+   * (`snapshots`) takes the seed as its copy and answers `true`; one with a
+   * copy refuses (`false`). `seedAnswer` is then ignored. Off by default.
+   */
+  readonly keepsSeeds: { current: boolean };
   /** What each doc's room answers `readSnapshot` with: `null` (no copy) when a doc is not here. */
   readonly snapshots: Map<string, DocRoomSnapshot | "unreachable">;
 }
@@ -48,6 +54,7 @@ export const makeRecordingDocRooms = (
   const commentMarks: Array<DocCommentMarkRequest> = [];
   const seeds: Array<DocSeedRequest> = [];
   const seedAnswer: RecordedDocRooms["seedAnswer"] = { current: true };
+  const keepsSeeds: RecordedDocRooms["keepsSeeds"] = { current: false };
   const snapshots: RecordedDocRooms["snapshots"] = new Map();
   const docRooms = DocRooms.make(
     {
@@ -65,6 +72,21 @@ export const makeRecordingDocRooms = (
       seedSnapshot: (input) =>
         Effect.suspend(() => {
           seeds.push(input);
+          if (keepsSeeds.current) {
+            if (snapshots.has(input.docId)) {
+              return Effect.succeed(false);
+            }
+            snapshots.set(input.docId, {
+              workspaceId: input.workspaceId,
+              docId: input.docId,
+              formatVersion: input.formatVersion,
+              update: input.update,
+              updatedAt: Date.now(),
+              lastEditedBy: null,
+              kind: input.kind,
+            });
+            return Effect.succeed(true);
+          }
           const answer = seedAnswer.current;
           return answer === "unreachable" ? Effect.fail("down") : Effect.succeed(answer);
         }),
@@ -88,6 +110,7 @@ export const makeRecordingDocRooms = (
     commentMarks,
     seeds,
     seedAnswer,
+    keepsSeeds,
     snapshots,
   };
 };

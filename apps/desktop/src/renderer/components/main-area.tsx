@@ -32,7 +32,8 @@ import { InvitePage } from "./invite-hub.tsx";
 import { MembersPage } from "./members.tsx";
 import { PageHeader } from "./page-header.tsx";
 import { SearchResultsPage } from "./search-results-page.tsx";
-import { useStudioStore } from "../lib/studioStore.ts";
+import { OpenStudioFileContext } from "../lib/studioPrivateCopy.ts";
+import { studioStore, useStudioStore } from "../lib/studioStore.ts";
 import { StudioPage } from "./studio/studio-page.tsx";
 
 /**
@@ -159,6 +160,13 @@ export function MainArea({
     openDocActionsRef.current.open(docId);
     openDocActionsRef.current.go("docs");
   }, []);
+  // A private copy saved from a Space document opens in Studio's files.
+  const openStudioFile = useCallback((fileId: string) => {
+    const { actions } = studioStore.getState();
+    actions.setActiveView("files");
+    void actions.openFilePreview(fileId);
+    openDocActionsRef.current.go("studio");
+  }, []);
   if (signedIn && selected !== undefined) {
     const accountId = selected.accountId;
     const workspaceId = selected.workspace.id;
@@ -262,19 +270,21 @@ export function MainArea({
         const people = membersOf(members, selected)?.members ?? [];
         const page =
           docs.openDocId !== null ? (
-            <DocEditorFor
-              // A doc of its own each time: the last one closes, this one opens.
-              key={`${accountId} ${workspaceId} ${docs.openDocId}`}
-              editor={openDocEditor}
-              entry={selected}
-              docs={docs}
-              docId={docs.openDocId}
-              notices={notices}
-              shareSources={{
-                people,
-                channels: channelsOf(channels, selected)?.channels ?? [],
-              }}
-            />
+            <OpenStudioFileContext value={studioEnabled ? openStudioFile : null}>
+              <DocEditorFor
+                // A doc of its own each time: the last one closes, this one opens.
+                key={`${accountId} ${workspaceId} ${docs.openDocId}`}
+                editor={openDocEditor}
+                entry={selected}
+                docs={docs}
+                docId={docs.openDocId}
+                notices={notices}
+                shareSources={{
+                  people,
+                  channels: channelsOf(channels, selected)?.channels ?? [],
+                }}
+              />
+            </OpenStudioFileContext>
           ) : docs.spacesPage?.kind === "space" ? (
             <SpaceHome
               // Afresh for each Space: its tab, sort and search start over.
@@ -308,7 +318,10 @@ export function MainArea({
       }
       case "studio":
         return studioEnabled ? (
-          <StudioPage key={`${accountId} ${workspaceId}`} notices={notices} />
+          // Its published copies open in Docs.
+          <OpenDocContext value={openDoc}>
+            <StudioPage key={`${accountId} ${workspaceId}`} notices={notices} />
+          </OpenDocContext>
         ) : (
           channelPage({ kind: "channel" })
         );

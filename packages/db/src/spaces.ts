@@ -25,6 +25,7 @@ import {
   workspaceMembers,
 } from "./schema.ts";
 import { isShareablePerson, unionOf } from "./shareTargets.ts";
+import { dropUnfinishedPublishesLocked } from "./spacePublishDrops.ts";
 import {
   activeMember,
   findWorkspaceMember,
@@ -187,6 +188,8 @@ export interface DeletedSpace {
   readonly affectedUserIds: ReadonlyArray<string>;
   /** Everyone whose role on `docIds` changed: all of `affectedUserIds`. */
   readonly changedUserIds: ReadonlyArray<string>;
+  /** The rooms of unfinished publishes into the Space, dropped with it: wipe them. */
+  readonly droppedPublishDocIds: ReadonlyArray<string>;
 }
 
 /** Metadata of a `spaces` row needed to build {@link SpaceDetails}. */
@@ -774,6 +777,8 @@ export const deleteSpaceLocked = (
               ),
             )
             .pipe(Effect.mapError(toDatabaseError))).map((row) => row.userId);
+    // The Space's delete would cascade these away without telling anyone.
+    const droppedPublishDocIds = yield* dropUnfinishedPublishesLocked(tx, { workspaceId, spaceId });
     yield* tx
       .delete(spaces)
       .where(and(eq(spaces.workspaceId, workspaceId), eq(spaces.id, spaceId)))
@@ -786,6 +791,7 @@ export const deleteSpaceLocked = (
       docIds: movedOut.map((doc) => doc.id).toSorted(),
       affectedUserIds,
       changedUserIds: affectedUserIds,
+      droppedPublishDocIds,
     };
   });
 

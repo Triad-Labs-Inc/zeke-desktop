@@ -136,7 +136,7 @@ const menuItems = async (user: ReturnType<typeof userEvent.setup>, main: HTMLEle
 const everyoneCanOpen = [
   { name: "Export a copy to XLSX", disabled: false },
   { name: "Export a copy to CSV", disabled: false },
-  { name: "Take a private copyComing soon", disabled: true },
+  { name: "Take a private copy", disabled: false },
 ];
 
 describe("The sheet's ⋯ for each role (D25)", () => {
@@ -344,7 +344,7 @@ describe("A private sheet outside a Space (AC8, A7)", () => {
     expect(items).toEqual([
       "Export a copy to XLSX",
       "Export a copy to CSV",
-      "Take a private copyComing soon",
+      "Take a private copy",
       "Move to a Space…",
       "Delete",
     ]);

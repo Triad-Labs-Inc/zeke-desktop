@@ -3,8 +3,10 @@ import {
   CreateSpaceRequest,
   Doc,
   DocDetails,
+  type DocNotFound,
   docSpacePlacePath,
   MoveDocToSpaceRequest,
+  PublishToSpaceRequest,
   SetSpaceMemberRequest,
   SpaceDeleted,
   SpaceDetails,
@@ -15,6 +17,7 @@ import {
   spaceMemberPath,
   spaceMembersPath,
   spacePath,
+  spacePublishPath,
   UpdateSpaceRequest,
   workspaceSpacesPath,
 } from "@zeke/shared";
@@ -27,6 +30,7 @@ import {
   spaceLastEditor,
   spaceMemberNotAddable,
   spaceNotAllowed,
+  withPublishRefusalSentence,
 } from "../serverRefusals.ts";
 import {
   bearer,
@@ -48,6 +52,14 @@ const encodeCreateSpaceDoc = Schema.encodeEffect(CreateSpaceDocRequest);
 const encodeUpdateSpace = Schema.encodeEffect(UpdateSpaceRequest);
 const encodeSetSpaceMember = Schema.encodeEffect(SetSpaceMemberRequest);
 const encodeMoveDocToSpace = Schema.encodeEffect(MoveDocToSpaceRequest);
+const encodePublishToSpace = Schema.encodeEffect(PublishToSpaceRequest);
+
+/**
+ * How long a publish may take: its body holds a whole document (up to
+ * `docMaxEncodedBytes`, in base64), and the server seeds the new
+ * document's room before it answers.
+ */
+export const publishToSpaceTimeout = "60 seconds";
 
 /** What a route of one Space can refuse with, besides a role on the workspace and a bad request. */
 const spaceRefusals = [
@@ -130,6 +142,17 @@ export interface SpacesApi {
     docId: string,
     spaceId: string,
   ): Effect.Effect<DocDetails, DocsCallFailure | SpacesCallFailure>;
+  /**
+   * Publishes a copy of a document into the Space (editors), under the
+   * client's request id: the same id sent again answers the same document,
+   * or `DocNotFound` once that document was deleted.
+   */
+  publishToSpace(
+    token: string,
+    workspaceId: string,
+    spaceId: string,
+    request: PublishToSpaceRequest,
+  ): Effect.Effect<Doc, SpacesCallFailure | DocNotFound>;
 }
 
 export const makeSpacesApi = ({ sendReadingRefusals }: ServerApiTransport): SpacesApi => ({
@@ -225,6 +248,18 @@ export const makeSpacesApi = ({ sendReadingRefusals }: ServerApiTransport): Spac
         jsonRequest("PUT", body, bearer(token)),
         moveRefusals,
         decodeDocDetails,
+      );
+    }),
+
+  publishToSpace: (token, workspaceId, spaceId, request) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodePublishToSpace(request));
+      return yield* sendReadingRefusals(
+        spacePublishPath(workspaceId, spaceId),
+        { ...jsonRequest("POST", body, bearer(token)), timeout: publishToSpaceTimeout },
+        [...spaceRefusals, noSuchDoc],
+        decodeDoc,
+        withPublishRefusalSentence,
       );
     }),
 });

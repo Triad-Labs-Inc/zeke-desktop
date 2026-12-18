@@ -1,0 +1,85 @@
+import type { DocKind } from "@zeke/shared/docRules";
+import {
+  defaultExtensionForDocumentKind,
+  type StudioDocumentKind,
+  studioDocumentKinds,
+} from "@zeke/shared/studioDocumentContracts";
+import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
+
+/**
+ * What each Studio kind that can be published into a Space says and
+ * becomes there. The publish dialog, its progress and retries, and the
+ * main process's publish read only this, so a kind joins by adding an
+ * entry here and its seed in `main/studio/studioPublishSeeds.ts`. Only
+ * workbooks publish for now; decks and prose docs follow.
+ */
+export interface StudioPublishKind {
+  /** The Space document kind it becomes. */
+  readonly docKind: DocKind;
+  /** One of it, in a sentence: "sheet". */
+  readonly noun: string;
+  /** What the copy holds, as a list. */
+  readonly included: ReadonlyArray<string>;
+  /** What never leaves this computer, as a list. */
+  readonly neverIncluded: ReadonlyArray<string>;
+}
+
+const neverIncluded = [
+  "Chats and prompts",
+  "Other files in your library",
+  "Version history",
+  "This file's place in Studio",
+] as const;
+
+export const studioPublishKinds: Partial<Record<StudioDocumentKind, StudioPublishKind>> = {
+  sheets: {
+    docKind: "sheets",
+    noun: "sheet",
+    included: ["Sheets, inputs and formulas", "Formatting", "Charts"],
+    neverIncluded: ["The original imported file", "Calculated values", ...neverIncluded],
+  },
+};
+
+/** The publish kind of a Studio document kind, or `undefined` for one that cannot be published. */
+export const studioPublishKindOf = (kind: string | undefined): StudioPublishKind | undefined =>
+  Object.entries(studioPublishKinds).find(([candidate]) => candidate === kind)?.[1];
+
+/** The size limit, in the words the server uses. */
+export const studioPublishMaxMegabytes = docMaxEncodedBytes / 1_000_000;
+
+/** Why a document over the size limit is refused, before anything is sent. */
+export const studioPublishTooLargeMessage = (noun: string) =>
+  `This ${noun} is too large to publish: its saved state is over ${studioPublishMaxMegabytes} MB, the most one shared document can hold. Make it smaller and try again.`;
+
+/** Studio's own file extensions (`.sheets.json`), one per document kind. */
+const studioExtensions: ReadonlyArray<string> = studioDocumentKinds.map((kind) =>
+  defaultExtensionForDocumentKind(kind).toLowerCase(),
+);
+
+/** The name a copy starts with: the file's, without Studio's own extension (`Q3 plan.sheets.json`). */
+export const studioPublishDefaultTitle = (displayName: string): string => {
+  const lower = displayName.toLowerCase();
+  const extension = studioExtensions.find((candidate) => lower.endsWith(candidate));
+  const stem = extension === undefined ? displayName : displayName.slice(0, -extension.length);
+  return stem.trim();
+};
+
+/**
+ * The window's words for how a publish ended when it did not finish. Where
+ * the server may already have the copy (`unreachable`, `cancelled`), they
+ * never say nothing was published: the next publish of the file into that
+ * Space reuses its request id, so it finds that copy instead of a second.
+ */
+export const studioPublishNotices = {
+  notPublishable: "This file can't be published to a Space.",
+  studioUnavailable: "Studio isn't open for this workspace, so nothing was published.",
+  spaceGone: "This Space is not available any more. Nothing was published.",
+  copyDeleted: "The earlier copy was deleted from the Space. Publish again to create a new one.",
+  notAllowed: "You can no longer edit this Space, so nothing was published to it.",
+  refused: "The Space could not take this copy. Nothing was published.",
+  failed: "Publishing didn't work. Try again in a moment.",
+  unreachable:
+    "Could not reach the server. Your copy may already be in the Space. Try again to check without making a duplicate.",
+  cancelled:
+    "Publishing stopped. If the server already received it, publishing again checks without making a duplicate.",
+} as const;

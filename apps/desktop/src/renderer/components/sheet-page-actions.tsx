@@ -21,7 +21,8 @@ import { DropdownMenuItem } from "./ui/dropdown-menu.tsx";
  *   Outside a Space the sheet is its owner's alone: "Move to a Space" in
  *   Share's place, and no sharing or public link anywhere (A7).
  * - The ⋯: Export a copy to XLSX or CSV for everyone who can open it;
- *   Take a private copy (#439, not yet); then, as the person may
+ *   Take a private copy into Studio, for everyone who can open it, once
+ *   it is open and readable (`onPrivateCopy`); then, as the person may
  *   (`docMenuOf`, the doc menus' rules), Move to another Space (or to a
  *   Space), Make private, and Delete (its owner, or its Space's creator).
  */
@@ -32,6 +33,7 @@ export function SheetHeaderActions({
   historyOpen,
   onHistory,
   onExport,
+  onPrivateCopy,
 }: {
   entry: AccountWorkspace;
   /** The sheet as the list has it; `undefined` until the list does. */
@@ -42,6 +44,8 @@ export function SheetHeaderActions({
   onHistory: (() => void) | null;
   /** Exports a copy of the workbook as it shows now. */
   onExport: (format: "xlsx" | "csv") => void;
+  /** Saves a private copy into Studio; `null` while one cannot be taken. */
+  onPrivateCopy: (() => void) | null;
 }) {
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
   const spaceId = doc === undefined ? null : spaceIdOf(doc);
@@ -98,6 +102,7 @@ export function SheetHeaderActions({
               then={then}
               ask={setDialog}
               onExport={onExport}
+              onPrivateCopy={onPrivateCopy}
             />
           )}
         </RowMenu>
@@ -115,6 +120,7 @@ export function SheetMenuItems({
   then,
   ask,
   onExport,
+  onPrivateCopy,
 }: {
   doc: DocEncoded;
   entry: AccountWorkspace;
@@ -122,12 +128,18 @@ export function SheetMenuItems({
   then: (run: () => void) => void;
   ask: (request: DocDialogRequest) => void;
   onExport: (format: "xlsx" | "csv") => void;
+  onPrivateCopy: (() => void) | null;
 }) {
   return (
     <>
       <DropdownMenuItem onSelect={() => onExport("xlsx")}>Export a copy to XLSX</DropdownMenuItem>
       <DropdownMenuItem onSelect={() => onExport("csv")}>Export a copy to CSV</DropdownMenuItem>
-      <DropdownMenuItem disabled description="Coming soon">
+      <DropdownMenuItem
+        disabled={onPrivateCopy === null}
+        onSelect={() => {
+          if (onPrivateCopy !== null) then(onPrivateCopy);
+        }}
+      >
         Take a private copy
       </DropdownMenuItem>
       <DocLifecycleItems
