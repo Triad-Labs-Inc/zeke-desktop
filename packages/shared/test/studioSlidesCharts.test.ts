@@ -103,6 +103,15 @@ describe("chart values", () => {
     expect(parseStudioSlideChartValue("1e400")).toBeUndefined();
   });
 
+  it("takes plain, no-break and narrow no-break spaces where they group thousands", () => {
+    expect(parseStudioSlideChartValue("1 000")).toBe(1000);
+    expect(parseStudioSlideChartValue("1\u00A0000")).toBe(1000);
+    expect(parseStudioSlideChartValue("12\u202F345\u202F678")).toBe(12_345_678);
+    expect(parseStudioSlideChartValue("1 234.5")).toBe(1234.5);
+    expect(parseStudioSlideChartValue("(1 234)")).toBe(-1234);
+    expect(parseStudioSlideChartValue("-€1 000")).toBe(-1000);
+  });
+
   it("takes commas only where they group thousands, and parentheses as negative", () => {
     expect(parseStudioSlideChartValue("1,234")).toBe(1234);
     expect(parseStudioSlideChartValue("12,345,678.25")).toBe(12_345_678.25);
@@ -116,7 +125,9 @@ describe("chart values", () => {
       ",123",
       "1,,234",
       "12,34.5",
-      "1 234",
+      "1 234,5",
+      "1 23",
+      "1 234,567",
       "(-5)",
       "-$-5",
       "()",
@@ -391,6 +402,23 @@ describe("chart data commands", () => {
       "#123456",
     ]);
     expect(chartOf(colour(one, { kind: "slice", index: 2 }, null))).not.toHaveProperty("palette");
+  });
+
+  it("keeps a short palette that later slices repeat when one slice returns to its default", () => {
+    const [l0, l1] = studioChartDefaultLightPalette;
+    const base = newStudioSlideChart("c1", "pie");
+    const pie = deckWith({
+      ...base,
+      chart: {
+        ...base.chart!,
+        categories: ["A", "B", "C", "D", "E"],
+        series: [{ ...base.chart!.series[0]!, values: [1, 2, 3, 4, 5] }],
+        palette: [l0!, l1!, "#123456"],
+      },
+    });
+    const reset = chartOf(colour(pie, { kind: "slice", index: 2 }, null));
+    // Slices 4 and 5 still repeat the palette's first two colours.
+    expect(reset.palette).toEqual([l0, l1, studioChartDefaultLightPalette[2]]);
   });
 
   it("refuses data edits on a chart that shows another chart's data", () => {

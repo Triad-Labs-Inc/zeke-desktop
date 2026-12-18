@@ -112,15 +112,16 @@ export const studioSlideChartCellText = (
 
 /**
  * A number as spreadsheets copy one: a sign, a currency sign, digits whose
- * commas group thousands, a decimal point, an exponent and a percent sign.
+ * commas or spaces (plain, no-break or narrow no-break) group thousands, a
+ * decimal point, an exponent and a percent sign.
  */
 const numberPattern =
-  /^([+-]?)\s*[$€£¥]?\s*([+-]?)(\d{1,3}(?:,\d{3})+(?:\.\d*)?|\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*%?$/i;
+  /^([+-]?)\s*[$€£¥]?\s*([+-]?)(\d{1,3}(?:,\d{3})+(?:\.\d*)?|\d{1,3}(?:[ \u00A0\u202F]\d{3})+(?:\.\d*)?|\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*%?$/i;
 
 /**
  * A typed or pasted value: null for an empty cell, undefined for text that is
- * not a number. Commas count only where they group thousands, so "1,5" is
- * not a number; an accounting value in parentheses, such as "(1,234)", is
+ * not a number. Commas and spaces count only where they group thousands,
+ * so "1,5" and "1 234,5" are not numbers; an accounting value in parentheses, such as "(1,234)", is
  * negative. A currency sign and a percent sign are left out.
  */
 export const parseStudioSlideChartValue = (text: string): number | null | undefined => {
@@ -139,7 +140,7 @@ export const parseStudioSlideChartValue = (text: string): number | null | undefi
   if ((before !== "" && after !== "") || (bracketed !== null && before + after !== "")) {
     return undefined;
   }
-  const magnitude = Number(`${digits.replaceAll(",", "")}${exponent}`);
+  const magnitude = Number(`${digits.replace(/[, \u00A0\u202F]/g, "")}${exponent}`);
   const negative = bracketed !== null || before === "-" || after === "-";
   const value = negative ? -magnitude : magnitude;
   return Number.isFinite(value) && Math.abs(value) <= studioChartMaxMagnitude ? value : undefined;
@@ -411,6 +412,15 @@ export type StudioSlideChartPart =
 export const studioSlideChartPalette = (chart: StudioChartSpec, fallback: ReadonlyArray<string>) =>
   chart.palette !== undefined && chart.palette.length > 0 ? chart.palette : fallback;
 
+/** Whether slice `index` of a pie coloured from `palette` draws the colour `fallback` gives it. */
+export const studioSlideChartSliceDrawsDefault = (
+  palette: ReadonlyArray<string>,
+  index: number,
+  fallback: ReadonlyArray<string>,
+): boolean =>
+  palette[index % palette.length]!.toLowerCase() ===
+  fallback[index % fallback.length]!.toLowerCase();
+
 /**
  * Gives a series or a slice the colour `color`, or for null its default
  * colour from `fallback`, the palette a chart draws when it names none.
@@ -449,9 +459,14 @@ export const colourStudioSlideChart = (
     (_, i) => palette[i % palette.length]!,
   );
   colours[part.index] = color ?? fallback[part.index % fallback.length]!;
-  // With no slice keeping a chosen colour the chart names no palette, so it
-  // draws its default colours as one never coloured does.
-  if (colours.every((c, i) => c.toLowerCase() === fallback[i % fallback.length]!.toLowerCase())) {
+  // The palette is dropped only when every slice then draws its default
+  // colour. A palette shorter than the slices repeats over the later ones,
+  // so each slice is checked, not each palette entry.
+  const sliceCount = Math.max(chart.categories.length, colours.length);
+  const allDefault = Array.from({ length: sliceCount }, (_, i) =>
+    studioSlideChartSliceDrawsDefault(colours, i, fallback),
+  ).every(Boolean);
+  if (allDefault) {
     const { palette: _old, ...rest } = chart;
     return rest;
   }
@@ -586,20 +601,21 @@ export type StudioSlidesChartCommand =
       readonly color: string | null;
     };
 
-const chartCommandTypes: ReadonlySet<string> = new Set([
-  "edit_chart_cells",
-  "insert_chart_category",
-  "remove_chart_category",
-  "insert_chart_series",
-  "remove_chart_series",
-  "format_chart",
-  "colour_chart",
-] satisfies ReadonlyArray<StudioSlidesChartCommand["type"]>);
+// A Record, so a chart command type missing here fails to compile.
+const chartCommandTypes: Record<StudioSlidesChartCommand["type"], true> = {
+  edit_chart_cells: true,
+  insert_chart_category: true,
+  remove_chart_category: true,
+  insert_chart_series: true,
+  remove_chart_series: true,
+  format_chart: true,
+  colour_chart: true,
+};
 
 /** Whether a slide command changes an inline chart. */
 export const isStudioSlidesChartCommand = (command: {
   readonly type: string;
-}): command is StudioSlidesChartCommand => chartCommandTypes.has(command.type);
+}): command is StudioSlidesChartCommand => Object.hasOwn(chartCommandTypes, command.type);
 
 /** The chart a chart command makes of `chart`, or why it is refused. */
 export const applyStudioSlidesChartCommand = (

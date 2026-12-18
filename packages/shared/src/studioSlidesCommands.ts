@@ -298,7 +298,10 @@ export interface StudioSlidesCommandContext {
   readonly otherCharts: ReadonlyArray<StudioChartSpec>;
 }
 
-/** The context of a deck whose document holds no charts outside it. */
+/**
+ * The context for a caller whose document holds no charts outside the deck,
+ * as tests do. The editor passes its document's own charts instead.
+ */
 export const studioSlidesDeckOnly: StudioSlidesCommandContext = { otherCharts: [] };
 
 export type StudioSlidesCommandResult =

@@ -760,6 +760,8 @@ export const checkStudioSlidesExportBudget = (
 
   for (const slide of deck.slides) {
     for (const el of slide.elements) {
+      // Counts charts as countStudioSlidesChartLoad does, through the same per-object
+      // helper, so the editor's limits match what export accepts.
       if (el.kind === "chart") {
         chartInstances += 1;
         if (chartInstances > studioMaxSlidesExportChartInstances) {
