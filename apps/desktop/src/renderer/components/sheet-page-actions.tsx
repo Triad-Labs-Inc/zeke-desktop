@@ -97,8 +97,9 @@ export function SheetHeaderActions({
           aria-haspopup="dialog"
           disabled={onPrivateCopy === null}
           onClick={() => onPrivateCopy?.()}
+          aria-label={narrow ? "Take a private copy" : undefined}
         >
-          Take a private copy
+          {narrow ? "Private copy" : "Take a private copy"}
         </Button>
       ) : spaceId !== null ? (
         <Button

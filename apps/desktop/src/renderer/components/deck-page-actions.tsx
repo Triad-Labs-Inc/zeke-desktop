@@ -63,7 +63,8 @@ export function DeckHeaderActions({
   const isPrivate = doc !== undefined && spaceId === null;
   const canMoveToSpace =
     isPrivate && docMenuOf(doc, entry.workspace.role, docs.spaces).canMoveToSpace;
-  // A narrow window moves History into ⋯ (F31a; `DeckMenuItems`).
+  // A narrow window moves History into ⋯ (F31a; `DeckMenuItems`) and shortens
+  // Take a private copy, which ⋯ also offers, keeping its full name.
   const narrow = useNarrowEditor();
   return (
     <>
@@ -94,8 +95,9 @@ export function DeckHeaderActions({
           aria-haspopup="dialog"
           disabled={onPrivateCopy === null}
           onClick={() => onPrivateCopy?.()}
+          aria-label={narrow ? "Take a private copy" : undefined}
         >
-          Take a private copy
+          {narrow ? "Private copy" : "Take a private copy"}
         </Button>
       ) : spaceId !== null ? (
         <Button

@@ -145,13 +145,16 @@ describe.each([900, 740])("A Space workbook in a %i px window", (width) => {
     ]);
   }, 20_000);
 
-  it("offers a viewer no History, in the header or in ⋯", async () => {
+  it("offers a viewer no History, and Take a private copy shortened in the header and in ⋯", async () => {
     stubWindowWidth(width);
     launch("view");
     const { user, main } = await openSheet();
+    const copy = within(header(main)).getByRole("button", { name: "Take a private copy" });
+    expect(copy.textContent).toBe("Private copy");
     await user.click(within(header(main)).getByRole("button", { name: "Sheet options" }));
     await screen.findByRole("menuitem", { name: "Export a copy to XLSX" });
     expect(screen.queryByRole("menuitem", { name: "History" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Take a private copy to Studio" })).toBeTruthy();
   }, 20_000);
 });
 

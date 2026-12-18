@@ -32,6 +32,8 @@ import { stubWindowWidth } from "./windowWidth.ts";
  * 1,180 px History moves into ⋯, the faces fold to the first and +N,
  * and Present shows its icon alone; under 760 px an editor's deck is
  * read-only and asks for a wider window, while a viewer keeps their line.
+ * A viewer's or commenter's Take a private copy, in Share's place, says
+ * "Private copy" there, keeping its full name, and ⋯ offers it too.
  */
 
 installDialogShims();
@@ -212,5 +214,46 @@ describe("A Space deck in a window under 760 px", () => {
     const { main } = await openQ4();
     expect(within(main).getByTestId("slides-role-bar").textContent).toContain("View only");
     expect(within(main).queryByTestId("slides-narrow-bar")).toBeNull();
+  }, 20_000);
+});
+
+describe("Take a private copy in a narrow window", () => {
+  it.each([
+    [900, "view"],
+    [740, "view"],
+    [900, "comment"],
+    [740, "comment"],
+  ] as const)(
+    "at %i px shortens the %s role's header button, keeps its name, and ⋯ offers it too",
+    async (width, role) => {
+      stubWindowWidth(width);
+      launch(role);
+      const { user, main } = await openQ4();
+      const bar = within(header(main));
+      expect(bar.queryByRole("button", { name: "Share" })).toBeNull();
+      const copy = bar.getByRole("button", { name: "Take a private copy" });
+      expect(copy.textContent).toBe("Private copy");
+      expect(copy.className).toContain("shrink-0");
+      expect(copy.hasAttribute("disabled")).toBe(false);
+      await user.click(copy);
+      const dialog = await screen.findByRole("dialog", { name: "Take a private copy" });
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+      await user.click(bar.getByRole("button", { name: "More" }));
+      const item = await screen.findByRole("menuitem", { name: "Take a private copy to Studio" });
+      expect(item.getAttribute("aria-disabled")).not.toBe("true");
+      await user.click(item);
+      expect(await screen.findByRole("dialog", { name: "Take a private copy" })).toBeTruthy();
+    },
+    20_000,
+  );
+
+  it("keeps its full words in a wide window", async () => {
+    stubWindowWidth(1_400);
+    launch("view");
+    const { main } = await openQ4();
+    const copy = within(header(main)).getByRole("button", { name: "Take a private copy" });
+    expect(copy.textContent).toBe("Take a private copy");
+    expect(copy.hasAttribute("aria-label")).toBe(false);
   }, 20_000);
 });

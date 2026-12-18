@@ -26,6 +26,7 @@ import {
 } from "../src/renderer/components/studio/studio-document-banners.tsx";
 import { StudioPublishBar } from "../src/renderer/components/studio/studio-publish-bar.tsx";
 import { SheetCellPresence } from "../src/renderer/components/studio/studio-sheets-presence.tsx";
+import { StudioSlidesDocument } from "../src/renderer/components/studio/studio-slides-document.tsx";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
 import {
   createStudioSlidesSession,
@@ -51,6 +52,7 @@ import { fakeSlidesOutput } from "./fakeSlidesOutput.ts";
 import { emptyStudioSnapshot } from "./fakeStudio.ts";
 import { adaSpaces, fakeSpaceDetails, fakeSpaceSummary } from "./fakeSpaces.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
+import { studioDeckDocumentProps } from "./studioDeckFixtures.tsx";
 import { refuseSlidesImages, savedAnswer } from "./studioSlidesFixtures.ts";
 import { stubWindowWidth } from "./windowWidth.ts";
 
@@ -60,7 +62,7 @@ import { stubWindowWidth } from "./windowWidth.ts";
  * desk is darker than the page, your selection stays ink with a light
  * ring, and a slide keeps its deck's own colours whatever the app's theme.
  * jsdom applies no stylesheet, so these read the classes that render
- * under `.dark`; spacesDarkThemeTokens.test.ts reads the tokens themselves.
+ * under `.dark`; spacesDarkThemeTokens.test.ts reads the tokens and the sources themselves.
  */
 
 installDialogShims();
@@ -83,25 +85,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-
-// The renderer's sources as text, by their path under src/renderer.
-const sources: Readonly<Record<string, string>> = Object.fromEntries(
-  Object.entries(
-    import.meta.glob<string>(
-      [
-        "../src/renderer/components/*.tsx",
-        "../src/renderer/components/studio/*.tsx",
-        "../src/renderer/present/*.tsx",
-      ],
-      { query: "?raw", import: "default", eager: true },
-    ),
-  ).map(([file, text]) => [file.replace("../src/renderer/", ""), text]),
-);
-const sourceOf = (file: string) => {
-  const text = sources[file];
-  if (text === undefined) throw new Error(`No source ${file}`);
-  return text;
-};
 
 /** Colour classes that read in one theme only. */
 const lightOnlyClass =
@@ -226,117 +209,6 @@ const selectFirstObject = () => {
   fireEvent.pointerUp(el, { pointerId: 1, clientX: 150, clientY: 150 });
   return screen.getByTestId("slides-selection-frame");
 };
-
-const byName = (a: string, b: string) => a.localeCompare(b);
-const studio = (prefix: string) =>
-  Object.keys(sources)
-    .filter((file) => file.startsWith(`components/studio/${prefix}`))
-    .toSorted(byName);
-
-describe("Spaces M1 sources in the dark theme", () => {
-  // Every colour class in these files reads in both themes, apart from the
-  // ones below, each on purpose:
-  // - deck content: layout previews draw a light slide in either theme;
-  // - always dark: the presentation, presenter and audience views, and the
-  //   toasts (bg-toast), whose white text and rings stay on dark;
-  // - the slide canvas's fallback, covered edge to edge by the deck's own;
-  // - saturated marks: collaborators' name tags and thumbnail dots, white
-  //   on their colour, the dots ringed white on the slide they sit on.
-  const exceptions: Readonly<Record<string, ReadonlyArray<string>>> = {
-    "components/app-shell.tsx": ["bg-black/10", "dark:bg-black/45"],
-    "components/private-copy-notice.tsx": ["focus-visible:ring-white/60", "hover:bg-white/10"],
-    // Under a rect that paints the whole slide in the deck's background; the
-    // canvas markup is pinned by StudioSlidesCanvasRichText's render hashes.
-    "components/studio/studio-slide-canvas.tsx": ["bg-white"],
-    "components/studio/studio-slides-chart-data.tsx": [
-      "dark:shadow-[0_12px_32px_rgb(0_0_0/0.45)]",
-      "shadow-[0_12px_32px_rgb(55_53_47/0.16)]",
-    ],
-    "components/studio/studio-slides-editor.tsx": [
-      "border-amber-500/40",
-      "dark:text-amber-300",
-      "text-amber-700",
-    ],
-    "components/studio/studio-slides-export.tsx": ["focus-visible:ring-white/60"],
-    "components/studio/studio-slides-layouts.tsx": [
-      "bg-[#1f2a37]",
-      "bg-[#37352f]",
-      "bg-[#c9c7c1]",
-      "bg-[#d9d3c7]",
-      "bg-[#f2f1ef]",
-      "bg-[#fbfaf7]",
-      "text-[#1f2a37]",
-    ],
-    "components/studio/studio-slides-presence.tsx": ["border-white", "text-white"],
-    "components/studio/studio-slides-present.tsx": ["bg-[#191816]"],
-    "components/studio/studio-sheets-presence.tsx": ["text-white"],
-    "components/studio/studio-document-banners.tsx": [
-      "bg-amber-500/10",
-      "dark:text-amber-300",
-      "text-amber-600",
-    ],
-    "present/audience-view.tsx": ["bg-black"],
-    "present/presenter-view.tsx": [
-      "bg-[#191816]",
-      "bg-[#F2F1EF]",
-      "border-[#2E2C2A]",
-      "border-[#4A4744]",
-      "focus-visible:ring-[#F2F1EF]/60",
-      "hover:bg-white",
-      "hover:bg-white/5",
-      "hover:text-[#F2F1EF]",
-      "text-[#191816]",
-      "text-[#A39F9A]",
-      "text-[#F2F1EF]",
-    ],
-  };
-  const files = [
-    "components/space-home.tsx",
-    "components/spaces-overview.tsx",
-    "components/space-members-dialog.tsx",
-    "components/create-space-dialog.tsx",
-    "components/space-dialogs.tsx",
-    "components/space-sidebar-rows.tsx",
-    "components/doc-place-dialogs.tsx",
-    "components/docs-sidebar.tsx",
-    "components/docs-sidebar-rows.tsx",
-    "components/docs-sidebar-top-rows.tsx",
-    "components/docs-sidebar-toggle.tsx",
-    "components/doc-kind-mark.tsx",
-    "components/here-now-badge.tsx",
-    "components/app-shell.tsx",
-    "components/deck-page.tsx",
-    "components/deck-page-actions.tsx",
-    "components/deck-banners.tsx",
-    "components/deck-version-preview.tsx",
-    "components/sheet-page.tsx",
-    "components/sheet-page-actions.tsx",
-    "components/sheet-version-preview.tsx",
-    "components/doc-history-panel.tsx",
-    "components/doc-presence.tsx",
-    "components/doc-banners.tsx",
-    "components/private-copy-notice.tsx",
-    ...studio("studio-slide"),
-    ...studio("studio-sheets-"),
-    ...studio("studio-publish-"),
-    "components/studio/studio-doc-editor.tsx",
-    "components/studio/studio-copied-from-note.tsx",
-    "components/studio/studio-document-banners.tsx",
-    "present/presenter-view.tsx",
-    "present/audience-view.tsx",
-  ];
-  const palette =
-    "gray|slate|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose";
-  const colourClass = new RegExp(
-    String.raw`(?<![\w\-\[])(?:[a-z\-]+:)*(?:bg|text|border|ring|fill|stroke|outline|shadow|from|to|via|divide|decoration)-(?:white|black|(?:${palette})-\d{2,3}|\[[^\]\s]*(?:#[0-9a-fA-F]{3,8}|rgba?\()[^\]\s]*\])(?:\/\d+)?(?![\w\-])`,
-    "g",
-  );
-
-  it.each(files)("%s uses the theme's tokens, apart from its listed exceptions", (file) => {
-    const found = [...new Set(sourceOf(file).match(colourClass) ?? [])].toSorted(byName);
-    expect(found).toEqual((exceptions[file] ?? []).toSorted(byName));
-  });
-});
 
 describe("Small Spaces marks in the dark theme", () => {
   it("draws the kind tiles on their dark tints and here now in the online green", () => {
@@ -770,6 +642,32 @@ describe("Space decks and sheets in the dark theme", () => {
   }, 20_000);
 });
 
+describe("A Space deck's Take a private copy in the dark theme", () => {
+  it.each([1400, 900])(
+    "draws a viewer's header button at %i px, its dialog and its toast on the dark tokens",
+    async (width) => {
+      stubWindowWidth(width);
+      launch("view");
+      const { user, main } = await openDoc("Q4 business review");
+      await within(main).findByRole("region", { name: "Q4 business review slides editor" });
+      const copy = within(header(main)).getByRole("button", { name: "Take a private copy" });
+      expect(lightOnlyClassesIn(header(main))).toEqual([]);
+      await user.click(copy);
+      const dialog = await screen.findByRole("dialog", { name: "Take a private copy" });
+      expect(dialog.className).toContain("shadow-dialog");
+      expect(dialog.textContent).toContain("All 3 slides, speaker notes and pictures");
+      expect(lightOnlyClassesIn(dialog)).toEqual([]);
+      await user.click(within(dialog).getByRole("button", { name: "Take a copy" }));
+      const toast = await within(main).findByTestId("private-copy-toast");
+      expect(toast.className).toContain("bg-toast");
+      expect(new Set(lightOnlyClassesIn(toast))).toEqual(
+        new Set(["hover:bg-white/10", "focus-visible:ring-white/60"]),
+      );
+    },
+    20_000,
+  );
+});
+
 describe("Publishing from Studio in the dark theme", () => {
   it("draws the publish bar and Publish to a Space on the dark tokens", async () => {
     stubZeke({
@@ -802,4 +700,47 @@ describe("Publishing from Studio in the dark theme", () => {
     const dialog = await screen.findByRole("dialog");
     expect(lightOnlyClassesIn(dialog)).toEqual([]);
   });
+
+  it.each([1400, 900])(
+    "draws a Studio deck's Publish to a Space at %i px, where it went, and its dialog on the dark tokens",
+    async (width) => {
+      stubWindowWidth(width);
+      stubZeke({ spaces: adaSpaces([fakeSpaceSummary("s-fin", "Finance")]) });
+      const api = {
+        publishStudioDocument: vi.fn<StudioPublishZekeApi["publishStudioDocument"]>(
+          () => new Promise(() => undefined),
+        ),
+        cancelStudioPublish: vi.fn<StudioPublishZekeApi["cancelStudioPublish"]>(async () => true),
+        listStudioPublishedCopies: vi.fn<StudioPublishZekeApi["listStudioPublishedCopies"]>(
+          async () => [
+            {
+              requestId: "r-1",
+              spaceId: "s-fin",
+              spaceName: "Finance",
+              docId: "doc-1",
+              title: "Leadership deck",
+              publishedAt: "2026-12-18T10:00:00.000Z",
+            },
+          ],
+        ),
+      };
+      render(
+        <OpenDocContext value={null}>
+          <StudioSlidesDocument
+            {...studioDeckDocumentProps(deckIn(defaultStudioSlideTheme), api)}
+          />
+        </OpenDocContext>,
+      );
+      const top = screen
+        .getByRole("heading", { name: "Leadership deck.slides.json" })
+        .closest("header")!;
+      await within(top).findByTestId("studio-published-note");
+      expect(lightOnlyClassesIn(top)).toEqual([]);
+      const user = userEvent.setup();
+      await user.click(within(top).getByRole("button", { name: "Publish to a Space" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(lightOnlyClassesIn(dialog)).toEqual([]);
+    },
+    20_000,
+  );
 });

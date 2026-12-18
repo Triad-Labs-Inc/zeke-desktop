@@ -8,15 +8,21 @@ import {
   studioSlideWidth,
 } from "@zeke/shared/studioSlides";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { OpenDocContext } from "../src/renderer/components/doc-message-card.tsx";
+import { StudioSlidesDocument } from "../src/renderer/components/studio/studio-slides-document.tsx";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
 import {
   createStudioSlidesSession,
   type StudioSlidesSave,
   type StudioSlidesSession,
 } from "../src/renderer/lib/studioSlidesSession.ts";
-import { installDialogShims } from "./fakeZeke.tsx";
+import type { StudioPublishedCopy, StudioPublishZekeApi } from "../src/studioPublishIpc.ts";
+import { adaSpaces, fakeSpaceSummary } from "./fakeSpaces.ts";
+import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
 import { fakeSlidesOutput } from "./fakeSlidesOutput.ts";
+import { studioDeckDocumentProps } from "./studioDeckFixtures.tsx";
 import { refuseSlidesImages, savedAnswer } from "./studioSlidesFixtures.ts";
 import { stubWindowWidth } from "./windowWidth.ts";
 
@@ -25,7 +31,8 @@ import { stubWindowWidth } from "./windowWidth.ts";
  * the Format panel is a drawer, the slides a filmstrip under the slide
  * with Notes, Align inside Arrange and zoom in ⋯; under 760 px the deck
  * is read-only and asks for a wider window, keeping whatever was being
- * edited when the window shrank.
+ * edited when the window shrank. A Studio deck's Publish to a Space shows
+ * its first word alone in a narrow window, keeping its full name.
  */
 
 installDialogShims();
@@ -276,5 +283,72 @@ describe("A window under 760 px", () => {
     expect(first(session).notes).toBe("First, then the plan");
     expect(notesArea().value).toBe("First, then the plan");
     expect(notesArea().readOnly).toBe(true);
+  });
+});
+
+const published: StudioPublishedCopy = {
+  requestId: "r-1",
+  spaceId: "s-fin",
+  spaceName: "Finance",
+  docId: "doc-1",
+  title: "Leadership deck",
+  publishedAt: "2026-12-18T10:00:00.000Z",
+};
+
+/** A Studio deck in its document, its publish calls answering with `listed` and never publishing. */
+const renderStudioDeck = (listed: ReadonlyArray<StudioPublishedCopy> = []) => {
+  stubZeke({ spaces: adaSpaces([fakeSpaceSummary("s-fin", "Finance")]) });
+  const api = {
+    publishStudioDocument: vi.fn<StudioPublishZekeApi["publishStudioDocument"]>(
+      () => new Promise(() => undefined),
+    ),
+    cancelStudioPublish: vi.fn<StudioPublishZekeApi["cancelStudioPublish"]>(async () => true),
+    listStudioPublishedCopies: vi.fn<StudioPublishZekeApi["listStudioPublishedCopies"]>(
+      async () => listed,
+    ),
+  };
+  render(
+    <OpenDocContext value={null}>
+      <StudioSlidesDocument {...studioDeckDocumentProps(deck, api)} />
+    </OpenDocContext>,
+  );
+  return screen.getByRole("heading", { name: "Leadership deck.slides.json" }).closest("header")!;
+};
+
+describe("Publish to a Space on a Studio deck", () => {
+  it.each([900, 740])(
+    "shows Publish alone in a %i px window, keeps its name, and opens the same dialog",
+    async (width) => {
+      stubWindowWidth(width);
+      const header = renderStudioDeck([published]);
+      const publish = await within(header).findByRole("button", { name: "Publish to a Space" });
+      expect(publish.textContent).toBe("Publish");
+      expect(publish.className).toContain("shrink-0");
+      // Before Present, whose label is its icon alone here, and ⋯.
+      const present = within(header).getByRole("button", { name: "Present" });
+      expect(within(present).getByText("Present").className).toContain("sr-only");
+      expect(
+        publish.compareDocumentPosition(present) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(within(header).getByRole("button", { name: "More" })).toBeTruthy();
+      // Where it went stays under the name, cut short rather than pushing the buttons out.
+      const note = await within(header).findByTestId("studio-published-note");
+      expect(note.className).toContain("truncate");
+      expect(note.textContent).toContain("Published to Finance on");
+
+      await userEvent.setup().click(publish);
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByRole("heading").textContent).toBe(
+        "Publish a copy of “Leadership deck”",
+      );
+    },
+  );
+
+  it("keeps its full words in a wide window", async () => {
+    stubWindowWidth(1_400);
+    const header = renderStudioDeck();
+    const publish = await within(header).findByRole("button", { name: "Publish to a Space" });
+    expect(publish.textContent).toBe("Publish to a Space");
+    expect(publish.hasAttribute("aria-label")).toBe(false);
   });
 });

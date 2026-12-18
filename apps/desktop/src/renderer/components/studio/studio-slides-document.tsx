@@ -14,6 +14,7 @@ import {
 } from "../../lib/studioSlidesSession.ts";
 import type { SlidesPresenterZekeApi } from "../../../slidesPresenterIpc.ts";
 import type { StudioStoreActions } from "../../lib/studioStoreTypes.ts";
+import { useNarrowEditor } from "../../lib/useNarrowWindow.ts";
 import { useReloadForMissingPreviews } from "../../lib/useReloadForMissingPreviews.ts";
 import { createWindowSlidesOutput } from "../../lib/windowSlidesOutput.ts";
 import { studioNameWithoutExtension } from "../../../studioPublishKinds.ts";
@@ -158,6 +159,8 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   });
   // Publishing reads the latest saved version, so only it offers to.
   const publishable = publish !== null && historicalVersionNumber === null && payload.isLatest;
+  // A narrow window's header keeps the slide large: Publish shows its first word (F31a).
+  const narrowWindow = useNarrowEditor();
 
   const companionPdfBytes = payload.companionPdfBytes;
   const groups = useMemo<ReadonlyArray<SlidesEditorMenuGroup>>(
@@ -201,6 +204,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
             publish={publish}
             title={studioNameWithoutExtension(title)}
             onBeforePublish={session.whenSaved}
+            compact={narrowWindow}
           />
         ) : undefined
       }
