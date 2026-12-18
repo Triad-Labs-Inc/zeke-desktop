@@ -22,7 +22,7 @@ import { adaWorld, openAsAda, run, waitForState } from "./docSyncFakes.ts";
 
 /**
  * The main process's side of Space workbooks (#438): this build asks the
- * server for `doc` and `sheets` on every route that lists, searches or
+ * server for `doc`, `slides` and `sheets` on every route that lists, searches or
  * opens docs (older builds and the phone name no kinds and never see a
  * workbook); a new sheet in a Space starts as "Untitled sheet" with one
  * sheet; IronCalc's calculation refuses what is not a workbook. And the
@@ -51,7 +51,7 @@ const recordingServer = () => {
 
 const kindsOf = (url: URL) => url.searchParams.getAll("kinds");
 
-describe("This build asks for doc and sheets", () => {
+describe("This build asks for doc, slides and sheets", () => {
   it.effect("on the docs list, a doc's routes, Spaces, search and the Inbox", () => {
     const { asked, layer } = recordingServer();
     return Effect.gen(function* () {
@@ -80,7 +80,7 @@ describe("This build asks for doc and sheets", () => {
       }
       assert.strictEqual(asked.length, calls.length);
       for (const url of asked) {
-        assert.deepStrictEqual(kindsOf(url), ["doc,sheets"], url.pathname);
+        assert.deepStrictEqual(kindsOf(url), ["doc,slides,sheets"], url.pathname);
       }
       // Its own query stays: the share dialog's channel members.
       assert.strictEqual(asked[2]?.searchParams.get("channelMembers"), "1");
@@ -108,10 +108,10 @@ describe("This build asks for doc and sheets", () => {
 
   it("once, and only where a route of docs is asked for", () => {
     const doc = `/api/workspaces/${workspaceId}/docs/${docId}`;
-    assert.strictEqual(withDocKindsOnDocRoutes(doc), `${doc}?kinds=doc,sheets`);
+    assert.strictEqual(withDocKindsOnDocRoutes(doc), `${doc}?kinds=doc,slides,sheets`);
     assert.strictEqual(
       withDocKindsOnDocRoutes(`${doc}?channelMembers=1`),
-      `${doc}?channelMembers=1&kinds=doc,sheets`,
+      `${doc}?channelMembers=1&kinds=doc,slides,sheets`,
     );
     // A route that names its kinds already keeps them.
     assert.strictEqual(withDocKindsOnDocRoutes(`${doc}?kinds=doc`), `${doc}?kinds=doc`);
@@ -133,7 +133,7 @@ describe("This build asks for doc and sheets", () => {
           yield* openAsAda(setup, setup.notes);
           yield* waitForState(events, "live", (state) => state.status === "live");
           const socket = setup.room.openSockets(setup.notes.id)[0];
-          assert.deepStrictEqual(kindsOf(new URL(socket?.url ?? "")), ["doc,sheets"]);
+          assert.deepStrictEqual(kindsOf(new URL(socket?.url ?? "")), ["doc,slides,sheets"]);
         }),
       );
     }),

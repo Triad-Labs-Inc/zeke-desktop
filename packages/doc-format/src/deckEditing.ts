@@ -1,0 +1,13 @@
+/**
+ * A Space deck's Yjs reader and writer alone, for code without the DOM's
+ * types (the desktop's main process): `deck.ts` also exports the server's
+ * projection (`deckReading.ts`), which shares the prose reader's types and
+ * with them the DOM's.
+ */
+export { deckFromYjsUpdate, deckToYjsUpdate, writeDeckToYDoc } from "./deckYjs.ts";
+export { deckFormatVersionKey, deckRootNames } from "./deckYjsLayout.ts";
+export { readDeckFromYDoc } from "./deckYjsRead.ts";
+export {
+  collectDeckImageIdsFromYjsUpdate,
+  rewriteDeckImageIdsInYjsUpdate,
+} from "./deckMediaYjs.ts";

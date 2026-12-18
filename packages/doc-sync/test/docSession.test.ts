@@ -548,9 +548,10 @@ describe("presence in an open doc", () => {
     assert.deepStrictEqual(doc.cursor({ kind: "cells", cells: typing }).frames, []);
   });
 
-  it("drops a workbook's refused edits once, and keeps a prose doc's for a rescue", () => {
+  it("drops a workbook's or a deck's refused edits once, and keeps a prose doc's for a rescue", () => {
     for (const [doc, drops] of [
       [workbook(1), true],
+      [ofKind("slides", 1), true],
       [session(), false],
     ] as const) {
       doc.receive(hello("edit"));
