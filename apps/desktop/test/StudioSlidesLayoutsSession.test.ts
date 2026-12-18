@@ -610,4 +610,24 @@ describe("Studio slides layout and background edits overtaken by another writer"
     assert.deepStrictEqual(slideOf(after.deck, "slide-2").background, { color: "#123456" });
     assert.strictEqual(after.notice?.message, studioSlidesThemeNotReapplied);
   });
+
+  it("skips a background change on a slide another writer deleted, like any edit to that slide", () => {
+    const start = colouredDeck();
+    const { session } = openSession(start);
+    assert.isNull(
+      session.apply([{ type: "set_background", slideId: "slide-2", color: "#123456" }]),
+    );
+    assert.isNull(session.apply([{ type: "set_notes", slideId: "slide-1", notes: "Mine" }]));
+    const theirs: StudioSlidesDeck = {
+      ...start,
+      slides: start.slides.filter((slide) => slide.id !== "slide-2"),
+    };
+    session.receiveVersion({ deck: theirs, assets: [], versionId: "a2", versionNumber: 2 });
+    expectConflict(session.getSnapshot().problem).reapply?.();
+
+    const after = session.getSnapshot();
+    assert.isFalse(after.deck.slides.some((slide) => slide.id === "slide-2"));
+    assert.strictEqual(slideOf(after.deck, "slide-1").notes, "Mine");
+    assert.isNull(after.notice);
+  });
 });

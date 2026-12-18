@@ -38,8 +38,14 @@ const otherWriterChangedBackground = (
   base: StudioSlidesDeck,
   theirs: StudioSlidesDeck,
 ): boolean => {
+  const theirSlide = theirs.slides.find((slide) => slide.id === slideId);
+  // An edit to a slide the other writer deleted is skipped when it fails to
+  // apply, like any other edit to that slide, not judged a background change.
+  if (theirSlide === undefined) {
+    return false;
+  }
   const before = backgroundOf(base, slideId);
-  const after = backgroundOf(theirs, slideId);
+  const after = theirSlide.background;
   if (before?.assetId !== after?.assetId) {
     return true;
   }
