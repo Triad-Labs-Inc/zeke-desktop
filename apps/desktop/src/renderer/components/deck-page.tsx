@@ -8,6 +8,8 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useCallback,
+  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -15,26 +17,36 @@ import {
 } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
+import { slideOfPerson } from "../lib/deckPresence.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { slideOfSearchExcerpt, takeDeckSearchHit } from "../lib/deckSearchHit.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
 import { deckPageViewOf, type SpaceDeck } from "../lib/spaceDeck.ts";
 import { makeSpaceDeckOutput } from "../lib/spaceDeckOutput.ts";
 import type { DocsController } from "../lib/useDocs.ts";
-import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.ts";
+import {
+  type DocSessionSnapshot,
+  type DocSessionStore,
+  shallowEqual,
+  useDocSessionValue,
+} from "../lib/useDocSession.ts";
+import { useSessionDeckPresence } from "../lib/useDeckPresence.ts";
 import { useNow } from "../lib/useNow.ts";
 import { useSpaceDeck, useSpaceSlidesSession } from "../lib/useSpaceDeck.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { docBannerWords, docNoticeOf } from "./doc-banners.tsx";
-import { KindTile } from "./doc-kind-mark.tsx";
-import { SyncWord } from "./doc-save-word.tsx";
+import { DeckBars, deckBarOf, DeckGone, deckToolbarDimmedOf } from "./deck-banners.tsx";
+import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
+import { EditorPresence, type PresencePick } from "./doc-presence.tsx";
+import { syncWordOf } from "./doc-save-word.tsx";
 import {
   DocumentFrame,
   type DocumentFrameState,
   useDocumentAttempt,
   useDocumentFrame,
 } from "./document-frame.tsx";
-import { StudioSlidesEditor } from "./studio/studio-slides-editor.tsx";
+import { type SlidesToolbarSlot, StudioSlidesEditor } from "./studio/studio-slides-editor.tsx";
+import { StudioSlidesRoleBar } from "./studio/studio-slides-role-bar.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -73,10 +85,12 @@ function OpenDeckPage({
   searchExcerpt: string | null;
   onReopen: () => void;
 }) {
-  // The offline line is the deck's own (`DeckOfflineLine`), with its count.
+  // Offline is said in the header's status line, with its count (`DeckStatusLine`).
   const frame = useDocumentFrame(entry, docs, docId, { kind: "slides" });
   const ydoc = useDocSessionValue(frame.store, (snapshot) => snapshot.ydoc);
   const spaceDeck = useSpaceDeck(ydoc);
+  // The slide shown, kept across a new copy (refused edits dropped), so the editor reopens there.
+  const slideShown = useMemo(() => latestValue<string | undefined>(undefined), []);
   const title = docTitleOf(frame.title);
   if (spaceDeck === null || ydoc === null) {
     return (
@@ -100,6 +114,7 @@ function OpenDeckPage({
       frame={frame}
       spaceDeck={spaceDeck}
       searchExcerpt={searchExcerpt}
+      slideShown={slideShown}
       onReopen={onReopen}
     />
   );
@@ -115,6 +130,7 @@ function DeckBody({
   frame,
   spaceDeck,
   searchExcerpt,
+  slideShown,
   onReopen,
 }: {
   entry: AccountWorkspace;
@@ -124,6 +140,7 @@ function DeckBody({
   frame: DocumentFrameState;
   spaceDeck: SpaceDeck;
   searchExcerpt: string | null;
+  slideShown: LatestValue<string | undefined>;
   onReopen: () => void;
 }) {
   const store = frame.store;
@@ -145,10 +162,19 @@ function DeckBody({
   }
   const title = docTitleOf(frame.title);
   const header = <DeckHeaderBar frame={frame} docs={docs} docId={docId} />;
-  if (view === "ready" && slideCount > 0 && session !== null && frame.gone === null) {
+  if (frame.gone !== null) {
+    // Access removed with nothing to keep (C20b): the plain page, in its words.
+    return (
+      <DocumentFrame frame={{ ...frame, gone: null }} header={header} notices={notices}>
+        <DeckGone status={frame.gone} />
+      </DocumentFrame>
+    );
+  }
+  if (view === "ready" && slideCount > 0 && session !== null) {
     return (
       <DocumentFrame frame={frame} header={null} notices={null}>
         <DeckEditor
+          userId={entry.accountId}
           frame={frame}
           docs={docs}
           docId={docId}
@@ -158,6 +184,7 @@ function DeckBody({
           session={session}
           title={title}
           searchExcerpt={searchExcerpt}
+          slideShown={slideShown}
         />
       </DocumentFrame>
     );
@@ -176,8 +203,10 @@ function DeckBody({
       ) : (
         <NoSlides
           spaceDeck={spaceDeck}
+          session={session}
           canEdit={canEdit}
-          banners={<DeckBanners frame={frame} spaceDeck={spaceDeck} />}
+          canEditNow={canEditNow}
+          banners={<DeckBanners frame={frame} docs={docs} docId={docId} spaceDeck={spaceDeck} />}
         />
       )}
     </DocumentFrame>
@@ -185,6 +214,7 @@ function DeckBody({
 }
 
 function DeckEditor({
+  userId,
   frame,
   docs,
   docId,
@@ -194,7 +224,9 @@ function DeckEditor({
   session,
   title,
   searchExcerpt,
+  slideShown,
 }: {
+  userId: string;
   frame: DocumentFrameState;
   docs: DocsController;
   docId: string;
@@ -204,6 +236,7 @@ function DeckEditor({
   session: NonNullable<ReturnType<typeof useSpaceSlidesSession>>;
   title: string;
   searchExcerpt: string | null;
+  slideShown: LatestValue<string | undefined>;
 }) {
   const deck = useSyncExternalStore(session.subscribe, () => session.getSnapshot().deck);
   // The same object while the deck shows the same images.
@@ -219,21 +252,80 @@ function DeckEditor({
       ),
     [pictureKey, place],
   );
-  // Made again after a rename, so an export takes the new name.
+  // The same output across renames: a new one reads as the deck closing,
+  // which ends presenter view (`useSlidesPresenting`). It reads the name
+  // at each export instead, as the layout effect below last gave it.
+  const titleNow = useMemo(() => latestValue(""), []);
+  useLayoutEffect(() => {
+    titleNow.set(title);
+  }, [titleNow, title]);
   const output = useMemo(
     () =>
       makeSpaceDeckOutput({
         zeke: window.zeke,
         presenter: window.zeke,
         place,
-        title: () => title,
+        title: titleNow.get,
         readDeck: () => session.getSnapshot().deck,
       }),
-    [place, session, title],
+    [place, session, titleNow],
   );
-  // Read once, as the editor opens: the slide a search hit found.
-  const [initialSlideId] = useState(() =>
-    searchExcerpt === null ? undefined : slideOfSearchExcerpt(spaceDeck.deck(), searchExcerpt),
+  const searchHit = useSearchHitSlide(frame.store, spaceDeck, searchExcerpt);
+  // A new copy (refused edits dropped) reopens at the slide shown before.
+  const [shownBefore] = useState(() => slideShown.get());
+  const initialSlideId = shownBefore ?? searchHit.initialSlideId;
+  const targetSlideId = shownBefore === undefined ? searchHit.targetSlideId : undefined;
+  const { collaborators, onPlace } = useSessionDeckPresence(frame.store);
+  // Kept the same as the others move: the editor's place goes through it.
+  const onDeckPlace = useCallback(
+    (slides: Parameters<typeof onPlace>[0]) => {
+      if (slides !== null) slideShown.set(slides.slideId);
+      onPlace(slides);
+    },
+    [onPlace, slideShown],
+  );
+  const presence = useMemo(
+    () => ({ others: collaborators, onPlace: onDeckPlace }),
+    [collaborators, onDeckPlace],
+  );
+  const role = useDocSessionValue(frame.store, (snapshot) => snapshot.state?.role ?? null);
+  // A viewer's or commenter's line (C17, C18); else the toolbar, dimmed while
+  // edits wait to be rescued or the deck is full (C20a, C21b).
+  const readOnlyRole = role === "view" || role === "comment" ? role : undefined;
+  const dimmed = useDocSessionValue(frame.store, deckToolbarDimmedOf);
+  const spaceName = frame.space?.name ?? null;
+  const renderToolbar = useCallback(
+    (slot: SlidesToolbarSlot) =>
+      readOnlyRole !== undefined ? (
+        <StudioSlidesRoleBar role={readOnlyRole} spaceName={spaceName} zoom={slot.zoom} />
+      ) : dimmed ? (
+        // Shown, but out of reach of pointer and keyboard alike.
+        <div inert data-testid="slides-toolbar-dimmed" className="opacity-35">
+          {slot.toolbar}
+        </div>
+      ) : (
+        slot.toolbar
+      ),
+    [dimmed, readOnlyRole, spaceName],
+  );
+  // A face clicked: its person's slide, once per click.
+  const [jumpToSlide, setJumpToSlide] = useState<{
+    readonly slideId: string;
+    readonly serial: number;
+  }>();
+  const goToSlide = useCallback(
+    (slideId: string) => setJumpToSlide((last) => ({ slideId, serial: (last?.serial ?? 0) + 1 })),
+    [],
+  );
+  const pickFace = useMemo(
+    (): PresencePick => ({
+      label: (name) => `Go to ${name}'s slide`,
+      of: (personId) => {
+        const slideId = slideOfPerson(collaborators, personId);
+        return slideId === undefined ? undefined : () => goToSlide(slideId);
+      },
+    }),
+    [collaborators, goToSlide],
   );
   return (
     <StudioSlidesEditor
@@ -243,25 +335,81 @@ function DeckEditor({
       resolvedAssets={resolvedAssets}
       output={output}
       busy={false}
-      headerLead={<DeckTitle frame={frame} docs={docs} docId={docId} />}
-      headerTrail={<SyncWord store={frame.store} saved />}
+      headerLead={<DeckTitle frame={frame} docs={docs} docId={docId} edited />}
+      headerTrail={
+        <>
+          <EditorPresence store={frame.store} userId={userId} fadeWhileAway pick={pickFace} />
+          <DeckSyncWord store={frame.store} />
+        </>
+      }
       belowHeader={
         <>
           {notices === null ? null : <div className="px-4 pt-2 empty:hidden">{notices}</div>}
-          <DeckBanners frame={frame} spaceDeck={spaceDeck} />
+          <DeckBanners frame={frame} docs={docs} docId={docId} spaceDeck={spaceDeck} />
         </>
       }
       {...(initialSlideId === undefined ? {} : { initialSlideId })}
+      {...(targetSlideId === undefined ? {} : { targetSlideId })}
+      {...(jumpToSlide === undefined ? {} : { jumpToSlide })}
+      followSlideById
+      presence={presence}
+      selectable={role !== "view"}
+      formatPanel={readOnlyRole === undefined}
+      renderToolbar={renderToolbar}
     />
   );
 }
+
+/**
+ * The slide a search hit found. A deck opens from this computer's copy
+ * before the room's arrives, and that copy may not have the hit's text
+ * yet: the editor opens at the slide the copy has (`initialSlideId`),
+ * and once the deck has synced the hit is looked for again in the latest
+ * copy (`targetSlideId`), once. The editor moves there only if the
+ * person has not moved between slides meanwhile.
+ */
+function useSearchHitSlide(
+  store: DocSessionStore,
+  spaceDeck: SpaceDeck,
+  searchExcerpt: string | null,
+): { readonly initialSlideId: string | undefined; readonly targetSlideId: string | undefined } {
+  const synced = useDocSessionValue(store, (snapshot) => snapshot.state?.synced === true);
+  const [initialSlideId] = useState(() =>
+    searchExcerpt === null ? undefined : slideOfSearchExcerpt(spaceDeck.deck(), searchExcerpt),
+  );
+  // `undefined` until the deck has synced, then the latest copy's answer.
+  const [settled, setSettled] = useState<{ readonly slideId: string | undefined } | undefined>(
+    () => (searchExcerpt === null || synced ? { slideId: initialSlideId } : undefined),
+  );
+  if (settled === undefined && synced && searchExcerpt !== null) {
+    setSettled({ slideId: slideOfSearchExcerpt(spaceDeck.deck(), searchExcerpt) });
+  }
+  return { initialSlideId, targetSlideId: settled?.slideId };
+}
+
+/** A value read later than it was given, such as the deck's name at an export. */
+interface LatestValue<A> {
+  readonly get: () => A;
+  readonly set: (next: A) => void;
+}
+
+const latestValue = <A,>(initial: A): LatestValue<A> => {
+  let now = initial;
+  return {
+    get: (): A => now,
+    set: (next: A) => {
+      now = next;
+    },
+  };
+};
 
 /** A Space deck has no charts outside its slides. */
 const noCharts: ReadonlyArray<never> = [];
 
 /**
  * The header outside the editor (loading, failed, no slides, gone): the
- * same kind, name and place as the editor's, and the save word.
+ * same kind, name and Space as the editor's (C22: no last edit), and the
+ * save word.
  */
 function DeckHeaderBar({
   frame,
@@ -274,8 +422,8 @@ function DeckHeaderBar({
 }) {
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-3.5">
-      <DeckTitle frame={frame} docs={docs} docId={docId} />
-      <SyncWord store={frame.store} saved />
+      <DeckTitle frame={frame} docs={docs} docId={docId} edited={false} />
+      <DeckSyncWord store={frame.store} />
     </header>
   );
 }
@@ -283,19 +431,21 @@ function DeckHeaderBar({
 const normalTitle = (title: string) => title.replace(/\s+/g, " ").trim();
 
 /**
- * The kind tile, the deck's name and under it its Space and when it was
- * last edited (as a sheet's header, D23). Who may rename it clicks the
- * name: Enter or leaving the box saves it, only when changed, Escape puts
- * it back. A saved name shows until the list has it, or the save fails.
+ * The kind tile, the deck's name and under it its status line (B7, C19).
+ * Who may rename it clicks the name: Enter or leaving the box saves it,
+ * only when changed, Escape puts it back. A saved name shows until the list has it, or the save fails.
  */
 function DeckTitle({
   frame,
   docs,
   docId,
+  edited,
 }: {
   frame: DocumentFrameState;
   docs: DocsController;
   docId: string;
+  /** Whether the line says when the deck was last edited (the editor's, B7). */
+  edited: boolean;
 }) {
   const doc = frame.doc;
   const canRename = useDocSessionValue(
@@ -383,65 +533,151 @@ function DeckTitle({
             )}
           </h1>
         )}
-        <DeckPlaceLine doc={doc} spaceName={frame.space?.name ?? null} />
+        <DeckStatusLine
+          store={frame.store}
+          doc={edited ? doc : undefined}
+          spaceName={frame.space?.name ?? null}
+        />
       </div>
     </div>
   );
 }
 
-/** "Q1 planning · Edited 5 minutes ago": where the deck lives and when it last changed. */
-function DeckPlaceLine({
+/**
+ * The deck's status line (B7, C19): its Space, then while offline (or
+ * coming back) after the room's copy arrived, in clay, how many edits
+ * wait on this computer; otherwise when it was last edited.
+ */
+function DeckStatusLine({
+  store,
   doc,
   spaceName,
 }: {
+  store: DocSessionStore;
+  /** The doc whose last edit to say, if any. */
   doc: DocEncoded | undefined;
   spaceName: string | null;
 }) {
   const now = useNow(60_000);
+  const waiting = useDocSessionValue(store, deckWaitingOf, shallowEqual);
+  const noAccess = useDocSessionValue(
+    store,
+    (snapshot) => snapshot.state?.status === "access-ended",
+  );
   const then = doc === undefined ? Number.NaN : Date.parse(doc.editedAt);
-  const edited = Number.isNaN(then) ? null : `Edited ${relativeTime(then, now)}`;
-  const line = [spaceName, edited].filter((part) => part !== null).join(" · ");
-  return line === "" ? null : <p className="truncate text-xs/4 text-muted-foreground">{line}</p>;
+  // In the editor's line only (C20a); the plain page says only the Space (C20b).
+  const edited =
+    doc !== undefined && noAccess
+      ? "No access"
+      : Number.isNaN(then)
+        ? null
+        : `Edited ${relativeTime(then, now)}`;
+  const offline =
+    waiting === null
+      ? null
+      : waiting.reconnecting
+        ? deckReconnectingLineOf(waiting.count)
+        : deckOfflineLineOf(waiting.count);
+  const lead = [spaceName, offline === null ? edited : null]
+    .filter((part) => part !== null)
+    .join(" · ");
+  if (lead === "" && offline === null) return null;
+  return (
+    <p className="flex min-w-0 items-center gap-1.5 text-xs/4 text-muted-foreground">
+      {spaceName === null ? null : <SpaceIcon strokeWidth={2.2} className="size-[11px]" />}
+      <span className="truncate">
+        {lead}
+        {lead !== "" && offline !== null ? " · " : null}
+        {offline === null ? null : (
+          <span role="status" className="text-mention">
+            {offline}
+          </span>
+        )}
+      </span>
+    </p>
+  );
 }
-
-/** What the offline line says, by how many edits wait on this computer (board C19). */
-export const deckOfflineLineOf = (unsentCount: number): string =>
-  unsentCount === 0
-    ? docBannerWords("slides").offline
-    : unsentCount === 1
-      ? "You're offline. 1 edit waiting to send when Zeke reconnects."
-      : `You're offline. ${unsentCount} edits waiting to send when Zeke reconnects.`;
 
 /**
- * The deck's banners under its header: the document's own (`DocBanners`:
- * a rescue, the size limit, a problem), then while offline how many edits
- * wait here, and a newer format named only in the copy (read-only).
+ * How many edits wait here while offline, or coming back, once the room's
+ * copy had arrived, else `null`.
  */
-function DeckBanners({ frame, spaceDeck }: { frame: DocumentFrameState; spaceDeck: SpaceDeck }) {
-  return (
-    <div className="px-4 empty:hidden [&>*]:mt-3 [&>*]:mb-0">
-      {frame.banners}
-      <DeckOfflineLine store={frame.store} />
-      <NewerDeckFormat store={frame.store} spaceDeck={spaceDeck} />
-    </div>
-  );
-}
+const deckWaitingOf = (
+  snapshot: DocSessionSnapshot,
+): { readonly count: number; readonly reconnecting: boolean } | null =>
+  // Nothing the person must read first (a rescue, the limit, a problem).
+  docNoticeOf(snapshot, { offline: true })?.kind === "offline"
+    ? {
+        count: snapshot.state?.unsentCount ?? 0,
+        reconnecting: snapshot.state?.status === "connecting",
+      }
+    : null;
 
-function DeckOfflineLine({ store }: { store: DocSessionStore }) {
-  const waiting = useDocSessionValue(store, (snapshot) =>
-    // Offline once the room's copy had arrived, and nothing the person must read first.
-    docNoticeOf(snapshot, { offline: true })?.kind === "offline"
-      ? (snapshot.state?.unsentCount ?? 0)
-      : null,
+/** What the status line says offline, by how many edits wait on this computer (board C19). */
+export const deckOfflineLineOf = (unsentCount: number): string =>
+  unsentCount === 0
+    ? "Offline"
+    : unsentCount === 1
+      ? "Offline · 1 edit will save when you reconnect"
+      : `Offline · ${unsentCount} edits will save when you reconnect`;
+
+/** What the status line says while reconnecting, by how many edits wait to save (board C19b). */
+export const deckReconnectingLineOf = (unsentCount: number): string =>
+  unsentCount === 0
+    ? "Reconnecting…"
+    : unsentCount === 1
+      ? "Reconnecting… · 1 edit waiting to save"
+      : `Reconnecting… · ${unsentCount} edits waiting to save`;
+
+/**
+ * The save word, silent once saved (B7, as Docs'): never "Offline" while
+ * the status line says so with its count.
+ */
+function DeckSyncWord({ store }: { store: DocSessionStore }) {
+  const word = useDocSessionValue(store, (snapshot) =>
+    deckWaitingOf(snapshot) === null ? syncWordOf(snapshot.state) : null,
   );
-  if (waiting === null) return null;
   return (
     <p
       role="status"
-      className="rounded-md border border-border bg-muted/50 px-4 py-3 text-[13px]/5"
+      className="shrink-0 text-[13px]/5 whitespace-nowrap text-muted-foreground empty:hidden"
     >
-      {deckOfflineLineOf(waiting)}
+      {word}
     </p>
+  );
+}
+
+/**
+ * The deck's banners under its header: its own bars across the editor
+ * (`DeckBars`: a rescue, the size limit), else the document's own
+ * (`DocBanners`: a problem, a newer format), then a newer format named
+ * only in the copy (read-only).
+ */
+function DeckBanners({
+  frame,
+  docs,
+  docId,
+  spaceDeck,
+}: {
+  frame: DocumentFrameState;
+  docs: DocsController;
+  docId: string;
+  spaceDeck: SpaceDeck;
+}) {
+  const ownBar = useDocSessionValue(frame.store, (snapshot) => deckBarOf(snapshot) !== null);
+  const title = frame.title;
+  return (
+    <>
+      <DeckBars
+        store={frame.store}
+        onSaveCopy={() => docs.saveUnsentCopy(docId, title)}
+        onDiscard={() => docs.discardUnsent(docId)}
+      />
+      <div className="px-4 empty:hidden [&>*]:mt-3 [&>*]:mb-0">
+        {ownBar ? null : frame.banners}
+        <NewerDeckFormat store={frame.store} spaceDeck={spaceDeck} />
+      </div>
+    </>
   );
 }
 
@@ -460,17 +696,22 @@ function NewerDeckFormat({ store, spaceDeck }: { store: DocSessionStore; spaceDe
   );
 }
 
-/** Loading (C22a): grey shapes where the slides and the slide will be, and one quiet line. */
+/**
+ * Loading (C22a): the editor's frame at once, grey shapes where the
+ * thumbnails and the slide will be, and one quiet line.
+ */
 function DeckLoading({ title }: { title: string }) {
   return (
-    <div role="status" aria-label={`Opening ${title}…`} className="flex min-h-0 flex-1 bg-muted/40">
-      <div className="flex w-[168px] shrink-0 flex-col gap-3 border-r border-border p-3">
-        <span className="aspect-video w-full rounded-[4px] bg-muted" />
-        <span className="aspect-video w-full rounded-[4px] bg-muted/70" />
-        <span className="aspect-video w-full rounded-[4px] bg-muted/50" />
+    <div role="status" aria-label={`Opening ${title}…`} className="flex min-h-0 flex-1 bg-muted">
+      <div className="flex w-[184px] shrink-0 flex-col gap-3 border-r border-border bg-sidebar py-3.5 pr-3 pl-[30px]">
+        <span className="h-20 w-[142px] rounded-[4px] bg-border" />
+        <span className="h-20 w-[142px] rounded-[4px] bg-muted" />
       </div>
-      <div className="flex flex-1 flex-col items-center gap-3.5 px-8 pt-10">
-        <span className="aspect-video w-full max-w-[720px] rounded-md bg-background/70" />
+      <div className="flex min-w-0 flex-1 flex-col items-center gap-3.5 px-8 pt-7">
+        <div className="flex aspect-video w-full max-w-[800px] flex-col gap-3 bg-background/70 px-10 py-[34px]">
+          <span className="h-2.5 w-[90px] rounded-[3px] bg-muted" />
+          <span className="h-7 w-[420px] max-w-full rounded-[4px] bg-muted" />
+        </div>
         <p className="text-[13px]/[18px] text-muted-foreground">Opening {title}…</p>
       </div>
     </div>
@@ -506,9 +747,11 @@ function DeckFailed({
           : error}
       </p>
       <div className="flex gap-2 pt-2">
-        <Button onClick={onTryAgain}>Try again</Button>
+        <Button size="lg" onClick={onTryAgain} className="rounded-md font-semibold">
+          Try again
+        </Button>
         {onBackToSpace === null ? null : (
-          <Button variant="outline" onClick={onBackToSpace}>
+          <Button variant="outline" size="lg" onClick={onBackToSpace} className="rounded-md">
             {spaceName === null ? "Back to the Space" : `Back to ${spaceName}`}
           </Button>
         )}
@@ -517,24 +760,76 @@ function DeckFailed({
   );
 }
 
+const noUndo = () => false;
+const noSubscribe = () => () => undefined;
+
+/** Whether keys pressed in `target` are its own to type with, such as the name's box. */
+const isTypingTarget = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.isContentEditable ||
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement);
+
 /**
  * A deck with no slide left (people deleted the last ones at once): an
- * editor can put one back, a title slide, which opens in the editor.
+ * editor can put one back, a title slide, which opens in the editor, or
+ * undo their own deletion (Undo, ⌘Z), which brings back their slide.
  */
 function NoSlides({
   spaceDeck,
+  session,
   canEdit,
+  canEditNow,
   banners,
 }: {
   spaceDeck: SpaceDeck;
+  session: ReturnType<typeof useSpaceSlidesSession>;
   canEdit: boolean;
+  /** Read at each click: a role lost before the re-render never writes into the copy. */
+  canEditNow: () => boolean;
   banners: ReactNode;
 }) {
+  const canUndo = useSyncExternalStore(
+    session?.subscribe ?? noSubscribe,
+    session === null ? noUndo : () => session.getSnapshot().canUndo,
+  );
+  useEffect(() => {
+    // A viewer's or commenter's ⌘Z stays the window's own.
+    if (session === null || !canEdit) return undefined;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || isTypingTarget(event.target)) return;
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return;
+      event.preventDefault();
+      if (event.shiftKey) {
+        session.redo();
+      } else {
+        session.undo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [session, canEdit]);
   return (
     <div className="flex flex-1 flex-col items-start gap-3 px-6 pt-6">
       {banners}
       <p className="text-sm/5 text-muted-foreground">This deck has no slides.</p>
-      {canEdit ? <Button onClick={() => spaceDeck.addInitialSlide()}>Add slide</Button> : null}
+      {canEdit ? (
+        <div className="flex gap-2">
+          <Button
+            onClick={() => {
+              if (canEditNow()) spaceDeck.addInitialSlide();
+            }}
+          >
+            Add slide
+          </Button>
+          {canUndo && session !== null ? (
+            <Button variant="outline" onClick={() => session.undo()}>
+              Undo
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

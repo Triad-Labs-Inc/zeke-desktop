@@ -548,6 +548,38 @@ describe("presence in an open doc", () => {
     assert.deepStrictEqual(doc.cursor({ kind: "cells", cells: typing }).frames, []);
   });
 
+  it("sends a deck window's slide, and its caret only while it may edit", () => {
+    const doc = ofKind("slides", 1);
+    const typing = {
+      slideId: "slide-revenue",
+      objectIds: ["el-side"],
+      text: { objectId: "el-side", anchor: 3, head: 9 },
+    };
+    assert.deepStrictEqual(doc.cursor({ kind: "slides", slides: typing }).frames, []);
+    assert.deepStrictEqual(decoded(doc.receive(hello("edit")).frames), [
+      { kind: "Cursor", anchor: null, head: null, slides: typing },
+    ]);
+    // Down to comment: the slide and selection go again without the caret.
+    assert.deepStrictEqual(decoded(doc.receive(hello("comment")).frames), [
+      { kind: "Cursor", anchor: null, head: null, slides: { ...typing, text: null } },
+    ]);
+    // Down to view: nothing at all.
+    assert.deepStrictEqual(doc.receive(hello("view")).frames, []);
+    assert.deepStrictEqual(doc.cursor({ kind: "slides", slides: typing }).frames, []);
+  });
+
+  it("keeps a deck viewer's latest place, and sends it once when a role allows it", () => {
+    const doc = ofKind("slides", 1);
+    doc.receive(hello("view"));
+    const first = { slideId: "slide-intro", objectIds: [], text: null };
+    const latest = { slideId: "slide-revenue", objectIds: [], text: null };
+    assert.deepStrictEqual(doc.cursor({ kind: "slides", slides: first }).frames, []);
+    assert.deepStrictEqual(doc.cursor({ kind: "slides", slides: latest }).frames, []);
+    assert.deepStrictEqual(decoded(doc.receive(hello("comment")).frames), [
+      { kind: "Cursor", anchor: null, head: null, slides: latest },
+    ]);
+  });
+
   it("drops a workbook's or a deck's refused edits once, and keeps a prose doc's for a rescue", () => {
     for (const [doc, drops] of [
       [workbook(1), true],
@@ -910,5 +942,102 @@ describe("a workbook losing access, and the size limit", () => {
     doc.receive(frame({ kind: "Error", code: "doc_too_large", message: "No." }));
     assert.strictEqual(doc.state().problem, docSyncNotices.tooLarge);
     assert.include(docSyncNotices.tooLarge, "This doc");
+  });
+});
+
+/** A deck's session, listed at the first format. */
+const deck = () => ofKind("slides", 1);
+
+describe("a deck losing access, a lowered role, and the size limit", () => {
+  it("drops a deck's edits the room refuses as read_only once, so none stays on screen", () => {
+    const doc = deck();
+    doc.receive(hello("edit"));
+    const update = typed(new Y.Doc(), "Mine");
+    doc.applyLocal(update);
+    doc.addPending(update, 1);
+    assert.lengthOf(doc.flush().frames, 1);
+    const refused = doc.receive(
+      frame({ kind: "Error", code: "read_only", message: "No.", clientSeq: 1 }),
+    );
+    assert.isTrue(refused.dropRefused);
+    assert.include(doc.state(), { canEdit: false, unsentConflict: null, problem: null });
+    assert.strictEqual(doc.applyLocal(typed(new Y.Doc(), "More")), "refused");
+    // The caller starts over from the room's copy: nothing of the edit is left.
+    const fresh = new Y.Doc();
+    Y.applyUpdate(fresh, doc.reset());
+    assert.strictEqual(fresh.getText("t").length, 0);
+    assert.isFalse(doc.dropsRefusedEdits());
+    assert.strictEqual(doc.state().unsentCount, 0);
+  });
+
+  it("ignores a second refusal for deck edits a reset already dropped", () => {
+    const doc = deck();
+    doc.receive(hello("edit"));
+    const window = new Y.Doc();
+    typeInto(doc, window, 4, 1);
+    assert.lengthOf(doc.flush().frames, 1);
+    typeInto(doc, window, 4, 2);
+    assert.lengthOf(doc.flush().frames, 1);
+    assert.isTrue(doc.receive(hello("view")).dropRefused);
+    doc.reset();
+    const second = doc.receive(
+      frame({ kind: "Error", code: "read_only", message: "No.", clientSeq: 2 }),
+    );
+    assert.isFalse(second.dropRefused);
+    assert.include(doc.state(), { problem: null, unsentConflict: null, unsentCount: 0 });
+  });
+
+  it("keeps a deck's edits made offline for a rescue when its role goes down", () => {
+    const doc = deck();
+    typeInto(doc, new Y.Doc(), 4, 1);
+    assert.isFalse(doc.receive(hello("view")).dropRefused);
+    assert.isFalse(doc.dropsRefusedEdits());
+    assert.include(doc.state(), { unsentConflict: "read-only", unsentCount: 1 });
+  });
+
+  it("keeps a deck's unsent edits for a rescue when access is removed, as a deck copy", () => {
+    const doc = deck();
+    doc.receive(hello("edit"));
+    typeInto(doc, new Y.Doc(), 4, 1);
+    assert.isTrue(doc.end("access-ended"));
+    assert.isFalse(doc.dropsRefusedEdits());
+    assert.include(doc.state(), { status: "access-ended", hasUnsentRescue: true, unsentCount: 1 });
+    assert.strictEqual(doc.kind(), "slides");
+  });
+
+  it("keeps a deck's offline edits past the limit for a rescue, in deck words", () => {
+    const doc = deck();
+    doc.receive(helloWithLimit(1_000));
+    doc.offline();
+    typeInto(doc, new Y.Doc(), 1_200, 1);
+    assert.include(doc.state(), {
+      sizeLimit: "reached",
+      unsentConflict: "too-large",
+      canEdit: false,
+      problem: "This deck has reached its size limit. New edits can't be saved.",
+    });
+  });
+
+  it("measures a deck at its limit again on each room update, so a collaborator's delete unlocks it", () => {
+    const doc = deck();
+    doc.receive(helloWithLimit(10_000));
+    const room = new Y.Doc();
+    typed(room, "x".repeat(9_500));
+    doc.receive(frame({ kind: "SyncStep2", update: Y.encodeStateAsUpdate(room) }));
+    typeInto(doc, new Y.Doc(), 1_000, 1);
+    doc.flush();
+    doc.receive(frame({ kind: "Error", code: "doc_too_large", message: "No.", clientSeq: 1 }));
+    doc.reset();
+    doc.connecting();
+    doc.receive(helloWithLimit(10_000));
+    doc.receive(frame({ kind: "SyncStep2", update: Y.encodeStateAsUpdate(room) }));
+    assert.include(doc.state(), { sizeLimit: "reached", canEdit: false });
+    const before = Y.encodeStateVector(room);
+    room.getText("t").delete(0, 9_000);
+    const step = doc.receive(
+      frame({ kind: "Update", clientSeq: 0, update: Y.encodeStateAsUpdate(room, before) }),
+    );
+    assert.isTrue(step.stateChanged);
+    assert.include(doc.state(), { sizeLimit: "under", canEdit: true });
   });
 });

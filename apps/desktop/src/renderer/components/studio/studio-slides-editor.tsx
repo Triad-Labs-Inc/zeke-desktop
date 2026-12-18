@@ -1,5 +1,6 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import type { DocSlidesCursor } from "@zeke/shared/docSyncProtocol";
 import { studioSlidesDrawnCharts } from "@zeke/shared/studioSlidesCharts";
 import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
 import { withWholeGroups } from "@zeke/shared/studioSlidesGroups";
@@ -37,6 +38,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { type DeckCollaborator, deckPlaceOf, peopleBySlide } from "../../lib/deckPresence.ts";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
 import type { SlidesOutput } from "../../lib/slidesOutput.ts";
 import {
@@ -44,6 +46,7 @@ import {
   type SlidesSessionProblem,
   useSlidesSession,
 } from "../../lib/slidesSession.ts";
+import { type CurrentSlide, currentSlideAt, followCurrentSlide } from "../../lib/slidesCurrent.ts";
 import { useLeaveAfterSave } from "../../lib/useLeaveAfterSave.ts";
 import {
   AlertDialog,
@@ -151,6 +154,57 @@ export interface StudioSlidesEditorProps {
   readonly belowHeader?: ReactNode;
   /** The slide shown first, by id: the first slide when it is not in the deck. */
   readonly initialSlideId?: string;
+  /**
+   * A slide to move to once the deck holds it, after `initialSlideId`
+   * (such as a search hit's, found again in a copy that arrived later).
+   * Each new id moves there only while the person has not moved between
+   * slides since the editor opened.
+   */
+  readonly targetSlideId?: string;
+  /**
+   * A slide to move to now, as if the person chose it: each new `serial`
+   * moves there once (such as a collaborator's face clicked in a Space
+   * deck's header).
+   */
+  readonly jumpToSlide?: { readonly slideId: string; readonly serial: number };
+  /**
+   * Keeps the current slide by its id rather than its place, so slides
+   * others add, delete or move never change it; when it is deleted, the
+   * one after it (or the last) shows. Studio keeps it by place.
+   */
+  readonly followSlideById?: boolean;
+  /**
+   * The others in a shared deck and where this window's place goes; none
+   * in Studio. The others show on the slides they are on and on the
+   * current slide; this window's slide, selection and caret go to
+   * `onPlace` as they change (`null` once the editor is gone).
+   */
+  readonly presence?: StudioSlidesPresence;
+  /**
+   * Whether objects can be selected on the slide: a Space deck's viewer
+   * selects nothing (C17). Selecting never edits; `canEdit` says that.
+   */
+  readonly selectable?: boolean;
+  /** Whether the Format panel shows: not for a Space deck's viewer or commenter (C17, C18). */
+  readonly formatPanel?: boolean;
+  /**
+   * What shows in the toolbar's place: the toolbar itself (`slot.toolbar`)
+   * by default; a Space deck dims it, or puts a role's line there with
+   * the zoom (`slot.zoom`, `null` in a narrow pane, whose ⋯ has it).
+   */
+  readonly renderToolbar?: (slot: SlidesToolbarSlot) => ReactNode;
+}
+
+/** What `renderToolbar` gets: the toolbar row, and the zoom menu on its own. */
+export interface SlidesToolbarSlot {
+  readonly toolbar: ReactNode;
+  readonly zoom: ReactNode;
+}
+
+/** A shared deck's people, for the editor (`presence`). */
+export interface StudioSlidesPresence {
+  readonly others: ReadonlyArray<DeckCollaborator>;
+  readonly onPlace: (place: DocSlidesCursor | null) => void;
 }
 
 /** Below this width the rail shows small tiles, as in a narrow Studio pane. */
@@ -203,6 +257,13 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   headerTrail,
   belowHeader,
   initialSlideId,
+  targetSlideId,
+  jumpToSlide,
+  followSlideById = false,
+  presence,
+  selectable = true,
+  formatPanel = true,
+  renderToolbar,
 }: StudioSlidesEditorProps) {
   const {
     deck,
@@ -221,14 +282,53 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const { leave, leaving, asking, confirmLeave, cancelLeave } = useLeaveAfterSave(
     session.whenSaved,
   );
-  const [currentIndex, setCurrentIndex] = useState(() =>
-    initialSlideId === undefined
-      ? 0
-      : Math.max(
-          0,
-          deck.slides.findIndex((slide) => slide.id === initialSlideId),
-        ),
+  // The slide shown. With `followSlideById`, held by its id: another writer
+  // adding, deleting or moving slides never changes it (`followCurrentSlide`);
+  // otherwise by its place, as Studio always has.
+  const [slideShown, setSlideShown] = useState<CurrentSlide>(() =>
+    currentSlideAt(
+      deck.slides,
+      initialSlideId === undefined
+        ? 0
+        : Math.max(
+            0,
+            deck.slides.findIndex((slide) => slide.id === initialSlideId),
+          ),
+    ),
   );
+  const followed = followSlideById ? followCurrentSlide(deck.slides, slideShown) : slideShown;
+  if (followed !== slideShown) {
+    setSlideShown(followed);
+  }
+  const currentIndex = followed.index;
+  // Whether the person moved between slides themselves: then no `targetSlideId` moves them.
+  const [personMoved, setPersonMoved] = useState(false);
+  // Read against the deck as it is now, which an edit just made may be newer than this render's.
+  const goToSlide = useCallback(
+    (index: number) => {
+      setPersonMoved(true);
+      setSlideShown(currentSlideAt(session.getSnapshot().deck.slides, index));
+    },
+    [session],
+  );
+  const [shownTarget, setShownTarget] = useState(initialSlideId);
+  if (!personMoved && targetSlideId !== undefined && targetSlideId !== shownTarget) {
+    const index = deck.slides.findIndex((slide) => slide.id === targetSlideId);
+    if (index >= 0) {
+      setShownTarget(targetSlideId);
+      setSlideShown({ slideId: targetSlideId, index });
+    }
+  }
+  // Each new request (a face clicked in the host's header) moves to its slide, as the person's own move.
+  const [shownJump, setShownJump] = useState(jumpToSlide?.serial);
+  if (jumpToSlide !== undefined && jumpToSlide.serial !== shownJump) {
+    setShownJump(jumpToSlide.serial);
+    const index = deck.slides.findIndex((slide) => slide.id === jumpToSlide.slideId);
+    if (index >= 0) {
+      setPersonMoved(true);
+      setSlideShown({ slideId: jumpToSlide.slideId, index });
+    }
+  }
   const [ownNotice, setNotice] = useState<string | null>(null);
   // The session's notice the person closed; a new one shows again.
   const [closedNotice, setClosedNotice] = useState<typeof sessionNotice>(null);
@@ -296,7 +396,13 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   }, [currentSlide, selection]);
   // A narrow pane's drawer hides while nothing is selected, as during a box
   // selection, unless it shows the slide's own tab.
-  const formatShown = formatOpen && (selectedElements.length > 0 || panelTab === "slide");
+  const formatShown =
+    formatPanel && formatOpen && (selectedElements.length > 0 || panelTab === "slide");
+  // Selecting stops at once (a role lowered to view), as does typing in a table cell.
+  if (!selectable && (chosen.length > 0 || tableCell !== null)) {
+    setChosen([]);
+    setTableCell(null);
+  }
   const textTools = useSlideTextTools({ slide: currentSlide, selected: selectedElements, apply });
   if (currentSlide?.id !== selectionSlideId) {
     setSelectionSlideId(currentSlide?.id);
@@ -305,6 +411,16 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     textTools.setEditing(null);
     setTableCell(null);
   }
+  // Typing stops at once when the role no longer allows editing.
+  if (!canEdit && textTools.editing !== null) {
+    textTools.setEditing(null);
+  }
+  const { onTextCaret, onSlide, slidePresence } = useSlidesPlace({
+    presence,
+    slideId: currentSlide?.id,
+    selection,
+    editingId: textTools.editing?.elementId,
+  });
   // A cell an undo or another writer removed ends typing, so a redo never brings it back.
   const liveTableCell = liveSlideTableCell(currentSlide?.elements ?? [], tableCell);
   if (tableCell !== null && liveTableCell === null) {
@@ -366,10 +482,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         layout: from,
       } as const;
       if (apply([command])) {
-        setCurrentIndex(index + 1);
+        goToSlide(index + 1);
       }
     },
-    [apply, readDeck],
+    [apply, readDeck, goToSlide],
   );
 
   /** Adds the boxes of `layout` the slide lacks; says so when it lacks none. */
@@ -401,10 +517,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     (slideId: string) => {
       const index = deck.slides.findIndex((slide) => slide.id === slideId);
       if (apply([{ type: "duplicate_slide", slideId, newSlideId: newSlideId() }])) {
-        setCurrentIndex(index + 1);
+        goToSlide(index + 1);
       }
     },
-    [apply, deck.slides],
+    [apply, deck.slides, goToSlide],
   );
 
   const deleteSlide = useCallback(
@@ -439,7 +555,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     readDeck,
     charts: liveCharts,
     resolvedAssets: images,
-    goToSlide: setCurrentIndex,
+    goToSlide,
     onNotice: setNotice,
   });
 
@@ -632,130 +748,135 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       </header>
       {belowHeader}
 
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-2.5">
-        {/* Scrolls sideways rather than push the status past the pane's edge. */}
-        <Toolbar
-          aria-label="Edit"
-          className="min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]"
-        >
-          <ToolbarButton
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="md"
-                aria-label="Undo"
-                aria-keyshortcuts="Meta+Z"
-                disabled={!canUndo}
-                onClick={session.undo}
-                className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
-              />
-            }
-          >
-            <Undo2Icon aria-hidden="true" />
-          </ToolbarButton>
-          <ToolbarButton
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="md"
-                aria-label="Redo"
-                aria-keyshortcuts="Shift+Meta+Z"
-                disabled={!canRedo}
-                onClick={session.redo}
-                className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
-              />
-            }
-          >
-            <Redo2Icon aria-hidden="true" />
-          </ToolbarButton>
-          {compact ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />}
-          {canEdit && currentSlide !== undefined ? (
-            <>
-              <ToolbarSeparator />
-              <StudioSlidesInsertTools
-                compact={compact}
-                onInsert={inserts.insert}
-                onNewSlide={() => addSlideAfter(safeIndex)}
-              />
-            </>
-          ) : null}
-          {canEdit && currentSlide !== undefined && !compact ? (
-            // In a narrow pane the text tools are in the Format drawer, as in the design.
-            <StudioSlidesTextToolbar
-              box={textTools.box}
-              theme={deck.theme}
-              format={textTools.format}
-              onToggleMark={textTools.toggleMark}
-              onColor={textTools.setColor}
-              onToggleBullets={textTools.toggleBullets}
-              onBoxText={textTools.setBoxText}
-            />
-          ) : null}
-          {canEdit && currentSlide !== undefined && compact ? <ToolbarSeparator /> : null}
-          {canEdit && currentSlide !== undefined ? (
-            <ObjectMenus
-              compact={compact}
-              slide={currentSlide}
-              selected={selectedElements}
-              alignToSlide={alignToSlide}
-              onAlignToSlideChange={setAlignToSlide}
-              apply={apply}
-            />
-          ) : null}
-        </Toolbar>
-        <div className="flex shrink-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
-          {!canEdit ? <span>Read-only</span> : null}
-          {canEdit && currentSlide !== undefined ? (
-            <div className="flex items-center gap-0.5 text-foreground">
-              <SlideLayoutMenu
-                current={currentSlide.layout}
-                onChoose={(layout) => changeLayout(currentSlide.id, layout)}
-              />
-              <SlideThemeMenu
-                theme={deck.theme}
-                onChoose={(theme) => apply([{ type: "set_theme", theme }])}
-              />
-            </div>
-          ) : null}
-          {problem?.kind === "conflict" && bannerProblem === null ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="md"
-              onClick={() => setClosedProblem(null)}
-              className="h-6 px-2 text-[11px]"
+      {(renderToolbar ?? defaultToolbar)({
+        zoom: compact ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />,
+        toolbar: (
+          <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-2.5">
+            {/* Scrolls sideways rather than push the status past the pane's edge. */}
+            <Toolbar
+              aria-label="Edit"
+              className="min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]"
             >
-              Not saved
-            </Button>
-          ) : saving ? (
-            <span role="status">Saving…</span>
-          ) : null}
-          {overflow.length > 0 ? (
-            <OverflowBadge slideNumber={safeIndex + 1} issues={overflow} compact={compact} />
-          ) : null}
-          {compact ? (
-            // At the end, as in the narrow design, where the tools' scrolling never hides it.
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              aria-pressed={formatShown}
-              onClick={() => {
-                // With nothing selected, the drawer opens on the slide's own tab.
-                if (!formatShown && selectedElements.length === 0) {
-                  setPanelTab("slide");
+              <ToolbarButton
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="md"
+                    aria-label="Undo"
+                    aria-keyshortcuts="Meta+Z"
+                    disabled={!canUndo}
+                    onClick={session.undo}
+                    className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
+                  />
                 }
-                setFormatOpen(!formatShown);
-              }}
-              className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
-            >
-              Format
-            </Button>
-          ) : null}
-        </div>
-      </div>
+              >
+                <Undo2Icon aria-hidden="true" />
+              </ToolbarButton>
+              <ToolbarButton
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="md"
+                    aria-label="Redo"
+                    aria-keyshortcuts="Shift+Meta+Z"
+                    disabled={!canRedo}
+                    onClick={session.redo}
+                    className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
+                  />
+                }
+              >
+                <Redo2Icon aria-hidden="true" />
+              </ToolbarButton>
+              {compact ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />}
+              {canEdit && currentSlide !== undefined ? (
+                <>
+                  <ToolbarSeparator />
+                  <StudioSlidesInsertTools
+                    compact={compact}
+                    onInsert={inserts.insert}
+                    onNewSlide={() => addSlideAfter(safeIndex)}
+                  />
+                </>
+              ) : null}
+              {canEdit && currentSlide !== undefined && !compact ? (
+                // In a narrow pane the text tools are in the Format drawer, as in the design.
+                <StudioSlidesTextToolbar
+                  box={textTools.box}
+                  theme={deck.theme}
+                  format={textTools.format}
+                  onToggleMark={textTools.toggleMark}
+                  onColor={textTools.setColor}
+                  onToggleBullets={textTools.toggleBullets}
+                  onBoxText={textTools.setBoxText}
+                />
+              ) : null}
+              {canEdit && currentSlide !== undefined && compact ? <ToolbarSeparator /> : null}
+              {canEdit && currentSlide !== undefined ? (
+                <ObjectMenus
+                  compact={compact}
+                  slide={currentSlide}
+                  selected={selectedElements}
+                  alignToSlide={alignToSlide}
+                  onAlignToSlideChange={setAlignToSlide}
+                  apply={apply}
+                />
+              ) : null}
+            </Toolbar>
+            <div className="flex shrink-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
+              {!canEdit ? <span>Read-only</span> : null}
+              {canEdit && currentSlide !== undefined ? (
+                <div className="flex items-center gap-0.5 text-foreground">
+                  <SlideLayoutMenu
+                    current={currentSlide.layout}
+                    onChoose={(layout) => changeLayout(currentSlide.id, layout)}
+                  />
+                  <SlideThemeMenu
+                    theme={deck.theme}
+                    onChoose={(theme) => apply([{ type: "set_theme", theme }])}
+                  />
+                </div>
+              ) : null}
+              {problem?.kind === "conflict" && bannerProblem === null ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="md"
+                  onClick={() => setClosedProblem(null)}
+                  className="h-6 px-2 text-[11px]"
+                >
+                  Not saved
+                </Button>
+              ) : saving ? (
+                <span role="status">Saving…</span>
+              ) : null}
+              {overflow.length > 0 ? (
+                <OverflowBadge slideNumber={safeIndex + 1} issues={overflow} compact={compact} />
+              ) : null}
+              {compact && formatPanel ? (
+                // At the end, as in the narrow design, where the tools' scrolling never hides it.
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="md"
+                  aria-pressed={formatShown}
+                  onClick={() => {
+                    // With nothing selected, the drawer opens on the slide's own tab.
+                    if (!formatShown && selectedElements.length === 0) {
+                      setPanelTab("slide");
+                    }
+                    setFormatOpen(!formatShown);
+                  }}
+                  className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+                >
+                  Format
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ),
+      })}
 
       {bannerProblem?.kind === "conflict" ? (
         <StudioConflictBanner
@@ -810,7 +931,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             currentIndex={safeIndex}
             canEdit={canEdit}
             compact={compact}
-            onSelect={setCurrentIndex}
+            {...(slidePresence === undefined ? {} : { slidePresence })}
+            onSelect={goToSlide}
             onAddAfter={addSlideAfter}
             onChangeLayout={changeLayout}
             onDuplicate={duplicateSlide}
@@ -845,6 +967,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   chartIds={chartIds}
                   pictureIds={pictureIds}
                   canEdit={canEdit}
+                  selectable={selectable}
                   zoom={zoom}
                   selection={selection}
                   onChosenChange={chooseObjects}
@@ -861,6 +984,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   }}
                   tableCell={liveTableCell}
                   onTableCellChange={setTableCell}
+                  {...(onSlide === undefined ? {} : { presence: onSlide })}
+                  {...(onTextCaret === undefined ? {} : { onTextCaret })}
                 />
               ) : null}
             </div>
@@ -891,7 +1016,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               />
             ) : null}
           </div>
-          {currentSlide !== undefined && (!compact || formatShown) ? (
+          {currentSlide !== undefined && formatPanel && (!compact || formatShown) ? (
             // Beside the slide when there is room; over its right side in a narrow pane.
             <div className={compact ? "absolute inset-y-0 right-0 z-10 flex shadow-lg" : "flex"}>
               <StudioSlidesFormatPanel
@@ -982,9 +1107,85 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   );
 });
 
+/** The toolbar as it is, where no host puts anything in its place. */
+const defaultToolbar = (slot: SlidesToolbarSlot): ReactNode => slot.toolbar;
+
 const zoomChoices: ReadonlyArray<SlidesZoom> = ["fit", 0.5, 0.75, 1, 1.5, 2];
 
 const zoomLabel = (zoom: SlidesZoom) => (zoom === "fit" ? "Fit" : `${Math.round(zoom * 100)}%`);
+
+const noOthers: ReadonlyArray<DeckCollaborator> = [];
+
+/**
+ * A shared deck's side of the editor (`presence`; nothing in Studio): the
+ * others on the current slide and on each slide, and this window's place
+ * told to `onPlace` as it moves. The caret in a text box being typed in
+ * goes from the text editor straight to `onPlace`, never through a render.
+ */
+function useSlidesPlace(input: {
+  readonly presence: StudioSlidesPresence | undefined;
+  readonly slideId: string | undefined;
+  readonly selection: ReadonlyArray<string>;
+  readonly editingId: string | undefined;
+}) {
+  const { presence, slideId, selection, editingId } = input;
+  const onPlace = presence?.onPlace;
+  const others = presence?.others ?? noOthers;
+  // Read at each place, so a new `onPlace` never ends the old place with a
+  // `null` and sends it again: only leaving the editor sends `null`.
+  const onPlaceNow = useRef(onPlace);
+  const caret = useRef<{
+    readonly objectId: string;
+    readonly anchor: number;
+    readonly head: number;
+  } | null>(null);
+  const where = useRef({ slideId, selection, editingId });
+  const tell = useCallback(() => {
+    const now = where.current;
+    const send = onPlaceNow.current;
+    if (send === undefined || now.slideId === undefined) {
+      return;
+    }
+    const typing =
+      now.editingId !== undefined && caret.current?.objectId === now.editingId
+        ? caret.current
+        : null;
+    send(deckPlaceOf({ slideId: now.slideId, objectIds: now.selection, text: typing }));
+  }, []);
+  // Before the effect below, so its place goes to the latest `onPlace`.
+  useEffect(() => {
+    onPlaceNow.current = onPlace;
+  }, [onPlace]);
+  useEffect(() => {
+    where.current = { slideId, selection, editingId };
+    if (editingId === undefined) {
+      caret.current = null;
+    }
+    tell();
+  }, [tell, slideId, selection, editingId]);
+  useEffect(() => () => onPlaceNow.current?.(null), []);
+  const onTextCaret = useCallback(
+    (objectId: string, anchor: number, head: number) => {
+      caret.current = { objectId, anchor, head };
+      tell();
+    },
+    [tell],
+  );
+  const slidePresence = useMemo(
+    () => (presence === undefined ? undefined : peopleBySlide(others)),
+    [presence, others],
+  );
+  const onSlide = useMemo(
+    () =>
+      presence === undefined ? undefined : others.filter((each) => each.slides.slideId === slideId),
+    [presence, others, slideId],
+  );
+  return {
+    onTextCaret: presence === undefined ? undefined : onTextCaret,
+    onSlide,
+    slidePresence,
+  };
+}
 
 /**
  * The toolbar's Align and Arrange menus, for the selected objects. In a narrow

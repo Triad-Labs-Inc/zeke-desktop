@@ -18,7 +18,11 @@ import {
   WorkspacePublicDocLinks,
 } from "@zeke/shared";
 import { docCommentTargetProblem } from "@zeke/shared/docRules";
-import { isDocCellsCursor, isDocCursorPosition } from "@zeke/shared/docSyncProtocol";
+import {
+  isDocCellsCursor,
+  isDocCursorPosition,
+  isDocSlidesCursor,
+} from "@zeke/shared/docSyncProtocol";
 import { Effect, Option, Schema } from "effect";
 import type {
   DocCommentEncoded,
@@ -168,13 +172,17 @@ const decodeDocUpdate = Schema.decodeUnknownOption(
 const CursorPosition = Schema.String.check(
   Schema.makeFilter((value: string) => isDocCursorPosition(value)),
 );
-/** The window's place in the doc (`DocLocalPlace`): a caret or selection, its cells, or none. */
+/** The window's place in the doc (`DocLocalPlace`): a caret or selection, its cells or slide, or none. */
 const LocalPlace = Schema.NullOr(
   Schema.Union([
     Schema.Struct({ kind: Schema.Literal("text"), anchor: CursorPosition, head: CursorPosition }),
     Schema.Struct({
       kind: Schema.Literal("cells"),
       cells: Schema.Unknown.pipe(Schema.refine(isDocCellsCursor)),
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("slides"),
+      slides: Schema.Unknown.pipe(Schema.refine(isDocSlidesCursor)),
     }),
   ]),
 );

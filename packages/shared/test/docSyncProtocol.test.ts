@@ -5,7 +5,11 @@ import {
   docCursorHasPlace,
   docMaxCursorCellIndex,
   docMaxCursorEditingLength,
+  docMaxCursorSlideObjects,
+  docMaxCursorTextOffset,
+  type DocSlidesCursor,
   type DocSyncFrame,
+  isDocSlidesCursor,
   docSyncCloseCodes,
   encodeDocSyncFrame,
 } from "../src/docSyncProtocol.ts";
@@ -282,5 +286,126 @@ describe("a workbook's cells in a cursor", () => {
     expect(docCursorHasPlace({ anchor: null, head: null })).toBe(false);
     expect(docCursorHasPlace({ anchor: "AQID", head: "AQID" })).toBe(true);
     expect(docCursorHasPlace({ anchor: null, head: null, cells })).toBe(true);
+  });
+});
+
+describe("a deck's slide in a cursor", () => {
+  const onSlide = { slideId: "slide-revenue", objectIds: [], text: null } as const;
+  const selecting = { ...onSlide, objectIds: ["el-chart", "el-title"] } as const;
+  const typing = {
+    slideId: "slide-revenue",
+    objectIds: ["el-side"],
+    text: { objectId: "el-side", anchor: 24, head: 31 },
+  } as const;
+
+  it("round-trip a slide alone, with selected objects, and with a caret or range", () => {
+    const frames: ReadonlyArray<DocSyncFrame> = [
+      { kind: "Cursor", anchor: null, head: null, slides: onSlide },
+      { kind: "Cursor", anchor: null, head: null, slides: selecting },
+      { kind: "Cursor", anchor: null, head: null, slides: typing },
+      {
+        kind: "Cursor",
+        anchor: null,
+        head: null,
+        slides: { ...typing, text: { objectId: "el-side", anchor: 7, head: 7 } },
+      },
+      {
+        kind: "RemoteCursor",
+        connectionId: "c1",
+        userId: "u1",
+        name: "Jonah",
+        anchor: null,
+        head: null,
+        slides: typing,
+      },
+    ];
+    for (const each of frames) {
+      expect(roundTrip(each)).toEqual(each);
+    }
+    const prose = roundTrip({ kind: "Cursor", anchor: "AQID", head: "AQID" });
+    expect(prose).not.toHaveProperty("slides");
+  });
+
+  it("refuse a slide place that is not exactly one, or past its bounds", () => {
+    const tooMany = Array.from({ length: docMaxCursorSlideObjects + 1 }, (_, i) => `el-${i}`);
+    const bad: ReadonlyArray<unknown> = [
+      { ...onSlide, slideId: "" },
+      { ...onSlide, slideId: "s".repeat(201) },
+      { ...onSlide, objectIds: tooMany },
+      { ...onSlide, objectIds: ["el-a", ""] },
+      { ...onSlide, objectIds: "el-a" },
+      { ...onSlide, text: undefined },
+      { ...typing, text: { ...typing.text, anchor: -1 } },
+      { ...typing, text: { ...typing.text, head: 2.5 } },
+      { ...typing, text: { ...typing.text, head: docMaxCursorTextOffset + 1 } },
+      { ...typing, text: { ...typing.text, objectId: "" } },
+      { ...typing, text: "el-side" },
+      { slideId: "slide-revenue" },
+      "slide-revenue",
+      null,
+    ];
+    for (const value of bad) {
+      expect(isDocSlidesCursor(value)).toBe(false);
+      expect(
+        decodeDocSyncFrame(json(0x08, { anchor: null, head: null, slides: value })),
+      ).toBeNull();
+      expect(
+        decodeDocSyncFrame(
+          json(0x09, {
+            connectionId: "c1",
+            userId: "u1",
+            name: "Jonah",
+            anchor: null,
+            head: null,
+            slides: value,
+          }),
+        ),
+      ).toBeNull();
+    }
+    const most = { ...onSlide, objectIds: tooMany.slice(1) };
+    expect(isDocSlidesCursor(most)).toBe(true);
+  });
+
+  it("keep only the known fields of a slide place when encoding", () => {
+    const extraText: DocSlidesCursor["text"] & { readonly note: string } = {
+      ...typing.text,
+      note: "secret",
+    };
+    const extra: DocSlidesCursor & { readonly note: string } = {
+      ...typing,
+      note: "secret",
+      text: extraText,
+    };
+    const encoded = new TextDecoder().decode(
+      encodeDocSyncFrame({ kind: "Cursor", anchor: null, head: null, slides: extra }).slice(1),
+    );
+    expect(encoded).not.toContain("secret");
+  });
+
+  it("are ignored by a reader that does not know them, as an older app's", () => {
+    // An older reader picks the fields it knows; this one ignores a place it does not know.
+    const later = decodeDocSyncFrame(
+      json(0x09, {
+        connectionId: "c1",
+        userId: "u1",
+        name: "Jonah",
+        anchor: null,
+        head: null,
+        board: { frameId: "f-1" },
+      }),
+    );
+    expect(later).toEqual({
+      kind: "RemoteCursor",
+      connectionId: "c1",
+      userId: "u1",
+      name: "Jonah",
+      anchor: null,
+      head: null,
+    });
+    expect(later !== null && later.kind === "RemoteCursor" && docCursorHasPlace(later)).toBe(false);
+  });
+
+  it("say a slide is a place a cursor shows", () => {
+    expect(docCursorHasPlace({ anchor: null, head: null, slides: onSlide })).toBe(true);
   });
 });

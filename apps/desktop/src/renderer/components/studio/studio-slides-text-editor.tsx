@@ -73,6 +73,12 @@ export interface StudioSlidesTextEditorProps {
   readonly onEnd: () => void;
   /** ⌘B, ⇧⌘L and the other text shortcuts, which act as the toolbar's tools do. */
   readonly onShortcut: (shortcut: SlideTextShortcut) => void;
+  /**
+   * The caret or selection as it moves, as offsets in the box's text with
+   * its paragraphs joined by one line break each, for the others in a
+   * shared deck; Studio has none.
+   */
+  readonly onCaret?: (anchor: number, head: number) => void;
 }
 
 /** A font's ascent and descent as fractions of its size, which place its baseline in a line. */
@@ -305,6 +311,7 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
   onControls,
   onEnd,
   onShortcut,
+  onCaret,
 }: StudioSlidesTextEditorProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -320,6 +327,7 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
     onControls,
     onEnd,
     onShortcut,
+    onCaret,
   };
   const latest = useRef(props);
   useLayoutEffect(() => {
@@ -451,6 +459,11 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
           send(commands, typing && !pasted);
         }
         latest.current.onFormatChange(selectionFormat(view.state));
+        const { doc, selection } = view.state;
+        latest.current.onCaret?.(
+          textOffsetAt(doc, selection.anchor),
+          textOffsetAt(doc, selection.head),
+        );
       },
     });
 
@@ -543,6 +556,16 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
     </div>
   );
 });
+
+/** A document position as an offset in the box's text, its paragraphs joined by one line break each. */
+const textOffsetAt = (doc: Node, pos: number): number => {
+  const { paragraph, offset } = textPositionAt(doc, pos);
+  let before = 0;
+  for (let index = 0; index < paragraph; index += 1) {
+    before += doc.child(index).content.size + 1;
+  }
+  return before + offset;
+};
 
 /** Shows the deck's text, keeping the caret and selection at the same text positions. */
 const takeDeckText = (view: EditorView, paragraphs: StudioSlideTextElement["paragraphs"]) => {

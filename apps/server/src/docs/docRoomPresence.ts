@@ -3,6 +3,7 @@ import {
   type DocCellsCursor,
   type DocPresencePerson,
   type DocRemoteCursor,
+  type DocSlidesCursor,
   type DocSyncFrame,
   docCursorHasPlace,
   docMaxCursorConnections,
@@ -28,8 +29,9 @@ import type { DocRoomAttachment } from "./docRoomProtocol.ts";
  *   the others only, and ignores a viewer's and one from a connection
  *   `Presence` does not list. Cursor frames have their own
  *   rate window, because typing moves the cursor as often as it edits.
- * - A workbook cursor (`cells`) may carry what its person is typing; only
- *   an editor's does, so a value nobody may save never reaches the others.
+ * - A workbook cursor (`cells`) may carry what its person is typing, and a
+ *   deck cursor (`slides`) the caret in the text box they type in; only an
+ *   editor's does, so typing nobody may save never shows to the others.
  *   A connection that loses `edit` loses its cursor at once: the others
  *   never keep a selection, or a typed value, that can no longer be saved.
  *   A commenter's client sends its selection again after the new `Hello`.
@@ -82,6 +84,7 @@ export const cursorOf = (
   anchor: string | null,
   head: string | null,
   cells?: DocCellsCursor,
+  slides?: DocSlidesCursor,
 ): DocRemoteCursor => {
   const cleared = anchor === null || head === null;
   const place = {
@@ -91,12 +94,11 @@ export const cursorOf = (
     anchor: cleared ? null : anchor,
     head: cleared ? null : head,
   };
-  if (cells === undefined) {
-    return place;
-  }
+  const edits = attachment.role === "edit";
   return {
     ...place,
-    cells: attachment.role === "edit" ? cells : { ...cells, editing: null },
+    ...(cells === undefined ? {} : { cells: edits ? cells : { ...cells, editing: null } }),
+    ...(slides === undefined ? {} : { slides: edits ? slides : { ...slides, text: null } }),
   };
 };
 
@@ -211,6 +213,7 @@ export const makeDocRoomPresence = (input: {
         readonly anchor: string | null;
         readonly head: string | null;
         readonly cells?: DocCellsCursor;
+        readonly slides?: DocSlidesCursor;
       },
       now: number,
     ): boolean => {
@@ -225,7 +228,7 @@ export const makeDocRoomPresence = (input: {
         cursors.delete(connectionId);
         return true;
       }
-      const cursor = cursorOf(open.attachment, frame.anchor, frame.head, frame.cells);
+      const cursor = cursorOf(open.attachment, frame.anchor, frame.head, frame.cells, frame.slides);
       if (!docCursorHasPlace(cursor)) {
         // Relayed even with nothing kept: after a wake, peers may still show
         // the cursor this room forgot.

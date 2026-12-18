@@ -5,6 +5,7 @@ import {
 } from "@zeke/shared/docPresence";
 import { docMaxCursorCellIndex, docMaxCursorEditingLength } from "@zeke/shared/docSyncProtocol";
 import type { DocCellsCursor, DocRemoteCursor } from "../../docsIpc.ts";
+import { makeCursorSender } from "./cursorSender.ts";
 import type { NormalizedSheetRange } from "./studioSheetsGridModel.ts";
 
 /**
@@ -59,66 +60,20 @@ export function collaboratorsOf(
 /** How often, at most, the window's place goes to main: the room takes about ten a second. */
 export const cellsCursorSendMs = 100;
 
-const samePlace = (a: DocCellsCursor | null, b: DocCellsCursor | null) =>
-  a === b ||
-  (a !== null &&
-    b !== null &&
-    a.sheetId === b.sheetId &&
-    a.startRow === b.startRow &&
-    a.startCol === b.startCol &&
-    a.endRow === b.endRow &&
-    a.endCol === b.endCol &&
-    a.editing === b.editing);
+const sameCells = (a: DocCellsCursor, b: DocCellsCursor) =>
+  a.sheetId === b.sheetId &&
+  a.startRow === b.startRow &&
+  a.startCol === b.startCol &&
+  a.endRow === b.endRow &&
+  a.endCol === b.endCol &&
+  a.editing === b.editing;
 
 /**
  * Sends the window's place through `send`, at most once every
- * {@link cellsCursorSendMs}: a burst (typing, a drag) sends its first and
- * its last place, and a place equal to the last one sent is not sent again.
+ * {@link cellsCursorSendMs} ({@link makeCursorSender}).
  */
-export function makeCellsCursorSender(send: (cells: DocCellsCursor | null) => void) {
-  let last: { readonly cells: DocCellsCursor | null } | undefined;
-  let lastAt = Number.NEGATIVE_INFINITY;
-  let waiting: { readonly cells: DocCellsCursor | null } | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let disposed = false;
-  const flush = () => {
-    timer = undefined;
-    if (waiting === undefined) {
-      return;
-    }
-    const { cells } = waiting;
-    waiting = undefined;
-    if (last !== undefined && samePlace(last.cells, cells)) {
-      return;
-    }
-    last = { cells };
-    lastAt = Date.now();
-    send(cells);
-  };
-  return {
-    place: (cells: DocCellsCursor | null) => {
-      if (disposed) {
-        return;
-      }
-      waiting = { cells };
-      if (timer !== undefined) {
-        return;
-      }
-      const wait = lastAt + cellsCursorSendMs - Date.now();
-      if (wait <= 0) {
-        flush();
-      } else {
-        timer = setTimeout(flush, wait);
-      }
-    },
-    /** Sends what is waiting now, then nothing more. */
-    dispose: () => {
-      clearTimeout(timer);
-      flush();
-      disposed = true;
-    },
-  };
-}
+export const makeCellsCursorSender = (send: (cells: DocCellsCursor | null) => void) =>
+  makeCursorSender(send, sameCells, cellsCursorSendMs);
 
 const cellIndex = (value: number) => Math.min(docMaxCursorCellIndex, Math.max(1, value));
 
