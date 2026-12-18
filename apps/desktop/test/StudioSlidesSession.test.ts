@@ -1612,13 +1612,15 @@ describe("Studio slides session", () => {
       assert.isNull(after.notice);
     });
 
-    // The person duplicates the slide and renames the copy's Europe row.
+    // The person duplicates the slide and renames the copy's Europe row; a
+    // duplicate's elements are named `${newSlideId}-${index + 1}`.
+    const tableIndex = makeTableDeck().slides[1]!.elements.findIndex((el) => el.id === "s2-table");
     const duplicateAndRenameCopy = [
       { type: "duplicate_slide", slideId: "slide-2", newSlideId: "copy" },
       {
         ...renameEurope,
         slideId: "copy",
-        elementId: `copy-${makeTableDeck().slides[1]!.elements.length}`,
+        elementId: `copy-${tableIndex + 1}`,
       },
     ] as const;
 

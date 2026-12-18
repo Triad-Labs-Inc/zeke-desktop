@@ -106,6 +106,23 @@ const sameCells = (
     a.length === b.length &&
     a.every((row, r) => row.length === b[r]!.length && row.every((text, c) => text === b[r]![c])));
 
+/**
+ * Whether another writer changed the cells of the table a command reaches by
+ * position, comparing the person's deck (`mine`) with the one it replays onto.
+ */
+const otherWriterChangedCells = (
+  command: StudioSlidesCommand,
+  mine: StudioSlidesDeck,
+  onto: StudioSlidesDeck,
+): boolean => {
+  const table = tableAddressedByIndex(command);
+  if (table === null) {
+    return false;
+  }
+  const rows = tableRows(onto, table);
+  return rows !== null && !sameCells(tableRows(mine, table), rows);
+};
+
 /** A picture's bytes as a data URL, in chunks so a large one never overflows the call stack. */
 const dataUrlOf = (mimeType: string, bytes: Uint8Array): string => {
   let binary = "";
@@ -418,24 +435,11 @@ export const createStudioSlidesSession = (
 
   const reapplyOnto = (version: StudioSlidesVersion) => {
     const edits = pending;
-    // Table commands name cells by row and column number, and a deck carries
-    // no lasting id for a row or column. Each command is judged against the
-    // deck the person's own commands made on the old base (`made`), so a
-    // table those commands created, such as a duplicated slide's copy, is
-    // judged too. Once that table's cells differ from the ones on the new
-    // version, a number may name a different cell (rows inserted, removed or
-    // sorted), so the command is left out rather than written into the wrong
-    // cell. A table the other writer removed is skipped below like any
-    // removed target.
+    // Rows and columns have no lasting id, so each command that names a cell
+    // by position is judged against the table as the person's own commands
+    // made it; one whose table another writer changed is left out with a
+    // notice.
     let made = base.deck;
-    const otherWriterChangedCells = (command: StudioSlidesCommand, onto: StudioSlidesDeck) => {
-      const table = tableAddressedByIndex(command);
-      if (table === null) {
-        return false;
-      }
-      const rows = tableRows(onto, table);
-      return rows !== null && !sameCells(tableRows(made, table), rows);
-    };
     // Adopted first, so each command is judged against the pictures it declares.
     adopt(version);
     const replayed: Array<StudioSlidesCommand> = [];
@@ -447,7 +451,7 @@ export const createStudioSlidesSession = (
         continue;
       }
       for (const command of edit.commands) {
-        const changedCells = otherWriterChangedCells(command, next);
+        const changedCells = otherWriterChangedCells(command, made, next);
         const madeResult = applyStudioSlidesCommand(made, command);
         if (madeResult.ok) {
           made = madeResult.deck;
