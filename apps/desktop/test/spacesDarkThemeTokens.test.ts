@@ -143,6 +143,12 @@ describe("Spaces M1 sources in the dark theme", () => {
     "components/doc-presence.tsx",
     "components/doc-banners.tsx",
     "components/private-copy-notice.tsx",
+    // Comments on slides (#453); the pins, the floating box and the role bar's
+    // Comment are studio-slides-comment-*.tsx and studio-slides-role-bar.tsx, below.
+    "components/comment-thread.tsx",
+    "components/anchored-comments-panel.tsx",
+    "components/deck-comments-panel.tsx",
+    "components/doc-comments-panel.tsx",
     ...studio("studio-slide"),
     ...studio("studio-sheets-"),
     ...studio("studio-publish-"),
@@ -160,6 +166,21 @@ describe("Spaces M1 sources in the dark theme", () => {
     String.raw`(?<![\w\-\[])(?:[a-z\-]+:)*(?:bg|text|border|ring|fill|stroke|outline|shadow|from|to|via|divide|decoration)-(?:white|black|(?:${palette})-\d{2,3}|\[[^\]\s]*(?:#[0-9a-fA-F]{3,8}|rgba?\()[^\]\s]*\])(?:\/\d+)?(?![\w\-])`,
     "g",
   );
+
+  it("scans every file of the comments on slides (#453)", () => {
+    expect(files).toEqual(
+      expect.arrayContaining([
+        "components/comment-thread.tsx",
+        "components/anchored-comments-panel.tsx",
+        "components/deck-comments-panel.tsx",
+        "components/studio/studio-slides-comment-draft.tsx",
+        "components/studio/studio-slides-comment-pins.tsx",
+        "components/studio/studio-slides-role-bar.tsx",
+        "components/studio/studio-slides-selection-frame.tsx",
+        "components/studio/studio-slides-list-controls.tsx",
+      ]),
+    );
+  });
 
   it.each(files)("%s uses the theme's tokens, apart from its listed exceptions", (file) => {
     const found = [...new Set(sourceOf(file).match(colourClass) ?? [])].toSorted(byName);

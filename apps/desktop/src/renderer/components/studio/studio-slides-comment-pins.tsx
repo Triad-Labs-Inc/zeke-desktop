@@ -102,7 +102,7 @@ export function SlideCommentPinsLayer({
       {outlined === undefined ? null : (
         <div
           data-testid="slides-comment-anchor-outline"
-          className="absolute border-[1.5px] border-foreground"
+          className="absolute border-[1.5px] border-foreground dark:border-slide-selection dark:shadow-slide-selection"
           style={boxStyle(elementBox(outlined), scale, outlinePadPx)}
         />
       )}
@@ -128,7 +128,12 @@ export function SlideCommentPinsLayer({
             }}
             className={cn(
               "pointer-events-auto absolute flex items-center justify-center rounded-full rounded-bl-[2px] text-[11px]/[14px] font-bold shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-              active ? "z-10 bg-foreground text-background" : "bg-clay text-clay-foreground",
+              // Over the deck's own colours: in dark, your selection's ink and a light ring,
+              // so a pin reads on light and dark slides alike.
+              "dark:ring-1 dark:ring-(--slide-selection-ring)",
+              active
+                ? "z-10 bg-foreground text-background dark:bg-slide-selection dark:text-slide-handle"
+                : "bg-clay text-clay-foreground",
             )}
             style={{
               width: pinSizePx,
@@ -170,7 +175,9 @@ export function CommentUnderline({
           data-active={active ? "true" : undefined}
           className={cn(
             "absolute border-b-2",
-            active ? "border-foreground bg-clay/35" : "border-clay bg-clay/18",
+            active
+              ? "border-foreground bg-clay/35 dark:border-slide-selection dark:shadow-[0_1px_0_var(--slide-selection-ring)]"
+              : "border-clay bg-clay/18",
           )}
           style={{
             left: (rect.x - frame.x) * scale,

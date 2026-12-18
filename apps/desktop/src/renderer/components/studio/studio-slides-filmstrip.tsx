@@ -37,6 +37,7 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
   onDelete,
   onMove,
   slidePresence,
+  onCommentOnSlide,
   notesOpen,
   onNotesOpenChange,
   notesButtonRef,
@@ -50,6 +51,7 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
     onDuplicate,
     onDelete,
     axis: "horizontal",
+    hasMenu: canEdit || onCommentOnSlide !== undefined,
   });
   const slideCount = deck.slides.length;
   // Keeps the chosen slide in the strip when it changes from elsewhere (search,
@@ -117,7 +119,7 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
                   className="rounded-[3px]"
                 />
               </button>
-              {canEdit ? (
+              {canEdit || onCommentOnSlide !== undefined ? (
                 <SlideMenu
                   slide={slide}
                   index={index}
@@ -130,6 +132,7 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
                   onDuplicate={onDuplicate}
                   onChangeLayout={onChangeLayout}
                   onDelete={onDelete}
+                  {...(onCommentOnSlide === undefined ? {} : { onCommentOnSlide })}
                 />
               ) : null}
               {slidePresence === undefined ? null : (

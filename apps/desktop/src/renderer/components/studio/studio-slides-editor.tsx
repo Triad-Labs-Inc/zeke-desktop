@@ -661,9 +661,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       : commentStartOf(currentSlide.id, liveTextRange, selectedElements);
   const setTextEditing = textTools.setEditing;
   const anchorOf = comments?.anchorOf;
+  const closeComments = comment.close;
   /**
    * Opens the box of a new comment, with its anchor read now; typing or
-   * reading in a box ends, so its text shows as the slide draws it.
+   * reading in a box ends, so its text shows as the slide draws it. In a
+   * narrow window the drawer over the slide folds away, so it never covers
+   * the box; the comments open at the new thread once it is made.
    */
   const openDraft = useCallback(
     (next: SlideCommentDraft) => {
@@ -672,9 +675,13 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       setTextEditing(null);
       setReading(null);
       setTableCell(null);
+      if (windowCompact) {
+        setFormatOpen(false);
+        closeComments();
+      }
       setDrafts((current) => ({ open: { draft: next, anchor }, serial: current.serial + 1 }));
     },
-    [anchorOf, setTextEditing],
+    [anchorOf, setTextEditing, windowCompact, closeComments],
   );
   const startComment = () => {
     if (commentStart !== null) openDraft(commentStart);
@@ -1401,6 +1408,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                       onDuplicate={duplicateSlide}
                       onDelete={deleteSlide}
                       onMove={moveSlide}
+                      {...(commentsOn ? { onCommentOnSlide: commentOnSlide } : {})}
                       notesOpen={notesOpen}
                       onNotesOpenChange={setNotesOpen}
                       notesButtonRef={notesButtonRef}

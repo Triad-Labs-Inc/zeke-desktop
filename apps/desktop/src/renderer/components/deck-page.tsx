@@ -47,7 +47,7 @@ import {
   useDocSessionValue,
 } from "../lib/useDocSession.ts";
 import { useSessionDeckPresence } from "../lib/useDeckPresence.ts";
-import { useReadOnlySlidesWindow } from "../lib/useNarrowWindow.ts";
+import { useNarrowEditor, useReadOnlySlidesWindow } from "../lib/useNarrowWindow.ts";
 import { useDocVersions } from "../lib/useDocVersions.ts";
 import { useNow } from "../lib/useNow.ts";
 import { useSpaceDeck, useSpaceSlidesSession } from "../lib/useSpaceDeck.ts";
@@ -797,10 +797,12 @@ function useDeckComments({
   const focus = docs.commentFocus?.docId === docId ? docs.commentFocus : null;
   // This computer's copy may not have an Inbox comment's place yet: it waits for the room's.
   const placeWaits = focus !== null && !placesSettled && !anchors.has(focus.commentId);
+  // In a narrow window they are a drawer over the slide (F31a), shut until asked for, as Format's is.
+  const narrowWindow = useNarrowEditor();
   const side = useAnchoredCommentsSide({
     canComment: enabled,
     // A commenter's comments are their whole right panel (C18).
-    opensAtFirst: role === "comment",
+    opensAtFirst: role === "comment" && !narrowWindow,
     focus,
     refusesFocus: role === "view" || isPrivateDeck(doc),
     loading: controller.loading || placeWaits,

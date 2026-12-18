@@ -138,8 +138,18 @@ const alignIcon: Readonly<Record<SlideAlignment, ReadonlyArray<string>>> = {
 export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel(
   props: StudioSlidesFormatPanelProps,
 ) {
-  const { slide, slideNumber, tab, onTabChange, theme, canEdit, apply, drawer, comments, slideMenus } =
-    props;
+  const {
+    slide,
+    slideNumber,
+    tab,
+    onTabChange,
+    theme,
+    canEdit,
+    apply,
+    drawer,
+    comments,
+    slideMenus,
+  } = props;
   const shown = tab === "comments" && comments === undefined ? "format" : tab;
   return (
     <FormatPanelShell

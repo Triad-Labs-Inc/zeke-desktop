@@ -87,7 +87,7 @@ export function DeckHeaderActions({
           History
         </button>
       )}
-      {comments === null ? null : <DeckCommentsButton {...comments} />}
+      {comments === null ? null : <DeckCommentsButton {...comments} narrow={narrow} />}
       {spaceId !== null && readOnly ? (
         <Button
           variant="outline"
@@ -151,9 +151,15 @@ export interface DeckCommentsButtonState {
 
 /**
  * Opens and closes the deck's comments (B7, B13, C18): a speech bubble
- * and, when there are any, the deck's open threads.
+ * and, when there are any, the deck's open threads. In a narrow window it
+ * is the header's other 30 px buttons' height, its count kept beside it.
  */
-function DeckCommentsButton({ open, openCount, onToggle }: DeckCommentsButtonState) {
+function DeckCommentsButton({
+  open,
+  openCount,
+  onToggle,
+  narrow,
+}: DeckCommentsButtonState & { readonly narrow: boolean }) {
   return (
     <button
       type="button"
@@ -161,7 +167,8 @@ function DeckCommentsButton({ open, openCount, onToggle }: DeckCommentsButtonSta
       aria-pressed={open}
       onClick={onToggle}
       className={cn(
-        "flex h-8 shrink-0 items-center gap-[5px] rounded-lg px-2 text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+        "flex shrink-0 items-center rounded-lg whitespace-nowrap text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+        narrow ? "h-[30px] min-w-[30px] justify-center gap-1 px-1.5" : "h-8 gap-[5px] px-2",
         open && "bg-muted text-foreground",
       )}
     >

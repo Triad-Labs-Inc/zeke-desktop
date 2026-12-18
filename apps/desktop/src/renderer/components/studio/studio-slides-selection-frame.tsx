@@ -86,7 +86,8 @@ export function CommentSelectionFrame({
     <div
       data-testid="slides-selection-frame"
       data-look="comment"
-      className="absolute border border-foreground"
+      // In dark, your selection's ink with its light ring, to read on light and dark slides alike.
+      className="absolute border border-foreground dark:border-slide-selection dark:shadow-slide-selection"
       style={boxStyle(box, scale, framePadPx)}
     />
   );

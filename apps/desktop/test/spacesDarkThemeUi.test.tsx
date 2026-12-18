@@ -52,6 +52,19 @@ import { fakeSlidesOutput } from "./fakeSlidesOutput.ts";
 import { emptyStudioSnapshot } from "./fakeStudio.ts";
 import { adaSpaces, fakeSpaceDetails, fakeSpaceSummary } from "./fakeSpaces.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
+import {
+  commentDraftBox,
+  commentKey,
+  commentPin,
+  commentPins,
+  commentsButton,
+  commentUnderlines,
+  launchCommentedDeck,
+  openCommentedDeck,
+  selectCommentedShape,
+  shapeCommentId,
+  slidesStage,
+} from "./spaceDeckCommentFixtures.tsx";
 import { studioDeckDocumentProps } from "./studioDeckFixtures.tsx";
 import { refuseSlidesImages, savedAnswer } from "./studioSlidesFixtures.ts";
 import { stubWindowWidth } from "./windowWidth.ts";
@@ -796,6 +809,118 @@ describe("Publishing from Studio in the dark theme", () => {
       await user.click(within(top).getByRole("button", { name: "Publish to a Space" }));
       const dialog = await screen.findByRole("dialog");
       expect(lightOnlyClassesIn(dialog)).toEqual([]);
+    },
+    20_000,
+  );
+});
+
+const commentsPanel = () => screen.getByRole("complementary", { name: "Comments" });
+const cardOf = (commentId: string) =>
+  commentsPanel().querySelector<HTMLElement>(`[data-comment-card="${commentId}"]`)!;
+
+describe("Slide comments in the dark theme", () => {
+  it.each([1400, 900])(
+    "draws the Comments panel, its thread cards and the header's button on the dark tokens at %i px",
+    async (width) => {
+      stubWindowWidth(width);
+      launchCommentedDeck("edit");
+      const { user, main } = await openCommentedDeck();
+      await waitFor(() =>
+        expect(commentsButton(main).getAttribute("aria-label")).toBe("Comments, 3 open"),
+      );
+      expect(commentsButton(main).className).toContain("text-muted-foreground");
+      expect(commentsButton(main).className).toContain("hover:bg-accent");
+      await user.click(commentsButton(main));
+      const panel = commentsPanel();
+      expect(panel.className).toContain("bg-background");
+      expect(panel.className).toContain("border-border");
+      await waitFor(() => expect(cardOf(shapeCommentId)).toBeTruthy());
+      await user.click(cardOf(shapeCommentId));
+      const card = cardOf(shapeCommentId).closest("article")!;
+      expect(card.className).toContain("bg-background");
+      expect(within(card).getByRole("combobox", { name: /Reply/ })).toBeTruthy();
+      expect(lightOnlyClassesIn(panel)).toEqual([]);
+      expect(lightOnlyClassesIn(main)).toEqual([]);
+      expectDeckColours(slidesStage(), defaultStudioSlideTheme);
+    },
+    20_000,
+  );
+
+  it("draws pins, underlines and a thread's outline in your selection's ink, ringed, over the deck's colours", async () => {
+    stubWindowWidth(1400);
+    launchCommentedDeck("edit");
+    const { user } = await openCommentedDeck();
+    await waitFor(() => expect(commentPins()).toHaveLength(2));
+    for (const pin of commentPins()) {
+      expect(pin.className).toContain("bg-clay");
+      expect(pin.className).toContain("text-clay-foreground");
+      expect(pin.className).toContain("dark:ring-(--slide-selection-ring)");
+    }
+    expect(commentUnderlines().length).toBeGreaterThan(0);
+    for (const line of commentUnderlines()) expect(line.className).toContain("border-clay");
+
+    // The text's thread selected: its pin and underline turn ink, ringed light on a dark slide.
+    await user.click(commentPin(2));
+    expect(commentPin(2).className).toContain("dark:bg-slide-selection");
+    expect(commentPin(2).className).toContain("dark:text-slide-handle");
+    for (const line of commentUnderlines()) {
+      expect(line.dataset["active"]).toBe("true");
+      expect(line.className).toContain("dark:border-slide-selection");
+      expect(line.className).toContain("dark:shadow-[0_1px_0_var(--slide-selection-ring)]");
+    }
+
+    // The shape's thread picked in the list: its object's outline, the same ink.
+    await user.click(cardOf(shapeCommentId));
+    const outline = screen.getByTestId("slides-comment-anchor-outline");
+    expect(outline.className).toContain("dark:border-slide-selection");
+    expect(outline.className).toContain("dark:shadow-slide-selection");
+    expect(lightOnlyClassesIn(slidesStage())).toEqual([]);
+    expectDeckColours(slidesStage(), defaultStudioSlideTheme);
+  }, 20_000);
+
+  it.each([1400, 900])(
+    "draws a new comment's floating box on the popover's tokens at %i px",
+    async (width) => {
+      stubWindowWidth(width);
+      launchCommentedDeck("edit");
+      await openCommentedDeck();
+      await waitFor(() => expect(commentPins()).toHaveLength(2));
+      selectCommentedShape();
+      commentKey(slidesStage());
+      const box = commentDraftBox()!;
+      expect(box.className).toContain("bg-popover");
+      expect(box.className).toContain("text-popover-foreground");
+      expect(box.className).toContain("border-border");
+      expect(lightOnlyClassesIn(box)).toEqual([]);
+    },
+    20_000,
+  );
+
+  it.each([1400, 900, 740])(
+    "draws a commenter's line, the comments and the outline of what they select on the dark tokens at %i px",
+    async (width) => {
+      stubWindowWidth(width);
+      launchCommentedDeck("comment");
+      const { user, main } = await openCommentedDeck();
+      const bar = within(main).getByTestId("slides-role-bar");
+      expect(bar.className).toContain("bg-background");
+      expect(bar.className).toContain("border-border");
+      expect(within(bar).getByText("Can comment").className).toContain("bg-muted");
+      expect(lightOnlyClassesIn(bar)).toEqual([]);
+
+      if (screen.queryByRole("complementary", { name: "Comments" }) === null) {
+        await user.click(commentsButton(main));
+      }
+      expect(commentsPanel().className).toContain("bg-background");
+      expect(lightOnlyClassesIn(commentsPanel())).toEqual([]);
+
+      slidesStage().focus();
+      fireEvent.keyDown(slidesStage(), { key: "Tab" });
+      const frame = screen.getByTestId("slides-selection-frame");
+      expect(frame.dataset["look"]).toBe("comment");
+      expect(frame.className).toContain("dark:border-slide-selection");
+      expect(frame.className).toContain("dark:shadow-slide-selection");
+      expect(lightOnlyClassesIn(main)).toEqual([]);
     },
     20_000,
   );
