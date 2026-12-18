@@ -111,19 +111,28 @@ export const studioSlideChartCellText = (
   return studioSlideChartValueText(chart.series[cell.column - 1]?.values[cell.row - 1]);
 };
 
+/** Digits whose commas group thousands, such as 1,234.5. */
+const commaGrouped = String.raw`\d{1,3}(?:,\d{3})+(?:\.\d*)?`;
+/** Digits whose spaces (plain, no-break or narrow no-break) group thousands, such as 1 234.5. */
+const spaceGrouped = String.raw`\d{1,3}(?:[ \u00A0\u202F]\d{3})+(?:\.\d*)?`;
+/** Digits with no grouping, such as 1234.5, 12. or .5. */
+const plain = String.raw`\d+\.?\d*|\.\d+`;
+
 /**
- * A number as spreadsheets copy one: a sign, a currency sign, digits whose
- * commas or spaces (plain, no-break or narrow no-break) group thousands, a
- * decimal point, an exponent and a percent sign.
+ * A number as spreadsheets copy one: a sign, a currency sign, digits, an
+ * exponent and a percent sign.
  */
-const numberPattern =
-  /^([+-]?)\s*[$€£¥]?\s*([+-]?)(\d{1,3}(?:,\d{3})+(?:\.\d*)?|\d{1,3}(?:[ \u00A0\u202F]\d{3})+(?:\.\d*)?|\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*%?$/i;
+const numberPattern = new RegExp(
+  String.raw`^([+-]?)\s*[$€£¥]?\s*([+-]?)(${commaGrouped}|${spaceGrouped}|${plain})(e[+-]?\d+)?\s*%?$`,
+  "i",
+);
 
 /**
  * A typed or pasted value: null for an empty cell, undefined for text that is
- * not a number. Commas and spaces count only where they group thousands,
- * so "1,5" and "1 234,5" are not numbers; an accounting value in parentheses, such as "(1,234)", is
- * negative. A currency sign and a percent sign are left out.
+ * not a number. Commas and spaces count only where they group thousands, so
+ * "1,5" and "1 234,5" are not numbers; an accounting value in parentheses,
+ * such as "(1,234)", is negative. A currency sign and a percent sign are left
+ * out.
  */
 export const parseStudioSlideChartValue = (text: string): number | null | undefined => {
   const trimmed = text.trim();
@@ -507,6 +516,12 @@ export const studioSlidesInlineCharts = (deck: StudioSlidesDeck): ReadonlyArray<
     ),
   );
 
+/** `inline` charts, then those of `charts` with an id none of `inline` has. */
+const drawnCharts = (
+  inline: ReadonlyArray<StudioChartSpec>,
+  charts: ReadonlyArray<StudioChartSpec>,
+): ReadonlyArray<StudioChartSpec> => [...studioSlidesChartsById([...inline, ...charts]).values()];
+
 /**
  * The charts a deck's chart objects draw from: the deck's own as they are
  * now, then those of `charts` the deck holds no chart of the same id for, so
@@ -515,9 +530,7 @@ export const studioSlidesInlineCharts = (deck: StudioSlidesDeck): ReadonlyArray<
 export const studioSlidesDrawnCharts = (
   deck: StudioSlidesDeck,
   charts: ReadonlyArray<StudioChartSpec>,
-): ReadonlyArray<StudioChartSpec> => [
-  ...studioSlidesChartsById([...studioSlidesInlineCharts(deck), ...charts]).values(),
-];
+): ReadonlyArray<StudioChartSpec> => drawnCharts(studioSlidesInlineCharts(deck), charts);
 
 /**
  * What a deck's charts add up to: the charts the document holds, the deck's
@@ -525,8 +538,9 @@ export const studioSlidesDrawnCharts = (
  * export counts.
  */
 const chartTotals = (deck: StudioSlidesDeck, otherCharts: ReadonlyArray<StudioChartSpec>) => {
-  const load = countStudioSlidesChartLoad(deck, studioSlidesDrawnCharts(deck, otherCharts));
-  return { charts: studioSlidesInlineCharts(deck).length + otherCharts.length, ...load };
+  const inline = studioSlidesInlineCharts(deck);
+  const load = countStudioSlidesChartLoad(deck, drawnCharts(inline, otherCharts));
+  return { charts: inline.length + otherCharts.length, ...load };
 };
 
 /**

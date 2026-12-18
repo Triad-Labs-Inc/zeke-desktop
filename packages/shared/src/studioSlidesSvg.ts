@@ -747,6 +747,8 @@ export const countStudioSlidesChartLoad = (
  * O(elements) pre-materialization expansion guard preventing a small deck with
  * many repeated chart/table references from exploding into hundreds of megabytes
  * of SVG markup or embedded OOXML workbooks before output size checks run.
+ * Counts charts as countStudioSlidesChartLoad does, through the same
+ * per-object helper, so the editor's limits match what export accepts.
  */
 export const checkStudioSlidesExportBudget = (
   deck: StudioSlidesDeck,
@@ -760,8 +762,6 @@ export const checkStudioSlidesExportBudget = (
 
   for (const slide of deck.slides) {
     for (const el of slide.elements) {
-      // Counts charts as countStudioSlidesChartLoad does, through the same per-object
-      // helper, so the editor's limits match what export accepts.
       if (el.kind === "chart") {
         chartInstances += 1;
         if (chartInstances > studioMaxSlidesExportChartInstances) {
