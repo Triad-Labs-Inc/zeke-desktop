@@ -10,9 +10,8 @@ export interface StudioSlidesAssetChoice {
   readonly shown: ReadonlySet<string>;
   /**
    * The pictures it may keep though nothing shows them: ones the document
-   * declares or the session has just taken. Any other is declared only once
-   * shown, so a picture whose library file is gone never stops a save that
-   * does not show it.
+   * already declares. Any other is declared only once shown, so a picture
+   * whose library file is gone never stops a save that does not show it.
    */
   readonly keepable: ReadonlySet<string>;
   /** Of the keepable pictures, ones to keep first, such as ones undo may bring back. */

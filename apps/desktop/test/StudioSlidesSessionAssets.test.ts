@@ -47,11 +47,11 @@ describe("the slides session's pictures", () => {
     expect(pictures.fitsOneSave(new Set(all), shown)).toBe(false);
     expect(pictures.fitsOneSave(new Set(all.slice(1)), shown)).toBe(true);
     // Main kept them: they fit again.
-    pictures.commitSave(all.map(ref));
+    pictures.commitSave(all.map(ref), new Set());
     expect(pictures.fitsOneSave(new Set(all), shown)).toBe(true);
     // Main dropped them: they still do not.
     pictures.planSave({ shown, history: new Set(all) });
-    pictures.commitSave([...shown].map(ref));
+    pictures.commitSave([...shown].map(ref), new Set());
     expect(pictures.fitsOneSave(new Set(all), shown)).toBe(false);
   });
 
@@ -60,11 +60,11 @@ describe("the slides session's pictures", () => {
     pictures.markUnavailable(["gone"]);
     const whileShown = pictures.planSave({ shown: new Set(["gone"]), history: new Set() });
     expect(whileShown.remove).toEqual([]);
-    pictures.commitSave([ref("gone"), ref("kept")]);
+    pictures.commitSave([ref("gone"), ref("kept")], new Set());
     // Undo may bring it back, but main drops a gone file nothing shows; spare room removes it.
     const unshown = pictures.planSave({ shown: new Set(), history: new Set(["gone", "kept"]) });
     expect(unshown.remove).toEqual(["gone"]);
-    pictures.commitSave([ref("kept")]);
+    pictures.commitSave([ref("kept")], new Set());
     // Shown again, it is declared again.
     expect(pictures.planSave({ shown: new Set(["gone"]), history: new Set() }).declare).toEqual([
       ref("gone"),
@@ -82,7 +82,7 @@ describe("the slides session's pictures", () => {
     expect(plan.remove).toEqual(gone.slice(0, studioMaxAssetOpsPerSave));
     expect(plan.declare).toEqual([]);
     // Main dropped the one the patch had no room to remove; no later save removes it again.
-    pictures.commitSave([...stillShown].map(ref));
+    pictures.commitSave([...stillShown].map(ref), new Set());
     expect(pictures.planSave({ shown: stillShown, history: new Set() }).remove).toEqual([]);
   });
 
@@ -116,7 +116,7 @@ describe("the slides session's pictures", () => {
     expect(plan.declare).toEqual([ref("new")]);
     expect(plan.remove).toEqual(gone.slice(0, studioMaxAssetOpsPerSave - 1));
     // Main dropped every gone one; the oldest unused live ones were due to go all along.
-    pictures.commitSave([...live, ...shown, "new"].map(ref));
+    pictures.commitSave([...live, ...shown, "new"].map(ref), new Set());
     const next = pictures.planSave({ shown: new Set([...shown, "new"]), history: new Set() });
     expect(next.remove).toEqual(live.slice(0, 4));
   });

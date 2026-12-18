@@ -47,8 +47,9 @@ import {
  * save that shows it.
  *
  * Which pictures a save declares: every one the saved deck shows; then, of
- * the ones the document already declares, while there is room, first the ones the undo history may bring back or another writer's
- * latest version declared, then up to `keptUnusedAssets` more, the newest, so
+ * the ones the document already declares, while there is room, first the
+ * ones the undo history may bring back or another writer's latest version
+ * declared, then up to `keptUnusedAssets` more, the newest, so
  * a picture cut and pasted back after a reopen still shows; the rest are
  * removed, as many as one patch holds, the oldest first, and the rest by later
  * saves; newest and oldest go by when the session first saw each picture. A
@@ -410,7 +411,7 @@ export const createStudioSlidesSession = (
       ownVersionIds.add(answer.versionId);
       base = { deck: sentDeck, versionId: answer.versionId, versionNumber: answer.versionNumber };
       pending = pending.slice(sentCount);
-      pictures.commitSave(answer.assets);
+      pictures.commitSave(answer.assets, usedIds(deck));
       if (problem?.kind === "error") {
         problem = null;
       }
@@ -651,46 +652,47 @@ export const createStudioSlidesSession = (
 
     receiveVersion: (version) => {
       // Whose version it is does not matter: it says which files are gone now.
-      const previews = pictures.previews();
-      pictures.markUnavailable(version.unavailableAssetIds ?? []);
-      if (pictures.previews() !== previews) changed();
-      if (saving) {
-        arrivedDuringSave = version;
-        return;
-      }
-      const isNewer = base.versionNumber === null || version.versionNumber > base.versionNumber;
-      if (
-        ownVersionIds.has(version.versionId) ||
-        version.versionId === base.versionId ||
-        !isNewer
-      ) {
-        return;
-      }
-      if (awaitingLatest !== null) {
-        const choice = awaitingLatest;
-        awaitingLatest = null;
-        if (choice === "reload") {
-          adopt(version);
-        } else {
-          reapplyOnto(version);
-        }
-        changed();
-        return;
-      }
-      if (isSettled() && problem?.kind !== "conflict") {
-        cancelSave();
-        adopt(version);
-        changed();
-        return;
-      }
-      latest = version;
-      if (problem?.kind !== "conflict") {
-        cancelSave();
-        conflictProblem(version.versionNumber, "This deck changed while you were editing.");
-        changed();
-      }
+      const previewsWent = pictures.markUnavailable(version.unavailableAssetIds ?? []);
+      if (!judgeVersion(version) && previewsWent) changed();
     },
   };
+
+  /** Takes, defers or ignores a version the host saw; whether it already called `changed`. */
+  function judgeVersion(version: StudioSlidesVersion): boolean {
+    if (saving) {
+      arrivedDuringSave = version;
+      return false;
+    }
+    const isNewer = base.versionNumber === null || version.versionNumber > base.versionNumber;
+    if (ownVersionIds.has(version.versionId) || version.versionId === base.versionId || !isNewer) {
+      return false;
+    }
+    if (awaitingLatest !== null) {
+      const choice = awaitingLatest;
+      awaitingLatest = null;
+      if (choice === "reload") {
+        adopt(version);
+      } else {
+        reapplyOnto(version);
+      }
+      changed();
+      return true;
+    }
+    if (isSettled() && problem?.kind !== "conflict") {
+      cancelSave();
+      adopt(version);
+      changed();
+      return true;
+    }
+    latest = version;
+    if (problem?.kind === "conflict") {
+      return false;
+    }
+    cancelSave();
+    conflictProblem(version.versionNumber, "This deck changed while you were editing.");
+    changed();
+    return true;
+  }
 
   return session;
 };

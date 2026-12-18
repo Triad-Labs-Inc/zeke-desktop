@@ -29,6 +29,7 @@ import {
 import type { SlidesSessionProblem } from "../src/renderer/lib/slidesSession.ts";
 import { studioMaxAssetOpsPerSave } from "../src/renderer/lib/studioSlidesAssetChoice.ts";
 import {
+  keptTakenPreviews,
   keptUnusedAssets,
   type StudioSlidesAssetChanges,
 } from "../src/renderer/lib/studioSlidesSessionAssets.ts";
@@ -188,7 +189,9 @@ const deckShowing = (count: number) => {
  * operations, its deck shows only pictures it declares, each id is removed at
  * most once and only while declared, a picture whose library file was
  * deleted can be declared only while the deck shows it, and one the base
- * version declared is dropped once the deck no longer shows it.
+ * version declared is dropped once the deck no longer shows it. Every
+ * picture's library file here is `lib-<assetId>`, so matching by id stands
+ * in for main's check that the base declared the same library file.
  */
 const mainLikeSave = (
   declaredAtOpen: ReadonlyArray<string>,
@@ -1186,7 +1189,7 @@ describe("Studio slides session", () => {
         importImage: takeIntoLibrary(),
       });
       const taken: Array<string> = [];
-      for (let i = 0; i < keptUnusedAssets + 2; i += 1) {
+      for (let i = 0; i < keptTakenPreviews + 2; i += 1) {
         const answer = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
         if (!answer.ok) throw new Error(answer.message);
         taken.push(answer.assetId);
@@ -1197,6 +1200,59 @@ describe("Studio slides session", () => {
       // The two oldest were not declared; a paste of them loads from the library instead.
       assert.deepStrictEqual(Object.keys(session.getSnapshot().addedImages), taken.slice(2));
       assert.isTrue(session.getSnapshot().pictureIds.has(taken[0] ?? ""));
+    }),
+  );
+
+  it.effect("keeps the preview of every taken picture the deck shows when a save ends", () =>
+    Effect.gen(function* () {
+      const main = mainLikeSave([]);
+      let holdSaves = false;
+      const held: Array<() => void> = [];
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: [],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: async (deck, base, changes) => {
+          if (holdSaves) await new Promise<void>((resolve) => held.push(resolve));
+          return main.save(deck, base, changes);
+        },
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      holdSaves = true;
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Saving" }]);
+      yield* Effect.promise(settle);
+      assert.isTrue(session.getSnapshot().saving);
+      // More pictures than keep a preview unshown go in while that save is in flight.
+      const taken: Array<string> = [];
+      for (let i = 0; i < keptTakenPreviews + 1; i += 1) {
+        const answer = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+        if (!answer.ok) throw new Error(answer.message);
+        taken.push(answer.assetId);
+        session.apply([
+          {
+            type: "add_element",
+            slideId: "slide-2",
+            element: {
+              id: `photo-${i}`,
+              kind: "image",
+              assetId: answer.assetId,
+              x: 0,
+              y: 0,
+              width: 9,
+              height: 9,
+            },
+          },
+        ]);
+      }
+      holdSaves = false;
+      for (const release of held.splice(0)) release();
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.deepStrictEqual(Object.keys(session.getSnapshot().addedImages), taken);
+      assert.strictEqual(main.state.refused, 0);
     }),
   );
 
@@ -1357,6 +1413,8 @@ describe("Studio slides session", () => {
           importImage: takeIntoLibrary(),
         });
         // Files go after the deck opened, so the session does not know they are gone.
+        // 220, more than one save can declare: three full slides of 64 and 28
+        // of the fourth, so the last of the four undos below goes past it.
         const goneCount = studioMaxAssetOpsPerSave + 21;
         for (const asset of assets.slice(0, goneCount)) goneFiles.add(asset.assetId);
         // The person deletes those pictures, one slide at a time.
