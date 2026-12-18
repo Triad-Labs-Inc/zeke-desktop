@@ -54,6 +54,7 @@ export const livePreviewPayloadAfterPatch = (
           ...shared,
           deck,
           charts: collectEnvelopeAndDeckCharts(document, deck),
+          assetIds: document.assets.map((asset) => asset.assetId),
           resolvedAssets: current.resolvedAssets,
         };
   }

@@ -6,6 +6,7 @@ import {
 } from "@zeke/shared/studioSlides";
 import {
   AlertTriangleIcon,
+  ChevronDownIcon,
   EllipsisIcon,
   LockIcon,
   PlayIcon,
@@ -55,10 +56,10 @@ import {
 } from "../ui/dropdown-menu.tsx";
 import { Toolbar, ToolbarButton } from "../ui/toolbar.tsx";
 import { StudioConflictBanner, StudioErrorBanner } from "./studio-document-banners.tsx";
-import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
 import { StudioSlidesNotes } from "./studio-slides-notes.tsx";
 import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
+import { type SlidesZoom, StudioSlidesStage } from "./studio-slides-stage.tsx";
 
 /** One item of the editor's ⋯ menu; items in one group sit between separators. */
 export interface SlidesEditorMenuItem {
@@ -80,6 +81,8 @@ export interface StudioSlidesEditorProps {
   /** Under the title, such as "Studio · Only you". */
   readonly subtitle: string;
   readonly charts: ReadonlyArray<StudioChartSpec>;
+  /** Every image file the document declares, previewed or not. */
+  readonly assetIds: ReadonlyArray<string>;
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   readonly exporting: boolean;
   readonly onExportPdf: () => Promise<void>;
@@ -108,6 +111,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   title,
   subtitle,
   charts,
+  assetIds,
   resolvedAssets,
   exporting,
   onExportPdf,
@@ -132,6 +136,21 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const slideCount = deck.slides.length;
   const safeIndex = Math.max(0, Math.min(slideCount - 1, currentIndex));
   const currentSlide = deck.slides[safeIndex];
+  const [zoom, setZoom] = useState<SlidesZoom>("fit");
+  const chartIds = useMemo(
+    () =>
+      new Set([
+        ...charts.map((chart) => chart.id),
+        ...deck.slides.flatMap((slide) =>
+          slide.elements.flatMap((el) =>
+            el.kind === "chart" && el.chart !== undefined ? [el.chart.id] : [],
+          ),
+        ),
+      ]),
+    [charts, deck.slides],
+  );
+  // The images this document declares, including ones too large to preview.
+  const assetIdSet = useMemo(() => new Set(assetIds), [assetIds]);
 
   useLayoutEffect(() => {
     const el = rootRef.current;
@@ -390,6 +409,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           >
             <Redo2Icon aria-hidden="true" />
           </ToolbarButton>
+          <ZoomMenu zoom={zoom} onZoomChange={setZoom} />
         </Toolbar>
         <div className="flex min-w-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
           {!canEdit ? <span>Read-only</span> : null}
@@ -464,21 +484,22 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             onMove={moveSlide}
           />
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-muted p-6 [container-type:size]">
+            <div className="flex min-h-0 flex-1 overflow-auto bg-muted px-6 pb-6 pt-10 [container-type:size]">
               {currentSlide !== undefined ? (
-                <div
-                  data-testid="slides-stage"
-                  className="aspect-video shadow-[0_1px_3px_#37352F1F]"
-                  style={{ width: "min(100cqw, calc(100cqh * 16 / 9))" }}
-                >
-                  <StudioSlideCanvas
-                    slide={currentSlide}
-                    theme={deck.theme}
-                    charts={charts}
-                    resolvedAssets={resolvedAssets}
-                    className="h-full w-full rounded-none border-0 shadow-none"
-                  />
-                </div>
+                <StudioSlidesStage
+                  key={currentSlide.id}
+                  slide={currentSlide}
+                  slideNumber={safeIndex + 1}
+                  theme={deck.theme}
+                  charts={charts}
+                  resolvedAssets={resolvedAssets}
+                  chartIds={chartIds}
+                  assetIds={assetIdSet}
+                  canEdit={canEdit}
+                  zoom={zoom}
+                  apply={apply}
+                  onNotice={setNotice}
+                />
               ) : null}
             </div>
             {currentSlide !== undefined ? (
@@ -535,6 +556,44 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     </div>
   );
 });
+
+const zoomChoices: ReadonlyArray<SlidesZoom> = ["fit", 0.5, 0.75, 1, 1.5, 2];
+
+const zoomLabel = (zoom: SlidesZoom) => (zoom === "fit" ? "Fit" : `${Math.round(zoom * 100)}%`);
+
+function ZoomMenu({
+  zoom,
+  onZoomChange,
+}: {
+  readonly zoom: SlidesZoom;
+  readonly onZoomChange: (zoom: SlidesZoom) => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-label={`Zoom, ${zoomLabel(zoom)}`}
+            className="h-[30px] gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
+          />
+        }
+      >
+        {zoomLabel(zoom)}
+        <ChevronDownIcon aria-hidden="true" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-28">
+        {zoomChoices.map((choice) => (
+          <DropdownMenuItem key={zoomLabel(choice)} onClick={() => onZoomChange(choice)}>
+            {zoomLabel(choice)}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 function OverflowBadge({
   slideNumber,

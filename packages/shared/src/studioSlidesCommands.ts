@@ -1,7 +1,7 @@
-import { validateStudioSlidesDeck } from "./studioSlides.ts";
+import { validateStudioSlide } from "./studioSlides.ts";
+import { elementBox, minElementSize, sameBox, withElementBox } from "./studioSlidesGeometry.ts";
 import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
 import {
-  defaultStudioSlideTheme,
   type StudioSlide,
   type StudioSlideChartElement,
   type StudioSlideElement,
@@ -14,7 +14,6 @@ import {
   studioSlideHeight,
   type StudioSlidesDeck,
   type StudioSlideShapeElement,
-  studioSlidesSchemaVersion,
   type StudioSlideTableElement,
   type StudioSlideTextElement,
   type StudioSlideTextParagraph,
@@ -58,6 +57,16 @@ interface ElementChangesByKind {
   readonly chart: Partial<Omit<StudioSlideChartElement, "id" | "kind">>;
 }
 
+/** Where one object sits: its position, size and rotation. */
+export interface StudioSlideElementGeometry {
+  readonly elementId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly rotation: number;
+}
+
 /** Changes for one element, named by the kind they apply to. */
 export type StudioSlideElementUpdate = {
   readonly [K in keyof ElementChangesByKind]: {
@@ -88,6 +97,12 @@ export type StudioSlidesCommand =
       readonly type: "remove_elements";
       readonly slideId: string;
       readonly elementIds: ReadonlyArray<string>;
+    }
+  | {
+      /** Moves, resizes or turns several objects at once, as one gesture. */
+      readonly type: "set_geometry";
+      readonly slideId: string;
+      readonly boxes: ReadonlyArray<StudioSlideElementGeometry>;
     }
   | ({
       readonly type: "update_element";
@@ -139,34 +154,9 @@ const clamp = (value: number, min: number, max: number): number =>
 const clampIndex = (value: number, length: number): number =>
   Math.trunc(clamp(value, 0, Math.max(0, length)));
 
-/**
- * Checks one slide with the deck validator and returns it rebuilt from the
- * keys it knows. Asset and chart references are checked when the deck is saved.
- */
-const validateSlideAlone = (
-  slide: StudioSlide,
-):
-  | { readonly ok: true; readonly slide: StudioSlide }
-  | { readonly ok: false; readonly message: string } => {
-  const result = validateStudioSlidesDeck({
-    schemaVersion: studioSlidesSchemaVersion,
-    width: studioSlideWidth,
-    height: studioSlideHeight,
-    theme: defaultStudioSlideTheme,
-    slides: [slide],
-  });
-  if (!result.ok) {
-    return { ok: false, message: result.issues[0]?.message ?? "That change is not valid." };
-  }
-  return { ok: true, slide: result.value.slides[0]! };
-};
-
-const isLine = (element: StudioSlideElement): boolean =>
-  element.kind === "shape" && element.shape === "line";
-
 /** Keeps position, size, rotation and opacity inside what validation accepts. */
 const clampGeometry = <E extends StudioSlideElement>(element: E): E => {
-  const minSize = isLine(element) ? 0 : 1;
+  const minSize = minElementSize(element);
   return {
     ...element,
     x: clamp(element.x, -studioSlideWidth, studioSlideWidth * 2),
@@ -254,7 +244,7 @@ const withSlide = (
   if (chartIdTaken(deck, added)) {
     return refuse("That chart id is already used in this deck.");
   }
-  const checked = validateSlideAlone(updated);
+  const checked = validateStudioSlide(updated);
   if (!checked.ok) {
     return refuse(checked.message);
   }
@@ -565,7 +555,7 @@ const addSlide = (
   if (chartIdTaken(deck, inlineChartIds(slide.elements))) {
     return refuse("That chart id is already used in this deck.");
   }
-  const checked = validateSlideAlone(slide);
+  const checked = validateStudioSlide(slide);
   if (!checked.ok) {
     return refuse(checked.message);
   }
@@ -672,6 +662,28 @@ export const applyStudioSlidesCommand = (
         const removing = new Set(command.elementIds);
         const elements = slide.elements.filter((el) => !removing.has(el.id));
         return elements.length === slide.elements.length ? slide : { ...slide, elements };
+      });
+    case "set_geometry":
+      return withSlide(deck, command.slideId, (slide) => {
+        const byId = new Map(command.boxes.map((box) => [box.elementId, box]));
+        // Objects someone else removed are skipped; the rest still move.
+        if (!slide.elements.some((el) => byId.has(el.id))) {
+          return "That object no longer exists.";
+        }
+        let changed = false;
+        const elements = slide.elements.map((el) => {
+          const box = byId.get(el.id);
+          if (box === undefined) {
+            return el;
+          }
+          const moved = clampGeometry(withElementBox(el, box));
+          if (sameBox(elementBox(moved), elementBox(el))) {
+            return el;
+          }
+          changed = true;
+          return moved;
+        });
+        return changed ? { ...slide, elements } : slide;
       });
     case "update_element":
       return withSlide(deck, command.slideId, (slide) => {

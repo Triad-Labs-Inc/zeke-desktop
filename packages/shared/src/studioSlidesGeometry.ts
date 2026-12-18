@@ -1,0 +1,316 @@
+import { type StudioSlideElement, studioSlideWidth } from "./studioSlidesTypes.ts";
+
+/**
+ * Geometry for moving, resizing and rotating slide objects. Everything is in
+ * slide units (a 1280×720 slide); screen points are turned into slide units
+ * first, so the same gesture gives the same result at any zoom.
+ */
+
+export interface SlidePoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface SlideRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** A box turned by `rotation` degrees, clockwise, about its centre. */
+export interface SlideBox extends SlideRect {
+  readonly rotation: number;
+}
+
+/** A handle on a selection frame, by compass direction. */
+export type SlideResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+
+export const slideResizeHandles: ReadonlyArray<SlideResizeHandle> = [
+  "nw",
+  "n",
+  "ne",
+  "e",
+  "se",
+  "s",
+  "sw",
+  "w",
+];
+
+export const slideCornerHandles: ReadonlyArray<SlideResizeHandle> = ["nw", "ne", "se", "sw"];
+
+/** Where a screen point falls on a slide drawn in `stage` (its on-screen rectangle). */
+export const screenToSlidePoint = (
+  point: SlidePoint,
+  stage: { readonly left: number; readonly top: number; readonly width: number },
+): SlidePoint => {
+  const scale = stage.width / studioSlideWidth;
+  return { x: (point.x - stage.left) / scale, y: (point.y - stage.top) / scale };
+};
+
+const degrees = (radians: number) => (radians * 180) / Math.PI;
+const radians = (deg: number) => (deg * Math.PI) / 180;
+
+const rotate = (point: SlidePoint, deg: number): SlidePoint => {
+  const r = radians(deg);
+  const cos = Math.cos(r);
+  const sin = Math.sin(r);
+  return { x: point.x * cos - point.y * sin, y: point.x * sin + point.y * cos };
+};
+
+export const boxCentre = (box: SlideRect): SlidePoint => ({
+  x: box.x + box.width / 2,
+  y: box.y + box.height / 2,
+});
+
+export const moveBox = <B extends SlideRect>(box: B, dx: number, dy: number): B => ({
+  ...box,
+  x: box.x + dx,
+  y: box.y + dy,
+});
+
+const handleSigns = (handle: SlideResizeHandle): { readonly sx: number; readonly sy: number } => ({
+  sx: handle.includes("e") ? 1 : handle.includes("w") ? -1 : 0,
+  sy: handle.includes("s") ? 1 : handle.includes("n") ? -1 : 0,
+});
+
+export interface ResizeOptions {
+  /** Keep the width-to-height ratio, as when Shift is held. */
+  readonly keepRatio: boolean;
+  /** The smallest width and height allowed; a line may be 0 tall. */
+  readonly minWidth: number;
+  readonly minHeight: number;
+}
+
+/**
+ * Resizes `box` by dragging `handle` by (dx, dy) slide units. The opposite
+ * corner or edge stays where it is, also for a turned box.
+ */
+export const resizeBox = (
+  box: SlideBox,
+  handle: SlideResizeHandle,
+  dx: number,
+  dy: number,
+  options: ResizeOptions,
+): SlideBox => {
+  const { sx, sy } = handleSigns(handle);
+  // The drag in the box's own, unturned directions.
+  const local = rotate({ x: dx, y: dy }, -box.rotation);
+  let width = sx === 0 ? box.width : box.width + sx * local.x;
+  let height = sy === 0 ? box.height : box.height + sy * local.y;
+  if (options.keepRatio && box.width > 0 && box.height > 0) {
+    const ratio = box.width / box.height;
+    if (sx !== 0 && sy !== 0) {
+      // A corner follows the drag along the box's diagonal, so the size
+      // changes smoothly however the pointer crosses it.
+      const scale = (width * box.width + height * box.height) / (box.width ** 2 + box.height ** 2);
+      width = box.width * scale;
+      height = box.height * scale;
+    } else if (sx !== 0) {
+      height = width / ratio;
+    } else {
+      width = height * ratio;
+    }
+  }
+  width = Math.max(options.minWidth, width);
+  height = Math.max(options.minHeight, height);
+  if (options.keepRatio && box.width > 0 && box.height > 0) {
+    // Hitting the minimum on one side keeps the ratio on the other.
+    const ratio = box.width / box.height;
+    if (width / height > ratio) {
+      height = Math.max(options.minHeight, width / ratio);
+    } else {
+      width = Math.max(options.minWidth, height * ratio);
+    }
+  }
+  // The fixed point, in the box's own directions from its centre. An edge
+  // handle keeps the middle of the opposite edge, so it grows in one direction.
+  const anchorBefore = rotate(
+    { x: (-sx * box.width) / 2, y: (-sy * box.height) / 2 },
+    box.rotation,
+  );
+  const centreBefore = boxCentre(box);
+  const anchor = { x: centreBefore.x + anchorBefore.x, y: centreBefore.y + anchorBefore.y };
+  const anchorAfter = rotate({ x: (-sx * width) / 2, y: (-sy * height) / 2 }, box.rotation);
+  const centre = { x: anchor.x - anchorAfter.x, y: anchor.y - anchorAfter.y };
+  return {
+    x: centre.x - width / 2,
+    y: centre.y - height / 2,
+    width,
+    height,
+    rotation: box.rotation,
+  };
+};
+
+/** Keeps an angle in (-180, 180]. */
+export const normalizeRotation = (deg: number): number => {
+  const turned = ((((deg + 180) % 360) + 360) % 360) - 180;
+  return turned === -180 ? 180 : turned;
+};
+
+/**
+ * The rotation that points the knob above the box at `pointer`. With `snap`,
+ * as when Shift is held, it moves in 15° steps.
+ */
+export const rotationTowards = (box: SlideRect, pointer: SlidePoint, snap: boolean): number => {
+  const centre = boxCentre(box);
+  // The knob sits straight above the centre, which is -90° in screen terms.
+  const angle = normalizeRotation(
+    degrees(Math.atan2(pointer.y - centre.y, pointer.x - centre.x)) + 90,
+  );
+  const stepped = snap ? Math.round(angle / 15) * 15 : Math.round(angle * 10) / 10;
+  return normalizeRotation(stepped);
+};
+
+/** The four corners of a turned box, clockwise from its top left. */
+export const boxCorners = (box: SlideBox): ReadonlyArray<SlidePoint> => {
+  const centre = boxCentre(box);
+  const halfW = box.width / 2;
+  const halfH = box.height / 2;
+  return [
+    { x: -halfW, y: -halfH },
+    { x: halfW, y: -halfH },
+    { x: halfW, y: halfH },
+    { x: -halfW, y: halfH },
+  ].map((corner) => {
+    const turned = rotate(corner, box.rotation);
+    return { x: centre.x + turned.x, y: centre.y + turned.y };
+  });
+};
+
+/** The smallest upright rectangle around every box. */
+export const boundsOfBoxes = (boxes: ReadonlyArray<SlideBox>): SlideRect | null => {
+  if (boxes.length === 0) {
+    return null;
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const box of boxes) {
+    for (const corner of boxCorners(box)) {
+      minX = Math.min(minX, corner.x);
+      minY = Math.min(minY, corner.y);
+      maxX = Math.max(maxX, corner.x);
+      maxY = Math.max(maxY, corner.y);
+    }
+  }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+};
+
+/** Whether `point` is inside the turned box, with `slop` slide units to spare. */
+export const boxContainsPoint = (box: SlideBox, point: SlidePoint, slop = 0): boolean => {
+  const centre = boxCentre(box);
+  const local = rotate({ x: point.x - centre.x, y: point.y - centre.y }, -box.rotation);
+  return Math.abs(local.x) <= box.width / 2 + slop && Math.abs(local.y) <= box.height / 2 + slop;
+};
+
+/** Whether a marquee touches the box's upright bounds. */
+export const rectTouchesBox = (rect: SlideRect, box: SlideBox): boolean => {
+  const bounds = boundsOfBoxes([box]);
+  if (bounds === null) {
+    return false;
+  }
+  return (
+    bounds.x <= rect.x + rect.width &&
+    bounds.x + bounds.width >= rect.x &&
+    bounds.y <= rect.y + rect.height &&
+    bounds.y + bounds.height >= rect.y
+  );
+};
+
+/** The rectangle spanned by two points, in either order. */
+export const rectBetween = (a: SlidePoint, b: SlidePoint): SlideRect => ({
+  x: Math.min(a.x, b.x),
+  y: Math.min(a.y, b.y),
+  width: Math.abs(a.x - b.x),
+  height: Math.abs(a.y - b.y),
+});
+
+/**
+ * Moves and stretches a box that sat inside `from` so it sits the same way
+ * inside `to`, as when several objects are resized together.
+ */
+export const scaleBoxInto = (box: SlideBox, from: SlideRect, to: SlideRect): SlideBox => {
+  const scaleX = from.width > 0 ? to.width / from.width : 1;
+  const scaleY = from.height > 0 ? to.height / from.height : 1;
+  const centre = boxCentre(box);
+  // A turned box stretches along its own sides: a quarter-turned box's width
+  // runs up the screen, so it takes the group's vertical stretch.
+  const r = radians(box.rotation);
+  const cos = Math.abs(Math.cos(r));
+  const sin = Math.abs(Math.sin(r));
+  const width = box.width * Math.hypot(scaleX * cos, scaleY * sin);
+  const height = box.height * Math.hypot(scaleX * sin, scaleY * cos);
+  const cx = to.x + (centre.x - from.x) * scaleX;
+  const cy = to.y + (centre.y - from.y) * scaleY;
+  return { x: cx - width / 2, y: cy - height / 2, width, height, rotation: box.rotation };
+};
+
+const roundTenth = (value: number) => Math.round(value * 10) / 10;
+
+/** Rounds geometry to tenths of a slide unit, so saved decks stay readable. */
+export const roundBox = (box: SlideBox): SlideBox => ({
+  x: roundTenth(box.x),
+  y: roundTenth(box.y),
+  width: roundTenth(box.width),
+  height: roundTenth(box.height),
+  rotation: roundTenth(box.rotation),
+});
+
+/** Where an object sits, as a box. */
+export const elementBox = (el: StudioSlideElement): SlideBox => ({
+  x: el.x,
+  y: el.y,
+  width: el.width,
+  height: el.height,
+  rotation: el.rotation ?? 0,
+});
+
+/** The object placed in `box`; a rotation of 0 is left out, as validation stores it. */
+export const withElementBox = (el: StudioSlideElement, box: SlideBox): StudioSlideElement => {
+  const { rotation: _rotation, ...rest } = el;
+  return {
+    ...rest,
+    x: box.x,
+    y: box.y,
+    width: box.width,
+    height: box.height,
+    ...(box.rotation !== 0 ? { rotation: box.rotation } : {}),
+  };
+};
+
+export const sameBox = (a: SlideBox, b: SlideBox): boolean =>
+  a.x === b.x &&
+  a.y === b.y &&
+  a.width === b.width &&
+  a.height === b.height &&
+  a.rotation === b.rotation;
+
+/**
+ * Whether every object is still where a gesture found it. One that is gone
+ * counts as unchanged: setting geometry skips removed objects.
+ */
+export const boxesStillAt = (
+  start: ReadonlyMap<string, SlideBox>,
+  now: ReadonlyMap<string, SlideBox>,
+): boolean =>
+  [...start].every(([id, box]) => {
+    const current = now.get(id);
+    return current === undefined || sameBox(current, box);
+  });
+
+const isLineElement = (el: StudioSlideElement): boolean =>
+  el.kind === "shape" && el.shape === "line";
+
+/** The smallest width or height an object may have; a line may be 0 tall. */
+export const minElementSize = (el: StudioSlideElement): number => (isLineElement(el) ? 0 : 1);
+
+/** Objects in the order they are drawn, bottom first: by layer, then by place in the list. */
+export const elementsBottomUp = (
+  elements: ReadonlyArray<StudioSlideElement>,
+): ReadonlyArray<StudioSlideElement> =>
+  elements
+    .map((el, idx) => ({ el, idx }))
+    .toSorted((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.idx - b.idx)
+    .map((entry) => entry.el);

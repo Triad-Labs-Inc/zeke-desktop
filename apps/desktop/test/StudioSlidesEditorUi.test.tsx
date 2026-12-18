@@ -88,6 +88,7 @@ const renderEditor = (
       title="Q4 Review"
       subtitle="Studio · Only you"
       charts={[revenueChart]}
+      assetIds={Object.keys(resolvedAssets)}
       resolvedAssets={resolvedAssets}
       exporting={false}
       onExportPdf={overrides.onExportPdf ?? (async () => undefined)}
@@ -169,6 +170,7 @@ const deckPayload = (
   version,
   deck: fiveSlideDeck,
   charts: [revenueChart],
+  assetIds: Object.keys(resolvedAssets),
   resolvedAssets,
 });
 
@@ -204,12 +206,17 @@ describe("<StudioSlidesEditor>", () => {
     // The arrow keys move through the rail.
     fireEvent.keyDown(railButtons()[0]!, { key: "ArrowDown" });
     expect(currentSlideNumber()).toBe(2);
-    expect(stage.textContent).toContain("DESKTOP FIRST");
-    expect(stage.querySelector('image[data-asset-id="asset-diagram"]')?.getAttribute("href")).toBe(
-      tinyPngDataUrl,
-    );
+    expect(screen.getByTestId("slides-stage").textContent).toContain("DESKTOP FIRST");
+    expect(
+      screen
+        .getByTestId("slides-stage")
+        .querySelector('image[data-asset-id="asset-diagram"]')
+        ?.getAttribute("href"),
+    ).toBe(tinyPngDataUrl);
     fireEvent.click(railButtons()[3]!);
-    expect(stage.querySelector(`svg[data-chart-id="${revenueChart.id}"]`)).not.toBeNull();
+    expect(
+      screen.getByTestId("slides-stage").querySelector(`svg[data-chart-id="${revenueChart.id}"]`),
+    ).not.toBeNull();
     fireEvent.keyDown(railButtons()[3]!, { key: "End" });
     expect(currentSlideNumber()).toBe(5);
     expect(screen.getByTestId("slides-overflow-badge").textContent).toContain("1 overflow");

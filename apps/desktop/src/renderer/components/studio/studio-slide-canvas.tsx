@@ -11,6 +11,7 @@ import {
   resolveStudioTableColumnWidths,
   type StudioSlide,
   type StudioSlideChartElement,
+  type StudioSlideElement,
   type StudioSlideFontFamily,
   type StudioSlideFontWeight,
   studioSlideHeight,
@@ -25,6 +26,7 @@ import {
   studioSlideWidth,
   wrapStudioSlideText,
 } from "@zeke/shared/studioSlides";
+import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
 import { memo, useId, useMemo } from "react";
 import { cn } from "../../lib/utils.ts";
 import { StudioChartSvgPrimitives } from "./studio-chart-svg.tsx";
@@ -526,6 +528,49 @@ function ChartElementSvg({
 }
 
 /**
+ * One object on the slide. It redraws only when it changes, so dragging a few
+ * objects on a busy slide stays smooth.
+ */
+const SlideElementSvg = memo(function SlideElementSvg({
+  el,
+  theme,
+  charts,
+  asset,
+  clipId,
+}: {
+  readonly el: StudioSlideElement;
+  readonly theme: StudioSlideTheme;
+  readonly charts: ReadonlyArray<StudioChartSpec>;
+  readonly asset: StudioSlideResolvedAsset | undefined;
+  readonly clipId: string;
+}) {
+  const transform =
+    el.rotation !== undefined && el.rotation !== 0
+      ? `rotate(${el.rotation} ${el.x + el.width / 2} ${el.y + el.height / 2})`
+      : undefined;
+  return (
+    <g
+      data-element-id={el.id}
+      data-element-kind={el.kind}
+      opacity={el.opacity}
+      transform={transform}
+    >
+      {el.kind === "text" ? (
+        <TextElementSvg el={el} theme={theme} clipId={clipId} />
+      ) : el.kind === "shape" ? (
+        <ShapeElementSvg el={el} theme={theme} clipId={clipId} />
+      ) : el.kind === "image" ? (
+        <ImageElementSvg el={el} theme={theme} asset={asset} clipId={clipId} />
+      ) : el.kind === "table" ? (
+        <TableElementSvg el={el} theme={theme} clipId={clipId} />
+      ) : (
+        <ChartElementSvg el={el} theme={theme} charts={charts} />
+      )}
+    </g>
+  );
+});
+
+/**
  * Pure React + SVG renderer for a single 1280×720 Native Slide.
  * Zero Effect imports, zero external network loads, zero manual editing chrome.
  */
@@ -539,14 +584,7 @@ export const StudioSlideCanvas = memo(function StudioSlideCanvas({
 }: StudioSlideCanvasProps) {
   const idPrefix = useId().replaceAll(":", "");
 
-  const orderedElements = useMemo(
-    () =>
-      slide.elements
-        .map((el, idx) => ({ el, idx }))
-        .toSorted((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.idx - b.idx)
-        .map((entry) => entry.el),
-    [slide.elements],
-  );
+  const orderedElements = useMemo(() => elementsBottomUp(slide.elements), [slide.elements]);
 
   const bgAsset = getOwnResolvedAsset(resolvedAssets, slide.background?.assetId);
   const bgColor = slide.background?.color ?? theme.background;
@@ -578,39 +616,16 @@ export const StudioSlideCanvas = memo(function StudioSlideCanvas({
         />
       ) : null}
 
-      {orderedElements.map((el, idx) => {
-        const clipId = `${idPrefix}-clip-${idx}`;
-        const transform =
-          el.rotation !== undefined && el.rotation !== 0
-            ? `rotate(${el.rotation} ${el.x + el.width / 2} ${el.y + el.height / 2})`
-            : undefined;
-        return (
-          <g
-            key={el.id}
-            data-element-id={el.id}
-            data-element-kind={el.kind}
-            opacity={el.opacity}
-            transform={transform}
-          >
-            {el.kind === "text" ? (
-              <TextElementSvg el={el} theme={theme} clipId={clipId} />
-            ) : el.kind === "shape" ? (
-              <ShapeElementSvg el={el} theme={theme} clipId={clipId} />
-            ) : el.kind === "image" ? (
-              <ImageElementSvg
-                el={el}
-                theme={theme}
-                asset={getOwnResolvedAsset(resolvedAssets, el.assetId)}
-                clipId={clipId}
-              />
-            ) : el.kind === "table" ? (
-              <TableElementSvg el={el} theme={theme} clipId={clipId} />
-            ) : (
-              <ChartElementSvg el={el} theme={theme} charts={charts} />
-            )}
-          </g>
-        );
-      })}
+      {orderedElements.map((el, idx) => (
+        <SlideElementSvg
+          key={el.id}
+          el={el}
+          theme={theme}
+          charts={charts}
+          asset={el.kind === "image" ? getOwnResolvedAsset(resolvedAssets, el.assetId) : undefined}
+          clipId={`${idPrefix}-clip-${idx}`}
+        />
+      ))}
     </svg>
   );
 });
