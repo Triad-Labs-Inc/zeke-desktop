@@ -100,11 +100,6 @@ export function PanelButton({
   );
 }
 
-/**
- * Typing changes nothing until Enter or leaving the field; Escape puts the
- * value back and keeps the editor open. While something is typed and not yet
- * applied, undo is the field's own.
- */
 /** The lines an alignment icon draws, left, centred or right. */
 export const slideAlignIconPath = (align: StudioSlideTextAlign): string =>
   align === "center"
@@ -159,6 +154,11 @@ export function SlideAlignControl({
   );
 }
 
+/**
+ * Typing changes nothing until Enter or leaving the field; Escape puts the
+ * value back and keeps the editor open. While something is typed and not yet
+ * applied, undo is the field's own.
+ */
 const useDraft = (shown: string, commit: (typed: string) => void) => {
   const [draft, setDraft] = useState<string | null>(null);
   const finish = () => {
