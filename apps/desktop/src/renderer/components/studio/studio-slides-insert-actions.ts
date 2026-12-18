@@ -77,21 +77,28 @@ export const useSlideInsertActions = ({
     return false;
   };
 
-  /** Takes each picture through the session; tells why any was refused. */
-  const takePictures = async (files: ReadonlyArray<File>) => {
+  /**
+   * Takes each picture through the session, and says why the last refused
+   * one was, to tell once the taken ones are placed.
+   */
+  const takePictures = async (files: ReadonlyArray<File>, purpose: "insert" | "replace") => {
     const taken: Array<{
       readonly assetId: string;
       readonly size: { readonly width: number; readonly height: number } | null;
     }> = [];
+    let refusal: string | null = null;
     for (const file of files) {
-      const answer = await session.addImage(file);
-      if (!answer.ok) {
-        onNotice(answer.message);
-        continue;
+      const answer = await session.addImage(
+        file,
+        purpose === "replace" ? { replacing: true } : { alongside: taken.length },
+      );
+      if (answer.ok) {
+        taken.push({ assetId: answer.assetId, size: answer.size });
+      } else {
+        refusal = answer.message;
       }
-      taken.push({ assetId: answer.assetId, size: answer.size });
     }
-    return taken;
+    return { taken, refusal };
   };
 
   const insertPictures = async (files: ReadonlyArray<File>) => {
@@ -99,7 +106,7 @@ export const useSlideInsertActions = ({
     if (target === undefined || files.length === 0) {
       return;
     }
-    const taken = await takePictures(files);
+    const { taken, refusal } = await takePictures(files, "insert");
     const elements = taken.map(({ assetId, size }, index) => {
       const image = newStudioSlideImage(newElementId(), assetId, size ?? fallbackPictureSize);
       // Several pictures at once step down and right, as pasted copies do.
@@ -108,11 +115,20 @@ export const useSlideInsertActions = ({
     if (elements.length > 0) {
       add(target, elements);
     }
+    if (refusal !== null) {
+      onNotice(refusal);
+    }
   };
 
   const replaceWith = async (elementId: string, file: File) => {
     const target = slideId;
-    const [taken] = await takePictures([file]);
+    const {
+      taken: [taken],
+      refusal,
+    } = await takePictures([file], "replace");
+    if (refusal !== null) {
+      onNotice(refusal);
+    }
     if (target === undefined || taken === undefined) {
       return;
     }

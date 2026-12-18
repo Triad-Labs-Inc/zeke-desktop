@@ -690,7 +690,15 @@ describe("Studio slides session", () => {
         {
           type: "add_element",
           slideId: "pictures-0",
-          element: { id: "new", kind: "image", assetId: taken.assetId, x: 0, y: 0, width: 9, height: 9 },
+          element: {
+            id: "new",
+            kind: "image",
+            assetId: taken.assetId,
+            x: 0,
+            y: 0,
+            width: 9,
+            height: 9,
+          },
         },
       ]);
       assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
@@ -703,6 +711,112 @@ describe("Studio slides session", () => {
       assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
       assert.isTrue(main.state.declared.has("asset-0"));
       assert.strictEqual(main.state.refused, 0);
+    }),
+  );
+
+  it.effect("refuses an edit that would show more pictures than a document holds", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(studioMaxDocumentAssets);
+      const main = mainLikeSave(assets.map((asset) => asset.assetId));
+      const session = createStudioSlidesSession({
+        deck,
+        assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      session.apply([
+        { type: "remove_elements", slideId: "pictures-0", elementIds: ["photo-0-0"] },
+      ]);
+      const taken = yield* Effect.promise(() => session.addImage(pngFile()));
+      if (!taken.ok) throw new Error(taken.message);
+      const photo = { kind: "image" as const, x: 0, y: 0, width: 9, height: 9 };
+      assert.isNull(
+        session.apply([
+          {
+            type: "add_element",
+            slideId: "pictures-0",
+            element: { ...photo, id: "new", assetId: taken.assetId },
+          },
+        ]),
+      );
+      const full = session.getSnapshot().deck;
+      // As pasting the deleted picture back would.
+      assert.strictEqual(
+        session.apply([
+          {
+            type: "add_element",
+            slideId: "pictures-1",
+            element: { ...photo, id: "pasted", assetId: "asset-0" },
+          },
+        ]),
+        studioSlideImageRefusals.tooMany,
+      );
+      assert.strictEqual(session.getSnapshot().deck, full);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+    }),
+  );
+
+  it.effect("counts the pictures taken for one edit against the limit", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(studioMaxDocumentAssets - 2);
+      const session = createStudioSlidesSession({
+        deck,
+        assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        save: () => Promise.reject(new Error("never saves")),
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      const answers = [];
+      for (let alongside = 0; alongside < 3; alongside += 1) {
+        answers.push(yield* Effect.promise(() => session.addImage(pngFile(), { alongside })));
+      }
+      assert.deepStrictEqual(
+        answers.map((answer) => answer.ok),
+        [true, true, false],
+      );
+    }),
+  );
+
+  it.effect("takes a picture that replaces one in a full deck", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(studioMaxDocumentAssets);
+      const main = mainLikeSave(assets.map((asset) => asset.assetId));
+      const session = createStudioSlidesSession({
+        deck,
+        assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { replacing: true }));
+      if (!taken.ok) throw new Error(taken.message);
+      assert.isNull(
+        session.apply([
+          {
+            type: "update_element",
+            slideId: "pictures-0",
+            elementId: "photo-0-0",
+            kind: "image",
+            changes: { assetId: taken.assetId },
+          },
+        ]),
+      );
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.isTrue(main.state.declared.has(taken.assetId));
+      assert.isFalse(main.state.declared.has("asset-0"));
     }),
   );
 

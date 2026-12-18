@@ -60,10 +60,20 @@ export type SlidesImageAnswer =
     }
   | { readonly ok: false; readonly message: string };
 
+export interface SlidesImageOptions {
+  /** Pictures already taken for the same edit, which it adds along with this one. */
+  readonly alongside?: number;
+  /** The picture takes the place of one the deck shows, so it adds none. */
+  readonly replacing?: boolean;
+}
+
 export interface SlidesSession {
   readonly getSnapshot: () => SlidesSessionSnapshot;
   readonly subscribe: (listener: () => void) => () => void;
-  /** Applies the commands as one undo step. Returns why it could not, or `null`. */
+  /**
+   * Applies the commands as one undo step. Returns why it could not, or
+   * `null`; it refuses to show more pictures than a document holds.
+   */
   readonly apply: (
     commands: ReadonlyArray<StudioSlidesCommand>,
     options?: SlidesApplyOptions,
@@ -71,8 +81,9 @@ export interface SlidesSession {
   /**
    * Takes a picture for the deck, within the slide picture limits. It adds no
    * object: an image element that shows it is a separate, undoable edit.
+   * It refuses one the deck has no room to show.
    */
-  readonly addImage: (image: File) => Promise<SlidesImageAnswer>;
+  readonly addImage: (image: File, options?: SlidesImageOptions) => Promise<SlidesImageAnswer>;
   readonly undo: () => void;
   readonly redo: () => void;
   /** Resolves once every change so far is saved; `false` if one could not be. */

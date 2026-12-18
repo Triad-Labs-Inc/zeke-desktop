@@ -10,6 +10,7 @@ import {
   studioSlideWidth,
 } from "@zeke/shared/studioSlides";
 import { probeRasterDimensions } from "@zeke/shared/studioRasterDimensions";
+import { studioMaxDocumentAssets } from "@zeke/shared/studioDocumentContracts";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
@@ -239,6 +240,33 @@ describe("pictures", () => {
     });
     await waitFor(() => expect(elements(session)).toHaveLength(2));
     expect(elements(session).every((el) => el.kind === "image")).toBe(true);
+  });
+
+  it("adds dropped pictures only while the deck has room to show them", async () => {
+    // Slides after the first show all but two of the pictures a document holds.
+    const full = Array.from({ length: 4 }, (_slide, s) => ({
+      id: `pictures-${s}`,
+      elements: Array.from({ length: s < 3 ? 64 : 62 }, (_, i) => ({
+        id: `photo-${s}-${i}`,
+        kind: "image" as const,
+        assetId: `asset-${s}-${i}`,
+        x: 0,
+        y: 0,
+        width: 10,
+        height: 10,
+      })),
+    }));
+    const deck = { ...deckWith([]), slides: [...deckWith([]).slides, ...full] };
+    expect(full.flatMap((slide) => slide.elements)).toHaveLength(studioMaxDocumentAssets - 2);
+    const session = makeSession(deck);
+    renderEditor(session);
+    const dropped = Array.from(
+      { length: 5 },
+      (_, i) => new File([photoBytes], `dropped-${i}.png`, { type: "image/png" }),
+    );
+    fireEvent.drop(stage().parentElement!, { dataTransfer: { files: dropped, types: ["Files"] } });
+    await waitFor(() => expect(elements(session)).toHaveLength(2));
+    await screen.findByText(studioSlideImageRefusals.tooMany);
   });
 
   it("refuses a picture over the size limit with a clear message, and adds nothing", async () => {
