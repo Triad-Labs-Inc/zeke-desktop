@@ -1,5 +1,6 @@
 import {
   isValidStudioChartHexColor,
+  studioChartDefaultLightPalette,
   type StudioChartKind,
   studioChartMaxCategories,
   studioChartMaxLabelLength,
@@ -10,11 +11,12 @@ import {
   type StudioChartSpec,
 } from "./studioChartSpec.ts";
 import { studioMaxDocumentCharts } from "./studioDocumentContracts.ts";
+import { keepWholeCharacters, oneLineStudioSlideText } from "./studioSlidesPlainText.ts";
 import {
+  countStudioSlidesChartLoad,
   studioMaxSlidesExportChartDataPoints,
   studioMaxSlidesExportChartInstances,
 } from "./studioSlidesSvg.ts";
-import { keepWholeCharacters } from "./studioSlidesTables.ts";
 import {
   type StudioSlideChartElement,
   studioSlideHeight,
@@ -44,11 +46,13 @@ export const studioSlideChartPickerKinds = [
 
 export type StudioSlideChartPickerKind = (typeof studioSlideChartPickerKinds)[number]["kind"];
 
-const circular = (kind: StudioChartKind): boolean => kind === "pie" || kind === "doughnut";
+/** Whether a chart of this kind is round, a pie or a doughnut, showing one series as slices. */
+export const isCircularStudioChartKind = (kind: StudioChartKind): boolean =>
+  kind === "pie" || kind === "doughnut";
 
 /** The most series a chart of this kind holds: a pie shows one. */
 export const studioSlideChartMaxSeries = (kind: StudioChartKind): number =>
-  circular(kind) ? 1 : studioChartMaxSeries;
+  isCircularStudioChartKind(kind) ? 1 : studioChartMaxSeries;
 
 /**
  * Whether the grid can change this chart's data. A scatter chart's points
@@ -128,16 +132,8 @@ export const parseStudioSlideChartValue = (text: string): number | null | undefi
 };
 
 /** Text for a chart: one line, without the characters a chart cannot hold, cut to `max`. */
-const cleanText = (text: string, max: number): string => {
-  let out = "";
-  for (const char of text.replaceAll(/[\t\r\n]+/g, " ")) {
-    const code = char.codePointAt(0) ?? 0;
-    if (code >= 0x20 && code !== 0xfffe && code !== 0xffff) {
-      out += char;
-    }
-  }
-  return keepWholeCharacters(out.toWellFormed(), max);
-};
+const cleanText = (text: string, max: number): string =>
+  keepWholeCharacters(oneLineStudioSlideText(text), max);
 
 const cleanLabel = (text: string): string => cleanText(text, studioChartMaxLabelLength);
 
@@ -162,7 +158,7 @@ const newSeries = (
 
 const tooManyRows = `A chart holds at most ${studioChartMaxCategories} rows.`;
 const tooManySeries = (kind: StudioChartKind) =>
-  circular(kind)
+  isCircularStudioChartKind(kind)
     ? "A pie chart shows one series."
     : `A chart holds at most ${studioChartMaxSeries} series.`;
 const notEditable = "This chart's data can't be edited here.";
@@ -230,7 +226,7 @@ export const writeStudioSlideChartCells = (
         categories[gridRow - 1] = cleanLabel(text);
       } else {
         const value = parseStudioSlideChartValue(text) ?? null;
-        if (circular(chart.kind) && value !== null && value < 0) {
+        if (isCircularStudioChartKind(chart.kind) && value !== null && value < 0) {
           return negativeInPie;
         }
         const target = series[gridColumn - 1]!;
@@ -335,7 +331,8 @@ export interface StudioSlideChartFormat {
 /** Whether the chart shows a legend when it does not say: for several series or slices. */
 export const studioSlideChartShowsLegend = (chart: StudioChartSpec): boolean =>
   (chart.legendPosition ??
-    (chart.series.length > 1 || circular(chart.kind) ? "bottom" : "none")) !== "none";
+    (chart.series.length > 1 || isCircularStudioChartKind(chart.kind) ? "bottom" : "none")) !==
+  "none";
 
 export const formatStudioSlideChart = (
   chart: StudioChartSpec,
@@ -346,11 +343,11 @@ export const formatStudioSlideChart = (
     if (!studioSlideChartDataEditable(chart)) {
       return "A scatter chart's type can't be changed here.";
     }
-    if (circular(changes.kind) && chart.series.length > 1) {
+    if (isCircularStudioChartKind(changes.kind) && chart.series.length > 1) {
       return "A pie chart shows one series. Delete the others first.";
     }
     if (
-      circular(changes.kind) &&
+      isCircularStudioChartKind(changes.kind) &&
       chart.series.some((s) => s.values.some((v) => v !== null && v < 0))
     ) {
       return negativeInPie;
@@ -442,45 +439,23 @@ export const sameStudioSlideChartData = (
 
 // ---- Limits across the deck --------------------------------------------------
 
-interface ChartTotals {
-  /** Charts the document holds: the deck's own and ones outside it. */
-  readonly charts: number;
-  /** Chart objects on slides, each drawn and exported on its own. */
-  readonly placements: number;
-  /** Data points every chart object draws, as export counts them. */
-  readonly points: number;
-}
+/** The charts a deck holds inline, each placed on a slide with its own data. */
+export const studioSlidesInlineCharts = (deck: StudioSlidesDeck): ReadonlyArray<StudioChartSpec> =>
+  deck.slides.flatMap((slide) =>
+    slide.elements.flatMap((el) =>
+      el.kind === "chart" && el.chart !== undefined ? [el.chart] : [],
+    ),
+  );
 
-const chartTotals = (
-  deck: StudioSlidesDeck,
-  otherCharts: ReadonlyArray<StudioChartSpec>,
-): ChartTotals => {
-  const byId = new Map<string, StudioChartSpec>(otherCharts.map((chart) => [chart.id, chart]));
-  let inline = 0;
-  for (const slide of deck.slides) {
-    for (const el of slide.elements) {
-      if (el.kind === "chart" && el.chart !== undefined) {
-        inline += 1;
-        byId.set(el.chart.id, el.chart);
-      }
-    }
-  }
-  let placements = 0;
-  let points = 0;
-  for (const slide of deck.slides) {
-    for (const el of slide.elements) {
-      if (el.kind !== "chart") {
-        continue;
-      }
-      placements += 1;
-      const spec = el.chart ?? (el.chartId !== undefined ? byId.get(el.chartId) : undefined);
-      if (spec !== undefined) {
-        const values = spec.series.reduce((sum, s) => sum + s.values.length, 0);
-        points += Math.max(values, spec.categories.length);
-      }
-    }
-  }
-  return { charts: inline + otherCharts.length, placements, points };
+/**
+ * What a deck's charts add up to: the charts the document holds, the deck's
+ * own and `otherCharts` outside it, and the chart objects and data points
+ * export counts. A chart object finds its chart among the deck's own first.
+ */
+const chartTotals = (deck: StudioSlidesDeck, otherCharts: ReadonlyArray<StudioChartSpec>) => {
+  const inline = studioSlidesInlineCharts(deck);
+  const load = countStudioSlidesChartLoad(deck, [...inline, ...otherCharts]);
+  return { charts: inline.length + otherCharts.length, ...load };
 };
 
 /**
@@ -505,4 +480,103 @@ export const studioSlidesChartLimitRefusal = (
     return "This deck's charts hold as much data as they can. Remove some to add more.";
   }
   return null;
+};
+
+// ---- Edit commands -----------------------------------------------------------
+
+/** The slide commands that change an inline chart, each naming the chart object it changes. */
+export type StudioSlidesChartCommand =
+  | {
+      /**
+       * Writes a block of a chart's data grid from `row`, `column`, as typing
+       * a value or pasting cells does. Row 0 holds the series names and
+       * column 0 the category labels; the block adds the rows and series it
+       * reaches past.
+       */
+      readonly type: "edit_chart_cells";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly row: number;
+      readonly column: number;
+      readonly cells: ReadonlyArray<ReadonlyArray<string>>;
+      /** The chart keeps only the rows and series the block reaches. */
+      readonly fit?: true;
+    }
+  | {
+      /** Adds a row of empty values that becomes category `at`. */
+      readonly type: "insert_chart_category";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly at: number;
+    }
+  | {
+      readonly type: "remove_chart_category";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly index: number;
+    }
+  | {
+      /** Adds a series of empty values that becomes series `at`. */
+      readonly type: "insert_chart_series";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly at: number;
+    }
+  | {
+      readonly type: "remove_chart_series";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly index: number;
+    }
+  | {
+      /** Sets the chart's type, title, value labels or legend. */
+      readonly type: "format_chart";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly changes: StudioSlideChartFormat;
+    }
+  | {
+      /** Gives a series or a slice its own colour; null returns it to the default colour. */
+      readonly type: "colour_chart";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly part: StudioSlideChartPart;
+      readonly color: string | null;
+    };
+
+/** The chart a chart command makes of `chart`, or why it is refused. */
+export const applyStudioSlidesChartCommand = (
+  chart: StudioChartSpec,
+  command: StudioSlidesChartCommand,
+): StudioChartSpec | string => {
+  switch (command.type) {
+    case "edit_chart_cells":
+      return writeStudioSlideChartCells(
+        chart,
+        { row: command.row, column: command.column },
+        command.cells,
+        command.fit === true,
+      );
+    case "insert_chart_category":
+      return insertStudioSlideChartCategory(chart, command.at);
+    case "remove_chart_category":
+      return removeStudioSlideChartCategory(chart, command.index);
+    case "insert_chart_series":
+      return insertStudioSlideChartSeries(chart, command.at);
+    case "remove_chart_series":
+      return removeStudioSlideChartSeries(chart, command.index);
+    case "format_chart":
+      return formatStudioSlideChart(chart, command.changes);
+    case "colour_chart":
+      return colourStudioSlideChart(
+        chart,
+        command.part,
+        command.color,
+        studioChartDefaultLightPalette,
+      );
+    default: {
+      const exhaustive: never = command;
+      return exhaustive;
+    }
+  }
 };

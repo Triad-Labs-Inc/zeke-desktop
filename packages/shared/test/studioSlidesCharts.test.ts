@@ -17,6 +17,11 @@ import {
   studioSlideChartShowsLegend,
 } from "../src/studioSlidesCharts.ts";
 import {
+  checkStudioSlidesExportBudget,
+  countStudioSlidesChartLoad,
+  studioMaxSlidesExportChartInstances,
+} from "../src/studioSlidesSvg.ts";
+import {
   applyStudioSlidesCommand,
   applyStudioSlidesCommands,
   type StudioSlidesCommand,
@@ -347,5 +352,34 @@ describe("chart limits across the deck", () => {
     expect(
       applyStudioSlidesCommand(filled, { type: "remove_chart_series", ...at, index: 0 }).ok,
     ).toBe(true);
+  });
+});
+
+describe("counting a deck's chart load", () => {
+  it("counts placements and data points as the export budget does", () => {
+    const shared: StudioChartSpec = {
+      id: "doc-chart",
+      kind: "line",
+      categories: ["a", "b", "c", "d", "e", "f"],
+      series: [{ id: "s", name: "S", values: [1, 2] }],
+    };
+    const { chart: _inline, ...box } = newStudioSlideChart("p", "column");
+    const pointing: StudioSlideChartElement = { ...box, chartId: "doc-chart" };
+    const missing: StudioSlideChartElement = { ...pointing, id: "m", chartId: "gone" };
+    const deck = deckWith(newStudioSlideChart("c1", "column"), pointing, missing);
+    // Four points inline, six (its categories) for the document's chart, none for the missing one.
+    expect(countStudioSlidesChartLoad(deck, [shared])).toEqual({ placements: 3, points: 10 });
+    expect(checkStudioSlidesExportBudget(deck, [shared])).toEqual({ ok: true });
+
+    const atBudget = manyCharts(studioMaxSlidesExportChartInstances);
+    expect(countStudioSlidesChartLoad(atBudget, []).placements).toBe(
+      studioMaxSlidesExportChartInstances,
+    );
+    expect(checkStudioSlidesExportBudget(atBudget, []).ok).toBe(true);
+    const past = manyCharts(studioMaxSlidesExportChartInstances + 1);
+    expect(countStudioSlidesChartLoad(past, []).placements).toBe(
+      studioMaxSlidesExportChartInstances + 1,
+    );
+    expect(checkStudioSlidesExportBudget(past, []).ok).toBe(false);
   });
 });

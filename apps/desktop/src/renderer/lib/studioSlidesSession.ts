@@ -11,7 +11,10 @@ import {
   studioSlideImageRefusals,
   type StudioSlidesDeck,
 } from "@zeke/shared/studioSlides";
-import { sameStudioSlideChartData } from "@zeke/shared/studioSlidesCharts";
+import {
+  sameStudioSlideChartData,
+  studioSlidesInlineCharts,
+} from "@zeke/shared/studioSlidesCharts";
 import {
   applyStudioSlidesCommand,
   applyStudioSlidesCommands,
@@ -179,13 +182,7 @@ export const chartsOutsideDeck = (
   charts: ReadonlyArray<StudioChartSpec>,
   deck: StudioSlidesDeck,
 ): ReadonlyArray<StudioChartSpec> => {
-  const inline = new Set(
-    deck.slides.flatMap((slide) =>
-      slide.elements.flatMap((el) =>
-        el.kind === "chart" && el.chart !== undefined ? [el.chart.id] : [],
-      ),
-    ),
-  );
+  const inline = new Set(studioSlidesInlineCharts(deck).map((chart) => chart.id));
   return charts.filter((chart) => !inline.has(chart.id));
 };
 

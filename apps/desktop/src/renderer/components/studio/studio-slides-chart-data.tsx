@@ -1,5 +1,10 @@
-import { type StudioChartSpec, studioChartMaxCategories } from "@zeke/shared/studioCharts";
 import {
+  type StudioChartSpec,
+  studioChartMaxCategories,
+  studioChartMaxSeries,
+} from "@zeke/shared/studioCharts";
+import {
+  isCircularStudioChartKind,
   parseStudioSlideChartValue,
   type StudioSlideChartGridCell,
   studioSlideChartCellText,
@@ -114,9 +119,9 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
     const cut = kept.length < block.length || block.some((row) => row.length > columns);
     if (writeCells(at, kept, fit ? { fit: true } : undefined) && cut) {
       onNotice(
-        chart.kind === "pie" || chart.kind === "doughnut"
+        isCircularStudioChartKind(chart.kind)
           ? "Some pasted cells didn't fit: a pie chart shows one series."
-          : "Some pasted cells didn't fit: a chart holds at most 200 rows and 16 series.",
+          : `Some pasted cells didn't fit: a chart holds at most ${studioChartMaxCategories} rows and ${studioChartMaxSeries} series.`,
       );
     }
   };

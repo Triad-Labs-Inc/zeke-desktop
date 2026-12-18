@@ -1,16 +1,9 @@
-import { studioChartDefaultLightPalette, type StudioChartSpec } from "./studioCharts.ts";
+import type { StudioChartSpec } from "./studioCharts.ts";
 import { validateStudioSlide } from "./studioSlides.ts";
 import {
-  colourStudioSlideChart,
-  formatStudioSlideChart,
-  insertStudioSlideChartCategory,
-  insertStudioSlideChartSeries,
-  removeStudioSlideChartCategory,
-  removeStudioSlideChartSeries,
-  type StudioSlideChartFormat,
-  type StudioSlideChartPart,
+  applyStudioSlidesChartCommand,
+  type StudioSlidesChartCommand,
   studioSlidesChartLimitRefusal,
-  writeStudioSlideChartCells,
 } from "./studioSlidesCharts.ts";
 import { withWholeGroups } from "./studioSlidesGroups.ts";
 import {
@@ -298,63 +291,7 @@ export type StudioSlidesCommand =
       readonly column: number;
       readonly align: StudioSlideTextAlign;
     }
-  | {
-      /**
-       * Writes a block of a chart's data grid from `row`, `column`, as typing
-       * a value or pasting cells does. Row 0 holds the series names and
-       * column 0 the category labels; the block adds the rows and series it
-       * reaches past.
-       */
-      readonly type: "edit_chart_cells";
-      readonly slideId: string;
-      readonly elementId: string;
-      readonly row: number;
-      readonly column: number;
-      readonly cells: ReadonlyArray<ReadonlyArray<string>>;
-      /** The chart keeps only the rows and series the block reaches. */
-      readonly fit?: true;
-    }
-  | {
-      /** Adds a row of empty values that becomes category `at`. */
-      readonly type: "insert_chart_category";
-      readonly slideId: string;
-      readonly elementId: string;
-      readonly at: number;
-    }
-  | {
-      readonly type: "remove_chart_category";
-      readonly slideId: string;
-      readonly elementId: string;
-      readonly index: number;
-    }
-  | {
-      /** Adds a series of empty values that becomes series `at`. */
-      readonly type: "insert_chart_series";
-      readonly slideId: string;
-      readonly elementId: string;
-      readonly at: number;
-    }
-  | {
-      readonly type: "remove_chart_series";
-      readonly slideId: string;
-      readonly elementId: string;
-      readonly index: number;
-    }
-  | {
-      /** Sets the chart's type, title, value labels or legend. */
-      readonly type: "format_chart";
-      readonly slideId: string;
-      readonly elementId: string;
-      readonly changes: StudioSlideChartFormat;
-    }
-  | {
-      /** Gives a series or a slice its own colour; null returns it to the palette's. */
-      readonly type: "colour_chart";
-      readonly slideId: string;
-      readonly elementId: string;
-      readonly part: StudioSlideChartPart;
-      readonly color: string | null;
-    };
+  | StudioSlidesChartCommand;
 
 /** What a command is judged against besides the deck: charts the document holds outside it. */
 export interface StudioSlidesCommandContext {
@@ -1130,37 +1067,14 @@ const applyCommand = (
         alignStudioSlideTableColumn(table, command.column, command.align),
       );
     case "edit_chart_cells":
-      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
-        writeStudioSlideChartCells(
-          chart,
-          { row: command.row, column: command.column },
-          command.cells,
-          command.fit === true,
-        ),
-      );
     case "insert_chart_category":
-      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
-        insertStudioSlideChartCategory(chart, command.at),
-      );
     case "remove_chart_category":
-      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
-        removeStudioSlideChartCategory(chart, command.index),
-      );
     case "insert_chart_series":
-      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
-        insertStudioSlideChartSeries(chart, command.at),
-      );
     case "remove_chart_series":
-      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
-        removeStudioSlideChartSeries(chart, command.index),
-      );
     case "format_chart":
-      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
-        formatStudioSlideChart(chart, command.changes),
-      );
     case "colour_chart":
       return withChartElement(deck, command.slideId, command.elementId, (chart) =>
-        colourStudioSlideChart(chart, command.part, command.color, studioChartDefaultLightPalette),
+        applyStudioSlidesChartCommand(chart, command),
       );
     default: {
       const exhaustive: never = command;

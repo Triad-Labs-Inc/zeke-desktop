@@ -1,4 +1,5 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
+import { studioSlidesInlineCharts } from "@zeke/shared/studioSlidesCharts";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
 import { withWholeGroups } from "@zeke/shared/studioSlidesGroups";
@@ -275,15 +276,11 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   // that shows another's data follows its edits.
   const liveCharts = useMemo(() => {
     const byId = new Map(charts.map((chart) => [chart.id, chart]));
-    for (const slide of deck.slides) {
-      for (const el of slide.elements) {
-        if (el.kind === "chart" && el.chart !== undefined) {
-          byId.set(el.chart.id, el.chart);
-        }
-      }
+    for (const chart of studioSlidesInlineCharts(deck)) {
+      byId.set(chart.id, chart);
     }
     return [...byId.values()];
-  }, [charts, deck.slides]);
+  }, [charts, deck]);
   const chartIds = useMemo(() => new Set(liveCharts.map((chart) => chart.id)), [liveCharts]);
   // The chart whose data grid is open; it closes when that chart is no longer the selection.
   const [chartDataFor, setChartDataFor] = useState<string | null>(null);

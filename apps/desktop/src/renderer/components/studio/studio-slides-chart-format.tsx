@@ -6,6 +6,7 @@ import {
 } from "@zeke/shared/studioCharts";
 import type { StudioSlideChartElement, StudioSlideTheme } from "@zeke/shared/studioSlides";
 import {
+  isCircularStudioChartKind,
   type StudioSlideChartFormat,
   type StudioSlideChartPart,
   studioSlideChartDataEditable,
@@ -29,10 +30,10 @@ const pickerKinds: ReadonlySet<string> = new Set(studioSlideChartPickerKinds.map
 const isPickerKind = (kind: string): kind is StudioSlideChartPickerKind => pickerKinds.has(kind);
 
 const coloursLabel = (chart: StudioChartSpec): string => {
+  if (isCircularStudioChartKind(chart.kind)) {
+    return "Slice colours";
+  }
   switch (chart.kind) {
-    case "pie":
-    case "doughnut":
-      return "Slice colours";
     case "line":
     case "scatter":
       return "Line colours";
@@ -46,7 +47,7 @@ const coloursLabel = (chart: StudioChartSpec): string => {
 /** Each coloured part of a chart: its series, or a pie's first slices, with its colour now. */
 const colouredParts = (chart: StudioChartSpec) => {
   const palette = studioSlideChartPalette(chart, studioChartDefaultLightPalette);
-  if (chart.kind === "pie" || chart.kind === "doughnut") {
+  if (isCircularStudioChartKind(chart.kind)) {
     return chart.categories.slice(0, studioChartMaxSeries).map((category, index) => ({
       key: `slice-${index}`,
       name: category.length > 0 ? category : `Slice ${index + 1}`,
@@ -118,7 +119,7 @@ export function ChartFormat({
       >
         {studioSlideChartPickerKinds.map((choice) => {
           // A pie shows one series, so it waits until the others are gone.
-          const blocked = choice.kind === "pie" && chart.series.length > 1;
+          const blocked = isCircularStudioChartKind(choice.kind) && chart.series.length > 1;
           return (
             <SegmentedControlItem
               key={choice.kind}
