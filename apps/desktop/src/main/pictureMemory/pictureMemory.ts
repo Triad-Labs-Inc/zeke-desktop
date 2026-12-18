@@ -201,23 +201,23 @@ export const makePictureMemory = (options: {
     const workspaces = yield* Workspaces;
     // Insertion order is use order: a read moves its entry to the end.
     // Changed only in synchronous steps, so no fiber sees it half done.
-    const kept = new Map<string, Entry>();
-    let keptBytes = 0;
+    const held = new Map<string, Entry>();
+    let heldBytes = 0;
     const reading = new Map<string, Deferred.Deferred<PictureAnswer>>();
     const readPermits = yield* Semaphore.make(options.readsAtOnce ?? defaultReadsAtOnce);
 
     const forget = (key: string) => {
-      const entry = kept.get(key);
+      const entry = held.get(key);
       if (entry !== undefined) {
-        kept.delete(key);
-        keptBytes -= sizeOf(entry);
+        held.delete(key);
+        heldBytes -= sizeOf(entry);
       }
     };
 
     /** Forgets every picture `keeps` says no to. */
     const forgetUnless = (keeps: (key: string) => boolean) => {
       // Deleting the entry just reached is safe while a Map is walked.
-      for (const key of kept.keys()) {
+      for (const key of held.keys()) {
         if (!keeps(key)) {
           forget(key);
         }
@@ -235,10 +235,10 @@ export const makePictureMemory = (options: {
           picture === "none"
             ? { none: true, until: now + (options.noneLifetimeMillis ?? 0) }
             : picture;
-        kept.set(key, stored);
-        keptBytes += sizeOf(stored);
-        for (const oldKey of kept.keys()) {
-          if (keptBytes <= options.maxBytes && kept.size <= options.maxEntries) {
+        held.set(key, stored);
+        heldBytes += sizeOf(stored);
+        for (const oldKey of held.keys()) {
+          if (heldBytes <= options.maxBytes && held.size <= options.maxEntries) {
             break;
           }
           forget(oldKey);
@@ -248,7 +248,7 @@ export const makePictureMemory = (options: {
     /** What memory holds for `key`, moved to the end as just used; a none past its time is forgotten. */
     const keptFor = (key: string) =>
       Effect.gen(function* () {
-        const entry = kept.get(key);
+        const entry = held.get(key);
         if (entry === undefined) {
           return undefined;
         }
@@ -256,8 +256,8 @@ export const makePictureMemory = (options: {
           forget(key);
           return undefined;
         }
-        kept.delete(key);
-        kept.set(key, entry);
+        held.delete(key);
+        held.set(key, entry);
         return "none" in entry ? notFound : ({ status: "ok", ...entry } as const);
       });
 
@@ -359,13 +359,10 @@ export const makePictureMemory = (options: {
      * pictures, `deckRescuePictures.ts`, must not read with an access the
      * person lost).
      */
-    const keptPicture = (
-      place: PicturePlace,
-      name: string,
-    ): Effect.Effect<ShownPicture | undefined> =>
+    const kept = (place: PicturePlace, name: string): Effect.Effect<ShownPicture | undefined> =>
       Effect.map(keptFor(pictureKeyOf(place, name)), (entry) =>
         entry?.status === "ok" ? { kind: entry.kind, bytes: entry.bytes } : undefined,
       );
 
-    return { serve, kept: keptPicture };
+    return { serve, kept };
   });

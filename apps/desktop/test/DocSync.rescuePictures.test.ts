@@ -17,6 +17,7 @@ import * as Y from "yjs";
 import type { DocSessionEvent } from "../src/docsIpc.ts";
 import { DocMediaPictures } from "../src/main/docMediaPictures/DocMediaPictures.ts";
 import { DocSync } from "../src/main/docs/DocSync.ts";
+import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import { ada, settle } from "./accountsFakes.ts";
 import { removeCacheFolders } from "./cacheFakes.ts";
 import type { FakeDoc } from "./docsFakes.ts";
@@ -89,10 +90,15 @@ const imageReadsOf = (setup: Setup, doc: FakeDoc) =>
  */
 const rescueWithPictures = (
   shown: ReadonlyArray<string>,
-  then: (setup: Setup, deck: FakeDoc) => Effect.Effect<void, never, DocSync>,
+  then: (setup: Setup, deck: FakeDoc) => Effect.Effect<void, never, DocSync | Workspaces>,
+  options: { readonly otherWorkspace?: (setup: Setup, id: string) => void } = {},
 ) =>
   Effect.gen(function* () {
     const setup = adaWorld();
+    if (options.otherWorkspace !== undefined) {
+      const compilers = setup.world.server.addWorkspace("Compilers", [[ada, "owner"]]);
+      options.otherWorkspace(setup, compilers);
+    }
     const deck = gracesDoc(setup, "edit");
     deck.kind = "slides";
     for (const [imageId, width] of [
@@ -134,6 +140,16 @@ const rescueWithPictures = (
         yield* waitForState(events, "no rescue", (state) => !state.hasUnsentRescue);
       }),
     );
+  });
+
+/** The docs made since `before`, as `routes.docs` holds them. */
+const docsSince = (setup: Setup, before: ReadonlyArray<FakeDoc>) =>
+  setup.routes.docs.filter((doc) => !before.includes(doc));
+
+const saveCopy = (setup: Setup, deck: FakeDoc) =>
+  Effect.gen(function* () {
+    const docSync = yield* DocSync;
+    return yield* docSync.saveUnsentDocCopy(ada.id, setup.engine, deck.id, "Q4 business review");
   });
 
 /** The image ids the copy's room holds, in slide order. */
@@ -224,6 +240,79 @@ describe("Saving a deck's unsent edits as a new private deck", () => {
           "2 pictures couldn't be kept in this copy, so they show as unavailable.",
         );
         assert.deepStrictEqual(copyImageIds(setup, saved.value.doc.id), [imageA, imageB]);
+      }),
+    ),
+  );
+
+  it.effect("deletes the copy when its content cannot be stored after its pictures were", () =>
+    rescueWithPictures([imageA, imageB], (setup, deck) =>
+      Effect.gen(function* () {
+        const docsBefore = [...setup.routes.docs];
+        const uploadsBefore = setup.routes.uploads.length;
+        setup.room.unreadable = true;
+        const failed = yield* saveCopy(setup, deck);
+        assert.deepStrictEqual(failed, {
+          status: "error",
+          message: "Zeke could not save a copy. Try again in a moment.",
+        });
+        assert.strictEqual(setup.routes.uploads.length, uploadsBefore + 2);
+        const [emptyCopy] = docsSince(setup, docsBefore);
+        assert.isTrue(emptyCopy?.deleted);
+        // The edits stay for another try, which saves them.
+        setup.room.unreadable = false;
+        const saved = yield* saveCopy(setup, deck);
+        assert.strictEqual(saved.status, "done");
+      }),
+    ),
+  );
+
+  it.effect(
+    "keeps no picture once memory let them go with another workspace, never reading the old deck",
+    () => {
+      let compilers = "";
+      return rescueWithPictures(
+        [imageA, imageB],
+        (setup, deck) =>
+          Effect.gen(function* () {
+            const workspaces = yield* Workspaces;
+            yield* workspaces.select(ada.id, compilers);
+            yield* workspaces.select(ada.id, setup.engine);
+            yield* settle;
+            const readsBefore = imageReadsOf(setup, deck);
+            const uploadsBefore = setup.routes.uploads.length;
+            const saved = yield* saveCopy(setup, deck);
+            if (saved.status !== "done") throw new Error(saved.message);
+            assert.strictEqual(
+              saved.value.notice,
+              "2 pictures couldn't be kept in this copy, so they show as unavailable.",
+            );
+            assert.strictEqual(imageReadsOf(setup, deck), readsBefore);
+            assert.strictEqual(setup.routes.uploads.length, uploadsBefore);
+            assert.deepStrictEqual(copyImageIds(setup, saved.value.doc.id), [imageA, imageB]);
+          }),
+        {
+          otherWorkspace: (_, id) => {
+            compilers = id;
+          },
+        },
+      );
+    },
+  );
+
+  it.effect("keeps the frame of a picture the server refuses as an image, and says so", () =>
+    rescueWithPictures([imageA, imageB], (setup, deck) =>
+      Effect.gen(function* () {
+        setup.routes.imagesRefused = 1;
+        const saved = yield* saveCopy(setup, deck);
+        if (saved.status !== "done") throw new Error(saved.message);
+        assert.strictEqual(
+          saved.value.notice,
+          "1 picture couldn't be kept in this copy, so it shows as unavailable.",
+        );
+        const [refused, kept] = copyImageIds(setup, saved.value.doc.id);
+        assert.strictEqual(refused, imageA);
+        assert.notStrictEqual(kept, imageB);
+        assert.strictEqual(setup.routes.images.get(kept ?? "")?.docId, saved.value.doc.id);
       }),
     ),
   );

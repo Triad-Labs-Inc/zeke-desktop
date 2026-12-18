@@ -13,6 +13,8 @@ import {
 } from "react";
 import type * as Y from "yjs";
 import { docTitleOf } from "../lib/docsSidebar.ts";
+import { isEditableTarget } from "../lib/editableTarget.ts";
+import { escapeClosesPreview } from "../lib/previewEscape.ts";
 import type { SpaceDeck } from "../lib/spaceDeck.ts";
 import { spaceDeckReadOnly } from "../lib/spaceDeck.ts";
 import { makeSpaceSlidesSession, type SpaceSlidesSession } from "../lib/spaceSlidesSession.ts";
@@ -65,26 +67,15 @@ export function DeckVersionPreview({
 }
 
 /**
- * Escape anywhere in the window but a field, a menu or a dialog (which
- * have Escape of their own) goes back to the current deck.
+ * Escape goes back to the current deck, as it closes a file preview,
+ * unless a field has it or a menu, dialog (a presentation is one) or
+ * popover is open to close first.
  */
 function useEscapeToGoBack(onBack: () => void) {
   const goBack = useEffectEvent(onBack);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-      const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        (target.isContentEditable ||
-          target instanceof HTMLInputElement ||
-          target instanceof HTMLTextAreaElement ||
-          target instanceof HTMLSelectElement ||
-          target.closest(escapeOwners) !== null)
-      ) {
-        return;
-      }
-      if (document.querySelector(escapeOwners) !== null) return;
+      if (!escapeClosesPreview(event) || isEditableTarget(event.target)) return;
       event.preventDefault();
       goBack();
     };
@@ -92,9 +83,6 @@ function useEscapeToGoBack(onBack: () => void) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 }
-
-/** What closes on Escape itself: a menu, a dialog (a presentation is one), a list to pick from. */
-const escapeOwners = '[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"]';
 
 function DeckVersionSlides({
   ydoc,

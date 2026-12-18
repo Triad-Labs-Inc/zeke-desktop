@@ -51,12 +51,12 @@ export const keepDeckRescuePictures = (options: {
   readonly upload: (bytes: Uint8Array) => Effect.Effect<string | undefined>;
 }): Effect.Effect<DeckRescuePictures> =>
   Effect.gen(function* () {
-    const unread = { bytes: options.bytes, notKept: 0 } as const;
+    const asIs = { bytes: options.bytes, notKept: 0 } as const;
     const imageIds = yield* Effect.try(() => collectDeckImageIdsFromYjsUpdate(options.bytes)).pipe(
       Effect.orElseSucceed(() => undefined),
     );
     if (imageIds === undefined || imageIds.length === 0) {
-      return unread;
+      return asIs;
     }
     // An id kept as it is (mapped to itself) stays on its picture.
     const idMap = new Map<string, string>();
@@ -75,6 +75,11 @@ export const keepDeckRescuePictures = (options: {
     const bytes = yield* Effect.try(() =>
       rewriteDeckImageIdsInYjsUpdate(options.bytes, idMap),
     ).pipe(Effect.orElseSucceed(() => undefined));
+    // Not rewritten: the copy is saved with the old ids, so no picture
+    // counts as kept. The images just uploaded stay the copy's, unnamed
+    // (they go with the copy, or with its sweep once deleted): taking them
+    // back is more server calls for a case that should not happen, and
+    // saving the edits matters more.
     return bytes === undefined
       ? { bytes: options.bytes, notKept: imageIds.length }
       : { bytes, notKept };

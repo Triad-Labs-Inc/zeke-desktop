@@ -159,7 +159,7 @@ export interface StudioSlidesEditorProps {
   readonly headerTrail?: ReactNode;
   /** Right under the header, such as the host's banners. */
   readonly belowHeader?: ReactNode;
-  /** Hides the header: a deck shown under another editor's header, such as an older version. */
+  /** Leaves the header out: a deck shown under another editor's header, such as an older version. */
   readonly hideHeader?: boolean;
   /**
    * Shown in place of the toolbar and the slides, which stay mounted but
@@ -823,116 +823,115 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       tabIndex={-1}
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px] outline-none"
     >
-      <header
-        hidden={hideHeader}
-        className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5"
-      >
-        {headerLead ?? (
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-clay/15 text-clay">
-              <PresentationIcon aria-hidden="true" className="size-4" />
-            </span>
-            <div className="flex min-w-0 flex-col">
-              <h2 className="truncate text-[15px]/5 font-semibold text-foreground">{title}</h2>
-              <span className="flex items-center gap-[5px] truncate text-[12px]/4 text-muted-foreground">
-                <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
-                {subtitle}
+      {hideHeader ? null : (
+        <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+          {headerLead ?? (
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-clay/15 text-clay">
+                <PresentationIcon aria-hidden="true" className="size-4" />
               </span>
+              <div className="flex min-w-0 flex-col">
+                <h2 className="truncate text-[15px]/5 font-semibold text-foreground">{title}</h2>
+                <span className="flex items-center gap-[5px] truncate text-[12px]/4 text-muted-foreground">
+                  <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
+                  {subtitle}
+                </span>
+              </div>
             </div>
-          </div>
-        )}
-        <div className="flex shrink-0 items-center gap-2">
-          {headerTrail}
-          <SlidesPresentMenu
-            currentNumber={safeIndex + 1}
-            presenterViewOffered={presenting.presenterViewOffered}
-            presenterViewOn={presenting.presenterViewOn}
-            onPresenterViewChange={presenting.setPresenterViewOn}
-            onPresent={(from) => presenting.present(from === "start" ? 0 : safeIndex)}
-          />
-          <DropdownMenu
-            onOpenChange={moreAfterMenu.onOpenChange}
-            onOpenChangeComplete={moreAfterMenu.onOpenChangeComplete}
-          >
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  ref={moreAfterMenu.trigger}
-                  type="button"
-                  variant="ghost"
-                  size="md"
-                  aria-label="More"
-                  className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
-                />
-              }
+          )}
+          <div className="flex shrink-0 items-center gap-2">
+            {headerTrail}
+            <SlidesPresentMenu
+              currentNumber={safeIndex + 1}
+              presenterViewOffered={presenting.presenterViewOffered}
+              presenterViewOn={presenting.presenterViewOn}
+              onPresenterViewChange={presenting.setPresenterViewOn}
+              onPresent={(from) => presenting.present(from === "start" ? 0 : safeIndex)}
+            />
+            <DropdownMenu
+              onOpenChange={moreAfterMenu.onOpenChange}
+              onOpenChangeComplete={moreAfterMenu.onOpenChangeComplete}
             >
-              <EllipsisIcon aria-hidden="true" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-52">
-              <SlidesExportItems
-                busy={busy}
-                onExport={(format) => void exports.exportDeck(format)}
-              />
-              {compact ? (
-                // A narrow pane's toolbar has no room for zoom, as in the design.
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuRadioGroup
-                    value={zoomLabel(zoom)}
-                    onValueChange={(label) =>
-                      setZoom(zoomChoices.find((choice) => zoomLabel(choice) === label) ?? "fit")
-                    }
-                  >
-                    <DropdownMenuLabel>Zoom</DropdownMenuLabel>
-                    {zoomChoices.map((choice) => (
-                      <DropdownMenuRadioItem
-                        key={zoomLabel(choice)}
-                        value={zoomLabel(choice)}
-                        closeOnSelect
-                      >
-                        {zoomLabel(choice)}
-                      </DropdownMenuRadioItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </>
-              ) : null}
-              {menuGroups.map((group, groupIndex) => (
-                <DropdownMenuGroup key={group.label ?? groupIndex}>
-                  <DropdownMenuSeparator />
-                  {group.label !== undefined ? (
-                    <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
-                  ) : null}
-                  {group.items.map((item) => (
-                    <DropdownMenuItem
-                      key={item.label}
-                      disabled={item.disabled === true}
-                      onSelect={() =>
-                        item.leavesEditor === true ? leave(item.onSelect) : item.onSelect()
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    ref={moreAfterMenu.trigger}
+                    type="button"
+                    variant="ghost"
+                    size="md"
+                    aria-label="More"
+                    className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+                  />
+                }
+              >
+                <EllipsisIcon aria-hidden="true" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-52">
+                <SlidesExportItems
+                  busy={busy}
+                  onExport={(format) => void exports.exportDeck(format)}
+                />
+                {compact ? (
+                  // A narrow pane's toolbar has no room for zoom, as in the design.
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuRadioGroup
+                      value={zoomLabel(zoom)}
+                      onValueChange={(label) =>
+                        setZoom(zoomChoices.find((choice) => zoomLabel(choice) === label) ?? "fit")
                       }
                     >
-                      {item.label}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-              ))}
-              {moreMenu?.(moreAfterMenu.afterClose)}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          {onClose !== undefined ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              aria-label="Close"
-              aria-busy={leaving}
-              onClick={() => leave(onClose)}
-              className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
-            >
-              <XIcon aria-hidden="true" />
-            </Button>
-          ) : null}
-        </div>
-      </header>
+                      <DropdownMenuLabel>Zoom</DropdownMenuLabel>
+                      {zoomChoices.map((choice) => (
+                        <DropdownMenuRadioItem
+                          key={zoomLabel(choice)}
+                          value={zoomLabel(choice)}
+                          closeOnSelect
+                        >
+                          {zoomLabel(choice)}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </>
+                ) : null}
+                {menuGroups.map((group, groupIndex) => (
+                  <DropdownMenuGroup key={group.label ?? groupIndex}>
+                    <DropdownMenuSeparator />
+                    {group.label !== undefined ? (
+                      <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
+                    ) : null}
+                    {group.items.map((item) => (
+                      <DropdownMenuItem
+                        key={item.label}
+                        disabled={item.disabled === true}
+                        onSelect={() =>
+                          item.leavesEditor === true ? leave(item.onSelect) : item.onSelect()
+                        }
+                      >
+                        {item.label}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuGroup>
+                ))}
+                {moreMenu?.(moreAfterMenu.afterClose)}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {onClose !== undefined ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="md"
+                aria-label="Close"
+                aria-busy={leaving}
+                onClick={() => leave(onClose)}
+                className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+              >
+                <XIcon aria-hidden="true" />
+              </Button>
+            ) : null}
+          </div>
+        </header>
+      )}
       <div className="flex min-h-0 min-w-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {belowHeader}

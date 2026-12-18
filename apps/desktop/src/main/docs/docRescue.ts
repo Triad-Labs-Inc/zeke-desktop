@@ -8,7 +8,7 @@ import {
 import type { Doc } from "@zeke/shared";
 import type { DocKind } from "@zeke/shared/docRules";
 import { desktopDocLiveSocketUrl } from "../serverApi/docKindsRoutes.ts";
-import { Effect, Queue, Result } from "effect";
+import { Effect, Exit, Queue, Result } from "effect";
 import type { DocsAnswer, SavedDocCopy } from "../../docsIpc.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { ServerApi } from "../ServerApi.ts";
@@ -108,42 +108,50 @@ export const saveRescueCopy = (options: {
       return { status: "error", message: docNotices.copyFailed } as const;
     }
     const copy = created.success;
-    // Only a deck's pictures for now: a prose doc's copy names the old doc's images.
-    const pictures =
-      options.kind === "slides"
-        ? yield* keepDeckRescuePictures({
-            bytes,
-            keptImage: options.keptImage,
-            upload: (image) =>
-              server.uploadDocImage(token, workspaceId, copy.id, image).pipe(
-                Effect.map((uploaded) => uploaded.image.id),
-                Effect.catch((failure) =>
-                  Effect.logWarning(
-                    `Keeping a picture in a deck's copy failed: ${describeFailure(failure)}`,
-                  ).pipe(Effect.as(undefined)),
+    // An empty copy helps nobody; the edits stay here for another try.
+    const deleteCopy = server.deleteDoc(token, workspaceId, copy.id).pipe(Effect.ignore);
+    return yield* Effect.gen(function* () {
+      // Only a deck's pictures for now: a prose doc's copy names the old doc's images.
+      const pictures =
+        options.kind === "slides"
+          ? yield* keepDeckRescuePictures({
+              bytes,
+              keptImage: options.keptImage,
+              upload: (image) =>
+                server.uploadDocImage(token, workspaceId, copy.id, image).pipe(
+                  Effect.map((uploaded) => uploaded.image.id),
+                  Effect.catch((failure) =>
+                    Effect.logWarning(
+                      `Keeping a picture in a deck's copy failed: ${describeFailure(failure)}`,
+                    ).pipe(Effect.as(undefined)),
+                  ),
                 ),
-              ),
-          })
-        : { bytes, notKept: 0 };
-    const uploaded =
-      !isRescueCopyTooLarge(pictures.bytes) &&
-      (yield* uploadDocState(
+            })
+          : { bytes, notKept: 0 };
+      if (isRescueCopyTooLarge(pictures.bytes)) {
+        yield* deleteCopy;
+        return { status: "error", message: docSyncNoticesOf(options.kind).copyTooLarge } as const;
+      }
+      const uploaded = yield* uploadDocState(
         options.docSocket,
         options.address,
         { token, workspaceId, docId: copy.id },
         pictures.bytes,
-      ));
-    if (!uploaded) {
-      yield* Effect.logWarning("Saving a doc's unsent edits as a copy did not finish.");
-      // An empty copy helps nobody; the edits stay here for another try.
-      yield* server.deleteDoc(token, workspaceId, copy.id).pipe(Effect.ignore);
-      return { status: "error", message: docNotices.copyFailed } as const;
-    }
-    return {
-      status: "done",
-      value: {
-        doc: copy,
-        notice: pictures.notKept === 0 ? null : picturesNotKeptNotice(pictures.notKept),
-      },
-    } as const;
+      );
+      if (!uploaded) {
+        yield* Effect.logWarning("Saving a doc's unsent edits as a copy did not finish.");
+        yield* deleteCopy;
+        return { status: "error", message: docNotices.copyFailed } as const;
+      }
+      return {
+        status: "done",
+        value: {
+          doc: copy,
+          notice: pictures.notKept === 0 ? null : picturesNotKeptNotice(pictures.notKept),
+        },
+      } as const;
+    }).pipe(
+      // Interrupted or dead after the copy was made: it goes too.
+      Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : deleteCopy)),
+    );
   });
