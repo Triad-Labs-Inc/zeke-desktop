@@ -18,6 +18,8 @@ import { formatVersionMarkerKey } from "./yjsUpdateFormat.ts";
  *   adds the slide. Deleting a slide deletes its map, so edits sent at the
  *   same time are dropped and a move sent at the same time, which lists it
  *   again, names no slide.
+ * - `commentAnchors` (Y.Map): comment id to where the comment stands,
+ *   written by the doc room only, outside undo (`deckCommentAnchors.ts`).
  *
  * A slide's Y.Map: `title`, `layout` and `background` (one value each),
  * `notes` (Y.Text), `elementOrder` (Y.Array of element ids, bottom layer
@@ -54,6 +56,7 @@ export const deckRootNames = {
   meta: "deck",
   slideOrder: "slideOrder",
   slides: "slides",
+  commentAnchors: "commentAnchors",
 } as const;
 
 /** The `deck` map entry a format `version` newer than the first sets to `true`. */

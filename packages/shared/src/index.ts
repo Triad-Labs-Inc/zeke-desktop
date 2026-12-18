@@ -139,6 +139,8 @@ export {
   DocCommentList,
   DocCommentNotFound,
   DocCommentReply,
+  DocCommentRequestAnchor,
+  DocCommentSlideAnchor,
   docCommentRepliesPath,
   docCommentResolvePath,
   docCommentsPath,

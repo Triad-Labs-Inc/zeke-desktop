@@ -6,6 +6,7 @@ import {
   makeDocRescueUpload,
 } from "@zeke/doc-sync";
 import type { Doc } from "@zeke/shared";
+import { stripDeckCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/deckEditing";
 import type { DocKind } from "@zeke/shared/docRules";
 import { desktopDocLiveSocketUrl } from "../serverApi/docKindsRoutes.ts";
 import { Effect, Exit, Queue, Result } from "effect";
@@ -24,6 +25,15 @@ import type { DocSocket } from "./DocSocket.ts";
  * Nothing here logs an id, a title or a doc's bytes: fixed sentences, with
  * at most a failure's name.
  */
+
+/** A deck's whole state without its comment anchors, or `undefined` when it cannot be stripped. */
+const withoutDeckCommentAnchors = (bytes: Uint8Array): Uint8Array | undefined => {
+  try {
+    return stripDeckCommentAnchorsFromYjsUpdate(bytes);
+  } catch {
+    return undefined;
+  }
+};
 
 /**
  * Whether the room stored `update` as the doc's content. `saveRescueCopy`
@@ -90,9 +100,17 @@ export const saveRescueCopy = (options: {
   readonly keptImage: (imageId: string) => Effect.Effect<Uint8Array | undefined>;
 }): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>> =>
   Effect.gen(function* () {
-    const { server, token, workspaceId, bytes } = options;
-    if (isRescueCopyTooLarge(bytes)) {
+    const { server, token, workspaceId } = options;
+    if (isRescueCopyTooLarge(options.bytes)) {
       return { status: "error", message: docSyncNoticesOf(options.kind).copyTooLarge } as const;
+    }
+    // A deck's copy has none of the old deck's comments, so none of their
+    // anchors; bytes that cannot be stripped are never sent with them.
+    const bytes =
+      options.kind === "slides" ? withoutDeckCommentAnchors(options.bytes) : options.bytes;
+    if (bytes === undefined) {
+      yield* Effect.logWarning("Saving a deck's unsent edits as a copy failed: unreadable edits.");
+      return { status: "error", message: docNotices.copyFailed } as const;
     }
     // Of the same kind as the doc the edits are of: its room takes only that kind's bytes.
     const created = yield* server

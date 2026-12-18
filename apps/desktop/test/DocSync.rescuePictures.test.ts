@@ -1,6 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import { collectDeckImageIdsFromYjsUpdate } from "@zeke/doc-format/deckMedia";
-import { deckToYjsUpdate } from "@zeke/doc-format/deckEditing";
+import {
+  applyDeckCommentAnchorToYDoc,
+  deckFromYjsUpdate,
+  deckRootNames,
+  deckToYjsUpdate,
+  readDeckCommentAnchors,
+} from "@zeke/doc-format/deckEditing";
 import { docSendDelayMillis } from "@zeke/doc-sync";
 import { Doc } from "@zeke/shared";
 import {
@@ -86,12 +92,19 @@ const imageReadsOf = (setup: Setup, doc: FakeDoc) =>
  * Grace's deck "Q4 business review", shared with Ada, holding pictures of
  * `imageA` and `imageB`; Ada's window shows those of `shown` (main's
  * memory reads them), adds the pictures as an edit the room never takes,
- * then loses access. Runs `then` with the deck.
+ * then loses access. Runs `then` with the deck, which saves the edits as
+ * a copy unless `rescueStays`.
  */
 const rescueWithPictures = (
   shown: ReadonlyArray<string>,
   then: (setup: Setup, deck: FakeDoc) => Effect.Effect<void, never, DocSync | Workspaces>,
-  options: { readonly otherWorkspace?: (setup: Setup, id: string) => void } = {},
+  options: {
+    readonly otherWorkspace?: (setup: Setup, id: string) => void;
+    /** The edit made instead of adding the pictures alone. */
+    readonly edit?: Uint8Array;
+    /** Whether the edits are still waiting for a rescue after `then`: its copy failed. */
+    readonly rescueStays?: boolean;
+  } = {},
 ) =>
   Effect.gen(function* () {
     const setup = adaWorld();
@@ -128,7 +141,10 @@ const rescueWithPictures = (
           });
           assert.strictEqual(answer.status, "ok");
         }
-        yield* docSync.applyLocalUpdate(sessionIdOf(events), deckWithPictures([imageA, imageB]));
+        yield* docSync.applyLocalUpdate(
+          sessionIdOf(events),
+          options.edit ?? deckWithPictures([imageA, imageB]),
+        );
         yield* settle;
         yield* TestClock.adjust(docSendDelayMillis);
         yield* settle;
@@ -137,7 +153,9 @@ const rescueWithPictures = (
         yield* waitForState(events, "access ended", (state) => state.status === "access-ended");
         setup.room.noAcks = false;
         yield* then(setup, deck);
-        yield* waitForState(events, "no rescue", (state) => !state.hasUnsentRescue);
+        yield* options.rescueStays === true
+          ? waitForState(events, "rescue kept", (state) => state.hasUnsentRescue)
+          : waitForState(events, "no rescue", (state) => !state.hasUnsentRescue);
       }),
     );
   });
@@ -315,5 +333,85 @@ describe("Saving a deck's unsent edits as a new private deck", () => {
         assert.strictEqual(setup.routes.images.get(kept ?? "")?.docId, saved.value.doc.id);
       }),
     ),
+  );
+
+  it.effect(
+    "leaves the old deck's comment anchors out of the copy, keeping its slides and pictures",
+    () => {
+      const commentId = "c0ffee00-1111-4222-8333-444444444444";
+      const slideCommentId = "c0ffee00-5555-4666-8777-888888888888";
+      const ydoc = new Y.Doc();
+      Y.applyUpdate(ydoc, deckWithPictures([imageA, imageB]));
+      for (const [anchor, id] of [
+        [{ slideId: "slide-pictures", elementId: "el-picture-0" }, commentId],
+        [{ slideId: "slide-pictures" }, slideCommentId],
+      ] as const) {
+        assert.isNotNull(applyDeckCommentAnchorToYDoc(ydoc, anchor, id));
+      }
+      const edit = Y.encodeStateAsUpdate(ydoc);
+      assert.strictEqual(readDeckCommentAnchors(ydoc).size, 2);
+      return rescueWithPictures(
+        [imageA, imageB],
+        (setup, deck) =>
+          Effect.gen(function* () {
+            const saved = yield* saveCopy(setup, deck);
+            if (saved.status !== "done") throw new Error(saved.message);
+            const copied = Y.encodeStateAsUpdate(setup.room.ydocOf(saved.value.doc.id));
+            const copy = new Y.Doc();
+            Y.applyUpdate(copy, copied);
+            assert.isFalse(copy.share.has(deckRootNames.commentAnchors));
+            for (const id of [commentId, slideCommentId]) {
+              assert.isFalse(Buffer.from(copied).toString("latin1").includes(id));
+            }
+            assert.deepStrictEqual(
+              deckFromYjsUpdate(copied).slides.map((slide) =>
+                slide.elements.map((each) => each.id),
+              ),
+              [["el-picture-0", "el-picture-1"]],
+            );
+            // Both pictures still went to the copy as its own images.
+            const ids = copyImageIds(setup, saved.value.doc.id);
+            assert.strictEqual(ids.length, 2);
+            for (const id of ids) {
+              assert.strictEqual(setup.routes.images.get(id)?.docId, saved.value.doc.id);
+            }
+          }),
+        { edit },
+      );
+    },
+  );
+
+  it.effect(
+    "fails, making no copy, when the deck's anchors cannot be left out of the edits",
+    () => {
+      // A second anchor of one writer without its first: Yjs keeps it waiting,
+      // comment id and all, so the edits cannot be read without it.
+      const ydoc = new Y.Doc();
+      Y.applyUpdate(ydoc, deckWithPictures([imageA, imageB]));
+      const commentId = "c0ffee00-9999-4aaa-8bbb-cccccccccccc";
+      assert.isNotNull(applyDeckCommentAnchorToYDoc(ydoc, { slideId: "slide-pictures" }, "first"));
+      const afterFirst = Y.encodeStateVector(ydoc);
+      assert.isNotNull(
+        applyDeckCommentAnchorToYDoc(ydoc, { slideId: "slide-pictures" }, commentId),
+      );
+      const edit = Y.encodeStateAsUpdate(ydoc, afterFirst);
+      ydoc.destroy();
+      return rescueWithPictures(
+        [imageA, imageB],
+        (setup, deck) =>
+          Effect.gen(function* () {
+            const docsBefore = [...setup.routes.docs];
+            const uploadsBefore = setup.routes.uploads.length;
+            const failed = yield* saveCopy(setup, deck);
+            assert.deepStrictEqual(failed, {
+              status: "error",
+              message: "Zeke could not save a copy. Try again in a moment.",
+            });
+            assert.deepStrictEqual(docsSince(setup, docsBefore), []);
+            assert.strictEqual(setup.routes.uploads.length, uploadsBefore);
+          }),
+        { edit, rescueStays: true },
+      );
+    },
   );
 });

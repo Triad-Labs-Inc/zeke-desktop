@@ -11,6 +11,13 @@ export {
   collectDeckImageIdsFromYjsUpdate,
   rewriteDeckImageIdsInYjsUpdate,
 } from "./deckMediaYjs.ts";
+export {
+  applyDeckCommentAnchorToYDoc,
+  type DeckCommentAnchorBytes,
+  deckCommentTextRange,
+  readDeckCommentAnchors,
+  stripDeckCommentAnchorsFromYjsUpdate,
+} from "./deckCommentAnchors.ts";
 
 /** A Space deck's slide id: random, so two people adding a slide at once never pick the same. */
 export const newSpaceSlideId = (): string => `slide-${crypto.randomUUID()}`;

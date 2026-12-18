@@ -13,8 +13,9 @@ import {
   docSyncProtocolVersion,
   encodeDocSyncFrame,
 } from "@zeke/shared/docSyncProtocol";
-import { applyCommentMarkToYDoc, decodeYDocFromUpdate } from "@zeke/doc-format";
+import { decodeYDocFromUpdate } from "@zeke/doc-format";
 import * as Y from "yjs";
+import type { DocCommentMarkRequest } from "./docCommentAnchors.ts";
 import type {
   DocRoomAccessChange,
   DocRoomAttachment,
@@ -49,8 +50,9 @@ import type { DocRoomStorage } from "./docRoomStorage.ts";
  *   them (a stored format, comment marks) is its kind's
  *   (`docKindFormats.ts`).
  * - A comment's mark is the one change the room makes itself
- *   (`addCommentMark`), for a commenter the Worker checked: only the
- *   formatting of the commented text (`applyCommentMarkToYDoc`), never a
+ *   (`addCommentMark`), for a commenter the Worker checked: only its
+ *   kind's anchor (`commentAnchors.apply`: a prose doc's formatting of the
+ *   commented text, a deck's entry of where the comment stands), never a
  *   rewrite of the doc, so the commenter still gets no edit rights.
  * - A connection closes `checkAgain` once its last check is older than
  *   `docCheckDeadlineSeconds`, its session expires, or its heartbeat stops;
@@ -139,15 +141,7 @@ const errorMessages: Record<DocSyncErrorCode, string> = {
   invalid_frame: "The room could not read this frame.",
 };
 
-/** What the Worker asks the room to mark for a comment it just stored. */
-export interface DocCommentMarkRequest {
-  readonly workspaceId: string;
-  readonly docId: string;
-  readonly commentId: string;
-  /** The encoded Yjs relative positions where the commented text starts and ends. */
-  readonly anchorStart: Uint8Array;
-  readonly anchorEnd: Uint8Array;
-}
+export type { DocCommentMarkRequest } from "./docCommentAnchors.ts";
 
 export type { DocSeedRequest } from "./docRoomSeeding.ts";
 
@@ -716,10 +710,12 @@ export const makeDocRoomCore = (input: {
      * that would take the doc past {@link docMaxCommentMarkBytes} (the
      * comment stays in Postgres, unanchored). A mark changes no block, so
      * it owes no projection and leaves the doc's edit time alone. A kind
-     * whose format has no comment marks (a deck, a workbook) is `false` too.
+     * whose format anchors no comments (a workbook) is `false` too; each
+     * kind writes its own anchor (`commentAnchors.apply`).
      */
     addCommentMark: (mark: DocCommentMarkRequest, now: number): boolean => {
-      if (deleted || !docKindFormatOf(roomKind()).marksComments) {
+      const anchors = docKindFormatOf(roomKind()).commentAnchors;
+      if (deleted || anchors === null) {
         return false;
       }
       const meta = storage.readMeta();
@@ -734,11 +730,7 @@ export const makeDocRoomCore = (input: {
       let ydoc: Y.Doc | undefined;
       try {
         ydoc = decodeYDocFromUpdate(storage.readSnapshot());
-        update = applyCommentMarkToYDoc(
-          ydoc,
-          { start: mark.anchorStart, end: mark.anchorEnd },
-          mark.commentId,
-        );
+        update = anchors.apply(ydoc, mark, mark.commentId);
       } catch {
         return false;
       } finally {

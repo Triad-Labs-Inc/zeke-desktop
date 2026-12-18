@@ -70,3 +70,20 @@ export const yTextAt = (map: Y.Map<unknown>, key: string): Y.Text | undefined =>
 /** The Y.Maps `map` holds, skipping any other entry. */
 export const yMapsIn = (map: Y.Map<unknown> | undefined): Array<Y.Map<unknown>> =>
   map === undefined ? [] : [...map.values()].filter(isYMap);
+
+/**
+ * Runs `fn` in one transaction of `ydoc` and returns just the update it
+ * made, or `null` when it changed nothing.
+ */
+export const updateOfTransaction = (ydoc: Y.Doc, fn: () => void): Uint8Array | null => {
+  const updates: Array<Uint8Array> = [];
+  const keep = (update: Uint8Array) => updates.push(update);
+  ydoc.on("update", keep);
+  try {
+    ydoc.transact(fn);
+  } finally {
+    ydoc.off("update", keep);
+  }
+  if (updates.length === 0) return null;
+  return updates.length === 1 && updates[0] !== undefined ? updates[0] : Y.mergeUpdates(updates);
+};

@@ -12,9 +12,12 @@ import {
   workbookSearchTextMaxLength,
   workbookToYjsUpdate,
 } from "@zeke/doc-format/workbook";
+import type { DocCommentRequestAnchor } from "@zeke/shared";
+import type { DocKind } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { defaultStudioSlideTheme } from "@zeke/shared/studioSlides";
 import * as Y from "yjs";
+import { readCommentAnchorFor } from "../src/docs/docCommentAnchors.ts";
 import { docKindFormats, readWholeState } from "../src/docs/docKindFormats.ts";
 
 /** A workbook-like state: one cell in a Yjs map. */
@@ -113,7 +116,7 @@ describe("a workbook's format", () => {
       imageIds: [],
       previewUrls: [],
     });
-    expect(docKindFormats.sheets.marksComments).toBe(false);
+    expect(docKindFormats.sheets.commentAnchors).toBeNull();
     expect(docKindFormats.sheets.hasPublicPage).toBe(false);
   });
 });
@@ -183,7 +186,7 @@ describe("a deck's format", () => {
     expect(docKindFormats.slides.inspectUpdate(Uint8Array.from([255, 1, 2, 3]))).toBeNull();
   });
 
-  it("is copied with its pictures' images, with no anchors and no public page", () => {
+  it("is copied with its pictures' images, anchors comments, and has no public page", () => {
     expect(readWholeState(docKindFormats.slides, deck)).toEqual({
       stripped: deck,
       imageIds: [imageId],
@@ -193,7 +196,63 @@ describe("a deck's format", () => {
     const copied = docKindFormats.slides.rewriteImageIds(deck, new Map([[imageId, copiedId]]));
     expect(collectDeckImageIdsFromYjsUpdate(copied)).toEqual([copiedId]);
     expect(deckFromYjsUpdate(copied).slides[0]?.elements[1]).toMatchObject({ assetId: copiedId });
-    expect(docKindFormats.slides.marksComments).toBe(false);
+    expect(docKindFormats.slides.commentAnchors).not.toBeNull();
     expect(docKindFormats.slides.hasPublicPage).toBe(false);
+  });
+
+  it("is copied without its comment anchors", () => {
+    const ydoc = new Y.Doc();
+    Y.applyUpdate(ydoc, deck);
+    const commentId = "c0ffee00-1111-4222-8333-444444444444";
+    const anchored = docKindFormats.slides.commentAnchors!.apply(
+      ydoc,
+      { anchor: { kind: "slide", slideId: "slide-1", elementId: "photo" } },
+      commentId,
+    );
+    expect(anchored).not.toBeNull();
+    const whole = readWholeState(docKindFormats.slides, Y.encodeStateAsUpdate(ydoc));
+    expect(whole?.imageIds).toEqual([imageId]);
+    expect(Buffer.from(whole?.stripped ?? []).toString("latin1")).not.toContain(commentId);
+    expect(deckFromYjsUpdate(whole?.stripped ?? deck)).toEqual(deckFromYjsUpdate(deck));
+  });
+});
+
+const readerOf = (kind: DocKind) => (anchor: DocCommentRequestAnchor) =>
+  readCommentAnchorFor(docKindFormats[kind].commentAnchors, anchor);
+
+describe("a new comment's anchor, by kind", () => {
+  const range = { start: btoa("\u0001\u0002"), end: btoa("\u0003") };
+  const slide = { kind: "slide", slideId: "slide-1" } as const;
+  const readDoc = readerOf("doc");
+  const readSlides = readerOf("slides");
+  const readSheets = readerOf("sheets");
+
+  it("is a text range on a prose doc, a slide anchor on a deck, and none on a workbook", () => {
+    expect(readDoc(range)).toEqual({
+      anchorStart: new Uint8Array([1, 2]),
+      anchorEnd: new Uint8Array([3]),
+    });
+    expect(readDoc(slide)).toBe("other-kind");
+    expect(readDoc({ start: "", end: "AQ==" })).toBe("invalid");
+
+    expect(readSlides(slide)).toEqual({ anchor: slide });
+    expect(readSlides({ ...slide, elementId: "title", range })).toEqual({
+      anchor: {
+        ...slide,
+        elementId: "title",
+        range: { start: new Uint8Array([1, 2]), end: new Uint8Array([3]) },
+      },
+    });
+    expect(readSlides(range)).toBe("other-kind");
+
+    expect(readSheets(slide)).toBe("not-anchored");
+    expect(readSheets(range)).toBe("not-anchored");
+    expect(readSheets({ start: "", end: "AQ==" })).toBe("invalid");
+  });
+
+  it("stands on blocks only in a prose doc", () => {
+    expect(docKindFormats.doc.commentsOnBlocks).toBe(true);
+    expect(docKindFormats.slides.commentsOnBlocks).toBe(false);
+    expect(docKindFormats.sheets.commentsOnBlocks).toBe(false);
   });
 });

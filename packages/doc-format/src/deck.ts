@@ -14,3 +14,10 @@ export {
   collectDeckImageIdsFromYjsUpdate,
   rewriteDeckImageIdsInYjsUpdate,
 } from "./deckMediaYjs.ts";
+export {
+  applyDeckCommentAnchorToYDoc,
+  type DeckCommentAnchorBytes,
+  deckCommentTextRange,
+  readDeckCommentAnchors,
+  stripDeckCommentAnchorsFromYjsUpdate,
+} from "./deckCommentAnchors.ts";

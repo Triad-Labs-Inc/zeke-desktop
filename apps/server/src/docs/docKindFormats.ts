@@ -17,6 +17,7 @@ import {
   inspectDeckUpdateFormat,
   readDeckFromYDoc,
   rewriteDeckImageIdsInYjsUpdate,
+  stripDeckCommentAnchorsFromYjsUpdate,
 } from "@zeke/doc-format/deck";
 import {
   extractWorkbookBlocks,
@@ -26,6 +27,11 @@ import {
 import { type DocKind, docStartFormatVersion } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import type * as Y from "yjs";
+import {
+  type DocKindCommentAnchors,
+  slideCommentAnchors,
+  textCommentAnchors,
+} from "./docCommentAnchors.ts";
 
 /**
  * What the server does with a document's Yjs state, by its kind (`docs.kind`).
@@ -35,7 +41,8 @@ import type * as Y from "yjs";
  *
  * A kind with no format takes any Yjs update at `docStartFormatVersion`,
  * has no reader (its readable copy stays empty while its versions are
- * still kept), no comment anchors and no images.
+ * still kept), no comment anchors and no images. A workbook's cell
+ * anchors would plug in as its entry's `commentAnchors`.
  */
 export interface DocKindFormat {
   /**
@@ -49,10 +56,16 @@ export interface DocKindFormat {
    */
   readonly readBlocks: (update: Uint8Array) => ReadonlyArray<DocBlockInput> | null;
   /**
-   * Whether the room marks commented text itself (`addCommentMark`), so a
-   * comment may name an anchor in the text.
+   * How the room anchors comments itself (`addCommentMark`): the Worker
+   * reads a new comment's anchor (`read`, which refuses an anchor of
+   * another kind) and the room writes it into its copy in one transaction
+   * (`apply`, which returns just that update, or `null` with the copy
+   * untouched when it cannot anchor there). `null` for a kind whose
+   * comments are on the document as a whole: it takes no anchor.
    */
-  readonly marksComments: boolean;
+  readonly commentAnchors: DocKindCommentAnchors | null;
+  /** Whether a comment may stand on one of its blocks as a whole (`targetBlockId`: an image). */
+  readonly commentsOnBlocks: boolean;
   /** Whether a public link shows the doc as a read-only page. */
   readonly hasPublicPage: boolean;
   /** A whole state without its comment anchors, for a copy. Throws on bytes Yjs cannot apply. */
@@ -90,7 +103,8 @@ const readBlocksWith =
 const proseFormat: DocKindFormat = {
   inspectUpdate: inspectYjsUpdateFormat,
   readBlocks: readBlocksWith((ydoc) => extractDocBlocks(readProseMirrorDocFromYDoc(ydoc))),
-  marksComments: true,
+  commentAnchors: textCommentAnchors,
+  commentsOnBlocks: true,
   hasPublicPage: true,
   stripCommentAnchors: stripCommentMarksFromYjsUpdate,
   collectImageIds: collectDocImageIdsFromYjsUpdate,
@@ -109,7 +123,8 @@ const plainUpdateOf = (update: Uint8Array): Uint8Array => {
 const formatlessKind: DocKindFormat = {
   inspectUpdate: inspectPlainYjsUpdate,
   readBlocks: () => [],
-  marksComments: false,
+  commentAnchors: null,
+  commentsOnBlocks: false,
   hasPublicPage: false,
   stripCommentAnchors: plainUpdateOf,
   collectImageIds: () => [],
@@ -126,12 +141,15 @@ const workbookFormat: DocKindFormat = {
 
 /**
  * A deck: plain Yjs in the deck layout, read for search, with its pictures'
- * doc images; no comment anchors yet.
+ * doc images, and comments anchored on a slide, an object or a text range
+ * (`deckCommentAnchors.ts` in `@zeke/doc-format`), which a copy leaves out.
  */
 const deckFormat: DocKindFormat = {
   ...formatlessKind,
   inspectUpdate: inspectDeckUpdateFormat,
   readBlocks: readBlocksWith((ydoc) => extractDeckBlocks(readDeckFromYDoc(ydoc))),
+  commentAnchors: slideCommentAnchors,
+  stripCommentAnchors: stripDeckCommentAnchorsFromYjsUpdate,
   collectImageIds: collectDeckImageIdsFromYjsUpdate,
   rewriteImageIds: rewriteDeckImageIdsInYjsUpdate,
 };
