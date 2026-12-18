@@ -84,7 +84,10 @@ export const resolveStudioSlidesAssets = (args: {
       const remainingBudget = used
         ? totalLeft
         : Math.min(totalLeft, studioMaxSlidesUnusedAssetsPreviewBytes - unusedAssetBytes);
-      if (remainingBudget <= 0) {
+      // Past the budget a picture is only looked up, never read, so one whose
+      // file is gone is still reported and the editor stops declaring it.
+      const overBudget = remainingBudget <= 0;
+      if (overBudget && onUnavailable === undefined) {
         break;
       }
       const resolvedAsset = yield* resolveContainedLibraryFile({
@@ -98,6 +101,9 @@ export const resolveStudioSlidesAssets = (args: {
         if (resolvedAsset.error === "not_found" || resolvedAsset.error === "invalid_request") {
           onUnavailable?.(asset.assetId);
         }
+        continue;
+      }
+      if (overBudget) {
         continue;
       }
       const perAssetMax = Math.min(studioMaxSlidesAssetPreviewBytes, remainingBudget);

@@ -11,6 +11,7 @@ import { afterEach } from "vitest";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
+import { studioMaxSlidesUnusedAssetsPreviewBytes } from "../src/main/studio/studioSlidesAssets.ts";
 import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA, scopeB } from "./studioServiceTestHelpers.ts";
 
@@ -177,6 +178,78 @@ describe("a save never fails because a picture's file is gone", () => {
             assert.isFalse(escaped.ok);
             if (!escaped.ok) assert.strictEqual(escaped.error, "unauthorized_asset");
           }
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "reports an unshown picture whose file is gone even after the others used up the preview budget",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        const externalDir = makeTempDir("zeke-slides-budget-");
+        const bigPng = path.join(externalDir, "big.png");
+        const gonePng = path.join(externalDir, "gone.png");
+        // Only the magic bytes are sniffed, so padding makes a picture as large as the budget.
+        writeFileSync(
+          bigPng,
+          Buffer.concat([
+            tinyPngBytes,
+            Buffer.alloc(studioMaxSlidesUnusedAssetsPreviewBytes - tinyPngBytes.byteLength),
+          ]),
+        );
+        writeFileSync(gonePng, tinyPngBytes);
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const dirs = yield* StudioDirectories;
+
+          const imported = yield* studio.importAttachments({
+            chatId: null,
+            filePaths: [gonePng, bigPng],
+          });
+          assert.isTrue(imported.ok);
+          if (!imported.ok) return;
+          const goneFileId = imported.data[0]!.fileId!;
+          const bigFileId = imported.data[1]!.fileId!;
+
+          const deck = createDefaultStudioSlidesDeck("Budget");
+          const created = yield* studio.createDocument({
+            kind: "slides",
+            title: "Budget",
+            initialDocument: {
+              schemaVersion: 1,
+              kind: "slides",
+              docId: "budget",
+              title: "Budget",
+              elements: [],
+              // Unshown pictures load newest first: the big one spends the budget before this one.
+              assets: [
+                { assetId: "gone", libraryFileId: goneFileId, mimeType: "image/png" },
+                { assetId: "big", libraryFileId: bigFileId, mimeType: "image/png" },
+              ],
+              charts: [],
+              metadata: {},
+              body: { deck },
+            },
+          });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+
+          const goneRecord = yield* store.getLibraryFile(scopeA, goneFileId);
+          assert.isDefined(goneRecord);
+          if (goneRecord === undefined) return;
+          rmSync(path.join(dirs.scopeDir(scopeA), ...goneRecord.storagePath.split("/")));
+
+          const opened = yield* studio.readLibraryFilePreview({
+            fileId: created.data.file.fileId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(opened.ok && opened.data.kind === "slides");
+          if (!opened.ok || opened.data.kind !== "slides") return;
+          assert.deepStrictEqual(Object.keys(opened.data.resolvedAssets), ["big"]);
+          assert.deepStrictEqual(opened.data.unavailableAssetIds, ["gone"]);
         }).pipe(Effect.provide(harness.layer));
       }),
   );
