@@ -73,12 +73,10 @@ export const resolveStudioSlidesAssets = (args: {
       }
       seenAssetIds.add(asset.assetId);
       const used = referencedAssetIds.has(asset.assetId);
-      const remainingBudget = Math.min(
-        studioMaxSlidesTotalAssetsPreviewBytes - totalAssetBytes,
-        used
-          ? Number.POSITIVE_INFINITY
-          : studioMaxSlidesUnusedAssetsPreviewBytes - unusedAssetBytes,
-      );
+      const totalLeft = studioMaxSlidesTotalAssetsPreviewBytes - totalAssetBytes;
+      const remainingBudget = used
+        ? totalLeft
+        : Math.min(totalLeft, studioMaxSlidesUnusedAssetsPreviewBytes - unusedAssetBytes);
       if (remainingBudget <= 0) {
         break;
       }

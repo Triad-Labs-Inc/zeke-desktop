@@ -40,21 +40,20 @@ describe("pictures for slides", () => {
           bytes: tinyPng,
           expectedScope: scopeA,
         });
-        assert.isTrue(imported.ok);
-        if (!imported.ok) return;
-        assert.deepStrictEqual(imported.data, {
-          libraryFileId: imported.data.libraryFileId,
-          mimeType: "image/png",
-          size: { width: 1, height: 1 },
-        });
         const files = yield* studio.listLibraryFiles({ expectedScope: scopeA });
-        assert.isTrue(
-          files.ok &&
-            files.data.some(
-              (f) =>
-                f.fileId === imported.data.libraryFileId && f.displayName === "Team offsite.png",
-            ),
-        );
+        assert.isTrue(files.ok);
+        if (!files.ok) return;
+        const [file] = files.data;
+        assert.strictEqual(files.data.length, 1);
+        assert.strictEqual(file?.displayName, "Team offsite.png");
+        assert.deepStrictEqual(imported, {
+          ok: true,
+          data: {
+            libraryFileId: file?.fileId,
+            mimeType: "image/png",
+            size: { width: 1, height: 1 },
+          },
+        });
       }).pipe(Effect.provide(harness.layer));
     }),
   );

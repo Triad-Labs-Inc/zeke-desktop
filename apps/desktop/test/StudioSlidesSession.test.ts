@@ -552,50 +552,23 @@ describe("Studio slides session", () => {
 
   it.effect("keeps a deck that takes picture after picture saving, past the asset limit", () =>
     Effect.gen(function* () {
-      const base = makeRichDeck();
-      const deck = withPhoto(base, "old-1");
-      let declared = new Set(["old-1"]);
-      let version = 1;
-      let imports = 0;
+      const main = mainLikeSave(["old-1"]);
       const session = createStudioSlidesSession({
-        deck,
+        deck: withPhoto(makeRichDeck(), "old-1"),
         assets: [{ assetId: "old-1", libraryFileId: "lib-old-1" }],
         versionId: "v1",
         versionNumber: 1,
         canEdit: true,
         saveDelayMs: 0,
-        save: async (_deck, _base, assets) => {
-          // As main applies the patch: a document holds at most studioMaxDocumentAssets.
-          const next = new Set(declared);
-          for (const id of assets.remove) next.delete(id);
-          for (const asset of assets.declare) next.add(asset.assetId);
-          if (next.size > studioMaxDocumentAssets) {
-            return { ok: false, conflict: false, message: "Too many assets." };
-          }
-          declared = next;
-          version += 1;
-          return { ok: true, versionId: `v${version}`, versionNumber: version };
-        },
+        save: main.save,
         requestLatest: () => undefined,
-        importImage: () => {
-          imports += 1;
-          return Promise.resolve({
-            ok: true,
-            data: {
-              libraryFileId: `lib-${imports}`,
-              mimeType: "image/png",
-              size: null,
-            },
-          });
-        },
+        importImage: takeIntoLibrary(),
       });
-      let lastAssetId = "old-1";
+      const shown = ["old-1"];
       for (let i = 0; i < studioMaxDocumentAssets + 40; i += 1) {
-        const taken = yield* Effect.promise(() =>
-          session.addImage(new File([tinyPng], "p.png", { type: "image/png" })),
-        );
+        const taken = yield* Effect.promise(() => session.addImage(pngFile()));
         if (!taken.ok) throw new Error(taken.message);
-        lastAssetId = taken.assetId;
+        shown.push(taken.assetId);
         session.apply([
           {
             type: "update_element",
@@ -607,9 +580,45 @@ describe("Studio slides session", () => {
         ]);
         assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
       }
-      // The picture shown, the ones undo may bring back, and a few more.
-      assert.isTrue(declared.has(lastAssetId));
-      assert.isAtMost(declared.size, 1 + studioSlidesUndoLimit + keptUnusedAssets);
+      // The picture shown, the ones the undo history may bring back, and the
+      // newest unused ones before them.
+      assert.deepStrictEqual(
+        [...main.state.declared],
+        shown.slice(-(1 + studioSlidesUndoLimit + keptUnusedAssets)),
+      );
+    }),
+  );
+
+  it.effect("keeps a picture only undo can bring back declared past newer unused ones", () =>
+    Effect.gen(function* () {
+      const main = mainLikeSave(["old-1"]);
+      const session = createStudioSlidesSession({
+        deck: withPhoto(makeRichDeck(), "old-1"),
+        assets: [{ assetId: "old-1", libraryFileId: "lib-old-1" }],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      session.apply([{ type: "remove_elements", slideId: "slide-1", elementIds: ["photo"] }]);
+      for (let i = 0; i < keptUnusedAssets + 4; i += 1) {
+        const taken = yield* Effect.promise(() => session.addImage(pngFile()));
+        if (!taken.ok) throw new Error(taken.message);
+      }
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Pictures taken" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.isTrue(main.state.declared.has("old-1"));
+      assert.strictEqual(main.state.declared.size, 1 + keptUnusedAssets);
+
+      session.undo();
+      session.undo();
+      assert.isTrue(collectReferencedSlideAssetIds(session.getSnapshot().deck).has("old-1"));
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.isTrue(main.state.declared.has("old-1"));
+      assert.strictEqual(main.state.refused, 0);
     }),
   );
 
