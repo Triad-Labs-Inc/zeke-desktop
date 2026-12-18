@@ -541,7 +541,12 @@ export const savedAnswer = (
 export const declaredAfter = (
   declared: ReadonlyArray<StudioDocumentAssetRef>,
   changes: StudioSlidesAssetChanges,
-): ReadonlyArray<StudioDocumentAssetRef> => [
-  ...declared.filter((asset) => !changes.remove.includes(asset.assetId)),
-  ...changes.declare,
-];
+): ReadonlyArray<StudioDocumentAssetRef> => {
+  // Like main: a re-declared picture is replaced where it sits, a new one goes
+  // at the end. A save never declares one id twice.
+  const kept = declared
+    .filter((asset) => !changes.remove.includes(asset.assetId))
+    .map((asset) => changes.declare.find((next) => next.assetId === asset.assetId) ?? asset);
+  const keptIds = new Set(kept.map((asset) => asset.assetId));
+  return [...kept, ...changes.declare.filter((next) => !keptIds.has(next.assetId))];
+};
