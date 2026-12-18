@@ -318,7 +318,6 @@ export function ColourField({
   color,
   theme,
   disabled,
-  disabledReason,
   label,
   choices,
   onColor,
@@ -330,8 +329,6 @@ export function ColourField({
   readonly color: string | null;
   readonly theme: StudioSlideTheme;
   readonly disabled: boolean;
-  /** Why the colour can't be changed, shown on the button, which is then disabled. */
-  readonly disabledReason?: string | undefined;
   /** Shown on the button in place of the colour's name, such as a chart series' name. */
   readonly label?: string;
   /** The swatches offered; the theme's colours when left out. */
@@ -355,8 +352,7 @@ export function ColourField({
             size="md"
             aria-label={`${name}, ${shownName}`}
             aria-haspopup="dialog"
-            disabled={disabled || disabledReason !== undefined}
-            title={disabledReason}
+            disabled={disabled}
             className="h-7 max-w-[160px] gap-2 px-2 text-[13px]/[18px] font-normal"
           />
         }

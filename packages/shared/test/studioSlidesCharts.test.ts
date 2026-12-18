@@ -63,6 +63,15 @@ const chartOf = (deck: StudioSlidesDeck, id = "c1"): StudioChartSpec => {
   return el.chart;
 };
 
+/** Each slice's drawn colour, lowercased. */
+const drawnSlices = (of: StudioSlidesDeck): ReadonlyArray<string> => {
+  const chart = chartOf(of);
+  const palette = chart.palette ?? studioChartDefaultLightPalette;
+  return chart.categories.map((_, i) => palette[i % palette.length]!.toLowerCase());
+};
+
+const slice = (index: number): StudioSlideChartPart => ({ kind: "slice", index });
+
 const cells = (
   row: number,
   column: number,
@@ -404,7 +413,7 @@ describe("chart data commands", () => {
     expect(chartOf(colour(one, { kind: "slice", index: 2 }, null))).not.toHaveProperty("palette");
   });
 
-  it("keeps a short palette that later slices repeat when one slice returns to its default", () => {
+  it("keeps the colours later slices repeat from a short palette when one slice returns to its default", () => {
     const [l0, l1] = studioChartDefaultLightPalette;
     const base = newStudioSlideChart("c1", "pie");
     const pie = deckWith({
@@ -417,76 +426,101 @@ describe("chart data commands", () => {
       },
     });
     const reset = chartOf(colour(pie, { kind: "slice", index: 2 }, null));
-    // Slices 4 and 5 still repeat the palette's first two colours.
-    expect(reset.palette).toEqual([l0, l1, studioChartDefaultLightPalette[2]]);
+    // Slices 4 and 5 keep the palette's first two colours they drew before.
+    expect(reset.palette).toEqual([l0, l1, studioChartDefaultLightPalette[2], l0, l1]);
   });
 
-  it("keeps every other slice's colour when a slice past the palette takes its own", () => {
+  describe("pie slice colours", () => {
     const base = newStudioSlideChart("c1", "pie");
-    const labels = Array.from({ length: 12 }, (_, i) => `S${i + 1}`);
-    const pie = deckWith({
-      ...base,
-      chart: {
-        ...base.chart!,
-        categories: labels,
-        series: [{ ...base.chart!.series[0]!, values: labels.map((_, i) => i + 1) }],
-      },
-    });
-    const drawn = (of: StudioSlidesDeck): ReadonlyArray<string> => {
-      const palette = chartOf(of).palette ?? studioChartDefaultLightPalette;
-      return labels.map((_, i) => palette[i % palette.length]!);
-    };
-    const defaults = drawn(pie);
-    const set = colour(pie, { kind: "slice", index: 9 }, "#C2603F");
-    expect(drawn(set)).toEqual(defaults.map((c, i) => (i === 9 ? "#C2603F" : c)));
-    expect(validateStudioSlidesDeck(set).ok).toBe(true);
-    const reset = colour(set, { kind: "slice", index: 9 }, null);
-    expect(chartOf(reset)).not.toHaveProperty("palette");
-    expect(drawn(reset)).toEqual(defaults);
-  });
-
-  it("never changes another slice's colour on a pie with more slices than a palette holds", () => {
-    const base = newStudioSlideChart("c1", "pie");
-    const labels = Array.from({ length: 20 }, (_, i) => `S${i + 1}`);
-    const pieWith = (palette?: ReadonlyArray<string>) =>
+    const pieOf = (count: number, palette?: ReadonlyArray<string>) =>
       deckWith({
         ...base,
         chart: {
           ...base.chart!,
-          categories: labels,
-          series: [{ ...base.chart!.series[0]!, values: labels.map((_, i) => i + 1) }],
+          categories: Array.from({ length: count }, (_, i) => `S${i + 1}`),
+          series: [
+            { ...base.chart!.series[0]!, values: Array.from({ length: count }, (_, i) => i + 1) },
+          ],
           ...(palette === undefined ? {} : { palette }),
         },
       });
-    const drawn = (of: StudioSlidesDeck): ReadonlyArray<string> => {
-      const palette = chartOf(of).palette ?? studioChartDefaultLightPalette;
-      return labels.map((_, i) => palette[i % palette.length]!);
-    };
+    const five = ["#111111", "#222222", "#333333", "#444444", "#555555"];
+    const ten = [...five, "#666666", "#777777", "#888888", "#999999", "#AAAAAA"];
 
-    // No palette: the default's 8 colours grow to 16, and slices 17-20 still repeat 1-4.
-    const plain = pieWith();
-    const grown = colour(plain, { kind: "slice", index: 9 }, "#123456");
-    expect(chartOf(grown).palette).toHaveLength(16);
-    expect(drawn(grown)).toEqual(drawn(plain).map((c, i) => (i === 9 ? "#123456" : c)));
-    expect(validateStudioSlidesDeck(grown).ok).toBe(true);
+    it("changes only slice 2 of twelve slices drawn from the default palette, not slice 10", () => {
+      const pie = pieOf(12);
+      const set = colour(pie, slice(1), "#C2603F");
+      expect(drawnSlices(set)).toEqual(drawnSlices(pie).map((c, i) => (i === 1 ? "#c2603f" : c)));
+      expect(chartOf(set).palette).toHaveLength(12);
+      expect(validateStudioSlidesDeck(set).ok).toBe(true);
+    });
 
-    // Five colours grow to 15, the largest multiple of five a palette may hold.
-    const five = pieWith(["#111111", "#222222", "#333333", "#444444", "#555555"]);
-    const seventh = colour(five, { kind: "slice", index: 7 }, "#C2603F");
-    expect(chartOf(seventh).palette).toHaveLength(15);
-    expect(drawn(seventh)).toEqual(drawn(five).map((c, i) => (i === 7 ? "#C2603F" : c)));
-    expect(validateStudioSlidesDeck(seventh).ok).toBe(true);
+    it.each([
+      { count: 5, palette: undefined, index: 3 },
+      { count: 12, palette: undefined, index: 10 },
+      { count: 16, palette: undefined, index: 15 },
+      { count: 12, palette: five, index: 2 },
+      { count: 12, palette: five, index: 7 },
+      { count: 16, palette: five, index: 15 },
+      { count: 4, palette: ten, index: 1 },
+      { count: 14, palette: ten, index: 4 },
+      { count: 14, palette: ten, index: 12 },
+    ])(
+      "changes only slice $index of $count when the pie holds at most 16 slices",
+      ({ count, palette, index }) => {
+        const pie = pieOf(count, palette);
+        const set = colour(pie, slice(index), "#C2603F");
+        expect(drawnSlices(set)).toEqual(
+          drawnSlices(pie).map((c, i) => (i === index ? "#c2603f" : c)),
+        );
+        expect(validateStudioSlidesDeck(set).ok).toBe(true);
+        // Back to the default colour: that slice draws what the default palette gives it.
+        const reset = colour(set, slice(index), null);
+        expect(drawnSlices(reset)[index]).toBe(
+          studioChartDefaultLightPalette[
+            index % studioChartDefaultLightPalette.length
+          ]!.toLowerCase(),
+        );
+        expect(drawnSlices(reset).filter((_, i) => i !== index)).toEqual(
+          drawnSlices(pie).filter((_, i) => i !== index),
+        );
+        expect(validateStudioSlidesDeck(reset).ok).toBe(true);
+      },
+    );
 
-    // Slice 16 lies past every such length, so its colour stays slice 1's.
-    expect(
-      refusal(
-        applyStudioSlidesCommand(
-          five,
-          { type: "colour_chart", ...target, part: { kind: "slice", index: 15 }, color: "#C2603F" },
-          studioSlidesDeckOnly,
-        ),
-      ),
-    ).toBe("This slice repeats an earlier slice's colour. Change slice 1 instead.");
+    it("drops the palette once every slice of a pie draws its default colour again", () => {
+      const pie = pieOf(12);
+      const reset = colour(colour(pie, slice(9), "#C2603F"), slice(9), null);
+      expect(chartOf(reset)).not.toHaveProperty("palette");
+      expect(drawnSlices(reset)).toEqual(drawnSlices(pie));
+    });
+
+    it.each([
+      { count: 26, palette: undefined, slot: 3, dropped: true },
+      { count: 26, palette: five, slot: 4, dropped: false },
+      { count: 200, palette: undefined, slot: 7, dropped: true },
+      { count: 200, palette: five, slot: 0, dropped: false },
+    ])(
+      "on $count slices, colouring slot $slot changes exactly the slices that repeat it",
+      ({ count, palette, slot, dropped }) => {
+        const pie = pieOf(count, palette);
+        const length = (palette ?? studioChartDefaultLightPalette).length;
+        const set = colour(pie, slice(slot), "#C2603F");
+        expect(chartOf(set).palette).toHaveLength(length);
+        expect(drawnSlices(set)).toEqual(
+          drawnSlices(pie).map((c, i) => (i % length === slot ? "#c2603f" : c)),
+        );
+        expect(validateStudioSlidesDeck(set).ok).toBe(true);
+        const reset = colour(set, slice(slot), null);
+        const fallback =
+          studioChartDefaultLightPalette[slot % studioChartDefaultLightPalette.length]!;
+        expect(drawnSlices(reset)).toEqual(
+          drawnSlices(pie).map((c, i) => (i % length === slot ? fallback.toLowerCase() : c)),
+        );
+        expect(validateStudioSlidesDeck(reset).ok).toBe(true);
+        expect(chartOf(reset).palette === undefined).toBe(dropped);
+      },
+    );
   });
 
   it("refuses data edits on a chart that shows another chart's data", () => {

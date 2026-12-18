@@ -432,35 +432,24 @@ export const studioSlideChartSliceDrawsDefault = (
   fallback[index % fallback.length]!.toLowerCase();
 
 /**
- * How many colours a pie's palette holds once slice `index` takes its own
- * colour, or why it can't. Growing never changes another slice's drawn
- * colour: a pie with no more slices than a palette may hold grows to one
- * colour per slice, each copied from the colour that slice draws now; a
- * larger pie grows only to a multiple of the current length, so every
- * slice past the palette still repeats the colour it draws now.
+ * The colour slots a pie's Format panel offers. A pie with no more slices
+ * than a palette may hold offers one per slice; a larger pie offers one per
+ * palette colour, and each slot colours every slice that repeats it.
  */
-export const studioSlideChartSlicePaletteLength = (
+export const studioSlideChartSliceSlots = (
   chart: StudioChartSpec,
-  index: number,
   fallback: ReadonlyArray<string>,
-): number | string => {
-  const current = studioSlideChartPalette(chart, fallback).length;
-  if (index < current) {
-    return current;
-  }
-  if (chart.categories.length <= studioChartMaxSeries) {
-    return chart.categories.length;
-  }
-  const largestMultiple = Math.floor(studioChartMaxSeries / current) * current;
-  if (index < largestMultiple) {
-    return largestMultiple;
-  }
-  return `This slice repeats an earlier slice's colour. Change slice ${(index % current) + 1} instead.`;
-};
+): number =>
+  chart.categories.length <= studioChartMaxSeries
+    ? chart.categories.length
+    : studioSlideChartPalette(chart, fallback).length;
 
 /**
  * Gives a series or a slice the colour `color`, or for null its default
  * colour from `fallback`, the palette a chart draws when it names none.
+ * Slice i draws palette entry i modulo the palette's length. On a pie with
+ * at most studioChartMaxSeries slices only the slice changes; on a larger
+ * pie its palette entry changes, so every slice that repeats it changes too.
  */
 export const colourStudioSlideChart = (
   chart: StudioChartSpec,
@@ -482,22 +471,26 @@ export const colourStudioSlideChart = (
     );
     return { ...chart, series };
   }
-  // A palette holds as many colours as a chart holds series; later slices repeat it.
   if (!Number.isInteger(part.index) || part.index < 0 || part.index >= chart.categories.length) {
     return "That slice no longer exists.";
   }
-  if (part.index >= studioChartMaxSeries) {
-    return `Only the first ${studioChartMaxSeries} slices take their own colour.`;
-  }
-  const length = studioSlideChartSlicePaletteLength(chart, part.index, fallback);
-  if (typeof length === "string") {
-    return length;
-  }
   const palette = studioSlideChartPalette(chart, fallback);
-  const colours = Array.from({ length }, (_, i) => palette[i % palette.length]!);
-  // A slice inside the palette is set in place, so later slices that repeat
-  // its entry take the colour too; any other slice keeps its drawn colour.
-  colours[part.index] = color ?? fallback[part.index % fallback.length]!;
+  let colours: Array<string>;
+  let entry: number;
+  if (chart.categories.length <= studioChartMaxSeries) {
+    // The palette grows to one colour per slice, each the colour that slice
+    // draws now, so only this slice changes.
+    const length = Math.max(palette.length, chart.categories.length);
+    colours = Array.from({ length }, (_, i) => palette[i % palette.length]!);
+    entry = part.index;
+  } else {
+    // A palette holds at most studioChartMaxSeries colours, so on a larger pie
+    // slices repeat them: the slice's palette entry changes, and with it every
+    // slice that repeats that entry.
+    colours = [...palette];
+    entry = part.index % palette.length;
+  }
+  colours[entry] = color ?? fallback[entry % fallback.length]!;
   // The palette is dropped only when every slice then draws its default
   // colour. A palette shorter than the slices repeats over the later ones,
   // so each slice is checked, not each palette entry.

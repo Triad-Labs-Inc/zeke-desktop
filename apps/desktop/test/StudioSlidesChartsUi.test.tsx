@@ -245,6 +245,34 @@ describe("a chart's colours", () => {
     fireEvent.click(reset);
     expect(chartOf(session).series[0]).not.toHaveProperty("color");
   });
+
+  it("offers a pie with more slices than a palette holds one colour per palette slot", () => {
+    const base = newStudioSlideChart("c1", "pie");
+    const labels = Array.from({ length: 26 }, (_, i) => `S${i + 1}`);
+    const session = makeSession(
+      deckWith([
+        {
+          ...base,
+          chart: {
+            ...base.chart!,
+            categories: labels,
+            series: [{ ...base.chart!.series[0]!, values: labels.map((_, i) => i + 1) }],
+          },
+        },
+      ]),
+    );
+    renderEditor(session);
+    stage().focus();
+    fireEvent.keyDown(stage(), { key: "Tab" });
+    const slots = within(panel()).getAllByRole("button", { name: / colour, / });
+    expect(slots.map((b) => b.textContent)).toEqual(
+      labels.slice(0, studioChartDefaultLightPalette.length),
+    );
+    expect(within(panel()).getByText("Slices after 8 repeat these colours.")).toBeTruthy();
+    fireEvent.click(within(panel()).getByRole("button", { name: /^S2 colour, / }));
+    fireEvent.click(screen.getByRole("button", { name: /^Chart colour 1, / }));
+    expect(chartOf(session).palette?.[1]).toBe(studioChartDefaultLightPalette[0]);
+  });
 });
 
 describe("editing a chart's data", () => {
