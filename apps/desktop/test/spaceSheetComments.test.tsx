@@ -425,6 +425,49 @@ describe("An editor's comments on a Space workbook (D26, B13, B14)", () => {
     expect(within(shownPanel()).getByText("This sheet · 3 open")).toBeTruthy();
   }, 20_000);
 
+  it("leaves another sheet and a later box alone when a comment cancelled while it was sent is made", async () => {
+    const zeke = launch();
+    const { user, main } = await openSheet();
+    await waitForButton(main);
+    // The first comment waits for the room until the test lets it through.
+    const through = Promise.withResolvers<void>();
+    const send = window.zeke.createDocComment.bind(window.zeke);
+    const asked = vi
+      .spyOn(window.zeke, "createDocComment")
+      .mockImplementationOnce(async (...args) => {
+        await through.promise;
+        return send(...args);
+      });
+    fireEvent.pointerDown(cell("E5"), { button: 0 });
+    commentKey(await gridOf(main));
+    await user.type(within(draftBox()!).getByRole("combobox", { name: "Comment" }), "First");
+    await user.click(within(draftBox()!).getByRole("button", { name: "Comment" }));
+    expect(asked).toHaveBeenCalledTimes(1);
+    await user.click(within(draftBox()!).getByRole("button", { name: "Cancel" }));
+    expect(draftBox()).toBeNull();
+
+    await user.click(within(main).getByRole("tab", { name: /Hiring/ }));
+    const hiring = await gridOf(main, "Hiring");
+    fireEvent.pointerDown(cell("B3"), { button: 0 });
+    commentKey(hiring);
+    const field = within(draftBox()!).getByRole("combobox", { name: "Comment" });
+    await user.type(field, "Second thought");
+    await act(async () => {
+      through.resolve();
+      await through.promise;
+    });
+    await waitFor(() => expect(callsOf(zeke, "createDocComment")).toHaveLength(1));
+
+    // Made, but the sheet, its selection and the box being written stay as they were.
+    expect(await gridOf(main, "Hiring")).toBeTruthy();
+    expect(selectedRefs()).toEqual(["B3"]);
+    const box = draftBox()!;
+    expect(within(box).getByText(/^B3/)).toBeTruthy();
+    expect(within(box).getByRole<HTMLTextAreaElement>("combobox", { name: "Comment" }).value).toBe(
+      "Second thought",
+    );
+  }, 20_000);
+
   it("comments on a range from the right-click menu, and drops the box on Cancel", async () => {
     const zeke = launch();
     const { user, main } = await openSheet();

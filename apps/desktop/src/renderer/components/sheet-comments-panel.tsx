@@ -74,8 +74,8 @@ export function SheetCommentsPanel({
   draft?: SheetCommentDraft | null | undefined;
   /** The draft with this key was sent (`true`) or dropped (`false`); a newer one stays. */
   onDraftDone?: ((key: number, sent: boolean) => void) | undefined;
-  /** A new comment was made on `target`: the page selects it. */
-  onCreated?: ((comment: DocCommentEncoded, target: SheetCommentTarget) => void) | undefined;
+  /** The draft sent `comment`: the page selects it if that draft is still the one open. */
+  onCreated?: ((comment: DocCommentEncoded, draft: SheetCommentDraft) => void) | undefined;
   /** The ✕ in the heading; none when left out. */
   onClose?: (() => void) | undefined;
   /** Drawn as a narrow window's drawer over the grid, which Escape closes. */
@@ -153,7 +153,7 @@ export function SheetCommentsPanel({
             comments={comments}
             people={people}
             you={you}
-            onCreated={onCreated}
+            onCreated={onCreated === undefined ? undefined : (made) => onCreated(made, draft)}
             onDone={(sent) => onDraftDone?.(draft.key, sent)}
           />
         </div>
@@ -189,7 +189,7 @@ function NewSheetComment({
   comments: DocCommentsController;
   people: ReadonlyArray<SharePerson>;
   you: CommentAuthor;
-  onCreated: ((comment: DocCommentEncoded, target: SheetCommentTarget) => void) | undefined;
+  onCreated: ((comment: DocCommentEncoded) => void) | undefined;
   onDone: (sent: boolean) => void;
 }) {
   const label = sheetCommentAnchorLabel({
@@ -214,7 +214,7 @@ function NewSheetComment({
               anchor: cellCommentRequestAnchor(target),
               mentionedUserIds: mentionedIdsIn(value.text, value.picks),
             },
-            onCreated === undefined ? undefined : (made) => onCreated(made, target),
+            onCreated,
           )
         }
         onDone={onDone}

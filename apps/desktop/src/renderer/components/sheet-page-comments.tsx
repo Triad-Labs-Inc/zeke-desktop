@@ -224,6 +224,12 @@ export function useSheetGridComments({
     setDraft(null);
   }
   const draftKeys = useRef(0);
+  // The draft open now: a slow send from a draft since cancelled or replaced
+  // must not move the grid or the panel away from what the person does next.
+  const openDraftKey = useRef<number | null>(null);
+  useEffect(() => {
+    openDraftKey.current = draft?.key ?? null;
+  }, [draft]);
   const setOpen = side.setOpen;
   const startComment = useCallback(
     (target: SheetCommentTarget) => {
@@ -276,10 +282,11 @@ export function useSheetGridComments({
         you={you}
         draft={draft}
         onDraftDone={onDraftDone}
-        onCreated={(made, target) => {
+        onCreated={(made, sent) => {
+          if (openDraftKey.current !== sent.key) return;
           // Back to the draft's cells, which may be on a sheet the person left
           // since, so the new thread shows where it was anchored.
-          revealCells(target);
+          revealCells(sent.target);
           focusThread(made.id);
         }}
         onClose={side.close}
