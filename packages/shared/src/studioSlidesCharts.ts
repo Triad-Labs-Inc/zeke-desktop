@@ -316,36 +316,37 @@ const withSlicePalette = (
 
 /**
  * Keeps each slice's drawn colour when row `index` of a pie with its own
- * palette is inserted (`inserted`) or removed, so a colour stays with its
- * slice; an inserted slice draws its default colour. `chart` already holds
- * the new rows; `before` is the chart before the edit. A pie of more
- * than studioChartMaxSeries slices repeats its palette by position, so its
- * palette is left as is.
+ * palette is inserted or removed, so a colour stays with its slice; an
+ * inserted slice draws its default colour. `before` is the chart before the
+ * edit and `after` already holds the new rows. A pie that has more than
+ * studioChartMaxSeries slices after the edit repeats its palette by position,
+ * so its palette is left as is: inserting a row into a 16-slice pie shifts
+ * the colours of the slices after it.
  */
 const keepSliceColours = (
   before: StudioChartSpec,
-  chart: StudioChartSpec,
+  after: StudioChartSpec,
   index: number,
-  inserted: boolean,
+  edit: "insert" | "remove",
   fallback: ReadonlyArray<string>,
 ): StudioChartSpec => {
   if (
-    !isCircularStudioChartKind(chart.kind) ||
+    !isCircularStudioChartKind(after.kind) ||
     before.palette === undefined ||
     before.palette.length === 0 ||
-    chart.categories.length > studioChartMaxSeries
+    after.categories.length > studioChartMaxSeries
   ) {
-    return chart;
+    return after;
   }
-  // Colours past the last slice draw nothing on a pie, so the palette keeps
-  // one colour per slice, at most studioChartMaxSeries after the edit.
+  // A pie draws one series, so colours past its last slice draw nothing and
+  // would keep a reset from dropping the palette: they are not carried over.
   const colours = sliceColours(before, fallback).slice(0, before.categories.length);
-  if (inserted) {
+  if (edit === "insert") {
     colours.splice(index, 0, fallback[index % fallback.length]!);
   } else {
     colours.splice(index, 1);
   }
-  return withSlicePalette(chart, colours, fallback);
+  return withSlicePalette(after, colours, fallback);
 };
 
 /** A row of empty values that becomes category `at`. */
@@ -371,7 +372,7 @@ export const insertStudioSlideChartCategory = (
       values: [...s.values.slice(0, index), null, ...s.values.slice(index)],
     })),
   };
-  return keepSliceColours(chart, next, index, true, fallback);
+  return keepSliceColours(chart, next, index, "insert", fallback);
 };
 
 export const removeStudioSlideChartCategory = (
@@ -393,7 +394,7 @@ export const removeStudioSlideChartCategory = (
     categories: chart.categories.filter((_, i) => i !== index),
     series: chart.series.map((s) => ({ ...s, values: s.values.filter((_, i) => i !== index) })),
   };
-  return keepSliceColours(chart, next, index, false, fallback);
+  return keepSliceColours(chart, next, index, "remove", fallback);
 };
 
 /** A series of empty values that becomes series `at`. */

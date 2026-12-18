@@ -600,6 +600,16 @@ describe("chart data commands", () => {
       expect(chartOf(withRow(twenty, true, 3)).palette).toEqual(five);
     });
 
+    it("keeps only the colours a pie's slices draw when a row is inserted or removed", () => {
+      const pie = pieOf(4, ten);
+      expect(chartOf(withRow(pie, true, 1)).palette).toEqual([
+        ten[0],
+        defaultAt(1),
+        ...ten.slice(1, 4),
+      ]);
+      expect(chartOf(withRow(pie, false, 1)).palette).toEqual([ten[0], ten[2], ten[3]]);
+    });
+
     it("drops a pie's palette when the slice that had its own colour is removed", () => {
       const pie = colour(pieOf(6), slice(5), "#C2603F");
       expect(chartOf(withRow(pie, false, 5))).not.toHaveProperty("palette");
