@@ -17,9 +17,11 @@ import type {
 import { XIcon } from "lucide-react";
 import { type KeyboardEvent, memo, type ReactNode, useState } from "react";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
+import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs.tsx";
 import { ChartFormat } from "./studio-slides-chart-format.tsx";
+import type { SlideCommentAction } from "./studio-slides-comment-draft.tsx";
 import type { SlideChartPanelTools } from "./studio-slides-chart-overlay.tsx";
 import { NumberField, PanelButton } from "./studio-slides-format-fields.tsx";
 import {
@@ -49,14 +51,23 @@ import {
   turnCommand,
 } from "./studio-slides-object-actions.ts";
 
-/** The panel's tabs: the selection's format, or the slide's own. */
-export type SlidesFormatTab = "format" | "slide";
+/** The panel's tabs: the selection's format, the slide's own, or a Space deck's comments. */
+export type SlidesPanelTab = "format" | "slide" | "comments";
+
+/** A Space deck's Comments tab in the panel; none in Studio. */
+export interface SlidesCommentsTab {
+  /** Open threads in the whole deck, said beside the tab's name when there are any. */
+  readonly openCount: number;
+  readonly content: ReactNode;
+}
 
 export interface StudioSlidesFormatPanelProps {
   readonly slide: StudioSlide;
   readonly slideNumber: number;
-  readonly tab: SlidesFormatTab;
-  readonly onTabChange: (tab: SlidesFormatTab) => void;
+  readonly tab: SlidesPanelTab;
+  readonly onTabChange: (tab: SlidesPanelTab) => void;
+  /** A third tab, after Format and Slide, for a Space deck's editor. */
+  readonly comments?: SlidesCommentsTab | undefined;
   /** The selected objects, in drawing order; may be empty. */
   readonly selected: ReadonlyArray<StudioSlideElement>;
   readonly canEdit: boolean;
@@ -81,6 +92,8 @@ export interface StudioSlidesFormatPanelProps {
   readonly onTableCellChange: (cell: SlideTableCellEditing) => void;
   /** The chart data grid's state, for a selected chart. */
   readonly chartTools: SlideChartPanelTools;
+  /** Arrange's Comment button (board B7), where comments may be written; none in Studio. */
+  readonly comment?: SlideCommentAction | undefined;
 }
 
 const kindName: Readonly<Record<StudioSlideElement["kind"], string>> = {
@@ -123,10 +136,18 @@ const alignIcon: Readonly<Record<SlideAlignment, ReadonlyArray<string>>> = {
 export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel(
   props: StudioSlidesFormatPanelProps,
 ) {
-  const { slide, slideNumber, tab, onTabChange, theme, canEdit, apply, drawer } = props;
+  const { slide, slideNumber, tab, onTabChange, theme, canEdit, apply, drawer, comments } = props;
+  const shown = tab === "comments" && comments === undefined ? "format" : tab;
   return (
-    <FormatPanelShell tab={tab} onTabChange={onTabChange} drawer={drawer}>
-      {tab === "slide" ? (
+    <FormatPanelShell
+      tab={shown}
+      onTabChange={onTabChange}
+      drawer={drawer}
+      commentsCount={comments?.openCount ?? null}
+    >
+      {shown === "comments" ? (
+        comments?.content
+      ) : shown === "slide" ? (
         <SlideFormat
           slide={slide}
           slideNumber={slideNumber}
@@ -157,6 +178,7 @@ function SelectionFormat({
   tableCell,
   onTableCellChange,
   chartTools,
+  comment,
 }: StudioSlidesFormatPanelProps) {
   const [lockRatio, setLockRatio] = useState(false);
   const boxes = selected.map(elementBox);
@@ -384,6 +406,11 @@ function SelectionFormat({
           >
             Send backward
           </PanelButton>
+          {comment === undefined ? null : (
+            <PanelButton disabled={!comment.enabled} onClick={comment.start}>
+              Comment
+            </PanelButton>
+          )}
           <PanelButton
             disabled={!canEdit || !canGroup(selected)}
             onClick={() => apply([groupCommand(slide, selected)])}
@@ -412,11 +439,73 @@ function FormatPanelShell({
   tab,
   onTabChange,
   drawer,
+  commentsCount,
   children,
 }: {
-  readonly tab: SlidesFormatTab;
-  readonly onTabChange: (tab: SlidesFormatTab) => void;
+  readonly tab: SlidesPanelTab;
+  readonly onTabChange: (tab: SlidesPanelTab) => void;
   readonly drawer: { readonly onClose: () => void } | null;
+  /** The open threads beside the Comments tab; `null` for no Comments tab. */
+  readonly commentsCount: number | null;
+  readonly children: ReactNode;
+}) {
+  return (
+    <SidePanelFrame
+      label={tab === "comments" ? "Comments" : "Format"}
+      drawer={drawer}
+      className="overflow-y-auto text-[12px]/4"
+    >
+      <Tabs<SlidesPanelTab>
+        value={tab}
+        onValueChange={(value) => {
+          if (value !== null) onTabChange(value);
+        }}
+        className={tab === "comments" ? "min-h-0 flex-1 gap-0" : "gap-0"}
+      >
+        <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
+          <TabsList aria-label="Format panel" className="h-11 gap-4">
+            <TabsTrigger value="format" className="h-11 text-[13px]">
+              Format
+            </TabsTrigger>
+            <TabsTrigger value="slide" className="h-11 text-[13px]">
+              Slide
+            </TabsTrigger>
+            {commentsCount === null ? null : (
+              <TabsTrigger value="comments" className="h-11 text-[13px]">
+                {commentsTabLabel(commentsCount)}
+              </TabsTrigger>
+            )}
+          </TabsList>
+          <DrawerCloseButton drawer={drawer} label="Close Format" />
+        </div>
+        <TabsContent
+          value={tab}
+          className={
+            tab === "comments"
+              ? "flex min-h-0 flex-1 flex-col rounded-none focus-visible:outline-offset-[-2px]"
+              : "rounded-none focus-visible:outline-offset-[-2px]"
+          }
+        >
+          {children}
+        </TabsContent>
+      </Tabs>
+    </SidePanelFrame>
+  );
+}
+
+/**
+ * The right panel's frame (Format's, or a commenter's comments): beside
+ * the slide, or in a narrow pane a drawer that also closes with Escape.
+ */
+function SidePanelFrame({
+  label,
+  drawer,
+  className,
+  children,
+}: {
+  readonly label: string;
+  readonly drawer: { readonly onClose: () => void } | null;
+  readonly className?: string;
   readonly children: ReactNode;
 }) {
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -429,47 +518,69 @@ function FormatPanelShell({
   };
   return (
     <aside
-      aria-label="Format"
+      aria-label={label}
       onKeyDown={onKeyDown}
-      className={
-        drawer !== null
-          ? "flex w-[280px] shrink-0 flex-col overflow-y-auto border-l border-border bg-background text-[12px]/4"
-          : "flex w-[296px] shrink-0 flex-col overflow-y-auto border-l border-border bg-background text-[12px]/4"
-      }
+      className={cn(
+        "flex shrink-0 flex-col border-l border-border bg-background",
+        drawer !== null ? "w-[280px]" : "w-[296px]",
+        className,
+      )}
     >
-      <Tabs<SlidesFormatTab>
-        value={tab}
-        onValueChange={(value) => {
-          if (value !== null) onTabChange(value);
-        }}
-        className="gap-0"
-      >
-        <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
-          <TabsList aria-label="Format panel" className="h-11 gap-4">
-            <TabsTrigger value="format" className="h-11 text-[13px]">
-              Format
-            </TabsTrigger>
-            <TabsTrigger value="slide" className="h-11 text-[13px]">
-              Slide
-            </TabsTrigger>
-          </TabsList>
-          {drawer !== null ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              aria-label="Close Format"
-              onClick={drawer.onClose}
-              className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
-            >
-              <XIcon aria-hidden="true" />
-            </Button>
-          ) : null}
-        </div>
-        <TabsContent value={tab} className="rounded-none focus-visible:outline-offset-[-2px]">
-          {children}
-        </TabsContent>
-      </Tabs>
+      {children}
     </aside>
+  );
+}
+
+/** The drawer's ✕, at the end of the panel's top row; none beside the slide. */
+function DrawerCloseButton({
+  drawer,
+  label,
+}: {
+  readonly drawer: { readonly onClose: () => void } | null;
+  readonly label: string;
+}) {
+  return drawer === null ? null : (
+    <Button
+      type="button"
+      variant="ghost"
+      size="md"
+      aria-label={label}
+      onClick={drawer.onClose}
+      className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+    >
+      <XIcon aria-hidden="true" />
+    </Button>
+  );
+}
+
+/** "Comments", with the open threads beside it when there are any (board B13: "Comments 3"). */
+const commentsTabLabel = (openCount: number): string =>
+  openCount > 0 ? `Comments ${openCount}` : "Comments";
+
+/**
+ * A commenter's whole right panel (board C18): the deck's comments under
+ * a Comments heading drawn as the editor's tab, with nothing that changes
+ * the deck (no Format or Slide tab). In a narrow pane it is a drawer
+ * that closes with ✕ or Escape.
+ */
+export function SlidesCommentsPanel({
+  openCount,
+  drawer,
+  children,
+}: {
+  readonly openCount: number;
+  readonly drawer: { readonly onClose: () => void } | null;
+  readonly children: ReactNode;
+}) {
+  return (
+    <SidePanelFrame label="Comments" drawer={drawer}>
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
+        <h2 className="flex h-11 items-center gap-1.5 border-b-2 border-foreground text-[13px] font-semibold text-foreground">
+          {commentsTabLabel(openCount)}
+        </h2>
+        <DrawerCloseButton drawer={drawer} label="Close comments" />
+      </div>
+      {children}
+    </SidePanelFrame>
   );
 }

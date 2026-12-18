@@ -84,9 +84,8 @@ const CommentBody = Schema.fromJsonString(
   Schema.Struct({
     body: Schema.optionalKey(Schema.String),
     quote: Schema.optionalKey(Schema.String),
-    anchor: Schema.optionalKey(
-      Schema.NullOr(Schema.Struct({ start: Schema.String, end: Schema.String })),
-    ),
+    // A prose doc's range or a deck's place: kept as sent.
+    anchor: Schema.optionalKey(Schema.NullOr(Schema.Unknown)),
     targetBlockId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     mentionedUserIds: Schema.optionalKey(Schema.Array(Schema.String)),
     resolved: Schema.optionalKey(Schema.Boolean),
@@ -165,7 +164,7 @@ export const installDocRoutes = (server: FakeServer) => {
     folders: [] as Array<FakeFolder>,
     comments: [] as Array<FakeComment>,
     /** The anchor each comment was made with, as the room would get it. */
-    commentAnchors: new Map<string, { readonly start: string; readonly end: string } | null>(),
+    commentAnchors: new Map<string, unknown>(),
     /** Kept versions, newest first, each naming its doc. */
     versions: [] as Array<FakeVersion>,
     /** The version each copy was made from, by the new doc's id. */

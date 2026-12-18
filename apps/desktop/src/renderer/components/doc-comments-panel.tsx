@@ -1,23 +1,17 @@
 import type { CommentAnchor } from "@zeke/doc-editor";
 import { ImageIcon, XIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { DocCommentEncoded, DocCommentReplyEncoded } from "../../docsIpc.ts";
+import { useEffect, useMemo, useRef } from "react";
 import {
-  bodySegments,
   type CommentFilter,
   commentsShown,
   isOpenComment,
   mentionedIdsIn,
 } from "../lib/docComments.ts";
 import type { SharePerson } from "../lib/docShare.ts";
-import { relativeTime } from "../lib/relativeTime.ts";
 import type { DocCommentsController } from "../lib/useDocComments.ts";
-import { useNow } from "../lib/useNow.ts";
 import { cn } from "../lib/utils.ts";
-import { CommentField, type CommentText, emptyCommentText } from "./doc-comment-field.tsx";
+import { CommentComposerCore, CommentThreadCard } from "./comment-thread.tsx";
 import { Notice } from "./notice.tsx";
-import { InitialAvatar } from "./person-avatar.tsx";
-import { Button } from "./ui/button.tsx";
 
 /**
  * The comments beside an open doc, from boards U4, S5 and C4: 332 wide,
@@ -152,17 +146,28 @@ export function DocCommentsPanel({
             {shownFilter === "open" ? "No open comments." : "No resolved comments."}
           </p>
         ) : null}
-        {shown.map((comment) => (
-          <CommentCard
-            key={comment.id}
-            comment={comment}
-            active={comment.id === activeCommentId}
-            comments={comments}
-            people={people}
-            namesById={namesById}
-            onSelect={() => onSelectComment(comment.id)}
-          />
-        ))}
+        {shown.map((comment) => {
+          const active = comment.id === activeCommentId;
+          return (
+            <CommentThreadCard
+              key={comment.id}
+              comment={comment}
+              active={active}
+              look="doc"
+              head={
+                <CommentTarget
+                  quote={comment.quote}
+                  targetBlockId={comment.targetBlockId}
+                  bar={active ? "active" : "resting"}
+                />
+              }
+              actions={comments}
+              people={people}
+              namesById={namesById}
+              onSelect={() => onSelectComment(comment.id)}
+            />
+          );
+        })}
       </div>
     </aside>
   );
@@ -268,262 +273,28 @@ function NewComment({
   you: { readonly userId: string; readonly name: string };
   onDone: (sent: boolean) => void;
 }) {
-  const [value, setValue] = useState<CommentText>(emptyCommentText);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const empty = value.text.trim() === "";
-  // Closed while its send was out: the answer belongs to no box any more.
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  const send = () => {
-    if (empty || sending) return;
-    setSending(true);
-    setError(null);
-    void comments
-      .createComment({
-        body: value.text,
-        quote: draft.quote,
-        // A comment on an image marks no text: its block id instead.
-        ...(draft.targetBlockId === null
-          ? { anchor: draft.anchor }
-          : { anchor: null, targetBlockId: draft.targetBlockId }),
-        mentionedUserIds: mentionedIdsIn(value.text, value.picks),
-      })
-      .then((failure) => {
-        if (!mounted.current) return;
-        setSending(false);
-        if (failure === null) {
-          onDone(true);
-        } else {
-          setError(failure);
-        }
-      });
-  };
-
   return (
     <section
       aria-label="New comment"
       className="flex flex-col gap-3 rounded-xl border-[1.5px] border-foreground bg-background p-3"
     >
       <CommentTarget quote={draft.quote} targetBlockId={draft.targetBlockId} bar="draft" />
-      <div className="flex gap-2.5">
-        <InitialAvatar userId={you.userId} name={you.name} size="quote" />
-        <CommentField
-          value={value}
-          onChange={setValue}
-          people={people}
-          label="Comment"
-          placeholder="Add a comment"
-          submitOn="mod-enter"
-          onSubmit={send}
-          onEscape={() => onDone(false)}
-          autoFocus
-        />
-      </div>
-      <Notice text={error} />
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-[12.5px]/[18px] text-muted-foreground">@ to mention</p>
-        <div className="flex gap-1.5">
-          <Button
-            variant="outline"
-            className="h-7 rounded-[7px] border-border px-2.5 text-[13px]/[18px]"
-            onClick={() => onDone(false)}
-          >
-            Cancel
-          </Button>
-          <Button
-            className="h-7 rounded-[7px] px-2.5 text-[13px]/[18px] font-semibold"
-            disabled={empty || sending}
-            onClick={send}
-          >
-            Comment
-          </Button>
-        </div>
-      </div>
+      <CommentComposerCore
+        you={you}
+        people={people}
+        onSend={(value) =>
+          comments.createComment({
+            body: value.text,
+            quote: draft.quote,
+            // A comment on an image marks no text: its block id instead.
+            ...(draft.targetBlockId === null
+              ? { anchor: draft.anchor }
+              : { anchor: null, targetBlockId: draft.targetBlockId }),
+            mentionedUserIds: mentionedIdsIn(value.text, value.picks),
+          })
+        }
+        onDone={onDone}
+      />
     </section>
-  );
-}
-
-/** A comment's or reply's author, when, and text (board C4). */
-function Message({
-  message,
-  namesById,
-}: {
-  message: DocCommentEncoded | DocCommentReplyEncoded;
-  namesById: ReadonlyMap<string, string>;
-}) {
-  const now = useNow(60_000);
-  const at = Date.parse(message.createdAt);
-  const names = message.mentionedUserIds.flatMap((id) => {
-    const name = namesById.get(id);
-    return name === undefined ? [] : [name];
-  });
-  return (
-    <span className="flex gap-2.5">
-      <InitialAvatar userId={message.authorId} name={message.authorName} size="quote" />
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate text-[13.5px]/[18px] font-semibold text-foreground">
-            {message.authorName}
-          </span>
-          <span className="shrink-0 text-xs/[18px] text-muted-foreground">
-            {Number.isNaN(at) ? null : relativeTime(at, now)}
-          </span>
-        </span>
-        <span className="text-sm/[21px] whitespace-pre-wrap text-foreground wrap-anywhere">
-          {bodySegments(message.body, names).map((segment, index) =>
-            segment.mention ? (
-              <span key={index} className="font-medium text-mention">
-                {segment.text}
-              </span>
-            ) : (
-              <span key={index}>{segment.text}</span>
-            ),
-          )}
-        </span>
-      </span>
-    </span>
-  );
-}
-
-const repliesWord = (count: number) => (count === 1 ? "1 reply" : `${count} replies`);
-
-/**
- * One comment. Resting: its quote on a grey bar, its first message and
- * how many replies. Selected (`active`): a clay bar, every reply, then the
- * reply box with Resolve, or Reopen for a resolved comment.
- */
-function CommentCard({
-  comment,
-  active,
-  comments,
-  people,
-  namesById,
-  onSelect,
-}: {
-  comment: DocCommentEncoded;
-  active: boolean;
-  comments: DocCommentsController;
-  people: ReadonlyArray<SharePerson>;
-  namesById: ReadonlyMap<string, string>;
-  onSelect: () => void;
-}) {
-  const resolved = !isOpenComment(comment);
-  return (
-    <article
-      aria-label={`Comment by ${comment.authorName}`}
-      className={cn(
-        "flex flex-col rounded-xl border border-border bg-background p-3",
-        active ? "gap-3.5 shadow-xs" : "gap-2.5",
-      )}
-    >
-      <button
-        type="button"
-        data-comment-card={comment.id}
-        aria-expanded={active}
-        onClick={onSelect}
-        className="flex flex-col gap-2.5 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-      >
-        <CommentTarget
-          quote={comment.quote}
-          targetBlockId={comment.targetBlockId}
-          bar={active ? "active" : "resting"}
-        />
-        <Message message={comment} namesById={namesById} />
-        {!active && comment.replies.length > 0 ? (
-          <span className="pt-0.5 pl-[34px] text-[12.5px]/[18px] text-muted-foreground">
-            {repliesWord(comment.replies.length)}
-          </span>
-        ) : null}
-      </button>
-      {active ? (
-        <>
-          {comment.replies.map((reply) => (
-            <Message key={reply.id} message={reply} namesById={namesById} />
-          ))}
-          {resolved && comment.resolvedByName !== null ? (
-            <p className="text-[12.5px]/[18px] text-muted-foreground">
-              Resolved by {comment.resolvedByName}
-            </p>
-          ) : null}
-          <ReplyBar comment={comment} comments={comments} people={people} />
-        </>
-      ) : null}
-    </article>
-  );
-}
-
-/** The reply box under a selected comment, with Resolve or Reopen at its end (boards C4, S5). */
-function ReplyBar({
-  comment,
-  comments,
-  people,
-}: {
-  comment: DocCommentEncoded;
-  comments: DocCommentsController;
-  people: ReadonlyArray<SharePerson>;
-}) {
-  const [value, setValue] = useState<CommentText>(emptyCommentText);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const resolved = !isOpenComment(comment);
-
-  const finish = (failure: string | null, after?: () => void) => {
-    setBusy(false);
-    setError(failure);
-    if (failure === null) after?.();
-  };
-  const reply = () => {
-    if (value.text.trim() === "" || busy) return;
-    const sent = value;
-    setBusy(true);
-    void comments
-      .replyToComment(comment.id, {
-        body: sent.text,
-        mentionedUserIds: mentionedIdsIn(sent.text, sent.picks),
-      })
-      // Text typed while the reply was out stays.
-      .then((failure) =>
-        finish(failure, () =>
-          setValue((current) => (current === sent ? emptyCommentText : current)),
-        ),
-      );
-  };
-  const toggleResolved = () => {
-    if (busy) return;
-    setBusy(true);
-    void comments.setResolved(comment.id, !resolved).then((failure) => finish(failure));
-  };
-
-  return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex min-h-9 items-center gap-2 rounded-lg border border-border px-2.5 py-1.5">
-        <CommentField
-          value={value}
-          onChange={setValue}
-          people={people}
-          label="Reply"
-          placeholder="Reply, or @ a person"
-          submitOn="enter"
-          onSubmit={reply}
-          className="text-sm/5"
-        />
-        <button
-          type="button"
-          onClick={toggleResolved}
-          disabled={busy}
-          className="shrink-0 rounded-sm text-[13px]/5 font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
-        >
-          {resolved ? "Reopen" : "Resolve"}
-        </button>
-      </div>
-      <Notice text={error} />
-    </div>
   );
 }

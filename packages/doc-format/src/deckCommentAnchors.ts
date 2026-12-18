@@ -112,6 +112,66 @@ const rangeIn = (ydoc: Y.Doc, paragraphs: Y.Text | undefined, range: unknown) =>
   return from === null || to === null || from >= to ? null : { from, to };
 };
 
+/** Where a new comment is to stand, as the editor sees it: offsets in a text box's text. */
+export interface DeckCommentTarget {
+  readonly slideId: string;
+  /** The object on the slide; left out for the slide as a whole. */
+  readonly elementId?: string;
+  /** The commented text's offsets in the box's `paragraphs` Y.Text; both or neither, `from < to`. */
+  readonly from?: number;
+  readonly to?: number;
+}
+
+const isOffset = (value: number, length: number) =>
+  Number.isInteger(value) && value >= 0 && value <= length;
+
+/**
+ * The anchor to ask the room for, for a new comment at `target` in the
+ * deck as it reads now, or `null` when an id is not one a deck may hold,
+ * the slide or object is not in the deck, or the range is given without
+ * an object, without both ends, in an object that is not a text box, or
+ * is not a non-empty range of its text. Reads `ydoc`, never writes it.
+ */
+export const deckCommentAnchorFor = (
+  ydoc: Y.Doc,
+  target: DeckCommentTarget,
+): DeckCommentAnchorBytes | null => {
+  const elementId = target.elementId ?? null;
+  if (
+    !isDeckCommentAnchorId(target.slideId) ||
+    (elementId !== null && !isDeckCommentAnchorId(elementId))
+  ) {
+    return null;
+  }
+  const place = targetOf(ydoc, target.slideId, elementId);
+  if (place === null) return null;
+  if (elementId === null) {
+    return target.from === undefined && target.to === undefined
+      ? { slideId: target.slideId }
+      : null;
+  }
+  if (target.from === undefined && target.to === undefined) {
+    return { slideId: target.slideId, elementId };
+  }
+  const { from, to } = target;
+  const paragraphs = place.paragraphs;
+  if (
+    from === undefined ||
+    to === undefined ||
+    paragraphs === undefined ||
+    !isOffset(from, paragraphs.length) ||
+    !isOffset(to, paragraphs.length) ||
+    from >= to
+  ) {
+    return null;
+  }
+  return {
+    slideId: target.slideId,
+    elementId,
+    range: deckCommentTextRange(paragraphs, from, to),
+  };
+};
+
 /**
  * Anchors the comment `commentId` at `anchor`, in one transaction that
  * writes only its entry of the `commentAnchors` map, and returns just the

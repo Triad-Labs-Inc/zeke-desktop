@@ -435,7 +435,15 @@ function DocEditorFor({
     case "sheets":
       return <SheetPage entry={entry} docs={docs} docId={docId} notices={notices} />;
     case "slides":
-      return <DeckPage entry={entry} docs={docs} docId={docId} notices={notices} />;
+      return (
+        <DeckPage
+          entry={entry}
+          docs={docs}
+          docId={docId}
+          notices={notices}
+          shareSources={shareSources}
+        />
+      );
     case "waiting":
       return <main aria-label="Opening" className="flex min-w-0 flex-1 bg-background" />;
     case "none":

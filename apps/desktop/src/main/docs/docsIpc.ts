@@ -3,9 +3,9 @@ import {
   Doc,
   DocBlockId,
   DocComment,
-  DocCommentAnchor,
   DocCommentList,
   DocCommentReply,
+  DocCommentRequestAnchor,
   DocDetails,
   DocFolder,
   DocRole,
@@ -132,11 +132,12 @@ const decodeNewComment = Schema.decodeUnknownOption(
   Schema.Struct({
     ...Workspace,
     docId: Uuid,
-    // Text (`anchor`) or a whole block (`targetBlockId`, an image), never both.
+    // Text or a deck's place (`anchor`) or a whole block (`targetBlockId`,
+    // an image), never both.
     input: Schema.Struct({
       body: CommentText,
       quote: CommentText,
-      anchor: Schema.NullOr(DocCommentAnchor),
+      anchor: Schema.NullOr(DocCommentRequestAnchor),
       targetBlockId: Schema.optionalKey(Schema.NullOr(DocBlockId)),
       mentionedUserIds: MentionedUserIds,
     }).check(

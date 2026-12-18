@@ -6,6 +6,7 @@ import type {
 } from "@zeke/shared/studioSlides";
 import { ChevronDownIcon, EllipsisIcon, PlusIcon } from "lucide-react";
 import { type DragEvent, type KeyboardEvent, memo, useRef, useState } from "react";
+import { useAfterMenuClose } from "../../lib/useAfterMenuClose.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import {
@@ -42,6 +43,12 @@ export interface StudioSlidesRailProps {
   readonly onMove: (slideId: string, toIndex: number) => void;
   /** Who else is on each slide of a shared deck, by slide id, for its dots; none in Studio. */
   readonly slidePresence?: ReadonlyMap<string, ReadonlyArray<SlidePresencePerson>>;
+  /**
+   * Starts a comment on the slide `slideId` (boards B11, B12), once its
+   * menu has closed, where comments may be written; none in Studio or for
+   * a viewer. Who may not edit gets a menu of this item alone.
+   */
+  readonly onCommentOnSlide?: (slideId: string) => void;
 }
 
 const slideDragType = "application/x-zeke-slide";
@@ -73,8 +80,13 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
   onDelete,
   onMove,
   slidePresence,
+  onCommentOnSlide,
 }: StudioSlidesRailProps) {
   const [menuSlideId, setMenuSlideId] = useState<string | null>(null);
+  // "Comment on slide" runs once its menu has closed, so the menu gives the
+  // focus back to its button before the comment's box takes it.
+  const afterMenu = useAfterMenuClose();
+  const hasMenu = canEdit || onCommentOnSlide !== undefined;
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const buttonRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -252,10 +264,14 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
                   className="rounded-[4px]"
                 />
               </button>
-              {canEdit ? (
+              {hasMenu ? (
                 <DropdownMenu
                   open={menuOpen}
-                  onOpenChange={(open) => setMenuSlideId(open ? slide.id : null)}
+                  onOpenChange={(open) => {
+                    afterMenu.onOpenChange(open);
+                    setMenuSlideId(open ? slide.id : null);
+                  }}
+                  onOpenChangeComplete={afterMenu.onOpenChangeComplete}
                 >
                   <DropdownMenuTrigger
                     render={
@@ -275,38 +291,54 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
                     <EllipsisIcon aria-hidden="true" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-[220px]">
-                    <DropdownMenuSub>
-                      <DropdownMenuSubTrigger>New slide after</DropdownMenuSubTrigger>
-                      <DropdownMenuSubContent className={slideLayoutMenuClassName}>
-                        <SlideLayoutItems
-                          current={undefined}
-                          onChoose={(layout) => onAddAfter(index, layout)}
-                        />
-                      </DropdownMenuSubContent>
-                    </DropdownMenuSub>
-                    <DropdownMenuItem label="Duplicate" onClick={() => onDuplicate(slide.id)}>
-                      Duplicate
-                      <DropdownMenuShortcut>⌘D</DropdownMenuShortcut>
-                    </DropdownMenuItem>
-                    <DropdownMenuSub>
-                      <DropdownMenuSubTrigger>Change layout</DropdownMenuSubTrigger>
-                      <DropdownMenuSubContent className={slideLayoutMenuClassName}>
-                        <SlideLayoutItems
-                          current={slide.layout}
-                          onChoose={(layout) => onChangeLayout(slide.id, layout)}
-                        />
-                      </DropdownMenuSubContent>
-                    </DropdownMenuSub>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      variant="destructive"
-                      label="Delete slide"
-                      disabled={slideCount <= 1}
-                      onClick={() => onDelete(slide.id)}
-                    >
-                      Delete slide
-                      <DropdownMenuShortcut>⌫</DropdownMenuShortcut>
-                    </DropdownMenuItem>
+                    {canEdit ? (
+                      <>
+                        <DropdownMenuSub>
+                          <DropdownMenuSubTrigger>New slide after</DropdownMenuSubTrigger>
+                          <DropdownMenuSubContent className={slideLayoutMenuClassName}>
+                            <SlideLayoutItems
+                              current={undefined}
+                              onChoose={(layout) => onAddAfter(index, layout)}
+                            />
+                          </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                        <DropdownMenuItem label="Duplicate" onClick={() => onDuplicate(slide.id)}>
+                          Duplicate
+                          <DropdownMenuShortcut>⌘D</DropdownMenuShortcut>
+                        </DropdownMenuItem>
+                        <DropdownMenuSub>
+                          <DropdownMenuSubTrigger>Change layout</DropdownMenuSubTrigger>
+                          <DropdownMenuSubContent className={slideLayoutMenuClassName}>
+                            <SlideLayoutItems
+                              current={slide.layout}
+                              onChoose={(layout) => onChangeLayout(slide.id, layout)}
+                            />
+                          </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                      </>
+                    ) : null}
+                    {onCommentOnSlide === undefined ? null : (
+                      <DropdownMenuItem
+                        label="Comment on slide"
+                        onClick={() => afterMenu.afterClose(() => onCommentOnSlide(slide.id))}
+                      >
+                        Comment on slide
+                      </DropdownMenuItem>
+                    )}
+                    {canEdit ? (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          variant="destructive"
+                          label="Delete slide"
+                          disabled={slideCount <= 1}
+                          onClick={() => onDelete(slide.id)}
+                        >
+                          Delete slide
+                          <DropdownMenuShortcut>⌫</DropdownMenuShortcut>
+                        </DropdownMenuItem>
+                      </>
+                    ) : null}
                   </DropdownMenuContent>
                 </DropdownMenu>
               ) : null}

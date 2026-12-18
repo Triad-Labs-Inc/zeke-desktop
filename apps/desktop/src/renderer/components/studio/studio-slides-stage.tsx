@@ -44,6 +44,7 @@ import {
   memo,
   type MouseEvent,
   type PointerEvent,
+  type ReactNode,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -70,6 +71,7 @@ import {
 } from "./studio-slides-gestures.ts";
 import {
   BoxOutline,
+  CommentSelectionFrame,
   EditFrame,
   GapMarker,
   SelectionFrame,
@@ -82,11 +84,14 @@ import {
 import {
   type SlideTextControls,
   type SlideTextEditStart,
+  type SlideTextRange,
   StudioSlidesTextEditor,
 } from "./studio-slides-text-editor.tsx";
 import type { DeckCollaborator } from "../../lib/deckPresence.ts";
 import type { SlideTextFormatState } from "../../lib/slideText.ts";
 import { SlidesPresenceOverlay } from "./studio-slides-presence.tsx";
+import { type SlideCommentMarks, SlideCommentPinsLayer } from "./studio-slides-comment-pins.tsx";
+import { type SlideCommentDraft, SlideCommentDraftLayer } from "./studio-slides-comment-draft.tsx";
 import { studioSlideTableHasCell, studioSlideTableCellAt } from "@zeke/shared/studioSlidesTables";
 import {
   type SlideTableCellEditing,
@@ -100,6 +105,27 @@ export type SlidesZoom = "fit" | number;
 export interface SlideTextEditing {
   readonly elementId: string;
   readonly start: SlideTextEditStart;
+}
+
+/** The text selected in the box being edited or read, by its box. */
+export interface SlideBoxTextRange extends SlideTextRange {
+  readonly elementId: string;
+}
+
+/**
+ * A commenter's way into a text box (C18): opened to select text in, to
+ * comment on, and never to type in.
+ */
+export interface SlideTextReading {
+  /** The box open to read, and where its caret starts; `null` for none. */
+  readonly reading: SlideTextEditing | null;
+  readonly onReadingChange: (reading: SlideTextEditing | null) => void;
+}
+
+/** A new comment being written on this slide, and its box (`SlideCommentDraftBox`). */
+export interface SlideStageCommentDraft {
+  readonly draft: SlideCommentDraft;
+  readonly box: ReactNode;
 }
 
 export interface StudioSlidesStageProps {
@@ -144,6 +170,18 @@ export interface StudioSlidesStageProps {
   readonly presence?: ReadonlyArray<DeckCollaborator>;
   /** The caret in the text box being typed in, for the others in a shared deck. */
   readonly onTextCaret?: (objectId: string, anchor: number, head: number) => void;
+  /** A Space deck's comment pins and underlines on this slide; none in Studio or for a viewer. */
+  readonly comments?: SlideCommentMarks;
+  /**
+   * A commenter's text boxes, to select text in (double-click or Enter);
+   * none for an editor or a viewer. With it, the selection is a thin
+   * outline with no handles (C18).
+   */
+  readonly textReading?: SlideTextReading;
+  /** The text selected in the box being edited or read, as it changes. */
+  readonly onTextRange?: (range: SlideBoxTextRange) => void;
+  /** A new comment being written on this slide; none in Studio or for a viewer. */
+  readonly commentDraft?: SlideStageCommentDraft | null;
 }
 
 /** Screen pixels a press may wander before it counts as a drag. */
@@ -220,6 +258,10 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   onTableCellChange,
   presence,
   onTextCaret,
+  comments,
+  textReading,
+  onTextRange,
+  commentDraft,
 }: StudioSlidesStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
@@ -267,6 +309,19 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   const editedElement = editing === null ? undefined : elementsById.get(editing.elementId);
   const edited = canEdit && editedElement?.kind === "text" ? editedElement : null;
   const editedId = edited?.id;
+  // A commenter's box open to select text in: only while they may not edit.
+  const reading = canEdit ? null : (textReading?.reading ?? null);
+  const readElement = reading === null ? undefined : elementsById.get(reading.elementId);
+  const read = readElement?.kind === "text" ? readElement : null;
+  const textBox = edited ?? read;
+  const textBoxId = textBox?.id;
+  const onTextBoxRange = useMemo(
+    () =>
+      onTextRange === undefined || textBoxId === undefined
+        ? undefined
+        : (range: SlideTextRange) => onTextRange({ elementId: textBoxId, ...range }),
+    [onTextRange, textBoxId],
+  );
   const onEditedCaret = useMemo(
     () =>
       onTextCaret === undefined || editedId === undefined
@@ -349,9 +404,12 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   };
 
   const onStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    // A press anywhere but the text being edited ends the editing.
+    // A press anywhere but the text being edited or read ends it.
     if (editing !== null) {
       onEditingChange(null);
+    }
+    if (reading !== null) {
+      textReading?.onReadingChange(null);
     }
     const point = toSlide(event);
     // A read-only deck still selects, so objects can be copied out of it; a viewer's never does.
@@ -451,11 +509,14 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   const onDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
     const point = toSlide(event);
     const hit = point === null ? undefined : objectAt(point);
-    if (canEdit && hit?.kind === "text") {
-      onEditingChange({
-        elementId: hit.id,
-        start: { kind: "point", clientX: event.clientX, clientY: event.clientY },
-      });
+    if (hit?.kind !== "text") {
+      return;
+    }
+    const start = { kind: "point", clientX: event.clientX, clientY: event.clientY } as const;
+    if (canEdit) {
+      onEditingChange({ elementId: hit.id, start });
+    } else if (selectable && textReading !== undefined) {
+      textReading.onReadingChange({ elementId: hit.id, start });
     }
   };
 
@@ -474,6 +535,15 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       select([editing.elementId]);
     }
     onEditingChange(null);
+    stageRef.current?.focus({ preventScroll: true });
+  };
+
+  /** Escape from text being read, as from text being edited. */
+  const endReading = () => {
+    if (reading !== null) {
+      select([reading.elementId]);
+    }
+    textReading?.onReadingChange(null);
     stageRef.current?.focus({ preventScroll: true });
   };
 
@@ -698,15 +768,24 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       select(slide.elements.map((el) => el.id));
       return;
     }
+    const plainKey = !mod && !event.altKey && !event.shiftKey;
+    if (!canEdit && textReading !== undefined && event.key === "Enter" && plainKey) {
+      // A commenter's Enter opens the selected text box to select text in, never to type.
+      const box = selectedTextBox(selected);
+      if (box !== null) {
+        event.preventDefault();
+        textReading.onReadingChange({ elementId: box.id, start: { kind: "end" } });
+      }
+      return;
+    }
     if (!canEdit || selectedIds.length === 0) {
       return;
     }
-    const textBox = selectedTextBox(selected);
-    if (textBox !== null && textKey(event, textBox)) {
+    const selectedBox = selectedTextBox(selected);
+    if (selectedBox !== null && textKey(event, selectedBox)) {
       event.preventDefault();
       return;
     }
-    const plainKey = !mod && !event.altKey && !event.shiftKey;
     const onlyTable = selected.length === 1 && selected[0]?.kind === "table" ? selected[0] : null;
     if (event.key === "Enter" && plainKey && onlyTable !== null) {
       // Enter types in the table's first cell, as it does in a text box.
@@ -829,11 +908,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         charts={charts}
         resolvedAssets={resolvedAssets}
         className="h-full w-full rounded-none border-0 shadow-none"
-        editingTextId={edited?.id ?? null}
+        editingTextId={textBox?.id ?? null}
         editingCell={editedTable !== null ? tableCell : null}
         emptyTextHints={canEdit}
       />
-      {edited !== null ? (
+      {textBox !== null ? (
         // In slide units, scaled with the slide, so the text matches it at any zoom.
         <div
           className="pointer-events-none absolute left-0 top-0 origin-top-left"
@@ -844,18 +923,21 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
           }}
         >
           <StudioSlidesTextEditor
-            key={edited.id}
-            element={edited}
+            // A box read is never the same editor as one typed in.
+            key={`${textBox.id} ${edited === null ? "read" : "edit"}`}
+            element={textBox}
             slideId={slide.id}
             theme={theme}
-            start={editing?.start ?? { kind: "end" }}
+            start={(edited === null ? reading?.start : editing?.start) ?? { kind: "end" }}
             apply={apply}
             readDeck={readDeck}
             onFormatChange={onTextFormatChange}
             onControls={onTextControls}
-            onEnd={endEditing}
+            onEnd={edited === null ? endReading : endEditing}
             onShortcut={onTextShortcut}
-            {...(onEditedCaret === undefined ? {} : { onCaret: onEditedCaret })}
+            readOnly={edited === null}
+            {...(onEditedCaret === undefined || edited === null ? {} : { onCaret: onEditedCaret })}
+            {...(onTextBoxRange === undefined ? {} : { onRange: onTextBoxRange })}
           />
         </div>
       ) : null}
@@ -881,6 +963,15 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
           />
         </div>
       ) : null}
+      {comments === undefined ? null : (
+        // Under the selection's frame, so a pin on an object's corner never hides its handle.
+        <SlideCommentPinsLayer
+          marks={comments}
+          slideId={slide.id}
+          elements={slide.elements}
+          scale={scale}
+        />
+      )}
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-visible">
         {presence === undefined || presence.length === 0 ? null : (
           <SlidesPresenceOverlay collaborators={presence} elements={slide.elements} scale={scale} />
@@ -888,8 +979,10 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         {selected.length > 1
           ? selected.map((el) => <BoxOutline key={el.id} box={shownBox(el)} scale={scale} />)
           : null}
-        {edited !== null ? (
-          <EditFrame box={elementBox(edited)} scale={scale} />
+        {textBox !== null ? (
+          <EditFrame box={elementBox(textBox)} scale={scale} />
+        ) : frame !== null && !canEdit && textReading !== undefined ? (
+          <CommentSelectionFrame box={frame} scale={scale} />
         ) : frame !== null ? (
           <SelectionFrame
             box={frame}
@@ -947,6 +1040,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
           />
         ) : null}
       </div>
+      {commentDraft === undefined || commentDraft === null ? null : (
+        <SlideCommentDraftLayer draft={commentDraft.draft} elements={slide.elements} scale={scale}>
+          {commentDraft.box}
+        </SlideCommentDraftLayer>
+      )}
       <span role="status" className="sr-only">
         {announcement}
       </span>

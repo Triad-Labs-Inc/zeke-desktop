@@ -165,6 +165,26 @@ const tryToChange = () => {
   fireEvent.keyDown(stage(), { key: "z", metaKey: true });
 };
 
+/** The stage drawn at 100%, its top left at (50, 20) on screen, so presses find objects. */
+const stageAtFullSize = () => {
+  const found = stage();
+  found.setPointerCapture = () => undefined;
+  vi.spyOn(found, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(50, 20, studioSlideWidth, studioSlideHeight),
+  );
+  return found;
+};
+
+/** A slide point on screen, on a stage drawn by `stageAtFullSize`. */
+const onScreen = ([x, y]: readonly [number, number]) => ({ clientX: 50 + x, clientY: 20 + y });
+
+/** A drag on the stage from one slide point to another, at 100%. */
+const dragOnStage = (from: readonly [number, number], to: readonly [number, number]) => {
+  fireEvent.pointerDown(stage(), { pointerId: 1, button: 0, ...onScreen(from) });
+  fireEvent.pointerMove(stage(), { pointerId: 1, ...onScreen(to) });
+  fireEvent.pointerUp(stage(), { pointerId: 1, ...onScreen(to) });
+};
+
 /** Present and Export still answer. */
 const presentsAndExports = async (
   user: ReturnType<typeof userEvent.setup>,
@@ -213,6 +233,11 @@ describe("A viewer (C17)", () => {
     expect(editToolbar(main)).toBeNull();
     expect(formatPanel(main)).toBeNull();
     expect(within(main).queryByRole("button", { name: "Format" })).toBeNull();
+    // No comments of any kind: no button, panel or pins, and none asked for.
+    expect(within(main).queryByRole("button", { name: /^Comments/ })).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Comments" })).toBeNull();
+    expect(screen.queryAllByTestId("slides-comment-pin")).toHaveLength(0);
+    expect(zeke.docCalls.some((call) => call.name === "listDocComments")).toBe(false);
 
     // Nothing is selectable: Tab and ⌘A pick nothing.
     stage().focus();
@@ -235,24 +260,111 @@ describe("A viewer (C17)", () => {
 });
 
 describe("A commenter (C18)", () => {
-  it("selects objects but changes nothing, with its line in place of the toolbar", async () => {
+  it("selects objects and text but changes nothing, with its line in place of the toolbar", async () => {
     const { zeke } = launch("d-commenter", { role: "comment", canEdit: false });
     const { user, main } = await openQ4();
     const bar = within(main).getByTestId("slides-role-bar");
     expect(bar.textContent).toContain("Can comment");
+    expect(bar.textContent).toContain("Select an object or some text, then Comment.");
+    const comment = within(bar).getByRole("button", { name: "Comment" });
+    // As this platform writes it: ⌥⌘M on a Mac, Alt+Ctrl+M here.
+    expect(comment.textContent).toContain("Alt+Ctrl+M");
+    expect(comment.getAttribute("aria-keyshortcuts")).toBe("Alt+Control+M");
+    // Nothing selected yet: nothing to comment on.
+    expect(comment.hasAttribute("disabled")).toBe(true);
+    expect(within(bar).getByRole("button", { name: "Zoom, Fit" })).toBeTruthy();
     expect(editToolbar(main)).toBeNull();
     expect(formatPanel(main)).toBeNull();
 
     stage().focus();
     fireEvent.keyDown(stage(), { key: "Tab" });
-    expect(screen.getByTestId("slides-selection-frame")).toBeTruthy();
-    // Selected, never typed in, moved or deleted.
-    fireEvent.keyDown(stage(), { key: "Enter" });
-    expect(within(main).queryByRole("textbox", { name: "Text box" })).toBeNull();
+    // A thin outline, with no handle to resize or knob to turn.
+    const frame = screen.getByTestId("slides-selection-frame");
+    expect(frame.dataset["look"]).toBe("comment");
+    expect(frame.className).toContain("border-foreground");
+    expect(frame.className).not.toContain("border-[1.5px]");
+    expect(stage().querySelectorAll("[data-handle]")).toHaveLength(0);
+    expect(comment.hasAttribute("disabled")).toBe(false);
+    // Selected, never moved, deleted, nudged or duplicated.
     tryToChange();
+    stageAtFullSize();
+    dragOnStage([640, 360], [700, 420]);
     expect(screen.getByTestId("slides-selection-frame")).toBeTruthy();
     expect(notes(main).readOnly).toBe(true);
     expect(within(main).queryByRole("button", { name: "New slide" })).toBeNull();
+
+    // Enter opens the box to select text in, from the keyboard too: the
+    // browser moves and extends the selection in its text, which has the keys.
+    fireEvent.keyDown(stage(), { key: "Enter" });
+    const text = within(main).getByRole("textbox", { name: "Text box" });
+    expect(text.getAttribute("aria-readonly")).toBe("true");
+    expect(text.getAttribute("contenteditable")).toBe("true");
+    expect(document.activeElement).toBe(text);
+    for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]) {
+      expect(fireEvent.keyDown(text, { key, shiftKey: true })).toBe(true);
+      expect(fireEvent.keyDown(text, { key })).toBe(true);
+    }
+    expect(fireEvent.keyDown(text, { key: "a", metaKey: true })).toBe(true);
+    expect(fireEvent.keyDown(text, { key: "c", metaKey: true })).toBe(true);
+    // Tab passes, so the keyboard leaves the box as it would any field; it changes no text.
+    expect(fireEvent.keyDown(text, { key: "Tab" })).toBe(true);
+    expect(text.textContent).toBe("Welcome all");
+    // Never to type, delete, undo, format, paste, cut or drop in: each is refused.
+    for (const init of [
+      { key: "x" },
+      { key: " " },
+      { key: "Backspace" },
+      { key: "Delete" },
+      { key: "Enter" },
+      { key: "Backspace", altKey: true },
+      { key: "z", metaKey: true },
+      { key: "z", metaKey: true, shiftKey: true },
+      { key: "y", ctrlKey: true },
+      { key: "b", metaKey: true },
+      { key: "l", metaKey: true, shiftKey: true },
+      { key: "x", metaKey: true },
+      { key: "v", metaKey: true },
+    ]) {
+      expect(fireEvent.keyDown(text, init)).toBe(false);
+    }
+    for (const inputType of ["insertText", "deleteContentBackward", "historyUndo", "formatBold"]) {
+      const input = new InputEvent("beforeinput", {
+        inputType,
+        data: inputType === "insertText" ? "x" : null,
+        bubbles: true,
+        cancelable: true,
+      });
+      expect(fireEvent(text, input)).toBe(false);
+    }
+    expect(
+      fireEvent.paste(text, { clipboardData: { getData: () => "pasted", types: ["text/plain"] } }),
+    ).toBe(false);
+    expect(fireEvent.cut(text)).toBe(false);
+    expect(
+      fireEvent.drop(text, { dataTransfer: { getData: () => "dropped", types: ["text/plain"] } }),
+    ).toBe(false);
+    expect(fireEvent.compositionStart(text)).toBe(false);
+    // Text an input method put in the page anyway is taken back out.
+    const typed = text.querySelector("p")?.firstChild;
+    if (!(typed instanceof Text)) throw new Error("No text in the box.");
+    typed.data = "Welcome all, typed";
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(text.textContent).toBe("Welcome all");
+    // Escape leaves the text with its box still selected.
+    fireEvent.keyDown(text, { key: "Escape" });
+    expect(within(main).queryByRole("textbox", { name: "Text box" })).toBeNull();
+    expect(screen.getByTestId("slides-selection-frame")).toBeTruthy();
+
+    // A thumbnail's menu has only Comment on slide: nothing that changes the deck.
+    await user.click(within(main).getByRole("button", { name: "More for slide 1" }));
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Comment on slide"]);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
     await presentsAndExports(user, main, zeke);
     expect(zeke.docUpdates).toEqual([]);
