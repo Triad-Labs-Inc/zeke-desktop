@@ -1,0 +1,132 @@
+import type { DocCommentRequestAnchor } from "@zeke/shared";
+import { docCommentAnchorMaxBytes } from "@zeke/shared/docRules";
+import { applyCommentMarkToYDoc } from "@zeke/doc-format";
+import { applyDeckCommentAnchorToYDoc, type DeckCommentAnchorBytes } from "@zeke/doc-format/deck";
+import type * as Y from "yjs";
+
+/**
+ * A new comment's anchor, from the wire to the room, by the kind of
+ * document (`docKindFormats.ts` picks a kind's two steps here):
+ *
+ * - `readCommentAnchor`: the Worker reads the request's anchor
+ *   (`DocCommentRequestAnchor`) into what it sends the room, or says why
+ *   it cannot: bytes it will not take, an anchor of another kind of
+ *   document, or a kind whose comments name no anchor.
+ * - `applyCommentAnchor`: the room writes that anchor into its own copy
+ *   of the document, for a commenter who may not send edits, and returns
+ *   just the update it made; `null` when it cannot anchor there (the
+ *   comment stays in Postgres, unanchored).
+ *
+ * A kind's anchor plugs in as one more {@link DocCommentMarkAnchor} case
+ * and one more pair of steps, with no change to the comment routes or the
+ * room.
+ */
+
+/** A prose doc's anchor: the commented text's ends, as encoded Yjs relative positions. */
+export interface DocTextCommentMark {
+  readonly anchorStart: Uint8Array;
+  readonly anchorEnd: Uint8Array;
+}
+
+/** Another kind's anchor, tagged with its `kind`: a deck's slide, object or text range. */
+export type DocKindCommentAnchor = { readonly kind: "slide" } & DeckCommentAnchorBytes;
+
+export interface DocKindCommentMark {
+  readonly anchor: DocKindCommentAnchor;
+}
+
+/** What the room is asked to anchor, by the kind of document. */
+export type DocCommentMarkAnchor = DocTextCommentMark | DocKindCommentMark;
+
+/** What the Worker asks the room to anchor for a comment it just stored. */
+export type DocCommentMarkRequest = {
+  readonly workspaceId: string;
+  readonly docId: string;
+  readonly commentId: string;
+} & DocCommentMarkAnchor;
+
+/** Why a request's anchor cannot be sent to the room. */
+export type DocCommentAnchorProblem =
+  /** Bytes the server will not take. */
+  | "invalid"
+  /** An anchor of another kind of document than this one. */
+  | "other-kind"
+  /** This kind's comments are on the document as a whole. */
+  | "not-anchored";
+
+export type ReadCommentAnchor = (
+  anchor: DocCommentRequestAnchor,
+) => DocCommentMarkAnchor | DocCommentAnchorProblem;
+
+export type ApplyCommentAnchor = (
+  ydoc: Y.Doc,
+  mark: DocCommentMarkAnchor,
+  commentId: string,
+) => Uint8Array | null;
+
+/** The bytes of one end of an anchor, or `undefined` when they are not base64 of an allowed size. */
+const anchorBytes = (base64: string): Uint8Array | undefined => {
+  let binary: string;
+  try {
+    binary = atob(base64);
+  } catch {
+    return undefined;
+  }
+  if (binary.length === 0 || binary.length > docCommentAnchorMaxBytes) {
+    return undefined;
+  }
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+};
+
+/** Both ends of a range in base64, as bytes, or `undefined` when either is not allowed. */
+const rangeBytes = (range: { readonly start: string; readonly end: string }) => {
+  const start = anchorBytes(range.start);
+  const end = anchorBytes(range.end);
+  return start === undefined || end === undefined ? undefined : { start, end };
+};
+
+const isTextMark = (mark: DocCommentMarkAnchor): mark is DocTextCommentMark => !("anchor" in mark);
+
+/** A prose doc: a range of its text, nothing else. */
+export const readTextCommentAnchor: ReadCommentAnchor = (anchor) => {
+  if ("kind" in anchor) return "other-kind";
+  const range = rangeBytes(anchor);
+  return range === undefined ? "invalid" : { anchorStart: range.start, anchorEnd: range.end };
+};
+
+export const applyTextCommentAnchor: ApplyCommentAnchor = (ydoc, mark, commentId) =>
+  isTextMark(mark)
+    ? applyCommentMarkToYDoc(ydoc, { start: mark.anchorStart, end: mark.anchorEnd }, commentId)
+    : null;
+
+/** A deck: a slide, optionally one of its objects and a range of that text box's text. */
+export const readSlideCommentAnchor: ReadCommentAnchor = (anchor) => {
+  if (!("kind" in anchor) || anchor.kind !== "slide") return "other-kind";
+  if (anchor.range === undefined) {
+    return {
+      anchor: {
+        kind: "slide",
+        slideId: anchor.slideId,
+        ...(anchor.elementId === undefined ? {} : { elementId: anchor.elementId }),
+      },
+    };
+  }
+  const range = rangeBytes(anchor.range);
+  if (range === undefined || anchor.elementId === undefined) return "invalid";
+  return { anchor: { kind: "slide", slideId: anchor.slideId, elementId: anchor.elementId, range } };
+};
+
+export const applySlideCommentAnchor: ApplyCommentAnchor = (ydoc, mark, commentId) => {
+  if (isTextMark(mark) || mark.anchor.kind !== "slide") return null;
+  const { kind: _kind, ...anchor } = mark.anchor;
+  return applyDeckCommentAnchorToYDoc(ydoc, anchor, commentId);
+};
+
+/**
+ * A kind whose comments are on the document as a whole. A prose range's
+ * bytes are still checked first, as they were before kinds had anchors.
+ */
+export const readNoCommentAnchor: ReadCommentAnchor = (anchor) =>
+  !("kind" in anchor) && rangeBytes(anchor) === undefined ? "invalid" : "not-anchored";
+
+export const applyNoCommentAnchor: ApplyCommentAnchor = () => null;

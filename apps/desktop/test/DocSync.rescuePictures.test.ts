@@ -1,6 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import { collectDeckImageIdsFromYjsUpdate } from "@zeke/doc-format/deckMedia";
-import { deckToYjsUpdate } from "@zeke/doc-format/deckEditing";
+import {
+  applyDeckCommentAnchorToYDoc,
+  deckCommentAnchorsRootName,
+  deckFromYjsUpdate,
+  deckToYjsUpdate,
+  readDeckCommentAnchors,
+} from "@zeke/doc-format/deckEditing";
 import { docSendDelayMillis } from "@zeke/doc-sync";
 import { Doc } from "@zeke/shared";
 import {
@@ -91,7 +97,11 @@ const imageReadsOf = (setup: Setup, doc: FakeDoc) =>
 const rescueWithPictures = (
   shown: ReadonlyArray<string>,
   then: (setup: Setup, deck: FakeDoc) => Effect.Effect<void, never, DocSync | Workspaces>,
-  options: { readonly otherWorkspace?: (setup: Setup, id: string) => void } = {},
+  options: {
+    readonly otherWorkspace?: (setup: Setup, id: string) => void;
+    /** The edit made instead of adding the pictures alone. */
+    readonly edit?: Uint8Array;
+  } = {},
 ) =>
   Effect.gen(function* () {
     const setup = adaWorld();
@@ -128,7 +138,10 @@ const rescueWithPictures = (
           });
           assert.strictEqual(answer.status, "ok");
         }
-        yield* docSync.applyLocalUpdate(sessionIdOf(events), deckWithPictures([imageA, imageB]));
+        yield* docSync.applyLocalUpdate(
+          sessionIdOf(events),
+          options.edit ?? deckWithPictures([imageA, imageB]),
+        );
         yield* settle;
         yield* TestClock.adjust(docSendDelayMillis);
         yield* settle;
@@ -315,5 +328,51 @@ describe("Saving a deck's unsent edits as a new private deck", () => {
         assert.strictEqual(setup.routes.images.get(kept ?? "")?.docId, saved.value.doc.id);
       }),
     ),
+  );
+
+  it.effect(
+    "leaves the old deck's comment anchors out of the copy, keeping its slides and pictures",
+    () => {
+      const commentId = "c0ffee00-1111-4222-8333-444444444444";
+      const slideCommentId = "c0ffee00-5555-4666-8777-888888888888";
+      const ydoc = new Y.Doc();
+      Y.applyUpdate(ydoc, deckWithPictures([imageA, imageB]));
+      for (const [anchor, id] of [
+        [{ slideId: "slide-pictures", elementId: "el-picture-0" }, commentId],
+        [{ slideId: "slide-pictures" }, slideCommentId],
+      ] as const) {
+        assert.isNotNull(applyDeckCommentAnchorToYDoc(ydoc, anchor, id));
+      }
+      const edit = Y.encodeStateAsUpdate(ydoc);
+      assert.strictEqual(readDeckCommentAnchors(ydoc).size, 2);
+      return rescueWithPictures(
+        [imageA, imageB],
+        (setup, deck) =>
+          Effect.gen(function* () {
+            const saved = yield* saveCopy(setup, deck);
+            if (saved.status !== "done") throw new Error(saved.message);
+            const copied = Y.encodeStateAsUpdate(setup.room.ydocOf(saved.value.doc.id));
+            const copy = new Y.Doc();
+            Y.applyUpdate(copy, copied);
+            assert.isFalse(copy.share.has(deckCommentAnchorsRootName));
+            for (const id of [commentId, slideCommentId]) {
+              assert.isFalse(Buffer.from(copied).toString("latin1").includes(id));
+            }
+            assert.deepStrictEqual(
+              deckFromYjsUpdate(copied).slides.map((slide) =>
+                slide.elements.map((each) => each.id),
+              ),
+              [["el-picture-0", "el-picture-1"]],
+            );
+            // Both pictures still went to the copy as its own images.
+            const ids = copyImageIds(setup, saved.value.doc.id);
+            assert.strictEqual(ids.length, 2);
+            for (const id of ids) {
+              assert.strictEqual(setup.routes.images.get(id)?.docId, saved.value.doc.id);
+            }
+          }),
+        { edit },
+      );
+    },
   );
 });

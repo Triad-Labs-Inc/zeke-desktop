@@ -12,7 +12,11 @@ import { Effect, Exit, Queue, Result } from "effect";
 import type { DocsAnswer, SavedDocCopy } from "../../docsIpc.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { ServerApi } from "../ServerApi.ts";
-import { keepDeckRescuePictures, picturesNotKeptNotice } from "./deckRescuePictures.ts";
+import {
+  keepDeckRescuePictures,
+  picturesNotKeptNotice,
+  withoutDeckCommentAnchors,
+} from "./deckRescuePictures.ts";
 import { docNotices } from "./docNotices.ts";
 import type { DocSocket } from "./DocSocket.ts";
 
@@ -112,10 +116,11 @@ export const saveRescueCopy = (options: {
     const deleteCopy = server.deleteDoc(token, workspaceId, copy.id).pipe(Effect.ignore);
     return yield* Effect.gen(function* () {
       // Only a deck's pictures for now: a prose doc's copy names the old doc's images.
+      // A deck's copy has none of the old deck's comments, so none of their anchors.
       const pictures =
         options.kind === "slides"
           ? yield* keepDeckRescuePictures({
-              bytes,
+              bytes: withoutDeckCommentAnchors(bytes),
               keptImage: options.keptImage,
               upload: (image) =>
                 server.uploadDocImage(token, workspaceId, copy.id, image).pipe(

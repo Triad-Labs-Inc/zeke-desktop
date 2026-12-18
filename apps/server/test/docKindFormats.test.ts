@@ -183,7 +183,7 @@ describe("a deck's format", () => {
     expect(docKindFormats.slides.inspectUpdate(Uint8Array.from([255, 1, 2, 3]))).toBeNull();
   });
 
-  it("is copied with its pictures' images, with no anchors and no public page", () => {
+  it("is copied with its pictures' images, anchors comments, and has no public page", () => {
     expect(readWholeState(docKindFormats.slides, deck)).toEqual({
       stripped: deck,
       imageIds: [imageId],
@@ -193,7 +193,59 @@ describe("a deck's format", () => {
     const copied = docKindFormats.slides.rewriteImageIds(deck, new Map([[imageId, copiedId]]));
     expect(collectDeckImageIdsFromYjsUpdate(copied)).toEqual([copiedId]);
     expect(deckFromYjsUpdate(copied).slides[0]?.elements[1]).toMatchObject({ assetId: copiedId });
-    expect(docKindFormats.slides.marksComments).toBe(false);
+    expect(docKindFormats.slides.marksComments).toBe(true);
     expect(docKindFormats.slides.hasPublicPage).toBe(false);
+  });
+
+  it("is copied without its comment anchors", () => {
+    const ydoc = new Y.Doc();
+    Y.applyUpdate(ydoc, deck);
+    const commentId = "c0ffee00-1111-4222-8333-444444444444";
+    const anchored = docKindFormats.slides.applyCommentAnchor(
+      ydoc,
+      { anchor: { kind: "slide", slideId: "slide-1", elementId: "photo" } },
+      commentId,
+    );
+    expect(anchored).not.toBeNull();
+    const whole = readWholeState(docKindFormats.slides, Y.encodeStateAsUpdate(ydoc));
+    expect(whole?.imageIds).toEqual([imageId]);
+    expect(Buffer.from(whole?.stripped ?? []).toString("latin1")).not.toContain(commentId);
+    expect(deckFromYjsUpdate(whole?.stripped ?? deck)).toEqual(deckFromYjsUpdate(deck));
+  });
+});
+
+describe("a new comment's anchor, by kind", () => {
+  const range = { start: btoa("\u0001\u0002"), end: btoa("\u0003") };
+  const slide = { kind: "slide", slideId: "slide-1" } as const;
+
+  it("is a text range on a prose doc, a slide anchor on a deck, and none on a workbook", () => {
+    expect(docKindFormats.doc.readCommentAnchor(range)).toEqual({
+      anchorStart: new Uint8Array([1, 2]),
+      anchorEnd: new Uint8Array([3]),
+    });
+    expect(docKindFormats.doc.readCommentAnchor(slide)).toBe("other-kind");
+    expect(docKindFormats.doc.readCommentAnchor({ start: "", end: "AQ==" })).toBe("invalid");
+
+    expect(docKindFormats.slides.readCommentAnchor(slide)).toEqual({ anchor: slide });
+    expect(
+      docKindFormats.slides.readCommentAnchor({ ...slide, elementId: "title", range }),
+    ).toEqual({
+      anchor: {
+        ...slide,
+        elementId: "title",
+        range: { start: new Uint8Array([1, 2]), end: new Uint8Array([3]) },
+      },
+    });
+    expect(docKindFormats.slides.readCommentAnchor(range)).toBe("other-kind");
+
+    expect(docKindFormats.sheets.readCommentAnchor(slide)).toBe("not-anchored");
+    expect(docKindFormats.sheets.readCommentAnchor(range)).toBe("not-anchored");
+    expect(docKindFormats.sheets.readCommentAnchor({ start: "", end: "AQ==" })).toBe("invalid");
+  });
+
+  it("stands on blocks only in a prose doc", () => {
+    expect(docKindFormats.doc.commentsOnBlocks).toBe(true);
+    expect(docKindFormats.slides.commentsOnBlocks).toBe(false);
+    expect(docKindFormats.sheets.commentsOnBlocks).toBe(false);
   });
 });

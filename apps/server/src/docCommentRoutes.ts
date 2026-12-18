@@ -3,7 +3,7 @@ import {
   CreateDocCommentReplyRequest,
   CreateDocCommentRequest,
   DocComment,
-  type DocCommentAnchor,
+  type DocCommentRequestAnchor,
   DocCommentList,
   DocCommentReply,
   InvalidWorkspaceRequest,
@@ -14,7 +14,8 @@ import { ByteSize, DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
-import { docKindFormatOf } from "./docs/docKindFormats.ts";
+import type { DocCommentMarkAnchor } from "./docs/docCommentAnchors.ts";
+import { type DocKindFormat, docKindFormatOf } from "./docs/docKindFormats.ts";
 import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "./jsonRoutes.ts";
 import { Push } from "./Push.ts";
 import { Rooms } from "./Rooms.ts";
@@ -28,6 +29,9 @@ import { signedInDocAccess } from "./signedInRequests.ts";
  *   comment. With an anchor, the doc's room marks the commented text
  *   itself (`DocRooms.addCommentMark`), so a commenter never sends an
  *   update of their own: the room refuses those from anyone without `edit`.
+ *   The anchor is read by the doc's kind (`readCommentAnchor` of
+ *   `docKindFormats.ts`): a prose range on a prose doc, a slide anchor on a
+ *   deck, none on a workbook; any other is refused.
  * - `POST comments/<commentId>/replies`: a reply.
  * - `POST comments/<commentId>/resolve`: resolving, or reopening.
  *
@@ -50,7 +54,7 @@ const commentBodyMaxSize = ByteSize.kibibytes(32);
 
 const invalidCreateRequest = new InvalidWorkspaceRequest({
   message:
-    'Send JSON like { "body": "…", "quote": "…", "anchor": { "start": "<base64>", "end": "<base64>" }, "targetBlockId": "<blockId>", "mentionedUserIds": [] }; anchor, targetBlockId and mentionedUserIds are optional and anchor cannot be combined with targetBlockId.',
+    'Send JSON like { "body": "…", "quote": "…", "anchor": { "start": "<base64>", "end": "<base64>" }, "targetBlockId": "<blockId>", "mentionedUserIds": [] }; anchor, targetBlockId and mentionedUserIds are optional and anchor cannot be combined with targetBlockId. On a deck, anchor is { "kind": "slide", "slideId": "…", "elementId": "…", "range": { "start": "<base64>", "end": "<base64>" } }, with elementId and range optional.',
 });
 
 const invalidReplyRequest = new InvalidWorkspaceRequest({
@@ -67,6 +71,15 @@ const invalidAnchor = new InvalidWorkspaceRequest({
 
 const anchorNotMarked = new InvalidWorkspaceRequest({
   message: "Comments on this kind of document are on the document as a whole: send no anchor.",
+});
+
+const anchorOfOtherKind = new InvalidWorkspaceRequest({
+  message:
+    'This anchor is for another kind of document: a doc takes { "start", "end" }, a deck { "kind": "slide", "slideId", "elementId", "range" }.',
+});
+
+const blockNotTaken = new InvalidWorkspaceRequest({
+  message: "Comments on this kind of document stand on no block: send no targetBlockId.",
 });
 
 const toReply = (reply: DocCommentReplyRow): DocCommentReply => ({
@@ -136,31 +149,17 @@ const tellDocCommentInboxChanged = (workspaceId: string, userIds: ReadonlyArray<
     );
   });
 
-/** The bytes of one end of an anchor, or `undefined` when they are not base64 of an allowed size. */
-const anchorBytes = (base64: string): Uint8Array | undefined => {
-  let binary: string;
-  try {
-    binary = atob(base64);
-  } catch {
-    return undefined;
-  }
-  if (binary.length === 0 || binary.length > docCommentAnchorMaxBytes) {
-    return undefined;
-  }
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-};
-
-const decodeAnchor = (anchor: DocCommentAnchor | null | undefined) =>
+/** The request's anchor as `format`'s room takes it, `null` for none, or the request's failure. */
+const readAnchor = (format: DocKindFormat, anchor: DocCommentRequestAnchor | null | undefined) =>
   Effect.gen(function* () {
     if (anchor === undefined || anchor === null) {
       return null;
     }
-    const start = anchorBytes(anchor.start);
-    const end = anchorBytes(anchor.end);
-    if (start === undefined || end === undefined) {
-      return yield* invalidAnchor;
-    }
-    return { start, end };
+    const read = format.readCommentAnchor(anchor);
+    if (read === "invalid") return yield* invalidAnchor;
+    if (read === "other-kind") return yield* anchorOfOtherKind;
+    if (read === "not-anchored") return yield* anchorNotMarked;
+    return read satisfies DocCommentMarkAnchor;
   });
 
 /** `GET /api/workspaces/<id>/docs/<docId>/comments`. */
@@ -181,9 +180,14 @@ const createComment = (rawWorkspaceId: string, rawDocId: string) =>
     const body = yield* decodeJsonBody(CreateDocCommentRequest, invalidCreateRequest, {
       maxBodySize: commentBodyMaxSize,
     });
-    const anchor = yield* decodeAnchor(body.anchor);
-    if (anchor !== null && !docKindFormatOf(access.docKind).marksComments) {
-      return yield* anchorNotMarked;
+    const format = docKindFormatOf(access.docKind);
+    const anchor = yield* readAnchor(format, body.anchor);
+    if (
+      body.targetBlockId !== undefined &&
+      body.targetBlockId !== null &&
+      !format.commentsOnBlocks
+    ) {
+      return yield* blockNotTaken;
     }
     const created = yield* (yield* Docs).createComment(access, {
       body: body.body,
@@ -198,8 +202,7 @@ const createComment = (rawWorkspaceId: string, rawDocId: string) =>
         workspaceId: access.workspaceId,
         docId: access.docId,
         commentId: created.comment.id,
-        anchorStart: anchor.start,
-        anchorEnd: anchor.end,
+        ...anchor,
       });
     }
     yield* tellDocCommentsChanged(access.workspaceId, access.docId, created.notifyUserIds);

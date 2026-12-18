@@ -2,6 +2,7 @@ import {
   collectDeckImageIdsFromYjsUpdate,
   rewriteDeckImageIdsInYjsUpdate,
 } from "@zeke/doc-format/deckMedia";
+import { stripDeckCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/deckEditing";
 import { Effect } from "effect";
 
 /**
@@ -22,6 +23,19 @@ import { Effect } from "effect";
  *
  * Never log an id or bytes.
  */
+
+/**
+ * A deck's whole state without its comment anchors, for its copy: the copy
+ * has none of the old deck's comments. Bytes a `Y.Doc` cannot read are
+ * answered as they are: the room refuses them anyway.
+ */
+export const withoutDeckCommentAnchors = (bytes: Uint8Array): Uint8Array => {
+  try {
+    return stripDeckCommentAnchorsFromYjsUpdate(bytes);
+  } catch {
+    return bytes;
+  }
+};
 
 /** What saving a deck's pictures in its copy did. */
 export interface DeckRescuePictures {

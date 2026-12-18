@@ -17,6 +17,7 @@ import {
   inspectDeckUpdateFormat,
   readDeckFromYDoc,
   rewriteDeckImageIdsInYjsUpdate,
+  stripDeckCommentAnchorsFromYjsUpdate,
 } from "@zeke/doc-format/deck";
 import {
   extractWorkbookBlocks,
@@ -26,6 +27,16 @@ import {
 import { type DocKind, docStartFormatVersion } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import type * as Y from "yjs";
+import {
+  type ApplyCommentAnchor,
+  applyNoCommentAnchor,
+  applySlideCommentAnchor,
+  applyTextCommentAnchor,
+  type ReadCommentAnchor,
+  readNoCommentAnchor,
+  readSlideCommentAnchor,
+  readTextCommentAnchor,
+} from "./docCommentAnchors.ts";
 
 /**
  * What the server does with a document's Yjs state, by its kind (`docs.kind`).
@@ -35,7 +46,9 @@ import type * as Y from "yjs";
  *
  * A kind with no format takes any Yjs update at `docStartFormatVersion`,
  * has no reader (its readable copy stays empty while its versions are
- * still kept), no comment anchors and no images.
+ * still kept), no comment anchors and no images. A workbook's cell
+ * anchors would plug in as `readCommentAnchor` and `applyCommentAnchor`
+ * on its entry.
  */
 export interface DocKindFormat {
   /**
@@ -49,10 +62,23 @@ export interface DocKindFormat {
    */
   readonly readBlocks: (update: Uint8Array) => ReadonlyArray<DocBlockInput> | null;
   /**
-   * Whether the room marks commented text itself (`addCommentMark`), so a
-   * comment may name an anchor in the text.
+   * Whether the room anchors comments itself (`addCommentMark`), so a
+   * comment may name an anchor: in a prose doc's text, on a deck's slide.
    */
   readonly marksComments: boolean;
+  /**
+   * A new comment's anchor read for the room, or why it cannot be
+   * (`docCommentAnchors.ts`): an anchor of another kind is refused.
+   */
+  readonly readCommentAnchor: ReadCommentAnchor;
+  /**
+   * Writes a comment's anchor into the room's copy, in one transaction,
+   * and returns just that update; `null`, the copy untouched, when it
+   * cannot anchor there.
+   */
+  readonly applyCommentAnchor: ApplyCommentAnchor;
+  /** Whether a comment may stand on one of its blocks as a whole (`targetBlockId`: an image). */
+  readonly commentsOnBlocks: boolean;
   /** Whether a public link shows the doc as a read-only page. */
   readonly hasPublicPage: boolean;
   /** A whole state without its comment anchors, for a copy. Throws on bytes Yjs cannot apply. */
@@ -91,6 +117,9 @@ const proseFormat: DocKindFormat = {
   inspectUpdate: inspectYjsUpdateFormat,
   readBlocks: readBlocksWith((ydoc) => extractDocBlocks(readProseMirrorDocFromYDoc(ydoc))),
   marksComments: true,
+  readCommentAnchor: readTextCommentAnchor,
+  applyCommentAnchor: applyTextCommentAnchor,
+  commentsOnBlocks: true,
   hasPublicPage: true,
   stripCommentAnchors: stripCommentMarksFromYjsUpdate,
   collectImageIds: collectDocImageIdsFromYjsUpdate,
@@ -110,6 +139,9 @@ const formatlessKind: DocKindFormat = {
   inspectUpdate: inspectPlainYjsUpdate,
   readBlocks: () => [],
   marksComments: false,
+  readCommentAnchor: readNoCommentAnchor,
+  applyCommentAnchor: applyNoCommentAnchor,
+  commentsOnBlocks: false,
   hasPublicPage: false,
   stripCommentAnchors: plainUpdateOf,
   collectImageIds: () => [],
@@ -126,12 +158,17 @@ const workbookFormat: DocKindFormat = {
 
 /**
  * A deck: plain Yjs in the deck layout, read for search, with its pictures'
- * doc images; no comment anchors yet.
+ * doc images, and comments anchored on a slide, an object or a text range
+ * (`deckCommentAnchors.ts` in `@zeke/doc-format`), which a copy leaves out.
  */
 const deckFormat: DocKindFormat = {
   ...formatlessKind,
   inspectUpdate: inspectDeckUpdateFormat,
   readBlocks: readBlocksWith((ydoc) => extractDeckBlocks(readDeckFromYDoc(ydoc))),
+  marksComments: true,
+  readCommentAnchor: readSlideCommentAnchor,
+  applyCommentAnchor: applySlideCommentAnchor,
+  stripCommentAnchors: stripDeckCommentAnchorsFromYjsUpdate,
   collectImageIds: collectDeckImageIdsFromYjsUpdate,
   rewriteImageIds: rewriteDeckImageIdsInYjsUpdate,
 };
