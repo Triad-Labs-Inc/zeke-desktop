@@ -186,18 +186,24 @@ const pointer = (chartId: string): StudioSlideElement => {
   const { chart: _inline, ...box } = newStudioSlideChart("p", "line");
   return { ...box, x: 0, y: 0, chartId };
 };
-/** Selects the chart that shows another's data, the first object or the next. */
+/** Selects the chart that shows another's data: the only object on the first slide. */
 const selectPointer = () => {
   stage().focus();
   fireEvent.keyDown(stage(), { key: "Tab" });
-  if (within(panel()).queryByRole("button", { name: "Edit data" }) !== null) {
-    fireEvent.keyDown(stage(), { key: "Tab" });
-  }
 };
 
 describe("a chart that shows another chart's data", () => {
   it("points to the chart on a slide that changes it", () => {
-    renderEditor(makeSession(deckWith([pointer("c1-chart"), newStudioSlideChart("c1", "column")])));
+    const deck = deckWith([pointer("c1-chart")]);
+    renderEditor(
+      makeSession({
+        ...deck,
+        slides: [
+          ...deck.slides,
+          { id: "slide-2", elements: [newStudioSlideChart("c1", "column")] },
+        ],
+      }),
+    );
     selectPointer();
     expect(within(panel()).getByText(/Select that chart to change it/)).toBeTruthy();
   });
