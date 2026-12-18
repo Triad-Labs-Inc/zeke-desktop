@@ -34,4 +34,20 @@ describe("the slides session's pictures", () => {
     pictures.cancelSave();
     expect(pictures.fitsOneSave(new Set(removed), new Set())).toBe(true);
   });
+
+  it("keeps a picture whose file is gone only while a slide shows it", () => {
+    const pictures = createStudioSlidesSessionAssets([ref("gone"), ref("kept")]);
+    pictures.markUnavailable(["gone"]);
+    const whileShown = pictures.planSave({ shown: new Set(["gone"]), history: new Set() });
+    expect(whileShown.remove).toEqual([]);
+    pictures.commitSave();
+    // Undo may bring it back, but a declaration of a gone file would stop every save.
+    const unshown = pictures.planSave({ shown: new Set(), history: new Set(["gone", "kept"]) });
+    expect(unshown.remove).toEqual(["gone"]);
+    pictures.commitSave();
+    // Shown again, it is declared again.
+    expect(pictures.planSave({ shown: new Set(["gone"]), history: new Set() }).declare).toEqual([
+      ref("gone"),
+    ]);
+  });
 });

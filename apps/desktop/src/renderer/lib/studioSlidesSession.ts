@@ -78,6 +78,8 @@ export interface StudioSlidesVersion {
   readonly deck: StudioSlidesDeck;
   /** The pictures this version declares, in the order they were declared. */
   readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
+  /** The declared pictures whose library file is gone. */
+  readonly unavailableAssetIds?: ReadonlyArray<string>;
   readonly versionId: string;
   readonly versionNumber: number;
 }
@@ -106,6 +108,8 @@ export interface StudioSlidesSessionOptions {
   readonly deck: StudioSlidesDeck;
   /** The pictures the opened version declares. */
   readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
+  /** The declared pictures whose library file is gone. */
+  readonly unavailableAssetIds?: ReadonlyArray<string>;
   readonly versionId: string | null;
   readonly versionNumber: number | null;
   readonly canEdit: boolean;
@@ -198,6 +202,7 @@ export const createStudioSlidesSession = (
   let sentCount = 0;
   let sentDeck = options.deck;
   const pictures = createStudioSlidesSessionAssets(options.assets);
+  pictures.markUnavailable(options.unavailableAssetIds ?? []);
 
   let snapshot: SlidesSessionSnapshot = buildSnapshot();
 
@@ -557,6 +562,8 @@ export const createStudioSlidesSession = (
     },
 
     receiveVersion: (version) => {
+      // Whose version it is does not matter: it says which files are gone now.
+      pictures.markUnavailable(version.unavailableAssetIds ?? []);
       if (saving) {
         arrivedDuringSave = version;
         return;

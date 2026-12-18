@@ -579,6 +579,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         scope: ctx.scope,
         doc: document,
         extraLibraryFileIds: validated.extraLibraryFileIds,
+        shownAssetIds: registry.get(document.kind)?.shownAssetIds?.(document) ?? new Set(),
         ...(onStoreError !== undefined ? { onStoreError } : {}),
       });
       if (!authorized.ok) {
@@ -742,6 +743,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             scope: ctx.scope,
             doc: nextDocument,
             extraLibraryFileIds: validated.extraLibraryFileIds,
+            shownAssetIds: kindHandler?.shownAssetIds?.(nextDocument) ?? new Set(),
             ...(onStoreError !== undefined ? { onStoreError } : {}),
           });
           if (!authorized.ok) {

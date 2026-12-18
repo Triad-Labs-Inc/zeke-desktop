@@ -49,10 +49,13 @@ export const resolveStudioSlidesAssets = (args: {
   readonly deck: StudioSlidesDeck;
   /** "used": only the deck's pictures, as exports need. "declared": the rest after them, as the editor may paste them back. */
   readonly include: "used" | "declared";
+  /** Told each declared picture whose library file this scope cannot find. */
+  readonly onUnavailable?: (assetId: string) => void;
   readonly onStoreError?: (error: StudioStoreError) => void;
 }): Effect.Effect<Readonly<Record<string, StudioResolvedPreviewAsset>>> =>
   Effect.gen(function* () {
-    const { store, directories, scope, envelope, deck, include, onStoreError } = args;
+    const { store, directories, scope, envelope, deck, include, onUnavailable, onStoreError } =
+      args;
     const referencedAssetIds = collectReferencedSlideAssetIds(deck);
     const resolvedAssets: Record<string, StudioResolvedPreviewAsset> = {};
     const seenAssetIds = new Set<string>();
@@ -92,6 +95,9 @@ export const resolveStudioSlidesAssets = (args: {
         ...(onStoreError !== undefined ? { onStoreError } : {}),
       });
       if (!resolvedAsset.ok) {
+        if (resolvedAsset.error === "not_found" || resolvedAsset.error === "invalid_request") {
+          onUnavailable?.(asset.assetId);
+        }
         continue;
       }
       const perAssetMax = Math.min(studioMaxSlidesAssetPreviewBytes, remainingBudget);

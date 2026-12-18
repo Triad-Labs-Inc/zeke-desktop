@@ -26,6 +26,7 @@ import { Effect } from "effect";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, createReadStream } from "node:fs";
 import { open, rm } from "node:fs/promises";
+import path from "node:path";
 import { lstatIfExists, openFileNoFollow } from "../../studio/fsHelpers.ts";
 import { assertContainedPath } from "../../studio/pathContainment.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
@@ -39,6 +40,11 @@ import { resolveContainedLibraryFile } from "./studioPreviewReader.ts";
 
 export interface StudioDocumentKindHandler {
   readonly kind: StudioDocumentKind;
+  /**
+   * The declared assets the document still shows. A save keeps these even
+   * when their library file is gone, so it never fails over a deleted picture.
+   */
+  readonly shownAssetIds?: (document: StudioDocumentEnvelope) => ReadonlySet<string>;
   readonly validateEnvelope?: (
     document: StudioDocumentEnvelope,
   ) => { readonly ok: true } | StudioDocumentOpFailureWire;
@@ -773,10 +779,13 @@ export const authorizeDocumentAssets = (args: {
   readonly scope: StudioScope;
   readonly doc: StudioDocumentEnvelope;
   readonly extraLibraryFileIds: ReadonlySet<string>;
+  /** Declared assets whose file may be gone from this scope's own library. */
+  readonly shownAssetIds?: ReadonlySet<string>;
   readonly onStoreError?: (scope: StudioScope, error: StudioStoreError) => void;
 }): Effect.Effect<{ readonly ok: true } | StudioDocumentOpFailureWire> =>
   Effect.gen(function* () {
-    const { store, directories, scope, doc, extraLibraryFileIds, onStoreError } = args;
+    const { store, directories, scope, doc, extraLibraryFileIds, shownAssetIds, onStoreError } =
+      args;
     const assetIds = new Set<string>();
     const verifiedLibraryFileIds = new Set<string>();
 
@@ -823,10 +832,37 @@ export const authorizeDocumentAssets = (args: {
         return { ok: true as const };
       });
 
+    // Only a file this scope's own library holds a record of can count as
+    // gone; one with no record here may be another scope's and stays refused.
+    const isGoneFromOwnLibrary = (libraryFileId: string): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        const record = yield* store
+          .getLibraryFile(scope, libraryFileId, { includeDeleted: true })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (record === undefined) {
+          return false;
+        }
+        if (record.deletedAt !== null) {
+          return true;
+        }
+        const segments = record.storagePath.split("/");
+        if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+          return false;
+        }
+        return lstatIfExists(path.join(directories.scopeDir(scope), ...segments)) === undefined;
+      });
+
     for (const asset of doc.assets) {
       const check = yield* verifyLibraryFile(asset.libraryFileId, `Asset "${asset.assetId}"`);
       if (!check.ok) {
-        return check;
+        const tolerated =
+          check.error === "unauthorized_asset" &&
+          isSafeLibraryAssetFileId(asset.libraryFileId) &&
+          shownAssetIds?.has(asset.assetId) === true &&
+          (yield* isGoneFromOwnLibrary(asset.libraryFileId));
+        if (!tolerated) {
+          return check;
+        }
       }
       assetIds.add(asset.assetId);
     }

@@ -532,6 +532,7 @@ const buildSlidesPreviewPayload = (args: {
         }
       }
     }
+    const unavailableAssetIds: Array<string> = [];
     const resolvedAssets = yield* resolveStudioSlidesAssets({
       store,
       directories,
@@ -539,6 +540,7 @@ const buildSlidesPreviewPayload = (args: {
       envelope,
       deck,
       include: "declared",
+      onUnavailable: (assetId) => unavailableAssetIds.push(assetId),
       ...(onStoreError !== undefined ? { onStoreError } : {}),
     });
 
@@ -571,6 +573,7 @@ const buildSlidesPreviewPayload = (args: {
         charts,
         assets: envelope.assets,
         resolvedAssets,
+        unavailableAssetIds,
         ...(companionPdfBytes !== undefined ? { companionPdfBytes } : {}),
       },
     };

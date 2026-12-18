@@ -1,5 +1,6 @@
 import {
   collectEnvelopeAndDeckCharts,
+  collectReferencedSlideAssetIds,
   createDefaultStudioSlidesDeck,
   extractSlidesDeckFromEnvelope,
   renderStudioChartSvg,
@@ -110,6 +111,11 @@ export const makeStudioSlidesHandler = (
         },
       },
     });
+  },
+
+  shownAssetIds: (document) => {
+    const deck = extractSlidesDeckFromEnvelope(document);
+    return deck === null ? new Set() : collectReferencedSlideAssetIds(deck);
   },
 
   applyKindPatch: ({ next }) =>

@@ -50,6 +50,8 @@ export interface StudioSlidesSessionAssets {
   readonly cancelSave: () => void;
   /** The session now starts from a version that declares these pictures. */
   readonly adopt: (assets: ReadonlyArray<StudioDocumentAssetRef>) => void;
+  /** The declared pictures whose library file is gone; a save keeps them only while shown. */
+  readonly markUnavailable: (assetIds: ReadonlyArray<string>) => void;
 }
 
 /** A version's asset ids once each; a repeated id would be removed twice and fail every save. */
@@ -103,6 +105,7 @@ export const createStudioSlidesSessionAssets = (
   // a picture in one patch and show it in a later one.
   let declaredByOthers: ReadonlySet<string> = new Set();
   let sentAssetIds: ReadonlyArray<string> = declaredIds;
+  let unavailable: ReadonlySet<string> = new Set();
   const keepPreviewsOfDeclaredOrTaken = () => {
     const ids = new Set([...declaredIds, ...takenUnsaved]);
     keepPreviewsWhere((id) => ids.has(id));
@@ -134,7 +137,7 @@ export const createStudioSlidesSessionAssets = (
         chooseDeclaredAssets({
           known: [...knownAssets.keys()],
           shown,
-          keepable: new Set([...declaredIds, ...takenUnsaved]),
+          keepable: new Set([...declaredIds, ...takenUnsaved].filter((id) => !unavailable.has(id))),
           wanted: new Set([...declaredByOthers, ...history]),
           spare: keptUnusedAssets,
         }),
@@ -185,6 +188,10 @@ export const createStudioSlidesSessionAssets = (
       sentAssetIds = declaredIds;
       remember(assets);
       keepPreviewsOfDeclaredOrTaken();
+    },
+
+    markUnavailable: (assetIds) => {
+      unavailable = new Set(assetIds);
     },
   };
 };
