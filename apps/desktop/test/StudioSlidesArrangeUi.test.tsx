@@ -45,6 +45,7 @@ const deckWith = (elements: ReadonlyArray<StudioSlideElement>): StudioSlidesDeck
 
 const makeSession = (deck: StudioSlidesDeck): StudioSlidesSession =>
   createStudioSlidesSession({
+    assetIds: [],
     deck,
     versionId: "ver-1",
     versionNumber: 1,

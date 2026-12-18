@@ -1,8 +1,10 @@
-import type {
-  StudioDocumentAssetRef,
-  StudioDocumentPatchRequest,
+import {
+  type StudioDocumentAssetRef,
+  type StudioDocumentPatchRequest,
+  studioMaxDocumentAssets,
 } from "@zeke/shared/studioDocumentContracts";
 import {
+  collectReferencedSlideAssetIds,
   studioMaxSlideImageBytes,
   studioSlideImageMimeTypes,
   studioSlideImageRefusals,
@@ -37,14 +39,23 @@ import type {
  * is never silently replaced. Undo history is cleared whenever another writer
  * changes the deck, so undo never removes an agent's edit. A picture taken for
  * the deck is copied into the library at once and declared by the next save.
+ *
+ * Which pictures a save declares: every one the saved deck shows or the undo
+ * history may bring back, then up to `keptUnusedAssets` more, the most
+ * recently taken or declared, so a picture cut and pasted back after a reopen
+ * still shows; the rest are removed. A deck so never fills its asset limit
+ * with pictures nothing uses, and no save is refused for holding too many.
  */
 
 export const studioSlidesUndoLimit = 100;
 const slideImageTypes: ReadonlySet<string> = new Set(studioSlideImageMimeTypes);
 const mergeWindowMs = 1_500;
+export const keptUnusedAssets = 16;
 
 export interface StudioSlidesVersion {
   readonly deck: StudioSlidesDeck;
+  /** The pictures this version declares, in the order they were declared. */
+  readonly assetIds: ReadonlyArray<string>;
   readonly versionId: string;
   readonly versionNumber: number;
 }
@@ -61,9 +72,14 @@ export type StudioSlidesSaveAnswer =
 export type StudioSlidesSave = (
   deck: StudioSlidesDeck,
   base: { readonly versionId: string | null; readonly versionNumber: number | null },
-  /** Pictures taken since the last save, to declare with this one. */
-  newAssets: ReadonlyArray<StudioDocumentAssetRef>,
+  assets: StudioSlidesAssetChanges,
 ) => Promise<StudioSlidesSaveAnswer>;
+
+/** The pictures a save declares and the declared ones it removes. */
+export interface StudioSlidesAssetChanges {
+  readonly declare: ReadonlyArray<StudioDocumentAssetRef>;
+  readonly remove: ReadonlyArray<string>;
+}
 
 /** Copies a picture into the library; Studio's `importStudioSlidesImage`. */
 export type StudioSlidesImportImage = (
@@ -72,6 +88,8 @@ export type StudioSlidesImportImage = (
 
 export interface StudioSlidesSessionOptions {
   readonly deck: StudioSlidesDeck;
+  /** The pictures the opened version declares. */
+  readonly assetIds: ReadonlyArray<string>;
   readonly versionId: string | null;
   readonly versionNumber: number | null;
   readonly canEdit: boolean;
@@ -95,13 +113,14 @@ export const makeStudioSlidesSave =
       request: StudioDocumentPatchRequest,
     ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>,
   ): StudioSlidesSave =>
-  async (deck, base, newAssets) => {
+  async (deck, base, assets) => {
     const answer = await patchDocument({
       fileId,
       ...(base.versionId !== null ? { expectedBaseVersionId: base.versionId } : {}),
       ...(base.versionNumber !== null ? { expectedBaseVersionNumber: base.versionNumber } : {}),
       ops: [
-        ...newAssets.map((asset) => ({ op: "upsert_asset" as const, asset })),
+        ...assets.remove.map((assetId) => ({ op: "remove_asset" as const, assetId })),
+        ...assets.declare.map((asset) => ({ op: "upsert_asset" as const, asset })),
         { op: "replace_body", body: { deck } },
       ],
     });
@@ -161,13 +180,53 @@ export const createStudioSlidesSession = (
   let arrivedDuringSave: StudioSlidesVersion | null = null;
   let sentCount = 0;
   let sentDeck = options.deck;
-  // Pictures taken but not yet declared by a save. They outlive a reload or
-  // a reapply, since a replayed edit may still show them.
-  let undeclaredAssets: Array<StudioDocumentAssetRef> = [];
-  let sentAssets: ReadonlyArray<StudioDocumentAssetRef> = [];
+  // The pictures the base version declares, and every picture taken here,
+  // oldest first. Taken ones are kept for good, so one a save removed can be
+  // declared again when undo or a paste brings it back.
+  let declaredIds: ReadonlyArray<string> = options.assetIds;
+  const takenAssets = new Map<string, StudioDocumentAssetRef>();
+  let sentAssetIds: ReadonlyArray<string> = declaredIds;
   let addedImages: Readonly<Record<string, StudioSlideResolvedAsset>> = {};
 
   let snapshot: SlidesSessionSnapshot = buildSnapshot();
+
+  const usedByDeck = new WeakMap<StudioSlidesDeck, ReadonlySet<string>>();
+  const usedIds = (of: StudioSlidesDeck): ReadonlySet<string> => {
+    let used = usedByDeck.get(of);
+    if (used === undefined) {
+      used = collectReferencedSlideAssetIds(of);
+      usedByDeck.set(of, used);
+    }
+    return used;
+  };
+
+  /** The pictures to declare with a save of `saved`, by the rule above. */
+  const assetsToDeclare = (saved: StudioSlidesDeck): ReadonlyArray<string> => {
+    const known = [...new Set([...declaredIds, ...takenAssets.keys()])];
+    const inDeck = usedIds(saved);
+    const inHistory = new Set<string>();
+    for (const entry of [...undoStack, ...redoStack]) {
+      for (const id of usedIds(entry.before)) inHistory.add(id);
+      for (const id of usedIds(entry.after)) inHistory.add(id);
+    }
+    const newestFirst = [...known].reverse();
+    const keep = new Set(known.filter((id) => inDeck.has(id)));
+    const fill = (ids: ReadonlyArray<string>, most: number) => {
+      for (const id of ids) {
+        if (keep.size >= studioMaxDocumentAssets || most <= 0) return;
+        if (!keep.has(id)) {
+          keep.add(id);
+          most -= 1;
+        }
+      }
+    };
+    fill(
+      newestFirst.filter((id) => inHistory.has(id)),
+      Number.POSITIVE_INFINITY,
+    );
+    fill(newestFirst, keptUnusedAssets);
+    return known.filter((id) => keep.has(id));
+  };
 
   function buildSnapshot(): SlidesSessionSnapshot {
     const blocked = problem?.kind === "conflict";
@@ -243,12 +302,21 @@ export const createStudioSlidesSession = (
     saving = true;
     sentCount = pending.length;
     sentDeck = deck;
-    sentAssets = undeclaredAssets;
+    sentAssetIds = assetsToDeclare(sentDeck);
+    const wasDeclared = new Set(declaredIds);
+    const toKeep = new Set(sentAssetIds);
+    const assets: StudioSlidesAssetChanges = {
+      declare: sentAssetIds.flatMap((id) => {
+        const ref = takenAssets.get(id);
+        return !wasDeclared.has(id) && ref !== undefined ? [ref] : [];
+      }),
+      remove: declaredIds.filter((id) => !toKeep.has(id)),
+    };
     changed();
     const answer = await options.save(
       sentDeck,
       { versionId: base.versionId, versionNumber: base.versionNumber },
-      sentAssets,
+      assets,
     );
     saving = false;
     const arrived = arrivedDuringSave;
@@ -269,7 +337,7 @@ export const createStudioSlidesSession = (
       ownVersionIds.add(answer.versionId);
       base = { deck: sentDeck, versionId: answer.versionId, versionNumber: answer.versionNumber };
       pending = pending.slice(sentCount);
-      undeclaredAssets = undeclaredAssets.filter((asset) => !sentAssets.includes(asset));
+      declaredIds = sentAssetIds;
       if (problem?.kind === "error") {
         problem = null;
       }
@@ -293,6 +361,7 @@ export const createStudioSlidesSession = (
       versionNumber: version.versionNumber,
     };
     deck = version.deck;
+    declaredIds = version.assetIds;
     pending = [];
     undoStack = [];
     redoStack = [];
@@ -399,6 +468,9 @@ export const createStudioSlidesSession = (
       if (image.size > studioMaxSlideImageBytes) {
         return { ok: false, message: studioSlideImageRefusals.tooLarge };
       }
+      if (usedIds(deck).size >= studioMaxDocumentAssets) {
+        return { ok: false, message: studioSlideImageRefusals.tooMany };
+      }
       const bytes = new Uint8Array(await image.arrayBuffer());
       const answer = await options.importImage({ name: image.name, bytes });
       if (!answer.ok) {
@@ -406,7 +478,7 @@ export const createStudioSlidesSession = (
       }
       const assetId = `image-${crypto.randomUUID()}`;
       const { libraryFileId, mimeType, dataUrl } = answer.data;
-      undeclaredAssets = [...undeclaredAssets, { assetId, libraryFileId, mimeType }];
+      takenAssets.set(assetId, { assetId, libraryFileId, mimeType });
       addedImages = { ...addedImages, [assetId]: { dataUrl, mimeType } };
       changed();
       return { ok: true, assetId };

@@ -77,6 +77,7 @@ const makeSession = (
   importImage: StudioSlidesImportImage = importAsLibrary,
 ): StudioSlidesSession =>
   createStudioSlidesSession({
+    assetIds: [],
     deck,
     versionId: "ver-1",
     versionNumber: 1,

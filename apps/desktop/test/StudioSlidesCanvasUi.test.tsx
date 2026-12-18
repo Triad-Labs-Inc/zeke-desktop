@@ -59,6 +59,7 @@ const makeSession = (deck: StudioSlidesDeck): StudioSlidesSession => {
     return { ok: true, versionId: `ver-${version}`, versionNumber: version };
   });
   return createStudioSlidesSession({
+    assetIds: [],
     deck,
     versionId: "ver-1",
     versionNumber: 1,
@@ -398,6 +399,7 @@ describe("editing objects on the slide", () => {
 
   it("selects in a read-only deck, for copying, but moves nothing", () => {
     const session = createStudioSlidesSession({
+      assetIds: [],
       deck: twoBoxes,
       versionId: "ver-1",
       versionNumber: 1,
@@ -422,7 +424,14 @@ describe("editing objects on the slide", () => {
     fireEvent.pointerMove(stage, { pointerId: 1, ...at(1, 300, 300) });
     // An agent moves the box first.
     const agentDeck = deckWith([text("a", "Alpha", 700, 500), text("b", "Beta", 400, 300)]);
-    act(() => session.receiveVersion({ deck: agentDeck, versionId: "agent-2", versionNumber: 2 }));
+    act(() =>
+      session.receiveVersion({
+        assetIds: [],
+        deck: agentDeck,
+        versionId: "agent-2",
+        versionNumber: 2,
+      }),
+    );
     fireEvent.pointerUp(stageAt(1), { pointerId: 1, ...at(1, 300, 300) });
     expect(elementOf(session, "a")).toMatchObject({ x: 700, y: 500 });
     expect(session.getSnapshot().canUndo).toBe(false);
@@ -439,7 +448,14 @@ describe("editing objects on the slide", () => {
       ...twoBoxes,
       slides: [twoBoxes.slides[0]!, { id: "slide-2", elements: [text("n", "New", 0, 0)] }],
     };
-    act(() => session.receiveVersion({ deck: agentDeck, versionId: "agent-2", versionNumber: 2 }));
+    act(() =>
+      session.receiveVersion({
+        assetIds: [],
+        deck: agentDeck,
+        versionId: "agent-2",
+        versionNumber: 2,
+      }),
+    );
     fireEvent.pointerUp(stageAt(1), { pointerId: 1, ...at(1, 300, 300) });
     expect(elementOf(session, "a")).toMatchObject({ x: 250, y: 250 });
     expect(session.getSnapshot().deck.slides[1]!.elements).toHaveLength(1);

@@ -67,6 +67,7 @@ const makeSession = (
       return { ok: true, versionId: `ver-${version}`, versionNumber: version };
     });
   const session = createStudioSlidesSession({
+    assetIds: [],
     deck: options.deck ?? fiveSlideDeck,
     versionId: "ver-1",
     versionNumber: 1,
@@ -376,6 +377,7 @@ describe("<StudioSlidesEditor>", () => {
     // An agent's v4 arrives; Reload latest shows it and drops the change.
     act(() => {
       session.receiveVersion({
+        assetIds: [],
         deck: { ...fiveSlideDeck, slides: fiveSlideDeck.slides.slice(0, 2) },
         versionId: "ver-4",
         versionNumber: 4,
