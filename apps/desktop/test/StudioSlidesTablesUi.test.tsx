@@ -1,0 +1,307 @@
+// @vitest-environment jsdom
+import {
+  defaultStudioSlideTheme,
+  studioMaxTableCols,
+  studioMaxTableRows,
+  type StudioSlideElement,
+  studioSlideHeight,
+  type StudioSlidesDeck,
+  studioSlidesSchemaVersion,
+  type StudioSlideTableElement,
+  studioSlideWidth,
+} from "@zeke/shared/studioSlides";
+import { studioSlideTableLayout } from "@zeke/shared/studioSlidesTables";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
+import {
+  createStudioSlidesSession,
+  type StudioSlidesImportImage,
+  type StudioSlidesSave,
+  type StudioSlidesSession,
+} from "../src/renderer/lib/studioSlidesSession.ts";
+import { installDialogShims } from "./fakeZeke.tsx";
+
+installDialogShims();
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const deckWith = (elements: ReadonlyArray<StudioSlideElement>): StudioSlidesDeck => ({
+  schemaVersion: studioSlidesSchemaVersion,
+  width: studioSlideWidth,
+  height: studioSlideHeight,
+  theme: { ...defaultStudioSlideTheme },
+  slides: [{ id: "slide-1", elements }],
+});
+
+const tableOf = (rows: ReadonlyArray<ReadonlyArray<string>>): StudioSlideTableElement => ({
+  id: "t1",
+  kind: "table",
+  x: 100,
+  y: 100,
+  width: 600,
+  height: 200,
+  rows,
+});
+
+const grid = (rows: number, columns: number) =>
+  Array.from({ length: rows }, (_row, r) =>
+    Array.from({ length: columns }, (_cell, c) => `${r}.${c}`),
+  );
+
+const makeSession = (deck: StudioSlidesDeck): StudioSlidesSession =>
+  createStudioSlidesSession({
+    assets: [],
+    deck,
+    versionId: "ver-1",
+    versionNumber: 1,
+    canEdit: true,
+    save: vi.fn<StudioSlidesSave>(async () => ({ ok: true, versionId: "ver-2", versionNumber: 2 })),
+    requestLatest: () => undefined,
+    importImage: vi.fn<StudioSlidesImportImage>(),
+    saveDelayMs: 60_000,
+  });
+
+const renderEditor = (session: StudioSlidesSession) =>
+  render(
+    <StudioSlidesEditor
+      session={session}
+      title="Q4 Review"
+      subtitle="Studio · Only you"
+      charts={[]}
+      resolvedAssets={{}}
+      exporting={false}
+      onExportPdf={async () => undefined}
+      onExportPptx={async () => undefined}
+    />,
+  );
+
+const table = (session: StudioSlidesSession): StudioSlideTableElement => {
+  const el = session.getSnapshot().deck.slides[0]!.elements[0];
+  if (el?.kind !== "table") {
+    throw new Error("The slide has no table.");
+  }
+  return el;
+};
+const stage = () => screen.getByTestId("slides-stage");
+const panel = () => screen.getByRole("complementary", { name: "Format" });
+const cellEditor = () => screen.getByTestId("slides-table-cell-editor");
+const undo = () =>
+  fireEvent.keyDown(document.activeElement ?? stage(), { key: "z", metaKey: true });
+const tab = (shiftKey = false) => fireEvent.keyDown(cellEditor(), { key: "Tab", shiftKey });
+const type = (text: string) => fireEvent.change(cellEditor(), { target: { value: text } });
+const panelButton = (name: string) => within(panel()).getByRole("button", { name });
+
+/** Selects the table from the keyboard and starts typing in its first cell. */
+const editFirstCell = () => {
+  stage().focus();
+  fireEvent.keyDown(stage(), { key: "Tab" });
+  fireEvent.keyDown(stage(), { key: "Enter" });
+};
+
+describe("inserting a table", () => {
+  it("inserts the size picked from the Insert menu, ready to type in its first cell", () => {
+    const session = makeSession(deckWith([]));
+    renderEditor(session);
+    fireEvent.click(screen.getByRole("button", { name: "Insert" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Table" }));
+    const picker = screen.getByRole("group", { name: "Table size" });
+    fireEvent.pointerEnter(within(picker).getByRole("menuitem", { name: "3 by 4 table" }));
+    expect(picker.parentElement?.textContent).toContain("3 × 4");
+    fireEvent.click(within(picker).getByRole("menuitem", { name: "3 by 4 table" }));
+    expect(table(session).rows).toHaveLength(3);
+    expect(table(session).rows[0]).toHaveLength(4);
+    expect(table(session).headerRow).toBe(true);
+    expect(cellEditor().getAttribute("aria-label")).toBe("Row 1, column 1");
+    expect(document.activeElement).toBe(cellEditor());
+    expect(within(panel()).getByRole("heading", { name: "Table · row 1, column 1" })).toBeTruthy();
+  });
+});
+
+describe("typing in cells", () => {
+  it("types in a cell, moves with Tab and Shift-Tab, and undoes a run of typing in one step", () => {
+    const session = makeSession(deckWith([tableOf(grid(2, 2))]));
+    renderEditor(session);
+    editFirstCell();
+    type("P");
+    type("Plan");
+    expect(table(session).rows[0]![0]).toBe("Plan");
+    tab();
+    expect(cellEditor().getAttribute("aria-label")).toBe("Row 1, column 2");
+    tab();
+    expect(cellEditor().getAttribute("aria-label")).toBe("Row 2, column 1");
+    tab(true);
+    expect(cellEditor().getAttribute("aria-label")).toBe("Row 1, column 2");
+    undo();
+    expect(table(session).rows[0]![0]).toBe("0.0");
+    // The deck's text shows at once in the cell being typed in.
+    tab(true);
+    expect(cellEditor()).toHaveProperty("value", "0.0");
+  });
+
+  it("types in the cell a click lands on, also on a turned table; a drag moves the table instead", () => {
+    const upright = tableOf(grid(3, 3));
+    const fitted = { ...upright, height: studioSlideTableLayout(upright).contentHeight };
+    const session = makeSession(deckWith([{ ...fitted, rotation: 180 }]));
+    renderEditor(session);
+    const slide = stage();
+    slide.setPointerCapture = () => undefined;
+    vi.spyOn(slide, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, studioSlideWidth, studioSlideHeight),
+    );
+    const layout = studioSlideTableLayout(table(session));
+    // Half a turn puts the last cell where the first one is drawn upright.
+    const first = {
+      clientX: layout.columns[0]!.x + 20,
+      clientY: layout.rows[0]!.y + 10,
+    };
+    fireEvent.pointerDown(slide, { pointerId: 1, button: 0, ...first });
+    fireEvent.pointerUp(slide, { pointerId: 1, ...first });
+    expect(cellEditor().getAttribute("aria-label")).toBe("Row 3, column 3");
+
+    const moved = { clientX: first.clientX + 40, clientY: first.clientY + 30 };
+    fireEvent.pointerDown(slide, { pointerId: 2, button: 0, ...first });
+    fireEvent.pointerMove(slide, { pointerId: 2, ...moved });
+    fireEvent.pointerUp(slide, { pointerId: 2, ...moved });
+    expect(screen.queryByTestId("slides-table-cell-editor")).toBeNull();
+    expect(table(session)).toMatchObject({ x: 140, y: 130 });
+  });
+
+  it("adds a row with Tab in the last cell, and stops at the row limit", () => {
+    const session = makeSession(deckWith([tableOf(grid(2, 2))]));
+    renderEditor(session);
+    editFirstCell();
+    tab();
+    tab();
+    tab();
+    tab();
+    expect(table(session).rows).toHaveLength(3);
+    expect(table(session).rows[2]).toEqual(["", ""]);
+    expect(cellEditor().getAttribute("aria-label")).toBe("Row 3, column 1");
+    // The table grew to show the new row.
+    expect(table(session).height).toBeCloseTo(
+      studioSlideTableLayout(table(session)).contentHeight,
+      1,
+    );
+    undo();
+    expect(table(session).rows).toHaveLength(2);
+    cleanup();
+
+    const full = makeSession(deckWith([tableOf(grid(studioMaxTableRows, 1))]));
+    renderEditor(full);
+    editFirstCell();
+    for (let i = 1; i < studioMaxTableRows; i += 1) {
+      tab();
+    }
+    tab();
+    expect(table(full).rows).toHaveLength(studioMaxTableRows);
+    expect(screen.getByText(`A table holds at most ${studioMaxTableRows} rows.`)).toBeTruthy();
+  });
+
+  it("stops typing with Escape and keeps the table selected; Escape never closes the deck", () => {
+    const onClose = vi.fn<() => void>();
+    const session = makeSession(deckWith([tableOf(grid(2, 2))]));
+    render(
+      <StudioSlidesEditor
+        session={session}
+        title="Q4 Review"
+        subtitle="Studio · Only you"
+        charts={[]}
+        resolvedAssets={{}}
+        exporting={false}
+        onExportPdf={async () => undefined}
+        onExportPptx={async () => undefined}
+        onClose={onClose}
+      />,
+    );
+    editFirstCell();
+    fireEvent.keyDown(cellEditor(), { key: "Escape" });
+    expect(screen.queryByTestId("slides-table-cell-editor")).toBeNull();
+    expect(document.activeElement).toBe(stage());
+    expect(within(panel()).getByRole("heading", { name: "Table" })).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("rows and columns from the Format panel", () => {
+  it("adds and deletes rows and columns beside the cell being typed in, each one undo step", () => {
+    const session = makeSession(deckWith([tableOf(grid(2, 2))]));
+    renderEditor(session);
+    editFirstCell();
+    tab();
+    tab(); // Row 2, column 1.
+    fireEvent.click(panelButton("Row above"));
+    expect(table(session).rows.map((row) => row[0])).toEqual(["0.0", "", "1.0"]);
+    // Typing stays in the same cell, now one row down.
+    expect(cellEditor().getAttribute("aria-label")).toBe("Row 3, column 1");
+    fireEvent.click(panelButton("Row below"));
+    expect(table(session).rows).toHaveLength(4);
+    fireEvent.click(panelButton("Column left"));
+    expect(table(session).rows[0]).toEqual(["", "0.0", "0.1"]);
+    fireEvent.click(panelButton("Column right"));
+    expect(table(session).rows[0]).toHaveLength(4);
+    fireEvent.click(panelButton("Delete row"));
+    fireEvent.click(panelButton("Delete column"));
+    expect(table(session).rows).toHaveLength(3);
+    expect(table(session).rows[0]).toHaveLength(3);
+    for (let i = 0; i < 6; i += 1) {
+      undo();
+    }
+    expect(table(session).rows).toEqual(grid(2, 2));
+  });
+
+  it("turns off what would pass the format's limits", () => {
+    const session = makeSession(deckWith([tableOf(grid(studioMaxTableRows, studioMaxTableCols))]));
+    renderEditor(session);
+    editFirstCell();
+    for (const name of ["Row above", "Row below", "Column left", "Column right"]) {
+      expect(panelButton(name).hasAttribute("disabled")).toBe(true);
+    }
+    cleanup();
+    const single = makeSession(deckWith([tableOf([["only"]])]));
+    renderEditor(single);
+    editFirstCell();
+    expect(panelButton("Delete row").hasAttribute("disabled")).toBe(true);
+    expect(panelButton("Delete column").hasAttribute("disabled")).toBe(true);
+  });
+});
+
+describe("the table's format", () => {
+  it("turns the header row off and on, with undo", () => {
+    const session = makeSession(deckWith([tableOf(grid(2, 2))]));
+    renderEditor(session);
+    stage().focus();
+    fireEvent.keyDown(stage(), { key: "Tab" });
+    const header = within(panel()).getByRole("switch", { name: "Header row" });
+    expect(header.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(header);
+    expect(table(session).headerRow).toBe(false);
+    undo();
+    expect(table(session).headerRow).toBeUndefined();
+  });
+
+  it("fills the cell being typed in, or every cell when none is, and sets which lines show", () => {
+    const session = makeSession(deckWith([tableOf(grid(2, 2))]));
+    renderEditor(session);
+    editFirstCell();
+    tab();
+    fireEvent.click(within(panel()).getByRole("button", { name: /^Cell fill/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Accent/ }));
+    expect(table(session).cellFills).toEqual([
+      [null, defaultStudioSlideTheme.accent],
+      [null, null],
+    ]);
+    fireEvent.keyDown(cellEditor(), { key: "Escape" });
+    fireEvent.click(within(panel()).getByRole("button", { name: /^Cell fill/ }));
+    fireEvent.click(screen.getByRole("button", { name: "None" }));
+    expect(table(session).cellFills).toBeUndefined();
+
+    fireEvent.click(within(panel()).getByRole("button", { name: "Borders, All" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Rows only" }));
+    expect(table(session).borders).toBe("rows");
+    expect(stage().querySelectorAll('[data-element-kind="table"] line')).toHaveLength(1);
+  });
+});

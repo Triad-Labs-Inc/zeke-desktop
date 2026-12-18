@@ -1,0 +1,177 @@
+import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import {
+  studioMaxSlideCellLength,
+  studioSlideTableCellPadding,
+  studioSlideTableDefaultFontSize,
+  type StudioSlideTableElement,
+  studioSlideTableLineHeight,
+  type StudioSlideTheme,
+} from "@zeke/shared/studioSlides";
+import {
+  type StudioSlideTableCell,
+  studioSlideTableLayout,
+  studioSlideTableRowKind,
+} from "@zeke/shared/studioSlidesTables";
+import { type KeyboardEvent, memo, useLayoutEffect, useRef } from "react";
+import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
+
+/** The table cell being typed in. */
+export interface SlideTableCellEditing extends StudioSlideTableCell {
+  readonly elementId: string;
+}
+
+/**
+ * The cell Tab moves to, or Shift-Tab back to: along the row, then to the
+ * next row's first cell. Null past the last cell, where Tab adds a row, and
+ * before the first, where Shift-Tab stays.
+ */
+export const nextSlideTableCell = (
+  table: StudioSlideTableElement,
+  cell: StudioSlideTableCell,
+  back: boolean,
+): StudioSlideTableCell | null => {
+  const columns = table.rows[0]?.length ?? 0;
+  const index = cell.row * columns + cell.column + (back ? -1 : 1);
+  if (index < 0 || index >= table.rows.length * columns) {
+    return null;
+  }
+  return { row: Math.floor(index / columns), column: index % columns };
+};
+
+/**
+ * Types in one table cell, in place over the slide. Each change is a
+ * `set_table_cell` edit; a run of typing in one cell is one undo step. The
+ * text shown is always the deck's, so an undo or someone else's version shows
+ * at once. Tab moves to the next cell and Tab in the last cell adds a row;
+ * Escape stops typing and leaves the table selected.
+ */
+export const StudioSlidesTableCellEditor = memo(function StudioSlidesTableCellEditor({
+  table,
+  cell,
+  slideId,
+  theme,
+  scale,
+  apply,
+  onMove,
+  onEnd,
+}: {
+  readonly table: StudioSlideTableElement;
+  readonly cell: StudioSlideTableCell;
+  readonly slideId: string;
+  readonly theme: StudioSlideTheme;
+  /** Screen pixels per slide unit, so the cell's outline stays one weight at any zoom. */
+  readonly scale: number;
+  readonly apply: (
+    commands: ReadonlyArray<StudioSlidesCommand>,
+    options?: SlidesApplyOptions,
+  ) => boolean;
+  readonly onMove: (cell: StudioSlideTableCell) => void;
+  readonly onEnd: () => void;
+}) {
+  const fieldRef = useRef<HTMLTextAreaElement | null>(null);
+  const layout = studioSlideTableLayout(table);
+  const column = layout.columns[cell.column];
+  const row = layout.rows[cell.row];
+
+  // Typing starts at the end of each cell it moves to.
+  useLayoutEffect(() => {
+    const field = fieldRef.current;
+    if (field !== null) {
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(field.value.length, field.value.length);
+    }
+  }, [table.id, cell.row, cell.column]);
+
+  if (column === undefined || row === undefined) {
+    return null;
+  }
+
+  const setText = (text: string) =>
+    apply(
+      [
+        {
+          type: "set_table_cell",
+          slideId,
+          elementId: table.id,
+          row: cell.row,
+          column: cell.column,
+          text,
+        },
+      ],
+      { mergeKey: `cell:${slideId}:${table.id}:${cell.row}:${cell.column}` },
+    );
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onEnd();
+      return;
+    }
+    if (event.key !== "Tab" || event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const next = nextSlideTableCell(table, cell, event.shiftKey);
+    if (next !== null) {
+      onMove(next);
+      return;
+    }
+    if (
+      !event.shiftKey &&
+      apply([{ type: "insert_table_row", slideId, elementId: table.id, at: table.rows.length }])
+    ) {
+      onMove({ row: table.rows.length, column: 0 });
+    }
+  };
+
+  const fontSize = table.fontSize ?? studioSlideTableDefaultFontSize;
+  const header = studioSlideTableRowKind(table, cell.row) === "header";
+  const rotation = table.rotation ?? 0;
+  return (
+    // The table's own box, turned as it is, so the cell sits where the slide draws it.
+    <div
+      className="pointer-events-none absolute"
+      style={{
+        left: table.x,
+        top: table.y,
+        width: table.width,
+        height: table.height,
+        opacity: table.opacity,
+        transform: rotation !== 0 ? `rotate(${rotation}deg)` : undefined,
+      }}
+    >
+      <textarea
+        ref={fieldRef}
+        data-testid="slides-table-cell-editor"
+        aria-label={`Row ${cell.row + 1}, column ${cell.column + 1}`}
+        aria-keyshortcuts="Tab Shift+Tab Escape"
+        value={table.rows[cell.row]?.[cell.column] ?? ""}
+        maxLength={studioMaxSlideCellLength}
+        spellCheck
+        // Presses inside the cell place the caret; they are not slide gestures.
+        onPointerDown={(event) => event.stopPropagation()}
+        onDoubleClick={(event) => event.stopPropagation()}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={onKeyDown}
+        className="pointer-events-auto absolute block resize-none overflow-hidden border-0 bg-transparent outline-solid outline-foreground"
+        style={{
+          left: column.x - table.x,
+          top: row.y - table.y,
+          width: column.width,
+          height: row.height,
+          outlineWidth: 1.5 / scale,
+          padding: `${studioSlideTableCellPadding.y}px ${studioSlideTableCellPadding.x}px`,
+          fontFamily: theme.sansFont,
+          fontSize,
+          fontWeight: header ? 600 : 400,
+          lineHeight: `${fontSize * studioSlideTableLineHeight}px`,
+          color: header
+            ? (table.headerColor ?? theme.foreground)
+            : (table.cellColor ?? theme.foreground),
+        }}
+      />
+    </div>
+  );
+});

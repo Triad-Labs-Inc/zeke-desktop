@@ -12,6 +12,7 @@ import {
   newStudioSlideShape,
   newStudioSlideTextBox,
 } from "@zeke/shared/studioSlidesObjects";
+import { newStudioSlideTable } from "@zeke/shared/studioSlidesTables";
 import { type ChangeEvent, type RefObject, useRef } from "react";
 import type { SlidesSession } from "../../lib/slidesSession.ts";
 import type { SlideInsert } from "./studio-slides-insert.tsx";
@@ -43,7 +44,7 @@ export interface SlideInsertActions {
 }
 
 /**
- * Inserting text boxes, shapes, lines and pictures. Each insert is one edit,
+ * Inserting text boxes, shapes, lines, tables and pictures. Each insert is one edit,
  * so one undo step; a picture is taken by the session first, then placed.
  */
 export const useSlideInsertActions = ({
@@ -53,6 +54,7 @@ export const useSlideInsertActions = ({
   apply,
   choose,
   editText,
+  editTable,
   onNotice,
 }: {
   readonly session: SlidesSession;
@@ -63,6 +65,8 @@ export const useSlideInsertActions = ({
   readonly choose: (ids: ReadonlyArray<string>) => void;
   /** Starts typing in a new text box. */
   readonly editText: (elementId: string) => void;
+  /** Starts typing in a new table's first cell. */
+  readonly editTable: (elementId: string) => void;
   readonly onNotice: (message: string) => void;
 }): SlideInsertActions => {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -166,6 +170,11 @@ export const useSlideInsertActions = ({
         return;
       case "image":
         openPicker("insert");
+        return;
+      case "table":
+        if (add(slideId, [newStudioSlideTable(id, what.rows, what.columns)])) {
+          editTable(id);
+        }
         return;
       default: {
         const exhaustive: never = what;

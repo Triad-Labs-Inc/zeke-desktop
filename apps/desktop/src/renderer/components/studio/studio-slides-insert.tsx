@@ -13,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
 import { ToolbarButton } from "../ui/toolbar.tsx";
+import { SlideTableSizePicker } from "./studio-slides-table-picker.tsx";
 
 /** A shape the Insert menu offers; a line is its own item. */
 export type SlideInsertShape = Exclude<StudioSlideShapeKind, "line">;
@@ -22,7 +23,8 @@ export type SlideInsert =
   | { readonly kind: "text" }
   | { readonly kind: "image" }
   | { readonly kind: "shape"; readonly shape: SlideInsertShape }
-  | { readonly kind: "line" };
+  | { readonly kind: "line" }
+  | { readonly kind: "table"; readonly rows: number; readonly columns: number };
 
 /** T inserts a text box and L a line, while the slide or the editor has the keys. */
 export const slideInsertForKey = (event: {
@@ -199,6 +201,14 @@ export function StudioSlidesInsertTools({
             <span className="flex-1">Line</span>
             <span className="text-muted-foreground">L</span>
           </DropdownMenuItem>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>Table</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <SlideTableSizePicker
+                onPick={(rows, columns) => onInsert({ kind: "table", rows, columns })}
+              />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={onNewSlide}>New slide</DropdownMenuItem>
         </DropdownMenuContent>

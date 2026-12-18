@@ -48,14 +48,19 @@ export function FormatSection({
 /** A property's name on the left and its control on the right, as in the design. */
 export function FormatRow({
   label,
+  labelId,
   children,
 }: {
   readonly label: string;
+  /** For a control named by the row's label, such as a switch. */
+  readonly labelId?: string;
   readonly children: ReactNode;
 }) {
   return (
     <div className="flex min-h-7 items-center justify-between gap-2">
-      <span className="text-[13px]/[18px] text-muted-foreground">{label}</span>
+      <span id={labelId} className="text-[13px]/[18px] text-muted-foreground">
+        {label}
+      </span>
       <div className="flex min-w-0 items-center gap-1.5">{children}</div>
     </div>
   );
@@ -64,11 +69,14 @@ export function FormatRow({
 export function PanelButton({
   disabled,
   pressed,
+  destructive = false,
   onClick,
   children,
 }: {
   readonly disabled: boolean;
   readonly pressed?: boolean;
+  /** Removes something, such as a table row: its label is red. */
+  readonly destructive?: boolean;
   readonly onClick: () => void;
   readonly children: string;
 }) {
@@ -80,7 +88,10 @@ export function PanelButton({
       disabled={disabled}
       aria-pressed={pressed}
       onClick={onClick}
-      className="h-auto px-2 py-[3px] text-[12px]/[18px] font-normal aria-pressed:bg-accent"
+      className={cn(
+        "h-auto px-2 py-[3px] text-[12px]/[18px] font-normal aria-pressed:bg-accent",
+        destructive ? "text-destructive" : null,
+      )}
     >
       {children}
     </Button>
