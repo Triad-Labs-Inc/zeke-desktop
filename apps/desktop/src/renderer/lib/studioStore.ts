@@ -26,6 +26,7 @@ import { findLastEligibleBaselineRun } from "./studioModelSwitch.ts";
 import { removeChatsFromState } from "./studioPatches.ts";
 import { createStudioPreviewAndSearchActions } from "./studioPreviewAndSearchActions.ts";
 import { createStudioStoreSync } from "./studioStoreSync.ts";
+import { flushPendingDocSavesForScope } from "./studioWorkspaceSwitch.ts";
 import {
   draftKeyOf,
   initialScopedFields,
@@ -266,6 +267,7 @@ export const createStudioStore = (
         });
         if (nextScope !== null) {
           void sync.fetchSnapshot(true);
+          void flushPendingDocSavesForScope(nextScope, actions.patchDocument);
         }
       },
 

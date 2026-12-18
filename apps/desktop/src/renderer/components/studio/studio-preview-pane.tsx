@@ -9,8 +9,9 @@ import {
   isHistoricalPreview,
   previewActiveVersionNumber,
 } from "../file-preview/file-preview-types.ts";
-import { studioPublishDefaultTitle } from "../../../studioPublishKinds.ts";
+import { studioNameWithoutExtension } from "../../../studioPublishKinds.ts";
 import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
+import { StudioDocEditor } from "./studio-doc-editor.tsx";
 import { StudioPublishBar } from "./studio-publish-bar.tsx";
 import { StudioSheetsViewer } from "./studio-sheets-viewer.tsx";
 import { StudioSlidesDocument } from "./studio-slides-document.tsx";
@@ -284,7 +285,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
           <StudioPublishBar
             fileId={readyPayload.fileId}
             documentKind="sheets"
-            title={studioPublishDefaultTitle(source.displayName)}
+            title={studioNameWithoutExtension(source.displayName)}
             scope={scope}
           />
         )}
@@ -310,6 +311,17 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
           onReloadLatest={handleReloadLatest}
         />
       </div>
+    ) : readyPayload?.kind === "doc" ? (
+      <StudioDocEditor
+        key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
+        payload={readyPayload}
+        readOnly={source.isHistorical === true || !readyPayload.isLatest}
+        scope={scope}
+        onPatchDocument={actions.patchDocument}
+        onImportImage={actions.importDocImage}
+        onTakeTitleFocus={actions.takeTitleFocus}
+        onReloadLatest={handleReloadLatest}
+      />
     ) : undefined;
 
   const notice =

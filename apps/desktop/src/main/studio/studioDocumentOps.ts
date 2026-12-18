@@ -1,7 +1,9 @@
 import {
   canonicalJsonStringify,
   defaultMimeTypeForDocumentKind,
+  defaultExtensionForDocumentKind,
   defaultRelativePathForDocument,
+  isStudioAgentDocumentKind,
   renderStudioChartSvg,
   sanitizeDocumentFileStem,
   StudioDocumentCreateRequestSchema,
@@ -23,6 +25,7 @@ import {
   studioMaxDocumentBytes,
   studioMaxDocumentPatchOps,
   type StudioScope,
+  studioDocumentKinds,
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
 import { randomUUID } from "node:crypto";
@@ -88,7 +91,18 @@ export interface StudioDocumentExecutionContext {
   readonly chatId?: string | null;
   readonly runId?: string | null;
   readonly isActive?: () => boolean;
+  /**
+   * `"agent"` for a run's tool call: it may create and patch only the kinds
+   * agents edit (`studioAgentDocumentKinds`). Left out for the user's own.
+   */
+  readonly caller?: "agent";
 }
+
+const agentKindRefused = (kind: string) =>
+  failDocOp(
+    "unsupported_format",
+    `Agents cannot create or edit Studio ${kind} documents; only slides and sheets.`,
+  );
 
 export interface StudioDocumentOpsDeps {
   readonly store: StudioStoreService;
@@ -542,6 +556,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         return classifyRawDocumentValidationFailure(rawRequest);
       }
       const req = parsed.value;
+      if (ctx.caller === "agent" && !isStudioAgentDocumentKind(req.kind)) {
+        return agentKindRefused(req.kind);
+      }
       const fileId = randomUUID();
 
       let sourceChatId = ctx.chatId ?? null;
@@ -576,6 +593,17 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       if (!isSafeDocumentRelativePath(relPath)) {
         return failDocOp("invalid_payload", "Invalid relative document path.");
       }
+      // A file is read as the kind its extension names (`.doc.json`), so a
+      // document never takes another kind's.
+      const lowerRelPath = relPath.toLowerCase();
+      if (
+        studioDocumentKinds.some(
+          (kind) =>
+            kind !== req.kind && lowerRelPath.endsWith(defaultExtensionForDocumentKind(kind)),
+        )
+      ) {
+        return failDocOp("invalid_payload", "The path names another kind of Studio document.");
+      }
 
       const initialDoc = req.initialDocument;
       if (initialDoc !== undefined && initialDoc.kind !== req.kind) {
@@ -591,7 +619,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         docId: initialDoc?.docId ?? fileId,
         title: req.title,
         elements: initialDoc?.elements ?? [],
-        assets: initialDoc?.assets ?? [],
+        assets: req.initialAssets ?? initialDoc?.assets ?? [],
         charts: initialDoc?.charts ?? [],
         metadata: initialDoc?.metadata ?? {},
         ...(req.initialBody !== undefined
@@ -744,6 +772,12 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           const currentRead = yield* readDocumentUnlocked(ctx, targetFileId, latest.versionNumber);
           if (!currentRead.ok) {
             return currentRead;
+          }
+          if (
+            ctx.caller === "agent" &&
+            !isStudioAgentDocumentKind(currentRead.data.document.kind)
+          ) {
+            return agentKindRefused(currentRead.data.document.kind);
           }
 
           const applied = applyDocumentPatchOps(currentRead.data.document, req.ops);

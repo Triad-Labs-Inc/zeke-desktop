@@ -28,6 +28,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
+import { afterStudioSaves, selectWorkspaceAfterStudioSaves } from "../lib/studioWorkspaceSwitch.ts";
 import { WorkspaceSetupFlow } from "./workspace-setup.tsx";
 import { ZekeMark } from "./zeke-mark.tsx";
 
@@ -238,7 +239,7 @@ function ChooseWhereToStart({
   const titleId = useId();
   const entries = allWorkspaces(workspaces.view);
   const pick = async ({ accountId, workspace }: AccountWorkspace) => {
-    const ok = await workspaces.act(() => window.zeke.selectWorkspace(accountId, workspace.id));
+    const ok = await workspaces.act(() => selectWorkspaceAfterStudioSaves(accountId, workspace.id));
     if (ok) {
       onDone();
     }
@@ -347,7 +348,7 @@ function AccountPill({
                 key={account.id}
                 onSelect={() => {
                   void workspaces
-                    .act(() => window.zeke.selectAccount(account.id))
+                    .act(() => afterStudioSaves(() => window.zeke.selectAccount(account.id)))
                     .then((ok) => {
                       if (ok) onSwitched();
                     });

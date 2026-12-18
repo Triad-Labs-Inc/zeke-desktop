@@ -25,6 +25,9 @@ export const docImageMaxBytes = 25 * 1024 * 1024;
  */
 export const docImageMaxPixels = 50_000_000;
 
+/** The most images one Space publish may stage (`spacePublishImages.ts` in `@zeke/db`). */
+export const docMaxImagesPerPublish = 256;
+
 /** The widest and tallest side an image may have, as a message file's. */
 export const docImageMaxSide = maxImageSide;
 

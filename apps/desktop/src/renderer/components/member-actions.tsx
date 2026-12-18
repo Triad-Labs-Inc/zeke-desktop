@@ -1,5 +1,9 @@
 import { type FormEvent, useId, useState } from "react";
 import { dayInputValue, todayInputValue } from "../lib/days.ts";
+import {
+  afterStudioSaves,
+  clearPendingDocSavesForWorkspace,
+} from "../lib/studioWorkspaceSwitch.ts";
 import type { Member, MembersController, WorkspaceMembers } from "../lib/useMembers.ts";
 import { Notice } from "./notice.tsx";
 import {
@@ -203,7 +207,16 @@ export function LeaveWorkspace({
             <AlertDialogAction
               action={() =>
                 members.act(() =>
-                  window.zeke.leaveWorkspace(workspace.accountId, workspace.workspaceId),
+                  afterStudioSaves(async () => {
+                    const view = await window.zeke.leaveWorkspace(
+                      workspace.accountId,
+                      workspace.workspaceId,
+                    );
+                    if (view.notice === null) {
+                      clearPendingDocSavesForWorkspace(workspace.accountId, workspace.workspaceId);
+                    }
+                    return view;
+                  }),
                 )
               }
             >

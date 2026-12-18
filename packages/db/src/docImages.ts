@@ -539,7 +539,9 @@ export const markStaleStoringDocImagesRemoving = (input: {
  * The sweep: marks at most `limit` images left `ready` with no doc
  * `removing`, for nobody: a doc deleted by a Worker from before images (a
  * rollback) or removed via `users` deletion cascading `docs.owner_id`
- * leaves its images so. Rows another statement holds are skipped. Answers
+ * leaves its images so. An image staged for a publish not finished
+ * (`spacePublishImages.ts`) has no doc yet and is left alone: dropping the
+ * publish marks it. Rows another statement holds are skipped. Answers
  * how many. `onlyWorkspaceIds` keeps it to those workspaces, for tests, as
  * {@link listRemovingDocImages}.
  */
@@ -553,7 +555,7 @@ export const markOrphanDocImagesRemoving = (input: {
       .execute<{ readonly id: string }>(
         sql`with orphans as (
             select id from ${docImages}
-            where doc_id is null and status <> 'removing'
+            where doc_id is null and publish_doc_id is null and status <> 'removing'
               and ${onlyWorkspacesOf(input.onlyWorkspaceIds)}
             order by created_at
             limit ${input.limit}

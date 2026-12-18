@@ -26,7 +26,9 @@ import type {
   StudioChatSummary,
   StudioDocumentIpcAnswer,
   StudioDocumentPatchResult,
+  StudioDocImageImport,
   StudioErrorCode,
+  StudioImportDocImageRequest,
   StudioImportSlidesImageRequest,
   StudioInvalidatedEvent,
   StudioLibraryFilePreviewPayload,
@@ -139,6 +141,8 @@ export interface StudioStoreState {
   readonly previewTarget: StudioPreviewTarget | null;
   readonly previewState: StudioPreviewLoadState;
   readonly previewDisclosure: StudioPreviewDisclosure | null;
+  /** The doc a New doc just made: its title takes the caret when its editor opens. */
+  readonly pendingTitleFocusFileId: string | null;
   readonly fileSearchQuery: string;
   readonly fileSearchFilter: StudioFilesUiFilter;
   readonly fileSearchResults: ReadonlyArray<StudioLibrarySearchMatch> | null;
@@ -225,8 +229,27 @@ export interface StudioStoreActions {
   readonly importSlidesImage: (
     request: Pick<StudioImportSlidesImageRequest, "name" | "bytes">,
   ) => Promise<StudioAnswer<StudioSlidesImageImport>>;
+  /** Copies an image for a private doc into the library; the doc declares it when it next saves. */
+  readonly importDocImage: (
+    request: Pick<StudioImportDocImageRequest, "name" | "bytes">,
+  ) => Promise<StudioAnswer<StudioDocImageImport>>;
+  /**
+   * Starts a new private doc in the library and opens it, entirely on this
+   * computer; answers its file id, or `null` when it could not be made.
+   */
+  readonly createPrivateDoc: () => Promise<string | null>;
+  /**
+   * Whether the editor of `fileId` takes the caret into its title: once,
+   * for the doc New doc just made.
+   */
+  readonly takeTitleFocus: (fileId: string) => boolean;
+  /**
+   * Saves a version. `docScope` is the workspace the document was opened
+   * in, when the editor knows it: a save never lands in another one.
+   */
   readonly patchDocument: (
     request: StudioDocumentPatchRequest,
+    docScope?: StudioScope,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
   /** Exports to the Downloads folder; the answer names the file and how to show it. */
   readonly exportDocumentToDownloads: (
@@ -291,6 +314,7 @@ export const initialScopedFields = (): Omit<
   previewTarget: null,
   previewState: { status: "idle" },
   previewDisclosure: null,
+  pendingTitleFocusFileId: null,
   fileSearchQuery: "",
   fileSearchFilter: "all",
   fileSearchResults: null,

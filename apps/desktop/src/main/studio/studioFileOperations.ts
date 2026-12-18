@@ -25,6 +25,8 @@ import type {
   StudioImportAttachmentsRequest,
   StudioImportSlidesImageRequest,
   StudioSlidesImageImport,
+  StudioImportDocImageRequest,
+  StudioDocImageImport,
   StudioImportSpreadsheetCopyRequest,
   StudioImportSpreadsheetCopyResult,
   StudioLibraryFilePreviewPayload,
@@ -85,6 +87,13 @@ import {
   type StudioProjection,
 } from "./studioProjection.ts";
 import { importSlidesImageToLibrary } from "./studioSlidesImageImport.ts";
+import {
+  type ImportedDocImages,
+  importDocImageToLibrary,
+  importDocImagesToLibrary,
+  purgeLibraryFiles,
+  readLibraryDocImage,
+} from "./studioDocImages.ts";
 import { listLibraryFileVersions, restoreLibraryFileVersion } from "./studioVersionHistory.ts";
 
 /**
@@ -103,6 +112,45 @@ export interface StudioFileOperationsService {
   readonly importSlidesImage: (
     request: StudioImportSlidesImageRequest,
   ) => Effect.Effect<StudioAnswer<StudioSlidesImageImport>>;
+  /** An image for a private doc, added to the library (`importDocImageToLibrary`). */
+  readonly importDocImage: (
+    request: StudioImportDocImageRequest,
+  ) => Effect.Effect<StudioAnswer<StudioDocImageImport>>;
+  /**
+   * The checked bytes of a library image (`studioDocImages.ts`), or `null`
+   * for one gone or not an image a doc takes: a publish's images. Main
+   * process only.
+   */
+  readonly readLibraryDocImage: (request: {
+    readonly expectedScope: StudioScope;
+    readonly libraryFileId: string;
+  }) => Effect.Effect<StudioAnswer<Uint8Array | null>>;
+  /**
+   * Adds images to the library, all or none, without telling the window
+   * yet (`importDocImagesToLibrary`): a private copy's images. Main process only.
+   */
+  readonly importDocImages: (request: {
+    readonly expectedScope: StudioScope;
+    readonly images: ReadonlyArray<Uint8Array>;
+  }) => Effect.Effect<StudioAnswer<ImportedDocImages>>;
+  /**
+   * Shows the images `importDocImages` added, once kept, in the window's
+   * library, if their scope is still the active one. Main process only.
+   */
+  readonly showImportedDocImages: (request: {
+    readonly expectedScope: StudioScope;
+    readonly fileIds: ReadonlyArray<string>;
+  }) => Effect.Effect<StudioAnswer<null>>;
+  /**
+   * Removes the images `importDocImages` added, as if never added, in the
+   * `scope` it answered: whichever scope is active now, so a workspace
+   * switched meanwhile never strands them. Never fails; what it cannot
+   * remove is logged. Main process only.
+   */
+  readonly purgeImportedDocImages: (request: {
+    readonly scope: StudioScope;
+    readonly fileIds: ReadonlyArray<string>;
+  }) => Effect.Effect<void>;
   readonly listLibraryFiles: (
     request?: StudioListLibraryFilesRequest,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
@@ -398,6 +446,67 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
           },
         }),
       ),
+
+    importDocImage: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        importDocImageToLibrary({
+          store,
+          directories,
+          scope,
+          name: request.name,
+          bytes: request.bytes,
+          fileLock,
+          projection,
+          onStoreError: recordScopeError,
+          onVersionCommitted: (committedScope, file, version) => {
+            indexer.enqueue(committedScope, file, version);
+          },
+        }),
+      ),
+
+    readLibraryDocImage: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        readLibraryDocImage({
+          store,
+          directories,
+          scope,
+          libraryFileId: request.libraryFileId,
+        }).pipe(Effect.map((bytes) => ({ ok: true as const, data: bytes }))),
+      ),
+
+    importDocImages: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        importDocImagesToLibrary({
+          store,
+          directories,
+          scope,
+          images: request.images,
+          fileLock,
+          onStoreError: recordScopeError,
+          onVersionCommitted: (committedScope, file, version) => {
+            indexer.enqueue(committedScope, file, version);
+          },
+        }),
+      ),
+
+    showImportedDocImages: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        Effect.gen(function* () {
+          const files = yield* Effect.forEach(request.fileIds, (fileId) =>
+            store.getLibraryFile(scope, fileId).pipe(Effect.orElseSucceed(() => undefined)),
+          );
+          const patches = files.flatMap((file) =>
+            file === undefined ? [] : [{ kind: "library_file_upserted" as const, file }],
+          );
+          if (patches.length > 0) {
+            yield* projection.emitScopePatches(scope, patches);
+          }
+          return { ok: true as const, data: null };
+        }),
+      ),
+
+    purgeImportedDocImages: (request) =>
+      purgeLibraryFiles({ store, directories, scope: request.scope, fileIds: request.fileIds }),
 
     listLibraryFiles: (
       request?: StudioListLibraryFilesRequest,
@@ -1007,6 +1116,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
             scope: args.scope,
             chatId: args.chatId,
             runId: args.runId,
+            caller: "agent",
             ...(args.isActive !== undefined ? { isActive: args.isActive } : {}),
           },
           args.request,

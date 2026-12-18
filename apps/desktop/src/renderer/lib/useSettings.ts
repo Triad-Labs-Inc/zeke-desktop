@@ -11,6 +11,7 @@ import {
 import type { WorkspacesController } from "./useWorkspaces.ts";
 import { type AccountWorkspace, entryKey, findSelectedEntry } from "./workspaces.ts";
 import { pausePlayback } from "./mediaPlayback.ts";
+import { selectWorkspaceAfterStudioSaves } from "./studioWorkspaceSwitch.ts";
 
 export interface SettingsController {
   /** The section on screen, or `undefined` while Settings is closed. */
@@ -185,7 +186,7 @@ export function useSettings(
         current === undefined ? current : { ...current, staysFor: targetKey },
       );
       void actWorkspacesView(() =>
-        window.zeke.selectWorkspace(entry.accountId, entry.workspace.id),
+        selectWorkspaceAfterStudioSaves(entry.accountId, entry.workspace.id),
       ).then((next) => {
         if (next === undefined || selectionKeyOf(next) !== targetKey) {
           setOpened((current) =>

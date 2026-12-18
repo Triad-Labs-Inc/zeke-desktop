@@ -117,25 +117,41 @@ describe("The sheet's live save word (D23)", () => {
     push(zeke, state({ unsentCount: 2 }));
     expect(within(header(main)).getByText("Saving…")).toBeTruthy();
     push(zeke, state({ status: "offline", unsentCount: 2 }));
-    expect(within(header(main)).getByText("Offline")).toBeTruthy();
+    expect(within(header(main)).getByText(/^Offline/)).toBeTruthy();
     push(zeke, state({ unsentCount: 1, sizeLimit: "reached", canEdit: false }));
     expect(within(header(main)).getByText("Not saved")).toBeTruthy();
   }, 20_000);
 });
 
 describe("A sheet offline (C19)", () => {
-  it("says so in sheet words while down or reconnecting, and not once live", async () => {
+  it("says so in the header's status line, with the edits waiting, and fades the faces", async () => {
     const zeke = launch("d-offline");
     const { main } = await openSheet();
     const state = stateOf("d-offline");
-    const words =
+    const banner =
       "You're offline. Edits to this sheet are kept on this computer and sync when Zeke reconnects.";
+    const status = () => header(main).querySelector("p.flex")?.textContent;
+    push(zeke, state({ status: "offline", unsentCount: 3 }));
+    expect(status()).toBe("Q1 planning · Offline · 3 edits will save when you reconnect");
+    expect(within(header(main)).getByText(/^Offline · 3 edits/).className).toContain(
+      "text-mention",
+    );
+    // C19a: no banner, and the save word does not say it twice.
+    expect(within(main).queryByText(banner)).toBeNull();
+    expect(within(header(main)).queryByText("Offline")).toBeNull();
+    const faces = header(main).querySelector(".opacity-40");
+    expect(faces).not.toBeNull();
     push(zeke, state({ status: "offline", unsentCount: 1 }));
-    expect(within(main).getByText(words)).toBeTruthy();
-    push(zeke, state({ status: "connecting", unsentCount: 1 }));
-    expect(within(main).getByText(words)).toBeTruthy();
+    expect(status()).toBe("Q1 planning · Offline · 1 edit will save when you reconnect");
+    push(zeke, state({ status: "offline" }));
+    expect(status()).toBe("Q1 planning · Offline");
+    // C19b: coming back.
+    push(zeke, state({ status: "connecting", unsentCount: 3 }));
+    expect(status()).toBe("Q1 planning · Reconnecting… · 3 edits waiting to save");
+    expect(within(main).queryByText(banner)).toBeNull();
     push(zeke, state());
-    expect(within(main).queryByText(words)).toBeNull();
+    expect(status()).toMatch(/^Q1 planning · Edited /);
+    expect(header(main).querySelector(".opacity-40")).toBeNull();
   }, 20_000);
 });
 
@@ -153,7 +169,13 @@ describe("Access removed while a sheet is open (C20)", () => {
       }),
     );
     const banner = await within(main).findByRole("alert");
-    expect(banner.textContent).toContain("You no longer have access to this sheet.");
+    // C20a: a bold heading, the words, and the buttons on the right.
+    expect(
+      within(banner).getByText("You no longer have access to this sheet.").className,
+    ).toContain("font-semibold");
+    expect(banner.textContent).toContain(
+      "The edits you made while offline couldn't be saved to it. They are kept on this computer.",
+    );
     expect(banner.textContent).not.toContain("doc");
     within(banner).getByRole("button", { name: "Discard" });
     // The grid stays to read, its toolbar dimmed under the banner and out of reach.
@@ -196,10 +218,14 @@ describe("Access removed while a sheet is open (C20)", () => {
     push(zeke, stateOf("d-gone")({ status: "access-ended", canEdit: false }));
     await within(main).findByRole("heading", { name: "You no longer have access to this sheet" });
     expect(
-      within(main).getByText("Pick another sheet in the sidebar, or start a new one."),
+      within(main).getByText("Pick another document in the sidebar, or start a new one."),
     ).toBeTruthy();
     expect(within(main).queryByRole("grid")).toBeNull();
     expect(within(main).queryByRole("toolbar")).toBeNull();
+    // C20b: the header keeps the name and Space, with nothing at its right.
+    expect(within(header(main)).getByText("FY27 revenue model")).toBeTruthy();
+    expect(header(main).textContent).toContain("Q1 planning");
+    expect(within(header(main)).queryByRole("button")).toBeNull();
   }, 20_000);
 
   it("never offers a lowered role's refused edits to rescue: they are dropped", async () => {
@@ -227,7 +253,7 @@ describe("Access removed while a sheet is open (C20)", () => {
     );
     const banner = await within(main).findByRole("alert");
     expect(banner.textContent).toContain(
-      "This sheet has reached its size limit. The edits you wrote while offline couldn't be saved to it.",
+      "This sheet has reached its size limit.The edits you made while offline couldn't be saved to it.",
     );
     within(banner).getByRole("button", { name: "Save as a new private sheet" });
     within(banner).getByRole("button", { name: "Discard" });
@@ -239,10 +265,16 @@ describe("A sheet's size limit (C21, D25)", () => {
     const zeke = launch("d-near");
     const { user, main } = await openSheet();
     const state = stateOf("d-near");
-    const warning =
-      "This sheet is close to its size limit. Once it is full, new edits can't be saved.";
+    const warning = "This sheet is nearly at its size limit.";
     push(zeke, state({ sizeLimit: "near" }));
-    expect(within(main).getByText(warning)).toBeTruthy();
+    // D25: a "Nearly full" chip, the bold sentence and the advice, on the warm bar.
+    const bar = within(main).getByText(warning).closest("[role=status]");
+    if (!(bar instanceof HTMLElement)) throw new Error("No size bar");
+    expect(bar.className).toContain("bg-thread-tint");
+    expect(within(bar).getByText("Nearly full")).toBeTruthy();
+    expect(bar.textContent).toContain(
+      "Deleting sheets you no longer need, or old imported data, will make room.",
+    );
     await user.click(within(main).getByRole("button", { name: "Dismiss" }));
     expect(within(main).queryByText(warning)).toBeNull();
     push(zeke, state({ sizeLimit: "near", unsentCount: 1 }));
@@ -269,8 +301,11 @@ describe("A sheet's size limit (C21, D25)", () => {
     );
     const alert = await within(main).findByRole("alert");
     expect(alert.textContent).toBe(
-      "This sheet has reached its size limit. New edits can't be saved.",
+      "This sheet has reached its size limit. New edits can't be saved.You can still read and export it.",
     );
+    // C21b: the toolbar dims, out of reach.
+    const dimmed = within(main).getByTestId("sheets-toolbar-dimmed");
+    expect(dimmed.contains(within(main).getByRole("toolbar"))).toBe(true);
     const updates = zeke.docUpdates.length;
     const grid = within(main).getByRole("grid");
     act(() => {

@@ -55,12 +55,15 @@ export function RowMenu({
   className,
   icon = <EllipsisIcon aria-hidden="true" />,
   align = "start",
+  contentClassName = "w-48",
   children,
 }: {
   label: string;
   className?: string;
   icon?: ReactNode;
   align?: "start" | "end";
+  /** The menu's own classes; 192 wide by default. */
+  contentClassName?: string;
   children: (then: (run: () => void) => void) => ReactNode;
 }) {
   const afterMenu = useAfterMenuClose();
@@ -82,7 +85,7 @@ export function RowMenu({
       >
         {icon}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align={align} className="w-48">
+      <DropdownMenuContent align={align} className={contentClassName}>
         {children(afterMenu.afterClose)}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -184,6 +187,7 @@ export function DocLifecycleItems({
   ask,
   afterOthers = false,
   separated = false,
+  deleteLabel = "Delete",
   children = null,
 }: {
   doc: DocEncoded;
@@ -194,6 +198,8 @@ export function DocLifecycleItems({
   /** Whether items come before these: Delete then goes after a separator. */
   afterOthers?: boolean;
   separated?: boolean;
+  /** Delete's words: "Delete sheet" in a workbook's header (A7). */
+  deleteLabel?: string;
   children?: ReactNode;
 }) {
   const spaceId = spaceIdOf(doc);
@@ -228,7 +234,7 @@ export function DocLifecycleItems({
               )
             }
           >
-            Delete
+            {deleteLabel}
           </DropdownMenuItem>
         </>
       ) : null}

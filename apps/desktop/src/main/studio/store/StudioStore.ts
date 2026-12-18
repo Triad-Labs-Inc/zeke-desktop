@@ -255,6 +255,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       listLibraryFileVersions: lift((db) => db.listLibraryFileVersions),
       deleteLibraryFileVersions: lift((db) => db.deleteLibraryFileVersions),
       deleteLibraryFile: lift((db) => db.deleteLibraryFile),
+      purgeLibraryFile: lift((db) => db.purgeLibraryFile),
       indexLibraryFileContent: lift((db) => db.indexLibraryFileContent),
       listUnindexedLibraryFiles: lift((db) => db.listUnindexedLibraryFiles),
       searchLibraryFiles: lift((db) => db.searchLibraryFiles),
@@ -264,6 +265,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       forgetPendingPublish: lift((db) => db.forgetPendingPublish),
       recordCopiedFrom: lift((db) => db.recordCopiedFrom),
       getCopiedFrom: lift((db) => db.getCopiedFrom),
+      listCopiedFrom: lift((db) => db.listCopiedFrom),
     };
 
     return service;

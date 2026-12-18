@@ -4,6 +4,7 @@ import { roleInSentence } from "../lib/roles.ts";
 import { type AccountsController, hasUsableAccount, signedInAccounts } from "../lib/useAccounts.ts";
 import type { JoinController, PendingInvite } from "../lib/useJoin.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
+import { afterStudioSaves } from "../lib/studioWorkspaceSwitch.ts";
 import { activeAccountIdOf } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import { OnboardingCard, OnboardingDivider, OnboardingTitle } from "./onboarding-layout.tsx";
@@ -476,7 +477,7 @@ function ChooseAccount({
             disabled={joining || accountId === undefined}
             onClick={() => {
               if (accountId === undefined) return undefined;
-              return join.act(() => window.zeke.joinWorkspace(accountId));
+              return join.act(() => afterStudioSaves(() => window.zeke.joinWorkspace(accountId)));
             }}
           >
             Join workspace

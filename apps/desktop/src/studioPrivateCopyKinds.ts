@@ -5,18 +5,34 @@ import type { StudioDocumentKind } from "@zeke/shared/studioDocumentContracts";
  * What each Space document kind that can be copied into Studio becomes
  * there. The window's "Take a private copy", its confirmation and the main
  * process's save read only this, so a kind joins by adding an entry here
- * and its converter in `main/studio/studioPrivateCopyConverters.ts`. Only
- * workbooks are copied for now; decks and prose docs follow.
+ * and its converter in `main/studio/studioPrivateCopyConverters.ts`.
+ * Workbooks and prose docs are copied for now; decks follow.
  */
 export interface StudioPrivateCopyKind {
   /** The Studio document kind it becomes. */
   readonly studioKind: StudioDocumentKind;
   /** One of it, in a sentence: "sheet". */
   readonly noun: string;
+  /** What the copy holds, in the confirmation's words (board E30). */
+  readonly copied: string;
+  /** Whether Studio's agents can edit it there, which the confirmation then says. */
+  readonly agentsCanEdit: boolean;
 }
 
 export const studioPrivateCopyKinds: Partial<Record<DocKind, StudioPrivateCopyKind>> = {
-  sheets: { studioKind: "sheets", noun: "sheet" },
+  sheets: {
+    studioKind: "sheets",
+    noun: "sheet",
+    copied: "All sheets, formulas, formatting and charts",
+    agentsCanEdit: true,
+  },
+  // Agents cannot edit a prose doc in Studio yet, so its confirmation never says they can.
+  doc: {
+    studioKind: "doc",
+    noun: "doc",
+    copied: "Document text, formatting and images",
+    agentsCanEdit: false,
+  },
 };
 
 /** The private copy kind of a Space document kind, or `undefined` for one Studio cannot hold. */
@@ -25,12 +41,19 @@ export const studioPrivateCopyKindOf = (
 ): StudioPrivateCopyKind | undefined =>
   Object.entries(studioPrivateCopyKinds).find(([candidate]) => candidate === kind)?.[1];
 
+/** The name a copy starts with in the confirmation: "Q4 review (my copy)". */
+export const studioPrivateCopyDefaultName = (title: string) =>
+  `${title.trim() === "" ? "Untitled" : title.trim()} (my copy)`;
+
 /** The window's words while a copy is saved, once it is, and when it is not. */
 export const studioPrivateCopyNotices = {
-  saving: (noun: string) => `Saving a private copy of this ${noun} to Studio…`,
-  saved: (noun: string) =>
-    `Saved a private copy to Studio. Only you can see it, and changes to it stay out of this ${noun}.`,
+  saving: "Saving a copy to Studio…",
+  saved: "Copy saved to Studio",
+  failedTitle: "Couldn't copy to Studio",
+  tryAgain: "Check your connection and try again.",
   notCopyable: (noun: string) => `This ${noun} can't be copied into Studio.`,
   studioUnavailable: "Studio isn't open for this workspace, so nothing was copied.",
   failed: "The private copy couldn't be saved. Nothing was added to Studio. Try again in a moment.",
+  imagesUnavailable:
+    "The images in this document couldn't be downloaded. Nothing was added to Studio. Try again in a moment.",
 } as const;

@@ -33,3 +33,43 @@ export const PublishToSpaceRequest = Schema.Struct({
 });
 
 export type PublishToSpaceRequest = typeof PublishToSpaceRequest.Type;
+
+/**
+ * `POST` an image's raw bytes (`application/octet-stream`, at most
+ * `docImageMaxBytes`) to stage it for the publish of `requestId`, before
+ * the seed that names it is sent (editors). `slotId` is the client's own
+ * uuid for the image in this publish, the same on every retry, so the
+ * same slot sent again answers the image already stored; it says nothing
+ * of where the image came from. Nobody can read a staged image: it
+ * becomes the new document's when the publish finishes, if the seed
+ * names it, and is removed otherwise.
+ */
+export const spacePublishImagePath = (
+  workspaceId: string,
+  spaceId: string,
+  requestId: string,
+  slotId: string,
+  kind: DocKind,
+) =>
+  `${spacePublishPath(workspaceId, spaceId)}/${encodeURIComponent(requestId)}/images/${encodeURIComponent(slotId)}?kind=${encodeURIComponent(kind)}`;
+
+/**
+ * What staging an image answers: the id the seed names it by, or that the
+ * publish already finished (an earlier try's), so nothing was stored and
+ * the seed is to be sent as it is to collect the document.
+ */
+export const SpacePublishImageResult = Schema.Union([
+  Schema.TaggedStruct("SpacePublishImageStaged", { imageId: Schema.String }),
+  Schema.TaggedStruct("SpacePublishImageFinished", {}),
+]);
+
+export type SpacePublishImageResult = typeof SpacePublishImageResult.Type;
+
+/**
+ * `DELETE` drops the caller's own unfinished publish of `requestId` in the
+ * Space, with every image staged for it, so they stop counting toward the
+ * workspace's storage at once: for a client that stops before sending the
+ * seed. A finished publish is never touched. Answers 204 either way.
+ */
+export const spacePublishRequestPath = (workspaceId: string, spaceId: string, requestId: string) =>
+  `${spacePublishPath(workspaceId, spaceId)}/${encodeURIComponent(requestId)}`;

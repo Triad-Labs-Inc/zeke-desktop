@@ -15,6 +15,7 @@ import {
   validateStudioSheetsWorkbook,
   validateStudioSlidesDeck,
 } from "@zeke/shared";
+import { studioDocBodyOf, isStudioDocPath } from "@zeke/shared/studioDocs";
 import { studioFileKindForPath, studioSafeServeMimeType } from "@zeke/shared/studioFileUrls";
 import { Effect, Option, Schema } from "effect";
 import { randomUUID } from "node:crypto";
@@ -40,6 +41,8 @@ import {
   resolveContainedLibraryFile,
   type ResolvedContainedLibraryFile,
 } from "./studioContainedFile.ts";
+import { resolveStudioDocAssets } from "./studioDocAssets.ts";
+import { readPrivateDocSnapshot } from "./studioDocYjs.ts";
 import {
   resolveStudioSlidesAssets,
   studioMaxSlidesAssetPreviewBytes,
@@ -87,6 +90,9 @@ const isSlidesLibraryFile = (
   file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
 ): boolean => isSlidesDocumentPath(file.relativePath) || isSlidesDocumentPath(file.displayName);
 
+const isDocLibraryFile = (file: Pick<StudioLibraryFile, "relativePath" | "displayName">) =>
+  isStudioDocPath(file.relativePath) || isStudioDocPath(file.displayName);
+
 const isSheetsDocumentPath = (filePath: string): boolean =>
   filePath.toLowerCase().endsWith(".sheets.json");
 
@@ -123,7 +129,7 @@ const isInlinePreviewableFile = (
   file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
   safeMimeType: string,
 ): boolean => {
-  if (isSlidesLibraryFile(file) || isSheetsLibraryFile(file)) {
+  if (isSlidesLibraryFile(file) || isSheetsLibraryFile(file) || isDocLibraryFile(file)) {
     return true;
   }
   const kind = studioFileKindForPath(file.relativePath);
@@ -147,7 +153,7 @@ const isInlinePreviewableFile = (
 const previewByteLimitForFile = (
   file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
 ): number => {
-  if (isSlidesLibraryFile(file) || isSheetsLibraryFile(file)) {
+  if (isSlidesLibraryFile(file) || isSheetsLibraryFile(file) || isDocLibraryFile(file)) {
     return studioMaxDocumentBytes;
   }
   const kind = studioFileKindForPath(file.relativePath);
@@ -394,6 +400,20 @@ export const readStudioLibraryFilePreview = (args: {
       });
     }
 
+    if (isDocLibraryFile(file)) {
+      return yield* buildDocPreviewPayload({
+        store: args.store,
+        directories: args.directories,
+        scope: args.scope,
+        file,
+        version,
+        isLatest,
+        safeMimeType,
+        bytes: read.bytes,
+        ...(args.onStoreError !== undefined ? { onStoreError: args.onStoreError } : {}),
+      });
+    }
+
     if (isSheetsLibraryFile(file)) {
       return buildSheetsPreviewPayload({
         file,
@@ -575,6 +595,86 @@ const buildSlidesPreviewPayload = (args: {
         resolvedAssets,
         unavailableAssetIds,
         ...(companionPdfBytes !== undefined ? { companionPdfBytes } : {}),
+      },
+    };
+  });
+
+const buildDocPreviewPayload = (args: {
+  readonly store: StudioStoreService;
+  readonly directories: StudioDirectoriesService;
+  readonly scope: StudioScope;
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion | null;
+  readonly isLatest: boolean;
+  readonly safeMimeType: string;
+  readonly bytes: Uint8Array;
+  readonly onStoreError?: (error: StudioStoreError) => void;
+}): Effect.Effect<StudioAnswer<StudioLibraryFilePreviewPayload>> =>
+  Effect.gen(function* () {
+    const { file, version, isLatest, safeMimeType, bytes } = args;
+    const textFallback = (notice: string): StudioAnswer<StudioLibraryFilePreviewPayload> => ({
+      ok: true,
+      data: {
+        kind: "text",
+        fileId: file.fileId,
+        versionId: version?.versionId ?? file.latestVersionId,
+        versionNumber: version?.versionNumber ?? null,
+        isLatest,
+        displayName: file.displayName,
+        relativePath: file.relativePath,
+        mimeType: safeMimeType,
+        sizeBytes: bytes.byteLength,
+        bytes,
+        notice,
+      },
+    });
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } catch {
+      return textFallback("This doc is not valid JSON. Showing raw source text instead.");
+    }
+    const decoded = decodeStudioDocumentEnvelope(parsedJson);
+    if (Option.isNone(decoded) || decoded.value.kind !== "doc") {
+      return textFallback("This file is not a valid Studio doc. Showing raw source text instead.");
+    }
+    const envelope = decoded.value;
+    const body = studioDocBodyOf(envelope.body);
+    const reading = body === null ? null : readPrivateDocSnapshot(body.snapshot);
+    if (body === null || reading === null || envelope.assets.length > studioMaxDocumentAssets) {
+      return textFallback("This doc could not be read. Showing raw source text instead.");
+    }
+    const unavailableAssetIds: Array<string> = [];
+    const resolvedAssets = yield* resolveStudioDocAssets({
+      store: args.store,
+      directories: args.directories,
+      scope: args.scope,
+      envelope,
+      shownAssetIds: new Set(reading.imageIds),
+      onUnavailable: (assetId) => unavailableAssetIds.push(assetId),
+      ...(args.onStoreError !== undefined ? { onStoreError: args.onStoreError } : {}),
+    });
+    return {
+      ok: true as const,
+      data: {
+        kind: "doc" as const,
+        fileId: file.fileId,
+        versionId: version?.versionId ?? file.latestVersionId,
+        versionNumber: version?.versionNumber ?? null,
+        isLatest,
+        displayName: file.displayName,
+        relativePath: file.relativePath,
+        mimeType: safeMimeType,
+        sizeBytes: bytes.byteLength,
+        bytes,
+        file,
+        version,
+        title: envelope.title,
+        body,
+        assets: envelope.assets,
+        resolvedAssets,
+        unavailableAssetIds,
       },
     };
   });

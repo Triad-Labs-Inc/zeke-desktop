@@ -32,6 +32,7 @@ import type {
   StudioSheetsWorkbook,
   StudioSlidesDeck,
 } from "@zeke/shared";
+import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
 
 export type { RunnerSupervisorPhase, StudioDocumentPatchResult };
@@ -77,6 +78,7 @@ export const StudioIpcChannel = {
   saveStudioDocumentExport: "studio:save-document-export",
   importStudioSpreadsheetCopy: "studio:import-spreadsheet-copy",
   importStudioSlidesImage: "studio:import-slides-image",
+  importStudioDocImage: "studio:import-doc-image",
   saveStudioDocumentExportToDownloads: "studio:save-document-export-to-downloads",
   showStudioDocumentExport: "studio:show-document-export",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
@@ -120,6 +122,7 @@ export const studioChannels = [
   StudioIpcChannel.saveStudioDocumentExport,
   StudioIpcChannel.importStudioSpreadsheetCopy,
   StudioIpcChannel.importStudioSlidesImage,
+  StudioIpcChannel.importStudioDocImage,
   StudioIpcChannel.saveStudioDocumentExportToDownloads,
   StudioIpcChannel.showStudioDocumentExport,
 ] as const;
@@ -388,6 +391,20 @@ export interface StudioImportSlidesImageRequest extends StudioExpectedScopeGuard
   readonly bytes: Uint8Array;
 }
 
+/** An image for a private doc, as bytes: from a file picker, a drop or a paste. */
+export interface StudioImportDocImageRequest extends StudioExpectedScopeGuard {
+  readonly name: string;
+  readonly bytes: Uint8Array;
+}
+
+/** A doc image copied into the library: the doc declares it as an asset of this file. */
+export interface StudioDocImageImport {
+  readonly libraryFileId: string;
+  readonly mimeType: string;
+  readonly width: number;
+  readonly height: number;
+}
+
 /** A picture copied into the library, with its pixel size when its bytes tell it. */
 export interface StudioSlidesImageImport {
   readonly libraryFileId: string;
@@ -526,10 +543,38 @@ export interface StudioLibraryFileSheetsPreviewPayload {
   readonly notice?: string;
 }
 
+/** A private prose doc (`.doc.json`), with its images read for the editor. */
+export interface StudioLibraryFileDocPreviewPayload {
+  readonly kind: "doc";
+  readonly fileId: string;
+  readonly versionId: string | null;
+  readonly versionNumber: number | null;
+  readonly isLatest: boolean;
+  readonly displayName: string;
+  readonly relativePath: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly bytes: Uint8Array;
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion | null;
+  readonly title: string;
+  /** The doc's Yjs state in base64 and its stored format (`studioDocs.ts`). */
+  readonly body: StudioDocBody;
+  /** Every image the doc declares; an image block's `imageId` is one's `assetId`. */
+  readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
+  /** `data:` URLs by `assetId`, for the images whose bytes could be read. */
+  readonly resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>>;
+  /** Declared images whose library file is gone; a save drops them once nothing shows them. */
+  readonly unavailableAssetIds?: ReadonlyArray<string>;
+  readonly companionPdfBytes?: Uint8Array;
+  readonly notice?: string;
+}
+
 export type StudioLibraryFilePreviewPayload =
   | StudioLibraryFileBinaryPreviewPayload
   | StudioLibraryFileSlidesPreviewPayload
-  | StudioLibraryFileSheetsPreviewPayload;
+  | StudioLibraryFileSheetsPreviewPayload
+  | StudioLibraryFileDocPreviewPayload;
 
 export interface StudioRevealLibraryFileRequest extends StudioExpectedScopeGuard {
   readonly fileId: string;
@@ -652,6 +697,9 @@ export interface StudioZekeApi {
   readonly importStudioSlidesImage: (
     request: StudioImportSlidesImageRequest,
   ) => Promise<StudioAnswer<StudioSlidesImageImport>>;
+  readonly importStudioDocImage: (
+    request: StudioImportDocImageRequest,
+  ) => Promise<StudioAnswer<StudioDocImageImport>>;
   readonly listStudioLibraryFiles: (
     request?: StudioListLibraryFilesRequest,
   ) => Promise<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;

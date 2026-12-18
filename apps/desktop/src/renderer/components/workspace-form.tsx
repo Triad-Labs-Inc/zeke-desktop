@@ -2,6 +2,7 @@ import { workspaceNameMaxLength } from "@zeke/shared/workspaceNames";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
+import { afterStudioSaves } from "../lib/studioWorkspaceSwitch.ts";
 import { activeAccountIdOf } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
@@ -98,7 +99,9 @@ export function CreateWorkspaceForm({
     }
     setSubmitted(true);
     setPending(true);
-    const created = await workspaces.act(() => window.zeke.createWorkspace(accountId, name));
+    const created = await workspaces.act(() =>
+      afterStudioSaves(() => window.zeke.createWorkspace(accountId, name)),
+    );
     if (!mounted.current) {
       return;
     }

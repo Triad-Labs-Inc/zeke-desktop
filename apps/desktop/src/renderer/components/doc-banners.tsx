@@ -110,9 +110,19 @@ export const docBannerWords = (kind: DocKind) => {
       deleted: `This ${noun} was deleted`,
       "access-ended": `You no longer have access to this ${noun}`,
     },
-    goneHint: `Pick another ${noun} in the sidebar, or start a new one.`,
+    goneHint: "Pick another document in the sidebar, or start a new one.",
   } as const;
 };
+
+/** A workbook's own banner words (boards C20a, C21 and D25), beside `docBannerWords("sheets")`. */
+export const sheetBannerWords = {
+  rescueKept:
+    "The edits you made while offline couldn't be saved to it. They are kept on this computer.",
+  sizeNearChip: "Nearly full",
+  sizeNear: "This sheet is nearly at its size limit.",
+  sizeNearAdvice: "Deleting sheets you no longer need, or old imported data, will make room.",
+  sizeReachedAfter: "You can still read and export it.",
+} as const;
 
 /**
  * The documents whose size warning was dismissed, for the rest of this
@@ -197,6 +207,21 @@ export function DocBanners({
     setPending(true);
     void action().finally(() => setPending(false));
   };
+  if (docKind === "sheets") {
+    return (
+      <SheetBanner
+        notice={notice}
+        words={words}
+        pending={pending}
+        sizeWarningShown={docId !== null && !dismissed}
+        onSaveCopy={() => run(onSaveCopy)}
+        onDiscard={() => run(onDiscard)}
+        onDismissSizeWarning={() => {
+          if (docId !== null) sizeWarningDismissals.dismiss(docId);
+        }}
+      />
+    );
+  }
   if (notice.kind === "rescue") {
     return (
       <div
@@ -241,6 +266,99 @@ export function DocBanners({
     <p
       role={notice.kind === "error" || notice.kind === "size-reached" ? "alert" : "status"}
       className="mb-6 rounded-md border border-border bg-muted/50 px-4 py-3 text-[13px]/5"
+    >
+      {text}
+    </p>
+  );
+}
+
+/**
+ * A workbook's banner: a full-width bar under its header, over its toolbar
+ * (boards C20a, C21 and D25), where a prose doc's sits in its column.
+ */
+function SheetBanner({
+  notice,
+  words,
+  pending,
+  sizeWarningShown,
+  onSaveCopy,
+  onDiscard,
+  onDismissSizeWarning,
+}: {
+  notice: Exclude<DocNotice, null | { readonly kind: "gone" }>;
+  words: ReturnType<typeof docBannerWords>;
+  pending: boolean;
+  sizeWarningShown: boolean;
+  onSaveCopy: () => void;
+  onDiscard: () => void;
+  onDismissSizeWarning: () => void;
+}) {
+  if (notice.kind === "rescue") {
+    return (
+      <div
+        role="alert"
+        className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2 border-b border-border bg-background px-4 py-3"
+      >
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <p className="text-sm/5 font-semibold text-foreground">{words.rescue[notice.why]}</p>
+          <p className="text-[13px]/5 text-foreground/80">{sheetBannerWords.rescueKept}</p>
+        </div>
+        <div className="flex shrink-0 gap-2">
+          <Button disabled={pending} onClick={onSaveCopy}>
+            {words.saveCopy}
+          </Button>
+          <Button variant="outline" disabled={pending} onClick={onDiscard}>
+            Discard
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  if (notice.kind === "size-near") {
+    if (!sizeWarningShown) {
+      return null;
+    }
+    return (
+      <div
+        role="status"
+        className="flex h-11 shrink-0 items-center gap-3 border-b border-border bg-thread-tint px-4 text-[13px]/5"
+      >
+        <span className="shrink-0 rounded-full bg-mention-chip px-2 py-0.5 text-xs/4 font-semibold text-mention">
+          {sheetBannerWords.sizeNearChip}
+        </span>
+        <p className="min-w-0 flex-1 truncate text-foreground/80">
+          <span className="font-semibold text-foreground">{sheetBannerWords.sizeNear}</span>{" "}
+          {sheetBannerWords.sizeNearAdvice}
+        </p>
+        <button
+          type="button"
+          onClick={onDismissSizeWarning}
+          className="shrink-0 rounded-sm text-[13px]/5 font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          Dismiss
+        </button>
+      </div>
+    );
+  }
+  if (notice.kind === "size-reached") {
+    return (
+      <div
+        role="alert"
+        className="flex shrink-0 flex-col justify-center gap-0.5 border-b border-border bg-thread-tint px-4 py-2.5 text-[13px]/5"
+      >
+        <p className="font-semibold text-foreground">{words.sizeReached}</p>
+        <p className="text-foreground/80">{sheetBannerWords.sizeReachedAfter}</p>
+      </div>
+    );
+  }
+  const text =
+    notice.kind === "problem" || notice.kind === "error"
+      ? notice.text
+      : plainText(words)[notice.kind];
+  return (
+    <p
+      role={notice.kind === "error" ? "alert" : "status"}
+      className="shrink-0 border-b border-border px-4 py-2.5 text-[13px]/5 text-foreground"
     >
       {text}
     </p>

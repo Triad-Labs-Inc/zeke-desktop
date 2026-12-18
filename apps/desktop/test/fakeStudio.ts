@@ -517,6 +517,17 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         message: "Slides image import not mocked.",
       });
     },
+    importStudioDocImage: (request) => {
+      record("importStudioDocImage", request);
+      if (options.studioHandlers?.importStudioDocImage !== undefined) {
+        return options.studioHandlers.importStudioDocImage(request);
+      }
+      return Promise.resolve({
+        ok: false,
+        error: "not_found",
+        message: "Doc image import not mocked.",
+      });
+    },
     onStudioChanged: (listener) => {
       changedListeners.add(listener);
       return () => {
@@ -559,6 +570,12 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       record("getStudioCopiedFrom", request);
       return (
         options.studioPrivateCopyHandlers?.getStudioCopiedFrom?.(request) ?? Promise.resolve(null)
+      );
+    },
+    listStudioCopiedFrom: (request) => {
+      record("listStudioCopiedFrom", request);
+      return (
+        options.studioPrivateCopyHandlers?.listStudioCopiedFrom?.(request) ?? Promise.resolve([])
       );
     },
   };

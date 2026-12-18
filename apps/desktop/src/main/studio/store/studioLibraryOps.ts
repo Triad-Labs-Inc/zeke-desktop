@@ -352,6 +352,8 @@ export const makeLibraryOps = (args: {
         AND (? IS NULL OR latest_version_id = ?)`,
   );
   const deleteFtsStmt = db.prepare("DELETE FROM library_file_search_fts WHERE file_id = ?");
+  const purgeVersionsStmt = db.prepare("DELETE FROM library_file_versions WHERE file_id = ?");
+  const purgeFileStmt = db.prepare("DELETE FROM library_files WHERE file_id = ? RETURNING file_id");
   const insertFtsStmt = db.prepare(
     `INSERT INTO library_file_search_fts (file_id, display_name, relative_path, content)
      VALUES (?, ?, ?, ?)`,
@@ -804,6 +806,22 @@ export const makeLibraryOps = (args: {
             dbPath,
             requireRow(dbPath, row, "missing_library_file_after_delete"),
           );
+        });
+      }),
+
+    /**
+     * Removes a library file and every row of it, as if it had never been
+     * added: only for a file an operation just added and is undoing (a
+     * private copy that failed part way), never for one a person kept.
+     * Answers whether it was there.
+     */
+    purgeLibraryFile: (fileId: string): boolean =>
+      runOp("purge_library_file", () => {
+        assertNonEmptyId("library_file", "fileId", fileId);
+        return inStudioTransaction(db, () => {
+          deleteFtsStmt.run(fileId);
+          purgeVersionsStmt.run(fileId);
+          return purgeFileStmt.get(fileId) !== undefined;
         });
       }),
 

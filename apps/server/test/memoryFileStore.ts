@@ -72,6 +72,8 @@ export const makeMemoryFileStore = () => {
   /** How many aborts were asked for, and how many removal and piece calls made. */
   const calls = { aborts: 0, removes: 0, pieces: 0 };
   let nextId = 0;
+  /** What the next `put` waits for before it stores. */
+  let heldPut: Effect.Effect<void> | undefined;
 
   const unavailable = Effect.fail(new FileStoreUnavailable());
   const failsNow = (call: string) => {
@@ -136,8 +138,12 @@ export const makeMemoryFileStore = () => {
     },
     put: (key, bytes) => {
       if (failsNow("put")) return unavailable;
-      objects.set(key, bytes.slice());
-      return Effect.void;
+      const hold = heldPut ?? Effect.void;
+      heldPut = undefined;
+      return Effect.andThen(
+        hold,
+        Effect.sync(() => void objects.set(key, bytes.slice())),
+      );
     },
     read: (key, span) => {
       if (failsNow("read")) return unavailable;
@@ -177,6 +183,10 @@ export const makeMemoryFileStore = () => {
     uploads,
     /** How many aborts, removal and piece calls the store was asked for. */
     calls,
+    /** Makes the next `put` wait for `gate` before it stores, as a slow upload does. */
+    holdNextPut: (gate: Effect.Effect<void>) => {
+      heldPut = gate;
+    },
     /** Makes the next call of `call` fail. */
     failNext: (
       call:

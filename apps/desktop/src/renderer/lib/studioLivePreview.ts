@@ -1,3 +1,4 @@
+import { extractStudioDocBodyFromEnvelope } from "@zeke/shared/studioDocs";
 import { extractSheetsWorkbookFromEnvelope } from "@zeke/shared/studioSheets";
 import {
   collectEnvelopeAndDeckCharts,
@@ -16,7 +17,7 @@ import type {
 
 /** Editable documents whose live preview updates in place. */
 export const refreshesLivePreviewInPlace = (payload: StudioLibraryFilePreviewPayload): boolean =>
-  payload.kind === "sheets" || payload.kind === "slides";
+  payload.kind === "sheets" || payload.kind === "slides" || payload.kind === "doc";
 
 /** The live preview after our own save, or `null` when the saved document cannot show in it. */
 export const livePreviewPayloadAfterPatch = (
@@ -55,6 +56,21 @@ export const livePreviewPayloadAfterPatch = (
           ...shared,
           deck,
           charts: collectEnvelopeAndDeckCharts(document, deck),
+          assets: document.assets,
+          resolvedAssets: current.resolvedAssets,
+        };
+  }
+  if (current.kind === "doc") {
+    // As for a deck: the images already read carry over, and one our own
+    // save declares is drawn by the open editor that took it.
+    const body = extractStudioDocBodyFromEnvelope(document);
+    return body === null
+      ? null
+      : {
+          kind: "doc",
+          ...shared,
+          title: document.title,
+          body,
           assets: document.assets,
           resolvedAssets: current.resolvedAssets,
         };

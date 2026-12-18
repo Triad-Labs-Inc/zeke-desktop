@@ -223,6 +223,7 @@ export const StudioDocumentCreateRequestSchema = Schema.Struct({
   ),
   initialDocument: Schema.optionalKey(StudioDocumentEnvelopeSchema),
   initialBody: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  initialAssets: Schema.optionalKey(Schema.Array(StudioDocumentAssetRefSchema)),
   chatId: Schema.optionalKey(StudioNonEmptyId),
 });
 

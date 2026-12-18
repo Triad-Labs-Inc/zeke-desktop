@@ -4,6 +4,7 @@ import {
   studioMimeTypeForPath,
   type StudioScope,
 } from "@zeke/shared";
+import { isStudioDocPath } from "@zeke/shared/studioDocs";
 import { Data, Effect, type Scope } from "effect";
 import { randomUUID } from "node:crypto";
 import { sha256FileNoFollowAsync, studioMaxFileBytes } from "../../studio/fsHelpers.ts";
@@ -279,7 +280,10 @@ export const captureChatWorkFiles = (
       );
     }
 
-    const discovered = walkResult.files;
+    // A prose doc is never an agent's to write (`studioAgentDocumentKinds`):
+    // one in `work/`, made there or a staged copy edited, is never captured,
+    // so it can neither add a Studio doc nor a version of one.
+    const discovered = walkResult.files.filter((file) => !isStudioDocPath(file.relativePath));
     if (discovered.length === 0) {
       return {
         ...emptyCaptureSummary,

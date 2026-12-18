@@ -30,7 +30,7 @@ import {
   requireJsonContentType,
 } from "./jsonRoutes.ts";
 import { requestedDocKinds, signedInMember, signedInMemberAndDoc } from "./signedInRequests.ts";
-import { publishToSpaceRoute } from "./spacePublish.ts";
+import { publishToSpaceRoute, routeSpacePublishRequest } from "./spacePublish.ts";
 import { spaceActionNotAllowed, Spaces } from "./Spaces.ts";
 import { tellDocAccessChanged, tellDocsDeleted, tellSpaceChanged } from "./tellDocRooms.ts";
 import { tellInboxChanged } from "./tellOwnRooms.ts";
@@ -50,7 +50,10 @@ import { tellDocsChanged, tellSpaceMembershipChanged, tellSpacesChanged } from "
  *   adding a member or changing their role; removing one.
  * - `POST spaces/<spaceId>/leave`: leaving it.
  * - `POST spaces/<spaceId>/publish`: publishing a copy of a document into
- *   it under a client's request id (`spacePublish.ts`).
+ *   it under a client's request id (`spacePublish.ts`), and
+ *   `POST spaces/<spaceId>/publish/<requestId>/images/<slotId>` staging
+ *   its images first; `DELETE spaces/<spaceId>/publish/<requestId>`
+ *   dropping an unfinished one.
  * - `PUT docs/<docId>/space` ({@link moveDocToSpace}, routed by
  *   `docRoutes.ts`): moving a doc into a Space, or between Spaces.
  *
@@ -284,6 +287,9 @@ export const routeSpaces = (
   segments: ReadonlyArray<string>,
 ) => {
   const [, rawSpace, action, rawItem, ...rest] = segments;
+  if (action === "publish" && rawSpace !== undefined && rawItem !== undefined) {
+    return routeSpacePublishRequest(method, workspaceId, decodeSegment(rawSpace), rawItem, rest);
+  }
   if (rest.length > 0) {
     return undefined;
   }

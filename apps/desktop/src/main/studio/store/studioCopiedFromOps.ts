@@ -1,5 +1,5 @@
-import type { DatabaseSync } from "node:sqlite";
-import type { StudioCopiedFrom } from "../../../studioPrivateCopyIpc.ts";
+import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
+import type { StudioCopiedFrom, StudioCopiedFromEntry } from "../../../studioPrivateCopyIpc.ts";
 import { readTextColumn } from "./studioRows.ts";
 import { assertBoundedString, assertIsoTimestamp, assertNonEmptyId } from "./studioValidation.ts";
 
@@ -29,6 +29,22 @@ export const makeCopiedFromOps = (deps: {
     FROM copied_from
     WHERE file_id = ?
   `);
+  // Every live library file's origin at once, for the Files list's rows.
+  const listStmt = db.prepare(`
+    SELECT c.file_id, c.doc_id, c.space_id, c.space_name, c.title, c.copied_at
+    FROM copied_from c
+    JOIN library_files f ON f.file_id = c.file_id
+    WHERE f.deleted_at IS NULL
+    ORDER BY c.copied_at DESC
+    LIMIT ?
+  `);
+  const fromRow = (row: Record<string, SQLOutputValue>): StudioCopiedFrom => ({
+    docId: readTextColumn(dbPath, row.doc_id),
+    spaceId: row.space_id === null ? null : readTextColumn(dbPath, row.space_id),
+    spaceName: readTextColumn(dbPath, row.space_name),
+    title: readTextColumn(dbPath, row.title),
+    copiedAt: readTextColumn(dbPath, row.copied_at),
+  });
 
   return {
     recordCopiedFrom: (input: RecordCopiedFromInput): void =>
@@ -54,16 +70,13 @@ export const makeCopiedFromOps = (deps: {
       runOp("get_copied_from", () => {
         assertNonEmptyId("library_file", "fileId", fileId);
         const row = getStmt.get(fileId);
-        if (row === undefined) {
-          return null;
-        }
-        return {
-          docId: readTextColumn(dbPath, row.doc_id),
-          spaceId: row.space_id === null ? null : readTextColumn(dbPath, row.space_id),
-          spaceName: readTextColumn(dbPath, row.space_name),
-          title: readTextColumn(dbPath, row.title),
-          copiedAt: readTextColumn(dbPath, row.copied_at),
-        };
+        return row === undefined ? null : fromRow(row);
       }),
+    listCopiedFrom: (limit: number): ReadonlyArray<StudioCopiedFromEntry> =>
+      runOp("list_copied_from", () =>
+        listStmt
+          .all(limit)
+          .map((row) => ({ fileId: readTextColumn(dbPath, row.file_id), ...fromRow(row) })),
+      ),
   };
 };

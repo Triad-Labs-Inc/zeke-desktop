@@ -1,7 +1,9 @@
+import { isStudioDocPath, studioDocBodyOf } from "@zeke/shared/studioDocs";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import { closeSync, createReadStream } from "node:fs";
 import path from "node:path";
 import { openFileNoFollow } from "../../studio/fsHelpers.ts";
+import { readPrivateDocSnapshot } from "./studioDocYjs.ts";
 import { extractPdfTextBounded } from "./studioPdfText.ts";
 
 /**
@@ -14,6 +16,8 @@ import { extractPdfTextBounded } from "./studioPdfText.ts";
  * - PDFs extract bounded content-stream text via pure-TS `extractPdfTextBounded`
  *   (strictly off-thread when invoked via `studioIndexWorker.ts`, never
  *   importing `pdfjs-dist`).
+ * - Private docs (`.doc.json`) extract their title and block text, off-thread
+ *   too, never the base64 state they store.
  * - Other binary formats return `""` so they remain searchable by filename and path.
  */
 
@@ -24,7 +28,31 @@ const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 
 export const isRichOffThreadIndexableFile = (relativePath: string, mimeType: string): boolean => {
   const ext = path.extname(relativePath).toLowerCase();
-  return ext === ".pdf" || mimeType === "application/pdf";
+  return ext === ".pdf" || mimeType === "application/pdf" || isStudioDocPath(relativePath);
+};
+
+/**
+ * A private doc's searchable text: its title and each block's text, never
+ * its base64 state. `""` for a file that is not a doc this app reads.
+ */
+const extractStudioDocText = (bytes: Uint8Array): string => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(utf8Decoder.decode(bytes));
+  } catch {
+    return "";
+  }
+  if (typeof parsed !== "object" || parsed === null || Reflect.get(parsed, "kind") !== "doc") {
+    return "";
+  }
+  const title: unknown = Reflect.get(parsed, "title");
+  const body = studioDocBodyOf(Reflect.get(parsed, "body"));
+  const reading = body === null ? null : readPrivateDocSnapshot(body.snapshot);
+  const parts = [typeof title === "string" ? title : "", ...(reading?.blockTexts ?? [])];
+  return parts
+    .filter((part) => part.length > 0)
+    .join("\n")
+    .slice(0, studioMaxIndexChars);
 };
 
 const isIndexableTextFile = (relativePath: string, mimeType: string): boolean => {
@@ -134,7 +162,12 @@ export const extractIndexableTextAsync = async (
       "reject_if_larger",
       containmentRoot,
     );
-    return bytes === null ? "" : await extractPdfTextBounded(bytes, studioMaxIndexChars);
+    if (bytes === null) {
+      return "";
+    }
+    return isStudioDocPath(relativePath)
+      ? extractStudioDocText(bytes)
+      : await extractPdfTextBounded(bytes, studioMaxIndexChars);
   }
   if (!isIndexableTextFile(relativePath, mimeType)) {
     return "";

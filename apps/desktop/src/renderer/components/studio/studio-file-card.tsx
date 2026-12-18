@@ -25,6 +25,7 @@ import {
   RotateCcwIcon,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import type { StudioCopiedFrom } from "../../../studioPrivateCopyIpc.ts";
 import type { StudioRenameAmbiguityNotice } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
 import { Badge } from "../ui/badge.tsx";
@@ -119,11 +120,25 @@ const formatUpdatedDate = (iso: string): string => {
  * search snippet, source chat link (or "Source conversation deleted"), optional
  * rename-ambiguity recovery banner, version switcher, and safe file actions.
  */
+const dayOf = (date: Date) =>
+  new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+
+/** When a copy was taken, as a file's row says it: "today", "yesterday", "on 17 Dec". */
+export const copiedWhen = (iso: string, now: Date = new Date()): string => {
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) {
+    return "";
+  }
+  const days = Math.round((dayOf(now) - dayOf(new Date(parsed))) / 86_400_000);
+  return days === 0 ? "today" : days === 1 ? "yesterday" : `on ${formatUpdatedDate(iso)}`;
+};
+
 export function StudioFileCard({
   file,
   versions,
   renameAmbiguity,
   snippet,
+  copiedFrom,
   selected = false,
   busy = false,
   onPreview,
@@ -139,6 +154,8 @@ export function StudioFileCard({
   readonly versions?: ReadonlyArray<StudioLibraryFileVersion> | undefined;
   readonly renameAmbiguity?: StudioRenameAmbiguityNotice | undefined;
   readonly snippet?: string | null | undefined;
+  /** Where the file was copied from, for a private copy of a Space document (board E30). */
+  readonly copiedFrom?: StudioCopiedFrom | undefined;
   readonly selected?: boolean;
   readonly busy?: boolean;
   readonly onPreview: (fileId: string, versionNumber?: number | null) => void;
@@ -207,6 +224,14 @@ export function StudioFileCard({
               {updatedLabel.length > 0 ? <span> · {updatedLabel}</span> : null}
               {latestVersion !== undefined ? <span> · v{latestVersion.versionNumber}</span> : null}
               {file.relativePath !== file.displayName ? <span> · {file.relativePath}</span> : null}
+              {copiedFrom === undefined ? null : (
+                <span>
+                  {` · copied from ${copiedFrom.spaceName === "" ? "a document" : copiedFrom.spaceName}`}
+                  {copiedWhen(copiedFrom.copiedAt) === ""
+                    ? ""
+                    : ` ${copiedWhen(copiedFrom.copiedAt)}`}
+                </span>
+              )}
             </p>
             {snippet !== undefined && snippet !== null && snippet.length > 0 ? (
               <p className="mt-1 line-clamp-2 text-[12px]/4.5 text-muted-foreground">

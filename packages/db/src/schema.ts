@@ -5133,6 +5133,13 @@ export type DocImageStatus = (typeof docImageStatuses)[number];
  *   cascading `docs.owner_id`) is marked by the sweep
  *   (`markOrphanDocImagesRemoving`). That the doc is in `workspace_id` is
  *   the inserts' to keep: they take both from one `DocAccess`.
+ * - `publish_doc_id` and `publish_slot` are set on an image staged for a
+ *   Space publish that has not finished (`stageSpacePublishImage`): it has
+ *   no `doc_id` yet, so no read reaches it. `publish_doc_id` references
+ *   `space_publishes (doc_id)` with `ON DELETE SET NULL`; finishing the
+ *   publish moves the image to the new doc and clears both, and dropping
+ *   it marks the image `removing` first. `publish_slot` is the client's
+ *   name for the image within the publish, so a retry finds it.
  * - `uploader_user_id` becomes null when that account is deleted.
  * - `mime_type`, `size`, `width` and `height` are read from the bytes
  *   (`docImageKindOf`, `imageSizeOf`), never taken from the app.
@@ -5153,6 +5160,10 @@ export const docImages = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     workspaceId: uuid("workspace_id").notNull(),
     docId: uuid("doc_id").references(() => docs.id, { onDelete: "set null" }),
+    publishDocId: uuid("publish_doc_id").references(() => spacePublishes.docId, {
+      onDelete: "set null",
+    }),
+    publishSlot: uuid("publish_slot"),
     uploaderUserId: text("uploader_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -5183,6 +5194,14 @@ export const docImages = pgTable(
     index("doc_images_orphan_idx")
       .on(table.createdAt)
       .where(sql`${table.docId} is null and ${table.status} <> 'removing'`),
+    // A pending publish's staged images, and the foreign key to `space_publishes`.
+    index("doc_images_publish_doc_id_idx")
+      .on(table.publishDocId)
+      .where(sql`${table.publishDocId} is not null`),
+    // One live staged image per slot of a publish, so a retry of a slot finds it.
+    uniqueIndex("doc_images_publish_slot_uidx")
+      .on(table.publishDocId, table.publishSlot)
+      .where(sql`${table.publishDocId} is not null and ${table.status} <> 'removing'`),
     // The foreign key to `users` when an account is deleted.
     index("doc_images_uploader_user_id_idx")
       .on(table.uploaderUserId)

@@ -10,8 +10,8 @@ import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
  * What each Studio kind that can be published into a Space says and
  * becomes there. The publish dialog, its progress and retries, and the
  * main process's publish read only this, so a kind joins by adding an
- * entry here and its seed in `main/studio/studioPublishSeeds.ts`. Only
- * workbooks publish for now; decks and prose docs follow.
+ * entry here and its seed in `main/studio/studioPublishSeeds.ts`.
+ * Workbooks and prose docs publish for now; decks follow.
  */
 export interface StudioPublishKind {
   /** The Space document kind it becomes. */
@@ -24,19 +24,25 @@ export interface StudioPublishKind {
   readonly neverIncluded: ReadonlyArray<string>;
 }
 
-const neverIncluded = [
-  "Chats and prompts",
+/** What never leaves this computer, in the publish dialog's words (board E29). */
+const neverIncludedFor = (noun: string) => [
+  "This chat and your prompts",
   "Other files in your library",
-  "Version history",
-  "This file's place in Studio",
-] as const;
+  `The ${noun}'s version history`,
+];
 
 export const studioPublishKinds: Partial<Record<StudioDocumentKind, StudioPublishKind>> = {
   sheets: {
     docKind: "sheets",
     noun: "sheet",
     included: ["Sheets, inputs and formulas", "Formatting", "Charts"],
-    neverIncluded: ["The original imported file", "Calculated values", ...neverIncluded],
+    neverIncluded: neverIncludedFor("sheet"),
+  },
+  doc: {
+    docKind: "doc",
+    noun: "doc",
+    included: ["Document text and formatting", "Images"],
+    neverIncluded: neverIncludedFor("doc"),
   },
 };
 
@@ -56,8 +62,11 @@ const studioExtensions: ReadonlyArray<string> = studioDocumentKinds.map((kind) =
   defaultExtensionForDocumentKind(kind).toLowerCase(),
 );
 
-/** The name a copy starts with: the file's, without Studio's own extension (`Q3 plan.sheets.json`). */
-export const studioPublishDefaultTitle = (displayName: string): string => {
+/**
+ * A Studio file's name without Studio's own extension (`Q3 plan.sheets.json`):
+ * the name a published copy starts with, and a private copy's shown name.
+ */
+export const studioNameWithoutExtension = (displayName: string): string => {
   const lower = displayName.toLowerCase();
   const extension = studioExtensions.find((candidate) => lower.endsWith(candidate));
   const stem = extension === undefined ? displayName : displayName.slice(0, -extension.length);
@@ -77,6 +86,9 @@ export const studioPublishNotices = {
   copyDeleted: "The earlier copy was deleted from the Space. Publish again to create a new one.",
   notAllowed: "You can no longer edit this Space, so nothing was published to it.",
   refused: "The Space could not take this copy. Nothing was published.",
+  imageUnavailable:
+    "An image in this file couldn't be read, or isn't a PNG, JPEG, GIF or WebP a Space can show. Nothing was published.",
+  storageFull: "This workspace's file storage is full, so nothing was published.",
   failed: "Publishing didn't work. Try again in a moment.",
   unreachable:
     "Could not reach the server. Your copy may already be in the Space. Try again to check without making a duplicate.",

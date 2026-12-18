@@ -1,15 +1,17 @@
-import type { StudioLibraryFile, StudioLibraryFileFilter } from "@zeke/shared";
+import type { StudioLibraryFile, StudioLibraryFileFilter, StudioScope } from "@zeke/shared";
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import type { StoreApi } from "zustand/vanilla";
 import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
 import { livePreviewPayloadAfterPatch, refreshesLivePreviewInPlace } from "./studioLivePreview.ts";
-import type {
-  StudioApiProvider,
-  StudioFilesUiFilter,
-  StudioPreviewDisclosure,
-  StudioStoreActions,
-  StudioStoreSlice,
+import { pendingDocSaveInFlight } from "./studioWorkspaceSwitch.ts";
+import {
+  sameStudioScope,
+  type StudioApiProvider,
+  type StudioFilesUiFilter,
+  type StudioPreviewDisclosure,
+  type StudioStoreActions,
+  type StudioStoreSlice,
 } from "./studioStoreTypes.ts";
 
 /**
@@ -115,6 +117,9 @@ export const createStudioPreviewAndSearchActions = (
     | "importSpreadsheetCopy"
     | "dismissPreviewDisclosure"
     | "importSlidesImage"
+    | "importDocImage"
+    | "createPrivateDoc"
+    | "takeTitleFocus"
     | "patchDocument"
     | "exportDocumentToDownloads"
     | "showDocumentExport"
@@ -172,6 +177,12 @@ export const createStudioPreviewAndSearchActions = (
 
     if (!(fileId in state.fileVersionsById)) {
       void listFileVersions(fileId);
+    }
+
+    // An edit held across a workspace switch lands before the doc is read.
+    const heldSave = pendingDocSaveInFlight(state.scope, fileId);
+    if (heldSave !== undefined) {
+      await heldSave;
     }
 
     try {
@@ -832,8 +843,70 @@ export const createStudioPreviewAndSearchActions = (
         return api.importStudioSlidesImage({ ...request, expectedScope: state.scope });
       },
 
+      importDocImage: async (request) => {
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null) {
+          return {
+            ok: false,
+            error: "not_signed_in",
+            message: "Studio is not ready to add images right now.",
+          };
+        }
+        return api.importStudioDocImage({ ...request, expectedScope: state.scope });
+      },
+
+      createPrivateDoc: async () => {
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null) {
+          return null;
+        }
+        const gen = state.scopeGeneration;
+        set({ busyAction: true, actionError: null });
+        try {
+          const answer = await api.createStudioDocument({
+            kind: "doc",
+            title: "Untitled",
+            expectedScope: state.scope,
+          });
+          if (get().scopeGeneration !== gen) {
+            return null;
+          }
+          if (!answer.ok) {
+            set({ busyAction: false, actionError: answer.message });
+            return null;
+          }
+          const { file, version } = answer.data;
+          set((prev) => ({
+            busyAction: false,
+            libraryFiles: prev.libraryFiles.some((f) => f.fileId === file.fileId)
+              ? prev.libraryFiles
+              : [file, ...prev.libraryFiles],
+            fileVersionsById: { ...prev.fileVersionsById, [file.fileId]: [version] },
+            pendingTitleFocusFileId: file.fileId,
+          }));
+          void openFilePreview(file.fileId, null);
+          return file.fileId;
+        } catch {
+          if (get().scopeGeneration === gen) {
+            set({ busyAction: false, actionError: "Could not start a new private doc." });
+          }
+          return null;
+        }
+      },
+
+      takeTitleFocus: (fileId) => {
+        if (get().pendingTitleFocusFileId !== fileId) {
+          return false;
+        }
+        set({ pendingTitleFocusFileId: null });
+        return true;
+      },
+
       patchDocument: async (
         request: StudioDocumentPatchRequest,
+        docScope?: StudioScope,
       ): Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>> => {
         const api = getApi();
         const state = get();
@@ -844,6 +917,13 @@ export const createStudioPreviewAndSearchActions = (
             message: "Studio is not ready to save edits right now.",
           };
         }
+        if (docScope !== undefined && !sameStudioScope(docScope, state.scope)) {
+          return {
+            ok: false,
+            error: "scope_mismatch",
+            message: "Active workspace changed while saving.",
+          };
+        }
         const gen = state.scopeGeneration;
         try {
           const answer = await api.patchStudioDocument({
@@ -851,6 +931,11 @@ export const createStudioPreviewAndSearchActions = (
             expectedScope: state.scope,
           });
           if (get().scopeGeneration !== gen) {
+            // Saved in the workspace it was sent to: the editor must not hold
+            // it again, and the now-active workspace's state is not its.
+            if (answer.ok) {
+              return answer;
+            }
             return {
               ok: false,
               error: "scope_mismatch",

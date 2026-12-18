@@ -1,0 +1,170 @@
+import type { StudioScope } from "@zeke/shared";
+import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
+import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
+
+/**
+ * Studio editors save what they hold before the app moves to another
+ * workspace: Main saves only into the active workspace's library, so a
+ * save sent after the move is refused and the edit would be lost.
+ */
+const savers = new Set<() => Promise<unknown>>();
+
+/** Runs `save` before every workspace switch, until the answer is called. */
+export const saveBeforeWorkspaceSwitch = (save: () => Promise<unknown>): (() => void) => {
+  savers.add(save);
+  return () => {
+    savers.delete(save);
+  };
+};
+
+/**
+ * Runs `action` once every open Studio editor has saved, or failed to. Every
+ * call that can change the active workspace (switching, signing out, making
+ * or joining a workspace) goes through it.
+ */
+export const afterStudioSaves = async <T>(action: () => Promise<T>): Promise<T> => {
+  await Promise.allSettled([...savers].map((save) => save()));
+  return action();
+};
+
+/** Selects a workspace once every open Studio editor has saved, or failed to. */
+export const selectWorkspaceAfterStudioSaves = (accountId: string, workspaceId: string) =>
+  afterStudioSaves(() => window.zeke.selectWorkspace(accountId, workspaceId));
+
+/**
+ * Signs out once every open Studio editor has saved. A save refused while
+ * the account signs out is dropped, and its held edits only once the sign
+ * out succeeded: a failed one keeps them.
+ */
+export const signOutAfterStudioSaves = (accountId: string) =>
+  afterStudioSaves(async () => {
+    signedOutAccounts.add(accountId);
+    try {
+      const answer = await window.zeke.signOut(accountId);
+      clearPendingDocSavesForAccount(accountId);
+      return answer;
+    } catch (error: unknown) {
+      signedOutAccounts.delete(accountId);
+      throw error;
+    }
+  });
+
+/**
+ * A doc save Main refused because the active workspace moved before it
+ * arrived (a switch Main started, or an edit typed after the flush above).
+ * It is held here, in memory only, and sent again when its workspace is
+ * active again; it never goes to another workspace.
+ */
+interface PendingDocSave {
+  readonly scope: StudioScope;
+  readonly request: StudioDocumentPatchRequest;
+}
+
+type PatchDocument = (
+  request: StudioDocumentPatchRequest,
+  docScope?: StudioScope,
+) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+
+const scopeKeyOf = (scope: StudioScope) => JSON.stringify([scope.accountId, scope.workspaceId]);
+const pendingKeyOf = (scope: StudioScope, fileId: string) =>
+  JSON.stringify([scope.accountId, scope.workspaceId, fileId]);
+
+const pendingDocSaves = new Map<string, PendingDocSave>();
+const replaying = new Map<string, Promise<void>>();
+// Accounts signing out: a save refused while their doc closes is dropped,
+// not held. One is open again when a workspace of it is active again.
+const signedOutAccounts = new Set<string>();
+
+/**
+ * Holds `request` until `scope` is active again; a later one for the same
+ * doc replaces it. It is never sent from here: an editor that is still open
+ * retries in its own save chain, so its base version moves with the save.
+ */
+export const stashPendingDocSave = (scope: StudioScope, request: StudioDocumentPatchRequest) => {
+  if (signedOutAccounts.has(scope.accountId)) {
+    return;
+  }
+  pendingDocSaves.set(pendingKeyOf(scope, request.fileId), { scope, request });
+};
+
+/** Answers whether failing with `error` means the held save may still succeed once its workspace is active. */
+export const isTransientPendingDocSaveError = (error: string) =>
+  error === "scope_mismatch" || error === "not_signed_in";
+
+/** Sends every save held for `scope`, now the active workspace. */
+export const flushPendingDocSavesForScope = (
+  scope: StudioScope,
+  patchDocument: PatchDocument,
+): Promise<void> => {
+  signedOutAccounts.delete(scope.accountId);
+  const scopeKey = scopeKeyOf(scope);
+  const sends: Array<Promise<void>> = [];
+  for (const [key, pending] of pendingDocSaves) {
+    if (scopeKeyOf(pending.scope) !== scopeKey || replaying.has(key)) {
+      continue;
+    }
+    const send = (async () => {
+      try {
+        const answer = await patchDocument(pending.request, pending.scope);
+        // A newer edit stashed meanwhile is kept for the next time.
+        if (
+          pendingDocSaves.get(key) === pending &&
+          (answer.ok || !isTransientPendingDocSaveError(answer.error))
+        ) {
+          pendingDocSaves.delete(key);
+        }
+        if (!answer.ok && !isTransientPendingDocSaveError(answer.error)) {
+          console.error("A held Studio doc edit could not be saved", answer.message);
+        }
+      } catch (error: unknown) {
+        console.error("A held Studio doc edit could not be saved", error);
+      } finally {
+        replaying.delete(key);
+      }
+    })();
+    replaying.set(key, send);
+    sends.push(send);
+  }
+  return Promise.all(sends).then(() => undefined);
+};
+
+/** The held save of `fileId` in `scope` on its way, if any, so a preview reads after it. */
+export const pendingDocSaveInFlight = (
+  scope: StudioScope,
+  fileId: string,
+): Promise<void> | undefined => replaying.get(pendingKeyOf(scope, fileId));
+
+/** Drops every save held for `accountId`, so a signed-out account keeps nothing. */
+export const clearPendingDocSavesForAccount = (accountId: string) => {
+  signedOutAccounts.add(accountId);
+  for (const [key, pending] of pendingDocSaves) {
+    if (pending.scope.accountId === accountId) {
+      pendingDocSaves.delete(key);
+    }
+  }
+};
+
+/** Drops the save held for `fileId` in `scope`, once a newer one of the whole doc replaces it. */
+export const dropPendingDocSave = (scope: StudioScope, fileId: string) => {
+  pendingDocSaves.delete(pendingKeyOf(scope, fileId));
+};
+
+/** Drops every save held for a workspace the user left or deleted. */
+export const clearPendingDocSavesForWorkspace = (accountId: string, workspaceId: string) => {
+  const scopeKey = scopeKeyOf({ accountId, workspaceId });
+  for (const [key, pending] of pendingDocSaves) {
+    if (scopeKeyOf(pending.scope) === scopeKey) {
+      pendingDocSaves.delete(key);
+    }
+  }
+};
+
+/** Test-only: how many saves are held. */
+export const pendingDocSaveCountForTests = () => pendingDocSaves.size;
+
+/** Test-only: forgets every held save and signed-out account. */
+export const resetPendingDocSavesForTests = () => {
+  pendingDocSaves.clear();
+  replaying.clear();
+  signedOutAccounts.clear();
+};

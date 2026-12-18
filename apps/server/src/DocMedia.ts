@@ -18,11 +18,16 @@ import {
   listDocLinkPreviewPages,
   listPublicDocLinkPreviewPages,
   listRemovingDocImages,
+  listStagedPublishImageIds,
   markDocImageReady,
   markDocImagesReady,
   markDocImagesRemoving,
   markOrphanDocImagesRemoving,
   markStaleStoringDocImagesRemoving,
+  markStagedPublishImageReady,
+  markStagedPublishImagesRemoving,
+  type SpaceAccess,
+  stageSpacePublishImage,
 } from "@zeke/db";
 import {
   type DocActionNotAllowed,
@@ -31,6 +36,8 @@ import {
   DocLinkPreviewNotFound,
   type DocNotFound,
   InvalidWorkspaceRequest,
+  type SpaceActionNotAllowed,
+  type SpaceNotFound,
   StoragePoolFull,
   type WorkspaceNotFound,
   WorkspacesUnavailable,
@@ -42,14 +49,16 @@ import {
   docImageMaxBytes,
   docImageMaxPixels,
   docImageMaxSide,
+  docMaxImagesPerPublish,
   isDocImageSize,
 } from "@zeke/shared/docImageRules";
 import { docMaxLinkPreviewsPerDoc } from "@zeke/shared/docLinkPreviewRules";
-import { canEditWithDocRole } from "@zeke/shared/docRules";
+import { canEditWithDocRole, type DocKind } from "@zeke/shared/docRules";
 import { imageSizeOf } from "@zeke/shared/imageSizes";
 import { storagePoolFullSentence } from "@zeke/shared/storagePool";
 import { Context, Effect, Option } from "effect";
 import { docActionNotAllowed, docNotFound } from "./Docs.ts";
+import { publishRequestReused, spaceActionNotAllowed, spaceNotFound } from "./Spaces.ts";
 import { type FileStore, storeMaxKeysPerRemove } from "./FileStore.ts";
 import { readAtMost } from "./files/fileBodies.ts";
 import type { SweepBudget } from "./sweepBudget.ts";
@@ -82,6 +91,17 @@ export const docImageStoreUnavailable = new WorkspacesUnavailable({
   message: "Images cannot be stored or read right now. Try again in a moment.",
 });
 
+/**
+ * A staged image let go before its stored bytes were marked: a newer try of
+ * its slot replaced it, or its publish finished or was dropped meanwhile.
+ * Unlike {@link docImageStoreUnavailable} it never drops the publish, which
+ * may hold the newer try's image; a retry finds that image, or the finished
+ * publish. The sweep deletes the bytes stored here.
+ */
+export const publishImageLetGo = new WorkspacesUnavailable({
+  message: "This image could not be staged. Try again in a moment.",
+});
+
 /** The one answer for an image that is not one of this doc's. */
 export const docImageNotFound = new DocImageNotFound({ message: "This image does not exist." });
 
@@ -102,6 +122,14 @@ const imageRefusalSentences: Record<DocImageProblem, string> = {
 /** The refusal of an image, by what is wrong with it. */
 export const docImageRefusalOf = (problem: DocImageProblem) =>
   new InvalidWorkspaceRequest({ message: imageRefusalSentences[problem] });
+
+const publishImagesTooMany = new InvalidWorkspaceRequest({
+  message: `A document can be published with at most ${docMaxImagesPerPublish} images.`,
+});
+
+/** What {@link DocMedia.stagePublishImage} did. */
+export type PublishImageStaged =
+  { readonly kind: "staged"; readonly imageId: string } | { readonly kind: "finished" };
 
 const linkPreviewLimitReached = new InvalidWorkspaceRequest({
   message: `This doc already has ${docMaxLinkPreviewsPerDoc} link previews, the most a doc can have.`,
@@ -129,6 +157,31 @@ export interface DocImagesCopied {
   readonly formatVersionUpgraded: boolean;
 }
 
+/**
+ * What a doc takes of an image's bytes, read from the bytes themselves:
+ * PNG, JPEG, GIF or WebP within `docImageRules.ts`, refused otherwise.
+ */
+const readImageBytes = (bytes: Uint8Array) =>
+  Effect.gen(function* () {
+    if (bytes.length > docImageMaxBytes) {
+      return yield* docImageRefusalOf("too-large");
+    }
+    const kind = docImageKindOf(bytes);
+    if (kind === null) {
+      return yield* docImageRefusalOf("not-an-image");
+    }
+    const size = imageSizeOf(bytes);
+    if (size === null || !isDocImageSize(bytes.length, size.width, size.height)) {
+      return yield* docImageRefusalOf(size === null ? "not-an-image" : "too-many-pixels");
+    }
+    return {
+      mimeType: docImageContentTypeOf(kind),
+      size: bytes.length,
+      width: size.width,
+      height: size.height,
+    };
+  });
+
 /** How many images one run of the sweep looks at, for each of its steps. */
 const sweepBatch = 200;
 
@@ -148,6 +201,33 @@ export class DocMedia extends Context.Service<
       DocImageCreated,
       InvalidWorkspaceRequest | DocActionNotAllowed | StoragePoolFull | DocNotFound | Unavailable
     >;
+
+    /**
+     * Stages an image from `bytes` for the publish of `requestId` into the
+     * Space `access` names (`spacePublishImages.ts` in `@zeke/db`): its
+     * kind and size read from the bytes, then the row (editors only, the
+     * pool checked), then the bytes, then the row turns `ready`. A slot
+     * already stored answers its image; a publish already finished stores
+     * nothing.
+     */
+    readonly stagePublishImage: (
+      access: SpaceAccess,
+      input: { readonly requestId: string; readonly kind: DocKind; readonly slot: string },
+      bytes: Uint8Array,
+    ) => Effect.Effect<
+      PublishImageStaged,
+      | InvalidWorkspaceRequest
+      | SpaceActionNotAllowed
+      | SpaceNotFound
+      | StoragePoolFull
+      | Unavailable
+    >;
+
+    /** The ready images the person staged for the pending publish `docId`, sorted. */
+    readonly stagedPublishImageIds: (
+      access: SpaceAccess,
+      docId: string,
+    ) => Effect.Effect<ReadonlyArray<string>, WorkspacesUnavailable>;
 
     /** A ready image of the doc, with its bytes, for anyone who may open it. */
     readonly image: (
@@ -240,6 +320,8 @@ export class DocMedia extends Context.Service<
   /** For a server without a database: every call answers 503. */
   static readonly unavailable = DocMedia.of({
     addImage: () => Effect.fail(workspacesUnavailable),
+    stagePublishImage: () => Effect.fail(workspacesUnavailable),
+    stagedPublishImageIds: () => Effect.fail(workspacesUnavailable),
     image: () => Effect.fail(workspacesUnavailable),
     publicImage: () => Effect.fail(workspacesUnavailable),
     copyImages: () => Effect.fail(workspacesUnavailable),
@@ -315,26 +397,9 @@ export class DocMedia extends Context.Service<
           if (!canEditWithDocRole(access.docRole)) {
             return yield* docActionNotAllowed;
           }
-          if (bytes.length > docImageMaxBytes) {
-            return yield* docImageRefusalOf("too-large");
-          }
-          const kind = docImageKindOf(bytes);
-          if (kind === null) {
-            return yield* docImageRefusalOf("not-an-image");
-          }
-          const size = imageSizeOf(bytes);
-          if (size === null || !isDocImageSize(bytes.length, size.width, size.height)) {
-            return yield* docImageRefusalOf(size === null ? "not-an-image" : "too-many-pixels");
-          }
+          const read = yield* readImageBytes(bytes);
           // The row first: nothing is ever stored without a row naming it.
-          const created = yield* run(
-            createDocImage(access, {
-              mimeType: docImageContentTypeOf(kind),
-              size: bytes.length,
-              width: size.width,
-              height: size.height,
-            }),
-          ).pipe(
+          const created = yield* run(createDocImage(access, read)).pipe(
             Effect.catchTags({
               ...memberFailures,
               ...noDocAccess,
@@ -355,6 +420,55 @@ export class DocMedia extends Context.Service<
             return marked === 1 ? created : yield* docNotFound;
           }).pipe(Effect.onError(() => undoImages(access, [created.image.id])));
         }),
+
+      stagePublishImage: (access, input, bytes) =>
+        Effect.gen(function* () {
+          if (!canEditWithDocRole(access.spaceRole)) {
+            return yield* spaceActionNotAllowed;
+          }
+          const read = yield* readImageBytes(bytes);
+          const staging = yield* run(stageSpacePublishImage(access, { ...input, ...read })).pipe(
+            Effect.catchTags({
+              ...memberFailures,
+              NoSpaceAccess: () => Effect.fail(spaceNotFound),
+              SpaceRoleNotAllowed: () => Effect.fail(spaceActionNotAllowed),
+              SpacePublishRequestReused: () => Effect.fail(publishRequestReused),
+              SpacePublishImagesTooMany: () => Effect.fail(publishImagesTooMany),
+              StoragePoolFull: storageFull,
+              DocImageNotValid: () => Effect.fail(docImageRefusalOf("too-many-pixels")),
+            }),
+          );
+          if (staging.kind === "finished") {
+            return { kind: "finished" } as const;
+          }
+          const staged = { kind: "staged", imageId: staging.image.id } as const;
+          if (staging.kind === "stored") {
+            return staged;
+          }
+          const { docId, image } = staging;
+          return yield* Effect.gen(function* () {
+            yield* store
+              .put(image.r2Key, bytes)
+              .pipe(Effect.mapError(() => docImageStoreUnavailable));
+            const marked = yield* run(markStagedPublishImageReady(access, docId, image.id)).pipe(
+              Effect.catchTags(databaseFailures),
+            );
+            return marked === 1 ? staged : yield* publishImageLetGo;
+          }).pipe(
+            Effect.onError(() =>
+              run(markStagedPublishImagesRemoving(access, docId, [image.id])).pipe(
+                Effect.catch(() =>
+                  Effect.logWarning(
+                    "A staged image whose bytes failed could not be marked; the sweep will.",
+                  ),
+                ),
+              ),
+            ),
+          );
+        }),
+
+      stagedPublishImageIds: (access, docId) =>
+        run(listStagedPublishImageIds(access, docId)).pipe(Effect.catchTags(databaseFailures)),
 
       image: (access, rawImageId) =>
         Effect.gen(function* () {

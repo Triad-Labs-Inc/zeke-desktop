@@ -9,7 +9,9 @@ import {
   type DocMovedToSpace,
   type DocSummary,
   deleteSpace,
+  dropAbandonedSpacePublishes,
   dropSpacePublish,
+  dropUnfinishedSpacePublish,
   findSpaceAccess,
   finishSpacePublish,
   findSpaceAccessForUser,
@@ -27,6 +29,7 @@ import {
   type SpaceMemberRemoved,
   type SpaceMemberSet,
   type SpacePublishFinished,
+  type SpacePublishRequestDrop,
   type SpacePublishStarted,
   type SpaceSummary,
   type SpaceUpdated,
@@ -64,6 +67,12 @@ import { databaseFailures, memberFailures, runOn, workspacesUnavailable } from "
 export const publishRequestReused = new InvalidWorkspaceRequest({
   message:
     "This request id was already used to publish something else. Start a new publish with a new request id.",
+});
+
+/** A seed naming an image that was not staged for this publish by its publisher. */
+export const publishImageMissing = new InvalidWorkspaceRequest({
+  message:
+    "The document names an image that was not uploaded for this publish. Nothing was published.",
 });
 
 /** An unfinished publish that failed elsewhere meanwhile: a retry starts over. */
@@ -239,6 +248,8 @@ export class Spaces extends Context.Service<
         readonly editedAt: Date;
         readonly editedByUserId?: string | null | undefined;
         readonly snapshot: Uint8Array;
+        /** The images the state names, each staged for this publish. */
+        readonly imageIds?: ReadonlyArray<string>;
       },
     ) => Effect.Effect<
       SpacePublishFinished,
@@ -253,6 +264,27 @@ export class Spaces extends Context.Service<
       access: SpaceAccess,
       input: { readonly requestId: string; readonly docId: string },
     ) => Effect.Effect<"dropped" | "gone" | "finished", Unavailable>;
+
+    /**
+     * Drops the person's own unfinished publish of `requestId` in the
+     * Space, whatever its doc id, with its staged images
+     * (`dropUnfinishedSpacePublish`): for images refused while staging, or
+     * a client that stopped before sending the seed. A finished publish is
+     * left alone. On `dropped` the caller wipes the doc id's room.
+     */
+    readonly dropUnfinishedPublish: (
+      access: SpaceAccess,
+      requestId: string,
+    ) => Effect.Effect<SpacePublishRequestDrop, Unavailable>;
+
+    /**
+     * Drops the person's publishes left unfinished for a day, in their own
+     * transaction (`dropAbandonedSpacePublishes`), and answers their doc
+     * ids, whose rooms the caller wipes. Run before a publish starts or an
+     * image is staged. It never fails: a failure is logged and answers
+     * none, for the next publish or the hourly sweep to pick up.
+     */
+    readonly dropAbandonedPublishes: (access: SpaceAccess) => Effect.Effect<ReadonlyArray<string>>;
 
     /** Adds a member or changes their role; its editors only. */
     readonly setMember: (
@@ -334,6 +366,8 @@ export class Spaces extends Context.Service<
     startPublish: () => Effect.fail(workspacesUnavailable),
     finishPublish: () => Effect.fail(workspacesUnavailable),
     dropPublish: () => Effect.fail(workspacesUnavailable),
+    dropUnfinishedPublish: () => Effect.fail(workspacesUnavailable),
+    dropAbandonedPublishes: () => Effect.succeed([]),
     setMember: () => Effect.fail(workspacesUnavailable),
     removeMember: () => Effect.fail(workspacesUnavailable),
     leave: () => Effect.fail(workspacesUnavailable),
@@ -431,11 +465,25 @@ export class Spaces extends Context.Service<
             DocTitleNotValid: () => Effect.fail(invalidTitle),
             SpacePublishRequestReused: () => Effect.fail(publishRequestReused),
             SpacePublishDropped: () => Effect.fail(publishDropped),
+            SpacePublishImageMissing: () => Effect.fail(publishImageMissing),
           }),
         ),
 
       dropPublish: (access, input) =>
         run(dropSpacePublish(access, input)).pipe(Effect.catchTags(databaseFailures)),
+
+      dropUnfinishedPublish: (access, requestId) =>
+        run(dropUnfinishedSpacePublish(access, requestId)).pipe(Effect.catchTags(databaseFailures)),
+
+      dropAbandonedPublishes: (access) =>
+        run(dropAbandonedSpacePublishes(access)).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              "Dropping a person's abandoned Space publishes failed; the sweep will.",
+              cause,
+            ).pipe(Effect.as<ReadonlyArray<string>>([])),
+          ),
+        ),
 
       setMember: (access, input) =>
         run(setSpaceMember(access, input)).pipe(
