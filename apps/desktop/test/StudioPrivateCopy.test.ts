@@ -1,5 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
-import { workbookFromYjsUpdate } from "@zeke/doc-format/workbookEditing";
+import {
+  applyWorkbookCommentAnchorToYDoc,
+  workbookFromYjsUpdate,
+} from "@zeke/doc-format/workbookEditing";
 import {
   extractSheetsWorkbookFromEnvelope,
   type StudioSheetsWorkbook,
@@ -125,10 +128,22 @@ const publishedState = (envelope: Parameters<typeof buildStudioPublishSeed>[0]) 
   return seed.update;
 };
 
-/** `update` with what a Space keeps beside a workbook that a copy must never hold. */
+/**
+ * `update` with what a Space keeps beside a workbook that a copy must never
+ * hold: comment anchors on a cell and a range, as the room writes them.
+ */
 const withSpaceExtras = (update: Uint8Array) => {
   const ydoc = new Y.Doc();
   Y.applyUpdate(ydoc, update);
+  const sheetId = workbookFromYjsUpdate(update).sheets[0]!.sheetId;
+  for (const [anchor, commentId] of [
+    [{ sheetId, start: "B2" }, "MARKER-SPACE-COMMENT-cell"],
+    [{ sheetId, start: "B4", end: "A1" }, "MARKER-SPACE-COMMENT-range"],
+  ] as const) {
+    if (applyWorkbookCommentAnchorToYDoc(ydoc, anchor, commentId) === null) {
+      throw new Error("The anchor was refused.");
+    }
+  }
   ydoc.getMap("comments").set("thread-1", "MARKER-SPACE-COMMENT");
   ydoc.getArray("versions").push(["MARKER-SPACE-HISTORY"]);
   const out = Y.encodeStateAsUpdate(ydoc);

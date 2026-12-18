@@ -135,6 +135,7 @@ export {
   DocBlockId,
   DocComment,
   DocCommentAnchor,
+  DocCommentCellAnchor,
   DocCommentId,
   DocCommentList,
   DocCommentNotFound,

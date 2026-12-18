@@ -47,6 +47,11 @@ import {
   StudioSheetsGridTable,
 } from "./studio-sheets-grid-table.tsx";
 import { StudioSheetsTabs } from "./studio-sheets-tabs.tsx";
+import {
+  type SheetRevealTarget,
+  type StudioSheetsCommentProps,
+  useStudioSheetsComments,
+} from "./studio-sheets-comments.tsx";
 import { type SheetsToolbarSlot, StudioSheetsToolbar } from "./studio-sheets-toolbar.tsx";
 import { StudioConflictBanner, StudioErrorBanner } from "./studio-document-banners.tsx";
 
@@ -76,6 +81,10 @@ interface SheetsViewerOwnProps {
   readonly onActiveSheetChange?: ((sheetId: string) => void) | undefined;
   /** What stands in the toolbar's place; the toolbar when left out. */
   readonly renderToolbar?: ((slot: SheetsToolbarSlot) => ReactNode) | undefined;
+  /** A Space workbook's comments (board D26); none in Studio, for a viewer or a private workbook. */
+  readonly comments?: StudioSheetsCommentProps | null | undefined;
+  /** Cells to move to and select, once per `request` (a thread picked in the Comments panel). */
+  readonly revealTarget?: SheetRevealTarget | null | undefined;
 }
 
 /** Studio's saving, or what the grid edits through (`sheetsSession.ts`). */
@@ -98,6 +107,8 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   onPlace,
   onActiveSheetChange,
   renderToolbar,
+  comments,
+  revealTarget,
 }: StudioSheetsViewerProps) {
   const [activeSheetId, setActiveSheetId] = useState<string>(
     () => workbook.sheets[0]?.sheetId ?? "",
@@ -420,6 +431,30 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
     [activeSheet, mutations, readOnly, scrollCellIntoView, setEditingSync, stepVerticalRow],
   );
 
+  const commitBeforeMove = useCallback(() => {
+    if (editingRef.current !== null) commitActiveEdit(editingRef.current);
+  }, [commitActiveEdit]);
+  const sheetIds = useMemo(() => workbook.sheets.map((sheet) => sheet.sheetId), [workbook.sheets]);
+  const clearFilter = useCallback(() => setColumnFilter((prev) => ({ ...prev, query: "" })), []);
+  const sheetComments = useStudioSheetsComments({
+    comments,
+    revealTarget,
+    activeSheet,
+    sheetIds,
+    selection,
+    normSelection,
+    scrollerRef,
+    gridRowCount: dimensions.rowCount,
+    gridColCount: dimensions.colCount,
+    visibleRowSet,
+    onBeforeMove: commitBeforeMove,
+    onSelectRange: setSelection,
+    onSwitchSheet: switchToSheet,
+    onClearFilter: clearFilter,
+    onScrollTo: scrollCellIntoView,
+  });
+  const onCommentKeyDown = sheetComments.onGridKeyDown;
+
   const cancelActiveEdit = useCallback(() => {
     cancelOnBlurRef.current = true;
     isComposingRef.current = false;
@@ -514,6 +549,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   const handleGridKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (editingRef.current !== null || activeSheet === undefined) return;
+      if (onCommentKeyDown(event)) return;
       const mod = event.metaKey || event.ctrlKey;
       const lowerKey = event.key.toLowerCase();
 
@@ -648,6 +684,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
       readOnly,
       scrollCellIntoView,
       selection,
+      onCommentKeyDown,
       visibleRowOrder,
       visibleRowSet,
     ],
@@ -784,6 +821,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
             filterOpen,
             filterActive: activeFilter !== null,
             onToggleFilter: toggleFilter,
+            comment: sheetComments.action,
           })}
 
       <StudioSheetsFormulaBar
@@ -950,6 +988,9 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
           setEditingSync((prev) => (prev !== null ? { ...prev, draft: nextDraft } : null));
         }}
         collaborators={others.onSheet}
+        commentMarks={sheetComments.marks}
+        onSelectComment={sheetComments.onSelectComment}
+        onCellContextMenu={sheetComments.onCellContextMenu}
         onCellEditorKeyDown={handleCellEditorKeyDown}
         onCellEditorBlur={() => {
           const current = editingRef.current;
@@ -973,6 +1014,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         presence={others.bySheet}
         selectionStats={selectionStats}
       />
+      {sheetComments.menuElement}
     </div>
   );
 });

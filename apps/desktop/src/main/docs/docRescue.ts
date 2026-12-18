@@ -7,6 +7,7 @@ import {
 } from "@zeke/doc-sync";
 import type { Doc } from "@zeke/shared";
 import { stripDeckCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/deckEditing";
+import { stripWorkbookCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import type { DocKind } from "@zeke/shared/docRules";
 import { desktopDocLiveSocketUrl } from "../serverApi/docKindsRoutes.ts";
 import { Effect, Exit, Queue, Result } from "effect";
@@ -26,10 +27,21 @@ import type { DocSocket } from "./DocSocket.ts";
  * at most a failure's name.
  */
 
-/** A deck's whole state without its comment anchors, or `undefined` when it cannot be stripped. */
-const withoutDeckCommentAnchors = (bytes: Uint8Array): Uint8Array | undefined => {
+/**
+ * A deck's or a workbook's whole state without its comment anchors, or
+ * `undefined` when it cannot be stripped. A prose doc's edits hold no
+ * anchors of their own (its comment marks go with the text they mark).
+ */
+const withoutCommentAnchors = (kind: DocKind, bytes: Uint8Array): Uint8Array | undefined => {
+  const strip =
+    kind === "slides"
+      ? stripDeckCommentAnchorsFromYjsUpdate
+      : kind === "sheets"
+        ? stripWorkbookCommentAnchorsFromYjsUpdate
+        : null;
+  if (strip === null) return bytes;
   try {
-    return stripDeckCommentAnchorsFromYjsUpdate(bytes);
+    return strip(bytes);
   } catch {
     return undefined;
   }
@@ -104,12 +116,12 @@ export const saveRescueCopy = (options: {
     if (isRescueCopyTooLarge(options.bytes)) {
       return { status: "error", message: docSyncNoticesOf(options.kind).copyTooLarge } as const;
     }
-    // A deck's copy has none of the old deck's comments, so none of their
-    // anchors; bytes that cannot be stripped are never sent with them.
-    const bytes =
-      options.kind === "slides" ? withoutDeckCommentAnchors(options.bytes) : options.bytes;
+    // A deck's or workbook's copy has none of the old one's comments, so
+    // none of their anchors; bytes that cannot be stripped are never sent
+    // with them.
+    const bytes = withoutCommentAnchors(options.kind, options.bytes);
     if (bytes === undefined) {
-      yield* Effect.logWarning("Saving a deck's unsent edits as a copy failed: unreadable edits.");
+      yield* Effect.logWarning("Saving a doc's unsent edits as a copy failed: unreadable edits.");
       return { status: "error", message: docNotices.copyFailed } as const;
     }
     // Of the same kind as the doc the edits are of: its room takes only that kind's bytes.

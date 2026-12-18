@@ -33,6 +33,10 @@ import { formatVersionMarkerKey } from "./yjsUpdateFormat.ts";
  *   named range.
  * - `workbook` (Y.Map): `formatVersion.<n>: true`, written only by a
  *   format `<n>` newer than the first ({@link workbookFormatVersionKey}).
+ * - `commentAnchors` (Y.Map): comment id to the cell or range it stands
+ *   on, written by the doc room only (`workbookCommentAnchors.ts`). It is
+ *   not one of {@link workbookRootTypes}, so an editor's undo never takes
+ *   an anchor away, and no workbook reader, writer or export reads it.
  *
  * Only what people type and format is shared: values, formatted text,
  * errors, chart specs, the IronCalc snapshot and the evaluation summary are
@@ -48,6 +52,7 @@ export const workbookRootNames = {
   charts: "charts",
   chartOrder: "chartOrder",
   namedRanges: "namedRanges",
+  commentAnchors: "commentAnchors",
 } as const;
 
 /**
@@ -59,6 +64,13 @@ export const workbookFormatVersionKey = formatVersionMarkerKey;
 
 const sheetMapPrefix = "sheet:";
 const cellsMapPrefix = "cells:";
+
+/** Whether `name` is a sheet's or a sheet's cells' root map name (`sheet:<id>`, `cells:<id>`). */
+export const isWorkbookSheetRootName = (name: string): boolean =>
+  name.startsWith(sheetMapPrefix) || name.startsWith(cellsMapPrefix);
+
+/** Whether root `name` is a sheet's own map (its name, deleted mark, sizes), not its cells. */
+export const isWorkbookSheetMapName = (name: string): boolean => name.startsWith(sheetMapPrefix);
 
 export const workbookSheetMapName = (sheetId: string): string => `${sheetMapPrefix}${sheetId}`;
 export const workbookCellsMapName = (sheetId: string): string => `${cellsMapPrefix}${sheetId}`;
@@ -89,8 +101,7 @@ export const workbookRootTypes = (
       name === workbookRootNames.meta ||
       name === workbookRootNames.charts ||
       name === workbookRootNames.namedRanges ||
-      name.startsWith(sheetMapPrefix) ||
-      name.startsWith(cellsMapPrefix);
+      isWorkbookSheetRootName(name);
     return isMap ? [ydoc.getMap<unknown>(name)] : [];
   });
 };

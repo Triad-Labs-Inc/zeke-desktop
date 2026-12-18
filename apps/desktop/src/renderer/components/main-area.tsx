@@ -434,7 +434,15 @@ function DocEditorFor({
         />
       );
     case "sheets":
-      return <SheetPage entry={entry} docs={docs} docId={docId} notices={notices} />;
+      return (
+        <SheetPage
+          entry={entry}
+          docs={docs}
+          docId={docId}
+          notices={notices}
+          shareSources={shareSources}
+        />
+      );
     case "slides":
       return (
         <DeckPage

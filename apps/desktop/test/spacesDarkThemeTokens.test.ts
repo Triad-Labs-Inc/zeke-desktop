@@ -149,6 +149,11 @@ describe("Spaces M1 sources in the dark theme", () => {
     "components/anchored-comments-panel.tsx",
     "components/deck-comments-panel.tsx",
     "components/doc-comments-panel.tsx",
+    "components/comments-button.tsx",
+    // Comments on cells and ranges (#440); the grid's marks and the role bar's
+    // Comment are studio-sheets-comments.tsx and studio-sheets-role-bar.tsx, below.
+    "components/sheet-comments-panel.tsx",
+    "components/sheet-page-comments.tsx",
     ...studio("studio-slide"),
     ...studio("studio-sheets-"),
     ...studio("studio-publish-"),
@@ -178,6 +183,20 @@ describe("Spaces M1 sources in the dark theme", () => {
         "components/studio/studio-slides-role-bar.tsx",
         "components/studio/studio-slides-selection-frame.tsx",
         "components/studio/studio-slides-list-controls.tsx",
+      ]),
+    );
+  });
+
+  it("scans every file of the comments on cells (#440)", () => {
+    expect(files).toEqual(
+      expect.arrayContaining([
+        "components/comments-button.tsx",
+        "components/sheet-comments-panel.tsx",
+        "components/sheet-page-comments.tsx",
+        "components/sheet-page.tsx",
+        "components/sheet-page-actions.tsx",
+        "components/studio/studio-sheets-comments.tsx",
+        "components/studio/studio-sheets-role-bar.tsx",
       ]),
     );
   });

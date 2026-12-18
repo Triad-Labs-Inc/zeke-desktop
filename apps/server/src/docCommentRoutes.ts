@@ -31,7 +31,7 @@ import { signedInDocAccess } from "./signedInRequests.ts";
  *   update of their own: the room refuses those from anyone without `edit`.
  *   The anchor is read by the doc's kind (`commentAnchors` of
  *   `docKindFormats.ts`): a prose range on a prose doc, a slide anchor on a
- *   deck, none on a workbook; any other is refused.
+ *   deck, a cell anchor on a workbook; any other is refused.
  * - `POST comments/<commentId>/replies`: a reply.
  * - `POST comments/<commentId>/resolve`: resolving, or reopening.
  *

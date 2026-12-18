@@ -23,3 +23,12 @@ export {
   workbookRootTypes,
 } from "./workbookYjsLayout.ts";
 export { readWorkbookFromYDoc } from "./workbookYjsRead.ts";
+export {
+  applyWorkbookCommentAnchorToYDoc,
+  readWorkbookCommentAnchors,
+  stripWorkbookCommentAnchorsFromYjsUpdate,
+  workbookCommentAnchorFor,
+  workbookCommentAnchorsChangedBy,
+  type WorkbookCommentAnchorCells,
+  type WorkbookCommentAnchorPlace,
+} from "./workbookCommentAnchors.ts";

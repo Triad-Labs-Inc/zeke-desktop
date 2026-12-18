@@ -17,6 +17,14 @@ export {
 export { workbookFormatVersionKey, workbookRootNames } from "./workbookYjsLayout.ts";
 export { readWorkbookFromYDoc } from "./workbookYjsRead.ts";
 export {
+  applyWorkbookCommentAnchorToYDoc,
+  readWorkbookCommentAnchors,
+  stripWorkbookCommentAnchorsFromYjsUpdate,
+  workbookCommentAnchorFor,
+  type WorkbookCommentAnchorCells,
+  type WorkbookCommentAnchorPlace,
+} from "./workbookCommentAnchors.ts";
+export {
   extractWorkbookBlocks,
   inspectWorkbookUpdateFormat,
   workbookSearchTextMaxLength,

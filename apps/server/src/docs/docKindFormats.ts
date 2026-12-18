@@ -23,11 +23,13 @@ import {
   extractWorkbookBlocks,
   inspectWorkbookUpdateFormat,
   readWorkbookFromYDoc,
+  stripWorkbookCommentAnchorsFromYjsUpdate,
 } from "@zeke/doc-format/workbook";
 import { type DocKind, docStartFormatVersion } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import type * as Y from "yjs";
 import {
+  cellCommentAnchors,
   type DocKindCommentAnchors,
   slideCommentAnchors,
   textCommentAnchors,
@@ -41,8 +43,7 @@ import {
  *
  * A kind with no format takes any Yjs update at `docStartFormatVersion`,
  * has no reader (its readable copy stays empty while its versions are
- * still kept), no comment anchors and no images. A workbook's cell
- * anchors would plug in as its entry's `commentAnchors`.
+ * still kept), no comment anchors and no images.
  */
 export interface DocKindFormat {
   /**
@@ -132,11 +133,17 @@ const formatlessKind: DocKindFormat = {
   collectLinkPreviewUrls: () => [],
 };
 
-/** A workbook: plain Yjs in the workbook layout, read for search, no comment anchors or images. */
+/**
+ * A workbook: plain Yjs in the workbook layout, read for search, no images,
+ * and comments anchored on a cell or a range of a sheet
+ * (`workbookCommentAnchors.ts` in `@zeke/doc-format`), which a copy leaves out.
+ */
 const workbookFormat: DocKindFormat = {
   ...formatlessKind,
   inspectUpdate: inspectWorkbookUpdateFormat,
   readBlocks: readBlocksWith((ydoc) => extractWorkbookBlocks(readWorkbookFromYDoc(ydoc))),
+  commentAnchors: cellCommentAnchors,
+  stripCommentAnchors: stripWorkbookCommentAnchorsFromYjsUpdate,
 };
 
 /**

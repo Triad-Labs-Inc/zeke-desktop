@@ -2,6 +2,10 @@ import type { DocCommentRequestAnchor } from "@zeke/shared";
 import { docCommentAnchorMaxBytes } from "@zeke/shared/docRules";
 import { applyCommentMarkToYDoc } from "@zeke/doc-format";
 import { applyDeckCommentAnchorToYDoc, type DeckCommentAnchorBytes } from "@zeke/doc-format/deck";
+import {
+  applyWorkbookCommentAnchorToYDoc,
+  type WorkbookCommentAnchorCells,
+} from "@zeke/doc-format/workbook";
 import type * as Y from "yjs";
 
 /**
@@ -32,8 +36,13 @@ export interface DocTextCommentMark {
   readonly anchorEnd: Uint8Array;
 }
 
-/** Another kind's anchor, tagged with its `kind`: a deck's slide, object or text range. */
-export type DocKindCommentAnchor = { readonly kind: "slide" } & DeckCommentAnchorBytes;
+/**
+ * Another kind's anchor, tagged with its `kind`: a deck's slide, object or
+ * text range, or a workbook's cell or range.
+ */
+export type DocKindCommentAnchor =
+  | ({ readonly kind: "slide" } & DeckCommentAnchorBytes)
+  | ({ readonly kind: "cell" } & WorkbookCommentAnchorCells);
 
 export interface DocKindCommentMark {
   readonly anchor: DocKindCommentAnchor;
@@ -134,9 +143,38 @@ const readSlideCommentAnchor: ReadCommentAnchor = (anchor) => {
 export const slideCommentAnchors: DocKindCommentAnchors = {
   read: readSlideCommentAnchor,
   apply: (ydoc, mark, commentId) => {
-    if (isTextMark(mark)) return null;
+    if (isTextMark(mark) || mark.anchor.kind !== "slide") return null;
     const { kind: _kind, ...anchor } = mark.anchor;
     return applyDeckCommentAnchorToYDoc(ydoc, anchor, commentId);
+  },
+};
+
+const readCellCommentAnchor: ReadCommentAnchor = (anchor) => {
+  if (!("kind" in anchor) || anchor.kind !== "cell") return "other-kind";
+  // The wire schema already took only canonical A1 and a safe sheet id;
+  // the room checks the sheet against the workbook itself.
+  return {
+    anchor: {
+      kind: "cell",
+      sheetId: anchor.sheetId,
+      start: anchor.start,
+      ...(anchor.end === undefined ? {} : { end: anchor.end }),
+    },
+  };
+};
+
+/**
+ * A workbook: one cell or a range of a sheet. The sheet id and addresses
+ * are checked again against the workbook itself when the room applies
+ * them (`applyWorkbookCommentAnchorToYDoc`), which puts a range's
+ * top-left first.
+ */
+export const cellCommentAnchors: DocKindCommentAnchors = {
+  read: readCellCommentAnchor,
+  apply: (ydoc, mark, commentId) => {
+    if (isTextMark(mark) || mark.anchor.kind !== "cell") return null;
+    const { kind: _kind, ...anchor } = mark.anchor;
+    return applyWorkbookCommentAnchorToYDoc(ydoc, anchor, commentId);
   },
 };
 
