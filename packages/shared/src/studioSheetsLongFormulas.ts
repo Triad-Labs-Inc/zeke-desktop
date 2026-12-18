@@ -44,9 +44,10 @@ export interface StudioSheetsLongFormulas {
 }
 
 /**
- * One workbook's check of its long formulas: `skipsLength` says whether
- * `text` may pass the formula length limit. It asks `rule` only about
- * text past {@link studioMaxSheetFormulaLength} and within
+ * One workbook's check of its long formulas: `allows` says whether
+ * `text`, a valid cell input or named range formula past
+ * {@link studioMaxSheetFormulaLength}, may pass the formula length limit.
+ * It asks `rule` only about text within
  * {@link studioMaxRenamedFormulaLength}, and about at most
  * {@link studioMaxLongFormulaTotalLength} characters in all, so a hostile
  * workbook cannot make the check slow.
@@ -54,16 +55,11 @@ export interface StudioSheetsLongFormulas {
 export const makeLongFormulaGuard = (
   rule: StudioSheetsLongFormulas,
   sheetNames: ReadonlyArray<string>,
-): { readonly skipsLength: (text: unknown, place: StudioSheetsFormulaPlace) => boolean } => {
+): { readonly allows: (text: string, place: StudioSheetsFormulaPlace) => boolean } => {
   let budget = studioMaxLongFormulaTotalLength;
   return {
-    skipsLength: (text, place) => {
-      if (
-        typeof text !== "string" ||
-        text.length <= studioMaxSheetFormulaLength ||
-        text.length > studioMaxRenamedFormulaLength ||
-        text.length > budget
-      ) {
+    allows: (text, place) => {
+      if (text.length > studioMaxRenamedFormulaLength || text.length > budget) {
         return false;
       }
       budget -= text.length;

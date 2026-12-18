@@ -23,14 +23,13 @@ const controlled = () => {
     readonly resolve: (answer: WorkbookCalcAnswer) => void;
     readonly reject: (error: unknown) => void;
   }> = [];
-  const answers: Array<{ readonly of: StudioSheetsWorkbook; readonly answer: WorkbookCalcAnswer }> =
-    [];
+  const answers: Array<WorkbookCalcAnswer> = [];
   const queue = makeWorkbookCalcQueue(
     (of) =>
       new Promise((resolve, reject) => {
         asked.push({ inputs: of, resolve, reject });
       }),
-    (of, answer) => answers.push({ of, answer }),
+    (answer) => answers.push(answer),
   );
   return { asked, answers, queue };
 };
@@ -49,7 +48,7 @@ describe("A workbook page's calculations", () => {
     expect(asked.map((call) => call.inputs)).toEqual([first]);
     asked[0]!.resolve(done(first));
     await flush();
-    expect(answers).toEqual([{ of: first, answer: done(first) }]);
+    expect(answers).toEqual([done(first)]);
   });
 
   it("calculate only the newest of the inputs that waited, and drop the stale answer", async () => {
@@ -65,7 +64,7 @@ describe("A workbook page's calculations", () => {
     expect(asked.map((call) => call.inputs)).toEqual([first, third]);
     asked[1]!.resolve(done(third));
     await flush();
-    expect(answers).toEqual([{ of: third, answer: done(third) }]);
+    expect(answers).toEqual([done(third)]);
     expect(asked).toHaveLength(2);
   });
 
@@ -78,7 +77,7 @@ describe("A workbook page's calculations", () => {
     asked[0]!.resolve(done(first));
     await flush();
     expect(asked).toHaveLength(1);
-    expect(answers).toEqual([{ of: first, answer: done(first) }]);
+    expect(answers).toEqual([done(first)]);
   });
 
   it("answer one calm sentence when a call fails, and go on", async () => {
@@ -88,9 +87,7 @@ describe("A workbook page's calculations", () => {
     queue.request(first);
     asked[0]!.reject(new Error("IPC closed"));
     await flush();
-    expect(answers).toEqual([
-      { of: first, answer: { status: "error", message: workbookNotCalculated } },
-    ]);
+    expect(answers).toEqual([{ status: "error", message: workbookNotCalculated }]);
     expect(quiet).toHaveBeenCalledOnce();
     quiet.mockRestore();
     queue.request(second);
@@ -99,30 +96,25 @@ describe("A workbook page's calculations", () => {
 
   it("answer an error when a call throws before returning a promise, and go on", async () => {
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
-    const answers: Array<{
-      readonly of: StudioSheetsWorkbook;
-      readonly answer: WorkbookCalcAnswer;
-    }> = [];
+    const answers: Array<WorkbookCalcAnswer> = [];
     let throws = true;
     const queue = makeWorkbookCalcQueue(
       (of) => {
         if (throws) throw new Error("IPC bridge gone");
         return Promise.resolve(done(of));
       },
-      (of, answer) => answers.push({ of, answer }),
+      (answer) => answers.push(answer),
     );
     const [first, second] = [inputs("1"), inputs("2")];
     queue.request(first);
     await flush();
-    expect(answers).toEqual([
-      { of: first, answer: { status: "error", message: workbookNotCalculated } },
-    ]);
+    expect(answers).toEqual([{ status: "error", message: workbookNotCalculated }]);
     expect(quiet).toHaveBeenCalledOnce();
     quiet.mockRestore();
     throws = false;
     queue.request(second);
     await flush();
-    expect(answers.at(-1)).toEqual({ of: second, answer: done(second) });
+    expect(answers.at(-1)).toEqual(done(second));
   });
 
   it("stop once disposed: no answer, nothing waiting, no new calculation", async () => {

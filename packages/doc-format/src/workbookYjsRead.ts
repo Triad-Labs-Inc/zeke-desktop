@@ -299,8 +299,7 @@ const readNamedRanges = (
     const read = readFormulaText(raw.formula, names, "namedRange");
     // A named range over a deleted sheet is dropped, as Studio Sheets does.
     if (read === null || read.refersToGoneSheet) continue;
-    // Only the known fields. readFormulaText checked the formula's length,
-    // allowing a rename's growth, so the limit is not checked again.
+    // Only the known fields.
     const range = validateNamedRange(
       {
         name: raw.name,
@@ -310,7 +309,8 @@ const readNamedRanges = (
       "",
       sheetIds,
       ignoreIssue,
-      { skipFormulaLength: true },
+      // Already checked by storedFormulaFits (in readFormulaText), allowing a rename's growth.
+      () => true,
     );
     if (range !== null && key === namedRangeKey(range)) {
       ranges.push(range);

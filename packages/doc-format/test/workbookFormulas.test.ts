@@ -80,6 +80,20 @@ describe("sheet references by id", () => {
       "=#REF!*2",
     );
   });
+
+  it("reads thousands of gone sheets' references, and a kept one, in one linear pass", () => {
+    const count = 8_000;
+    const parts: Array<string> = [];
+    for (let n = 0; n < count; n += 1) parts.push(`'\u0001${n.toString(16).padStart(4, "0")}'!A1`);
+    const stored = `=${parts.join("+")}+'\u0001${"73".repeat(5)}'!B2`;
+    const started = performance.now();
+    const read = idRefsToSheetNames(stored, [{ sheetId: "sssss", name: "Kept" }]);
+    const elapsed = performance.now() - started;
+    expect(read.formula).toBe(`=${Array.from({ length: count }, () => "#REF!").join("+")}+Kept!B2`);
+    expect(read.refersToGoneSheet).toBe(true);
+    // Each gone id ref read in its own pass took seconds; one pass takes milliseconds.
+    expect(elapsed).toBeLessThan(2000);
+  });
 });
 
 const twoSheets = {
@@ -184,6 +198,7 @@ describe("a formula's length after its sheets were renamed or deleted", () => {
       const read = idRefsToSheetNames(sheetNamesToIdRefs(formula, sheets), shortest).formula;
       const padded = `${read}&"${"x".repeat(studioMaxSheetFormulaLength - read.length - 3)}"`;
       expect(padded).toHaveLength(studioMaxSheetFormulaLength);
+      // The same text with sheets by their real, longer names: past the limit by the renames alone.
       const long = padded.replace(read, formula);
       const names = sheets.map(({ name }) => name);
       expect(formulaFitsAfterRenames(long, names, "cellInput")).toBe(true);

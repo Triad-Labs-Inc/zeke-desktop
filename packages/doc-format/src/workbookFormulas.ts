@@ -5,7 +5,8 @@ import {
   type StudioSheetsFormulaPlace,
 } from "@zeke/shared/studioSheets";
 import {
-  invalidateDeletedSheetReferencesInFormula,
+  changeSheetReferencesInFormula,
+  deletedSheetRef,
   isFormulaInput,
 } from "@zeke/shared/studioSheetsPatch";
 
@@ -39,26 +40,8 @@ const idRefOf = (sheetId: string): string => {
   return `${idRefMark}${hex}`;
 };
 
-/** Every id ref left in `formula`, each once. */
-const idRefsIn = (formula: string): ReadonlySet<string> => {
-  const found = new Set<string>();
-  let start = formula.indexOf(idRefMark);
-  while (start >= 0) {
-    let end = start + 1;
-    while (end < formula.length && hexDigits.includes(formula[end] ?? "")) {
-      end += 1;
-    }
-    found.add(formula.slice(start, end));
-    start = formula.indexOf(idRefMark, end);
-  }
-  return found;
-};
-
 /** The most hex digits an id ref of a valid sheet id has: two per character. */
 const maxIdRefDigits = studioMaxSheetIdLength * 2;
-
-/** What a deleted sheet's reference reads as (`invalidateDeletedSheetReferencesInFormula`). */
-const deletedSheetRef = "#REF!";
 
 /**
  * The length a stored `formula` reads as when every sheet it names has a
@@ -172,10 +155,14 @@ export const idRefsToSheetNames = (
     const idRef = idRefOf(sheet.sheetId);
     if (!names.has(idRef)) names.set(idRef, sheet.name);
   }
-  let out = renameSheetsInFormula(formula, (name) => names.get(name.toLowerCase()));
-  const gone = idRefsIn(out);
-  for (const idRef of gone) {
-    out = invalidateDeletedSheetReferencesInFormula(out, idRef);
-  }
-  return { formula: out, refersToGoneSheet: gone.size > 0 };
+  let refersToGoneSheet = false;
+  const out = changeSheetReferencesInFormula(formula, (ref) => {
+    const name = names.get(ref.toLowerCase());
+    if (name !== undefined) return { kind: "rename", name };
+    if (!ref.startsWith(idRefMark)) return undefined;
+    refersToGoneSheet = true;
+    return { kind: "delete" };
+  });
+  // An id ref outside a reference's place (an unclosed quote) still names a gone sheet.
+  return { formula: out, refersToGoneSheet: refersToGoneSheet || out.includes(idRefMark) };
 };

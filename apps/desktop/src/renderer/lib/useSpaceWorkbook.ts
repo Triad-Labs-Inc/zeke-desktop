@@ -109,7 +109,7 @@ export function useWorkbookValues(workbook: SpaceWorkbook): SpaceWorkbookView {
   useEffect(() => {
     const queue = makeWorkbookCalcQueue(
       (of) => window.zeke.calculateWorkbook(of),
-      (_of, answer) => {
+      (answer) => {
         setCalculated((previous) =>
           answer.status === "done"
             ? { workbook, value: answer.value, problem: null }

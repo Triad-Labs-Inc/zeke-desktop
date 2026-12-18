@@ -18,7 +18,7 @@ export interface WorkbookCalcQueue {
  */
 export function makeWorkbookCalcQueue(
   calculate: (inputs: StudioSheetsWorkbook) => Promise<WorkbookCalcAnswer>,
-  answered: (of: StudioSheetsWorkbook, answer: WorkbookCalcAnswer) => void,
+  answered: (answer: WorkbookCalcAnswer) => void,
 ): WorkbookCalcQueue {
   let running: StudioSheetsWorkbook | null = null;
   let waiting: StudioSheetsWorkbook | null = null;
@@ -43,7 +43,7 @@ export function makeWorkbookCalcQueue(
         const next = waiting;
         waiting = null;
         if (next === null) {
-          answered(inputs, answer);
+          answered(answer);
         } else {
           run(next);
         }
