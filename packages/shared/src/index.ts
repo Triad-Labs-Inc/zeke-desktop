@@ -1410,6 +1410,9 @@ export {
   type StudioDocumentExportResult,
   type StudioDocumentFailureCode,
   studioDocumentFailureCodes,
+  type StudioAgentDocumentKind,
+  isStudioAgentDocumentKind,
+  studioAgentDocumentKinds,
   type StudioDocumentKind,
   studioDocumentKinds,
   type StudioDocumentOpFailure,
@@ -1431,6 +1434,14 @@ export {
   studioMaxDocumentPatchOps,
   studioMaxDocumentTitleLength,
 } from "./studioDocumentContracts.ts";
+export {
+  extractStudioDocBodyFromEnvelope,
+  isStudioDocFormatVersion,
+  isStudioDocPath,
+  type StudioDocBody,
+  studioDocBodyOf,
+  studioDocExtension,
+} from "./studioDocs.ts";
 export {
   StudioChartSeriesSchema,
   StudioChartSpecSchema,

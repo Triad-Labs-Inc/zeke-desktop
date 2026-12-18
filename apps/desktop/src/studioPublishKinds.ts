@@ -10,8 +10,8 @@ import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
  * What each Studio kind that can be published into a Space says and
  * becomes there. The publish dialog, its progress and retries, and the
  * main process's publish read only this, so a kind joins by adding an
- * entry here and its seed in `main/studio/studioPublishSeeds.ts`. Only
- * workbooks publish for now; decks and prose docs follow.
+ * entry here and its seed in `main/studio/studioPublishSeeds.ts`.
+ * Workbooks and prose docs publish for now; decks follow.
  */
 export interface StudioPublishKind {
   /** The Space document kind it becomes. */
@@ -37,6 +37,12 @@ export const studioPublishKinds: Partial<Record<StudioDocumentKind, StudioPublis
     noun: "sheet",
     included: ["Sheets, inputs and formulas", "Formatting", "Charts"],
     neverIncluded: ["The original imported file", "Calculated values", ...neverIncluded],
+  },
+  doc: {
+    docKind: "doc",
+    noun: "doc",
+    included: ["Document text and formatting", "Images"],
+    neverIncluded: [...neverIncluded],
   },
 };
 

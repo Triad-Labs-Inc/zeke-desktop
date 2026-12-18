@@ -10,8 +10,20 @@ import type { StudioChartSpec } from "./studioCharts.ts";
 
 export const studioDocumentSchemaVersion = 1 as const;
 
-export const studioDocumentKinds = ["slides", "sheets"] as const;
+export const studioDocumentKinds = ["slides", "sheets", "doc"] as const;
 export type StudioDocumentKind = (typeof studioDocumentKinds)[number];
+
+/**
+ * The kinds an agent may create and patch through the Studio document tools.
+ * A prose doc (`doc`) is written by its owner in the editor only: agents
+ * editing prose is a later feature, so the tools never offer it and Main
+ * refuses an agent's create or patch of one.
+ */
+export const studioAgentDocumentKinds = ["slides", "sheets"] as const;
+export type StudioAgentDocumentKind = (typeof studioAgentDocumentKinds)[number];
+
+export const isStudioAgentDocumentKind = (kind: string): kind is StudioAgentDocumentKind =>
+  studioAgentDocumentKinds.some((candidate) => candidate === kind);
 
 export const studioDocumentElementKinds = [
   "text",
@@ -81,8 +93,14 @@ export const isSafeLibraryAssetFileId = (value: unknown): value is string => {
   return safeLibraryFileIdPattern.test(value);
 };
 
+const documentKindExtensions: Readonly<Record<StudioDocumentKind, string>> = {
+  slides: ".slides.json",
+  sheets: ".sheets.json",
+  doc: ".doc.json",
+};
+
 export const defaultExtensionForDocumentKind = (kind: StudioDocumentKind): string =>
-  kind === "slides" ? ".slides.json" : ".sheets.json";
+  documentKindExtensions[kind];
 
 export const defaultMimeTypeForDocumentKind = (_kind: StudioDocumentKind): string =>
   "application/json";
@@ -319,7 +337,7 @@ const initialDocumentEnvelopeJsonSchema: Readonly<Record<string, unknown>> = {
   additionalProperties: false,
   properties: {
     schemaVersion: { type: "integer", const: studioDocumentSchemaVersion },
-    kind: { type: "string", enum: [...studioDocumentKinds] },
+    kind: { type: "string", enum: [...studioAgentDocumentKinds] },
     docId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
     title: { type: "string", minLength: 1, maxLength: studioMaxDocumentTitleLength },
     elements: {
@@ -441,7 +459,7 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
       required: ["kind", "title"],
       additionalProperties: false,
       properties: {
-        kind: { type: "string", enum: [...studioDocumentKinds] },
+        kind: { type: "string", enum: [...studioAgentDocumentKinds] },
         title: { type: "string", minLength: 1, maxLength: studioMaxDocumentTitleLength },
         relativePath: { type: "string", minLength: 1, maxLength: 512 },
         initialDocument: initialDocumentEnvelopeJsonSchema,

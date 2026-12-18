@@ -17,12 +17,13 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { StudioAnswer } from "../../studioIpc.ts";
+import type { StudioAnswer, StudioDocImageImport } from "../../studioIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { readFileBytesNoFollowAsync, resolveContainedLibraryFile } from "./studioContainedFile.ts";
 import { importAttachmentsToLibrary } from "./studioFileImport.ts";
 import { cleanupUncommittedDir, type StudioLibraryFileLock } from "./studioLibraryPromotion.ts";
+import type { StudioProjection } from "./studioProjection.ts";
 
 /**
  * Images moving between Studio's library and a Space document, the same
@@ -220,4 +221,88 @@ export const importDocImagesToLibrary = (args: {
       yield* purgeLibraryFiles({ ...args, fileIds: imported.map((image) => image.libraryFileId) });
     }
     return added;
+  });
+
+/** `name` with the extension `mimeType` calls for, so the library files it as what it is. */
+const docImageFileName = (name: string, mimeType: DocImageContentType) => {
+  const stem = path
+    .basename(name.replaceAll("\\", "/"))
+    .replace(/\.[^.]*$/, "")
+    .replaceAll(/[^\p{L}\p{N} _-]+/gu, "")
+    .trim()
+    .slice(0, 80);
+  return `${stem.length > 0 ? stem : "image"}.${extensionOf[mimeType]}`;
+};
+
+/**
+ * One image for a private doc, from a file picker, a drop or a paste, added
+ * to the library through the attachment import (`importAttachmentsToLibrary`)
+ * and shown in the window's library at once. Taken only when its bytes are
+ * a PNG, JPEG, GIF or WebP a doc can show ({@link checkDocImage}), whatever
+ * its name says.
+ */
+export const importDocImageToLibrary = (args: {
+  readonly store: StudioStoreService;
+  readonly directories: StudioDirectoriesService;
+  readonly scope: StudioScope;
+  readonly name: string;
+  readonly bytes: Uint8Array;
+  readonly fileLock?: StudioLibraryFileLock;
+  readonly projection?: StudioProjection;
+  readonly onStoreError?: (scope: StudioScope, error: StudioStoreError) => void;
+  readonly onVersionCommitted?: (
+    scope: StudioScope,
+    file: StudioLibraryFile,
+    version: StudioLibraryFileVersion,
+  ) => void;
+}): Effect.Effect<StudioAnswer<StudioDocImageImport>> =>
+  Effect.gen(function* () {
+    const checked = args.bytes.byteLength > docImageMaxBytes ? null : checkDocImage(args.bytes);
+    if (checked === null) {
+      return {
+        ok: false as const,
+        error: "invalid_request" as const,
+        message: "Only a PNG, JPEG, GIF or WebP image within the size limits can go in a doc.",
+      };
+    }
+    const notAdded = {
+      ok: false as const,
+      error: "storage_error" as const,
+      message: "Could not add the image to your Studio library.",
+    };
+    const fileName = docImageFileName(args.name, checked.mimeType);
+    return yield* Effect.acquireUseRelease(
+      Effect.tryPromise(() => mkdtemp(path.join(tmpdir(), "zeke-doc-image-"))),
+      (folder) =>
+        Effect.gen(function* () {
+          const sourcePath = path.join(folder, fileName);
+          yield* Effect.tryPromise(() => writeFile(sourcePath, args.bytes, { mode: 0o600 }));
+          const imported = yield* importAttachmentsToLibrary({
+            store: args.store,
+            directories: args.directories,
+            scope: args.scope,
+            chatId: null,
+            filePaths: [sourcePath],
+            ...(args.fileLock !== undefined ? { fileLock: args.fileLock } : {}),
+            ...(args.projection !== undefined ? { projection: args.projection } : {}),
+            ...(args.onStoreError !== undefined ? { onStoreError: args.onStoreError } : {}),
+            ...(args.onVersionCommitted !== undefined
+              ? { onVersionCommitted: args.onVersionCommitted }
+              : {}),
+          });
+          if (!imported.ok) {
+            return imported;
+          }
+          const record = imported.data[0];
+          if (record === undefined) {
+            return notAdded;
+          }
+          return {
+            ok: true as const,
+            data: { libraryFileId: record.file.fileId, ...checked },
+          };
+        }),
+      (folder) =>
+        Effect.promise(() => rm(folder, { recursive: true, force: true })).pipe(Effect.ignore),
+    ).pipe(Effect.catch(() => Effect.succeed(notAdded)));
   });

@@ -53,10 +53,55 @@ export const resolveStudioSlidesAssets = (args: {
   readonly onUnavailable?: (assetId: string) => void;
   readonly onStoreError?: (error: StudioStoreError) => void;
 }): Effect.Effect<Readonly<Record<string, StudioResolvedPreviewAsset>>> =>
+  resolveDeclaredLibraryImages({
+    ...args,
+    referencedAssetIds: collectReferencedSlideAssetIds(args.deck),
+    budget: {
+      perAssetBytes: studioMaxSlidesAssetPreviewBytes,
+      totalBytes: studioMaxSlidesTotalAssetsPreviewBytes,
+      unusedBytes: studioMaxSlidesUnusedAssetsPreviewBytes,
+    },
+    mimeTypeOf: (bytes) => {
+      const kind = detectFileKind(bytes);
+      return kind === null ? null : fileContentTypes[kind];
+    },
+  });
+
+/**
+ * A document's declared pictures as `data:` URLs, the ones it shows
+ * (`referencedAssetIds`) first: each read from its library file in `scope`
+ * within `budget`, and typed by its own bytes (`mimeTypeOf`, `null` to
+ * skip it). Shared by slides and prose docs (`studioDocAssets.ts`).
+ */
+export const resolveDeclaredLibraryImages = (args: {
+  readonly store: StudioStoreService;
+  readonly directories: StudioDirectoriesService;
+  readonly scope: StudioScope;
+  readonly envelope: Pick<StudioDocumentEnvelope, "assets">;
+  readonly referencedAssetIds: ReadonlySet<string>;
+  readonly include: "used" | "declared";
+  readonly budget: {
+    readonly perAssetBytes: number;
+    readonly totalBytes: number;
+    readonly unusedBytes: number;
+  };
+  readonly mimeTypeOf: (bytes: Uint8Array) => string | null;
+  readonly onUnavailable?: (assetId: string) => void;
+  readonly onStoreError?: (error: StudioStoreError) => void;
+}): Effect.Effect<Readonly<Record<string, StudioResolvedPreviewAsset>>> =>
   Effect.gen(function* () {
-    const { store, directories, scope, envelope, deck, include, onUnavailable, onStoreError } =
-      args;
-    const referencedAssetIds = collectReferencedSlideAssetIds(deck);
+    const {
+      store,
+      directories,
+      scope,
+      envelope,
+      referencedAssetIds,
+      include,
+      budget,
+      mimeTypeOf,
+      onUnavailable,
+      onStoreError,
+    } = args;
     const resolvedAssets: Record<string, StudioResolvedPreviewAsset> = {};
     const seenAssetIds = new Set<string>();
     let totalAssetBytes = 0;
@@ -80,10 +125,10 @@ export const resolveStudioSlidesAssets = (args: {
       }
       seenAssetIds.add(asset.assetId);
       const used = referencedAssetIds.has(asset.assetId);
-      const totalLeft = studioMaxSlidesTotalAssetsPreviewBytes - totalAssetBytes;
+      const totalLeft = budget.totalBytes - totalAssetBytes;
       const remainingBudget = used
         ? totalLeft
-        : Math.min(totalLeft, studioMaxSlidesUnusedAssetsPreviewBytes - unusedAssetBytes);
+        : Math.min(totalLeft, budget.unusedBytes - unusedAssetBytes);
       // Past the budget a picture is only looked up, never read, so one whose
       // file is gone is still reported and the editor stops declaring it.
       const overBudget = remainingBudget <= 0;
@@ -106,7 +151,7 @@ export const resolveStudioSlidesAssets = (args: {
       if (overBudget) {
         continue;
       }
-      const perAssetMax = Math.min(studioMaxSlidesAssetPreviewBytes, remainingBudget);
+      const perAssetMax = Math.min(budget.perAssetBytes, remainingBudget);
       const assetRead = yield* Effect.promise(() =>
         readFileBytesNoFollowAsync(
           resolvedAsset.data.absolutePath,
@@ -118,11 +163,10 @@ export const resolveStudioSlidesAssets = (args: {
         continue;
       }
       // Sniff actual magic bytes instead of trusting stored metadata MIME types.
-      const detectedKind = detectFileKind(assetRead.bytes);
-      if (detectedKind === null) {
+      const detectedMime = mimeTypeOf(assetRead.bytes);
+      if (detectedMime === null) {
         continue;
       }
-      const detectedMime = fileContentTypes[detectedKind];
       totalAssetBytes += assetRead.bytes.byteLength;
       if (!used) {
         unusedAssetBytes += assetRead.bytes.byteLength;

@@ -1,11 +1,19 @@
+import {
+  collectDocImageIdsFromYjsUpdate,
+  inspectYjsUpdateFormat,
+  rebuildDocYjsUpdate,
+  rewriteDocImageIdsInYjsUpdate,
+} from "@zeke/doc-format";
 import { workbookFromYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import { validateStudioSheetsWorkbook } from "@zeke/shared/studioSheets";
-import { type DocKind, isDocKind } from "@zeke/shared/docRules";
+import { type DocKind, docStartFormatVersion, isDocKind } from "@zeke/shared/docRules";
+import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { StudioDocumentAssetRef } from "@zeke/shared/studioDocumentContracts";
 import {
   type StudioPrivateCopyKind,
   studioPrivateCopyKindOf,
 } from "../../studioPrivateCopyKinds.ts";
+import { hasDocBlocks, normalizePrivateDocUpdate } from "./studioDocYjs.ts";
 
 /**
  * A Space document's Yjs state as the body of a new Studio document: the
@@ -77,12 +85,64 @@ const sheetsBody = (state: Uint8Array) => {
   return { workbook };
 };
 
+/**
+ * A Space prose doc as a private doc: its blocks, marks and images written
+ * afresh (`rebuildDocYjsUpdate`, so none of the Space's history comes
+ * along), without comment marks, each link preview a paragraph holding its
+ * link (`normalizePrivateDocUpdate`), and each image named by the asset the
+ * copy declares for it. `null` when an image was not added.
+ */
+const docBody = (
+  state: Uint8Array,
+  importedImages: ReadonlyMap<string, ImportedPrivateCopyImage>,
+) => {
+  // A doc nobody has written in, or a state that is not a prose doc, holds
+  // no block: there is nothing to copy.
+  if (!hasDocBlocks(state)) {
+    return null;
+  }
+  const imageIds = collectDocImageIdsFromYjsUpdate(state);
+  const idMap = new Map<string, string>();
+  const assets: Array<StudioDocumentAssetRef> = [];
+  for (const imageId of imageIds) {
+    // The copy downloads each image under its lowercase Space id.
+    const image = importedImages.get(imageId.toLowerCase());
+    if (image === undefined) {
+      return null;
+    }
+    idMap.set(imageId, image.assetId);
+    if (!assets.some((asset) => asset.assetId === image.assetId)) {
+      assets.push({
+        assetId: image.assetId,
+        libraryFileId: image.libraryFileId,
+        mimeType: image.mimeType,
+      });
+    }
+  }
+  const plain = normalizePrivateDocUpdate(state);
+  const named = imageIds.length === 0 ? plain : rewriteDocImageIdsInYjsUpdate(plain, idMap);
+  const update = normalizePrivateDocUpdate(rebuildDocYjsUpdate(named));
+  const format = inspectYjsUpdateFormat(update);
+  if (format === null || format.empty) {
+    return null;
+  }
+  const body: StudioDocBody = {
+    snapshot: Buffer.from(update).toString("base64"),
+    formatVersion: Math.max(docStartFormatVersion, format.requiredFormatVersion),
+  };
+  return { initialBody: { ...body }, assets };
+};
+
 const converters: StudioPrivateCopyConverters = {
   sheets: {
     convert: (state) => {
       const body = sheetsBody(state);
       return body === null ? null : { initialBody: body };
     },
+  },
+  doc: {
+    collectImageIds: collectDocImageIdsFromYjsUpdate,
+    convert: docBody,
   },
 };
 

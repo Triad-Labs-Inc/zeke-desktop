@@ -5,8 +5,8 @@ import type { StudioDocumentKind } from "@zeke/shared/studioDocumentContracts";
  * What each Space document kind that can be copied into Studio becomes
  * there. The window's "Take a private copy", its confirmation and the main
  * process's save read only this, so a kind joins by adding an entry here
- * and its converter in `main/studio/studioPrivateCopyConverters.ts`. Only
- * workbooks are copied for now; decks and prose docs follow.
+ * and its converter in `main/studio/studioPrivateCopyConverters.ts`.
+ * Workbooks and prose docs are copied for now; decks follow.
  */
 export interface StudioPrivateCopyKind {
   /** The Studio document kind it becomes. */
@@ -17,6 +17,7 @@ export interface StudioPrivateCopyKind {
 
 export const studioPrivateCopyKinds: Partial<Record<DocKind, StudioPrivateCopyKind>> = {
   sheets: { studioKind: "sheets", noun: "sheet" },
+  doc: { studioKind: "doc", noun: "doc" },
 };
 
 /** The private copy kind of a Space document kind, or `undefined` for one Studio cannot hold. */

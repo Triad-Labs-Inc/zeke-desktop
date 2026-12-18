@@ -25,6 +25,8 @@ import type {
   StudioImportAttachmentsRequest,
   StudioImportSlidesImageRequest,
   StudioSlidesImageImport,
+  StudioImportDocImageRequest,
+  StudioDocImageImport,
   StudioImportSpreadsheetCopyRequest,
   StudioImportSpreadsheetCopyResult,
   StudioLibraryFilePreviewPayload,
@@ -87,6 +89,7 @@ import {
 import { importSlidesImageToLibrary } from "./studioSlidesImageImport.ts";
 import {
   type ImportedDocImage,
+  importDocImageToLibrary,
   importDocImagesToLibrary,
   purgeLibraryFiles,
   readLibraryDocImage,
@@ -109,6 +112,10 @@ export interface StudioFileOperationsService {
   readonly importSlidesImage: (
     request: StudioImportSlidesImageRequest,
   ) => Effect.Effect<StudioAnswer<StudioSlidesImageImport>>;
+  /** An image for a private doc, added to the library (`importDocImageToLibrary`). */
+  readonly importDocImage: (
+    request: StudioImportDocImageRequest,
+  ) => Effect.Effect<StudioAnswer<StudioDocImageImport>>;
   /**
    * The checked bytes of a library image (`studioDocImages.ts`), or `null`
    * for one gone or not an image a doc takes: a publish's images. Main
@@ -417,6 +424,23 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     ): Effect.Effect<StudioAnswer<StudioSlidesImageImport>> =>
       withActiveScope(request.expectedScope, (scope) =>
         importSlidesImageToLibrary({
+          store,
+          directories,
+          scope,
+          name: request.name,
+          bytes: request.bytes,
+          fileLock,
+          projection,
+          onStoreError: recordScopeError,
+          onVersionCommitted: (committedScope, file, version) => {
+            indexer.enqueue(committedScope, file, version);
+          },
+        }),
+      ),
+
+    importDocImage: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        importDocImageToLibrary({
           store,
           directories,
           scope,
@@ -1084,6 +1108,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
             scope: args.scope,
             chatId: args.chatId,
             runId: args.runId,
+            caller: "agent",
             ...(args.isActive !== undefined ? { isActive: args.isActive } : {}),
           },
           args.request,

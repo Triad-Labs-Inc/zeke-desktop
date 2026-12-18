@@ -67,6 +67,7 @@
     "./slackText": "./src/slackText.ts",
     "./storagePool": "./src/storagePool.ts",
     "./studioCharts": "./src/studioCharts.ts",
+    "./studioDocs": "./src/studioDocs.ts",
     "./studioDocumentContracts": "./src/studioDocumentContracts.ts",
     "./studioFileUrls": "./src/studioFileUrls.ts",
     "./studioSheets": "./src/studioSheets.ts",

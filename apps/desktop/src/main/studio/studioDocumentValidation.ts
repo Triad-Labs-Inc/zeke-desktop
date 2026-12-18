@@ -30,6 +30,7 @@ import { lstatIfExists, openFileNoFollow } from "../../studio/fsHelpers.ts";
 import { assertContainedPath } from "../../studio/pathContainment.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import { makeStudioDocHandler } from "./studioDocHandler.ts";
 import { resolveContainedLibraryFile } from "./studioPreviewReader.ts";
 
 /**
@@ -103,6 +104,7 @@ export const makeStudioDocumentHandlerRegistry = (
   const handlers = new Map<StudioDocumentKind, StudioDocumentKindHandler>([
     ["slides", { kind: "slides" }],
     ["sheets", { kind: "sheets" }],
+    ["doc", makeStudioDocHandler()],
   ]);
   for (const handler of initial) {
     handlers.set(handler.kind, handler);
@@ -247,6 +249,7 @@ const studioMaxJsonNodes = 20_000;
 const strictlyValidatedBodyKeys: Readonly<Record<StudioDocumentKind, string>> = {
   sheets: "workbook",
   slides: "deck",
+  doc: "snapshot",
 };
 const forbiddenUriSchemeRegex = /^\s*(?:file|https?|data|javascript|vbscript|blob|ftp):/i;
 const forbiddenHostOrTraversalPathRegex =

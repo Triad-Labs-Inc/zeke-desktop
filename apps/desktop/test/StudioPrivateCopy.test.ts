@@ -370,7 +370,7 @@ describe("Taking a private copy of a Space workbook into Studio", () => {
         const refused = [
           yield* copier.take(takeRequest(new Uint8Array([1, 2, 3, 250, 251, 252, 253]))),
           yield* copier.take(takeRequest(empty)),
-          // Decks and prose docs are not copied yet.
+          // Decks are not copied yet; a workbook's state holds no prose doc.
           yield* copier.take(takeRequest(workbookState, { docKind: "slides" })),
           yield* copier.take(takeRequest(workbookState, { docKind: "doc" })),
           yield* copier.take(takeRequest(new Uint8Array(studioPrivateCopyMaxStateBytes + 1))),

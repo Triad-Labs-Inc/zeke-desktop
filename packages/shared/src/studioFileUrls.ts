@@ -161,6 +161,8 @@ export const studioFileKindForPath = (filePath: string): StudioFileKind => {
   const lower = filePath.toLowerCase();
   if (lower.endsWith(".slides.json")) return "presentation";
   if (lower.endsWith(".sheets.json")) return "spreadsheet";
+  // A Studio prose doc: text, though its file is JSON.
+  if (lower.endsWith(".doc.json")) return "text";
   const ext = extensionOf(filePath);
   if (ext === "pdf") return "pdf";
   if (ext === "xlsx" || ext === "xls") return "spreadsheet";
