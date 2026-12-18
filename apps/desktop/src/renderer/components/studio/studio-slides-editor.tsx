@@ -477,12 +477,21 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const [reading, setReading] = useState<SlideTextEditing | null>(null);
   // The text selected in the box being edited or read; read only while that box is open.
   const [textRange, setTextRange] = useState<SlideBoxTextRange | null>(null);
-  // A new comment being written, its anchor as the box opened, and a serial so each one starts with an empty box.
-  const [draft, setDraft] = useState<{
-    readonly draft: SlideCommentDraft;
-    readonly anchor: SlideCommentRequestAnchor | null;
+  // A new comment being written and its anchor as the box opened, and the
+  // last box's serial: never reset as a box closes, so each box starts
+  // empty and a send still waiting never closes a later one.
+  const [drafts, setDrafts] = useState<{
+    readonly open: {
+      readonly draft: SlideCommentDraft;
+      readonly anchor: SlideCommentRequestAnchor | null;
+    } | null;
     readonly serial: number;
-  } | null>(null);
+  }>({ open: null, serial: 0 });
+  const draft = drafts.open;
+  const closeDraft = useCallback(
+    () => setDrafts((current) => (current.open === null ? current : { ...current, open: null })),
+    [],
+  );
   const chooseObjects = useCallback(
     (ids: ReadonlyArray<string>) => {
       choose(ids);
@@ -555,7 +564,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       (draftTarget.elementId !== null &&
         !currentSlide.elements.some((element) => element.id === draftTarget.elementId)))
   ) {
-    setDraft(null);
+    closeDraft();
   }
   const openBoxId = textTools.editing?.elementId ?? reading?.elementId;
   const liveTextRange = textRange !== null && textRange.elementId === openBoxId ? textRange : null;
@@ -634,7 +643,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       setTextEditing(null);
       setReading(null);
       setTableCell(null);
-      setDraft((current) => ({ draft: next, anchor, serial: (current?.serial ?? 0) + 1 }));
+      setDrafts((current) => ({ open: { draft: next, anchor }, serial: current.serial + 1 }));
     },
     [anchorOf, setTextEditing],
   );
@@ -664,7 +673,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           draft: draft.draft,
           box: (
             <SlideCommentDraftBox
-              key={draft.serial}
+              key={drafts.serial}
               draft={draft.draft}
               element={currentSlide.elements.find(
                 (element) => element.id === draft.draft.target.elementId,
@@ -673,16 +682,19 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               you={comments.you}
               people={comments.people}
               onSend={async (body, mentionedUserIds) => {
-                const { anchor, serial } = draft;
+                const { anchor } = draft;
+                const serial = drafts.serial;
                 const quote = draft.draft.quote;
                 const failure = await comments.create({ anchor, quote, body, mentionedUserIds });
                 if (failure === null) {
-                  setDraft((current) => (current?.serial === serial ? null : current));
+                  setDrafts((current) =>
+                    current.serial === serial ? { ...current, open: null } : current,
+                  );
                 }
                 return failure;
               }}
               onCancel={() => {
-                setDraft(null);
+                closeDraft();
                 focusSlide();
               }}
             />

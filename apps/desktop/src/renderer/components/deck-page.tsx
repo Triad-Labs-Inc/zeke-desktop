@@ -783,13 +783,19 @@ function useDeckComments({
     canComment: enabled,
   });
   const anchors = useDeckCommentAnchors(ydoc, enabled);
+  const placesSettled = useDocSessionValue(frame.store, (snapshot) =>
+    deckPlacesSettledOf(snapshot.state),
+  );
+  const focus = docs.commentFocus?.docId === docId ? docs.commentFocus : null;
+  // This computer's copy may not have an Inbox comment's place yet: it waits for the room's.
+  const placeWaits = focus !== null && !placesSettled && !anchors.has(focus.commentId);
   const side = useAnchoredCommentsSide({
     canComment: enabled,
     // A commenter's comments are their whole right panel (C18).
     opensAtFirst: role === "comment",
-    focus: docs.commentFocus?.docId === docId ? docs.commentFocus : null,
+    focus,
     refusesFocus: role === "view" || isPrivateDeck(doc),
-    loading: controller.loading,
+    loading: controller.loading || placeWaits,
     modeOf: (commentId): AnchoredCommentsMode => (anchors.has(commentId) ? "scope" : "all"),
     clearFocus: docs.clearCommentFocus,
   });
@@ -800,6 +806,14 @@ function useDeckComments({
   );
   return { enabled, controller, anchors, side, anchorOf };
 }
+
+/**
+ * Whether a comment the window's copy does not place stands nowhere: the
+ * room's copy has arrived, or none will for now (offline, ended), so an
+ * offline deck never leaves an Inbox comment waiting.
+ */
+const deckPlacesSettledOf = (state: DocSessionSnapshot["state"]): boolean =>
+  state !== null && (state.synced || (state.status !== "connecting" && state.status !== "live"));
 
 /**
  * The editor's comments (`StudioSlidesComments`), or `undefined` for who
@@ -828,6 +842,18 @@ function useDeckEditorComments({
   const view = useMemo(
     () => (enabled ? deckCommentsView(controller.comments, anchors, deck, shownSlideId) : null),
     [enabled, controller.comments, anchors, deck, shownSlideId],
+  );
+  // A move to another slide drops an Inbox comment still waiting, so it never pulls the person back.
+  const dropFocus = side.dropFocus;
+  const lastShownSlideId = useRef<string | null>(null);
+  const onSlideShown = useCallback(
+    (slideId: string | null) => {
+      const last = lastShownSlideId.current;
+      lastShownSlideId.current = slideId;
+      if (last !== null && slideId !== last) dropFocus();
+      setShownSlideId(slideId);
+    },
+    [dropFocus],
   );
   const activeCommentId = side.activeCommentId;
   const focusThread = side.focusThread;
@@ -907,7 +933,7 @@ function useDeckEditorComments({
       />
     ),
     marks,
-    onSlideShown: setShownSlideId,
+    onSlideShown,
     you,
     people,
     anchorOf,

@@ -13,10 +13,13 @@ import type { CommentFocus } from "./useDocs.ts";
  * dropped, in the same render, once the person may no longer comment.
  *
  * An Inbox comment (`focus`) opens them at its thread once the comments
- * have loaded, listed in the mode `modeOf` gives (the whole document's
- * for one that no longer stands anywhere), and asks the page to bring
- * its place into view (`reveal`). Where it may not show (`refusesFocus`:
- * a viewer, a private document), the request is only dropped.
+ * (and the places they stand) have loaded, listed in the mode `modeOf`
+ * gives (the whole document's for one that no longer stands anywhere),
+ * and asks the page to bring its place into view (`reveal`). Where it may
+ * not show (`refusesFocus`: a viewer, a private document), the request is
+ * only dropped, as it is once the person picks a thread, closes the
+ * comments or moves on (`dropFocus`) while it waits: it never pulls them
+ * back later.
  */
 
 /** A thread whose place the page brings into view, once per Inbox request. */
@@ -39,6 +42,8 @@ export interface AnchoredCommentsSide {
   readonly select: (commentId: string) => void;
   /** Opens the comments at a thread picked elsewhere (a pin, a comment just made) and focuses its card. */
   readonly focusThread: (commentId: string, mode?: AnchoredCommentsMode) => void;
+  /** Drops an Inbox comment still waiting to show: the person moved on before it could. */
+  readonly dropFocus: () => void;
   /** New each time the selected card should take the focus. */
   readonly focusRequest: number;
   /** An Inbox comment whose place to bring into view, until `revealed` says it was. */
@@ -63,7 +68,7 @@ export function useAnchoredCommentsSide({
   focus: CommentFocus | null;
   /** Whether an Inbox comment may never show here; its request is dropped. */
   refusesFocus: boolean;
-  /** Whether the comments are still loading: an Inbox comment waits for them. */
+  /** Whether the comments, or where they stand, are still loading: an Inbox comment waits for them. */
   loading: boolean;
   /** The mode an Inbox comment is listed in. */
   modeOf: (commentId: string) => AnchoredCommentsMode;
@@ -82,18 +87,42 @@ export function useAnchoredCommentsSide({
     setReveal(null);
   }
   const open = canComment && (wanted ?? opensAtFirst);
-  const setOpen = useCallback((next: boolean) => {
-    setWanted(next);
-    if (!next) setActiveCommentId(null);
-  }, []);
+  const waiting = focus !== null && focus.request !== handled ? focus.request : null;
+  const dropFocus = useCallback(() => {
+    if (waiting !== null) setHandled(waiting);
+  }, [waiting]);
+  const setOpen = useCallback(
+    (next: boolean) => {
+      setWanted(next);
+      if (!next) {
+        setActiveCommentId(null);
+        dropFocus();
+      }
+    },
+    [dropFocus],
+  );
   const close = useCallback(() => setOpen(false), [setOpen]);
   const toggle = useCallback(() => setOpen(!open), [setOpen, open]);
-  const focusThread = useCallback((commentId: string, nextMode?: AnchoredCommentsMode) => {
+  const showThread = useCallback((commentId: string, nextMode?: AnchoredCommentsMode) => {
     setWanted(true);
     setActiveCommentId(commentId);
     if (nextMode !== undefined) setMode(nextMode);
     setFocusRequest((current) => current + 1);
   }, []);
+  const focusThread = useCallback(
+    (commentId: string, nextMode?: AnchoredCommentsMode) => {
+      dropFocus();
+      showThread(commentId, nextMode);
+    },
+    [dropFocus, showThread],
+  );
+  const select = useCallback(
+    (commentId: string) => {
+      dropFocus();
+      setActiveCommentId(commentId);
+    },
+    [dropFocus],
+  );
   const revealed = useCallback(
     (request: number) => setReveal((current) => (current?.request === request ? null : current)),
     [],
@@ -102,7 +131,7 @@ export function useAnchoredCommentsSide({
   // An Inbox comment, shown in this render once the comments have loaded.
   if (focus !== null && focus.request !== handled && canComment && !refusesFocus && !loading) {
     setHandled(focus.request);
-    focusThread(focus.commentId, modeOf(focus.commentId));
+    showThread(focus.commentId, modeOf(focus.commentId));
     setReveal({ commentId: focus.commentId, request: focus.request });
   }
   const request = focus?.request ?? null;
@@ -120,8 +149,9 @@ export function useAnchoredCommentsSide({
     mode,
     setMode,
     activeCommentId: open ? activeCommentId : null,
-    select: setActiveCommentId,
+    select,
     focusThread,
+    dropFocus,
     focusRequest,
     reveal,
     revealed,

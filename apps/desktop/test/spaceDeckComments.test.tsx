@@ -118,21 +118,33 @@ const comments = [
   }),
 ];
 
-/** The deck as the room has it, with each comment's anchor but the one whose target is gone. */
-const deckSnapshot = (): Uint8Array => {
+type AnchorTarget = Parameters<typeof deckCommentAnchorFor>[1];
+
+/** Anchors comment `commentId` on `target` in `ydoc`, as the room does. */
+const anchorIn = (ydoc: Y.Doc, commentId: string, target: AnchorTarget) => {
+  const found = deckCommentAnchorFor(ydoc, target);
+  if (found === null) throw new Error("No such target.");
+  if (applyDeckCommentAnchorToYDoc(ydoc, found, commentId) === null) {
+    throw new Error("The anchor was refused.");
+  }
+};
+
+/**
+ * The deck as the room has it, with each comment's anchor but the one
+ * whose target is gone, and but `without`'s (a copy that has not had it yet).
+ */
+const deckSnapshot = (without?: string): Uint8Array => {
   const ydoc = new Y.Doc();
   writeDeckToYDoc(ydoc, deck);
-  const anchor = (commentId: string, target: Parameters<typeof deckCommentAnchorFor>[1]) => {
-    const found = deckCommentAnchorFor(ydoc, target);
-    if (found === null) throw new Error("No such target.");
-    if (applyDeckCommentAnchorToYDoc(ydoc, found, commentId) === null) {
-      throw new Error("The anchor was refused.");
-    }
-  };
-  anchor(textId, { slideId: "slide-a", elementId: "el-text", from: 8, to: 12 });
-  anchor(shapeId, { slideId: "slide-a", elementId: "el-shape" });
-  anchor(planId, { slideId: "slide-b", elementId: "el-plan" });
-  anchor(doneId, { slideId: "slide-a", elementId: "el-shape" });
+  const anchors: ReadonlyArray<readonly [string, AnchorTarget]> = [
+    [textId, { slideId: "slide-a", elementId: "el-text", from: 8, to: 12 }],
+    [shapeId, { slideId: "slide-a", elementId: "el-shape" }],
+    [planId, { slideId: "slide-b", elementId: "el-plan" }],
+    [doneId, { slideId: "slide-a", elementId: "el-shape" }],
+  ];
+  for (const [commentId, target] of anchors) {
+    if (commentId !== without) anchorIn(ydoc, commentId, target);
+  }
   return Y.encodeStateAsUpdate(ydoc);
 };
 const snapshot = deckSnapshot();
@@ -169,7 +181,19 @@ const version = fakeVersion("50000000-0000-4000-8000-000000000001", deckId, 1, b
 
 const launch = (
   role: DocEncoded["role"] = "edit",
-  { inSpace = true, inbox }: { inSpace?: boolean; inbox?: InboxViewEncoded } = {},
+  {
+    inSpace = true,
+    inbox,
+    cached = snapshot,
+    synced = true,
+  }: {
+    inSpace?: boolean;
+    inbox?: InboxViewEncoded;
+    /** The deck as this computer's copy has it as it opens. */
+    cached?: Uint8Array;
+    /** Whether the room's copy has arrived as it opens: else it is still connecting. */
+    synced?: boolean;
+  } = {},
 ) => {
   const q4 = fakeDoc(deckId, "Q4 business review", {
     kind: "slides",
@@ -184,8 +208,14 @@ const launch = (
     docs: engineDocs([q4]),
     spaces: adaSpaces([fakeSpaceSummary(q1, "Q1 planning", { role, memberCount: 2 })]),
     spaceHomes: { [q1]: fakeSpaceDetails(q1, "Q1 planning", { role }) },
-    openDocSnapshot: (id) => (id === deckId ? snapshot : undefined),
-    openState: (base) => ({ ...base, role, canEdit: role === "edit", synced: true }),
+    openDocSnapshot: (id) => (id === deckId ? cached : undefined),
+    openState: (base) => ({
+      ...base,
+      role,
+      canEdit: role === "edit",
+      synced,
+      ...(synced ? {} : { status: "connecting" as const }),
+    }),
     comments,
     versions: [version],
     ...(inbox === undefined ? {} : { inbox }),
@@ -236,6 +266,61 @@ const currentSlideNumber = (main: HTMLElement) =>
   railButtons(main).findIndex((button) => button.getAttribute("aria-current") === "true") + 1;
 const callsOf = (zeke: ReturnType<typeof stubZeke>, name: string) =>
   zeke.docCalls.filter((call) => call.name === name);
+
+/** An Inbox with one comment of the deck's. */
+const inboxWith = (commentId: string): InboxViewEncoded => ({
+  _tag: "InboxView",
+  workspace: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    filter: "all",
+    unreadsOnly: false,
+    items: [docCommentItem(commentId, deckId, { docTitle: "Q4 business review" })],
+    unreadCount: 1,
+    hasMore: false,
+    loadingMore: false,
+    status: "loaded",
+    error: null,
+    markingAllRead: false,
+  },
+});
+
+/** Opens the deck from the Inbox's card for comment `commentId`. */
+const openFromInbox = async (commentId: string) => {
+  const user = userEvent.setup();
+  const places = await screen.findByRole("navigation", { name: "Places" });
+  await user.click(within(places).getByRole("button", { name: /^Inbox/ }));
+  const list = await screen.findByRole("navigation", { name: "Inbox" });
+  const item = list.querySelector<HTMLElement>(`[data-inbox-item="doc_comment:${commentId}"]`);
+  if (item === null) throw new Error("No Inbox card.");
+  await user.click(item);
+  const main = await editorOf(await screen.findByRole("main", { name: "Q4 business review" }));
+  return { user, main };
+};
+
+/** The room's copy has reached the window: the editor's session is live and synced. */
+const roomSynced = (zeke: ReturnType<typeof stubZeke>) =>
+  act(() =>
+    zeke.pushDocSessionEvent({
+      kind: "state",
+      state: {
+        sessionId: "s-1",
+        accountId: adaAccount.id,
+        workspaceId: engineId,
+        docId: deckId,
+        status: "live",
+        role: "edit",
+        canEdit: true,
+        unsupportedFormat: false,
+        synced: true,
+        unsentCount: 0,
+        unsentConflict: null,
+        hasUnsentRescue: false,
+        problem: null,
+        sizeLimit: "under",
+      },
+    }),
+  );
 
 describe("An editor's comments on a Space deck (B7, B13, B14)", () => {
   it("counts the deck's open threads in the header and the Comments tab, and opens with either", async () => {
@@ -425,36 +510,80 @@ describe("An editor's comments on a Space deck (B7, B13, B14)", () => {
   }, 20_000);
 
   it("opens an Inbox comment at its slide, selected and focused", async () => {
-    launch("edit", {
-      inbox: {
-        _tag: "InboxView",
-        workspace: {
-          accountId: adaAccount.id,
-          workspaceId: engineId,
-          filter: "all",
-          unreadsOnly: false,
-          items: [docCommentItem(planId, deckId, { docTitle: "Q4 business review" })],
-          unreadCount: 1,
-          hasMore: false,
-          loadingMore: false,
-          status: "loaded",
-          error: null,
-          markingAllRead: false,
-        },
-      },
-    });
-    const user = userEvent.setup();
-    const places = await screen.findByRole("navigation", { name: "Places" });
-    await user.click(within(places).getByRole("button", { name: /^Inbox/ }));
-    const list = await screen.findByRole("navigation", { name: "Inbox" });
-    const item = list.querySelector<HTMLElement>(`[data-inbox-item="doc_comment:${planId}"]`);
-    if (item === null) throw new Error("No Inbox card.");
-    await user.click(item);
-    const main = await editorOf(await screen.findByRole("main", { name: "Q4 business review" }));
+    launch("edit", { inbox: inboxWith(planId) });
+    const { main } = await openFromInbox(planId);
     await waitFor(() => expect(currentSlideNumber(main)).toBe(2));
     await waitFor(() => expect(cardOf(planId).getAttribute("aria-expanded")).toBe("true"));
     await waitFor(() => expect(document.activeElement).toBe(cardOf(planId)));
     expect(commentsButton(main)?.getAttribute("aria-pressed")).toBe("true");
+  }, 20_000);
+
+  it("waits for the room's copy when this computer's has not placed an Inbox comment yet", async () => {
+    // This computer's copy predates the comment: its anchor is only in the room's.
+    const cached = deckSnapshot(planId);
+    const zeke = launch("edit", { inbox: inboxWith(planId), cached, synced: false });
+    const { main } = await openFromInbox(planId);
+    await waitFor(() => expect(callsOf(zeke, "listDocComments")).toHaveLength(1));
+    await waitFor(() => expect(commentsButton(main)).toBeTruthy());
+    // Loaded, but not yet placed: nothing is shown as gone, and no slide is brought.
+    expect(currentSlideNumber(main)).toBe(1);
+    expect(screen.queryByRole("region", { name: "Comments" })).toBeNull();
+
+    const room = new Y.Doc();
+    Y.applyUpdate(room, cached);
+    const before = Y.encodeStateVector(room);
+    anchorIn(room, planId, { slideId: "slide-b", elementId: "el-plan" });
+    const update = Y.encodeStateAsUpdate(room, before);
+    act(() => zeke.pushDocSessionEvent({ kind: "update", sessionId: "s-1", update }));
+    roomSynced(zeke);
+
+    await waitFor(() => expect(currentSlideNumber(main)).toBe(2));
+    await waitFor(() => expect(cardOf(planId).getAttribute("aria-expanded")).toBe("true"));
+    await waitFor(() => expect(document.activeElement).toBe(cardOf(planId)));
+    expect(within(commentsPanel()).getByText("This slide · 1 open")).toBeTruthy();
+  }, 20_000);
+
+  it("lists an Inbox comment on no slide with the whole deck's once the room's copy arrives", async () => {
+    const zeke = launch("edit", { inbox: inboxWith(goneId), synced: false });
+    const { main } = await openFromInbox(goneId);
+    await waitFor(() => expect(callsOf(zeke, "listDocComments")).toHaveLength(1));
+    await waitFor(() => expect(commentsButton(main)).toBeTruthy());
+    expect(screen.queryByRole("region", { name: "Comments" })).toBeNull();
+
+    roomSynced(zeke);
+    await waitFor(() => expect(cardOf(goneId).getAttribute("aria-expanded")).toBe("true"));
+    await waitFor(() => expect(document.activeElement).toBe(cardOf(goneId)));
+    expect(within(commentsPanel()).getByText("All slides · 4 open")).toBeTruthy();
+    expect(currentSlideNumber(main)).toBe(1);
+    // Revealed once: a later move between slides stays where the person put it.
+    await userEvent.setup().click(railButtons(main)[1]!);
+    expect(currentSlideNumber(main)).toBe(2);
+  }, 20_000);
+
+  it("drops an Inbox comment still waiting once the person moves to another slide", async () => {
+    const cached = deckSnapshot(planId);
+    const zeke = launch("edit", { inbox: inboxWith(planId), cached, synced: false });
+    const { user, main } = await openFromInbox(planId);
+    await waitFor(() => expect(commentsButton(main)).toBeTruthy());
+    await user.click(railButtons(main)[1]!);
+    await user.click(railButtons(main)[0]!);
+    expect(currentSlideNumber(main)).toBe(1);
+
+    const room = new Y.Doc();
+    Y.applyUpdate(room, cached);
+    const before = Y.encodeStateVector(room);
+    anchorIn(room, planId, { slideId: "slide-b", elementId: "el-plan" });
+    act(() =>
+      zeke.pushDocSessionEvent({
+        kind: "update",
+        sessionId: "s-1",
+        update: Y.encodeStateAsUpdate(room, before),
+      }),
+    );
+    roomSynced(zeke);
+    await waitFor(() => expect(pins()).toHaveLength(2));
+    expect(currentSlideNumber(main)).toBe(1);
+    expect(screen.queryByRole("region", { name: "Comments" })).toBeNull();
   }, 20_000);
 });
 
@@ -759,6 +888,40 @@ describe("Starting a comment (C18)", () => {
     expect(callsOf(zeke, "createDocComment")).toHaveLength(1);
   }, 20_000);
 
+  it("keeps a later box's text when a comment cancelled while it was sent is made", async () => {
+    const zeke = launch();
+    const { user, main } = await openQ4();
+    await waitFor(() => expect(pins()).toHaveLength(2));
+    // The first comment waits for the room until the test lets it through.
+    const through = Promise.withResolvers<void>();
+    const send = window.zeke.createDocComment.bind(window.zeke);
+    const asked = vi
+      .spyOn(window.zeke, "createDocComment")
+      .mockImplementationOnce(async (...args) => {
+        await through.promise;
+        return send(...args);
+      });
+    selectShape();
+    commentKey(stage());
+    await user.type(draftField(), "First{Meta>}{Enter}{/Meta}");
+    expect(asked).toHaveBeenCalledTimes(1);
+    await user.click(within(draftBox()!).getByRole("button", { name: "Cancel" }));
+    expect(draftBox()).toBeNull();
+
+    selectShape();
+    commentKey(stage());
+    await user.type(draftField(), "Second thought");
+    await act(async () => {
+      through.resolve();
+      await through.promise;
+    });
+    await waitFor(() => expect(callsOf(zeke, "createDocComment")).toHaveLength(1));
+    // Made: the comments open at it, and the box still being written stays as it was.
+    await waitFor(() => expect(commentsButton(main)?.getAttribute("aria-pressed")).toBe("true"));
+    expect(draftBox()).toBeTruthy();
+    expect(draftValue()).toBe("Second thought");
+  }, 20_000);
+
   it("on text an editor selected in a box, with ⌥⌘M from inside the text", async () => {
     const zeke = launch();
     const { user, main } = await openQ4();
@@ -924,32 +1087,8 @@ describe("Starting a comment (C18)", () => {
   }, 20_000);
 
   it("opens a resolved comment from the Inbox with the resolved ones shown", async () => {
-    launch("edit", {
-      inbox: {
-        _tag: "InboxView",
-        workspace: {
-          accountId: adaAccount.id,
-          workspaceId: engineId,
-          filter: "all",
-          unreadsOnly: false,
-          items: [docCommentItem(doneId, deckId, { docTitle: "Q4 business review" })],
-          unreadCount: 1,
-          hasMore: false,
-          loadingMore: false,
-          status: "loaded",
-          error: null,
-          markingAllRead: false,
-        },
-      },
-    });
-    const user = userEvent.setup();
-    const places = await screen.findByRole("navigation", { name: "Places" });
-    await user.click(within(places).getByRole("button", { name: /^Inbox/ }));
-    const list = await screen.findByRole("navigation", { name: "Inbox" });
-    const item = list.querySelector<HTMLElement>(`[data-inbox-item="doc_comment:${doneId}"]`);
-    if (item === null) throw new Error("No Inbox card.");
-    await user.click(item);
-    const main = await editorOf(await screen.findByRole("main", { name: "Q4 business review" }));
+    launch("edit", { inbox: inboxWith(doneId) });
+    const { main } = await openFromInbox(doneId);
     await waitFor(() => expect(cardOf(doneId).getAttribute("aria-expanded")).toBe("true"));
     await waitFor(() => expect(document.activeElement).toBe(cardOf(doneId)));
     expect(
