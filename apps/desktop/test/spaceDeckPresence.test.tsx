@@ -16,6 +16,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DocLocalPlace, DocSessionState } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
+import { maxPresenceFaces } from "../src/renderer/components/doc-presence.tsx";
+import { SlideThumbPresence } from "../src/renderer/components/studio/studio-slides-presence.tsx";
 import { slidesCursorSendMs } from "../src/renderer/lib/deckPresence.ts";
 import {
   channelsView,
@@ -391,4 +393,26 @@ describe("The slide shown, while others change the slides", () => {
     expect(within(main).queryByRole("textbox", { name: "Text box" })).toBeNull();
     expect(screen.queryByTestId("slides-selection-frame")).toBeNull();
   }, 20_000);
+});
+
+describe("Dots on a slide's thumbnail", () => {
+  const onSlide = Array.from({ length: maxPresenceFaces + 1 }, (_, index) => ({
+    userId: `u-${index}`,
+    name: `Person ${index}`,
+    color: docPresenceColorOf(`u-${index}`),
+  }));
+
+  it.each([
+    { compact: false, right: "right-1" },
+    { compact: true, right: "right-1.5" },
+  ])(
+    "hold by the thumbnail's right edge and grow left (compact: $compact)",
+    ({ compact, right }) => {
+      render(<SlideThumbPresence people={onSlide} compact={compact} />);
+      const group = screen.getByRole("img");
+      expect(group.className).toContain(right);
+      expect(group.className).not.toMatch(/\bleft-/);
+      expect(group.children).toHaveLength(maxPresenceFaces);
+    },
+  );
 });

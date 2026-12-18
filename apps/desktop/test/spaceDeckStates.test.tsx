@@ -168,6 +168,27 @@ const presentsAndExports = async (
   );
 };
 
+/** Over a dimmed toolbar the editing controls are out of reach, but the zoom still changes. */
+const zoomsOverDimmedToolbar = async (
+  user: ReturnType<typeof userEvent.setup>,
+  main: HTMLElement,
+) => {
+  const dimmed = within(main).getByTestId("slides-toolbar-dimmed");
+  expect(dimmed.hasAttribute("inert")).toBe(true);
+  expect(dimmed.className).toContain("opacity-35");
+  for (const name of ["Undo", "Redo"]) {
+    expect(dimmed.contains(within(main).getByRole("button", { name }))).toBe(true);
+  }
+  const zoom = within(main).getByRole("button", { name: "Zoom, Fit" });
+  expect(dimmed.contains(zoom)).toBe(false);
+  expect(zoom.closest("[inert]")).toBeNull();
+  await user.click(zoom);
+  await user.click(await screen.findByRole("menuitem", { name: "50%" }));
+  expect(within(main).getByRole("button", { name: "Zoom, 50%" })).toBeTruthy();
+  // One zoom only: none left behind in the dimmed controls.
+  expect(within(main).getAllByRole("button", { name: /^Zoom, / })).toHaveLength(1);
+};
+
 describe("A viewer (C17)", () => {
   it("reads in place of the toolbar, selects nothing, changes nothing, and still presents and exports", async () => {
     const { zeke } = launch("d-viewer", { role: "view", canEdit: false });
@@ -306,6 +327,7 @@ describe("Access removed while a deck is open (C20)", () => {
     expect(banner.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // The slides stay to read and present.
     expect(railButtons(main)).toHaveLength(2);
+    await zoomsOverDimmedToolbar(user, main);
 
     await user.click(within(banner).getByRole("button", { name: "Save as a new private deck" }));
     expect(zeke.docCalls.find((call) => call.name === "saveUnsentDocCopy")?.args).toEqual([
@@ -417,6 +439,7 @@ describe("A deck's size limit (C21)", () => {
     ).toHaveLength(1);
     expect(within(main).getByTestId("slides-toolbar-dimmed").hasAttribute("inert")).toBe(true);
     expect(notes(main).readOnly).toBe(true);
+    await zoomsOverDimmedToolbar(user, main);
     stage().focus();
     fireEvent.keyDown(stage(), { key: "Tab" });
     tryToChange();

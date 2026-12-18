@@ -198,6 +198,8 @@ export interface StudioSlidesEditorProps {
 /** What `renderToolbar` gets: the toolbar row, and the zoom menu on its own. */
 export interface SlidesToolbarSlot {
   readonly toolbar: ReactNode;
+  /** The toolbar shown but out of reach, all but its zoom. */
+  readonly dimmedToolbar: ReactNode;
   readonly zoom: ReactNode;
 }
 
@@ -634,6 +636,155 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     [currentSlide],
   );
 
+  // Dimmed (a Space deck that is full, or whose edits wait to be rescued),
+  // its editing controls are out of reach of pointer and keyboard alike,
+  // but the zoom stays in reach to read the deck by.
+  const toolbarRow = (dimmed: boolean): ReactNode => {
+    // Scrolls sideways rather than push the status past the pane's edge.
+    const tools = (
+      <Toolbar aria-label="Edit" className="min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]">
+        <ToolbarButton
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-label="Undo"
+              aria-keyshortcuts="Meta+Z"
+              disabled={!canUndo}
+              onClick={session.undo}
+              className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
+            />
+          }
+        >
+          <Undo2Icon aria-hidden="true" />
+        </ToolbarButton>
+        <ToolbarButton
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-label="Redo"
+              aria-keyshortcuts="Shift+Meta+Z"
+              disabled={!canRedo}
+              onClick={session.redo}
+              className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
+            />
+          }
+        >
+          <Redo2Icon aria-hidden="true" />
+        </ToolbarButton>
+        {compact || dimmed ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />}
+        {canEdit && currentSlide !== undefined ? (
+          <>
+            <ToolbarSeparator />
+            <StudioSlidesInsertTools
+              compact={compact}
+              onInsert={inserts.insert}
+              onNewSlide={() => addSlideAfter(safeIndex)}
+            />
+          </>
+        ) : null}
+        {canEdit && currentSlide !== undefined && !compact ? (
+          // In a narrow pane the text tools are in the Format drawer, as in the design.
+          <StudioSlidesTextToolbar
+            box={textTools.box}
+            theme={deck.theme}
+            format={textTools.format}
+            onToggleMark={textTools.toggleMark}
+            onColor={textTools.setColor}
+            onToggleBullets={textTools.toggleBullets}
+            onBoxText={textTools.setBoxText}
+          />
+        ) : null}
+        {canEdit && currentSlide !== undefined && compact ? <ToolbarSeparator /> : null}
+        {canEdit && currentSlide !== undefined ? (
+          <ObjectMenus
+            compact={compact}
+            slide={currentSlide}
+            selected={selectedElements}
+            alignToSlide={alignToSlide}
+            onAlignToSlideChange={setAlignToSlide}
+            apply={apply}
+          />
+        ) : null}
+      </Toolbar>
+    );
+    const status = (
+      <div className="flex shrink-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
+        {!canEdit ? <span>Read-only</span> : null}
+        {canEdit && currentSlide !== undefined ? (
+          <div className="flex items-center gap-0.5 text-foreground">
+            <SlideLayoutMenu
+              current={currentSlide.layout}
+              onChoose={(layout) => changeLayout(currentSlide.id, layout)}
+            />
+            <SlideThemeMenu
+              theme={deck.theme}
+              onChoose={(theme) => apply([{ type: "set_theme", theme }])}
+            />
+          </div>
+        ) : null}
+        {problem?.kind === "conflict" && bannerProblem === null ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            onClick={() => setClosedProblem(null)}
+            className="h-6 px-2 text-[11px]"
+          >
+            Not saved
+          </Button>
+        ) : saving ? (
+          <span role="status">Saving…</span>
+        ) : null}
+        {overflow.length > 0 ? (
+          <OverflowBadge slideNumber={safeIndex + 1} issues={overflow} compact={compact} />
+        ) : null}
+        {compact && formatPanel ? (
+          // At the end, as in the narrow design, where the tools' scrolling never hides it.
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-pressed={formatShown}
+            onClick={() => {
+              // With nothing selected, the drawer opens on the slide's own tab.
+              if (!formatShown && selectedElements.length === 0) {
+                setPanelTab("slide");
+              }
+              setFormatOpen(!formatShown);
+            }}
+            className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+          >
+            Format
+          </Button>
+        ) : null}
+      </div>
+    );
+    return (
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-2.5">
+        {dimmed ? (
+          <div
+            inert
+            data-testid="slides-toolbar-dimmed"
+            className="flex min-w-0 flex-1 items-center justify-between gap-2 opacity-35"
+          >
+            {tools}
+            {status}
+          </div>
+        ) : (
+          <>
+            {tools}
+            {status}
+          </>
+        )}
+        {dimmed && !compact ? <ZoomMenu zoom={zoom} onZoomChange={setZoom} /> : null}
+      </div>
+    );
+  };
+
   return (
     <div
       ref={rootRef}
@@ -750,132 +901,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
 
       {(renderToolbar ?? defaultToolbar)({
         zoom: compact ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />,
-        toolbar: (
-          <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-2.5">
-            {/* Scrolls sideways rather than push the status past the pane's edge. */}
-            <Toolbar
-              aria-label="Edit"
-              className="min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]"
-            >
-              <ToolbarButton
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="md"
-                    aria-label="Undo"
-                    aria-keyshortcuts="Meta+Z"
-                    disabled={!canUndo}
-                    onClick={session.undo}
-                    className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
-                  />
-                }
-              >
-                <Undo2Icon aria-hidden="true" />
-              </ToolbarButton>
-              <ToolbarButton
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="md"
-                    aria-label="Redo"
-                    aria-keyshortcuts="Shift+Meta+Z"
-                    disabled={!canRedo}
-                    onClick={session.redo}
-                    className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
-                  />
-                }
-              >
-                <Redo2Icon aria-hidden="true" />
-              </ToolbarButton>
-              {compact ? null : <ZoomMenu zoom={zoom} onZoomChange={setZoom} />}
-              {canEdit && currentSlide !== undefined ? (
-                <>
-                  <ToolbarSeparator />
-                  <StudioSlidesInsertTools
-                    compact={compact}
-                    onInsert={inserts.insert}
-                    onNewSlide={() => addSlideAfter(safeIndex)}
-                  />
-                </>
-              ) : null}
-              {canEdit && currentSlide !== undefined && !compact ? (
-                // In a narrow pane the text tools are in the Format drawer, as in the design.
-                <StudioSlidesTextToolbar
-                  box={textTools.box}
-                  theme={deck.theme}
-                  format={textTools.format}
-                  onToggleMark={textTools.toggleMark}
-                  onColor={textTools.setColor}
-                  onToggleBullets={textTools.toggleBullets}
-                  onBoxText={textTools.setBoxText}
-                />
-              ) : null}
-              {canEdit && currentSlide !== undefined && compact ? <ToolbarSeparator /> : null}
-              {canEdit && currentSlide !== undefined ? (
-                <ObjectMenus
-                  compact={compact}
-                  slide={currentSlide}
-                  selected={selectedElements}
-                  alignToSlide={alignToSlide}
-                  onAlignToSlideChange={setAlignToSlide}
-                  apply={apply}
-                />
-              ) : null}
-            </Toolbar>
-            <div className="flex shrink-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
-              {!canEdit ? <span>Read-only</span> : null}
-              {canEdit && currentSlide !== undefined ? (
-                <div className="flex items-center gap-0.5 text-foreground">
-                  <SlideLayoutMenu
-                    current={currentSlide.layout}
-                    onChoose={(layout) => changeLayout(currentSlide.id, layout)}
-                  />
-                  <SlideThemeMenu
-                    theme={deck.theme}
-                    onChoose={(theme) => apply([{ type: "set_theme", theme }])}
-                  />
-                </div>
-              ) : null}
-              {problem?.kind === "conflict" && bannerProblem === null ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="md"
-                  onClick={() => setClosedProblem(null)}
-                  className="h-6 px-2 text-[11px]"
-                >
-                  Not saved
-                </Button>
-              ) : saving ? (
-                <span role="status">Saving…</span>
-              ) : null}
-              {overflow.length > 0 ? (
-                <OverflowBadge slideNumber={safeIndex + 1} issues={overflow} compact={compact} />
-              ) : null}
-              {compact && formatPanel ? (
-                // At the end, as in the narrow design, where the tools' scrolling never hides it.
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="md"
-                  aria-pressed={formatShown}
-                  onClick={() => {
-                    // With nothing selected, the drawer opens on the slide's own tab.
-                    if (!formatShown && selectedElements.length === 0) {
-                      setPanelTab("slide");
-                    }
-                    setFormatOpen(!formatShown);
-                  }}
-                  className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
-                >
-                  Format
-                </Button>
-              ) : null}
-            </div>
-          </div>
-        ),
+        toolbar: toolbarRow(false),
+        dimmedToolbar: toolbarRow(true),
       })}
 
       {bannerProblem?.kind === "conflict" ? (

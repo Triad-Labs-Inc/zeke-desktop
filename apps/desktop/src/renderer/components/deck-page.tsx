@@ -299,10 +299,7 @@ function DeckEditor({
       readOnlyRole !== undefined ? (
         <StudioSlidesRoleBar role={readOnlyRole} spaceName={spaceName} zoom={slot.zoom} />
       ) : dimmed ? (
-        // Shown, but out of reach of pointer and keyboard alike.
-        <div inert data-testid="slides-toolbar-dimmed" className="opacity-35">
-          {slot.toolbar}
-        </div>
+        slot.dimmedToolbar
       ) : (
         slot.toolbar
       ),

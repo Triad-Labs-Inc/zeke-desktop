@@ -190,10 +190,12 @@ export function SlideThumbPresence({
       role="img"
       aria-label={label}
       title={label}
-      // 18 px in from the thumbnail's right edge, 4 px up from its bottom.
+      // Held by its right edge, 4 px in from the thumbnail's (2 px short of
+      // the row's in a narrow rail), so more dots grow left and stay on it;
+      // one dot starts 18 px in from that edge. 4 px up from its bottom.
       className={cn(
         "pointer-events-none absolute bottom-1 flex",
-        compact ? "left-[78px]" : "left-[146px]",
+        compact ? "right-1.5" : "right-1",
       )}
     >
       {people.slice(0, maxPresenceFaces).map((person) => (
