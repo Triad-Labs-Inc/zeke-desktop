@@ -40,6 +40,7 @@ import {
   StudioSheetsColorControls,
   StudioSheetsQuickFormats,
 } from "./studio-sheets-format-controls.tsx";
+import type { SheetCommentAction } from "./studio-sheets-comments.tsx";
 
 /**
  * What a grid's owner may put in its toolbar's place (`renderToolbar`):
@@ -50,6 +51,8 @@ export interface SheetsToolbarSlot {
   readonly filterOpen: boolean;
   readonly filterActive: boolean;
   readonly onToggleFilter: () => void;
+  /** Comment on the selection (a commenter's button); `null` where comments are off. */
+  readonly comment?: SheetCommentAction | null;
 }
 
 export interface StudioSheetsToolbarProps {

@@ -10,6 +10,7 @@ import {
   studioSlideWidth,
 } from "@zeke/shared/studioSlides";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { commentKeys, isCommentKey } from "../../lib/commentKeys.ts";
 import { mentionedIdsIn } from "../../lib/docComments.ts";
 import type { SharePerson } from "../../lib/docShare.ts";
 import {
@@ -42,16 +43,9 @@ export interface SlideCommentAction {
 }
 
 /** The keys that start a comment, as `useShortcutHint` writes them: ⌥⌘M, or Alt+Ctrl+M off a Mac. */
-export const slideCommentKeys = "alt+mod+m";
+export const slideCommentKeys = commentKeys;
 
-/**
- * Whether a key press is {@link slideCommentKeys}. Read by `code`, never
- * `key`: on a Mac, Option+M types "µ", so `key` never says M there.
- */
-export const isCommentKey = (
-  event: Pick<KeyboardEvent, "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
-): boolean =>
-  event.code === "KeyM" && event.altKey && (event.metaKey || event.ctrlKey) && !event.shiftKey;
+export { isCommentKey };
 
 /** A comment being written: what it is on, and the text it quotes (empty for an object or slide). */
 export interface SlideCommentDraft {

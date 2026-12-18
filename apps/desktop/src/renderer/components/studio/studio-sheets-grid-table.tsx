@@ -6,6 +6,7 @@ import {
 import {
   type ClipboardEvent,
   type KeyboardEvent,
+  type MouseEvent,
   type PointerEvent,
   type RefObject,
   memo,
@@ -29,6 +30,7 @@ import {
   columnPresenceOf,
   type SheetCollaborator,
 } from "../../lib/sheetsPresence.ts";
+import type { SheetGridCommentMarks } from "../../lib/sheetComments.ts";
 import { cn } from "../../lib/utils.ts";
 import {
   columnPresenceClassName,
@@ -36,6 +38,7 @@ import {
   SheetCellPresence,
   SheetCellTyping,
 } from "./studio-sheets-presence.tsx";
+import { SheetCellCommentMarks } from "./studio-sheets-comments.tsx";
 
 const overscanRows = 10;
 
@@ -197,6 +200,12 @@ export interface StudioSheetsGridTableProps {
   readonly onCellEditorBlur: () => void;
   /** Other people on this sheet (board D23): their frames, name tags and typed values. */
   readonly collaborators?: ReadonlyArray<SheetCollaborator> | undefined;
+  /** A Space workbook's comments (board D26): clay corners and the open thread's cells. */
+  readonly commentMarks?: SheetGridCommentMarks | null | undefined;
+  readonly onSelectComment?: ((commentId: string) => void) | undefined;
+  /** A cell's right-click menu; the platform's own when left out. */
+  readonly onCellContextMenu?:
+    ((event: MouseEvent<HTMLTableCellElement>, sheetRow: number, col: number) => void) | undefined;
 }
 
 const noCollaborators: ReadonlyArray<SheetCollaborator> = [];
@@ -235,6 +244,9 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
   onCellEditorKeyDown,
   onCellEditorBlur,
   collaborators = noCollaborators,
+  commentMarks,
+  onSelectComment,
+  onCellContextMenu,
 }: StudioSheetsGridTableProps) {
   const visibleDataAreaHeight = Math.max(
     sheetRowHeightPx,
@@ -309,6 +321,11 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
         onPointerDown={(event) => onCellPointerDown(event, sheetRow, col, isEditingThis)}
         onPointerEnter={() => onCellPointerEnter(sheetRow, col)}
         onDoubleClick={() => onCellDoubleClick(sheetRow, col)}
+        onContextMenu={
+          onCellContextMenu === undefined
+            ? undefined
+            : (event) => onCellContextMenu(event, sheetRow, col)
+        }
         className={cn(
           "relative overflow-hidden border-r border-b border-border/70 px-1.5 text-[12px]/4 select-none",
           isFrozenRow && isFrozenCol
@@ -366,6 +383,17 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
           <span className="block truncate">{display}</span>
         )}
         {marks.length > 0 ? <SheetCellPresence marks={marks} /> : null}
+        {commentMarks === null ||
+        commentMarks === undefined ||
+        onSelectComment === undefined ? null : (
+          <SheetCellCommentMarks
+            row={sheetRow}
+            col={col}
+            cellRef={ref}
+            marks={commentMarks}
+            onSelectComment={onSelectComment}
+          />
+        )}
       </td>
     );
   };
