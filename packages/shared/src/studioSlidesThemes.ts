@@ -95,7 +95,7 @@ export const studioSlideBuiltInThemes: ReadonlyArray<StudioSlideBuiltInTheme> = 
 ];
 
 /** The theme's colour names, in the order a colour equal to two of them is matched. */
-export const studioSlideThemeColourKeys = [
+const studioSlideThemeColourKeys = [
   "foreground",
   "background",
   "accent",
@@ -324,9 +324,9 @@ export const applyStudioSlidesThemeCommand = (
   deck: StudioSlidesDeck,
   command: StudioSlidesThemeCommand,
 ): StudioSlidesDeck | string => {
-  const issues: Array<string> = [];
-  const theme = validateStudioSlideTheme(command.theme, (_path, _code, message) => {
-    issues.push(message);
+  let valid = true;
+  const theme = validateStudioSlideTheme(command.theme, () => {
+    valid = false;
   });
-  return issues.length === 0 ? rethemeStudioSlidesDeck(deck, theme) : "That theme is not valid.";
+  return valid ? rethemeStudioSlidesDeck(deck, theme) : "That theme is not valid.";
 };
