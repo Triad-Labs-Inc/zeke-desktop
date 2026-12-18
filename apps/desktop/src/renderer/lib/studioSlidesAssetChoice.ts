@@ -46,6 +46,30 @@ export const chooseDeclaredAssets = ({
   return known.filter((id) => keep.has(id));
 };
 
+/** The operations one save has for pictures, besides the deck's own replacement. */
+export const studioMaxAssetOpsPerSave = studioMaxDocumentPatchOps - 1;
+
+/**
+ * The fewest picture operations a save of a deck needs: a declaration for
+ * each picture it shows that is not declared, and a removal for each of
+ * those past the document's limit.
+ */
+export const requiredAssetOps = ({
+  declared,
+  declaredCount,
+  shown,
+}: {
+  readonly declared: ReadonlySet<string>;
+  readonly declaredCount: number;
+  readonly shown: ReadonlySet<string>;
+}): number => {
+  let undeclared = 0;
+  for (const id of shown) {
+    if (!declared.has(id)) undeclared += 1;
+  }
+  return undeclared + Math.max(0, declaredCount + undeclared - studioMaxDocumentAssets);
+};
+
 export interface StudioSlidesAssetPatch {
   /** How many pictures the document declares before the save. */
   readonly declaredCount: number;
@@ -71,7 +95,7 @@ export const fitAssetChangesToPatch = ({
   remove,
   shown,
 }: StudioSlidesAssetPatch): { declare: ReadonlyArray<string>; remove: ReadonlyArray<string> } => {
-  const opsLeft = studioMaxDocumentPatchOps - 1;
+  const opsLeft = studioMaxAssetOpsPerSave;
   const removalsRequired = (declaring: number) =>
     Math.max(0, declaredCount + declaring - studioMaxDocumentAssets);
   const sent = new Set(declare.filter((id) => shown.has(id)));

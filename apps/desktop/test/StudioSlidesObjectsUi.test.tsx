@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  collectReferencedSlideAssetIds,
   defaultStudioSlideTheme,
   type StudioSlideElement,
   studioSlideHeight,
@@ -79,7 +80,11 @@ const makeSession = (
   importImage: StudioSlidesImportImage = importAsLibrary,
 ): StudioSlidesSession =>
   createStudioSlidesSession({
-    assets: [],
+    // As a saved version does, it declares every picture its deck shows.
+    assets: [...collectReferencedSlideAssetIds(deck)].map((assetId) => ({
+      assetId,
+      libraryFileId: `library-${assetId}`,
+    })),
     deck,
     versionId: "ver-1",
     versionNumber: 1,

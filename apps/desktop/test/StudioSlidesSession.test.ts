@@ -718,6 +718,132 @@ describe("Studio slides session", () => {
     }),
   );
 
+  it.effect("refuses a paste of more removed pictures than one save can declare", () =>
+    Effect.gen(function* () {
+      const assetIds = Array.from({ length: studioMaxDocumentAssets }, (_, i) => `old-${i}`);
+      const main = mainLikeSave(assetIds);
+      const { deck: emptySlides } = deckShowing(studioMaxDocumentAssets);
+      const session = createStudioSlidesSession({
+        deck: {
+          ...emptySlides,
+          slides: emptySlides.slides.map((slide) => ({ ...slide, elements: [] })),
+        },
+        assets: assetIds.map((assetId) => ({ assetId, libraryFileId: `lib-${assetId}` })),
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Tidy" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      const removed = assetIds.filter((id) => !main.state.declared.has(id));
+      assert.strictEqual(removed.length, studioMaxDocumentPatchOps - 1);
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+      if (!taken.ok) throw new Error(taken.message);
+      const paste = (shown: ReadonlyArray<string>) =>
+        session.apply(
+          shown.map((assetId, i) => ({
+            type: "add_element" as const,
+            slideId: `pictures-${Math.floor(i / 64)}`,
+            element: {
+              id: `pasted-${assetId}`,
+              kind: "image" as const,
+              assetId,
+              x: 0,
+              y: 0,
+              width: 9,
+              height: 9,
+            },
+          })),
+        );
+      const before = session.getSnapshot().deck;
+      // Every removed picture and the taken one: one more than a save can declare.
+      assert.strictEqual(
+        paste([...removed, taken.assetId]),
+        studioSlideImageRefusals.tooManyAtOnce,
+      );
+      assert.strictEqual(session.getSnapshot().deck, before);
+      assert.isNull(paste([...removed.slice(1), taken.assetId]));
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+    }),
+  );
+
+  it.effect("refuses an undo that brings back more pictures than one save can declare", () =>
+    Effect.gen(function* () {
+      const { deck, assets } = deckShowing(200);
+      const unused = Array.from({ length: studioMaxDocumentAssets - 200 }, (_, i) => ({
+        assetId: `unused-${i}`,
+        libraryFileId: `lib-unused-${i}`,
+      }));
+      const main = mainLikeSave([...assets, ...unused].map((asset) => asset.assetId));
+      const session = createStudioSlidesSession({
+        deck,
+        assets: [...assets, ...unused],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: main.save,
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      session.apply(
+        [0, 1, 2, 3].map((s) => ({
+          type: "remove_elements" as const,
+          slideId: `pictures-${s}`,
+          elementIds: Array.from({ length: s < 3 ? 64 : 8 }, (_, i) => `photo-${s}-${i}`),
+        })),
+      );
+      // New pictures push the deleted ones out of the document, a save's worth at a time.
+      let added = 0;
+      for (const batch of [90, 90, 20]) {
+        const shown: Array<string> = [];
+        for (let i = 0; i < batch; i += 1) {
+          const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+          if (!taken.ok) throw new Error(taken.message);
+          shown.push(taken.assetId);
+        }
+        const first = added;
+        added += batch;
+        assert.isNull(
+          session.apply(
+            shown.map((assetId, i) => ({
+              type: "add_element" as const,
+              slideId: `pictures-${Math.floor((first + i) / 64)}`,
+              element: {
+                id: `new-${assetId}`,
+                kind: "image" as const,
+                assetId,
+                x: 0,
+                y: 0,
+                width: 9,
+                height: 9,
+              },
+            })),
+          ),
+        );
+        assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      }
+      assert.strictEqual(main.state.refused, 0);
+      session.undo();
+      session.undo();
+      session.undo();
+      const withoutNew = session.getSnapshot().deck;
+      session.undo();
+      assert.strictEqual(session.getSnapshot().deck, withoutNew);
+      assert.strictEqual(
+        session.getSnapshot().notice?.message,
+        studioSlideImageRefusals.tooManyAtOnce,
+      );
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(main.state.refused, 0);
+    }),
+  );
+
   it.effect("declares again a picture a save removed at the limit, when undo shows it", () =>
     Effect.gen(function* () {
       const { deck, assets } = deckShowing(studioMaxDocumentAssets);

@@ -30,6 +30,7 @@ import type {
   SlidesSessionProblem,
   SlidesSessionSnapshot,
 } from "./slidesSession.ts";
+import { studioMaxAssetOpsPerSave } from "./studioSlidesAssetChoice.ts";
 import {
   createStudioSlidesSessionAssets,
   type StudioSlidesAssetChanges,
@@ -58,7 +59,9 @@ export { keptUnusedAssets, type StudioSlidesAssetChanges } from "./studioSlidesS
  * it has seen declared or taken, so one a save removed is declared again when
  * an undo or a paste shows it, and only then: one whose library file was
  * deleted fails only the saves that show it, which the person can undo or
- * delete.
+ * delete. An edit, undo, redo or reapplied command that would bring in more
+ * pictures than one save can declare, with the removals making room for them,
+ * is refused, so every save fits in one patch.
  */
 
 export const studioSlidesUndoLimit = 100;
@@ -217,6 +220,15 @@ export const createStudioSlidesSession = (
     return shown > studioMaxDocumentAssets && shown > usedIds(before).size;
   };
 
+  /**
+   * An edit may not bring in more pictures than one save can declare, with
+   * the removals that make room for them, unless it needs no more than before.
+   */
+  const savesTooMany = (after: StudioSlidesDeck, before: StudioSlidesDeck): boolean => {
+    const needed = pictures.requiredOps(usedIds(after));
+    return needed > studioMaxAssetOpsPerSave && needed > pictures.requiredOps(usedIds(before));
+  };
+
   /** The pictures the undo history may bring back. */
   const historyIds = (): ReadonlySet<string> => {
     const ids = new Set<string>();
@@ -363,10 +375,13 @@ export const createStudioSlidesSession = (
   };
 
   const reapplyOnto = (version: StudioSlidesVersion) => {
+    const edits = pending;
+    // Adopted first, so each command is judged against the pictures it declares.
+    adopt(version);
     const replayed: Array<StudioSlidesCommand> = [];
     let next = version.deck;
     let tooMany = false;
-    for (const edit of pending) {
+    for (const edit of edits) {
       if (edit.kind !== "commands") {
         continue;
       }
@@ -379,7 +394,7 @@ export const createStudioSlidesSession = (
         if (!result.ok) {
           continue;
         }
-        if (showsTooMany(result.deck, next)) {
+        if (showsTooMany(result.deck, next) || savesTooMany(result.deck, next)) {
           tooMany = true;
           continue;
         }
@@ -387,7 +402,6 @@ export const createStudioSlidesSession = (
         replayed.push(command);
       }
     }
-    adopt(version);
     deck = next;
     pending = replayed.length > 0 ? [{ kind: "commands", commands: replayed }] : [];
     if (tooMany) {
@@ -440,6 +454,9 @@ export const createStudioSlidesSession = (
       }
       if (showsTooMany(result.deck, deck)) {
         return studioSlideImageRefusals.tooMany;
+      }
+      if (savesTooMany(result.deck, deck)) {
+        return studioSlideImageRefusals.tooManyAtOnce;
       }
       const now = Date.now();
       const top = undoStack.at(-1);
@@ -499,6 +516,11 @@ export const createStudioSlidesSession = (
       if (entry === undefined || !snapshot.canUndo) {
         return;
       }
+      if (savesTooMany(entry.before, deck)) {
+        notice = { message: studioSlideImageRefusals.tooManyAtOnce };
+        changed();
+        return;
+      }
       undoStack = undoStack.slice(0, -1);
       redoStack = [...redoStack, entry];
       deck = entry.before;
@@ -510,6 +532,11 @@ export const createStudioSlidesSession = (
     redo: () => {
       const entry = redoStack.at(-1);
       if (entry === undefined || !snapshot.canRedo) {
+        return;
+      }
+      if (savesTooMany(entry.after, deck)) {
+        notice = { message: studioSlideImageRefusals.tooManyAtOnce };
+        changed();
         return;
       }
       redoStack = redoStack.slice(0, -1);

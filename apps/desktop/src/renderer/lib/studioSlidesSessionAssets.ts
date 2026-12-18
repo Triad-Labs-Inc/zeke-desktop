@@ -1,6 +1,10 @@
 import type { StudioDocumentAssetRef } from "@zeke/shared/studioDocumentContracts";
 import type { StudioSlideResolvedAsset } from "@zeke/shared/studioSlides";
-import { chooseDeclaredAssets, fitAssetChangesToPatch } from "./studioSlidesAssetChoice.ts";
+import {
+  chooseDeclaredAssets,
+  fitAssetChangesToPatch,
+  requiredAssetOps,
+} from "./studioSlidesAssetChoice.ts";
 
 /** How many pictures nothing shows or may bring back a save still declares, the newest. */
 export const keptUnusedAssets = 16;
@@ -33,6 +37,11 @@ export interface StudioSlidesSessionAssets {
   readonly take: (asset: StudioDocumentAssetRef, preview: StudioSlideResolvedAsset) => void;
   /** The picture changes a save of a deck sends; `commitSave` once that save succeeds. */
   readonly planSave: (pictures: StudioSlidesSavePictures) => StudioSlidesAssetChanges;
+  /**
+   * The fewest picture operations the next save of a deck showing these
+   * pictures needs, counting as undeclared any a save in flight may remove.
+   */
+  readonly requiredOps: (shown: ReadonlySet<string>) => number;
   /** The last planned save succeeded. */
   readonly commitSave: () => void;
   /** The session now starts from a version that declares these pictures. */
@@ -138,6 +147,15 @@ export const createStudioSlidesSessionAssets = (
       };
     },
 
+    requiredOps: (shown) => {
+      const sent = new Set(sentAssetIds);
+      return requiredAssetOps({
+        declared: new Set(declaredIds.filter((id) => sent.has(id))),
+        declaredCount: Math.max(declaredIds.length, sentAssetIds.length),
+        shown,
+      });
+    },
+
     commitSave: () => {
       declaredIds = sentAssetIds;
       for (const id of sentTaken) takenUnsaved.delete(id);
@@ -148,6 +166,7 @@ export const createStudioSlidesSessionAssets = (
       const ours = new Set(declaredIds);
       declaredIds = uniqueIds(assets);
       declaredByOthers = new Set(declaredIds.filter((id) => !ours.has(id)));
+      sentAssetIds = declaredIds;
       remember(assets);
       keepPreviewsOf(new Set([...declaredIds, ...takenUnsaved]));
     },
