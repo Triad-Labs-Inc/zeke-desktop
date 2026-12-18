@@ -10,6 +10,7 @@ import {
   previewActiveVersionNumber,
 } from "../file-preview/file-preview-types.ts";
 import { studioPublishDefaultTitle } from "../../../studioPublishKinds.ts";
+import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
 import { StudioPublishBar } from "./studio-publish-bar.tsx";
 import { StudioSheetsViewer } from "./studio-sheets-viewer.tsx";
 import { StudioSlidesDocument } from "./studio-slides-document.tsx";
@@ -277,6 +278,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
       />
     ) : readyPayload?.kind === "sheets" ? (
       <div className="flex min-h-0 flex-1 flex-col">
+        <StudioCopiedFromNote fileId={readyPayload.fileId} scope={scope} />
         {/* Publishing reads the latest saved version, so only it offers to. */}
         {source.isHistorical === true || !readyPayload.isLatest ? null : (
           <StudioPublishBar

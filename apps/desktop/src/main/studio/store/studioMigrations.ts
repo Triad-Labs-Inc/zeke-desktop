@@ -185,6 +185,20 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       CREATE INDEX published_copies_file_idx ON published_copies (file_id, published_at DESC);
     `);
   },
+  // Migration 3 (user_version 2 -> 3): which Space document a library file
+  // is a private copy of, kept on this computer only (`studioCopiedFromOps.ts`).
+  (database) => {
+    database.exec(`
+      CREATE TABLE copied_from (
+        file_id TEXT PRIMARY KEY REFERENCES library_files (file_id) ON DELETE CASCADE,
+        doc_id TEXT NOT NULL,
+        space_id TEXT,
+        space_name TEXT NOT NULL,
+        title TEXT NOT NULL,
+        copied_at TEXT NOT NULL
+      ) STRICT;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -303,12 +317,16 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "title",
     "published_at",
   ],
+  copied_from: ["file_id", "doc_id", "space_id", "space_name", "title", "copied_at"],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
 
 /** The schema version that added each table after the first. */
-const studioTableAddedIn: Readonly<Record<string, number>> = { published_copies: 2 };
+const studioTableAddedIn: Readonly<Record<string, number>> = {
+  published_copies: 2,
+  copied_from: 3,
+};
 
 /**
  * The tables and columns a database at `version` holds, so one from an

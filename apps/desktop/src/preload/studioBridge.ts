@@ -6,6 +6,10 @@ import {
   type StudioZekeApi,
 } from "../studioIpc.ts";
 import { StudioPublishIpcChannel, type StudioPublishZekeApi } from "../studioPublishIpc.ts";
+import {
+  StudioPrivateCopyIpcChannel,
+  type StudioPrivateCopyZekeApi,
+} from "../studioPrivateCopyIpc.ts";
 
 const maxDroppedFilesPerImport = 32;
 
@@ -151,4 +155,14 @@ export const createStudioPublishPreloadApi = (
     ipcRenderer.invoke(StudioPublishIpcChannel.cancelStudioPublish, request),
   listStudioPublishedCopies: (request) =>
     ipcRenderer.invoke(StudioPublishIpcChannel.listStudioPublishedCopies, request),
+});
+
+/** The window's calls for taking a private copy of a Space document into Studio (`studioPrivateCopyIpc.ts`). */
+export const createStudioPrivateCopyPreloadApi = (
+  ipcRenderer: Pick<StudioPreloadIpc, "invoke">,
+): StudioPrivateCopyZekeApi => ({
+  takeStudioPrivateCopy: (request) =>
+    ipcRenderer.invoke(StudioPrivateCopyIpcChannel.takeStudioPrivateCopy, request),
+  getStudioCopiedFrom: (request) =>
+    ipcRenderer.invoke(StudioPrivateCopyIpcChannel.getStudioCopiedFrom, request),
 });

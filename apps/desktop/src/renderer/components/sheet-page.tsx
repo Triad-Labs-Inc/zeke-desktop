@@ -1,9 +1,19 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import * as Y from "yjs";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { workbookNotExported } from "../../workbookIpc.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
+import { canTakePrivateCopyOf, usePrivateCopy } from "../lib/studioPrivateCopy.ts";
 import type { SpaceWorkbook } from "../lib/spaceWorkbook.ts";
 import { generateNextSheetName } from "../lib/studioSheetsGridModel.ts";
 import type { DocsController } from "../lib/useDocs.ts";
@@ -30,6 +40,7 @@ import { DocHistoryPanel } from "./doc-history-panel.tsx";
 import { EditorPresence } from "./doc-presence.tsx";
 import { SyncWord } from "./doc-save-word.tsx";
 import { Notice } from "./notice.tsx";
+import { PrivateCopyNotice } from "./private-copy-notice.tsx";
 import { SheetHeaderActions } from "./sheet-page-actions.tsx";
 import { SheetVersionPreview } from "./sheet-version-preview.tsx";
 import { StudioSheetsRoleBar } from "./studio/studio-sheets-role-bar.tsx";
@@ -94,6 +105,7 @@ function OpenSheetPage({
   // The grid's open sheet, for the header's CSV export.
   const [activeSheetId, setActiveSheetId] = useState<string | undefined>(undefined);
   const exporting = useSheetExport(frame.title, workbook, activeSheetId);
+  const privateCopy = useSheetPrivateCopy(entry, frame, docId, ydoc, workbook);
   return (
     <DocumentFrame
       frame={frame}
@@ -111,28 +123,32 @@ function OpenSheetPage({
               historyOpen={history.open}
               onHistory={canSeeHistory ? history.toggle : null}
               onExport={exporting.run}
+              onPrivateCopy={privateCopy.take}
             />
           }
         />
       }
       notices={
-        exporting.said === null ? (
+        exporting.said === null && privateCopy.copy.status.step === "idle" ? (
           notices
         ) : (
           <>
             {notices}
-            <div className="flex items-center gap-3 text-[13px]/5">
-              {exporting.said.kind === "problem" ? (
-                <Notice text={exporting.said.text} />
-              ) : (
-                <p role="status" className="text-muted-foreground">
-                  {exporting.said.text}
-                </p>
-              )}
-              <Button variant="ghost" size="md" onClick={exporting.dismiss}>
-                Dismiss
-              </Button>
-            </div>
+            {exporting.said === null ? null : (
+              <div className="flex items-center gap-3 text-[13px]/5">
+                {exporting.said.kind === "problem" ? (
+                  <Notice text={exporting.said.text} />
+                ) : (
+                  <p role="status" className="text-muted-foreground">
+                    {exporting.said.text}
+                  </p>
+                )}
+                <Button variant="ghost" size="md" onClick={exporting.dismiss}>
+                  Dismiss
+                </Button>
+              </div>
+            )}
+            <PrivateCopyNotice copy={privateCopy.copy} />
           </>
         )
       }
@@ -159,6 +175,7 @@ function OpenSheetPage({
                 title={title}
                 onTryAgain={onReopen}
                 onActiveSheetChange={setActiveSheetId}
+                onPrivateCopy={privateCopy.take}
               />
             )}
           </div>
@@ -286,6 +303,43 @@ function useSheetExport(
   return { said, run, dismiss: () => setSaid(null) };
 }
 
+const noSubscribe = () => () => {};
+
+/**
+ * "Take a private copy" (#439), for everyone who can open the sheet, from
+ * the ⋯ and a viewer's or commenter's line: the window's Yjs copy as it is
+ * when asked goes to main, which saves it into Studio's library. Nothing is
+ * written to the sheet or its room. `take` is `null` while a copy cannot be
+ * taken (`canTakePrivateCopyOf`): opening, gone, a newer format, or no sheet.
+ */
+function useSheetPrivateCopy(
+  entry: AccountWorkspace,
+  frame: DocumentFrameState,
+  docId: string,
+  ydoc: Y.Doc | null,
+  workbook: SpaceWorkbook | null,
+) {
+  const state = useDocSessionValue(frame.store, (snapshot) => snapshot.state);
+  const sheetCount = useSyncExternalStore(
+    workbook?.subscribe ?? noSubscribe,
+    () => workbook?.inputs().sheets.length ?? 0,
+  );
+  const copy = usePrivateCopy(
+    {
+      accountId: entry.accountId,
+      workspaceId: entry.workspace.id,
+      docId,
+      docKind: "sheets",
+      title: docTitleOf(frame.title),
+      spaceId: frame.doc?.spaceId ?? null,
+      spaceName: frame.space?.name ?? null,
+    },
+    () => (ydoc === null ? null : Y.encodeStateAsUpdate(ydoc)),
+  );
+  const can = canTakePrivateCopyOf("sheets", state, sheetCount > 0);
+  return { copy, take: can && copy.status.step !== "saving" ? copy.take : null };
+}
+
 /**
  * The editor's header (D23): kind tile, name, and the Space with when it
  * was last edited; at the right, the live save word ("Saved", "Saving…",
@@ -388,6 +442,7 @@ function SheetWorkbook({
   title,
   onTryAgain,
   onActiveSheetChange,
+  onPrivateCopy,
 }: {
   workbook: SpaceWorkbook;
   frame: DocumentFrameState;
@@ -395,6 +450,8 @@ function SheetWorkbook({
   title: string;
   onTryAgain: () => void;
   onActiveSheetChange: (sheetId: string) => void;
+  /** A viewer's or commenter's line offers it too; `null` while it cannot be taken. */
+  onPrivateCopy: (() => void) | null;
 }) {
   const { shown, charts, calcProblem } = useWorkbookValues(workbook);
   const store = frame.store;
@@ -424,6 +481,7 @@ function SheetWorkbook({
           filterOpen={slot.filterOpen}
           filterActive={slot.filterActive}
           onToggleFilter={slot.onToggleFilter}
+          onPrivateCopy={onPrivateCopy}
         />
       ) : rescuing ? (
         // Shown, but out of reach of pointer and keyboard alike.
@@ -433,7 +491,7 @@ function SheetWorkbook({
       ) : (
         slot.toolbar
       ),
-    [readOnlyRole, rescuing, spaceName],
+    [onPrivateCopy, readOnlyRole, rescuing, spaceName],
   );
   const [everReady, setEverReady] = useState(false);
   const view = sheetPageViewOf({ error, state, sheetCount: shown.sheets.length, everReady });

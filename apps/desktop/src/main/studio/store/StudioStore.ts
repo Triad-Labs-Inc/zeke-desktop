@@ -259,6 +259,8 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       searchLibraryFiles: lift((db) => db.searchLibraryFiles),
       recordPublishedCopy: lift((db) => db.recordPublishedCopy),
       listPublishedCopies: lift((db) => db.listPublishedCopies),
+      recordCopiedFrom: lift((db) => db.recordCopiedFrom),
+      getCopiedFrom: lift((db) => db.getCopiedFrom),
     };
 
     return service;
@@ -288,6 +290,7 @@ export type {
   ListApprovalsFilter,
   ListLibraryFilesOptions,
   RecordLibraryFileVersionInput,
+  RecordCopiedFromInput,
   RecordPublishedCopyInput,
   RetireProviderSessionsFilter,
   SearchLibraryFilesOptions,

@@ -26,6 +26,7 @@ import type {
   StudioStartNewChatWithFileResult,
   StudioZekeApi,
 } from "../src/studioIpc.ts";
+import type { StudioPrivateCopyZekeApi } from "../src/studioPrivateCopyIpc.ts";
 import type { StudioPublishZekeApi } from "../src/studioPublishIpc.ts";
 
 /**
@@ -49,6 +50,7 @@ export interface FakeStudioOptions {
   readonly studioHandlers?: Partial<StudioZekeApi>;
   readonly studioAccountData?: ReadonlyArray<string>;
   readonly studioPublishHandlers?: Partial<StudioPublishZekeApi>;
+  readonly studioPrivateCopyHandlers?: Partial<StudioPrivateCopyZekeApi>;
 }
 
 export function fakeStudioApi(options: FakeStudioOptions) {
@@ -63,7 +65,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
   };
 
   // With presenter view's calls, as the window's API has them; no second display.
-  const api: StudioZekeApi & SlidesPresenterZekeApi & StudioPublishZekeApi = {
+  const api: StudioZekeApi &
+    SlidesPresenterZekeApi &
+    StudioPublishZekeApi &
+    StudioPrivateCopyZekeApi = {
     ...fakePresenterApi().api,
     getStudioSnapshot: () => {
       record("getStudioSnapshot");
@@ -541,6 +546,19 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       record("listStudioPublishedCopies", request);
       return (
         options.studioPublishHandlers?.listStudioPublishedCopies?.(request) ?? Promise.resolve([])
+      );
+    },
+    takeStudioPrivateCopy: (request) => {
+      record("takeStudioPrivateCopy", request);
+      return (
+        options.studioPrivateCopyHandlers?.takeStudioPrivateCopy?.(request) ??
+        Promise.resolve({ status: "failed", reason: "failed", message: "Not in this test." })
+      );
+    },
+    getStudioCopiedFrom: (request) => {
+      record("getStudioCopiedFrom", request);
+      return (
+        options.studioPrivateCopyHandlers?.getStudioCopiedFrom?.(request) ?? Promise.resolve(null)
       );
     },
   };

@@ -34,6 +34,7 @@ import {
   studioMigrations,
   studioSchemaVersion,
 } from "./studioMigrations.ts";
+import { makeCopiedFromOps, type RecordCopiedFromInput } from "./studioCopiedFromOps.ts";
 import { makePublishOps, type RecordPublishedCopyInput } from "./studioPublishOps.ts";
 import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
 import { classifyStudioSqliteError, inStudioTransaction } from "./studioRows.ts";
@@ -78,6 +79,7 @@ export type {
   ListApprovalsFilter,
   ListLibraryFilesOptions,
   RecordLibraryFileVersionInput,
+  RecordCopiedFromInput,
   RecordPublishedCopyInput,
   RetireProviderSessionsFilter,
   SearchLibraryFilesOptions,
@@ -298,6 +300,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       runSummaryOf: run.helpers.runSummaryOf,
     });
     const publish = makePublishOps({ db: database, dbPath, runOp });
+    const copiedFrom = makeCopiedFromOps({ db: database, dbPath, runOp });
 
     return {
       dbPath,
@@ -321,6 +324,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...approval,
       ...library,
       ...publish,
+      ...copiedFrom,
     };
   } catch (error) {
     if (db !== undefined && db.isOpen) {

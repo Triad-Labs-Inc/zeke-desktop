@@ -33,6 +33,7 @@ import {
   slackChannels,
   studioChannels,
   studioPublishChannels,
+  studioPrivateCopyChannels,
   customEmojiChannels,
   docMediaChannels,
   docsChannels,
@@ -195,6 +196,11 @@ import {
   makeStudioPublishIpcHandlers,
   type StudioPublishIpcHandlers,
 } from "./studio/studioPublishIpcHandlers.ts";
+import { StudioPrivateCopy } from "./studio/studioPrivateCopy.ts";
+import {
+  makeStudioPrivateCopyIpcHandlers,
+  type StudioPrivateCopyIpcHandlers,
+} from "./studio/studioPrivateCopyIpcHandlers.ts";
 import { electronSlackListener } from "./slack/electronServices.ts";
 import { Slack } from "./slack/Slack.ts";
 import { makeSlackIpcHandlers, type SlackIpcHandlers } from "./slack/slackIpc.ts";
@@ -500,6 +506,10 @@ const servicesLayer = (
     workbookLayers,
     studio,
     studioPublish,
+    // A private copy of a Space document goes into Studio's library alone.
+    StudioPrivateCopy.layer.pipe(
+      Layer.provide([Layer.succeed(StudioStore, studioBootstrap.store), studio]),
+    ),
   ).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),
     Layer.provideMerge(
@@ -609,6 +619,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const workbookHandlers = Promise.withResolvers<WorkbookIpcHandlers>();
     const studioHandlers = Promise.withResolvers<StudioIpcHandlers>();
     const studioPublishHandlers = Promise.withResolvers<StudioPublishIpcHandlers>();
+    const studioPrivateCopyHandlers = Promise.withResolvers<StudioPrivateCopyIpcHandlers>();
     // The window's doc edits come by `send`, not `invoke` (typing never
     // waits on main). Until the services are ready no doc is open, so
     // nothing is lost.
@@ -662,6 +673,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(workbookChannels, workbookHandlers.promise);
     answerWindowCalls(studioChannels, studioHandlers.promise);
     answerWindowCalls(studioPublishChannels, studioPublishHandlers.promise);
+    answerWindowCalls(studioPrivateCopyChannels, studioPrivateCopyHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
     // Its settings, like the theme below, belong to the computer. The
@@ -830,6 +842,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       studioBootstrap.setActiveRunCountSource(() => studioService.activeRunCount());
       studioHandlers.resolve(yield* makeStudioIpcHandlers);
       studioPublishHandlers.resolve(yield* makeStudioPublishIpcHandlers);
+      studioPrivateCopyHandlers.resolve(yield* makeStudioPrivateCopyIpcHandlers);
       // Electron calls these outside this Effect; they run with its services.
       const services = yield* Effect.context<
         Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync
