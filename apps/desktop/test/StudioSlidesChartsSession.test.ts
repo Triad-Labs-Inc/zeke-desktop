@@ -89,12 +89,12 @@ const expectConflict = (problem: SlidesSessionProblem | null) => {
 /** A session on the chart deck whose saves wait until `release` is called. */
 const openSession = (
   otherCharts: ReadonlyArray<StudioChartSpec> = [],
-  deck: StudioSlidesDeck = makeChartDeck(),
+  startDeck: StudioSlidesDeck = makeChartDeck(),
 ) => {
   const saved: Array<StudioSlidesDeck> = [];
   let release: (() => void) | null = null;
   const session = createStudioSlidesSession({
-    deck,
+    deck: startDeck,
     assets: [],
     otherCharts,
     versionId: "v1",

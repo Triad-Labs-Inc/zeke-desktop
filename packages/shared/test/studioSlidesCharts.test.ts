@@ -97,6 +97,22 @@ const colour = (
     ),
   );
 
+/** `of` with row `index` of its chart inserted, or removed. */
+const withRow = (of: StudioSlidesDeck, inserted: boolean, index: number): StudioSlidesDeck =>
+  applied(
+    applyStudioSlidesCommand(
+      of,
+      inserted
+        ? { type: "insert_chart_category", ...target, at: index }
+        : { type: "remove_chart_category", ...target, index },
+      studioSlidesDeckOnly,
+    ),
+  );
+
+/** The colour the default palette draws for slice `index`. */
+const defaultAt = (index: number): string =>
+  studioChartDefaultLightPalette[index % studioChartDefaultLightPalette.length]!.toLowerCase();
+
 describe("chart values", () => {
   it("reads numbers as spreadsheets copy them, and nothing for an empty cell", () => {
     expect(parseStudioSlideChartValue("3.1")).toBe(3.1);
@@ -493,48 +509,49 @@ describe("chart data commands", () => {
       expect(drawnSlices(reset)).toEqual(drawnSlices(pie));
     });
 
+    /** Colours slot `slot` of a large pie, then returns it to its default, checking each step. */
+    const colourSlotAndReset = (
+      count: number,
+      palette: ReadonlyArray<string> | undefined,
+      slot: number,
+    ): StudioChartSpec => {
+      const pie = pieOf(count, palette);
+      const length = (palette ?? studioChartDefaultLightPalette).length;
+      const set = colour(pie, slice(slot), "#C2603F");
+      expect(chartOf(set).palette).toHaveLength(length);
+      expect(drawnSlices(set)).toEqual(
+        drawnSlices(pie).map((c, i) => (i % length === slot ? "#c2603f" : c)),
+      );
+      expect(validateStudioSlidesDeck(set).ok).toBe(true);
+      const reset = colour(set, slice(slot), null);
+      const fallback =
+        studioChartDefaultLightPalette[slot % studioChartDefaultLightPalette.length]!;
+      expect(drawnSlices(reset)).toEqual(
+        drawnSlices(pie).map((c, i) => (i % length === slot ? fallback.toLowerCase() : c)),
+      );
+      expect(validateStudioSlidesDeck(reset).ok).toBe(true);
+      return chartOf(reset);
+    };
+
     it.each([
-      { count: 26, palette: undefined, slot: 3, dropped: true },
-      { count: 26, palette: five, slot: 4, dropped: false },
-      { count: 200, palette: undefined, slot: 7, dropped: true },
-      { count: 200, palette: five, slot: 0, dropped: false },
+      { count: 26, slot: 3 },
+      { count: 200, slot: 7 },
     ])(
-      "on $count slices, colouring slot $slot changes exactly the slices that repeat it",
-      ({ count, palette, slot, dropped }) => {
-        const pie = pieOf(count, palette);
-        const length = (palette ?? studioChartDefaultLightPalette).length;
-        const set = colour(pie, slice(slot), "#C2603F");
-        expect(chartOf(set).palette).toHaveLength(length);
-        expect(drawnSlices(set)).toEqual(
-          drawnSlices(pie).map((c, i) => (i % length === slot ? "#c2603f" : c)),
-        );
-        expect(validateStudioSlidesDeck(set).ok).toBe(true);
-        const reset = colour(set, slice(slot), null);
-        const fallback =
-          studioChartDefaultLightPalette[slot % studioChartDefaultLightPalette.length]!;
-        expect(drawnSlices(reset)).toEqual(
-          drawnSlices(pie).map((c, i) => (i % length === slot ? fallback.toLowerCase() : c)),
-        );
-        expect(validateStudioSlidesDeck(reset).ok).toBe(true);
-        if (dropped) {
-          expect(chartOf(reset)).not.toHaveProperty("palette");
-        } else {
-          expect(chartOf(reset)).toHaveProperty("palette");
-        }
+      "on $count slices drawn from the default palette, colouring slot $slot changes exactly the slices that repeat it, and its reset drops the palette",
+      ({ count, slot }) => {
+        expect(colourSlotAndReset(count, undefined, slot)).not.toHaveProperty("palette");
       },
     );
 
-    const rowCommand = (
-      inserted: boolean,
-      index: number,
-    ): Extract<StudioSlidesCommand, { type: "insert_chart_category" | "remove_chart_category" }> =>
-      inserted
-        ? { type: "insert_chart_category", ...target, at: index }
-        : { type: "remove_chart_category", ...target, index };
-    const withRow = (of: StudioSlidesDeck, inserted: boolean, index: number) =>
-      applied(applyStudioSlidesCommand(of, rowCommand(inserted, index), studioSlidesDeckOnly));
-    const defaultAt = (index: number) =>
-      studioChartDefaultLightPalette[index % studioChartDefaultLightPalette.length]!.toLowerCase();
+    it.each([
+      { count: 26, slot: 4 },
+      { count: 200, slot: 0 },
+    ])(
+      "on $count slices drawn from a palette of five, colouring slot $slot changes exactly the slices that repeat it, and its reset keeps the palette",
+      ({ count, slot }) => {
+        expect(colourSlotAndReset(count, five, slot)).toHaveProperty("palette");
+      },
+    );
 
     it.each([
       { count: 5, palette: five, index: 2 },
