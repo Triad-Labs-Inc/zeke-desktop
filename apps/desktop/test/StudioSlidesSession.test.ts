@@ -714,6 +714,39 @@ describe("Studio slides session", () => {
     }),
   );
 
+  it.effect("keeps the pictures an agent's version declared for it to show later", () =>
+    Effect.gen(function* () {
+      const sent: Array<StudioSlidesAssetChanges> = [];
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: [],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: (_deck, _base, assets) => {
+          sent.push(assets);
+          return Promise.resolve({ ok: true, versionId: "v3", versionNumber: 3 });
+        },
+        requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
+      });
+      const agentAssets = Array.from({ length: keptUnusedAssets + 4 }, (_, i) => ({
+        assetId: `agent-${i}`,
+        libraryFileId: `lib-agent-${i}`,
+      }));
+      session.receiveVersion({
+        deck: makeRichDeck(),
+        assets: agentAssets,
+        versionId: "agent-v2",
+        versionNumber: 2,
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.deepStrictEqual(sent, [{ declare: [], remove: [] }]);
+    }),
+  );
+
   it.effect("refuses an edit that would show more pictures than a document holds", () =>
     Effect.gen(function* () {
       const { deck, assets } = deckShowing(studioMaxDocumentAssets);

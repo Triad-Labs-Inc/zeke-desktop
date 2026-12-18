@@ -43,7 +43,8 @@ import { chooseDeclaredAssets } from "./studioSlidesAssetChoice.ts";
  * the deck is copied into the library at once and declared by the next save.
  *
  * Which pictures a save declares: every one the saved deck shows, then while
- * there is room the ones the undo history may bring back, then up to
+ * there is room the ones the undo history may bring back and the ones another
+ * writer's latest version declared, then up to
  * `keptUnusedAssets` more, the most recently taken or declared, so a picture
  * cut and pasted back after a reopen still shows; the rest are removed. A deck
  * so never fills its asset limit with pictures nothing uses, and no save is
@@ -211,6 +212,10 @@ export const createStudioSlidesSession = (
     }
   };
   remember(options.assets);
+  // The pictures another writer's version declared that ours did not; kept
+  // while there is room until the next such version, as an agent may declare
+  // a picture in one patch and show it in a later one.
+  let declaredByOthers: ReadonlySet<string> = new Set();
   let sentAssetIds: ReadonlyArray<string> = declaredIds;
   let addedImages: Readonly<Record<string, StudioSlideResolvedAsset>> = {};
 
@@ -228,15 +233,15 @@ export const createStudioSlidesSession = (
 
   /** The pictures to declare with a save of `saved`, by the rule above. */
   const assetsToDeclare = (saved: StudioSlidesDeck): ReadonlyArray<string> => {
-    const inHistory = new Set<string>();
+    const wanted = new Set(declaredByOthers);
     for (const entry of [...undoStack, ...redoStack]) {
-      for (const id of usedIds(entry.before)) inHistory.add(id);
-      for (const id of usedIds(entry.after)) inHistory.add(id);
+      for (const id of usedIds(entry.before)) wanted.add(id);
+      for (const id of usedIds(entry.after)) wanted.add(id);
     }
     return chooseDeclaredAssets({
       known: [...knownAssets.keys()],
       shown: usedIds(saved),
-      wanted: inHistory,
+      wanted,
       spare: keptUnusedAssets,
     });
   };
@@ -375,7 +380,9 @@ export const createStudioSlidesSession = (
       versionNumber: version.versionNumber,
     };
     deck = version.deck;
+    const ours = new Set(declaredIds);
     declaredIds = version.assets.map((asset) => asset.assetId);
+    declaredByOthers = new Set(declaredIds.filter((id) => !ours.has(id)));
     remember(version.assets);
     pending = [];
     undoStack = [];
