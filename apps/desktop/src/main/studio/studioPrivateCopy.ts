@@ -218,28 +218,22 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
 
   /**
    * The images into the library, all or none, then the state converted to
-   * a body that names them. A body that does not read removes the images
-   * again, in the scope they were added in.
+   * a body that names them, for a document with at least one image. A body
+   * that does not read removes the images again, in the scope they were
+   * added in. The images are put in `added` as soon as they are in the
+   * library, so a copy stopped from outside removes them too.
    */
   const importAndConvert = (
     request: StudioPrivateCopyRequest,
     downloaded: ReadonlyArray<DownloadedImage>,
     noun: string,
+    added: { images: ImportedDocImages | null },
   ): Effect.Effect<Step<ImportedCopy>> =>
     Effect.gen(function* () {
       const notCopyable = Effect.as(
         Effect.logWarning("A Space document could not be read for a private copy."),
         stopped<ImportedCopy>(failed("not-copyable", studioPrivateCopyNotices.notCopyable(noun))),
       );
-      if (downloaded.length === 0) {
-        const body = convertForPrivateCopy(
-          request.docKind,
-          request.state,
-          new Map(),
-          deps.converters,
-        );
-        return body.ok ? done({ body, images: null }) : yield* notCopyable;
-      }
       const imported = yield* studio.importDocImages({
         expectedScope: request.expectedScope,
         images: downloaded.map((image) => image.bytes),
@@ -251,6 +245,7 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
         return stopped(failed("failed", studioPrivateCopyNotices.failed));
       }
       const images = imported.data;
+      added.images = images;
       if (images.images.length !== downloaded.length) {
         yield* purgeImages(images);
         yield* Effect.logWarning("A private copy's images were not all added to Studio.");
@@ -305,11 +300,12 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
       if (copyKind === undefined) {
         return notCopyable;
       }
-      // With no image, the body is read before Studio is touched.
-      if (
-        imageIds.length === 0 &&
-        !convertForPrivateCopy(request.docKind, request.state, new Map(), deps.converters).ok
-      ) {
+      // With no image, the body is read once, before Studio is touched.
+      const bodyWithoutImages =
+        imageIds.length === 0
+          ? convertForPrivateCopy(request.docKind, request.state, new Map(), deps.converters)
+          : null;
+      if (bodyWithoutImages !== null && !bodyWithoutImages.ok) {
         yield* Effect.logWarning("A Space document could not be read for a private copy.");
         return notCopyable;
       }
@@ -342,12 +338,14 @@ export const makeStudioPrivateCopier = (deps: StudioPrivateCopierDeps): StudioPr
       // What the copy added to the library, for the steps that stop it to remove.
       const added: { images: ImportedDocImages | null } = { images: null };
       const created = yield* Effect.gen(function* () {
-        const prepared = yield* importAndConvert(request, downloaded.value, noun);
+        const prepared: Step<ImportedCopy> =
+          bodyWithoutImages !== null && bodyWithoutImages.ok
+            ? done({ body: bodyWithoutImages, images: null })
+            : yield* importAndConvert(request, downloaded.value, noun, added);
         if (!prepared.done) {
           return prepared;
         }
         const { body, images } = prepared.value;
-        added.images = images;
         const answer = yield* studio.createDocument({
           expectedScope: request.expectedScope,
           kind: studioKind,

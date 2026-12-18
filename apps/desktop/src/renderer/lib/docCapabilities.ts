@@ -36,6 +36,7 @@ export interface DocCapabilities {
   /**
    * The person may only read or comment (or this app cannot edit the
    * doc's format): in a Space they take a private copy where Share goes.
+   * Always `roleChip !== null`.
    */
   readonly readOnly: boolean;
   /** The doc is gone for the person with nothing to rescue: the page shows only that. */

@@ -292,8 +292,10 @@ export const makeStudioPublisher = (deps: StudioPublisherDeps, scope: Scope.Scop
    * at a time), and answers the server's id of each by hash. A staging
    * stopped here, by an image that changed or vanished since it was read
    * or by Cancel, drops what it staged (`dropStaged`), so the images stop
-   * counting toward the workspace's storage now, not a day later; the
-   * seed is never sent after, so no retry can be cut short by it.
+   * counting toward the workspace's storage now, not a day later. Within
+   * this attempt the seed is never sent after a drop, so it cuts no retry
+   * short; on a retry after an unknown outcome, the server's `DELETE` never
+   * touches a publish that already finished.
    */
   const stagePublishImages = (input: {
     readonly scope: StudioScope;
