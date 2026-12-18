@@ -47,6 +47,7 @@ import {
   useDocSessionValue,
 } from "../lib/useDocSession.ts";
 import { useSessionDeckPresence } from "../lib/useDeckPresence.ts";
+import { useReadOnlySlidesWindow } from "../lib/useNarrowWindow.ts";
 import { useDocVersions } from "../lib/useDocVersions.ts";
 import { useNow } from "../lib/useNow.ts";
 import { useSpaceDeck, useSpaceSlidesSession } from "../lib/useSpaceDeck.ts";
@@ -1382,6 +1383,8 @@ const isTypingTarget = (target: EventTarget | null) =>
  * A deck with no slide left (people deleted the last ones at once): an
  * editor can put one back, a title slide, which opens in the editor, or
  * undo their own deletion (Undo, ⌘Z), which brings back their slide.
+ * Under 760 px the deck is read-only, as the editor is, and asks for a
+ * wider window instead.
  */
 function NoSlides({
   spaceDeck,
@@ -1404,9 +1407,11 @@ function NoSlides({
     session?.subscribe ?? noSubscribe,
     session === null ? noUndo : () => session.getSnapshot().canUndo,
   );
+  const narrowReadOnly = useReadOnlySlidesWindow();
+  const editable = canEdit && !narrowReadOnly;
   useEffect(() => {
     // A viewer's or commenter's ⌘Z stays the window's own.
-    if (session === null || !canEdit || keysResting) return undefined;
+    if (session === null || !editable || keysResting) return undefined;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || isTypingTarget(event.target)) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return;
@@ -1419,12 +1424,15 @@ function NoSlides({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [session, canEdit, keysResting]);
+  }, [session, editable, keysResting]);
   return (
     <div className="flex flex-1 flex-col items-start gap-3 px-6 pt-6">
       {banners}
       <p className="text-sm/5 text-muted-foreground">This deck has no slides.</p>
-      {canEdit ? (
+      {canEdit && narrowReadOnly ? (
+        <p className="text-sm/5 text-muted-foreground">Widen the window to edit this deck.</p>
+      ) : null}
+      {editable ? (
         <div className="flex gap-2">
           <Button
             onClick={() => {

@@ -476,6 +476,7 @@ function AlignMenu({
             key={each}
             label={label}
             data-current={each === align ? "" : undefined}
+            aria-current={each === align ? "true" : undefined}
             onSelect={() => {
               onSetAlign(each);
             }}

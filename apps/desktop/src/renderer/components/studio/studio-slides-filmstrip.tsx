@@ -19,7 +19,7 @@ export interface StudioSlidesFilmstripProps extends Omit<StudioSlidesRailProps, 
 
 /**
  * The slides in a row under the slide, in place of the rail, when the
- * window or pane is narrow (board F31a): the slide count, the slides
+ * window is narrow (below 1,180 px, board F31a): the slide count, the slides
  * (each in its deck's own theme), + for a new slide, and Notes, which
  * opens the speaker notes over it. The keys, menu and drag are the
  * rail's, sideways.

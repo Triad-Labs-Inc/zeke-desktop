@@ -81,7 +81,7 @@ const version = fakeVersion(
   { title: "Q4 business review", createdAt: "2026-12-10T08:15:00.000Z" },
 );
 
-const launch = (role: DocEncoded["role"] = "edit") => {
+const launch = (role: DocEncoded["role"] = "edit", snapshot: Uint8Array = q4Snapshot) => {
   const q4 = fakeDoc(deckId, "Q4 business review", {
     kind: "slides",
     spaceId: q1,
@@ -95,7 +95,7 @@ const launch = (role: DocEncoded["role"] = "edit") => {
     docs: engineDocs([q4]),
     spaces: adaSpaces([fakeSpaceSummary(q1, "Q1 planning", { role, memberCount: 3 })]),
     spaceHomes: { [q1]: fakeSpaceDetails(q1, "Q1 planning", { role }) },
-    openDocSnapshot: (id) => (id === deckId ? q4Snapshot : undefined),
+    openDocSnapshot: (id) => (id === deckId ? snapshot : undefined),
     openState: (base: DocSessionState) => ({ ...base, synced: true }),
     versions: [version],
   });
@@ -218,6 +218,22 @@ describe("A Space deck in a window under 760 px", () => {
     expect(bar.textContent).toContain("Widen the window to edit this deck.");
     expect(within(main).queryByRole("toolbar", { name: "Edit" })).toBeNull();
     expect(within(main).queryByRole("tablist", { name: "Format panel" })).toBeNull();
+  }, 20_000);
+
+  it("offers an editor no Add slide on an emptied deck and asks for a wider window", async () => {
+    stubWindowWidth(740);
+    launch("edit", deckToYjsUpdate({ ...q4Deck, slides: [] }));
+    const user = userEvent.setup();
+    await openDocsSidebar(user);
+    const spaces = within(docsNav()).getByRole("list", { name: "Spaces" });
+    await user.click(within(spaces).getByRole("button", { name: /^Q1 planning/ }));
+    const home = await screen.findByRole("main", { name: "Q1 planning" });
+    await user.click(within(home).getByRole("button", { name: /Q4 business review/ }));
+    const main = await screen.findByRole("main", { name: "Q4 business review" });
+    expect(await within(main).findByText("This deck has no slides.")).toBeTruthy();
+    expect(within(main).getByText("Widen the window to edit this deck.")).toBeTruthy();
+    expect(within(main).queryByRole("button", { name: "Add slide" })).toBeNull();
+    expect(within(main).queryByRole("button", { name: "Undo" })).toBeNull();
   }, 20_000);
 
   it("keeps a viewer's own line", async () => {

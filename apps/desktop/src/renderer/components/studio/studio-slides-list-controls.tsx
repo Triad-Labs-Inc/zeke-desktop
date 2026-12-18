@@ -18,11 +18,12 @@ import {
 import { SlideLayoutItems, slideLayoutMenuClassName } from "./studio-slides-layouts.tsx";
 import type { StudioSlidesRailProps } from "./studio-slides-rail.tsx";
 
-/**
+/*
  * What the rail down the left and the filmstrip under the slide share: the
- * keys, drag and drop, and each slide's menu. `axis` is the way the slides
- * run: ⌥ with its two arrows moves the selected slide.
+ * keys, drag and drop, and each slide's menu.
  */
+
+/** The way the slides run: ⌥ with its two arrows moves the selected slide. */
 export type SlideListAxis = "vertical" | "horizontal";
 
 const slideDragType = "application/x-zeke-slide";
