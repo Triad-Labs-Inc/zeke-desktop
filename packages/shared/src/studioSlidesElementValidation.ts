@@ -10,6 +10,7 @@ import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
 import {
   studioMaxSlideAltLength,
   studioMaxSlideBulletsV1,
+  studioMaxSlideImageCrop,
   studioMaxSlideCellLength,
   studioMaxSlideTextLength,
   studioMaxSlideTextParagraphs,
@@ -24,6 +25,7 @@ import {
   type StudioSlideFontWeight,
   studioSlideFontWeights,
   studioSlideHeight,
+  type StudioSlideImageCrop,
   type StudioSlideImageElement,
   type StudioSlideImageFit,
   studioSlideImageFits,
@@ -479,6 +481,11 @@ const validateShapeElement = (
   if (rawEl.borderRadius !== undefined && !isFiniteInRange(rawEl.borderRadius, 0, 200)) {
     push(`${elPath}.borderRadius`, "invalid_payload", "borderRadius must be in [0, 200].");
   }
+  for (const end of ["arrowStart", "arrowEnd"] as const) {
+    if (rawEl[end] !== undefined && typeof rawEl[end] !== "boolean") {
+      push(`${elPath}.${end}`, "invalid_payload", `${end} must be a boolean.`);
+    }
+  }
 
   let label: StudioSlideShapeLabel | undefined;
   if (rawEl.label !== undefined) {
@@ -526,7 +533,28 @@ const validateShapeElement = (
     ...(isFiniteInRange(rawEl.strokeWidth, 0, 40) ? { strokeWidth: rawEl.strokeWidth } : {}),
     ...(isFiniteInRange(rawEl.borderRadius, 0, 200) ? { borderRadius: rawEl.borderRadius } : {}),
     ...(label !== undefined ? { label } : {}),
+    ...(rawEl.arrowStart === true ? { arrowStart: true } : {}),
+    ...(rawEl.arrowEnd === true ? { arrowEnd: true } : {}),
   };
+};
+
+/** A crop is four shares of the picture that leave some of it each way, or none. */
+const validImageCrop = (value: unknown): StudioSlideImageCrop | undefined => {
+  if (!isPlainObject(value)) {
+    return undefined;
+  }
+  const { left, top, right, bottom } = value;
+  if (
+    !isFiniteInRange(left, 0, studioMaxSlideImageCrop) ||
+    !isFiniteInRange(top, 0, studioMaxSlideImageCrop) ||
+    !isFiniteInRange(right, 0, studioMaxSlideImageCrop) ||
+    !isFiniteInRange(bottom, 0, studioMaxSlideImageCrop) ||
+    left + right > studioMaxSlideImageCrop ||
+    top + bottom > studioMaxSlideImageCrop
+  ) {
+    return undefined;
+  }
+  return { left, top, right, bottom };
 };
 
 const validateImageElement = (
@@ -558,6 +586,20 @@ const validateImageElement = (
   if (rawEl.borderRadius !== undefined && !isFiniteInRange(rawEl.borderRadius, 0, 200)) {
     push(`${elPath}.borderRadius`, "invalid_payload", "borderRadius must be in [0, 200].");
   }
+  const crop = validImageCrop(rawEl.crop);
+  if (rawEl.crop !== undefined && crop === undefined) {
+    push(
+      `${elPath}.crop`,
+      "invalid_payload",
+      `Image crop must be { left, top, right, bottom } shares of the picture, leaving at least ${Math.round((1 - studioMaxSlideImageCrop) * 100)}% of it each way.`,
+    );
+  }
+  if (rawEl.stroke !== undefined && !isValidStudioChartHexColor(rawEl.stroke)) {
+    push(`${elPath}.stroke`, "invalid_payload", "Image stroke must be a #RRGGBB hex string.");
+  }
+  if (rawEl.strokeWidth !== undefined && !isFiniteInRange(rawEl.strokeWidth, 0, 40)) {
+    push(`${elPath}.strokeWidth`, "invalid_payload", "strokeWidth must be in [0, 40].");
+  }
   if (
     rawEl.alt !== undefined &&
     (!isXmlSafeString(rawEl.alt) || rawEl.alt.length > studioMaxSlideAltLength)
@@ -573,7 +615,10 @@ const validateImageElement = (
     kind: "image",
     assetId,
     ...(isImageFit(rawEl.fit) ? { fit: rawEl.fit } : {}),
+    ...(crop !== undefined ? { crop } : {}),
     ...(isFiniteInRange(rawEl.borderRadius, 0, 200) ? { borderRadius: rawEl.borderRadius } : {}),
+    ...(isValidStudioChartHexColor(rawEl.stroke) ? { stroke: rawEl.stroke } : {}),
+    ...(isFiniteInRange(rawEl.strokeWidth, 0, 40) ? { strokeWidth: rawEl.strokeWidth } : {}),
     ...(isXmlSafeString(rawEl.alt) ? { alt: rawEl.alt } : {}),
   };
 };

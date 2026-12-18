@@ -41,6 +41,8 @@ export const studioMaxSlideTextParagraphs = studioMaxSlideTextLength + studioMax
 export const studioMaxSlideTextRuns = studioMaxSlideTextParagraphs;
 export const studioMaxSlideCellLength = 2_000;
 export const studioMaxSlideAltLength = 500;
+/** The largest picture a slide takes; larger ones are refused, as previews and exports skip them. */
+export const studioMaxSlideImageBytes = 8 * 1024 * 1024;
 export const studioMaxSlideFontFamilyLength = 120;
 
 export const studioSlideFontFamilies = ["sans", "serif", "mono"] as const;
@@ -154,13 +156,36 @@ export interface StudioSlideShapeElement extends StudioSlideElementBase {
   readonly strokeWidth?: number;
   readonly borderRadius?: number;
   readonly label?: StudioSlideShapeLabel;
+  /** A line's arrowhead at its start (x, y); other shapes ignore it. */
+  readonly arrowStart?: true;
+  /** A line's arrowhead at its end (x + width, y + height); other shapes ignore it. */
+  readonly arrowEnd?: true;
 }
+
+/**
+ * How much of the picture is cut away on each side, as a share of its full
+ * width or height. What is left fills the image's box.
+ */
+export interface StudioSlideImageCrop {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+/** At most this share of a picture is cut away across or down, so some always shows. */
+export const studioMaxSlideImageCrop = 0.95;
 
 export interface StudioSlideImageElement extends StudioSlideElementBase {
   readonly kind: "image";
   readonly assetId: string;
+  /** How the whole picture sits in its box; a cropped picture fills it instead. */
   readonly fit?: StudioSlideImageFit;
+  readonly crop?: StudioSlideImageCrop;
   readonly borderRadius?: number;
+  /** The border's colour; no border when absent. */
+  readonly stroke?: string;
+  readonly strokeWidth?: number;
   readonly alt?: string;
 }
 
