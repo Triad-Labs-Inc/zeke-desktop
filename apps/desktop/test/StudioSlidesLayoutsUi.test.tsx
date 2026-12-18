@@ -150,6 +150,23 @@ describe("layouts in the Slides editor", () => {
     expect(deckNow(session)).toEqual(start);
   });
 
+  it("keeps the arrow keys of a thumbnail's open menu in the menu", () => {
+    const session = makeSession(
+      deckOf([
+        { id: "s1", elements: [] },
+        { id: "s2", elements: [] },
+      ]),
+    );
+    renderEditor(session);
+    fireEvent.contextMenu(railItem(0));
+    const item = screen.getByRole("menuitem", { name: "New slide after" });
+    fireEvent.keyDown(item, { key: "ArrowRight" });
+    fireEvent.keyDown(item, { key: "ArrowDown" });
+    const rail = screen.getByRole("navigation", { name: "Slides" });
+    const first = within(rail).getAllByRole("button", { name: /^Slide \d+:/ })[0]!;
+    expect(first.getAttribute("aria-current")).toBe("true");
+  });
+
   it("changes layout from a thumbnail's menu", () => {
     const session = makeSession(deckOf([{ id: "s1", elements: [] }]));
     renderEditor(session);

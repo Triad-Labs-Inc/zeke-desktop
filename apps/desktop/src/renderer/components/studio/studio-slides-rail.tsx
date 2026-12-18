@@ -85,7 +85,11 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLOListElement>) => {
     const current = deck.slides[currentIndex];
-    if (current === undefined) {
+    // A slide's open menu shows inside its row; its keys are the menu's own.
+    if (
+      current === undefined ||
+      (event.target instanceof Element && event.target.closest('[role="menu"]') !== null)
+    ) {
       return;
     }
     const mod = event.metaKey || event.ctrlKey;
