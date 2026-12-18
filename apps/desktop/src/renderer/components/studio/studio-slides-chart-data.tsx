@@ -184,12 +184,12 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
     if (!canEdit || cell === null) {
       return;
     }
-    const block = chartCellsFromClipboard({
-      text: event.clipboardData.getData("text/plain"),
-      html: event.clipboardData.getData("text/html"),
-    });
-    // One plain value is typed into the cell as any text would be.
-    if (block === null || (block.rows.length === 1 && block.rows[0]!.length === 1)) {
+    const text = event.clipboardData.getData("text/plain");
+    const block = chartCellsFromClipboard({ text, html: event.clipboardData.getData("text/html") });
+    // One plain value is typed into the cell as any text would be; one cell
+    // of an HTML table with no plain text beside it has nothing to type.
+    const single = block !== null && block.rows.length === 1 && block.rows[0]!.length === 1;
+    if (block === null || (single && text.trim().length > 0)) {
       return;
     }
     event.preventDefault();

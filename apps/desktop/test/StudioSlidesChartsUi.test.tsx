@@ -407,6 +407,18 @@ describe("editing a chart's data", () => {
     expect(session.getSnapshot().canUndo).toBe(false);
   });
 
+  it("pastes one cell of an HTML table when the clipboard has no plain text", () => {
+    const session = makeSession(deckWith([newStudioSlideChart("c1", "column")]));
+    renderEditor(session);
+    openData();
+    const value = cell("Q2, Series 1");
+    act(() => value.focus());
+    expect(paste(value, { html: "<table><tr><td>42</td></tr></table>" })).toBe(false);
+    expect(chartOf(session).series[0]!.values[1]).toBe(42);
+    undo();
+    expect(chartOf(session).series[0]!.values[1]).toBe(6);
+  });
+
   it("types one copied value into a cell as text", () => {
     const session = makeSession(deckWith([newStudioSlideChart("c1", "column")]));
     renderEditor(session);
