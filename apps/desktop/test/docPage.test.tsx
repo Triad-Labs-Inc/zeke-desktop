@@ -73,6 +73,7 @@ const stateOf = (overrides: Partial<DocSessionState>): DocSessionState => ({
   unsentConflict: null,
   hasUnsentRescue: false,
   problem: null,
+  sizeLimit: "under",
   ...overrides,
 });
 

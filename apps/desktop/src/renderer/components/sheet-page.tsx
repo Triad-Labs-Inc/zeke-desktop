@@ -14,6 +14,7 @@ import {
   spaceSheetEditRefused,
 } from "../lib/useSpaceSheetsSession.ts";
 import { sheetPageViewOf, useSpaceWorkbook, useWorkbookValues } from "../lib/useSpaceWorkbook.ts";
+import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import {
   DocumentFrame,
@@ -22,7 +23,9 @@ import {
   useDocumentFrame,
 } from "./document-frame.tsx";
 import { KindTile } from "./doc-kind-mark.tsx";
+import { docNoticeOf } from "./doc-banners.tsx";
 import { EditorPresence } from "./doc-presence.tsx";
+import { SyncWord } from "./doc-save-word.tsx";
 import { StudioSheetsViewer } from "./studio/studio-sheets-viewer.tsx";
 import { Button } from "./ui/button.tsx";
 
@@ -33,7 +36,10 @@ import { Button } from "./ui/button.tsx";
  * its values calculated by main's IronCalc (`useSpaceWorkbook`). The copy
  * is the docs' (`useDocSession`): it opens at once from this computer's
  * cache, edits made offline wait in main and go once it reconnects, and a
- * rescue of unsent edits works as a doc's does.
+ * rescue of unsent edits works as a doc's does. Every banner and page
+ * says "sheet" (`useDocumentFrame`'s kind): offline (C19), access removed
+ * with edits to rescue over a dimmed toolbar or with nothing to keep
+ * (C20), and the size limit's warning and its end (C21, D25).
  *
  * While nothing can show yet the frame shows with grey shapes where the
  * grid will be, and if it cannot open it says so with Try again and a way
@@ -66,7 +72,7 @@ function OpenSheetPage({
   notices: ReactNode;
   onReopen: () => void;
 }) {
-  const frame = useDocumentFrame(entry, docs, docId);
+  const frame = useDocumentFrame(entry, docs, docId, { kind: "sheets", offlineBanner: true });
   const ydoc = useDocSessionValue(frame.store, (snapshot) => snapshot.ydoc);
   const title = docTitleOf(frame.title);
   return (
@@ -77,6 +83,7 @@ function OpenSheetPage({
           doc={frame.doc}
           spaceName={frame.space?.name ?? null}
           presence={<EditorPresence store={frame.store} userId={entry.accountId} />}
+          saveWord={<SyncWord store={frame.store} saved />}
         />
       }
       notices={notices}
@@ -100,16 +107,19 @@ function OpenSheetPage({
 
 /**
  * The editor's header (D23): kind tile, name, and the Space with when it
- * was last edited; at the right, the faces of who else is here.
+ * was last edited; at the right, the live save word ("Saved", "Saving…",
+ * "Offline") and the faces of who else is here.
  */
 function SheetHeader({
   doc,
   spaceName,
   presence,
+  saveWord,
 }: {
   doc: DocEncoded | undefined;
   spaceName: string | null;
   presence: ReactNode;
+  saveWord: ReactNode;
 }) {
   const now = useNow(60_000);
   const then = doc === undefined ? Number.NaN : Date.parse(doc.editedAt);
@@ -124,6 +134,7 @@ function SheetHeader({
         </h1>
         {line === "" ? null : <p className="truncate text-xs/4 text-muted-foreground">{line}</p>}
       </div>
+      {saveWord}
       {presence}
     </header>
   );
@@ -224,6 +235,11 @@ function SheetWorkbook({
   const error = useDocSessionValue(store, (snapshot) => snapshot.error);
   const state = useDocSessionValue(store, (snapshot) => snapshot.state);
   const canEdit = state?.canEdit === true;
+  // Edits kept for a rescue (C20): the banner sits over a dimmed toolbar.
+  const rescuing = useDocSessionValue(
+    store,
+    (snapshot) => docNoticeOf(snapshot, "sheets")?.kind === "rescue",
+  );
   const role = state?.role ?? null;
   // A viewer's or commenter's line (D24); any other read-only grid keeps the toolbar's.
   const readOnlyRole = role === "view" || role === "comment" ? role : undefined;
@@ -248,7 +264,12 @@ function SheetWorkbook({
     return <NoSheets workbook={workbook} canEdit={canEdit} banners={frame.banners} />;
   }
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div
+      className={cn(
+        "flex min-h-0 flex-1 flex-col",
+        rescuing && "[&_[role=toolbar]]:pointer-events-none [&_[role=toolbar]]:opacity-50",
+      )}
+    >
       <div className="px-4 empty:hidden [&>*]:mt-3 [&>*]:mb-0">{frame.banners}</div>
       {calcProblem === null ? null : (
         <p role="status" className="px-4 pt-2 text-[13px]/5 text-muted-foreground">

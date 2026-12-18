@@ -131,6 +131,7 @@ const lowered = (role: "view" | "comment"): DocSessionState => ({
   unsentConflict: null,
   hasUnsentRescue: false,
   problem: null,
+  sizeLimit: "under",
 });
 
 describe("Others in a Space workbook (D23)", () => {

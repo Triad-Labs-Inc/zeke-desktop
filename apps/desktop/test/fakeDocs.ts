@@ -522,6 +522,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
         unsentConflict: null,
         hasUnsentRescue: false,
         problem: null,
+        sizeLimit: "under",
       };
       const state = options.openState?.(base) ?? base;
       return Promise.resolve({

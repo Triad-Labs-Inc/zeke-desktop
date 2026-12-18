@@ -95,6 +95,7 @@ const liveState = (changes: Partial<DocSessionState> = {}): DocSessionState => (
   unsentConflict: null,
   hasUnsentRescue: false,
   problem: null,
+  sizeLimit: "under",
   ...changes,
 });
 

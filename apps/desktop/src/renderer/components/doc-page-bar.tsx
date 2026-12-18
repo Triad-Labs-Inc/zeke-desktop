@@ -11,13 +11,14 @@ import type { DocEncoded, DocSessionState } from "../../docsIpc.ts";
 import { docTitleOf, isPrivateDoc, spaceIdOf } from "../lib/docsSidebar.ts";
 import { docKindOf } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
-import { docCapabilitiesOf, isEnded } from "../lib/docCapabilities.ts";
+import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
 import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
 import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { DocPresence } from "./doc-presence.tsx";
+import { SyncWord } from "./doc-save-word.tsx";
 import { DocMenuItems, hasDocActions, RowMenu } from "./docs-sidebar-rows.tsx";
 import { audienceSummary, type DocShareSources } from "../lib/docShare.ts";
 import { DocShareButton, docDetailsVersion, useDocDetails } from "./doc-share-menu.tsx";
@@ -171,35 +172,6 @@ export function DocPageBar({
       </div>
       <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />
     </header>
-  );
-}
-
-/**
- * The quiet word about syncing, only while there is something to say:
- * offline, or edits on their way. Nothing at all while the doc is synced.
- */
-export function syncWordOf(state: DocSessionState | null): string | null {
-  if (state === null || isEnded(state)) {
-    return null;
-  }
-  if (state.unsentConflict !== null) {
-    return "Sync paused";
-  }
-  if (state.status === "offline") {
-    return "Offline";
-  }
-  return state.unsentCount > 0 && state.status === "live" ? "Saving…" : null;
-}
-
-function SyncWord({ store }: { store: DocSessionStore }) {
-  const word = useDocSessionValue(store, (snapshot) => syncWordOf(snapshot.state));
-  return (
-    <p
-      role="status"
-      className="shrink-0 text-[13px]/5 whitespace-nowrap text-muted-foreground empty:hidden"
-    >
-      {word}
-    </p>
   );
 }
 

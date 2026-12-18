@@ -5,6 +5,7 @@ import {
   docMaxUpdateBytes,
   docSendDelayMillis,
   docSnapshotDelayMillis,
+  docSyncNoticesOf,
   type LocalOutcome,
   makeDocSession,
   mergedDocState,
@@ -234,7 +235,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
             // step holds the doc's lock that starting over takes.
             open.droppingRefused = true;
             yield* Effect.forkIn(
-              discardUnsentDocUpdates(accountId, workspaceId, docId).pipe(
+              dropRefusedEdits(open).pipe(
                 Effect.ensuring(
                   Effect.sync(() => {
                     open.droppingRefused = false;
@@ -447,7 +448,10 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
               ),
               scope,
             );
-            yield* act(open, open.session.offline(docNotices.sessionEnded));
+            yield* act(
+              open,
+              open.session.offline(docSyncNoticesOf(open.session.kind()).sessionEnded),
+            );
             return;
           }
           const { accountId } = open.session;
@@ -459,7 +463,10 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
             yield* act(open, open.session.offline());
             return;
           }
-          yield* act(open, open.session.offline(docNotices.sessionEnded));
+          yield* act(
+            open,
+            open.session.offline(docSyncNoticesOf(open.session.kind()).sessionEnded),
+          );
         }),
       );
 
@@ -764,6 +771,28 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         }
         return saved;
       });
+
+    /**
+     * A workbook's refused edits go, unless the doc ended since they were
+     * refused (its access removed, or it was deleted): those wait for a
+     * rescue, never dropped unasked.
+     */
+    const dropRefusedEdits = (open: OpenDoc) =>
+      oneAtATime(
+        Effect.gen(function* () {
+          const { accountId, workspaceId, docId } = open.session;
+          const still = yield* open.lock.withPermits(1)(
+            Effect.sync(
+              () => openOf(open.session.sessionId) === open && open.session.dropsRefusedEdits(),
+            ),
+          );
+          if (!still) {
+            return;
+          }
+          yield* startOverAfterRescue(open);
+          yield* forget(accountId, workspaceId, docId);
+        }),
+      );
 
     const discardUnsentDocUpdates = (accountId: string, workspaceId: string, docId: string) =>
       oneAtATime(

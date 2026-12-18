@@ -21,6 +21,7 @@ export {
   type DocDevice,
   docSyncNotices,
   docSyncNoticesFor,
+  docSyncNoticesOf,
   type DocSyncNotices,
 } from "./docNotices.ts";
 export {
@@ -29,6 +30,8 @@ export {
   type DocSessionInit,
   type DocSessionState,
   type DocSessionStatus,
+  type DocSizeLimit,
+  docSizeWarningShare,
   type DocStep,
   type LocalOutcome,
   makeDocSession,
