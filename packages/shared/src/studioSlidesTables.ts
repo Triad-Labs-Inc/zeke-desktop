@@ -227,7 +227,7 @@ const clampInsert = (at: number, length: number): number =>
  * At most `length` UTF-16 units of `text`, never ending halfway through a
  * character such as an emoji, whose lone half a deck refuses.
  */
-const keepWholeCharacters = (text: string, length: number): string => {
+export const keepWholeCharacters = (text: string, length: number): string => {
   if (text.length <= length) {
     return text;
   }

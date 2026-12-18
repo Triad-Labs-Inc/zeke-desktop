@@ -1,4 +1,17 @@
+import { studioChartDefaultLightPalette, type StudioChartSpec } from "./studioCharts.ts";
 import { validateStudioSlide } from "./studioSlides.ts";
+import {
+  colourStudioSlideChart,
+  formatStudioSlideChart,
+  insertStudioSlideChartCategory,
+  insertStudioSlideChartSeries,
+  removeStudioSlideChartCategory,
+  removeStudioSlideChartSeries,
+  type StudioSlideChartFormat,
+  type StudioSlideChartPart,
+  studioSlidesChartLimitRefusal,
+  writeStudioSlideChartCells,
+} from "./studioSlidesCharts.ts";
 import { withWholeGroups } from "./studioSlidesGroups.ts";
 import {
   elementBox,
@@ -284,7 +297,67 @@ export type StudioSlidesCommand =
       readonly elementId: string;
       readonly column: number;
       readonly align: StudioSlideTextAlign;
+    }
+  | {
+      /**
+       * Writes a block of a chart's data grid from `row`, `column`, as typing
+       * a value or pasting cells does. Row 0 holds the series names and
+       * column 0 the category labels; the block adds the rows and series it
+       * reaches past.
+       */
+      readonly type: "edit_chart_cells";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly row: number;
+      readonly column: number;
+      readonly cells: ReadonlyArray<ReadonlyArray<string>>;
+    }
+  | {
+      /** Adds a row of empty values that becomes category `at`. */
+      readonly type: "insert_chart_category";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly at: number;
+    }
+  | {
+      readonly type: "remove_chart_category";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly index: number;
+    }
+  | {
+      /** Adds a series of empty values that becomes series `at`. */
+      readonly type: "insert_chart_series";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly at: number;
+    }
+  | {
+      readonly type: "remove_chart_series";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly index: number;
+    }
+  | {
+      /** Sets the chart's type, title, value labels or legend. */
+      readonly type: "format_chart";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly changes: StudioSlideChartFormat;
+    }
+  | {
+      /** Gives a series or a slice its own colour; null returns it to the palette's. */
+      readonly type: "colour_chart";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly part: StudioSlideChartPart;
+      readonly color: string | null;
     };
+
+/** What a command is judged against besides the deck: charts the document holds outside it. */
+export interface StudioSlidesCommandContext {
+  readonly otherCharts: ReadonlyArray<StudioChartSpec>;
+}
 
 export type StudioSlidesCommandResult =
   | { readonly ok: true; readonly deck: StudioSlidesDeck }
@@ -463,6 +536,38 @@ const withTableElement = (
       ...slide,
       elements: slide.elements.map((candidate) =>
         candidate.id === elementId ? clampGeometry(table) : candidate,
+      ),
+    };
+  });
+
+const withChartElement = (
+  deck: StudioSlidesDeck,
+  slideId: string,
+  elementId: string,
+  update: (chart: StudioChartSpec) => StudioChartSpec | string,
+): StudioSlidesCommandResult =>
+  withSlide(deck, slideId, (slide) => {
+    const el = slide.elements.find((candidate) => candidate.id === elementId);
+    if (el === undefined) {
+      return "That chart no longer exists.";
+    }
+    if (el.kind !== "chart") {
+      return "Only a chart has chart data.";
+    }
+    if (el.chart === undefined) {
+      return "This chart shows another chart's data. Change that chart instead.";
+    }
+    const chart = update(el.chart);
+    if (typeof chart === "string") {
+      return chart;
+    }
+    if (chart === el.chart) {
+      return slide;
+    }
+    return {
+      ...slide,
+      elements: slide.elements.map((candidate) =>
+        candidate.id === elementId ? { ...el, chart } : candidate,
       ),
     };
   });
@@ -782,7 +887,31 @@ const duplicateSlide = (
   return addSlide(deck, index + 1, { ...original, id: newSlideId, elements });
 };
 
+/** Commands that can add charts or chart data, so they are held to the deck's chart limits. */
+const addsChartData: ReadonlySet<StudioSlidesCommand["type"]> = new Set([
+  "add_slide",
+  "duplicate_slide",
+  "add_element",
+  "update_element",
+  "edit_chart_cells",
+  "insert_chart_category",
+  "insert_chart_series",
+]);
+
 export const applyStudioSlidesCommand = (
+  deck: StudioSlidesDeck,
+  command: StudioSlidesCommand,
+  context: StudioSlidesCommandContext = { otherCharts: [] },
+): StudioSlidesCommandResult => {
+  const result = applyCommand(deck, command);
+  if (!result.ok || result.deck === deck || !addsChartData.has(command.type)) {
+    return result;
+  }
+  const refusal = studioSlidesChartLimitRefusal(result.deck, deck, context.otherCharts);
+  return refusal === null ? result : refuse(refusal);
+};
+
+const applyCommand = (
   deck: StudioSlidesDeck,
   command: StudioSlidesCommand,
 ): StudioSlidesCommandResult => {
@@ -998,6 +1127,38 @@ export const applyStudioSlidesCommand = (
       return withTableElement(deck, command.slideId, command.elementId, (table) =>
         alignStudioSlideTableColumn(table, command.column, command.align),
       );
+    case "edit_chart_cells":
+      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
+        writeStudioSlideChartCells(
+          chart,
+          { row: command.row, column: command.column },
+          command.cells,
+        ),
+      );
+    case "insert_chart_category":
+      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
+        insertStudioSlideChartCategory(chart, command.at),
+      );
+    case "remove_chart_category":
+      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
+        removeStudioSlideChartCategory(chart, command.index),
+      );
+    case "insert_chart_series":
+      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
+        insertStudioSlideChartSeries(chart, command.at),
+      );
+    case "remove_chart_series":
+      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
+        removeStudioSlideChartSeries(chart, command.index),
+      );
+    case "format_chart":
+      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
+        formatStudioSlideChart(chart, command.changes),
+      );
+    case "colour_chart":
+      return withChartElement(deck, command.slideId, command.elementId, (chart) =>
+        colourStudioSlideChart(chart, command.part, command.color, studioChartDefaultLightPalette),
+      );
     default: {
       const exhaustive: never = command;
       return exhaustive;
@@ -1009,10 +1170,11 @@ export const applyStudioSlidesCommand = (
 export const applyStudioSlidesCommands = (
   deck: StudioSlidesDeck,
   commands: ReadonlyArray<StudioSlidesCommand>,
+  context?: StudioSlidesCommandContext,
 ): StudioSlidesCommandResult => {
   let current = deck;
   for (const command of commands) {
-    const result = applyStudioSlidesCommand(current, command);
+    const result = applyStudioSlidesCommand(current, command, context);
     if (!result.ok) {
       return result;
     }
