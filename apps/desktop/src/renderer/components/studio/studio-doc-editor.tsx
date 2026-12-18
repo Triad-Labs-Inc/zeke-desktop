@@ -22,6 +22,7 @@ import {
 import { studioStore } from "../../lib/studioStore.ts";
 import type { StudioStoreActions } from "../../lib/studioStoreTypes.ts";
 import {
+  dropPendingDocSave,
   isTransientPendingDocSaveError,
   saveBeforeWorkspaceSwitch,
   stashPendingDocSave,
@@ -182,18 +183,26 @@ export const StudioDocEditor = memo(function StudioDocEditor({
       ops,
     };
     setStatus("saving");
+    // This save carries the whole doc, so an older held one is spent.
+    if (docScope !== undefined) {
+      dropPendingDocSave(docScope, fileId);
+    }
     const answer = await latest.current.onPatchDocument(request, docScope);
     if (!answer.ok) {
       if (isTransientPendingDocSaveError(answer.error) && docScope !== undefined) {
         // The workspace moved (or none is active for a moment) before this
         // save arrived: it is held and sent when the doc's own workspace is
-        // active, at once if it already is again.
-        stashPendingDocSave(
-          docScope,
-          request,
-          studioStore.getState().scope,
-          latest.current.onPatchDocument,
-        );
+        // active, at once if it already is again. When edits were made
+        // since, a newer save of the whole doc follows on `chain` and
+        // holding this one would race it.
+        if (changes.current === upTo) {
+          stashPendingDocSave(
+            docScope,
+            request,
+            studioStore.getState().scope,
+            latest.current.onPatchDocument,
+          );
+        }
       } else if (answer.error === "version_conflict") {
         blocked.current = true;
         setConflict({
@@ -210,6 +219,9 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     savedTitle.current = answer.data.document.title;
     newAssets.current = newAssets.current.filter((asset) => !sentAssets.includes(asset));
     savedChanges.current = upTo;
+    if (docScope !== undefined) {
+      dropPendingDocSave(docScope, fileId);
+    }
     setError(null);
     setStatus(changes.current === upTo ? "saved" : "saving");
     return true;

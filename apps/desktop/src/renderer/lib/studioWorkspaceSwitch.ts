@@ -153,6 +153,21 @@ export const clearPendingDocSavesForAccount = (accountId: string) => {
   }
 };
 
+/** Drops the save held for `fileId` in `scope`, once a newer one of the whole doc replaces it. */
+export const dropPendingDocSave = (scope: StudioScope, fileId: string) => {
+  pendingDocSaves.delete(pendingKeyOf(scope, fileId));
+};
+
+/** Drops every save held for a workspace the user left or deleted. */
+export const clearPendingDocSavesForWorkspace = (accountId: string, workspaceId: string) => {
+  const scopeKey = scopeKeyOf({ accountId, workspaceId });
+  for (const [key, pending] of pendingDocSaves) {
+    if (scopeKeyOf(pending.scope) === scopeKey) {
+      pendingDocSaves.delete(key);
+    }
+  }
+};
+
 /** Test-only: how many saves are held. */
 export const pendingDocSaveCountForTests = () => pendingDocSaves.size;
 

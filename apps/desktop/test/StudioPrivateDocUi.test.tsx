@@ -676,6 +676,46 @@ describe("A private doc in Studio", () => {
     expect(library.patches.slice(saves)).toHaveLength(1);
   }, 20_000);
 
+  it("does not hold a refused save when a newer one is already queued behind it", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const saves = library.patches.length;
+    const zeke = window.zeke;
+    const patch = zeke.patchStudioDocument.bind(zeke);
+    let refuseFirst: (() => void) | undefined;
+    vi.spyOn(zeke, "patchStudioDocument").mockImplementation(async (request, ...rest) => {
+      if (refuseFirst === undefined) {
+        // The app moved away and back while this save was on its way.
+        await new Promise<void>((resolve) => {
+          refuseFirst = resolve;
+        });
+        return { ok: false, error: "scope_mismatch", message: "Another workspace is active." };
+      }
+      return patch(request, ...rest);
+    });
+    await user.click(body);
+    await user.keyboard(" first");
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await waitFor(() => expect(refuseFirst).toBeDefined());
+    await user.keyboard(" second");
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await act(async () => {
+      refuseFirst?.();
+    });
+
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("first second"));
+    await waitFor(() =>
+      expect(screen.getByTestId("studio-doc-save-word").textContent).toBe("Saved"),
+    );
+    expect(library.patches.slice(saves)).toHaveLength(1);
+    expect(pendingDocSaveCountForTests()).toBe(0);
+    expect(screen.queryByText("The document changed.")).toBeNull();
+  }, 20_000);
+
   it("drops an account's held edits when it signs out", async () => {
     const { library, user } = launch();
     const body = await writeNewDoc(user, library);
