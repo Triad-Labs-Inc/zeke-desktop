@@ -1,11 +1,14 @@
-import type { StudioChartSpec } from "./studioChartSpec.ts";
-import { validateStudioSlideTheme } from "./studioSlides.ts";
-import type {
-  StudioSlide,
-  StudioSlideElement,
-  StudioSlidesDeck,
-  StudioSlideTextParagraph,
-  StudioSlideTheme,
+import { isValidStudioChartHexColor, type StudioChartSpec } from "./studioChartSpec.ts";
+import { isPlainObject, isXmlSafeString } from "./studioSlidesElementValidation.ts";
+import {
+  defaultStudioSlideTheme,
+  studioMaxSlideFontFamilyLength,
+  type StudioSlide,
+  type StudioSlideElement,
+  type StudioSlidesDeck,
+  type StudioSlidesValidationIssueCode,
+  type StudioSlideTextParagraph,
+  type StudioSlideTheme,
 } from "./studioSlidesTypes.ts";
 
 /**
@@ -92,7 +95,7 @@ export const studioSlideBuiltInThemes: ReadonlyArray<StudioSlideBuiltInTheme> = 
 ];
 
 /** The theme's colour names, in the order a colour equal to two of them is matched. */
-const themeColourKeys = [
+export const studioSlideThemeColourKeys = [
   "foreground",
   "background",
   "accent",
@@ -101,7 +104,58 @@ const themeColourKeys = [
   "border",
 ] as const;
 
-const themeKeys = [...themeColourKeys, "sansFont", "serifFont", "monoFont"] as const;
+const themeFontKeys = ["sansFont", "serifFont", "monoFont"] as const;
+const themeKeys = [...studioSlideThemeColourKeys, ...themeFontKeys] as const;
+
+/**
+ * Checks a deck's theme, which may come from outside: each colour a #RRGGBB
+ * hex and each font a short XML-safe name. A part left out takes the default
+ * theme's; a part that is not valid is pushed as an issue and takes it too.
+ */
+export const validateStudioSlideTheme = (
+  input: unknown,
+  push: (path: string, code: StudioSlidesValidationIssueCode, message: string) => void,
+): StudioSlideTheme => {
+  const theme: Record<keyof StudioSlideTheme, string> = { ...defaultStudioSlideTheme };
+  if (input === undefined) {
+    return theme;
+  }
+  if (!isPlainObject(input)) {
+    push("theme", "invalid_payload", "Slides deck theme must be an object.");
+    return theme;
+  }
+  for (const key of studioSlideThemeColourKeys) {
+    const val = input[key];
+    if (val === undefined) {
+      continue;
+    }
+    if (isValidStudioChartHexColor(val)) {
+      theme[key] = val;
+    } else {
+      push(`theme.${key}`, "invalid_payload", `theme.${key} must be a #RRGGBB hex color.`);
+    }
+  }
+  for (const key of themeFontKeys) {
+    const val = input[key];
+    if (val === undefined) {
+      continue;
+    }
+    if (
+      isXmlSafeString(val) &&
+      val.trim().length > 0 &&
+      val.length <= studioMaxSlideFontFamilyLength
+    ) {
+      theme[key] = val;
+    } else {
+      push(
+        `theme.${key}`,
+        "invalid_payload",
+        `theme.${key} must be a non-empty XML-safe string (max ${studioMaxSlideFontFamilyLength} chars).`,
+      );
+    }
+  }
+  return theme;
+};
 
 export const sameStudioSlideTheme = (a: StudioSlideTheme, b: StudioSlideTheme): boolean =>
   themeKeys.every((key) => a[key].toLowerCase() === b[key].toLowerCase());
@@ -115,7 +169,7 @@ type Recolour = (color: string) => string;
 
 const colourMap = (from: StudioSlideTheme, to: StudioSlideTheme): Recolour => {
   const map = new Map<string, string>();
-  for (const key of themeColourKeys) {
+  for (const key of studioSlideThemeColourKeys) {
     const old = from[key].toLowerCase();
     if (!map.has(old)) {
       map.set(old, to[key]);
@@ -263,9 +317,9 @@ export const applyStudioSlidesThemeCommand = (
   deck: StudioSlidesDeck,
   command: StudioSlidesThemeCommand,
 ): StudioSlidesDeck | string => {
-  let valid = true;
-  const theme = validateStudioSlideTheme(command.theme, () => {
-    valid = false;
+  const issues: Array<string> = [];
+  const theme = validateStudioSlideTheme(command.theme, (_path, _code, message) => {
+    issues.push(message);
   });
-  return valid ? rethemeStudioSlidesDeck(deck, theme) : "That theme is not valid.";
+  return issues.length === 0 ? rethemeStudioSlidesDeck(deck, theme) : "That theme is not valid.";
 };

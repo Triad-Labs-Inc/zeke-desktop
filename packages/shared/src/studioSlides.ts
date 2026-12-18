@@ -7,10 +7,10 @@ import {
   isXmlSafeString,
   validateSlideElement,
 } from "./studioSlidesElementValidation.ts";
+import { validateStudioSlideTheme } from "./studioSlidesThemes.ts";
 import {
   defaultStudioSlideTheme,
   studioMaxElementsPerSlide,
-  studioMaxSlideFontFamilyLength,
   studioMaxSlideNotesLength,
   studioMaxSlides,
   studioMaxSlideTitleLength,
@@ -25,7 +25,6 @@ import {
   type StudioSlidesValidationIssue,
   type StudioSlidesValidationIssueCode,
   type StudioSlidesValidationResult,
-  type StudioSlideTheme,
   studioSlideWidth,
   type ValidateStudioSlidesOptions,
 } from "./studioSlidesTypes.ts";
@@ -144,66 +143,6 @@ export {
   StudioSlidesPrintLimitError,
   verifyCompanionPdfProvenance,
 } from "./studioSlidesSvg.ts";
-
-const themeColourKeys = [
-  "background",
-  "surface",
-  "foreground",
-  "mutedForeground",
-  "accent",
-  "border",
-] as const;
-const themeFontKeys = ["sansFont", "serifFont", "monoFont"] as const;
-
-/**
- * Checks a deck's theme, which may come from outside: each colour a #RRGGBB
- * hex and each font a short XML-safe name. A part left out takes the default
- * theme's; a part that is not valid is pushed as an issue and takes it too.
- */
-export const validateStudioSlideTheme = (
-  input: unknown,
-  push: (path: string, code: StudioSlidesValidationIssueCode, message: string) => void,
-): StudioSlideTheme => {
-  const theme: Record<keyof StudioSlideTheme, string> = { ...defaultStudioSlideTheme };
-  if (input === undefined) {
-    return theme;
-  }
-  if (!isPlainObject(input)) {
-    push("theme", "invalid_payload", "Slides deck theme must be an object.");
-    return theme;
-  }
-  for (const key of themeColourKeys) {
-    const val = input[key];
-    if (val === undefined) {
-      continue;
-    }
-    if (isValidStudioChartHexColor(val)) {
-      theme[key] = val;
-    } else {
-      push(`theme.${key}`, "invalid_payload", `theme.${key} must be a #RRGGBB hex color.`);
-    }
-  }
-  for (const key of themeFontKeys) {
-    const val = input[key];
-    if (val === undefined) {
-      continue;
-    }
-    if (
-      isXmlSafeString(val) &&
-      val.trim().length > 0 &&
-      val.length <= studioMaxSlideFontFamilyLength
-    ) {
-      theme[key] = val;
-    } else {
-      push(
-        `theme.${key}`,
-        "invalid_payload",
-        `theme.${key} must be a non-empty XML-safe string (max ${studioMaxSlideFontFamilyLength} chars).`,
-      );
-    }
-  }
-  return theme;
-};
 
 /**
  * Strictly validates an untrusted Native Slides deck IR with bounded limits,
