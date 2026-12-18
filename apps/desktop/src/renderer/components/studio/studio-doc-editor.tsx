@@ -20,6 +20,7 @@ import {
   studioDocTitleOf,
 } from "../../lib/studioDocEditing.ts";
 import type { StudioStoreActions } from "../../lib/studioStoreTypes.ts";
+import { saveBeforeWorkspaceSwitch } from "../../lib/studioWorkspaceSwitch.ts";
 import { cn } from "../../lib/utils.ts";
 import {
   acceptOutsideFileDragOver,
@@ -35,7 +36,10 @@ import { StudioPublishBar } from "./studio-publish-bar.tsx";
  * Space doc uses (`@zeke/doc-editor`), on a `Y.Doc` of this window's own
  * made from the saved state, saved back into Studio's library as a new
  * version a moment after each edit, when the title is left, on ⌘S, before
- * publishing and when the doc closes.
+ * publishing, before the app moves to another workspace and when the doc
+ * closes. A version saved elsewhere (an agent's edit, a restore) replaces
+ * what is shown when every edit here is saved; over an unsaved edit it is
+ * a conflict, offering to reload.
  *
  * It is the person's alone and never leaves this computer, so everything a
  * shared doc has for others is absent rather than off: no comments, no
@@ -85,6 +89,13 @@ const createLocalImages = (
   };
 };
 
+/** What the editor shows of the saved version `payload`, read afresh. */
+const openedFrom = (payload: StudioLibraryFileDocPreviewPayload) => {
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(ydoc, base64ToBytes(payload.body.snapshot));
+  return { ydoc, images: createLocalImages(payload.resolvedAssets) };
+};
+
 const openLink = (href: string) => {
   window.zeke
     .openMessageLink(href)
@@ -111,14 +122,11 @@ export const StudioDocEditor = memo(function StudioDocEditor({
   readonly onReloadLatest: () => Promise<void>;
 }) {
   const fileId = payload.fileId;
-  // The state this editor opened with; a newer preview of the same version
-  // (our own save, read back) never replaces what is being typed.
-  const [ydoc] = useState(() => {
-    const doc = new Y.Doc();
-    Y.applyUpdate(doc, base64ToBytes(payload.body.snapshot));
-    return doc;
-  });
-  const [images] = useState(() => createLocalImages(payload.resolvedAssets));
+  // The state this editor opened with; a preview of our own save, read
+  // back, never replaces what is being typed (see the outside versions below).
+  const [{ ydoc, images }, setOpened] = useState(() => openedFrom(payload));
+  // The workspace the doc was opened in: its saves go there or nowhere.
+  const [docScope] = useState(() => scope ?? undefined);
   const editorRef = useRef<DocEditorHandle>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
 
@@ -163,11 +171,14 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     });
     const base = baseVersionNumber.current;
     setStatus("saving");
-    const answer = await latest.current.onPatchDocument({
-      fileId,
-      ...(base === null ? {} : { expectedBaseVersionNumber: base }),
-      ops,
-    });
+    const answer = await latest.current.onPatchDocument(
+      {
+        fileId,
+        ...(base === null ? {} : { expectedBaseVersionNumber: base }),
+        ops,
+      },
+      docScope,
+    );
     if (!answer.ok) {
       if (answer.error === "version_conflict") {
         blocked.current = true;
@@ -188,7 +199,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     setError(null);
     setStatus(changes.current === upTo ? "saved" : "saving");
     return true;
-  }, [fileId, readOnly, ydoc]);
+  }, [docScope, fileId, readOnly, ydoc]);
 
   /** Saves every edit made so far, after any save already on its way; answers whether it did. */
   const save = useCallback((): Promise<boolean> => {
@@ -233,6 +244,52 @@ export const StudioDocEditor = memo(function StudioDocEditor({
       void save();
     };
   }, [save]);
+
+  useEffect(() => saveBeforeWorkspaceSwitch(save), [save]);
+
+  // A newer version saved elsewhere, once every save of ours has answered
+  // (ours are never newer than the base they leave). With nothing unsaved
+  // here it replaces what is shown, and the next save builds on it.
+  useEffect(() => {
+    if (readOnly) {
+      return undefined;
+    }
+    let replaced = false;
+    const consider = () => {
+      const base = baseVersionNumber.current;
+      if (
+        replaced ||
+        payload.fileId !== fileId ||
+        payload.versionNumber === null ||
+        base === null ||
+        payload.versionNumber <= base
+      ) {
+        return;
+      }
+      if (blocked.current || changes.current !== savedChanges.current) {
+        blocked.current = true;
+        if (timer.current !== null) {
+          clearTimeout(timer.current);
+          timer.current = null;
+        }
+        setConflict({
+          message: "This doc changed while you were editing.",
+          latestVersionNumber: payload.versionNumber,
+        });
+        setStatus("unsaved");
+        return;
+      }
+      baseVersionNumber.current = payload.versionNumber;
+      savedTitle.current = payload.title;
+      newAssets.current = [];
+      setOpened(openedFrom(payload));
+      setTitle(payload.title);
+    };
+    void chain.current.then(consider, consider);
+    return () => {
+      replaced = true;
+    };
+  }, [fileId, payload, readOnly]);
 
   useEffect(() => {
     if (!readOnly && onTakeTitleFocus(fileId)) {
@@ -363,6 +420,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
               </h1>
             )}
             <DocEditor
+              key={ydoc.guid}
               ydoc={ydoc}
               mode={readOnly ? "view" : "edit"}
               editorRef={editorRef}

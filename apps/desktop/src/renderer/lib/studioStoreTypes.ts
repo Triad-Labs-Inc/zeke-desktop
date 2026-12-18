@@ -243,8 +243,13 @@ export interface StudioStoreActions {
    * for the doc New doc just made.
    */
   readonly takeTitleFocus: (fileId: string) => boolean;
+  /**
+   * Saves a version. `docScope` is the workspace the document was opened
+   * in, when the editor knows it: a save never lands in another one.
+   */
   readonly patchDocument: (
     request: StudioDocumentPatchRequest,
+    docScope?: StudioScope,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
   /** Exports to the Downloads folder; the answer names the file and how to show it. */
   readonly exportDocumentToDownloads: (

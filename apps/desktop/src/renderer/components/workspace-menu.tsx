@@ -33,6 +33,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
+import { selectWorkspaceAfterStudioSaves } from "../lib/studioWorkspaceSwitch.ts";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { WorkspaceAvatar, workspaceIconSrc } from "./workspace-avatar.tsx";
 import { ZekeMark } from "./zeke-mark.tsx";
@@ -99,7 +100,7 @@ export function WorkspaceMenu({
     }
     // Another workspace is no move of this one's pages: Settings closes here.
     settings.close();
-    void workspaces.act(() => window.zeke.selectWorkspace(entry.accountId, entry.workspace.id));
+    void workspaces.act(() => selectWorkspaceAfterStudioSaves(entry.accountId, entry.workspace.id));
   };
   const canCreate = hasUsableAccount(accounts.view);
 

@@ -353,7 +353,9 @@ const readAndStageImage = (
  * Whether a failed staging drops the whole unfinished publish: a refusal
  * of the image (its bytes, the pool full, too many images) or its bytes
  * not stored. Never a request id used for something else (the publish is
- * another's), the role or the Space, nor a database failure.
+ * another's), the role or the Space, a database failure, nor an image let
+ * go by a newer try of its slot (`publishImageLetGo`): that try's image
+ * stays.
  */
 const dropsThePublish = (error: unknown) =>
   Predicate.isTagged(error, "StoragePoolFull") ||

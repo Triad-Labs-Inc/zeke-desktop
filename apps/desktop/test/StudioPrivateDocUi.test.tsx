@@ -15,6 +15,7 @@ import * as Y from "yjs";
 import { StudioFilesView } from "../src/renderer/components/studio/studio-files-view.tsx";
 import { StudioPreviewPane } from "../src/renderer/components/studio/studio-preview-pane.tsx";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
+import { selectWorkspaceAfterStudioSaves } from "../src/renderer/lib/studioWorkspaceSwitch.ts";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -519,6 +520,126 @@ describe("A private doc in Studio", () => {
     await waitFor(() =>
       expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Theirs"),
     );
+  }, 20_000);
+
+  it("saves the last edit in its own workspace before the app moves to another", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    await user.click(body);
+    await user.keyboard(" before the switch");
+    const saves = library.patches.length;
+    const otherScope = { accountId: "ada-id", workspaceId: "w-other" } as const;
+    const savedWhenSwitched: Array<string> = [];
+    const zeke = window.zeke;
+    const selectWorkspace = zeke.selectWorkspace.bind(zeke);
+    zeke.selectWorkspace = (accountId, workspaceId) => {
+      savedWhenSwitched.push(JSON.stringify(library.latestText("doc-1")));
+      studioStore.getState().actions.setScope(otherScope);
+      return selectWorkspace(accountId, workspaceId);
+    };
+    // Switch right away, before the pause after typing would have saved it.
+    await act(async () => {
+      await selectWorkspaceAfterStudioSaves(otherScope.accountId, otherScope.workspaceId);
+    });
+    expect(savedWhenSwitched).toHaveLength(1);
+    expect(savedWhenSwitched[0]).toContain("before the switch");
+    expect(library.patches.slice(saves)).toHaveLength(1);
+    expect(library.patches[saves]).toMatchObject({ fileId: "doc-1", expectedScope: scope });
+    await waitFor(() => expect(screen.queryByTestId("studio-doc-editor")).toBeNull());
+    expect(library.patches.slice(saves)).toHaveLength(1);
+  }, 20_000);
+
+  it("shows a version saved elsewhere at once when nothing here is unsaved, and builds on it", async () => {
+    const { library, user } = launch();
+    await writeNewDoc(user, library);
+    const before = library.latestOf("doc-1").version.versionNumber;
+    // Another writer gives it a new title, words and an image.
+    const imported = await library.handlers.importStudioDocImage!({
+      name: "theirs.png",
+      bytes: pngOf(20, 10),
+      expectedScope: scope,
+    });
+    if (!imported.ok) throw new Error("The image was not imported.");
+    const asset: StudioDocumentAssetRef = {
+      assetId: "a-theirs",
+      libraryFileId: imported.data.libraryFileId,
+      mimeType: "image/png",
+    };
+    const theirs = new Y.Doc();
+    const paragraph = new Y.XmlElement("paragraph");
+    const text = new Y.XmlText();
+    const image = new Y.XmlElement("docImage");
+    theirs.transact(() => {
+      theirs.getXmlFragment("default").insert(0, [paragraph, image]);
+      paragraph.insert(0, [text]);
+      text.insert(0, "Their rewrite");
+      image.setAttribute("imageId", asset.assetId);
+    });
+    await library.handlers.patchStudioDocument!({
+      fileId: "doc-1",
+      expectedBaseVersionNumber: before,
+      ops: studioDocSaveOps({
+        title: "Theirs",
+        savedTitle: "Launch plan",
+        newAssets: [asset],
+        snapshot: Y.encodeStateAsUpdate(theirs),
+      }),
+      expectedScope: scope,
+    });
+    await act(async () => {
+      await studioStore.getState().actions.refreshLivePreview("doc-1");
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Theirs"),
+    );
+    const body = await editorBody();
+    await waitFor(() => expect(body.textContent).toContain("Their rewrite"));
+    expect(body.textContent).not.toContain("Ship it on Monday");
+    await waitFor(() => {
+      const shown = body.querySelector<HTMLImageElement>("img");
+      expect(shown?.src.startsWith("data:image/png;base64,")).toBe(true);
+    });
+    expect(screen.queryByTestId("docs-conflict-banner")).toBeNull();
+
+    await user.click(body);
+    await user.keyboard(" and mine");
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("and mine"));
+    expect(library.patches.at(-1)!.expectedBaseVersionNumber).toBe(before + 1);
+    expect(library.latestText("doc-1")).toContain("Their rewrite");
+    expect(library.latestOf("doc-1").document.title).toBe("Theirs");
+    expect(screen.queryByTestId("docs-conflict-banner")).toBeNull();
+  }, 20_000);
+
+  it("says at once that the doc changed when a version saved elsewhere meets an unsaved edit", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    await user.click(body);
+    await user.keyboard(" mine");
+    const saves = library.patches.length;
+    await library.handlers.patchStudioDocument!({
+      fileId: "doc-1",
+      expectedBaseVersionNumber: library.latestOf("doc-1").version.versionNumber,
+      ops: [{ op: "set_title", title: "Theirs" }],
+      expectedScope: scope,
+    });
+    const latest = library.latestOf("doc-1").version.versionNumber;
+    await act(async () => {
+      await studioStore.getState().actions.refreshLivePreview("doc-1");
+    });
+    const banner = await screen.findByTestId("docs-conflict-banner");
+    expect(banner.textContent).toContain(`This doc changed to v${latest}`);
+    expect(screen.getByTestId("studio-doc-save-word").textContent).toBe("Not saved");
+    // The unsaved edit is kept on screen and never saved over theirs.
+    expect(body.textContent).toContain("mine");
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Launch plan");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    });
+    expect(library.patches.length).toBe(saves + 1);
   }, 20_000);
 
   it("finds a private doc by search and opens it in the editor", async () => {

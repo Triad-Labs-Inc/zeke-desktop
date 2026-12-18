@@ -247,7 +247,8 @@ const toStaged = (row: {
  * bytes are stored: only the caller's own row, still `storing` and still
  * staged (not moved to a doc, not marked `removing` by a drop meanwhile).
  * Takes no role: it finishes the caller's own write. Answers 1 when it
- * marked it, else 0, for the server to treat as a failed store.
+ * marked it, else 0: the row was let go meanwhile, by a newer try of its
+ * slot or by the publish finishing or being dropped.
  */
 export const markStagedPublishImageReady = (
   access: SpaceAccess,

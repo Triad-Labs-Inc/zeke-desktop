@@ -1,15 +1,16 @@
-import type { StudioLibraryFile, StudioLibraryFileFilter } from "@zeke/shared";
+import type { StudioLibraryFile, StudioLibraryFileFilter, StudioScope } from "@zeke/shared";
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import type { StoreApi } from "zustand/vanilla";
 import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
 import { livePreviewPayloadAfterPatch, refreshesLivePreviewInPlace } from "./studioLivePreview.ts";
-import type {
-  StudioApiProvider,
-  StudioFilesUiFilter,
-  StudioPreviewDisclosure,
-  StudioStoreActions,
-  StudioStoreSlice,
+import {
+  sameStudioScope,
+  type StudioApiProvider,
+  type StudioFilesUiFilter,
+  type StudioPreviewDisclosure,
+  type StudioStoreActions,
+  type StudioStoreSlice,
 } from "./studioStoreTypes.ts";
 
 /**
@@ -898,6 +899,7 @@ export const createStudioPreviewAndSearchActions = (
 
       patchDocument: async (
         request: StudioDocumentPatchRequest,
+        docScope?: StudioScope,
       ): Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>> => {
         const api = getApi();
         const state = get();
@@ -906,6 +908,13 @@ export const createStudioPreviewAndSearchActions = (
             ok: false,
             error: "not_signed_in",
             message: "Studio is not ready to save edits right now.",
+          };
+        }
+        if (docScope !== undefined && !sameStudioScope(docScope, state.scope)) {
+          return {
+            ok: false,
+            error: "scope_mismatch",
+            message: "Active workspace changed while saving.",
           };
         }
         const gen = state.scopeGeneration;

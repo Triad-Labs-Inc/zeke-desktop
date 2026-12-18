@@ -1347,6 +1347,48 @@ describe("publishing a document with images into a Space", () => {
   );
 
   it.live(
+    "a slow try of a slot that a retry replaced never drops the publish the retry staged",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          const requestId = crypto.randomUUID();
+          const slot = uuid();
+          const reachedPut = yield* Deferred.make<void>();
+          const resumePut = yield* Deferred.make<void>();
+          team.memoryFiles.holdNextPut(
+            Deferred.succeed(reachedPut, undefined).pipe(Effect.andThen(Deferred.await(resumePut))),
+          );
+          const slow = yield* Effect.forkChild(
+            stage(team, people.editor, spaceId, requestId, slot),
+          );
+          yield* Deferred.await(reachedPut);
+
+          // The retry lets the slow try's row go and stores the slot afresh.
+          const imageId = yield* staged(team, people.editor, spaceId, requestId, slot);
+          yield* Deferred.succeed(resumePut, undefined);
+          // The slow try's bytes land after its row was let go: a 503, the publish kept.
+          yield* expectJson(yield* Fiber.join(slow), 503, WorkspacesUnavailable);
+          assert.deepStrictEqual(team.recordedDocRooms.deleted, []);
+          assert.notInclude([...(yield* removingIds(team))], imageId);
+          assert.strictEqual(yield* storageOf(team), 33);
+          // A retry of the slow try finds the retry's image.
+          assert.strictEqual(yield* staged(team, people.editor, spaceId, requestId, slot), imageId);
+
+          const doc = yield* published(
+            team,
+            people.editor,
+            spaceId,
+            proseBody(requestId, [imageId]),
+          );
+          assert.strictEqual((yield* readImage(team, people.viewer, doc.id, imageId)).status, 200);
+          assert.strictEqual(yield* storageOf(team), 33);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "DELETE drops the caller's own unfinished publish, never a finished one or another's",
     () =>
       withSpace((team, people, spaceId) =>

@@ -91,6 +91,17 @@ export const docImageStoreUnavailable = new WorkspacesUnavailable({
   message: "Images cannot be stored or read right now. Try again in a moment.",
 });
 
+/**
+ * A staged image let go before its stored bytes were marked: a newer try of
+ * its slot replaced it, or its publish finished or was dropped meanwhile.
+ * Unlike {@link docImageStoreUnavailable} it never drops the publish, which
+ * may hold the newer try's image; a retry finds that image, or the finished
+ * publish. The sweep deletes the bytes stored here.
+ */
+export const publishImageLetGo = new WorkspacesUnavailable({
+  message: "This image could not be staged. Try again in a moment.",
+});
+
 /** The one answer for an image that is not one of this doc's. */
 export const docImageNotFound = new DocImageNotFound({ message: "This image does not exist." });
 
@@ -442,9 +453,7 @@ export class DocMedia extends Context.Service<
             const marked = yield* run(markStagedPublishImageReady(access, docId, image.id)).pipe(
               Effect.catchTags(databaseFailures),
             );
-            // The publish was dropped meanwhile: its drop marked the row
-            // `removing`, and the sweep deletes the bytes.
-            return marked === 1 ? staged : yield* docImageStoreUnavailable;
+            return marked === 1 ? staged : yield* publishImageLetGo;
           }).pipe(
             Effect.onError(() =>
               run(markStagedPublishImagesRemoving(access, docId, [image.id])).pipe(
