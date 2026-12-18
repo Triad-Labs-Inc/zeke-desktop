@@ -2,13 +2,13 @@ import { docCommentAnchorMaxBytes } from "@zeke/shared/docRules";
 import { isSafeIdString } from "@zeke/shared/studioSlidesElementValidation";
 import * as Y from "yjs";
 import { deckElementKeys, deckRootNames, deckSlideKeys } from "./deckYjsLayout.ts";
-import { yMapAt, yTextAt } from "./yjsEntries.ts";
+import { updateOfTransaction, yMapAt, yTextAt } from "./yjsEntries.ts";
 
 /**
  * Where a Space deck's comments stand. A comment's text, author, quote,
  * replies and mentions live in Postgres only; the deck's Yjs document
  * holds just its anchor, in the `commentAnchors` root map
- * ({@link deckCommentAnchorsRootName}), keyed by the comment's id:
+ * (`deckRootNames.commentAnchors`), keyed by the comment's id:
  * the slide, and optionally the object (element) and a range of a text
  * box's text.
  *
@@ -26,7 +26,7 @@ import { yMapAt, yTextAt } from "./yjsEntries.ts";
  */
 
 /** The root map of a deck's comment anchors. */
-export const deckCommentAnchorsRootName = deckRootNames.commentAnchors;
+const deckCommentAnchorsRootName = deckRootNames.commentAnchors;
 
 /** The longest comment id an anchor is kept under (a UUID is 36 characters). */
 const commentIdMaxLength = 64;
@@ -53,7 +53,7 @@ export interface DeckCommentAnchorPlace {
 }
 
 /** Whether `value` is an id a deck may hold for a slide or an object (Studio's safe ids). */
-export const isDeckCommentAnchorId = (value: unknown): value is string => isSafeIdString(value);
+const isDeckCommentAnchorId = (value: unknown): value is string => isSafeIdString(value);
 
 const isCommentId = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= commentIdMaxLength;
@@ -139,33 +139,20 @@ export const applyDeckCommentAnchorToYDoc = (
   if (anchors.has(commentId)) return null;
   const target = targetOf(ydoc, anchor.slideId, elementId);
   if (target === null) return null;
-  let range: { start: Uint8Array; end: Uint8Array } | undefined;
+  let range: { readonly start: Uint8Array; readonly end: Uint8Array } | undefined;
   if (anchor.range !== undefined) {
-    if (
-      !isPositionBytes(anchor.range.start) ||
-      !isPositionBytes(anchor.range.end) ||
-      rangeIn(ydoc, target.paragraphs, anchor.range) === null
-    ) {
-      return null;
-    }
-    // Copies, so the stored entry holds exactly these bytes and nothing else.
-    range = { start: anchor.range.start.slice(), end: anchor.range.end.slice() };
+    const offsets = rangeIn(ydoc, target.paragraphs, anchor.range);
+    if (offsets === null || target.paragraphs === undefined) return null;
+    // Re-encoded from the offsets, never the request's bytes: Yjs ignores
+    // bytes after a relative position, so those could carry anything.
+    range = deckCommentTextRange(target.paragraphs, offsets.from, offsets.to);
   }
   const entry = {
     slideId: anchor.slideId,
     ...(elementId === null ? {} : { elementId }),
     ...(range === undefined ? {} : { range }),
   };
-  const updates: Array<Uint8Array> = [];
-  const keep = (update: Uint8Array) => updates.push(update);
-  ydoc.on("update", keep);
-  try {
-    ydoc.transact(() => anchors.set(commentId, entry));
-  } finally {
-    ydoc.off("update", keep);
-  }
-  if (updates.length === 0) return null;
-  return updates.length === 1 && updates[0] !== undefined ? updates[0] : Y.mergeUpdates(updates);
+  return updateOfTransaction(ydoc, () => anchors.set(commentId, entry));
 };
 
 /**
@@ -202,48 +189,14 @@ export const readDeckCommentAnchors = (
 const copyOf = (value: unknown): unknown =>
   value instanceof Y.AbstractType ? value.clone() : value;
 
-/** The first item `type` lists that is not deleted, or `null`. */
-const firstLiveItem = (type: Y.AbstractType<Y.YEvent<any>>): Y.Item | null => {
-  // oxlint-disable-next-line no-underscore-dangle -- Yjs has no public read of an untyped root's list
-  let item = type._start;
-  while (item !== null && item.deleted) item = item.right;
-  return item;
-};
+/** The roots a deck's state may hold; the strip refuses any other rather than guess its type. */
+const deckRoots: ReadonlySet<string> = new Set(Object.values(deckRootNames));
 
-const isTextContent = (item: Y.Item): boolean =>
-  item.content instanceof Y.ContentString ||
-  item.content instanceof Y.ContentFormat ||
-  item.content instanceof Y.ContentEmbed;
-
-/**
- * Copies the root `name` of `source` into `target`. The deck's own roots
- * are of known types; another root, which this layout does not write, is
- * copied as a map when it holds keys, as text when it holds text, and as
- * an array otherwise.
- */
-const copyRoot = (source: Y.Doc, target: Y.Doc, name: string) => {
-  const raw = source.share.get(name);
-  if (raw === undefined) return;
-  // oxlint-disable-next-line no-underscore-dangle -- Yjs has no public read of an untyped root's keys
-  const holdsKeys = raw._map.size > 0;
-  const asList =
-    name === deckRootNames.slideOrder ||
-    (name !== deckRootNames.meta && name !== deckRootNames.slides && !holdsKeys);
-  if (!asList) {
-    const from = source.getMap<unknown>(name);
-    const to = target.getMap<unknown>(name);
-    for (const [key, value] of from.entries()) to.set(key, copyOf(value));
-    return;
-  }
-  const first = name === deckRootNames.slideOrder ? null : firstLiveItem(raw);
-  if (first !== null && isTextContent(first)) {
-    // `toDelta` is typed `any`: it is the delta `applyDelta` takes.
-    const delta: unknown = source.getText(name).toDelta();
-    target.getText(name).applyDelta(Array.isArray(delta) ? delta : []);
-    return;
-  }
-  const values = source.getArray<unknown>(name).toArray();
-  if (values.length > 0) target.getArray<unknown>(name).insert(0, values.map(copyOf));
+/** Copies the map root `name` of `source` into `target`, when `source` holds it. */
+const copyMapRoot = (source: Y.Doc, target: Y.Doc, name: string) => {
+  if (!source.share.has(name)) return;
+  const to = target.getMap<unknown>(name);
+  for (const [key, value] of source.getMap<unknown>(name).entries()) to.set(key, copyOf(value));
 };
 
 /**
@@ -255,26 +208,34 @@ const copyRoot = (source: Y.Doc, target: Y.Doc, name: string) => {
  *
  * Deleting a Y.Map entry still leaves its key (the comment's id) in the
  * encoded state, so a state that holds the `commentAnchors` map at all is
- * rebuilt in a fresh `Y.Doc` from its other roots; one that never held it
- * is answered as it is. Answers the whole state (`Y.encodeStateAsUpdate`);
- * throws on bytes a `Y.Doc` cannot apply, or that hold anchors but are not
- * a whole state.
+ * rebuilt in a fresh `Y.Doc` from the deck's own roots (`deck`,
+ * `slideOrder`, `slides`); one that never held it is answered as it is.
+ * Answers the whole state (`Y.encodeStateAsUpdate`); throws on bytes a
+ * `Y.Doc` cannot apply, that are not a whole state, or that hold a root
+ * the deck layout does not write.
  */
 export const stripDeckCommentAnchorsFromYjsUpdate = (update: Uint8Array): Uint8Array => {
   const source = new Y.Doc();
   try {
     Y.applyUpdate(source, update);
-    if (!source.share.has(deckCommentAnchorsRootName)) return update;
-    // Rebuilt from what applied, an update missing what it builds on would lose the rest.
+    // An anchor waiting on what it builds on is not in `share` yet, so an
+    // incomplete update is refused before the check for anchors.
     if (source.store.pendingStructs !== null || source.store.pendingDs !== null) {
       throw new Error("Not a whole deck state.");
+    }
+    if (!source.share.has(deckCommentAnchorsRootName)) return update;
+    for (const name of source.share.keys()) {
+      if (!deckRoots.has(name)) throw new Error("Not a deck state.");
     }
     const target = new Y.Doc();
     try {
       target.transact(() => {
-        for (const name of source.share.keys()) {
-          if (name !== deckCommentAnchorsRootName) copyRoot(source, target, name);
+        copyMapRoot(source, target, deckRootNames.meta);
+        if (source.share.has(deckRootNames.slideOrder)) {
+          const order = source.getArray<unknown>(deckRootNames.slideOrder).toArray();
+          target.getArray<unknown>(deckRootNames.slideOrder).insert(0, order.map(copyOf));
         }
+        copyMapRoot(source, target, deckRootNames.slides);
       });
       return Y.encodeStateAsUpdate(target);
     } finally {

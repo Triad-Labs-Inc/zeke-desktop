@@ -2,7 +2,6 @@ import { assert, describe, it } from "@effect/vitest";
 import { projectDocBlocks } from "@zeke/db";
 import {
   applyDeckCommentAnchorToYDoc,
-  deckCommentAnchorsRootName,
   deckCommentTextRange,
   deckFromYjsUpdate,
   deckRootNames,
@@ -106,12 +105,16 @@ const postComment = (team: Team, session: TestSession, docId: string, body: unkn
 /** The encoded relative positions of `from` to `to` in the deck's title text, in base64. */
 const titleRange = (from: number, to: number) => {
   const ydoc = new Y.Doc();
-  Y.applyUpdate(ydoc, deckToYjsUpdate(deck));
-  const slide = ydoc.getMap<Y.Map<Y.Map<Y.Map<unknown>>>>(deckRootNames.slides).get("slide-1");
-  const text = slide?.get("elements")?.get("title")?.get("paragraphs");
-  if (!(text instanceof Y.Text)) throw new Error("No title text.");
-  const range = deckCommentTextRange(text, from, to);
-  return { start: Base64.encode(range.start), end: Base64.encode(range.end) };
+  try {
+    Y.applyUpdate(ydoc, deckToYjsUpdate(deck));
+    const slide = ydoc.getMap<Y.Map<Y.Map<Y.Map<unknown>>>>(deckRootNames.slides).get("slide-1");
+    const text = slide?.get("elements")?.get("title")?.get("paragraphs");
+    if (!(text instanceof Y.Text)) throw new Error("No title text.");
+    const range = deckCommentTextRange(text, from, to);
+    return { start: Base64.encode(range.start), end: Base64.encode(range.end) };
+  } finally {
+    ydoc.destroy();
+  }
 };
 
 const decode = (base64: string) => {
@@ -123,19 +126,29 @@ const decode = (base64: string) => {
 /** `deck` as a whole state holding anchors of two comments. */
 const anchoredDeck = (commentIds: readonly [string, string]) => {
   const ydoc = new Y.Doc();
-  Y.applyUpdate(ydoc, deckToYjsUpdate(deck));
-  assert.isNotNull(applyDeckCommentAnchorToYDoc(ydoc, { slideId: "slide-1" }, commentIds[0]));
-  assert.isNotNull(
-    applyDeckCommentAnchorToYDoc(ydoc, { slideId: "slide-1", elementId: "badge" }, commentIds[1]),
-  );
-  return Y.encodeStateAsUpdate(ydoc);
+  try {
+    Y.applyUpdate(ydoc, deckToYjsUpdate(deck));
+    assert.isNotNull(applyDeckCommentAnchorToYDoc(ydoc, { slideId: "slide-1" }, commentIds[0]));
+    assert.isNotNull(
+      applyDeckCommentAnchorToYDoc(ydoc, { slideId: "slide-1", elementId: "badge" }, commentIds[1]),
+    );
+    return Y.encodeStateAsUpdate(ydoc);
+  } finally {
+    ydoc.destroy();
+  }
 };
 
 const holdsAnchors = (update: Uint8Array, commentIds: ReadonlyArray<string>) => {
   const ydoc = new Y.Doc();
-  Y.applyUpdate(ydoc, update);
-  const bytes = Buffer.from(update).toString("latin1");
-  return ydoc.share.has(deckCommentAnchorsRootName) || commentIds.some((id) => bytes.includes(id));
+  try {
+    Y.applyUpdate(ydoc, update);
+    const bytes = Buffer.from(update).toString("latin1");
+    return (
+      ydoc.share.has(deckRootNames.commentAnchors) || commentIds.some((id) => bytes.includes(id))
+    );
+  } finally {
+    ydoc.destroy();
+  }
 };
 
 describe("commenting on a deck", () => {

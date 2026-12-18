@@ -17,10 +17,7 @@ export {
 export {
   applyDeckCommentAnchorToYDoc,
   type DeckCommentAnchorBytes,
-  type DeckCommentAnchorPlace,
-  deckCommentAnchorsRootName,
   deckCommentTextRange,
-  isDeckCommentAnchorId,
   readDeckCommentAnchors,
   stripDeckCommentAnchorsFromYjsUpdate,
 } from "./deckCommentAnchors.ts";

@@ -51,7 +51,7 @@ import type { DocRoomStorage } from "./docRoomStorage.ts";
  *   (`docKindFormats.ts`).
  * - A comment's mark is the one change the room makes itself
  *   (`addCommentMark`), for a commenter the Worker checked: only its
- *   kind's anchor (`applyCommentAnchor`: a prose doc's formatting of the
+ *   kind's anchor (`commentAnchors.apply`: a prose doc's formatting of the
  *   commented text, a deck's entry of where the comment stands), never a
  *   rewrite of the doc, so the commenter still gets no edit rights.
  * - A connection closes `checkAgain` once its last check is older than
@@ -711,11 +711,11 @@ export const makeDocRoomCore = (input: {
      * comment stays in Postgres, unanchored). A mark changes no block, so
      * it owes no projection and leaves the doc's edit time alone. A kind
      * whose format anchors no comments (a workbook) is `false` too; each
-     * kind writes its own anchor (`applyCommentAnchor`).
+     * kind writes its own anchor (`commentAnchors.apply`).
      */
     addCommentMark: (mark: DocCommentMarkRequest, now: number): boolean => {
-      const format = docKindFormatOf(roomKind());
-      if (deleted || !format.marksComments) {
+      const anchors = docKindFormatOf(roomKind()).commentAnchors;
+      if (deleted || anchors === null) {
         return false;
       }
       const meta = storage.readMeta();
@@ -730,7 +730,7 @@ export const makeDocRoomCore = (input: {
       let ydoc: Y.Doc | undefined;
       try {
         ydoc = decodeYDocFromUpdate(storage.readSnapshot());
-        update = format.applyCommentAnchor(ydoc, mark, mark.commentId);
+        update = anchors.apply(ydoc, mark, mark.commentId);
       } catch {
         return false;
       } finally {

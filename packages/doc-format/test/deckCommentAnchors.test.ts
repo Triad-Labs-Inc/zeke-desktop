@@ -4,7 +4,6 @@ import * as Y from "yjs";
 import {
   applyDeckCommentAnchorToYDoc,
   collectDeckImageIdsFromYjsUpdate,
-  deckCommentAnchorsRootName,
   deckCommentTextRange,
   deckFormatVersionKey,
   deckFromYjsUpdate,
@@ -123,7 +122,7 @@ describe("anchoring a comment on a deck", () => {
     Y.applyUpdate(other, delta!);
     expect(readDeckFromYDoc(other)).toEqual(deckBefore);
     expect(other.getMap(deckRootNames.slides).toJSON()).toEqual(slidesBefore);
-    expect([...other.getMap(deckCommentAnchorsRootName).keys()]).toEqual([commentC]);
+    expect([...other.getMap(deckRootNames.commentAnchors).keys()]).toEqual([commentC]);
     expect(readDeckCommentAnchors(other)).toEqual(
       new Map([[commentC, { slideId, elementId: textId, range: { from: 8, to: 12 } }]]),
     );
@@ -181,9 +180,32 @@ describe("anchoring a comment on a deck", () => {
     expect(applyDeckCommentAnchorToYDoc(ydoc, { slideId }, "c".repeat(65))).toBeNull();
     expect(applyDeckCommentAnchorToYDoc(ydoc, { slideId }, "")).toBeNull();
     expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
-    expect(ydoc.share.has(deckCommentAnchorsRootName) ? readDeckCommentAnchors(ydoc).size : 0).toBe(
-      0,
+    expect(
+      ydoc.share.has(deckRootNames.commentAnchors) ? readDeckCommentAnchors(ydoc).size : 0,
+    ).toBe(0);
+  });
+
+  it("stores a text range's positions re-encoded, never bytes sent after them", () => {
+    const ydoc = docOf();
+    const paragraphs = paragraphsOf(ydoc);
+    const canonical = deckCommentTextRange(paragraphs, 8, 12);
+    const secret = new TextEncoder().encode("SECRET COMMENT BODY");
+    const padded = (bytes: Uint8Array) => Uint8Array.from([...bytes, ...secret]);
+    const delta = applyDeckCommentAnchorToYDoc(
+      ydoc,
+      {
+        slideId,
+        elementId: textId,
+        range: { start: padded(canonical.start), end: padded(canonical.end) },
+      },
+      commentC,
     );
+    expect(delta).not.toBeNull();
+    expect(containsText(delta!, "SECRET")).toBe(false);
+    expect(containsText(Y.encodeStateAsUpdate(ydoc), "SECRET")).toBe(false);
+    const entry: unknown = ydoc.getMap(deckRootNames.commentAnchors).get(commentC);
+    expect(entry).toEqual({ slideId, elementId: textId, range: canonical });
+    expect(textOf(ydoc, readDeckCommentAnchors(ydoc).get(commentC)?.range ?? null)).toBe("grew");
   });
 
   it("never moves a comment's anchor once it has one", () => {
@@ -258,7 +280,7 @@ describe("deleting what a comment stands on", () => {
     );
     expect(readDeckCommentAnchors(ydoc).size).toBe(0);
     // The entries stay in the map: only reading leaves them out.
-    expect(ydoc.getMap(deckCommentAnchorsRootName).size).toBe(3);
+    expect(ydoc.getMap(deckRootNames.commentAnchors).size).toBe(3);
   });
 });
 
@@ -287,7 +309,7 @@ describe("undo in a deck with anchors", () => {
     Y.applyUpdate(ydoc, delta!, "remote");
     expect(undo.undo()).not.toBeNull();
     expect(readDeckFromYDoc(ydoc)).toEqual(deck);
-    expect(ydoc.getMap(deckCommentAnchorsRootName).has(commentC)).toBe(true);
+    expect(ydoc.getMap(deckRootNames.commentAnchors).has(commentC)).toBe(true);
     expect(textOf(ydoc, readDeckCommentAnchors(ydoc).get(commentC)?.range ?? null)).toBe("grew");
     undo.destroy();
   });
@@ -321,7 +343,7 @@ describe("a deck's converters with anchors", () => {
     const update = deckToYjsUpdate(everyObjectDeck);
     const ydoc = new Y.Doc();
     Y.applyUpdate(ydoc, update);
-    expect(ydoc.share.has(deckCommentAnchorsRootName)).toBe(false);
+    expect(ydoc.share.has(deckRootNames.commentAnchors)).toBe(false);
     expect(readDeckCommentAnchors(ydoc).size).toBe(0);
     expect(deckFromYjsUpdate(update)).toEqual(everyObjectDeck);
     expect(stripDeckCommentAnchorsFromYjsUpdate(update)).toBe(update);
@@ -338,11 +360,9 @@ describe("a deck's converters with anchors", () => {
 describe("a deck's copy without anchors", () => {
   it("keeps every slide, object, picture, note, format marker and skipped entry, and no comment id", () => {
     const ydoc = anchoredDoc();
-    // A format marker, an entry no reader knows, and a root this layout does not write.
+    // A format marker, and an entry no reader knows.
     ydoc.getMap(deckRootNames.meta).set(deckFormatVersionKey(1), true);
     yMapAt(ydoc.getMap(deckRootNames.slides), slideId)?.set("futureEntry", { keep: "me" });
-    ydoc.getMap("futureRoot").set("note", "kept");
-    ydoc.getText("futureText").insert(0, "bold", { bold: true });
     const update = Y.encodeStateAsUpdate(ydoc);
     for (const commentId of [commentA, commentB, commentC]) {
       expect(containsText(update, commentId)).toBe(true);
@@ -351,12 +371,12 @@ describe("a deck's copy without anchors", () => {
     const stripped = stripDeckCommentAnchorsFromYjsUpdate(update);
     const copy = new Y.Doc();
     Y.applyUpdate(copy, stripped);
-    expect(copy.share.has(deckCommentAnchorsRootName)).toBe(false);
+    expect(copy.share.has(deckRootNames.commentAnchors)).toBe(false);
     expect(readDeckCommentAnchors(copy).size).toBe(0);
     for (const commentId of [commentA, commentB, commentC]) {
       expect(containsText(stripped, commentId)).toBe(false);
     }
-    expect(containsText(stripped, deckCommentAnchorsRootName)).toBe(false);
+    expect(containsText(stripped, deckRootNames.commentAnchors)).toBe(false);
     expect(readDeckFromYDoc(copy)).toEqual(readDeckFromYDoc(ydoc));
     expect(copy.getMap(deckRootNames.meta).toJSON()).toEqual(
       ydoc.getMap(deckRootNames.meta).toJSON(),
@@ -368,10 +388,6 @@ describe("a deck's copy without anchors", () => {
       ydoc.getArray(deckRootNames.slideOrder).toJSON(),
     );
     expect(paragraphsOf(copy).toDelta()).toEqual(paragraphsOf(ydoc).toDelta());
-    expect(copy.getMap("futureRoot").toJSON()).toEqual({ note: "kept" });
-    expect(copy.getText("futureText").toDelta()).toEqual([
-      { insert: "bold", attributes: { bold: true } },
-    ]);
     expect(collectDeckImageIdsFromYjsUpdate(stripped)).toEqual(
       collectDeckImageIdsFromYjsUpdate(update),
     );
@@ -380,7 +396,7 @@ describe("a deck's copy without anchors", () => {
 
   it("keeps no comment id even once the anchors map was emptied", () => {
     const ydoc = anchoredDoc();
-    const anchors = ydoc.getMap(deckCommentAnchorsRootName);
+    const anchors = ydoc.getMap(deckRootNames.commentAnchors);
     anchors.clear();
     const emptied = Y.encodeStateAsUpdate(ydoc);
     // Yjs keeps a deleted entry's key: the reason the copy is rebuilt.
@@ -390,7 +406,20 @@ describe("a deck's copy without anchors", () => {
     expect(deckFromYjsUpdate(stripped)).toEqual(everyObjectDeck);
   });
 
-  it("throws on bytes Yjs cannot apply, and on anchors without what they build on", () => {
+  it("throws on a root the deck layout does not write, rather than guess its type", () => {
+    const withMap = anchoredDoc();
+    withMap.getMap("futureRoot").set("note", "kept");
+    expect(() => stripDeckCommentAnchorsFromYjsUpdate(Y.encodeStateAsUpdate(withMap))).toThrow(
+      /Not a deck state/,
+    );
+    const withText = anchoredDoc();
+    withText.getText("futureText").insert(0, "bold", { bold: true });
+    expect(() => stripDeckCommentAnchorsFromYjsUpdate(Y.encodeStateAsUpdate(withText))).toThrow(
+      /Not a deck state/,
+    );
+  });
+
+  it("throws on bytes Yjs cannot apply, and on a state without what it builds on", () => {
     expect(() => stripDeckCommentAnchorsFromYjsUpdate(Uint8Array.from([255, 1, 2, 3]))).toThrow(
       /Unexpected end/,
     );
@@ -398,10 +427,19 @@ describe("a deck's copy without anchors", () => {
     const before = Y.encodeStateVector(ydoc);
     const deck = readDeckFromYDoc(ydoc);
     writeDeckToYDoc(ydoc, retyped(deck, "Revenue grew a lot"), deck);
-    ydoc.getMap(deckCommentAnchorsRootName).set(commentA, { slideId });
+    ydoc.getMap(deckRootNames.commentAnchors).set(commentA, { slideId });
     // Only the latest changes: the typing builds on text this update lacks.
     expect(() => stripDeckCommentAnchorsFromYjsUpdate(Y.encodeStateAsUpdate(ydoc, before))).toThrow(
       /Not a whole deck state/,
     );
+    // An anchor alone, after another of the same writer: it waits on that one,
+    // so a copy would never see its root, and still holds its comment id.
+    const anchored = docOf();
+    applyDeckCommentAnchorToYDoc(anchored, { slideId }, commentA);
+    const afterFirst = Y.encodeStateVector(anchored);
+    applyDeckCommentAnchorToYDoc(anchored, { slideId }, commentB);
+    const second = Y.encodeStateAsUpdate(anchored, afterFirst);
+    expect(containsText(second, commentB)).toBe(true);
+    expect(() => stripDeckCommentAnchorsFromYjsUpdate(second)).toThrow(/Not a whole deck state/);
   });
 });

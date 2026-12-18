@@ -28,14 +28,9 @@ import { type DocKind, docStartFormatVersion } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import type * as Y from "yjs";
 import {
-  type ApplyCommentAnchor,
-  applyNoCommentAnchor,
-  applySlideCommentAnchor,
-  applyTextCommentAnchor,
-  type ReadCommentAnchor,
-  readNoCommentAnchor,
-  readSlideCommentAnchor,
-  readTextCommentAnchor,
+  type DocKindCommentAnchors,
+  slideCommentAnchors,
+  textCommentAnchors,
 } from "./docCommentAnchors.ts";
 
 /**
@@ -47,8 +42,7 @@ import {
  * A kind with no format takes any Yjs update at `docStartFormatVersion`,
  * has no reader (its readable copy stays empty while its versions are
  * still kept), no comment anchors and no images. A workbook's cell
- * anchors would plug in as `readCommentAnchor` and `applyCommentAnchor`
- * on its entry.
+ * anchors would plug in as its entry's `commentAnchors`.
  */
 export interface DocKindFormat {
   /**
@@ -62,21 +56,14 @@ export interface DocKindFormat {
    */
   readonly readBlocks: (update: Uint8Array) => ReadonlyArray<DocBlockInput> | null;
   /**
-   * Whether the room anchors comments itself (`addCommentMark`), so a
-   * comment may name an anchor: in a prose doc's text, on a deck's slide.
+   * How the room anchors comments itself (`addCommentMark`): the Worker
+   * reads a new comment's anchor (`read`, which refuses an anchor of
+   * another kind) and the room writes it into its copy in one transaction
+   * (`apply`, which returns just that update, or `null` with the copy
+   * untouched when it cannot anchor there). `null` for a kind whose
+   * comments are on the document as a whole: it takes no anchor.
    */
-  readonly marksComments: boolean;
-  /**
-   * A new comment's anchor read for the room, or why it cannot be
-   * (`docCommentAnchors.ts`): an anchor of another kind is refused.
-   */
-  readonly readCommentAnchor: ReadCommentAnchor;
-  /**
-   * Writes a comment's anchor into the room's copy, in one transaction,
-   * and returns just that update; `null`, the copy untouched, when it
-   * cannot anchor there.
-   */
-  readonly applyCommentAnchor: ApplyCommentAnchor;
+  readonly commentAnchors: DocKindCommentAnchors | null;
   /** Whether a comment may stand on one of its blocks as a whole (`targetBlockId`: an image). */
   readonly commentsOnBlocks: boolean;
   /** Whether a public link shows the doc as a read-only page. */
@@ -116,9 +103,7 @@ const readBlocksWith =
 const proseFormat: DocKindFormat = {
   inspectUpdate: inspectYjsUpdateFormat,
   readBlocks: readBlocksWith((ydoc) => extractDocBlocks(readProseMirrorDocFromYDoc(ydoc))),
-  marksComments: true,
-  readCommentAnchor: readTextCommentAnchor,
-  applyCommentAnchor: applyTextCommentAnchor,
+  commentAnchors: textCommentAnchors,
   commentsOnBlocks: true,
   hasPublicPage: true,
   stripCommentAnchors: stripCommentMarksFromYjsUpdate,
@@ -138,9 +123,7 @@ const plainUpdateOf = (update: Uint8Array): Uint8Array => {
 const formatlessKind: DocKindFormat = {
   inspectUpdate: inspectPlainYjsUpdate,
   readBlocks: () => [],
-  marksComments: false,
-  readCommentAnchor: readNoCommentAnchor,
-  applyCommentAnchor: applyNoCommentAnchor,
+  commentAnchors: null,
   commentsOnBlocks: false,
   hasPublicPage: false,
   stripCommentAnchors: plainUpdateOf,
@@ -165,9 +148,7 @@ const deckFormat: DocKindFormat = {
   ...formatlessKind,
   inspectUpdate: inspectDeckUpdateFormat,
   readBlocks: readBlocksWith((ydoc) => extractDeckBlocks(readDeckFromYDoc(ydoc))),
-  marksComments: true,
-  readCommentAnchor: readSlideCommentAnchor,
-  applyCommentAnchor: applySlideCommentAnchor,
+  commentAnchors: slideCommentAnchors,
   stripCommentAnchors: stripDeckCommentAnchorsFromYjsUpdate,
   collectImageIds: collectDeckImageIdsFromYjsUpdate,
   rewriteImageIds: rewriteDeckImageIdsInYjsUpdate,

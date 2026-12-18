@@ -14,7 +14,7 @@ import { ByteSize, DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
-import type { DocCommentMarkAnchor } from "./docs/docCommentAnchors.ts";
+import { type DocCommentMarkAnchor, readCommentAnchorFor } from "./docs/docCommentAnchors.ts";
 import { type DocKindFormat, docKindFormatOf } from "./docs/docKindFormats.ts";
 import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "./jsonRoutes.ts";
 import { Push } from "./Push.ts";
@@ -29,7 +29,7 @@ import { signedInDocAccess } from "./signedInRequests.ts";
  *   comment. With an anchor, the doc's room marks the commented text
  *   itself (`DocRooms.addCommentMark`), so a commenter never sends an
  *   update of their own: the room refuses those from anyone without `edit`.
- *   The anchor is read by the doc's kind (`readCommentAnchor` of
+ *   The anchor is read by the doc's kind (`commentAnchors` of
  *   `docKindFormats.ts`): a prose range on a prose doc, a slide anchor on a
  *   deck, none on a workbook; any other is refused.
  * - `POST comments/<commentId>/replies`: a reply.
@@ -54,7 +54,7 @@ const commentBodyMaxSize = ByteSize.kibibytes(32);
 
 const invalidCreateRequest = new InvalidWorkspaceRequest({
   message:
-    'Send JSON like { "body": "…", "quote": "…", "anchor": { "start": "<base64>", "end": "<base64>" }, "targetBlockId": "<blockId>", "mentionedUserIds": [] }; anchor, targetBlockId and mentionedUserIds are optional and anchor cannot be combined with targetBlockId. On a deck, anchor is { "kind": "slide", "slideId": "…", "elementId": "…", "range": { "start": "<base64>", "end": "<base64>" } }, with elementId and range optional.',
+    'Send JSON like { "body": "…", "quote": "…", "anchor": { "start": "<base64>", "end": "<base64>" }, "targetBlockId": "<blockId>", "mentionedUserIds": [] }; anchor, targetBlockId and mentionedUserIds are optional and anchor cannot be combined with targetBlockId. Each kind of document names its own anchor shape (DocCommentRequestAnchor).',
 });
 
 const invalidReplyRequest = new InvalidWorkspaceRequest({
@@ -75,7 +75,7 @@ const anchorNotMarked = new InvalidWorkspaceRequest({
 
 const anchorOfOtherKind = new InvalidWorkspaceRequest({
   message:
-    'This anchor is for another kind of document: a doc takes { "start", "end" }, a deck { "kind": "slide", "slideId", "elementId", "range" }.',
+    "This anchor is for another kind of document: send the anchor this document's kind takes.",
 });
 
 const blockNotTaken = new InvalidWorkspaceRequest({
@@ -155,7 +155,7 @@ const readAnchor = (format: DocKindFormat, anchor: DocCommentRequestAnchor | nul
     if (anchor === undefined || anchor === null) {
       return null;
     }
-    const read = format.readCommentAnchor(anchor);
+    const read = readCommentAnchorFor(format.commentAnchors, anchor);
     if (read === "invalid") return yield* invalidAnchor;
     if (read === "other-kind") return yield* anchorOfOtherKind;
     if (read === "not-anchored") return yield* anchorNotMarked;

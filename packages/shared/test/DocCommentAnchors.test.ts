@@ -50,6 +50,10 @@ describe("a new comment's anchor", () => {
       { kind: "slide", slideId: "slide-1", elementId: "x".repeat(10_000) },
       { kind: "slide", slideId: "slide-1", elementId: "el", range: { start: "!", end: "AAED" } },
       { kind: "slide", slideId: 7 },
+      // Keys that would reach an object's prototype.
+      { kind: "slide", slideId: "constructor" },
+      { kind: "slide", slideId: "slide-1", elementId: "__proto__" },
+      { kind: "slide", slideId: "prototype", elementId: "el" },
     ];
     for (const anchor of refused) {
       expect(refuses({ body: "Hm", quote: "", anchor })).toBe(true);

@@ -405,13 +405,6 @@ export const docBlockIdPattern = new RegExp(`^[A-Za-z0-9_-]{1,${docTargetBlockId
 export const isValidDocBlockId = (blockId: string): boolean => docBlockIdPattern.test(blockId);
 
 /**
- * The shape of a slide's or an object's id a comment on a deck may name:
- * Studio's safe document ids (`studioDocumentContracts.ts`), at most 128
- * characters, so a commenter cannot make the deck's room store an essay.
- */
-export const deckCommentTargetIdPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
-
-/**
  * Why a new comment's target cannot be stored, or `undefined` when it can:
  * a comment marks text (`anchor`), or a whole block such as an image
  * (`targetBlockId`, of {@link docBlockIdPattern}'s shape), or neither (the

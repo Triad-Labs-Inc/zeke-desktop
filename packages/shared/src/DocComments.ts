@@ -1,11 +1,11 @@
 import { Schema } from "effect";
 import { docPath } from "./Docs.ts";
 import {
-  deckCommentTargetIdPattern,
   docBlockIdPattern,
   docCommentAnchorMaxBytes,
   docCommentTargetProblem,
 } from "./docRules.ts";
+import { isSafeDocumentId } from "./studioDocumentContracts.ts";
 
 /**
  * The wire contracts of a doc's comments. A comment's text, author,
@@ -52,7 +52,10 @@ export const DocCommentAnchor = Schema.Struct({ start: AnchorEnd, end: AnchorEnd
 
 export type DocCommentAnchor = typeof DocCommentAnchor.Type;
 
-const DeckCommentTargetId = Schema.String.check(Schema.isPattern(deckCommentTargetIdPattern));
+/** A slide's or an object's id: Studio's safe document ids, so the room never stores an essay. */
+const DeckCommentTargetId = Schema.String.check(
+  Schema.makeFilter((id) => isSafeDocumentId(id), { title: "DeckCommentTargetId" }),
+);
 
 /**
  * Where a comment on a deck stands: a slide, optionally one of its objects
@@ -145,9 +148,10 @@ export type DocCommentList = typeof DocCommentList.Type;
 
 /**
  * `POST` to {@link docCommentsPath}. With an `anchor`, the doc's room marks
- * that text (on a deck: keeps where the comment stands); with a `targetBlockId`, the comment stands on that block (an
- * image) as a whole; with neither (or when the room cannot mark the text),
- * on the doc as a whole. Never both (`docCommentTargetProblem`).
+ * that text (on a deck: keeps where the comment stands); with a
+ * `targetBlockId`, the comment stands on that block (an image) as a whole;
+ * with neither (or when the room cannot mark the text), on the doc as a
+ * whole. Never both (`docCommentTargetProblem`).
  */
 export const CreateDocCommentRequest = Schema.Struct({
   body: Schema.String,

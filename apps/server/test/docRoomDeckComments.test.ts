@@ -1,5 +1,4 @@
 import {
-  deckCommentAnchorsRootName,
   deckCommentTextRange,
   deckRootNames,
   deckToYjsUpdate,
@@ -221,7 +220,7 @@ describe("a deck room's comment anchors", () => {
     const sneaky = stored();
     const before = Y.encodeStateVector(sneaky);
     retitle(sneaky, "Ship never");
-    sneaky.getMap(deckCommentAnchorsRootName).set("forged", { slideId: "slide-2" });
+    sneaky.getMap(deckRootNames.commentAnchors).set("forged", { slideId: "slide-2" });
     editor.frames.splice(0);
     send(commenter, Y.encodeStateAsUpdate(sneaky, before));
     expect(commenter.frames.at(-1)).toMatchObject({ kind: "Error", code: "read_only" });
@@ -281,7 +280,7 @@ describe("a deck room's comment anchors", () => {
       send(editor, Y.encodeStateAsUpdate(editorDoc, before));
       expect(editor.frames.at(-1)).toMatchObject({ kind: "Ack" });
       const now = stored();
-      expect([...now.getMap(deckCommentAnchorsRootName).keys()].toSorted()).toEqual(
+      expect([...now.getMap(deckRootNames.commentAnchors).keys()].toSorted()).toEqual(
         [commentIds.slide, commentIds.text].toSorted(),
       );
       expect(textOf(now, commentIds.text)).toBe("March");
@@ -344,7 +343,7 @@ describe("a deck room's comment anchors", () => {
       expect(bytes).not.toContain("Only commenters");
     }
     // The anchor's entry holds where it stands, and nothing else.
-    const entries: Record<string, object> = stored().getMap(deckCommentAnchorsRootName).toJSON();
+    const entries: Record<string, object> = stored().getMap(deckRootNames.commentAnchors).toJSON();
     expect(Object.keys(entries).toSorted()).toEqual([commentIds.slide, commentIds.text].toSorted());
     expect(entries[commentIds.slide]).toEqual({ slideId: "slide-1" });
     expect(Object.keys(entries[commentIds.text] ?? {}).toSorted()).toEqual([
@@ -353,6 +352,28 @@ describe("a deck room's comment anchors", () => {
       "slideId",
     ]);
     expect(editor.frames.filter((sent) => sent.kind === "Error")).toEqual([]);
+  });
+
+  it("stores and sends a text range's positions alone, never bytes sent after them", () => {
+    const { room, viewer, anchor, stored } = deckRoom();
+    const title = titleOf(stored());
+    const range = deckCommentTextRange(title, 8, 13);
+    const secret = new TextEncoder().encode("SECRET COMMENT BODY");
+    const padded = (bytes: Uint8Array) => Uint8Array.from([...bytes, ...secret]);
+    expect(
+      anchor(commentIds.text, {
+        kind: "slide",
+        slideId: "slide-1",
+        elementId: "title",
+        range: { start: padded(range.start), end: padded(range.end) },
+      }),
+    ).toBe(true);
+    const stores = Buffer.from(room.storage.readSnapshot()).toString("latin1");
+    for (const bytes of [receivedBytes(viewer.frames), stores]) {
+      expect(bytes).toContain(commentIds.text);
+      expect(bytes).not.toContain("SECRET");
+    }
+    expect(textOf(stored(), commentIds.text)).toBe(title.toJSON().slice(8, 13));
   });
 
   it("refuses a request of another kind, and a prose room refuses a deck's", () => {

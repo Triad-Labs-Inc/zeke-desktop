@@ -2,8 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 import { collectDeckImageIdsFromYjsUpdate } from "@zeke/doc-format/deckMedia";
 import {
   applyDeckCommentAnchorToYDoc,
-  deckCommentAnchorsRootName,
   deckFromYjsUpdate,
+  deckRootNames,
   deckToYjsUpdate,
   readDeckCommentAnchors,
 } from "@zeke/doc-format/deckEditing";
@@ -92,7 +92,8 @@ const imageReadsOf = (setup: Setup, doc: FakeDoc) =>
  * Grace's deck "Q4 business review", shared with Ada, holding pictures of
  * `imageA` and `imageB`; Ada's window shows those of `shown` (main's
  * memory reads them), adds the pictures as an edit the room never takes,
- * then loses access. Runs `then` with the deck.
+ * then loses access. Runs `then` with the deck, which saves the edits as
+ * a copy unless `rescueStays`.
  */
 const rescueWithPictures = (
   shown: ReadonlyArray<string>,
@@ -101,6 +102,8 @@ const rescueWithPictures = (
     readonly otherWorkspace?: (setup: Setup, id: string) => void;
     /** The edit made instead of adding the pictures alone. */
     readonly edit?: Uint8Array;
+    /** Whether the edits are still waiting for a rescue after `then`: its copy failed. */
+    readonly rescueStays?: boolean;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -150,7 +153,9 @@ const rescueWithPictures = (
         yield* waitForState(events, "access ended", (state) => state.status === "access-ended");
         setup.room.noAcks = false;
         yield* then(setup, deck);
-        yield* waitForState(events, "no rescue", (state) => !state.hasUnsentRescue);
+        yield* options.rescueStays === true
+          ? waitForState(events, "rescue kept", (state) => state.hasUnsentRescue)
+          : waitForState(events, "no rescue", (state) => !state.hasUnsentRescue);
       }),
     );
   });
@@ -354,7 +359,7 @@ describe("Saving a deck's unsent edits as a new private deck", () => {
             const copied = Y.encodeStateAsUpdate(setup.room.ydocOf(saved.value.doc.id));
             const copy = new Y.Doc();
             Y.applyUpdate(copy, copied);
-            assert.isFalse(copy.share.has(deckCommentAnchorsRootName));
+            assert.isFalse(copy.share.has(deckRootNames.commentAnchors));
             for (const id of [commentId, slideCommentId]) {
               assert.isFalse(Buffer.from(copied).toString("latin1").includes(id));
             }
@@ -372,6 +377,40 @@ describe("Saving a deck's unsent edits as a new private deck", () => {
             }
           }),
         { edit },
+      );
+    },
+  );
+
+  it.effect(
+    "fails, making no copy, when the deck's anchors cannot be left out of the edits",
+    () => {
+      // A second anchor of one writer without its first: Yjs keeps it waiting,
+      // comment id and all, so the edits cannot be read without it.
+      const ydoc = new Y.Doc();
+      Y.applyUpdate(ydoc, deckWithPictures([imageA, imageB]));
+      const commentId = "c0ffee00-9999-4aaa-8bbb-cccccccccccc";
+      assert.isNotNull(applyDeckCommentAnchorToYDoc(ydoc, { slideId: "slide-pictures" }, "first"));
+      const afterFirst = Y.encodeStateVector(ydoc);
+      assert.isNotNull(
+        applyDeckCommentAnchorToYDoc(ydoc, { slideId: "slide-pictures" }, commentId),
+      );
+      const edit = Y.encodeStateAsUpdate(ydoc, afterFirst);
+      ydoc.destroy();
+      return rescueWithPictures(
+        [imageA, imageB],
+        (setup, deck) =>
+          Effect.gen(function* () {
+            const docsBefore = [...setup.routes.docs];
+            const uploadsBefore = setup.routes.uploads.length;
+            const failed = yield* saveCopy(setup, deck);
+            assert.deepStrictEqual(failed, {
+              status: "error",
+              message: "Zeke could not save a copy. Try again in a moment.",
+            });
+            assert.deepStrictEqual(docsSince(setup, docsBefore), []);
+            assert.strictEqual(setup.routes.uploads.length, uploadsBefore);
+          }),
+        { edit, rescueStays: true },
       );
     },
   );
