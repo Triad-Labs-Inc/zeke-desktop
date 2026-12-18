@@ -60,7 +60,7 @@ export const createStudioSlidesSessionAssets = (
   const knownAssets = new Map<string, StudioDocumentAssetRef>();
   let pictureIds: ReadonlySet<string> = new Set();
   const remember = (assets: ReadonlyArray<StudioDocumentAssetRef>) => {
-    const replaced = new Set<string>();
+    let added = false;
     for (const asset of assets) {
       const known = knownAssets.get(asset.assetId);
       if (
@@ -70,12 +70,17 @@ export const createStudioSlidesSessionAssets = (
       ) {
         continue;
       }
-      if (known !== undefined) replaced.add(asset.assetId);
+      if (known === undefined) {
+        added = true;
+      } else if (Object.hasOwn(previews, asset.assetId)) {
+        // A preview of a picture another writer pointed at another file is stale.
+        previews = Object.fromEntries(
+          Object.entries(previews).filter(([id]) => id !== asset.assetId),
+        );
+      }
       knownAssets.set(asset.assetId, asset);
     }
-    pictureIds = new Set(knownAssets.keys());
-    // A preview of a picture another writer pointed at another file is stale.
-    keepPreviewsOf(new Set(Object.keys(previews).filter((id) => !replaced.has(id))));
+    if (added) pictureIds = new Set(knownAssets.keys());
   };
   remember(opened);
   // Pictures taken since the last save that considered them; that save

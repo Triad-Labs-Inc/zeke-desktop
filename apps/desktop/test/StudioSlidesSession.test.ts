@@ -767,6 +767,33 @@ describe("Studio slides session", () => {
     }),
   );
 
+  it.effect("keeps the same set of pictures the deck may show until one is added", () =>
+    Effect.gen(function* () {
+      const assets = [{ assetId: "photo", libraryFileId: "lib-photo" }];
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: () => Promise.resolve({ ok: true, versionId: "v2", versionNumber: 2 }),
+        requestLatest: () => undefined,
+        importImage: takeIntoLibrary(),
+      });
+      const opened = session.getSnapshot().pictureIds;
+      session.receiveVersion({ deck: makeRichDeck(), assets, versionId: "a3", versionNumber: 3 });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]);
+      assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+      assert.strictEqual(session.getSnapshot().pictureIds, opened);
+
+      const taken = yield* Effect.promise(() => session.addImage(pngFile(), { adds: 1 }));
+      if (!taken.ok) throw new Error(taken.message);
+      assert.notStrictEqual(session.getSnapshot().pictureIds, opened);
+      assert.isTrue(session.getSnapshot().pictureIds.has(taken.assetId));
+    }),
+  );
+
   it.effect("keeps the pictures an agent's version declared for it to show later", () =>
     Effect.gen(function* () {
       const sent: Array<StudioSlidesAssetChanges> = [];
