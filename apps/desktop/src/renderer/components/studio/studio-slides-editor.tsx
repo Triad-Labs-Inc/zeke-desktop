@@ -689,8 +689,13 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             size="md"
             aria-label="Dismiss"
             onClick={() => {
-              setNotice(null);
-              setClosedNotice(sessionNotice);
+              // Close only the notice showing, so a session notice under the
+              // editor's own shows next.
+              if (ownNotice !== null) {
+                setNotice(null);
+              } else {
+                setClosedNotice(sessionNotice);
+              }
             }}
             className="size-6 p-0 [&_svg]:size-3.5"
           >

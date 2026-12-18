@@ -11,7 +11,7 @@ import {
 } from "@zeke/shared/studioSlides";
 import { probeRasterDimensions } from "@zeke/shared/studioRasterDimensions";
 import { studioMaxDocumentAssets } from "@zeke/shared/studioDocumentContracts";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
 import {
@@ -280,6 +280,54 @@ describe("pictures", () => {
     await screen.findByText(studioSlideImageRefusals.tooLarge);
     expect(importImage).not.toHaveBeenCalled();
     expect(elements(session)).toHaveLength(0);
+  });
+});
+
+describe("notices", () => {
+  it("shows the session's notice that arrived under the editor's own once that one is dismissed", async () => {
+    const real = makeSession(deckWith([]));
+    // The session's own notice, put in place as a reapply past the picture limit would.
+    let sessionNotice: { readonly message: string } | null = null;
+    let base = real.getSnapshot();
+    let snapshot = base;
+    const listeners = new Set<() => void>();
+    const session: StudioSlidesSession = {
+      ...real,
+      getSnapshot: () => {
+        const next = real.getSnapshot();
+        if (next !== base || snapshot.notice !== sessionNotice) {
+          base = next;
+          snapshot = { ...next, notice: sessionNotice };
+        }
+        return snapshot;
+      },
+      subscribe: (listener) => {
+        listeners.add(listener);
+        const stop = real.subscribe(listener);
+        return () => {
+          listeners.delete(listener);
+          stop();
+        };
+      },
+    };
+    renderEditor(session);
+    choosePicture(
+      new File([new Uint8Array(8 * 1024 * 1024 + 1)], "huge.png", { type: "image/png" }),
+    );
+    await screen.findByText(studioSlideImageRefusals.tooLarge);
+    act(() => {
+      sessionNotice = { message: studioSlideImageRefusals.notReapplied };
+      for (const listener of listeners) listener();
+    });
+    expect(screen.queryByText(studioSlideImageRefusals.notReapplied)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(studioSlideImageRefusals.tooLarge)).toBeNull();
+    expect(screen.getByText(studioSlideImageRefusals.notReapplied)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(studioSlideImageRefusals.notReapplied)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
   });
 });
 
