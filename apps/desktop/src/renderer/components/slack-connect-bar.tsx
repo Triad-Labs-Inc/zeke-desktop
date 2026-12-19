@@ -135,7 +135,7 @@ export function SlackConnectBar({ slack, view }: { slack: SlackController; view:
     <div className="shrink-0 px-6 pb-7" data-slack-locked="">
       {/* As tall as the empty text box (80), so nothing moves when one replaces the other. */}
       <div className="flex min-h-20 items-center gap-3.5 rounded-lg border bg-sidebar px-4 py-3.5">
-        <SlackMark className="size-4 shrink-0 text-muted-foreground" />
+        <SlackMark className="size-4 shrink-0" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <p className="text-sm/5 font-medium">
             {again ? "Your Slack connection stopped working" : slackLockedReason}

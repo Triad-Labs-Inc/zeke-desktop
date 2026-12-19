@@ -6,7 +6,7 @@ import { AppText } from "./AppText.tsx";
 
 /**
  * The small marks of a row and a tab: the clay unread dot, the mention
- * count, a person's presence, and the quiet Slack and `EXT` labels.
+ * count, a person's presence, and the quiet pill labels (`EXT`, `Archived`).
  */
 
 /** A 2-point ring in the surface behind a mark, so a mark over an icon reads as cut out of it. */
@@ -106,7 +106,7 @@ export function PresenceDot({ presence }: { readonly presence: LivePresence }) {
 }
 
 /**
- * A quiet word in a soft pill: `Slack` on a synced row, and `EXT`, in slate
+ * A quiet word in a soft pill: `Archived` on a channel, and `EXT`, in slate
  * (`tone="external"`), on one shared with another company.
  */
 export function QuietLabel({

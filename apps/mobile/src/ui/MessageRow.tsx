@@ -25,6 +25,7 @@ import { Avatar } from "./Avatar.tsx";
 import { DocMessageCard } from "./DocMessageCard.tsx";
 import { MessageBody } from "./MessageBody.tsx";
 import { MessageFiles } from "./MessageFiles.tsx";
+import { SlackMark } from "./SlackMark.tsx";
 
 const avatarSize = 36;
 const messageAccessibilityActions = [{ name: "longpress", label: "Message actions" }];
@@ -76,13 +77,16 @@ function PreviewCard({ preview }: { readonly preview: LinkPreview }) {
         { borderColor: colors.border, gap: spacing.xs, backgroundColor: colors.surface },
       ]}
     >
-      <AppText variant="caption" color="secondary" numberOfLines={1}>
-        {preview.source === "slack"
-          ? preview.siteName
-            ? `Preview from Slack · ${preview.siteName}`
-            : "Preview from Slack"
-          : (preview.siteName ?? preview.url)}
-      </AppText>
+      <View style={styles.slackMeta}>
+        {preview.source === "slack" ? <SlackMark size={11} /> : null}
+        <AppText variant="caption" color="secondary" numberOfLines={1} style={styles.shrink}>
+          {preview.source === "slack"
+            ? preview.siteName
+              ? `Preview from Slack · ${preview.siteName}`
+              : "Preview from Slack"
+            : (preview.siteName ?? preview.url)}
+        </AppText>
+      </View>
       {preview.title === undefined ? null : (
         <AppText variant="callout" numberOfLines={2}>
           {preview.title}
@@ -204,9 +208,14 @@ export const MessageRow = memo(function MessageRow({
               {author}
             </AppText>
             {message.slackAuthor === undefined || message.slackAuthor === null ? null : (
-              <AppText variant="caption" color="secondary">
-                {company === null ? "Slack" : `Slack · ${company}`}
-              </AppText>
+              <View style={styles.slackMeta}>
+                <SlackMark size={11} />
+                {company === null ? null : (
+                  <AppText variant="caption" color="secondary" numberOfLines={1}>
+                    {company}
+                  </AppText>
+                )}
+              </View>
             )}
             <AppText variant="caption" color="secondary">
               {createdTime}
@@ -422,6 +431,7 @@ const styles = StyleSheet.create({
   content: { flex: 1, minWidth: 0 },
   breathe: { gap: 5 },
   header: { flexDirection: "row", alignItems: "center", flexWrap: "wrap" },
+  slackMeta: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1 },
   shrink: { flexShrink: 1 },
   italic: { fontStyle: "italic" },
   bold: { fontWeight: "600" },

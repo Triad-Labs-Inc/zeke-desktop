@@ -9,6 +9,7 @@ import { useTheme } from "../theme/ThemeProvider.tsx";
 import { showActionMenu } from "./actionMenu.ts";
 import { AppText } from "./AppText.tsx";
 import { PresenceDot, QuietLabel, UnreadMarks } from "./Marks.tsx";
+import { SlackMark } from "./SlackMark.tsx";
 import { RowAvatar } from "./RowAvatar.tsx";
 
 /**
@@ -100,7 +101,7 @@ export function SidebarRowView({
           Muted
         </AppText>
       ) : null}
-      {row.slack ? <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" /> : null}
+      {row.slack ? <SlackMark size={13} /> : null}
       {row.external ? (
         <QuietLabel label="EXT" accessibilityLabel="Shared with another company" tone="external" />
       ) : null}

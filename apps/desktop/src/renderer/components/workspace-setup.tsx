@@ -24,7 +24,7 @@ import { OnboardingCard, OnboardingDivider, OnboardingTitle } from "./onboarding
 import { NotRememberedNote } from "./sign-in.tsx";
 import { cancelPendingSlack, isWaitingForSlack, SlackBrowserWait } from "./slack-browser-wait.tsx";
 import { SlackChannelPicker } from "./slack-channel-picker.tsx";
-import { SlackColorMark } from "./slack-mark.tsx";
+import { SlackMark } from "./slack-mark.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
@@ -318,7 +318,7 @@ function ConnectSlackStep({
         <ZekeMark className="size-11" />
         <ArrowLeftRightIcon aria-hidden="true" className="size-4 text-muted-foreground" />
         <span className="flex size-11 items-center justify-center rounded-[10px] border border-onboarding-border bg-onboarding-surface">
-          <SlackColorMark className="size-6" />
+          <SlackMark className="size-6" />
         </span>
       </div>
       <div className="flex flex-col gap-1.5">

@@ -1626,7 +1626,7 @@ const SlackLinkedLine = memo(function SlackLinkedLine({
     <li className="px-6" data-slack-linked-line="">
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
       <p className="flex items-center justify-center gap-[7px] pt-5 text-[13px]/5 text-muted-foreground">
-        <SlackMark className="size-[11px] shrink-0 text-slack-mark" />
+        <SlackMark className="size-[11px] shrink-0" />
         <span>{slackLinkedWords(slackChannelName, sentAt, automatic)}</span>
       </p>
     </li>

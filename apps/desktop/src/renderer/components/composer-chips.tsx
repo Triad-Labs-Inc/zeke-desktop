@@ -129,7 +129,7 @@ function BoxSlackMark() {
   return (
     <span data-chip-slack-mark="" className="relative">
       <span className="text-transparent">@</span>
-      <SlackMark className="absolute inset-0 m-auto size-[0.7em] text-slack-mark" />
+      <SlackMark className="absolute inset-0 m-auto size-[0.7em]" />
     </span>
   );
 }

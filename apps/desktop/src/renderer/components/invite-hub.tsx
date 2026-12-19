@@ -9,7 +9,7 @@ import { InviteByEmail } from "./email-invites.tsx";
 import { InviteFromSlackDialog } from "./invite-from-slack-dialog.tsx";
 import { InviteLinks } from "./invite-links.tsx";
 import { CouldNotLoadPeople, LoadingPeople, PeoplePage } from "./people-status.tsx";
-import { SlackColorMark } from "./slack-mark.tsx";
+import { SlackMark } from "./slack-mark.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -141,7 +141,7 @@ function ImportFromSlack({ children }: { children: ReactNode }) {
     >
       <div className="flex flex-col gap-1">
         <h2 id={titleId} className="flex items-center gap-2 font-display text-base/5 font-bold">
-          <SlackColorMark aria-hidden="true" className="size-4 shrink-0" />
+          <SlackMark aria-hidden="true" className="size-4 shrink-0" />
           Import from Slack
         </h2>
         <p className="text-muted-foreground">
