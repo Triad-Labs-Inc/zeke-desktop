@@ -77,8 +77,15 @@ export const StudioComposer = memo(function StudioComposer() {
           reasoningEffort: selectedReasoningEffort,
         },
         selectedPermissionMode,
+        capabilities,
       ),
-    [selectedProvider, selectedModel, selectedReasoningEffort, selectedPermissionMode],
+    [
+      selectedProvider,
+      selectedModel,
+      selectedReasoningEffort,
+      selectedPermissionMode,
+      capabilities,
+    ],
   );
 
   const supportedPermissionModes = useMemo(
@@ -279,7 +286,6 @@ export const StudioComposer = memo(function StudioComposer() {
               onSelectEffort={actions.setReasoningEffort}
               onToggleFavorite={actions.toggleFavorite}
               onRefreshCapabilities={actions.refreshCapabilities}
-              onProviderAction={actions.triggerProviderAction}
             />
             <StudioPermissionControl
               mode={selectedPermissionMode}

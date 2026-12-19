@@ -68,6 +68,8 @@ import { createProbeTracker } from "./modelDiscovery.ts";
 
 export const claudeCodeDescriptor: HarnessAdapterDescriptor = {
   provider: "claude-code",
+  driverKind: "claude-code",
+  defaultProviderInstanceId: "claude-code:default",
   displayName: "Claude Code",
   supportsResume: true,
   supportsReasoningEffort: true,

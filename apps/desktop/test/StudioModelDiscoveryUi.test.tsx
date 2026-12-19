@@ -551,33 +551,38 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
     act(() => {
       studioStore.getState().actions.setScope(scopeA);
       studioStore.getState().actions.setVisible(true);
+      // Recovery cards are for people past first-run setup.
+      studioStore.getState().actions.completeOnboarding();
     });
 
-    // 1. Claude Code: not_installed setup card asks before installing (Copy + Open download page + Check again).
-    const claudeSetup = await screen.findByRole("region", { name: "Claude Code setup" });
-    expect(claudeSetup.textContent).toContain("Install Claude Code to use it in Studio");
+    // 1. Claude: not_installed recovery card asks before installing (Open download page,
+    //    Terminal command behind a disclosure, Check again).
+    const claudeSetup = await screen.findByRole("region", { name: "Claude setup" });
+    expect(claudeSetup.textContent).toContain("Install Claude Code to use Claude");
     expect(claudeSetup.textContent).toContain("will not install it automatically");
-    await user.click(within(claudeSetup).getByRole("button", { name: "Copy" }));
+    expect(within(claudeSetup).getByRole("button", { name: "Check again" })).toBeTruthy();
     await user.click(within(claudeSetup).getByRole("button", { name: "Open download page" }));
+    await user.click(within(claudeSetup).getByRole("button", { name: "Prefer Terminal?" }));
+    await user.click(within(claudeSetup).getByRole("button", { name: "Copy install command" }));
     expect(actionsLog.map((a) => `${a.provider}:${a.action}`)).toEqual([
-      "claude-code:copy_install",
       "claude-code:open_install_url",
+      "claude-code:copy_install",
     ]);
 
-    // 2. Switch to Codex: unsupported_version setup card shows found version + minimum version.
+    // 2. Switch to ChatGPT (Codex): unsupported_version card shows found + minimum version.
     act(() => {
       studioStore.getState().actions.setModelSelection("codex", "gpt-5.4");
     });
-    const codexSetup = await screen.findByRole("region", { name: "Codex setup" });
-    expect(codexSetup.textContent).toContain("Update Codex to 0.100.0 or newer");
+    const codexSetup = await screen.findByRole("region", { name: "ChatGPT setup" });
+    expect(codexSetup.textContent).toContain("Update ChatGPT to 0.100.0 or newer");
     expect(codexSetup.textContent).toContain("Found version 0.50.0");
 
-    // 3. Switch to Antigravity: signed_out setup card surfaces verified Google OAuth link button.
+    // 3. Switch to Google Gemini (Antigravity): signed_out card surfaces the verified Google OAuth link.
     act(() => {
       studioStore.getState().actions.setModelSelection("antigravity", "gemini-3.1-pro");
     });
-    const agySetup = await screen.findByRole("region", { name: "Antigravity setup" });
-    expect(agySetup.textContent).toContain("Sign in to Antigravity");
+    const agySetup = await screen.findByRole("region", { name: "Google Gemini setup" });
+    expect(agySetup.textContent).toContain("Sign in to Google Gemini");
     await user.click(within(agySetup).getByRole("button", { name: "Open Google sign-in" }));
     expect(actionsLog.at(-1)).toMatchObject({
       provider: "antigravity",
@@ -599,12 +604,12 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
       });
     });
     expect(
-      within(screen.getByRole("region", { name: "Antigravity setup" })).queryByRole("button", {
+      within(screen.getByRole("region", { name: "Google Gemini setup" })).queryByRole("button", {
         name: "Open Google sign-in",
       }),
     ).toBeNull();
 
-    // 4. Ready provider in picker exposes separate Disconnect vs Sign out CLI actions, and Disconnected shows Connect.
+    // 4. The picker no longer carries account actions: they live in Settings › Studio › AI Accounts.
     currentCaps = makeFullCapabilities();
     act(() => {
       studioStore.setState({ capabilities: currentCaps });
@@ -614,23 +619,26 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
     const pickerTrigger = await screen.findByRole("button", { name: /GPT-5\.4/i });
     await user.click(pickerTrigger);
     const picker = await screen.findByRole("dialog");
+    expect(within(picker).queryByRole("button", { name: "Sign out CLI" })).toBeNull();
+    expect(within(picker).queryByRole("button", { name: "Disconnect" })).toBeNull();
+    await user.keyboard("{Escape}");
 
-    // Click Sign out CLI -> copies CLI logout command only.
-    await user.click(within(picker).getByRole("button", { name: "Sign out CLI" }));
-    expect(actionsLog.at(-1)).toMatchObject({ provider: "codex", action: "copy_logout" });
-
-    // Click Disconnect -> disconnects Codex in Studio only; card shows Connect Codex.
-    await user.click(within(picker).getByRole("button", { name: "Disconnect" }));
+    // Disconnecting (from AI Accounts) shows the disconnected recovery card with Connect.
+    await act(async () => {
+      await studioStore.getState().actions.triggerProviderAction("codex", "disconnect");
+    });
     expect(actionsLog.at(-1)).toMatchObject({ provider: "codex", action: "disconnect" });
 
-    const disconnectedCard = await screen.findByRole("region", { name: "Codex setup" });
-    expect(disconnectedCard.textContent).toContain("Codex is disconnected from Studio");
-    expect(disconnectedCard.textContent).toContain("your local CLI sign-in stays untouched");
+    const disconnectedCard = await screen.findByRole("region", { name: "ChatGPT setup" });
+    expect(disconnectedCard.textContent).toContain("ChatGPT is disconnected from Studio");
+    expect(disconnectedCard.textContent).toContain("your sign-in on this Mac stays untouched");
 
-    // Clicking Connect Codex re-enables it cleanly and dismisses the setup card.
-    await user.click(within(disconnectedCard).getByRole("button", { name: "Connect Codex" }));
+    // Clicking Connect ChatGPT re-enables it cleanly and dismisses the card.
+    await user.click(within(disconnectedCard).getByRole("button", { name: "Connect ChatGPT" }));
     expect(actionsLog.at(-1)).toMatchObject({ provider: "codex", action: "connect" });
-    await waitFor(() => expect(screen.queryByRole("region", { name: "Codex setup" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("region", { name: "ChatGPT setup" })).toBeNull());
+    // No silent installs: nothing but explicit clicks reached Main.
+    expect(actionsLog.map((a) => a.action)).not.toContain("recheck");
   });
 
   it("preserves latest user picker choice when a late capability probe reply arrives", async () => {

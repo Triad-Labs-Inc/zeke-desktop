@@ -24,7 +24,11 @@ import {
   makeCredentialLock,
 } from "../src/runner/adapters/credentialLock.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
-import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
+import {
+  type AdapterRunInput,
+  type HarnessAdapter,
+  makeHarnessRegistry,
+} from "../src/runner/HarnessAdapter.ts";
 import { makeProcessHost } from "../src/runner/ProcessHost.ts";
 import {
   buildSanitizedChildEnv,
@@ -161,6 +165,64 @@ describe("Studio CLI 4-state discovery, CredentialLock & pathResolver", () => {
     });
     assert.strictEqual(ready.status, "ready");
     assert.notInclude(ready.detail ?? "", "private@example.com");
+  });
+
+  it("stamps driverKind, the default providerInstanceId, and effort option descriptors on every probed capability while keeping Claude's default Keychain profile", async () => {
+    const claude = makeClaudeCodeAdapter({
+      discoveryDeps: {
+        resolvedPath: () => "/usr/local/bin",
+        findBinary: () => "/usr/local/bin/claude",
+        execProbe: async (_bin, args) =>
+          args[0] === "--version"
+            ? ok("2.1.346 (Claude Code)")
+            : ok(JSON.stringify({ loggedIn: true })),
+        discoverModels: async () => [
+          {
+            id: "claude-sonnet-4-6",
+            label: "Sonnet 4.6",
+            description: null,
+            isDefault: true,
+            supportsEffort: true,
+            supportedEfforts: ["low", "medium", "high"],
+          },
+          {
+            id: "claude-haiku-4-5",
+            label: "Haiku 4.5",
+            description: null,
+            supportsEffort: false,
+          },
+        ],
+      },
+    });
+    const fake = makeFakeAdapter({ provider: "codex" });
+    const registry = makeHarnessRegistry([claude, fake]);
+    const caps = await registry.probeAll();
+    const claudeCap = caps.find((cap) => cap.provider === "claude-code");
+    const codexCap = caps.find((cap) => cap.provider === "codex");
+
+    assert.strictEqual(claudeCap?.driverKind, "claude-code");
+    assert.strictEqual(claudeCap?.providerInstanceId, "claude-code:default");
+    // The default macOS Keychain profile stays `configDir: null`.
+    assert.strictEqual(claudeCap?.configDir, null);
+    const sonnet = claudeCap?.modelInfos?.find((info) => info.id === "claude-sonnet-4-6");
+    assert.deepStrictEqual(sonnet?.supportedEfforts, ["low", "medium", "high"]);
+    assert.deepStrictEqual(sonnet?.options, [
+      {
+        id: "reasoningEffort",
+        label: "Reasoning effort",
+        values: [
+          { id: "low", label: "Low" },
+          { id: "medium", label: "Medium" },
+          { id: "high", label: "High" },
+        ],
+        default: "medium",
+      },
+    ]);
+    const haiku = claudeCap?.modelInfos?.find((info) => info.id === "claude-haiku-4-5");
+    assert.strictEqual(haiku?.options, undefined);
+
+    assert.strictEqual(codexCap?.driverKind, "fake");
+    assert.strictEqual(codexCap?.providerInstanceId, "codex:default");
   });
 
   it("serializes CredentialLock writers against readers with monotonic generation and canonical configDir", async () => {

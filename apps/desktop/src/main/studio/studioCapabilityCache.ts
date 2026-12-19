@@ -1,6 +1,7 @@
 import {
   isStudioPermissionMode,
   RunnerModelInfo,
+  runnerModelOptionLimits,
   type RunnerProviderCapability,
   StudioPermissionMode,
   StudioProvider,
@@ -11,6 +12,11 @@ import { Effect, Option, Schema } from "effect";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from "node:fs";
 import { writePrivateFile } from "../privateFile.ts";
+import {
+  sanitizeDriverKind,
+  sanitizeModelInfoOptions,
+  sanitizeProviderInstanceId,
+} from "./studioCapabilitySanitize.ts";
 import { scopeKeyOf } from "./studioProjection.ts";
 import { fallbackAuthCommands, fallbackInstallCommands } from "./studioProviderActions.ts";
 
@@ -44,6 +50,13 @@ const maxCachedScopes = 64;
 
 const CachedProviderModels = Schema.Struct({
   provider: StudioProvider,
+  // Optional so `schemaVersion: 1` files written before multi-harness fields still load.
+  driverKind: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  ),
+  providerInstanceId: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  ),
   binaryPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)),
   version: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
   minimumVersion: Schema.NullOr(Schema.String.check(Schema.isMaxLength(128))),
@@ -100,6 +113,47 @@ const containsSensitiveToken = (value: string): boolean => {
   return sensitiveTokenPattern.test(value);
 };
 
+const redactModelOptions = (info: RunnerModelInfo): RunnerModelInfo => {
+  const bounded = sanitizeModelInfoOptions(info);
+  if (bounded.options === undefined) {
+    return bounded;
+  }
+  const options = bounded.options.flatMap((option) => {
+    if (containsSensitiveToken(option.id)) {
+      return [];
+    }
+    const values = option.values
+      .filter((value) => !containsSensitiveToken(value.id))
+      .map((value) => {
+        const label = sanitizeCachedText(value.label)
+          .trim()
+          .slice(0, runnerModelOptionLimits.maxLabelLength)
+          .trim();
+        return { id: value.id, label: label.length > 0 ? label : value.id };
+      });
+    if (values.length === 0) {
+      return [];
+    }
+    const label = sanitizeCachedText(option.label)
+      .trim()
+      .slice(0, runnerModelOptionLimits.maxLabelLength)
+      .trim();
+    return [
+      {
+        id: option.id,
+        label: label.length > 0 ? label : option.id,
+        values,
+        default:
+          option.default !== null && values.some((value) => value.id === option.default)
+            ? option.default
+            : null,
+      },
+    ];
+  });
+  const { options: _replaced, ...rest } = bounded;
+  return options.length > 0 ? { ...rest, options } : rest;
+};
+
 const sanitizeCachedModelInfo = (info: RunnerModelInfo): RunnerModelInfo | null => {
   const safeId = info.id.trim();
   if (safeId.length === 0 || containsSensitiveToken(safeId)) {
@@ -108,12 +162,12 @@ const sanitizeCachedModelInfo = (info: RunnerModelInfo): RunnerModelInfo | null 
   const safeLabel = sanitizeCachedText(info.label).trim();
   const safeDescription =
     info.description !== null ? sanitizeCachedText(info.description).trim() : null;
-  return {
+  return redactModelOptions({
     ...info,
     id: safeId,
     label: safeLabel.length > 0 ? safeLabel : safeId,
     description: safeDescription !== null && safeDescription.length > 0 ? safeDescription : null,
-  };
+  });
 };
 
 const sanitizePermissionModes = (
@@ -135,6 +189,8 @@ const sanitizePermissionModes = (
 
 const toSeedCapability = (entry: CachedProviderModels): RunnerProviderCapability => ({
   provider: entry.provider,
+  driverKind: sanitizeDriverKind(entry.driverKind, entry.provider),
+  providerInstanceId: sanitizeProviderInstanceId(entry.providerInstanceId, entry.provider),
   status: "ready",
   binaryPath: entry.binaryPath,
   version: entry.version,
@@ -144,7 +200,7 @@ const toSeedCapability = (entry: CachedProviderModels): RunnerProviderCapability
     ? { accountFingerprint: entry.accountFingerprint }
     : {}),
   models: entry.modelInfos.map((m) => m.id),
-  modelInfos: entry.modelInfos,
+  modelInfos: entry.modelInfos.map(sanitizeModelInfoOptions),
   supportedPermissionModes:
     sanitizePermissionModes(entry.supportedPermissionModes, entry.provider) ??
     studioProviderPermissionModes[entry.provider],
@@ -186,6 +242,8 @@ const toCacheEntries = (
     // Validate each candidate individually so one oversize entry cannot invalidate the whole cache.
     const candidate = decodeCacheEntry({
       provider: cap.provider,
+      driverKind: sanitizeDriverKind(cap.driverKind, cap.provider),
+      providerInstanceId: sanitizeProviderInstanceId(cap.providerInstanceId, cap.provider),
       binaryPath: cap.binaryPath,
       version: cap.version,
       minimumVersion: cap.minimumVersion,

@@ -18,6 +18,7 @@ import {
   modelsForProvider,
   readDefaultPermissionMode,
   readFullAccessAcknowledged,
+  readOnboardingCompleted,
   readStickyEfforts,
   readStudioFavorites,
   reconcileModelSelection,
@@ -25,6 +26,7 @@ import {
   studioModelKey,
   writeDefaultPermissionMode,
   writeFullAccessAcknowledged,
+  writeOnboardingCompleted,
   writeStickyEfforts,
   writeStudioFavorites,
 } from "./studioModels.ts";
@@ -289,6 +291,7 @@ export const createStudioStore = (
           nextScope !== null ? readDefaultPermissionMode(nextScope) : "supervised";
         const fullAccessAcknowledged =
           nextScope !== null ? readFullAccessAcknowledged(nextScope) : false;
+        const onboardingCompleted = nextScope !== null ? readOnboardingCompleted(nextScope) : false;
         const scoped = initialScopedFields();
         set({
           scope: nextScope,
@@ -298,6 +301,7 @@ export const createStudioStore = (
           stickyEfforts,
           defaultPermissionMode,
           fullAccessAcknowledged,
+          onboardingCompleted,
           selectedPermissionMode: newChatPermissionMode({
             defaultPermissionMode,
             selectedProvider: scoped.selectedProvider,
@@ -525,6 +529,24 @@ export const createStudioStore = (
         set({ fullAccessAcknowledged: true });
       },
 
+      completeOnboarding: (provider) => {
+        const state = get();
+        if (state.scope === null) {
+          return;
+        }
+        if (!state.onboardingCompleted) {
+          writeOnboardingCompleted(true, state.scope);
+          set({ onboardingCompleted: true });
+        }
+        if (provider !== undefined && provider !== state.selectedProvider) {
+          const choices = modelsForProvider(provider, state.capabilities);
+          const chosen = choices.find((choice) => choice.isDefault) ?? choices[0];
+          if (chosen !== undefined) {
+            actions.setModelSelection(provider, chosen.model);
+          }
+        }
+      },
+
       setRunTarget: (target) => {
         const state = get();
         handoffPreviewSeq += 1;
@@ -636,6 +658,7 @@ export const createStudioStore = (
               reasoningEffort: state.selectedReasoningEffort,
             },
             state.selectedPermissionMode,
+            state.capabilities,
           );
 
         const restoreSubmittedDraft = (targetKey: string) => {
@@ -818,6 +841,7 @@ export const createStudioStore = (
             reasoningEffort: state.selectedReasoningEffort,
           },
           state.selectedPermissionMode,
+          state.capabilities,
         );
         set({ loadingHandoffPreview: true, actionError: null });
         try {

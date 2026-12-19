@@ -7,6 +7,22 @@
 export const studioProviders = ["claude-code", "codex", "antigravity"] as const;
 export type StudioProvider = (typeof studioProviders)[number];
 
+/**
+ * The harness instance a provider resolves to when its capability names no
+ * other. Main, the runner, and the renderer must agree on it so a chat's saved
+ * provider session stays compatible with the next run's target.
+ */
+export const defaultProviderInstanceId = (provider: StudioProvider): string =>
+  `${provider}:default`;
+
+/** Caps on harness-declared per-model options (`RunnerModelOptionDescriptor`). */
+export const runnerModelOptionLimits = {
+  maxOptionsPerModel: 8,
+  maxValuesPerOption: 16,
+  maxIdLength: 64,
+  maxLabelLength: 80,
+} as const;
+
 export const studioPermissionModes = ["supervised", "allow_edits", "auto", "full_access"] as const;
 export type StudioPermissionMode = (typeof studioPermissionModes)[number];
 

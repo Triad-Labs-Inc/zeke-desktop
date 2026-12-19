@@ -6,8 +6,10 @@ import type {
 } from "@zeke/shared";
 import { studioProviders } from "@zeke/shared/studioState";
 import { CheckIcon, ChevronDownIcon, PlusIcon, RefreshCwIcon, StarIcon } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useContext, useEffect, useRef, useState } from "react";
 import { modalDialogIsOpen } from "../../lib/modalDialog.ts";
+import { OpenSettingsContext } from "../../lib/openSettings.ts";
+import { studioProviderStatusText } from "../../lib/studioOnboarding.ts";
 import {
   allStudioModelChoices,
   modelLabelFor,
@@ -15,6 +17,7 @@ import {
   resolveEffortForModel,
   type StudioModelChoice,
   studioModelKey,
+  studioProviderConsumerLabels,
   studioProviderLabels,
   studioReasoningChoices,
 } from "../../lib/studioModels.ts";
@@ -25,10 +28,6 @@ import { SearchInput } from "../ui/search-input.tsx";
 import { useShortcut, useShortcutHint } from "../ui/shortcuts.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs.tsx";
 import { StudioProviderIcon, StudioProviderStatusDot } from "./studio-provider-icons.tsx";
-import {
-  type StudioProviderActionHandler,
-  StudioProviderConnectionBar,
-} from "./studio-provider-setup.tsx";
 
 type PickerTab = "favorites" | StudioProvider;
 
@@ -58,8 +57,10 @@ const matchesQuery = (choice: StudioModelChoice, query: string): boolean => {
  * - A search field on top (auto-focused; `⌘⇧M` / `Ctrl+Shift+M` opens and
  *   closes the picker while Studio is showing) that searches every harness.
  * - A vertical harness rail on the left: Favorites, each harness with its
- *   readiness dot, and "Add AI tool", which opens the first harness that still
- *   needs setup (or rechecks for newly installed tools).
+ *   readiness dot, and "Add AI tool", which opens Settings › Studio's AI
+ *   Accounts (outside the app shell: the first harness that still needs setup).
+ * - Account actions (Disconnect, Sign out CLI, Connect) live in AI Accounts,
+ *   not here, so the picker stays about choosing a model.
  * - The selected rail entry's models on the right, each with a favorite star;
  *   the active one carries a check.
  * - A Reasoning effort bar at the bottom, only when the active model has one.
@@ -75,7 +76,6 @@ export function StudioModelPicker({
   onSelectEffort,
   onToggleFavorite,
   onRefreshCapabilities,
-  onProviderAction,
 }: {
   readonly target: RunTarget;
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
@@ -86,8 +86,8 @@ export function StudioModelPicker({
   readonly onSelectEffort: (effort: StudioReasoningEffort) => void;
   readonly onToggleFavorite: (provider: StudioProvider, model: string) => void;
   readonly onRefreshCapabilities?: ((force?: boolean) => Promise<void>) | undefined;
-  readonly onProviderAction?: StudioProviderActionHandler | undefined;
 }) {
+  const openSettings = useContext(OpenSettingsContext);
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<PickerTab>(target.provider);
   const [query, setQuery] = useState("");
@@ -172,8 +172,20 @@ export function StudioModelPicker({
     (provider) => capabilities.find((cap) => cap.provider === provider)?.status !== "ready",
   );
 
+  const openAiAccounts =
+    openSettings === null
+      ? null
+      : () => {
+          setOpen(false);
+          openSettings("studio");
+        };
+
   const addAiTool = () => {
     setQuery("");
+    if (openAiAccounts !== null) {
+      openAiAccounts();
+      return;
+    }
     if (firstProviderNeedingSetup !== undefined) {
       setTab(firstProviderNeedingSetup);
       return;
@@ -299,12 +311,21 @@ export function StudioModelPicker({
     return (
       <>
         {renderModelList(modelsForProvider(value, capabilities), "No models listed.", value)}
-        {onProviderAction !== undefined ? (
-          <StudioProviderConnectionBar
-            provider={value}
-            capability={cap}
-            onAction={onProviderAction}
-          />
+        {cap !== undefined && cap.status !== "ready" ? (
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-border px-1.5 pt-2 text-[11px]/4 text-muted-foreground">
+            <span>
+              {studioProviderConsumerLabels[value]}: {studioProviderStatusText(cap)}
+            </span>
+            {openAiAccounts !== null ? (
+              <button
+                type="button"
+                onClick={openAiAccounts}
+                className="inline-flex items-center rounded-sm px-1.5 py-0.5 text-[11px]/4 font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                Set up in AI Accounts
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </>
     );

@@ -21,6 +21,7 @@ import type {
 import { splitStudioTurn, studioBurstEndMs } from "../../lib/studioActivityBursts.ts";
 import { buildRunTarget } from "../../lib/studioModels.ts";
 import { computeStudioTimelineSwitches } from "../../lib/studioModelSwitch.ts";
+import { isStudioOnboardingActive } from "../../lib/studioOnboarding.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { Notice } from "../notice.tsx";
 import { PageHeader } from "../page-header.tsx";
@@ -48,8 +49,9 @@ import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-
 import { StudioPageHeading } from "./studio-page-heading.tsx";
 import { type StudioPreviewFocus, StudioPreviewPane } from "./studio-preview-pane.tsx";
 import { StudioProjectHome } from "./studio-project-home.tsx";
+import { StudioFirstRunHome } from "./studio-first-run-home.tsx";
+import { StudioOnboarding } from "./studio-onboarding.tsx";
 import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
-import { StudioSplitIcon } from "./studio-split-icon.tsx";
 
 const autoScrollThresholdPx = 80;
 const emptyLibraryFiles: ReadonlyArray<StudioLibraryFile> = [];
@@ -424,6 +426,7 @@ function StudioChatViewportInner({
   busyAction,
   capabilities,
   composerTarget,
+  coveredBySettings,
   onDecideApproval,
   onRecoverRun,
   onStartNewChatWithFile,
@@ -437,6 +440,7 @@ function StudioChatViewportInner({
   readonly busyAction: boolean;
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly composerTarget: RunTarget;
+  readonly coveredBySettings: boolean;
   readonly onDecideApproval: (
     runId: string,
     approvalId: string,
@@ -547,16 +551,7 @@ function StudioChatViewportInner({
             Loading conversation…
           </div>
         ) : page === undefined || page.messages.length === 0 ? (
-          <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-2 text-center">
-            <StudioSplitIcon aria-hidden="true" className="size-6 text-muted-foreground" />
-            <h2 className="font-display text-[15px]/5 font-semibold text-foreground">
-              Private Studio
-            </h2>
-            <p className="text-[13px]/5 text-muted-foreground">
-              Start a private conversation with your local agent. Studio creates an isolated working
-              folder automatically—just describe your task below.
-            </p>
-          </div>
+          <StudioEmptyConversation chatId={selectedChatId} coveredBySettings={coveredBySettings} />
         ) : (
           <div ref={contentRef} className="min-w-0">
             <StudioMessageTimeline
@@ -634,7 +629,7 @@ function StudioChatViewportInner({
  * Preserves scroll anchor whenever the user scrolls up to read earlier messages
  * and reveals a calm "Jump to latest" button until they return to the bottom.
  */
-function StudioChatViewport() {
+function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings: boolean }) {
   const selectedChatId = useStudioStore((s) => s.selectedChatId);
   const page = useStudioStore((s) =>
     s.selectedChatId !== null ? s.chatPages[s.selectedChatId] : undefined,
@@ -661,8 +656,15 @@ function StudioChatViewport() {
           reasoningEffort: selectedReasoningEffort,
         },
         selectedPermissionMode,
+        capabilities,
       ),
-    [selectedProvider, selectedModel, selectedReasoningEffort, selectedPermissionMode],
+    [
+      selectedProvider,
+      selectedModel,
+      selectedReasoningEffort,
+      selectedPermissionMode,
+      capabilities,
+    ],
   );
 
   const handlePreviewFile = useCallback(
@@ -683,6 +685,7 @@ function StudioChatViewport() {
       busyAction={busyAction}
       capabilities={capabilities}
       composerTarget={composerTarget}
+      coveredBySettings={coveredBySettings}
       onDecideApproval={actions.decideApproval}
       onRecoverRun={actions.recoverRun}
       onStartNewChatWithFile={actions.startNewChatWithFile}
@@ -692,20 +695,50 @@ function StudioChatViewport() {
 }
 
 /**
- * Self-subscribed setup slot so showing/updating provider setup cards never
- * couples `StudioPage` to streaming `text_delta` updates.
+ * An empty conversation: first-run setup for a scope that never finished it,
+ * else the warm Studio home. Self-subscribed so the choice reads a boolean.
+ */
+const StudioEmptyConversation = memo(function StudioEmptyConversation({
+  chatId,
+  coveredBySettings,
+}: {
+  readonly chatId: string | null;
+  readonly coveredBySettings: boolean;
+}) {
+  const onboarding = useStudioStore(isStudioOnboardingActive);
+  return onboarding ? (
+    <StudioOnboarding coveredBySettings={coveredBySettings} />
+  ) : (
+    <StudioFirstRunHome chatId={chatId} />
+  );
+});
+
+/**
+ * Self-subscribed recovery slot for the selected AI, so showing/updating it
+ * never couples `StudioPage` to streaming `text_delta` updates. First-run
+ * setup carries its own cards, so the slot stays empty while it shows.
  */
 const StudioProviderSetupSlot = memo(function StudioProviderSetupSlot() {
   const selectedProvider = useStudioStore((s) => s.selectedProvider);
   const capabilities = useStudioStore((s) => s.capabilities);
+  const runnerPhase = useStudioStore((s) => s.runnerPhase);
+  const onboarding = useStudioStore(isStudioOnboardingActive);
   const actions = useStudioStore((s) => s.actions);
   const cap = capabilities.find((entry) => entry.provider === selectedProvider);
-  if (cap === undefined || cap.status === "ready") {
+  // With no answer yet there is nothing to recover; once others answered, or
+  // the helper stopped, a missing AI is unavailable.
+  const unanswered =
+    capabilities.length === 0 && runnerPhase !== "circuit_open" && runnerPhase !== "stopped";
+  if (onboarding || cap?.status === "ready" || (cap === undefined && unanswered)) {
     return null;
   }
   return (
     <div className="shrink-0 px-4 pb-3 sm:px-6">
-      <StudioProviderSetupCard capability={cap} onAction={actions.triggerProviderAction} />
+      <StudioProviderSetupCard
+        provider={selectedProvider}
+        capability={cap}
+        onAction={actions.triggerProviderAction}
+      />
     </div>
   );
 });
@@ -856,7 +889,7 @@ export function StudioPage({
             <StudioProjectHome projectId={homeProjectId} />
           ) : (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-              <StudioChatViewport />
+              <StudioChatViewport coveredBySettings={coveredBySettings} />
 
               <StudioProviderSetupSlot />
 

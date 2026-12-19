@@ -141,6 +141,8 @@ export const makeFakeAdapter = (options: FakeAdapterOptions = {}): HarnessAdapte
   const models = options.models ?? ["fake-model-v1"];
   const descriptor: HarnessAdapterDescriptor = {
     provider,
+    driverKind: "fake",
+    defaultProviderInstanceId: `${provider}:default`,
     displayName: options.displayName ?? `Fake (${provider})`,
     supportsResume: true,
     supportsReasoningEffort: true,

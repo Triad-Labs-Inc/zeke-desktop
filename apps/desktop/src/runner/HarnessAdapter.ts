@@ -1,4 +1,6 @@
 import type {
+  RunnerModelInfo,
+  RunnerModelOptionDescriptor,
   RunnerProviderCapability,
   RunTarget,
   StudioActivityItem,
@@ -19,9 +21,12 @@ import type {
   StudioPermissionMode,
   StudioPlan,
   StudioProvider,
+  StudioReasoningEffort,
 } from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
+  defaultProviderInstanceId,
+  runnerModelOptionLimits,
   studioProviderPermissionModes,
   type StudioTerminalRunStatus,
 } from "@zeke/shared/studioState";
@@ -38,6 +43,16 @@ import type { ProcessHostService } from "./ProcessHost.ts";
 
 export interface HarnessAdapterDescriptor {
   readonly provider: StudioProvider;
+  /**
+   * Harness family that drives `provider` (`claude-code`, `codex`,
+   * `antigravity`, `fake`). Omitted means the provider id itself.
+   */
+  readonly driverKind?: string;
+  /**
+   * Instance id stamped on probed capabilities and used by run targets.
+   * Omitted means `defaultProviderInstanceId(provider)`.
+   */
+  readonly defaultProviderInstanceId?: string;
   readonly displayName: string;
   readonly supportsResume: boolean;
   readonly supportsReasoningEffort: boolean;
@@ -52,6 +67,43 @@ export interface HarnessAdapterDescriptor {
    */
   readonly supportedPermissionModes?: ReadonlyArray<StudioPermissionMode>;
 }
+
+export const descriptorDriverKind = (descriptor: HarnessAdapterDescriptor): string =>
+  descriptor.driverKind ?? descriptor.provider;
+
+export const descriptorProviderInstanceId = (descriptor: HarnessAdapterDescriptor): string =>
+  descriptor.defaultProviderInstanceId ?? defaultProviderInstanceId(descriptor.provider);
+
+const effortLabels: Readonly<Record<StudioReasoningEffort, string>> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  max: "Max",
+};
+
+/**
+ * Describes a model's reasoning effort as a generic option descriptor, keeping
+ * `supportsEffort` / `supportedEfforts` for older readers. A model that
+ * already declares options, or has no effort, is returned unchanged.
+ */
+export const withEffortOptionDescriptor = (info: RunnerModelInfo): RunnerModelInfo => {
+  if (info.options !== undefined) {
+    return info;
+  }
+  const efforts = info.supportsEffort === false ? [] : (info.supportedEfforts ?? []);
+  if (efforts.length === 0) {
+    return info;
+  }
+  const descriptor: RunnerModelOptionDescriptor = {
+    id: "reasoningEffort",
+    label: "Reasoning effort",
+    values: efforts
+      .slice(0, runnerModelOptionLimits.maxValuesPerOption)
+      .map((effort) => ({ id: effort, label: effortLabels[effort] })),
+    default: efforts.includes("medium") ? "medium" : (efforts[0] ?? null),
+  };
+  return { ...info, options: [descriptor] };
+};
 
 export const descriptorPermissionModes = (
   descriptor: HarnessAdapterDescriptor,
@@ -243,8 +295,14 @@ export const makeHarnessRegistry = (
       results.forEach((result, index) => {
         const adapter = selected[index];
         if (result.status === "fulfilled" && adapter !== undefined) {
+          const modelInfos = result.value.modelInfos;
           capabilities.push({
             ...result.value,
+            driverKind: descriptorDriverKind(adapter.descriptor),
+            providerInstanceId: descriptorProviderInstanceId(adapter.descriptor),
+            ...(modelInfos !== undefined
+              ? { modelInfos: modelInfos.map(withEffortOptionDescriptor) }
+              : {}),
             supportedPermissionModes: descriptorPermissionModes(adapter.descriptor),
           });
         }
