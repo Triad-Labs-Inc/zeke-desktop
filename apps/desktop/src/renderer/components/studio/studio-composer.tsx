@@ -257,7 +257,7 @@ export const StudioComposer = memo(function StudioComposer() {
           }}
           onKeyDown={handleKeyDown}
           placeholder="Ask Studio to research, draft, or build…"
-          className="max-h-48 min-h-[44px] w-full resize-none bg-transparent text-[14px]/5 text-foreground placeholder:text-muted-foreground focus:outline-none"
+          className="max-h-60 min-h-[44px] w-full resize-none overflow-y-auto bg-transparent text-[14px]/5 text-foreground field-sizing-content placeholder:text-muted-foreground focus:outline-none"
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2">
