@@ -106,7 +106,7 @@ export function SlackTag({
         partner !== null ? "min-w-0 max-w-[200px] shrink-[2]" : "shrink-0",
       )}
     >
-      {isPerson ? <SlackMark className="size-[9px] shrink-0 text-slack-mark" /> : null}
+      {isPerson ? <SlackMark className="size-[9px] shrink-0" /> : null}
       {partner !== null ? (
         <>
           <span className="min-w-0 truncate" title={partner}>
@@ -279,7 +279,7 @@ export function SlackProfileCard({
             {author.name}
           </p>
           <p className="flex items-center gap-[5px] text-[13px]/[18px] text-muted-foreground">
-            {isPerson ? <SlackMark className="size-2.5 text-slack-mark" /> : null}
+            {isPerson ? <SlackMark className="size-2.5" /> : null}
             <span className="truncate">
               {isPerson ? "Only in Slack" : "Slack app"}
               {author.company === null ? "" : ` · ${author.company}`}

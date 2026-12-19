@@ -269,7 +269,7 @@ function PreviewCard({
   const slackFooter =
     preview.source === "slack" ? (
       <p className="flex items-center gap-1.5 pt-1 text-xs/4 text-muted-foreground">
-        <SlackMark className="size-[13px] text-slack-mark" />
+        <SlackMark className="size-[13px]" />
         Preview from Slack
       </p>
     ) : null;

@@ -147,8 +147,8 @@ export function SlackDmHeaderMark({
   const copy = headerMarkCopy(mode, external);
 
   const iconClass = copy.muted
-    ? "size-5 shrink-0 p-0 text-slack-mark/50 hover:text-muted-foreground"
-    : "size-5 shrink-0 p-0 text-slack-mark hover:text-muted-foreground";
+    ? "size-5 shrink-0 p-0 opacity-45 hover:opacity-80"
+    : "size-5 shrink-0 p-0";
 
   return (
     <>

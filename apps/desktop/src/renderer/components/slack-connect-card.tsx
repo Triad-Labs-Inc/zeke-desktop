@@ -48,7 +48,7 @@ export function ConnectCard({
       className="flex flex-col items-start gap-4 rounded-[10px] border bg-card p-6"
     >
       <div className="flex size-10 items-center justify-center rounded-lg border bg-background">
-        <SlackMark className="size-5 text-foreground" />
+        <SlackMark className="size-5" />
       </div>
       <div className="flex flex-col gap-1">
         <h2 id={titleId} ref={titleRef} tabIndex={-1} className="font-display text-lg/6 font-bold">

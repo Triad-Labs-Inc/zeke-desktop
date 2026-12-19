@@ -29,6 +29,7 @@ import { Button } from "../src/ui/Button.tsx";
 import { Card } from "../src/ui/Card.tsx";
 import { ChevronDown, ChevronRight, Link, Search, X } from "../src/ui/icons.ts";
 import { QuietLabel } from "../src/ui/Marks.tsx";
+import { SlackMark } from "../src/ui/SlackMark.tsx";
 import { RowAvatar } from "../src/ui/RowAvatar.tsx";
 
 /**
@@ -398,10 +399,7 @@ export default function ShareScreen() {
                                   {row.kind === "channel" ? `#${row.title}` : row.title}
                                 </AppText>
                                 {row.slack ? (
-                                  <QuietLabel
-                                    label="Slack"
-                                    accessibilityLabel="Synced with Slack"
-                                  />
+                                  <SlackMark size={13} accessibilityLabel="Synced with Slack" />
                                 ) : null}
                                 {row.external ? (
                                   <QuietLabel

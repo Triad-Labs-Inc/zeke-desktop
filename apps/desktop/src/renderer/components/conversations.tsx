@@ -139,7 +139,7 @@ export function ConversationLabel({
   const slackBadge = syncedWithSlack ? (
     <>
       <span className="sr-only">, synced with Slack</span>
-      <SlackMark data-slack-mark="" className="size-[11px] shrink-0 text-slack-mark" />
+      <SlackMark data-slack-mark="" className="size-[11px] shrink-0" />
     </>
   ) : null;
   const count =

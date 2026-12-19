@@ -6,7 +6,7 @@ import { Notice } from "./notice.tsx";
 import { OnboardingCard, OnboardingDivider, OnboardingTitle } from "./onboarding-layout.tsx";
 import { cancelPendingSlack, isWaitingForSlack, SlackBrowserWait } from "./slack-browser-wait.tsx";
 import type { SlackChannelRow } from "./slack-channel-rows.tsx";
-import { SlackColorMark } from "./slack-mark.tsx";
+import { SlackMark } from "./slack-mark.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
@@ -251,7 +251,7 @@ export function SlackChannelPicker({
     <OnboardingCard labelledBy={titleId}>
       <div data-slack-status="" className="flex flex-wrap items-center gap-1.5">
         <p className="inline-flex w-fit items-center gap-2 rounded-full border border-onboarding-border bg-onboarding-canvas px-2.5 py-1 text-xs/4 font-medium">
-          <SlackColorMark className="size-3.5" />
+          <SlackMark className="size-3.5" />
           <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-online" />
           {teamName.trim() === "" ? "Connected to Slack" : `Connected to ${teamName} Slack`}
         </p>

@@ -192,7 +192,7 @@ function SlackCandidateLabel({
 }) {
   return (
     <span className="ml-auto flex min-w-0 shrink-0 items-center gap-1 text-xs text-muted-foreground">
-      <SlackMark className="size-[10px] shrink-0 text-slack-mark" />
+      <SlackMark className="size-[10px] shrink-0" />
       {company !== null ? (
         <>
           <span className="max-w-[140px] truncate" title={company}>
