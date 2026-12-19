@@ -1,9 +1,13 @@
 import type { StudioLibraryFile, StudioLibraryFileFilter, StudioScope } from "@zeke/shared";
-import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
+import type {
+  StudioDocumentKind,
+  StudioDocumentPatchRequest,
+} from "@zeke/shared/studioDocumentContracts";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import type { StoreApi } from "zustand/vanilla";
 import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
 import { livePreviewPayloadAfterPatch, refreshesLivePreviewInPlace } from "./studioLivePreview.ts";
+import { upsertRunFile } from "./studioPatches.ts";
 import { pendingDocSaveInFlight } from "./studioWorkspaceSwitch.ts";
 import {
   sameStudioScope,
@@ -102,6 +106,12 @@ const exportDisclosure = (
     ? { fileId, versionNumber, title: `Exported ${fileName}`, warnings }
     : null;
 
+const untitledTitleOf: Readonly<Record<StudioDocumentKind, string>> = {
+  doc: "Untitled",
+  slides: "Untitled deck",
+  sheets: "Untitled sheet",
+};
+
 export const createStudioPreviewAndSearchActions = (
   deps: StudioPreviewAndSearchActionsDeps,
 ): {
@@ -119,6 +129,8 @@ export const createStudioPreviewAndSearchActions = (
     | "importSlidesImage"
     | "importDocImage"
     | "createPrivateDoc"
+    | "importLibraryFiles"
+    | "deleteLibraryFile"
     | "takeTitleFocus"
     | "patchDocument"
     | "exportDocumentToDownloads"
@@ -395,11 +407,69 @@ export const createStudioPreviewAndSearchActions = (
         }
       }
 
+      let nextChatPages = prev.chatPages;
+      for (const [chatId, page] of Object.entries(prev.chatPages)) {
+        let updatedFilesByRun: Record<string, ReadonlyArray<StudioLibraryFile>> | undefined;
+        if (page.filesByRun !== undefined) {
+          for (const [runId, files] of Object.entries(page.filesByRun)) {
+            let changed = false;
+            const updated: Array<StudioLibraryFile> = [];
+            for (const entry of files) {
+              const active = activeById.get(entry.fileId);
+              if (active !== undefined && active !== entry) {
+                changed = true;
+                updated.push(active);
+              } else {
+                // Keep entries outside a limited library snapshot; confirmed soft-deletes
+                // arrive via `reconcileLibraryUpserts` with `deletedAt !== null`.
+                updated.push(entry);
+              }
+            }
+            if (changed) {
+              updatedFilesByRun ??= { ...page.filesByRun };
+              updatedFilesByRun[runId] = updated;
+            }
+          }
+        }
+        const nextFilesByRun = updatedFilesByRun ?? page.filesByRun;
+        let nextPageLibraryFiles = page.libraryFiles;
+        if (page.libraryFiles !== undefined) {
+          let changed = false;
+          const updated: Array<StudioLibraryFile> = [];
+          for (const entry of page.libraryFiles) {
+            const active = activeById.get(entry.fileId);
+            if (active !== undefined && active !== entry) {
+              changed = true;
+              updated.push(active);
+            } else {
+              updated.push(entry);
+            }
+          }
+          if (changed) {
+            nextPageLibraryFiles = updated;
+          }
+        }
+        if (nextFilesByRun !== page.filesByRun || nextPageLibraryFiles !== page.libraryFiles) {
+          if (nextChatPages === prev.chatPages) {
+            nextChatPages = { ...prev.chatPages };
+          }
+          nextChatPages = {
+            ...nextChatPages,
+            [chatId]: {
+              ...page,
+              ...(nextFilesByRun !== undefined ? { filesByRun: nextFilesByRun } : {}),
+              ...(nextPageLibraryFiles !== undefined ? { libraryFiles: nextPageLibraryFiles } : {}),
+            },
+          };
+        }
+      }
+
       if (
         nextSearchResults === prev.fileSearchResults &&
         nextPreviewTarget === prev.previewTarget &&
         nextPreviewState === prev.previewState &&
-        nextPreviewDisclosure === prev.previewDisclosure
+        nextPreviewDisclosure === prev.previewDisclosure &&
+        nextChatPages === prev.chatPages
       ) {
         return prev;
       }
@@ -413,6 +483,7 @@ export const createStudioPreviewAndSearchActions = (
         ...(nextPreviewDisclosure !== prev.previewDisclosure
           ? { previewDisclosure: nextPreviewDisclosure }
           : {}),
+        ...(nextChatPages !== prev.chatPages ? { chatPages: nextChatPages } : {}),
       };
     });
 
@@ -506,11 +577,45 @@ export const createStudioPreviewAndSearchActions = (
         }
       }
 
+      let nextChatPages = prev.chatPages;
+      for (const [chatId, page] of Object.entries(prev.chatPages)) {
+        let nextFilesByRun = page.filesByRun;
+        let nextPageLibraryFiles = page.libraryFiles;
+        for (const file of upsertedFiles) {
+          nextFilesByRun = upsertRunFile(nextFilesByRun, file, null);
+          if (
+            nextPageLibraryFiles !== undefined &&
+            nextPageLibraryFiles.some((entry) => entry.fileId === file.fileId)
+          ) {
+            nextPageLibraryFiles =
+              file.deletedAt !== null
+                ? nextPageLibraryFiles.filter((entry) => entry.fileId !== file.fileId)
+                : nextPageLibraryFiles.map((entry) =>
+                    entry.fileId === file.fileId ? file : entry,
+                  );
+          }
+        }
+        if (nextFilesByRun !== page.filesByRun || nextPageLibraryFiles !== page.libraryFiles) {
+          if (nextChatPages === prev.chatPages) {
+            nextChatPages = { ...prev.chatPages };
+          }
+          nextChatPages = {
+            ...nextChatPages,
+            [chatId]: {
+              ...page,
+              ...(nextFilesByRun !== undefined ? { filesByRun: nextFilesByRun } : {}),
+              ...(nextPageLibraryFiles !== undefined ? { libraryFiles: nextPageLibraryFiles } : {}),
+            },
+          };
+        }
+      }
+
       if (
         nextSearchResults === prev.fileSearchResults &&
         nextPreviewTarget === prev.previewTarget &&
         nextPreviewState === prev.previewState &&
-        nextPreviewDisclosure === prev.previewDisclosure
+        nextPreviewDisclosure === prev.previewDisclosure &&
+        nextChatPages === prev.chatPages
       ) {
         return prev;
       }
@@ -524,6 +629,7 @@ export const createStudioPreviewAndSearchActions = (
         ...(nextPreviewDisclosure !== prev.previewDisclosure
           ? { previewDisclosure: nextPreviewDisclosure }
           : {}),
+        ...(nextChatPages !== prev.chatPages ? { chatPages: nextChatPages } : {}),
       };
     });
 
@@ -856,7 +962,7 @@ export const createStudioPreviewAndSearchActions = (
         return api.importStudioDocImage({ ...request, expectedScope: state.scope });
       },
 
-      createPrivateDoc: async () => {
+      createPrivateDoc: async (kind = "doc") => {
         const api = getApi();
         const state = get();
         if (api === undefined || state.scope === null) {
@@ -866,8 +972,8 @@ export const createStudioPreviewAndSearchActions = (
         set({ busyAction: true, actionError: null });
         try {
           const answer = await api.createStudioDocument({
-            kind: "doc",
-            title: "Untitled",
+            kind,
+            title: untitledTitleOf[kind],
             expectedScope: state.scope,
           });
           if (get().scopeGeneration !== gen) {
@@ -884,15 +990,88 @@ export const createStudioPreviewAndSearchActions = (
               ? prev.libraryFiles
               : [file, ...prev.libraryFiles],
             fileVersionsById: { ...prev.fileVersionsById, [file.fileId]: [version] },
-            pendingTitleFocusFileId: file.fileId,
+            // Only a doc's editor has a title to type into first.
+            ...(kind === "doc" ? { pendingTitleFocusFileId: file.fileId } : {}),
           }));
           void openFilePreview(file.fileId, null);
           return file.fileId;
         } catch {
           if (get().scopeGeneration === gen) {
-            set({ busyAction: false, actionError: "Could not start a new private doc." });
+            set({
+              busyAction: false,
+              actionError: `Could not start a new private ${kind === "doc" ? "doc" : kind === "slides" ? "deck" : "sheet"}.`,
+            });
           }
           return null;
+        }
+      },
+
+      importLibraryFiles: async (projectId = null) => {
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null) {
+          return 0;
+        }
+        const gen = state.scopeGeneration;
+        const scope = state.scope;
+        try {
+          // No chat: the files go to the library only, never into a message draft.
+          const answer = await api.pickStudioAttachments({ chatId: null, expectedScope: scope });
+          if (get().scopeGeneration !== gen) {
+            return 0;
+          }
+          if (!answer.ok) {
+            set({ actionError: answer.message });
+            return 0;
+          }
+          const fileIds = answer.data.flatMap((ref) =>
+            ref.fileId === undefined ? [] : [ref.fileId],
+          );
+          if (projectId !== null) {
+            for (const fileId of fileIds) {
+              await api.moveStudioFileToProject({ fileId, projectId, expectedScope: scope });
+            }
+          }
+          if (fileIds.length > 0 && get().scopeGeneration === gen) {
+            await refreshLibraryFiles();
+          }
+          return fileIds.length;
+        } catch {
+          if (get().scopeGeneration === gen) {
+            set({ actionError: "Could not import files right now. Try again." });
+          }
+          return 0;
+        }
+      },
+
+      deleteLibraryFile: async (fileId) => {
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null) {
+          return false;
+        }
+        const gen = state.scopeGeneration;
+        set({ busyAction: true, actionError: null });
+        try {
+          const answer = await api.deleteStudioLibraryFile({ fileId, expectedScope: state.scope });
+          if (get().scopeGeneration !== gen) {
+            return false;
+          }
+          if (!answer.ok) {
+            set({ busyAction: false, actionError: answer.message });
+            return false;
+          }
+          set((prev) => ({
+            busyAction: false,
+            libraryFiles: prev.libraryFiles.filter((entry) => entry.fileId !== fileId),
+          }));
+          reconcileLibraryUpserts([answer.data]);
+          return true;
+        } catch {
+          if (get().scopeGeneration === gen) {
+            set({ busyAction: false, actionError: "Could not delete this file. Try again." });
+          }
+          return false;
         }
       },
 

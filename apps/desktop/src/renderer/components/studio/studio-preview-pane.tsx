@@ -1,3 +1,5 @@
+import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
+import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import { memo, useCallback, useMemo } from "react";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { FilePreviewShell } from "../file-preview/file-preview-shell.tsx";
@@ -12,17 +14,37 @@ import {
 import { studioNameWithoutExtension } from "../../../studioPublishKinds.ts";
 import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
 import { StudioDocEditor } from "./studio-doc-editor.tsx";
+import { StudioExpandToggle, StudioFocusBanner } from "./studio-focus-controls.tsx";
 import { StudioPublishBar } from "./studio-publish-bar.tsx";
 import { StudioSheetsViewer } from "./studio-sheets-viewer.tsx";
 import { StudioSlidesDocument } from "./studio-slides-document.tsx";
 import type { SlidesEditorMenuGroup, SlidesEditorMenuItem } from "./studio-slides-editor.tsx";
+
+/** Decks and sheets open wider beside a chat than docs and other files (board 08, spec 06). */
+const wideKinds: ReadonlySet<string> = new Set(["presentation", "spreadsheet", "csv"]);
+const defaultRatioFor = (pathOrName: string): number =>
+  wideKinds.has(studioFileKindForPath(pathOrName)) ? 0.6 : 0.5;
+
+/** How an expanded preview goes back, from the page it was opened on. */
+export interface StudioPreviewFocus {
+  readonly expanded: boolean;
+  readonly onToggleExpand: () => void;
+  /** "Back to chat", or "Back to files" from All files. */
+  readonly backLabel: string;
+  /** Back to the chat with its message box focused; left out where there is no message box. */
+  readonly onAskStudio?: (() => void) | undefined;
+}
 
 /**
  * Self-subscribed Studio split-pane preview wrapper.
  * Reads only preview + library metadata slices so streaming `text_delta`
  * updates in the adjacent chat viewport never re-render the preview pane.
  */
-export const StudioPreviewPane = memo(function StudioPreviewPane() {
+export const StudioPreviewPane = memo(function StudioPreviewPane({
+  focus,
+}: {
+  readonly focus?: StudioPreviewFocus | undefined;
+} = {}) {
   const previewTarget = useStudioStore((s) => s.previewTarget);
   const previewState = useStudioStore((s) => s.previewState);
   const previewDisclosure = useStudioStore((s) => s.previewDisclosure);
@@ -111,7 +133,11 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
     const subtitlePath = file?.relativePath ?? readyPayload?.relativePath;
     return {
       id: previewTarget.fileId,
-      displayName: file?.displayName ?? readyPayload?.displayName ?? "File",
+      // Studio's own documents show their title, never `.slides.json`.
+      displayName: studioDisplayTitle({
+        displayName: file?.displayName ?? readyPayload?.displayName ?? "File",
+        relativePath: subtitlePath ?? null,
+      }),
       ...(subtitlePath !== undefined ? { subtitlePath } : {}),
       mimeType: file?.mimeType ?? readyPayload?.mimeType ?? "application/octet-stream",
       sizeBytes: file?.sizeBytes ?? readyPayload?.sizeBytes ?? 0,
@@ -257,6 +283,11 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
     return null;
   }
 
+  const expandToggle =
+    focus !== undefined ? (
+      <StudioExpandToggle expanded={focus.expanded} onToggle={focus.onToggleExpand} />
+    ) : undefined;
+
   const customViewer =
     readyPayload?.kind === "slides" ? (
       <StudioSlidesDocument
@@ -277,6 +308,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
         onOpenExternal={previewActions.onOpenExternal}
         onClose={previewActions.onClose}
         scope={scope}
+        headerControls={expandToggle}
       />
     ) : readyPayload?.kind === "sheets" ? (
       <div className="flex min-h-0 flex-1 flex-col">
@@ -350,6 +382,19 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
       customViewerHasHeader={readyPayload?.kind === "slides"}
       notice={notice}
       disclosure={disclosure}
+      defaultWidthRatio={defaultRatioFor(source.subtitlePath ?? source.displayName)}
+      expanded={focus?.expanded === true}
+      onToggleExpand={focus?.onToggleExpand}
+      headerTrail={expandToggle}
+      focusBanner={
+        focus !== undefined ? (
+          <StudioFocusBanner
+            backLabel={focus.backLabel}
+            onBack={focus.onToggleExpand}
+            onAskStudio={focus.onAskStudio}
+          />
+        ) : undefined
+      }
     />
   );
 });

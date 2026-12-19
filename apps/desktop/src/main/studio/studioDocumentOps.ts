@@ -22,8 +22,10 @@ import {
   studioDocumentSchemaVersion,
   type StudioLibraryFile,
   type StudioLibraryFileVersion,
+  type StudioDocumentKind,
   studioMaxDocumentBytes,
   studioMaxDocumentPatchOps,
+  studioMaxDocumentTitleLength,
   type StudioScope,
   studioDocumentKinds,
 } from "@zeke/shared";
@@ -38,6 +40,7 @@ import {
 } from "../../studio/fsHelpers.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
+import { stripControlAndBidiChars } from "./studioDirectoryPaths.ts";
 import { resolveScopedDocumentFileId } from "./studioDocumentRef.ts";
 import {
   applyDocumentPatchOps,
@@ -97,6 +100,31 @@ export interface StudioDocumentExecutionContext {
    */
   readonly caller?: "agent";
 }
+
+/**
+ * The library name of a Studio document titled `title`: the title on one
+ * line, then its kind's suffix (`Q3 Board Deck.slides.json`), which the
+ * window never shows. `undefined` for an empty title, which keeps the name.
+ */
+export const studioDocumentDisplayNameFor = (
+  title: string,
+  kind: StudioDocumentKind,
+): string | undefined => {
+  const withoutControls = stripControlAndBidiChars(
+    Array.from(title, (ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || ch === "/" || ch === "\\") {
+        return " ";
+      }
+      return ch;
+    }).join(""),
+  );
+  const oneLine = withoutControls
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, studioMaxDocumentTitleLength);
+  return oneLine.length === 0 ? undefined : `${oneLine}${defaultExtensionForDocumentKind(kind)}`;
+};
 
 const agentKindRefused = (kind: string) =>
   failDocOp(
@@ -441,6 +469,10 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     readonly sourceChatId: string | null;
     readonly sourceChatTitle?: string | null;
     readonly runId: string | null;
+    /** The chat whose run made this version: its page hears of the file too. */
+    readonly chatId?: string | null;
+    /** The name to show from this version on, when the document's title changed. */
+    readonly nextDisplayName?: string;
     readonly expectedLiveSha256?: string;
   }): Effect.Effect<
     StudioDocumentOpResult<{
@@ -482,6 +514,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         expectedSha256: staged.sha256,
         expectedSizeBytes: staged.sizeBytes,
         displayName: args.displayName,
+        ...(args.nextDisplayName !== undefined ? { nextDisplayName: args.nextDisplayName } : {}),
         relativePath: args.relativePath,
         origin: "generated",
         mimeType: defaultMimeTypeForDocumentKind(args.document.kind),
@@ -490,15 +523,20 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         runId: args.runId,
         skipIfLatestMatches: false,
         pruneMaxVersions: studioMaxLibraryVersions,
+        rejectDeleted: true,
         ...(args.expectedLiveSha256 !== undefined
           ? { expectedLiveSha256: args.expectedLiveSha256 }
           : {}),
       }).pipe(
         Effect.tap((promoted) =>
           Effect.gen(function* () {
-            yield* projection.emitScopePatches(args.scope, [
-              { kind: "library_file_upserted", file: promoted.file },
-            ]);
+            const patches = [
+              { kind: "library_file_upserted" as const, file: promoted.file, runId: args.runId },
+            ];
+            yield* projection.emitScopePatches(args.scope, patches);
+            if (args.chatId !== undefined && args.chatId !== null) {
+              yield* projection.emitChatPatchesOrInvalidate(args.scope, args.chatId, patches);
+            }
             onVersionCommitted?.(args.scope, promoted.file, promoted.version);
           }),
         ),
@@ -533,6 +571,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
                 "version_conflict",
                 "Document changed externally before commit; reload before patching.",
               );
+            }
+            if (err["_tag"] === "StudioNotFoundError") {
+              return failDocOp("not_found", "Document was deleted before it could be saved.");
             }
             if (err["_tag"] !== "StudioPromotionError") {
               onStoreError?.(args.scope, err);
@@ -668,6 +709,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             sourceChatId,
             sourceChatTitle,
             runId: ctx.runId ?? null,
+            chatId: ctx.chatId ?? null,
           });
           return committed.ok
             ? {
@@ -816,15 +858,24 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             return failDocOp("storage_error", "Studio session or scope is no longer active.");
           }
 
+          // A new title is the name the library shows from now on (All files,
+          // previews, search); the file keeps its path and kind suffix.
+          const nextDisplayName =
+            nextDocument.title !== currentRead.data.document.title
+              ? studioDocumentDisplayNameFor(nextDocument.title, nextDocument.kind)
+              : undefined;
+
           const committed = yield* commitDocumentUnlocked({
             scope: ctx.scope,
             fileId: targetFileId,
             document: nextDocument,
             canonicalJson: checked.canonicalJson,
             displayName: existingFile.displayName,
+            ...(nextDisplayName !== undefined ? { nextDisplayName } : {}),
             relativePath: existingFile.relativePath,
             sourceChatId: existingFile.sourceChatId,
             runId: ctx.runId ?? null,
+            chatId: ctx.chatId ?? null,
             expectedLiveSha256: latest.sha256,
           });
           if (!committed.ok) {

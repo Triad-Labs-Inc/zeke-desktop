@@ -18,7 +18,10 @@ import type {
   StudioScope,
   StudioSettings,
 } from "@zeke/shared";
-import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
+import type {
+  StudioDocumentKind,
+  StudioDocumentPatchRequest,
+} from "@zeke/shared/studioDocumentContracts";
 import { sameStudioScope } from "@zeke/shared/studioState";
 import { defaultStudioSettings } from "@zeke/shared/studioTitles";
 import type {
@@ -268,10 +271,18 @@ export interface StudioStoreActions {
     request: Pick<StudioImportDocImageRequest, "name" | "bytes">,
   ) => Promise<StudioAnswer<StudioDocImageImport>>;
   /**
-   * Starts a new private doc in the library and opens it, entirely on this
-   * computer; answers its file id, or `null` when it could not be made.
+   * Starts a new private doc (or, with `kind`, a deck or a sheet) in the
+   * library and opens it, entirely on this computer; answers its file id,
+   * or `null` when it could not be made.
    */
-  readonly createPrivateDoc: () => Promise<string | null>;
+  readonly createPrivateDoc: (kind?: StudioDocumentKind) => Promise<string | null>;
+  /**
+   * Picks files on this computer and copies them into the private library,
+   * into `projectId` when given; answers how many were added.
+   */
+  readonly importLibraryFiles: (projectId?: string | null) => Promise<number>;
+  /** Takes a file out of the private library (its versions stay on disk). */
+  readonly deleteLibraryFile: (fileId: string) => Promise<boolean>;
   /**
    * Whether the editor of `fileId` takes the caret into its title: once,
    * for the doc New doc just made.

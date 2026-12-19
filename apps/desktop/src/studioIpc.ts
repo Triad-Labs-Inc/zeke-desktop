@@ -91,6 +91,7 @@ export const StudioIpcChannel = {
   listArchivedStudioChats: "studio:list-archived-chats",
   moveStudioChatToProject: "studio:move-chat-to-project",
   moveStudioFileToProject: "studio:move-file-to-project",
+  deleteStudioLibraryFile: "studio:delete-library-file",
   getStudioSettings: "studio:get-settings",
   updateStudioSettings: "studio:update-settings",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
@@ -145,6 +146,7 @@ export const studioChannels = [
   StudioIpcChannel.listArchivedStudioChats,
   StudioIpcChannel.moveStudioChatToProject,
   StudioIpcChannel.moveStudioFileToProject,
+  StudioIpcChannel.deleteStudioLibraryFile,
   StudioIpcChannel.getStudioSettings,
   StudioIpcChannel.updateStudioSettings,
 ] as const;
@@ -245,6 +247,8 @@ export interface StudioChatPage {
   readonly activities: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
   readonly handoffReceipts: Readonly<Record<string, StudioHandoffReceipt>>;
   readonly libraryFiles?: ReadonlyArray<StudioLibraryFile>;
+  /** The live files each run of this chat made or changed, newest first, by run. */
+  readonly filesByRun?: Readonly<Record<string, ReadonlyArray<StudioLibraryFile>>>;
 }
 
 export type StudioPatch =
@@ -308,6 +312,8 @@ export type StudioPatch =
   | {
       readonly kind: "library_file_upserted";
       readonly file: StudioLibraryFile;
+      /** The run that made this version, when one did: its turn shows the file. */
+      readonly runId?: string | null;
     }
   | {
       /** A project was made or changed; one with `archivedAt` set leaves the lists. */
@@ -401,6 +407,11 @@ export interface StudioMoveFileToProjectRequest extends StudioExpectedScopeGuard
   readonly fileId: string;
   /** `null` takes the file out of any project. */
   readonly projectId: string | null;
+}
+
+/** Takes a file out of the private library: it leaves All files, search and previews. */
+export interface StudioDeleteLibraryFileRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
 }
 
 export interface StudioUpdateSettingsRequest extends StudioExpectedScopeGuard {
@@ -856,6 +867,9 @@ export interface StudioZekeApi {
   ) => Promise<StudioAnswer<StudioChat>>;
   readonly moveStudioFileToProject: (
     request: StudioMoveFileToProjectRequest,
+  ) => Promise<StudioAnswer<StudioLibraryFile>>;
+  readonly deleteStudioLibraryFile: (
+    request: StudioDeleteLibraryFileRequest,
   ) => Promise<StudioAnswer<StudioLibraryFile>>;
   readonly getStudioSettings: (
     expectedScope?: StudioScope,

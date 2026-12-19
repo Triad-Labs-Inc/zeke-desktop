@@ -153,13 +153,13 @@ export const buildLibraryFilePaths = (
 const maxAttachmentNameBytes = 180;
 const maxAttachmentExtBytes = 24;
 
-const stripControlAndBidiChars = (value: string): string => {
+export const stripControlAndBidiChars = (value: string): string => {
   let out = "";
   for (const char of value) {
     const code = char.codePointAt(0) ?? 0;
     if (
       code <= 0x1f ||
-      code === 0x7f ||
+      (code >= 0x7f && code <= 0x9f) ||
       (code >= 0x202a && code <= 0x202e) ||
       (code >= 0x2066 && code <= 0x2069)
     ) {

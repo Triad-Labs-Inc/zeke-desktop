@@ -679,6 +679,20 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           : { ok: true, data: { ...existing, projectId: request.projectId } },
       );
     },
+    deleteStudioLibraryFile: (request) => {
+      record("deleteStudioLibraryFile", request);
+      if (options.studioHandlers?.deleteStudioLibraryFile !== undefined) {
+        return options.studioHandlers.deleteStudioLibraryFile(request);
+      }
+      const existing = (currentSnapshot.libraryFiles ?? []).find(
+        (f) => f.fileId === request.fileId,
+      );
+      return Promise.resolve<StudioAnswer<StudioLibraryFile>>(
+        existing === undefined
+          ? { ok: false, error: "not_found", message: "Studio library_file was not found." }
+          : { ok: true, data: { ...existing, deletedAt: "2026-04-05T00:00:00.000Z" } },
+      );
+    },
     getStudioSettings: (expectedScope) => {
       record("getStudioSettings", expectedScope);
       if (options.studioHandlers?.getStudioSettings !== undefined) {

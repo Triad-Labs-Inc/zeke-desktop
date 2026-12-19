@@ -289,6 +289,38 @@ export const buildStudioScopeData = (
     };
   });
 
+/** Most runs a page asks for the files of: the store reads at most this many at once. */
+const maxFileRunsPerPage = 64;
+
+/**
+ * The live library files each run made or changed, newest first, for the
+ * cards in its turn. A page with no runs, or a store that cannot answer,
+ * shows no cards rather than failing.
+ */
+const listFilesByRun = (
+  store: StudioStoreService,
+  scope: StudioScope,
+  runIds: ReadonlyArray<string>,
+): Effect.Effect<Readonly<Record<string, ReadonlyArray<StudioLibraryFile>>>> => {
+  const recentRunIds = runIds.slice(-maxFileRunsPerPage);
+  if (recentRunIds.length === 0) {
+    return Effect.succeed({});
+  }
+  return store.listActiveLibraryFilesTouchedByRuns(scope, recentRunIds, 128).pipe(
+    Effect.map((touched) => {
+      const byRun: Record<string, Array<StudioLibraryFile>> = {};
+      for (const { runId, file } of touched) {
+        const list = (byRun[runId] ??= []);
+        if (!list.some((entry) => entry.fileId === file.fileId)) {
+          list.push(file);
+        }
+      }
+      return byRun;
+    }),
+    Effect.orElseSucceed(() => ({})),
+  );
+};
+
 export const buildStudioChatPage = (
   store: StudioStoreService,
   scope: StudioScope,
@@ -308,6 +340,11 @@ export const buildStudioChatPage = (
     ]);
     const activities: Record<string, ReadonlyArray<StudioActivityItem>> = {};
     const handoffReceipts: Record<string, StudioHandoffReceipt> = {};
+    const filesByRun = yield* listFilesByRun(
+      store,
+      scope,
+      runs.map((run) => run.runId),
+    );
     for (const run of runs) {
       const events = yield* store.listRunEvents(scope, run.runId);
       activities[run.runId] = extractActivitiesForRun(events);
@@ -327,6 +364,7 @@ export const buildStudioChatPage = (
       activities,
       handoffReceipts,
       libraryFiles,
+      filesByRun,
     };
   });
 

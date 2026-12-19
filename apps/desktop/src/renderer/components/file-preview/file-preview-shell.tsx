@@ -14,6 +14,7 @@ import {
   useState,
 } from "react";
 import { Button } from "../ui/button.tsx";
+import { isEditableTarget } from "../../lib/editableTarget.ts";
 import { escapeClosesPreview } from "../../lib/previewEscape.ts";
 import {
   type FilePreviewActions,
@@ -30,6 +31,7 @@ import { TextPreview } from "./text-preview.tsx";
 import { XlsxViewer } from "./xlsx-viewer.tsx";
 
 const minPaneWidthPx = 360;
+/** The widest pane before its parent is measured, and the widest a default ratio asks for. */
 const maxPaneWidthPx = 880;
 const defaultPaneWidthPx = 520;
 const minAdjacentWidthPx = 320;
@@ -193,6 +195,11 @@ export function FilePreviewShell({
   customViewerHasHeader = false,
   notice,
   disclosure,
+  defaultWidthRatio,
+  expanded = false,
+  onToggleExpand,
+  focusBanner,
+  headerTrail,
 }: {
   readonly source: FilePreviewSource;
   readonly actions: FilePreviewActions;
@@ -205,11 +212,26 @@ export function FilePreviewShell({
   readonly customViewerHasHeader?: boolean;
   readonly notice?: string | undefined;
   readonly disclosure?: FilePreviewDisclosure | undefined;
+  /**
+   * The pane's share of its parent until the divider is moved, such as
+   * 0.6 for a deck or a sheet. Left out, the pane opens at 520px.
+   */
+  readonly defaultWidthRatio?: number | undefined;
+  /** The pane fills its parent, the view beside it folded away but kept. */
+  readonly expanded?: boolean;
+  /** Expands or folds the pane; with it, Escape folds an expanded pane instead of closing it. */
+  readonly onToggleExpand?: (() => void) | undefined;
+  /** Shown over the pane while it is expanded, such as the way back to the chat. */
+  readonly focusBanner?: ReactNode;
+  /** More of the host's own controls in the header, before Close, such as Expand. */
+  readonly headerTrail?: ReactNode;
 }) {
   const asideRef = useRef<HTMLElement | null>(null);
-  const [paneWidth, setPaneWidth] = useState(defaultPaneWidthPx);
+  // The width the divider was moved to; until then the pane follows `defaultWidthRatio`.
+  const [userWidth, setUserWidth] = useState<number | null>(null);
   const [containerWidth, setContainerWidth] = useState<number | null>(null);
   const [zoom, setZoom] = useState(1);
+  const [dragging, setDragging] = useState(false);
   const dragStateRef = useRef<{ readonly startX: number; readonly startWidth: number } | null>(
     null,
   );
@@ -232,12 +254,18 @@ export function FilePreviewShell({
     return () => observer.disconnect();
   }, []);
 
+  // A hidden column (Settings open over the workspace) measures 0: keep the last real width.
   const hasMeasurement = containerWidth !== null && containerWidth > 0;
   const isCompactLayout = hasMeasurement && containerWidth < minAdjacentWidthPx + minPaneWidthPx;
   const maxSplitWidth = hasMeasurement
-    ? Math.max(minPaneWidthPx, Math.min(maxPaneWidthPx, containerWidth - minAdjacentWidthPx))
+    ? Math.max(minPaneWidthPx, containerWidth - minAdjacentWidthPx)
     : maxPaneWidthPx;
-  const effectiveWidth = clampWidth(paneWidth, minPaneWidthPx, maxSplitWidth);
+  const ratioWidth =
+    defaultWidthRatio !== undefined && hasMeasurement
+      ? Math.min(Math.round(containerWidth * defaultWidthRatio), Math.max(maxPaneWidthPx, 960))
+      : defaultPaneWidthPx;
+  const effectiveWidth = clampWidth(userWidth ?? ratioWidth, minPaneWidthPx, maxSplitWidth);
+  const isExpanded = expanded && !isCompactLayout;
 
   const handleResizePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (isCompactLayout) {
@@ -246,6 +274,7 @@ export function FilePreviewShell({
     event.preventDefault();
     event.currentTarget.setPointerCapture?.(event.pointerId);
     dragStateRef.current = { startX: event.clientX, startWidth: effectiveWidth };
+    setDragging(true);
   };
 
   const handleResizePointerMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -254,40 +283,55 @@ export function FilePreviewShell({
       return;
     }
     const delta = drag.startX - event.clientX;
-    setPaneWidth(clampWidth(drag.startWidth + delta, minPaneWidthPx, maxSplitWidth));
+    setUserWidth(clampWidth(drag.startWidth + delta, minPaneWidthPx, maxSplitWidth));
   };
 
   const handleResizePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (dragStateRef.current !== null) {
       event.currentTarget.releasePointerCapture?.(event.pointerId);
       dragStateRef.current = null;
+      setDragging(false);
     }
   };
 
   const handleResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "ArrowLeft") {
       event.preventDefault();
-      setPaneWidth((prev) => clampWidth(prev + 24, minPaneWidthPx, maxSplitWidth));
+      setUserWidth(clampWidth(effectiveWidth + 24, minPaneWidthPx, maxSplitWidth));
     } else if (event.key === "ArrowRight") {
       event.preventDefault();
-      setPaneWidth((prev) => clampWidth(prev - 24, minPaneWidthPx, maxSplitWidth));
+      setUserWidth(clampWidth(effectiveWidth - 24, minPaneWidthPx, maxSplitWidth));
     }
   };
 
   const onClose = actions.onClose;
-  const escapeCloses = customViewer === undefined || !customViewerHasHeader;
+  // Expanded, Escape goes back to the split view first: a text field, menu,
+  // dialog or presentation that takes Escape keeps it.
+  const escapeFolds = isExpanded && onToggleExpand !== undefined;
+  const escapeCloses = !escapeFolds && (customViewer === undefined || !customViewerHasHeader);
   useEffect(() => {
-    if (!escapeCloses) {
+    if (!escapeCloses && !escapeFolds) {
       return undefined;
     }
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (escapeClosesPreview(event)) {
-        onClose();
+      if (asideRef.current?.closest("[hidden]") !== null) {
+        return;
       }
+      if (!escapeClosesPreview(event)) {
+        return;
+      }
+      if (escapeFolds) {
+        if (!isEditableTarget(event.target)) {
+          event.preventDefault();
+          onToggleExpand();
+        }
+        return;
+      }
+      onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [escapeCloses, onClose]);
+  }, [escapeCloses, escapeFolds, onClose, onToggleExpand]);
 
   const viewer = resolveRegisteredViewer(
     source.mimeType,
@@ -304,14 +348,28 @@ export function FilePreviewShell({
       ref={asideRef}
       aria-label={`Preview of ${source.displayName}`}
       data-preview-layout={isCompactLayout ? "compact" : "split"}
-      style={isCompactLayout ? undefined : { width: `${effectiveWidth}px` }}
+      data-preview-expanded={isExpanded ? "true" : undefined}
+      data-preview-motion={dragging ? "still" : "ease"}
+      style={
+        isCompactLayout
+          ? undefined
+          : isExpanded
+            ? hasMeasurement
+              ? { width: `${containerWidth}px` }
+              : undefined
+            : { width: `${effectiveWidth}px` }
+      }
       className={
         isCompactLayout
           ? "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l border-border bg-background"
-          : "relative flex min-h-0 shrink-0 flex-col border-l border-border bg-background"
+          : isExpanded
+            ? // Not measured (a hidden column): fill the row, with no width to ease from.
+              `relative flex min-h-0 min-w-0 flex-col bg-background ${hasMeasurement ? "shrink-0" : "flex-1"}`
+            : "relative flex min-h-0 shrink-0 flex-col border-l border-border bg-background"
       }
     >
-      {!isCompactLayout ? (
+      {isExpanded && focusBanner !== undefined ? focusBanner : null}
+      {!isCompactLayout && !isExpanded ? (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -341,6 +399,7 @@ export function FilePreviewShell({
           supportsZoom={supportsZoom}
           zoom={zoom}
           onZoomChange={setZoom}
+          headerTrail={headerTrail}
         />
       )}
 

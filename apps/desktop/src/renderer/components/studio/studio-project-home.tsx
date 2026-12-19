@@ -1,4 +1,4 @@
-import { FileIcon, MessageSquareIcon } from "lucide-react";
+import { MessageSquareIcon } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import { studioFilesIn, studioThreadsIn, studioThreadTitle } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
@@ -7,6 +7,7 @@ import { Button } from "../ui/button.tsx";
 import { DropdownMenuItem } from "../ui/dropdown-menu.tsx";
 import { Textarea } from "../ui/textarea.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
+import { StudioFileCard } from "./studio-file-card.tsx";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
 
@@ -82,6 +83,9 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
   const chats = useStudioStore((s) => s.chats);
   const projects = useStudioStore((s) => s.projects);
   const libraryFiles = useStudioStore((s) => s.libraryFiles);
+  const fileVersionsById = useStudioStore((s) => s.fileVersionsById);
+  const previewFileId = useStudioStore((s) => s.previewTarget?.fileId ?? null);
+  const busyAction = useStudioStore((s) => s.busyAction);
   const actions = useStudioStore((s) => s.actions);
   const [renaming, setRenaming] = useState(false);
 
@@ -160,22 +164,40 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
                 Files made in this project's threads show here.
               </p>
             ) : (
-              <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <ul className="flex flex-col gap-1.5">
                 {files.map((file) => (
                   <li key={file.fileId}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void actions.openFilePreview(file.fileId, null);
+                    {/* The same rows as All files, its project filter set to this project. */}
+                    <StudioFileCard
+                      file={file}
+                      versions={fileVersionsById[file.fileId]}
+                      projects={projects}
+                      selected={previewFileId === file.fileId}
+                      busy={busyAction}
+                      onPreview={(fileId, versionNumber) => {
+                        void actions.openFilePreview(fileId, versionNumber ?? null);
                       }}
-                      className="flex w-full items-center gap-2 rounded-md border border-border px-3 py-2 text-left text-[13px]/5 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-                    >
-                      <FileIcon
-                        aria-hidden="true"
-                        className="size-4 shrink-0 text-muted-foreground"
-                      />
-                      <span className="min-w-0 flex-1 truncate">{file.displayName}</span>
-                    </button>
+                      onOpenExternal={(fileId, versionNumber) =>
+                        actions.openLibraryFile(fileId, versionNumber)
+                      }
+                      onReveal={(fileId, versionNumber) =>
+                        actions.revealLibraryFile(fileId, versionNumber)
+                      }
+                      onSaveCopy={(fileId, versionNumber) =>
+                        actions.saveLibraryFileCopy(fileId, versionNumber)
+                      }
+                      onStartNewChatWithFile={(fileId) => actions.startNewChatWithFile(fileId)}
+                      onOpenSourceChat={(chatId, fileId) => {
+                        void actions.openSourceChat(chatId, { previewFileId: fileId });
+                      }}
+                      onLoadVersions={(fileId) => actions.listFileVersions(fileId)}
+                      onRestoreVersion={(fileId, versionNumber) =>
+                        actions.restoreFileVersion(fileId, versionNumber)
+                      }
+                      onMoveToProject={(fileId, toProjectId) => {
+                        void actions.moveFileToProject(fileId, toProjectId);
+                      }}
+                    />
                   </li>
                 ))}
               </ul>

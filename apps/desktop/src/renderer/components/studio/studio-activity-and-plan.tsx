@@ -1,4 +1,5 @@
 import type { StudioActivityItem, StudioPlan, StudioRun, StudioRunStatus } from "@zeke/shared";
+import { studioHumanizeActivityTitle } from "@zeke/shared/studioDisplayNames";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import {
   CheckCircle2Icon,
@@ -56,8 +57,10 @@ export const studioLiveHeadline = (
       return "Queued…";
     case "cancelling":
       return "Stopping…";
-    default:
-      return items.findLast((item) => item.status === "running")?.title ?? "Thinking…";
+    default: {
+      const running = items.findLast((item) => item.status === "running");
+      return running === undefined ? "Thinking…" : studioHumanizeActivityTitle(running.title);
+    }
   }
 };
 
@@ -132,7 +135,7 @@ function StudioStepList({
                   state === "running" ? "font-medium text-foreground" : "text-foreground/85",
                 )}
               >
-                {item.title}
+                {studioHumanizeActivityTitle(item.title)}
               </span>
               {state === "running" ? (
                 <span className="shrink-0 rounded-xs border border-border px-1 font-mono text-[10px]/4 text-clay">

@@ -1,14 +1,46 @@
-import type { StudioLibraryFile } from "@zeke/shared";
-import { FileIcon, LoaderCircleIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
+import type { StudioLibraryFile, StudioProject } from "@zeke/shared";
+import type { StudioDocumentKind } from "@zeke/shared/studioDocumentContracts";
+import {
+  ChevronDownIcon,
+  FileIcon,
+  FolderIcon,
+  LoaderCircleIcon,
+  PlusIcon,
+  SearchIcon,
+  UploadIcon,
+  XIcon,
+} from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { StudioCopiedFrom, StudioPrivateCopyZekeApi } from "../../../studioPrivateCopyIpc.ts";
 import { matchesUiFileFilter } from "../../lib/studioPreviewAndSearchActions.ts";
+import { activeProjectIdOf } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import type { StudioFilesUiFilter } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
 import { Notice } from "../notice.tsx";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "../ui/alert-dialog.tsx";
 import { Button } from "../ui/button.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "../ui/dropdown-menu.tsx";
 import { StudioFileCard } from "./studio-file-card.tsx";
+import { StudioProjectBadge } from "./studio-project-badge.tsx";
 
 const searchDebounceMs = 150;
 const recentFileLimit = 20;
@@ -26,6 +58,107 @@ const filterChips: ReadonlyArray<{
   { value: "pdf", label: "PDFs" },
   { value: "recent", label: "Recent" },
 ];
+
+/** All projects, files in no project, or one project's files, by its id. */
+type ProjectFilter = "all" | "none" | { readonly projectId: string };
+
+const projectFilterValue = (filter: ProjectFilter): string =>
+  typeof filter === "string" ? filter : `project:${filter.projectId}`;
+
+const matchesProjectFilter = (
+  file: StudioLibraryFile,
+  filter: ProjectFilter,
+  projects: ReadonlyArray<StudioProject>,
+): boolean => {
+  if (filter === "all") {
+    return true;
+  }
+  const projectId = activeProjectIdOf(file.projectId, projects);
+  return filter === "none" ? projectId === null : projectId === filter.projectId;
+};
+
+const newFileKinds: ReadonlyArray<{ readonly kind: StudioDocumentKind; readonly label: string }> = [
+  { kind: "doc", label: "New doc" },
+  { kind: "slides", label: "New slides deck" },
+  { kind: "sheets", label: "New sheet" },
+];
+
+/** The project filter's menu: All projects, No project, then each active project. */
+function StudioProjectFilterMenu({
+  value,
+  projects,
+  onChange,
+}: {
+  readonly value: ProjectFilter;
+  readonly projects: ReadonlyArray<StudioProject>;
+  readonly onChange: (next: ProjectFilter) => void;
+}) {
+  const selectedProject =
+    typeof value === "string"
+      ? undefined
+      : projects.find((project) => project.projectId === value.projectId);
+  const label =
+    value === "all"
+      ? "All projects"
+      : value === "none"
+        ? "No project"
+        : (selectedProject?.name ?? "All projects");
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            aria-label={`Show files from: ${label}`}
+            className="h-7 max-w-48 gap-1.5 rounded-md px-2.5 text-[12px]/4 font-medium [&_svg]:size-3.5"
+          />
+        }
+      >
+        {selectedProject !== undefined ? (
+          <StudioProjectBadge name={selectedProject.name} tintIndex={selectedProject.tintIndex} />
+        ) : (
+          <FolderIcon aria-hidden="true" className="text-muted-foreground" />
+        )}
+        <span className="truncate">{label}</span>
+        <ChevronDownIcon aria-hidden="true" className="text-muted-foreground" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">
+        <DropdownMenuRadioGroup
+          value={projectFilterValue(value)}
+          onValueChange={(next) => {
+            if (next === "all" || next === "none") {
+              onChange(next);
+            } else if (typeof next === "string" && next.startsWith("project:")) {
+              onChange({ projectId: next.slice("project:".length) });
+            }
+          }}
+        >
+          <DropdownMenuLabel>Show files from</DropdownMenuLabel>
+          <DropdownMenuRadioItem value="all" closeOnSelect>
+            All projects
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="none" closeOnSelect>
+            No project
+          </DropdownMenuRadioItem>
+          {projects.length > 0 ? <DropdownMenuSeparator /> : null}
+          {projects.map((project) => (
+            <DropdownMenuRadioItem
+              key={project.projectId}
+              value={`project:${project.projectId}`}
+              label={project.name}
+              closeOnSelect
+            >
+              <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
+              <span className="min-w-0 flex-1 truncate">{project.name}</span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 interface RenderedFileRow {
   readonly file: StudioLibraryFile;
@@ -94,6 +227,19 @@ export function StudioFilesView({
 } = {}) {
   const copiedFromByFile = useCopiedFromByFile(api);
   const libraryFiles = useStudioStore((s) => s.libraryFiles);
+  const projects = useStudioStore((s) => s.projects);
+  const [projectFilterChoice, setProjectFilter] = useState<ProjectFilter>("all");
+  // A project archived while chosen shows every project's files again.
+  const projectFilter: ProjectFilter =
+    typeof projectFilterChoice === "string" ||
+    projects.some((project) => project.projectId === projectFilterChoice.projectId)
+      ? projectFilterChoice
+      : "all";
+  const [confirmDelete, setConfirmDelete] = useState<{
+    readonly fileId: string;
+    readonly title: string;
+  } | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const fileVersionsById = useStudioStore((s) => s.fileVersionsById);
   const renameAmbiguitiesByFileId = useStudioStore((s) => s.renameAmbiguitiesByFileId);
   const previewFileId = useStudioStore((s) => s.previewTarget?.fileId ?? null);
@@ -121,7 +267,9 @@ export function StudioFilesView({
   }, [trimmedQuery, fileSearchQuery, actions]);
 
   const rows = useMemo<ReadonlyArray<RenderedFileRow>>(() => {
-    const activeFiles = libraryFiles.filter((file) => file.deletedAt === null);
+    const activeFiles = libraryFiles.filter(
+      (file) => file.deletedAt === null && matchesProjectFilter(file, projectFilter, projects),
+    );
 
     if (trimmedQuery.length === 0) {
       const filtered = activeFiles.filter((file) => matchesUiFileFilter(file, fileSearchFilter));
@@ -137,6 +285,10 @@ export function StudioFilesView({
     const matchedRows: Array<RenderedFileRow> = [];
     for (const match of fileSearchResults) {
       const existing = byId.get(match.fileId);
+      if (existing === undefined && projectFilter !== "all") {
+        // Not in this list's files (another project's, or not loaded): its project is unknown.
+        continue;
+      }
       const file: StudioLibraryFile = existing ?? {
         fileId: match.fileId,
         sourceChatId: match.sourceChatId,
@@ -168,7 +320,7 @@ export function StudioFilesView({
       return matchedRows.slice(0, recentFileLimit);
     }
     return matchedRows;
-  }, [libraryFiles, trimmedQuery, fileSearchFilter, fileSearchResults]);
+  }, [libraryFiles, trimmedQuery, fileSearchFilter, fileSearchResults, projectFilter, projects]);
 
   const handleChipKeyDown = (index: number, event: KeyboardEvent<HTMLButtonElement>) => {
     let nextIndex = -1;
@@ -187,7 +339,9 @@ export function StudioFilesView({
     }
   };
 
-  const hasFiltersActive = trimmedQuery.length > 0 || fileSearchFilter !== "all";
+  const hasFiltersActive =
+    trimmedQuery.length > 0 || fileSearchFilter !== "all" || projectFilter !== "all";
+  const importInto = typeof projectFilter === "string" ? null : projectFilter.projectId;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -222,50 +376,100 @@ export function StudioFilesView({
               </button>
             ) : null}
           </div>
-          {/* A private doc starts here, on this computer alone: no network. */}
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="md"
             disabled={busyAction}
             onClick={() => {
-              void actions.createPrivateDoc();
+              void actions.importLibraryFiles(importInto);
             }}
             className="h-9 shrink-0 gap-1.5 rounded-lg px-3 text-[13px]/5 font-medium [&_svg]:size-4"
           >
-            <PlusIcon aria-hidden="true" />
-            New doc
+            <UploadIcon aria-hidden="true" />
+            Import
           </Button>
+          {/* A private doc, deck or sheet starts here, on this computer alone: no network. */}
+          <div className="flex shrink-0 items-center">
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              disabled={busyAction}
+              onClick={() => {
+                void actions.createPrivateDoc("doc");
+              }}
+              className="h-9 gap-1.5 rounded-l-lg rounded-r-none border-r-0 px-3 text-[13px]/5 font-medium [&_svg]:size-4"
+            >
+              <PlusIcon aria-hidden="true" />
+              New doc
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="md"
+                    disabled={busyAction}
+                    aria-label="More new files"
+                    className="h-9 w-8 rounded-l-none rounded-r-lg p-0 [&_svg]:size-3.5"
+                  />
+                }
+              >
+                <ChevronDownIcon aria-hidden="true" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-48">
+                {newFileKinds.map((entry) => (
+                  <DropdownMenuItem
+                    key={entry.kind}
+                    onSelect={() => {
+                      void actions.createPrivateDoc(entry.kind);
+                    }}
+                  >
+                    {entry.label}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
 
-        <div
-          role="group"
-          aria-label="Filter files by type"
-          className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-1.5"
-        >
-          {filterChips.map((chip, index) => {
-            const active = fileSearchFilter === chip.value;
-            return (
-              <button
-                key={chip.value}
-                ref={(el) => {
-                  chipRefs.current[index] = el;
-                }}
-                type="button"
-                aria-pressed={active}
-                onClick={() => actions.setFileSearchFilter(chip.value)}
-                onKeyDown={(event) => handleChipKeyDown(index, event)}
-                className={cn(
-                  "h-7 rounded-md border px-2.5 text-[12px]/4 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
-                  active
-                    ? "border-foreground/20 bg-accent text-foreground"
-                    : "border-border bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                )}
-              >
-                {chip.label}
-              </button>
-            );
-          })}
+        <div className="mx-auto flex w-full max-w-3xl items-start gap-2">
+          <div
+            role="group"
+            aria-label="Filter files by type"
+            className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
+          >
+            {filterChips.map((chip, index) => {
+              const active = fileSearchFilter === chip.value;
+              return (
+                <button
+                  key={chip.value}
+                  ref={(el) => {
+                    chipRefs.current[index] = el;
+                  }}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => actions.setFileSearchFilter(chip.value)}
+                  onKeyDown={(event) => handleChipKeyDown(index, event)}
+                  className={cn(
+                    "h-7 rounded-md border px-2.5 text-[12px]/4 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                    active
+                      ? "border-foreground/20 bg-accent text-foreground"
+                      : "border-border bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+                  )}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+          </div>
+          <StudioProjectFilterMenu
+            value={projectFilter}
+            projects={projects}
+            onChange={setProjectFilter}
+          />
         </div>
       </div>
 
@@ -299,6 +503,7 @@ export function StudioFilesView({
                 onClick={() => {
                   actions.setFileSearchQuery("");
                   actions.setFileSearchFilter("all");
+                  setProjectFilter("all");
                 }}
                 className="mt-1"
               >
@@ -309,7 +514,7 @@ export function StudioFilesView({
         ) : (
           <ul
             aria-label="Private files list"
-            className="mx-auto flex w-full max-w-3xl flex-col gap-2.5"
+            className="mx-auto flex w-full max-w-3xl flex-col gap-1.5"
           >
             {rows.map(({ file, snippet }) => (
               <li key={file.fileId}>
@@ -319,6 +524,7 @@ export function StudioFilesView({
                   renameAmbiguity={renameAmbiguitiesByFileId[file.fileId]}
                   snippet={snippet}
                   copiedFrom={copiedFromByFile.get(file.fileId)}
+                  projects={projects}
                   selected={previewFileId === file.fileId}
                   busy={busyAction}
                   onPreview={(fileId, versionNumber) => {
@@ -341,12 +547,41 @@ export function StudioFilesView({
                   onRestoreVersion={(fileId, versionNumber) =>
                     actions.restoreFileVersion(fileId, versionNumber)
                   }
+                  onMoveToProject={(fileId, projectId) => {
+                    void actions.moveFileToProject(fileId, projectId);
+                  }}
+                  onDelete={(fileId, title) => {
+                    setConfirmDelete({ fileId, title });
+                    setDeleteOpen(true);
+                  }}
                 />
               </li>
             ))}
           </ul>
         )}
       </div>
+
+      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        {confirmDelete !== null ? (
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete &ldquo;{confirmDelete.title}&rdquo;?</AlertDialogTitle>
+              <AlertDialogDescription>
+                It leaves your private files and search. Chats that used it keep their messages.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                action={() => actions.deleteLibraryFile(confirmDelete.fileId)}
+              >
+                Delete
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        ) : null}
+      </AlertDialog>
     </div>
   );
 }

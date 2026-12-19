@@ -124,6 +124,36 @@ const upsertLibraryFile = (
   return next;
 };
 
+/**
+ * The files each run's turn shows, after a file changed: a run that made a
+ * version shows it first; a file every run already shows takes its new name
+ * or size there too; a deleted file leaves every turn.
+ */
+export const upsertRunFile = (
+  filesByRun: Readonly<Record<string, ReadonlyArray<StudioLibraryFile>>> | undefined,
+  file: StudioLibraryFile,
+  runId: string | null,
+): Readonly<Record<string, ReadonlyArray<StudioLibraryFile>>> | undefined => {
+  let next: Record<string, ReadonlyArray<StudioLibraryFile>> | undefined;
+  for (const [id, files] of Object.entries(filesByRun ?? {})) {
+    const madeByThisRun = id === runId && file.deletedAt === null;
+    if (madeByThisRun || !files.some((entry) => entry.fileId === file.fileId)) {
+      continue;
+    }
+    next ??= { ...filesByRun };
+    next[id] =
+      file.deletedAt !== null
+        ? files.filter((entry) => entry.fileId !== file.fileId)
+        : files.map((entry) => (entry.fileId === file.fileId ? file : entry));
+  }
+  if (runId !== null && file.deletedAt === null) {
+    next ??= { ...filesByRun };
+    const existing = next[runId] ?? [];
+    next[runId] = [file, ...existing.filter((entry) => entry.fileId !== file.fileId)];
+  }
+  return next ?? filesByRun;
+};
+
 const upsertChatSummary = (
   chats: ReadonlyArray<StudioChatSummary>,
   summary: StudioChatSummary,
@@ -487,6 +517,7 @@ export const applyChatPatches = (
   let activities = page.activities;
   let handoffReceipts = page.handoffReceipts;
   let libraryFiles = page.libraryFiles;
+  let filesByRun = page.filesByRun;
 
   for (const patch of patches) {
     switch (patch.kind) {
@@ -521,6 +552,7 @@ export const applyChatPatches = (
         if (patch.file.sourceChatId === page.chatId) {
           libraryFiles = upsertLibraryFile(libraryFiles ?? [], patch.file);
         }
+        filesByRun = upsertRunFile(filesByRun, patch.file, patch.runId ?? null);
         break;
       case "chat_upserted":
         if (patch.summary.chat.chatId === page.chatId) {
@@ -549,5 +581,6 @@ export const applyChatPatches = (
     activities,
     handoffReceipts,
     ...(libraryFiles !== undefined ? { libraryFiles } : {}),
+    ...(filesByRun !== undefined ? { filesByRun } : {}),
   };
 };

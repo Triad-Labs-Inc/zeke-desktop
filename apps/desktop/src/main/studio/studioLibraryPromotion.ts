@@ -18,6 +18,7 @@ import {
 } from "../../studio/fsHelpers.ts";
 import { assertContainedPath, StudioPathContainmentError } from "../../studio/pathContainment.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import { StudioNotFoundError } from "./store/studioStoreErrors.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
   cleanupUncommittedDir,
@@ -240,6 +241,12 @@ const ensureImmutableSnapshotAsync = async (
   return { createdNew: true, sizeBytes: copied.sizeBytes, sha256: copied.sha256 };
 };
 
+/** The name a library file's `current/` copy has on disk, which its shown name may differ from. */
+const storedNameOf = (file: Pick<StudioLibraryFile, "storagePath" | "displayName">): string => {
+  const stored = path.posix.basename(file.storagePath);
+  return stored.length > 0 ? stored : file.displayName;
+};
+
 export interface PromoteFileVersionArgs {
   readonly store: StudioStoreService;
   readonly directories: StudioDirectoriesService;
@@ -253,6 +260,12 @@ export interface PromoteFileVersionArgs {
   readonly expectedSha256: string;
   readonly expectedSizeBytes: number;
   readonly displayName: string;
+  /**
+   * A new name to show for a file that already exists, committed with this
+   * version (a Studio document whose title changed). Its file on disk keeps
+   * its name: only what the library shows changes.
+   */
+  readonly nextDisplayName?: string;
   readonly relativePath: string;
   readonly origin: StudioLibraryFileOrigin;
   readonly mimeType: string;
@@ -290,6 +303,8 @@ export interface PromoteFileVersionArgs {
    * instead of overwriting the external edit.
    */
   readonly expectedLiveSha256?: string;
+  /** When true, refuse saving into a soft-deleted file so concurrent deletes stay deleted. */
+  readonly rejectDeleted?: boolean;
   readonly fileLock?: StudioLibraryFileLock;
   /** Invoked after staging verified files and immediately before SQLite commits. */
   readonly beforeCommit?: () => Effect.Effect<void, StudioPromotionError>;
@@ -344,13 +359,24 @@ export const promoteFileVersionToLibrary = (
     const existingFileInitial = yield* store.getLibraryFile(scope, fileId, {
       includeDeleted: true,
     });
+    if (
+      args.rejectDeleted === true &&
+      existingFileInitial !== undefined &&
+      existingFileInitial.deletedAt !== null
+    ) {
+      return yield* Effect.fail(new StudioNotFoundError({ entity: "library_file", id: fileId }));
+    }
     let existingFile = existingFileInitial;
     let existingVersions =
       existingFile !== undefined ? yield* store.listLibraryFileVersions(scope, fileId) : [];
     let latestVersion = existingVersions[0];
 
     const isNewFile = existingFile === undefined;
-    const safeName = sanitizeAttachmentName(existingFile?.displayName ?? args.displayName);
+    // An existing file keeps the name its `current/` copy already has on disk,
+    // even after the name the library shows changed.
+    const safeName = sanitizeAttachmentName(
+      existingFile === undefined ? args.displayName : storedNameOf(existingFile),
+    );
 
     if (
       args.skipIfLatestMatches === true &&
@@ -721,9 +747,13 @@ export const promoteFileVersionToLibrary = (
           relativePath: existingFile === undefined ? args.relativePath : existingFile.relativePath,
           storagePath: storageRelPath,
           originalPath: originalRelPath,
-          displayName: safeName,
+          displayName:
+            existingFile === undefined
+              ? safeName
+              : (args.nextDisplayName ?? existingFile.displayName),
           mimeType: existingFile === undefined ? args.mimeType : existingFile.mimeType,
           sizeBytes: staged.sizeBytes,
+          ...(args.rejectDeleted === true ? { rejectDeleted: true } : {}),
         },
         version: {
           versionNumber,

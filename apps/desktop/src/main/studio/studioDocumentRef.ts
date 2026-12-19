@@ -47,6 +47,18 @@ const matchUniqueDocumentRef = (
   if (byDisplayName.length > 1) {
     return { kind: "ambiguous", fileIds: byDisplayName.map((file) => file.fileId) };
   }
+  // The name a document was made with stays its name on disk after a new
+  // title renames it in the library, so an agent's earlier name still finds it.
+  const byStoredName = files.filter(
+    (file) =>
+      file.deletedAt === null && file.storagePath === `library/${file.fileId}/current/${ref}`,
+  );
+  if (byStoredName.length === 1) {
+    return { kind: "matched", fileId: byStoredName[0]!.fileId };
+  }
+  if (byStoredName.length > 1) {
+    return { kind: "ambiguous", fileIds: byStoredName.map((file) => file.fileId) };
+  }
   return { kind: "none" };
 };
 

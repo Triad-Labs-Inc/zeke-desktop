@@ -522,6 +522,7 @@ const makeStudio = Effect.gen(function* () {
     projection,
     withActiveScope,
     runStoreAnswer,
+    fileLock: fileCapture.fileLock,
   });
 
   const handleSupervisorEvent = makeStudioSupervisorEventHandler({

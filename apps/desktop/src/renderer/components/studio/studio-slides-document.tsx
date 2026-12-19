@@ -1,6 +1,6 @@
 import type { StudioScope } from "@zeke/shared";
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
-import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
   StudioDocumentIpcAnswer,
   StudioDocumentPatchResult,
@@ -51,6 +51,8 @@ export interface StudioSlidesDocumentProps {
   readonly scope?: StudioScope | null;
   /** The publish calls, the window's own when left out. */
   readonly publishApi?: StudioPublishBarApi;
+  /** Studio's own controls at the header's right, after Publish, such as Expand. */
+  readonly headerControls?: ReactNode;
 }
 
 /**
@@ -76,6 +78,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   onClose,
   scope = null,
   publishApi,
+  headerControls,
 }: StudioSlidesDocumentProps) {
   const [showPdf, setShowPdf] = useState(false);
   const [session] = useState(() =>
@@ -199,13 +202,18 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
         )
       }
       headerTrail={
-        publishable ? (
-          <StudioPublishButton
-            publish={publish}
-            title={studioNameWithoutExtension(title)}
-            onBeforePublish={session.whenSaved}
-            compact={narrowWindow}
-          />
+        publishable || headerControls !== undefined ? (
+          <>
+            {publishable ? (
+              <StudioPublishButton
+                publish={publish}
+                title={studioNameWithoutExtension(title)}
+                onBeforePublish={session.whenSaved}
+                compact={narrowWindow}
+              />
+            ) : null}
+            {headerControls}
+          </>
         ) : undefined
       }
       belowHeader={<StudioCopiedFromNote fileId={payload.fileId} scope={scope} />}
