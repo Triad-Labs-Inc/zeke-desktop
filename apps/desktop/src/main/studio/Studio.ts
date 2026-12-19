@@ -59,7 +59,13 @@ import {
   scopeKeyOf,
   studioDisabledAnswer,
 } from "./studioProjection.ts";
+import {
+  archivedCountPatches,
+  makeStudioOrganizeOps,
+  type StudioOrganizeService,
+} from "./studioOrganize.ts";
 import { previewChatHandoff } from "./studioSessionHandoff.ts";
+import { makeStudioTitleGenerator } from "./studioTitleGeneration.ts";
 import { StudioRunScheduler, studioMaxGlobalConcurrentRuns } from "./studioScheduler.ts";
 import {
   type DrainedShutdownEntries,
@@ -103,7 +109,7 @@ export class StudioConfig extends Context.Service<
   }
 >()("@zeke/desktop/StudioConfig") {}
 
-export interface StudioService extends StudioFileOperationsService {
+export interface StudioService extends StudioFileOperationsService, StudioOrganizeService {
   readonly getSnapshot: Effect.Effect<StudioSnapshot>;
   readonly getChatPage: (
     chatId: string,
@@ -367,6 +373,7 @@ const makeStudio = Effect.gen(function* () {
       yield* fileOps.closeScopeWatchersAndAwait(sKey);
       yield* fileCapture.cancelScopeAndAwait(sKey);
       yield* fileOps.cancelScopeIndexAndAwait(sKey);
+      yield* titleGenerator.cancelScopeAndAwait(sKey);
       stagedTracker.clearScope(sKey);
       knownOpenScopes.delete(sKey);
       scopeNotices.delete(sKey);
@@ -500,12 +507,30 @@ const makeStudio = Effect.gen(function* () {
   });
   supervisor.setDocumentOpHandler?.((args) => fileOps.executeDocumentOpForRun(args));
 
+  const titleGenerator = makeStudioTitleGenerator({
+    store,
+    supervisor,
+    projection,
+    serviceScope,
+    cachedCapabilities: (scope) => capabilities.cached(scope),
+    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+    isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
+  });
+
+  const organize = makeStudioOrganizeOps({
+    store,
+    projection,
+    withActiveScope,
+    runStoreAnswer,
+  });
+
   const handleSupervisorEvent = makeStudioSupervisorEventHandler({
     store,
     scheduler,
     dispatcher,
     capabilities,
     fileCapture,
+    titleGenerator,
     projection,
     knownOpenScopes,
     getCurrentScope: () => currentScope,
@@ -561,6 +586,7 @@ const makeStudio = Effect.gen(function* () {
       fileOps.disposeSheetsEngine();
       yield* fileOps.closeAllWatchersAndAwait();
       yield* Effect.promise(() => supervisorEventChain);
+      yield* titleGenerator.cancelAllAndAwait();
       for (const sKey of Array.from(knownOpenScopes.keys())) {
         yield* fileCapture.cancelScopeAndAwait(sKey);
       }
@@ -672,6 +698,7 @@ const makeStudio = Effect.gen(function* () {
             store.createChat(scope, {
               title: request?.title ?? "New conversation",
               ...(request?.lastTarget !== undefined ? { lastTarget: request.lastTarget } : {}),
+              ...(request?.projectId !== undefined ? { projectId: request.projectId } : {}),
             }),
           );
           if (!created.ok) {
@@ -724,6 +751,7 @@ const makeStudio = Effect.gen(function* () {
             projection.clearHiddenDirty(scope, chatId);
             yield* projection.emitScopePatches(scope, [
               { kind: "chat_deleted", chatId, detachLibraryFiles: false },
+              ...(yield* archivedCountPatches(store, scope)),
             ]);
           }
           return updated;
@@ -760,6 +788,8 @@ const makeStudio = Effect.gen(function* () {
             projection.clearHiddenDirty(scope, chatId);
             yield* projection.emitScopePatches(scope, [
               { kind: "chat_deleted", chatId, detachLibraryFiles: true },
+              // A settled thread deleted from the drawer lowers the Settled count.
+              ...(yield* archivedCountPatches(store, scope)),
             ]);
             return { ok: true as const, data: { deleted: true, trashedFolder } };
           }).pipe(Effect.ensuring(Effect.sync(() => deletingChatKeys.delete(delKey))));
@@ -868,6 +898,7 @@ const makeStudio = Effect.gen(function* () {
       ),
 
     ...fileOps.publicApi,
+    ...organize,
     inActiveScope: withActiveScope,
     activeRunCount: () => Math.max(supervisor.activeRunCount(), scheduler.activeAndQueuedCount()),
   };

@@ -377,6 +377,7 @@ describe("Studio wire, library & protocol schemas", () => {
     const libraryFile = Schema.decodeSync(StudioLibraryFile)({
       fileId: "file-1",
       sourceChatId: null,
+      projectId: null,
       sourceChatTitle: "Q4 Review",
       origin: "attachment",
       relativePath: "inputs/budget.xlsx",

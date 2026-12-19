@@ -7,7 +7,9 @@ import type {
   StudioLibraryFileVersion,
   StudioMessage,
   StudioPermissionMode,
+  StudioProject,
   StudioRun,
+  StudioSettings,
 } from "@zeke/shared";
 import type { StudioPendingHandoff, StudioRenameAmbiguityNotice } from "./studioStoreTypes.ts";
 import { isTerminalRunStatus, upsertStudioActivity } from "@zeke/shared/studioState";
@@ -34,7 +36,30 @@ export interface ScopePatchTarget {
   readonly libraryFiles?: ReadonlyArray<StudioLibraryFile>;
   readonly fileVersionsById?: Readonly<Record<string, ReadonlyArray<StudioLibraryFileVersion>>>;
   readonly renameAmbiguitiesByFileId?: Readonly<Record<string, StudioRenameAmbiguityNotice>>;
+  readonly projects?: ReadonlyArray<StudioProject>;
+  readonly archivedChatCount?: number;
+  readonly studioSettings?: StudioSettings;
 }
+
+/** Active projects in the order the sidebar lists them: by name, then age. */
+export const sortStudioProjects = (
+  projects: ReadonlyArray<StudioProject>,
+): ReadonlyArray<StudioProject> =>
+  projects.toSorted(
+    (a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) ||
+      a.createdAt.localeCompare(b.createdAt) ||
+      a.projectId.localeCompare(b.projectId),
+  );
+
+/** Adds or replaces `project`; an archived one leaves the list. */
+export const upsertStudioProject = (
+  projects: ReadonlyArray<StudioProject>,
+  project: StudioProject,
+): ReadonlyArray<StudioProject> => {
+  const others = projects.filter((entry) => entry.projectId !== project.projectId);
+  return project.archivedAt !== null ? others : sortStudioProjects([...others, project]);
+};
 
 /**
  * Prunes cached `fileVersionsById` and `renameAmbiguitiesByFileId` entries
@@ -168,6 +193,9 @@ export const applyScopePatches = (
   let libraryFiles = current.libraryFiles;
   let fileVersionsById = current.fileVersionsById;
   let renameAmbiguitiesByFileId = current.renameAmbiguitiesByFileId;
+  let projects = current.projects;
+  let archivedChatCount = current.archivedChatCount;
+  let studioSettings = current.studioSettings;
   let capabilitiesChanged = false;
   const deletedChatIds: Array<string> = [];
 
@@ -242,6 +270,15 @@ export const applyScopePatches = (
           },
         };
         break;
+      case "project_upserted":
+        projects = upsertStudioProject(projects ?? [], patch.project);
+        break;
+      case "archived_count_changed":
+        archivedChatCount = patch.archivedChatCount;
+        break;
+      case "settings_changed":
+        studioSettings = patch.settings;
+        break;
       case "text_delta":
       case "message_upserted":
       case "activity_appended":
@@ -261,6 +298,9 @@ export const applyScopePatches = (
       ...(libraryFiles !== undefined ? { libraryFiles } : {}),
       ...(fileVersionsById !== undefined ? { fileVersionsById } : {}),
       ...(renameAmbiguitiesByFileId !== undefined ? { renameAmbiguitiesByFileId } : {}),
+      ...(projects !== undefined ? { projects } : {}),
+      ...(archivedChatCount !== undefined ? { archivedChatCount } : {}),
+      ...(studioSettings !== undefined ? { studioSettings } : {}),
     },
     deletedChatIds,
     capabilitiesChanged,
@@ -492,6 +532,9 @@ export const applyChatPatches = (
       case "capabilities_updated":
       case "runner_error":
       case "library_file_rename_ambiguous":
+      case "project_upserted":
+      case "archived_count_changed":
+      case "settings_changed":
         break;
     }
   }

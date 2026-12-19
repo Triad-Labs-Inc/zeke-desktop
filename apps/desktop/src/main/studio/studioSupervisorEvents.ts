@@ -7,6 +7,7 @@ import type { makeStudioCapabilities } from "./studioCapabilities.ts";
 import type { makeStudioDispatcher } from "./studioDispatch.ts";
 import type { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { type makeStudioProjection, scopeKeyOf } from "./studioProjection.ts";
+import type { StudioTitleGenerator } from "./studioTitleGeneration.ts";
 import type { ActiveRunEntry, QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
 
 export interface DrainedShutdownEntries {
@@ -20,6 +21,7 @@ export interface StudioSupervisorEventDeps {
   readonly dispatcher: ReturnType<typeof makeStudioDispatcher>;
   readonly capabilities: ReturnType<typeof makeStudioCapabilities>;
   readonly fileCapture: ReturnType<typeof makeStudioFileCaptureController>;
+  readonly titleGenerator: StudioTitleGenerator;
   readonly projection: ReturnType<typeof makeStudioProjection>;
   readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
   readonly getCurrentScope: () => StudioScope | null;
@@ -38,6 +40,7 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
     dispatcher,
     capabilities,
     fileCapture,
+    titleGenerator,
     projection,
     knownOpenScopes,
     getCurrentScope,
@@ -78,6 +81,7 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
             scheduler.releaseActive(event.runId);
             yield* fileCapture.schedulePostRunCapture(event.scope, event.chatId, event.runId);
             yield* dispatcher.pumpScheduler;
+            yield* titleGenerator.onRunFinished(event.scope, event.chatId, event.detail.run);
           }
           yield* projection.emitCommittedDetail(
             event.scope,

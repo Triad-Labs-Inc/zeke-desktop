@@ -13,8 +13,15 @@ import {
   type CreateChatInput,
   type FinalizeMessageOptions,
   makeChatOps,
+  type MoveChatToProjectResult,
   type UpdateChatInput,
 } from "./studioChatOps.ts";
+import {
+  type CreateProjectInput,
+  makeProjectOps,
+  type UpdateProjectInput,
+} from "./studioProjectOps.ts";
+import { makeSettingsOps } from "./studioSettingsOps.ts";
 import {
   type CommitLibraryFileWithVersionInput,
   type CommitLibraryFileWithVersionResult,
@@ -71,6 +78,7 @@ export type {
   CommitLibraryFileWithVersionResult,
   CreateApprovalInput,
   CreateChatInput,
+  CreateProjectInput,
   DecideApprovalInput,
   FinalizeMessageOptions,
   FinishRunInput,
@@ -78,6 +86,7 @@ export type {
   IndexLibraryFileContentInput,
   ListApprovalsFilter,
   ListLibraryFilesOptions,
+  MoveChatToProjectResult,
   RecordLibraryFileVersionInput,
   RecordCopiedFromInput,
   RecordPublishedCopyInput,
@@ -90,6 +99,7 @@ export type {
   UnindexedLibraryFileCursor,
   UnindexedLibraryFileEntry,
   UpdateChatInput,
+  UpdateProjectInput,
   UpsertLibraryFileInput,
   UpsertProviderSessionInput,
 };
@@ -304,6 +314,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
     });
     const publish = makePublishOps({ db: database, dbPath, runOp });
     const copiedFrom = makeCopiedFromOps({ db: database, dbPath, runOp });
+    const project = makeProjectOps({ db: database, dbPath, runOp });
+    const settings = makeSettingsOps({ db: database, runOp });
 
     return {
       dbPath,
@@ -329,6 +341,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...library,
       ...publish,
       ...copiedFrom,
+      ...project,
+      ...settings,
     };
   } catch (error) {
     if (db !== undefined && db.isOpen) {

@@ -2,6 +2,7 @@ import type {
   RunnerProviderCapability,
   RunTarget,
   StudioLibraryFile,
+  StudioProject,
   StudioProvider,
   StudioReasoningEffort,
 } from "@zeke/shared";
@@ -16,6 +17,7 @@ import {
 import {
   applyChatPatches,
   applyScopePatches,
+  sortStudioProjects,
   pruneFileCachesForLibraryFiles,
   removeChatsFromState,
 } from "./studioPatches.ts";
@@ -46,6 +48,30 @@ interface ResyncStreamOptions {
   readonly rerunIfInFlight?: boolean;
   readonly allowRevisionReset?: boolean;
 }
+
+/**
+ * Drops the selected project and the new-thread draft's project when either
+ * is no longer active (archived or deleted), so nothing points at it.
+ */
+const withoutVanishedProjects = (
+  prev: StudioStoreSlice,
+  projects: ReadonlyArray<StudioProject>,
+): Partial<StudioStoreSlice> => {
+  const isActive = (projectId: string | null) =>
+    projectId !== null && projects.some((project) => project.projectId === projectId);
+  const selectedGone = prev.selectedProjectId !== null && !isActive(prev.selectedProjectId);
+  const draftGone = prev.newChatProjectId !== null && !isActive(prev.newChatProjectId);
+  return {
+    ...(selectedGone
+      ? {
+          selectedProjectId: null,
+          sidebarPane: "threads" as const,
+          ...(prev.activeView === "project" ? { activeView: "chats" as const } : {}),
+        }
+      : {}),
+    ...(draftGone ? { newChatProjectId: null } : {}),
+  };
+};
 
 export interface StudioStoreSyncDeps {
   readonly getApi: StudioApiProvider;
@@ -206,6 +232,10 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           ...(shouldApplyCapabilities ? { capabilities: snapshot.capabilities } : {}),
           runnerPhase: snapshot.runnerPhase,
           notice: snapshot.notice,
+          projects: sortStudioProjects(snapshot.projects),
+          archivedChatCount: snapshot.archivedChatCount,
+          studioSettings: snapshot.settings,
+          ...withoutVanishedProjects(prev, snapshot.projects),
           ...(snapshot.libraryFiles !== undefined && prunedFileCaches !== null
             ? {
                 libraryFiles: snapshot.libraryFiles,
@@ -525,6 +555,9 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           libraryFiles: state.libraryFiles,
           fileVersionsById: state.fileVersionsById,
           renameAmbiguitiesByFileId: state.renameAmbiguitiesByFileId,
+          projects: state.projects,
+          archivedChatCount: state.archivedChatCount,
+          studioSettings: state.studioSettings,
         },
         event.patches,
       );
@@ -547,6 +580,9 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           ...removed.patch,
           ...applied.next,
           ...modelUpdate,
+          ...(applied.next.projects !== undefined
+            ? withoutVanishedProjects(prev, applied.next.projects)
+            : {}),
         });
       });
       if (applied.deletedChatIds.length > 0) {

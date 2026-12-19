@@ -56,6 +56,8 @@ export const studioInvalidInputEntities = [
   "library_file",
   "library_file_version",
   "pending_publish",
+  "project",
+  "settings",
 ] as const;
 export type StudioInvalidInputEntity = (typeof studioInvalidInputEntities)[number];
 
@@ -90,6 +92,7 @@ export class StudioNotFoundError extends Schema.TaggedError<
     "approval",
     "provider_session",
     "library_file",
+    "project",
   ]),
   id: Schema.String,
 }) {}

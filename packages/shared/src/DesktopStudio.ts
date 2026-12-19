@@ -19,7 +19,9 @@ import {
   studioReasoningEfforts,
   studioRunOrigins,
   studioRunStatuses,
+  studioProjectTintCount,
   studioTerminalRunStatuses,
+  studioTitleSources,
 } from "./studioState.ts";
 
 /**
@@ -124,6 +126,23 @@ export type StudioPlanStepStatus = typeof StudioPlanStepStatus.Type;
 export const StudioChatStatus = Schema.Literals(studioChatStatuses);
 export type StudioChatStatus = typeof StudioChatStatus.Type;
 
+export const StudioTitleSource = Schema.Literals(studioTitleSources);
+export type StudioTitleSource = typeof StudioTitleSource.Type;
+
+export const StudioProjectId = StudioNonEmptyId;
+export type StudioProjectId = typeof StudioProjectId.Type;
+
+export const StudioProjectName = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(120),
+  Schema.makeFilter((value) => value.trim().length > 0, { title: "NonBlankProjectName" }),
+);
+export const StudioProjectInstructions = Schema.String.check(Schema.isMaxLength(8_000));
+export const StudioProjectTintIndex = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(0),
+  Schema.isLessThanOrEqualTo(studioProjectTintCount - 1),
+);
+
 export const StudioLibraryFileOrigin = Schema.Literals(studioLibraryFileOrigins);
 export type StudioLibraryFileOrigin = typeof StudioLibraryFileOrigin.Type;
 
@@ -199,9 +218,26 @@ export const StudioActivityItem = Schema.Struct({
 });
 export type StudioActivityItem = typeof StudioActivityItem.Type;
 
+/**
+ * A private group of chats and files in one Studio scope, with instructions
+ * Studio adds to every run started in one of its chats.
+ */
+export const StudioProject = Schema.Struct({
+  projectId: StudioProjectId,
+  name: StudioProjectName,
+  tintIndex: StudioProjectTintIndex,
+  instructions: StudioProjectInstructions,
+  createdAt: StudioIsoTimestamp,
+  updatedAt: StudioIsoTimestamp,
+  archivedAt: Schema.NullOr(StudioIsoTimestamp),
+});
+export type StudioProject = typeof StudioProject.Type;
+
 export const StudioChat = Schema.Struct({
   chatId: StudioChatId,
   title: Schema.String,
+  titleSource: StudioTitleSource,
+  projectId: Schema.NullOr(StudioProjectId),
   status: StudioChatStatus,
   workDir: Schema.NullOr(Schema.String),
   draftText: Schema.String,
@@ -311,6 +347,7 @@ export type StudioProviderSession = typeof StudioProviderSession.Type;
 export const StudioLibraryFile = Schema.Struct({
   fileId: StudioFileId,
   sourceChatId: Schema.NullOr(StudioChatId),
+  projectId: Schema.NullOr(StudioProjectId),
   sourceChatTitle: Schema.NullOr(Schema.String),
   origin: StudioLibraryFileOrigin,
   relativePath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)),
@@ -390,3 +427,24 @@ export const StudioHandoffReceipt = Schema.Struct({
   createdAt: StudioIsoTimestamp,
 });
 export type StudioHandoffReceipt = typeof StudioHandoffReceipt.Type;
+
+/**
+ * Which model titles new chats after their first reply: `auto` picks the
+ * lightest ready model Studio can title with, `off` keeps the title made
+ * from the first message (`studioTitles.ts`).
+ */
+export const StudioTitleModelSetting = Schema.Union([
+  Schema.Literal("auto"),
+  Schema.Literal("off"),
+  Schema.Struct({
+    provider: StudioProvider,
+    model: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  }),
+]);
+export type StudioTitleModelSetting = typeof StudioTitleModelSetting.Type;
+
+/** Studio preferences kept in the scope's own database, on this computer only. */
+export const StudioSettings = Schema.Struct({
+  titleModel: StudioTitleModelSetting,
+});
+export type StudioSettings = typeof StudioSettings.Type;

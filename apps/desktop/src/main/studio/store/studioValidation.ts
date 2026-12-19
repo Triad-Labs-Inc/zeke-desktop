@@ -10,8 +10,12 @@ import {
   StudioProvider,
   StudioProviderSessionStatus,
   StudioRunOrigin,
+  StudioProjectInstructions,
+  StudioProjectName,
+  StudioProjectTintIndex,
   StudioRunStatus,
   type StudioScope,
+  StudioTitleModelSetting,
   StudioTerminalRunStatus,
 } from "@zeke/shared";
 import { isUtcInstantText } from "@zeke/shared/utcInstants";
@@ -41,6 +45,10 @@ export const isStudioProvider = Schema.is(StudioProvider);
 export const isStudioProviderSessionStatus = Schema.is(StudioProviderSessionStatus);
 export const isStudioLibraryFileFilter = Schema.is(StudioLibraryFileFilter);
 export const isStudioLibraryFileOrigin = Schema.is(StudioLibraryFileOrigin);
+export const isStudioProjectName = Schema.is(StudioProjectName);
+export const isStudioProjectInstructions = Schema.is(StudioProjectInstructions);
+export const isStudioProjectTintIndex = Schema.is(StudioProjectTintIndex);
+export const isStudioTitleModelSetting = Schema.is(StudioTitleModelSetting);
 
 export const assertNonEmptyId = (
   entity: StudioInvalidInputEntity,

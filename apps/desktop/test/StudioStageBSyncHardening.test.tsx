@@ -10,6 +10,8 @@ const now = "2026-12-16T08:01:00.000Z";
 const makeChat = (chatId: string, title: string): StudioChat => ({
   chatId,
   title,
+  titleSource: "auto",
+  projectId: null,
   status: "active",
   workDir: `/tmp/studio/${chatId}/work`,
   draftText: "",

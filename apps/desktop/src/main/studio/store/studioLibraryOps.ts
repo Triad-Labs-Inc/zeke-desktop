@@ -45,10 +45,21 @@ import {
  * index entries.
  */
 
+// "No project" also covers files whose project was archived: the sidebar no
+// longer lists that project, so its files would otherwise be unreachable.
+const noActiveProjectCondition = `(f.project_id IS NULL OR EXISTS (
+  SELECT 1 FROM projects p WHERE p.project_id = f.project_id AND p.archived_at IS NOT NULL
+))`;
+
 export interface UpsertLibraryFileInput {
   readonly fileId?: string;
   readonly sourceChatId?: string | null;
   readonly sourceChatTitle?: string | null;
+  /**
+   * The file's project. Missing keeps it, and a new or unassigned file
+   * takes its source chat's project; `null` takes it out of any.
+   */
+  readonly projectId?: string | null;
   readonly origin: StudioLibraryFileOrigin;
   readonly relativePath: string;
   readonly storagePath: string;
@@ -62,6 +73,8 @@ export interface UpsertLibraryFileInput {
 export interface ListLibraryFilesOptions {
   /** String matches a specific source chat, `null` matches detached/standalone files, `undefined` returns all files in the scope. */
   readonly sourceChatId?: string | null;
+  /** String matches one project, `null` files in no project, `undefined` every file. */
+  readonly projectId?: string | null;
   readonly origin?: StudioLibraryFileOrigin;
   readonly filter?: StudioLibraryFileFilter;
   readonly includeDeleted?: boolean;
@@ -133,6 +146,8 @@ export interface SearchLibraryFilesOptions {
   readonly filter?: StudioLibraryFileFilter;
   /** String matches a specific source chat, `null` matches detached/standalone files, `undefined` searches all files in the scope. */
   readonly sourceChatId?: string | null;
+  /** String matches one project, `null` files in no project, `undefined` every file. */
+  readonly projectId?: string | null;
 }
 
 const maxFtsQueryTokens = 16;
@@ -140,6 +155,7 @@ const maxFtsQueryTokens = 16;
 const validateUpsertFileInput = (input: UpsertLibraryFileInput): void => {
   assertOptionalId("library_file", "fileId", input.fileId);
   assertNullableId("library_file", "sourceChatId", input.sourceChatId);
+  assertNullableId("library_file", "projectId", input.projectId);
   assertGuard(
     "library_file",
     "origin",
@@ -251,7 +267,15 @@ export const makeLibraryOps = (args: {
 }) => {
   const { db, dbPath, runOp, runSummaryOf } = args;
 
-  const selectChatTitleStmt = db.prepare("SELECT title FROM chats WHERE chat_id = ?");
+  const selectChatTitleStmt = db.prepare("SELECT title, project_id FROM chats WHERE chat_id = ?");
+  const selectActiveProjectStmt = db.prepare(
+    "SELECT 1 FROM projects WHERE project_id = ? AND archived_at IS NULL",
+  );
+  const moveFileStmt = db.prepare(
+    `UPDATE library_files SET project_id = ?
+      WHERE file_id = ? AND deleted_at IS NULL
+      RETURNING *`,
+  );
   const selectFileByIdStmt = db.prepare("SELECT * FROM library_files WHERE file_id = ?");
   const selectActiveFileByIdStmt = db.prepare(
     "SELECT * FROM library_files WHERE file_id = ? AND deleted_at IS NULL",
@@ -283,8 +307,8 @@ export const makeLibraryOps = (args: {
     `INSERT INTO library_files (
        file_id, source_chat_id, source_chat_title, origin, relative_path,
        storage_path, original_path, display_name, mime_type, size_bytes,
-       latest_version_id, created_at, updated_at, deleted_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)
+       latest_version_id, created_at, updated_at, deleted_at, project_id
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?)
      RETURNING *`,
   );
   const updateFileStmt = db.prepare(
@@ -299,7 +323,8 @@ export const makeLibraryOps = (args: {
             mime_type = ?,
             size_bytes = ?,
             updated_at = ?,
-            deleted_at = NULL
+            deleted_at = NULL,
+            project_id = ?
       WHERE file_id = ?
       RETURNING *`,
   );
@@ -405,10 +430,21 @@ export const makeLibraryOps = (args: {
       LIMIT ?`,
   );
 
-  const lookupChatTitle = (chatId: string): string => {
+  const lookupChat = (
+    chatId: string,
+  ): { readonly title: string; readonly projectId: string | null } => {
     const row = selectChatTitleStmt.get(chatId);
     if (row === undefined) throw new StudioNotFoundError({ entity: "chat", id: chatId });
-    return readTextColumn(dbPath, row.title, "corrupt_chat_title");
+    return {
+      title: readTextColumn(dbPath, row.title, "corrupt_chat_title"),
+      projectId: readNullableTextColumn(dbPath, row.project_id, "corrupt_chat_project_id"),
+    };
+  };
+
+  const assertActiveProject = (projectId: string): void => {
+    if (selectActiveProjectStmt.get(projectId) === undefined) {
+      throw new StudioNotFoundError({ entity: "project", id: projectId });
+    }
   };
 
   const upsertLibraryFileInTx = (input: UpsertLibraryFileInput): StudioLibraryFile => {
@@ -422,10 +458,16 @@ export const makeLibraryOps = (args: {
       existingRow = selectActiveFileByChatPathStmt.get(sourceChatId, input.relativePath);
     }
 
+    if (input.projectId !== undefined && input.projectId !== null) {
+      assertActiveProject(input.projectId);
+    }
+
     if (existingRow === undefined) {
-      const chatTitle = sourceChatId !== null ? lookupChatTitle(sourceChatId) : null;
+      const chat = sourceChatId !== null ? lookupChat(sourceChatId) : null;
+      const chatTitle = chat?.title ?? null;
       const sourceChatTitle =
         input.sourceChatTitle !== undefined ? input.sourceChatTitle : chatTitle;
+      const projectId = input.projectId !== undefined ? input.projectId : (chat?.projectId ?? null);
       const fileId = input.fileId ?? randomUUID();
       const row = insertFileStmt.get(
         fileId,
@@ -440,6 +482,7 @@ export const makeLibraryOps = (args: {
         input.sizeBytes,
         at,
         at,
+        projectId,
       );
       return decodeLibraryFileRow(
         dbPath,
@@ -450,7 +493,9 @@ export const makeLibraryOps = (args: {
     const existing = decodeLibraryFileRow(dbPath, existingRow);
     const nextSourceChatId =
       input.sourceChatId === undefined ? existing.sourceChatId : input.sourceChatId;
-    const chatTitle = nextSourceChatId !== null ? lookupChatTitle(nextSourceChatId) : null;
+    const nextChat = nextSourceChatId !== null ? lookupChat(nextSourceChatId) : null;
+    const chatTitle = nextChat?.title ?? null;
+    const nextProjectId = input.projectId !== undefined ? input.projectId : existing.projectId;
     const nextSourceChatTitle =
       input.sourceChatTitle !== undefined
         ? input.sourceChatTitle
@@ -472,6 +517,7 @@ export const makeLibraryOps = (args: {
       input.mimeType,
       input.sizeBytes,
       at,
+      nextProjectId,
       existing.fileId,
     );
     if (
@@ -703,6 +749,12 @@ export const makeLibraryOps = (args: {
           conditions.push("f.source_chat_id = ?");
           params.push(options.sourceChatId);
         }
+        if (options?.projectId === null) {
+          conditions.push(noActiveProjectCondition);
+        } else if (options?.projectId !== undefined) {
+          conditions.push("f.project_id = ?");
+          params.push(options.projectId);
+        }
         if (options?.origin !== undefined) {
           conditions.push("f.origin = ?");
           params.push(options.origin);
@@ -727,6 +779,23 @@ export const makeLibraryOps = (args: {
           )
           .all(...params, safeLimit)
           .map((row) => decodeLibraryFileRow(dbPath, row));
+      }),
+
+    /** Moves a live file into an active project, or out of any (`null`). */
+    moveLibraryFileToProject: (fileId: string, projectId: string | null): StudioLibraryFile =>
+      runOp("move_library_file_to_project", () => {
+        assertNonEmptyId("library_file", "fileId", fileId);
+        assertNullableId("library_file", "projectId", projectId);
+        return inStudioTransaction(db, () => {
+          if (projectId !== null) {
+            assertActiveProject(projectId);
+          }
+          const row = moveFileStmt.get(projectId, fileId);
+          if (row === undefined) {
+            throw new StudioNotFoundError({ entity: "library_file", id: fileId });
+          }
+          return decodeLibraryFileRow(dbPath, row);
+        });
       }),
 
     recordLibraryFileVersion: (input: RecordLibraryFileVersionInput): StudioLibraryFileVersion =>
@@ -918,6 +987,12 @@ export const makeLibraryOps = (args: {
         } else if (options?.sourceChatId !== undefined) {
           conditions.push("f.source_chat_id = ?");
           params.push(options.sourceChatId);
+        }
+        if (options?.projectId === null) {
+          conditions.push(noActiveProjectCondition);
+        } else if (options?.projectId !== undefined) {
+          conditions.push("f.project_id = ?");
+          params.push(options.projectId);
         }
         params.push(safeLimit);
 

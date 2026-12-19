@@ -11,6 +11,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 import type { StudioAnswer, StudioZekeApi } from "../../studioIpc.ts";
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
+import { createStudioOrganizeActions } from "./studioOrganizeActions.ts";
 import {
   buildRunTarget,
   clampPermissionModeForProvider,
@@ -235,6 +236,20 @@ export const createStudioStore = (
       syncMainVisibility();
     };
 
+    const deleteChatReportingResult = async (chatId: string): Promise<boolean> => {
+      let deleted = false;
+      await runScopedAction({
+        busy: true,
+        fallbackError: "Could not delete this conversation.",
+        run: (api, scope) => api.deleteStudioChat(chatId, scope),
+        onSuccess: () => {
+          deleted = true;
+          onChatRemoved(chatId);
+        },
+      });
+      return deleted;
+    };
+
     const fileActions = createStudioFileStoreActions({
       getApi,
       get,
@@ -368,11 +383,13 @@ export const createStudioStore = (
         }
       },
 
-      startNewChat: () => {
+      startNewChat: (projectId) => {
         handoffPreviewSeq += 1;
         set((prev) => ({
           activeView: "chats",
           selectedChatId: null,
+          sidebarMode: "active",
+          newChatProjectId: projectId === undefined ? prev.selectedProjectId : projectId,
           selectedPermissionMode: newChatPermissionMode(prev),
           selectionEpoch: prev.selectionEpoch + 1,
           pendingHandoff: null,
@@ -667,7 +684,11 @@ export const createStudioStore = (
         try {
           let createdNew = false;
           if (activeChatId === null) {
-            const created = await api.createStudioChat({ lastTarget: target, expectedScope });
+            const created = await api.createStudioChat({
+              lastTarget: target,
+              projectId: state.newChatProjectId,
+              expectedScope,
+            });
             if (get().scopeGeneration !== gen) {
               return false;
             }
@@ -684,6 +705,19 @@ export const createStudioStore = (
               const attachedWhileCreating = prev.pendingAttachmentsByChat[newChatDraftKey] ?? [];
               return {
                 selectedChatId: nextChatId,
+                // Sent from a project's home, the new thread opens in its place.
+                ...(prev.activeView === "project" ? { activeView: "chats" as const } : {}),
+                chats: prev.chats.some((entry) => entry.chat.chatId === nextChatId)
+                  ? prev.chats
+                  : [
+                      {
+                        chat: created.data,
+                        activeRunStatus: null,
+                        pendingApprovalCount: 0,
+                        hasInterruptedRun: false,
+                      },
+                      ...prev.chats,
+                    ],
                 draftsByChat: {
                   ...prev.draftsByChat,
                   [newChatDraftKey]: "",
@@ -918,16 +952,22 @@ export const createStudioStore = (
       },
 
       deleteChat: async (chatId) => {
-        await runScopedAction({
-          busy: true,
-          fallbackError: "Could not delete this conversation.",
-          run: (api, scope) => api.deleteStudioChat(chatId, scope),
-          onSuccess: () => onChatRemoved(chatId),
-        });
+        await deleteChatReportingResult(chatId);
       },
 
       ...fileActions,
       ...previewAndSearch.actions,
+      ...createStudioOrganizeActions({
+        getApi,
+        get,
+        set,
+        runScopedAction,
+        deleteChat: deleteChatReportingResult,
+        syncMainVisibility,
+        onResetHandoff: () => {
+          handoffPreviewSeq += 1;
+        },
+      }),
 
       slidesPresenter: () => getApi(),
 

@@ -45,6 +45,8 @@ const isoAgo = (ms: number) => new Date(Date.now() - ms).toISOString();
 const makeChat = (chatId: string, title: string): StudioChat => ({
   chatId,
   title,
+  titleSource: "auto",
+  projectId: null,
   status: "active",
   workDir: `/tmp/studio/${chatId}/work`,
   draftText: "",

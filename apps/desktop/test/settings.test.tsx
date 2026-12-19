@@ -323,6 +323,8 @@ describe("The Settings sidebar", () => {
       "General",
       "Notifications",
       "Accounts",
+      // The private Studio's thread titles and default permissions.
+      "Studio",
       "Updates",
       // An owner's or admin's: workspace management and deletion.
       "Workspace",
@@ -344,9 +346,10 @@ describe("The Settings sidebar", () => {
       null,
       null,
       null,
+      null,
     ]);
     expect(within(sectionList()).getByRole("list", { name: "App" }).textContent).toBe(
-      "GeneralNotificationsAccountsUpdates",
+      "GeneralNotificationsAccountsStudioUpdates",
     );
     expect(
       within(sectionList()).getByRole("list", { name: "Workspace settings" }).textContent,
@@ -375,6 +378,8 @@ describe("The Settings sidebar", () => {
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Accounts"));
     await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row("Studio"));
+    await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Updates"));
     // On into the workspace's group, whose last row stays the last.
     await user.keyboard("{ArrowDown}");
@@ -398,7 +403,7 @@ describe("The Settings sidebar", () => {
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(row("Docs"));
-    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{Enter}");
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{Enter}");
     expect(await settingsPage("Accounts")).toBeTruthy();
   });
 

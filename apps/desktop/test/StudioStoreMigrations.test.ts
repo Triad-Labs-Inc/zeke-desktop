@@ -5,6 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   StudioInvalidInputError,
+  StudioNotFoundError,
   StudioStoreCorruptError,
   StudioStoreIOError,
   StudioStoreVersionError,
@@ -12,6 +13,7 @@ import {
   studioSchemaVersion,
 } from "../src/main/studio/store/StudioStore.ts";
 import {
+  studioExpectedSchemaAt,
   studioExpectedTables,
   studioMigrations,
 } from "../src/main/studio/store/studioMigrations.ts";
@@ -305,5 +307,354 @@ describe("StudioStore schema v1, validation & non-destructive preflight", () => 
       );
       assert.isFalse(existsSync(path.join(root, "does-not-exist-wal")));
     }),
+  );
+});
+
+const legacyAt = "2026-01-01T00:00:00.000Z";
+
+/** Writes a database exactly as an older Zeke left it: migrations up to `version` only. */
+const writeLegacyDatabase = (dbPath: string, version: 1 | 2): void => {
+  mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+  const legacy = new DatabaseSync(dbPath);
+  for (let index = 0; index < version; index += 1) {
+    studioMigrations[index]!(legacy, dbPath);
+  }
+  legacy.exec(`PRAGMA user_version = ${version};`);
+  legacy.exec(
+    `INSERT INTO chats (chat_id, title, status, work_dir, draft_text, last_target_json, created_at, updated_at, deleted_at)
+     VALUES ('legacy-chat', 'Legacy chat', 'active', NULL, '', NULL, '${legacyAt}', '${legacyAt}', NULL),
+            ('legacy-archived', 'Old archived chat', 'archived', NULL, '', NULL, '${legacyAt}', '${legacyAt}', NULL)`,
+  );
+  legacy.exec(
+    `INSERT INTO library_files (file_id, source_chat_id, source_chat_title, origin, relative_path, storage_path, original_path, display_name, mime_type, size_bytes, latest_version_id, created_at, updated_at, deleted_at)
+     VALUES ('legacy-file', 'legacy-chat', 'Legacy chat', 'generated', 'notes.md', 'library/legacy-file/current/notes.md', NULL, 'notes.md', 'text/markdown', 4, NULL, '${legacyAt}', '${legacyAt}', NULL)`,
+  );
+  legacy.close();
+};
+
+describe("StudioStore schema v3: projects, title sources, and settings", () => {
+  it("checks each older version against its own columns, not v3's", () => {
+    for (const version of [1, 2]) {
+      const expected = studioExpectedSchemaAt(version);
+      assert.notInclude(expected.chats ?? [], "project_id");
+      assert.notInclude(expected.chats ?? [], "title_source");
+      assert.notInclude(expected.library_files ?? [], "project_id");
+      assert.notProperty(expected, "projects");
+      assert.notProperty(expected, "studio_settings");
+    }
+    const current = studioExpectedSchemaAt(3);
+    assert.include(current.chats ?? [], "project_id");
+    assert.include(current.chats ?? [], "title_source");
+    assert.include(current.library_files ?? [], "project_id");
+    assert.property(current, "projects");
+  });
+
+  for (const version of [1, 2] as const) {
+    it.effect(`upgrades a v${version} database to v3 after a read-only preflight passes`, () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        const scope = { accountId: `acct-v${version}`, workspaceId: `ws-v${version}` };
+        const dbPath = studioDbPath(root, scope);
+        writeLegacyDatabase(dbPath, version);
+
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            yield* studio.openScope(scope);
+            const chat = yield* studio.getChat(scope, "legacy-chat");
+            assert.strictEqual(chat?.title, "Legacy chat");
+            assert.strictEqual(chat?.titleSource, "auto");
+            assert.isNull(chat?.projectId);
+            const file = yield* studio.getLibraryFile(scope, "legacy-file");
+            assert.isNull(file?.projectId);
+            assert.strictEqual(yield* studio.countArchivedChats(scope), 1);
+            assert.deepStrictEqual(yield* studio.listProjects(scope), []);
+            assert.deepStrictEqual(yield* studio.getSettings(scope), { titleModel: "auto" });
+          }),
+        );
+
+        const inspect = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 3);
+          assert.strictEqual(studioSchemaVersion, 3);
+          const indexes = inspect
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+            .all()
+            .map((row) => String(row.name));
+          assert.include(indexes, "idx_chats_project_id");
+          assert.include(indexes, "idx_library_files_project_id");
+          assert.include(indexes, "idx_projects_archived_updated");
+          assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
+        } finally {
+          inspect.close();
+        }
+      }),
+    );
+  }
+
+  it.effect("creates, lists, updates, and archives projects", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const board = yield* studio.createProject(scopeA, {
+            name: "  Q3 Board Prep  ",
+            instructions: "Use the board's numbers.",
+          });
+          assert.strictEqual(board.name, "Q3 Board Prep");
+          assert.strictEqual(board.tintIndex, 0);
+          assert.isNull(board.archivedAt);
+          const hiring = yield* studio.createProject(scopeA, { name: "Hiring" });
+          assert.strictEqual(hiring.tintIndex, 1);
+          assert.deepStrictEqual(
+            (yield* studio.listProjects(scopeA)).map((p) => p.name),
+            ["Hiring", "Q3 Board Prep"],
+          );
+
+          const renamed = yield* studio.updateProject(scopeA, {
+            projectId: board.projectId,
+            name: "Q3 Board",
+            tintIndex: 4,
+            instructions: "",
+          });
+          assert.strictEqual(renamed.name, "Q3 Board");
+          assert.strictEqual(renamed.tintIndex, 4);
+          assert.strictEqual(renamed.instructions, "");
+
+          const archived = yield* studio.archiveProject(scopeA, hiring.projectId);
+          assert.isNotNull(archived.archivedAt);
+          assert.deepStrictEqual(
+            (yield* studio.listProjects(scopeA)).map((p) => p.projectId),
+            [board.projectId],
+          );
+          assert.lengthOf(yield* studio.listProjects(scopeA, { includeArchived: true }), 2);
+
+          // A chat cannot start in, or move into, an archived project.
+          const intoArchived = yield* studio
+            .createChat(scopeA, { title: "x", projectId: hiring.projectId })
+            .pipe(Effect.flip);
+          assert.instanceOf(intoArchived, StudioNotFoundError);
+          assert.strictEqual(intoArchived.entity, "project");
+
+          const blank = yield* studio.createProject(scopeA, { name: "   " }).pipe(Effect.flip);
+          assert.instanceOf(blank, StudioInvalidInputError);
+          const badTint = yield* studio
+            .createProject(scopeA, { name: "Tint", tintIndex: 6 })
+            .pipe(Effect.flip);
+          assert.instanceOf(badTint, StudioInvalidInputError);
+        }),
+      );
+    }),
+  );
+
+  it.effect("sets a chat's and its files' project to none when the project row is deleted", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const project = yield* studio.createProject(scopeA, { name: "Launch" });
+          const chat = yield* studio.createChat(scopeA, {
+            title: "Plan",
+            projectId: project.projectId,
+          });
+          assert.strictEqual(chat.projectId, project.projectId);
+          const file = yield* studio.upsertLibraryFile(scopeA, {
+            sourceChatId: chat.chatId,
+            origin: "generated",
+            relativePath: "plan.md",
+            storagePath: "library/plan/current/plan.md",
+            displayName: "plan.md",
+            mimeType: "text/markdown",
+            sizeBytes: 1,
+          });
+          // A new file made in a project chat takes the chat's project.
+          assert.strictEqual(file.projectId, project.projectId);
+
+          const raw = new DatabaseSync(studioDbPath(root, scopeA));
+          try {
+            raw.exec("PRAGMA foreign_keys = ON;");
+            raw.prepare("DELETE FROM projects WHERE project_id = ?").run(project.projectId);
+          } finally {
+            raw.close();
+          }
+          assert.isNull((yield* studio.getChat(scopeA, chat.chatId))?.projectId);
+          assert.isNull((yield* studio.getLibraryFile(scopeA, file.fileId))?.projectId);
+        }),
+      );
+    }),
+  );
+
+  it.effect("never lets a generated title replace a rename", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const chat = yield* studio.createChat(scopeA, { title: "Revenue summary" });
+          assert.strictEqual(chat.titleSource, "auto");
+
+          const generated = yield* studio.setGeneratedTitle(scopeA, chat.chatId, "Q3 revenue");
+          assert.strictEqual(generated?.title, "Q3 revenue");
+          assert.strictEqual(generated?.titleSource, "generated");
+
+          const renamed = yield* studio.renameChat(scopeA, chat.chatId, "  Board numbers  ");
+          assert.strictEqual(renamed.title, "Board numbers");
+          assert.strictEqual(renamed.titleSource, "user");
+
+          const late = yield* studio.setGeneratedTitle(scopeA, chat.chatId, "Late title");
+          assert.isUndefined(late);
+          const after = yield* studio.getChat(scopeA, chat.chatId);
+          assert.strictEqual(after?.title, "Board numbers");
+          assert.strictEqual(after?.titleSource, "user");
+
+          const blank = yield* studio.renameChat(scopeA, chat.chatId, "   ").pipe(Effect.flip);
+          assert.instanceOf(blank, StudioInvalidInputError);
+          const missing = yield* studio.renameChat(scopeA, "no-such-chat", "x").pipe(Effect.flip);
+          assert.instanceOf(missing, StudioNotFoundError);
+        }),
+      );
+    }),
+  );
+
+  it.effect("settles, lists, counts, and reopens chats", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const first = yield* studio.createChat(scopeA, { title: "First" });
+          const second = yield* studio.createChat(scopeA, { title: "Second" });
+          yield* studio.updateChat(scopeA, { chatId: first.chatId, status: "archived" });
+          yield* studio.updateChat(scopeA, { chatId: second.chatId, status: "archived" });
+          assert.strictEqual(yield* studio.countArchivedChats(scopeA), 2);
+          assert.sameMembers(
+            (yield* studio.listArchivedChats(scopeA)).map((chat) => chat.title),
+            ["First", "Second"],
+          );
+
+          const reopened = yield* studio.reopenChat(scopeA, first.chatId);
+          assert.strictEqual(reopened.status, "active");
+          assert.strictEqual(yield* studio.countArchivedChats(scopeA), 1);
+          // Reopening an active chat changes nothing.
+          const again = yield* studio.reopenChat(scopeA, first.chatId);
+          assert.strictEqual(again.updatedAt, reopened.updatedAt);
+
+          yield* studio.deleteChat(scopeA, second.chatId);
+          assert.strictEqual(yield* studio.countArchivedChats(scopeA), 0);
+          const gone = yield* studio.reopenChat(scopeA, second.chatId).pipe(Effect.flip);
+          assert.instanceOf(gone, StudioNotFoundError);
+        }),
+      );
+    }),
+  );
+
+  it.effect("moves chats with their files, and files on their own, between projects", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const alpha = yield* studio.createProject(scopeA, { name: "Alpha" });
+          const beta = yield* studio.createProject(scopeA, { name: "Beta" });
+          const chat = yield* studio.createChat(scopeA, { title: "Quick thread" });
+          const makeFile = (name: string) =>
+            studio.upsertLibraryFile(scopeA, {
+              sourceChatId: chat.chatId,
+              origin: "generated",
+              relativePath: name,
+              storagePath: `library/${name}/current/${name}`,
+              displayName: name,
+              mimeType: "text/plain",
+              sizeBytes: 1,
+            });
+          const loose = yield* makeFile("loose.txt");
+          assert.isNull(loose.projectId);
+          const pinned = yield* makeFile("pinned.txt");
+          yield* studio.moveLibraryFileToProject(scopeA, pinned.fileId, beta.projectId);
+
+          const moved = yield* studio.moveChatToProject(scopeA, chat.chatId, alpha.projectId);
+          assert.strictEqual(moved.chat.projectId, alpha.projectId);
+          // Only the file that sat in the chat's old project (none) follows it.
+          assert.deepStrictEqual(
+            moved.files.map((file) => file.fileId),
+            [loose.fileId],
+          );
+          assert.strictEqual(
+            (yield* studio.getLibraryFile(scopeA, pinned.fileId))?.projectId,
+            beta.projectId,
+          );
+          assert.deepStrictEqual(
+            (yield* studio.listLibraryFiles(scopeA, { projectId: alpha.projectId })).map(
+              (file) => file.fileId,
+            ),
+            [loose.fileId],
+          );
+          assert.deepStrictEqual(
+            (yield* studio.listLibraryFiles(scopeA, { projectId: beta.projectId })).map(
+              (file) => file.fileId,
+            ),
+            [pinned.fileId],
+          );
+
+          // A later version of an assigned file keeps its project.
+          const rewritten = yield* studio.upsertLibraryFile(scopeA, {
+            fileId: pinned.fileId,
+            sourceChatId: chat.chatId,
+            origin: "generated",
+            relativePath: "pinned.txt",
+            storagePath: "library/pinned.txt/current/pinned.txt",
+            displayName: "pinned.txt",
+            mimeType: "text/plain",
+            sizeBytes: 2,
+          });
+          assert.strictEqual(rewritten.projectId, beta.projectId);
+
+          const out = yield* studio.moveChatToProject(scopeA, chat.chatId, null);
+          assert.isNull(out.chat.projectId);
+          assert.deepStrictEqual(
+            out.files.map((file) => file.fileId),
+            [loose.fileId],
+          );
+          const unknownProject = yield* studio
+            .moveLibraryFileToProject(scopeA, loose.fileId, "no-such-project")
+            .pipe(Effect.flip);
+          assert.instanceOf(unknownProject, StudioNotFoundError);
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "keeps Studio settings in the scope's database, reading unknown values as the default",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            assert.deepStrictEqual(yield* studio.getSettings(scopeA), { titleModel: "auto" });
+            const chosen = yield* studio.updateSettings(scopeA, {
+              titleModel: { provider: "claude-code", model: "claude-haiku-4-5" },
+            });
+            assert.deepStrictEqual(chosen.titleModel, {
+              provider: "claude-code",
+              model: "claude-haiku-4-5",
+            });
+            assert.deepStrictEqual(
+              (yield* studio.updateSettings(scopeA, { titleModel: "off" })).titleModel,
+              "off",
+            );
+            // Another scope keeps its own settings.
+            assert.deepStrictEqual(yield* studio.getSettings(scopeB), { titleModel: "auto" });
+            // A value this version does not know (a newer Zeke's, say) reads as the default.
+            const raw = new DatabaseSync(studioDbPath(root, scopeA));
+            try {
+              raw
+                .prepare(
+                  "UPDATE studio_settings SET value_json = ? WHERE setting_key = 'title_model'",
+                )
+                .run(JSON.stringify("cheapest"));
+            } finally {
+              raw.close();
+            }
+            assert.deepStrictEqual(yield* studio.getSettings(scopeA), { titleModel: "auto" });
+          }),
+        );
+      }),
   );
 });

@@ -149,6 +149,18 @@ export const ProbeCapabilitiesCommand = Schema.TaggedStruct("ProbeCapabilities",
   providers: Schema.optionalKey(Schema.Array(StudioProvider)),
 });
 
+/**
+ * One tool-free, sessionless turn that titles a chat after its first reply.
+ * Runs beside the scheduler, never as a run: it keeps no provider session
+ * and writes nothing to the chat's folder.
+ */
+export const GenerateTitleCommand = Schema.TaggedStruct("GenerateTitle", {
+  probeId: StudioNonEmptyId,
+  provider: StudioProvider,
+  model: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  prompt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8_000)),
+});
+
 export const RetireSessionsCommand = Schema.TaggedStruct("RetireSessions", {
   provider: StudioProvider,
   configDir: Schema.NullOr(Schema.String),
@@ -176,6 +188,7 @@ export const MainToRunnerMessage = Schema.Union([
   DocumentOpResponseCommand,
   ProbeLivenessCommand,
   ProbeCapabilitiesCommand,
+  GenerateTitleCommand,
   RetireSessionsCommand,
   ShutdownCommand,
 ]);
@@ -282,6 +295,12 @@ export const CapabilitiesReportEvent = Schema.TaggedStruct("CapabilitiesReport",
   capabilities: Schema.Array(RunnerProviderCapability),
 });
 
+/** The title a `GenerateTitle` probe produced, or `null` when the harness could not make one. */
+export const TitleGeneratedEvent = Schema.TaggedStruct("TitleGenerated", {
+  probeId: StudioNonEmptyId,
+  title: Schema.NullOr(Schema.String.check(Schema.isMaxLength(200))),
+});
+
 export const ShutdownCompleteEvent = Schema.TaggedStruct("ShutdownComplete", {});
 
 export const RunnerErrorEvent = Schema.TaggedStruct("RunnerError", {
@@ -317,6 +336,7 @@ export const RunnerToMainMessage = Schema.Union([
   RunTerminalEvent,
   LivenessReportEvent,
   CapabilitiesReportEvent,
+  TitleGeneratedEvent,
   ShutdownCompleteEvent,
   RunnerErrorEvent,
 ]);

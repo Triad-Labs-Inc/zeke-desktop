@@ -9,8 +9,10 @@ import type {
   StudioLibraryFile,
   StudioLibraryFileVersion,
   StudioLibrarySearchMatch,
+  StudioProject,
   StudioRun,
   StudioScope,
+  StudioSettings,
 } from "@zeke/shared";
 import type {
   StudioAnswer,
@@ -43,6 +45,9 @@ export const emptyStudioSnapshot = (scope: StudioScope | null = null): StudioSna
   capabilities: [],
   runnerPhase: "ready",
   notice: null,
+  projects: [],
+  archivedChatCount: 0,
+  settings: { titleModel: "auto" },
 });
 
 export interface FakeStudioOptions {
@@ -59,6 +64,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
   const invalidatedListeners = new Set<(event: StudioInvalidatedEvent) => void>();
   const studioCalls: Array<{ readonly name: string; readonly args: ReadonlyArray<unknown> }> = [];
   const accountData = new Set(options.studioAccountData ?? []);
+  // Chats as renames and moves left them, so a later call answers with the latest.
+  const changedChats = new Map<string, StudioChat>();
+  const chatNow = (chatId: string): StudioChat | undefined =>
+    changedChats.get(chatId) ?? currentSnapshot.chats.find((c) => c.chat.chatId === chatId)?.chat;
 
   const record = (name: string, ...args: ReadonlyArray<unknown>) => {
     studioCalls.push({ name, args });
@@ -97,6 +106,8 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       const chat: StudioChat = {
         chatId: `chat-${studioCalls.length}`,
         title: request?.title ?? "New conversation",
+        titleSource: "auto",
+        projectId: request?.projectId ?? null,
         status: "active",
         workDir: null,
         draftText: "",
@@ -118,6 +129,8 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         data: {
           chatId: request.chatId,
           title: "Conversation",
+          titleSource: "auto",
+          projectId: null,
           status: "active",
           workDir: null,
           draftText: request.draftText,
@@ -139,6 +152,8 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         data: {
           chatId,
           title: "Archived",
+          titleSource: "auto",
+          projectId: null,
           status: "archived",
           workDir: null,
           draftText: "",
@@ -339,6 +354,8 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       const chat: StudioChat = {
         chatId: `chat-file-${studioCalls.length}`,
         title: request.title ?? "New conversation",
+        titleSource: "auto",
+        projectId: null,
         status: "active",
         workDir: null,
         draftText: "",
@@ -527,6 +544,162 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         error: "not_found",
         message: "Doc image import not mocked.",
       });
+    },
+    createStudioProject: (request) => {
+      record("createStudioProject", request);
+      if (options.studioHandlers?.createStudioProject !== undefined) {
+        return options.studioHandlers.createStudioProject(request);
+      }
+      const now = new Date().toISOString();
+      return Promise.resolve<StudioAnswer<StudioProject>>({
+        ok: true,
+        data: {
+          projectId: `project-${studioCalls.length}`,
+          name: request.name.trim(),
+          tintIndex: request.tintIndex ?? 0,
+          instructions: request.instructions ?? "",
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+        },
+      });
+    },
+    updateStudioProject: (request) => {
+      record("updateStudioProject", request);
+      if (options.studioHandlers?.updateStudioProject !== undefined) {
+        return options.studioHandlers.updateStudioProject(request);
+      }
+      const existing = currentSnapshot.projects.find((p) => p.projectId === request.projectId);
+      if (existing === undefined) {
+        return Promise.resolve<StudioAnswer<StudioProject>>({
+          ok: false,
+          error: "not_found",
+          message: "Studio project was not found.",
+        });
+      }
+      return Promise.resolve<StudioAnswer<StudioProject>>({
+        ok: true,
+        data: {
+          ...existing,
+          ...(request.name !== undefined ? { name: request.name } : {}),
+          ...(request.tintIndex !== undefined ? { tintIndex: request.tintIndex } : {}),
+          ...(request.instructions !== undefined ? { instructions: request.instructions } : {}),
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    },
+    archiveStudioProject: (projectId, expectedScope) => {
+      record("archiveStudioProject", projectId, expectedScope);
+      if (options.studioHandlers?.archiveStudioProject !== undefined) {
+        return options.studioHandlers.archiveStudioProject(projectId, expectedScope);
+      }
+      const existing = currentSnapshot.projects.find((p) => p.projectId === projectId);
+      const now = new Date().toISOString();
+      return Promise.resolve<StudioAnswer<StudioProject>>(
+        existing === undefined
+          ? { ok: false, error: "not_found", message: "Studio project was not found." }
+          : { ok: true, data: { ...existing, archivedAt: now, updatedAt: now } },
+      );
+    },
+    renameStudioChat: (request) => {
+      record("renameStudioChat", request);
+      if (options.studioHandlers?.renameStudioChat !== undefined) {
+        return options.studioHandlers.renameStudioChat(request);
+      }
+      const existing = chatNow(request.chatId);
+      if (existing === undefined) {
+        return Promise.resolve<StudioAnswer<StudioChat>>({
+          ok: false,
+          error: "not_found",
+          message: "Studio chat was not found.",
+        });
+      }
+      const renamed: StudioChat = { ...existing, title: request.title.trim(), titleSource: "user" };
+      changedChats.set(renamed.chatId, renamed);
+      return Promise.resolve<StudioAnswer<StudioChat>>({ ok: true, data: renamed });
+    },
+    reopenStudioChat: (chatId, expectedScope) => {
+      record("reopenStudioChat", chatId, expectedScope);
+      if (options.studioHandlers?.reopenStudioChat !== undefined) {
+        return options.studioHandlers.reopenStudioChat(chatId, expectedScope);
+      }
+      const now = new Date().toISOString();
+      return Promise.resolve<StudioAnswer<StudioChat>>({
+        ok: true,
+        data: {
+          chatId,
+          title: "Reopened",
+          titleSource: "auto",
+          projectId: null,
+          status: "active",
+          workDir: null,
+          draftText: "",
+          lastTarget: null,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        },
+      });
+    },
+    listArchivedStudioChats: (expectedScope) => {
+      record("listArchivedStudioChats", expectedScope);
+      if (options.studioHandlers?.listArchivedStudioChats !== undefined) {
+        return options.studioHandlers.listArchivedStudioChats(expectedScope);
+      }
+      return Promise.resolve<StudioAnswer<ReadonlyArray<StudioChat>>>({ ok: true, data: [] });
+    },
+    moveStudioChatToProject: (request) => {
+      record("moveStudioChatToProject", request);
+      if (options.studioHandlers?.moveStudioChatToProject !== undefined) {
+        return options.studioHandlers.moveStudioChatToProject(request);
+      }
+      const existing = chatNow(request.chatId);
+      if (existing === undefined) {
+        return Promise.resolve<StudioAnswer<StudioChat>>({
+          ok: false,
+          error: "not_found",
+          message: "Studio chat was not found.",
+        });
+      }
+      const moved: StudioChat = { ...existing, projectId: request.projectId };
+      changedChats.set(moved.chatId, moved);
+      return Promise.resolve<StudioAnswer<StudioChat>>({ ok: true, data: moved });
+    },
+    moveStudioFileToProject: (request) => {
+      record("moveStudioFileToProject", request);
+      if (options.studioHandlers?.moveStudioFileToProject !== undefined) {
+        return options.studioHandlers.moveStudioFileToProject(request);
+      }
+      const existing = (currentSnapshot.libraryFiles ?? []).find(
+        (f) => f.fileId === request.fileId,
+      );
+      return Promise.resolve<StudioAnswer<StudioLibraryFile>>(
+        existing === undefined
+          ? { ok: false, error: "not_found", message: "Studio library_file was not found." }
+          : { ok: true, data: { ...existing, projectId: request.projectId } },
+      );
+    },
+    getStudioSettings: (expectedScope) => {
+      record("getStudioSettings", expectedScope);
+      if (options.studioHandlers?.getStudioSettings !== undefined) {
+        return options.studioHandlers.getStudioSettings(expectedScope);
+      }
+      return Promise.resolve<StudioAnswer<StudioSettings>>({
+        ok: true,
+        data: currentSnapshot.settings,
+      });
+    },
+    updateStudioSettings: (request) => {
+      record("updateStudioSettings", request);
+      if (options.studioHandlers?.updateStudioSettings !== undefined) {
+        return options.studioHandlers.updateStudioSettings(request);
+      }
+      const settings: StudioSettings = {
+        ...currentSnapshot.settings,
+        ...(request.titleModel !== undefined ? { titleModel: request.titleModel } : {}),
+      };
+      currentSnapshot = { ...currentSnapshot, settings };
+      return Promise.resolve<StudioAnswer<StudioSettings>>({ ok: true, data: settings });
     },
     onStudioChanged: (listener) => {
       changedListeners.add(listener);

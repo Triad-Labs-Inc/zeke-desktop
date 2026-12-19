@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createStudioStore, draftKeyOf } from "../src/renderer/lib/studioStore.ts";
 import {
   type StudioAnswer,
+  type StudioChangedEvent,
   type StudioChatPage,
   studioChatStream,
   type StudioChatSummary,
@@ -44,6 +45,8 @@ const makeChat = (
 ): StudioChat => ({
   chatId,
   title,
+  titleSource: "auto",
+  projectId: null,
   status: "active",
   workDir: `/tmp/studio/${chatId}/work`,
   draftText: "",
@@ -1018,5 +1021,131 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(store.getState().selectedChatId).toBeNull();
     expect(store.getState().defaultPermissionMode).toBe("auto");
     expect(store.getState().selectedPermissionMode).toBe("allow_edits");
+  });
+});
+
+const project = (projectId: string, name: string, archivedAt: string | null = null) => ({
+  projectId,
+  name,
+  tintIndex: 0,
+  instructions: "",
+  createdAt: now,
+  updatedAt: now,
+  archivedAt,
+});
+
+const scopeEvent = (baseRevision: number, patches: StudioChangedEvent["patches"]) => ({
+  accountId: scopeA.accountId,
+  workspaceId: scopeA.workspaceId,
+  stream: "scope" as const,
+  baseRevision,
+  nextRevision: baseRevision + 1,
+  patches,
+});
+
+describe("Studio store: projects, Settled count, and settings", () => {
+  it("applies projects, the Settled count, and settings from the snapshot and scope patches", async () => {
+    const fake = fakeStudioApi({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        projects: [project("p-z", "Zebra"), project("p-a", "alpha")],
+        archivedChatCount: 3,
+        settings: { titleModel: "off" },
+      },
+    });
+    const store = createStudioStore(() => fake.api);
+    store.getState().actions.setScope(scopeA);
+    await vi.waitFor(() => expect(store.getState().snapshotLoaded).toBe(true));
+    expect(store.getState().projects.map((p) => p.name)).toEqual(["alpha", "Zebra"]);
+    expect(store.getState().archivedChatCount).toBe(3);
+    expect(store.getState().studioSettings.titleModel).toBe("off");
+
+    store.getState().actions.selectProject("p-z");
+    expect(store.getState().selectedProjectId).toBe("p-z");
+    expect(store.getState().activeView).toBe("project");
+    expect(store.getState().newChatProjectId).toBe("p-z");
+
+    store.getState().actions.applyChangedEvent(
+      scopeEvent(1, [
+        { kind: "project_upserted", project: project("p-m", "Middle") },
+        { kind: "archived_count_changed", archivedChatCount: 4 },
+        {
+          kind: "settings_changed",
+          settings: { titleModel: { provider: "claude-code", model: "claude-haiku-4-5" } },
+        },
+      ]),
+    );
+    expect(store.getState().projects.map((p) => p.name)).toEqual(["alpha", "Middle", "Zebra"]);
+    expect(store.getState().archivedChatCount).toBe(4);
+    expect(store.getState().studioSettings.titleModel).toEqual({
+      provider: "claude-code",
+      model: "claude-haiku-4-5",
+    });
+
+    // Archiving the selected project returns the sidebar to All projects.
+    store
+      .getState()
+      .actions.applyChangedEvent(
+        scopeEvent(2, [{ kind: "project_upserted", project: project("p-z", "Zebra", now) }]),
+      );
+    expect(store.getState().projects.map((p) => p.projectId)).toEqual(["p-a", "p-m"]);
+    expect(store.getState().selectedProjectId).toBeNull();
+    expect(store.getState().activeView).toBe("chats");
+  });
+
+  it("starts new threads in the narrowed project, or none from All projects", async () => {
+    const fake = fakeStudioApi({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        projects: [project("p-a", "Alpha")],
+      },
+    });
+    const store = createStudioStore(() => fake.api);
+    store.getState().actions.setScope(scopeA);
+    await vi.waitFor(() => expect(store.getState().snapshotLoaded).toBe(true));
+
+    store.getState().actions.selectProject("p-a");
+    store.getState().actions.startNewChat();
+    expect(store.getState().newChatProjectId).toBe("p-a");
+    store.getState().actions.setDraft(null, "Plan the launch");
+    await store.getState().actions.sendPrompt("Plan the launch");
+    expect(fake.studioCalls.find((c) => c.name === "createStudioChat")?.args[0]).toMatchObject({
+      projectId: "p-a",
+    });
+
+    store.getState().actions.selectProject(null);
+    store.getState().actions.startNewChat();
+    expect(store.getState().newChatProjectId).toBeNull();
+    store.getState().actions.startNewChat("p-a");
+    expect(store.getState().newChatProjectId).toBe("p-a");
+  });
+
+  it("keeps a renamed or reopened thread in the sidebar and the open page", async () => {
+    const chat = makeChat("chat-1", "Old title");
+    const fake = fakeStudioApi({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        chats: [makeSummary(chat)],
+      },
+      studioHandlers: {
+        reopenStudioChat: (chatId) =>
+          Promise.resolve({ ok: true, data: makeChat(chatId, "Back again") }),
+      },
+    });
+    const store = createStudioStore(() => fake.api);
+    store.getState().actions.setScope(scopeA);
+    await vi.waitFor(() => expect(store.getState().snapshotLoaded).toBe(true));
+
+    expect(await store.getState().actions.renameChat("chat-1", "  New title  ")).toBe(true);
+    expect(store.getState().chats[0]?.chat.title).toBe("New title");
+    expect(store.getState().chats[0]?.chat.titleSource).toBe("user");
+    expect(await store.getState().actions.renameChat("chat-1", "   ")).toBe(false);
+
+    await store.getState().actions.reopenChat("chat-old");
+    expect(store.getState().chats.map((entry) => entry.chat.chatId)).toEqual([
+      "chat-old",
+      "chat-1",
+    ]);
   });
 });

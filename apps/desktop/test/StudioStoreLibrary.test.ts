@@ -423,4 +423,92 @@ describe("StudioStore library & search", () => {
         }),
       ),
   );
+
+  it.effect("lists and searches an archived project's files under No project", () =>
+    withStudioStore(makeTempRoot(), (studio) =>
+      Effect.gen(function* () {
+        const archived = yield* studio.createProject(scopeA, { name: "Old launch" });
+        const active = yield* studio.createProject(scopeA, { name: "Board" });
+        const addFile = (name: string, projectId: string | null) =>
+          Effect.gen(function* () {
+            const file = yield* studio.upsertLibraryFile(scopeA, {
+              projectId,
+              origin: "generated",
+              relativePath: name,
+              storagePath: `library/${name}/current/${name}`,
+              originalPath: null,
+              displayName: name,
+              mimeType: "text/markdown",
+              sizeBytes: 10,
+            });
+            yield* studio.indexLibraryFileContent(scopeA, {
+              fileId: file.fileId,
+              content: `Launch checklist for ${name}`,
+            });
+            return file;
+          });
+        const loose = yield* addFile("loose.md", null);
+        const fromArchived = yield* addFile("archived.md", archived.projectId);
+        const fromActive = yield* addFile("active.md", active.projectId);
+        yield* studio.archiveProject(scopeA, archived.projectId);
+
+        const noProject = yield* studio.listLibraryFiles(scopeA, { projectId: null });
+        assert.sameMembers(
+          noProject.map((file) => file.fileId),
+          [loose.fileId, fromArchived.fileId],
+        );
+        const inActive = yield* studio.listLibraryFiles(scopeA, { projectId: active.projectId });
+        assert.deepStrictEqual(
+          inActive.map((file) => file.fileId),
+          [fromActive.fileId],
+        );
+        const hits = yield* studio.searchLibraryFiles(scopeA, "checklist", { projectId: null });
+        assert.sameMembers(
+          hits.map((hit) => hit.fileId),
+          [loose.fileId, fromArchived.fileId],
+        );
+      }),
+    ),
+  );
+
+  it.effect("preserves an explicit move to No project when the file is updated later", () =>
+    withStudioStore(makeTempRoot(), (studio) =>
+      Effect.gen(function* () {
+        const project = yield* studio.createProject(scopeA, { name: "Board" });
+        const chat = yield* studio.createChat(scopeA, {
+          title: "Draft deck",
+          projectId: project.projectId,
+        });
+        const created = yield* studio.upsertLibraryFile(scopeA, {
+          sourceChatId: chat.chatId,
+          origin: "generated",
+          relativePath: "brief.md",
+          storagePath: "library/brief/current/brief.md",
+          originalPath: null,
+          displayName: "brief.md",
+          mimeType: "text/markdown",
+          sizeBytes: 20,
+        });
+        assert.strictEqual(created.projectId, project.projectId);
+
+        const moved = yield* studio.moveLibraryFileToProject(scopeA, created.fileId, null);
+        assert.strictEqual(moved.projectId, null);
+
+        // A later update from the same project-owned chat without an explicit projectId
+        // must keep the user's explicit `null` ("No project") assignment.
+        const updated = yield* studio.upsertLibraryFile(scopeA, {
+          fileId: created.fileId,
+          sourceChatId: chat.chatId,
+          origin: "generated",
+          relativePath: "brief.md",
+          storagePath: "library/brief/current/brief.md",
+          originalPath: null,
+          displayName: "brief.md",
+          mimeType: "text/markdown",
+          sizeBytes: 42,
+        });
+        assert.strictEqual(updated.projectId, null);
+      }),
+    ),
+  );
 });

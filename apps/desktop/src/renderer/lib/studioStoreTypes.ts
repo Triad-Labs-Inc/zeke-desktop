@@ -11,13 +11,16 @@ import type {
   StudioLibraryFileVersion,
   StudioLibrarySearchMatch,
   StudioPermissionMode,
+  StudioProject,
   StudioProvider,
   StudioReasoningEffort,
   StudioRun,
   StudioScope,
+  StudioSettings,
 } from "@zeke/shared";
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import { sameStudioScope } from "@zeke/shared/studioState";
+import { defaultStudioSettings } from "@zeke/shared/studioTitles";
 import type {
   RunnerSupervisorPhase,
   StudioAnswer,
@@ -75,7 +78,14 @@ export interface StudioRenameAmbiguityNotice {
   readonly message: string;
 }
 
-export type StudioActiveView = "chats" | "files";
+/** `project` is a project's home page (`studio-project-home.tsx`). */
+export type StudioActiveView = "chats" | "files" | "project";
+
+/** What a single project's sidebar lists: its threads, or its files. */
+export type StudioSidebarPane = "threads" | "files";
+
+/** The sidebar's active list, or the Settled drawer of archived threads. */
+export type StudioSidebarMode = "active" | "settled";
 
 export type StudioFilesUiFilter =
   "all" | "docs" | "slides" | "sheets" | "images" | "code" | "pdf" | "recent";
@@ -127,6 +137,19 @@ export interface StudioStoreState {
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly runnerPhase: RunnerSupervisorPhase;
   readonly notice: string | null;
+  /** Active projects, by name. */
+  readonly projects: ReadonlyArray<StudioProject>;
+  readonly archivedChatCount: number;
+  readonly studioSettings: StudioSettings;
+  /** The project the sidebar is narrowed to, or `null` for All projects. */
+  readonly selectedProjectId: string | null;
+  readonly sidebarPane: StudioSidebarPane;
+  readonly sidebarMode: StudioSidebarMode;
+  /** Settled (archived) threads, loaded when the drawer opens; `null` before that. */
+  readonly settledChats: ReadonlyArray<StudioChat> | null;
+  readonly settledLoading: boolean;
+  /** The project a new thread starts in when its first message is sent. */
+  readonly newChatProjectId: string | null;
   readonly selectedChatId: string | null;
   readonly chatPages: Readonly<Record<string, StudioChatPage>>;
   readonly chatRevisions: Readonly<Record<string, number>>;
@@ -178,7 +201,11 @@ export interface StudioStoreActions {
   readonly loadSnapshot: () => Promise<void>;
   readonly loadChatPage: (chatId: string) => Promise<void>;
   readonly selectChat: (chatId: string | null) => Promise<void>;
-  readonly startNewChat: () => void;
+  /**
+   * Opens a new-thread draft. `projectId` picks its project; missing uses
+   * the project the sidebar is narrowed to, if any.
+   */
+  readonly startNewChat: (projectId?: string | null) => void;
   readonly setDraft: (chatId: string | null, text: string) => void;
   readonly flushDraft: (chatId: string) => Promise<void>;
   readonly setModelSelection: (provider: StudioProvider, model: string) => void;
@@ -285,6 +312,31 @@ export interface StudioStoreActions {
   ) => Promise<void>;
   readonly refreshCapabilities: (force?: boolean) => Promise<void>;
   readonly dismissError: () => void;
+  /** Narrows the sidebar to a project and opens its home; `null` shows All projects. */
+  readonly selectProject: (projectId: string | null) => void;
+  readonly openProjectHome: (projectId: string) => void;
+  readonly setSidebarPane: (pane: StudioSidebarPane) => void;
+  readonly openSettled: () => Promise<void>;
+  readonly closeSettled: () => void;
+  readonly createProject: (input: {
+    readonly name: string;
+    readonly tintIndex?: number;
+    readonly instructions?: string;
+  }) => Promise<StudioProject | null>;
+  readonly updateProject: (
+    projectId: string,
+    patch: { readonly name?: string; readonly tintIndex?: number; readonly instructions?: string },
+  ) => Promise<boolean>;
+  readonly archiveProject: (projectId: string) => Promise<void>;
+  /** Renames a thread; the new title is kept over any generated one. */
+  readonly renameChat: (chatId: string, title: string) => Promise<boolean>;
+  readonly reopenChat: (chatId: string) => Promise<void>;
+  readonly deleteSettledChat: (chatId: string) => Promise<void>;
+  readonly moveChatToProject: (chatId: string, projectId: string | null) => Promise<void>;
+  readonly moveFileToProject: (fileId: string, projectId: string | null) => Promise<void>;
+  readonly updateStudioSettings: (patch: Partial<StudioSettings>) => Promise<boolean>;
+  /** Sets the sticky mode new threads start in, as the composer's pill does. */
+  readonly setDefaultPermissionMode: (mode: StudioPermissionMode) => void;
   readonly applyChangedEvent: (event: StudioChangedEvent) => void;
   readonly applyInvalidatedEvent: (event: StudioInvalidatedEvent) => void;
   readonly resetForTests: () => void;
@@ -306,6 +358,15 @@ export const initialScopedFields = (): Omit<
   activeRuns: [],
   pendingApprovals: [],
   notice: null,
+  projects: [],
+  archivedChatCount: 0,
+  studioSettings: defaultStudioSettings,
+  selectedProjectId: null,
+  sidebarPane: "threads",
+  sidebarMode: "active",
+  settledChats: null,
+  settledLoading: false,
+  newChatProjectId: null,
   selectedChatId: null,
   chatPages: {},
   chatRevisions: {},

@@ -755,6 +755,7 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
     const file = {
       fileId: "file-1",
       sourceChatId: "chat-1",
+      projectId: null,
       sourceChatTitle: "Deck",
       origin: "generated" as const,
       relativePath: "deck.md",

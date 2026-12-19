@@ -3,12 +3,16 @@ import type {
   StudioAttachmentRef,
   StudioChat,
   StudioChatStatus,
+  StudioLibraryFile,
   StudioMessage,
+  StudioTitleSource,
 } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  clampSqlLimit,
   decodeChatRow,
+  decodeLibraryFileRow,
   decodeMessageRow,
   inStudioTransaction,
   nextSeq,
@@ -19,6 +23,7 @@ import {
 import { StudioInvalidTransitionError, StudioNotFoundError } from "./studioStoreErrors.ts";
 import {
   assertAttachments,
+  assertBoundedString,
   assertGuard,
   assertNonEmptyId,
   assertNullableId,
@@ -27,6 +32,7 @@ import {
   isRunTarget,
   isStudioChatStatus,
 } from "./studioValidation.ts";
+import { isStudioTitleSource } from "@zeke/shared/studioState";
 
 /**
  * Chat CRUD, atomic chat deletion (detaching scope-owned library files), and
@@ -36,6 +42,10 @@ import {
 export interface CreateChatInput {
   readonly chatId?: string;
   readonly title?: string;
+  /** Who titled it; `auto` unless a caller names the chat itself. */
+  readonly titleSource?: StudioTitleSource;
+  /** An active project's id; `null` or missing for a chat in no project. */
+  readonly projectId?: string | null;
   readonly workDir?: string | null;
   readonly lastTarget?: RunTarget | null;
   readonly createdAt?: string;
@@ -65,6 +75,12 @@ export interface FinalizeMessageOptions {
   readonly at?: string;
 }
 
+export interface MoveChatToProjectResult {
+  readonly chat: StudioChat;
+  /** The chat's files that moved with it (those that were in its old project, or in none). */
+  readonly files: ReadonlyArray<StudioLibraryFile>;
+}
+
 export interface FinalizeAssistantMessageResult {
   readonly message: StudioMessage;
   readonly compactedChunkCount: number;
@@ -78,6 +94,15 @@ export const makeChatOps = (args: {
 }) => {
   const { db, dbPath, runOp, streamingMessageLengths } = args;
 
+  const selectActiveProjectStmt = db.prepare(
+    "SELECT 1 FROM projects WHERE project_id = ? AND archived_at IS NULL",
+  );
+  const assertActiveProject = (projectId: string): void => {
+    if (selectActiveProjectStmt.get(projectId) === undefined) {
+      throw new StudioNotFoundError({ entity: "project", id: projectId });
+    }
+  };
+
   const hasChatStmt = db.prepare("SELECT 1 FROM chats WHERE chat_id = ?");
   const selectChatStmt = db.prepare("SELECT * FROM chats WHERE chat_id = ?");
   const listActiveChatsStmt = db.prepare(
@@ -85,9 +110,46 @@ export const makeChatOps = (args: {
   );
   const listAllChatsStmt = db.prepare("SELECT * FROM chats ORDER BY updated_at DESC, chat_id ASC");
   const insertChatStmt = db.prepare(
-    `INSERT INTO chats (chat_id, title, status, work_dir, draft_text, last_target_json, created_at, updated_at, deleted_at)
-     VALUES (?, ?, 'active', ?, '', ?, ?, ?, NULL)
+    `INSERT INTO chats (chat_id, title, title_source, project_id, status, work_dir, draft_text, last_target_json, created_at, updated_at, deleted_at)
+     VALUES (?, ?, ?, ?, 'active', ?, '', ?, ?, ?, NULL)
      RETURNING *`,
+  );
+  const renameChatStmt = db.prepare(
+    `UPDATE chats
+        SET title = ?, title_source = 'user'
+      WHERE chat_id = ? AND deleted_at IS NULL
+      RETURNING *`,
+  );
+  // One statement, so a rename that lands first always wins over a late generated title.
+  const setGeneratedTitleStmt = db.prepare(
+    `UPDATE chats
+        SET title = ?, title_source = 'generated'
+      WHERE chat_id = ? AND deleted_at IS NULL AND title_source <> 'user'
+      RETURNING *`,
+  );
+  const reopenChatStmt = db.prepare(
+    `UPDATE chats
+        SET status = 'active', updated_at = ?
+      WHERE chat_id = ? AND deleted_at IS NULL AND status = 'archived'
+      RETURNING *`,
+  );
+  const listArchivedChatsStmt = db.prepare(
+    `SELECT * FROM chats
+      WHERE status = 'archived' AND deleted_at IS NULL
+      ORDER BY updated_at DESC, chat_id ASC
+      LIMIT ?`,
+  );
+  const countArchivedChatsStmt = db.prepare(
+    "SELECT count(*) AS count FROM chats WHERE status = 'archived' AND deleted_at IS NULL",
+  );
+  const moveChatStmt = db.prepare(
+    `UPDATE chats SET project_id = ? WHERE chat_id = ? AND deleted_at IS NULL RETURNING *`,
+  );
+  const moveChatFilesStmt = db.prepare(
+    `UPDATE library_files
+        SET project_id = ?
+      WHERE source_chat_id = ? AND deleted_at IS NULL AND project_id IS ?
+      RETURNING *`,
   );
   const updateChatStmt = db.prepare(
     `UPDATE chats
@@ -216,10 +278,24 @@ export const makeChatOps = (args: {
           if (input.lastTarget !== undefined && input.lastTarget !== null) {
             assertGuard("chat", "lastTarget", "invalid_run_target", isRunTarget, input.lastTarget);
           }
+          assertNullableId("chat", "projectId", input.projectId);
+          if (input.titleSource !== undefined) {
+            assertGuard(
+              "chat",
+              "titleSource",
+              "invalid_title_source",
+              isStudioTitleSource,
+              input.titleSource,
+            );
+          }
           return inStudioTransaction(db, () => {
             const chatId = input.chatId ?? randomUUID();
             const createdAt = input.createdAt ?? nowIso();
             const title = input.title ?? "";
+            const projectId = input.projectId ?? null;
+            if (projectId !== null) {
+              assertActiveProject(projectId);
+            }
             const workDir = input.workDir ?? null;
             const lastTargetJson =
               input.lastTarget === undefined || input.lastTarget === null
@@ -228,6 +304,8 @@ export const makeChatOps = (args: {
             const row = insertChatStmt.get(
               chatId,
               title,
+              input.titleSource ?? "auto",
+              projectId,
               workDir,
               lastTargetJson,
               createdAt,
@@ -279,6 +357,96 @@ export const makeChatOps = (args: {
               input.chatId,
             );
             return decodeChatRow(dbPath, requireRow(dbPath, row, "missing_chat_after_update"));
+          });
+        }),
+
+      /** Names the chat as the person wrote it; no generated title replaces it after. */
+      renameChat: (chatId: string, title: string): StudioChat =>
+        runOp("rename_chat", () => {
+          assertNonEmptyId("chat", "chatId", chatId);
+          const trimmed = typeof title === "string" ? title.trim() : title;
+          assertBoundedString("chat", "title", trimmed, 1, 200);
+          return inStudioTransaction(db, () => {
+            const row = renameChatStmt.get(trimmed, chatId);
+            if (row === undefined) {
+              throw new StudioNotFoundError({ entity: "chat", id: chatId });
+            }
+            return decodeChatRow(dbPath, row);
+          });
+        }),
+
+      /**
+       * Saves a model's title, unless the person renamed the chat first:
+       * answers the chat when it was saved, `undefined` when it was not.
+       */
+      setGeneratedTitle: (chatId: string, title: string): StudioChat | undefined =>
+        runOp("set_generated_title", () => {
+          assertNonEmptyId("chat", "chatId", chatId);
+          const trimmed = typeof title === "string" ? title.trim() : title;
+          assertBoundedString("chat", "title", trimmed, 1, 200);
+          return inStudioTransaction(db, () => {
+            const row = setGeneratedTitleStmt.get(trimmed, chatId);
+            return row === undefined ? undefined : decodeChatRow(dbPath, row);
+          });
+        }),
+
+      /** Brings a settled (archived) chat back to the active list. */
+      reopenChat: (chatId: string, at?: string): StudioChat =>
+        runOp("reopen_chat", () => {
+          assertNonEmptyId("chat", "chatId", chatId);
+          assertOptionalIsoTimestamp("chat", "at", at);
+          return inStudioTransaction(db, () => {
+            const existing = getChatSync(chatId);
+            if (existing === undefined || existing.deletedAt !== null) {
+              throw new StudioNotFoundError({ entity: "chat", id: chatId });
+            }
+            if (existing.status === "active") {
+              return existing;
+            }
+            const row = reopenChatStmt.get(at ?? nowIso(), chatId);
+            return decodeChatRow(dbPath, requireRow(dbPath, row, "missing_chat_after_reopen"));
+          });
+        }),
+
+      listArchivedChats: (options?: { readonly limit?: number }): ReadonlyArray<StudioChat> =>
+        runOp("list_archived_chats", () => {
+          const safeLimit = clampSqlLimit(options?.limit ?? 500, 500, 1_000);
+          return listArchivedChatsStmt.all(safeLimit).map((row) => decodeChatRow(dbPath, row));
+        }),
+
+      countArchivedChats: (): number =>
+        runOp("count_archived_chats", () => {
+          const row = countArchivedChatsStmt.get();
+          return typeof row?.count === "number" ? row.count : 0;
+        }),
+
+      /**
+       * Moves a chat into an active project, or out of any (`null`). The
+       * chat's files that sat in its old project (or in none) move with it.
+       */
+      moveChatToProject: (chatId: string, projectId: string | null): MoveChatToProjectResult =>
+        runOp("move_chat_to_project", () => {
+          assertNonEmptyId("chat", "chatId", chatId);
+          assertNullableId("chat", "projectId", projectId);
+          return inStudioTransaction(db, () => {
+            const existing = getChatSync(chatId);
+            if (existing === undefined || existing.deletedAt !== null) {
+              throw new StudioNotFoundError({ entity: "chat", id: chatId });
+            }
+            if (projectId !== null) {
+              assertActiveProject(projectId);
+            }
+            if (existing.projectId === projectId) {
+              return { chat: existing, files: [] };
+            }
+            const row = moveChatStmt.get(projectId, chatId);
+            const files = moveChatFilesStmt
+              .all(projectId, chatId, existing.projectId)
+              .map((fileRow) => decodeLibraryFileRow(dbPath, fileRow));
+            return {
+              chat: decodeChatRow(dbPath, requireRow(dbPath, row, "missing_chat_after_move")),
+              files,
+            };
           });
         }),
 
