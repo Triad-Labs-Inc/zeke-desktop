@@ -35,7 +35,7 @@ export function MentionPicker({
           backgroundColor: colors.surface,
           borderColor: colors.border,
           borderRadius: radii.lg,
-          marginHorizontal: spacing.sm,
+          marginHorizontal: spacing.gutter,
         },
       ]}
     >

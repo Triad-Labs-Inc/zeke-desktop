@@ -1,6 +1,7 @@
 import { slackNotSentSentence, slackRetryHelps } from "@zeke/shared/slackNotSent";
 import { memo } from "react";
 import { type AccessibilityActionEvent, Pressable, StyleSheet, View } from "react-native";
+import Svg, { Path } from "react-native-svg";
 import type { QueuedMessage } from "../lib/cacheDb.ts";
 import {
   authorNameOf,
@@ -28,7 +29,7 @@ import { MessageFiles } from "./MessageFiles.tsx";
 const avatarSize = 36;
 const messageAccessibilityActions = [{ name: "longpress", label: "Message actions" }];
 
-/** A day separator, or the clay line above the first unread message. */
+/** A day separator in quiet capitals between hairlines, or the clay New line above the first unread message. */
 export const StreamDivider = memo(function StreamDivider({
   label,
   unread,
@@ -43,11 +44,11 @@ export const StreamDivider = memo(function StreamDivider({
       accessibilityRole="header"
       style={[
         styles.divider,
-        { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, gap: spacing.sm },
+        { paddingHorizontal: spacing.gutter, paddingVertical: 14, gap: spacing.md },
       ]}
     >
       <View style={[styles.rule, { backgroundColor: unread ? colors.tertiary : colors.border }]} />
-      <AppText variant="caption" style={{ color: ink }}>
+      <AppText variant="label" style={[styles.upper, { color: ink }]}>
         {label}
       </AppText>
       <View style={[styles.rule, { backgroundColor: unread ? colors.tertiary : colors.border }]} />
@@ -56,20 +57,10 @@ export const StreamDivider = memo(function StreamDivider({
 });
 
 function PreviewCard({ preview }: { readonly preview: LinkPreview }) {
-  const { colors, radii, spacing } = useTheme();
+  const { colors, spacing } = useTheme();
   if (preview.state === "loading") {
     return (
-      <View
-        style={[
-          styles.card,
-          {
-            borderColor: colors.border,
-            borderRadius: radii.md,
-            padding: spacing.md,
-            backgroundColor: colors.surface,
-          },
-        ]}
-      >
+      <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
         <AppText variant="footnote" color="secondary">
           Loading preview…
         </AppText>
@@ -82,13 +73,7 @@ function PreviewCard({ preview }: { readonly preview: LinkPreview }) {
       onPress={() => openLink(preview.url)}
       style={[
         styles.card,
-        {
-          borderColor: colors.border,
-          borderRadius: radii.md,
-          padding: spacing.md,
-          gap: spacing.xs,
-          backgroundColor: colors.surface,
-        },
+        { borderColor: colors.border, gap: spacing.xs, backgroundColor: colors.surface },
       ]}
     >
       <AppText variant="caption" color="secondary" numberOfLines={1}>
@@ -128,6 +113,7 @@ export const MessageRow = memo(function MessageRow({
   onOpenThread,
   onToggleReaction,
   onRetrySlack,
+  inset,
 }: {
   readonly message: Message;
   readonly grouped: boolean;
@@ -140,12 +126,15 @@ export const MessageRow = memo(function MessageRow({
   readonly onOpenThread?: (message: Message) => void;
   readonly onToggleReaction: (message: Message, emoji: string) => void;
   readonly onRetrySlack: (message: Message) => void;
+  /** The row's side padding: the stream's gutter unless said, such as none inside the thread's parent card. */
+  readonly inset?: number;
 }) {
-  const { colors, radii, spacing } = useTheme();
+  const { colors, spacing } = useTheme();
+  const side = inset ?? spacing.gutter;
   const author = authorNameOf(message);
   if (message.event !== null) {
     return (
-      <View style={{ paddingHorizontal: spacing.lg, paddingVertical: spacing.xs }}>
+      <View style={{ paddingHorizontal: side, paddingVertical: spacing.xs }}>
         <AppText variant="footnote" color="secondary" align="center">
           {eventText(message.event, author)}
         </AppText>
@@ -180,9 +169,9 @@ export const MessageRow = memo(function MessageRow({
       style={({ pressed }) => [
         styles.row,
         {
-          paddingHorizontal: spacing.lg,
-          paddingTop: grouped ? 2 : spacing.sm,
-          paddingBottom: 2,
+          paddingHorizontal: side,
+          paddingTop: grouped ? 3 : 14,
+          paddingBottom: 3,
           gap: spacing.md,
           backgroundColor: pressed ? colors.hover : "transparent",
         },
@@ -190,10 +179,15 @@ export const MessageRow = memo(function MessageRow({
     >
       <View style={{ width: avatarSize }} importantForAccessibility="no-hide-descendants">
         {grouped ? null : (
-          <Avatar name={author} tintKey={authorTintKeyOf(message)} size={avatarSize} />
+          <Avatar
+            name={author}
+            tintKey={authorTintKeyOf(message)}
+            size={avatarSize}
+            shape="circle"
+          />
         )}
       </View>
-      <View style={[styles.content, { gap: spacing.xs }]}>
+      <View style={[styles.content, styles.breathe]}>
         {grouped ? null : (
           <View
             accessible
@@ -276,9 +270,8 @@ export const MessageRow = memo(function MessageRow({
                 style={[
                   styles.pill,
                   {
-                    borderRadius: radii.lg,
                     borderColor: reaction.reacted ? colors.tertiary : colors.border,
-                    backgroundColor: reaction.reacted ? colors.highlight : colors.surface,
+                    backgroundColor: reaction.reacted ? colors.threadTint : colors.surface,
                     gap: spacing.xs,
                   },
                 ]}
@@ -298,6 +291,21 @@ export const MessageRow = memo(function MessageRow({
             onPress={() => onOpenThread(message)}
             style={[styles.thread, { gap: spacing.sm, paddingVertical: spacing.xs }]}
           >
+            <Svg
+              width={18}
+              height={18}
+              viewBox="0 0 18 18"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
+              <Path
+                d="M 3 0 L 3 9 Q 3 15 9 15 L 17 15"
+                stroke={colors.border}
+                strokeWidth={1.5}
+                strokeLinecap="round"
+                fill="none"
+              />
+            </Svg>
             <View style={styles.repliers}>
               {replierAvatars(thread.recentRepliers ?? []).map((replier, index) => (
                 <View
@@ -362,11 +370,11 @@ export const UnsentRow = memo(function UnsentRow({
     <View
       style={[
         styles.row,
-        { paddingHorizontal: spacing.lg, paddingVertical: spacing.xs, gap: spacing.md },
+        { paddingHorizontal: spacing.gutter, paddingVertical: spacing.xs, gap: spacing.md },
       ]}
     >
       <View style={{ width: avatarSize }} />
-      <View style={[styles.content, { gap: spacing.xs }]}>
+      <View style={[styles.content, styles.breathe]}>
         {entry.body.trim() === "" ? null : <MessageBody text={entry.body} names={names} muted />}
         {entry.files.length === 0 ? null : (
           <AppText variant="footnote" color="secondary" numberOfLines={2}>
@@ -412,6 +420,7 @@ export const UnsentRow = memo(function UnsentRow({
 const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "flex-start" },
   content: { flex: 1, minWidth: 0 },
+  breathe: { gap: 5 },
   header: { flexDirection: "row", alignItems: "center", flexWrap: "wrap" },
   shrink: { flexShrink: 1 },
   italic: { fontStyle: "italic" },
@@ -419,14 +428,16 @@ const styles = StyleSheet.create({
   action: { fontWeight: "600", textDecorationLine: "underline" },
   divider: { flexDirection: "row", alignItems: "center" },
   rule: { flex: 1, height: StyleSheet.hairlineWidth },
-  card: { borderWidth: StyleSheet.hairlineWidth },
+  upper: { textTransform: "uppercase" },
+  card: { borderWidth: StyleSheet.hairlineWidth * 2, borderRadius: 14, padding: 12 },
   reactions: { flexDirection: "row", flexWrap: "wrap" },
   pill: {
     flexDirection: "row",
     alignItems: "center",
     borderWidth: StyleSheet.hairlineWidth * 2,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
+    borderRadius: 14,
+    minHeight: 28,
+    paddingHorizontal: 9,
   },
   thread: { flexDirection: "row", alignItems: "center" },
   repliers: { flexDirection: "row" },

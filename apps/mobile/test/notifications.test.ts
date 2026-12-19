@@ -1,9 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
-import { pausedUntilOf } from "@zeke/shared/notifySettings";
+import { channelNotifyValues, pausedUntilOf } from "@zeke/shared/notifySettings";
 import { describe, expect, it } from "vitest";
 import { createApiClient } from "../src/lib/apiClient.ts";
 import { openCacheDb } from "../src/lib/cacheDb.ts";
 import {
+  channelNotifyShortLabels,
   pauseLabel,
   pushStatusOf,
   saveRequestOf,
@@ -598,5 +599,16 @@ describe("a channel's own notification setting", () => {
     net.next(`GET ${workspacePath}/channel-sequences`).answer(200, sequencesWith("nothing"));
     await settle();
     expect(controller.getSnapshot().notify.get(generalChannel.id)).toBe("nothing");
+  });
+});
+
+describe("a place's own notification setting", () => {
+  it("names every choice in a word for the header's options", () => {
+    expect(channelNotifyValues.map((choice) => channelNotifyShortLabels[choice])).toEqual([
+      "Usual",
+      "Every message",
+      "Mentions",
+      "Muted",
+    ]);
   });
 });

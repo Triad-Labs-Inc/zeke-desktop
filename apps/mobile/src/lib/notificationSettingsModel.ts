@@ -1,5 +1,6 @@
 import {
   activePauseOf,
+  type ChannelNotify,
   defaultNotificationSettings,
   type NotificationSettingsValues,
 } from "@zeke/shared/notifySettings";
@@ -166,4 +167,15 @@ export const pushStatusOf = (input: {
         action: { kind: "retry", label: "Try again" },
       };
   }
+};
+
+/**
+ * A place's own notification setting in a word, as its header's options
+ * show it beside Notifications (the sheet itself names each in full).
+ */
+export const channelNotifyShortLabels: Readonly<Record<ChannelNotify, string>> = {
+  usual: "Usual",
+  all: "Every message",
+  mentions: "Mentions",
+  nothing: "Muted",
 };

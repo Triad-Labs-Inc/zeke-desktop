@@ -163,8 +163,12 @@ export function SidebarRowView({
           {badges}
           {time === null ? null : <View style={styles.push}>{time}</View>}
         </View>
-        {row.company === null || variant === "compact" ? null : (
-          <AppText variant="footnote" color="secondary" numberOfLines={1}>
+        {row.company === null ? null : (
+          <AppText
+            variant={variant === "compact" ? "caption" : "footnote"}
+            color="secondary"
+            numberOfLines={1}
+          >
             {row.company}
           </AppText>
         )}

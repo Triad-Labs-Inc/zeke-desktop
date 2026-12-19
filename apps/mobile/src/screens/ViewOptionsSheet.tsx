@@ -2,8 +2,8 @@ import { View } from "react-native";
 import type { ViewFilter, ViewSort } from "../lib/sidebarModel.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "../ui/AppText.tsx";
+import { CompactSheet } from "../ui/CompactSheet.tsx";
 import { SegmentedControl } from "../ui/SegmentedControl.tsx";
-import { Sheet } from "../ui/Sheet.tsx";
 
 /** Home's View options: every row or only unread ones, and channels by name or by recent activity (direct messages stay newest first). */
 export function ViewOptionsSheet({
@@ -23,7 +23,7 @@ export function ViewOptionsSheet({
 }) {
   const { spacing } = useTheme();
   return (
-    <Sheet visible={visible} title="View" onClose={onClose}>
+    <CompactSheet visible={visible} title="View" onClose={onClose}>
       <View style={{ gap: spacing.sm }}>
         <AppText variant="footnote" color="secondary">
           Show
@@ -52,6 +52,6 @@ export function ViewOptionsSheet({
           ]}
         />
       </View>
-    </Sheet>
+    </CompactSheet>
   );
 }

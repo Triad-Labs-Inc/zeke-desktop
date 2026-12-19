@@ -23,12 +23,13 @@ import { usePushFocus } from "../../../../src/screens/usePushFocus.ts";
 import { useThreadChat } from "../../../../src/state/useChat.ts";
 import type { ActionResult } from "../../../../src/state/workspaceController.ts";
 import { useTheme } from "../../../../src/theme/ThemeProvider.tsx";
+import { iconStroke } from "../../../../src/theme/tokens.ts";
 import { AppText } from "../../../../src/ui/AppText.tsx";
-import { BackButton } from "../../../../src/ui/BackButton.tsx";
 import { Banner } from "../../../../src/ui/Banner.tsx";
-import { Divider } from "../../../../src/ui/Divider.tsx";
+import { ChevronLeft } from "../../../../src/ui/icons.ts";
 import { type ComposerEdit, MessageComposer } from "../../../../src/ui/MessageComposer.tsx";
 import { MessageRow } from "../../../../src/ui/MessageRow.tsx";
+import { RoundIconButton } from "../../../../src/ui/RoundIconButton.tsx";
 import { useMinuteClock } from "../../../../src/ui/useMinuteClock.ts";
 
 /**
@@ -158,47 +159,57 @@ function ThreadChat({
     () =>
       parent === null ? null : (
         <View style={{ paddingBottom: spacing.sm }}>
-          {isDeleted(parent) ? (
-            <View style={{ paddingHorizontal: spacing.lg, paddingVertical: spacing.md }}>
-              <AppText color="secondary" style={styles.italic}>
-                The message that started this thread was deleted. Its replies are still here.
-              </AppText>
-            </View>
-          ) : (
-            <MessageRow
-              message={parent}
-              grouped={false}
-              names={namesOf(parent)}
-              now={now}
-              canReact={canPost}
-              showLinkPreviews={showLinkPreviews}
-              onLongPress={setSelected}
-              onToggleReaction={onToggleReaction}
-              onRetrySlack={onRetrySlack}
-            />
-          )}
           <View
             style={[
-              styles.count,
-              { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, gap: spacing.sm },
+              styles.parentCard,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                marginHorizontal: spacing.gutter,
+                marginTop: spacing.sm,
+                marginBottom: spacing.md,
+              },
             ]}
           >
-            <AppText variant="caption" color="secondary">
+            {isDeleted(parent) ? (
+              <View style={{ paddingVertical: spacing.md, paddingHorizontal: parentCardInset }}>
+                <AppText color="secondary" style={styles.italic}>
+                  The message that started this thread was deleted. Its replies are still here.
+                </AppText>
+              </View>
+            ) : (
+              <MessageRow
+                message={parent}
+                grouped={false}
+                names={namesOf(parent)}
+                now={now}
+                canReact={canPost}
+                showLinkPreviews={showLinkPreviews}
+                onLongPress={setSelected}
+                onToggleReaction={onToggleReaction}
+                onRetrySlack={onRetrySlack}
+                inset={parentCardInset}
+              />
+            )}
+          </View>
+          <View style={[styles.count, { paddingHorizontal: spacing.gutter, gap: spacing.md }]}>
+            <View style={[styles.rule, { backgroundColor: colors.border }]} />
+            <AppText variant="label" color="secondary" style={styles.upper}>
               {parent.thread === null
                 ? "No replies yet"
                 : replyCountLabel(parent.thread.replyCount)}
             </AppText>
-            <View style={styles.fill}>
-              <Divider />
-            </View>
+            <View style={[styles.rule, { backgroundColor: colors.border }]} />
           </View>
         </View>
       ),
     [
       parent,
+      colors.surface,
+      colors.border,
       spacing.sm,
-      spacing.lg,
       spacing.md,
+      spacing.gutter,
       namesOf,
       now,
       canPost,
@@ -208,47 +219,72 @@ function ThreadChat({
     ],
   );
 
+  const goBack = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace(`/channel/${encodeURIComponent(channelId)}`);
+    }
+  };
+
   return (
     <SafeAreaView style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
       <View
         style={[
           styles.header,
-          { paddingHorizontal: spacing.lg, gap: spacing.sm, borderBottomColor: colors.border },
+          { paddingHorizontal: spacing.gutter, gap: spacing.sm, borderBottomColor: colors.border },
         ]}
       >
-        <BackButton />
-        <View style={styles.fill}>
-          <AppText variant="headline">Thread</AppText>
+        <View style={styles.side}>
+          <RoundIconButton accessibilityLabel="Back" onPress={goBack}>
+            <ChevronLeft size={20} color={colors.onSurface} strokeWidth={iconStroke.strong} />
+          </RoundIconButton>
+        </View>
+        <View style={styles.headerCenter}>
+          <AppText variant="headline" accessibilityRole="header" align="center">
+            Thread
+          </AppText>
           {placeName === "" ? null : (
-            <AppText variant="caption" color="secondary" numberOfLines={1}>
+            <AppText variant="caption" color="secondary" numberOfLines={1} align="center">
               {placeName}
             </AppText>
           )}
         </View>
-        {thread.status === "ready" ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ selected: thread.following }}
-            onPress={() => report(actions.toggleFollow())}
-            style={[
-              styles.follow,
-              {
-                borderRadius: radii.lg,
-                borderColor: thread.following ? colors.border : colors.tertiary,
-                backgroundColor: thread.following ? colors.surface : colors.highlight,
-                paddingHorizontal: spacing.md,
-              },
-            ]}
-          >
-            <AppText variant="footnote" color={thread.following ? "secondary" : "tertiaryInk"}>
-              {thread.following ? "Following" : "Follow"}
-            </AppText>
-          </Pressable>
-        ) : null}
+        <View style={[styles.side, styles.end]}>
+          {thread.status === "ready" ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: thread.following }}
+              onPress={() => report(actions.toggleFollow())}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.follow,
+                {
+                  borderColor: colors.border,
+                  backgroundColor: pressed
+                    ? colors.hover
+                    : thread.following
+                      ? colors.surface
+                      : colors.surfaceMuted,
+                },
+              ]}
+            >
+              <AppText
+                variant="footnote"
+                color={thread.following ? "secondary" : "onSurface"}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.4}
+                style={styles.followLabel}
+              >
+                {thread.following ? "Following" : "Follow"}
+              </AppText>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
 
       <KeyboardAvoidingView behavior="padding" style={styles.fill}>
-        <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+        <View style={{ paddingHorizontal: spacing.gutter, gap: spacing.sm }}>
           {thread.rescuedDraft === null ? null : (
             <View
               accessibilityRole="alert"
@@ -405,15 +441,32 @@ function ThreadChat({
   );
 }
 
+/** The side padding of the parent's card, in place of the stream's gutter. */
+const parentCardInset = 14;
+
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   header: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: 52,
+    minHeight: 56,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  follow: { minHeight: 30, justifyContent: "center", borderWidth: StyleSheet.hairlineWidth * 2 },
+  // Equal sides keep the title centred whatever stands on each.
+  side: { flex: 1, minWidth: 38, flexDirection: "row" },
+  end: { justifyContent: "flex-end" },
+  headerCenter: { flexShrink: 1, alignItems: "center" },
+  follow: {
+    minHeight: 34,
+    borderRadius: 17,
+    paddingHorizontal: 14,
+    borderWidth: 1,
+    justifyContent: "center",
+  },
+  followLabel: { fontWeight: "500" },
+  parentCard: { borderWidth: 1, borderRadius: 16, paddingBottom: 10, overflow: "hidden" },
+  rule: { flex: 1, height: StyleSheet.hairlineWidth },
+  upper: { textTransform: "uppercase" },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
   italic: { fontStyle: "italic" },
   bold: { fontWeight: "600" },

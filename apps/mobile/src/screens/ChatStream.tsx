@@ -3,13 +3,18 @@ import {
   ActivityIndicator,
   FlatList,
   type ListRenderItemInfo,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   Platform,
+  Pressable,
   StyleSheet,
   View,
 } from "react-native";
 import type { MentionNames, StreamRow } from "../lib/messageModel.ts";
 import type { Message } from "../lib/wire.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
+import { iconStroke } from "../theme/tokens.ts";
+import { ChevronDown } from "../ui/icons.ts";
 import { MessageRow, StreamDivider, UnsentRow } from "../ui/MessageRow.tsx";
 
 const rowKey = (row: StreamRow) => row.key;
@@ -20,7 +25,8 @@ const rowKey = (row: StreamRow) => row.key;
  * while older pages load above, and asks for them near the top.
  *
  * With `focusKey`, it scrolls once to that row as soon as it is listed
- * (a search hit's message) and tints it for a moment.
+ * (a search hit's message) and tints it for a moment. Scrolled back a
+ * way, a round button brings the newest message back.
  */
 export const ChatStream = memo(function ChatStream({
   rows,
@@ -68,6 +74,7 @@ export const ChatStream = memo(function ChatStream({
   const retries = useRef(0);
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
   const [lit, setLit] = useState<string | null>(null);
+  const [awayFromNewest, setAwayFromNewest] = useState(false);
   const shownRows = useRef(newestFirst);
 
   const later = useCallback((run: () => void, ms: number) => {
@@ -136,6 +143,16 @@ export const ChatStream = memo(function ChatStream({
     },
     [later, scrollTo],
   );
+
+  // Inverted: an offset of 0 is the newest message.
+  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const away = event.nativeEvent.contentOffset.y > jumpAfterOffset;
+    setAwayFromNewest((shown) => (shown === away ? shown : away));
+  }, []);
+
+  const jumpToNewest = useCallback(() => {
+    list.current?.scrollToOffset({ offset: 0, animated: true });
+  }, []);
 
   const contentContainerStyle = useMemo(() => ({ paddingVertical: spacing.sm }), [spacing.sm]);
 
@@ -214,24 +231,49 @@ export const ChatStream = memo(function ChatStream({
   );
 
   return (
-    <FlatList
-      ref={list}
-      inverted
-      data={newestFirst}
-      extraData={`${lit ?? ""}:${showLinkPreviews ? "1" : "0"}`}
-      keyExtractor={rowKey}
-      onScrollToIndexFailed={handleScrollToIndexFailed}
-      keyboardShouldPersistTaps="handled"
-      keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-      onEndReached={onLoadOlder}
-      onEndReachedThreshold={0.4}
-      contentContainerStyle={contentContainerStyle}
-      ListFooterComponent={listFooter}
-      renderItem={renderItem}
-      style={styles.fill}
-    />
+    <View style={styles.fill}>
+      <FlatList
+        ref={list}
+        inverted
+        data={newestFirst}
+        extraData={`${lit ?? ""}:${showLinkPreviews ? "1" : "0"}`}
+        keyExtractor={rowKey}
+        onScrollToIndexFailed={handleScrollToIndexFailed}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+        onEndReached={onLoadOlder}
+        onEndReachedThreshold={0.4}
+        contentContainerStyle={contentContainerStyle}
+        ListFooterComponent={listFooter}
+        renderItem={renderItem}
+        onScroll={handleScroll}
+        scrollEventThrottle={100}
+        style={styles.fill}
+      />
+      {awayFromNewest ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Jump to newest messages"
+          onPress={jumpToNewest}
+          hitSlop={6}
+          style={({ pressed }) => [
+            styles.jump,
+            {
+              right: spacing.gutter,
+              backgroundColor: pressed ? colors.hover : colors.dockSurface,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <ChevronDown size={20} color={colors.onSurface} strokeWidth={iconStroke.strong} />
+        </Pressable>
+      ) : null}
+    </View>
   );
 });
+
+/** How far back the list must be scrolled before the jump button shows. */
+const jumpAfterOffset = 260;
 
 /** How long a row a screen opened at stays tinted. */
 const focusTintMs = 2500;
@@ -239,4 +281,21 @@ const focusTintMs = 2500;
 /** How many times a scroll to a row not measured yet tries again. */
 const maxFocusRetries = 4;
 
-const styles = StyleSheet.create({ fill: { flex: 1 } });
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  jump: {
+    position: "absolute",
+    bottom: 14,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000000",
+    shadowOpacity: 0.08,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 4,
+  },
+});

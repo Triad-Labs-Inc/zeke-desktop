@@ -1,16 +1,28 @@
 import * as Clipboard from "expo-clipboard";
+import { useState } from "react";
 import { Alert, Pressable, StyleSheet, View } from "react-native";
-import { type MessageMenu, quickReactions } from "../lib/messageModel.ts";
+import {
+  authorNameOf,
+  authorTintKeyOf,
+  isDeleted,
+  type MessageMenu,
+  messagePreviewLine,
+  quickReactions,
+  timeLabel,
+} from "../lib/messageModel.ts";
 import type { Message } from "../lib/wire.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
+import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "../ui/AppText.tsx";
+import { Avatar } from "../ui/Avatar.tsx";
+import { CompactSheet } from "../ui/CompactSheet.tsx";
 import { Divider } from "../ui/Divider.tsx";
-import { Sheet } from "../ui/Sheet.tsx";
+import { Copy, type Icon, Mail, MessageSquareText, Pencil, Trash2 } from "../ui/icons.ts";
 
 /**
- * The long-press sheet of a message: the quick reactions, then Reply in
- * thread, Copy text, Edit, Delete (after a question) and Mark unread, as
- * `messageMenu` offers them for the person.
+ * The long-press sheet of a message: the message it acts on, the quick
+ * reactions, then Reply in thread, Copy text, Edit, Mark unread and Delete
+ * (after a question), as `messageMenu` offers them for the person.
  */
 export function MessageActionSheet({
   message,
@@ -37,8 +49,24 @@ export function MessageActionSheet({
   /** Missing in a thread: only the main list has a read position. */
   readonly onMarkUnread?: (message: Message) => void;
 }) {
-  const { colors, radii, spacing } = useTheme();
+  const { colors, spacing } = useTheme();
   const visible = message !== null && menu !== null;
+  // The sheet keeps showing what it was opened for while it fades out.
+  const [shown, setShown] = useState<{
+    readonly message: Message;
+    readonly menu: MessageMenu;
+    readonly copyText: string;
+  } | null>(null);
+  if (
+    message !== null &&
+    menu !== null &&
+    (shown?.message !== message || shown.copyText !== copyText)
+  ) {
+    setShown({ message, menu, copyText });
+  }
+  const shownMessage = visible ? message : (shown?.message ?? null);
+  const shownMenu = visible ? menu : (shown?.menu ?? null);
+  const shownCopyText = visible ? copyText : (shown?.copyText ?? "");
 
   const act = (work: (target: Message) => void) => () => {
     if (message === null) {
@@ -75,40 +103,84 @@ export function MessageActionSheet({
 
   const items: ReadonlyArray<{
     readonly label: string;
+    readonly Glyph: Icon;
     readonly shown: boolean;
     readonly destructive?: boolean;
     readonly onPress: () => void;
   }> = [
     {
       label: "Reply in thread",
-      shown: menu?.reply === true && onReply !== undefined,
+      Glyph: MessageSquareText,
+      shown: shownMenu?.reply === true && onReply !== undefined,
       onPress: act((target) => onReply?.(target)),
     },
     {
       label: "Copy text",
-      shown: menu?.copy === true,
+      Glyph: Copy,
+      shown: shownMenu?.copy === true,
       onPress: act(() => {
         void Clipboard.setStringAsync(copyText).catch(() => undefined);
       }),
     },
-    { label: "Edit message", shown: menu?.edit === true, onPress: act(onEdit) },
+    { label: "Edit message", Glyph: Pencil, shown: shownMenu?.edit === true, onPress: act(onEdit) },
     {
       label: "Mark unread from here",
-      shown: menu?.markUnread === true && onMarkUnread !== undefined,
+      Glyph: Mail,
+      shown: shownMenu?.markUnread === true && onMarkUnread !== undefined,
       onPress: act((target) => onMarkUnread?.(target)),
     },
     {
       label: "Delete message",
-      shown: menu !== null && menu.delete !== null,
+      Glyph: Trash2,
+      shown: shownMenu !== null && shownMenu.delete !== null,
       destructive: true,
       onPress: confirmDelete,
     },
   ];
+  const shownItems = items.filter((item) => item.shown);
+  const author = shownMessage === null ? "" : authorNameOf(shownMessage);
+  const time = shownMessage === null ? "" : timeLabel(Date.parse(shownMessage.createdAt));
+  const preview = shownMessage === null ? "" : messagePreviewLine(shownMessage, shownCopyText);
 
   return (
-    <Sheet visible={visible} title="Message" onClose={onClose}>
-      {menu?.react === true ? (
-        <View style={[styles.reactions, { gap: spacing.sm }]}>
+    <CompactSheet visible={visible} onClose={onClose}>
+      {shownMessage === null ? null : (
+        <View
+          accessible
+          accessibilityLabel={`Message from ${author}, ${time}: ${preview}`}
+          style={[
+            styles.preview,
+            {
+              backgroundColor: colors.surfacePaper,
+              borderColor: colors.border,
+              padding: spacing.md,
+              gap: spacing.md,
+            },
+          ]}
+        >
+          <Avatar name={author} tintKey={authorTintKeyOf(shownMessage)} size={32} shape="circle" />
+          <View style={styles.previewText}>
+            <View style={[styles.byline, { gap: spacing.sm }]}>
+              <AppText variant="footnote" numberOfLines={1} style={[styles.bold, styles.shrink]}>
+                {author}
+              </AppText>
+              <AppText variant="caption" color="secondary">
+                {time}
+              </AppText>
+            </View>
+            <AppText
+              variant="footnote"
+              color="secondary"
+              numberOfLines={2}
+              style={isDeleted(shownMessage) ? styles.italic : null}
+            >
+              {preview}
+            </AppText>
+          </View>
+        </View>
+      )}
+      {shownMenu?.react === true ? (
+        <View style={[styles.reactions, { gap: 6 }]}>
           {quickReactions.map((emoji) => (
             <Pressable
               key={emoji}
@@ -118,54 +190,75 @@ export function MessageActionSheet({
               style={({ pressed }) => [
                 styles.reaction,
                 {
-                  borderRadius: radii.lg,
-                  backgroundColor: pressed ? colors.hover : colors.surface,
+                  backgroundColor: pressed ? colors.hover : colors.surfacePaper,
                   borderColor: colors.border,
                 },
               ]}
             >
-              <AppText variant="title">{emoji}</AppText>
+              <AppText variant="title" maxFontSizeMultiplier={1.3}>
+                {emoji}
+              </AppText>
             </Pressable>
           ))}
         </View>
       ) : null}
-      <View
-        style={[
-          styles.list,
-          { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radii.lg },
-        ]}
-      >
-        {items
-          .filter((item) => item.shown)
-          .map((item, index) => (
-            <View key={item.label}>
-              {index === 0 ? null : <Divider />}
-              <Pressable
-                accessibilityRole="button"
-                onPress={item.onPress}
-                style={({ pressed }) => [
-                  { padding: spacing.lg, backgroundColor: pressed ? colors.hover : "transparent" },
-                ]}
-              >
-                <AppText color={item.destructive === true ? "problem" : "onSurface"}>
-                  {item.label}
-                </AppText>
-              </Pressable>
-            </View>
-          ))}
-      </View>
-    </Sheet>
+      {shownItems.length === 0 ? null : (
+        <View style={[styles.list, { borderColor: colors.border }]}>
+          {shownItems.map((item, index) => {
+            const destructive = item.destructive === true;
+            return (
+              <View key={item.label}>
+                {index === 0 ? null : <Divider inset={52} />}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={item.label}
+                  onPress={item.onPress}
+                  style={({ pressed }) => [
+                    styles.item,
+                    {
+                      paddingHorizontal: spacing.lg,
+                      gap: spacing.md,
+                      backgroundColor: pressed ? colors.hover : "transparent",
+                    },
+                  ]}
+                >
+                  <item.Glyph
+                    size={20}
+                    color={destructive ? colors.problem : colors.secondary}
+                    strokeWidth={iconStroke.regular}
+                  />
+                  <AppText color={destructive ? "problem" : "onSurface"}>{item.label}</AppText>
+                </Pressable>
+              </View>
+            );
+          })}
+        </View>
+      )}
+    </CompactSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  reactions: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between" },
+  preview: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  previewText: { flex: 1, minWidth: 0, gap: 2 },
+  byline: { flexDirection: "row", alignItems: "center" },
+  bold: { fontWeight: "600" },
+  shrink: { flexShrink: 1 },
+  italic: { fontStyle: "italic" },
+  reactions: { flexDirection: "row" },
   reaction: {
-    width: 48,
+    flex: 1,
     height: 48,
+    borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: StyleSheet.hairlineWidth,
   },
-  list: { borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  list: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  item: { flexDirection: "row", alignItems: "center", minHeight: 50 },
 });

@@ -519,6 +519,31 @@ export const unsentMentionNames = (
 export const copiedText = (text: string, names: MentionNames): string =>
   plainMentionText(text, (userId) => names.people.get(userId)?.name);
 
+/**
+ * The line the long-press sheet shows of the message it acts on: its text
+ * as Copy writes it, on one line, or what it holds when it has no text.
+ */
+export const messagePreviewLine = (
+  message: Pick<Message, "deletedAt" | "docShared"> & {
+    readonly files?: ReadonlyArray<unknown>;
+    readonly slackFiles?: ReadonlyArray<unknown>;
+  },
+  copyText: string,
+): string => {
+  if (isDeleted(message)) {
+    return "This message was deleted.";
+  }
+  const text = copyText.replace(/\s+/g, " ").trim();
+  if (text !== "") {
+    return text;
+  }
+  if (message.docShared !== undefined) {
+    return `Shared a doc: ${message.docShared.title}`;
+  }
+  const files = (message.files?.length ?? 0) + (message.slackFiles?.length ?? 0);
+  return files === 0 ? "No text" : files === 1 ? "1 file" : `${String(files)} files`;
+};
+
 /*
  * Reactions, threads, history lines.
  */
