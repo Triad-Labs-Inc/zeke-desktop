@@ -18,16 +18,27 @@ import type {
   StudioChatPage,
   StudioRecoverMode,
 } from "../../../studioIpc.ts";
+import { splitStudioTurn, studioBurstEndMs } from "../../lib/studioActivityBursts.ts";
 import { buildRunTarget } from "../../lib/studioModels.ts";
 import { computeStudioTimelineSwitches } from "../../lib/studioModelSwitch.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { Notice } from "../notice.tsx";
 import { PageHeader } from "../page-header.tsx";
 import { Button } from "../ui/button.tsx";
-import { StudioActivityAndPlan } from "./studio-activity-and-plan.tsx";
+import {
+  StudioActiveBurstCard,
+  StudioBurstReceipt,
+  StudioPlanCard,
+  StudioRunFailure,
+  studioBurstSpan,
+  studioLiveHeadline,
+  studioRunStartMs,
+} from "./studio-activity-and-plan.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
+import { StudioClayScanner } from "./studio-clay-scanner.tsx";
 import { StudioChatFilesBar, StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
+import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 import { StudioFilesView } from "./studio-files-view.tsx";
 import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-dialog.tsx";
 import { StudioPreviewPane } from "./studio-preview-pane.tsx";
@@ -36,6 +47,7 @@ import { StudioSplitIcon } from "./studio-split-icon.tsx";
 
 const autoScrollThresholdPx = 80;
 const emptyLibraryFiles: ReadonlyArray<StudioLibraryFile> = [];
+const emptyActivities: ReadonlyArray<StudioActivityItem> = [];
 
 const unusualStatusMeta = (
   activeRunStatus: StudioRunStatus | null,
@@ -65,14 +77,22 @@ const unusualStatusMeta = (
   }
 };
 
-function StudioRunOutcome({
+/**
+ * One turn of the agent's work in the order it happened: prose and bursts of
+ * steps interleaved (`splitStudioTurn`), the burst at the bottom of a running
+ * turn as the live card, then approvals, a failure, and the harness's plan.
+ */
+function StudioTurn({
   run,
+  content,
+  streaming,
   activities,
   approvals,
   onDecideApproval,
-  children,
 }: {
   readonly run: StudioRun | undefined;
+  readonly content: string;
+  readonly streaming: boolean;
   readonly activities: ReadonlyArray<StudioActivityItem>;
   readonly approvals: ReadonlyArray<StudioApproval>;
   readonly onDecideApproval: (
@@ -80,11 +100,88 @@ function StudioRunOutcome({
     approvalId: string,
     decision: StudioApprovalDecision,
   ) => Promise<void>;
-  readonly children?: ReactNode;
 }) {
+  const segments = useMemo(() => splitStudioTurn(content, activities), [content, activities]);
+  const working = run !== undefined && !isTerminalRunStatus(run.status);
+  const lastSegment = segments.at(-1);
+  const endsInBurst = lastSegment?.kind === "burst";
+  const caret = streaming ? (
+    <span
+      aria-label="Streaming response"
+      className="ml-0.5 inline-block h-4 w-1.5 animate-pulse bg-muted-foreground/70 align-middle"
+    />
+  ) : null;
+  // A running turn with nothing written yet, or paused on something other than
+  // writing, still shows the live card, with no steps when it has none.
+  const showsEmptyLiveCard =
+    working &&
+    !endsInBurst &&
+    (lastSegment === undefined ||
+      run.status === "waiting_approval" ||
+      run.status === "queued" ||
+      run.status === "cancelling");
+  // A finished turn with no steps still says how long it took, or that it failed.
+  // Stopped and interrupted turns already say so below.
+  const showsEmptyReceipt =
+    run !== undefined &&
+    activities.length === 0 &&
+    (run.status === "completed" || run.status === "failed");
+
   return (
     <>
-      {run !== undefined ? <StudioActivityAndPlan run={run} activities={activities} /> : null}
+      {run !== undefined ? <StudioPlanCard run={run} /> : null}
+      {showsEmptyReceipt ? (
+        <StudioBurstReceiptForRun run={run} items={activities} first last />
+      ) : null}
+      {segments.map((segment, index) => {
+        const last = index === segments.length - 1;
+        if (segment.kind === "prose") {
+          return (
+            <div
+              key={segment.key}
+              className="min-w-0 text-[14px]/6 whitespace-pre-wrap wrap-anywhere text-foreground"
+            >
+              {segment.text}
+              {last ? caret : null}
+            </div>
+          );
+        }
+        if (run === undefined) {
+          return null;
+        }
+        const first = index === 0;
+        if (working && last) {
+          const { startMs } = studioBurstSpan({ run, items: segment.burst.items, first, last });
+          return (
+            <StudioActiveBurstCard
+              key={segment.key}
+              run={run}
+              items={segment.burst.items}
+              sinceMs={startMs ?? studioRunStartMs(run)}
+            />
+          );
+        }
+        return (
+          <StudioBurstReceiptForRun
+            key={segment.key}
+            run={run}
+            items={segment.burst.items}
+            first={first}
+            last={last}
+          />
+        );
+      })}
+      {showsEmptyLiveCard ? (
+        <StudioActiveBurstCard
+          run={run}
+          items={emptyActivities}
+          sinceMs={
+            lastSegment === undefined
+              ? studioRunStartMs(run)
+              : (studioBurstEndMs(activities) ?? studioRunStartMs(run))
+          }
+        />
+      ) : null}
       {approvals.map((approval) => (
         <StudioApprovalCard
           key={approval.approvalId}
@@ -92,12 +189,30 @@ function StudioRunOutcome({
           onDecide={onDecideApproval}
         />
       ))}
-      {children}
+      {run !== undefined ? <StudioRunFailure run={run} /> : null}
       {run?.status === "cancelled" ? (
         <p className="text-[12px]/4 text-muted-foreground">Task stopped.</p>
       ) : null}
     </>
   );
+}
+
+function StudioBurstReceiptForRun({
+  run,
+  items,
+  first,
+  last,
+}: {
+  readonly run: StudioRun;
+  readonly items: ReadonlyArray<StudioActivityItem>;
+  readonly first: boolean;
+  readonly last: boolean;
+}) {
+  const { startMs, endMs } = studioBurstSpan({ run, items, first, last });
+  if (items.length === 0 && run.status === "completed" && (startMs === null || endMs === null)) {
+    return null;
+  }
+  return <StudioBurstReceipt run={run} items={items} startMs={startMs} endMs={endMs} last={last} />;
 }
 
 function StudioMessageTimeline({
@@ -219,8 +334,10 @@ function StudioMessageTimeline({
 
               {runHasNoAssistantYet && run !== undefined ? (
                 <div className="flex min-w-0 flex-col gap-2.5">
-                  <StudioRunOutcome
+                  <StudioTurn
                     run={run}
+                    content=""
+                    streaming={false}
                     activities={runActivities}
                     approvals={runApprovals}
                     onDecideApproval={onDecideApproval}
@@ -240,22 +357,14 @@ function StudioMessageTimeline({
             aria-label="Studio response"
             className="flex min-w-0 flex-col gap-2.5"
           >
-            <StudioRunOutcome
+            <StudioTurn
               run={run}
+              content={message.content}
+              streaming={!message.finalized}
               activities={runActivities}
               approvals={runApprovals}
               onDecideApproval={onDecideApproval}
-            >
-              <div className="min-w-0 text-[14px]/6 whitespace-pre-wrap wrap-anywhere text-foreground">
-                {message.content}
-                {!message.finalized ? (
-                  <span
-                    aria-label="Streaming response"
-                    className="ml-0.5 inline-block h-4 w-1.5 animate-pulse bg-muted-foreground/70 align-middle"
-                  />
-                ) : null}
-              </div>
-            </StudioRunOutcome>
+            />
           </article>
         );
       })}
@@ -353,6 +462,10 @@ function StudioChatViewportInner({
       el.scrollTop = el.scrollHeight;
     }
   }, [scrollTrigger]);
+
+  const liveRun = page?.runs.find((run) => !isTerminalRunStatus(run.status));
+  const liveRunActivities =
+    liveRun !== undefined ? (page?.activities[liveRun.runId] ?? emptyActivities) : emptyActivities;
 
   const hasMessages = messageCount > 0;
   useEffect(() => {
@@ -453,7 +566,36 @@ function StudioChatViewportInner({
         )}
       </div>
 
-      {showJumpToLatest ? (
+      {showJumpToLatest && liveRun !== undefined ? (
+        <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex justify-center px-4">
+          <div
+            data-studio-live-pill=""
+            className="pointer-events-auto flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-background py-1 pr-1 pl-3 text-[12px]/4 shadow-xs"
+          >
+            <StudioClayScanner size="sm" />
+            <span className="min-w-0 truncate text-foreground/90">
+              {studioLiveHeadline(liveRun.status, liveRunActivities)}
+            </span>
+            <span aria-hidden="true" className="shrink-0 text-muted-foreground">
+              ·
+            </span>
+            <StudioElapsedTimer
+              sinceMs={studioRunStartMs(liveRun)}
+              className="shrink-0 text-[11.5px] text-muted-foreground"
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              onClick={jumpToLatest}
+              className="h-6 shrink-0 gap-1 rounded-full px-2.5 text-[12px]/4"
+            >
+              <ArrowDownIcon aria-hidden="true" className="size-3.5" />
+              Jump to live
+            </Button>
+          </div>
+        </div>
+      ) : showJumpToLatest ? (
         <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex justify-center">
           <Button
             type="button"

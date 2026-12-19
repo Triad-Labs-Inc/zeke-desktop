@@ -190,6 +190,12 @@ export const StudioActivityItem = Schema.Struct({
   status: StudioActivityStatus,
   startedAt: StudioIsoTimestamp,
   finishedAt: Schema.NullOr(StudioIsoTimestamp),
+  /**
+   * UTF-16 length of the run's assistant text when this step first appeared,
+   * stamped by Main (runners never send it). Studio splits a turn into bursts
+   * of steps and prose at these offsets; rows saved before it existed have none.
+   */
+  contentOffset: Schema.optionalKey(StudioNonNegativeInt),
 });
 export type StudioActivityItem = typeof StudioActivityItem.Type;
 

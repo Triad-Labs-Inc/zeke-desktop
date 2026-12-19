@@ -56,6 +56,7 @@ import {
   startStudioDocumentMcpHttpServer,
   type StudioDocumentMcpHttpServerHandle,
 } from "./studioDocumentMcpHttp.ts";
+import { withParagraphBreaks } from "./paragraphBreaks.ts";
 
 /**
  * Antigravity harness adapter speaking standard ACP over stdio to the user's
@@ -607,6 +608,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           }
 
           const trackedTools = new Map<string, TrackedAcpToolCall>();
+          const proseInput = { emitter: withParagraphBreaks(input.emitter) };
           const isTurnActiveForParams = (params: unknown): boolean =>
             acceptingTurnUpdates &&
             !cancelController.signal.aborted &&
@@ -622,7 +624,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             stdout: proc.stdout,
             onNotification: (notification) => {
               if (!isTurnActiveForParams(notification.params)) return;
-              handleAcpNotification(input, notification, trackedTools);
+              handleAcpNotification(proseInput, notification, trackedTools);
             },
             onServerRequest: (request) => {
               if (request.method === "session/request_permission") {

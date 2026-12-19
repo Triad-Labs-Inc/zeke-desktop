@@ -67,9 +67,21 @@ export const makeRunStreamOps = (args: {
     runId: string,
   ) => { readonly chatId: string; readonly status: StudioRunStatus } | undefined;
   readonly getMessage: (messageId: string) => StudioMessage | undefined;
+  readonly readChunksText: (messageId: string) => string;
+  readonly streamingMessageLengths: Map<string, number>;
   readonly nextMessageSeq: (chatId: string) => number;
 }) => {
-  const { db, dbPath, runOp, getRun, runSummaryOf, getMessage, nextMessageSeq } = args;
+  const {
+    db,
+    dbPath,
+    runOp,
+    getRun,
+    runSummaryOf,
+    getMessage,
+    readChunksText,
+    streamingMessageLengths,
+    nextMessageSeq,
+  } = args;
 
   const insertStreamingAssistantMsgStmt = db.prepare(
     `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at)
@@ -111,7 +123,7 @@ export const makeRunStreamOps = (args: {
     run: StudioRun,
     assistantMessageId: string | undefined,
     createdAt: string,
-  ): string => {
+  ): { readonly messageId: string; readonly created: boolean } => {
     if (run.assistantMessageId === null) {
       const messageId = assistantMessageId ?? randomUUID();
       insertStreamingAssistantMsgStmt.run(
@@ -123,7 +135,7 @@ export const makeRunStreamOps = (args: {
         createdAt,
       );
       setRunAssistantMsgStmt.run(messageId, run.runId);
-      return messageId;
+      return { messageId, created: true };
     }
     const existingMsg = getMessage(run.assistantMessageId);
     if (existingMsg === undefined) {
@@ -138,7 +150,7 @@ export const makeRunStreamOps = (args: {
         reason: "already_finalized",
       });
     }
-    return run.assistantMessageId;
+    return { messageId: run.assistantMessageId, created: false };
   };
 
   return {
@@ -148,7 +160,7 @@ export const makeRunStreamOps = (args: {
         assertOptionalId("message", "assistantMessageId", input.assistantMessageId);
         assertOptionalNonNegativeInt("message", "seq", input.seq);
         assertOptionalIsoTimestamp("message", "createdAt", input.createdAt);
-        return inStudioTransaction(db, () => {
+        const committed = inStudioTransaction(db, () => {
           const run = getRun(input.runId);
           if (run === undefined) {
             throw new StudioNotFoundError({ entity: "run", id: input.runId });
@@ -163,7 +175,7 @@ export const makeRunStreamOps = (args: {
             });
           }
           const createdAt = input.createdAt ?? nowIso();
-          const messageId = ensureStreamingAssistantMessage(
+          const { messageId, created } = ensureStreamingAssistantMessage(
             run,
             input.assistantMessageId,
             createdAt,
@@ -174,13 +186,54 @@ export const makeRunStreamOps = (args: {
           touchChatStmt.run(createdAt, run.chatId);
 
           return {
-            messageId,
-            chunk: decodeMessageChunkRow(
-              dbPath,
-              requireRow(dbPath, chunkRow, "missing_chunk_after_insert"),
-            ),
+            created,
+            result: {
+              messageId,
+              chunk: decodeMessageChunkRow(
+                dbPath,
+                requireRow(dbPath, chunkRow, "missing_chunk_after_insert"),
+              ),
+            },
           };
         });
+        if (committed.created) {
+          streamingMessageLengths.set(committed.result.messageId, input.delta.length);
+        } else {
+          const prev = streamingMessageLengths.get(committed.result.messageId);
+          if (prev !== undefined) {
+            streamingMessageLengths.set(committed.result.messageId, prev + input.delta.length);
+          }
+        }
+        return committed.result;
+      }),
+
+    /**
+     * UTF-16 code-unit length of the run's assistant message so far.
+     * Cached in memory per open streaming message and lazily seeded once on
+     * cache miss (e.g. after store reopen), avoiding O(N) chunk scans on every
+     * activity event.
+     */
+    getAssistantContentLength: (runId: string): number =>
+      runOp("get_assistant_content_length", () => {
+        assertNonEmptyId("run", "runId", runId);
+        const run = getRun(runId);
+        if (run?.assistantMessageId === null || run?.assistantMessageId === undefined) {
+          return 0;
+        }
+        const cached = streamingMessageLengths.get(run.assistantMessageId);
+        if (cached !== undefined) {
+          return cached;
+        }
+        const message = getMessage(run.assistantMessageId);
+        if (message === undefined) {
+          return 0;
+        }
+        if (message.finalized) {
+          return message.content.length;
+        }
+        const length = message.content.length + readChunksText(message.messageId).length;
+        streamingMessageLengths.set(message.messageId, length);
+        return length;
       }),
 
     getMessageChunks: (messageId: string, afterSeq = -1): ReadonlyArray<StudioMessageChunk> =>

@@ -15,6 +15,7 @@ import {
   maxStudioActivityInlineChars,
   normalizePlanStepStatus,
 } from "./adapterUtils.ts";
+import { makeParagraphBreakTracker } from "./paragraphBreaks.ts";
 
 /**
  * Pure stream-state helpers and SDK message router for `claudeCodeAdapter.ts`:
@@ -439,31 +440,6 @@ const normalizeActivityId = (raw: unknown, fallback?: string): string => {
   return clampStudioId(raw, fallback);
 };
 
-const clampNewlineCount = (count: number): 0 | 1 | 2 => (count >= 2 ? 2 : count === 1 ? 1 : 0);
-
-const leadingNewlineCount = (text: string): 0 | 1 | 2 => {
-  if (text.startsWith("\n\n")) {
-    return 2;
-  }
-  if (text.startsWith("\n")) {
-    return 1;
-  }
-  return 0;
-};
-
-const nextTrailingNewlineCount = (previous: 0 | 1 | 2, text: string): 0 | 1 | 2 => {
-  if (text.endsWith("\n\n")) {
-    return 2;
-  }
-  if (text === "\n") {
-    return clampNewlineCount(previous + 1);
-  }
-  if (text.endsWith("\n")) {
-    return 1;
-  }
-  return 0;
-};
-
 const isTerminalTaskStatus = (status: string | null): boolean =>
   status === "completed" || status === "failed" || status === "killed" || status === "stopped";
 
@@ -471,9 +447,7 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
   readonly emitTextDelta: (delta: string) => void;
   readonly emitActivity: (item: StudioActivityItem) => void;
 }): ClaudeAttemptStreamTracker => {
-  let emittedText = false;
-  let lastTrailingNewlines: 0 | 1 | 2 = 0;
-  let needsParagraphBreak = false;
+  const paragraphs = makeParagraphBreakTracker(callbacks.emitTextDelta);
 
   const activities = new Map<string, TrackedClaudeActivity>();
   const taskIdToActivityId = new Map<string, string>();
@@ -551,39 +525,12 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
   };
 
   return {
-    emitText: (text) => {
-      if (text.length === 0) {
-        return false;
-      }
-      let separatorLen: 0 | 1 | 2 = 0;
-      if (needsParagraphBreak && emittedText) {
-        const existingBreaks = Math.min(2, lastTrailingNewlines + leadingNewlineCount(text));
-        if (existingBreaks === 0) {
-          separatorLen = 2;
-          callbacks.emitTextDelta("\n\n");
-        } else if (existingBreaks === 1) {
-          separatorLen = 1;
-          callbacks.emitTextDelta("\n");
-        }
-      }
-      needsParagraphBreak = false;
-      emittedText = true;
-      const beforeText = clampNewlineCount(lastTrailingNewlines + separatorLen);
-      lastTrailingNewlines = nextTrailingNewlineCount(beforeText, text);
-      callbacks.emitTextDelta(text);
-      return true;
-    },
+    emitText: paragraphs.emitText,
 
-    markTurnBoundary: () => {
-      if (emittedText) {
-        needsParagraphBreak = true;
-      }
-    },
+    markTurnBoundary: paragraphs.markBoundary,
 
     recordToolUse: ({ id: rawId, kind, title, detail, backgrounded }) => {
-      if (emittedText) {
-        needsParagraphBreak = true;
-      }
+      paragraphs.markBoundary();
       const id = normalizeActivityId(rawId);
       const existing = activities.get(id);
       if (existing !== undefined && existing.settledByTaskNotification) {

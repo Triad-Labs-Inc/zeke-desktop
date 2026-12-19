@@ -461,6 +461,7 @@ export interface StudioActivityEntry {
   readonly status: StudioActivityStatus;
   readonly startedAt: string;
   readonly finishedAt: string | null;
+  readonly contentOffset?: number;
 }
 
 /**
@@ -521,6 +522,8 @@ export const upsertStudioActivity = <T extends StudioActivityEntry>(
     startedAt: existing.startedAt,
     detail: mergedDetail,
     finishedAt: mergedFinishedAt,
+    // A step stays where it first appeared in the prose, however late it settles.
+    ...(existing.contentOffset !== undefined ? { contentOffset: existing.contentOffset } : {}),
   };
   return nextList;
 };

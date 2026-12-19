@@ -261,7 +261,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       }
     };
 
-    const chat = makeChatOps({ db: database, dbPath, runOp });
+    const streamingMessageLengths = new Map<string, number>();
+    const chat = makeChatOps({ db: database, dbPath, runOp, streamingMessageLengths });
     const reconcile = makeReconcileOps({
       db: database,
       dbPath,
@@ -284,6 +285,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       getRun: run.helpers.getRun,
       runSummaryOf: run.helpers.runSummaryOf,
       getMessage: chat.helpers.getMessage,
+      readChunksText: chat.helpers.readChunksText,
+      streamingMessageLengths,
       nextMessageSeq: chat.helpers.nextMessageSeq,
     });
     const approval = makeApprovalOps({
@@ -306,6 +309,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       dbPath,
       isOpen: () => database.isOpen,
       close: () => {
+        streamingMessageLengths.clear();
         if (database.isOpen) {
           database.close();
         }

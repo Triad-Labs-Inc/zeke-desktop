@@ -1,13 +1,7 @@
 import { unreadCountWords } from "@zeke/shared/unreadCounts";
-import {
-  ArchiveIcon,
-  FolderIcon,
-  Loader2Icon,
-  MessageSquareIcon,
-  PlusIcon,
-  Trash2Icon,
-} from "lucide-react";
+import { ArchiveIcon, FolderIcon, MessageSquareIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
+import { studioTimeMs } from "../../lib/studioActivityBursts.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import type { WorkspacePageController } from "../../lib/useWorkspacePage.ts";
 import { cn } from "../../lib/utils.ts";
@@ -24,6 +18,29 @@ import {
 } from "../ui/alert-dialog.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
+import { StudioClayScanner } from "./studio-clay-scanner.tsx";
+import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
+
+/**
+ * A working conversation's scanner and live timer. It reads the run from
+ * `activeRuns` itself, so a run starting re-renders this row only, and the
+ * once-a-second tick stays inside `StudioElapsedTimer`.
+ */
+function StudioSidebarRunIndicator({ chatId }: { readonly chatId: string }) {
+  const startedAt = useStudioStore((s) => {
+    const run = s.activeRuns.find((item) => item.chatId === chatId);
+    return run === undefined ? null : (run.startedAt ?? run.createdAt);
+  });
+  const sinceMs = studioTimeMs(startedAt);
+  return (
+    <span aria-hidden="true" className="flex shrink-0 items-center gap-1.5">
+      <StudioClayScanner size="sm" bars={5} />
+      {sinceMs !== null ? (
+        <StudioElapsedTimer sinceMs={sinceMs} className="text-[11px]/4 text-muted-foreground" />
+      ) : null}
+    </span>
+  );
+}
 
 /**
  * Studio left sidebar using narrow Zustand selectors so streaming text deltas
@@ -144,13 +161,8 @@ export function StudioSidebar({
                     }}
                     className={cn(pageButtonClass, "pr-14")}
                   >
-                    {isWorking ? (
-                      <Loader2Icon
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 animate-spin text-muted-foreground"
-                      />
-                    ) : null}
                     <span className="min-w-0 flex-1 truncate">{title}</span>
+                    {isWorking ? <StudioSidebarRunIndicator chatId={summary.chat.chatId} /> : null}
                     {summary.pendingApprovalCount > 0 ? (
                       <>
                         <Badge variant="count" aria-hidden="true">

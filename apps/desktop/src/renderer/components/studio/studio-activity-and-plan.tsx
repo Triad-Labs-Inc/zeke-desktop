@@ -1,39 +1,34 @@
-import type { StudioActivityItem, StudioPlan, StudioRun } from "@zeke/shared";
+import type { StudioActivityItem, StudioPlan, StudioRun, StudioRunStatus } from "@zeke/shared";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import {
   CheckCircle2Icon,
+  CheckIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
   CircleDashedIcon,
   Loader2Icon,
   XCircleIcon,
+  XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
+import {
+  formatStudioDuration,
+  studioBurstEndMs,
+  studioBurstStartMs,
+  studioStepDurationMs,
+  studioTimeMs,
+} from "../../lib/studioActivityBursts.ts";
 import { cn } from "../../lib/utils.ts";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
+import { StudioClayScanner } from "./studio-clay-scanner.tsx";
+import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 
-const formatActivityDuration = (
-  startedAt: string,
-  finishedAt: string | null | undefined,
-): string | null => {
-  if (finishedAt === undefined || finishedAt === null) {
-    return null;
-  }
-  const startMs = Date.parse(startedAt);
-  const endMs = Date.parse(finishedAt);
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
-    return null;
-  }
-  const totalSeconds = Math.round((endMs - startMs) / 1000);
-  if (totalSeconds < 1) {
-    return "<1s";
-  }
-  if (totalSeconds < 60) {
-    return `${totalSeconds}s`;
-  }
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
-};
+/**
+ * A turn's steps, shown as bursts between its prose (`studioActivityBursts.ts`).
+ * The burst still being worked on is a warm card with the scanner, what is
+ * happening now, and a live timer; every other burst is a one-line receipt.
+ * Either opens its steps in place on demand. The harness's own plan, when it
+ * sends one, is a separate card: Studio never makes up plans or checklists.
+ */
 
 const compactLiveDetail = (detail: string | null | undefined): string | null => {
   if (detail === undefined || detail === null) {
@@ -47,191 +42,353 @@ const compactLiveDetail = (detail: string | null | undefined): string | null => 
   return firstLine !== undefined && firstLine.length > 0 ? firstLine : null;
 };
 
-/**
- * Live Activity status, expandable Activity History, and optional harness-emitted
- * Plan card. Studio NEVER synthesizes plans or progress checklists: the Plan
- * section renders solely when the harness reported structured plan steps.
- */
-export function StudioActivityAndPlan({
+const stepCountWords = (count: number) => `${count} ${count === 1 ? "step" : "steps"}`;
+
+/** What a running turn is doing now, in a few words. */
+export const studioLiveHeadline = (
+  status: StudioRunStatus,
+  items: ReadonlyArray<StudioActivityItem>,
+): string => {
+  switch (status) {
+    case "waiting_approval":
+      return "Waiting for your approval";
+    case "queued":
+      return "Queued…";
+    case "cancelling":
+      return "Stopping…";
+    default:
+      return items.findLast((item) => item.status === "running")?.title ?? "Thinking…";
+  }
+};
+
+/** Where a running turn's work started, for its live timer. */
+export const studioRunStartMs = (run: StudioRun): number =>
+  studioTimeMs(run.startedAt) ?? studioTimeMs(run.createdAt) ?? Date.now();
+
+type StepState = "completed" | "running" | "failed" | "stopped";
+
+const stepStateOf = (item: StudioActivityItem, run: StudioRun): StepState => {
+  if (item.status === "failed") {
+    return "failed";
+  }
+  if (item.status !== "running") {
+    return "completed";
+  }
+  if (!isTerminalRunStatus(run.status)) {
+    return "running";
+  }
+  return run.status === "failed" ? "failed" : "stopped";
+};
+
+const stepStateWords: Record<StepState, string> = {
+  completed: "Completed",
+  running: "Running",
+  failed: "Failed",
+  stopped: "Stopped",
+};
+
+function StudioStepList({
+  id,
   run,
-  activities,
+  items,
+}: {
+  readonly id: string;
+  readonly run: StudioRun;
+  readonly items: ReadonlyArray<StudioActivityItem>;
+}) {
+  return (
+    <ul
+      id={id}
+      data-studio-step-list=""
+      className="flex max-h-56 flex-col gap-1.5 overflow-y-auto py-1 text-[12px]/4"
+    >
+      {items.map((item) => {
+        const state = stepStateOf(item, run);
+        const durationMs = studioStepDurationMs(item);
+        const detail =
+          item.detail !== null && item.detail.trim().length > 0 ? item.detail.trim() : null;
+        return (
+          <li key={item.id} className="flex min-w-0 flex-col gap-1 text-muted-foreground">
+            <div className="flex min-w-0 items-start gap-2">
+              {state === "completed" ? (
+                <CheckIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0 text-online" />
+              ) : state === "running" ? (
+                <span
+                  aria-hidden="true"
+                  className="mt-[5px] mx-[3px] size-1.5 shrink-0 rounded-full bg-clay"
+                />
+              ) : state === "failed" ? (
+                <XCircleIcon
+                  aria-hidden="true"
+                  className="mt-0.5 size-3 shrink-0 text-destructive"
+                />
+              ) : (
+                <CircleDashedIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0" />
+              )}
+              <span className="sr-only">{stepStateWords[state]}:</span>
+              <span
+                className={cn(
+                  "min-w-0 flex-1 wrap-anywhere",
+                  state === "running" ? "font-medium text-foreground" : "text-foreground/85",
+                )}
+              >
+                {item.title}
+              </span>
+              {state === "running" ? (
+                <span className="shrink-0 rounded-xs border border-border px-1 font-mono text-[10px]/4 text-clay">
+                  live
+                </span>
+              ) : durationMs !== null ? (
+                <span className="shrink-0 font-mono text-[11px]/4 text-muted-foreground/80">
+                  {formatStudioDuration(durationMs)}
+                </span>
+              ) : null}
+            </div>
+            {detail !== null ? (
+              <pre
+                data-studio-activity-detail="true"
+                className="max-h-24 overflow-y-auto pl-5 font-mono text-[11px]/4 wrap-anywhere whitespace-pre-wrap text-muted-foreground"
+              >
+                {detail}
+              </pre>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function StepsToggle({
+  count,
+  open,
+  controls,
+  onToggle,
+}: {
+  readonly count: number;
+  readonly open: boolean;
+  readonly controls: string;
+  readonly onToggle: () => void;
+}) {
+  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      aria-controls={open ? controls : undefined}
+      onClick={onToggle}
+      className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-border bg-background px-2 py-0.5 text-[11.5px]/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+    >
+      {stepCountWords(count)}
+      <Chevron aria-hidden="true" className="size-3" />
+    </button>
+  );
+}
+
+/** The burst being worked on now: scanner, headline, live timer, steps on demand. */
+export function StudioActiveBurstCard({
+  run,
+  items,
+  sinceMs,
 }: {
   readonly run: StudioRun;
-  readonly activities: ReadonlyArray<StudioActivityItem>;
+  readonly items: ReadonlyArray<StudioActivityItem>;
+  readonly sinceMs: number;
 }) {
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const isWorking = !isTerminalRunStatus(run.status);
-  const isFailed = run.status === "failed";
-  const isCancelled = run.status === "cancelled";
-  const isInterrupted = run.status === "interrupted";
-  const latestActivity =
-    (isWorking ? activities.findLast((item) => item.status === "running") : undefined) ??
-    activities.at(-1);
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  const headline = studioLiveHeadline(run.status, items);
+  const running = items.findLast((item) => item.status === "running");
   const liveDetail =
-    isWorking && run.status !== "waiting_approval" && run.status !== "queued"
-      ? compactLiveDetail(latestActivity?.detail)
-      : null;
-  const hasPlan = run.plan !== null && run.plan.steps.length > 0;
-
-  if (!isWorking && !isFailed && activities.length === 0 && !hasPlan) {
-    return null;
-  }
-
-  const liveHeadline =
-    run.status === "waiting_approval"
-      ? "Waiting for your approval"
-      : run.status === "queued"
-        ? "Queued…"
-        : run.status === "cancelling"
-          ? "Stopping…"
-          : latestActivity !== undefined
-            ? latestActivity.title
-            : "Working…";
-
-  const stepSummary = `${activities.length} ${activities.length === 1 ? "step" : "steps"}`;
-  const completedHeadline = isFailed
-    ? activities.length > 0
-      ? `Failed · ${stepSummary}`
-      : "Failed"
-    : isCancelled
-      ? `Stopped · ${stepSummary}`
-      : isInterrupted
-        ? `Interrupted · ${stepSummary}`
-        : stepSummary;
-
+    run.status === "waiting_approval" || run.status === "queued"
+      ? null
+      : compactLiveDetail(running?.detail);
   return (
-    <div className="flex min-w-0 flex-col gap-2">
-      {isWorking || activities.length > 0 ? (
-        <Collapsible open={historyOpen} onOpenChange={setHistoryOpen}>
-          <div className="flex min-w-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
-            {isWorking ? (
-              <Loader2Icon aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
-            ) : isFailed ? (
-              <XCircleIcon aria-hidden="true" className="size-3.5 shrink-0 text-destructive" />
-            ) : isCancelled || isInterrupted ? (
-              <CircleDashedIcon aria-hidden="true" className="size-3.5 shrink-0" />
-            ) : (
-              <CheckCircle2Icon aria-hidden="true" className="size-3.5 shrink-0" />
-            )}
-            <span
-              role={isWorking ? "status" : undefined}
-              aria-live={isWorking ? "polite" : undefined}
-              className="min-w-0 truncate font-medium text-foreground/90"
-            >
-              {isWorking ? liveHeadline : completedHeadline}
-            </span>
-            {activities.length > 0 ? (
-              <CollapsibleTrigger className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-xs px-1.5 py-0.5 text-[12px]/4 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-                <ChevronRightIcon
-                  aria-hidden="true"
-                  className={cn("size-3 transition-transform", historyOpen && "rotate-90")}
-                />
-                Activity history
-              </CollapsibleTrigger>
-            ) : null}
-          </div>
-
-          {liveDetail !== null && !historyOpen ? (
-            <p
-              data-studio-live-activity-detail="true"
-              className="truncate pl-5.5 font-mono text-[11px]/4 text-muted-foreground"
-            >
-              {liveDetail}
-            </p>
-          ) : null}
-
-          {activities.length > 0 ? (
-            <CollapsiblePanel>
-              <ul className="flex flex-col gap-1.5 rounded-lg border border-border bg-muted/30 px-3 py-2 text-[12px]/4">
-                {activities.map((item) => {
-                  const duration = formatActivityDuration(item.startedAt, item.finishedAt);
-                  const detail =
-                    item.detail !== undefined &&
-                    item.detail !== null &&
-                    item.detail.trim().length > 0
-                      ? item.detail.trim()
-                      : null;
-                  const statusLabel =
-                    item.status === "running" && isWorking
-                      ? "Running"
-                      : item.status === "failed" || (item.status === "running" && isFailed)
-                        ? "Failed"
-                        : item.status === "running" && (isCancelled || isInterrupted)
-                          ? "Stopped"
-                          : "Completed";
-                  return (
-                    <li key={item.id} className="flex min-w-0 flex-col gap-1 text-muted-foreground">
-                      <div className="flex min-w-0 items-start gap-2">
-                        {item.status === "running" && isWorking ? (
-                          <Loader2Icon
-                            aria-hidden="true"
-                            className="mt-0.5 size-3 shrink-0 animate-spin"
-                          />
-                        ) : item.status === "failed" || (item.status === "running" && isFailed) ? (
-                          <XCircleIcon
-                            aria-hidden="true"
-                            className="mt-0.5 size-3 shrink-0 text-destructive"
-                          />
-                        ) : item.status === "running" && (isCancelled || isInterrupted) ? (
-                          <CircleDashedIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0" />
-                        ) : (
-                          <CheckCircle2Icon aria-hidden="true" className="mt-0.5 size-3 shrink-0" />
-                        )}
-                        <span className="sr-only">{statusLabel}:</span>
-                        <span className="min-w-0 flex-1 wrap-anywhere text-foreground/85">
-                          {item.title}
-                        </span>
-                        {duration !== null ? (
-                          <span className="shrink-0 font-mono text-[11px]/4 text-muted-foreground/80">
-                            {duration}
-                          </span>
-                        ) : null}
-                      </div>
-                      {detail !== null ? (
-                        <pre
-                          data-studio-activity-detail="true"
-                          className="max-h-24 overflow-y-auto pl-5 font-mono text-[11px]/4 wrap-anywhere whitespace-pre-wrap text-muted-foreground"
-                        >
-                          {detail}
-                        </pre>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            </CollapsiblePanel>
-          ) : null}
-        </Collapsible>
-      ) : null}
-
-      {isFailed ? (
-        <div
-          role="alert"
-          className="flex items-start gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-[13px]/5 text-foreground"
+    <div
+      data-studio-active-burst=""
+      className="flex min-w-0 flex-col gap-1 rounded-xl border border-border bg-sidebar px-3 py-2"
+    >
+      <div className="flex min-w-0 items-center gap-2 text-[12.5px]/5">
+        <StudioClayScanner />
+        <span
+          role="status"
+          aria-live="polite"
+          className="min-w-0 truncate font-medium text-foreground/90"
         >
-          <XCircleIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
-          <p className="min-w-0 flex-1 wrap-anywhere">
-            {run.errorMessage !== null && run.errorMessage.trim().length > 0
-              ? run.errorMessage
-              : "This task failed before completing."}
-          </p>
-        </div>
+          {headline}
+        </span>
+        <span aria-hidden="true" className="shrink-0 text-muted-foreground">
+          ·
+        </span>
+        <StudioElapsedTimer
+          sinceMs={sinceMs}
+          className="shrink-0 text-[11.5px] text-muted-foreground"
+        />
+        {items.length > 0 ? (
+          <span className="ml-auto flex shrink-0 pl-2">
+            <StepsToggle
+              count={items.length}
+              open={open}
+              controls={listId}
+              onToggle={() => setOpen((value) => !value)}
+            />
+          </span>
+        ) : null}
+      </div>
+      {open ? (
+        <StudioStepList id={listId} run={run} items={items} />
+      ) : liveDetail !== null ? (
+        <p
+          data-studio-live-activity-detail="true"
+          className="line-clamp-1 truncate font-mono text-[11px]/4 text-muted-foreground"
+        >
+          {liveDetail}
+        </p>
       ) : null}
-
-      {hasPlan ? <AgentPlanCard plan={run.plan} isWorking={isWorking} isFailed={isFailed} /> : null}
     </div>
   );
 }
 
-function AgentPlanCard({
-  plan,
-  isWorking,
-  isFailed,
+/** A finished burst (or an earlier one in a running turn): one flat line. */
+export function StudioBurstReceipt({
+  run,
+  items,
+  startMs,
+  endMs,
+  last,
 }: {
-  readonly plan: StudioPlan;
-  readonly isWorking: boolean;
-  readonly isFailed: boolean;
+  readonly run: StudioRun;
+  readonly items: ReadonlyArray<StudioActivityItem>;
+  readonly startMs: number | null;
+  readonly endMs: number | null;
+  /** The turn's final burst, which carries how the run ended. */
+  readonly last: boolean;
 }) {
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  const stillRunning =
+    !isTerminalRunStatus(run.status) && items.some((item) => item.status === "running");
+  const ending = stillRunning ? "running" : last ? run.status : "completed";
+  const durationMs =
+    startMs !== null && endMs !== null && endMs >= startMs ? endMs - startMs : null;
+  const outcome =
+    ending === "running"
+      ? "Running"
+      : ending === "failed"
+        ? "Failed"
+        : ending === "cancelled" || ending === "cancelling"
+          ? "Stopped"
+          : ending === "interrupted"
+            ? "Interrupted"
+            : durationMs !== null
+              ? `Worked for ${formatStudioDuration(durationMs)}`
+              : "Worked";
+  const Icon =
+    ending === "failed"
+      ? XIcon
+      : ending === "running" ||
+          ending === "cancelled" ||
+          ending === "cancelling" ||
+          ending === "interrupted"
+        ? CircleDashedIcon
+        : CheckIcon;
+  const label = items.length > 0 ? `${outcome} · ${stepCountWords(items.length)}` : outcome;
+  const icon = (
+    <Icon
+      aria-hidden="true"
+      className={cn(
+        "size-3.5 shrink-0",
+        ending === "failed" && "text-destructive",
+        ending === "running" && "text-clay",
+      )}
+    />
+  );
+
+  if (items.length === 0) {
+    return (
+      <p
+        data-studio-burst-receipt=""
+        className="flex min-w-0 items-center gap-1.5 text-[12px]/4 text-muted-foreground"
+      >
+        {icon}
+        <span className="min-w-0 truncate">{label}</span>
+      </p>
+    );
+  }
+
+  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+  return (
+    <div data-studio-burst-receipt="" className="flex min-w-0 flex-col gap-1">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        onClick={() => setOpen((value) => !value)}
+        className="inline-flex max-w-full min-w-0 items-center gap-1.5 self-start rounded-xs text-[12px]/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
+        {icon}
+        <span className="min-w-0 truncate">{label}</span>
+        <Chevron aria-hidden="true" className="size-3 shrink-0" />
+      </button>
+      {open ? <StudioStepList id={listId} run={run} items={items} /> : null}
+    </div>
+  );
+}
+
+/** Times a receipt measures between, from its steps and, at the turn's edges, the run. */
+export const studioBurstSpan = ({
+  run,
+  items,
+  first,
+  last,
+}: {
+  readonly run: StudioRun;
+  readonly items: ReadonlyArray<StudioActivityItem>;
+  /** Nothing was written before this burst, so thinking from the run's start counts. */
+  readonly first: boolean;
+  /** Nothing was written after it, so it lasts until the run ended. */
+  readonly last: boolean;
+}): { readonly startMs: number | null; readonly endMs: number | null } => {
+  const itemsStart = studioBurstStartMs(items);
+  const runStart = studioTimeMs(run.startedAt) ?? studioTimeMs(run.createdAt);
+  const startMs =
+    first && runStart !== null && (itemsStart === null || runStart <= itemsStart)
+      ? runStart
+      : itemsStart;
+  const itemsEnd = studioBurstEndMs(items);
+  const runEnd = isTerminalRunStatus(run.status) ? studioTimeMs(run.finishedAt) : null;
+  const endMs =
+    last && runEnd !== null && (itemsEnd === null || runEnd >= itemsEnd) ? runEnd : itemsEnd;
+  return { startMs, endMs };
+};
+
+export function StudioRunFailure({ run }: { readonly run: StudioRun }) {
+  if (run.status !== "failed") {
+    return null;
+  }
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-[13px]/5 text-foreground"
+    >
+      <XCircleIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
+      <p className="min-w-0 flex-1 wrap-anywhere">
+        {run.errorMessage !== null && run.errorMessage.trim().length > 0
+          ? run.errorMessage
+          : "This task failed before completing."}
+      </p>
+    </div>
+  );
+}
+
+/** The plan the harness reported, never one Studio made up. */
+export function StudioPlanCard({ run }: { readonly run: StudioRun }) {
+  const plan: StudioPlan | null = run.plan;
+  if (plan === null || plan.steps.length === 0) {
+    return null;
+  }
+  const isWorking = !isTerminalRunStatus(run.status);
+  const isFailed = run.status === "failed";
   return (
     <section
       aria-label="Plan"

@@ -35,6 +35,7 @@ import {
   studioTerminalApprovalStatuses,
   studioTerminalRunStatuses,
   transitionRunStatus,
+  upsertStudioActivity,
 } from "@zeke/shared";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
@@ -518,5 +519,55 @@ describe("Studio wire, library & protocol schemas", () => {
     expect(canonicalStudioActivityId("toolu_abc-heartbeat-0")).toBe("toolu_abc");
     expect(canonicalStudioActivityId("toolu_abc-heartbeat-42")).toBe("toolu_abc");
     expect(canonicalStudioActivityId("toolu_abc")).toBe("toolu_abc");
+  });
+});
+
+describe("Studio activity contentOffset", () => {
+  const base: StudioActivityItem = {
+    id: "toolu_1",
+    kind: "command",
+    title: "Run tests",
+    detail: null,
+    status: "running",
+    startedAt: "2026-12-16T08:00:00.000Z",
+    finishedAt: null,
+  };
+
+  it("decodes steps with and without an offset, and rejects a negative or fractional one", () => {
+    const decode = Schema.decodeUnknownSync(StudioActivityItem);
+    expect(decode(base)).toEqual(base);
+    expect("contentOffset" in decode(base)).toBe(false);
+    expect(decode({ ...base, contentOffset: 42 }).contentOffset).toBe(42);
+    expect(() => decode({ ...base, contentOffset: -1 })).toThrow(/contentOffset/);
+    expect(() => decode({ ...base, contentOffset: 1.5 })).toThrow(/contentOffset/);
+  });
+
+  it("keeps a step's first offset when later events for it carry another", () => {
+    const first = upsertStudioActivity([], { ...base, contentOffset: 12 });
+    const settled = upsertStudioActivity(first, {
+      ...base,
+      status: "completed",
+      finishedAt: "2026-12-16T08:00:04.000Z",
+      contentOffset: 80,
+    });
+    expect(settled).toEqual([
+      {
+        ...base,
+        status: "completed",
+        finishedAt: "2026-12-16T08:00:04.000Z",
+        contentOffset: 12,
+      },
+    ]);
+
+    // A step first seen without one (older app) takes the first offset it is given.
+    const legacy = upsertStudioActivity([], base);
+    expect(upsertStudioActivity(legacy, { ...base, contentOffset: 30 })[0]?.contentOffset).toBe(30);
+    // Heartbeats never move it either.
+    const heartbeat = upsertStudioActivity(first, {
+      ...base,
+      id: "toolu_1-heartbeat-0",
+      contentOffset: 99,
+    });
+    expect(heartbeat[0]?.contentOffset).toBe(12);
   });
 });

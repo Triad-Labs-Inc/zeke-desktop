@@ -74,8 +74,9 @@ export const makeChatOps = (args: {
   readonly db: DatabaseSync;
   readonly dbPath: string;
   readonly runOp: <A>(operation: string, work: () => A) => A;
+  readonly streamingMessageLengths?: Map<string, number>;
 }) => {
-  const { db, dbPath, runOp } = args;
+  const { db, dbPath, runOp, streamingMessageLengths } = args;
 
   const hasChatStmt = db.prepare("SELECT 1 FROM chats WHERE chat_id = ?");
   const selectChatStmt = db.prepare("SELECT * FROM chats WHERE chat_id = ?");
@@ -190,6 +191,7 @@ export const makeChatOps = (args: {
       options.content ?? `${existing.content}${readChunksText(existing.messageId)}`;
     const row = finalizeMessageStmt.get(finalContent, options.at, existing.messageId);
     const compacted = deleteMessageChunksStmt.run(existing.messageId);
+    streamingMessageLengths?.delete(existing.messageId);
     return {
       message: decodeMessageRow(dbPath, requireRow(dbPath, row, "missing_message_after_finalize")),
       compactedChunkCount: Number(compacted.changes),
@@ -288,7 +290,7 @@ export const makeChatOps = (args: {
       deleteChat: (chatId: string): void =>
         runOp("delete_chat", () => {
           assertNonEmptyId("chat", "chatId", chatId);
-          return inStudioTransaction(db, () => {
+          inStudioTransaction(db, () => {
             if (!hasChatSync(chatId)) {
               throw new StudioNotFoundError({ entity: "chat", id: chatId });
             }
@@ -308,6 +310,7 @@ export const makeChatOps = (args: {
             deleteChatMessagesStmt.run(chatId);
             deleteChatStmt.run(chatId);
           });
+          streamingMessageLengths?.clear();
         }),
 
       appendUserMessage: (input: AppendUserMessageInput): StudioMessage =>
