@@ -103,6 +103,8 @@
    */
   --clay: #c2603f;
   --clay-foreground: #ffffff;
+  /* The unlit bars of Studio's working scanner (studio-clay-scanner.tsx). */
+  --scanner-track: #e6e2dc;
   /*
    * Mention chips, in a message's text and in the message box
    * (mention-chip.tsx), the design's values: clay ink on a 12% clay tint
@@ -298,6 +300,7 @@
   /* The same hue, lighter, so it stands out on the dark rail and page. */
   --clay: #d9785a;
   --clay-foreground: #ffffff;
+  --scanner-track: #363330;
   /* The lighter clay of dark: #e08b6b on its 16% tint over #191816 is about 5.3:1. */
   --mention: #e08b6b;
   --mention-chip: #e08b6b29;
@@ -453,6 +456,68 @@
     to {
       opacity: 1;
     }
+  }
+}
+
+/*
+ * Studio's working scanner (studio-clay-scanner.tsx): a clay light sweeps
+ * across the bars and back once a cycle, fading over about three bars
+ * behind it. Each bar lights twice a cycle, once each way: ::before on the
+ * way out and ::after on the way back, offset by the bar's --scan-index
+ * out of --scan-steps (2 × bars − 2). With reduced motion the bars stand
+ * still in their --scan-static shades instead.
+ */
+[data-clay-scanner] > span {
+  position: relative;
+  background: var(--scanner-track);
+}
+
+[data-clay-scanner] > span::before,
+[data-clay-scanner] > span::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--clay);
+  opacity: 0;
+  animation: clay-scan 1.1s linear infinite;
+}
+
+[data-clay-scanner] > span::before {
+  animation-delay: calc(1.1s / var(--scan-steps) * var(--scan-index) - 1.1s);
+}
+
+[data-clay-scanner] > span::after {
+  animation-delay: calc(1.1s / var(--scan-steps) * (var(--scan-steps) - var(--scan-index)) - 1.1s);
+}
+
+[data-clay-scanner][data-static] > span {
+  background: var(--scan-static);
+}
+
+[data-clay-scanner][data-static] > span::before,
+[data-clay-scanner][data-static] > span::after {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-clay-scanner] > span {
+    background: var(--scan-static);
+  }
+
+  [data-clay-scanner] > span::before,
+  [data-clay-scanner] > span::after {
+    animation: none;
+  }
+}
+
+@keyframes clay-scan {
+  0% {
+    opacity: 1;
+  }
+  25%,
+  100% {
+    opacity: 0;
   }
 }
 

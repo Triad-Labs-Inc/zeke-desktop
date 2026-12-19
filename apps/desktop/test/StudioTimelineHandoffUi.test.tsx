@@ -247,14 +247,17 @@ describe("Studio timeline activity, plans, handoff preview, background refresh, 
       await studioStore.getState().actions.selectChat(chat.chatId);
     });
 
-    // Real tool activity count renders, and ZERO synthetic Plan card exists!
-    expect(await screen.findByText("2 steps")).toBeTruthy();
+    // The finished burst is one flat receipt, and ZERO synthetic Plan card exists!
+    const historyTrigger = await screen.findByRole("button", {
+      name: "Worked for 5s · 2 steps",
+    });
+    expect(historyTrigger.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("region", { name: "Plan" })).toBeNull();
 
-    // Keyboard toggle opens Activity history and shows real tool items + durations + details.
-    const historyTrigger = screen.getByRole("button", { name: /Activity history/i });
+    // Keyboard toggle opens the steps in place and shows real tool items + durations + details.
     historyTrigger.focus();
     await user.keyboard("{Enter}");
+    expect(historyTrigger.getAttribute("aria-expanded")).toBe("true");
     expect(await screen.findByText("Read src/studioIpc.ts")).toBeTruthy();
     expect(screen.getByText("Bash · pnpm typecheck")).toBeTruthy();
     expect(screen.getByText("2s")).toBeTruthy();
@@ -599,7 +602,7 @@ describe("Studio timeline activity, plans, handoff preview, background refresh, 
     expect(pageFetchCounts[chatA.chatId]).toBe(1);
   });
 
-  it("anchors scroll position when scrolled up and reveals Jump to latest button", async () => {
+  it("anchors scroll position when scrolled up and reveals the live pill with Jump to live", async () => {
     const chat = makeChat("chat-scroll", "Long thread");
     const run = makeRun("run-s", chat.chatId, "running");
     const page = makeChatPage(chat, 1, {
@@ -647,7 +650,14 @@ describe("Studio timeline activity, plans, handoff preview, background refresh, 
     viewport!.scrollTop = 150;
     fireEvent.scroll(viewport!);
 
-    const jumpButton = await screen.findByRole("button", { name: /Jump to latest/i });
+    // A running turn shows the live pill (scanner, headline, timer) instead of Jump to latest.
+    const jumpButton = await screen.findByRole("button", { name: /Jump to live/i });
+    const pill = container.querySelector<HTMLElement>("[data-studio-live-pill]");
+    expect(pill).not.toBeNull();
+    expect(within(pill!).getByText("Thinking…")).toBeTruthy();
+    expect(pill!.querySelector("[data-clay-scanner]")).not.toBeNull();
+    expect(pill!.querySelector("[data-studio-elapsed]")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /Jump to latest/i })).toBeNull();
 
     // Incoming streaming text delta must NOT snap scrollTop back down while user is reading up.
     act(() => {
@@ -672,13 +682,14 @@ describe("Studio timeline activity, plans, handoff preview, background refresh, 
 
     expect(viewport!.scrollTop).toBe(150);
 
-    // Pressing Enter on Jump to latest returns to bottom and hides the button.
+    // Pressing Enter on Jump to live returns to bottom and hides the pill.
     jumpButton.focus();
     await user.keyboard("{Enter}");
     expect(viewport!.scrollTop).toBe(1400);
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: /Jump to latest/i })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Jump to live/i })).toBeNull();
     });
+    expect(container.querySelector("[data-studio-live-pill]")).toBeNull();
   });
 
   it("triggers handoff preview for tool-only interrupted runs and ignores stale in-flight previews after chat switch", async () => {

@@ -331,6 +331,17 @@ export const finalizeTracksAsInterrupted = (args: {
   );
 };
 
+/**
+ * UTF-16 length of the run's assistant text so far (saved content plus
+ * streamed chunks). The runner flushes buffered text before each activity, so
+ * this is exactly where the step falls in the prose.
+ */
+const assistantContentLength = (
+  store: StudioStoreService,
+  target: CommitTarget,
+): Effect.Effect<number, StudioStoreError> =>
+  store.getAssistantContentLength(target.scope, target.runId);
+
 export interface ProviderSessionBindingPolicy {
   readonly minCredentialGeneration: number;
   readonly expectedConfigDir?: string | null;
@@ -385,20 +396,29 @@ export const commitRunPayload = (
         ),
       );
     case "ActivityEvent":
-      return runChecked(
-        "activity_event",
-        store.appendRunEvent(target.scope, {
-          runId: target.runId,
-          kind: "activity",
-          payload: payload.item,
-        }),
-      ).pipe(
-        Effect.map((outcome): CommitResult =>
-          outcome === "committed"
-            ? { outcome, detail: { kind: "activity_appended", item: payload.item } }
-            : { outcome },
-        ),
-      );
+      return Effect.gen(function* () {
+        const offset = yield* readChecked(
+          "activity_content_offset",
+          assistantContentLength(store, target),
+          0,
+        );
+        if (offset.outcome !== "committed") {
+          return { outcome: offset.outcome };
+        }
+        // Stamped on every event; `upsertStudioActivity` keeps the first one per step.
+        const item: StudioActivityItem = { ...payload.item, contentOffset: offset.value };
+        const outcome = yield* runChecked(
+          "activity_event",
+          store.appendRunEvent(target.scope, {
+            runId: target.runId,
+            kind: "activity",
+            payload: item,
+          }),
+        );
+        return outcome === "committed"
+          ? { outcome, detail: { kind: "activity_appended", item } }
+          : { outcome };
+      });
     case "PlanUpdated":
       return Effect.gen(function* () {
         const updated = yield* readChecked(

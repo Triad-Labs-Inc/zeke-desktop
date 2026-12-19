@@ -46,6 +46,7 @@ import {
   type JsonRpcTransport,
 } from "./jsonRpcTransport.ts";
 import { createProbeTracker, probeCodexModelCatalog } from "./modelDiscovery.ts";
+import { withParagraphBreaks } from "./paragraphBreaks.ts";
 
 /**
  * Codex harness adapter backed by user-installed `codex app-server --stdio`.
@@ -728,7 +729,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           });
           activeTurnFinished = turnFinished;
           const controller: ActiveTurnController = {
-            input,
+            input: { ...input, emitter: withParagraphBreaks(input.emitter) },
             threadId: opened.threadId,
             cancelController,
             isUserCancelled: isCancelled,
