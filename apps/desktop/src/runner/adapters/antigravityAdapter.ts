@@ -1,4 +1,5 @@
 import type { RunnerProviderCapability } from "@zeke/shared";
+import { studioProviderPermissionModes } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import type {
   AdapterRunHandle,
@@ -84,6 +85,7 @@ export const antigravityDescriptor: HarnessAdapterDescriptor = {
   supportsModelDiscovery: true,
   installHint: "Download Antigravity (>= 1.5.1) from https://antigravity.google/download",
   authHint: "agy login",
+  supportedPermissionModes: studioProviderPermissionModes.antigravity,
 };
 
 export interface AntigravityAdapterOptions {

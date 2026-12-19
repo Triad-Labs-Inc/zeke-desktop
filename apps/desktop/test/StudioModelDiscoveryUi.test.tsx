@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { RunnerProviderCapability, StudioProvider, StudioScope } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -160,15 +160,19 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
 
     // Wait for snapshot to settle and pick up live Sonnet 4.6.
     const trigger = await screen.findByRole("button", { name: /Sonnet 4\.6/i });
-    expect(trigger.getAttribute("data-permission-mode")).toBe("supervised");
-    expect(trigger.getAttribute("data-full-access")).toBe("false");
+    const permissions = screen.getByRole("group", { name: "Permissions" });
+    expect(permissions.getAttribute("data-permission-mode")).toBe("supervised");
+    expect(permissions.getAttribute("data-full-access")).toBe("false");
 
     // Zero billing or folder controls in the composer.
     expect(screen.queryByRole("button", { name: /billing|folder|directory|machine/i })).toBeNull();
 
-    // Open the single combined picker.
+    // Open the split picker; permissions live outside it now.
     await user.click(trigger);
     const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("group", { name: "Permissions" })).toBeNull();
+    expect(within(dialog).queryByText("Full access")).toBeNull();
+    expect(within(dialog).getByRole("tablist", { name: "Model sources" })).toBeTruthy();
 
     // Zero billing or folder controls inside the picker either.
     expect(within(dialog).queryByText(/billing|choose folder|select directory/i)).toBeNull();
@@ -218,7 +222,210 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
     expect(serializedStore).not.toMatch(/sk-|bearer|token|password|@test\.invalid/i);
   });
 
-  it("requires explicit AlertDialog confirmation before enabling Full access and keeps warning indicator once confirmed", async () => {
+  it("splits the picker into a harness rail and model column with search, the mod+shift+M shortcut, Add AI tool, and a conditional effort bar", async () => {
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities: makeFullCapabilities({
+          antigravity: { status: "signed_out", models: [], clearModelInfos: true },
+        }),
+      },
+    });
+
+    const user = userEvent.setup();
+    render(<StudioPage />);
+
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+      studioStore.getState().actions.setVisible(true);
+    });
+
+    const trigger = await screen.findByRole("button", { name: /Sonnet 4\.6/i });
+    const keyshortcuts = trigger.getAttribute("aria-keyshortcuts") ?? "";
+    expect(keyshortcuts).toMatch(/Shift\+M$/);
+    const pressShortcut = () => {
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "M",
+        code: "KeyM",
+        shiftKey: true,
+        metaKey: keyshortcuts.startsWith("Meta"),
+        ctrlKey: keyshortcuts.startsWith("Control"),
+      });
+    };
+
+    // The shortcut opens the picker with the search field focused.
+    act(pressShortcut);
+    const picker = await screen.findByRole("dialog");
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const search = within(picker).getByRole("searchbox", { name: "Search models…" });
+    await waitFor(() => expect(document.activeElement).toBe(search));
+
+    // Rail: Favorites, then each harness with its readiness, then Add AI tool.
+    const rail = within(picker).getByRole("tablist", { name: "Model sources" });
+    expect(rail.getAttribute("aria-orientation")).toBe("vertical");
+    const tabs = within(rail).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent?.replace(/\(.*\)/, "").trim())).toEqual([
+      "Favorites",
+      "Claude Code",
+      "Codex",
+      "Antigravity",
+    ]);
+    expect(
+      within(rail)
+        .getByRole("tab", { name: /Claude Code/ })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+
+    // Searching spans every harness, and Enter picks the first match.
+    await user.type(search, "gpt");
+    expect(within(picker).getByRole("button", { name: "GPT-5.4" })).toBeTruthy();
+    expect(within(picker).queryByRole("button", { name: "Sonnet 4.6" })).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(studioStore.getState().selectedProvider).toBe("codex");
+    expect(studioStore.getState().selectedModel).toBe("gpt-5.4");
+    await user.clear(search);
+    await user.type(search, "zzz");
+    expect(within(picker).getByText("No models match “zzz”.")).toBeTruthy();
+    await user.clear(search);
+
+    // GPT-5.4 has effort, so the bar shows; Haiku has none, so it hides.
+    expect(within(picker).getByRole("radiogroup", { name: "Reasoning effort" })).toBeTruthy();
+    await user.click(within(rail).getByRole("tab", { name: /Claude Code/ }));
+    await user.click(within(picker).getByRole("button", { name: "Haiku 4.5" }));
+    expect(within(picker).queryByRole("radiogroup", { name: "Reasoning effort" })).toBeNull();
+
+    // The active row is pressed; starring adds it to Favorites across harnesses.
+    expect(
+      within(picker).getByRole("button", { name: "Haiku 4.5" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    await user.click(within(picker).getByRole("button", { name: "Favorite Haiku 4.5" }));
+    await user.click(within(rail).getByRole("tab", { name: /Codex/ }));
+    await user.click(within(picker).getByRole("button", { name: "Favorite GPT-5.4" }));
+    await user.click(within(rail).getByRole("tab", { name: "Favorites" }));
+    expect(within(picker).getByRole("button", { name: "Haiku 4.5" })).toBeTruthy();
+    expect(within(picker).getByRole("button", { name: "GPT-5.4" })).toBeTruthy();
+    expect(
+      within(picker)
+        .getByRole("button", { name: "Unfavorite GPT-5.4" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    // Add AI tool opens the first harness still needing setup.
+    await user.click(within(picker).getByRole("button", { name: "Add AI tool" }));
+    expect(
+      within(rail)
+        .getByRole("tab", { name: /Antigravity/ })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+
+    // The shortcut closes it again.
+    act(pressShortcut);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("keeps the sticky default and Full access acknowledgement per account and workspace", async () => {
+    const scopeB: StudioScope = { accountId: adaAccount.id, workspaceId: "w-other" };
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities: makeFullCapabilities(),
+      },
+    });
+    render(<StudioPage />);
+
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+      studioStore.getState().actions.setVisible(true);
+      studioStore.getState().actions.acknowledgeFullAccess();
+      studioStore.getState().actions.setPermissionMode("full_access");
+    });
+    expect(studioStore.getState().defaultPermissionMode).toBe("full_access");
+
+    act(() => {
+      studioStore.getState().actions.setScope(scopeB);
+    });
+    expect(studioStore.getState().defaultPermissionMode).toBe("supervised");
+    expect(studioStore.getState().fullAccessAcknowledged).toBe(false);
+    expect(studioStore.getState().selectedPermissionMode).toBe("supervised");
+
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+    });
+    expect(studioStore.getState().defaultPermissionMode).toBe("full_access");
+    expect(studioStore.getState().fullAccessAcknowledged).toBe(true);
+    expect(studioStore.getState().selectedPermissionMode).toBe("full_access");
+  });
+
+  it("asks once before the first switch to Full access, then switches straight away and keeps the clay tint", async () => {
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities: makeFullCapabilities(),
+      },
+    });
+
+    const user = userEvent.setup();
+    render(<StudioPage />);
+
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+      studioStore.getState().actions.setVisible(true);
+    });
+
+    await screen.findByRole("button", { name: /Sonnet 4\.6/i });
+    const permissions = screen.getByRole("group", { name: "Permissions" });
+
+    // First opt-in opens the one-time AlertDialog and does NOT apply yet.
+    await user.click(within(permissions).getByRole("button", { name: "Full access" }));
+    const confirmDialog = await screen.findByRole("alertdialog");
+    expect(confirmDialog.textContent).toContain("Shown once only");
+    expect(confirmDialog.textContent).toContain("Enable Full access?");
+    expect(confirmDialog.textContent).toContain(
+      "In Full access, Studio agents can edit files and run commands without asking for confirmation first.",
+    );
+    expect(confirmDialog.textContent).toContain("You won’t be asked again.");
+    expect(studioStore.getState().selectedPermissionMode).toBe("supervised");
+
+    // "Keep Supervised" leaves everything untouched and does not acknowledge.
+    await user.click(within(confirmDialog).getByRole("button", { name: "Keep Supervised" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(studioStore.getState().selectedPermissionMode).toBe("supervised");
+    expect(studioStore.getState().fullAccessAcknowledged).toBe(false);
+    expect(permissions.getAttribute("data-full-access")).toBe("false");
+
+    // Confirming acknowledges once and switches.
+    await user.click(within(permissions).getByRole("button", { name: "Full access" }));
+    const confirmDialog2 = await screen.findByRole("alertdialog");
+    await user.click(within(confirmDialog2).getByRole("button", { name: "Enable Full access" }));
+    await waitFor(() => expect(studioStore.getState().selectedPermissionMode).toBe("full_access"));
+    expect(studioStore.getState().fullAccessAcknowledged).toBe(true);
+    expect(permissions.getAttribute("data-full-access")).toBe("true");
+    expect(permissions.className).toContain("border-clay/40");
+    expect(
+      within(permissions).getByRole("button", { name: "Full access" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    // After acknowledging, toggling back to Full access never prompts again.
+    await user.click(within(permissions).getByRole("button", { name: "Allow edits" }));
+    expect(studioStore.getState().selectedPermissionMode).toBe("allow_edits");
+    await user.click(within(permissions).getByRole("button", { name: "Full access" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(studioStore.getState().selectedPermissionMode).toBe("full_access");
+
+    // The acknowledgement and the sticky default persist for this scope only.
+    const keys = Object.keys(window.localStorage);
+    expect(keys.some((key) => key.startsWith("zeke.studio.fullAccessAcknowledged.v1:"))).toBe(true);
+    expect(studioStore.getState().defaultPermissionMode).toBe("full_access");
+    act(() => {
+      studioStore.getState().actions.startNewChat();
+    });
+    expect(studioStore.getState().selectedPermissionMode).toBe("full_access");
+  });
+
+  it("disables tiers the selected harness cannot enforce and clamps the mode when switching to it", async () => {
     stubZeke({
       studioSnapshot: {
         ...emptyStudioSnapshot(scopeA),
@@ -236,36 +443,44 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
     });
 
     const trigger = await screen.findByRole("button", { name: /Sonnet 4\.6/i });
+    const permissions = screen.getByRole("group", { name: "Permissions" });
+
+    // Claude Code has no Studio-safe Auto: the tier is visible but disabled, with the reason.
+    const autoOnClaude = within(permissions).getByRole("button", { name: "Auto" });
+    expect(autoOnClaude.getAttribute("aria-disabled")).toBe("true");
+    expect(autoOnClaude.getAttribute("aria-description")).toBe(
+      "Claude Code does not support Auto mode",
+    );
+    await user.click(autoOnClaude);
+    expect(studioStore.getState().selectedPermissionMode).toBe("supervised");
+
+    // Codex supports Auto.
     await user.click(trigger);
-
-    // Click Full access inside the Access radio group -> opens AlertDialog, does NOT apply yet!
     const picker = await screen.findByRole("dialog");
-    await user.click(within(picker).getByText("Full access"));
+    await user.click(within(picker).getByRole("tab", { name: /Codex/i }));
+    await user.click(within(picker).getByRole("button", { name: "GPT-5.4" }));
+    await user.keyboard("{Escape}");
+    const autoOnCodex = within(permissions).getByRole("button", { name: "Auto" });
+    expect(autoOnCodex.getAttribute("aria-disabled")).toBeNull();
+    await user.click(autoOnCodex);
+    expect(studioStore.getState().selectedPermissionMode).toBe("auto");
+    expect(studioStore.getState().defaultPermissionMode).toBe("auto");
 
-    const confirmDialog = await screen.findByRole("alertdialog");
-    expect(confirmDialog.textContent).toContain("Enable Full access?");
-    expect(confirmDialog.textContent).toContain("Protected Studio folders remain locked");
-    expect(studioStore.getState().selectedPermissionMode).toBe("supervised");
-
-    // Cancel keeps Supervised mode untouched.
-    await user.click(within(confirmDialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    expect(studioStore.getState().selectedPermissionMode).toBe("supervised");
-    expect(screen.queryByTestId("full-access-warning")).toBeNull();
-
-    // Re-open picker, pick Full access, and explicitly confirm.
-    await user.click(screen.getByRole("button", { name: /Sonnet 4\.6/i }));
-    const picker2 = await screen.findByRole("dialog");
-    await user.click(within(picker2).getByText("Full access"));
-
-    const confirmDialog2 = await screen.findByRole("alertdialog");
-    await user.click(within(confirmDialog2).getByRole("button", { name: "Enable Full access" }));
-
-    await waitFor(() => expect(studioStore.getState().selectedPermissionMode).toBe("full_access"));
-    expect(screen.getByTestId("full-access-warning")).toBeTruthy();
+    // Switching the draft to Antigravity clamps Auto down to Allow edits for the run.
+    act(() => {
+      studioStore.getState().actions.setModelSelection("antigravity", "gemini-3.1-pro");
+    });
+    expect(studioStore.getState().selectedPermissionMode).toBe("allow_edits");
+    expect(permissions.getAttribute("data-permission-mode")).toBe("allow_edits");
     expect(
-      screen.getByRole("button", { name: /Full access active/i }).getAttribute("data-full-access"),
+      within(permissions).getByRole("button", { name: "Auto" }).getAttribute("aria-disabled"),
     ).toBe("true");
+
+    // Back on Codex, the new-chat draft returns to the sticky Auto default.
+    act(() => {
+      studioStore.getState().actions.setModelSelection("codex", "gpt-5.4");
+    });
+    expect(studioStore.getState().selectedPermissionMode).toBe("auto");
   });
 
   it("guides missing install, unsupported version, disconnected vs signed-out states across all three tools without silent installs", async () => {
@@ -454,7 +669,12 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
         "High",
       ),
     );
-    await user.click(within(picker).getByText("Allow edits"));
+    await user.keyboard("{Escape}");
+    await user.click(
+      within(screen.getByRole("group", { name: "Permissions" })).getByRole("button", {
+        name: "Allow edits",
+      }),
+    );
 
     // Now the slow startup probe resolves with all 3 providers (Claude first as default).
     act(() => {
@@ -543,7 +763,7 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
     expect(studioStore.getState().selectedModel).toBe("gpt-5.4");
   });
 
-  it("fences out-of-order provider actions, resets full_access on chat switch, keeps Access decoupled from stickyEfforts, and confirms keyboard Full access", async () => {
+  it("fences out-of-order provider actions, resets full_access on chat switch, keeps permissions decoupled from stickyEfforts, and confirms keyboard Full access", async () => {
     let resolveSlowRecheck:
       | ((res: {
           readonly ok: true;
@@ -593,18 +813,16 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
     });
     await screen.findByRole("button", { name: /Sonnet 4\.6/i });
 
-    // 1. Changing Access via picker must NOT pollute stickyEfforts or set userPickedModel!
-    await user.click(screen.getByRole("button", { name: /Sonnet 4\.6/i }));
-    const picker = await screen.findByRole("dialog");
-    await user.click(within(picker).getByText("Allow edits"));
+    // 1. Changing permissions via the pill must NOT pollute stickyEfforts or set userPickedModel!
+    const permissions = screen.getByRole("group", { name: "Permissions" });
+    await user.click(within(permissions).getByRole("button", { name: "Allow edits" }));
     expect(studioStore.getState().selectedPermissionMode).toBe("allow_edits");
     expect(studioStore.getState().stickyEfforts).toEqual({});
     expect(studioStore.getState().userPickedModel).toBe(false);
 
-    // 2. Keyboard ArrowDown onto Full access in RadioGroup MUST open confirmation dialog without activating full_access.
-    const allowEditsRadio = within(picker).getByRole("radio", { name: /Allow edits/i });
-    allowEditsRadio.focus();
-    await user.keyboard("{ArrowDown}");
+    // 2. Keyboard Enter on Full access MUST open the confirmation dialog without activating full_access.
+    within(permissions).getByRole("button", { name: "Full access" }).focus();
+    await user.keyboard("{Enter}");
     const confirmDialog = await screen.findByRole("alertdialog");
     expect(studioStore.getState().selectedPermissionMode).toBe("allow_edits");
     await user.click(within(confirmDialog).getByRole("button", { name: "Enable Full access" }));
@@ -639,5 +857,49 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
     expect(studioStore.getState().capabilities.find((c) => c.provider === "codex")?.status).toBe(
       "disconnected",
     );
+  });
+
+  it("suppresses the model picker shortcut when Studio is hidden or a modal dialog is open", async () => {
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities: makeFullCapabilities(),
+      },
+    });
+    const user = userEvent.setup();
+    render(<StudioPage />);
+
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+      studioStore.getState().actions.setVisible(false);
+    });
+    await screen.findByRole("button", { name: /Sonnet 4\.6/i });
+
+    // Hidden Studio must not open the picker on ⌘⇧M / Ctrl+Shift+M.
+    await user.keyboard("{Control>}{Shift>}m{/Shift}{/Control}");
+    await user.keyboard("{Meta>}{Shift>}m{/Shift}{/Meta}");
+    expect(screen.queryByPlaceholderText("Search models…")).toBeNull();
+
+    // Show Studio and mount a non-@ui-sdk modal overlay (like slide presentation mode).
+    act(() => {
+      studioStore.getState().actions.setVisible(true);
+    });
+    const overlay = document.createElement("div");
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    document.body.appendChild(overlay);
+    try {
+      await user.keyboard("{Control>}{Shift>}m{/Shift}{/Control}");
+      await user.keyboard("{Meta>}{Shift>}m{/Shift}{/Meta}");
+      expect(screen.queryByPlaceholderText("Search models…")).toBeNull();
+    } finally {
+      overlay.remove();
+    }
+
+    // Once the modal overlay closes, the shortcut opens the picker cleanly.
+    const modKey = navigator.platform.toLowerCase().includes("mac") ? "Meta" : "Control";
+    await user.keyboard(`{${modKey}>}{Shift>}m{/Shift}{/${modKey}}`);
+    expect(await screen.findByPlaceholderText("Search models…")).toBeTruthy();
   });
 });

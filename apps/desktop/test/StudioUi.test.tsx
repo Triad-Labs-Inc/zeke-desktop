@@ -236,10 +236,14 @@ describe("Studio private chat UI", () => {
 
     // Composer has NO billing / local-machine / folder picker controls.
     expect(screen.queryByRole("button", { name: /folder|billing|machine|directory/i })).toBeNull();
-    // Default permission mode is Supervised in the single combined picker trigger.
-    const pickerTrigger = screen.getByRole("button", { name: /Claude Sonnet 4\.6/i });
-    expect(pickerTrigger.getAttribute("data-permission-mode")).toBe("supervised");
-    expect(pickerTrigger.getAttribute("data-full-access")).toBe("false");
+    // Default permission mode is Supervised in the composer's permission pill.
+    expect(screen.getByRole("button", { name: /Claude Sonnet 4\.6/i })).toBeTruthy();
+    const permissions = screen.getByRole("group", { name: "Permissions" });
+    expect(permissions.getAttribute("data-permission-mode")).toBe("supervised");
+    expect(permissions.getAttribute("data-full-access")).toBe("false");
+    expect(
+      within(permissions).getByRole("button", { name: "Supervised" }).getAttribute("aria-pressed"),
+    ).toBe("true");
 
     // Shift+Enter inserts newline; Enter submits; rapid double-Enter only sends ONCE.
     const box = screen.getByRole("textbox", { name: "Message Studio" });

@@ -1,6 +1,8 @@
 import {
   capPermissionMode,
+  clampPermissionModeToSupported,
   isTerminalRunStatus,
+  studioProviderPermissionModes,
   type RunTarget,
   type StudioActivityItem,
   type StudioHandoffPreview,
@@ -411,6 +413,12 @@ export const computeAdmissionEffectiveTarget = (deps: {
         }
       }
     }
+    // A mode the target harness cannot enforce narrows here, so the stored run
+    // records the mode that actually ran.
+    effectivePermissionMode = clampPermissionModeToSupported(
+      effectivePermissionMode,
+      studioProviderPermissionModes[deps.target.provider],
+    );
     return effectivePermissionMode === requestedPermissionMode
       ? deps.target
       : {
@@ -783,9 +791,12 @@ export const resolveSessionAndPrompts = (deps: {
     //   durably persist the effective target before dispatch.
     const effectivePermissionMode: StudioPermissionMode = historyReadFailed
       ? "supervised"
-      : isCrossProviderSwitch && previousPermissionMode !== null
-        ? capPermissionMode(deps.target.options.permissionMode, previousPermissionMode)
-        : deps.target.options.permissionMode;
+      : clampPermissionModeToSupported(
+          isCrossProviderSwitch && previousPermissionMode !== null
+            ? capPermissionMode(deps.target.options.permissionMode, previousPermissionMode)
+            : deps.target.options.permissionMode,
+          studioProviderPermissionModes[deps.target.provider],
+        );
     const effectiveTarget: RunTarget =
       effectivePermissionMode === deps.target.options.permissionMode
         ? deps.target

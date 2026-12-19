@@ -10,11 +10,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { buildRunTarget } from "../../lib/studioModels.ts";
+import { buildRunTarget, supportedPermissionModesFor } from "../../lib/studioModels.ts";
 import { draftKeyOf, useStudioStore } from "../../lib/studioStore.ts";
 import { Button } from "../ui/button.tsx";
 import { StudioPendingAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioModelPicker } from "./studio-model-picker.tsx";
+import { StudioPermissionControl } from "./studio-permission-control.tsx";
 
 const postStopGuardMillis = 500;
 const draftDebounceMillis = 400;
@@ -26,9 +27,9 @@ const emptyPendingAttachments: ReadonlyArray<StudioAttachmentRef> = [];
  *   and keyboard shortcuts (Enter to send, Shift+Enter newline, Escape stops).
  * - Narrow Zustand selectors so streaming text deltas do NOT re-render the
  *   composer.
- * - Single combined Model + Harness/Account + Favorites + Reasoning Effort +
- *   Access picker (defaulting to Supervised for every new chat); zero billing,
- *   local-machine, or folder controls.
+ * - Split model picker (harness rail, favorites, search, reasoning effort) and a
+ *   separate four-tier permission pill whose choice sticks for new chats; zero
+ *   billing, local-machine, or folder controls.
  * - 500ms post-stop guard prevents accidental sends immediately after Stop.
  */
 export const StudioComposer = memo(function StudioComposer() {
@@ -42,6 +43,8 @@ export const StudioComposer = memo(function StudioComposer() {
   const selectedModel = useStudioStore((s) => s.selectedModel);
   const selectedReasoningEffort = useStudioStore((s) => s.selectedReasoningEffort);
   const selectedPermissionMode = useStudioStore((s) => s.selectedPermissionMode);
+  const fullAccessAcknowledged = useStudioStore((s) => s.fullAccessAcknowledged);
+  const studioVisible = useStudioStore((s) => s.visible);
   const favorites = useStudioStore((s) => s.favorites);
   const capabilities = useStudioStore((s) => s.capabilities);
   const sending = useStudioStore((s) => s.sending);
@@ -78,6 +81,10 @@ export const StudioComposer = memo(function StudioComposer() {
     [selectedProvider, selectedModel, selectedReasoningEffort, selectedPermissionMode],
   );
 
+  const supportedPermissionModes = useMemo(
+    () => supportedPermissionModesFor(selectedProvider, capabilities),
+    [selectedProvider, capabilities],
+  );
   const selectedCapability = capabilities.find((cap) => cap.provider === selectedProvider);
   const providerReady = selectedCapability === undefined || selectedCapability.status === "ready";
 
@@ -267,12 +274,21 @@ export const StudioComposer = memo(function StudioComposer() {
               capabilities={capabilities}
               favorites={favorites}
               disabled={activeRunId !== null}
+              shortcutEnabled={studioVisible}
               onSelectModel={actions.setModelSelection}
               onSelectEffort={actions.setReasoningEffort}
-              onSelectPermissionMode={actions.setPermissionMode}
               onToggleFavorite={actions.toggleFavorite}
               onRefreshCapabilities={actions.refreshCapabilities}
               onProviderAction={actions.triggerProviderAction}
+            />
+            <StudioPermissionControl
+              mode={selectedPermissionMode}
+              provider={selectedProvider}
+              supportedModes={supportedPermissionModes}
+              fullAccessAcknowledged={fullAccessAcknowledged}
+              disabled={activeRunId !== null}
+              onSelect={actions.setPermissionMode}
+              onAcknowledgeFullAccess={actions.acknowledgeFullAccess}
             />
           </div>
 

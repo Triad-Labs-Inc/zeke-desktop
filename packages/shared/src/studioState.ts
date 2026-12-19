@@ -7,14 +7,62 @@
 export const studioProviders = ["claude-code", "codex", "antigravity"] as const;
 export type StudioProvider = (typeof studioProviders)[number];
 
-export const studioPermissionModes = ["supervised", "allow_edits", "full_access"] as const;
+export const studioPermissionModes = ["supervised", "allow_edits", "auto", "full_access"] as const;
 export type StudioPermissionMode = (typeof studioPermissionModes)[number];
 
 /** Numeric strictness rank for Studio permission modes (higher = wider access). */
 export const permissionModeRank: Readonly<Record<StudioPermissionMode, number>> = {
   supervised: 0,
   allow_edits: 1,
-  full_access: 2,
+  auto: 2,
+  full_access: 3,
+};
+
+export const isStudioPermissionMode = (value: unknown): value is StudioPermissionMode =>
+  value === "supervised" || value === "allow_edits" || value === "auto" || value === "full_access";
+
+/**
+ * Permission modes each harness can enforce honestly. `auto` needs an OS sandbox
+ * that confines commands to the chat's folder: Codex has one (its own `on-request`
+ * + `workspace-write` preset). Claude Code's SDK `auto` classifier would approve
+ * file edits without Studio's protected-folder check, and `agy acp` has no
+ * filesystem sandbox at all, so both stay without it.
+ */
+export const studioProviderPermissionModes: Readonly<
+  Record<StudioProvider, ReadonlyArray<StudioPermissionMode>>
+> = {
+  "claude-code": ["supervised", "allow_edits", "full_access"],
+  codex: ["supervised", "allow_edits", "auto", "full_access"],
+  antigravity: ["supervised", "allow_edits", "full_access"],
+};
+
+/**
+ * Narrows `requested` to a mode the harness supports. An omitted or empty
+ * `supported` list means "no restriction declared" and keeps `requested`.
+ * Otherwise an unsupported mode falls to the widest supported mode that is
+ * still narrower than `requested`, then to the narrowest supported mode. It
+ * never widens unless `supported` offers nothing at or below `requested`.
+ */
+export const clampPermissionModeToSupported = (
+  requested: StudioPermissionMode,
+  supported?: ReadonlyArray<StudioPermissionMode>,
+): StudioPermissionMode => {
+  if (supported === undefined || supported.length === 0 || supported.includes(requested)) {
+    return requested;
+  }
+  const requestedRank = permissionModeRank[requested];
+  let below: StudioPermissionMode | null = null;
+  let lowest: StudioPermissionMode | null = null;
+  for (const mode of supported) {
+    const rank = permissionModeRank[mode];
+    if (rank <= requestedRank && (below === null || rank > permissionModeRank[below])) {
+      below = mode;
+    }
+    if (lowest === null || rank < permissionModeRank[lowest]) {
+      lowest = mode;
+    }
+  }
+  return below ?? lowest ?? "supervised";
 };
 
 /**

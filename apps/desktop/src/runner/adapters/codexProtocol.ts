@@ -6,7 +6,11 @@ import type {
   StudioPlanStep,
   StudioReasoningEffort,
 } from "@zeke/shared";
-import { isStudioReasoningEffort, studioReasoningEfforts } from "@zeke/shared/studioState";
+import {
+  isStudioReasoningEffort,
+  studioProviderPermissionModes,
+  studioReasoningEfforts,
+} from "@zeke/shared/studioState";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -155,6 +159,24 @@ export const mapCodexPermissionPolicy = (
       // verified writes inside `workDir` (and outside `protectedRoots`).
       return {
         approvalPolicy: "untrusted",
+        approvalsReviewer: "user",
+        sandbox: "workspace-write",
+        sandboxPolicy: {
+          type: "workspaceWrite",
+          writableRoots: [canonicalWork],
+          networkAccess: false,
+          excludeTmpdirEnvVar,
+          excludeSlashTmp,
+        },
+      };
+    case "auto":
+      // Codex's own "Auto" preset: commands run without asking inside the
+      // `workspace-write` OS sandbox, and only requests to leave it (escalation,
+      // network, writes outside `workDir`) come back for approval. The reviewer
+      // stays `user`, never `auto_review`, so those requests still pass Studio's
+      // protected-folder checks instead of Codex's reviewer subagent.
+      return {
+        approvalPolicy: "on-request",
         approvalsReviewer: "user",
         sandbox: "workspace-write",
         sandboxPolicy: {
@@ -724,6 +746,7 @@ export const codexDescriptor: HarnessAdapterDescriptor = {
   supportsModelDiscovery: true,
   installHint: "npm install -g @openai/codex",
   authHint: "codex login",
+  supportedPermissionModes: studioProviderPermissionModes.codex,
 };
 
 export const defaultSpawnCodexServer = (options: {

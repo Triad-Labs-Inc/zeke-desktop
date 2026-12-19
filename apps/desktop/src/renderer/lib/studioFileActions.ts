@@ -9,6 +9,7 @@ import type { StudioRestoreLibraryFileVersionResult } from "../../studioIpc.ts";
 import { pruneFileCachesForLibraryFiles } from "./studioPatches.ts";
 import {
   draftKeyOf,
+  newChatPermissionMode,
   type StudioApiProvider,
   type StudioStoreActions,
   type StudioStoreSlice,
@@ -293,7 +294,7 @@ export const createStudioFileStoreActions = (
           actionError: null,
           activeView: "chats",
           selectedChatId: chat.chatId,
-          selectedPermissionMode: "supervised",
+          selectedPermissionMode: newChatPermissionMode(prev),
           selectionEpoch: prev.selectionEpoch + 1,
           pendingHandoff: null,
           loadingHandoffPreview: false,

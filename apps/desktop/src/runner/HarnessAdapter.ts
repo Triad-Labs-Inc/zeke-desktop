@@ -16,10 +16,15 @@ import type {
   StudioDocumentReadRequest,
   StudioDocumentReadResult,
   StudioDocumentToolSchema,
+  StudioPermissionMode,
   StudioPlan,
   StudioProvider,
 } from "@zeke/shared";
-import type { StudioTerminalRunStatus } from "@zeke/shared/studioState";
+import {
+  clampPermissionModeToSupported,
+  studioProviderPermissionModes,
+  type StudioTerminalRunStatus,
+} from "@zeke/shared/studioState";
 import type { ProcessHostService } from "./ProcessHost.ts";
 
 /**
@@ -41,7 +46,34 @@ export interface HarnessAdapterDescriptor {
   readonly supportsModelDiscovery: boolean;
   readonly installHint: string | null;
   readonly authHint: string | null;
+  /**
+   * Permission modes this harness enforces. Omitted means the provider's entry
+   * in `studioProviderPermissionModes`.
+   */
+  readonly supportedPermissionModes?: ReadonlyArray<StudioPermissionMode>;
 }
+
+export const descriptorPermissionModes = (
+  descriptor: HarnessAdapterDescriptor,
+): ReadonlyArray<StudioPermissionMode> =>
+  descriptor.supportedPermissionModes ?? studioProviderPermissionModes[descriptor.provider];
+
+/**
+ * Narrows a run's permission mode to one the adapter can enforce, so a mode the
+ * harness lacks (such as `auto` on Antigravity) never reaches it unchanged.
+ */
+export const clampRunTargetToDescriptor = (
+  target: RunTarget,
+  descriptor: HarnessAdapterDescriptor,
+): RunTarget => {
+  const mode = clampPermissionModeToSupported(
+    target.options.permissionMode,
+    descriptorPermissionModes(descriptor),
+  );
+  return mode === target.options.permissionMode
+    ? target
+    : { ...target, options: { ...target.options, permissionMode: mode } };
+};
 
 export interface AdapterApprovalRequest {
   readonly approvalId: string;
@@ -195,11 +227,15 @@ export const makeHarnessRegistry = (
         selected.map((adapter) => adapter.probeCapability()),
       );
       const capabilities: Array<RunnerProviderCapability> = [];
-      for (const result of results) {
-        if (result.status === "fulfilled") {
-          capabilities.push(result.value);
+      results.forEach((result, index) => {
+        const adapter = selected[index];
+        if (result.status === "fulfilled" && adapter !== undefined) {
+          capabilities.push({
+            ...result.value,
+            supportedPermissionModes: descriptorPermissionModes(adapter.descriptor),
+          });
         }
-      }
+      });
       return capabilities;
     },
     disposeAll: (graceMillis) => {

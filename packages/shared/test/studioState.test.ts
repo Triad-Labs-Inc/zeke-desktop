@@ -1,6 +1,11 @@
 import {
   cancelApprovalState,
   canonicalJsonStringify,
+  capPermissionMode,
+  clampPermissionModeToSupported,
+  isStudioPermissionMode,
+  permissionModeRank,
+  studioProviderPermissionModes,
   canonicalStudioActivityId,
   canTransitionApprovalStatus,
   canTransitionRunStatus,
@@ -33,6 +38,91 @@ import {
 } from "@zeke/shared";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
+
+describe("Studio permission modes", () => {
+  it("ranks the four tiers from narrowest to widest", () => {
+    expect(permissionModeRank).toEqual({
+      supervised: 0,
+      allow_edits: 1,
+      auto: 2,
+      full_access: 3,
+    });
+    expect(capPermissionMode("full_access", "auto")).toBe("auto");
+    expect(capPermissionMode("auto", "allow_edits")).toBe("allow_edits");
+  });
+
+  it("recognises only the four modes", () => {
+    for (const mode of ["supervised", "allow_edits", "auto", "full_access"]) {
+      expect(isStudioPermissionMode(mode)).toBe(true);
+    }
+    for (const value of ["yolo", "", null, undefined, 2, "Auto", ["auto"]]) {
+      expect(isStudioPermissionMode(value)).toBe(false);
+    }
+  });
+
+  it("clamps to the widest supported mode at or below the request", () => {
+    const noAuto = ["supervised", "allow_edits", "full_access"] as const;
+    expect(clampPermissionModeToSupported("auto", noAuto)).toBe("allow_edits");
+    expect(clampPermissionModeToSupported("full_access", noAuto)).toBe("full_access");
+    expect(clampPermissionModeToSupported("full_access", ["supervised", "auto"])).toBe("auto");
+    expect(clampPermissionModeToSupported("allow_edits", ["supervised"])).toBe("supervised");
+  });
+
+  it("keeps the request when no list is declared, and falls to the narrowest mode otherwise", () => {
+    expect(clampPermissionModeToSupported("auto")).toBe("auto");
+    expect(clampPermissionModeToSupported("full_access", [])).toBe("full_access");
+    expect(clampPermissionModeToSupported("supervised", ["full_access", "allow_edits"])).toBe(
+      "allow_edits",
+    );
+  });
+
+  it("declares Auto only for Codex", () => {
+    expect(studioProviderPermissionModes.codex).toContain("auto");
+    expect(studioProviderPermissionModes["claude-code"]).not.toContain("auto");
+    expect(studioProviderPermissionModes.antigravity).toEqual([
+      "supervised",
+      "allow_edits",
+      "full_access",
+    ]);
+  });
+
+  it("decodes auto in RunTarget and optional supportedPermissionModes on capabilities", () => {
+    const target = Schema.decodeUnknownSync(RunTarget)({
+      providerInstanceId: "codex:default",
+      provider: "codex",
+      model: "gpt-5.4",
+      options: { permissionMode: "auto" },
+    });
+    expect(target.options.permissionMode).toBe("auto");
+    const base = {
+      provider: "codex",
+      status: "ready",
+      binaryPath: null,
+      version: null,
+      minimumVersion: null,
+      configDir: null,
+      models: [],
+      authCommand: null,
+      installCommand: null,
+      detail: null,
+    };
+    expect(Schema.decodeUnknownSync(RunnerProviderCapability)(base).supportedPermissionModes).toBe(
+      undefined,
+    );
+    expect(
+      Schema.decodeUnknownSync(RunnerProviderCapability)({
+        ...base,
+        supportedPermissionModes: ["supervised", "auto"],
+      }).supportedPermissionModes,
+    ).toEqual(["supervised", "auto"]);
+    expect(() =>
+      Schema.decodeUnknownSync(RunnerProviderCapability)({
+        ...base,
+        supportedPermissionModes: ["yolo"],
+      }),
+    ).toThrow(/"full_access"/);
+  });
+});
 
 describe("Studio run state transitions", () => {
   it("allows valid nonterminal lifecycle transitions", () => {

@@ -6,6 +6,10 @@ import type {
   SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { StudioApprovalKind } from "@zeke/shared";
+import {
+  clampPermissionModeToSupported,
+  studioProviderPermissionModes,
+} from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import { EventEmitter } from "node:events";
 import path from "node:path";
@@ -610,7 +614,12 @@ export const evaluateClaudeToolPermission = async (
     return { behavior: "allow", updatedInput: toolInput };
   }
 
-  const mode = input.target.options.permissionMode;
+  // Claude Code has no Studio-safe `auto`: anything it cannot enforce narrows
+  // (so `auto` acts as `allow_edits`) instead of reaching the checks below.
+  const mode = clampPermissionModeToSupported(
+    input.target.options.permissionMode,
+    studioProviderPermissionModes["claude-code"],
+  );
   const pathFields = extractClaudePathFields(toolName, toolInput);
   const targetPath = pathFields.primary?.value ?? null;
   const isWriteTool =

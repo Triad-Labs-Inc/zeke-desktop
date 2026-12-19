@@ -10,6 +10,7 @@ import {
   StudioIsoTimestamp,
   StudioNonEmptyId,
   StudioNonNegativeInt,
+  StudioPermissionMode,
   StudioPlan,
   StudioProvider,
   StudioProviderHealthStatus,
@@ -78,6 +79,14 @@ export const RunnerProviderCapability = Schema.Struct({
   ),
   models: Schema.Array(Schema.String),
   modelInfos: Schema.optionalKey(Schema.Array(RunnerModelInfo)),
+  /**
+   * Permission modes the harness can enforce. Optional so older runners and
+   * disk-seeded capabilities still decode; readers fall back to
+   * `studioProviderPermissionModes`.
+   */
+  supportedPermissionModes: Schema.optionalKey(
+    Schema.Array(StudioPermissionMode).check(Schema.isMaxLength(8)),
+  ),
   authCommand: Schema.NullOr(Schema.String),
   installCommand: Schema.NullOr(Schema.String),
   detail: Schema.NullOr(Schema.String),

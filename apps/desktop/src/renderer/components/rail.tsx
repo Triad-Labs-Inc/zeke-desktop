@@ -8,11 +8,10 @@ import {
   type LucideIcon,
   MessagesSquareIcon,
   SettingsIcon,
-  SparklesIcon,
   UserPlusIcon,
   UsersRoundIcon,
 } from "lucide-react";
-import { useContext, useState } from "react";
+import { type ComponentType, useContext, useState } from "react";
 import { CreateChannelContext } from "../lib/createChannel.ts";
 import { useStudioStore } from "../lib/studioStore.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
@@ -28,6 +27,7 @@ import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
+import { StudioSplitIcon } from "./studio/studio-split-icon.tsx";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { AccountMenu } from "./accounts.tsx";
 import { Badge } from "./ui/badge.tsx";
@@ -145,7 +145,7 @@ export function Rail({
               />
               {studioEnabled ? (
                 <RailPlace
-                  icon={SparklesIcon}
+                  icon={StudioSplitIcon}
                   label="Studio"
                   active={pages.place === "studio"}
                   badge={{
@@ -230,6 +230,12 @@ const railPlaceClass = (active: boolean) =>
  * count on the icon's corner when `badge` counts above 0 (its words for
  * screen readers in `badge.words`).
  */
+type RailIcon = ComponentType<{
+  readonly className?: string;
+  readonly strokeWidth?: number;
+  readonly "aria-hidden"?: "true";
+}>;
+
 function RailPlace({
   icon: Icon,
   label,
@@ -237,7 +243,7 @@ function RailPlace({
   badge,
   onClick,
 }: {
-  icon: LucideIcon;
+  icon: LucideIcon | RailIcon;
   label: string;
   active: boolean;
   badge?: { readonly count: number; readonly words: string };

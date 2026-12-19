@@ -41,6 +41,7 @@ import type {
   StudioZekeApi,
 } from "../../studioIpc.ts";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
+import { clampPermissionModeForProvider } from "./studioModels.ts";
 
 /**
  * State, action, and initial-slice definitions for Studio's scoped Zustand store.
@@ -152,6 +153,10 @@ export interface StudioStoreState {
   readonly selectedModel: string;
   readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
   readonly selectedPermissionMode: StudioPermissionMode;
+  /** Sticky per-scope mode new chats start in; the composer's permission pill sets it. */
+  readonly defaultPermissionMode: StudioPermissionMode;
+  /** Whether the one-time Full access confirmation was accepted in this scope. */
+  readonly fullAccessAcknowledged: boolean;
   readonly favorites: ReadonlyArray<string>;
   readonly stickyEfforts: Readonly<Record<string, StudioReasoningEffort>>;
   readonly userPickedModel: boolean;
@@ -178,7 +183,9 @@ export interface StudioStoreActions {
   readonly flushDraft: (chatId: string) => Promise<void>;
   readonly setModelSelection: (provider: StudioProvider, model: string) => void;
   readonly setReasoningEffort: (effort: StudioReasoningEffort) => void;
+  /** Sets the current chat's mode and makes it the sticky default for new chats. */
   readonly setPermissionMode: (mode: StudioPermissionMode) => void;
+  readonly acknowledgeFullAccess: () => void;
   readonly setRunTarget: (target: RunTarget) => void;
   readonly toggleFavorite: (provider: StudioProvider, model: string) => void;
   readonly triggerProviderAction: (
@@ -324,6 +331,8 @@ export const initialScopedFields = (): Omit<
   selectedModel: "claude-sonnet-4-6",
   selectedReasoningEffort: "medium",
   selectedPermissionMode: "supervised",
+  defaultPermissionMode: "supervised",
+  fullAccessAcknowledged: false,
   favorites: [],
   stickyEfforts: {},
   userPickedModel: false,
@@ -334,6 +343,41 @@ export const initialScopedFields = (): Omit<
   pendingHandoff: null,
   actionError: null,
 });
+
+/**
+ * The mode a new chat or draft starts in: the sticky default, narrowed to what
+ * the selected harness can enforce.
+ */
+export const newChatPermissionMode = (
+  state: Pick<StudioStoreState, "defaultPermissionMode" | "selectedProvider" | "capabilities">,
+  provider: StudioProvider = state.selectedProvider,
+): StudioPermissionMode =>
+  clampPermissionModeForProvider(state.defaultPermissionMode, provider, state.capabilities);
+
+/**
+ * Returns `patch` with `selectedPermissionMode` corrected for the state it
+ * produces: a new-chat draft whose harness changed starts again from the sticky
+ * default, and otherwise the mode is only narrowed to what the selected harness
+ * supports. Used wherever the provider or capabilities can change underneath
+ * the selection.
+ */
+export const withSupportedPermissionMode = <P extends Partial<StudioStoreState>>(
+  prev: StudioStoreState,
+  patch: P,
+): P | (P & { readonly selectedPermissionMode: StudioPermissionMode }) => {
+  const merged = { ...prev, ...patch };
+  const mode =
+    merged.selectedChatId === null && merged.selectedProvider !== prev.selectedProvider
+      ? newChatPermissionMode(merged)
+      : clampPermissionModeForProvider(
+          merged.selectedPermissionMode,
+          merged.selectedProvider,
+          merged.capabilities,
+        );
+  return mode === merged.selectedPermissionMode
+    ? patch
+    : { ...patch, selectedPermissionMode: mode };
+};
 
 export const initialStudioStoreState = (): StudioStoreState => ({
   scope: null,

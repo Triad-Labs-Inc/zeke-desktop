@@ -342,7 +342,8 @@ export const evaluateStudioFileWritePolicy = (
   if (inspected.containmentDenial !== null) {
     return { decision: "deny", reason: inspected.containmentDenial };
   }
-  if (options.mode === "allow_edits") {
+  // `auto` edits like `allow_edits`; it only differs in how commands are approved.
+  if (options.mode === "allow_edits" || options.mode === "auto") {
     return { decision: "allow", canonicalTarget: inspected.canonicalTarget };
   }
   if (inspected.exists) {
