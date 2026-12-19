@@ -206,6 +206,20 @@ describe("the phone's formula calculation", () => {
     const deepParens = `=${"(".repeat(80)}1${")".repeat(80)}`;
     const parenValues = shown(workbookOf([{ name: "Sheet1", inputs: { A1: deepParens } }]));
     expect(parenValues["A1"]).toBe("#ERROR!");
+
+    // An oversized range returns #REF! without exhausting the budget for unrelated formulas.
+    const oversized = shown(
+      workbookOf([
+        {
+          name: "Sheet1",
+          inputs: {
+            A1: "=SUM(B1:B10001)",
+            A2: "=2+3",
+          },
+        },
+      ]),
+    );
+    expect(oversized).toMatchObject({ A1: "#REF!", A2: "5" });
   });
 });
 

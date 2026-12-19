@@ -442,7 +442,11 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
     if (input === undefined) return empty;
     const key = `${sheetId}\u0000${address}`;
     if (visiting.has(key)) return error("#CIRC!");
-    if (visiting.size >= maxFormulaDepth || steps >= maxFormulaSteps) return error("#ERROR!");
+    if (visiting.size >= maxFormulaDepth || steps >= maxFormulaSteps) {
+      const err = error("#ERROR!");
+      if (visiting.size === 0) done.get(sheetId)?.set(address, err);
+      return err;
+    }
     steps += 1;
     visiting.add(key);
     const value = isFormula(input) ? evaluateFormula(input, sheetId) : literalValue(input);
@@ -481,10 +485,9 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
         const target = sheetOf(node.sheet, sheetId);
         if (target === null) return error("#REF!");
         const size = (node.col2 - node.col1 + 1) * (node.row2 - node.row1 + 1);
-        if (size > studioMaxSheetRangeExpand || steps + size > maxFormulaSteps) {
-          steps = maxFormulaSteps;
-          return error("#ERROR!");
-        }
+        if (size > studioMaxSheetRangeExpand) return error("#REF!");
+        if (steps + size > maxFormulaSteps) return error("#ERROR!");
+        steps += size;
         const values: Array<SheetValue> = [];
         for (let row = node.row1; row <= node.row2; row += 1) {
           for (let col = node.col1; col <= node.col2; col += 1) {

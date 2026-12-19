@@ -3,6 +3,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { sharePeopleOf } from "../../src/lib/docShareModel.ts";
 import {
   changedAgo,
   type DocKindFilter,
@@ -132,14 +133,16 @@ export default function SpaceScreen() {
   const addableMembers = useMemo(() => {
     if (!canEdit || details === null) return [];
     const inSpace = new Set(details.members.map(({ userId }) => userId));
-    return workspace.members
-      .filter((member) => member.role !== "guest" && !inSpace.has(member.userId))
+    // Matches `DocShareSheet` and desktop `SpaceMembersDialog`: workspace members
+    // already reflect the server's guest visibility rule; exclude only expired guests.
+    return sharePeopleOf(workspace.members, viewerId, now)
+      .filter((person) => !person.accessEnded && !inSpace.has(person.userId))
       .sort(
         (a, b) =>
           a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) ||
           a.userId.localeCompare(b.userId),
       );
-  }, [canEdit, details, workspace.members]);
+  }, [canEdit, details, workspace.members, viewerId, now]);
 
   if (missing || space === null) {
     const loadProblem = home?.problem ?? null;
