@@ -8,6 +8,7 @@ import type {
   StudioMessage,
   StudioPermissionMode,
   StudioProject,
+  StudioProjectCodebase,
   StudioRun,
   StudioSettings,
 } from "@zeke/shared";
@@ -37,6 +38,7 @@ export interface ScopePatchTarget {
   readonly fileVersionsById?: Readonly<Record<string, ReadonlyArray<StudioLibraryFileVersion>>>;
   readonly renameAmbiguitiesByFileId?: Readonly<Record<string, StudioRenameAmbiguityNotice>>;
   readonly projects?: ReadonlyArray<StudioProject>;
+  readonly codebases?: ReadonlyArray<StudioProjectCodebase>;
   readonly archivedChatCount?: number;
   readonly studioSettings?: StudioSettings;
 }
@@ -60,6 +62,24 @@ export const upsertStudioProject = (
   const others = projects.filter((entry) => entry.projectId !== project.projectId);
   return project.archivedAt !== null ? others : sortStudioProjects([...others, project]);
 };
+
+/** Codebases in the order a project lists them: oldest first. */
+export const sortStudioCodebases = (
+  codebases: ReadonlyArray<StudioProjectCodebase>,
+): ReadonlyArray<StudioProjectCodebase> =>
+  codebases.toSorted(
+    (a, b) => a.createdAt.localeCompare(b.createdAt) || a.codebaseId.localeCompare(b.codebaseId),
+  );
+
+/** Adds or replaces `codebase`. */
+export const upsertStudioCodebase = (
+  codebases: ReadonlyArray<StudioProjectCodebase>,
+  codebase: StudioProjectCodebase,
+): ReadonlyArray<StudioProjectCodebase> =>
+  sortStudioCodebases([
+    ...codebases.filter((entry) => entry.codebaseId !== codebase.codebaseId),
+    codebase,
+  ]);
 
 /**
  * Prunes cached `fileVersionsById` and `renameAmbiguitiesByFileId` entries
@@ -224,6 +244,7 @@ export const applyScopePatches = (
   let fileVersionsById = current.fileVersionsById;
   let renameAmbiguitiesByFileId = current.renameAmbiguitiesByFileId;
   let projects = current.projects;
+  let codebases = current.codebases;
   let archivedChatCount = current.archivedChatCount;
   let studioSettings = current.studioSettings;
   let capabilitiesChanged = false;
@@ -302,6 +323,21 @@ export const applyScopePatches = (
         break;
       case "project_upserted":
         projects = upsertStudioProject(projects ?? [], patch.project);
+        // An archived project's codebases leave the lists with it.
+        if (patch.project.archivedAt !== null && codebases !== undefined) {
+          const projectId = patch.project.projectId;
+          if (codebases.some((codebase) => codebase.projectId === projectId)) {
+            codebases = codebases.filter((codebase) => codebase.projectId !== projectId);
+          }
+        }
+        break;
+      case "project_codebase_upserted":
+        codebases = upsertStudioCodebase(codebases ?? [], patch.codebase);
+        break;
+      case "project_codebase_deleted":
+        codebases = (codebases ?? []).filter(
+          (codebase) => codebase.codebaseId !== patch.codebaseId,
+        );
         break;
       case "archived_count_changed":
         archivedChatCount = patch.archivedChatCount;
@@ -329,6 +365,7 @@ export const applyScopePatches = (
       ...(fileVersionsById !== undefined ? { fileVersionsById } : {}),
       ...(renameAmbiguitiesByFileId !== undefined ? { renameAmbiguitiesByFileId } : {}),
       ...(projects !== undefined ? { projects } : {}),
+      ...(codebases !== undefined ? { codebases } : {}),
       ...(archivedChatCount !== undefined ? { archivedChatCount } : {}),
       ...(studioSettings !== undefined ? { studioSettings } : {}),
     },
@@ -565,6 +602,8 @@ export const applyChatPatches = (
       case "runner_error":
       case "library_file_rename_ambiguous":
       case "project_upserted":
+      case "project_codebase_upserted":
+      case "project_codebase_deleted":
       case "archived_count_changed":
       case "settings_changed":
         break;

@@ -37,6 +37,7 @@ import {
   hasStudioAccountDataOp,
 } from "./studioAccountCleanup.ts";
 import { makeStudioCapabilities } from "./studioCapabilities.ts";
+import { makeStudioCodebaseService, type StudioCodebaseService } from "./studioCodebases.ts";
 import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
@@ -109,7 +110,8 @@ export class StudioConfig extends Context.Service<
   }
 >()("@zeke/desktop/StudioConfig") {}
 
-export interface StudioService extends StudioFileOperationsService, StudioOrganizeService {
+export interface StudioService
+  extends StudioFileOperationsService, StudioOrganizeService, StudioCodebaseService {
   readonly getSnapshot: Effect.Effect<StudioSnapshot>;
   readonly getChatPage: (
     chatId: string,
@@ -525,6 +527,22 @@ const makeStudio = Effect.gen(function* () {
     fileLock: fileCapture.fileLock,
   });
 
+  const codebaseService = makeStudioCodebaseService({
+    store,
+    directories,
+    projection,
+    withActiveScope,
+    runStoreAnswer,
+    hasActiveRunForChat: (scope, chatId) => {
+      const sKey = scopeKeyOf(scope);
+      const matches = (entry: { readonly scopeKey: string; readonly chatId: string }) =>
+        entry.scopeKey === sKey && entry.chatId === chatId;
+      return (
+        scheduler.activeMatching(matches).length > 0 || scheduler.queuedMatching(matches).length > 0
+      );
+    },
+  });
+
   const handleSupervisorEvent = makeStudioSupervisorEventHandler({
     store,
     scheduler,
@@ -700,6 +718,10 @@ const makeStudio = Effect.gen(function* () {
               title: request?.title ?? "New conversation",
               ...(request?.lastTarget !== undefined ? { lastTarget: request.lastTarget } : {}),
               ...(request?.projectId !== undefined ? { projectId: request.projectId } : {}),
+              ...(request?.codebaseId !== undefined ? { codebaseId: request.codebaseId } : {}),
+              ...(request?.executionMode !== undefined
+                ? { executionMode: request.executionMode }
+                : {}),
             }),
           );
           if (!created.ok) {
@@ -900,6 +922,7 @@ const makeStudio = Effect.gen(function* () {
 
     ...fileOps.publicApi,
     ...organize,
+    ...codebaseService,
     inActiveScope: withActiveScope,
     activeRunCount: () => Math.max(supervisor.activeRunCount(), scheduler.activeAndQueuedCount()),
   };

@@ -207,6 +207,28 @@ export type StudioTitleSource = (typeof studioTitleSources)[number];
 export const isStudioTitleSource = (value: unknown): value is StudioTitleSource =>
   value === "auto" || value === "generated" || value === "user";
 
+/**
+ * Where a thread's agent works. `project_only` keeps it in Studio's own managed
+ * folder; `folder` and `main` work directly in an attached folder or Git
+ * checkout; `worktree` works in an isolated Git worktree of an attached repo.
+ */
+export const studioExecutionModes = ["project_only", "folder", "main", "worktree"] as const;
+export type StudioExecutionMode = (typeof studioExecutionModes)[number];
+
+export const isStudioExecutionMode = (value: unknown): value is StudioExecutionMode =>
+  typeof value === "string" && (studioExecutionModes as ReadonlyArray<string>).includes(value);
+
+/** Where new threads bound to an attached codebase start. */
+export const studioCodebaseDefaultModes = ["worktree", "main", "folder"] as const;
+export type StudioCodebaseDefaultMode = (typeof studioCodebaseDefaultModes)[number];
+
+export const isStudioCodebaseDefaultMode = (value: unknown): value is StudioCodebaseDefaultMode =>
+  typeof value === "string" &&
+  (studioCodebaseDefaultModes as ReadonlyArray<string>).includes(value);
+
+/** Longest worktree setup command a codebase may keep. */
+export const studioCodebaseSetupCommandMaxLength = 1_000;
+
 /** How many warm tints a project's monogram can take (`--avatar-1` to `--avatar-6`). */
 export const studioProjectTintCount = 6;
 

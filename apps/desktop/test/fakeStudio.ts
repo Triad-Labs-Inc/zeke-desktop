@@ -46,6 +46,7 @@ export const emptyStudioSnapshot = (scope: StudioScope | null = null): StudioSna
   runnerPhase: "ready",
   notice: null,
   projects: [],
+  codebases: [],
   archivedChatCount: 0,
   settings: { titleModel: "auto" },
 });
@@ -108,6 +109,11 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         title: request?.title ?? "New conversation",
         titleSource: "auto",
         projectId: request?.projectId ?? null,
+        codebaseId: request?.codebaseId ?? null,
+        executionMode:
+          request?.executionMode ?? (request?.codebaseId ? "worktree" : "project_only"),
+        worktreePath: null,
+        worktreeBranch: null,
         status: "active",
         workDir: null,
         draftText: "",
@@ -131,6 +137,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           title: "Conversation",
           titleSource: "auto",
           projectId: null,
+          codebaseId: null,
+          executionMode: "project_only" as const,
+          worktreePath: null,
+          worktreeBranch: null,
           status: "active",
           workDir: null,
           draftText: request.draftText,
@@ -154,6 +164,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           title: "Archived",
           titleSource: "auto",
           projectId: null,
+          codebaseId: null,
+          executionMode: "project_only" as const,
+          worktreePath: null,
+          worktreeBranch: null,
           status: "archived",
           workDir: null,
           draftText: "",
@@ -356,6 +370,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         title: request.title ?? "New conversation",
         titleSource: "auto",
         projectId: null,
+        codebaseId: null,
+        executionMode: "project_only" as const,
+        worktreePath: null,
+        worktreeBranch: null,
         status: "active",
         workDir: null,
         draftText: "",
@@ -631,6 +649,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           title: "Reopened",
           titleSource: "auto",
           projectId: null,
+          codebaseId: null,
+          executionMode: "project_only" as const,
+          worktreePath: null,
+          worktreeBranch: null,
           status: "active",
           workDir: null,
           draftText: "",
@@ -661,7 +683,89 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           message: "Studio chat was not found.",
         });
       }
-      const moved: StudioChat = { ...existing, projectId: request.projectId };
+      const moved: StudioChat = {
+        ...existing,
+        projectId: request.projectId,
+        codebaseId: null,
+        executionMode: "project_only",
+        worktreePath: null,
+        worktreeBranch: null,
+      };
+      changedChats.set(moved.chatId, moved);
+      return Promise.resolve<StudioAnswer<StudioChat>>({ ok: true, data: moved });
+    },
+    pickStudioCodebaseFolder: (request) => {
+      record("pickStudioCodebaseFolder", request);
+      if (options.studioHandlers?.pickStudioCodebaseFolder !== undefined) {
+        return options.studioHandlers.pickStudioCodebaseFolder(request);
+      }
+      return Promise.resolve({ ok: true as const, data: null });
+    },
+    attachStudioProjectCodebase: (request) => {
+      record("attachStudioProjectCodebase", request);
+      if (options.studioHandlers?.attachStudioProjectCodebase !== undefined) {
+        return options.studioHandlers.attachStudioProjectCodebase(request);
+      }
+      const now = new Date().toISOString();
+      const isGitRepo = request.defaultMode !== "folder";
+      const setupCommand = request.setupCommand ?? null;
+      return Promise.resolve({
+        ok: true as const,
+        data: {
+          codebaseId: `codebase-${request.rootPath.split("/").at(-1) ?? "folder"}`,
+          projectId: request.projectId,
+          name: request.rootPath.split("/").at(-1) ?? "folder",
+          rootPath: request.rootPath,
+          isGitRepo,
+          defaultBranch: isGitRepo ? "main" : null,
+          gitCommonDir: isGitRepo ? `${request.rootPath}/.git` : null,
+          defaultMode: request.defaultMode,
+          setupCommand,
+          setupApprovedAt: setupCommand !== null && request.setupApproved === true ? now : null,
+          trustedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+    },
+    updateStudioProjectCodebase: (request) => {
+      record("updateStudioProjectCodebase", request);
+      if (options.studioHandlers?.updateStudioProjectCodebase !== undefined) {
+        return options.studioHandlers.updateStudioProjectCodebase(request);
+      }
+      return Promise.resolve({
+        ok: false as const,
+        error: "not_found" as const,
+        message: "That folder is no longer attached to this project.",
+      });
+    },
+    detachStudioProjectCodebase: (request) => {
+      record("detachStudioProjectCodebase", request);
+      if (options.studioHandlers?.detachStudioProjectCodebase !== undefined) {
+        return options.studioHandlers.detachStudioProjectCodebase(request);
+      }
+      return Promise.resolve({ ok: true as const, data: { detached: true } });
+    },
+    setStudioChatExecutionTarget: (request) => {
+      record("setStudioChatExecutionTarget", request);
+      if (options.studioHandlers?.setStudioChatExecutionTarget !== undefined) {
+        return options.studioHandlers.setStudioChatExecutionTarget(request);
+      }
+      const existing = chatNow(request.chatId);
+      if (existing === undefined) {
+        return Promise.resolve<StudioAnswer<StudioChat>>({
+          ok: false,
+          error: "not_found",
+          message: "Studio chat was not found.",
+        });
+      }
+      const moved: StudioChat = {
+        ...existing,
+        codebaseId: request.codebaseId,
+        executionMode: request.executionMode,
+        worktreePath: null,
+        worktreeBranch: null,
+      };
       changedChats.set(moved.chatId, moved);
       return Promise.resolve<StudioAnswer<StudioChat>>({ ok: true, data: moved });
     },

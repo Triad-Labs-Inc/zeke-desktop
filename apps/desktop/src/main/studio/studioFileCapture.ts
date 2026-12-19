@@ -242,6 +242,8 @@ export const captureChatWorkFiles = (
 ): Effect.Effect<CaptureScanSummary, StudioStoreError | StudioCaptureError> =>
   Effect.gen(function* () {
     const strictVerify = options?.strictVerify === true;
+    // Always the managed chat folder, never the run's `workDir`: a thread working in an
+    // attached codebase keeps that code out of the library (only attachments live here).
     const chatPaths = directories.chatPaths(scope, chatId);
     const workStatResult = yield* safeLstatEffect(
       chatPaths.workDir,

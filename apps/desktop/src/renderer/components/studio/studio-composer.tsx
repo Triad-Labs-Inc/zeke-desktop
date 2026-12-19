@@ -13,6 +13,7 @@ import {
 import { buildRunTarget, supportedPermissionModesFor } from "../../lib/studioModels.ts";
 import { draftKeyOf, useStudioStore } from "../../lib/studioStore.ts";
 import { Button } from "../ui/button.tsx";
+import { StudioCodebasePicker } from "./studio-codebase-picker.tsx";
 import { StudioPendingAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioModelPicker } from "./studio-model-picker.tsx";
 import { StudioPermissionControl } from "./studio-permission-control.tsx";
@@ -29,7 +30,8 @@ const emptyPendingAttachments: ReadonlyArray<StudioAttachmentRef> = [];
  *   composer.
  * - Split model picker (harness rail, favorites, search, reasoning effort) and a
  *   separate four-tier permission pill whose choice sticks for new chats; zero
- *   billing, local-machine, or folder controls.
+ *   billing or local-machine controls, and folder pills only in a project with
+ *   folders attached (`studio-codebase-picker.tsx`).
  * - 500ms post-stop guard prevents accidental sends immediately after Stop.
  */
 export const StudioComposer = memo(function StudioComposer() {
@@ -296,6 +298,7 @@ export const StudioComposer = memo(function StudioComposer() {
               onSelect={actions.setPermissionMode}
               onAcknowledgeFullAccess={actions.acknowledgeFullAccess}
             />
+            <StudioCodebasePicker disabled={activeRunId !== null || sending} />
           </div>
 
           {activeRunId !== null ? (

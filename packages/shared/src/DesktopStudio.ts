@@ -7,6 +7,9 @@ import {
   studioApprovalKinds,
   studioApprovalStatuses,
   studioChatStatuses,
+  studioCodebaseDefaultModes,
+  studioCodebaseSetupCommandMaxLength,
+  studioExecutionModes,
   studioHandoffReceiptKinds,
   studioLibraryFileFilters,
   studioLibraryFileOrigins,
@@ -233,11 +236,64 @@ export const StudioProject = Schema.Struct({
 });
 export type StudioProject = typeof StudioProject.Type;
 
+export const StudioCodebaseId = StudioNonEmptyId;
+export type StudioCodebaseId = typeof StudioCodebaseId.Type;
+
+export const StudioExecutionMode = Schema.Literals(studioExecutionModes);
+export type StudioExecutionMode = typeof StudioExecutionMode.Type;
+
+export const StudioCodebaseDefaultMode = Schema.Literals(studioCodebaseDefaultModes);
+export type StudioCodebaseDefaultMode = typeof StudioCodebaseDefaultMode.Type;
+
+export const StudioCodebaseSetupCommand = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(studioCodebaseSetupCommandMaxLength),
+  Schema.makeFilter((value) => value.trim().length > 0 && !value.includes("\0"), {
+    title: "NonBlankSetupCommand",
+  }),
+);
+
+/**
+ * A folder on this computer attached to a project. Zeke never owns it: it
+ * keeps only the path, what Git said about it, and the person's choices.
+ */
+export const StudioProjectCodebase = Schema.Struct({
+  codebaseId: StudioCodebaseId,
+  projectId: StudioProjectId,
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  rootPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
+  isGitRepo: Schema.Boolean,
+  defaultBranch: Schema.NullOr(Schema.String),
+  gitCommonDir: Schema.NullOr(Schema.String),
+  defaultMode: StudioCodebaseDefaultMode,
+  setupCommand: Schema.NullOr(StudioCodebaseSetupCommand),
+  setupApprovedAt: Schema.NullOr(StudioIsoTimestamp),
+  trustedAt: StudioIsoTimestamp,
+  createdAt: StudioIsoTimestamp,
+  updatedAt: StudioIsoTimestamp,
+});
+export type StudioProjectCodebase = typeof StudioProjectCodebase.Type;
+
+/** What the folder picker found, before the person trusts and attaches it. */
+export const StudioPickedCodebaseFolder = Schema.Struct({
+  name: Schema.String,
+  rootPath: Schema.String,
+  isGitRepo: Schema.Boolean,
+  defaultBranch: Schema.NullOr(Schema.String),
+  gitCommonDir: Schema.NullOr(Schema.String),
+});
+export type StudioPickedCodebaseFolder = typeof StudioPickedCodebaseFolder.Type;
+
 export const StudioChat = Schema.Struct({
   chatId: StudioChatId,
   title: Schema.String,
   titleSource: StudioTitleSource,
   projectId: Schema.NullOr(StudioProjectId),
+  /** The attached codebase this thread works in, or `null` for the project only. */
+  codebaseId: Schema.NullOr(StudioCodebaseId),
+  executionMode: StudioExecutionMode,
+  worktreePath: Schema.NullOr(Schema.String),
+  worktreeBranch: Schema.NullOr(Schema.String),
   status: StudioChatStatus,
   workDir: Schema.NullOr(Schema.String),
   draftText: Schema.String,

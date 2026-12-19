@@ -8,6 +8,7 @@ import {
   StudioMessageChunk,
   studioNonTerminalApprovalStatuses,
   StudioProject,
+  StudioProjectCodebase,
   studioNonTerminalRunStatuses,
   StudioProviderSession,
   StudioRun,
@@ -76,6 +77,7 @@ const decodeProviderSession = Schema.decodeUnknownSync(StudioProviderSession);
 const decodeLibraryFile = Schema.decodeUnknownSync(StudioLibraryFile);
 const decodeLibraryFileVersion = Schema.decodeUnknownSync(StudioLibraryFileVersion);
 const decodeProject = Schema.decodeUnknownSync(StudioProject);
+const decodeProjectCodebase = Schema.decodeUnknownSync(StudioProjectCodebase);
 
 export interface StartRunHashPayload {
   readonly chatId: string;
@@ -191,6 +193,20 @@ export const decodeChatRow = (dbPath: string, row: SqlRow): StudioChat =>
     title: row.title,
     titleSource: row.title_source,
     projectId: row.project_id ?? null,
+    // A thread whose codebase went (detached, or its project deleted) works in the project only.
+    ...(row.codebase_id === null || row.codebase_id === undefined
+      ? {
+          codebaseId: null,
+          executionMode: "project_only",
+          worktreePath: null,
+          worktreeBranch: null,
+        }
+      : {
+          codebaseId: row.codebase_id,
+          executionMode: row.execution_mode,
+          worktreePath: row.worktree_path ?? null,
+          worktreeBranch: row.worktree_branch ?? null,
+        }),
     status: row.status,
     workDir: row.work_dir,
     draftText: row.draft_text,
@@ -321,6 +337,23 @@ export const decodeProjectRow = (dbPath: string, row: SqlRow): StudioProject =>
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     archivedAt: row.archived_at,
+  });
+
+export const decodeProjectCodebaseRow = (dbPath: string, row: SqlRow): StudioProjectCodebase =>
+  decodeSafe(dbPath, "corrupt_project_codebase_row", decodeProjectCodebase, {
+    codebaseId: row.codebase_id,
+    projectId: row.project_id,
+    name: row.name,
+    rootPath: row.root_path,
+    isGitRepo: readBoolColumn(dbPath, row.is_git_repo, "corrupt_project_codebase_git"),
+    defaultBranch: row.default_branch,
+    gitCommonDir: row.git_common_dir,
+    defaultMode: row.default_mode,
+    setupCommand: row.setup_command,
+    setupApprovedAt: row.setup_approved_at,
+    trustedAt: row.trusted_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   });
 
 export const decodeLibraryFileVersionRow = (

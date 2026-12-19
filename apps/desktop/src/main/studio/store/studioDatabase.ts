@@ -17,6 +17,12 @@ import {
   type UpdateChatInput,
 } from "./studioChatOps.ts";
 import {
+  type AttachCodebaseInput,
+  type DetachCodebaseResult,
+  makeCodebaseOps,
+  type UpdateCodebaseInput,
+} from "./studioCodebaseOps.ts";
+import {
   type CreateProjectInput,
   makeProjectOps,
   type UpdateProjectInput,
@@ -70,6 +76,9 @@ import { assertStudioScope } from "./studioValidation.ts";
  */
 
 export type {
+  AttachCodebaseInput,
+  DetachCodebaseResult,
+  UpdateCodebaseInput,
   AppendMessageChunkInput,
   AppendMessageChunkResult,
   AppendRunEventInput,
@@ -272,7 +281,14 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
     };
 
     const streamingMessageLengths = new Map<string, number>();
-    const chat = makeChatOps({ db: database, dbPath, runOp, streamingMessageLengths });
+    const codebase = makeCodebaseOps({ db: database, dbPath, runOp });
+    const chat = makeChatOps({
+      db: database,
+      dbPath,
+      runOp,
+      streamingMessageLengths,
+      getCodebase: codebase.helpers.getCodebase,
+    });
     const reconcile = makeReconcileOps({
       db: database,
       dbPath,
@@ -342,6 +358,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...publish,
       ...copiedFrom,
       ...project,
+      ...codebase.ops,
       ...settings,
     };
   } catch (error) {

@@ -1,10 +1,14 @@
-import type { StudioProject } from "@zeke/shared";
+import type { StudioProject, StudioProjectCodebase } from "@zeke/shared";
 import { unreadCountWords } from "@zeke/shared/unreadCounts";
 import { CheckIcon } from "lucide-react";
 import { useState } from "react";
 import type { StudioChatSummary } from "../../../studioIpc.ts";
 import { studioTimeMs } from "../../lib/studioActivityBursts.ts";
-import { activeProjectIdOf, studioThreadTitle } from "../../lib/studioProjects.ts";
+import {
+  activeProjectIdOf,
+  studioThreadCodebaseCaption,
+  studioThreadTitle,
+} from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { RowMenu } from "../docs-sidebar-rows.tsx";
@@ -52,12 +56,15 @@ export function StudioThreadRow({
   summary,
   selected,
   projects,
+  projectCodebases,
   onOpen,
   onDelete,
 }: {
   readonly summary: StudioChatSummary;
   readonly selected: boolean;
   readonly projects: ReadonlyArray<StudioProject>;
+  /** The folders attached to this thread's project; with any, the row says where it works. */
+  readonly projectCodebases?: ReadonlyArray<StudioProjectCodebase> | undefined;
   readonly onOpen: () => void;
   readonly onDelete: (chatId: string, title: string) => void;
 }) {
@@ -69,6 +76,10 @@ export function StudioThreadRow({
   const currentProjectId = activeProjectIdOf(chat.projectId, projects);
   const isWorking = summary.activeRunStatus !== null;
   const hidesOnHover = "group-focus-within/row:opacity-0 group-hover/row:opacity-0";
+  const caption =
+    projectCodebases !== undefined && projectCodebases.length > 0
+      ? studioThreadCodebaseCaption(chat, projectCodebases)
+      : null;
 
   if (renaming) {
     return (
@@ -89,9 +100,18 @@ export function StudioThreadRow({
         type="button"
         aria-current={selected ? "page" : undefined}
         onClick={onOpen}
-        className={cn(pageButtonClass, "pr-8")}
+        className={cn(pageButtonClass, "pr-8", caption !== null && "h-auto min-h-7 py-1")}
       >
-        <span className="min-w-0 flex-1 truncate">{title}</span>
+        {caption === null ? (
+          <span className="min-w-0 flex-1 truncate">{title}</span>
+        ) : (
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate">{title}</span>
+            <span className="truncate font-mono text-[11px]/4 font-normal text-muted-foreground">
+              {caption}
+            </span>
+          </span>
+        )}
         {isWorking ? (
           <span className={cn("flex shrink-0", hidesOnHover)}>
             <StudioThreadRunIndicator chatId={chat.chatId} />

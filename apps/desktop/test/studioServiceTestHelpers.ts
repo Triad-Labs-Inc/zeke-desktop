@@ -76,6 +76,7 @@ export const makeStudioHarness = (options?: {
   readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
   readonly wrapStore?: (real: StudioStoreService) => Partial<StudioStoreService>;
   readonly pickFiles?: () => Effect.Effect<ReadonlyArray<string>, StudioDirectoryError>;
+  readonly pickFolder?: () => Effect.Effect<string | null, StudioDirectoryError>;
   readonly pickSavePath?: (
     defaultName: string,
   ) => Effect.Effect<string | null, StudioDirectoryError>;
@@ -243,6 +244,7 @@ export const makeStudioHarness = (options?: {
           return "";
         }),
       pickFiles: Effect.suspend(() => options?.pickFiles?.() ?? Effect.succeed([])),
+      pickFolder: Effect.suspend(() => options?.pickFolder?.() ?? Effect.succeed(null)),
       pickSavePath: (defaultName) =>
         Effect.suspend(() => options?.pickSavePath?.(defaultName) ?? Effect.succeed(null)),
       downloadsFolder: Effect.sync(() => options?.downloadsFolder),

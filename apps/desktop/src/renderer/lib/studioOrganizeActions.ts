@@ -56,7 +56,10 @@ export interface StudioOrganizeDeps {
 }
 
 /** Puts a changed chat into the sidebar's summaries and its open page, if any. */
-const withChatChanged = (state: StudioStoreSlice, chat: StudioChat): Partial<StudioStoreSlice> => {
+export const withChatChanged = (
+  state: StudioStoreSlice,
+  chat: StudioChat,
+): Partial<StudioStoreSlice> => {
   const index = state.chats.findIndex((entry) => entry.chat.chatId === chat.chatId);
   let chats = state.chats;
   if (chat.status !== "active") {
@@ -130,6 +133,8 @@ export const createStudioOrganizeActions = (
       activeView: "project",
       selectedChatId: null,
       newChatProjectId: projectId,
+      newChatCodebaseId: null,
+      newChatExecutionMode: "project_only",
       // Project Home starts a new thread, so a chat's own mode must not carry over.
       selectedPermissionMode: newChatPermissionMode(prev),
       sidebarMode: "active",

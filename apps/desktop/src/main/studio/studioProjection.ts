@@ -8,6 +8,7 @@ import {
   StudioHandoffReceipt,
   type StudioLibraryFile,
   type StudioProject,
+  type StudioProjectCodebase,
   type StudioRun,
   type StudioRunEvent,
   type StudioScope,
@@ -84,6 +85,7 @@ export const buildEmptyStudioSnapshot = (args: {
   notice: args.notice,
   libraryFiles: [],
   projects: [],
+  codebases: [],
   archivedChatCount: 0,
   settings: defaultStudioSettings,
 });
@@ -101,7 +103,13 @@ export const formatStudioStoreError = (
   error: StudioStoreError,
 ): { readonly error: StudioErrorCode; readonly message: string } => {
   if (error instanceof StudioNotFoundError) {
-    return { error: "not_found", message: `Studio ${error.entity} was not found.` };
+    return {
+      error: "not_found",
+      message:
+        error.entity === "project_codebase"
+          ? "That folder is no longer attached to this project."
+          : `Studio ${error.entity} was not found.`,
+    };
   }
   if (error instanceof StudioIdempotencyConflictError) {
     return {
@@ -235,6 +243,7 @@ export const buildStudioScopeData = (
     readonly pendingApprovals: ReadonlyArray<StudioApproval>;
     readonly libraryFiles: ReadonlyArray<StudioLibraryFile>;
     readonly projects: ReadonlyArray<StudioProject>;
+    readonly codebases: ReadonlyArray<StudioProjectCodebase>;
     readonly archivedChatCount: number;
     readonly settings: StudioSettings;
   },
@@ -248,6 +257,7 @@ export const buildStudioScopeData = (
       latestStatusByChat,
       libraryFiles,
       projects,
+      codebases,
       settings,
     ] = yield* Effect.all([
       store.listChats(scope),
@@ -256,6 +266,7 @@ export const buildStudioScopeData = (
       store.listLatestRunStatusByChat(scope),
       store.listLibraryFiles(scope),
       store.listProjects(scope),
+      store.listCodebases(scope),
       store.getSettings(scope),
     ]);
     const activeChats = allChats.filter((chat) => chat.status === "active");
@@ -284,6 +295,7 @@ export const buildStudioScopeData = (
       pendingApprovals,
       libraryFiles,
       projects,
+      codebases,
       archivedChatCount,
       settings,
     };
@@ -648,6 +660,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           notice: args.notice,
           libraryFiles: data.libraryFiles,
           projects: data.projects,
+          codebases: data.codebases,
           archivedChatCount: data.archivedChatCount,
           settings: data.settings,
         };

@@ -27,7 +27,13 @@ export interface QueuedRunEntry {
   readonly target: RunTarget;
   readonly requestedPermissionMode?: StudioPermissionMode;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;
+  /** Where the agent works: the managed chat folder, or an attached codebase. */
   readonly workDir: string;
+  /**
+   * The managed chat folder, when `workDir` is an attached codebase: attachments
+   * stay there and the agent may read it. `null`/missing when `workDir` is managed.
+   */
+  readonly inputsDir?: string | null;
   readonly resumeGeneration: number;
 }
 

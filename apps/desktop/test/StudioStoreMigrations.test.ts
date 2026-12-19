@@ -313,7 +313,7 @@ describe("StudioStore schema v1, validation & non-destructive preflight", () => 
 const legacyAt = "2026-01-01T00:00:00.000Z";
 
 /** Writes a database exactly as an older Zeke left it: migrations up to `version` only. */
-const writeLegacyDatabase = (dbPath: string, version: 1 | 2): void => {
+const writeLegacyDatabase = (dbPath: string, version: 1 | 2 | 3): void => {
   mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
   const legacy = new DatabaseSync(dbPath);
   for (let index = 0; index < version; index += 1) {
@@ -350,44 +350,46 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
   });
 
   for (const version of [1, 2] as const) {
-    it.effect(`upgrades a v${version} database to v3 after a read-only preflight passes`, () =>
-      Effect.gen(function* () {
-        const root = makeTempRoot();
-        const scope = { accountId: `acct-v${version}`, workspaceId: `ws-v${version}` };
-        const dbPath = studioDbPath(root, scope);
-        writeLegacyDatabase(dbPath, version);
+    it.effect(
+      `upgrades a v${version} database to the latest after a read-only preflight passes`,
+      () =>
+        Effect.gen(function* () {
+          const root = makeTempRoot();
+          const scope = { accountId: `acct-v${version}`, workspaceId: `ws-v${version}` };
+          const dbPath = studioDbPath(root, scope);
+          writeLegacyDatabase(dbPath, version);
 
-        yield* withStudioStore(root, (studio) =>
-          Effect.gen(function* () {
-            yield* studio.openScope(scope);
-            const chat = yield* studio.getChat(scope, "legacy-chat");
-            assert.strictEqual(chat?.title, "Legacy chat");
-            assert.strictEqual(chat?.titleSource, "auto");
-            assert.isNull(chat?.projectId);
-            const file = yield* studio.getLibraryFile(scope, "legacy-file");
-            assert.isNull(file?.projectId);
-            assert.strictEqual(yield* studio.countArchivedChats(scope), 1);
-            assert.deepStrictEqual(yield* studio.listProjects(scope), []);
-            assert.deepStrictEqual(yield* studio.getSettings(scope), { titleModel: "auto" });
-          }),
-        );
+          yield* withStudioStore(root, (studio) =>
+            Effect.gen(function* () {
+              yield* studio.openScope(scope);
+              const chat = yield* studio.getChat(scope, "legacy-chat");
+              assert.strictEqual(chat?.title, "Legacy chat");
+              assert.strictEqual(chat?.titleSource, "auto");
+              assert.isNull(chat?.projectId);
+              const file = yield* studio.getLibraryFile(scope, "legacy-file");
+              assert.isNull(file?.projectId);
+              assert.strictEqual(yield* studio.countArchivedChats(scope), 1);
+              assert.deepStrictEqual(yield* studio.listProjects(scope), []);
+              assert.deepStrictEqual(yield* studio.getSettings(scope), { titleModel: "auto" });
+            }),
+          );
 
-        const inspect = new DatabaseSync(dbPath, { readOnly: true });
-        try {
-          assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 3);
-          assert.strictEqual(studioSchemaVersion, 3);
-          const indexes = inspect
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
-            .all()
-            .map((row) => String(row.name));
-          assert.include(indexes, "idx_chats_project_id");
-          assert.include(indexes, "idx_library_files_project_id");
-          assert.include(indexes, "idx_projects_archived_updated");
-          assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
-        } finally {
-          inspect.close();
-        }
-      }),
+          const inspect = new DatabaseSync(dbPath, { readOnly: true });
+          try {
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 4);
+            assert.strictEqual(studioSchemaVersion, 4);
+            const indexes = inspect
+              .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+              .all()
+              .map((row) => String(row.name));
+            assert.include(indexes, "idx_chats_project_id");
+            assert.include(indexes, "idx_library_files_project_id");
+            assert.include(indexes, "idx_projects_archived_updated");
+            assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
+          } finally {
+            inspect.close();
+          }
+        }),
     );
   }
 

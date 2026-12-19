@@ -491,6 +491,7 @@ describe("Studio PR 10 security, concurrency, crash-repair & durability hardenin
                 showItemInFolder: () => Effect.void,
                 openPath: () => Effect.succeed(""),
                 pickFiles: Effect.succeed([]),
+                pickFolder: Effect.succeed(null),
                 pickSavePath: () => Effect.succeed(null),
                 downloadsFolder: Effect.succeed(undefined),
               }),

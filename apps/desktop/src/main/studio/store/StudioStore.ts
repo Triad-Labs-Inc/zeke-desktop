@@ -220,6 +220,12 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       listProjects: lift((db) => db.listProjects),
       updateProject: lift((db) => db.updateProject),
       archiveProject: lift((db) => db.archiveProject),
+      attachCodebase: lift((db) => db.attachCodebase),
+      getCodebase: lift((db) => db.getCodebase),
+      listCodebases: lift((db) => db.listCodebases),
+      updateCodebase: lift((db) => db.updateCodebase),
+      detachCodebase: lift((db) => db.detachCodebase),
+      setChatExecutionTarget: lift((db) => db.setChatExecutionTarget),
       getSettings: lift((db) => db.getSettings),
       updateSettings: lift((db) => db.updateSettings),
       deleteChat: lift((db) => db.deleteChat),
@@ -294,6 +300,9 @@ export class StudioStore extends Context.Service<StudioStore, StudioStoreService
 }
 
 export type {
+  AttachCodebaseInput,
+  DetachCodebaseResult,
+  UpdateCodebaseInput,
   AppendMessageChunkInput,
   AppendMessageChunkResult,
   AppendRunEventInput,
