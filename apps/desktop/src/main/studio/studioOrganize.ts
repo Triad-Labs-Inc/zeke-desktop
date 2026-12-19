@@ -9,6 +9,7 @@ import { Effect } from "effect";
 import type {
   StudioAnswer,
   StudioCreateProjectRequest,
+  StudioDeleteLibraryFileRequest,
   StudioMoveChatToProjectRequest,
   StudioMoveFileToProjectRequest,
   StudioPatch,
@@ -67,6 +68,9 @@ export interface StudioOrganizeService {
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
   readonly moveFileToProject: (
     request: StudioMoveFileToProjectRequest,
+  ) => Effect.Effect<StudioAnswer<StudioLibraryFile>>;
+  readonly deleteLibraryFile: (
+    request: StudioDeleteLibraryFileRequest,
   ) => Effect.Effect<StudioAnswer<StudioLibraryFile>>;
   readonly getSettings: (
     expectedScope?: StudioScope,
@@ -208,6 +212,22 @@ export const makeStudioOrganizeOps = (deps: {
         request.expectedScope,
         (scope) => store.moveLibraryFileToProject(scope, request.fileId, request.projectId),
         (_scope, file) => Effect.succeed([{ kind: "library_file_upserted", file }]),
+      ),
+
+    // A soft delete: the row and its versions stay, so a chat that used the
+    // file keeps its messages; the file leaves the library, search and pages.
+    deleteLibraryFile: (request) =>
+      changeAndEmit(
+        request.expectedScope,
+        (scope) => store.deleteLibraryFile(scope, request.fileId),
+        (scope, file) =>
+          Effect.gen(function* () {
+            const patches: ReadonlyArray<StudioPatch> = [{ kind: "library_file_upserted", file }];
+            if (file.sourceChatId !== null) {
+              yield* projection.emitChatPatchesOrInvalidate(scope, file.sourceChatId, patches);
+            }
+            return patches;
+          }),
       ),
 
     getSettings: (expectedScope) =>

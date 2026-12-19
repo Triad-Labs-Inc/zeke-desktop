@@ -155,6 +155,13 @@ const decodeMoveFileToProject = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeDeleteLibraryFile = Schema.decodeUnknownOption(
+  Schema.Struct({
+    fileId: SafeStudioFileId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
 const decodeUpdateSettings = Schema.decodeUnknownOption(
   Schema.Struct({
     titleModel: Schema.optionalKey(StudioTitleModelSetting),
@@ -531,6 +538,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.moveStudioFileToProject]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioLibraryFile>>;
+  readonly [StudioIpcChannel.deleteStudioLibraryFile]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioLibraryFile>>;
   readonly [StudioIpcChannel.getStudioSettings]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioSettings>>;
@@ -801,6 +811,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeMoveFileToProject,
       "move file request",
       (req) => studio.moveFileToProject(req),
+    ),
+
+    [StudioIpcChannel.deleteStudioLibraryFile]: onValid(
+      decodeDeleteLibraryFile,
+      "delete file request",
+      (req) => studio.deleteLibraryFile(req),
     ),
 
     [StudioIpcChannel.getStudioSettings]: onValid(

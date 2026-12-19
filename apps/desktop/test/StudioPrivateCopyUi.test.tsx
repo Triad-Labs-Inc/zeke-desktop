@@ -507,7 +507,7 @@ describe("A private copy in Studio's Files", () => {
     studioStore.getState().actions.setVisible(true);
     await studioStore.getState().actions.loadSnapshot();
     render(<StudioFilesView />);
-    const card = await screen.findByLabelText("File: FY27-revenue-model.sheets.json");
+    const card = await screen.findByLabelText("File: FY27 Revenue Model");
     await waitFor(() => expect(card.textContent).toContain("copied from Q1 planning today"));
     expect(listed).toEqual([{ expectedScope: scope }]);
     studioStore.getState().actions.resetForTests();

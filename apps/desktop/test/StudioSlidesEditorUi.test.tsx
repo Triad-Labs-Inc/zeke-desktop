@@ -616,13 +616,13 @@ describe("the Slides editor in the Studio preview pane", () => {
     slideStore(deckPayload(file, version, true), [version], null);
     render(<StudioPreviewPane />);
 
-    expect(screen.getByRole("heading", { name: "q4-review.slides.json" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Q4 Review" })).toBeTruthy();
     expect(screen.getByText("Studio · Only you")).toBeTruthy();
     // The latest version can be published (board E27).
     expect(screen.getByRole("button", { name: "Publish to a Space" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Present" }));
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.getByLabelText("Preview of q4-review.slides.json")).toBeTruthy();
+    expect(screen.getByLabelText("Preview of Q4 Review")).toBeTruthy();
 
     openMoreMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "PowerPoint" }));
@@ -649,6 +649,36 @@ describe("the Slides editor in the Studio preview pane", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(studioStore.getState().previewTarget).toBeNull());
+  });
+
+  it("puts Studio's Expand in the deck's own header only when the page offers focus mode", () => {
+    stubZeke({});
+    const file = deckFile("file-deck-focus", "ver-1");
+    const version = deckVersion(file.fileId, 1);
+    slideStore(deckPayload(file, version, true), [version], null);
+    const onToggleExpand = vi.fn<() => void>();
+    const { rerender } = render(<StudioPreviewPane />);
+    expect(screen.queryByRole("button", { name: "Expand preview" })).toBeNull();
+
+    rerender(
+      <StudioPreviewPane focus={{ expanded: false, onToggleExpand, backLabel: "Back to chat" }} />,
+    );
+    const editor = screen.getByRole("region", { name: "Q4 Review slides editor" });
+    // One header, the editor's, holding Expand beside Present.
+    expect(editor.querySelectorAll("header")).toHaveLength(1);
+    const expand = within(editor.querySelector("header")!).getByRole("button", {
+      name: "Expand preview",
+    });
+    fireEvent.click(expand);
+    expect(onToggleExpand).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <StudioPreviewPane focus={{ expanded: true, onToggleExpand, backLabel: "Back to chat" }} />,
+    );
+    // Expanded: the way back sits over the editor, and Expand turns into its way back too.
+    expect(screen.getByRole("button", { name: "Back to chat" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Back to split view" })).toBeTruthy();
+    expect(screen.queryByText(/\.slides\.json/)).toBeNull();
   });
 
   it("refreshes only the live deck that is open now", async () => {

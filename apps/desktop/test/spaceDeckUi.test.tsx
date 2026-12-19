@@ -278,8 +278,9 @@ describe("Opening a deck", () => {
     expect(within(main).getByRole("button", { name: "More" })).toBeTruthy();
     // The editor's slides, from this computer's copy.
     expect(railButtons(main)).toHaveLength(2);
-    // Never Studio's words, nor a conflict to settle.
+    // Never Studio's words or controls, nor a conflict to settle.
     expect(main.textContent).not.toContain("Studio");
+    expect(within(main).queryByRole("button", { name: "Expand preview" })).toBeNull();
     expect(main.textContent).not.toMatch(/Reload latest|Reapply/);
   }, 20_000);
 

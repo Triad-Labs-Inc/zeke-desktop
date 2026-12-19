@@ -415,7 +415,7 @@ describe("A private doc in Studio", () => {
     await waitFor(() => expect(screen.queryByTestId("studio-doc-editor")).toBeNull());
     const saves = library.patches.length;
 
-    await user.click(await screen.findByRole("button", { name: "Launch plan.doc.json" }));
+    await user.click(await screen.findByRole("button", { name: "Launch plan" }));
     const body = await editorBody();
     expect(body.textContent).toContain("Ship it on Monday");
     expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Launch plan");
@@ -901,7 +901,7 @@ describe("A private doc in Studio", () => {
       ],
     });
     const list = await screen.findByRole("list", { name: "Private files list" });
-    await user.click(within(list).getByRole("button", { name: "Launch plan.doc.json" }));
+    await user.click(within(list).getByRole("button", { name: "Launch plan" }));
     expect((await editorBody()).textContent).toContain("Ship it on Monday");
   }, 20_000);
 
@@ -917,7 +917,7 @@ describe("A private doc in Studio", () => {
     const saved = library.versions.get("doc-1")!.length;
 
     await user.click(screen.getByRole("button", { name: "Close preview" }));
-    await user.click(await screen.findByRole("button", { name: "Launch plan.doc.json" }));
+    await user.click(await screen.findByRole("button", { name: "Launch plan" }));
     await editorBody();
     await act(async () => {
       await studioStore.getState().actions.openFilePreview("doc-1", 1);

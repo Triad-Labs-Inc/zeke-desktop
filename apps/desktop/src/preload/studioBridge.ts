@@ -155,6 +155,8 @@ export const createStudioPreloadApi = (
     ipcRenderer.invoke(StudioIpcChannel.moveStudioChatToProject, request),
   moveStudioFileToProject: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.moveStudioFileToProject, request),
+  deleteStudioLibraryFile: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.deleteStudioLibraryFile, request),
   getStudioSettings: (expectedScope) =>
     ipcRenderer.invoke(
       StudioIpcChannel.getStudioSettings,

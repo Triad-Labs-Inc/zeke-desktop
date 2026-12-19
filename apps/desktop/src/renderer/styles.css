@@ -511,6 +511,29 @@
   }
 }
 
+/*
+ * A file preview opening beside a chat or the file list
+ * (file-preview-shell.tsx). Width changes (Expand, Back to chat) ease with
+ * the same curve; both stand still under Reduce motion.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  [data-preview-motion] {
+    animation: preview-open 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Off while the divider is dragged, so the pane follows the pointer. */
+  [data-preview-motion="ease"] {
+    transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@keyframes preview-open {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
 @keyframes clay-scan {
   0% {
     opacity: 1;

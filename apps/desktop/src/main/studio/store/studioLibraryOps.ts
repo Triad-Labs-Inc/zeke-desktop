@@ -200,9 +200,9 @@ const filterExtensionsByCategory: Readonly<
   Record<Exclude<StudioLibraryFileFilter, "all" | "other">, ReadonlyArray<string>>
 > = {
   pdf: ["pdf"],
-  spreadsheet: ["xlsx", "xls", "csv", "tsv"],
-  presentation: ["pptx", "ppt"],
-  markdown: ["md", "markdown", "txt", "docx", "doc", "rtf"],
+  spreadsheet: ["xlsx", "xls", "csv", "tsv", "sheets.json"],
+  presentation: ["pptx", "ppt", "slides.json"],
+  markdown: ["md", "markdown", "txt", "docx", "doc", "rtf", "doc.json"],
   image: ["png", "jpg", "jpeg", "gif", "webp", "svg"],
   code: [
     "ts",
@@ -240,6 +240,9 @@ const filterExtensionsByCategory: Readonly<
 
 const knownNonOtherExts: ReadonlyArray<string> = Object.values(filterExtensionsByCategory).flat();
 
+/** Studio's own documents end in `.json` too, but are slides, sheets and docs, never code. */
+const nativeDocumentExts: ReadonlyArray<string> = ["slides.json", "sheets.json", "doc.json"];
+
 const sqlFilterClause = (filter: StudioLibraryFileFilter, alias = "f"): string => {
   assertGuard(
     "library_file",
@@ -253,6 +256,9 @@ const sqlFilterClause = (filter: StudioLibraryFileFilter, alias = "f"): string =
   }
   if (filter === "other") {
     return `NOT ${sqlExtMatch(alias, knownNonOtherExts)}`;
+  }
+  if (filter === "code") {
+    return `(${sqlExtMatch(alias, filterExtensionsByCategory.code)} AND NOT ${sqlExtMatch(alias, nativeDocumentExts)})`;
   }
   return sqlExtMatch(alias, filterExtensionsByCategory[filter]);
 };
@@ -288,18 +294,22 @@ export const makeLibraryOps = (args: {
     `SELECT relative_path FROM library_files
       WHERE deleted_at IS NULL AND relative_path LIKE ? ESCAPE '\\'`,
   );
+  // A ref names a file by its path, its shown name, or the name it has on
+  // disk, which a Studio document keeps after its title (shown name) changes.
   const selectActiveFilesByChatRefStmt = db.prepare(
     `SELECT * FROM library_files
       WHERE source_chat_id = ?
         AND deleted_at IS NULL
-        AND (relative_path = ? OR display_name = ?)
+        AND (relative_path = ? OR display_name = ?
+             OR storage_path = 'library/' || file_id || '/current/' || ?)
       ORDER BY CASE WHEN relative_path = ? THEN 0 ELSE 1 END ASC, updated_at DESC, file_id ASC
       LIMIT ?`,
   );
   const selectActiveFilesByScopeRefStmt = db.prepare(
     `SELECT * FROM library_files
       WHERE deleted_at IS NULL
-        AND (relative_path = ? OR display_name = ?)
+        AND (relative_path = ? OR display_name = ?
+             OR storage_path = 'library/' || file_id || '/current/' || ?)
       ORDER BY CASE WHEN relative_path = ? THEN 0 ELSE 1 END ASC, updated_at DESC, file_id ASC
       LIMIT ?`,
   );
@@ -694,8 +704,15 @@ export const makeLibraryOps = (args: {
         }
         const rows =
           options?.sourceChatId !== undefined
-            ? selectActiveFilesByChatRefStmt.all(options.sourceChatId, ref, ref, ref, safeLimit)
-            : selectActiveFilesByScopeRefStmt.all(ref, ref, ref, safeLimit);
+            ? selectActiveFilesByChatRefStmt.all(
+                options.sourceChatId,
+                ref,
+                ref,
+                ref,
+                ref,
+                safeLimit,
+              )
+            : selectActiveFilesByScopeRefStmt.all(ref, ref, ref, ref, safeLimit);
         return rows.map((row) => decodeLibraryFileRow(dbPath, row));
       }),
 

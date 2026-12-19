@@ -25,6 +25,8 @@ import { useStudioStore } from "../../lib/studioStore.ts";
 import { Notice } from "../notice.tsx";
 import { PageHeader } from "../page-header.tsx";
 import { Button } from "../ui/button.tsx";
+import { useShortcut } from "../ui/shortcuts.tsx";
+import { modalDialogIsOpen } from "../../lib/modalDialog.ts";
 import {
   StudioActiveBurstCard,
   StudioBurstReceipt,
@@ -35,14 +37,16 @@ import {
   studioRunStartMs,
 } from "./studio-activity-and-plan.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
+import { StudioRunArtifacts } from "./studio-artifact-cards.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
 import { StudioClayScanner } from "./studio-clay-scanner.tsx";
 import { StudioChatFilesBar, StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
+import { studioAskStudioShortcut, studioExpandPreviewShortcut } from "./studio-focus-controls.tsx";
 import { StudioFilesView } from "./studio-files-view.tsx";
 import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-dialog.tsx";
 import { StudioPageHeading } from "./studio-page-heading.tsx";
-import { StudioPreviewPane } from "./studio-preview-pane.tsx";
+import { type StudioPreviewFocus, StudioPreviewPane } from "./studio-preview-pane.tsx";
 import { StudioProjectHome } from "./studio-project-home.tsx";
 import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
 import { StudioSplitIcon } from "./studio-split-icon.tsx";
@@ -224,6 +228,7 @@ function StudioMessageTimeline({
   activitiesByRun,
   handoffReceipts,
   libraryFiles,
+  filesByRun,
   capabilities,
   composerTarget,
   busyAction,
@@ -238,6 +243,7 @@ function StudioMessageTimeline({
   readonly activitiesByRun: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
   readonly handoffReceipts: Readonly<Record<string, StudioHandoffReceipt>>;
   readonly libraryFiles: ReadonlyArray<StudioLibraryFile>;
+  readonly filesByRun: Readonly<Record<string, ReadonlyArray<StudioLibraryFile>>> | undefined;
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly composerTarget: RunTarget;
   readonly busyAction: boolean;
@@ -344,6 +350,7 @@ function StudioMessageTimeline({
                     approvals={runApprovals}
                     onDecideApproval={onDecideApproval}
                   />
+                  <StudioRunArtifacts files={filesByRun?.[run.runId]} onOpen={onPreviewFile} />
                 </div>
               ) : null}
             </div>
@@ -367,6 +374,9 @@ function StudioMessageTimeline({
               approvals={runApprovals}
               onDecideApproval={onDecideApproval}
             />
+            {run !== undefined ? (
+              <StudioRunArtifacts files={filesByRun?.[run.runId]} onOpen={onPreviewFile} />
+            ) : null}
           </article>
         );
       })}
@@ -556,6 +566,7 @@ function StudioChatViewportInner({
               activitiesByRun={page.activities}
               handoffReceipts={page.handoffReceipts}
               libraryFiles={page.libraryFiles ?? emptyLibraryFiles}
+              filesByRun={page.filesByRun}
               capabilities={capabilities}
               composerTarget={composerTarget}
               busyAction={busyAction}
@@ -705,7 +716,13 @@ const StudioProviderSetupSlot = memo(function StudioProviderSetupSlot() {
  * `text_delta` updates stay isolated inside `StudioChatViewport` and never
  * re-render `StudioPage`, `PageHeader`, or `StudioComposer`.
  */
-export function StudioPage({ notices }: { readonly notices?: ReactNode }) {
+export function StudioPage({
+  notices,
+  coveredBySettings = false,
+}: {
+  readonly notices?: ReactNode;
+  readonly coveredBySettings?: boolean;
+}) {
   const activeView = useStudioStore((s) => s.activeView);
   const selectedChatId = useStudioStore((s) => s.selectedChatId);
   const homeProjectId = useStudioStore((s) =>
@@ -746,6 +763,44 @@ export function StudioPage({ notices }: { readonly notices?: ReactNode }) {
 
   const meta = unusualStatusMeta(activeRunStatus, runnerPhase);
   const errorText = actionError ?? chatError ?? snapshotError ?? notice;
+
+  // Expanded for one preview open: closing it, reopening the same file, or opening another goes back to split.
+  const previewTarget = useStudioStore((s) => s.previewTarget);
+  const [expandedTarget, setExpandedTarget] = useState<typeof previewTarget>(null);
+  const expanded = previewTarget !== null && expandedTarget === previewTarget;
+  const hasComposer = activeView !== "files";
+  const toggleExpanded = useCallback(() => {
+    setExpandedTarget((current) =>
+      current !== null && current === previewTarget ? null : previewTarget,
+    );
+  }, [previewTarget]);
+  const askStudio = useCallback(() => {
+    setExpandedTarget(null);
+    // The message box is back in the page on the next frame.
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Studio"]')?.focus();
+    });
+  }, []);
+  useShortcut(previewTarget !== null ? studioExpandPreviewShortcut : null, toggleExpanded, {
+    when: () => !coveredBySettings && !modalDialogIsOpen(),
+  });
+  useShortcut(expanded && hasComposer ? studioAskStudioShortcut : null, askStudio, {
+    when: () => !coveredBySettings && !modalDialogIsOpen(),
+  });
+  const focus = useMemo<StudioPreviewFocus>(
+    () => ({
+      expanded,
+      onToggleExpand: toggleExpanded,
+      backLabel:
+        activeView === "files"
+          ? "Back to files"
+          : homeProjectId !== null
+            ? "Back to project"
+            : "Back to chat",
+      onAskStudio: hasComposer ? askStudio : undefined,
+    }),
+    [expanded, toggleExpanded, activeView, homeProjectId, hasComposer, askStudio],
+  );
 
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -789,21 +844,28 @@ export function StudioPage({ notices }: { readonly notices?: ReactNode }) {
       ) : null}
 
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        {activeView === "files" ? (
-          <StudioFilesView />
-        ) : homeProjectId !== null ? (
-          <StudioProjectHome projectId={homeProjectId} />
-        ) : (
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            <StudioChatViewport />
+        {/* Folded away, never unmounted, while a preview is expanded: runs keep streaming in. */}
+        <div
+          inert={expanded}
+          data-studio-main-column={expanded ? "folded" : "open"}
+          className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+        >
+          {activeView === "files" ? (
+            <StudioFilesView />
+          ) : homeProjectId !== null ? (
+            <StudioProjectHome projectId={homeProjectId} />
+          ) : (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              <StudioChatViewport />
 
-            <StudioProviderSetupSlot />
+              <StudioProviderSetupSlot />
 
-            <StudioComposer />
-          </div>
-        )}
+              <StudioComposer />
+            </div>
+          )}
+        </div>
 
-        <StudioPreviewPane />
+        <StudioPreviewPane focus={focus} />
       </div>
 
       <StudioHandoffDialog />

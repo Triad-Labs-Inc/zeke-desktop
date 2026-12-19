@@ -1,71 +1,36 @@
-import type {
-  StudioLibraryFile,
-  StudioLibraryFileOrigin,
-  StudioLibraryFileVersion,
-} from "@zeke/shared";
+import type { StudioLibraryFile, StudioLibraryFileVersion, StudioProject } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
-import { type StudioFileKind, studioFileKindForPath } from "@zeke/shared/studioFileUrls";
+import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { studioSnippetCloseSentinel, studioSnippetOpenSentinel } from "@zeke/shared/studioState";
 import {
   AlertTriangleIcon,
-  ChevronDownIcon,
-  DownloadIcon,
-  ExternalLinkIcon,
-  EyeIcon,
-  FileCode2Icon,
-  FileIcon,
-  FileImageIcon,
-  FileSpreadsheetIcon,
-  FileTextIcon,
-  FolderOpenIcon,
-  HistoryIcon,
+  CheckIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
-  PresentationIcon,
   RotateCcwIcon,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { StudioCopiedFrom } from "../../../studioPrivateCopyIpc.ts";
+import { activeProjectIdOf } from "../../lib/studioProjects.ts";
 import type { StudioRenameAmbiguityNotice } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
-import { Badge } from "../ui/badge.tsx";
+import { RowMenu } from "../docs-sidebar-rows.tsx";
 import { Button } from "../ui/button.tsx";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
 } from "../ui/dropdown-menu.tsx";
-
-const originLabelByKind: Readonly<Record<StudioLibraryFileOrigin, string>> = {
-  generated: "Generated",
-  attachment: "Attached",
-  imported: "Imported",
-  native_document: "Document",
-};
-
-const FileKindIcon = ({ kind }: { readonly kind: StudioFileKind }) => {
-  switch (kind) {
-    case "spreadsheet":
-    case "csv":
-      return <FileSpreadsheetIcon aria-hidden="true" className="size-4 shrink-0" />;
-    case "presentation":
-      return <PresentationIcon aria-hidden="true" className="size-4 shrink-0" />;
-    case "image":
-      return <FileImageIcon aria-hidden="true" className="size-4 shrink-0" />;
-    case "code":
-      return <FileCode2Icon aria-hidden="true" className="size-4 shrink-0" />;
-    case "pdf":
-    case "markdown":
-    case "text":
-      return <FileTextIcon aria-hidden="true" className="size-4 shrink-0" />;
-    default:
-      return <FileIcon aria-hidden="true" className="size-4 shrink-0" />;
-  }
-};
+import {
+  StudioFileKindTile,
+  studioFileDisplayKind,
+  studioFileKindLabel,
+} from "./studio-file-kind.tsx";
+import { StudioProjectBadge } from "./studio-project-badge.tsx";
 
 /**
  * Renders FTS5 `snippet(...)` matches delimited by Private Use Area sentinels
@@ -103,6 +68,16 @@ export const renderStudioSearchSnippet = (snippet: string): ReadonlyArray<ReactN
   return nodes;
 };
 
+/** Runs `onShown` once, when the menu it sits in opens: the version list loads then. */
+function LoadWhenShown({ onShown }: { readonly onShown: () => void }) {
+  // The first callback, kept: the menu's later renders never load again.
+  const [load] = useState(() => onShown);
+  useEffect(() => {
+    load();
+  }, [load]);
+  return null;
+}
+
 const formatUpdatedDate = (iso: string): string => {
   const parsed = Date.parse(iso);
   if (Number.isNaN(parsed)) {
@@ -114,12 +89,6 @@ const formatUpdatedDate = (iso: string): string => {
   });
 };
 
-/**
- * Calm 1px-bordered Studio library file card (no colored left-border stripes):
- * shows type icon, display name, size, updated date, origin badge, optional
- * search snippet, source chat link (or "Source conversation deleted"), optional
- * rename-ambiguity recovery banner, version switcher, and safe file actions.
- */
 const dayOf = (date: Date) =>
   new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 
@@ -133,12 +102,20 @@ export const copiedWhen = (iso: string, now: Date = new Date()): string => {
   return days === 0 ? "today" : days === 1 ? "yesterday" : `on ${formatUpdatedDate(iso)}`;
 };
 
+/**
+ * One file in All files (board 07): a scannable row with its kind, its
+ * title (a Studio document's, never its `.slides.json` name), version,
+ * project, the chat that made it, when it changed and its size. New chat
+ * and the ··· menu (open, show, save, history, move, delete) show on hover
+ * or focus. 1px borders only, no coloured stripes.
+ */
 export function StudioFileCard({
   file,
   versions,
   renameAmbiguity,
   snippet,
   copiedFrom,
+  projects = [],
   selected = false,
   busy = false,
   onPreview,
@@ -149,6 +126,8 @@ export function StudioFileCard({
   onOpenSourceChat,
   onLoadVersions,
   onRestoreVersion,
+  onMoveToProject,
+  onDelete,
 }: {
   readonly file: StudioLibraryFile;
   readonly versions?: ReadonlyArray<StudioLibraryFileVersion> | undefined;
@@ -156,6 +135,8 @@ export function StudioFileCard({
   readonly snippet?: string | null | undefined;
   /** Where the file was copied from, for a private copy of a Space document (board E30). */
   readonly copiedFrom?: StudioCopiedFrom | undefined;
+  /** The active projects, for the badge and Move to project. */
+  readonly projects?: ReadonlyArray<StudioProject>;
   readonly selected?: boolean;
   readonly busy?: boolean;
   readonly onPreview: (fileId: string, versionNumber?: number | null) => void;
@@ -166,12 +147,18 @@ export function StudioFileCard({
   readonly onOpenSourceChat: (chatId: string, fileId: string) => void;
   readonly onLoadVersions: (fileId: string) => Promise<ReadonlyArray<StudioLibraryFileVersion>>;
   readonly onRestoreVersion: (fileId: string, versionNumber: number) => Promise<unknown>;
+  readonly onMoveToProject?: ((fileId: string, projectId: string | null) => void) | undefined;
+  /** Asks to delete the file; the host confirms first. */
+  readonly onDelete?: ((fileId: string, title: string) => void) | undefined;
 }) {
   const [loadingVersions, setLoadingVersions] = useState(false);
-  const kind = studioFileKindForPath(file.relativePath || file.displayName);
+  const title = studioDisplayTitle(file);
+  const kind = studioFileDisplayKind(file);
   const updatedLabel = formatUpdatedDate(file.updatedAt);
-  const originLabel = originLabelByKind[file.origin];
   const latestVersion = versions?.[0];
+  const projectId = activeProjectIdOf(file.projectId, projects);
+  const project =
+    projectId === null ? undefined : projects.find((entry) => entry.projectId === projectId);
   const hasDeletedSourceChat =
     file.sourceChatId === null && (file.sourceChatTitle !== null || file.origin === "generated");
 
@@ -195,117 +182,231 @@ export function StudioFileCard({
 
   return (
     <article
-      aria-label={`File: ${file.displayName}`}
+      aria-label={`File: ${title}`}
+      data-studio-file-row=""
       className={cn(
-        "flex flex-col gap-2.5 rounded-xl border bg-card px-3.5 py-3 text-[13px]/5 transition-colors",
+        "group/file flex flex-col gap-2 rounded-lg border bg-card px-3 py-2 text-[13px]/5 transition-colors hover:bg-accent/30",
         selected ? "border-ring ring-1 ring-ring" : "border-border",
       )}
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/40 text-muted-foreground">
-            <FileKindIcon kind={kind} />
-          </div>
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => onPreview(file.fileId, null)}
-                className="min-w-0 truncate text-left font-medium text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+      <div className="flex min-w-0 items-center gap-3">
+        <StudioFileKindTile kind={kind} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onPreview(file.fileId, null)}
+              className="min-w-0 truncate text-left font-medium text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              {title}
+            </button>
+            {latestVersion !== undefined ? (
+              <span className="shrink-0 rounded-sm border border-border px-1 font-mono text-[10.5px]/4 text-muted-foreground">
+                v{latestVersion.versionNumber}
+              </span>
+            ) : null}
+            {project !== undefined ? (
+              <span
+                data-studio-file-project=""
+                className="inline-flex max-w-40 shrink-0 items-center gap-1 rounded-full bg-muted/70 py-0.5 pr-2 pl-0.5 text-[11px]/4 text-foreground/80"
               >
-                {file.displayName}
-              </button>
-              <Badge variant="muted" className="shrink-0 text-[10.5px]/4">
-                {originLabel}
-              </Badge>
-            </div>
-            <p className="truncate text-[12px]/4 text-muted-foreground">
-              <span>{formatFileSize(file.sizeBytes)}</span>
-              {updatedLabel.length > 0 ? <span> · {updatedLabel}</span> : null}
-              {latestVersion !== undefined ? <span> · v{latestVersion.versionNumber}</span> : null}
-              {file.relativePath !== file.displayName ? <span> · {file.relativePath}</span> : null}
-              {copiedFrom === undefined ? null : (
-                <span>
-                  {` · copied from ${copiedFrom.spaceName === "" ? "a document" : copiedFrom.spaceName}`}
-                  {copiedWhen(copiedFrom.copiedAt) === ""
-                    ? ""
-                    : ` ${copiedWhen(copiedFrom.copiedAt)}`}
-                </span>
-              )}
-            </p>
-            {snippet !== undefined && snippet !== null && snippet.length > 0 ? (
-              <p className="mt-1 line-clamp-2 text-[12px]/4.5 text-muted-foreground">
-                {renderStudioSearchSnippet(snippet)}
-              </p>
+                <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
+                <span className="truncate">{project.name}</span>
+              </span>
             ) : null}
           </div>
-        </div>
-
-        <DropdownMenu
-          onOpenChange={(open) => {
-            if (open && versions === undefined) {
-              void ensureVersionsLoaded();
-            }
-          }}
-        >
-          <DropdownMenuTrigger
-            render={
-              <Button
-                type="button"
-                variant="outline"
-                size="md"
-                aria-label={`Versions for ${file.displayName}`}
-                className="h-7 shrink-0 gap-1 px-2 text-[12px]/4"
-              />
-            }
-          >
-            <HistoryIcon aria-hidden="true" className="size-3.5" />
-            {latestVersion !== undefined ? `v${latestVersion.versionNumber}` : "Versions"}
-            <ChevronDownIcon aria-hidden="true" className="size-3 text-muted-foreground" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuLabel>
-              {loadingVersions
-                ? "Loading versions…"
-                : versions !== undefined && versions.length > 0
-                  ? `Versions (${versions.length})`
-                  : "No version history"}
-            </DropdownMenuLabel>
-            {versions !== undefined && versions.length > 0 ? (
+          <p className="flex min-w-0 items-center gap-1 truncate text-[12px]/4 text-muted-foreground">
+            <span className="shrink-0">{studioFileKindLabel[kind]}</span>
+            {updatedLabel.length > 0 ? <span className="shrink-0">· {updatedLabel}</span> : null}
+            <span className="shrink-0">· {formatFileSize(file.sizeBytes)}</span>
+            {copiedFrom === undefined ? null : (
+              <span className="truncate">
+                {` · copied from ${copiedFrom.spaceName === "" ? "a document" : copiedFrom.spaceName}`}
+                {copiedWhen(copiedFrom.copiedAt) === ""
+                  ? ""
+                  : ` ${copiedWhen(copiedFrom.copiedAt)}`}
+              </span>
+            )}
+            {file.sourceChatId !== null ? (
               <>
-                <DropdownMenuSeparator />
-                <DropdownMenuRadioGroup
-                  value={latestVersion !== undefined ? String(latestVersion.versionNumber) : ""}
-                  onValueChange={(nextValue) => {
-                    const parsed = Number(nextValue);
-                    if (Number.isInteger(parsed)) {
-                      const isLatest = parsed === latestVersion?.versionNumber;
-                      onPreview(file.fileId, isLatest ? null : parsed);
+                <span aria-hidden="true" className="shrink-0">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  aria-label="Open source chat"
+                  title={
+                    file.sourceChatTitle !== null
+                      ? `Open ${file.sourceChatTitle}`
+                      : "Open source chat"
+                  }
+                  onClick={() => {
+                    if (file.sourceChatId !== null) {
+                      onOpenSourceChat(file.sourceChatId, file.fileId);
                     }
                   }}
+                  className="inline-flex min-w-0 items-center gap-1 rounded-sm hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                 >
-                  {versions.map((v) => (
-                    <DropdownMenuRadioItem
-                      key={v.versionId}
-                      value={String(v.versionNumber)}
-                      label={`v${v.versionNumber}`}
-                      closeOnSelect
-                    >
-                      <span className="font-medium">v{v.versionNumber}</span>
-                      <span className="ml-auto text-[11px] text-muted-foreground">
-                        {v.versionNumber === latestVersion?.versionNumber
-                          ? "Latest"
-                          : v.versionNumber === 1
-                            ? "Original"
-                            : formatFileSize(v.sizeBytes)}
-                      </span>
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
+                  <MessageSquareIcon aria-hidden="true" className="size-3 shrink-0" />
+                  <span className="truncate">{file.sourceChatTitle ?? "Source chat"}</span>
+                </button>
+              </>
+            ) : hasDeletedSourceChat ? (
+              <>
+                <span aria-hidden="true" className="shrink-0">
+                  ·
+                </span>
+                <span className="truncate">Source conversation deleted</span>
               </>
             ) : null}
-          </DropdownMenuContent>
-        </DropdownMenu>
+          </p>
+          {snippet !== undefined && snippet !== null && snippet.length > 0 ? (
+            <p className="mt-0.5 line-clamp-2 text-[12px]/4.5 text-muted-foreground">
+              {renderStudioSearchSnippet(snippet)}
+            </p>
+          ) : null}
+        </div>
+
+        <div
+          data-studio-file-actions=""
+          className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-focus-within/file:opacity-100 group-hover/file:opacity-100 has-aria-expanded:opacity-100"
+        >
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            disabled={busy}
+            aria-label={`New chat with ${title}`}
+            onClick={() => {
+              void onStartNewChatWithFile(file.fileId);
+            }}
+            className="h-7 gap-1.5 px-2.5 text-[12px]/4 [&_svg]:size-3.5"
+          >
+            <MessageSquarePlusIcon aria-hidden="true" />
+            New chat
+          </Button>
+          <RowMenu
+            label={`Actions for ${title}`}
+            align="end"
+            contentClassName="w-56"
+            className="size-7 text-muted-foreground [&_svg]:size-4"
+          >
+            {(then) => (
+              <>
+                <DropdownMenuItem
+                  disabled={busy}
+                  onSelect={() => {
+                    void onOpenExternal(file.fileId);
+                  }}
+                >
+                  Open in app
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={busy}
+                  onSelect={() => {
+                    void onReveal(file.fileId);
+                  }}
+                >
+                  Show in Finder
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={busy}
+                  onSelect={() => {
+                    void onSaveCopy(file.fileId);
+                  }}
+                >
+                  Save a copy
+                </DropdownMenuItem>
+                <LoadWhenShown
+                  onShown={() => {
+                    if (versions === undefined) {
+                      void ensureVersionsLoaded();
+                    }
+                  }}
+                />
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>Version history</DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent aria-label="Version history" className="w-52">
+                    <DropdownMenuGroup>
+                      <DropdownMenuLabel>
+                        {loadingVersions
+                          ? "Loading versions…"
+                          : versions !== undefined && versions.length > 0
+                            ? `Versions (${versions.length})`
+                            : "No version history"}
+                      </DropdownMenuLabel>
+                      {(versions ?? []).map((version) => {
+                        const isLatest = version.versionNumber === latestVersion?.versionNumber;
+                        return (
+                          <DropdownMenuItem
+                            key={version.versionId}
+                            label={`v${version.versionNumber}`}
+                            onSelect={() =>
+                              onPreview(file.fileId, isLatest ? null : version.versionNumber)
+                            }
+                          >
+                            <span className="font-medium">v{version.versionNumber}</span>
+                            <span className="ml-auto text-[11px] text-muted-foreground">
+                              {isLatest
+                                ? "Latest"
+                                : version.versionNumber === 1
+                                  ? "Original"
+                                  : formatFileSize(version.sizeBytes)}
+                            </span>
+                          </DropdownMenuItem>
+                        );
+                      })}
+                    </DropdownMenuGroup>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                {onMoveToProject !== undefined ? (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>Move to project</DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent aria-label="Move to project" className="w-56">
+                      {projects.map((entry) => (
+                        <DropdownMenuItem
+                          key={entry.projectId}
+                          label={entry.name}
+                          disabled={entry.projectId === projectId}
+                          onSelect={() => onMoveToProject(file.fileId, entry.projectId)}
+                        >
+                          <StudioProjectBadge name={entry.name} tintIndex={entry.tintIndex} />
+                          <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                          {entry.projectId === projectId ? (
+                            <CheckIcon aria-hidden="true" className="text-muted-foreground" />
+                          ) : null}
+                        </DropdownMenuItem>
+                      ))}
+                      {projects.length > 0 ? <DropdownMenuSeparator /> : null}
+                      <DropdownMenuItem
+                        label="No project"
+                        disabled={projectId === null}
+                        onSelect={() => onMoveToProject(file.fileId, null)}
+                      >
+                        <span className="min-w-0 flex-1 truncate">No project</span>
+                        {projectId === null ? (
+                          <CheckIcon aria-hidden="true" className="text-muted-foreground" />
+                        ) : null}
+                      </DropdownMenuItem>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                ) : null}
+                {onDelete !== undefined ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      variant="destructive"
+                      disabled={busy}
+                      onSelect={() => then(() => onDelete(file.fileId, title))}
+                    >
+                      Delete
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
+              </>
+            )}
+          </RowMenu>
+        </div>
       </div>
 
       {renameAmbiguity !== undefined ? (
@@ -343,96 +444,6 @@ export function StudioFileCard({
           </Button>
         </div>
       ) : null}
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Button
-          type="button"
-          variant="secondary"
-          size="md"
-          onClick={() => onPreview(file.fileId, null)}
-          className="h-7 gap-1.5 px-2.5 text-[12px]/4"
-        >
-          <EyeIcon aria-hidden="true" className="size-3.5" />
-          Preview
-        </Button>
-
-        <Button
-          type="button"
-          variant="outline"
-          size="md"
-          disabled={busy}
-          onClick={() => {
-            void onOpenExternal(file.fileId);
-          }}
-          className="h-7 gap-1.5 px-2.5 text-[12px]/4"
-        >
-          <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-          Open in app
-        </Button>
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="md"
-          disabled={busy}
-          onClick={() => {
-            void onReveal(file.fileId);
-          }}
-          className="h-7 gap-1.5 px-2.5 text-[12px]/4"
-        >
-          <FolderOpenIcon aria-hidden="true" className="size-3.5" />
-          Show in Finder
-        </Button>
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="md"
-          disabled={busy}
-          onClick={() => {
-            void onSaveCopy(file.fileId);
-          }}
-          className="h-7 gap-1.5 px-2.5 text-[12px]/4"
-        >
-          <DownloadIcon aria-hidden="true" className="size-3.5" />
-          Save copy
-        </Button>
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="md"
-          disabled={busy}
-          onClick={() => {
-            void onStartNewChatWithFile(file.fileId);
-          }}
-          className="h-7 gap-1.5 px-2.5 text-[12px]/4"
-        >
-          <MessageSquarePlusIcon aria-hidden="true" className="size-3.5" />
-          New chat
-        </Button>
-
-        {file.sourceChatId !== null ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="md"
-            onClick={() => {
-              if (file.sourceChatId !== null) {
-                onOpenSourceChat(file.sourceChatId, file.fileId);
-              }
-            }}
-            className="ml-auto h-7 gap-1.5 px-2.5 text-[12px]/4"
-          >
-            <MessageSquareIcon aria-hidden="true" className="size-3.5" />
-            Open source chat
-          </Button>
-        ) : hasDeletedSourceChat ? (
-          <span className="ml-auto px-1 text-[11.5px]/4 text-muted-foreground">
-            Source conversation deleted
-          </span>
-        ) : null}
-      </div>
     </article>
   );
 }

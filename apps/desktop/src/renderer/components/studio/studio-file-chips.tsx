@@ -1,5 +1,6 @@
 import type { StudioAttachmentRef, StudioLibraryFile } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
+import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { EyeIcon, FileTextIcon, MessageSquarePlusIcon, PaperclipIcon, XIcon } from "lucide-react";
 import { memo } from "react";
 import { Button } from "../ui/button.tsx";
@@ -29,14 +30,14 @@ export const StudioPendingAttachmentChips = memo(function StudioPendingAttachmen
           className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2 py-1 text-[12px]/4 text-foreground"
         >
           <PaperclipIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-          <span className="max-w-[200px] truncate">{att.name}</span>
+          <span className="max-w-[200px] truncate">{studioDisplayTitle(att.name)}</span>
           <span className="shrink-0 text-[11px]/4 text-muted-foreground">
             {formatFileSize(att.sizeBytes)}
           </span>
           <button
             type="button"
             disabled={disabled}
-            aria-label={`Remove ${att.name}`}
+            aria-label={`Remove ${studioDisplayTitle(att.name)}`}
             onClick={() => onRemove(att.relativePath)}
             className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
           >
@@ -80,10 +81,10 @@ export const StudioMessageAttachmentChips = memo(function StudioMessageAttachmen
               }}
               className="max-w-[200px] truncate text-left hover:underline"
             >
-              {att.name}
+              {studioDisplayTitle(att.name)}
             </button>
           ) : (
-            <span className="max-w-[200px] truncate">{att.name}</span>
+            <span className="max-w-[200px] truncate">{studioDisplayTitle(att.name)}</span>
           )}
           <span className="shrink-0 text-[11px]/4 text-muted-foreground">
             {formatFileSize(att.sizeBytes)}
@@ -92,7 +93,7 @@ export const StudioMessageAttachmentChips = memo(function StudioMessageAttachmen
             <button
               type="button"
               disabled={disabled}
-              aria-label={`Start new chat with ${att.name}`}
+              aria-label={`Start new chat with ${studioDisplayTitle(att.name)}`}
               title="Start new chat with file"
               onClick={() => {
                 if (att.fileId !== undefined) {
@@ -136,55 +137,61 @@ export const StudioChatFilesBar = memo(function StudioChatFilesBar({
         </span>
       </div>
       <div className="flex flex-wrap gap-1.5">
-        {files.map((file) => (
-          <div
-            key={file.fileId}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1 text-[12px]/4 text-foreground"
-          >
-            <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-            {onPreviewFile !== undefined ? (
-              <button
-                type="button"
-                onClick={() => onPreviewFile(file.fileId)}
-                className="max-w-[220px] truncate text-left hover:underline"
-              >
-                {file.displayName}
-              </button>
-            ) : (
-              <span className="max-w-[220px] truncate">{file.displayName}</span>
-            )}
-            <span className="shrink-0 text-[11px]/4 text-muted-foreground">
-              {formatFileSize(file.sizeBytes)}
-            </span>
-            {onPreviewFile !== undefined ? (
+        {files.map((file) => {
+          const title = studioDisplayTitle(file);
+          return (
+            <div
+              key={file.fileId}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1 text-[12px]/4 text-foreground"
+            >
+              <FileTextIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-muted-foreground"
+              />
+              {onPreviewFile !== undefined ? (
+                <button
+                  type="button"
+                  onClick={() => onPreviewFile(file.fileId)}
+                  className="max-w-[220px] truncate text-left hover:underline"
+                >
+                  {title}
+                </button>
+              ) : (
+                <span className="max-w-[220px] truncate">{title}</span>
+              )}
+              <span className="shrink-0 text-[11px]/4 text-muted-foreground">
+                {formatFileSize(file.sizeBytes)}
+              </span>
+              {onPreviewFile !== undefined ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="md"
+                  aria-label={`Preview ${title}`}
+                  onClick={() => onPreviewFile(file.fileId)}
+                  className="h-5 gap-1 px-1.5 text-[11px]/4 text-muted-foreground hover:text-foreground"
+                >
+                  <EyeIcon aria-hidden="true" className="size-3" />
+                  Preview
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 variant="ghost"
                 size="md"
-                aria-label={`Preview ${file.displayName}`}
-                onClick={() => onPreviewFile(file.fileId)}
+                disabled={disabled}
+                aria-label={`Start new chat with ${title}`}
+                onClick={() => {
+                  void onStartNewChatWithFile(file.fileId);
+                }}
                 className="h-5 gap-1 px-1.5 text-[11px]/4 text-muted-foreground hover:text-foreground"
               >
-                <EyeIcon aria-hidden="true" className="size-3" />
-                Preview
+                <MessageSquarePlusIcon aria-hidden="true" className="size-3" />
+                New chat with file
               </Button>
-            ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              disabled={disabled}
-              aria-label={`Start new chat with ${file.displayName}`}
-              onClick={() => {
-                void onStartNewChatWithFile(file.fileId);
-              }}
-              className="h-5 gap-1 px-1.5 text-[11px]/4 text-muted-foreground hover:text-foreground"
-            >
-              <MessageSquarePlusIcon aria-hidden="true" className="size-3" />
-              New chat with file
-            </Button>
-          </div>
-        ))}
+            </div>
+          );
+        })}
       </div>
     </section>
   );

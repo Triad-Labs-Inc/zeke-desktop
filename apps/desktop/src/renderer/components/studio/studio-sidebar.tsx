@@ -1,4 +1,5 @@
 import type { StudioLibraryFile, StudioProject } from "@zeke/shared";
+import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -163,9 +164,9 @@ function StudioProjectFileRow({
         className={cn(pageButtonClass, "pr-8")}
       >
         <FileIcon aria-hidden="true" className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{file.displayName}</span>
+        <span className="min-w-0 flex-1 truncate">{studioDisplayTitle(file)}</span>
       </button>
-      <RowMenu label={`Actions for ${file.displayName}`} align="end">
+      <RowMenu label={`Actions for ${studioDisplayTitle(file)}`} align="end">
         {() => (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>Move to project</DropdownMenuSubTrigger>

@@ -1,7 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import { studioSnippetCloseSentinel, studioSnippetOpenSentinel } from "@zeke/shared";
 import { Effect } from "effect";
-import { StudioInvalidInputError } from "../src/main/studio/store/StudioStore.ts";
+import {
+  StudioInvalidInputError,
+  type StudioStoreService,
+} from "../src/main/studio/store/StudioStore.ts";
 import {
   createTempRootTracker,
   defaultTarget,
@@ -11,6 +14,35 @@ import {
 } from "./studioStoreTestHelpers.ts";
 
 const makeTempRoot = createTempRootTracker();
+
+/** A library file named `relativePath`, indexed with the word "roadmap". */
+const addIndexedFile = (studio: StudioStoreService, relativePath: string) =>
+  Effect.gen(function* () {
+    const file = yield* studio.upsertLibraryFile(scopeA, {
+      sourceChatId: null,
+      origin: "generated",
+      relativePath,
+      storagePath: `library/${relativePath}/current/${relativePath}`,
+      originalPath: null,
+      displayName: relativePath,
+      mimeType: "application/json",
+      sizeBytes: 10,
+    });
+    yield* studio.indexLibraryFileContent(scopeA, {
+      fileId: file.fileId,
+      content: "Quarterly roadmap figures",
+    });
+    return file;
+  });
+
+/** The ids a "roadmap" search finds under one category filter, sorted. */
+const searchIdsFor = (
+  studio: StudioStoreService,
+  filter: "presentation" | "spreadsheet" | "markdown" | "code" | "other",
+) =>
+  studio
+    .searchLibraryFiles(scopeA, "roadmap", { filter })
+    .pipe(Effect.map((hits) => hits.map((hit) => hit.fileId).toSorted()));
 
 describe("StudioStore library & search", () => {
   it.effect(
@@ -510,5 +542,23 @@ describe("StudioStore library & search", () => {
         assert.strictEqual(updated.projectId, null);
       }),
     ),
+  );
+  it.effect(
+    "files Studio's own documents under slides, sheets and docs in search filters, never code, while plain JSON stays code",
+    () =>
+      withStudioStore(makeTempRoot(), (studio) =>
+        Effect.gen(function* () {
+          const deck = yield* addIndexedFile(studio, "q3-board-deck.slides.json");
+          const sheet = yield* addIndexedFile(studio, "variance-model.sheets.json");
+          const doc = yield* addIndexedFile(studio, "launch-brief.doc.json");
+          const config = yield* addIndexedFile(studio, "config.json");
+
+          assert.deepStrictEqual(yield* searchIdsFor(studio, "presentation"), [deck.fileId]);
+          assert.deepStrictEqual(yield* searchIdsFor(studio, "spreadsheet"), [sheet.fileId]);
+          assert.deepStrictEqual(yield* searchIdsFor(studio, "markdown"), [doc.fileId]);
+          assert.deepStrictEqual(yield* searchIdsFor(studio, "code"), [config.fileId]);
+          assert.deepStrictEqual(yield* searchIdsFor(studio, "other"), []);
+        }),
+      ),
   );
 });

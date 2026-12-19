@@ -694,6 +694,7 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
       return {
         kind: "library_file_upserted" as const,
         file: entry.file,
+        runId: entry.version.runId,
       };
     });
     return Effect.gen(function* () {

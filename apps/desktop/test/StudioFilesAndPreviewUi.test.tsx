@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type {
   RunnerProviderCapability,
+  StudioProject,
   RunTarget,
   StudioAttachmentRef,
   StudioChat,
@@ -11,7 +12,7 @@ import type {
   StudioScope,
 } from "@zeke/shared";
 import { studioSnippetCloseSentinel, studioSnippetOpenSentinel } from "@zeke/shared/studioState";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FilePreviewShell } from "../src/renderer/components/file-preview/file-preview-shell.tsx";
@@ -30,6 +31,7 @@ import type {
   StudioRestoreLibraryFileVersionResult,
   StudioSnapshot,
 } from "../src/studioIpc.ts";
+import type { FakeStudioOptions } from "./fakeStudio.ts";
 import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
 installDialogShims();
@@ -994,5 +996,743 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     await inflightBeforeReset;
     expect(studioStore.getState().previewTarget).toBeNull();
     expect(studioStore.getState().previewState.status).toBe("idle");
+  });
+});
+
+const q3Project: StudioProject = {
+  projectId: "proj-q3",
+  name: "Q3 Board Prep",
+  tintIndex: 2,
+  instructions: "",
+  createdAt: "2026-04-01T00:00:00.000Z",
+  updatedAt: "2026-04-01T00:00:00.000Z",
+  archivedAt: null,
+};
+
+const nativeFile = (
+  fileId: string,
+  relativePath: string,
+  overrides: Partial<StudioLibraryFile> = {},
+): StudioLibraryFile => ({
+  fileId,
+  sourceChatId: "chat-source",
+  projectId: null,
+  sourceChatTitle: "Q4 Planning",
+  origin: "generated",
+  relativePath,
+  storagePath: `library/${fileId}/current/${relativePath}`,
+  originalPath: null,
+  displayName: relativePath,
+  mimeType: "application/json",
+  sizeBytes: 2048,
+  latestVersionId: `${fileId}-v1`,
+  createdAt: "2026-04-01T10:00:00.000Z",
+  updatedAt: "2026-04-02T10:00:00.000Z",
+  deletedAt: null,
+  ...overrides,
+});
+
+const deckFile = nativeFile("file-deck", "q3-board-deck.slides.json", { projectId: "proj-q3" });
+const modelFile = nativeFile("file-model", "enterprise_variance_model.sheets.json");
+const briefFile = nativeFile("file-brief", "launch-brief.doc.json", {
+  displayName: "Launch brief.doc.json",
+});
+const reportPdf = nativeFile("file-report", "reports/q3-report.pdf", {
+  displayName: "q3-report.pdf",
+  mimeType: "application/pdf",
+});
+
+const nativeSuffixes = [".slides.json", ".sheets.json", ".doc.json"];
+const expectNoNativeSuffix = (text: string | null) => {
+  for (const suffix of nativeSuffixes) {
+    expect(text ?? "").not.toContain(suffix);
+  }
+};
+
+const snapshotWithFiles = (
+  libraryFiles: ReadonlyArray<StudioLibraryFile>,
+  options: {
+    readonly chats?: ReadonlyArray<StudioChat>;
+    readonly activeRuns?: ReadonlyArray<StudioRun>;
+  } = {},
+): StudioSnapshot => ({
+  enabled: true,
+  scope: scopeA,
+  scopeRevision: 1,
+  chats: (options.chats ?? []).map((chat) => ({
+    chat,
+    activeRunStatus: options.activeRuns?.find((run) => run.chatId === chat.chatId)?.status ?? null,
+    pendingApprovalCount: 0,
+    hasInterruptedRun: false,
+  })),
+  activeRuns: options.activeRuns ?? [],
+  pendingApprovals: [],
+  capabilities: readyCapabilities,
+  runnerPhase: "ready",
+  notice: null,
+  projects: [q3Project],
+  archivedChatCount: 0,
+  settings: { titleModel: "auto" },
+  libraryFiles,
+});
+
+const makeRun = (runId: string, chatId: string, status: StudioRun["status"]): StudioRun => ({
+  runId,
+  chatId,
+  userMessageId: `msg-u-${runId}`,
+  assistantMessageId: `msg-${chatId}`,
+  clientRequestId: `req-${runId}`,
+  requestHash: `hash-${runId}`,
+  target: baseTarget,
+  origin: "studio",
+  parentRunId: null,
+  recoveryOfRunId: null,
+  providerSessionId: null,
+  status,
+  plan: null,
+  errorCode: null,
+  errorMessage: null,
+  createdAt: "2026-04-01T10:00:00.000Z",
+  startedAt: "2026-04-01T10:00:01.000Z",
+  finishedAt: status === "running" ? null : "2026-04-01T10:02:00.000Z",
+  suspendedAt: null,
+});
+
+const markdownPreview = (
+  fileId: string,
+  displayName: string,
+  body: string,
+): StudioAnswer<StudioLibraryFilePreviewPayload> => ({
+  ok: true,
+  data: {
+    fileId,
+    versionId: `${fileId}-v1`,
+    versionNumber: 1,
+    isLatest: true,
+    displayName,
+    relativePath: displayName,
+    mimeType: "text/markdown",
+    sizeBytes: body.length,
+    bytes: utf8(body),
+  },
+});
+
+const modKey = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent)
+  ? { metaKey: true }
+  : { ctrlKey: true };
+
+const mountStudio = async (
+  snapshot: StudioSnapshot,
+  handlers: FakeStudioOptions["studioHandlers"] = {},
+) => {
+  const zeke = stubZeke({ studioSnapshot: snapshot, studioHandlers: handlers });
+  studioStore.getState().actions.setScope(scopeA);
+  studioStore.getState().actions.setVisible(true);
+  await studioStore.getState().actions.loadSnapshot();
+  const user = userEvent.setup();
+  render(
+    <div className="flex h-[700px] w-[1200px]">
+      <StudioSidebar />
+      <StudioPage />
+    </div>,
+  );
+  return { zeke, user };
+};
+
+describe("Studio PR 4 · native names, All files rows, inline artifacts and focus mode", () => {
+  it("lists every file as a scannable row with human titles, never a .slides.json, .sheets.json or .doc.json name", async () => {
+    const { user } = await mountStudio(
+      snapshotWithFiles([deckFile, modelFile, briefFile, reportPdf]),
+    );
+    await user.click(screen.getByRole("button", { name: /^All files/i }));
+    const list = await screen.findByRole("list", { name: "Private files list" });
+
+    const deckRow = within(list).getByRole("article", { name: "File: Q3 Board Deck" });
+    expect(
+      within(list).getByRole("article", { name: "File: Enterprise Variance Model" }),
+    ).toBeTruthy();
+    expect(within(list).getByRole("article", { name: "File: Launch brief" })).toBeTruthy();
+    // Other files keep their own names.
+    expect(within(list).getByRole("article", { name: "File: q3-report.pdf" })).toBeTruthy();
+    // Neither titles nor the suppressed relative paths leak a Studio suffix.
+    expectNoNativeSuffix(list.textContent);
+
+    // Kind, project badge and source chat on the deck's row.
+    expect(deckRow.textContent).toContain("Slides");
+    expect(deckRow.querySelector("[data-studio-file-project]")?.textContent).toContain(
+      "Q3 Board Prep",
+    );
+    expect(within(deckRow).getByRole("button", { name: "Open source chat" })).toBeTruthy();
+    expect(
+      within(deckRow).getByRole("button", { name: "New chat with Q3 Board Deck" }),
+    ).toBeTruthy();
+  });
+
+  it("offers open, show, save, history, move and delete in a row's ··· menu", async () => {
+    const { zeke, user } = await mountStudio(snapshotWithFiles([deckFile, modelFile]), {
+      listStudioLibraryFileVersions: async (req) => ({
+        ok: true,
+        data: [
+          {
+            versionId: `${req.fileId}-v1`,
+            fileId: req.fileId,
+            versionNumber: 2,
+            runId: null,
+            snapshotPath: "v2",
+            sha256: "sha-2",
+            sizeBytes: 2048,
+            pinned: false,
+            createdAt: "2026-04-02T10:00:00.000Z",
+          },
+          {
+            versionId: `${req.fileId}-v0`,
+            fileId: req.fileId,
+            versionNumber: 1,
+            runId: null,
+            snapshotPath: "v1",
+            sha256: "sha-1",
+            sizeBytes: 1024,
+            pinned: true,
+            createdAt: "2026-04-01T10:00:00.000Z",
+          },
+        ],
+      }),
+    });
+    await user.click(screen.getByRole("button", { name: /^All files/i }));
+
+    await user.click(
+      await screen.findByRole("button", { name: "Actions for Enterprise Variance Model" }),
+    );
+    for (const name of ["Open in app", "Show in Finder", "Save a copy", "Delete"]) {
+      expect(await screen.findByRole("menuitem", { name })).toBeTruthy();
+    }
+    await user.click(screen.getByRole("menuitem", { name: "Version history" }));
+    expect(await screen.findByRole("menuitem", { name: /^v2/ })).toBeTruthy();
+    await user.click(screen.getByRole("menuitem", { name: /^v1/ }));
+    await waitFor(() =>
+      expect(studioStore.getState().previewTarget).toEqual({
+        fileId: "file-model",
+        versionNumber: 1,
+      }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Actions for Enterprise Variance Model" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Move to project" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Q3 Board Prep" }));
+    await waitFor(() =>
+      expect(
+        zeke.studioCalls.find((c) => c.name === "moveStudioFileToProject")?.args[0],
+      ).toMatchObject({ fileId: "file-model", projectId: "proj-q3" }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Actions for Q3 Board Deck" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Delete “Q3 Board Deck”?" });
+    await user.click(within(confirm).getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(
+        zeke.studioCalls.find((c) => c.name === "deleteStudioLibraryFile")?.args[0],
+      ).toMatchObject({ fileId: "file-deck" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("article", { name: "File: Q3 Board Deck" })).toBeNull(),
+    );
+  });
+
+  it("filters by project, imports into the library only, and starts a new doc, deck or sheet", async () => {
+    const created: Array<string> = [];
+    const { zeke, user } = await mountStudio(snapshotWithFiles([deckFile, modelFile, reportPdf]), {
+      createStudioDocument: async (req) => {
+        created.push(req.kind);
+        return { ok: false, error: "storage_error", message: "Not in this test." };
+      },
+    });
+    await user.click(screen.getByRole("button", { name: /^All files/i }));
+    const list = await screen.findByRole("list", { name: "Private files list" });
+    expect(within(list).getAllByRole("article")).toHaveLength(3);
+
+    await user.click(screen.getByRole("button", { name: "Show files from: All projects" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Q3 Board Prep" }));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("list", { name: "Private files list" }))
+          .getAllByRole("article")
+          .map((row) => row.getAttribute("aria-label")),
+      ).toEqual(["File: Q3 Board Deck"]),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Show files from: Q3 Board Prep" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: "No project" }));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("list", { name: "Private files list" }))
+          .getAllByRole("article")
+          .map((row) => row.getAttribute("aria-label") ?? "")
+          .toSorted((a, b) => a.localeCompare(b)),
+      ).toEqual(["File: Enterprise Variance Model", "File: q3-report.pdf"]),
+    );
+
+    // Import goes to the library alone: no chat, no message draft.
+    await user.click(screen.getByRole("button", { name: "Import" }));
+    await waitFor(() =>
+      expect(
+        zeke.studioCalls.find((c) => c.name === "pickStudioAttachments")?.args[0],
+      ).toMatchObject({ chatId: null }),
+    );
+    expect(studioStore.getState().pendingAttachmentsByChat).toEqual({});
+
+    await user.click(screen.getByRole("button", { name: "New doc" }));
+    await user.click(screen.getByRole("button", { name: "More new files" }));
+    await user.click(await screen.findByRole("menuitem", { name: "New slides deck" }));
+    await user.click(screen.getByRole("button", { name: "More new files" }));
+    await user.click(await screen.findByRole("menuitem", { name: "New sheet" }));
+    await waitFor(() => expect(created).toEqual(["doc", "slides", "sheets"]));
+  });
+
+  it("shows the files a run made as cards in its turn, and adds one the moment the run makes it", async () => {
+    const chat = makeChat("chat-source", "Q4 Planning");
+    const run = makeRun("run-1", chat.chatId, "completed");
+    const { user } = await mountStudio(
+      snapshotWithFiles([deckFile, modelFile], { chats: [chat] }),
+      {
+        getStudioChatPage: async () => ({
+          ok: true,
+          data: {
+            ...makeChatPage(chat, { runs: [run], libraryFiles: [deckFile, modelFile] }),
+            filesByRun: { [run.runId]: [deckFile] },
+          },
+        }),
+        readStudioLibraryFilePreview: async (req) =>
+          markdownPreview(req.fileId, "deck.md", "# Deck"),
+      },
+    );
+    await user.click(screen.getByRole("button", { name: "Q4 Planning" }));
+
+    const turn = await screen.findByRole("article", { name: "Studio response" });
+    const cards = await within(turn).findByRole("list", { name: "Files from this turn" });
+    const deckCard = within(cards).getByRole("button", { name: "Open Q3 Board Deck" });
+    expect(deckCard.textContent).toContain("Slides");
+    expect(deckCard.textContent).toContain("2 KB");
+    expectNoNativeSuffix(turn.textContent);
+    // A 1px card: no coloured left stripe.
+    expect(deckCard.className).not.toMatch(/border-l-(?!0)/);
+
+    // A version the run commits shows up live, without a reload.
+    act(() => {
+      studioStore.getState().actions.applyChangedEvent({
+        accountId: scopeA.accountId,
+        workspaceId: scopeA.workspaceId,
+        stream: `chat:${chat.chatId}`,
+        baseRevision: 1,
+        nextRevision: 2,
+        patches: [{ kind: "library_file_upserted", file: modelFile, runId: run.runId }],
+      });
+    });
+    expect(
+      await within(turn).findByRole("button", { name: "Open Enterprise Variance Model" }),
+    ).toBeTruthy();
+
+    await user.click(deckCard);
+    await waitFor(() =>
+      expect(studioStore.getState().previewTarget).toEqual({
+        fileId: "file-deck",
+        versionNumber: null,
+      }),
+    );
+  });
+
+  it("expands a preview over the chat, keeps the run going with its scanner, and comes back with Escape, ⌘\\ or Ask Studio", async () => {
+    const chat = makeChat("chat-source", "Q4 Planning");
+    const run = makeRun("run-live", chat.chatId, "running");
+    const summary = nativeFile("file-notes", "notes.md", { mimeType: "text/markdown" });
+    const { user } = await mountStudio(
+      snapshotWithFiles([summary], { chats: [chat], activeRuns: [run] }),
+      {
+        getStudioChatPage: async () => ({
+          ok: true,
+          data: makeChatPage(chat, { runs: [run], libraryFiles: [summary] }),
+        }),
+        readStudioLibraryFilePreview: async () =>
+          markdownPreview("file-notes", "notes.md", "# Notes\nFocus body."),
+      },
+    );
+    await user.click(screen.getByRole("button", { name: /^Q4 Planning/ }));
+    await screen.findByRole("article", { name: "Studio response" });
+    await act(async () => {
+      await studioStore.getState().actions.openFilePreview("file-notes", null);
+    });
+    const aside = await screen.findByRole("complementary", { name: "Preview of notes.md" });
+    await screen.findByText("Focus body.");
+    const mainColumn = document.querySelector<HTMLElement>("[data-studio-main-column]");
+    expect(mainColumn?.getAttribute("data-studio-main-column")).toBe("open");
+
+    await user.click(screen.getByRole("button", { name: "Expand preview" }));
+    expect(aside.getAttribute("data-preview-expanded")).toBe("true");
+    // The chat stays mounted, folded and inert, while its run keeps working.
+    expect(mainColumn?.getAttribute("data-studio-main-column")).toBe("folded");
+    expect(mainColumn?.hasAttribute("inert")).toBe(true);
+    expect(screen.getByLabelText("Message Studio")).toBeTruthy();
+    const back = screen.getByRole("button", { name: "Back to chat, Studio is working" });
+    expect(back.querySelector("[data-clay-scanner]")).not.toBeNull();
+    expect(back.textContent).toContain("Working");
+
+    // Escape goes back to the split view, and leaves the preview open.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => expect(aside.hasAttribute("data-preview-expanded")).toBe(false));
+    expect(studioStore.getState().previewTarget?.fileId).toBe("file-notes");
+
+    // ⌘\ toggles expand and back.
+    fireEvent.keyDown(document.body, { key: "\\", ...modKey });
+    await waitFor(() => expect(aside.getAttribute("data-preview-expanded")).toBe("true"));
+    fireEvent.keyDown(document.body, { key: "\\", ...modKey });
+    await waitFor(() => expect(aside.hasAttribute("data-preview-expanded")).toBe(false));
+
+    // Ask Studio folds back and puts the caret in the message box; ⌘J does too.
+    await user.click(screen.getByRole("button", { name: "Expand preview" }));
+    await user.click(screen.getByRole("button", { name: /^Ask Studio…/ }));
+    await waitFor(() => expect(aside.hasAttribute("data-preview-expanded")).toBe(false));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText("Message Studio")),
+    );
+    await user.click(screen.getByRole("button", { name: "Expand preview" }));
+    fireEvent.keyDown(document.body, { key: "j", ...modKey });
+    await waitFor(() => expect(aside.hasAttribute("data-preview-expanded")).toBe(false));
+  });
+});
+
+const source = (overrides: Partial<FilePreviewSource> = {}): FilePreviewSource => ({
+  id: "file-1",
+  displayName: "Q3 Board Deck",
+  subtitlePath: "q3-board-deck.slides.json",
+  mimeType: "application/json",
+  sizeBytes: 2048,
+  loaded: { status: "loading" },
+  ...overrides,
+});
+
+const withResizeObserver = (run: (resize: (width: number) => void) => void) => {
+  let callback: ((entries: ReadonlyArray<{ contentRect: { width: number } }>) => void) | null =
+    null;
+  const Original = globalThis.ResizeObserver;
+  class FakeResizeObserver {
+    constructor(cb: (entries: ReadonlyArray<{ contentRect: { width: number } }>) => void) {
+      callback = cb;
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+  try {
+    run((width) => act(() => callback?.([{ contentRect: { width } }])));
+  } finally {
+    vi.stubGlobal("ResizeObserver", Original);
+  }
+};
+
+describe("FilePreviewShell · kind-aware widths, expand and hidden columns", () => {
+  it("opens decks and sheets at 60% and other files at 50% of the row, and never leaks a Studio path", () => {
+    withResizeObserver((resize) => {
+      const actions: FilePreviewActions = { onClose: vi.fn<() => void>() };
+      const { rerender } = render(
+        <div className="relative flex">
+          <FilePreviewShell source={source()} actions={actions} defaultWidthRatio={0.6} />
+        </div>,
+      );
+      const aside = screen.getByRole("complementary", { name: "Preview of Q3 Board Deck" });
+      resize(1000);
+      expect(aside.style.width).toBe("600px");
+      expect(screen.getByRole("heading", { name: "Q3 Board Deck" })).toBeTruthy();
+      expectNoNativeSuffix(aside.textContent);
+
+      rerender(
+        <div className="relative flex">
+          <FilePreviewShell
+            source={source({ displayName: "q3-report.pdf", subtitlePath: "reports/q3-report.pdf" })}
+            actions={actions}
+            defaultWidthRatio={0.5}
+          />
+        </div>,
+      );
+      expect(aside.style.width).toBe("500px");
+      // Other files still say where they are.
+      expect(aside.textContent).toContain("reports/q3-report.pdf");
+    });
+  });
+
+  it("keeps its last width when its column is hidden and measures 0, expanded or not", () => {
+    withResizeObserver((resize) => {
+      const actions: FilePreviewActions = { onClose: vi.fn<() => void>() };
+      const onToggleExpand = vi.fn<() => void>();
+      const { rerender } = render(
+        <div className="relative flex">
+          <FilePreviewShell source={source()} actions={actions} defaultWidthRatio={0.6} />
+        </div>,
+      );
+      const aside = screen.getByRole("complementary", { name: "Preview of Q3 Board Deck" });
+      resize(0);
+      // Never measured: the default width, never 0 or NaN.
+      expect(aside.style.width).toBe("520px");
+      resize(1000);
+      expect(aside.style.width).toBe("600px");
+      resize(0);
+      expect(aside.style.width).toBe("600px");
+      expect(aside.getAttribute("data-preview-layout")).toBe("split");
+
+      rerender(
+        <div className="relative flex">
+          <FilePreviewShell
+            source={source()}
+            actions={actions}
+            defaultWidthRatio={0.6}
+            expanded
+            onToggleExpand={onToggleExpand}
+            focusBanner={<div data-testid="focus-banner">Back to chat</div>}
+          />
+        </div>,
+      );
+      expect(aside.getAttribute("data-preview-expanded")).toBe("true");
+      expect(aside.style.width).toBe("1000px");
+      expect(screen.getByTestId("focus-banner")).toBeTruthy();
+      expect(screen.queryByRole("separator", { name: "Resize file preview" })).toBeNull();
+      // Escape folds an expanded pane instead of closing it.
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(onToggleExpand).toHaveBeenCalledTimes(1);
+      expect(actions.onClose).not.toHaveBeenCalled();
+    });
+  });
+
+  it("fills the row without a width when expanded before its column was ever measured", () => {
+    withResizeObserver((resize) => {
+      render(
+        <div className="relative flex">
+          <FilePreviewShell
+            source={source()}
+            actions={{ onClose: vi.fn<() => void>() }}
+            expanded
+            onToggleExpand={vi.fn<() => void>()}
+          />
+        </div>,
+      );
+      resize(0);
+      const aside = screen.getByRole("complementary", { name: "Preview of Q3 Board Deck" });
+      expect(aside.style.width).toBe("");
+      expect(aside.className).toContain("flex-1");
+    });
+  });
+
+  it("does not swallow Escape when hidden under Settings, gates Focus shortcuts on coveredBySettings, resets expanded on close/reopen, and propagates scope rename/delete to chat filesByRun", async () => {
+    const actions: FilePreviewActions = { onClose: vi.fn<() => void>() };
+    const onToggleExpand = vi.fn<() => void>();
+    const { unmount } = render(
+      <div hidden>
+        <FilePreviewShell
+          source={source()}
+          actions={actions}
+          expanded
+          onToggleExpand={onToggleExpand}
+        />
+      </div>,
+    );
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onToggleExpand).not.toHaveBeenCalled();
+    expect(actions.onClose).not.toHaveBeenCalled();
+    unmount();
+
+    // Verify StudioPage suppresses ⌘\ when coveredBySettings=true, resets expanded when closed/reopened,
+    // and propagates scope-only rename/delete patches into cached chatPages[*].filesByRun.
+    const syncedDeckFile: StudioLibraryFile = {
+      ...fileSummaryMd,
+      fileId: "file-deck-sync",
+      sourceChatId: null,
+      displayName: "q3-board-deck.slides.json",
+      relativePath: "q3-board-deck.slides.json",
+      mimeType: "application/vnd.zeke.slides+json",
+    };
+    const chat: StudioChat = {
+      chatId: "chat-sync-art",
+      title: "Board deck",
+      status: "active",
+      workDir: null,
+      draftText: "",
+      lastTarget: null,
+      projectId: null,
+      titleSource: "user",
+      createdAt: "2026-04-02T09:00:00.000Z",
+      updatedAt: "2026-04-02T09:00:00.000Z",
+      deletedAt: null,
+    };
+    const run: StudioRun = {
+      runId: "run-sync-art",
+      chatId: chat.chatId,
+      userMessageId: "u-sync-1",
+      assistantMessageId: "a-sync-1",
+      clientRequestId: "req-sync-1",
+      requestHash: "hash-sync-1",
+      target: {
+        providerInstanceId: "claude-code:default",
+        provider: "claude-code",
+        model: "claude-sonnet-4-6",
+        options: { permissionMode: "supervised" },
+      },
+      origin: "studio",
+      parentRunId: null,
+      recoveryOfRunId: null,
+      providerSessionId: null,
+      status: "completed",
+      plan: null,
+      errorCode: null,
+      errorMessage: null,
+      createdAt: "2026-04-02T09:00:00.000Z",
+      startedAt: "2026-04-02T09:00:00.000Z",
+      finishedAt: "2026-04-02T09:00:05.000Z",
+      suspendedAt: null,
+    };
+    stubZeke({
+      studioSnapshot: {
+        enabled: true,
+        scope: scopeA,
+        scopeRevision: 1,
+        chats: [
+          {
+            chat,
+            activeRunStatus: null,
+            pendingApprovalCount: 0,
+            hasInterruptedRun: false,
+          },
+        ],
+        activeRuns: [],
+        pendingApprovals: [],
+        capabilities: readyCapabilities,
+        runnerPhase: "ready",
+        notice: null,
+        projects: [],
+        archivedChatCount: 0,
+        settings: { titleModel: "auto" },
+        libraryFiles: [syncedDeckFile],
+      },
+      studioHandlers: {
+        getStudioChatPage: async () => ({
+          ok: true,
+          data: {
+            scope: scopeA,
+            chatId: chat.chatId,
+            chat,
+            chatRevision: 1,
+            messages: [
+              {
+                messageId: "u-sync-1",
+                chatId: chat.chatId,
+                runId: run.runId,
+                role: "user",
+                content: "Make a deck",
+                attachments: [],
+                finalized: true,
+                createdAt: "2026-04-02T09:00:00.000Z",
+                updatedAt: "2026-04-02T09:00:00.000Z",
+              },
+              {
+                messageId: "a-sync-1",
+                chatId: chat.chatId,
+                runId: run.runId,
+                role: "assistant",
+                content: "Done.",
+                attachments: [],
+                finalized: true,
+                createdAt: "2026-04-02T09:00:01.000Z",
+                updatedAt: "2026-04-02T09:00:05.000Z",
+              },
+            ],
+            runs: [run],
+            approvals: [],
+            activities: {},
+            handoffReceipts: {},
+            filesByRun: { [run.runId]: [syncedDeckFile] },
+            libraryFiles: [syncedDeckFile],
+          },
+        }),
+        readStudioLibraryFilePreview: async () => ({
+          ok: true,
+          data: {
+            fileId: syncedDeckFile.fileId,
+            versionId: "v-1",
+            versionNumber: 1,
+            isLatest: true,
+            displayName: syncedDeckFile.displayName,
+            relativePath: syncedDeckFile.relativePath,
+            mimeType: "text/markdown",
+            sizeBytes: 5,
+            bytes: utf8("# Deck"),
+          },
+        }),
+      },
+    });
+
+    const user = userEvent.setup();
+    const { rerender } = render(<StudioPage coveredBySettings />);
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+      studioStore.getState().actions.setVisible(true);
+    });
+    await act(async () => {
+      await studioStore.getState().actions.loadSnapshot();
+      await studioStore.getState().actions.selectChat(chat.chatId);
+      await studioStore.getState().actions.openFilePreview(syncedDeckFile.fileId, null);
+    });
+
+    const shortcutMod = navigator.platform.toLowerCase().includes("mac") ? "Meta" : "Control";
+    // Covered by Settings: ⌘\ must NOT expand the preview.
+    await user.keyboard(`{${shortcutMod}>}\\{/${shortcutMod}}`);
+    expect(screen.getByRole("complementary").getAttribute("data-preview-expanded")).toBeNull();
+
+    // Uncover Settings: ⌘\ expands; closing & reopening the same file returns to split view.
+    rerender(<StudioPage coveredBySettings={false} />);
+    await user.keyboard(`{${shortcutMod}>}\\{/${shortcutMod}}`);
+    expect(screen.getByRole("complementary").getAttribute("data-preview-expanded")).toBe("true");
+    act(() => {
+      studioStore.getState().actions.closeFilePreview();
+    });
+    await act(async () => {
+      await studioStore.getState().actions.openFilePreview(syncedDeckFile.fileId, null);
+    });
+    expect(screen.getByRole("complementary").getAttribute("data-preview-expanded")).toBeNull();
+
+    // Scope-only rename updates cached chat page filesByRun + libraryFiles immediately.
+    act(() => {
+      studioStore.getState().actions.applyChangedEvent({
+        accountId: scopeA.accountId,
+        workspaceId: scopeA.workspaceId,
+        stream: "scope",
+        baseRevision: 1,
+        nextRevision: 2,
+        patches: [
+          {
+            kind: "library_file_upserted",
+            file: { ...syncedDeckFile, displayName: "Board Strategy.slides.json" },
+          },
+        ],
+      });
+    });
+    expect(
+      studioStore.getState().chatPages[chat.chatId]?.filesByRun?.[run.runId]?.[0]?.displayName,
+    ).toBe("Board Strategy.slides.json");
+
+    // Scope-only soft-delete removes the file (even with sourceChatId === null) from cached filesByRun.
+    act(() => {
+      studioStore.getState().actions.applyChangedEvent({
+        accountId: scopeA.accountId,
+        workspaceId: scopeA.workspaceId,
+        stream: "scope",
+        baseRevision: 2,
+        nextRevision: 3,
+        patches: [
+          {
+            kind: "library_file_upserted",
+            file: { ...syncedDeckFile, deletedAt: "2026-04-02T10:00:00.000Z" },
+          },
+        ],
+      });
+    });
+    expect(studioStore.getState().chatPages[chat.chatId]?.filesByRun?.[run.runId]).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
 import { formatFileSize } from "@zeke/shared/fileSizes";
+import { isNativeStudioDocumentPath } from "@zeke/shared/studioDisplayNames";
 import {
   ChevronDownIcon,
   DownloadIcon,
@@ -13,7 +14,7 @@ import {
   Table2Icon,
   XIcon,
 } from "lucide-react";
-import type { Dispatch, SetStateAction } from "react";
+import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { Button } from "../ui/button.tsx";
 import {
   DropdownMenu,
@@ -48,6 +49,7 @@ export function FilePreviewHeader({
   supportsZoom,
   zoom,
   onZoomChange: setZoom,
+  headerTrail,
 }: {
   readonly source: FilePreviewSource;
   readonly actions: FilePreviewActions;
@@ -59,7 +61,16 @@ export function FilePreviewHeader({
   readonly supportsZoom: boolean;
   readonly zoom: number;
   readonly onZoomChange: Dispatch<SetStateAction<number>>;
+  /** The host's own controls before Close, such as Expand. */
+  readonly headerTrail?: ReactNode;
 }) {
+  // A Studio document's path (`q3-board-deck.slides.json`) is never shown: its title is.
+  const shownPath =
+    source.subtitlePath !== undefined &&
+    source.subtitlePath !== source.displayName &&
+    !isNativeStudioDocumentPath(source.subtitlePath)
+      ? source.subtitlePath
+      : undefined;
   return (
     <header className="flex shrink-0 flex-col gap-2 border-b border-border bg-card px-3.5 py-2.5">
       <div className="flex items-start justify-between gap-2">
@@ -71,9 +82,7 @@ export function FilePreviewHeader({
             <span>{formatFileSize(displaySizeBytes)}</span>
             {activeVersionNumber !== null ? <span> · v{activeVersionNumber}</span> : null}
             {isHistorical ? <span> · Read-only version</span> : null}
-            {source.subtitlePath !== undefined && source.subtitlePath !== source.displayName ? (
-              <span> · {source.subtitlePath}</span>
-            ) : null}
+            {shownPath !== undefined ? <span> · {shownPath}</span> : null}
           </p>
         </div>
 
@@ -128,6 +137,8 @@ export function FilePreviewHeader({
               </DropdownMenuContent>
             </DropdownMenu>
           ) : null}
+
+          {headerTrail}
 
           <Button
             type="button"
