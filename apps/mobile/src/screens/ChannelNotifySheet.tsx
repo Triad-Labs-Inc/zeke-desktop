@@ -6,9 +6,9 @@ import {
 import { Pressable, StyleSheet, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "../ui/AppText.tsx";
-import { Card } from "../ui/Card.tsx";
 import { CheckMark } from "../ui/CheckMark.tsx";
-import { Sheet } from "../ui/Sheet.tsx";
+import { CompactSheet } from "../ui/CompactSheet.tsx";
+import { Divider } from "../ui/Divider.tsx";
 
 /** What each choice means, under its name. */
 const channelNotifyDetails: Readonly<Record<ChannelNotify, string>> = {
@@ -20,8 +20,8 @@ const channelNotifyDetails: Readonly<Record<ChannelNotify, string>> = {
 
 /**
  * A channel's or conversation's own notification setting, from its
- * header: the account's usual, every message, mentions only, or nothing
- * (muted). It wins over the account's setting for this place alone.
+ * header's options: the account's usual, every message, mentions only, or
+ * nothing (muted). It wins over the account's setting for this place alone.
  */
 export function ChannelNotifySheet({
   visible,
@@ -39,17 +39,23 @@ export function ChannelNotifySheet({
 }) {
   const { colors, spacing } = useTheme();
   return (
-    <Sheet visible={visible} title="Notifications" onClose={onClose}>
-      <AppText variant="footnote" color="secondary">
-        {`For ${placeName} only, on every device.`}
-      </AppText>
-      <View accessibilityRole="radiogroup" accessibilityLabel={`Notifications for ${placeName}`}>
-        <Card inset={spacing.lg}>
-          {channelNotifyValues.map((choice) => {
-            const selected = choice === setting;
-            return (
+    <CompactSheet
+      visible={visible}
+      title="Notifications"
+      subtitle={`For ${placeName} only, on every device.`}
+      onClose={onClose}
+    >
+      <View
+        accessibilityRole="radiogroup"
+        accessibilityLabel={`Notifications for ${placeName}`}
+        style={[styles.list, { borderColor: colors.border }]}
+      >
+        {channelNotifyValues.map((choice, index) => {
+          const selected = choice === setting;
+          return (
+            <View key={choice}>
+              {index === 0 ? null : <Divider inset={spacing.lg} />}
               <Pressable
-                key={choice}
                 accessibilityRole="radio"
                 accessibilityLabel={channelNotifyLabels[choice]}
                 accessibilityHint={channelNotifyDetails[choice]}
@@ -57,7 +63,11 @@ export function ChannelNotifySheet({
                 onPress={() => onChange(choice)}
                 style={({ pressed }) => [
                   styles.row,
-                  { padding: spacing.lg, gap: spacing.md },
+                  {
+                    paddingHorizontal: spacing.lg,
+                    paddingVertical: spacing.md,
+                    gap: spacing.md,
+                  },
                   pressed && { backgroundColor: colors.hover },
                 ]}
               >
@@ -69,15 +79,16 @@ export function ChannelNotifySheet({
                 </View>
                 <CheckMark checked={selected} />
               </Pressable>
-            );
-          })}
-        </Card>
+            </View>
+          );
+        })}
       </View>
-    </Sheet>
+    </CompactSheet>
   );
 }
 
 const styles = StyleSheet.create({
+  list: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   row: { flexDirection: "row", alignItems: "center", minHeight: 52 },
   text: { flex: 1, gap: 2 },
 });

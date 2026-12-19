@@ -20,7 +20,7 @@ import { iconStroke } from "../theme/tokens.ts";
 import { showActionMenu } from "./actionMenu.ts";
 import { AppText } from "./AppText.tsx";
 import { AttachmentChips } from "./AttachmentChips.tsx";
-import { Check } from "./icons.ts";
+import { ArrowUp, Check, Plus } from "./icons.ts";
 import { MentionPicker } from "./MentionPicker.tsx";
 
 /** A message being edited in the box: its text as typed, with its mentions as picked names. */
@@ -72,9 +72,9 @@ const draftSaveDelayMillis = 250;
 const draftMaxWaitMillis = 1500;
 
 /**
- * The message box: a growing text field that keeps its draft, the `@`
- * picker above it, the Editing banner, and in a thread the "Also send to
- * #channel" choice. What it sends is `toSentText`'s: each picked name as
+ * The message box: one floating pill of `+`, a growing text field that
+ * keeps its draft, and a round Send, with the `@` picker, the Editing
+ * banner, and in a thread the "Also send to #channel" choice above it. What it sends is `toSentText`'s: each picked name as
  * its person's token, nothing else changed. With `attachments`, a `+`
  * opens Photo library, Take photo and Choose file; the files ride above
  * the field while they upload, and a message may be files alone. Send
@@ -396,7 +396,7 @@ export function MessageComposer({
     );
   };
   return (
-    <View style={{ gap: spacing.xs, paddingBottom: spacing.sm }}>
+    <View style={{ gap: spacing.xs }}>
       <MentionPicker
         options={options}
         channelName={channelName}
@@ -404,7 +404,7 @@ export function MessageComposer({
         onPick={pick}
       />
       {editing === null ? null : (
-        <View style={[styles.row, { paddingHorizontal: spacing.lg, gap: spacing.md }]}>
+        <View style={[styles.row, { paddingHorizontal: spacing.gutter, gap: spacing.md }]}>
           <AppText variant="footnote" color="tertiaryInk" style={styles.fill}>
             Editing message
           </AppText>
@@ -422,7 +422,7 @@ export function MessageComposer({
         </View>
       )}
       {problem === null ? null : (
-        <View accessibilityRole="alert" style={{ paddingHorizontal: spacing.lg }}>
+        <View accessibilityRole="alert" style={{ paddingHorizontal: spacing.gutter }}>
           <AppText variant="footnote" color="problem">
             {problem}
           </AppText>
@@ -431,7 +431,7 @@ export function MessageComposer({
       {attachments === undefined || attachments.problem === null || editing !== null ? null : (
         <View
           accessibilityRole="alert"
-          style={[styles.row, { paddingHorizontal: spacing.lg, gap: spacing.md }]}
+          style={[styles.row, { paddingHorizontal: spacing.gutter, gap: spacing.md }]}
         >
           <AppText variant="footnote" color="problem" style={styles.fill}>
             {attachments.problem}
@@ -451,7 +451,7 @@ export function MessageComposer({
         />
       )}
       {waitingOnFiles && staged.some((upload) => upload.status === "uploading") ? (
-        <View style={{ paddingHorizontal: spacing.lg }}>
+        <View style={{ paddingHorizontal: spacing.gutter }}>
           <AppText variant="caption" color="secondary">
             Send is ready once your files finish uploading.
           </AppText>
@@ -463,7 +463,7 @@ export function MessageComposer({
           accessibilityState={{ checked: alsoSend, disabled: busy }}
           disabled={busy}
           onPress={() => setAlsoSend(!alsoSend)}
-          style={[styles.row, { paddingHorizontal: spacing.lg, gap: spacing.sm }]}
+          style={[styles.row, { paddingHorizontal: spacing.gutter, gap: spacing.sm }]}
         >
           <View
             style={[
@@ -484,7 +484,16 @@ export function MessageComposer({
           </AppText>
         </Pressable>
       )}
-      <View style={[styles.row, styles.bottom, { paddingHorizontal: spacing.sm, gap: spacing.sm }]}>
+      <View
+        style={[
+          styles.pill,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.border,
+            marginHorizontal: spacing.gutter,
+          },
+        ]}
+      >
         {attachments === undefined || editing !== null ? null : (
           <Pressable
             accessibilityRole="button"
@@ -493,18 +502,12 @@ export function MessageComposer({
             accessibilityState={{ disabled: busy }}
             disabled={busy}
             onPress={chooseAttachment}
-            style={[
-              styles.attach,
-              {
-                borderRadius: radii.lg,
-                borderColor: colors.border,
-                backgroundColor: colors.surface,
-              },
+            style={({ pressed }) => [
+              styles.round,
+              { backgroundColor: pressed ? colors.hover : colors.surfaceMuted },
             ]}
           >
-            <AppText variant="headline" color="secondary">
-              +
-            </AppText>
+            <Plus size={20} color={colors.secondary} strokeWidth={iconStroke.regular} />
           </Pressable>
         )}
         <TextInput
@@ -521,17 +524,7 @@ export function MessageComposer({
           placeholder={placeholder}
           placeholderTextColor={colors.secondary}
           multiline
-          style={[
-            styles.input,
-            typography.body,
-            {
-              color: colors.onSurface,
-              backgroundColor: colors.surface,
-              borderColor: colors.border,
-              borderRadius: radii.lg,
-              paddingHorizontal: spacing.md,
-            },
-          ]}
+          style={[styles.input, typography.body, { color: colors.onSurface }]}
         />
         <Pressable
           accessibilityRole="button"
@@ -540,20 +533,23 @@ export function MessageComposer({
           disabled={!canSubmit}
           onPress={submit}
           style={[
-            styles.send,
-            {
-              backgroundColor: canSubmit ? colors.primary : colors.surfaceMuted,
-              borderRadius: radii.lg,
-              paddingHorizontal: spacing.md,
-            },
+            styles.round,
+            { backgroundColor: canSubmit ? colors.primary : colors.surfaceMuted },
           ]}
         >
-          <AppText
-            variant="callout"
-            style={{ color: canSubmit ? colors.primaryForeground : colors.secondary }}
-          >
-            {editing === null ? "Send" : "Save"}
-          </AppText>
+          {editing === null ? (
+            <ArrowUp
+              size={18}
+              color={canSubmit ? colors.primaryForeground : colors.disabled}
+              strokeWidth={iconStroke.strong}
+            />
+          ) : (
+            <Check
+              size={18}
+              color={canSubmit ? colors.primaryForeground : colors.disabled}
+              strokeWidth={iconStroke.strong}
+            />
+          )}
         </Pressable>
       </View>
     </View>
@@ -563,22 +559,37 @@ export function MessageComposer({
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   row: { flexDirection: "row", alignItems: "center" },
-  bottom: { alignItems: "flex-end" },
+  pill: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    minHeight: 50,
+    borderRadius: 25,
+    borderWidth: 1,
+    marginTop: 6,
+    marginBottom: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    gap: 6,
+    shadowColor: "#000000",
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 3,
+  },
   input: {
     flex: 1,
-    minHeight: 40,
-    maxHeight: 140,
-    paddingTop: 9,
-    paddingBottom: 9,
-    borderWidth: StyleSheet.hairlineWidth * 2,
+    minHeight: 36,
+    maxHeight: 130,
+    paddingTop: 7,
+    paddingBottom: 7,
+    paddingHorizontal: 6,
   },
-  send: { minHeight: 40, justifyContent: "center" },
-  attach: {
-    width: 40,
-    height: 40,
+  round: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
-    borderWidth: StyleSheet.hairlineWidth * 2,
   },
   box: {
     width: 18,

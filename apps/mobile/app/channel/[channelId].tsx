@@ -1,11 +1,12 @@
 import { archivedChannelRefusal } from "@zeke/shared/workspacePermissions";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { conversationDocsOf, docsTabPlaceOf } from "../../src/lib/docsListModel.ts";
 import { toTypedText } from "../../src/lib/mentionPicker.ts";
 import { copiedText, messageMenu, streamRows, targetNotice } from "../../src/lib/messageModel.ts";
+import { channelNotifyShortLabels } from "../../src/lib/notificationSettingsModel.ts";
 import { messageTargetOf } from "../../src/lib/searchModel.ts";
 import { mergeSharedDraft } from "../../src/lib/shareModel.ts";
 import {
@@ -38,18 +39,28 @@ import type { ActionResult } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { iconStroke } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
-import { BackButton } from "../../src/ui/BackButton.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
 import { Button } from "../../src/ui/Button.tsx";
-import { IconButton } from "../../src/ui/IconButton.tsx";
-import { Bell, BellOff, Star } from "../../src/ui/icons.ts";
+import { CompactSheet } from "../../src/ui/CompactSheet.tsx";
+import { Divider } from "../../src/ui/Divider.tsx";
+import {
+  Bell,
+  BellOff,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Ellipsis,
+  type Icon,
+  Info,
+  Star,
+} from "../../src/ui/icons.ts";
 import { QuietLabel } from "../../src/ui/Marks.tsx";
 import {
   type ComposerEdit,
   type ComposerPrefill,
   MessageComposer,
 } from "../../src/ui/MessageComposer.tsx";
-import { RowAvatar } from "../../src/ui/RowAvatar.tsx";
+import { RoundIconButton } from "../../src/ui/RoundIconButton.tsx";
 import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
 
 /**
@@ -87,6 +98,10 @@ function ChannelChat({
   const { share, actions: shareActions } = useShareState();
   const slackActions = useSlackActions();
   const [choosingNotify, setChoosingNotify] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  // What a choice in the options menu does once the menu has closed: iOS
+  // drops a sheet asked to open while another is still closing.
+  const afterMenu = useRef<(() => void) | null>(null);
   const { attachments, sendWith, attachPicked } = useAttachments(channelId, null);
   const notify = workspace.notify.get(channelId) ?? "usual";
   const [selected, setSelected] = useState<Message | null>(null);
@@ -310,55 +325,73 @@ function ChannelChat({
           "channel details",
         ].join(", ");
 
+  const placeName = row === undefined ? "" : row.kind === "channel" ? `#${row.title}` : row.title;
+
+  const goBack = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace("/home");
+    }
+  };
+  const openDetails = () => router.push(`/channel/${encodeURIComponent(channelId)}/details`);
+  const openMenu = () => {
+    afterMenu.current = null;
+    setMenuOpen(true);
+  };
+  const closeMenuThen = (next: (() => void) | null) => {
+    afterMenu.current = next;
+    setMenuOpen(false);
+  };
+  const onMenuDismissed = () => {
+    const next = afterMenu.current;
+    afterMenu.current = null;
+    next?.();
+  };
+
   const headerTitle =
     row === undefined ? null : (
       <>
-        <RowAvatar
-          kind={row.kind}
-          isPrivate={row.isPrivate}
-          people={row.avatarPeople}
-          totalOthers={row.groupMemberCount}
-          size={28}
-        />
-        <View style={styles.fill}>
-          <View style={[styles.title, { gap: spacing.xs }]}>
-            <AppText variant="headline" numberOfLines={1} style={styles.shrink}>
-              {row.kind === "channel" ? `#${row.title}` : row.title}
-            </AppText>
-            {row.kind !== "channel" ? (
-              <DmSlackSyncPill
-                synced={row.slack}
-                outbound={dmOutbound}
-                canStop={dmCanStop}
-                stopped={dmSlackStopped}
-                onStop={() => slackActions.stopChannelDmSync(channelId)}
-                onResume={() => slackActions.resumeChannelDmSync(channelId)}
-                onDone={(done) => {
-                  if (done.ok) {
-                    setProblem(null);
-                    void workspaceActions.refresh();
-                  } else {
-                    setProblem(done.problem);
-                  }
-                }}
-              />
-            ) : row.slack ? (
-              <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" />
-            ) : null}
-            {row.external ? (
-              <QuietLabel
-                label="EXT"
-                accessibilityLabel="Shared with another company"
-                tone="external"
-              />
-            ) : null}
-          </View>
-          {headerCaption === null ? null : (
-            <AppText variant="caption" color="secondary" numberOfLines={1}>
-              {headerCaption}
-            </AppText>
-          )}
+        <View style={[styles.titleRow, { gap: spacing.xs }]}>
+          <AppText variant="headline" numberOfLines={1} style={styles.shrink}>
+            {placeName}
+          </AppText>
+          {row.kind !== "channel" ? (
+            <DmSlackSyncPill
+              synced={row.slack}
+              outbound={dmOutbound}
+              canStop={dmCanStop}
+              stopped={dmSlackStopped}
+              onStop={() => slackActions.stopChannelDmSync(channelId)}
+              onResume={() => slackActions.resumeChannelDmSync(channelId)}
+              onDone={(done) => {
+                if (done.ok) {
+                  setProblem(null);
+                  void workspaceActions.refresh();
+                } else {
+                  setProblem(done.problem);
+                }
+              }}
+            />
+          ) : row.slack ? (
+            <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" />
+          ) : null}
+          {row.external ? (
+            <QuietLabel
+              label="EXT"
+              accessibilityLabel="Shared with another company"
+              tone="external"
+            />
+          ) : null}
+          {row.kind === "channel" ? (
+            <ChevronDown size={13} color={colors.secondary} strokeWidth={iconStroke.smallChevron} />
+          ) : null}
         </View>
+        {headerCaption === null ? null : (
+          <AppText variant="caption" color="secondary" numberOfLines={1} align="center">
+            {headerCaption}
+          </AppText>
+        )}
       </>
     );
 
@@ -367,63 +400,52 @@ function ChannelChat({
       <View
         style={[
           styles.header,
-          { paddingHorizontal: spacing.lg, gap: spacing.sm, borderBottomColor: colors.border },
+          { paddingHorizontal: spacing.gutter, gap: spacing.sm, borderBottomColor: colors.border },
           // The tab bar under it draws the line.
           conversationDocs === null ? null : styles.headerOverTabs,
         ]}
       >
-        <BackButton />
-        {row === undefined ? (
-          <View style={styles.fill} />
+        <View style={styles.side}>
+          <RoundIconButton accessibilityLabel="Back" onPress={goBack}>
+            <ChevronLeft size={20} color={colors.onSurface} strokeWidth={iconStroke.strong} />
+          </RoundIconButton>
+        </View>
+        {row === undefined ? null : row.kind === "channel" ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={detailsLabel ?? undefined}
+            accessibilityHint="Opens channel details"
+            onPress={openDetails}
+            style={styles.headerCenter}
+          >
+            {headerTitle}
+          </Pressable>
         ) : (
-          <>
-            {row.kind === "channel" ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={detailsLabel ?? undefined}
-                accessibilityHint="Opens channel details"
-                onPress={() => router.push(`/channel/${encodeURIComponent(channelId)}/details`)}
-                style={[styles.title, styles.fill, { gap: spacing.md }]}
-              >
-                {headerTitle}
-              </Pressable>
-            ) : (
-              <View style={[styles.title, styles.fill, { gap: spacing.md }]}>{headerTitle}</View>
-            )}
-            {isMember ? (
-              <IconButton
-                accessibilityLabel={
-                  row.muted
-                    ? "Notifications, muted"
-                    : row.kind === "channel"
-                      ? "Notifications for this channel"
-                      : "Notifications for this conversation"
-                }
-                onPress={() => setChoosingNotify(true)}
-              >
-                {row.muted ? (
-                  <BellOff size={20} color={colors.tertiary} strokeWidth={iconStroke.regular} />
-                ) : (
-                  <Bell size={20} color={colors.secondary} strokeWidth={iconStroke.regular} />
-                )}
-              </IconButton>
-            ) : null}
-            {isMember ? (
-              <IconButton
-                accessibilityLabel={row.isFavorite ? "Remove from Favorites" : "Add to Favorites"}
-                selected={row.isFavorite}
-                onPress={() => report(place.toggleFavorite(row.id))}
-              >
-                <Star
-                  size={20}
-                  color={row.isFavorite ? colors.tertiary : colors.secondary}
-                  fill={row.isFavorite ? colors.tertiary : "none"}
-                  strokeWidth={iconStroke.regular}
-                />
-              </IconButton>
-            ) : null}
-          </>
+          <View style={styles.headerCenter}>{headerTitle}</View>
         )}
+        <View style={[styles.side, styles.end]}>
+          {row !== undefined && isMember ? (
+            <View>
+              <RoundIconButton
+                accessibilityLabel={`${row.kind === "channel" ? "Channel options" : "Conversation options"}${row.muted ? ", notifications muted" : ""}`}
+                onPress={openMenu}
+              >
+                <Ellipsis size={20} color={colors.onSurface} strokeWidth={iconStroke.regular} />
+              </RoundIconButton>
+              {row.muted ? (
+                <View
+                  pointerEvents="none"
+                  style={[
+                    styles.mutedBadge,
+                    { backgroundColor: colors.surface, borderColor: colors.border },
+                  ]}
+                >
+                  <BellOff size={9} color={colors.tertiary} strokeWidth={iconStroke.strong} />
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
       </View>
 
       {conversationDocs === null ? null : (
@@ -465,7 +487,7 @@ function ChannelChat({
         />
       ) : (
         <KeyboardAvoidingView behavior="padding" style={styles.fill}>
-          <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+          <View style={{ paddingHorizontal: spacing.gutter, gap: spacing.sm }}>
             {place.live === "reconnecting" ? (
               <Banner tone="offline" message="Reconnecting…" />
             ) : null}
@@ -560,7 +582,7 @@ function ChannelChat({
           ) : canPost ? (
             <>
               {dmCaption === null ? null : (
-                <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.xs }}>
+                <View style={{ paddingHorizontal: spacing.gutter, paddingTop: spacing.xs }}>
                   <AppText variant="caption" color="secondary">
                     {dmCaption}
                   </AppText>
@@ -602,9 +624,47 @@ function ChannelChat({
         </KeyboardAvoidingView>
       )}
 
+      <CompactSheet
+        visible={menuOpen && row !== undefined}
+        title={placeName}
+        onClose={() => closeMenuThen(null)}
+        onDismiss={onMenuDismissed}
+      >
+        {row === undefined ? null : (
+          <View style={[styles.menu, { borderColor: colors.border }]}>
+            <MenuRow
+              Glyph={row.muted ? BellOff : Bell}
+              label="Notifications"
+              value={channelNotifyShortLabels[notify]}
+              onPress={() => closeMenuThen(() => setChoosingNotify(true))}
+            />
+            <Divider inset={52} />
+            <MenuRow
+              Glyph={Star}
+              label={row.isFavorite ? "Remove from Favorites" : "Add to Favorites"}
+              starred={row.isFavorite}
+              onPress={() => {
+                closeMenuThen(null);
+                report(place.toggleFavorite(row.id));
+              }}
+            />
+            {row.kind === "channel" ? (
+              <>
+                <Divider inset={52} />
+                <MenuRow
+                  Glyph={Info}
+                  label="Channel details"
+                  onPress={() => closeMenuThen(openDetails)}
+                />
+              </>
+            ) : null}
+          </View>
+        )}
+      </CompactSheet>
+
       <ChannelNotifySheet
         visible={choosingNotify}
-        placeName={row === undefined ? "" : row.kind === "channel" ? `#${row.title}` : row.title}
+        placeName={placeName}
         setting={notify}
         onChange={(setting) => report(workspaceActions.setChannelNotify(channelId, setting))}
         onClose={() => setChoosingNotify(false)}
@@ -625,16 +685,83 @@ function ChannelChat({
   );
 }
 
+/** A row of the header's options: its icon, its words, and what it is set to now. */
+function MenuRow({
+  Glyph,
+  label,
+  value,
+  starred = false,
+  onPress,
+}: {
+  readonly Glyph: Icon;
+  readonly label: string;
+  readonly value?: string;
+  readonly starred?: boolean;
+  readonly onPress: () => void;
+}) {
+  const { colors, spacing } = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={value === undefined ? label : `${label}, ${value}`}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.menuRow,
+        {
+          paddingHorizontal: spacing.lg,
+          gap: spacing.md,
+          backgroundColor: pressed ? colors.hover : "transparent",
+        },
+      ]}
+    >
+      <Glyph
+        size={20}
+        color={starred ? colors.tertiary : colors.secondary}
+        fill={starred ? colors.tertiary : "none"}
+        strokeWidth={iconStroke.regular}
+      />
+      <AppText style={styles.fill} numberOfLines={1}>
+        {label}
+      </AppText>
+      {value === undefined ? null : (
+        <>
+          <AppText variant="footnote" color="secondary" numberOfLines={1}>
+            {value}
+          </AppText>
+          <ChevronRight size={16} color={colors.secondary} strokeWidth={iconStroke.chevron} />
+        </>
+      )}
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   header: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: 52,
+    minHeight: 56,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerOverTabs: { borderBottomWidth: 0 },
-  title: { flexDirection: "row", alignItems: "center" },
+  // Equal sides keep the title centred whatever stands on each.
+  side: { flex: 1, minWidth: 38, flexDirection: "row" },
+  end: { justifyContent: "flex-end" },
+  headerCenter: { flexShrink: 1, alignItems: "center", paddingVertical: 4 },
+  titleRow: { flexDirection: "row", alignItems: "center", maxWidth: "100%" },
+  mutedBadge: {
+    position: "absolute",
+    right: -2,
+    bottom: -2,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  menu: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  menuRow: { flexDirection: "row", alignItems: "center", minHeight: 50 },
   shrink: { flexShrink: 1 },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
   join: { borderTopWidth: StyleSheet.hairlineWidth },

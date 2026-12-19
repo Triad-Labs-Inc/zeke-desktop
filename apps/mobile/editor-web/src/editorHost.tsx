@@ -260,7 +260,7 @@ const applyTheme = (root: HTMLElement, theme: EditorConfig["theme"]) => {
   root.classList.toggle("dark", theme === "dark");
   root.style.colorScheme = theme;
   const variables: ReadonlyArray<readonly [string, string]> = [
-    ["--background", colors.surface],
+    ["--background", colors.docCanvas],
     ["--foreground", colors.onSurface],
     ["--muted-foreground", colors.secondary],
     ["--muted", colors.surfaceMuted],

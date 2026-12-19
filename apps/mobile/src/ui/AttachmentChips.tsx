@@ -43,7 +43,7 @@ export function AttachmentChips({
       horizontal
       showsHorizontalScrollIndicator={false}
       keyboardShouldPersistTaps="handled"
-      contentContainerStyle={{ paddingHorizontal: spacing.sm, gap: spacing.sm }}
+      contentContainerStyle={{ paddingHorizontal: spacing.gutter, gap: spacing.sm }}
     >
       {uploads.map((upload) => {
         const failed = upload.status === "failed" || upload.status === "blocked";

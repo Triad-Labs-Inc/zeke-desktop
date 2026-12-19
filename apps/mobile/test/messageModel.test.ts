@@ -24,6 +24,7 @@ import {
   mentionNamesOf,
   mergeMessages,
   messageMenu,
+  messagePreviewLine,
   newerCopy,
   replierAvatars,
   stillUnsent,
@@ -307,6 +308,27 @@ describe("mention chips", () => {
 });
 
 describe("message helpers", () => {
+  it("previews the message the long-press sheet acts on in one line", () => {
+    expect(messagePreviewLine(message(1), "Ship it\n\n  today ")).toBe("Ship it today");
+    expect(messagePreviewLine(message(2, { deletedAt: localTime(11), text: "" }), "")).toBe(
+      "This message was deleted.",
+    );
+    expect(
+      messagePreviewLine(
+        message(3, {
+          text: "",
+          docShared: { docId: uuidOf(1, 7), title: "Plan", role: "edit" },
+        }),
+        "",
+      ),
+    ).toBe("Shared a doc: Plan");
+    expect(messagePreviewLine({ deletedAt: null, files: [{}] }, "")).toBe("1 file");
+    expect(messagePreviewLine({ deletedAt: null, files: [{}], slackFiles: [{}, {}] }, "  ")).toBe(
+      "3 files",
+    );
+    expect(messagePreviewLine({ deletedAt: null }, "")).toBe("No text");
+  });
+
   it("adds and takes back the reader's reaction as the server would", () => {
     expect(toggledReactions([], "👍", true)).toEqual([
       { emoji: "👍", count: 1, reacted: true, people: [] },

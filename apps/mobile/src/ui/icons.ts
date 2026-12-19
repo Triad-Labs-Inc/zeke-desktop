@@ -5,6 +5,7 @@
  */
 import type HouseIcon from "lucide-react-native/icons/house";
 
+export { default as ArrowUp } from "lucide-react-native/icons/arrow-up";
 export { default as Bell } from "lucide-react-native/icons/bell";
 export { default as BellOff } from "lucide-react-native/icons/bell-off";
 export { default as Bold } from "lucide-react-native/icons/bold";
@@ -30,6 +31,7 @@ export { default as House } from "lucide-react-native/icons/house";
 export { default as ImageIcon } from "lucide-react-native/icons/image";
 export { default as ImagePlus } from "lucide-react-native/icons/image-plus";
 export { default as Inbox } from "lucide-react-native/icons/inbox";
+export { default as Info } from "lucide-react-native/icons/info";
 export { default as Italic } from "lucide-react-native/icons/italic";
 export { default as Layers } from "lucide-react-native/icons/layers";
 export { default as Link } from "lucide-react-native/icons/link";
@@ -37,10 +39,12 @@ export { default as List } from "lucide-react-native/icons/list";
 export { default as ListChecks } from "lucide-react-native/icons/list-checks";
 export { default as ListFilter } from "lucide-react-native/icons/list-filter";
 export { default as Lock } from "lucide-react-native/icons/lock";
+export { default as Mail } from "lucide-react-native/icons/mail";
 export { default as Maximize2 } from "lucide-react-native/icons/maximize-2";
 export { default as MessageCircle } from "lucide-react-native/icons/message-circle";
 export { default as MessageSquare } from "lucide-react-native/icons/message-square";
 export { default as MessageSquareText } from "lucide-react-native/icons/message-square-text";
+export { default as Pencil } from "lucide-react-native/icons/pencil";
 export { default as Plug } from "lucide-react-native/icons/plug";
 export { default as Plus } from "lucide-react-native/icons/plus";
 export { default as Replace } from "lucide-react-native/icons/replace";
