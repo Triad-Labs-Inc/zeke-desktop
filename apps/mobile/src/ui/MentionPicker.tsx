@@ -3,7 +3,7 @@ import type { MentionOption } from "../lib/mentionPicker.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "./AppText.tsx";
 import { Avatar } from "./Avatar.tsx";
-import { QuietLabel } from "./Marks.tsx";
+import { SlackMark } from "./SlackMark.tsx";
 
 /**
  * The `@` picker above the message box: `@channel` and `@here` in a
@@ -96,7 +96,7 @@ export function MentionPicker({
                     {title}
                   </AppText>
                   {option.kind === "person" && option.candidate.slack ? (
-                    <QuietLabel label="Slack" accessibilityLabel="Only in Slack" />
+                    <SlackMark size={12} />
                   ) : null}
                 </View>
                 {subtitle === null ? null : (

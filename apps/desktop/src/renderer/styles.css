@@ -165,13 +165,6 @@
   --pill-danger: #b4412f1a;
   --pill-danger-foreground: #9a3424;
   /*
-   * The small grey Slack mark after a linked channel's name, in the
-   * sidebar and the channel's header (channels.tsx): the design's grey, a
-   * step closer to the background than --muted-foreground, so it reads
-   * as decoration.
-   */
-  --slack-mark: #9b9a97;
-  /*
    * Links in a message's text (message-text.tsx), and the message box's
    * focus ring at 65% (message-composer.tsx). #1d5fbf on white is about
    * 6.1:1, and still above 5:1 on the hover and thread bands.
@@ -326,8 +319,6 @@
   --pill-external-foreground: #f2c879;
   --pill-danger: #f0705c29;
   --pill-danger-foreground: #f6a598;
-  /* A step closer to the background than --muted-foreground, as in light. */
-  --slack-mark: #85827d;
   /* #83b5f0 on #191816 is about 8.3:1. */
   --link: #83b5f0;
   /*
@@ -390,7 +381,6 @@
   --color-pill-external-foreground: var(--pill-external-foreground);
   --color-pill-danger: var(--pill-danger);
   --color-pill-danger-foreground: var(--pill-danger-foreground);
-  --color-slack-mark: var(--slack-mark);
   --color-link: var(--link);
   --color-message-meta: var(--message-meta);
   --color-message-hover: var(--message-hover);

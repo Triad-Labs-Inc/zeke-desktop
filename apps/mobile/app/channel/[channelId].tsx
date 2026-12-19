@@ -55,6 +55,7 @@ import {
   Star,
 } from "../../src/ui/icons.ts";
 import { QuietLabel } from "../../src/ui/Marks.tsx";
+import { SlackMark } from "../../src/ui/SlackMark.tsx";
 import {
   type ComposerEdit,
   type ComposerPrefill,
@@ -374,7 +375,7 @@ function ChannelChat({
               }}
             />
           ) : row.slack ? (
-            <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" />
+            <SlackMark size={14} accessibilityLabel="Synced with Slack" />
           ) : null}
           {row.external ? (
             <QuietLabel

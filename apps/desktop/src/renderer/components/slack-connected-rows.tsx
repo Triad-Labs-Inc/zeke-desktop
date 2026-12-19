@@ -151,7 +151,7 @@ export function ConnectedRows({
           <SlackCardHeader
             leading={
               <SlackCardIconTile>
-                <SlackMark className="size-[18px] text-foreground" />
+                <SlackMark className="size-[18px]" />
               </SlackCardIconTile>
             }
           >

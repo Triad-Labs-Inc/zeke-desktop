@@ -142,7 +142,7 @@ export function ChannelLabel({
       {muted || mentionCount > 0 || slackName !== undefined ? (
         <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">
           {slackName !== undefined ? (
-            <SlackMark data-slack-mark="" className="size-[11px] text-slack-mark" />
+            <SlackMark data-slack-mark="" className="size-[11px]" />
           ) : null}
           {muted ? <MutedMark /> : null}
           {mentionCount > 0 ? (
@@ -162,7 +162,7 @@ export function ChannelLabel({
 }
 
 /**
- * Slack's small grey mark after a linked channel's name in its header,
+ * Slack's mark after a linked channel's name in its header,
  * with "Synced with Slack # name" (the Slack channel's own name) in a
  * tooltip and as its accessible name. A plain button, so the keyboard
  * reaches it and the header's drag region leaves it its clicks; a press
@@ -173,13 +173,7 @@ export function SlackSyncedMark({ slackName }: { slackName: string }) {
   return (
     <Tooltip>
       <TooltipTrigger
-        render={
-          <PlainButton
-            variant="ghost"
-            aria-label={label}
-            className="size-5 shrink-0 p-0 text-slack-mark hover:text-muted-foreground"
-          />
-        }
+        render={<PlainButton variant="ghost" aria-label={label} className="size-5 shrink-0 p-0" />}
       >
         <SlackMark className="size-[13px]" />
       </TooltipTrigger>

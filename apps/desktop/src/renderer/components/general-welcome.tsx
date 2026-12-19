@@ -22,7 +22,7 @@ import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { InviteFromSlackDialog } from "./invite-from-slack-dialog.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
-import { SlackColorMark } from "./slack-mark.tsx";
+import { SlackMark } from "./slack-mark.tsx";
 import { Button } from "./ui/button.tsx";
 
 /** Whether `role` may see the solo first-run card (and open its Create channel dialog). */
@@ -134,7 +134,7 @@ function SoloCard({
         <>
           <div aria-hidden="true" className="border-t border-onboarding-border" />
           <div className="flex flex-wrap items-center gap-3">
-            <SlackColorMark data-slack-color-mark="" className="size-4 shrink-0" />
+            <SlackMark data-slack-color-mark="" className="size-4 shrink-0" />
             <p className="min-w-0 flex-1 text-[13px]/[18px] text-muted-foreground">
               Already using Slack? Bridge channels whenever you’re ready.
             </p>
@@ -235,7 +235,7 @@ export function GeneralSlackStrip({
   return (
     <div className="shrink-0 px-6 pt-3">
       <div className="flex flex-wrap items-center gap-3 rounded-lg border border-onboarding-border bg-sidebar py-2 pr-2 pl-3.5">
-        <SlackColorMark className="size-4 shrink-0" />
+        <SlackMark className="size-4 shrink-0" />
         <p className="min-w-0 flex-1 text-[13px]/[18px]">
           {`${linkedCount} Slack ${linkedCount === 1 ? "channel" : "channels"} linked · Invite teammates from Slack so they can switch over.`}
         </p>

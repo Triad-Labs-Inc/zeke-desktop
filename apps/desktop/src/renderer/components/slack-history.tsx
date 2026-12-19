@@ -138,7 +138,7 @@ export function SlackHistoryLine({ sentAt }: { sentAt: string }) {
             />
           }
         >
-          <SlackMark className="size-[11px] text-slack-mark" />
+          <SlackMark className="size-[11px]" />
           History from Slack, from {day}
         </PopoverTrigger>
         <PopoverContent

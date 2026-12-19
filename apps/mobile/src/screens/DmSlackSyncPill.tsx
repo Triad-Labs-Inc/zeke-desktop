@@ -1,7 +1,7 @@
-import { Alert, Pressable, View } from "react-native";
+import { Alert, Pressable, StyleSheet } from "react-native";
 import type { SlackDmLinkUpdated } from "../lib/wire.ts";
 import type { ActionResult } from "../state/workspaceController.ts";
-import { QuietLabel } from "../ui/Marks.tsx";
+import { SlackMark } from "../ui/SlackMark.tsx";
 
 /**
  * Interactive Slack sync pill for a DM conversation header on iOS.
@@ -68,14 +68,13 @@ export function DmSlackSyncPill({
       return null;
     }
     return (
-      <QuietLabel
-        label="Slack"
+      <SlackMark
+        size={14}
         accessibilityLabel={outbound ? "Synced with Slack" : "Receiving from Slack"}
       />
     );
   }
 
-  const label = canStop ? "Slack" : "Slack paused";
   const accessibilityLabel = canStop
     ? inboundOnly
       ? "Receiving from Slack, stop syncing"
@@ -88,12 +87,20 @@ export function DmSlackSyncPill({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      hitSlop={8}
+      hitSlop={10}
       onPress={openAlert}
+      style={({ pressed }) => [styles.button, pressed ? styles.pressed : null]}
     >
-      <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        <QuietLabel label={label} accessibilityLabel={label} />
-      </View>
+      <SlackMark size={14} muted={!canStop} />
     </Pressable>
   );
 }
+
+const styles = StyleSheet.create({
+  button: {
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 2,
+  },
+  pressed: { opacity: 0.6 },
+});
