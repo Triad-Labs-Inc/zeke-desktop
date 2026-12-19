@@ -190,8 +190,17 @@ type Node =
   | { readonly n: "percent"; readonly arg: Node }
   | { readonly n: "binary"; readonly op: string; readonly left: Node; readonly right: Node };
 
+/** Calculation budgets so shared or malicious workbooks never hang or crash a phone. */
+export const maxFormulaDepth = 64;
+export const maxFormulaSteps = 100_000;
+/** Excel's per-cell text limit: stops exponential CONCAT / `&` growth. */
+export const maxFormulaTextLength = 32_767;
+/** Maximum decimals passed to `Number.prototype.toFixed` (JS throws past 100). */
+const maxFormatDecimals = 20;
+
 const parse = (tokens: ReadonlyArray<Token>): Node | null => {
   let at = 0;
+  let depth = 0;
   const peek = () => tokens[at];
   const isOp = (value: string) => {
     const token = peek();
@@ -223,9 +232,12 @@ const parse = (tokens: ReadonlyArray<Token>): Node | null => {
 
   const unary = (): Node | null => {
     if (isOp("-") || isOp("+")) {
+      if (depth >= maxFormulaDepth) return null;
+      depth += 1;
       const sign = take();
       const op = sign?.t === "op" ? sign.v : "+";
       const arg = unary();
+      depth -= 1;
       return arg === null ? null : { n: "unary", op, arg };
     }
     let node = primary();
@@ -272,15 +284,21 @@ const parse = (tokens: ReadonlyArray<Token>): Node | null => {
           return { n: "value", v: bool(token.v === "TRUE") };
         }
         if (!isOp("(")) return { n: "value", v: error("#NAME?") };
+        if (depth >= maxFormulaDepth) return null;
+        depth += 1;
         take();
         const args: Array<Node> = [];
         if (isOp(")")) {
           take();
+          depth -= 1;
           return { n: "call", name: token.v, args };
         }
         for (;;) {
           const arg = binary(0);
-          if (arg === null) return null;
+          if (arg === null) {
+            depth -= 1;
+            return null;
+          }
           args.push(arg);
           if (isOp(",")) {
             take();
@@ -288,14 +306,19 @@ const parse = (tokens: ReadonlyArray<Token>): Node | null => {
           }
           if (isOp(")")) {
             take();
+            depth -= 1;
             return { n: "call", name: token.v, args };
           }
+          depth -= 1;
           return null;
         }
       }
       default: {
         if (token.v !== "(") return null;
+        if (depth >= maxFormulaDepth) return null;
+        depth += 1;
         const inner = binary(0);
+        depth -= 1;
         if (inner === null || !isOp(")")) return null;
         take();
         return inner;
@@ -356,11 +379,12 @@ const toBool = (value: SheetValue): boolean | SheetValue => {
   }
 };
 
-/** A number as a cell shows it with no format: at most 10 significant digits, no trailing zeros. */
+/** A number as a cell shows it with no format: at most 10 significant digits, no trailing fractional zeros. */
 export const formatNumber = (value: number): string => {
   if (Number.isInteger(value) && Math.abs(value) < 1e15) return String(value);
   const fixed = value.toPrecision(10);
-  return fixed.includes("e") ? fixed : fixed.replace(/\.?0+$/, "");
+  if (fixed.includes("e")) return fixed;
+  return fixed.includes(".") ? fixed.replace(/\.?0+$/, "") : fixed;
 };
 
 const compare = (left: SheetValue, right: SheetValue): number => {
@@ -402,6 +426,7 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
   );
   const visiting = new Set<string>();
   const parsed = new Map<string, Node | null>();
+  let steps = 0;
 
   const sheetOf = (name: string | null, from: string) =>
     name === null ? from : (sheetByName.get(name.toLowerCase()) ?? null);
@@ -417,6 +442,8 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
     if (input === undefined) return empty;
     const key = `${sheetId}\u0000${address}`;
     if (visiting.has(key)) return error("#CIRC!");
+    if (visiting.size >= maxFormulaDepth || steps >= maxFormulaSteps) return error("#ERROR!");
+    steps += 1;
     visiting.add(key);
     const value = isFormula(input) ? evaluateFormula(input, sheetId) : literalValue(input);
     visiting.delete(key);
@@ -432,7 +459,7 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
       parsed.set(input, node);
     }
     if (node === null || node === undefined) return error("#ERROR!");
-    const value = evaluate(node, sheetId);
+    const value = evaluate(node, sheetId, 0);
     return isList(value) ? (value[0] ?? empty) : value;
   };
 
@@ -440,7 +467,9 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
 
   const isList = (value: Evaluated): value is ReadonlyArray<SheetValue> => Array.isArray(value);
 
-  const evaluate = (node: Node, sheetId: string): Evaluated => {
+  const evaluate = (node: Node, sheetId: string, depth: number): Evaluated => {
+    if (depth >= maxFormulaDepth || steps >= maxFormulaSteps) return error("#ERROR!");
+    steps += 1;
     switch (node.n) {
       case "value":
         return node.v;
@@ -452,7 +481,10 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
         const target = sheetOf(node.sheet, sheetId);
         if (target === null) return error("#REF!");
         const size = (node.col2 - node.col1 + 1) * (node.row2 - node.row1 + 1);
-        if (size > studioMaxSheetRangeExpand) return error("#REF!");
+        if (size > studioMaxSheetRangeExpand || steps + size > maxFormulaSteps) {
+          steps = maxFormulaSteps;
+          return error("#ERROR!");
+        }
         const values: Array<SheetValue> = [];
         for (let row = node.row1; row <= node.row2; row += 1) {
           for (let col = node.col1; col <= node.col2; col += 1) {
@@ -462,23 +494,23 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
         return values;
       }
       case "unary": {
-        const arg = scalar(evaluate(node.arg, sheetId));
+        const arg = scalar(evaluate(node.arg, sheetId, depth + 1));
         const value = toNumber(arg);
         if (typeof value !== "number") return value;
         return num(node.op === "-" ? -value : value);
       }
       case "percent": {
-        const value = toNumber(scalar(evaluate(node.arg, sheetId)));
+        const value = toNumber(scalar(evaluate(node.arg, sheetId, depth + 1)));
         return typeof value === "number" ? num(value / 100) : value;
       }
       case "binary":
         return binaryOf(
           node.op,
-          scalar(evaluate(node.left, sheetId)),
-          scalar(evaluate(node.right, sheetId)),
+          scalar(evaluate(node.left, sheetId, depth + 1)),
+          scalar(evaluate(node.right, sheetId, depth + 1)),
         );
       default:
-        return call(node.name, node.args, sheetId);
+        return call(node.name, node.args, sheetId, depth + 1);
     }
   };
 
@@ -488,7 +520,12 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
   const binaryOf = (op: string, left: SheetValue, right: SheetValue): SheetValue => {
     if (left.kind === "error") return left;
     if (right.kind === "error") return right;
-    if (op === "&") return text(toText(left) + toText(right));
+    if (op === "&") {
+      const a = toText(left);
+      const b = toText(right);
+      if (a.length + b.length > maxFormulaTextLength) return error("#VALUE!");
+      return text(a + b);
+    }
     if (["=", "<>", "<", ">", "<=", ">="].includes(op)) {
       const order = compare(left, right);
       switch (op) {
@@ -525,18 +562,22 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
   };
 
   /** Every value the arguments name, ranges spread out. */
-  const spread = (args: ReadonlyArray<Node>, sheetId: string) =>
+  const spread = (args: ReadonlyArray<Node>, sheetId: string, depth: number) =>
     args.flatMap((arg) => {
-      const value = evaluate(arg, sheetId);
+      const value = evaluate(arg, sheetId, depth);
       return isList(value)
         ? value.map((item) => ({ value: item, fromRange: true }))
         : [{ value, fromRange: arg.n === "ref" }];
     });
 
   /** The numbers among the arguments, as SUM reads them; the first error, if any. */
-  const numbersOf = (args: ReadonlyArray<Node>, sheetId: string): Array<number> | SheetValue => {
+  const numbersOf = (
+    args: ReadonlyArray<Node>,
+    sheetId: string,
+    depth: number,
+  ): Array<number> | SheetValue => {
     const numbers: Array<number> = [];
-    for (const { value, fromRange } of spread(args, sheetId)) {
+    for (const { value, fromRange } of spread(args, sheetId, depth)) {
       if (value.kind === "error") return value;
       if (value.kind === "number") numbers.push(value.value);
       else if (!fromRange && value.kind !== "empty") {
@@ -548,18 +589,28 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
     return numbers;
   };
 
-  const one = (args: ReadonlyArray<Node>, index: number, sheetId: string): SheetValue => {
+  const one = (
+    args: ReadonlyArray<Node>,
+    index: number,
+    sheetId: string,
+    depth: number,
+  ): SheetValue => {
     const arg = args[index];
-    return arg === undefined ? empty : scalar(evaluate(arg, sheetId));
+    return arg === undefined ? empty : scalar(evaluate(arg, sheetId, depth));
   };
 
-  const numberArg = (args: ReadonlyArray<Node>, index: number, sheetId: string) =>
-    toNumber(one(args, index, sheetId));
+  const numberArg = (args: ReadonlyArray<Node>, index: number, sheetId: string, depth: number) =>
+    toNumber(one(args, index, sheetId, depth));
 
-  const rounding = (args: ReadonlyArray<Node>, sheetId: string, mode: "near" | "up" | "down") => {
-    const value = numberArg(args, 0, sheetId);
+  const rounding = (
+    args: ReadonlyArray<Node>,
+    sheetId: string,
+    depth: number,
+    mode: "near" | "up" | "down",
+  ) => {
+    const value = numberArg(args, 0, sheetId, depth);
     if (typeof value !== "number") return value;
-    const places = args.length > 1 ? numberArg(args, 1, sheetId) : 0;
+    const places = args.length > 1 ? numberArg(args, 1, sheetId, depth) : 0;
     if (typeof places !== "number") return places;
     const factor = 10 ** Math.trunc(places);
     const scaled = Math.abs(value) * factor;
@@ -572,7 +623,12 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
     return num((Math.sign(value) * rounded) / factor);
   };
 
-  const call = (name: string, args: ReadonlyArray<Node>, sheetId: string): SheetValue => {
+  const call = (
+    name: string,
+    args: ReadonlyArray<Node>,
+    sheetId: string,
+    depth: number,
+  ): SheetValue => {
     switch (name) {
       case "SUM":
       case "AVERAGE":
@@ -580,7 +636,7 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
       case "MAX":
       case "PRODUCT":
       case "MEDIAN": {
-        const numbers = numbersOf(args, sheetId);
+        const numbers = numbersOf(args, sheetId, depth);
         if (!Array.isArray(numbers)) return numbers;
         if (name === "SUM") return num(numbers.reduce((sum, value) => sum + value, 0));
         if (name === "PRODUCT") return num(numbers.reduce((product, value) => product * value, 1));
@@ -588,8 +644,14 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
         if (name === "AVERAGE") {
           return num(numbers.reduce((sum, value) => sum + value, 0) / numbers.length);
         }
-        if (name === "MIN") return num(Math.min(...numbers));
-        if (name === "MAX") return num(Math.max(...numbers));
+        if (name === "MIN" || name === "MAX") {
+          let best = numbers[0]!;
+          for (let index = 1; index < numbers.length; index += 1) {
+            const candidate = numbers[index]!;
+            if (name === "MIN" ? candidate < best : candidate > best) best = candidate;
+          }
+          return num(best);
+        }
         const sorted = [...numbers].sort((a, b) => a - b);
         const middle = Math.floor(sorted.length / 2);
         return num(
@@ -599,27 +661,31 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
         );
       }
       case "COUNT":
-        return num(spread(args, sheetId).filter(({ value }) => value.kind === "number").length);
+        return num(
+          spread(args, sheetId, depth).filter(({ value }) => value.kind === "number").length,
+        );
       case "COUNTA":
-        return num(spread(args, sheetId).filter(({ value }) => value.kind !== "empty").length);
+        return num(
+          spread(args, sheetId, depth).filter(({ value }) => value.kind !== "empty").length,
+        );
       case "IF": {
-        const test = toBool(one(args, 0, sheetId));
+        const test = toBool(one(args, 0, sheetId, depth));
         if (typeof test !== "boolean") return test;
         return test
           ? args.length > 1
-            ? one(args, 1, sheetId)
+            ? one(args, 1, sheetId, depth)
             : bool(true)
           : args.length > 2
-            ? one(args, 2, sheetId)
+            ? one(args, 2, sheetId, depth)
             : bool(false);
       }
       case "IFERROR": {
-        const value = one(args, 0, sheetId);
-        return value.kind === "error" ? one(args, 1, sheetId) : value;
+        const value = one(args, 0, sheetId, depth);
+        return value.kind === "error" ? one(args, 1, sheetId, depth) : value;
       }
       case "AND":
       case "OR": {
-        const values = spread(args, sheetId).filter(({ value }) => value.kind !== "empty");
+        const values = spread(args, sheetId, depth).filter(({ value }) => value.kind !== "empty");
         let result = name === "AND";
         for (const { value } of values) {
           const read = toBool(value);
@@ -629,19 +695,19 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
         return bool(result);
       }
       case "NOT": {
-        const read = toBool(one(args, 0, sheetId));
+        const read = toBool(one(args, 0, sheetId, depth));
         return typeof read === "boolean" ? bool(!read) : read;
       }
       case "ROUND":
-        return rounding(args, sheetId, "near");
+        return rounding(args, sheetId, depth, "near");
       case "ROUNDUP":
-        return rounding(args, sheetId, "up");
+        return rounding(args, sheetId, depth, "up");
       case "ROUNDDOWN":
-        return rounding(args, sheetId, "down");
+        return rounding(args, sheetId, depth, "down");
       case "ABS":
       case "INT":
       case "SQRT": {
-        const value = numberArg(args, 0, sheetId);
+        const value = numberArg(args, 0, sheetId, depth);
         if (typeof value !== "number") return value;
         if (name === "ABS") return num(Math.abs(value));
         if (name === "INT") return num(Math.floor(value));
@@ -649,9 +715,9 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
       }
       case "POWER":
       case "MOD": {
-        const a = numberArg(args, 0, sheetId);
+        const a = numberArg(args, 0, sheetId, depth);
         if (typeof a !== "number") return a;
-        const b = numberArg(args, 1, sheetId);
+        const b = numberArg(args, 1, sheetId, depth);
         if (typeof b !== "number") return b;
         if (name === "POWER") return num(a ** b);
         return b === 0 ? error("#DIV/0!") : num(a - b * Math.floor(a / b));
@@ -659,9 +725,11 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
       case "CONCAT":
       case "CONCATENATE": {
         let out = "";
-        for (const { value } of spread(args, sheetId)) {
+        for (const { value } of spread(args, sheetId, depth)) {
           if (value.kind === "error") return value;
-          out += toText(value);
+          const part = toText(value);
+          if (out.length + part.length > maxFormulaTextLength) return error("#VALUE!");
+          out += part;
         }
         return text(out);
       }
@@ -669,7 +737,7 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
       case "UPPER":
       case "LOWER":
       case "TRIM": {
-        const value = one(args, 0, sheetId);
+        const value = one(args, 0, sheetId, depth);
         if (value.kind === "error") return value;
         const words = toText(value);
         if (name === "LEN") return num(words.length);
@@ -693,19 +761,28 @@ export const calculateWorkbook = (workbook: StudioSheetsWorkbook): WorkbookValue
   return done;
 };
 
-/** A calculated value as its cell shows it, with its number format when it has a simple one. */
+/** The simple numeric, currency, or percentage formats the phone formats directly. */
+const simpleNumberFormatPattern = /^([$€£¥])?([#0,]+)(?:\.(0+))?(%)?$/;
+
+/** A calculated value as its cell shows it, with its number format when it matches the supported subset. */
 export const displayValue = (value: SheetValue, numberFormat?: string): string => {
   if (value.kind !== "number") return toText(value);
   if (numberFormat === undefined || numberFormat === "" || numberFormat === "General") {
     return formatNumber(value.value);
   }
-  const percent = numberFormat.includes("%");
-  const decimals = /\.(0+)/.exec(numberFormat)?.[1]?.length ?? 0;
-  const grouped = numberFormat.includes(",");
+  const match = simpleNumberFormatPattern.exec(numberFormat.trim());
+  if (match === null) {
+    return formatNumber(value.value);
+  }
+  const prefix = match[1] ?? "";
+  const wholePattern = match[2] ?? "0";
+  const decimals = Math.min(maxFormatDecimals, (match[3] ?? "").length);
+  const percent = match[4] === "%";
+  const grouped = wholePattern.includes(",");
   const shown = percent ? value.value * 100 : value.value;
+  if (!Number.isFinite(shown)) return formatNumber(value.value);
   const fixed = Math.abs(shown).toFixed(decimals);
   const [whole = "0", fraction] = fixed.split(".");
   const wholeShown = grouped ? whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") : whole;
-  const prefix = /^[$€£¥]/.exec(numberFormat)?.[0] ?? "";
   return `${shown < 0 ? "-" : ""}${prefix}${wholeShown}${fraction === undefined ? "" : `.${fraction}`}${percent ? "%" : ""}`;
 };

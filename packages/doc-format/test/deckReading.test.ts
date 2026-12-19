@@ -491,9 +491,17 @@ describe("how large a dense deck is", () => {
    * - 100 slides (Studio's limit): 402,812 bytes, 26.85% of docMaxEncodedBytes.
    */
   it("is 321,750 bytes at 80 slides, well under the size limit and its 80% warning", () => {
-    const bytes = deckToYjsUpdate(denseDeck(80)).byteLength;
-    expect(bytes).toBe(321_750);
-    expect(bytes).toBeLessThan(docMaxEncodedBytes * 0.8);
+    // Fix the Y.Doc clientID to a 5-byte varuint so random clientIDs (< 2^28) don't flake exact byte counts.
+    const ydoc = new Y.Doc();
+    ydoc.clientID = 0x1000_0000;
+    try {
+      writeDeckToYDoc(ydoc, denseDeck(80));
+      const bytes = Y.encodeStateAsUpdate(ydoc).byteLength;
+      expect(bytes).toBe(321_750);
+      expect(bytes).toBeLessThan(docMaxEncodedBytes * 0.8);
+    } finally {
+      ydoc.destroy();
+    }
   });
 
   it("fits at Studio's most slides", () => {

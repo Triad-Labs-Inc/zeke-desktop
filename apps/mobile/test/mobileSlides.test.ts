@@ -11,6 +11,7 @@ import {
   applyDeckCommands,
   clampSlideIndex,
   fitSlide,
+  mergeConcurrentText,
   mimeTypeOfDataUrl,
   paragraphsText,
   presentCounter,
@@ -169,5 +170,40 @@ describe("the phone's deck model", () => {
     expect(svg.startsWith("<svg")).toBe(true);
     expect(svg).toContain("Launch plan");
     expect(mimeTypeOfDataUrl("data:image/png;base64,AAAA")).toBe("image/png");
+  });
+
+  it("keeps UTF-16 emoji pairs intact when editing text boxes", () => {
+    const ydoc = deckCopy();
+    const readTitle = () => {
+      const slide = readDeckFromYDoc(ydoc).slides[0]!;
+      const box = slide.elements.find((each) => each.kind === "text")!;
+      return { slide, box };
+    };
+    const { slide: s1, box: b1 } = readTitle();
+    expect(applyDeckCommands(ydoc, textBoxEditCommands(s1.id, b1, "Ship 😀 today"))).toBeNull();
+    const { slide: s2, box: b2 } = readTitle();
+    expect(paragraphsText(b2.paragraphs)).toBe("Ship 😀 today");
+    // Changing 😀 to 😁 shares the high surrogate 0xD83D; must replace the whole pair without \uFFFD.
+    expect(applyDeckCommands(ydoc, textBoxEditCommands(s2.id, b2, "Ship 😁 today"))).toBeNull();
+    const { box: b3 } = readTitle();
+    expect(paragraphsText(b3.paragraphs)).toBe("Ship 😁 today");
+    expect(paragraphsText(b3.paragraphs)).not.toContain("\uFFFD");
+  });
+
+  it("merges non-overlapping concurrent slide text edits and flags true conflicts", () => {
+    expect(mergeConcurrentText("Hello world", "Hello world!", "Hello world")).toEqual({
+      kind: "unchanged",
+    });
+    expect(mergeConcurrentText("Hello world", "Hello world!", "Hi world")).toEqual({
+      kind: "merged",
+      text: "Hi world!",
+    });
+    expect(mergeConcurrentText("Hello world", "Hi world", "Hello there")).toEqual({
+      kind: "merged",
+      text: "Hi there",
+    });
+    expect(mergeConcurrentText("Hello world", "Hello friend", "Hello team")).toEqual({
+      kind: "conflict",
+    });
   });
 });

@@ -122,8 +122,10 @@ export const createSpacesController = (services: SpacesServices) => {
   let snapshot: SpacesSnapshot = initialSnapshot;
   let binding: WorkspaceBinding | null = null;
   let generation = 0;
-  /** Grows with every write the server confirmed: a list read that started before is read again. */
+  /** Grows with every write the server confirmed: a list or home read that started before is read again. */
   let writeEpoch = 0;
+  /** Per-Space read counter so out-of-order `loadHome` answers never overwrite newer ones. */
+  const homeReads = new Map<string, number>();
   let serverAnswered = false;
   let connected = false;
   /** Grows when the account or workspace changes (not for a new token). */
@@ -191,11 +193,18 @@ export const createSpacesController = (services: SpacesServices) => {
     if (bound === null) {
       return;
     }
+    const epoch = writeEpoch;
+    const readId = (homeReads.get(spaceId) ?? 0) + 1;
+    homeReads.set(spaceId, readId);
     const [details, docs] = await Promise.all([
       api.getSpace(bound.token, bound.workspaceId, spaceId),
       api.listSpaceDocs(bound.token, bound.workspaceId, spaceId),
     ]);
-    if (current(started) === null) {
+    if (current(started) === null || homeReads.get(spaceId) !== readId) {
+      return;
+    }
+    if (epoch !== writeEpoch) {
+      void loadHome(spaceId);
       return;
     }
     if ((!details.ok && isSpaceGone(details.error)) || (!docs.ok && isSpaceGone(docs.error))) {
@@ -288,6 +297,7 @@ export const createSpacesController = (services: SpacesServices) => {
     if (!sameWorkspace) {
       placeVersion += 1;
       serverAnswered = false;
+      homeReads.clear();
       update(next === null ? initialSnapshot : { ...initialSnapshot, status: "loading" });
     }
     if (next === null) {

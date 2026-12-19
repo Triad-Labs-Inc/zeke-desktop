@@ -167,12 +167,45 @@ describe("the phone's formula calculation", () => {
     });
   });
 
-  it("formats numbers as a cell shows them", () => {
+  it("formats numbers as a cell shows them, preserving integer zeros and falling back safely", () => {
     expect(formatNumber(0.1 + 0.2)).toBe("0.3");
     expect(formatNumber(1234)).toBe("1234");
+    expect(formatNumber(1_234_567_890.1)).toBe("1234567890");
+    expect(formatNumber(1_000_000_000.0001)).toBe("1000000000");
     expect(displayValue({ kind: "number", value: 1234.5 }, "#,##0.00")).toBe("1,234.50");
     expect(displayValue({ kind: "number", value: 0.256 }, "0.0%")).toBe("25.6%");
     expect(displayValue({ kind: "number", value: -1500 }, "$#,##0")).toBe("-$1,500");
+    // Unrecognized custom formats fall back cleanly instead of rounding or crashing.
+    expect(displayValue({ kind: "number", value: 0.000001 }, "0.00E+00")).toBe("0.000001");
+    expect(displayValue({ kind: "number", value: 45000 }, "yyyy-mm-dd")).toBe("45000");
+    // Excess decimal zeros never throw RangeError in Number.prototype.toFixed.
+    expect(displayValue({ kind: "number", value: 1.5 }, `0.${"0".repeat(120)}`)).toBe(
+      `1.5${"0".repeat(19)}`,
+    );
+  });
+
+  it("caps formula recursion depth and text growth instead of crashing a phone", () => {
+    // Exponential string doubling via CONCAT / & returns #VALUE! instead of OOM.
+    const doubling: Record<string, string> = { A1: "abcdefghij" };
+    for (let row = 2; row <= 20; row += 1) {
+      doubling[`A${row}`] = `=CONCAT(A${row - 1},A${row - 1})`;
+    }
+    const textValues = shown(workbookOf([{ name: "Sheet1", inputs: doubling }]));
+    expect(textValues["A20"]).toBe("#VALUE!");
+
+    // Deep reverse cell reference chain past maxFormulaDepth returns #ERROR! instead of stack overflow.
+    const chain: Record<string, string> = {};
+    for (let row = 1; row < 80; row += 1) {
+      chain[`A${row}`] = `=A${row + 1}+1`;
+    }
+    chain["A80"] = "1";
+    const chainValues = shown(workbookOf([{ name: "Sheet1", inputs: chain }]));
+    expect(chainValues["A1"]).toBe("#ERROR!");
+
+    // Deeply nested parentheses return #ERROR! instead of overflowing parse().
+    const deepParens = `=${"(".repeat(80)}1${")".repeat(80)}`;
+    const parenValues = shown(workbookOf([{ name: "Sheet1", inputs: { A1: deepParens } }]));
+    expect(parenValues["A1"]).toBe("#ERROR!");
   });
 });
 

@@ -34,7 +34,9 @@ import {
   deckImageIds,
   firstSlideCommand,
   fitSlide,
+  mergeConcurrentText,
   mimeTypeOfDataUrl,
+  paragraphsText,
   presentCounter,
   slideCommentPins,
   slideCounter,
@@ -58,12 +60,12 @@ import { askToRename, StudioDocHeader, useStudioDocLink } from "./StudioDocChrom
 
 /** What the quick edit sheet is changing: the slide's notes, or one of its text boxes. */
 type EditTarget =
-  | { readonly kind: "notes"; readonly slideId: string; readonly text: string }
+  | { readonly kind: "notes"; readonly slideId: string; readonly baseText: string }
   | {
       readonly kind: "text";
       readonly slideId: string;
       readonly elementId: string;
-      readonly text: string;
+      readonly baseText: string;
     };
 
 const emptyDeckSvg = new Map<string, string>();
@@ -100,10 +102,12 @@ export function SlidesEditorView({
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [editing, setEditing] = useState<EditTarget | null>(null);
   const [draft, setDraft] = useState("");
+  const [editConflict, setEditConflict] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [assets, setAssets] = useState<Readonly<Record<string, StudioSlideResolvedAsset>>>({});
   const afterOptions = useRef<(() => void) | null>(null);
   const stage = useRef<FlatList<StudioSlide>>(null);
+  const stageIndex = useRef(0);
 
   const { copy } = view;
   const deck: StudioSlidesDeck = useMemo(() => readDeckFromYDoc(copy.ydoc), [copy]);
@@ -170,6 +174,16 @@ export function SlidesEditorView({
     return drawn;
   }, [deck, count, assets]);
 
+  // Keep the horizontal stage aligned whenever the selected slide index moves
+  // (after adding/deleting a slide or remote inserts/deletes before it).
+  const stageSize = fitSlide(stageWidth, stageWidth);
+  useEffect(() => {
+    if (count === 0 || stageSize.width <= 0) return;
+    if (stageIndex.current === current) return;
+    stageIndex.current = current;
+    stage.current?.scrollToIndex({ index: current, animated: true });
+  }, [current, count, stageSize.width]);
+
   // The comment an Inbox item or a notification asked for opens once per tap.
   useEffect(() => {
     if (commentFocus !== undefined) link.comments.focusComment(commentFocus.commentId);
@@ -191,9 +205,9 @@ export function SlidesEditorView({
     );
   }
 
-  const stageSize = fitSlide(stageWidth, stageWidth);
   const goTo = (next: number) => {
     const target = clampSlideIndex(next, count);
+    stageIndex.current = target;
     setIndex(target);
     stage.current?.scrollToIndex({ index: target, animated: true });
   };
@@ -206,7 +220,8 @@ export function SlidesEditorView({
   };
 
   const openEdit = (target: EditTarget) => {
-    setDraft(target.text);
+    setDraft(target.baseText);
+    setEditConflict(false);
     setEditing(target);
   };
 
@@ -215,20 +230,54 @@ export function SlidesEditorView({
     const target = deck.slides.find((each) => each.id === editing.slideId);
     if (target === undefined) {
       setEditing(null);
+      setEditConflict(false);
       setProblem("That slide isn't in the deck any more.");
       return;
     }
     if (editing.kind === "notes") {
-      if (apply([{ type: "set_notes", slideId: target.id, notes: draft }])) setEditing(null);
+      const liveNotes = target.notes ?? "";
+      const merged = editConflict
+        ? { kind: "merged" as const, text: draft }
+        : mergeConcurrentText(editing.baseText, liveNotes, draft);
+      if (merged.kind === "unchanged") {
+        setEditing(null);
+        setEditConflict(false);
+        return;
+      }
+      if (merged.kind === "conflict") {
+        setEditConflict(true);
+        return;
+      }
+      if (apply([{ type: "set_notes", slideId: target.id, notes: merged.text }])) {
+        setEditing(null);
+        setEditConflict(false);
+      }
       return;
     }
     const element = target.elements.find((each) => each.id === editing.elementId);
     if (element === undefined || element.kind !== "text") {
       setEditing(null);
+      setEditConflict(false);
       setProblem("That text box isn't on the slide any more.");
       return;
     }
-    if (apply(textBoxEditCommands(target.id, element, draft))) setEditing(null);
+    const liveText = paragraphsText(element.paragraphs);
+    const merged = editConflict
+      ? { kind: "merged" as const, text: draft }
+      : mergeConcurrentText(editing.baseText, liveText, draft);
+    if (merged.kind === "unchanged") {
+      setEditing(null);
+      setEditConflict(false);
+      return;
+    }
+    if (merged.kind === "conflict") {
+      setEditConflict(true);
+      return;
+    }
+    if (apply(textBoxEditCommands(target.id, element, merged.text))) {
+      setEditing(null);
+      setEditConflict(false);
+    }
   };
 
   const fromOptions = (then: () => void) => {
@@ -342,9 +391,20 @@ export function SlidesEditorView({
                 offset: stageSize.width * at,
                 index: at,
               })}
-              onMomentumScrollEnd={(event) =>
-                setIndex(Math.round(event.nativeEvent.contentOffset.x / stageSize.width))
-              }
+              onMomentumScrollEnd={(event) => {
+                const next = clampSlideIndex(
+                  Math.round(event.nativeEvent.contentOffset.x / stageSize.width),
+                  count,
+                );
+                stageIndex.current = next;
+                setIndex(next);
+              }}
+              onScrollToIndexFailed={({ index: targetIndex }) => {
+                stage.current?.scrollToOffset({
+                  offset: targetIndex * stageSize.width,
+                  animated: false,
+                });
+              }}
               style={{ width: stageSize.width, height: stageSize.height, borderRadius: radii.lg }}
               renderItem={({ item, index: at }) => (
                 <Pressable
@@ -399,7 +459,7 @@ export function SlidesEditorView({
               {...(view.canEdit
                 ? {
                     onPress: () =>
-                      openEdit({ kind: "notes", slideId: slide.id, text: slide.notes ?? "" }),
+                      openEdit({ kind: "notes", slideId: slide.id, baseText: slide.notes ?? "" }),
                   }
                 : {})}
             >
@@ -422,7 +482,7 @@ export function SlidesEditorView({
                           kind: "text",
                           slideId: slide.id,
                           elementId: box.elementId,
-                          text: box.text,
+                          baseText: box.text,
                         })
                       }
                       style={({ pressed }) => [
@@ -591,14 +651,26 @@ export function SlidesEditorView({
       <CompactSheet
         visible={editing !== null}
         title={editing?.kind === "notes" ? "Speaker notes" : "Edit text"}
-        onClose={() => setEditing(null)}
+        onClose={() => {
+          setEditing(null);
+          setEditConflict(false);
+        }}
       >
         <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined}>
           <View style={{ gap: spacing.md }}>
+            {editConflict ? (
+              <Banner
+                tone="problem"
+                message="Someone else edited this while you were typing. Tap Save again to replace their edit, or close to keep theirs."
+              />
+            ) : null}
             <TextInput
               accessibilityLabel={editing?.kind === "notes" ? "Speaker notes" : "Text"}
               value={draft}
-              onChangeText={setDraft}
+              onChangeText={(value) => {
+                setDraft(value);
+                if (editConflict) setEditConflict(false);
+              }}
               multiline
               autoFocus
               textAlignVertical="top"
@@ -614,7 +686,11 @@ export function SlidesEditorView({
                 },
               ]}
             />
-            <Button label="Save" onPress={saveEdit} disabled={!view.canEdit} />
+            <Button
+              label={editConflict ? "Replace their edit" : "Save"}
+              onPress={saveEdit}
+              disabled={!view.canEdit}
+            />
           </View>
         </KeyboardAvoidingView>
       </CompactSheet>

@@ -129,7 +129,20 @@ export default function SpaceScreen() {
     );
   };
 
+  const addableMembers = useMemo(() => {
+    if (!canEdit || details === null) return [];
+    const inSpace = new Set(details.members.map(({ userId }) => userId));
+    return workspace.members
+      .filter((member) => member.role !== "guest" && !inSpace.has(member.userId))
+      .sort(
+        (a, b) =>
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) ||
+          a.userId.localeCompare(b.userId),
+      );
+  }, [canEdit, details, workspace.members]);
+
   if (missing || space === null) {
+    const loadProblem = home?.problem ?? null;
     return (
       <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
         <View style={[styles.header, { paddingHorizontal: spacing.gutter }]}>
@@ -139,12 +152,28 @@ export default function SpaceScreen() {
         </View>
         <View style={[styles.center, { padding: spacing.xl, gap: spacing.md }]}>
           <AppText variant="headline" align="center">
-            {missing ? "This space isn't available" : "Opening space…"}
+            {missing
+              ? "This space isn't available"
+              : loadProblem !== null
+                ? "Couldn't open space"
+                : "Opening space…"}
           </AppText>
           {missing ? (
             <AppText color="secondary" align="center">
               It was deleted, or you're no longer in it.
             </AppText>
+          ) : loadProblem !== null ? (
+            <>
+              <AppText color="secondary" align="center">
+                {loadProblem}
+              </AppText>
+              <SmallButton
+                label="Try again"
+                onPress={() => {
+                  void actions.openHome(spaceId);
+                }}
+              />
+            </>
           ) : null}
         </View>
       </SafeAreaView>
@@ -407,42 +436,96 @@ export default function SpaceScreen() {
         visible={sheet === "members"}
         title="Members"
         subtitle={
-          canEdit ? "Tap someone to change their role." : memberCountLabel(space.memberCount)
+          canEdit ? "Tap someone to add or change their role." : memberCountLabel(space.memberCount)
         }
         onClose={() => setSheet(null)}
       >
         {details === null ? (
           <DocsQuietLine>Members show once the space loads.</DocsQuietLine>
         ) : (
-          <View style={[styles.members, { borderColor: colors.border }]}>
-            {details.members.map((member, index) => (
-              <Pressable
-                key={member.userId}
-                accessibilityRole={canEdit && member.userId !== viewerId ? "button" : "text"}
-                accessibilityLabel={`${member.name}, ${roleWords[member.role]}`}
-                disabled={!canEdit || member.userId === viewerId}
-                onPress={() => memberActions(member)}
-                style={({ pressed }) => [
-                  styles.member,
-                  {
-                    paddingHorizontal: spacing.lg,
-                    gap: spacing.md,
-                    borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
-                    borderTopColor: colors.border,
-                    backgroundColor: pressed ? colors.hover : "transparent",
-                  },
-                ]}
-              >
-                <Avatar name={member.name} tintKey={member.userId} size={32} shape="circle" />
-                <AppText numberOfLines={1} style={styles.fill}>
-                  {member.userId === viewerId ? `${member.name} (you)` : member.name}
-                </AppText>
-                <AppText variant="footnote" color="secondary">
-                  {roleWords[member.role]}
-                </AppText>
-              </Pressable>
-            ))}
-          </View>
+          <>
+            <View style={[styles.members, { borderColor: colors.border }]}>
+              {details.members.map((member, index) => (
+                <Pressable
+                  key={member.userId}
+                  accessibilityRole={canEdit && member.userId !== viewerId ? "button" : "text"}
+                  accessibilityLabel={`${member.name}, ${roleWords[member.role]}`}
+                  disabled={!canEdit || member.userId === viewerId}
+                  onPress={() => memberActions(member)}
+                  style={({ pressed }) => [
+                    styles.member,
+                    {
+                      paddingHorizontal: spacing.lg,
+                      gap: spacing.md,
+                      borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
+                      borderTopColor: colors.border,
+                      backgroundColor: pressed ? colors.hover : "transparent",
+                    },
+                  ]}
+                >
+                  <Avatar name={member.name} tintKey={member.userId} size={32} shape="circle" />
+                  <AppText numberOfLines={1} style={styles.fill}>
+                    {member.userId === viewerId ? `${member.name} (you)` : member.name}
+                  </AppText>
+                  <AppText variant="footnote" color="secondary">
+                    {roleWords[member.role]}
+                  </AppText>
+                </Pressable>
+              ))}
+            </View>
+            {canEdit ? (
+              addableMembers.length === 0 ? (
+                <DocsQuietLine>Everyone in this workspace is already in this space.</DocsQuietLine>
+              ) : (
+                <View style={{ gap: spacing.xs }}>
+                  <AppText variant="label" color="secondary" style={styles.sectionLabel}>
+                    ADD PEOPLE
+                  </AppText>
+                  <View style={[styles.members, { borderColor: colors.border }]}>
+                    {addableMembers.map((person, index) => (
+                      <Pressable
+                        key={person.userId}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Add ${person.name} to ${space.name}`}
+                        onPress={() =>
+                          showActionMenu(
+                            `Add ${person.name}`,
+                            roleChoices.map((choice) => ({
+                              label: roleWords[choice],
+                              onPress: () => {
+                                void report(actions.setMemberRole(spaceId, person.userId, choice));
+                              },
+                            })),
+                          )
+                        }
+                        style={({ pressed }) => [
+                          styles.member,
+                          {
+                            paddingHorizontal: spacing.lg,
+                            gap: spacing.md,
+                            borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
+                            borderTopColor: colors.border,
+                            backgroundColor: pressed ? colors.hover : "transparent",
+                          },
+                        ]}
+                      >
+                        <Avatar
+                          name={person.name}
+                          tintKey={person.userId}
+                          size={32}
+                          shape="circle"
+                        />
+                        <AppText numberOfLines={1} style={styles.fill}>
+                          {person.name}
+                        </AppText>
+                        <Plus size={16} color={colors.secondary} strokeWidth={iconStroke.regular} />
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+              )
+            ) : null}
+          </>
         )}
       </CompactSheet>
 
@@ -502,4 +585,5 @@ const styles = StyleSheet.create({
   },
   members: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   member: { flexDirection: "row", alignItems: "center", minHeight: 52 },
+  sectionLabel: { paddingHorizontal: 4, textTransform: "uppercase" },
 });

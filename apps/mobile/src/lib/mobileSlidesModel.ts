@@ -97,22 +97,27 @@ const positionAt = (text: string, flat: number): StudioSlideTextPosition => {
   return { paragraph, offset: flat - start };
 };
 
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
+const normalizeNewlines = (text: string) => text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+
 /**
- * The commands that make the text box read `next`: only the part that
- * changed is deleted and typed, so the rest keeps its formatting, and
- * someone else's edit to another part of the box is never undone.
- * Nothing when it reads `next` already.
+ * The changed span `[head, before.length - tail)` between `before` and
+ * `after`, with boundaries kept outside UTF-16 surrogate pairs so emoji
+ * edits never split a pair into lone surrogates.
  */
-export const textBoxEditCommands = (
-  slideId: string,
-  element: Extract<StudioSlideElement, { readonly kind: "text" }>,
-  next: string,
-): ReadonlyArray<StudioSlidesCommand> => {
-  const before = paragraphsText(element.paragraphs);
-  const after = next.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
-  if (before === after) return [];
+const safeDiffSpan = (before: string, after: string) => {
   let head = 0;
   while (head < before.length && head < after.length && before[head] === after[head]) head += 1;
+  if (
+    head > 0 &&
+    isHighSurrogate(before.charCodeAt(head - 1)) &&
+    ((head < before.length && isLowSurrogate(before.charCodeAt(head))) ||
+      (head < after.length && isLowSurrogate(after.charCodeAt(head))))
+  ) {
+    head -= 1;
+  }
   let tail = 0;
   while (
     tail < before.length - head &&
@@ -121,24 +126,96 @@ export const textBoxEditCommands = (
   ) {
     tail += 1;
   }
+  if (
+    tail > 0 &&
+    ((before.length - tail > 0 &&
+      isHighSurrogate(before.charCodeAt(before.length - tail - 1)) &&
+      isLowSurrogate(before.charCodeAt(before.length - tail))) ||
+      (after.length - tail > 0 &&
+        isHighSurrogate(after.charCodeAt(after.length - tail - 1)) &&
+        isLowSurrogate(after.charCodeAt(after.length - tail))))
+  ) {
+    tail -= 1;
+  }
+  return {
+    start: head,
+    end: before.length - tail,
+    insert: after.slice(head, after.length - tail),
+  };
+};
+
+/**
+ * Reconciles `local` (edited from `base`) against `remote` (what the slide
+ * holds now):
+ * - unchanged local edit keeps `remote` untouched (`kind: "unchanged"`),
+ * - unchanged remote or non-overlapping edits merge cleanly (`kind: "merged"`),
+ * - overlapping edits report a conflict (`kind: "conflict"`) so the user can
+ *   choose instead of silently overwriting a teammate's edit.
+ */
+export const mergeConcurrentText = (
+  baseText: string,
+  remoteText: string,
+  localText: string,
+):
+  | { readonly kind: "unchanged" }
+  | { readonly kind: "merged"; readonly text: string }
+  | { readonly kind: "conflict" } => {
+  const base = normalizeNewlines(baseText);
+  const remote = normalizeNewlines(remoteText);
+  const local = normalizeNewlines(localText);
+  if (local === base) return { kind: "unchanged" };
+  if (remote === base || remote === local) return { kind: "merged", text: local };
+  const localEdit = safeDiffSpan(base, local);
+  const remoteEdit = safeDiffSpan(base, remote);
+  // Disjoint edits: one ends strictly before the other starts (or at different points for inserts).
+  if (localEdit.end < remoteEdit.start) {
+    const merged =
+      remote.slice(0, localEdit.start) + localEdit.insert + remote.slice(localEdit.end);
+    return { kind: "merged", text: merged };
+  }
+  if (remoteEdit.end < localEdit.start) {
+    const shift = remoteEdit.insert.length - (remoteEdit.end - remoteEdit.start);
+    const merged =
+      remote.slice(0, localEdit.start + shift) +
+      localEdit.insert +
+      remote.slice(localEdit.end + shift);
+    return { kind: "merged", text: merged };
+  }
+  return { kind: "conflict" };
+};
+
+/**
+ * The commands that make the text box read `next`: only the part that
+ * changed is deleted and typed, on whole-character boundaries, so the rest
+ * keeps its formatting and emoji are never split. Nothing when it reads
+ * `next` already.
+ */
+export const textBoxEditCommands = (
+  slideId: string,
+  element: Extract<StudioSlideElement, { readonly kind: "text" }>,
+  next: string,
+): ReadonlyArray<StudioSlidesCommand> => {
+  const before = paragraphsText(element.paragraphs);
+  const after = normalizeNewlines(next);
+  if (before === after) return [];
+  const { start, end, insert } = safeDiffSpan(before, after);
   const commands: Array<StudioSlidesCommand> = [];
   const elementId = element.id;
-  if (before.length - tail > head) {
+  if (end > start) {
     commands.push({
       type: "delete_text",
       slideId,
       elementId,
-      range: { start: positionAt(before, head), end: positionAt(before, before.length - tail) },
+      range: { start: positionAt(before, start), end: positionAt(before, end) },
     });
   }
-  const typed = after.slice(head, after.length - tail);
-  if (typed.length > 0) {
+  if (insert.length > 0) {
     commands.push({
       type: "insert_text",
       slideId,
       elementId,
-      at: positionAt(before, head),
-      text: typed,
+      at: positionAt(before, start),
+      text: insert,
     });
   }
   return commands;
