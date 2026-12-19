@@ -416,13 +416,13 @@ export const createStudioPreviewAndSearchActions = (
             const updated: Array<StudioLibraryFile> = [];
             for (const entry of files) {
               const active = activeById.get(entry.fileId);
-              if (active === undefined) {
+              if (active !== undefined && active !== entry) {
                 changed = true;
-              } else {
-                if (active !== entry) {
-                  changed = true;
-                }
                 updated.push(active);
+              } else {
+                // Keep entries outside a limited library snapshot; confirmed soft-deletes
+                // arrive via `reconcileLibraryUpserts` with `deletedAt !== null`.
+                updated.push(entry);
               }
             }
             if (changed) {
@@ -438,13 +438,11 @@ export const createStudioPreviewAndSearchActions = (
           const updated: Array<StudioLibraryFile> = [];
           for (const entry of page.libraryFiles) {
             const active = activeById.get(entry.fileId);
-            if (active === undefined) {
+            if (active !== undefined && active !== entry) {
               changed = true;
-            } else {
-              if (active !== entry) {
-                changed = true;
-              }
               updated.push(active);
+            } else {
+              updated.push(entry);
             }
           }
           if (changed) {

@@ -18,6 +18,7 @@ import {
 } from "../../studio/fsHelpers.ts";
 import { assertContainedPath, StudioPathContainmentError } from "../../studio/pathContainment.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import { StudioNotFoundError } from "./store/studioStoreErrors.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
   cleanupUncommittedDir,
@@ -302,6 +303,8 @@ export interface PromoteFileVersionArgs {
    * instead of overwriting the external edit.
    */
   readonly expectedLiveSha256?: string;
+  /** When true, refuse saving into a soft-deleted file so concurrent deletes stay deleted. */
+  readonly rejectDeleted?: boolean;
   readonly fileLock?: StudioLibraryFileLock;
   /** Invoked after staging verified files and immediately before SQLite commits. */
   readonly beforeCommit?: () => Effect.Effect<void, StudioPromotionError>;
@@ -356,6 +359,13 @@ export const promoteFileVersionToLibrary = (
     const existingFileInitial = yield* store.getLibraryFile(scope, fileId, {
       includeDeleted: true,
     });
+    if (
+      args.rejectDeleted === true &&
+      existingFileInitial !== undefined &&
+      existingFileInitial.deletedAt !== null
+    ) {
+      return yield* Effect.fail(new StudioNotFoundError({ entity: "library_file", id: fileId }));
+    }
     let existingFile = existingFileInitial;
     let existingVersions =
       existingFile !== undefined ? yield* store.listLibraryFileVersions(scope, fileId) : [];
@@ -743,6 +753,7 @@ export const promoteFileVersionToLibrary = (
               : (args.nextDisplayName ?? existingFile.displayName),
           mimeType: existingFile === undefined ? args.mimeType : existingFile.mimeType,
           sizeBytes: staged.sizeBytes,
+          ...(args.rejectDeleted === true ? { rejectDeleted: true } : {}),
         },
         version: {
           versionNumber,

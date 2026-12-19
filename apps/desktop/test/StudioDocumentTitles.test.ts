@@ -255,6 +255,22 @@ describe("Studio document titles and the files of a run", () => {
                 ),
             ),
           );
+
+          // A subsequent patchDocument against the deleted file fails with not_found and
+          // never resurrects the file in library_files.
+          const afterDelete = yield* studio.patchDocument({
+            fileId,
+            expectedBaseVersionNumber: 1,
+            ops: [{ op: "set_title", title: "Should not resurrect" }],
+          });
+          assert.isFalse(afterDelete.ok);
+          if (!afterDelete.ok) {
+            assert.strictEqual(afterDelete.error, "not_found");
+          }
+          const stillDeleted = yield* store.getLibraryFile(scopeA, fileId, {
+            includeDeleted: true,
+          });
+          assert.isNotNull(stillDeleted?.deletedAt);
         }).pipe(Effect.provide(harness.layer));
       }),
   );

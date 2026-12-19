@@ -523,6 +523,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         runId: args.runId,
         skipIfLatestMatches: false,
         pruneMaxVersions: studioMaxLibraryVersions,
+        rejectDeleted: true,
         ...(args.expectedLiveSha256 !== undefined
           ? { expectedLiveSha256: args.expectedLiveSha256 }
           : {}),
@@ -570,6 +571,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
                 "version_conflict",
                 "Document changed externally before commit; reload before patching.",
               );
+            }
+            if (err["_tag"] === "StudioNotFoundError") {
+              return failDocOp("not_found", "Document was deleted before it could be saved.");
             }
             if (err["_tag"] !== "StudioPromotionError") {
               onStoreError?.(args.scope, err);

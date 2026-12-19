@@ -18,6 +18,7 @@ import type {
   StudioUpdateSettingsRequest,
 } from "../../studioIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import type { StudioLibraryFileLock } from "./studioLibraryPromotion.ts";
 import { buildSingleChatSummary, type StudioProjection } from "./studioProjection.ts";
 
 /**
@@ -91,8 +92,9 @@ export const makeStudioOrganizeOps = (deps: {
     scope: StudioScope,
     effect: Effect.Effect<A, StudioStoreError>,
   ) => Effect.Effect<StudioAnswer<A>>;
+  readonly fileLock?: StudioLibraryFileLock;
 }): StudioOrganizeService => {
-  const { store, projection, withActiveScope, runStoreAnswer } = deps;
+  const { store, projection, withActiveScope, runStoreAnswer, fileLock } = deps;
 
   /** Runs a store change, then emits the scope patches its result calls for. */
   const changeAndEmit = <A>(
@@ -216,10 +218,15 @@ export const makeStudioOrganizeOps = (deps: {
 
     // A soft delete: the row and its versions stay, so a chat that used the
     // file keeps its messages; the file leaves the library, search and pages.
+    // Takes the shared per-file lock so an in-flight agent or editor save cannot
+    // race and resurrect the deleted file after deletion commits.
     deleteLibraryFile: (request) =>
       changeAndEmit(
         request.expectedScope,
-        (scope) => store.deleteLibraryFile(scope, request.fileId),
+        (scope) => {
+          const remove = store.deleteLibraryFile(scope, request.fileId);
+          return fileLock !== undefined ? fileLock(scope, request.fileId, remove) : remove;
+        },
         (scope, file) =>
           Effect.gen(function* () {
             const patches: ReadonlyArray<StudioPatch> = [{ kind: "library_file_upserted", file }];

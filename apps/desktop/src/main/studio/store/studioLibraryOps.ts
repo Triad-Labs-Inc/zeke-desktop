@@ -68,6 +68,8 @@ export interface UpsertLibraryFileInput {
   readonly mimeType: string;
   readonly sizeBytes: number;
   readonly at?: string;
+  /** When true, refuse updating a soft-deleted library file instead of resurrecting it. */
+  readonly rejectDeleted?: boolean;
 }
 
 export interface ListLibraryFilesOptions {
@@ -501,6 +503,9 @@ export const makeLibraryOps = (args: {
     }
 
     const existing = decodeLibraryFileRow(dbPath, existingRow);
+    if (input.rejectDeleted === true && existing.deletedAt !== null) {
+      throw new StudioNotFoundError({ entity: "library_file", id: existing.fileId });
+    }
     const nextSourceChatId =
       input.sourceChatId === undefined ? existing.sourceChatId : input.sourceChatId;
     const nextChat = nextSourceChatId !== null ? lookupChat(nextSourceChatId) : null;
