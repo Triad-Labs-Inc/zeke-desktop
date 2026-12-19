@@ -86,6 +86,20 @@ export const makeProjectOps = (args: {
       WHERE project_id = ? AND archived_at IS NULL
       RETURNING *`,
   );
+  const resetProjectChatCodebasesStmt = db.prepare(
+    `UPDATE chats
+        SET codebase_id = NULL, execution_mode = 'project_only',
+            worktree_path = NULL, worktree_branch = NULL
+      WHERE project_id = ?
+        AND (codebase_id IS NOT NULL OR execution_mode != 'project_only'
+             OR worktree_path IS NOT NULL OR worktree_branch IS NOT NULL)
+      RETURNING chat_id`,
+  );
+  const retireChatSessionsStmt = db.prepare(
+    `UPDATE provider_sessions
+        SET status = 'retired', updated_at = ?
+      WHERE chat_id = ? AND status != 'retired'`,
+  );
 
   const getProjectSync = (projectId: string): StudioProject | undefined => {
     const row = selectProjectStmt.get(projectId);
@@ -179,6 +193,12 @@ export const makeProjectOps = (args: {
             return existing;
           }
           const archivedAt = at ?? nowIso();
+          const resetRows = resetProjectChatCodebasesStmt.all(projectId);
+          for (const resetRow of resetRows) {
+            if (typeof resetRow.chat_id === "string") {
+              retireChatSessionsStmt.run(archivedAt, resetRow.chat_id);
+            }
+          }
           const row = archiveProjectStmt.get(archivedAt, archivedAt, projectId);
           return decodeProjectRow(dbPath, requireRow(dbPath, row, "missing_project_after_archive"));
         });

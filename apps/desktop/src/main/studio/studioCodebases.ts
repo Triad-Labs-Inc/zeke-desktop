@@ -1,8 +1,9 @@
-import type {
-  StudioChat,
-  StudioPickedCodebaseFolder,
-  StudioProjectCodebase,
-  StudioScope,
+import {
+  sameStudioScope,
+  type StudioChat,
+  type StudioPickedCodebaseFolder,
+  type StudioProjectCodebase,
+  type StudioScope,
 } from "@zeke/shared";
 import { Data, Effect } from "effect";
 import { execFile } from "node:child_process";
@@ -32,7 +33,12 @@ import {
   type StudioStoreService,
 } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
-import { buildSingleChatSummary, type StudioProjection } from "./studioProjection.ts";
+import {
+  buildSingleChatSummary,
+  scopeKeyOf,
+  studioDisabledAnswer,
+  type StudioProjection,
+} from "./studioProjection.ts";
 
 /**
  * Folders and Git checkouts a project's threads may work in (`Effect 4`).
@@ -448,9 +454,11 @@ export interface StudioCodebaseService {
 }
 
 export const makeStudioCodebaseService = (deps: {
+  readonly enabled?: boolean;
   readonly store: StudioStoreService;
   readonly directories: StudioDirectoriesService;
   readonly projection: StudioProjection;
+  readonly resolveActiveScope?: Effect.Effect<StudioScope | null>;
   readonly withActiveScope: <A>(
     expectedScope: StudioScope | undefined,
     work: (scope: StudioScope) => Effect.Effect<StudioAnswer<A>>,
@@ -464,7 +472,41 @@ export const makeStudioCodebaseService = (deps: {
   readonly gitBinary?: string | null;
 }): StudioCodebaseService => {
   const { store, directories, projection, withActiveScope } = deps;
+  const enabled = deps.enabled ?? true;
   const gitOptions = deps.gitBinary !== undefined ? { gitBinary: deps.gitBinary } : undefined;
+  /**
+   * Canonical folder paths returned by Main's native OS folder picker per scope.
+   * `attachProjectCodebase` refuses any renderer-supplied path that did not come
+   * through `pickCodebaseFolder` in the same active scope.
+   */
+  const pickedFoldersByScope = new Map<string, Set<string>>();
+  const recordPickedFolder = (scope: StudioScope, canonicalRootPath: string): void => {
+    const key = scopeKeyOf(scope);
+    let set = pickedFoldersByScope.get(key);
+    if (set === undefined) {
+      set = new Set<string>();
+      pickedFoldersByScope.set(key, set);
+    }
+    if (set.size >= 32) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) {
+        set.delete(oldest);
+      }
+    }
+    set.add(canonicalRootPath);
+  };
+  const consumePickedFolder = (scope: StudioScope, canonicalRootPath: string): boolean => {
+    const key = scopeKeyOf(scope);
+    const set = pickedFoldersByScope.get(key);
+    if (set === undefined || !set.has(canonicalRootPath)) {
+      return false;
+    }
+    set.delete(canonicalRootPath);
+    if (set.size === 0) {
+      pickedFoldersByScope.delete(key);
+    }
+    return true;
+  };
   const answerOf =
     <A>(scope: StudioScope) =>
     (effect: Effect.Effect<A, StudioStoreError>) =>
@@ -490,31 +532,65 @@ export const makeStudioCodebaseService = (deps: {
 
   return {
     pickCodebaseFolder: (request) =>
-      withActiveScope(request?.expectedScope, () =>
-        Effect.gen(function* () {
-          const picked = yield* directories.pickFolder.pipe(
-            Effect.map((folder) => ({ ok: true as const, folder })),
-            Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
-          );
-          if (!picked.ok) {
+      Effect.gen(function* () {
+        if (!enabled) {
+          return studioDisabledAnswer();
+        }
+        // Validate active scope, open the blocking OS dialog, and inspect the
+        // folder OUTSIDE `scopeSyncMutex` so runs, approvals, and sign-out
+        // never stall while the picker is open.
+        let preScope: StudioScope | null = null;
+        if (deps.resolveActiveScope !== undefined) {
+          preScope = yield* deps.resolveActiveScope;
+          if (preScope === null) {
             return {
               ok: false as const,
-              error: "internal_error" as const,
-              message: picked.message,
+              error: "not_signed_in" as const,
+              message: "Sign in and select a workspace to use Studio.",
             };
           }
-          if (picked.folder === null) {
-            return { ok: true as const, data: null };
+          if (
+            request?.expectedScope !== undefined &&
+            !sameStudioScope(preScope, request.expectedScope)
+          ) {
+            return {
+              ok: false as const,
+              error: "scope_mismatch" as const,
+              message: "Active workspace changed. Please try again.",
+            };
           }
-          return yield* inspectCodebaseFolder(picked.folder, directories, gitOptions).pipe(
-            Effect.map((data): StudioAnswer<StudioPickedCodebaseFolder | null> => ({
-              ok: true,
-              data,
-            })),
-            Effect.catch((error) => Effect.succeed(codebaseErrorAnswer(error))),
-          );
-        }),
-      ),
+        }
+        const picked = yield* directories.pickFolder.pipe(
+          Effect.map((folder) => ({ ok: true as const, folder })),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
+        );
+        if (!picked.ok) {
+          return {
+            ok: false as const,
+            error: "internal_error" as const,
+            message: picked.message,
+          };
+        }
+        if (picked.folder === null) {
+          return { ok: true as const, data: null };
+        }
+        const inspected = yield* inspectCodebaseFolder(picked.folder, directories, gitOptions).pipe(
+          Effect.map((data): StudioAnswer<StudioPickedCodebaseFolder | null> => ({
+            ok: true,
+            data,
+          })),
+          Effect.catch((error) => Effect.succeed(codebaseErrorAnswer(error))),
+        );
+        if (!inspected.ok || inspected.data === null) {
+          return inspected;
+        }
+        const targetGuard = request?.expectedScope ?? preScope ?? undefined;
+        const verified = yield* withActiveScope(targetGuard, (scope) => {
+          recordPickedFolder(scope, inspected.data!.rootPath);
+          return Effect.succeed({ ok: true as const, data: inspected.data });
+        });
+        return verified;
+      }),
 
     attachProjectCodebase: (request) =>
       withActiveScope(request.expectedScope, (scope) =>
@@ -533,6 +609,13 @@ export const makeStudioCodebaseService = (deps: {
             return inspected;
           }
           const { folder } = inspected;
+          if (!consumePickedFolder(scope, folder.rootPath)) {
+            return {
+              ok: false as const,
+              error: "invalid_request" as const,
+              message: "Choose this folder through the folder picker first.",
+            };
+          }
           const defaultMode = folder.isGitRepo ? request.defaultMode : "folder";
           if (folder.isGitRepo && defaultMode === "folder") {
             return {
@@ -589,8 +672,13 @@ export const makeStudioCodebaseService = (deps: {
     detachProjectCodebase: (request) =>
       withActiveScope(request.expectedScope, (scope) =>
         Effect.gen(function* () {
-          const chats = yield* store.listChats(scope).pipe(Effect.orElseSucceed(() => []));
-          const working = chats.some(
+          const chatsAnswer = yield* answerOf<ReadonlyArray<StudioChat>>(scope)(
+            store.listChats(scope),
+          );
+          if (!chatsAnswer.ok) {
+            return chatsAnswer;
+          }
+          const working = chatsAnswer.data.some(
             (chat) =>
               chat.codebaseId === request.codebaseId &&
               deps.hasActiveRunForChat(scope, chat.chatId),

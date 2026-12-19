@@ -301,7 +301,7 @@ describe("Composer: codebase selector", () => {
     await user.click(pill);
     const popover = await screen.findByRole("dialog", { name: /^Thread codebase/ });
     expect(within(popover).getByText("Git · Isolated worktree")).toBeTruthy();
-    expect(within(popover).getByText("Docs, Slides & Sheets · reads all repos")).toBeTruthy();
+    expect(within(popover).getByText("Docs, Slides & Sheets · managed folder only")).toBeTruthy();
     await user.click(within(popover).getByRole("button", { name: /Project only \(no codebase\)/ }));
 
     await waitFor(() =>

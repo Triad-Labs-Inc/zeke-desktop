@@ -154,7 +154,7 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
                 Project only (no codebase)
               </span>
               <span className="truncate text-[11px]/4 text-muted-foreground">
-                Docs, Slides & Sheets · reads all repos
+                Docs, Slides & Sheets · managed folder only
               </span>
             </span>
             {selected === undefined ? (

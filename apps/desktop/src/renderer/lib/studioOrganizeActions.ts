@@ -152,7 +152,13 @@ export const createStudioOrganizeActions = (
         set((prev) => ({
           selectedProjectId: null,
           sidebarPane: "threads",
-          newChatProjectId: prev.selectedChatId === null ? null : prev.newChatProjectId,
+          ...(prev.selectedChatId === null
+            ? {
+                newChatProjectId: null,
+                newChatCodebaseId: null,
+                newChatExecutionMode: "project_only" as const,
+              }
+            : {}),
           ...(prev.activeView === "project" ? { activeView: "chats" as const } : {}),
         }));
         return;
@@ -224,6 +230,7 @@ export const createStudioOrganizeActions = (
         onSuccess: (project) => {
           set((prev) => ({
             projects: upsertStudioProject(prev.projects, project),
+            codebases: prev.codebases.filter((codebase) => codebase.projectId !== projectId),
             ...(prev.selectedProjectId === projectId
               ? {
                   selectedProjectId: null,
@@ -231,7 +238,13 @@ export const createStudioOrganizeActions = (
                   ...(prev.activeView === "project" ? { activeView: "chats" as const } : {}),
                 }
               : {}),
-            ...(prev.newChatProjectId === projectId ? { newChatProjectId: null } : {}),
+            ...(prev.newChatProjectId === projectId
+              ? {
+                  newChatProjectId: null,
+                  newChatCodebaseId: null,
+                  newChatExecutionMode: "project_only" as const,
+                }
+              : {}),
           }));
         },
       });

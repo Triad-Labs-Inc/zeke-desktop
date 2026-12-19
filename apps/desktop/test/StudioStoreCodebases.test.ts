@@ -408,4 +408,85 @@ describe("StudioStore schema v4: project codebases", () => {
         );
       }),
   );
+
+  it.effect(
+    "retires provider sessions on target switch, detach, project move, and project archive",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            const p1 = yield* studio.createProject(scopeA, { name: "Payments" });
+            const p2 = yield* studio.createProject(scopeA, { name: "Billing" });
+            const r1 = yield* attachGit(studio, p1.projectId, "/work/repo-1");
+            const r2 = yield* attachGit(studio, p1.projectId, "/work/repo-2");
+
+            const bindActiveSession = (chatId: string, sessionId: string) =>
+              studio.upsertProviderSession(scopeA, {
+                providerSessionId: sessionId,
+                chatId,
+                provider: "codex",
+                providerInstanceId: "codex:default",
+                nativeSessionRef: `native-${sessionId}`,
+                configDir: null,
+                credentialGeneration: 1,
+                accountFingerprint: null,
+                status: "warm",
+              });
+
+            // 1. Switching execution target retires active sessions.
+            const c1 = yield* studio.createChat(scopeA, {
+              projectId: p1.projectId,
+              codebaseId: r1.codebaseId,
+              executionMode: "main",
+            });
+            yield* bindActiveSession(c1.chatId, "sess-switch");
+            yield* studio.setChatExecutionTarget(scopeA, {
+              chatId: c1.chatId,
+              codebaseId: r2.codebaseId,
+              executionMode: "main",
+            });
+            const s1 = yield* studio.listProviderSessionsForChat(scopeA, c1.chatId);
+            assert.strictEqual(s1[0]?.status, "retired");
+
+            // 2. Detaching a codebase retires active sessions on bound chats.
+            yield* bindActiveSession(c1.chatId, "sess-detach");
+            yield* studio.detachCodebase(scopeA, r2.codebaseId);
+            const s2 = yield* studio.listProviderSessionsForChat(scopeA, c1.chatId);
+            assert.isTrue(s2.every((s) => s.status === "retired"));
+
+            // 3. Moving a codebase-bound chat to another project retires sessions.
+            const c2 = yield* studio.createChat(scopeA, {
+              projectId: p1.projectId,
+              codebaseId: r1.codebaseId,
+              executionMode: "main",
+            });
+            yield* bindActiveSession(c2.chatId, "sess-move");
+            yield* studio.moveChatToProject(scopeA, c2.chatId, p2.projectId);
+            const s3 = yield* studio.listProviderSessionsForChat(scopeA, c2.chatId);
+            assert.isTrue(s3.every((s) => s.status === "retired"));
+
+            // 4. Archiving a project resets its bound chats and retires their sessions.
+            const c3 = yield* studio.createChat(scopeA, {
+              projectId: p1.projectId,
+              codebaseId: r1.codebaseId,
+              executionMode: "worktree",
+            });
+            yield* bindActiveSession(c3.chatId, "sess-archive");
+            yield* studio.archiveProject(scopeA, p1.projectId);
+            const afterArchive = yield* studio.getChat(scopeA, c3.chatId);
+            assert.isNull(afterArchive?.codebaseId);
+            assert.strictEqual(afterArchive?.executionMode, "project_only");
+            const s4 = yield* studio.listProviderSessionsForChat(scopeA, c3.chatId);
+            assert.isTrue(s4.every((s) => s.status === "retired"));
+
+            // Updating a codebase in an archived project is refused.
+            const updArchived = yield* studio
+              .updateCodebase(scopeA, { codebaseId: r1.codebaseId, defaultMode: "main" })
+              .pipe(Effect.flip);
+            assert.instanceOf(updArchived, StudioNotFoundError);
+          }),
+        );
+      }),
+  );
 });

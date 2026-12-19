@@ -196,6 +196,11 @@ export const makeCodebaseOps = (args: {
       RETURNING *`,
   );
   const deleteCodebaseStmt = db.prepare("DELETE FROM project_codebases WHERE codebase_id = ?");
+  const retireChatSessionsStmt = db.prepare(
+    `UPDATE provider_sessions
+        SET status = 'retired', updated_at = ?
+      WHERE chat_id = ? AND status != 'retired'`,
+  );
   const selectChatStmt = db.prepare("SELECT * FROM chats WHERE chat_id = ?");
   const setChatTargetStmt = db.prepare(
     `UPDATE chats
@@ -318,6 +323,9 @@ export const makeCodebaseOps = (args: {
           const nextCommand = normalizeSetupCommand(input.setupCommand);
           return inStudioTransaction(db, () => {
             const existing = requireCodebase(input.codebaseId);
+            if (selectActiveProjectStmt.get(existing.projectId) === undefined) {
+              throw new StudioNotFoundError({ entity: "project", id: existing.projectId });
+            }
             const defaultMode = input.defaultMode ?? existing.defaultMode;
             assertDefaultModeFits(existing.isGitRepo, defaultMode);
             const at = input.at ?? nowIso();
@@ -360,6 +368,10 @@ export const makeCodebaseOps = (args: {
             const chats = resetChatsForCodebaseStmt
               .all(codebaseId)
               .map((row) => decodeChatRow(dbPath, row));
+            const retiredAt = nowIso();
+            for (const chat of chats) {
+              retireChatSessionsStmt.run(retiredAt, chat.chatId);
+            }
             deleteCodebaseStmt.run(codebaseId);
             return { codebase, chats };
           });
@@ -385,6 +397,13 @@ export const makeCodebaseOps = (args: {
             if (existing === undefined || existing.deletedAt !== null) {
               throw new StudioNotFoundError({ entity: "chat", id: input.chatId });
             }
+            if (
+              existing.projectId !== null &&
+              input.codebaseId !== null &&
+              selectActiveProjectStmt.get(existing.projectId) === undefined
+            ) {
+              throw new StudioNotFoundError({ entity: "project", id: existing.projectId });
+            }
             assertExecutionTarget({
               chatProjectId: existing.projectId,
               codebaseId: input.codebaseId,
@@ -394,6 +413,9 @@ export const makeCodebaseOps = (args: {
             const keepsWorktree =
               existing.codebaseId === input.codebaseId &&
               existing.executionMode === input.executionMode;
+            if (!keepsWorktree) {
+              retireChatSessionsStmt.run(nowIso(), input.chatId);
+            }
             const updated = setChatTargetStmt.get(
               input.codebaseId,
               input.executionMode,

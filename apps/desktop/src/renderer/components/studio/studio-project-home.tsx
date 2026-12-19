@@ -337,7 +337,7 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
             saved={project.instructions}
           />
 
-          <StudioProjectCodebases project={project} />
+          <StudioProjectCodebases key={project.projectId} project={project} />
 
           <section aria-label="Project files" className="flex flex-col gap-2">
             <h3 className="text-[13px]/5 font-semibold text-foreground">Files</h3>

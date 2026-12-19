@@ -257,8 +257,11 @@ describe("Studio service: codebases end to end", () => {
     () =>
       Effect.gen(function* () {
         const runs: Array<AdapterRunInput> = [];
-        const harness = makeStudioHarness({ adapters: () => [recordingAdapter(runs)] });
         const folder = makeFolder("checkout-api");
+        const harness = makeStudioHarness({
+          adapters: () => [recordingAdapter(runs)],
+          pickFolder: () => Effect.succeed(folder),
+        });
         writeFileSync(path.join(folder, "README.md"), "existing code");
         const attachmentSrc = path.join(makeTempDir("zeke-attach-src-"), "brief.txt");
         writeFileSync(attachmentSrc, "Attached brief");
@@ -281,9 +284,23 @@ describe("Studio service: codebases end to end", () => {
           });
           assert.isFalse(managed.ok);
 
-          const attached = yield* studio.attachProjectCodebase({
+          // An arbitrary path that never came through the folder picker is refused.
+          const unpicked = yield* studio.attachProjectCodebase({
             projectId,
             rootPath: folder,
+            defaultMode: "worktree",
+            trustConfirmed: true,
+          });
+          assert.isFalse(unpicked.ok);
+
+          const picked = yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+          assert.isTrue(picked.ok);
+          if (!picked.ok || picked.data === null) return;
+          assert.strictEqual(picked.data.rootPath, folder);
+
+          const attached = yield* studio.attachProjectCodebase({
+            projectId,
+            rootPath: picked.data.rootPath,
             defaultMode: "worktree",
             setupCommand: "pnpm install",
             setupApproved: true,
@@ -385,8 +402,11 @@ describe("Studio service: codebases end to end", () => {
     () =>
       Effect.gen(function* () {
         const runs: Array<AdapterRunInput> = [];
-        const harness = makeStudioHarness({ adapters: () => [recordingAdapter(runs)] });
         const repo = makeGitRepo();
+        const harness = makeStudioHarness({
+          adapters: () => [recordingAdapter(runs)],
+          pickFolder: () => Effect.succeed(repo),
+        });
 
         yield* Effect.gen(function* () {
           const studio = yield* Studio;
@@ -395,9 +415,13 @@ describe("Studio service: codebases end to end", () => {
           assert.isTrue(project.ok && other.ok);
           if (!project.ok || !other.ok) return;
 
+          const picked = yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+          assert.isTrue(picked.ok);
+          if (!picked.ok || picked.data === null) return;
+
           const attached = yield* studio.attachProjectCodebase({
             projectId: project.data.projectId,
-            rootPath: repo,
+            rootPath: picked.data.rootPath,
             defaultMode: "worktree",
             trustConfirmed: true,
           });

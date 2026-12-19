@@ -519,28 +519,33 @@ const makeStudio = Effect.gen(function* () {
     isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
   });
 
+  const hasActiveRunForChat = (scope: StudioScope, chatId: string): boolean => {
+    const sKey = scopeKeyOf(scope);
+    const matches = (entry: { readonly scopeKey: string; readonly chatId: string }) =>
+      entry.scopeKey === sKey && entry.chatId === chatId;
+    return (
+      scheduler.activeMatching(matches).length > 0 || scheduler.queuedMatching(matches).length > 0
+    );
+  };
+
   const organize = makeStudioOrganizeOps({
     store,
     projection,
     withActiveScope,
     runStoreAnswer,
     fileLock: fileCapture.fileLock,
+    hasActiveRunForChat,
   });
 
   const codebaseService = makeStudioCodebaseService({
+    enabled: config.enabled,
     store,
     directories,
     projection,
+    resolveActiveScope,
     withActiveScope,
     runStoreAnswer,
-    hasActiveRunForChat: (scope, chatId) => {
-      const sKey = scopeKeyOf(scope);
-      const matches = (entry: { readonly scopeKey: string; readonly chatId: string }) =>
-        entry.scopeKey === sKey && entry.chatId === chatId;
-      return (
-        scheduler.activeMatching(matches).length > 0 || scheduler.queuedMatching(matches).length > 0
-      );
-    },
+    hasActiveRunForChat,
   });
 
   const handleSupervisorEvent = makeStudioSupervisorEventHandler({

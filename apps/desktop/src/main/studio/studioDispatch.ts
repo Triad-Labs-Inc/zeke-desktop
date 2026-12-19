@@ -671,8 +671,15 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       }
 
       // Where the agent works. Attachments still stage in the managed chat folder below.
+      // Defense-in-depth: never resolve a codebase that belongs to an archived project.
+      const activeProject =
+        chat.projectId === null
+          ? undefined
+          : yield* store
+              .getProject(scope, chat.projectId)
+              .pipe(Effect.orElseSucceed(() => undefined));
       const codebase =
-        chat.codebaseId === null
+        chat.codebaseId === null || activeProject === undefined || activeProject.archivedAt !== null
           ? undefined
           : yield* store
               .getCodebase(scope, chat.codebaseId)

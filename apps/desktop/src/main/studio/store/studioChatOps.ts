@@ -205,6 +205,11 @@ export const makeChatOps = (args: {
   );
   const deleteChatRunsStmt = db.prepare("DELETE FROM runs WHERE chat_id = ?");
   const deleteChatSessionsStmt = db.prepare("DELETE FROM provider_sessions WHERE chat_id = ?");
+  const retireChatSessionsStmt = db.prepare(
+    `UPDATE provider_sessions
+        SET status = 'retired', updated_at = ?
+      WHERE chat_id = ? AND status != 'retired'`,
+  );
   const deleteChatMessagesStmt = db.prepare("DELETE FROM messages WHERE chat_id = ?");
   const deleteChatStmt = db.prepare("DELETE FROM chats WHERE chat_id = ?");
 
@@ -466,6 +471,9 @@ export const makeChatOps = (args: {
             }
             if (existing.projectId === projectId) {
               return { chat: existing, files: [] };
+            }
+            if (existing.codebaseId !== null || existing.executionMode !== "project_only") {
+              retireChatSessionsStmt.run(nowIso(), chatId);
             }
             const row = moveChatStmt.get(projectId, chatId);
             const files = moveChatFilesStmt
