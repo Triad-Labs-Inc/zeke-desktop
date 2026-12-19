@@ -14,8 +14,8 @@ import { Sheet } from "../ui/Sheet.tsx";
 import { PasteCodeSheet } from "./PasteCodeSheet.tsx";
 
 /**
- * Workspaces and accounts in one place, from Home's header and the You
- * tab: one tap into another workspace of the account, or another signed-in
+ * Workspaces and accounts in one place, from Home's header and Account &
+ * Workspace: one tap into another workspace of the account, or another signed-in
  * account; add an account; sign out.
  */
 export function WorkspaceSwitcherSheet({

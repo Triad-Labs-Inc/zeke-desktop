@@ -5,7 +5,7 @@ import { AppText } from "../ui/AppText.tsx";
 import { SegmentedControl } from "../ui/SegmentedControl.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
 
-/** Home's View options: every row or only unread ones, by name or by recent activity. */
+/** Home's View options: every row or only unread ones, and channels by name or by recent activity (direct messages stay newest first). */
 export function ViewOptionsSheet({
   visible,
   filter,
@@ -40,10 +40,10 @@ export function ViewOptionsSheet({
       </View>
       <View style={{ gap: spacing.sm }}>
         <AppText variant="footnote" color="secondary">
-          Sort
+          Sort channels
         </AppText>
         <SegmentedControl
-          accessibilityLabel="Sort"
+          accessibilityLabel="Sort channels"
           value={sort}
           onChange={onChangeSort}
           options={[

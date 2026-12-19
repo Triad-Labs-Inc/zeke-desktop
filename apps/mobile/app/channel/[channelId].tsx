@@ -313,7 +313,13 @@ function ChannelChat({
   const headerTitle =
     row === undefined ? null : (
       <>
-        <RowAvatar kind={row.kind} isPrivate={row.isPrivate} people={row.avatarPeople} size={28} />
+        <RowAvatar
+          kind={row.kind}
+          isPrivate={row.isPrivate}
+          people={row.avatarPeople}
+          totalOthers={row.groupMemberCount}
+          size={28}
+        />
         <View style={styles.fill}>
           <View style={[styles.title, { gap: spacing.xs }]}>
             <AppText variant="headline" numberOfLines={1} style={styles.shrink}>
@@ -340,7 +346,11 @@ function ChannelChat({
               <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" />
             ) : null}
             {row.external ? (
-              <QuietLabel label="EXT" accessibilityLabel="Shared with another company" />
+              <QuietLabel
+                label="EXT"
+                accessibilityLabel="Shared with another company"
+                tone="external"
+              />
             ) : null}
           </View>
           {headerCaption === null ? null : (

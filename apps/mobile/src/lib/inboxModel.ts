@@ -318,6 +318,56 @@ export const inboxRowOf = (
 export const inboxTabAccessibilityLabel = (unreadCount: number): string =>
   unreadCount > 0 ? `Inbox, ${unreadCountWords(unreadCount, "unread", "unread")}` : "Inbox";
 
+/** The Inbox's view: which kind of item it shows, and whether only unread ones. */
+export interface InboxView {
+  readonly filter: InboxFilter;
+  readonly unreadsOnly: boolean;
+}
+
+export type InboxPillKey = InboxFilter | "unread";
+
+export interface InboxPill {
+  readonly key: InboxPillKey;
+  readonly label: string;
+  readonly selected: boolean;
+}
+
+/**
+ * The Inbox's one strip of pills: All, Unread, then each kind (Mentions,
+ * Threads, Reactions, from `@zeke/shared/inboxFilters`). All is on only
+ * while nothing narrows the list; Unread is a switch that keeps the kind.
+ */
+export const inboxPillsOf = (view: InboxView): ReadonlyArray<InboxPill> => [
+  {
+    key: "all",
+    label: inboxFilterLabels.all,
+    selected: view.filter === "all" && !view.unreadsOnly,
+  },
+  { key: "unread", label: "Unread", selected: view.unreadsOnly },
+  ...inboxFilterValues
+    .filter((value) => value !== "all")
+    .map((value) => ({
+      key: value,
+      label: inboxFilterLabels[value],
+      selected: view.filter === value,
+    })),
+];
+
+/**
+ * The view after a tap on `key`: All clears both; Unread turns unread-only
+ * on or off; a kind shows that kind, and a second tap on it goes back to all.
+ */
+export const inboxViewAfterPill = (view: InboxView, key: InboxPillKey): InboxView => {
+  switch (key) {
+    case "all":
+      return { filter: "all", unreadsOnly: false };
+    case "unread":
+      return { ...view, unreadsOnly: !view.unreadsOnly };
+    default:
+      return { ...view, filter: view.filter === key ? "all" : key };
+  }
+};
+
 /** What an empty Inbox says, by its filter. */
 export const inboxEmptyText = (
   filter: InboxFilter,

@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { createApiClient } from "../src/lib/apiClient.ts";
 import {
   inboxItemPath,
+  inboxPillsOf,
   inboxReadTargetOf,
+  inboxViewAfterPill,
   inboxRowOf,
   inboxTabAccessibilityLabel,
   maxRefreshPages,
@@ -772,5 +774,38 @@ describe("inbox controller and docs", () => {
       false,
     );
     expect(inbox.getSnapshot().unreadCount).toBe(9);
+  });
+});
+
+const selectedOf = (pills: ReturnType<typeof inboxPillsOf>) =>
+  pills.filter(({ selected }) => selected).map(({ key }) => key);
+
+describe("the Inbox's pills", () => {
+  it("lists All, Unread and each kind, with All on only while nothing narrows the list", () => {
+    const pills = inboxPillsOf({ filter: "all", unreadsOnly: false });
+    expect(pills.map(({ key, label }) => [key, label])).toEqual([
+      ["all", "All"],
+      ["unread", "Unread"],
+      ["mentions", "Mentions"],
+      ["threads", "Threads"],
+      ["reactions", "Reactions"],
+    ]);
+    expect(selectedOf(pills)).toEqual(["all"]);
+    expect(selectedOf(inboxPillsOf({ filter: "all", unreadsOnly: true }))).toEqual(["unread"]);
+    expect(selectedOf(inboxPillsOf({ filter: "mentions", unreadsOnly: true }))).toEqual([
+      "unread",
+      "mentions",
+    ]);
+  });
+
+  it("clears with All, switches Unread, and toggles a kind back to all", () => {
+    const view = { filter: "threads", unreadsOnly: true } as const;
+    expect(inboxViewAfterPill(view, "all")).toEqual({ filter: "all", unreadsOnly: false });
+    expect(inboxViewAfterPill(view, "unread")).toEqual({ filter: "threads", unreadsOnly: false });
+    expect(inboxViewAfterPill(view, "reactions")).toEqual({
+      filter: "reactions",
+      unreadsOnly: true,
+    });
+    expect(inboxViewAfterPill(view, "threads")).toEqual({ filter: "all", unreadsOnly: true });
   });
 });

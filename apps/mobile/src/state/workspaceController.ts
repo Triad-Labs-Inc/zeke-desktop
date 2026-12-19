@@ -1261,6 +1261,7 @@ export const sidebarInputOf = (snapshot: WorkspaceSnapshot): SidebarInput => ({
   viewerId: snapshot.accountId ?? "",
   channels: snapshot.channels,
   conversations: snapshot.conversations,
+  hiddenConversations: snapshot.hiddenConversations,
   readState: snapshot.readState,
   presence: snapshot.live.presence,
   notify: snapshot.notify,

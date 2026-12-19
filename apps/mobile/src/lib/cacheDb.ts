@@ -1318,7 +1318,7 @@ export type CacheDb = Awaited<ReturnType<typeof openCacheDb>>;
 
 /** `device_meta` keys: the phone's settings, never anything about an account. */
 export const deviceMetaKeys = {
-  /** The appearance chosen in the You tab: `system`, `light` or `dark`. */
+  /** The appearance chosen in Account & Workspace: `system`, `light` or `dark`. */
   appearance: "appearance",
   /** `1` once the person chose "Not now" on the Inbox's push prompt. */
   pushPromptDismissed: "push_prompt_dismissed",

@@ -180,7 +180,7 @@ function VersionPreviewModal({
       presentationStyle="fullScreen"
       onRequestClose={history.closePreview}
     >
-      <SafeAreaView style={[styles.fill, { backgroundColor: colors.surface }]}>
+      <SafeAreaView style={[styles.fill, { backgroundColor: colors.docCanvas }]}>
         <View style={[styles.header, { borderBottomColor: colors.border }]}>
           <IconButton
             accessibilityLabel="Back to version history"
@@ -382,7 +382,7 @@ function VersionPage({
         link.pageEnded();
         setPageKey((key) => key + 1);
       }}
-      backgroundColor={colors.surface}
+      backgroundColor={colors.docCanvas}
     />
   );
 }

@@ -367,7 +367,7 @@ export function DocEditorView({
     ]);
 
   return (
-    <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surface }]}>
+    <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.docCanvas }]}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <View style={styles.back}>
           <BackButton />
@@ -527,7 +527,7 @@ export function DocEditorView({
             viewRef={setView}
             onMessage={link.receive}
             onEnded={link.pageEnded}
-            backgroundColor={colors.surface}
+            backgroundColor={colors.docCanvas}
           />
         </SelectionMenuView>
         {keyboardBar ? (

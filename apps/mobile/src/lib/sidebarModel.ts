@@ -32,13 +32,18 @@ export interface SidebarInput {
   readonly channels: ReadonlyArray<Channel>;
   /** The conversations listed on Home. */
   readonly conversations: ReadonlyArray<Conversation>;
+  /**
+   * The conversations the person hid from Home. One still rises into Home's
+   * Unread while it has news, so a hidden group DM is never missed.
+   */
+  readonly hiddenConversations?: ReadonlyArray<Conversation>;
   readonly readState: ReadonlyMap<string, ReadState>;
   readonly presence: ReadonlyMap<string, LivePresence>;
   /** The person's own notification settings; a channel left out is `usual`. */
   readonly notify?: ReadonlyMap<string, ChannelNotify>;
 }
 
-export type SectionKey = "favorites" | "channels" | "dms";
+export type SectionKey = "unread" | "favorites" | "channels" | "dms";
 
 export type ViewFilter = "all" | "unreads";
 
@@ -46,6 +51,7 @@ export type ViewSort = "alphabetical" | "recent";
 
 export interface ViewOptions {
   readonly filter: ViewFilter;
+  /** How Favorites and Channels are ordered; Direct messages and Unread are always newest first. */
   readonly sort: ViewSort;
   readonly collapsed: ReadonlySet<SectionKey>;
 }
@@ -87,6 +93,11 @@ export interface SidebarRow {
    * stack: each one's user id (or Slack person id), for their tint, and name.
    */
   readonly avatarPeople: ReadonlyArray<AvatarPerson>;
+  /**
+   * A group's other people, all of them (Zeke and Slack), so its avatar can
+   * draw the first person and the rest as a count once there are three or more.
+   */
+  readonly groupMemberCount?: number;
   /** A one-to-one's other person's presence, or `null` when unknown or not a one-to-one. */
   readonly presence: LivePresence | null;
   /** A conversation's last entry as one line, or `null`. */
@@ -106,6 +117,8 @@ export interface SidebarSection {
   readonly collapsed: boolean;
   /** Empty while collapsed: the header shows {@link rollup} instead. */
   readonly rows: ReadonlyArray<SidebarRow>;
+  /** How many rows the section holds, collapsed or not ("3 active" on Unread). */
+  readonly count: number;
   readonly rollup: Rollup;
 }
 
@@ -118,6 +131,7 @@ const emptyReadState: ReadState = {
 };
 
 const sectionTitles: Readonly<Record<SectionKey, string>> = {
+  unread: "Unread",
   favorites: "Favorites",
   channels: "Channels",
   dms: "Direct messages",
@@ -216,6 +230,7 @@ export const conversationRow = (
       kind === "notes" && self !== undefined
         ? [{ id: self.userId, name: self.name }]
         : people.slice(0, 2),
+    ...(kind === "group" ? { groupMemberCount: people.length } : {}),
     presence:
       kind === "dm" && onlyOther !== undefined && slackPeople.length === 0
         ? (input.presence.get(onlyOther.userId) ?? null)
@@ -269,12 +284,36 @@ const isUnread = (row: SidebarRow) => row.unread || row.mentionCount > 0;
 const activeChannels = (channels: ReadonlyArray<Channel>) =>
   channels.filter((channel) => channel.archivedAt === undefined || channel.archivedAt === null);
 
+/** `rows` with any second row of the same id left out. */
+const uniqueById = (rows: ReadonlyArray<SidebarRow>) => {
+  const seen = new Set<string>();
+  return rows.filter(({ id }) => {
+    if (seen.has(id)) {
+      return false;
+    }
+    seen.add(id);
+    return true;
+  });
+};
+
 /**
- * Home's sections: Favorites (starred channels and conversations), then
- * Channels and Direct messages without them. With "Unreads only", only
- * rows with a dot or a mention stay, and a section left empty goes. An
- * empty Favorites never shows. Archived channels are left out unless
- * `includeArchived` is true (guests cannot open Browse channels).
+ * Home's sections.
+ *
+ * With "All": Unread first while anything has a dot or a mention (channels,
+ * listed conversations and hidden ones, newest first), then Favorites
+ * (starred channels and conversations), Channels and Direct messages. A row
+ * in Unread is left out of the others until it is read, so nothing shows
+ * twice; a hidden conversation shows only while it is unread.
+ *
+ * With "Unreads only" there is no Unread section: each section keeps only
+ * its rows with a dot or a mention (a hidden conversation's under Direct
+ * messages), and a section left empty goes.
+ *
+ * Favorites and Channels follow `options.sort`; Direct messages are always
+ * newest first (notes kept first), as a person looks for the last
+ * conversation, not a name. An empty Favorites never shows. Archived
+ * channels are left out unless `includeArchived` is true (guests cannot
+ * open Browse channels).
  */
 export const homeSections = (
   input: SidebarInput,
@@ -286,15 +325,42 @@ export const homeSections = (
   const conversationRows = input.conversations.map((conversation) =>
     conversationRow(conversation, input),
   );
+  const listedIds = new Set(conversationRows.map(({ id }) => id));
+  const hiddenRows = (input.hiddenConversations ?? [])
+    .filter(({ id }) => !listedIds.has(id))
+    .map((conversation) => conversationRow(conversation, input));
+  const unreadHiddenRows = uniqueById(hiddenRows).filter(isUnread);
+
+  const bubbling = options.filter === "all";
+  const unreadRows = bubbling
+    ? [...channelRows, ...conversationRows, ...unreadHiddenRows].filter(isUnread).sort(byRecent)
+    : [];
+  const inUnread = new Set(unreadRows.map(({ id }) => id));
+
   const all = [...channelRows, ...conversationRows];
   const groups: ReadonlyArray<readonly [SectionKey, ReadonlyArray<SidebarRow>]> = [
+    ["unread", unreadRows],
     ["favorites", all.filter(({ isFavorite }) => isFavorite)],
     ["channels", channelRows.filter(({ isFavorite }) => !isFavorite)],
-    ["dms", conversationRows.filter(({ isFavorite }) => !isFavorite)],
+    [
+      "dms",
+      [
+        ...conversationRows.filter(({ isFavorite }) => !isFavorite),
+        ...(bubbling ? [] : unreadHiddenRows),
+      ],
+    ],
   ];
-  return groups.flatMap(([key, rows]) => {
+  const ordered = (key: SectionKey, rows: ReadonlyArray<SidebarRow>) =>
+    key === "unread" ? rows : sorted(rows, key === "dms" ? "recent" : options.sort);
+  return groups.flatMap(([key, listed]) => {
+    // A row waiting in Unread is left out of its own section until it is read.
+    const rows = key === "unread" ? listed : listed.filter(({ id }) => !inUnread.has(id));
     const shown = options.filter === "unreads" ? rows.filter(isUnread) : rows;
-    if (shown.length === 0 && (key === "favorites" || options.filter === "unreads")) {
+    const emptiedByUnread = rows.length === 0 && listed.length > 0;
+    if (
+      shown.length === 0 &&
+      (key === "unread" || key === "favorites" || options.filter === "unreads" || emptiedByUnread)
+    ) {
       return [];
     }
     const collapsed = options.collapsed.has(key);
@@ -303,7 +369,8 @@ export const homeSections = (
         key,
         title: sectionTitles[key],
         collapsed,
-        rows: collapsed ? [] : sorted(shown, options.sort),
+        rows: collapsed ? [] : ordered(key, shown),
+        count: shown.length,
         rollup: rollupOf(rows),
       },
     ];
@@ -318,7 +385,9 @@ export const dmRows = (
   input: Pick<SidebarInput, "viewerId" | "readState" | "presence" | "notify">,
   conversations: ReadonlyArray<Conversation>,
 ): ReadonlyArray<SidebarRow> =>
-  conversations.map((conversation) => conversationRow(conversation, input)).sort(byRecent);
+  uniqueById(conversations.map((conversation) => conversationRow(conversation, input))).sort(
+    byRecent,
+  );
 
 export interface TabBadges {
   /** Channels: Home's own tab. */
@@ -355,8 +424,17 @@ export const tabBadges = (
   includeArchived = false,
 ): TabBadges => {
   const home = rollupIds(includeArchived ? input.channels : activeChannels(input.channels), input);
+  const listedIds = new Set(input.conversations.map(({ id }) => id));
+  const seenHidden = new Set<string>();
+  const uniqueHidden = hiddenConversations.filter(({ id }) => {
+    if (listedIds.has(id) || seenHidden.has(id)) {
+      return false;
+    }
+    seenHidden.add(id);
+    return true;
+  });
   const listedDms = rollupIds(input.conversations, input);
-  const hiddenDms = rollupIds(hiddenConversations, input);
+  const hiddenDms = rollupIds(uniqueHidden, input);
   return {
     home,
     dms: {

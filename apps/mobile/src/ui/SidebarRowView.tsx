@@ -1,3 +1,4 @@
+import { unreadCountWords } from "@zeke/shared/unreadCounts";
 import { useRef } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import ReanimatedSwipeable, {
@@ -11,19 +12,43 @@ import { PresenceDot, QuietLabel, UnreadMarks } from "./Marks.tsx";
 import { RowAvatar } from "./RowAvatar.tsx";
 
 /**
+ * How a row is drawn:
+ * - `compact`: Home's Favorites, Channels and Direct messages, one line;
+ *   a read row is quiet, an unread one (under Unreads only) is bold.
+ * - `unread`: Home's Unread, a larger picture, the time in clay and a line
+ *   of what is new.
+ * - `dm`: the DMs tab, the largest picture and two lines of the last entry.
+ */
+export type SidebarRowVariant = "compact" | "unread" | "dm";
+
+const avatarSizes: Readonly<Record<SidebarRowVariant, number>> = {
+  compact: 26,
+  unread: 38,
+  dm: 44,
+};
+
+const paddingVertical: Readonly<Record<SidebarRowVariant, number>> = {
+  compact: 11,
+  unread: 10,
+  dm: 12,
+};
+
+/**
  * One channel or conversation in Home or the DMs tab. A conversation
  * swipes left to Hide; a long press offers the same, and the star, for
  * anyone who does not swipe.
  */
 export function SidebarRowView({
   row,
+  variant = "compact",
   timeLabel,
   onPress,
   onHide,
   onToggleFavorite,
 }: {
   readonly row: SidebarRow;
-  /** The DMs tab's time of the last entry. */
+  readonly variant?: SidebarRowVariant;
+  /** The time of the newest activity, for the `unread` and `dm` rows. */
   readonly timeLabel?: string | null;
   readonly onPress: () => void;
   /** Present only where the row can be hidden (a conversation that is not notes). */
@@ -33,6 +58,7 @@ export function SidebarRowView({
   const { colors, spacing } = useTheme();
   const swipeable = useRef<SwipeableMethods>(null);
   const emphasized = row.unread || row.mentionCount > 0;
+  const size = avatarSizes[variant];
 
   const showActions = () => {
     showActionMenu(row.title, [
@@ -46,6 +72,51 @@ export function SidebarRowView({
     ]);
   };
 
+  const titleColor = row.muted
+    ? colors.secondary
+    : variant === "compact" && !emphasized
+      ? colors.secondary
+      : colors.onSurface;
+  const titleWeight =
+    variant === "unread" || (emphasized && !row.muted)
+      ? styles.bold
+      : variant === "dm"
+        ? styles.medium
+        : null;
+  const time =
+    variant === "compact" || timeLabel === undefined || timeLabel === null ? null : (
+      <AppText
+        variant="caption"
+        maxFontSizeMultiplier={1.4}
+        style={{ color: emphasized && !row.muted ? colors.mention : colors.secondary }}
+      >
+        {timeLabel}
+      </AppText>
+    );
+  const badges = (
+    <>
+      {row.muted ? (
+        <AppText variant="caption" color="secondary">
+          Muted
+        </AppText>
+      ) : null}
+      {row.slack ? <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" /> : null}
+      {row.external ? (
+        <QuietLabel label="EXT" accessibilityLabel="Shared with another company" tone="external" />
+      ) : null}
+    </>
+  );
+  // A channel has no last entry on the phone: Unread says what waits there instead.
+  const detail =
+    variant === "compact"
+      ? null
+      : (row.preview ??
+        (variant === "unread" && row.kind === "channel"
+          ? row.mentionCount > 0
+            ? unreadCountWords(row.mentionCount, "mention", "mentions")
+            : "New messages"
+          : null));
+
   const content = (
     <Pressable
       accessibilityRole="button"
@@ -56,18 +127,22 @@ export function SidebarRowView({
       style={({ pressed }) => [
         styles.row,
         {
-          paddingHorizontal: spacing.lg,
-          paddingVertical: row.preview === null ? spacing.sm : spacing.md,
-          gap: spacing.md,
+          paddingHorizontal: spacing.gutter,
+          paddingVertical: paddingVertical[variant],
+          gap: 14,
+          alignItems: variant === "compact" ? "center" : "flex-start",
           backgroundColor: pressed ? colors.hover : colors.surfacePaper,
         },
       ]}
     >
-      <View>
+      <View style={{ width: size, height: size }}>
         <RowAvatar
           kind={row.kind}
           isPrivate={row.isPrivate}
           people={row.avatarPeople}
+          totalOthers={row.groupMemberCount}
+          size={size}
+          tile={variant === "unread"}
           emphasized={emphasized && !row.muted}
         />
         {row.presence === null ? null : (
@@ -76,45 +151,51 @@ export function SidebarRowView({
           </View>
         )}
       </View>
-      <View style={styles.text}>
+      <View style={[styles.text, variant === "compact" ? null : styles.textGap]}>
         <View style={[styles.titleLine, { gap: spacing.xs }]}>
           <AppText
             variant="body"
             numberOfLines={1}
-            {...(row.muted ? { color: "secondary" as const } : {})}
-            style={[styles.title, emphasized && styles.emphasized]}
+            style={[styles.title, { color: titleColor }, titleWeight]}
           >
             {row.title}
           </AppText>
-          {row.muted ? (
-            <AppText variant="caption" color="secondary">
-              Muted
-            </AppText>
-          ) : null}
-          {row.slack ? <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" /> : null}
-          {row.external ? (
-            <QuietLabel label="EXT" accessibilityLabel="Shared with another company" />
-          ) : null}
+          {badges}
+          {time === null ? null : <View style={styles.push}>{time}</View>}
         </View>
-        {row.company === null ? null : (
+        {row.company === null || variant === "compact" ? null : (
           <AppText variant="footnote" color="secondary" numberOfLines={1}>
             {row.company}
           </AppText>
         )}
-        {row.preview === null ? null : (
-          <AppText variant="footnote" color="secondary" numberOfLines={1}>
-            {row.preview}
-          </AppText>
+        {detail === null ? null : (
+          <View style={[styles.detailLine, { gap: spacing.sm }]}>
+            <AppText
+              variant="footnote"
+              numberOfLines={variant === "dm" ? 2 : 1}
+              style={[
+                styles.detail,
+                {
+                  color:
+                    variant === "dm" && emphasized && !row.muted
+                      ? colors.onSurface
+                      : colors.secondary,
+                },
+              ]}
+            >
+              {detail}
+            </AppText>
+            <View style={styles.mark}>
+              <UnreadMarks unread={row.unread} mentionCount={row.mentionCount} />
+            </View>
+          </View>
         )}
       </View>
-      <View style={[styles.trailing, { gap: spacing.xs }]}>
-        {timeLabel === undefined || timeLabel === null ? null : (
-          <AppText variant="caption" color="secondary">
-            {timeLabel}
-          </AppText>
-        )}
-        <UnreadMarks unread={row.unread} mentionCount={row.mentionCount} />
-      </View>
+      {detail === null ? (
+        <View style={[styles.trailing, variant === "compact" ? null : styles.trailingTop]}>
+          <UnreadMarks unread={row.unread} mentionCount={row.mentionCount} />
+        </View>
+      ) : null}
     </Pressable>
   );
 
@@ -139,7 +220,7 @@ export function SidebarRowView({
             { backgroundColor: colors.secondary, paddingHorizontal: spacing.xl },
           ]}
         >
-          <AppText variant="callout" style={{ color: colors.surface }}>
+          <AppText variant="callout" style={{ color: colors.primaryForeground }}>
             Hide
           </AppText>
         </Pressable>
@@ -151,12 +232,19 @@ export function SidebarRowView({
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: "row", alignItems: "center", minHeight: 48 },
+  row: { flexDirection: "row", minHeight: 48 },
   text: { flex: 1, gap: 2 },
+  textGap: { gap: 3 },
   titleLine: { flexDirection: "row", alignItems: "center" },
   title: { flexShrink: 1 },
-  emphasized: { fontWeight: "600" },
-  trailing: { alignItems: "flex-end", minWidth: 24 },
+  bold: { fontWeight: "600" },
+  medium: { fontWeight: "500" },
+  push: { marginLeft: "auto", paddingLeft: 8 },
+  detailLine: { flexDirection: "row", alignItems: "flex-start" },
+  detail: { flex: 1 },
+  mark: { minWidth: 20, alignItems: "flex-end", paddingTop: 1 },
+  trailing: { alignItems: "flex-end", justifyContent: "center", minWidth: 24 },
+  trailingTop: { paddingTop: 4 },
   presence: { position: "absolute", right: -2, bottom: -2 },
   hide: { justifyContent: "center", alignItems: "center" },
 });

@@ -8,41 +8,41 @@ import {
   StyleSheet,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   inboxEmptyText,
-  inboxFilters,
   inboxItemPath,
+  inboxPillsOf,
   inboxRowOf,
+  inboxViewAfterPill,
 } from "../../src/lib/inboxModel.ts";
 import { useInbox, usePush, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
+import { iconStroke } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
 import { Avatar } from "../../src/ui/Avatar.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
-import { Card } from "../../src/ui/Card.tsx";
-import { Divider } from "../../src/ui/Divider.tsx";
+import { dockClearance } from "../../src/ui/FloatingDock.tsx";
+import { FilterPills } from "../../src/ui/FilterPills.tsx";
+import { CheckCheck } from "../../src/ui/icons.ts";
 import { LiveBanner } from "../../src/ui/LiveBanner.tsx";
 import { UnreadMarks } from "../../src/ui/Marks.tsx";
-import { SegmentedControl } from "../../src/ui/SegmentedControl.tsx";
-import { SwitchRow } from "../../src/ui/SwitchRow.tsx";
+import { RoundIconButton } from "../../src/ui/RoundIconButton.tsx";
 import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
-
-function ItemSeparator() {
-  const { spacing } = useTheme();
-  return <Divider inset={spacing.lg} />;
-}
+import { YouAvatarButton } from "../../src/ui/YouAvatarButton.tsx";
 
 /**
  * The Inbox (Paper M23): mentions, replies in threads the person follows,
  * reactions to their messages, and comments, replies, mentions and public
- * links on their docs, newest first. Filter by kind, show only unread,
- * mark all read; a tap opens the item (a doc at its comment) and marks it
- * read. Pull to refresh, and older items load as the list scrolls.
+ * links on their docs, newest first. One strip of pills filters by kind
+ * and shows only unread; the round button marks all read. A tap opens the
+ * item (a doc at its comment) and marks it read. Pull to refresh, and
+ * older items load as the list scrolls.
  */
 export default function Inbox() {
   const router = useRouter();
   const { colors, spacing, radii } = useTheme();
+  const insets = useSafeAreaInsets();
   const { workspace, actions: workspaceActions } = useWorkspace();
   const { inbox, actions } = useInbox();
   const { push, actions: pushActions } = usePush();
@@ -60,38 +60,55 @@ export default function Inbox() {
     void actions.refresh().finally(() => setRefreshing(false));
   };
 
+  const view = { filter: inbox.filter, unreadsOnly: inbox.unreadsOnly };
+  const choosePill = (key: Parameters<typeof inboxViewAfterPill>[1]) => {
+    const next = inboxViewAfterPill(view, key);
+    if (next.filter !== inbox.filter) {
+      actions.setFilter(next.filter);
+    }
+    if (next.unreadsOnly !== inbox.unreadsOnly) {
+      actions.setUnreadsOnly(next.unreadsOnly);
+    }
+  };
+  const nothingToMark = inbox.unreadCount === 0 || inbox.markingAllRead;
+
   return (
     <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
-      <View style={[styles.header, { paddingHorizontal: spacing.lg, gap: spacing.md }]}>
-        <AppText variant="title" accessibilityRole="header" style={styles.fill}>
+      <View style={[styles.header, { paddingHorizontal: spacing.gutter, gap: spacing.sm }]}>
+        <AppText variant="display" accessibilityRole="header" style={[styles.fill, styles.title]}>
           Inbox
         </AppText>
-        <Pressable
-          accessibilityRole="button"
+        <RoundIconButton
           accessibilityLabel="Mark all read"
-          accessibilityState={{ disabled: inbox.unreadCount === 0 || inbox.markingAllRead }}
-          disabled={inbox.unreadCount === 0 || inbox.markingAllRead}
+          disabled={nothingToMark}
           onPress={() => {
             void actions.markAllRead();
           }}
-          hitSlop={8}
         >
-          <AppText
-            variant="callout"
-            color={inbox.unreadCount === 0 || inbox.markingAllRead ? "secondary" : "tertiaryInk"}
-          >
-            Mark all read
-          </AppText>
-        </Pressable>
+          <CheckCheck
+            size={18}
+            color={nothingToMark ? colors.secondary : colors.onSurface}
+            strokeWidth={iconStroke.regular}
+          />
+        </RoundIconButton>
+        <YouAvatarButton />
       </View>
 
-      <View style={{ paddingHorizontal: spacing.lg, paddingBottom: spacing.sm, gap: spacing.sm }}>
-        <SegmentedControl
-          accessibilityLabel="Show in Inbox"
-          value={inbox.filter}
-          onChange={actions.setFilter}
-          options={inboxFilters}
-        />
+      <FilterPills
+        accessibilityLabel="Show in Inbox"
+        pills={inboxPillsOf(view).map((pill) => ({
+          ...pill,
+          onPress: () => choosePill(pill.key),
+        }))}
+      />
+
+      <View
+        style={{
+          paddingHorizontal: spacing.gutter,
+          paddingTop: spacing.xs,
+          gap: spacing.sm,
+        }}
+      >
         <LiveBanner
           status={workspace.live.status}
           problem={null}
@@ -151,18 +168,10 @@ export default function Inbox() {
           }
         }}
         onEndReachedThreshold={0.5}
-        ItemSeparatorComponent={ItemSeparator}
-        ListHeaderComponent={
-          <View style={{ paddingHorizontal: spacing.lg, paddingBottom: spacing.sm }}>
-            <Card>
-              <SwitchRow
-                label="Unread only"
-                value={inbox.unreadsOnly}
-                onChange={actions.setUnreadsOnly}
-              />
-            </Card>
-          </View>
-        }
+        contentContainerStyle={{
+          paddingTop: spacing.xs,
+          paddingBottom: dockClearance(insets.bottom, false),
+        }}
         ListEmptyComponent={
           inbox.status === "ready" ? (
             <View style={[styles.empty, { padding: spacing.xl, gap: spacing.sm }]}>
@@ -202,9 +211,9 @@ export default function Inbox() {
               style={({ pressed }) => [
                 styles.row,
                 {
-                  paddingHorizontal: spacing.lg,
+                  paddingHorizontal: spacing.gutter,
                   paddingVertical: spacing.md,
-                  gap: spacing.md,
+                  gap: 14,
                   backgroundColor: pressed ? colors.hover : "transparent",
                 },
               ]}
@@ -212,7 +221,7 @@ export default function Inbox() {
               <Avatar
                 name={row.actor?.name ?? row.place}
                 tintKey={row.actor?.tintKey ?? null}
-                size={36}
+                size={40}
                 shape="circle"
               />
               <View style={[styles.shrink, { gap: spacing.xs }]}>
@@ -226,19 +235,35 @@ export default function Inbox() {
                     )}
                     {row.action}
                   </AppText>
-                  <View style={[styles.line, { gap: spacing.xs }]}>
-                    <AppText variant="caption" color="secondary">
-                      {row.timeLabel}
-                    </AppText>
-                    <UnreadMarks unread={row.unread} mentionCount={0} />
-                  </View>
+                  <AppText
+                    variant="caption"
+                    style={{ color: row.unread ? colors.mention : colors.secondary }}
+                  >
+                    {row.timeLabel}
+                  </AppText>
                 </View>
                 {row.quote === null ? null : (
                   <AppText variant="footnote" color="secondary" numberOfLines={1}>
                     {row.quote}
                   </AppText>
                 )}
-                {row.excerpt === "" ? null : <AppText numberOfLines={3}>{row.excerpt}</AppText>}
+                {row.excerpt === "" ? null : (
+                  <View style={[styles.line, { gap: spacing.sm }]}>
+                    <AppText
+                      numberOfLines={3}
+                      color={row.unread ? "onSurface" : "secondary"}
+                      style={styles.shrink}
+                    >
+                      {row.excerpt}
+                    </AppText>
+                    <UnreadMarks unread={row.unread} mentionCount={0} />
+                  </View>
+                )}
+                {row.excerpt === "" && row.unread ? (
+                  <View style={styles.trailingMark}>
+                    <UnreadMarks unread mentionCount={0} />
+                  </View>
+                ) : null}
                 {row.detail === null || row.detail === "" ? null : (
                   <AppText variant="footnote" color="secondary" numberOfLines={1}>
                     {row.detail}
@@ -255,10 +280,12 @@ export default function Inbox() {
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  header: { minHeight: 52, flexDirection: "row", alignItems: "center" },
+  header: { minHeight: 60, flexDirection: "row", alignItems: "center" },
+  title: { fontSize: 26, lineHeight: 32 },
+  trailingMark: { alignItems: "flex-end" },
   row: { minHeight: 44, flexDirection: "row", alignItems: "flex-start" },
   lead: { flexDirection: "row", alignItems: "flex-start" },
-  line: { flexDirection: "row", alignItems: "center" },
+  line: { flexDirection: "row", alignItems: "flex-start" },
   shrink: { flex: 1 },
   strong: { fontWeight: "600" },
   medium: { fontWeight: "500" },

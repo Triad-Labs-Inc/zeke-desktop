@@ -46,11 +46,6 @@ import { Search as SearchIcon, X } from "../src/ui/icons.ts";
 import { PillTabs } from "../src/ui/PillTabs.tsx";
 import { useMinuteClock } from "../src/ui/useMinuteClock.ts";
 
-function ItemSeparator() {
-  const { spacing } = useTheme();
-  return <Divider inset={spacing.lg} />;
-}
-
 /**
  * Search the workspace: messages, docs, files, channels and people the
  * person may read now. The box takes words and `in:#channel`, `from:@person`,
@@ -316,15 +311,14 @@ export default function Search() {
 
   return (
     <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
-      <View style={[styles.header, { paddingHorizontal: spacing.lg, gap: spacing.md }]}>
+      <View style={[styles.header, { paddingHorizontal: spacing.gutter, gap: spacing.md }]}>
         <View
           style={[
             styles.field,
             {
               backgroundColor: colors.surface,
               borderColor: colors.border,
-              borderRadius: radii.md,
-              paddingHorizontal: spacing.md,
+              paddingHorizontal: 14,
               gap: spacing.sm,
             },
           ]}
@@ -371,7 +365,7 @@ export default function Search() {
           }}
           hitSlop={8}
         >
-          <AppText variant="callout" color="tertiaryInk">
+          <AppText variant="callout" color="mention">
             Cancel
           </AppText>
         </Pressable>
@@ -382,6 +376,7 @@ export default function Search() {
         value={controls.tab}
         onChange={actions.setTab}
         options={searchTabOptions}
+        inset={spacing.gutter}
       />
 
       {narrows ? (
@@ -391,7 +386,7 @@ export default function Search() {
           keyboardShouldPersistTaps="handled"
           style={styles.noGrow}
           contentContainerStyle={{
-            paddingHorizontal: spacing.lg,
+            paddingHorizontal: spacing.gutter,
             paddingBottom: spacing.sm,
             gap: spacing.sm,
           }}
@@ -401,6 +396,7 @@ export default function Search() {
               key={token.key}
               label={token.label}
               selected
+              tone="thread"
               removable
               accessibilityLabel={`Remove filter ${token.label}`}
               onPress={() => actions.removeFilter(token.key)}
@@ -433,7 +429,7 @@ export default function Search() {
           keyboardShouldPersistTaps="handled"
           style={styles.noGrow}
           contentContainerStyle={{
-            paddingHorizontal: spacing.lg,
+            paddingHorizontal: spacing.gutter,
             paddingBottom: spacing.sm,
             gap: spacing.sm,
           }}
@@ -443,6 +439,7 @@ export default function Search() {
               key={option.value}
               label={option.label}
               selected={option.value === controls.fileType}
+              tone="thread"
               accessibilityLabel={`Show ${option.label.toLowerCase()}`}
               onPress={() => actions.setFileType(option.value)}
             />
@@ -450,14 +447,13 @@ export default function Search() {
         </ScrollView>
       ) : null}
 
-      <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>{notices}</View>
+      <View style={{ paddingHorizontal: spacing.gutter, gap: spacing.sm }}>{notices}</View>
 
       <FlatList
         data={search.hits}
         keyExtractor={searchHitKey}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
-        ItemSeparatorComponent={ItemSeparator}
         contentContainerStyle={{ paddingTop: spacing.sm, paddingBottom: spacing.xl }}
         ListEmptyComponent={ambiguousPicker ?? empty}
         ListFooterComponent={
@@ -497,10 +493,11 @@ const styles = StyleSheet.create({
   header: { minHeight: 56, flexDirection: "row", alignItems: "center" },
   field: {
     flex: 1,
-    minHeight: 40,
+    minHeight: 44,
+    borderRadius: 22,
     flexDirection: "row",
     alignItems: "center",
-    borderWidth: StyleSheet.hairlineWidth * 2,
+    borderWidth: 1,
   },
   input: { flex: 1, paddingVertical: 8 },
   noGrow: { flexGrow: 0 },

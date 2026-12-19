@@ -33,6 +33,19 @@ export interface ColorTokens {
   readonly hover: string;
   readonly selected: string;
   readonly toggleOff: string;
+  /** A doc's page: white in light, the canvas ground in dark, so a page never sits on a lifted card. */
+  readonly docCanvas: string;
+  /** A slides file's mark and its soft tile. */
+  readonly slides: string;
+  readonly slidesSurface: string;
+  /** A sheets file's mark and its soft tile. */
+  readonly sheets: string;
+  readonly sheetsSurface: string;
+  /** The slate `EXT` pill on a row shared with another company. */
+  readonly externalInk: string;
+  readonly externalSurface: string;
+  /** The floating dock and its detached buttons, a touch see-through over the list. */
+  readonly dockSurface: string;
 }
 
 export const lightColors: ColorTokens = {
@@ -61,11 +74,25 @@ export const lightColors: ColorTokens = {
   hover: "#F1F0ED",
   selected: "#E9E9E7",
   toggleOff: "#D7D6D2",
+  docCanvas: "#FFFFFF",
+  slides: "#C2603F",
+  slidesSurface: "rgba(194, 96, 63, 0.14)",
+  sheets: "#6E8B6A",
+  sheetsSurface: "rgba(110, 139, 106, 0.14)",
+  externalInk: "#4B5E82",
+  externalSurface: "#E5ECF7",
+  dockSurface: "rgba(255, 255, 255, 0.94)",
 };
 
+/**
+ * Dark mode lifts what sits on the canvas: the ground (`surfacePaper`) is
+ * the deepest tone, and cards, the dock, the composer and pills
+ * (`surface`) sit one step lighter, so elevation reads the same way as in
+ * light mode.
+ */
 export const darkColors: ColorTokens = {
-  surface: "#191816",
-  surfacePaper: "#22211F",
+  surface: "#22211F",
+  surfacePaper: "#191816",
   surfaceMuted: "#2A2927",
   border: "#2E2C2A",
   onSurface: "#F2F1EF",
@@ -89,6 +116,14 @@ export const darkColors: ColorTokens = {
   hover: "#2A2927",
   selected: "#34312F",
   toggleOff: "#4A4744",
+  docCanvas: "#191816",
+  slides: "#D9795A",
+  slidesSurface: "rgba(217, 121, 90, 0.16)",
+  sheets: "#8FAE8A",
+  sheetsSurface: "rgba(143, 174, 138, 0.16)",
+  externalInk: "#9CB0D4",
+  externalSurface: "#252C3A",
+  dockSurface: "rgba(34, 33, 31, 0.94)",
 };
 
 /**
@@ -139,7 +174,8 @@ export const splashMarkSize = 68;
 
 export const radii = { sm: 6, md: 8, lg: 10 } as const;
 
-export const spacing = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24 } as const;
+/** `gutter` is the calm shell's side margin: Home, DMs, Inbox, Search and the dock. */
+export const spacing = { xs: 4, sm: 8, md: 12, lg: 16, gutter: 20, xl: 24 } as const;
 
 /**
  * Font families. `undefined` resolves to iOS system SF Pro; `Menlo` is the
