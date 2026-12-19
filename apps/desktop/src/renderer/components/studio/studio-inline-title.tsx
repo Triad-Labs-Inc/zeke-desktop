@@ -8,6 +8,7 @@ import { cn } from "../../lib/utils.ts";
 export function StudioInlineTitleInput({
   initial,
   label,
+  maxLength = 200,
   onCommit,
   onDone,
   className,
@@ -15,6 +16,7 @@ export function StudioInlineTitleInput({
   readonly initial: string;
   /** Names the field for screen readers ("Rename Daily brief"). */
   readonly label: string;
+  readonly maxLength?: number;
   readonly onCommit: (title: string) => void | Promise<unknown>;
   /** Called once editing ends, saved or not. */
   readonly onDone: () => void;
@@ -51,7 +53,7 @@ export function StudioInlineTitleInput({
       autoFocus
       aria-label={label}
       value={value}
-      maxLength={200}
+      maxLength={maxLength}
       onChange={(event) => setValue(event.target.value)}
       onFocus={(event) => event.target.select()}
       onKeyDown={onKeyDown}

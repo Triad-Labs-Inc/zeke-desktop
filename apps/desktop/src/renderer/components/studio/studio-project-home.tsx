@@ -109,6 +109,7 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
               <StudioInlineTitleInput
                 initial={project.name}
                 label={`Rename ${project.name}`}
+                maxLength={120}
                 className="h-8 max-w-md text-[15px] font-semibold"
                 onCommit={(name) => actions.updateProject(project.projectId, { name })}
                 onDone={() => setRenaming(false)}

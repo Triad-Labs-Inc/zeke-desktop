@@ -495,12 +495,7 @@ export const makeLibraryOps = (args: {
       input.sourceChatId === undefined ? existing.sourceChatId : input.sourceChatId;
     const nextChat = nextSourceChatId !== null ? lookupChat(nextSourceChatId) : null;
     const chatTitle = nextChat?.title ?? null;
-    const nextProjectId =
-      input.projectId !== undefined
-        ? input.projectId
-        : existing.projectId === null
-          ? (nextChat?.projectId ?? null)
-          : existing.projectId;
+    const nextProjectId = input.projectId !== undefined ? input.projectId : existing.projectId;
     const nextSourceChatTitle =
       input.sourceChatTitle !== undefined
         ? input.sourceChatTitle

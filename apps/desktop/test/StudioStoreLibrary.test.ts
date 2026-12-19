@@ -470,4 +470,45 @@ describe("StudioStore library & search", () => {
       }),
     ),
   );
+
+  it.effect("preserves an explicit move to No project when the file is updated later", () =>
+    withStudioStore(makeTempRoot(), (studio) =>
+      Effect.gen(function* () {
+        const project = yield* studio.createProject(scopeA, { name: "Board" });
+        const chat = yield* studio.createChat(scopeA, {
+          title: "Draft deck",
+          projectId: project.projectId,
+        });
+        const created = yield* studio.upsertLibraryFile(scopeA, {
+          sourceChatId: chat.chatId,
+          origin: "generated",
+          relativePath: "brief.md",
+          storagePath: "library/brief/current/brief.md",
+          originalPath: null,
+          displayName: "brief.md",
+          mimeType: "text/markdown",
+          sizeBytes: 20,
+        });
+        assert.strictEqual(created.projectId, project.projectId);
+
+        const moved = yield* studio.moveLibraryFileToProject(scopeA, created.fileId, null);
+        assert.strictEqual(moved.projectId, null);
+
+        // A later update from the same project-owned chat without an explicit projectId
+        // must keep the user's explicit `null` ("No project") assignment.
+        const updated = yield* studio.upsertLibraryFile(scopeA, {
+          fileId: created.fileId,
+          sourceChatId: chat.chatId,
+          origin: "generated",
+          relativePath: "brief.md",
+          storagePath: "library/brief/current/brief.md",
+          originalPath: null,
+          displayName: "brief.md",
+          mimeType: "text/markdown",
+          sizeBytes: 42,
+        });
+        assert.strictEqual(updated.projectId, null);
+      }),
+    ),
+  );
 });
