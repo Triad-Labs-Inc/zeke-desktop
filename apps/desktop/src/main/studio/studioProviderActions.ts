@@ -3,6 +3,7 @@ import {
   type RunnerProviderCapability,
   sameStudioScope,
   type StudioProvider,
+  studioProviderPermissionModes,
   type StudioScope,
 } from "@zeke/shared";
 import { Effect, type Semaphore } from "effect";
@@ -73,6 +74,7 @@ export const makeDisconnectedCapability = (provider: StudioProvider): RunnerProv
   minimumVersion: null,
   configDir: null,
   models: [],
+  supportedPermissionModes: studioProviderPermissionModes[provider],
   authCommand: fallbackAuthCommands[provider],
   installCommand: fallbackInstallCommands[provider],
   detail: disconnectedProviderDetail,

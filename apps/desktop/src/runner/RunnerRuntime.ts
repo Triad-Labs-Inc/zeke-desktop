@@ -7,13 +7,14 @@ import {
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
 import { randomUUID } from "node:crypto";
-import type {
-  AdapterApprovalOutcome,
-  AdapterDocumentOpsBridge,
-  AdapterRunEmitter,
-  HarnessAdapter,
-  HarnessRegistryService,
-  ProviderSessionsService,
+import {
+  type AdapterApprovalOutcome,
+  type AdapterDocumentOpsBridge,
+  type AdapterRunEmitter,
+  clampRunTargetToDescriptor,
+  type HarnessAdapter,
+  type HarnessRegistryService,
+  type ProviderSessionsService,
 } from "./HarnessAdapter.ts";
 import { makeProcessHost, type ProcessHostService } from "./ProcessHost.ts";
 import { makeRunnerOutboundQueue, type RunnerOutboundQueue } from "./runnerQueue.ts";
@@ -467,7 +468,7 @@ const startAdapterRun = (args: {
         protectedRoots: command.protectedRoots,
         inputsDir: command.inputsDir ?? null,
         attachments: command.attachments,
-        target: command.target,
+        target: clampRunTargetToDescriptor(command.target, adapter.descriptor),
         providerSessionId: command.providerSessionId,
         nativeSessionRef: command.nativeSessionRef,
         sessionCredentialGeneration: command.sessionCredentialGeneration ?? null,

@@ -227,8 +227,8 @@ const handleFileChangeApproval = async (
     return { decision: "decline" };
   }
 
-  // In `allow_edits`, auto-approve file changes strictly verified inside `workDir`
-  // and outside `protectedRoots` while commands continue to require explicit approval.
+  // In `allow_edits` and `auto`, auto-approve file changes strictly verified inside
+  // `workDir` and outside `protectedRoots`; anything else asks the user.
   const grantRootSafeForAutoApprove =
     typeof params.grantRoot !== "string" ||
     params.grantRoot.trim().length === 0 ||
@@ -241,7 +241,8 @@ const handleFileChangeApproval = async (
       canEnforceNewFileOnly: false,
     }).decision === "allow";
   if (
-    turn.input.target.options.permissionMode === "allow_edits" &&
+    (turn.input.target.options.permissionMode === "allow_edits" ||
+      turn.input.target.options.permissionMode === "auto") &&
     candidatePaths.length > 0 &&
     grantRootSafeForAutoApprove
   ) {

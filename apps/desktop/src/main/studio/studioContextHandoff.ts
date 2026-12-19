@@ -1,6 +1,8 @@
 import {
   capPermissionMode,
+  clampPermissionModeToSupported,
   isTerminalRunStatus,
+  studioProviderPermissionModes,
   type RunTarget,
   type StudioActivityItem,
   type StudioHandoffPreview,
@@ -64,6 +66,7 @@ const handoffProviderLabels: Readonly<Record<StudioProvider, string>> = {
 const permissionModeLabels: Readonly<Record<StudioPermissionMode, string>> = {
   supervised: "Supervised",
   allow_edits: "Allow edits",
+  auto: "Auto",
   full_access: "Full access",
 };
 
@@ -672,10 +675,12 @@ export const computeStudioHandoffPreview = (input: {
   const required = previousRun !== null && previousRun.target.provider !== input.target.provider;
   const previousPermissionMode = previousRun?.target.options.permissionMode ?? null;
   const requestedPermissionMode = input.target.options.permissionMode;
-  const effectivePermissionMode =
+  const effectivePermissionMode = clampPermissionModeToSupported(
     required && previousPermissionMode !== null
       ? capPermissionMode(requestedPermissionMode, previousPermissionMode)
-      : requestedPermissionMode;
+      : requestedPermissionMode,
+    studioProviderPermissionModes[input.target.provider],
+  );
   const permissionNarrowed = effectivePermissionMode !== requestedPermissionMode;
 
   if (!required) {

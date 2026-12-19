@@ -20,10 +20,12 @@ import {
   removeChatsFromState,
 } from "./studioPatches.ts";
 import {
+  newChatPermissionMode,
   sameStudioScope,
   type StudioApiProvider,
   type StudioStoreSlice,
   type StudioStoreState,
+  withSupportedPermissionMode,
 } from "./studioStoreTypes.ts";
 
 /**
@@ -182,7 +184,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
       }
 
       set((prev) => {
-        const removed = removeChatsFromState(prev, disappearedIds);
+        const removed = removeChatsFromState(prev, disappearedIds, newChatPermissionMode(prev));
         const prunedFileCaches =
           snapshot.libraryFiles !== undefined
             ? pruneFileCachesForLibraryFiles(
@@ -191,7 +193,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
                 prev.renameAmbiguitiesByFileId,
               )
             : null;
-        return {
+        return withSupportedPermissionMode(prev, {
           ...removed.patch,
           enabled: snapshot.enabled,
           loadingSnapshot: false,
@@ -212,7 +214,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
               }
             : {}),
           ...modelUpdate,
-        };
+        });
       });
       if (disappearedIds.length > 0) {
         clearChatCaches(disappearedIds);
@@ -534,14 +536,18 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
         : {};
       let selectionCleared = false;
       set((prev) => {
-        const removed = removeChatsFromState(prev, applied.deletedChatIds);
+        const removed = removeChatsFromState(
+          prev,
+          applied.deletedChatIds,
+          newChatPermissionMode(prev),
+        );
         selectionCleared = removed.selectionCleared;
-        return {
+        return withSupportedPermissionMode(prev, {
           scopeRevision: event.nextRevision,
           ...removed.patch,
           ...applied.next,
           ...modelUpdate,
-        };
+        });
       });
       if (applied.deletedChatIds.length > 0) {
         clearChatCaches(applied.deletedChatIds);

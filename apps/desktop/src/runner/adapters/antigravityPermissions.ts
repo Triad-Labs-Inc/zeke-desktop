@@ -1,4 +1,8 @@
 import { type StudioApprovalKind, studioDocumentToolSchemas } from "@zeke/shared";
+import {
+  clampPermissionModeToSupported,
+  studioProviderPermissionModes,
+} from "@zeke/shared/studioState";
 import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -849,7 +853,12 @@ export const handleAcpPermissionRequest = async (
     return allowResult();
   }
 
-  const mode = input.target.options.permissionMode;
+  // ACP's own `auto` is unsandboxed YOLO, so Studio never offers it here: an
+  // `auto` that slips through acts as `allow_edits`.
+  const mode = clampPermissionModeToSupported(
+    input.target.options.permissionMode,
+    studioProviderPermissionModes.antigravity,
+  );
   const isReadOnlyOrNetwork =
     toolKind === "read" || toolKind === "search" || toolKind === "think" || toolKind === "fetch";
 

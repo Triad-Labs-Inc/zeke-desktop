@@ -9,7 +9,7 @@ import type {
   StudioDocumentToolSchema,
   StudioPlanStep,
 } from "@zeke/shared";
-import { isStudioReasoningEffort } from "@zeke/shared/studioState";
+import { isStudioReasoningEffort, studioProviderPermissionModes } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import semver from "semver";
 import type {
@@ -74,6 +74,7 @@ export const claudeCodeDescriptor: HarnessAdapterDescriptor = {
   supportsModelDiscovery: true,
   installHint: "curl -fsSL https://claude.ai/install.sh | bash",
   authHint: "claude auth login",
+  supportedPermissionModes: studioProviderPermissionModes["claude-code"],
 };
 
 export type ClaudeQueryRunner = (params: {

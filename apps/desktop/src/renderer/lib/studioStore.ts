@@ -13,12 +13,17 @@ import type { StudioAnswer, StudioZekeApi } from "../../studioIpc.ts";
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import {
   buildRunTarget,
+  clampPermissionModeForProvider,
   modelsForProvider,
+  readDefaultPermissionMode,
+  readFullAccessAcknowledged,
   readStickyEfforts,
   readStudioFavorites,
   reconcileModelSelection,
   resolveEffortForModel,
   studioModelKey,
+  writeDefaultPermissionMode,
+  writeFullAccessAcknowledged,
   writeStickyEfforts,
   writeStudioFavorites,
 } from "./studioModels.ts";
@@ -33,9 +38,11 @@ import {
   initialStudioStoreState,
   makeClientRequestId,
   newChatDraftKey,
+  newChatPermissionMode,
   sameStudioScope,
   type StudioStoreActions,
   type StudioStoreSlice,
+  withSupportedPermissionMode,
 } from "./studioStoreTypes.ts";
 
 export {
@@ -103,7 +110,8 @@ export const createStudioStore = (
         capabilities,
         stickyEfforts: state.stickyEfforts,
       });
-      // Intentionally NEVER touches `selectedPermissionMode` or `draftsByChat`.
+      // Never touches `selectedPermissionMode` or `draftsByChat`; callers pass the
+      // result through `withSupportedPermissionMode`, which can only narrow the mode.
       return {
         selectedProvider: nextModel.provider,
         selectedModel: nextModel.model,
@@ -112,10 +120,10 @@ export const createStudioStore = (
     };
 
     const applyTargetFromChat = (target: RunTarget | null) => {
-      if (target === null) {
-        return { selectedPermissionMode: "supervised" as StudioPermissionMode };
-      }
       const state = get();
+      if (target === null) {
+        return { selectedPermissionMode: newChatPermissionMode(state) };
+      }
       const reconciled = reconcileModelSelection({
         current: {
           provider: target.provider,
@@ -129,7 +137,11 @@ export const createStudioStore = (
         selectedProvider: reconciled.provider,
         selectedModel: reconciled.model,
         selectedReasoningEffort: reconciled.reasoningEffort,
-        selectedPermissionMode: target.options.permissionMode,
+        selectedPermissionMode: clampPermissionModeForProvider(
+          target.options.permissionMode,
+          reconciled.provider,
+          state.capabilities,
+        ),
         userPickedModel: true,
       };
     };
@@ -218,7 +230,7 @@ export const createStudioStore = (
         handoffPreviewSeq += 1;
       }
       set((state) => ({
-        ...removeChatsFromState(state, [chatId]).patch,
+        ...removeChatsFromState(state, [chatId], newChatPermissionMode(state)).patch,
       }));
       syncMainVisibility();
     };
@@ -258,12 +270,24 @@ export const createStudioStore = (
         resetTransientTrackers();
         const favorites = nextScope !== null ? readStudioFavorites(nextScope) : [];
         const stickyEfforts = nextScope !== null ? readStickyEfforts(nextScope) : {};
+        const defaultPermissionMode =
+          nextScope !== null ? readDefaultPermissionMode(nextScope) : "supervised";
+        const fullAccessAcknowledged =
+          nextScope !== null ? readFullAccessAcknowledged(nextScope) : false;
+        const scoped = initialScopedFields();
         set({
           scope: nextScope,
           scopeGeneration: prev.scopeGeneration + 1,
-          ...initialScopedFields(),
+          ...scoped,
           favorites,
           stickyEfforts,
+          defaultPermissionMode,
+          fullAccessAcknowledged,
+          selectedPermissionMode: newChatPermissionMode({
+            defaultPermissionMode,
+            selectedProvider: scoped.selectedProvider,
+            capabilities: prev.capabilities,
+          }),
         });
         if (nextScope !== null) {
           void sync.fetchSnapshot(true);
@@ -309,7 +333,7 @@ export const createStudioStore = (
           set({
             activeView: "chats",
             selectedChatId: null,
-            selectedPermissionMode: "supervised",
+            selectedPermissionMode: newChatPermissionMode(state),
             selectionEpoch: nextSelectionEpoch,
             pendingHandoff: null,
             loadingHandoffPreview: false,
@@ -349,7 +373,7 @@ export const createStudioStore = (
         set((prev) => ({
           activeView: "chats",
           selectedChatId: null,
-          selectedPermissionMode: "supervised",
+          selectedPermissionMode: newChatPermissionMode(prev),
           selectionEpoch: prev.selectionEpoch + 1,
           pendingHandoff: null,
           loadingHandoffPreview: false,
@@ -410,13 +434,22 @@ export const createStudioStore = (
                 activePage.activities,
               )
             : null;
+        // A new-chat draft follows the sticky default for the new harness; an open
+        // chat keeps its mode, capped by a cross-provider baseline and narrowed to
+        // what the new harness supports.
         const nextPermissionMode =
-          baselineRun !== null && baselineRun.target.provider !== provider
-            ? capPermissionMode(
-                state.selectedPermissionMode,
-                baselineRun.target.options.permissionMode,
-              )
-            : state.selectedPermissionMode;
+          state.selectedChatId === null
+            ? newChatPermissionMode(state, provider)
+            : clampPermissionModeForProvider(
+                baselineRun !== null && baselineRun.target.provider !== provider
+                  ? capPermissionMode(
+                      state.selectedPermissionMode,
+                      baselineRun.target.options.permissionMode,
+                    )
+                  : state.selectedPermissionMode,
+                provider,
+                state.capabilities,
+              );
         set({
           selectedProvider: provider,
           selectedModel: model,
@@ -449,13 +482,30 @@ export const createStudioStore = (
         });
       },
 
-      setPermissionMode: (mode) => {
+      setPermissionMode: (requested) => {
+        const state = get();
+        const mode = clampPermissionModeForProvider(
+          requested,
+          state.selectedProvider,
+          state.capabilities,
+        );
         handoffPreviewSeq += 1;
+        writeDefaultPermissionMode(mode, state.scope);
         set((prev) => ({
           selectedPermissionMode: mode,
+          defaultPermissionMode: mode,
           loadingHandoffPreview: false,
           selectionEpoch: prev.selectionEpoch + 1,
         }));
+      },
+
+      acknowledgeFullAccess: () => {
+        const state = get();
+        if (state.fullAccessAcknowledged) {
+          return;
+        }
+        writeFullAccessAcknowledged(true, state.scope);
+        set({ fullAccessAcknowledged: true });
       },
 
       setRunTarget: (target) => {
@@ -478,7 +528,11 @@ export const createStudioStore = (
           selectedProvider: target.provider,
           selectedModel: target.model,
           selectedReasoningEffort: resolvedEffort,
-          selectedPermissionMode: target.options.permissionMode,
+          selectedPermissionMode: clampPermissionModeForProvider(
+            target.options.permissionMode,
+            target.provider,
+            state.capabilities,
+          ),
           stickyEfforts: nextStickyEfforts,
           userPickedModel: true,
           loadingHandoffPreview: false,
@@ -528,10 +582,12 @@ export const createStudioStore = (
           ) {
             capabilitiesVersion += 1;
             const nextCapabilities = answer.data.capabilities;
-            set({
-              capabilities: nextCapabilities,
-              ...reconcileCapabilitiesIntoState(nextCapabilities),
-            });
+            set((prev) =>
+              withSupportedPermissionMode(prev, {
+                capabilities: nextCapabilities,
+                ...reconcileCapabilitiesIntoState(nextCapabilities),
+              }),
+            );
           }
           return answer.data;
         } catch {
@@ -893,7 +949,12 @@ export const createStudioStore = (
             return;
           }
           capabilitiesVersion += 1;
-          set({ capabilities, ...reconcileCapabilitiesIntoState(capabilities) });
+          set((prev) =>
+            withSupportedPermissionMode(prev, {
+              capabilities,
+              ...reconcileCapabilitiesIntoState(capabilities),
+            }),
+          );
         } catch {
           // Ignore transient capability probe errors.
         }

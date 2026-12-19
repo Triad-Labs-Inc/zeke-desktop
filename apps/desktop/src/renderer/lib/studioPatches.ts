@@ -354,13 +354,15 @@ export interface RemovableChatSlice {
 
 /**
  * Pure helper shared by `deleteChat`, `archiveChat`, `applyChangedEvent("chat_deleted")`,
- * and `loadSnapshot` whenever chats disappear. Always resets `selectedPermissionMode`
- * back to `"supervised"` if `selectedChatId` transitions from non-null to `null` so a
- * subsequent new chat can never inherit an escalated permission mode.
+ * and `loadSnapshot` whenever chats disappear. Resets `selectedPermissionMode` to
+ * `newChatMode` (the sticky default; `"supervised"` when omitted) if `selectedChatId`
+ * transitions from non-null to `null`, so the next new chat never inherits the
+ * removed chat's mode.
  */
 export const removeChatsFromState = (
   prev: RemovableChatSlice,
   chatIds: ReadonlyArray<string>,
+  newChatMode: StudioPermissionMode = "supervised",
 ): {
   readonly patch: Partial<RemovableChatSlice>;
   readonly selectionCleared: boolean;
@@ -409,7 +411,7 @@ export const removeChatsFromState = (
         ? { pendingAttachmentsByChat: nextPendingAttachments }
         : {}),
       selectedChatId: selectionCleared ? null : prev.selectedChatId,
-      ...(selectionCleared ? { selectedPermissionMode: "supervised" as const } : {}),
+      ...(selectionCleared ? { selectedPermissionMode: newChatMode } : {}),
       ...(handoffCleared ? { pendingHandoff: null, loadingHandoffPreview: false } : {}),
     },
   };

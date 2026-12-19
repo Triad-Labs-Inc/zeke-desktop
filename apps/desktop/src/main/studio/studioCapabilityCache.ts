@@ -1,7 +1,10 @@
 import {
+  isStudioPermissionMode,
   RunnerModelInfo,
   type RunnerProviderCapability,
+  StudioPermissionMode,
   StudioProvider,
+  studioProviderPermissionModes,
   type StudioScope,
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
@@ -51,6 +54,10 @@ const CachedProviderModels = Schema.Struct({
   modelInfos: Schema.Array(RunnerModelInfo).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(maxCachedModelsPerProvider),
+  ),
+  // Optional so `schemaVersion: 1` files written before it still load.
+  supportedPermissionModes: Schema.optionalKey(
+    Schema.Array(StudioPermissionMode).check(Schema.isMaxLength(8)),
   ),
   updatedAt: Schema.String.check(Schema.isMaxLength(64)),
 });
@@ -109,6 +116,23 @@ const sanitizeCachedModelInfo = (info: RunnerModelInfo): RunnerModelInfo | null 
   };
 };
 
+const sanitizePermissionModes = (
+  modes: ReadonlyArray<unknown> | undefined,
+  provider: StudioProvider,
+): ReadonlyArray<StudioPermissionMode> | undefined => {
+  if (modes === undefined) {
+    return undefined;
+  }
+  const allowed = studioProviderPermissionModes[provider];
+  const valid: Array<StudioPermissionMode> = [];
+  for (const mode of modes) {
+    if (isStudioPermissionMode(mode) && allowed.includes(mode) && !valid.includes(mode)) {
+      valid.push(mode);
+    }
+  }
+  return valid.length > 0 ? valid : undefined;
+};
+
 const toSeedCapability = (entry: CachedProviderModels): RunnerProviderCapability => ({
   provider: entry.provider,
   status: "ready",
@@ -121,6 +145,9 @@ const toSeedCapability = (entry: CachedProviderModels): RunnerProviderCapability
     : {}),
   models: entry.modelInfos.map((m) => m.id),
   modelInfos: entry.modelInfos,
+  supportedPermissionModes:
+    sanitizePermissionModes(entry.supportedPermissionModes, entry.provider) ??
+    studioProviderPermissionModes[entry.provider],
   // Always hydrate commands from static trusted constants, never from disk.
   authCommand: fallbackAuthCommands[entry.provider],
   installCommand: fallbackInstallCommands[entry.provider],
@@ -155,6 +182,7 @@ const toCacheEntries = (
     if (safeModels.length === 0) {
       continue;
     }
+    const safePermissionModes = sanitizePermissionModes(cap.supportedPermissionModes, cap.provider);
     // Validate each candidate individually so one oversize entry cannot invalidate the whole cache.
     const candidate = decodeCacheEntry({
       provider: cap.provider,
@@ -166,6 +194,9 @@ const toCacheEntries = (
         ? { accountFingerprint: cap.accountFingerprint }
         : {}),
       modelInfos: safeModels,
+      ...(safePermissionModes !== undefined
+        ? { supportedPermissionModes: safePermissionModes }
+        : {}),
       updatedAt,
     });
     if (Option.isNone(candidate)) {

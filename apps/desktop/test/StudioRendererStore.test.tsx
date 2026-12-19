@@ -340,7 +340,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(store.getState().scopeRevision).toBe(1);
   });
 
-  it("preserves permission mode and draft across late capability/model discovery, and starts new chats Supervised", async () => {
+  it("preserves permission mode and draft across late capability/model discovery, and starts new chats in the sticky default mode", async () => {
     const chat1 = makeChat("chat-1", "Work");
     const fake = fakeStudioApi({
       studioSnapshot: {
@@ -409,8 +409,10 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(store.getState().selectedPermissionMode).toBe("allow_edits");
     expect(store.getState().draftsByChat["__new__"]).toBe("Keep my draft intact");
 
+    // The pill's choice is the sticky default, so the next new chat starts in it.
     store.getState().actions.startNewChat();
-    expect(store.getState().selectedPermissionMode).toBe("supervised");
+    expect(store.getState().selectedPermissionMode).toBe("allow_edits");
+    expect(store.getState().defaultPermissionMode).toBe("allow_edits");
   });
 
   it("does not read hidden chats on background invalidation and fetches ONCE when opened", async () => {
@@ -960,5 +962,61 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("loads an existing chat's permission mode without overwriting defaultPermissionMode, and restores the clamped default after delete/archive", async () => {
+    const chatSupervised = makeChat("chat-sup", "Supervised chat", {
+      lastTarget: {
+        providerInstanceId: "claude-code:default",
+        provider: "claude-code",
+        model: "claude-sonnet-4-6",
+        options: { permissionMode: "supervised" },
+      },
+    });
+    const fake = fakeStudioApi({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities: [
+          makeReadyCap("codex", ["gpt-5.4"]),
+          makeReadyCap("claude-code", ["claude-sonnet-4-6"]),
+        ],
+        chats: [makeSummary(chatSupervised)],
+      },
+      studioHandlers: {
+        getStudioChatPage: async () => ({
+          ok: true as const,
+          data: makeChatPage(chatSupervised, 1),
+        }),
+        deleteStudioChat: async () => ({
+          ok: true as const,
+          data: { deleted: true, trashedFolder: true },
+        }),
+      },
+    });
+
+    const store = createStudioStore(() => fake.api);
+    store.getState().actions.setScope(scopeA);
+    await vi.waitFor(() => expect(store.getState().snapshotLoaded).toBe(true));
+
+    // Set sticky default to `"auto"` on Codex.
+    store.getState().actions.setModelSelection("codex", "gpt-5.4");
+    store.getState().actions.setPermissionMode("auto");
+    expect(store.getState().defaultPermissionMode).toBe("auto");
+    expect(store.getState().selectedPermissionMode).toBe("auto");
+
+    // Selecting an existing chat adopts its lastTarget ("supervised" on claude-code)
+    // WITHOUT overwriting `defaultPermissionMode`.
+    await store.getState().actions.selectChat(chatSupervised.chatId);
+    expect(store.getState().selectedProvider).toBe("claude-code");
+    expect(store.getState().selectedPermissionMode).toBe("supervised");
+    expect(store.getState().defaultPermissionMode).toBe("auto");
+
+    // Deleting the selected chat resets to a new draft inheriting `defaultPermissionMode`,
+    // clamped to the active provider (`claude-code` clamps `"auto"` -> `"allow_edits"`).
+    await store.getState().actions.deleteChat(chatSupervised.chatId);
+    expect(store.getState().selectedChatId).toBeNull();
+    expect(store.getState().defaultPermissionMode).toBe("auto");
+    expect(store.getState().selectedPermissionMode).toBe("allow_edits");
   });
 });

@@ -8,15 +8,19 @@ import type {
   StudioScope,
 } from "@zeke/shared";
 import {
+  clampPermissionModeToSupported,
+  isStudioPermissionMode,
   isStudioReasoningEffort,
+  studioProviderPermissionModes,
   studioProviders,
   studioReasoningEfforts,
 } from "@zeke/shared/studioState";
 
 /**
  * Pure Effect-free model catalog, provider labels, favorites, sticky reasoning
- * effort per `(provider, model)`, permission-mode copy, and late capability
- * reconciliation helpers for the Studio renderer.
+ * effort per `(provider, model)`, permission-mode copy, the sticky default
+ * permission mode, and late capability reconciliation helpers for the Studio
+ * renderer.
  *
  * Model/provider reconciliation is strictly decoupled from `permissionMode` so
  * late capability discovery never overwrites the user's chosen permission mode.
@@ -132,20 +136,46 @@ export const studioPermissionChoices: ReadonlyArray<{
   {
     value: "supervised",
     label: "Supervised",
-    summary: "Ask before editing existing files, running untrusted commands, or browsing.",
+    summary: "Ask before edits & commands",
   },
   {
     value: "allow_edits",
     label: "Allow edits",
-    summary:
-      "Edit files inside this conversation's workspace; ask before untrusted commands (provider CLI allow-rules still apply).",
+    summary: "Edit freely, ask on commands",
+  },
+  {
+    value: "auto",
+    label: "Auto",
+    summary: "Auto-approve routine actions",
   },
   {
     value: "full_access",
     label: "Full access",
-    summary: "Run commands and edit files without asking. Protected folders remain locked.",
+    summary: "Run without prompts",
   },
 ];
+
+export const studioPermissionLabel = (mode: StudioPermissionMode): string =>
+  studioPermissionChoices.find((choice) => choice.value === mode)?.label ?? "Supervised";
+
+/**
+ * Modes the provider's harness can enforce: the live capability's list when the
+ * runner sent one, else the static table shared with the runner.
+ */
+export const supportedPermissionModesFor = (
+  provider: StudioProvider,
+  capabilities: ReadonlyArray<RunnerProviderCapability>,
+): ReadonlyArray<StudioPermissionMode> => {
+  const live = capabilities.find((cap) => cap.provider === provider)?.supportedPermissionModes;
+  return live !== undefined && live.length > 0 ? live : studioProviderPermissionModes[provider];
+};
+
+export const clampPermissionModeForProvider = (
+  mode: StudioPermissionMode,
+  provider: StudioProvider,
+  capabilities: ReadonlyArray<RunnerProviderCapability>,
+): StudioPermissionMode =>
+  clampPermissionModeToSupported(mode, supportedPermissionModesFor(provider, capabilities));
 
 export const studioModelValue = (provider: StudioProvider, model: string): string =>
   `${provider}::${model}`;
@@ -373,6 +403,8 @@ export const buildRunTarget = (
 
 const favoritesStoragePrefix = "zeke.studio.favorites.v1";
 const stickyEffortStoragePrefix = "zeke.studio.stickyEfforts.v1";
+const defaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v1";
+const fullAccessAcknowledgedStoragePrefix = "zeke.studio.fullAccessAcknowledged.v1";
 
 const scopedStorageKey = (prefix: string, scope: StudioScope | null): string =>
   scope === null ? prefix : `${prefix}:${scope.accountId}:${scope.workspaceId}`;
@@ -495,6 +527,74 @@ export const writeStickyEfforts = (
       }
     }
     storage.setItem(scopedStorageKey(stickyEffortStoragePrefix, scope), JSON.stringify(sanitized));
+  } catch {
+    // Ignore storage quota errors in restricted environments.
+  }
+};
+
+export const readDefaultPermissionMode = (
+  scope: StudioScope | null = null,
+): StudioPermissionMode => {
+  const storage = getSafeStorage();
+  if (storage === null) {
+    return "supervised";
+  }
+  try {
+    const raw = storage.getItem(scopedStorageKey(defaultPermissionModeStoragePrefix, scope));
+    if (raw === null) {
+      return "supervised";
+    }
+    const parsed: unknown = JSON.parse(raw);
+    return isStudioPermissionMode(parsed) ? parsed : "supervised";
+  } catch {
+    return "supervised";
+  }
+};
+
+export const writeDefaultPermissionMode = (
+  mode: StudioPermissionMode,
+  scope: StudioScope | null = null,
+): void => {
+  const storage = getSafeStorage();
+  if (storage === null || !isStudioPermissionMode(mode)) {
+    return;
+  }
+  try {
+    storage.setItem(
+      scopedStorageKey(defaultPermissionModeStoragePrefix, scope),
+      JSON.stringify(mode),
+    );
+  } catch {
+    // Ignore storage quota errors in restricted environments.
+  }
+};
+
+export const readFullAccessAcknowledged = (scope: StudioScope | null = null): boolean => {
+  const storage = getSafeStorage();
+  if (storage === null) {
+    return false;
+  }
+  try {
+    const raw = storage.getItem(scopedStorageKey(fullAccessAcknowledgedStoragePrefix, scope));
+    return raw !== null && JSON.parse(raw) === true;
+  } catch {
+    return false;
+  }
+};
+
+export const writeFullAccessAcknowledged = (
+  acknowledged: boolean,
+  scope: StudioScope | null = null,
+): void => {
+  const storage = getSafeStorage();
+  if (storage === null) {
+    return;
+  }
+  try {
+    storage.setItem(
+      scopedStorageKey(fullAccessAcknowledgedStoragePrefix, scope),
+      JSON.stringify(acknowledged),
+    );
   } catch {
     // Ignore storage quota errors in restricted environments.
   }

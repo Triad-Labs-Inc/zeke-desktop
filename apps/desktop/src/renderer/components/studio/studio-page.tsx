@@ -11,7 +11,7 @@ import type {
   StudioRunStatus,
 } from "@zeke/shared";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
-import { ArrowDownIcon, Loader2Icon, SparklesIcon } from "lucide-react";
+import { ArrowDownIcon, Loader2Icon } from "lucide-react";
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   RunnerSupervisorPhase,
@@ -32,6 +32,7 @@ import { StudioFilesView } from "./studio-files-view.tsx";
 import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-dialog.tsx";
 import { StudioPreviewPane } from "./studio-preview-pane.tsx";
 import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
+import { StudioSplitIcon } from "./studio-split-icon.tsx";
 
 const autoScrollThresholdPx = 80;
 const emptyLibraryFiles: ReadonlyArray<StudioLibraryFile> = [];
@@ -422,7 +423,7 @@ function StudioChatViewportInner({
           </div>
         ) : page === undefined || page.messages.length === 0 ? (
           <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-2 text-center">
-            <SparklesIcon aria-hidden="true" className="size-6 text-muted-foreground" />
+            <StudioSplitIcon aria-hidden="true" className="size-6 text-muted-foreground" />
             <h2 className="font-display text-[15px]/5 font-semibold text-foreground">
               Private Studio
             </h2>
