@@ -9,6 +9,7 @@ import type {
 } from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
+  defaultProviderInstanceId,
   isStudioPermissionMode,
   isStudioReasoningEffort,
   studioProviderPermissionModes,
@@ -28,6 +29,9 @@ import {
 
 export interface StudioModelChoice {
   readonly provider: StudioProvider;
+  /** Present for live-discovered models; static fallbacks omit it. */
+  readonly driverKind?: string;
+  readonly providerInstanceId?: string;
   readonly model: string;
   readonly label: string;
   readonly description: string | null;
@@ -39,11 +43,47 @@ export interface StudioModelChoice {
 
 const allStudioEfforts: ReadonlyArray<StudioReasoningEffort> = [...studioReasoningEfforts];
 
+/** Harness (CLI) names, for the model picker and developer details. */
 export const studioProviderLabels: Readonly<Record<StudioProvider, string>> = {
   "claude-code": "Claude Code",
   codex: "Codex",
   antigravity: "Antigravity",
 };
+
+/** The product people subscribe to, for onboarding and AI Accounts copy. */
+export const studioProviderConsumerLabels: Readonly<Record<StudioProvider, string>> = {
+  "claude-code": "Claude",
+  codex: "ChatGPT",
+  antigravity: "Google Gemini",
+};
+
+export const studioProviderVendors: Readonly<Record<StudioProvider, string>> = {
+  "claude-code": "Anthropic",
+  codex: "OpenAI",
+  antigravity: "Google",
+};
+
+/** "Claude", "Claude & ChatGPT", "Claude, ChatGPT & Google Gemini". */
+export const joinStudioConsumerLabels = (providers: ReadonlyArray<StudioProvider>): string => {
+  const names = providers.map((provider) => studioProviderConsumerLabels[provider]);
+  if (names.length <= 1) {
+    return names[0] ?? "";
+  }
+  return `${names.slice(0, -1).join(", ")} & ${names.at(-1) ?? ""}`;
+};
+
+/** The instance a provider's runs bind to, matching Main's session compatibility check. */
+export const providerInstanceIdFor = (
+  provider: StudioProvider,
+  capabilities: ReadonlyArray<RunnerProviderCapability> = [],
+): string =>
+  capabilities.find((cap) => cap.provider === provider)?.providerInstanceId ??
+  defaultProviderInstanceId(provider);
+
+export const driverKindFor = (
+  provider: StudioProvider,
+  capabilities: ReadonlyArray<RunnerProviderCapability> = [],
+): string => capabilities.find((cap) => cap.provider === provider)?.driverKind ?? provider;
 
 export const studioDefaultCatalog: ReadonlyArray<StudioModelChoice> = [
   {
@@ -198,7 +238,8 @@ export const parseStudioModelValue = (
   return { provider: matchedProvider, model };
 };
 
-const toModelChoice = (provider: StudioProvider, info: RunnerModelInfo): StudioModelChoice => {
+const toModelChoice = (cap: RunnerProviderCapability, info: RunnerModelInfo): StudioModelChoice => {
+  const provider = cap.provider;
   const supportedEfforts =
     info.supportedEfforts !== undefined
       ? info.supportedEfforts
@@ -209,6 +250,8 @@ const toModelChoice = (provider: StudioProvider, info: RunnerModelInfo): StudioM
     (info.supportsEffort ?? supportedEfforts.length > 0) && supportedEfforts.length > 0;
   return {
     provider,
+    driverKind: cap.driverKind ?? provider,
+    providerInstanceId: cap.providerInstanceId ?? defaultProviderInstanceId(provider),
     model: info.id,
     label: info.label,
     description: info.description,
@@ -225,7 +268,7 @@ export const modelsForProvider = (
 ): ReadonlyArray<StudioModelChoice> => {
   const cap = capabilities.find((entry) => entry.provider === provider);
   if (cap?.modelInfos !== undefined && cap.modelInfos.length > 0) {
-    return cap.modelInfos.map((info) => toModelChoice(provider, info));
+    return cap.modelInfos.map((info) => toModelChoice(cap, info));
   }
   const fallback = studioDefaultCatalog.filter((entry) => entry.provider === provider);
   if (cap === undefined || cap.models.length === 0) {
@@ -389,8 +432,9 @@ export const reconcileModelSelection = (args: {
 export const buildRunTarget = (
   selection: StudioModelSelection,
   permissionMode: StudioPermissionMode,
+  capabilities: ReadonlyArray<RunnerProviderCapability> = [],
 ): RunTarget => ({
-  providerInstanceId: `${selection.provider}:default`,
+  providerInstanceId: providerInstanceIdFor(selection.provider, capabilities),
   provider: selection.provider,
   model: selection.model,
   options: {
@@ -405,6 +449,7 @@ const favoritesStoragePrefix = "zeke.studio.favorites.v1";
 const stickyEffortStoragePrefix = "zeke.studio.stickyEfforts.v1";
 const defaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v1";
 const fullAccessAcknowledgedStoragePrefix = "zeke.studio.fullAccessAcknowledged.v1";
+const onboardingCompletedStoragePrefix = "zeke.studio.onboardingCompleted.v1";
 
 const scopedStorageKey = (prefix: string, scope: StudioScope | null): string =>
   scope === null ? prefix : `${prefix}:${scope.accountId}:${scope.workspaceId}`;
@@ -594,6 +639,42 @@ export const writeFullAccessAcknowledged = (
     storage.setItem(
       scopedStorageKey(fullAccessAcknowledgedStoragePrefix, scope),
       JSON.stringify(acknowledged),
+    );
+  } catch {
+    // Ignore storage quota errors in restricted environments.
+  }
+};
+
+/**
+ * Whether this account and workspace finished Studio's first-run setup.
+ * Finding a signed-in tool is not consent: only an explicit "Start using
+ * Studio" (or an existing chat) completes it.
+ */
+export const readOnboardingCompleted = (scope: StudioScope | null = null): boolean => {
+  const storage = getSafeStorage();
+  if (storage === null || scope === null) {
+    return false;
+  }
+  try {
+    const raw = storage.getItem(scopedStorageKey(onboardingCompletedStoragePrefix, scope));
+    return raw !== null && JSON.parse(raw) === true;
+  } catch {
+    return false;
+  }
+};
+
+export const writeOnboardingCompleted = (
+  completed: boolean,
+  scope: StudioScope | null = null,
+): void => {
+  const storage = getSafeStorage();
+  if (storage === null || scope === null) {
+    return;
+  }
+  try {
+    storage.setItem(
+      scopedStorageKey(onboardingCompletedStoragePrefix, scope),
+      JSON.stringify(completed),
     );
   } catch {
     // Ignore storage quota errors in restricted environments.

@@ -382,7 +382,8 @@ describe("Studio private chat UI", () => {
     // Open Studio from the rail once initial snapshot confirms Studio is enabled.
     const studioButton = await screen.findByRole("button", { name: "Studio" });
     await user.click(studioButton);
-    await screen.findByText("Private Studio");
+    // A fresh scope with no chats opens on first-run setup.
+    await screen.findByRole("region", { name: "Set up Studio" });
 
     // Trigger a snapshot reload failure -> shows error alert with Retry; clicking Retry recovers.
     shouldFail = true;
@@ -400,7 +401,7 @@ describe("Studio private chat UI", () => {
     shouldFail = false;
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    await screen.findByText("Private Studio");
+    await screen.findByRole("region", { name: "Set up Studio" });
 
     // Sign-out / Remove dialog for signed-out account with Studio data shows opt-in Trash checkbox.
     const accountsMain = await openAccountsSettings(user);

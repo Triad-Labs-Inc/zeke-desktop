@@ -738,6 +738,8 @@ export const isCodexNonRetryableResumeError = (error: unknown): boolean => {
 
 export const codexDescriptor: HarnessAdapterDescriptor = {
   provider: "codex",
+  driverKind: "codex",
+  defaultProviderInstanceId: "codex:default",
   displayName: "Codex",
   supportsResume: true,
   supportsReasoningEffort: true,

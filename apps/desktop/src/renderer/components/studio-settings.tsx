@@ -11,6 +11,7 @@ import { modelsForProvider, studioProviderLabels } from "../lib/studioModels.ts"
 import { useStudioStore } from "../lib/studioStore.ts";
 import { Notice } from "./notice.tsx";
 import { SettingsCard, SettingsRow } from "./settings-rows.tsx";
+import { StudioAiAccounts } from "./studio/studio-ai-accounts.tsx";
 import { StudioPermissionControl } from "./studio/studio-permission-control.tsx";
 import { Button } from "./ui/button.tsx";
 import {
@@ -37,7 +38,8 @@ const sameChoice = (
 ): boolean => a !== null && a.provider === b.provider && a.model === b.model;
 
 /**
- * Settings › Studio: which model titles new threads after their first reply
+ * Settings › Studio: AI Accounts (each AI's connection and account actions),
+ * which model titles new threads after their first reply
  * (its real name in the button, or Off), and the permission tier new
  * threads start in, the same sticky default the composer's pill sets.
  * Both are this workspace's and stay on this computer.
@@ -79,6 +81,7 @@ export function StudioSettings() {
 
   return (
     <div className="flex flex-col gap-4">
+      <StudioAiAccounts />
       <SettingsCard as="section" aria-label="Studio" className="gap-0 divide-y py-0">
         <SettingsRow
           titleId={titlesTitleId}
@@ -128,7 +131,7 @@ export function StudioSettings() {
               ))}
               {choices.length === 0 ? (
                 <p className="px-2 py-1.5 text-[12px]/4 text-muted-foreground">
-                  Connect Claude Code in Studio to title threads with a model.
+                  Connect an AI in AI Accounts to title threads with a model.
                 </p>
               ) : null}
               <DropdownMenuSeparator />

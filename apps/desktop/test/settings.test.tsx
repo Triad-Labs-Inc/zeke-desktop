@@ -96,6 +96,25 @@ describe("Opening and closing Settings", () => {
     expect(await settingsPage("General")).toBeTruthy();
   });
 
+  it("opens Studio at AI Accounts, listing each AI by the name people know it by", async () => {
+    const zeke = stubZeke({ view: signedIn, workspaces: adaWorkspaces });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: engine.name });
+
+    act(() => zeke.pushOpenSettings("studio"));
+    const page = await settingsPage("Studio");
+    const accounts = await within(page).findByRole("list", { name: "AI Accounts" });
+    expect(
+      within(accounts)
+        .getAllByRole("listitem")
+        .map((item) => item.getAttribute("data-provider")),
+    ).toEqual(["claude-code", "codex", "antigravity"]);
+    expect(accounts.textContent).toContain("Claude");
+    expect(accounts.textContent).toContain("ChatGPT");
+    expect(accounts.textContent).toContain("Google Gemini");
+    expect(within(page).getByRole("button", { name: "Refresh" })).toBeTruthy();
+  });
+
   it("shows General, not an empty page, for a workspace's section with no workspace selected", async () => {
     const zeke = stubZeke({
       view: signedIn,
@@ -323,7 +342,7 @@ describe("The Settings sidebar", () => {
       "General",
       "Notifications",
       "Accounts",
-      // The private Studio's thread titles and default permissions.
+      // The private Studio's AI Accounts, thread titles and default permissions.
       "Studio",
       "Updates",
       // An owner's or admin's: workspace management and deletion.

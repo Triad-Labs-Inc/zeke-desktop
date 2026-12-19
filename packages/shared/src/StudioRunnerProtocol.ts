@@ -21,6 +21,7 @@ import {
   StudioTitle,
 } from "./DesktopStudio.ts";
 import { StudioDocumentOpResponseSchema } from "./StudioDocuments.ts";
+import { runnerModelOptionLimits } from "./studioState.ts";
 
 /**
  * Bidirectional `UtilityProcess.postMessage` <-> `process.parentPort` wire
@@ -51,6 +52,31 @@ export const defaultRunnerLimits: RunnerLimits = {
   controlReserveBytes: 256 * 1024,
 };
 
+const RunnerModelOptionText = (maxLength: number) =>
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maxLength));
+
+export const RunnerModelOptionValue = Schema.Struct({
+  id: RunnerModelOptionText(runnerModelOptionLimits.maxIdLength),
+  label: RunnerModelOptionText(runnerModelOptionLimits.maxLabelLength),
+});
+export type RunnerModelOptionValue = typeof RunnerModelOptionValue.Type;
+
+/**
+ * One harness-declared per-model setting (such as reasoning effort), so a new
+ * harness can describe its own knobs without a schema change. Bounded so a
+ * misbehaving runner cannot flood Main or the renderer.
+ */
+export const RunnerModelOptionDescriptor = Schema.Struct({
+  id: RunnerModelOptionText(runnerModelOptionLimits.maxIdLength),
+  label: RunnerModelOptionText(runnerModelOptionLimits.maxLabelLength),
+  values: Schema.Array(RunnerModelOptionValue).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(runnerModelOptionLimits.maxValuesPerOption),
+  ),
+  default: Schema.NullOr(RunnerModelOptionText(runnerModelOptionLimits.maxIdLength)),
+});
+export type RunnerModelOptionDescriptor = typeof RunnerModelOptionDescriptor.Type;
+
 export const RunnerModelInfo = Schema.Struct({
   id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
@@ -59,11 +85,29 @@ export const RunnerModelInfo = Schema.Struct({
   overflow: Schema.optionalKey(Schema.Boolean),
   supportsEffort: Schema.optionalKey(Schema.Boolean),
   supportedEfforts: Schema.optionalKey(Schema.Array(StudioReasoningEffort)),
+  /** Optional so older runners, disk caches, and SQLite rows still decode. */
+  options: Schema.optionalKey(
+    Schema.Array(RunnerModelOptionDescriptor).check(
+      Schema.isMaxLength(runnerModelOptionLimits.maxOptionsPerModel),
+    ),
+  ),
 });
 export type RunnerModelInfo = typeof RunnerModelInfo.Type;
 
 export const RunnerProviderCapability = Schema.Struct({
   provider: StudioProvider,
+  /**
+   * Harness family that drives this provider (`claude-code`, `codex`, ...).
+   * Optional so `schemaVersion: 1` caches and older runners still decode;
+   * readers default it to `provider`.
+   */
+  driverKind: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  ),
+  /** Instance runs bind to; readers default it to `defaultProviderInstanceId(provider)`. */
+  providerInstanceId: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  ),
   status: StudioProviderHealthStatus,
   binaryPath: Schema.NullOr(Schema.String),
   version: Schema.NullOr(Schema.String),

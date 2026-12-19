@@ -1,4 +1,5 @@
 import {
+  defaultProviderInstanceId,
   type RunnerModelInfo,
   type RunnerProviderCapability,
   sameStudioScope,
@@ -21,6 +22,7 @@ import type { Clipboard } from "../members/Members.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { makeStudioCapabilities } from "./studioCapabilities.ts";
 import type { makeStudioDispatcher, PreparedRunCancellation } from "./studioDispatch.ts";
+import { normalizeCapabilityIdentity } from "./studioCapabilitySanitize.ts";
 import { scopeKeyOf, studioDisabledAnswer } from "./studioProjection.ts";
 
 /**
@@ -68,6 +70,8 @@ export const disconnectedProviderDetail =
 
 export const makeDisconnectedCapability = (provider: StudioProvider): RunnerProviderCapability => ({
   provider,
+  driverKind: provider,
+  providerInstanceId: defaultProviderInstanceId(provider),
   status: "disconnected",
   binaryPath: null,
   version: null,
@@ -80,8 +84,9 @@ export const makeDisconnectedCapability = (provider: StudioProvider): RunnerProv
   detail: disconnectedProviderDetail,
 });
 
+/** Hydrates commands from static constants and bounds runner-reported identity fields. */
 const normalizeTrustedCommands = (cap: RunnerProviderCapability): RunnerProviderCapability => ({
-  ...cap,
+  ...normalizeCapabilityIdentity(cap),
   authCommand: fallbackAuthCommands[cap.provider],
   installCommand: fallbackInstallCommands[cap.provider],
 });

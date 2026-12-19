@@ -16,8 +16,9 @@ import {
   parseClaudeInitModels,
   probeClaudeModels,
 } from "../src/runner/adapters/modelDiscovery.ts";
+import { modelsForProvider, providerInstanceIdFor } from "../src/renderer/lib/studioModels.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
-import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
+import { type HarnessAdapter, withEffortOptionDescriptor } from "../src/runner/HarnessAdapter.ts";
 import { isProcessGroupAlive } from "../src/runner/ProcessHost.ts";
 import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
@@ -245,6 +246,63 @@ describe("Studio Model Discovery", () => {
       await new Promise((r) => setTimeout(r, 25));
     }
     assert.isFalse(isProcessGroupAlive(pgid));
+  });
+
+  it("describes effort as a bounded option while keeping legacy effort fields, and carries instance identity to model choices", () => {
+    const withEffort = withEffortOptionDescriptor({
+      id: "gpt-6",
+      label: "GPT-6",
+      description: null,
+      supportsEffort: true,
+      supportedEfforts: ["low", "high"],
+    });
+    assert.deepStrictEqual(withEffort.supportedEfforts, ["low", "high"]);
+    assert.deepStrictEqual(
+      withEffort.options?.[0]?.values.map((v) => v.id),
+      ["low", "high"],
+    );
+    assert.strictEqual(withEffort.options?.[0]?.default, "low");
+    // Declared options win; models without effort get none.
+    const declared = withEffortOptionDescriptor({
+      ...withEffort,
+      options: [
+        { id: "speed", label: "Speed", values: [{ id: "fast", label: "Fast" }], default: null },
+      ],
+    });
+    assert.strictEqual(declared.options?.[0]?.id, "speed");
+    assert.strictEqual(
+      withEffortOptionDescriptor({ id: "m", label: "M", description: null, supportsEffort: false })
+        .options,
+      undefined,
+    );
+
+    const cap: RunnerProviderCapability = {
+      provider: "codex",
+      driverKind: "codex",
+      providerInstanceId: "codex:team",
+      status: "ready",
+      binaryPath: "/usr/local/bin/codex",
+      version: "0.120.0",
+      minimumVersion: null,
+      configDir: null,
+      models: ["gpt-6"],
+      modelInfos: [withEffort],
+      authCommand: null,
+      installCommand: null,
+      detail: null,
+    };
+    const [choice] = modelsForProvider("codex", [cap]);
+    assert.strictEqual(choice?.driverKind, "codex");
+    assert.strictEqual(choice?.providerInstanceId, "codex:team");
+    assert.deepStrictEqual(choice?.supportedEfforts, ["low", "high"]);
+    assert.strictEqual(providerInstanceIdFor("codex", [cap]), "codex:team");
+    // A legacy capability without the field falls back to the default instance.
+    const { providerInstanceId: _omitted, driverKind: _alsoOmitted, ...legacy } = cap;
+    assert.strictEqual(providerInstanceIdFor("codex", [legacy]), "codex:default");
+    assert.strictEqual(
+      modelsForProvider("codex", [legacy])[0]?.providerInstanceId,
+      "codex:default",
+    );
   });
 
   it("populates modelInfos when ready, skips discovery when signed_out, and preserves cached models in probeForRun", async () => {

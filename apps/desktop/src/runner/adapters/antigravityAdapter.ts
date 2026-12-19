@@ -78,6 +78,8 @@ import { withParagraphBreaks } from "./paragraphBreaks.ts";
 
 export const antigravityDescriptor: HarnessAdapterDescriptor = {
   provider: "antigravity",
+  driverKind: "antigravity",
+  defaultProviderInstanceId: "antigravity:default",
   displayName: "Antigravity",
   supportsResume: true,
   supportsReasoningEffort: true,

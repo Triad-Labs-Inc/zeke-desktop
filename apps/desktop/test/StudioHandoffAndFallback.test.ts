@@ -3,8 +3,10 @@ import {
   capPermissionMode,
   doesPermissionWiden,
   type RunTarget,
+  type RunnerProviderCapability,
   type StudioActivityItem,
   type StudioMessage,
+  type StudioProviderSession,
   type StudioRun,
 } from "@zeke/shared";
 import { Effect } from "effect";
@@ -18,6 +20,8 @@ import {
   maxHandoffMessages,
   quoteSlashCommands,
 } from "../src/main/studio/studioContextHandoff.ts";
+import { selectCompatibleSessions } from "../src/main/studio/studioSessionHandoff.ts";
+import { buildRunTarget } from "../src/renderer/lib/studioModels.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import { studioChatStream } from "../src/studioIpc.ts";
 import { cleanupTempDirs, makeBaseTarget, waitForEffect } from "./studioRunnerTestHelpers.ts";
@@ -27,6 +31,23 @@ afterEach(cleanupTempDirs);
 
 const isoAt = (minute: number): string =>
   `2026-12-16T08:${String(minute).padStart(2, "0")}:00.000Z`;
+
+const savedSession = (
+  providerSessionId: string,
+  providerInstanceId: string,
+): StudioProviderSession => ({
+  providerSessionId,
+  chatId: "chat-1",
+  provider: "claude-code",
+  providerInstanceId,
+  nativeSessionRef: `native-${providerSessionId}`,
+  configDir: null,
+  credentialGeneration: 0,
+  status: "idle",
+  createdAt: isoAt(1),
+  updatedAt: isoAt(1),
+  lastUsedAt: null,
+});
 
 const makeRunFixture = (runId: string, overrides: Partial<StudioRun> = {}): StudioRun => ({
   runId,
@@ -542,6 +563,52 @@ describe("Studio bounded context handoff, resume fallback, and background approv
         }).pipe(Effect.provide(harness.layer));
       }),
   );
+
+  it("builds run targets on the capability's providerInstanceId so saved sessions stay reusable", () => {
+    const sessions = [
+      savedSession("ps-default", "claude-code:default"),
+      savedSession("ps-work", "claude-code:work"),
+    ];
+    const selection = {
+      provider: "claude-code" as const,
+      model: "claude-sonnet-4-6",
+      reasoningEffort: undefined,
+    };
+
+    // No capability yet (or a legacy one without the field): the default instance.
+    const legacyTarget = buildRunTarget(selection, "supervised");
+    assert.strictEqual(legacyTarget.providerInstanceId, "claude-code:default");
+    assert.strictEqual(
+      selectCompatibleSessions(sessions, "claude-code", legacyTarget.providerInstanceId, {
+        minCredentialGeneration: 0,
+      }).reusable?.providerSessionId,
+      "ps-default",
+    );
+
+    // A capability that names its instance routes the run to that instance's session only.
+    const capability: RunnerProviderCapability = {
+      provider: "claude-code",
+      driverKind: "claude-code",
+      providerInstanceId: "claude-code:work",
+      status: "ready",
+      binaryPath: "/usr/local/bin/claude",
+      version: "2.1.0",
+      minimumVersion: "2.0.0",
+      configDir: null,
+      models: [],
+      authCommand: null,
+      installCommand: null,
+      detail: null,
+    };
+    const instanceTarget = buildRunTarget(selection, "supervised", [capability]);
+    assert.strictEqual(instanceTarget.providerInstanceId, "claude-code:work");
+    assert.strictEqual(
+      selectCompatibleSessions(sessions, "claude-code", instanceTarget.providerInstanceId, {
+        minCredentialGeneration: 0,
+      }).reusable?.providerSessionId,
+      "ps-work",
+    );
+  });
 
   it("strips NUL/ANSI/C0-C1 control characters before neutralizing delimiters and slash commands", () => {
     const runs = [makeRunFixture("r-ctrl")];

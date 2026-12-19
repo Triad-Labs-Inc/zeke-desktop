@@ -1,0 +1,685 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import type {
+  RunnerProviderCapability,
+  StudioChat,
+  StudioProvider,
+  StudioScope,
+} from "@zeke/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { StudioSettings } from "../src/renderer/components/studio-settings.tsx";
+import { StudioModelPicker } from "../src/renderer/components/studio/studio-model-picker.tsx";
+import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
+import {
+  type StudioProviderActionHandler,
+  StudioProviderSetupCard,
+} from "../src/renderer/components/studio/studio-provider-setup.tsx";
+import { OpenSettingsContext } from "../src/renderer/lib/openSettings.ts";
+import type { SettingsSection } from "../src/renderer/lib/settingsSections.ts";
+import { buildRunTarget, readOnboardingCompleted } from "../src/renderer/lib/studioModels.ts";
+import { studioStore } from "../src/renderer/lib/studioStore.ts";
+import type { StudioProviderActionRequest, StudioSnapshot } from "../src/studioIpc.ts";
+import { emptyStudioSnapshot, type FakeStudioOptions } from "./fakeStudio.ts";
+import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
+
+installDialogShims();
+
+afterEach(() => {
+  cleanup();
+  studioStore.getState().actions.resetForTests();
+  window.localStorage.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+const scopeA: StudioScope = { accountId: adaAccount.id, workspaceId: "w-engine" };
+const now = "2026-01-01T00:00:00.000Z";
+
+const readyCap = (provider: StudioProvider): RunnerProviderCapability => {
+  const model =
+    provider === "claude-code" ? "claude-sonnet-4-6" : provider === "codex" ? "gpt-5.4" : "gemini";
+  return {
+    provider,
+    driverKind: provider,
+    providerInstanceId: `${provider}:default`,
+    status: "ready",
+    binaryPath: `/usr/local/bin/${provider}`,
+    version: "9.9.9",
+    minimumVersion: "1.0.0",
+    configDir: null,
+    models: [model],
+    modelInfos: [{ id: model, label: `${provider} model`, description: null, isDefault: true }],
+    installCommand: `install ${provider}`,
+    authCommand: `login ${provider}`,
+    detail: null,
+  };
+};
+
+const capWith = (
+  provider: StudioProvider,
+  patch: Partial<RunnerProviderCapability>,
+): RunnerProviderCapability => {
+  const { modelInfos: _dropped, ...base } = readyCap(provider);
+  return { ...base, models: [], ...patch };
+};
+
+const freshMacCaps: ReadonlyArray<RunnerProviderCapability> = [
+  capWith("claude-code", { status: "not_installed", binaryPath: null, version: null }),
+  capWith("codex", { status: "signed_out" }),
+  capWith("antigravity", { status: "not_installed", binaryPath: null, version: null }),
+];
+
+const makeChat = (chatId: string): StudioChat => ({
+  chatId,
+  title: "Earlier thread",
+  titleSource: "auto",
+  projectId: null,
+  status: "active",
+  workDir: null,
+  draftText: "",
+  lastTarget: null,
+  createdAt: now,
+  updatedAt: now,
+  deletedAt: null,
+});
+
+const mount = async (
+  snapshot: StudioSnapshot,
+  handlers: FakeStudioOptions["studioHandlers"] = {},
+) => {
+  const zeke = stubZeke({ studioSnapshot: snapshot, studioHandlers: handlers });
+  const user = userEvent.setup();
+  render(<StudioPage />);
+  act(() => {
+    studioStore.getState().actions.setScope(scopeA);
+    studioStore.getState().actions.setVisible(true);
+  });
+  await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+  return { zeke, user };
+};
+
+const snapshotWith = (overrides: Partial<StudioSnapshot>): StudioSnapshot => ({
+  ...emptyStudioSnapshot(scopeA),
+  scopeRevision: 1,
+  ...overrides,
+});
+
+const isActionRequest = (value: unknown): value is StudioProviderActionRequest =>
+  typeof value === "object" && value !== null && "provider" in value && "action" in value;
+
+const providerActions = (zeke: {
+  studioCalls: ReadonlyArray<{ name: string; args: ReadonlyArray<unknown> }>;
+}): ReadonlyArray<StudioProviderActionRequest> =>
+  zeke.studioCalls
+    .filter((call) => call.name === "triggerStudioProviderAction")
+    .map((call) => call.args[0])
+    .filter(isActionRequest);
+
+const capabilityProbes = (zeke: {
+  studioCalls: ReadonlyArray<{ name: string; args: ReadonlyArray<unknown> }>;
+}) => zeke.studioCalls.filter((call) => call.name === "getStudioCapabilities");
+
+describe("Studio first-run setup", () => {
+  it("offers the one-click fast path when a tool is already signed in, and only a click completes setup", async () => {
+    const { user } = await mount(
+      snapshotWith({
+        capabilities: [
+          readyCap("claude-code"),
+          readyCap("codex"),
+          capWith("antigravity", { status: "not_installed" }),
+        ],
+      }),
+    );
+
+    const setup = await screen.findByRole("region", { name: "Set up Studio" });
+    expect(setup.textContent).toContain("Only you");
+    expect(
+      within(setup).getByRole("heading", { name: "We found Claude & ChatGPT ready on this Mac" }),
+    ).toBeTruthy();
+    // Detection is not consent: nothing completed yet, and no CLI jargon on the main path.
+    expect(studioStore.getState().onboardingCompleted).toBe(false);
+    expect(readOnboardingCompleted(scopeA)).toBe(false);
+    expect(setup.textContent).not.toMatch(/Claude Code|Codex|Antigravity|CLI/);
+    // The old cold card is not shown on top of setup.
+    expect(screen.queryByRole("region", { name: "Claude setup" })).toBeNull();
+
+    await user.click(within(setup).getByRole("button", { name: /Start using Studio with Claude/ }));
+
+    expect(studioStore.getState().onboardingCompleted).toBe(true);
+    expect(readOnboardingCompleted(scopeA)).toBe(true);
+    expect(screen.queryByRole("region", { name: "Set up Studio" })).toBeNull();
+    expect(await screen.findByRole("region", { name: "Studio home" })).toBeTruthy();
+    expect(studioStore.getState().selectedProvider).toBe("claude-code");
+  });
+
+  it("walks a fresh Mac through choosing AI, a plain-English disclosure, and live setup that starts as soon as one is ready", async () => {
+    let caps = freshMacCaps;
+    const { zeke, user } = await mount(snapshotWith({ capabilities: caps }), {
+      getStudioCapabilities: () => Promise.resolve(caps),
+    });
+
+    const setup = await screen.findByRole("region", { name: "Set up Studio" });
+    expect(
+      within(setup).getByRole("heading", { name: "Which AI do you already use?" }),
+    ).toBeTruthy();
+    const choices = within(setup).getAllByRole("checkbox");
+    expect(choices.map((choice) => choice.textContent)).toEqual([
+      expect.stringContaining("Claude"),
+      expect.stringContaining("ChatGPT"),
+      expect.stringContaining("Google Gemini"),
+    ]);
+    expect(setup.textContent).not.toMatch(/Claude Code|Codex|Antigravity|CLI/);
+
+    // Disclosures stay collapsed until asked for.
+    expect(within(setup).queryByText(/command-line tool/)).toBeNull();
+    await user.click(
+      within(setup).getByRole("button", { name: "Using another developer tool or Terminal?" }),
+    );
+    expect(within(setup).getByText(/command-line tool/)).toBeTruthy();
+    await user.click(within(setup).getByRole("button", { name: "Don't have a subscription yet?" }));
+    await user.click(within(setup).getByRole("button", { name: "Learn about ChatGPT" }));
+    expect(providerActions(zeke).at(-1)).toMatchObject({
+      provider: "codex",
+      action: "open_install_url",
+    });
+
+    const continueButton = within(setup).getByRole("button", { name: "Choose at least one" });
+    expect(continueButton.hasAttribute("disabled")).toBe(true);
+    await user.click(within(setup).getByRole("checkbox", { name: /Claude/ }));
+    await user.click(within(setup).getByRole("checkbox", { name: /ChatGPT/ }));
+    await user.click(within(setup).getByRole("button", { name: "Set up Claude & ChatGPT" }));
+
+    // Step 2: three plain-English points, with what each chosen AI needs.
+    expect(within(setup).getByRole("heading", { name: "Before we start" })).toBeTruthy();
+    expect(setup.textContent).toContain("Everything happens on this Mac");
+    expect(setup.textContent).toContain("never stores your passwords or tokens");
+    expect(setup.textContent).toContain("Nothing installs or signs in by itself");
+    const needs = within(setup).getByRole("list", { name: "What each AI needs" });
+    expect(needs.textContent).toContain("Claude — Install its app, then sign in");
+    expect(needs.textContent).toContain("ChatGPT — Sign in, in your browser");
+    await user.click(within(setup).getByRole("button", { name: "Continue" }));
+
+    // Step 3: live, non-blocking setup cards; nothing ready yet, so no Start button.
+    expect(within(setup).getByRole("region", { name: "Claude setup" })).toBeTruthy();
+    expect(within(setup).getByRole("region", { name: "ChatGPT setup" })).toBeTruthy();
+    expect(within(setup).queryByRole("button", { name: /Start using Studio/ })).toBeNull();
+    // Nothing was installed or rechecked without a click.
+    expect(providerActions(zeke).map((a) => a.action)).toEqual(["open_install_url"]);
+
+    // The person signs in to ChatGPT in Terminal and returns to the window: focus re-reads.
+    caps = freshMacCaps.map((cap) => (cap.provider === "codex" ? readyCap("codex") : cap));
+    const probesBefore = capabilityProbes(zeke).length;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    const start = await within(setup).findByRole("button", {
+      name: /Start using Studio with ChatGPT/,
+    });
+    expect(
+      capabilityProbes(zeke)
+        .slice(probesBefore)
+        .map((call) => call.args[0]),
+    ).toEqual([true]);
+    expect(providerActions(zeke).some((a) => a.action === "recheck")).toBe(false);
+    expect(setup.textContent).toContain("You can finish Claude later in Settings › Studio.");
+
+    await user.click(start);
+    expect(studioStore.getState().onboardingCompleted).toBe(true);
+    expect(studioStore.getState().selectedProvider).toBe("codex");
+    expect(await screen.findByRole("region", { name: "Studio home" })).toBeTruthy();
+  });
+
+  it("throttles window-focus rechecks and never calls the session-retiring recheck action", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const { zeke } = await mount(snapshotWith({ capabilities: freshMacCaps }));
+    await screen.findByRole("region", { name: "Set up Studio" });
+    const before = capabilityProbes(zeke).length;
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(capabilityProbes(zeke).length).toBe(before + 1));
+    expect(capabilityProbes(zeke).at(-1)?.args[0]).toBe(true);
+
+    vi.spyOn(Date, "now").mockReturnValue(1_000_000 + 5_000);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(capabilityProbes(zeke).length).toBe(before + 2));
+    expect(providerActions(zeke)).toEqual([]);
+  });
+
+  it("never stops existing users: any chat skips setup and keeps the composer ready", async () => {
+    await mount(
+      snapshotWith({
+        capabilities: [readyCap("claude-code")],
+        chats: [
+          {
+            chat: makeChat("c-1"),
+            activeRunStatus: null,
+            pendingApprovalCount: 0,
+            hasInterruptedRun: false,
+          },
+        ],
+      }),
+    );
+    expect(await screen.findByRole("region", { name: "Studio home" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Set up Studio" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Message Studio" })).toBeTruthy();
+  });
+});
+
+describe("Studio home", () => {
+  it("shows four starters that open New project or fill the composer, and a sticky permissions hint", async () => {
+    window.localStorage.setItem(
+      `zeke.studio.onboardingCompleted.v1:${scopeA.accountId}:${scopeA.workspaceId}`,
+      "true",
+    );
+    const { user } = await mount(snapshotWith({ capabilities: [readyCap("claude-code")] }));
+    const home = await screen.findByRole("region", { name: "Studio home" });
+    const starters = [
+      "Create a project",
+      "Draft a slide deck",
+      "Build a spreadsheet",
+      "Write a brief or memo",
+    ];
+    for (const name of starters) {
+      expect(within(home).getByRole("button", { name: new RegExp(name) })).toBeTruthy();
+    }
+    expect(home.querySelector("[data-studio-permissions-hint]")?.textContent).toContain(
+      "Permissions: Supervised",
+    );
+    // 1px borders only: no colored left-border accent stripes on the starter cards.
+    for (const card of within(home).getAllByRole("button")) {
+      expect(card.className).not.toMatch(/border-l-\d|border-l-(clay|primary|online)/);
+    }
+
+    const composer = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Studio" });
+    await user.click(within(home).getByRole("button", { name: /Draft a slide deck/ }));
+    expect(composer.value).toBe("Draft a 6-slide deck about ");
+    await user.click(within(home).getByRole("button", { name: /Build a spreadsheet/ }));
+    expect(composer.value).toBe("Build a spreadsheet that tracks ");
+    await user.click(within(home).getByRole("button", { name: /Write a brief or memo/ }));
+    expect(composer.value).toBe("Write a one-page brief about ");
+
+    await user.click(within(home).getByRole("button", { name: /Create a project/ }));
+    expect(await screen.findByRole("dialog", { name: "New project" })).toBeTruthy();
+  });
+});
+
+const renderCard = (
+  provider: StudioProvider,
+  capability: RunnerProviderCapability | undefined,
+  probing = false,
+) => {
+  const onAction = vi.fn<StudioProviderActionHandler>(async () =>
+    Promise.resolve({ copiedText: "copied" }),
+  );
+  render(
+    <StudioProviderSetupCard
+      provider={provider}
+      capability={capability}
+      probing={probing}
+      onAction={onAction}
+    />,
+  );
+  return onAction;
+};
+
+describe("Studio recovery cards", () => {
+  it("covers all six non-ready states in plain English with only safe, explicit actions", async () => {
+    const user = userEvent.setup();
+
+    // 1. Not installed: download page and a Terminal command, never an automatic install.
+    let onAction = renderCard(
+      "claude-code",
+      capWith("claude-code", { status: "not_installed", binaryPath: null, version: null }),
+    );
+    let card = screen.getByRole("region", { name: "Claude setup" });
+    expect(card.textContent).toContain("will not install it automatically");
+    await user.click(within(card).getByRole("button", { name: "Open download page" }));
+    expect(onAction).toHaveBeenLastCalledWith("claude-code", "open_install_url", undefined);
+    cleanup();
+
+    // 2. Update required: found vs required version.
+    renderCard(
+      "codex",
+      capWith("codex", {
+        status: "unsupported_version",
+        version: "0.5.0",
+        minimumVersion: "1.2.0",
+      }),
+    );
+    card = screen.getByRole("region", { name: "ChatGPT setup" });
+    expect(card.textContent).toContain("Update ChatGPT to 1.2.0 or newer");
+    expect(card.textContent).toContain("Found version 0.5.0");
+    cleanup();
+
+    // 3. Signed out: verified Google sign-in, plus a copyable sign-in command.
+    onAction = renderCard(
+      "antigravity",
+      capWith("antigravity", {
+        status: "signed_out",
+        detail: "Open https://accounts.google.com/o/oauth2/v2/auth?client_id=agy to continue",
+      }),
+    );
+    card = screen.getByRole("region", { name: "Google Gemini setup" });
+    expect(card.textContent).toContain("never stores your password or tokens");
+    await user.click(within(card).getByRole("button", { name: "Open Google sign-in" }));
+    expect(onAction).toHaveBeenLastCalledWith(
+      "antigravity",
+      "open_auth_url",
+      "https://accounts.google.com/o/oauth2/v2/auth?client_id=agy",
+    );
+    await user.click(within(card).getByRole("button", { name: "Copy sign-in command" }));
+    expect(onAction).toHaveBeenLastCalledWith("antigravity", "copy_login", undefined);
+    cleanup();
+
+    // A spoofed host never gets a sign-in button.
+    for (const detail of [
+      "Sign in at https://accounts.google.com.evil.example/o/oauth2/v2/auth",
+      "Sign in at http://accounts.google.com/o/oauth2/v2/auth",
+      "Sign in at https://evil.example/?next=https://accounts.google.com/o/oauth2/v2/auth",
+    ]) {
+      renderCard("antigravity", capWith("antigravity", { status: "signed_out", detail }));
+      expect(
+        within(screen.getByRole("region", { name: "Google Gemini setup" })).queryByRole("button", {
+          name: "Open Google sign-in",
+        }),
+      ).toBeNull();
+      cleanup();
+    }
+
+    // 4. Disconnected: one click to Connect.
+    onAction = renderCard("codex", capWith("codex", { status: "disconnected" }));
+    card = screen.getByRole("region", { name: "ChatGPT setup" });
+    expect(card.textContent).toContain("ChatGPT is disconnected from Studio");
+    await user.click(within(card).getByRole("button", { name: "Connect ChatGPT" }));
+    expect(onAction).toHaveBeenLastCalledWith("codex", "connect", undefined);
+    cleanup();
+
+    // 5. Unavailable: plain troubleshooting and Check again.
+    onAction = renderCard("claude-code", undefined, false);
+    card = screen.getByRole("region", { name: "Claude setup" });
+    expect(card.getAttribute("data-recovery-kind")).toBe("unavailable");
+    expect(card.textContent).toContain("Studio can't reach Claude right now");
+    await user.click(within(card).getByRole("button", { name: "Check again" }));
+    expect(onAction).toHaveBeenLastCalledWith("claude-code", "recheck", undefined);
+    cleanup();
+
+    // 6. Probing: calm loading, no buttons.
+    renderCard("claude-code", undefined, true);
+    card = screen.getByRole("region", { name: "Claude setup" });
+    expect(card.getAttribute("aria-busy")).toBe("true");
+    expect(card.textContent).toContain("Looking for Claude on this Mac");
+    expect(within(card).queryAllByRole("button")).toEqual([]);
+  });
+});
+
+const mountSettings = async (caps: ReadonlyArray<RunnerProviderCapability>) => {
+  let current = caps;
+  const zeke = stubZeke({
+    studioSnapshot: snapshotWith({ capabilities: current }),
+    studioHandlers: {
+      triggerStudioProviderAction: async (request) => {
+        if (request.action === "copy_logout") {
+          return { ok: true, data: { copiedText: "logout" } };
+        }
+        if (request.action === "disconnect") {
+          current = current.map((cap) =>
+            cap.provider === request.provider
+              ? capWith(cap.provider, { status: "disconnected" })
+              : cap,
+          );
+        }
+        if (request.action === "connect") {
+          current = current.map((cap) =>
+            cap.provider === request.provider ? readyCap(cap.provider) : cap,
+          );
+        }
+        return Promise.resolve({ ok: true, data: { capabilities: current } });
+      },
+    },
+  });
+  const user = userEvent.setup();
+  act(() => {
+    studioStore.getState().actions.setScope(scopeA);
+  });
+  await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+  render(<StudioSettings />);
+  const accounts = await screen.findByRole("list", { name: "AI Accounts" });
+  return { zeke, user, accounts };
+};
+
+describe("Settings › Studio › AI Accounts", () => {
+  it("lists each AI with plain status and runs Disconnect, Sign out CLI, Connect, and Refresh", async () => {
+    const { zeke, user, accounts } = await mountSettings([
+      readyCap("claude-code"),
+      readyCap("codex"),
+      capWith("antigravity", {
+        status: "signed_out",
+        detail: "https://accounts.google.com.evil.example/o/oauth2/v2/auth",
+      }),
+    ]);
+
+    const rows = within(accounts).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringMatching(/Claude.*Claude Code.*Connected/),
+      expect.stringMatching(/ChatGPT.*Codex.*Connected/),
+      expect.stringMatching(/Google Gemini.*Antigravity.*Signed out/),
+    ]);
+    expect(rows[0]?.textContent).toContain("claude-code:default");
+    // The spoofed sign-in link is never offered.
+    expect(within(accounts).queryByRole("button", { name: /Open Google sign-in/ })).toBeNull();
+    expect(
+      within(accounts).getByRole("button", { name: "Copy sign-in command for Google Gemini" }),
+    ).toBeTruthy();
+
+    await user.click(within(accounts).getByRole("button", { name: "Sign out CLI for ChatGPT" }));
+    expect(providerActions(zeke).at(-1)).toMatchObject({
+      provider: "codex",
+      action: "copy_logout",
+    });
+    expect(await within(accounts).findByText("Sign-out command copied")).toBeTruthy();
+
+    await user.click(within(accounts).getByRole("button", { name: "Disconnect ChatGPT" }));
+    expect(providerActions(zeke).at(-1)).toMatchObject({ provider: "codex", action: "disconnect" });
+    const connect = await within(accounts).findByRole("button", { name: "Connect ChatGPT" });
+    expect(rows[1]?.textContent).toContain("Disconnected");
+
+    await user.click(connect);
+    expect(providerActions(zeke).at(-1)).toMatchObject({ provider: "codex", action: "connect" });
+    await within(accounts).findByRole("button", { name: "Disconnect ChatGPT" });
+
+    const probes = capabilityProbes(zeke).length;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(
+      capabilityProbes(zeke)
+        .slice(probes)
+        .map((call) => call.args[0]),
+    ).toEqual([true]);
+
+    // Window focus re-reads with a plain probe, never `recheck`.
+    const beforeFocus = capabilityProbes(zeke).length;
+    act(() => {
+      fireEvent.focus(window);
+    });
+    await waitFor(() => expect(capabilityProbes(zeke).length).toBe(beforeFocus + 1));
+    expect(providerActions(zeke).some((a) => a.action === "recheck")).toBe(false);
+  });
+
+  it("keeps the model picker focused: no account actions, and Add AI tool opens AI Accounts", async () => {
+    const openSettings = vi.fn<(section: SettingsSection) => void>();
+    const caps = [readyCap("claude-code"), capWith("codex", { status: "signed_out" })];
+    const user = userEvent.setup();
+    render(
+      <OpenSettingsContext value={openSettings}>
+        <StudioModelPicker
+          target={buildRunTarget(
+            { provider: "codex", model: "gpt-5.4", reasoningEffort: undefined },
+            "supervised",
+            caps,
+          )}
+          capabilities={caps}
+          favorites={[]}
+          disabled={false}
+          onSelectModel={() => undefined}
+          onSelectEffort={() => undefined}
+          onToggleFavorite={() => undefined}
+        />
+      </OpenSettingsContext>,
+    );
+    await user.click(screen.getByRole("button", { name: /GPT-5\.4/ }));
+    const picker = await screen.findByRole("dialog");
+    expect(within(picker).queryByRole("button", { name: /Disconnect|Sign out CLI/ })).toBeNull();
+    expect(picker.textContent).toContain("ChatGPT: Signed out");
+
+    await user.click(within(picker).getByRole("button", { name: "Add AI tool" }));
+    expect(openSettings).toHaveBeenCalledWith("studio");
+  });
+
+  it("gates focus recheck on visibility, coveredBySettings, unmount, and in-flight probes", async () => {
+    let resolveProbe: ((val: ReadonlyArray<RunnerProviderCapability>) => void) | undefined;
+    let probeCount = 0;
+    stubZeke({
+      studioSnapshot: snapshotWith({
+        capabilities: [capWith("claude-code", { status: "signed_out" })],
+      }),
+      studioHandlers: {
+        getStudioCapabilities: () => {
+          probeCount += 1;
+          return new Promise((resolve) => {
+            resolveProbe = resolve;
+          });
+        },
+      },
+    });
+
+    vi.useFakeTimers();
+    try {
+      const { rerender, unmount } = render(<StudioPage coveredBySettings />);
+      act(() => {
+        studioStore.getState().actions.setScope(scopeA);
+        studioStore.getState().actions.setVisible(true);
+      });
+      await act(async () => {
+        await studioStore.getState().actions.loadSnapshot();
+      });
+
+      const baseline = probeCount;
+      // 1. Covered by Settings -> focus must not probe.
+      act(() => {
+        fireEvent.focus(window);
+      });
+      expect(probeCount).toBe(baseline);
+
+      // 2. Hidden Studio -> focus must not probe.
+      act(() => {
+        studioStore.getState().actions.setVisible(false);
+      });
+      rerender(<StudioPage coveredBySettings={false} />);
+      act(() => {
+        fireEvent.focus(window);
+      });
+      expect(probeCount).toBe(baseline);
+
+      // 3. Visible and uncovered -> first focus starts a probe; a second focus past the
+      //    4s cooldown while that probe is STILL in flight must NOT start an overlapping probe.
+      act(() => {
+        studioStore.getState().actions.setVisible(true);
+      });
+      act(() => {
+        fireEvent.focus(window);
+      });
+      expect(probeCount).toBe(baseline + 1);
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+        fireEvent.focus(window);
+      });
+      expect(probeCount).toBe(baseline + 1);
+
+      // Finish the in-flight probe, then unmount -> focus must not probe after unmount.
+      await act(async () => {
+        resolveProbe?.([readyCap("claude-code")]);
+      });
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+        fireEvent.focus(window);
+      });
+      expect(probeCount).toBe(baseline + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves a user-typed draft on starter click and bypasses onboarding when settled threads or projects exist", async () => {
+    const user = userEvent.setup();
+    stubZeke({
+      studioSnapshot: snapshotWith({
+        capabilities: [readyCap("claude-code")],
+        archivedChatCount: 2,
+      }),
+    });
+    const { unmount } = render(<StudioPage />);
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+      studioStore.getState().actions.setVisible(true);
+    });
+    await act(async () => {
+      await studioStore.getState().actions.loadSnapshot();
+    });
+
+    // Settled threads bypass onboarding automatically and show Studio home.
+    expect(screen.queryByRole("region", { name: "Set up Studio" })).toBeNull();
+    const home = await screen.findByRole("region", { name: "Studio home" });
+
+    // Starter fills an empty composer, and another starter replaces an untouched starter prompt.
+    await user.click(within(home).getByRole("button", { name: /Draft a slide deck/ }));
+    expect(studioStore.getState().draftsByChat["__new__"]).toContain("slide deck");
+    await user.click(within(home).getByRole("button", { name: /Build a spreadsheet/ }));
+    expect(studioStore.getState().draftsByChat["__new__"]).toContain("spreadsheet");
+
+    // Once the user types their own draft, clicking a starter preserves it!
+    act(() => {
+      studioStore.getState().actions.setDraft(null, "My custom quarterly notes");
+    });
+    await user.click(within(home).getByRole("button", { name: /Write a brief/ }));
+    expect(studioStore.getState().draftsByChat["__new__"]).toBe("My custom quarterly notes");
+    unmount();
+
+    // Projects (with zero chats and zero settled threads) also bypass onboarding.
+    const otherScope = { accountId: "acct-a", workspaceId: "ws-b" } as const;
+    studioStore.getState().actions.setScope(otherScope);
+    stubZeke({
+      studioSnapshot: snapshotWith({
+        scope: otherScope,
+        capabilities: [readyCap("claude-code")],
+        projects: [
+          {
+            projectId: "proj-1",
+            name: "Q3 Board Prep",
+            tintIndex: 0,
+            instructions: "",
+            createdAt: "2026-04-01T00:00:00.000Z",
+            updatedAt: "2026-04-01T00:00:00.000Z",
+            archivedAt: null,
+          },
+        ],
+      }),
+    });
+    render(<StudioPage />);
+    act(() => {
+      studioStore.getState().actions.setVisible(true);
+    });
+    await act(async () => {
+      await studioStore.getState().actions.loadSnapshot();
+    });
+    expect(screen.queryByRole("region", { name: "Set up Studio" })).toBeNull();
+    expect(await screen.findByRole("region", { name: "Studio home" })).toBeTruthy();
+  });
+});

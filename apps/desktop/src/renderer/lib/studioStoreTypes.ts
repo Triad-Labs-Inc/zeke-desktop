@@ -183,6 +183,8 @@ export interface StudioStoreState {
   readonly defaultPermissionMode: StudioPermissionMode;
   /** Whether the one-time Full access confirmation was accepted in this scope. */
   readonly fullAccessAcknowledged: boolean;
+  /** Whether this scope finished first-run setup by an explicit choice. */
+  readonly onboardingCompleted: boolean;
   readonly favorites: ReadonlyArray<string>;
   readonly stickyEfforts: Readonly<Record<string, StudioReasoningEffort>>;
   readonly userPickedModel: boolean;
@@ -216,6 +218,11 @@ export interface StudioStoreActions {
   /** Sets the current chat's mode and makes it the sticky default for new chats. */
   readonly setPermissionMode: (mode: StudioPermissionMode) => void;
   readonly acknowledgeFullAccess: () => void;
+  /**
+   * Finishes first-run setup for this scope and, when given, starts with that
+   * provider's default model.
+   */
+  readonly completeOnboarding: (provider?: StudioProvider) => void;
   readonly setRunTarget: (target: RunTarget) => void;
   readonly toggleFavorite: (provider: StudioProvider, model: string) => void;
   readonly triggerProviderAction: (
@@ -405,6 +412,7 @@ export const initialScopedFields = (): Omit<
   selectedPermissionMode: "supervised",
   defaultPermissionMode: "supervised",
   fullAccessAcknowledged: false,
+  onboardingCompleted: false,
   favorites: [],
   stickyEfforts: {},
   userPickedModel: false,
