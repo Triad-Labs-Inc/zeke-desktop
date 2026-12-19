@@ -5,9 +5,10 @@ import {
   isRescueCopyTooLarge,
   makeDocRescueUpload,
 } from "@zeke/doc-sync";
-import { docLiveSocketUrl } from "@zeke/shared/docUrls";
+import type { DocKind } from "@zeke/shared/docRules";
 import type { ApiClient } from "./apiClient.ts";
 import type { DocSocketFactory } from "./docConnection.ts";
+import { mobileDocLiveSocketUrl } from "./docKindsRoutes.ts";
 import type { DocsAnswer } from "./docs.ts";
 import type { SetTimer } from "./liveRoom.ts";
 import type { Doc } from "./wire.ts";
@@ -35,6 +36,8 @@ export interface DocRescueOptions {
   readonly title: string;
   /** The rescued copy: one Yjs update. */
   readonly bytes: Uint8Array;
+  /** The rescued doc's kind: the copy is one of the same kind. A prose doc when left out. */
+  readonly kind?: DocKind;
   readonly notices: Pick<DocSyncNotices, "copyFailed" | "copyTooLarge">;
 }
 
@@ -65,7 +68,7 @@ const uploadDocState = (
     try {
       const upload = makeDocRescueUpload(update);
       const opened = options.openSocket(
-        docLiveSocketUrl(options.serverOrigin, options.workspaceId, docId),
+        mobileDocLiveSocketUrl(options.serverOrigin, options.workspaceId, docId),
         options.token,
         {
           onOpen: () => undefined,
@@ -108,8 +111,8 @@ const deleteQuietly = async (options: DocRescueOptions, docId: string) => {
 };
 
 /**
- * Creates a new Private doc titled "`title` (copy)" in the workspace and
- * uploads `bytes` as its content. Answers the new doc, or a calm sentence;
+ * Creates a new Private doc of the same kind titled "`title` (copy)" in the
+ * workspace and uploads `bytes` as its content. Answers the new doc, or a calm sentence;
  * a doc that could not be filled is deleted again.
  */
 export const saveRescueCopy = async (options: DocRescueOptions): Promise<DocsAnswer<Doc>> => {
@@ -121,6 +124,7 @@ export const saveRescueCopy = async (options: DocRescueOptions): Promise<DocsAns
   try {
     created = await options.api.createDoc(options.token, options.workspaceId, {
       title: copyTitleOf(options.title),
+      ...(options.kind === undefined || options.kind === "doc" ? {} : { kind: options.kind }),
     });
   } catch {
     return failed;

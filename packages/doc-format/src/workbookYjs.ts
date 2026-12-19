@@ -27,6 +27,7 @@ import {
   workbookSheetDeletedKey,
   workbookSheetMapName,
 } from "./workbookYjsLayout.ts";
+import { randomUuid } from "./randomUuid.ts";
 import { readWorkbookFromYDoc } from "./workbookYjsRead.ts";
 import { sameValue, setEntry } from "./yjsEntries.ts";
 
@@ -343,7 +344,7 @@ const withRandomSheetIds = (ops: unknown): unknown =>
   Array.isArray(ops)
     ? ops.map((op: unknown) =>
         isPlainSheetRecord(op) && op.op === "add_sheet" && op.sheetId === undefined
-          ? { ...op, sheetId: crypto.randomUUID() }
+          ? { ...op, sheetId: randomUuid() }
           : op,
       )
     : ops;

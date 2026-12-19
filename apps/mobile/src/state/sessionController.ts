@@ -51,6 +51,7 @@ import { createDocServices } from "./docServices.ts";
 import { createDocsListController } from "./docsListController.ts";
 import { createPushController, noPushPlatform, type PushPlatform } from "./pushController.ts";
 import { createSendQueue } from "./sendQueue.ts";
+import { createSpacesController } from "./spacesController.ts";
 import { createSlackController } from "./slackController.ts";
 import { createThreadsController } from "./threadsController.ts";
 import { createUploadController, type UploadPlatform } from "./uploadController.ts";
@@ -409,6 +410,19 @@ export const createSessionController = (services: SessionServices) => {
     },
   });
   docsList.start();
+
+  /** The workspace's Spaces and the homes opened, for the Spaces hub and a Space's screen. */
+  const spaces = createSpacesController({
+    api,
+    cache: () => cache,
+    workspace: workspaceController,
+    docsList,
+    now: services.now,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+  });
+  spaces.start();
 
   /** What the conversation, thread, Threads and Search controllers are made with. */
   const chat: ChatServices = {
@@ -1026,6 +1040,7 @@ export const createSessionController = (services: SessionServices) => {
 
     /** The docs and folders of the workspace the person is in, and what changes them. */
     docsList,
+    spaces,
 
     /** The build, its version and the server it talks to, for Account & Workspace: never a token. */
     diagnostics: () => diagnosticsRowsOf(config),

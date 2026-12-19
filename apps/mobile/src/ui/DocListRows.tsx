@@ -5,7 +5,9 @@ import { useTheme } from "../theme/ThemeProvider.tsx";
 import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "./AppText.tsx";
 import { Avatar } from "./Avatar.tsx";
-import { ChevronDown, ChevronRight, FileText } from "./icons.ts";
+import { KindTile } from "./KindTile.tsx";
+import type { DocKind } from "@zeke/shared/docRules";
+import { ChevronDown, ChevronRight, FileText, Presentation, Table2 } from "./icons.ts";
 
 /**
  * The rows of the Docs tab, from board M1: 44 high, a 16 chevron slot, a
@@ -63,6 +65,7 @@ export function DocsQuietLine({ children }: { readonly children: string }) {
  */
 export function DocListRow({
   title,
+  kind = "doc",
   nested,
   unsent,
   faces = [],
@@ -70,6 +73,8 @@ export function DocListRow({
   onLongPress,
 }: {
   readonly title: string;
+  /** A deck's or sheet's icon is its kind's, in its kind's color. */
+  readonly kind?: DocKind;
   readonly nested: boolean;
   readonly unsent: boolean;
   readonly faces?: ReadonlyArray<DocSharedPerson>;
@@ -102,7 +107,13 @@ export function DocListRow({
     >
       {nested ? null : <View style={styles.chevronSlot} />}
       <View style={styles.iconSlot}>
-        <FileText size={18} color={colors.secondary} strokeWidth={iconStroke.regular} />
+        {kind === "slides" ? (
+          <Presentation size={18} color={colors.slides} strokeWidth={iconStroke.regular} />
+        ) : kind === "sheets" ? (
+          <Table2 size={18} color={colors.sheets} strokeWidth={iconStroke.regular} />
+        ) : (
+          <FileText size={18} color={colors.secondary} strokeWidth={iconStroke.regular} />
+        )}
       </View>
       <AppText numberOfLines={1} style={[styles.name, nested ? null : styles.namePad]}>
         {title}
@@ -197,4 +208,71 @@ const styles = StyleSheet.create({
   stacked: { marginLeft: -6 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   upper: { textTransform: "uppercase" },
+  kindRow: { flexDirection: "row", alignItems: "center", minHeight: 60, paddingVertical: 8 },
+  kindText: { flex: 1, minWidth: 0, gap: 1 },
+  kindTitle: { fontWeight: "500" },
 });
+
+/**
+ * A doc, deck or sheet with its kind's tile (the Spaces hub's Recent and a
+ * Space's list): the title, a quiet line of where it is and when it
+ * changed, and the unsent dot. Pressing and holding offers its actions.
+ */
+export function DocKindRow({
+  title,
+  kind,
+  detail,
+  unsent,
+  onPress,
+  onLongPress,
+}: {
+  readonly title: string;
+  readonly kind: DocKind;
+  readonly detail: string;
+  readonly unsent: boolean;
+  readonly onPress: () => void;
+  readonly onLongPress?: () => void;
+}) {
+  const { colors, spacing } = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${title}, ${kindSpoken[kind]}, ${detail}${unsent ? ", not synced yet" : ""}`}
+      {...(onLongPress === undefined
+        ? {}
+        : {
+            accessibilityHint: "Press and hold for more",
+            accessibilityActions: [{ name: "longpress", label: "Actions" }],
+            onAccessibilityAction: () => onLongPress(),
+            onLongPress,
+          })}
+      delayLongPress={300}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.kindRow,
+        {
+          paddingHorizontal: spacing.lg,
+          gap: spacing.md,
+          backgroundColor: pressed ? colors.hover : "transparent",
+        },
+      ]}
+    >
+      <KindTile kind={kind} />
+      <View style={styles.kindText}>
+        <AppText numberOfLines={1} style={styles.kindTitle}>
+          {title}
+        </AppText>
+        <AppText variant="footnote" color="secondary" numberOfLines={1}>
+          {detail}
+        </AppText>
+      </View>
+      {unsent ? <View style={[styles.dot, { backgroundColor: colors.secondary }]} /> : null}
+    </Pressable>
+  );
+}
+
+const kindSpoken: Readonly<Record<DocKind, string>> = {
+  doc: "doc",
+  slides: "slides",
+  sheets: "sheet",
+};

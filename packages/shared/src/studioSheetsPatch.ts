@@ -39,6 +39,7 @@ import {
   invalidateDeletedSheetReferencesInFormula,
   rewriteSheetReferencesInFormula,
 } from "./studioSheetsFormulaRefs.ts";
+import { isWellFormedText } from "./wellFormedText.ts";
 
 export {
   deletedSheetRef,
@@ -123,7 +124,7 @@ const applySingleCellPatch = (
       input = null;
     } else if (
       typeof rawPatch.input !== "string" ||
-      !rawPatch.input.isWellFormed() ||
+      !isWellFormedText(rawPatch.input) ||
       hasControlChars(rawPatch.input)
     ) {
       return {
@@ -148,7 +149,7 @@ const applySingleCellPatch = (
       numberFormat = undefined;
     } else if (
       typeof rawPatch.numberFormat !== "string" ||
-      !rawPatch.numberFormat.isWellFormed() ||
+      !isWellFormedText(rawPatch.numberFormat) ||
       hasControlChars(rawPatch.numberFormat) ||
       rawPatch.numberFormat.length === 0
     ) {
@@ -846,7 +847,7 @@ export const applyStudioSheetPatchOps = (
         const rangeName = op.name;
         if (
           typeof op.formula !== "string" ||
-          !op.formula.isWellFormed() ||
+          !isWellFormedText(op.formula) ||
           hasControlChars(op.formula) ||
           op.formula.trim().length === 0 ||
           op.formula.length > studioMaxSheetFormulaLength

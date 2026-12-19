@@ -8,6 +8,8 @@ export interface FilterPill {
   readonly selected: boolean;
   readonly onPress: () => void;
   readonly accessibilityLabel?: string;
+  /** A quiet dot before the label in a kind's color: clay for Slides, sage for Sheets. */
+  readonly dotColor?: string;
 }
 
 /**
@@ -57,6 +59,13 @@ export function FilterPills({
                 },
               ]}
             >
+              {pill.dotColor === undefined ? null : (
+                <View
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                  style={[styles.dot, { backgroundColor: pill.dotColor }]}
+                />
+              )}
               <AppText
                 variant="footnote"
                 numberOfLines={1}
@@ -84,7 +93,10 @@ const styles = StyleSheet.create({
     borderRadius: 11,
     borderWidth: 1,
     paddingHorizontal: 14,
-    justifyContent: "center",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
+  dot: { width: 6, height: 6, borderRadius: 3 },
   label: { fontWeight: "500" },
 });

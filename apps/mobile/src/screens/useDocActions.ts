@@ -1,4 +1,5 @@
 import { useRouter } from "expo-router";
+import type { DocKind } from "@zeke/shared/docRules";
 import { useState } from "react";
 import {
   deleteDocWords,
@@ -6,9 +7,10 @@ import {
   docActionsOf,
   docPath,
   docTitleOf,
+  sortedSpaces,
 } from "../lib/docsListModel.ts";
 import type { Doc, DocFolder } from "../lib/wire.ts";
-import { useDocsList, useWorkspaceRole } from "../state/AppSessionProvider.tsx";
+import { useDocsList, useSpaces, useWorkspaceRole } from "../state/AppSessionProvider.tsx";
 import type { ActionResult } from "../state/workspaceController.ts";
 import { askForText, confirmDestructive, showActionMenu } from "../ui/actionMenu.ts";
 
@@ -21,6 +23,7 @@ import { askForText, confirmDestructive, showActionMenu } from "../ui/actionMenu
 export const useDocActions = () => {
   const router = useRouter();
   const { docsList, actions } = useDocsList();
+  const { spaces, actions: spaceActions } = useSpaces();
   const role = useWorkspaceRole();
   const [problem, setProblem] = useState<string | null>(null);
   /** The doc Move to folder is open for, or `null`. */
@@ -34,11 +37,40 @@ export const useDocActions = () => {
 
   const openDoc = (docId: string) => router.push(docPath(docId));
 
-  const newDoc = async (folderId: string | null = null) => {
-    const doc = await report(actions.createDoc({ folderId }));
+  /** A new Private doc, deck or workbook, in `folderId` when given; it opens at once. */
+  const newDoc = async (folderId: string | null = null, kind: DocKind = "doc") => {
+    const doc = await report(actions.createDoc({ folderId, kind }));
     if (doc !== null) {
       openDoc(doc.id);
     }
+  };
+
+  /** A new doc, deck or workbook in a Space (editors); it opens at once. */
+  const newSpaceDoc = async (spaceId: string, kind: DocKind) => {
+    const doc = await report(spaceActions.createSpaceDoc(spaceId, kind));
+    if (doc !== null) {
+      openDoc(doc.id);
+    }
+  };
+
+  /** The Spaces a doc of the person's own may move into: those they can edit, by name. */
+  const moveTargetSpaces = (doc: Doc) =>
+    doc.isOwner
+      ? sortedSpaces(spaces.spaces).filter(
+          (space) => space.role === "edit" && space.id !== doc.spaceId,
+        )
+      : [];
+
+  const moveToSpace = (doc: Doc) => {
+    showActionMenu(
+      "Move to space",
+      moveTargetSpaces(doc).map((space) => ({
+        label: space.name,
+        onPress: () => {
+          void report(spaceActions.moveDocToSpace(doc.id, space.id));
+        },
+      })),
+    );
   };
 
   /** Asks for a folder's name and makes it; `then` gets the new folder. */
@@ -59,7 +91,12 @@ export const useDocActions = () => {
 
   const renameDoc = (doc: Doc) => {
     askForText({
-      title: "Rename doc",
+      title:
+        doc.kind === "slides"
+          ? "Rename deck"
+          : doc.kind === "sheets"
+            ? "Rename sheet"
+            : "Rename doc",
       value: doc.title,
       submitLabel: "Rename",
       onSubmit: (title) => {
@@ -72,7 +109,12 @@ export const useDocActions = () => {
     const words = deleteDocWords(doc);
     confirmDestructive({
       ...words,
-      confirmLabel: "Delete doc",
+      confirmLabel:
+        doc.kind === "slides"
+          ? "Delete deck"
+          : doc.kind === "sheets"
+            ? "Delete sheet"
+            : "Delete doc",
       onConfirm: () => {
         void report(actions.deleteDoc(doc.id));
       },
@@ -93,6 +135,9 @@ export const useDocActions = () => {
     showActionMenu(docTitleOf(doc.title), [
       ...(allowed.canRename ? [{ label: "Rename", onPress: () => renameDoc(doc) }] : []),
       ...(allowed.canMove ? [{ label: "Move to folder", onPress: () => setMoving(doc) }] : []),
+      ...(moveTargetSpaces(doc).length > 0
+        ? [{ label: "Move to space", onPress: () => moveToSpace(doc) }]
+        : []),
       ...(allowed.canDelete
         ? [{ label: "Delete", destructive: true, onPress: () => deleteDoc(doc) }]
         : []),
@@ -145,6 +190,7 @@ export const useDocActions = () => {
     dismissProblem: () => setProblem(null),
     openDoc,
     newDoc,
+    newSpaceDoc,
     newFolder,
     showNewMenu,
     showDocMenu,

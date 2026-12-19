@@ -70,10 +70,10 @@ export const engineDocs = (
 export const sidebar = () => screen.getByRole("complementary", { name: "Workspace" });
 export const docsNav = () => within(sidebar()).getByRole("navigation", { name: "Docs" });
 
-/** Goes to Docs from the rail, and waits for its sidebar. */
+/** Goes to Spaces (the Docs place) from the rail, and waits for its sidebar. */
 export async function openDocsPlace(user: UserEvent) {
   const places = await screen.findByRole("navigation", { name: "Places" });
-  await user.click(within(places).getByRole("button", { name: "Docs" }));
+  await user.click(within(places).getByRole("button", { name: "Spaces" }));
   return within(await screen.findByRole("complementary", { name: "Workspace" })).findByRole(
     "navigation",
     { name: "Docs" },
@@ -81,13 +81,13 @@ export async function openDocsPlace(user: UserEvent) {
 }
 
 /**
- * Goes to Docs from the rail and waits for its sidebar, first opening it
+ * Goes to Spaces (the Docs place) from the rail and waits for its sidebar, first opening it
  * over the page from its toggle where a window under 1,100 px folds it
  * away (F31b). Picking a doc or a Space there closes it again.
  */
 export async function openDocsSidebar(user: UserEvent) {
   const places = await screen.findByRole("navigation", { name: "Places" });
-  await user.click(within(places).getByRole("button", { name: "Docs" }));
+  await user.click(within(places).getByRole("button", { name: "Spaces" }));
   const toggle = screen.queryByRole("button", { name: "Show Docs sidebar" });
   if (toggle !== null) {
     await user.click(toggle);

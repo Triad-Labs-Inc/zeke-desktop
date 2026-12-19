@@ -60,6 +60,7 @@ import {
   type StudioSheetsValidationResult,
   type StudioSheetsWorkbook,
 } from "./studioSheetsTypes.ts";
+import { isWellFormedText } from "./wellFormedText.ts";
 
 /**
  * Pure, Effect-free Native Sheets workbook validator, chart range resolver,
@@ -264,7 +265,7 @@ export const validateSheetCell = (
   if (!checkObjectKeys(raw, cellAllowedKeys, path, push)) {
     return null;
   }
-  if (typeof raw.input !== "string" || !raw.input.isWellFormed() || hasControlChars(raw.input)) {
+  if (typeof raw.input !== "string" || !isWellFormedText(raw.input) || hasControlChars(raw.input)) {
     push(`${path}.input`, "invalid_payload", "Cell input must be a valid string.");
     return null;
   }
@@ -283,7 +284,7 @@ export const validateSheetCell = (
       raw.value === null ||
       typeof raw.value === "boolean" ||
       (typeof raw.value === "number" && Number.isFinite(raw.value)) ||
-      (typeof raw.value === "string" && raw.value.isWellFormed() && !hasControlChars(raw.value))
+      (typeof raw.value === "string" && isWellFormedText(raw.value) && !hasControlChars(raw.value))
     ) {
       if (typeof raw.value === "string" && raw.value.length > studioMaxSheetFormulaLength) {
         push(`${path}.value`, "limit_exceeded", "Cached cell value exceeds maximum length.");
@@ -299,7 +300,7 @@ export const validateSheetCell = (
   if (raw.formatted !== undefined) {
     if (
       typeof raw.formatted !== "string" ||
-      !raw.formatted.isWellFormed() ||
+      !isWellFormedText(raw.formatted) ||
       hasControlChars(raw.formatted)
     ) {
       push(`${path}.formatted`, "invalid_payload", "Formatted cell display must be a string.");
@@ -316,7 +317,7 @@ export const validateSheetCell = (
       error = null;
     } else if (
       typeof raw.error === "string" &&
-      raw.error.isWellFormed() &&
+      isWellFormedText(raw.error) &&
       raw.error.length <= 64 &&
       !hasControlChars(raw.error)
     ) {
@@ -330,7 +331,7 @@ export const validateSheetCell = (
   if (raw.numberFormat !== undefined) {
     if (
       typeof raw.numberFormat !== "string" ||
-      !raw.numberFormat.isWellFormed() ||
+      !isWellFormedText(raw.numberFormat) ||
       hasControlChars(raw.numberFormat) ||
       raw.numberFormat.length === 0
     ) {
@@ -480,7 +481,7 @@ export const validateNamedRange = (
   }
   if (
     typeof raw.formula !== "string" ||
-    !raw.formula.isWellFormed() ||
+    !isWellFormedText(raw.formula) ||
     hasControlChars(raw.formula) ||
     raw.formula.trim().length === 0 ||
     (raw.formula.length > studioMaxSheetFormulaLength && longFormulaAllowed?.(raw.formula) !== true)
@@ -540,7 +541,7 @@ export const validateChartBinding = (
   if (raw.title !== undefined) {
     if (
       typeof raw.title !== "string" ||
-      !raw.title.isWellFormed() ||
+      !isWellFormedText(raw.title) ||
       hasControlChars(raw.title) ||
       raw.title.length > studioChartMaxTitleLength
     ) {
@@ -553,7 +554,7 @@ export const validateChartBinding = (
   if (raw.subtitle !== undefined) {
     if (
       typeof raw.subtitle !== "string" ||
-      !raw.subtitle.isWellFormed() ||
+      !isWellFormedText(raw.subtitle) ||
       hasControlChars(raw.subtitle) ||
       raw.subtitle.length > studioChartMaxTitleLength
     ) {
@@ -656,7 +657,7 @@ export const validateChartBinding = (
     seenSeriesIds.add(sRaw.id);
     if (
       typeof sRaw.name !== "string" ||
-      !sRaw.name.isWellFormed() ||
+      !isWellFormedText(sRaw.name) ||
       hasControlChars(sRaw.name) ||
       sRaw.name.trim().length === 0 ||
       sRaw.name.length > studioChartMaxLabelLength
@@ -773,7 +774,7 @@ export const validateChartBinding = (
       if (va.unit !== undefined) {
         if (
           typeof va.unit !== "string" ||
-          !va.unit.isWellFormed() ||
+          !isWellFormedText(va.unit) ||
           hasControlChars(va.unit) ||
           va.unit.length > studioChartMaxUnitLength
         ) {
@@ -1200,7 +1201,7 @@ export const validateStudioSheetsWorkbook = (
       const es = input.evaluationSummary;
       if (
         typeof es.evaluatedAt === "string" &&
-        es.evaluatedAt.isWellFormed() &&
+        isWellFormedText(es.evaluatedAt) &&
         !hasControlChars(es.evaluatedAt) &&
         es.evaluatedAt.length <= 64 &&
         typeof es.formulaErrorCount === "number" &&

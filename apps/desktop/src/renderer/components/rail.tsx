@@ -38,7 +38,7 @@ import { CreateWorkspaceDialog } from "./workspaces.tsx";
 /**
  * The 60-pixel place rail on the far left, under the title bar: the
  * workspace on screen with its menu on top, then the places of that
- * workspace (Home, DMs, Inbox, Docs, and Invite, or Members for who may not
+ * workspace (Home, DMs, Inbox, Spaces, and Invite, or Members for who may not
  * invite), and at the foot the "+" that creates a channel, browses the
  * channels, or creates or joins a workspace, Settings, and the account menu.
  * Inbox carries a clay count of its unread
@@ -80,7 +80,7 @@ export function Rail({
   onJoinWithCode: () => void;
   /** Ends the fresh-sign-in launcher when a workspace is picked or created from the rail. */
   onWorkspaceChosen?: () => void;
-  /** Docs chosen while Docs is on screen: back to its own page, out of a doc or the Spaces. */
+  /** Spaces chosen while Spaces is on screen: back to its own page, out of a doc or a Space. */
   onDocsAgain: () => void;
 }) {
   const [creating, setCreating] = useState(false);
@@ -134,7 +134,7 @@ export function Rail({
               />
               <RailPlace
                 icon={FolderIcon}
-                label="Docs"
+                label="Spaces"
                 active={pages.place === "docs"}
                 onClick={() => {
                   if (pages.page === "docs" && settings.section === undefined) {

@@ -1,4 +1,5 @@
 import type { DocSessionState } from "@zeke/doc-sync";
+import { canHaveDocAccessList } from "@zeke/shared/docRules";
 import { roleWords } from "./docsListModel.ts";
 import { hasAccessEnded } from "./membersModel.ts";
 import type {
@@ -61,9 +62,13 @@ const noShareStatuses: ReadonlySet<DocSessionState["status"]> = new Set([
  */
 export const docShareEntryOf = (
   state: DocSessionState | null,
-  doc: Pick<Doc, "role" | "isOwner"> | undefined,
+  doc: Pick<Doc, "role" | "isOwner" | "kind" | "spaceId"> | undefined,
 ): { readonly isOwner: boolean } | null => {
   if (doc === undefined || (state !== null && noShareStatuses.has(state.status))) {
+    return null;
+  }
+  // A doc in a Space is shared by the Space, and has no access list or public link of its own.
+  if (!canHaveDocAccessList(doc)) {
     return null;
   }
   const role = state?.role ?? doc.role;

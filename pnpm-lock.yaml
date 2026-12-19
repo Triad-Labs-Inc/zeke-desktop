@@ -371,6 +371,9 @@ importers:
       '@zeke/doc-editor':
         specifier: workspace:*
         version: link:../../packages/doc-editor
+      '@zeke/doc-format':
+        specifier: workspace:*
+        version: link:../../packages/doc-format
       '@zeke/doc-sync':
         specifier: workspace:*
         version: link:../../packages/doc-sync

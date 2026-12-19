@@ -1,6 +1,7 @@
 import { StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { type DocGone, docGoneTitles } from "../lib/docScreenModel.ts";
+import { type DocKind, docKindNounOf } from "@zeke/shared/docRules";
+import { type DocGone, docGoneTitleOf, docGoneTitles } from "../lib/docScreenModel.ts";
 import type { DocRescueView } from "../state/docEditorLink.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "../ui/AppText.tsx";
@@ -17,11 +18,14 @@ import { Button } from "../ui/Button.tsx";
  */
 export function DocGoneView({
   gone,
+  kind,
   rescue,
   onSave,
   onClose,
 }: {
   readonly gone: DocGone;
+  /** A deck or sheet is named as one; a prose doc when left out. */
+  readonly kind?: DocKind;
   readonly rescue: DocRescueView;
   readonly onSave: () => void;
   readonly onClose: () => void;
@@ -48,7 +52,9 @@ export function DocGoneView({
       >
         <View style={[styles.dialog, { backgroundColor: colors.surface }]}>
           <AppText variant="display" accessibilityRole="header" style={styles.title}>
-            {docGoneTitles[gone.why]}
+            {kind === undefined || kind === "doc"
+              ? docGoneTitles[gone.why]
+              : docGoneTitleOf(gone.why, kind)}
           </AppText>
           {rescue.problem === null ? null : (
             <View accessibilityRole="alert">
@@ -60,7 +66,7 @@ export function DocGoneView({
           <View style={styles.buttons}>
             {gone.canRescue ? (
               <Button
-                label="Save as a new private doc"
+                label={`Save as a new private ${docKindNounOf(kind ?? "doc")}`}
                 busy={rescue.busy === "save"}
                 disabled={busy}
                 accessibilityHint="Keeps the edits you made here in a new doc only you can see."

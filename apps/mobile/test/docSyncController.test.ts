@@ -34,6 +34,8 @@ const passed: ApiResult<DocLiveChecked> = {
 
 const copyDoc: Doc = {
   _tag: "Doc",
+  kind: "doc",
+  spaceId: null,
   id: copyId,
   title: "Plans (copy)",
   ownerId: "adaUser01",

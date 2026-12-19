@@ -8,6 +8,7 @@ import {
 import {
   type DocPresencePerson,
   type DocRemoteCursor,
+  docCursorHasPlace,
   docMaxCursorConnections,
 } from "@zeke/shared/docSyncProtocol";
 import type { EditorTheme } from "./docEditorBridge.ts";
@@ -122,17 +123,26 @@ export type RemoteCursors = ReadonlyMap<string, DocRemoteCursor>;
 
 export const noCursors: RemoteCursors = new Map();
 
+const samePlace = (a: object | undefined, b: object | undefined) =>
+  a === b || JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
 const sameCursor = (a: DocRemoteCursor, b: DocRemoteCursor) =>
-  a.userId === b.userId && a.name === b.name && a.anchor === b.anchor && a.head === b.head;
+  a.userId === b.userId &&
+  a.name === b.name &&
+  a.anchor === b.anchor &&
+  a.head === b.head &&
+  samePlace(a.cells, b.cells) &&
+  samePlace(a.slides, b.slides);
 
 /**
- * `cursors` with `cursor` kept, or its connection's forgotten when its
- * positions are `null` (it left the doc), as the desktop's cursor store
- * does. Answers `cursors` itself when nothing changed.
+ * `cursors` with `cursor` kept, or its connection's forgotten when it has
+ * no place (it left the doc): no prose positions, and no cells or slide
+ * (`docCursorHasPlace`), as the desktop's cursor store does. Answers
+ * `cursors` itself when nothing changed.
  */
 export const withCursor = (cursors: RemoteCursors, cursor: DocRemoteCursor): RemoteCursors => {
   const known = cursors.get(cursor.connectionId);
-  if (cursor.anchor === null || cursor.head === null) {
+  if (!docCursorHasPlace(cursor)) {
     if (known === undefined) {
       return cursors;
     }

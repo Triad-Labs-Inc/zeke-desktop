@@ -51,6 +51,8 @@ const detailOf = (version: DocVersionSummary, formatVersion = 1): DocVersionDeta
 
 const copied: Doc = {
   _tag: "Doc",
+  kind: "doc",
+  spaceId: null,
   id: newDocId,
   title: "January board update",
   ownerId: "adaUser01",

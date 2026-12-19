@@ -1,3 +1,4 @@
+import { isWellFormedText, toWellFormedText } from "./wellFormedText.ts";
 /**
  * Pure, Effect-free chart data model, bounded validator, deterministic layout
  * engine, and XSS-safe SVG serializer for Agentic Studio.
@@ -296,7 +297,7 @@ const hasXmlDisallowedChar = (value: string): boolean => {
 };
 
 const stripXmlDisallowedChars = (value: string): string => {
-  const wellFormed = value.toWellFormed();
+  const wellFormed = toWellFormedText(value);
   if (!hasXmlDisallowedChar(wellFormed)) {
     return wellFormed;
   }
@@ -407,7 +408,7 @@ export const validateStudioChartSpec = (input: unknown): StudioChartValidationRe
 
   const rawId = input.id;
   let validId = "";
-  if (typeof rawId !== "string" || !safeChartIdPattern.test(rawId) || !rawId.isWellFormed()) {
+  if (typeof rawId !== "string" || !safeChartIdPattern.test(rawId) || !isWellFormedText(rawId)) {
     push("id", `Chart id must be 1-${studioChartMaxIdLength} safe characters.`);
   } else {
     validId = rawId;
@@ -425,7 +426,7 @@ export const validateStudioChartSpec = (input: unknown): StudioChartValidationRe
     if (
       typeof input.title !== "string" ||
       input.title.length > studioChartMaxTitleLength ||
-      !input.title.isWellFormed() ||
+      !isWellFormedText(input.title) ||
       hasXmlDisallowedChar(input.title)
     ) {
       push(
@@ -439,7 +440,7 @@ export const validateStudioChartSpec = (input: unknown): StudioChartValidationRe
     if (
       typeof input.subtitle !== "string" ||
       input.subtitle.length > studioChartMaxTitleLength ||
-      !input.subtitle.isWellFormed() ||
+      !isWellFormedText(input.subtitle) ||
       hasXmlDisallowedChar(input.subtitle)
     ) {
       push(
@@ -462,7 +463,7 @@ export const validateStudioChartSpec = (input: unknown): StudioChartValidationRe
       if (
         typeof cat !== "string" ||
         cat.length > studioChartMaxLabelLength ||
-        !cat.isWellFormed() ||
+        !isWellFormedText(cat) ||
         hasXmlDisallowedChar(cat)
       ) {
         push(
@@ -528,7 +529,7 @@ export const validateStudioChartSpec = (input: unknown): StudioChartValidationRe
         continue;
       }
       const sId = entry.id;
-      if (typeof sId !== "string" || !safeChartIdPattern.test(sId) || !sId.isWellFormed()) {
+      if (typeof sId !== "string" || !safeChartIdPattern.test(sId) || !isWellFormedText(sId)) {
         push(`${basePath}.id`, `Series id must be 1-${studioChartMaxIdLength} safe characters.`);
       } else if (seenSeriesIds.has(sId)) {
         push(`${basePath}.id`, `Duplicate series id "${sId}".`);
@@ -541,7 +542,7 @@ export const validateStudioChartSpec = (input: unknown): StudioChartValidationRe
         typeof sName !== "string" ||
         sName.trim().length === 0 ||
         sName.length > studioChartMaxLabelLength ||
-        !sName.isWellFormed() ||
+        !isWellFormedText(sName) ||
         hasXmlDisallowedChar(sName)
       ) {
         push(
@@ -629,7 +630,7 @@ export const validateStudioChartSpec = (input: unknown): StudioChartValidationRe
         ax.unit !== undefined &&
         (typeof ax.unit !== "string" ||
           ax.unit.length > studioChartMaxUnitLength ||
-          !ax.unit.isWellFormed() ||
+          !isWellFormedText(ax.unit) ||
           hasXmlDisallowedChar(ax.unit))
       ) {
         push("valueAxis.unit", `valueAxis.unit must be at most ${studioChartMaxUnitLength} chars.`);

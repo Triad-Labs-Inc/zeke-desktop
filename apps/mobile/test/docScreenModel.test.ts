@@ -16,6 +16,8 @@ const at = "2026-12-12T10:00:00.000Z";
 
 const plans: Doc = {
   _tag: "Doc",
+  kind: "doc",
+  spaceId: null,
   id: "2f6c1d5e-8a3b-4c7d-9e0f-1a2b3c4d5e6f",
   title: "January board update",
   ownerId: "adaUser01",

@@ -56,12 +56,12 @@ describe("The Docs place", () => {
     const names = within(places)
       .getAllByRole("button")
       .map((button) => button.textContent);
-    expect(names.indexOf("Docs")).toBe(names.indexOf("Inbox") + 1);
+    expect(names.indexOf("Spaces")).toBe(names.indexOf("Inbox") + 1);
 
     await openDocsPlace(user);
-    expect(within(places).getByRole("button", { name: "Docs" }).getAttribute("aria-current")).toBe(
-      "page",
-    );
+    expect(
+      within(places).getByRole("button", { name: "Spaces" }).getAttribute("aria-current"),
+    ).toBe("page");
     expect(rowTitles(section("Private"))).toEqual(["My notes"]);
     expect(rowTitles(section("Shared in channels"))).toEqual(["Hiring plan"]);
     expect(await screen.findByRole("main", { name: "Docs" })).toBeTruthy();

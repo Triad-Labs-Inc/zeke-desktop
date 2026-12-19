@@ -598,7 +598,7 @@ describe("Leaving the Spaces", () => {
     await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
     expect(await homeOf("Q1 planning")).toBeTruthy();
     const places = screen.getByRole("navigation", { name: "Places" });
-    await user.click(within(places).getByRole("button", { name: "Docs" }));
+    await user.click(within(places).getByRole("button", { name: "Spaces" }));
     expect(await homeOf("Docs")).toBeTruthy();
     expect(screen.queryByRole("main", { name: "Q1 planning" })).toBeNull();
   });

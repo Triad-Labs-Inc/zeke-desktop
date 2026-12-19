@@ -32,10 +32,10 @@ const sheetText = (cells: StudioSheetsWorkbook["sheets"][number]["cells"]): stri
     rows.set(row, line);
   }
   return [...rows.entries()]
-    .toSorted(([a], [b]) => a - b)
+    .sort(([a], [b]) => a - b)
     .map(([, line]) =>
       line
-        .toSorted((a, b) => a.col - b.col)
+        .sort((a, b) => a.col - b.col)
         .map((cell) => cell.text)
         .join("\t"),
     )

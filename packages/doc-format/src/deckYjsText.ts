@@ -9,6 +9,7 @@ import { isXmlDisallowedCodeUnit } from "@zeke/shared/studioSlidesElementValidat
 import { keepWholeCharacters } from "@zeke/shared/studioSlidesPlainText";
 import type * as Y from "yjs";
 import { deckTextFormat } from "./deckYjsLayout.ts";
+import { toWellFormedText } from "@zeke/shared/wellFormedText";
 
 /**
  * A deck's Y.Texts: a text box's paragraphs ({@link deckTextFormat}) and a
@@ -235,7 +236,7 @@ const storableText = (text: string, keepLineBreaks: boolean): string => {
       kept += text.charAt(index);
     }
   }
-  return kept.toWellFormed();
+  return toWellFormedText(kept);
 };
 
 /**

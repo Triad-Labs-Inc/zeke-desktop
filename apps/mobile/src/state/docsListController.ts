@@ -1,4 +1,4 @@
-import { normalizeDocFolderName, normalizeDocTitle } from "@zeke/shared/docRules";
+import { type DocKind, normalizeDocFolderName, normalizeDocTitle } from "@zeke/shared/docRules";
 import type { ApiClient, ApiFailure, ApiResult } from "../lib/apiClient.ts";
 import type { CacheDb } from "../lib/cacheDb.ts";
 import { docFailureSentence, failureSentence } from "../lib/failureCopy.ts";
@@ -310,6 +310,21 @@ export const createDocsListController = (services: DocsListServices) => {
     /** Reads the list again: pull to refresh. */
     refresh: () => refresh(),
 
+    /**
+     * A doc the server answered elsewhere (made in a Space, moved into
+     * one): it shows at once, and is saved as the phone's copy.
+     */
+    keepDoc: (doc: Doc) => {
+      const bound = binding;
+      if (bound === null) {
+        return;
+      }
+      writeEpoch += 1;
+      update({ docs: [doc, ...snapshot.docs.filter(({ id }) => id !== doc.id)] });
+      void saveCopy(generation, bound);
+      void refresh();
+    },
+
     /** Reads again which docs have unsent edits (a doc screen closed). */
     refreshUnsent: async () => {
       const bound = binding;
@@ -318,14 +333,19 @@ export const createDocsListController = (services: DocsListServices) => {
       }
     },
 
-    /** A new Private doc of the person's own, in `folderId` when given; the answer opens it. */
+    /**
+     * A new Private doc of the person's own, in `folderId` when given; a
+     * deck or workbook with `kind`. The answer opens it.
+     */
     createDoc: async (
-      request: { readonly folderId?: string | null } = {},
+      request: { readonly folderId?: string | null; readonly kind?: DocKind } = {},
     ): Promise<ActionResult<Doc>> => {
-      const body =
-        request.folderId === undefined || request.folderId === null
+      const body = {
+        ...(request.folderId === undefined || request.folderId === null
           ? {}
-          : { folderId: request.folderId };
+          : { folderId: request.folderId }),
+        ...(request.kind === undefined || request.kind === "doc" ? {} : { kind: request.kind }),
+      };
       const place = placeVersion;
       creatingCount += 1;
       update({ creating: true });

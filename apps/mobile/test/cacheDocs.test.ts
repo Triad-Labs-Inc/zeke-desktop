@@ -6,6 +6,8 @@ import { nodeSqliteDriver } from "./fakes.ts";
 
 const docOf = (id: string, title: string): Doc => ({
   _tag: "Doc",
+  kind: "doc",
+  spaceId: null,
   id,
   title,
   ownerId: "adaUser01",

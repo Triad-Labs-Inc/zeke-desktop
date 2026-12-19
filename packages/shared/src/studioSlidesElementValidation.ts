@@ -47,6 +47,7 @@ import {
   studioSlideWidth,
   type ValidateStudioSlidesOptions,
 } from "./studioSlidesTypes.ts";
+import { isWellFormedText } from "./wellFormedText.ts";
 
 const fontFamilySet: ReadonlySet<string> = new Set(studioSlideFontFamilies);
 const textAlignSet: ReadonlySet<string> = new Set(studioSlideTextAligns);
@@ -86,7 +87,7 @@ const hasXmlDisallowedChar = (value: string): boolean => {
 };
 
 export const isXmlSafeString = (value: unknown): value is string =>
-  typeof value === "string" && value.isWellFormed() && !hasXmlDisallowedChar(value);
+  typeof value === "string" && isWellFormedText(value) && !hasXmlDisallowedChar(value);
 
 const disallowedAssetRefPattern =
   /(?:^\s*(?:file|https?|data|javascript|vbscript|blob|ftp):|[/\\]|\.\.|\0)/i;

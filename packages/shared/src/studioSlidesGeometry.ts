@@ -412,7 +412,7 @@ export const elementsBottomUp = (
 ): ReadonlyArray<StudioSlideElement> =>
   elements
     .map((el, idx) => ({ el, idx }))
-    .toSorted((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.idx - b.idx)
+    .sort((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.idx - b.idx)
     .map((entry) => entry.el);
 
 /** The frame drawn and dragged: one object's own box, or the upright bounds of several. */
@@ -548,7 +548,7 @@ export const distributeBoxes = (
   const placed = boxes.map((box, index) => ({ box, index, bounds: boxBounds(box) }));
   const start = (r: SlideRect) => (across ? r.x : r.y);
   const size = (r: SlideRect) => (across ? r.width : r.height);
-  const sorted = placed.toSorted((a, b) => start(a.bounds) - start(b.bounds));
+  const sorted = [...placed].sort((a, b) => start(a.bounds) - start(b.bounds));
   const first = sorted[0]!;
   const last = sorted.at(-1)!;
   const span = start(last.bounds) + size(last.bounds) - start(first.bounds);

@@ -1,6 +1,6 @@
 import type { DocConnectionEnd } from "@zeke/doc-sync";
 import { docHeartbeatMillis } from "@zeke/doc-sync";
-import { docLiveSocketUrl } from "@zeke/shared/docUrls";
+import { mobileDocLiveSocketUrl } from "../src/lib/docKindsRoutes.ts";
 import { docSyncCloseCodes } from "@zeke/shared/docSyncProtocol";
 import {
   openWithinMillis,
@@ -136,7 +136,7 @@ describe("doc WebSocket transport", () => {
 
   it("sends the token only in the Authorization header, and reads binary frames as bytes", () => {
     const native = nativeSocket();
-    const url = docLiveSocketUrl(serverOrigin, acmeWorkspace.id, docId);
+    const url = mobileDocLiveSocketUrl(serverOrigin, acmeWorkspace.id, docId);
     const binary: Array<Uint8Array> = [];
     const text: Array<string> = [];
     const closes: Array<number> = [];
@@ -148,7 +148,7 @@ describe("doc WebSocket transport", () => {
     });
     expect(native.made).toEqual([
       {
-        url: `wss://work.zeke.so/api/workspaces/${acmeWorkspace.id}/docs/${docId}/live`,
+        url: `wss://work.zeke.so/api/workspaces/${acmeWorkspace.id}/docs/${docId}/live?kinds=doc,slides,sheets`,
         options: { headers: { Authorization: `Bearer ${token}`, "X-Zeke-Client": "mobile" } },
         socket: expect.objectContaining({ binaryType: "arraybuffer" }) as unknown,
       },
@@ -203,7 +203,7 @@ describe("doc connection", () => {
   it("opens the doc's socket with the token, passes binary frames on, and keeps it with pings", async () => {
     const context = setup();
     const socket = await started(context);
-    expect(socket.url).toBe(docLiveSocketUrl(serverOrigin, acmeWorkspace.id, docId));
+    expect(socket.url).toBe(mobileDocLiveSocketUrl(serverOrigin, acmeWorkspace.id, docId));
     expect(socket.token).toBe(token);
     expect(context.events).toEqual(["connecting"]);
     socket.open();

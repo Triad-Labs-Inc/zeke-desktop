@@ -1,4 +1,5 @@
 import type { StudioChartSpec } from "./studioCharts.ts";
+import { isWellFormedText } from "./wellFormedText.ts";
 
 /**
  * Pure, Effect-free shared document operation contracts, bounded limits,
@@ -70,7 +71,7 @@ export const isSafeDocumentId = (value: unknown): boolean =>
   typeof value === "string" &&
   !prototypePollutingKeys.has(value) &&
   safeDocumentIdPattern.test(value) &&
-  value.isWellFormed();
+  isWellFormedText(value);
 
 /**
  * Rejects any string that looks like a host filesystem path, relative traversal,
@@ -78,7 +79,7 @@ export const isSafeDocumentId = (value: unknown): boolean =>
  * document assets can ONLY reference a scoped Studio `libraryFileId`.
  */
 export const isSafeLibraryAssetFileId = (value: unknown): value is string => {
-  if (typeof value !== "string" || !value.isWellFormed() || prototypePollutingKeys.has(value)) {
+  if (typeof value !== "string" || !isWellFormedText(value) || prototypePollutingKeys.has(value)) {
     return false;
   }
   if (

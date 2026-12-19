@@ -1,5 +1,5 @@
 import { docMaxUpdateBytes, docSyncNoticesOf, docUploadWithinMillis } from "@zeke/doc-sync";
-import { docLiveSocketUrl } from "@zeke/shared/docUrls";
+import { mobileDocLiveSocketUrl } from "../src/lib/docKindsRoutes.ts";
 import { describe, expect, it } from "vitest";
 import type { ApiResult } from "../src/lib/apiClient.ts";
 import { type DocRescueOptions, saveRescueCopy } from "../src/lib/docRescue.ts";
@@ -13,6 +13,8 @@ const copyId = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
 
 const copy: Doc = {
   _tag: "Doc",
+  kind: "doc",
+  spaceId: null,
   id: copyId,
   title: "Plans (copy)",
   ownerId: "adaUser01",
@@ -76,7 +78,7 @@ describe("saving unsent doc edits as a copy", () => {
       { token: "session-secret", workspaceId: acmeWorkspace.id, title: "Plans (copy)" },
     ]);
     const socket = context.sockets.last();
-    expect(socket.url).toBe(docLiveSocketUrl(serverOrigin, acmeWorkspace.id, copyId));
+    expect(socket.url).toBe(mobileDocLiveSocketUrl(serverOrigin, acmeWorkspace.id, copyId));
     socket.open();
     socket.receive(helloFrame("edit"));
     expect(socket.sentFrames()).toEqual([

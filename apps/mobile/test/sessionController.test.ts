@@ -170,7 +170,7 @@ const fakeServer = () => {
         workspacesOf.set(user.id, remaining);
         return json(200, { _tag: "WorkspaceList", workspaces: remaining });
       }
-      case `GET /api/workspaces/${acmeWorkspace.id}/docs`:
+      case `GET /api/workspaces/${acmeWorkspace.id}/docs?kinds=doc,slides,sheets`:
         return user === undefined
           ? json(401, {})
           : json(200, { _tag: "DocList", docs: acmeDocs, folders: [] });
@@ -627,13 +627,14 @@ describe("session controller", () => {
     await run.controller.enterWorkspace(designWorkspace.id);
 
     await run.controller.signOut();
-    // The Inbox, Threads and docs of the next workspace are read as it opens, beside the
-    // workspace list, and the next account's app badge.
+    // The Inbox, Threads, docs and Spaces of the next workspace are read as it opens, beside
+    // the workspace list, and the next account's app badge.
     const beyondLists = run.requests.filter(
       ({ url }) =>
-        !url.endsWith("/inbox?includeDocs=1&includePublicDocLinks=1") &&
+        !url.endsWith("/inbox?includeDocs=1&includePublicDocLinks=1&kinds=doc,slides,sheets") &&
         !url.endsWith("/threads") &&
-        !url.endsWith("/docs") &&
+        !url.endsWith("/docs?kinds=doc,slides,sheets") &&
+        !url.endsWith("/spaces") &&
         !url.endsWith("/api/push/badge"),
     );
     expect(beyondLists.at(-2)).toMatchObject({ url: `${serverOrigin}/api/auth/sign-out` });
