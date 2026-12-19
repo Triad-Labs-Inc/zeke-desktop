@@ -61,6 +61,8 @@ const baseTarget: RunTarget = {
 const makeChat = (chatId: string, title: string): StudioChat => ({
   chatId,
   title,
+  titleSource: "auto",
+  projectId: null,
   status: "active",
   workDir: null,
   draftText: "",
@@ -104,6 +106,7 @@ const makeChatPage = (
 const fileSummaryMd: StudioLibraryFile = {
   fileId: "file-summary",
   sourceChatId: "chat-source",
+  projectId: null,
   sourceChatTitle: "Q4 Planning",
   origin: "generated",
   relativePath: "summary.md",
@@ -121,6 +124,7 @@ const fileSummaryMd: StudioLibraryFile = {
 const fileDetachedCsv: StudioLibraryFile = {
   fileId: "file-detached",
   sourceChatId: null,
+  projectId: null,
   sourceChatTitle: "Deleted Budget Chat",
   origin: "generated",
   relativePath: "budget.csv",
@@ -138,6 +142,7 @@ const fileDetachedCsv: StudioLibraryFile = {
 const fileCodeTs: StudioLibraryFile = {
   fileId: "file-code",
   sourceChatId: "chat-source",
+  projectId: null,
   sourceChatTitle: "Q4 Planning",
   origin: "imported",
   relativePath: "config.json",
@@ -155,6 +160,7 @@ const fileCodeTs: StudioLibraryFile = {
 const fileBinaryZip: StudioLibraryFile = {
   fileId: "file-zip",
   sourceChatId: "chat-source",
+  projectId: null,
   sourceChatTitle: "Q4 Planning",
   origin: "attachment",
   relativePath: "archive.zip",
@@ -252,6 +258,9 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
       capabilities: readyCapabilities,
       runnerPhase: "ready",
       notice: null,
+      projects: [],
+      archivedChatCount: 0,
+      settings: { titleModel: "auto" },
       libraryFiles: [fileSummaryMd, fileDetachedCsv, fileCodeTs, fileBinaryZip],
     };
 
@@ -335,7 +344,7 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     );
 
     // Switch sidebar to Files view.
-    await user.click(screen.getByRole("button", { name: /^Files/i }));
+    await user.click(screen.getByRole("button", { name: /^All files/i }));
     await waitFor(() => {
       expect(screen.getByLabelText("File: summary.md")).toBeTruthy();
     });
@@ -466,6 +475,9 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
         capabilities: readyCapabilities,
         runnerPhase: "ready",
         notice: null,
+        projects: [],
+        archivedChatCount: 0,
+        settings: { titleModel: "auto" },
         libraryFiles: [fileSummaryMd, fileCodeTs],
       },
       studioHandlers: {
@@ -527,7 +539,7 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     );
 
     // Switch to Files view while chatStream is actively receiving streaming text_delta patches.
-    await user.click(screen.getByRole("button", { name: /^Files/i }));
+    await user.click(screen.getByRole("button", { name: /^All files/i }));
     act(() => {
       studioStore.getState().actions.applyChangedEvent({
         accountId: scopeA.accountId,
@@ -650,6 +662,9 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
         capabilities: readyCapabilities,
         runnerPhase: "ready",
         notice: null,
+        projects: [],
+        archivedChatCount: 0,
+        settings: { titleModel: "auto" },
         libraryFiles: [fileSummaryMd],
       },
       studioHandlers: {
@@ -699,7 +714,7 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     expect(screen.getByText("brief.pdf")).toBeTruthy();
 
     // Switch to Files, open preview, then click "Open source chat" -> lands in chat-source.
-    await user.click(screen.getByRole("button", { name: /^Files/i }));
+    await user.click(screen.getByRole("button", { name: /^All files/i }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Open source chat" })).toBeTruthy();
     });
@@ -811,6 +826,9 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
         capabilities: readyCapabilities,
         runnerPhase: "ready",
         notice: null,
+        projects: [],
+        archivedChatCount: 0,
+        settings: { titleModel: "auto" },
         libraryFiles: [fileSummaryMd, fileCodeTs],
       },
       studioHandlers: {

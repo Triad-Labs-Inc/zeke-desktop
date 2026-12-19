@@ -101,6 +101,7 @@ const fakeLibrary = () => {
     const file: StudioLibraryFile = {
       fileId,
       sourceChatId: null,
+      projectId: null,
       sourceChatTitle: null,
       origin: "generated",
       relativePath: `${title}.doc.json`,

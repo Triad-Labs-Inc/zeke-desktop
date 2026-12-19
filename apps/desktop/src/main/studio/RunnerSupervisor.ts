@@ -34,6 +34,7 @@ import {
   type RunnerSupervisorPhase,
   type RunnerSupervisorService,
   type RunnerSupervisorState,
+  studioTitleProbeTimeoutMillis,
   type SupervisedStudioEvent,
 } from "./runnerSupervisorTypes.ts";
 import { StudioNotFoundError, StudioStore } from "./store/StudioStore.ts";
@@ -207,6 +208,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     const livenessProbes = makeProbeChannel<LivenessAnswer>(postToRunner);
     const capabilityProbes =
       makeProbeChannel<ReadonlyArray<RunnerProviderCapability>>(postToRunner);
+    const titleProbes = makeProbeChannel<string | null>(postToRunner);
 
     let sessionPolicyProvider:
       ((provider: StudioProvider) => ProviderSessionBindingPolicy) | undefined;
@@ -363,6 +365,10 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           return;
         case "CapabilitiesReport":
           capabilityProbes.resolve(payload.probeId, payload.capabilities);
+          ackControl();
+          return;
+        case "TitleGenerated":
+          titleProbes.resolve(payload.probeId, payload.title);
           ackControl();
           return;
         case "ShutdownComplete":
@@ -636,6 +642,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           deadRunIds: getActiveTracksForEpoch(deadEpoch).map((t) => t.runId),
         });
         capabilityProbes.drain([]);
+        titleProbes.drain(null);
         resolveAllForgetStopWaiters();
         shutdownResolver?.();
         shutdownResolver = undefined;
@@ -732,6 +739,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         detachCurrentProcess();
         livenessProbes.drain({ aliveRunIds: [], deadRunIds: [] });
         capabilityProbes.drain([]);
+        titleProbes.drain(null);
         resolveAllForgetStopWaiters();
         proc?.kill();
 
@@ -932,6 +940,24 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
             _tag: "ProbeCapabilities",
             probeId,
             ...(providers !== undefined ? { providers } : {}),
+          }));
+        }),
+
+      generateTitle: (input, timeoutMillis = studioTitleProbeTimeoutMillis) =>
+        Effect.gen(function* () {
+          if (isShuttingDownOrStopped()) {
+            return null;
+          }
+          const ready = yield* waitUntilReadyEffect(Math.min(timeoutMillis, 5_000));
+          if (!ready) {
+            return null;
+          }
+          return yield* titleProbes.sendEffect(timeoutMillis, null, (probeId) => ({
+            _tag: "GenerateTitle",
+            probeId,
+            provider: input.provider,
+            model: input.model,
+            prompt: input.prompt,
           }));
         }),
 

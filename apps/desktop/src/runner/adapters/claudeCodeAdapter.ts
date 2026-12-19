@@ -11,11 +11,13 @@ import type {
 } from "@zeke/shared";
 import { isStudioReasoningEffort, studioProviderPermissionModes } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import semver from "semver";
 import type {
   AdapterDocumentOpsBridge,
   AdapterRunHandle,
   AdapterRunInput,
+  AdapterTitleInput,
   HarnessAdapter,
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
@@ -121,6 +123,8 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
   const configuredDir = options.configDir ?? null;
   const probeTracker = createProbeTracker();
   const accountTracker = makeAccountSessionTracker();
+  // Abort handles for in-flight title turns, so `dispose()` stops their `claude` processes.
+  const activeTitleAborts = new Set<() => void>();
   const prober = createCapabilityProber({
     spec: makeClaudeCliSpec(probeTracker),
     configDir: configuredDir,
@@ -146,7 +150,117 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
     },
 
     dispose: () => {
+      for (const abortTitle of Array.from(activeTitleAborts)) {
+        abortTitle();
+      }
+      activeTitleAborts.clear();
       probeTracker.terminateAll();
+    },
+
+    generateTitle: async ({ model, prompt, abortSignal }: AdapterTitleInput) => {
+      if (abortSignal.aborted) {
+        return null;
+      }
+      const sdkAbort = new AbortController();
+      let stream: ReturnType<ClaudeQueryRunner> | undefined;
+      let streamClosed = false;
+      const closeStream = () => {
+        if (stream === undefined || streamClosed) {
+          return;
+        }
+        streamClosed = true;
+        try {
+          stream.close?.();
+        } catch {
+          // The SDK already tore the process down.
+        }
+      };
+      const onAbort = () => {
+        sdkAbort.abort("title_aborted");
+        closeStream();
+      };
+      abortSignal.addEventListener("abort", onAbort, { once: true });
+      activeTitleAborts.add(onAbort);
+      try {
+        const capability = await prober.probeForRun();
+        if (sdkAbort.signal.aborted || capability.status !== "ready") {
+          return null;
+        }
+        const binaryPath = capability.binaryPath;
+        if (binaryPath === null) {
+          return null;
+        }
+        const configDir = capability.configDir;
+        // No tools, no MCP servers, no settings files, one turn, nothing saved: the
+        // title turn can read nothing but its prompt and leaves no session behind.
+        stream = await credentialLock.withReadLock(
+          { provider: "claude-code", configDir },
+          async () =>
+            queryRunner({
+              prompt,
+              options: {
+                abortController: sdkAbort,
+                cwd: tmpdir(),
+                env: buildClaudeChildEnv(configDir),
+                model,
+                pathToClaudeCodeExecutable: binaryPath,
+                permissionMode: "default",
+                settingSources: [],
+                strictMcpConfig: true,
+                mcpServers: {},
+                tools: [],
+                maxTurns: 1,
+                persistSession: false,
+                systemPrompt:
+                  "You write short titles for conversations. Reply with the title only.",
+                canUseTool: async () => ({
+                  behavior: "deny",
+                  message: "Titles are written without tools.",
+                }),
+              },
+            }),
+        );
+        if (sdkAbort.signal.aborted) {
+          return null;
+        }
+        let text = "";
+        for await (const raw of stream) {
+          if (sdkAbort.signal.aborted) {
+            return null;
+          }
+          if (!isRecord(raw)) {
+            continue;
+          }
+          if (raw.type === "result") {
+            if (
+              raw.subtype === "success" &&
+              raw.is_error !== true &&
+              typeof raw.result === "string"
+            ) {
+              return raw.result;
+            }
+            return text.length > 0 ? text : null;
+          }
+          if (
+            raw.type === "assistant" &&
+            isRecord(raw.message) &&
+            Array.isArray(raw.message.content)
+          ) {
+            for (const block of raw.message.content) {
+              if (isRecord(block) && block.type === "text" && typeof block.text === "string") {
+                text += block.text;
+              }
+            }
+          }
+        }
+        return text.length > 0 ? text : null;
+      } catch {
+        return null;
+      } finally {
+        abortSignal.removeEventListener("abort", onAbort);
+        activeTitleAborts.delete(onAbort);
+        closeStream();
+      }
     },
 
     startRun: async (input: AdapterRunInput): Promise<AdapterRunHandle> => {

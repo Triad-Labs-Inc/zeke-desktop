@@ -59,6 +59,8 @@ const capabilities: ReadonlyArray<RunnerProviderCapability> = [
 const makeChat = (chatId: string, title: string): StudioChat => ({
   chatId,
   title,
+  titleSource: "auto",
+  projectId: null,
   status: "active",
   workDir: null,
   draftText: "",
@@ -76,6 +78,7 @@ const makeChat = (chatId: string, title: string): StudioChat => ({
 const makeLibraryFile = (overrides?: Partial<StudioLibraryFile>): StudioLibraryFile => ({
   fileId: "file-report-1",
   sourceChatId: "chat-1",
+  projectId: null,
   sourceChatTitle: "Quarterly Analysis",
   origin: "generated",
   relativePath: "q4-summary.md",

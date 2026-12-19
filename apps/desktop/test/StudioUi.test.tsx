@@ -67,6 +67,8 @@ const makeChat = (
 ): StudioChat => ({
   chatId,
   title,
+  titleSource: "auto",
+  projectId: null,
   status: "active",
   workDir: `/tmp/studio/${chatId}/work`,
   draftText: "",

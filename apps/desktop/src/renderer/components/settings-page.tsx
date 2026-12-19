@@ -27,6 +27,7 @@ import { NotificationSettingsSection } from "./notification-settings.tsx";
 import { Notice } from "./notice.tsx";
 import { ReleaseNotesList } from "./release-notes.tsx";
 import { SlackSettings } from "./slack-settings.tsx";
+import { StudioSettings } from "./studio-settings.tsx";
 import { MessagesSettings } from "./messages-settings.tsx";
 import { DocsSettings } from "./docs-settings.tsx";
 import type { DocsController } from "../lib/useDocs.ts";
@@ -156,6 +157,7 @@ export function SettingsPage({
           {section === "accounts" ? (
             <AccountsSettings accounts={accounts} workspaces={workspaces} messages={messages} />
           ) : null}
+          {section === "studio" ? <StudioSettings /> : null}
           {section === "updates" && subpage === undefined ? (
             <UpdatesSettings
               updates={updates}

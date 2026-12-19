@@ -1,0 +1,227 @@
+import type {
+  StudioChat,
+  StudioLibraryFile,
+  StudioProject,
+  StudioScope,
+  StudioSettings,
+} from "@zeke/shared";
+import { Effect } from "effect";
+import type {
+  StudioAnswer,
+  StudioCreateProjectRequest,
+  StudioMoveChatToProjectRequest,
+  StudioMoveFileToProjectRequest,
+  StudioPatch,
+  StudioRenameChatRequest,
+  StudioUpdateProjectRequest,
+  StudioUpdateSettingsRequest,
+} from "../../studioIpc.ts";
+import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import { buildSingleChatSummary, type StudioProjection } from "./studioProjection.ts";
+
+/**
+ * Projects, chat renames, settling and reopening chats, moving chats and
+ * files between projects, and this scope's Studio settings. Every change
+ * emits the scope patches the window needs to stay current without a
+ * snapshot reload.
+ */
+
+/** The Settled count after a chat was archived, as a scope patch (empty when it cannot be read). */
+export const archivedCountPatches = (
+  store: StudioStoreService,
+  scope: StudioScope,
+): Effect.Effect<ReadonlyArray<StudioPatch>> =>
+  store.countArchivedChats(scope).pipe(
+    Effect.map((archivedChatCount): ReadonlyArray<StudioPatch> => [
+      { kind: "archived_count_changed", archivedChatCount },
+    ]),
+    Effect.orElseSucceed((): ReadonlyArray<StudioPatch> => []),
+  );
+
+const projectPatch = (project: StudioProject): Effect.Effect<ReadonlyArray<StudioPatch>> =>
+  Effect.succeed([{ kind: "project_upserted", project }]);
+
+export interface StudioOrganizeService {
+  readonly createProject: (
+    request: StudioCreateProjectRequest,
+  ) => Effect.Effect<StudioAnswer<StudioProject>>;
+  readonly updateProject: (
+    request: StudioUpdateProjectRequest,
+  ) => Effect.Effect<StudioAnswer<StudioProject>>;
+  readonly archiveProject: (
+    projectId: string,
+    expectedScope?: StudioScope,
+  ) => Effect.Effect<StudioAnswer<StudioProject>>;
+  readonly renameChat: (
+    request: StudioRenameChatRequest,
+  ) => Effect.Effect<StudioAnswer<StudioChat>>;
+  readonly reopenChat: (
+    chatId: string,
+    expectedScope?: StudioScope,
+  ) => Effect.Effect<StudioAnswer<StudioChat>>;
+  readonly listArchivedChats: (
+    expectedScope?: StudioScope,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioChat>>>;
+  readonly moveChatToProject: (
+    request: StudioMoveChatToProjectRequest,
+  ) => Effect.Effect<StudioAnswer<StudioChat>>;
+  readonly moveFileToProject: (
+    request: StudioMoveFileToProjectRequest,
+  ) => Effect.Effect<StudioAnswer<StudioLibraryFile>>;
+  readonly getSettings: (
+    expectedScope?: StudioScope,
+  ) => Effect.Effect<StudioAnswer<StudioSettings>>;
+  readonly updateSettings: (
+    request: StudioUpdateSettingsRequest,
+  ) => Effect.Effect<StudioAnswer<StudioSettings>>;
+}
+
+export const makeStudioOrganizeOps = (deps: {
+  readonly store: StudioStoreService;
+  readonly projection: StudioProjection;
+  readonly withActiveScope: <A>(
+    expectedScope: StudioScope | undefined,
+    work: (scope: StudioScope) => Effect.Effect<StudioAnswer<A>>,
+  ) => Effect.Effect<StudioAnswer<A>>;
+  readonly runStoreAnswer: <A>(
+    scope: StudioScope,
+    effect: Effect.Effect<A, StudioStoreError>,
+  ) => Effect.Effect<StudioAnswer<A>>;
+}): StudioOrganizeService => {
+  const { store, projection, withActiveScope, runStoreAnswer } = deps;
+
+  /** Runs a store change, then emits the scope patches its result calls for. */
+  const changeAndEmit = <A>(
+    expectedScope: StudioScope | undefined,
+    change: (scope: StudioScope) => Effect.Effect<A, StudioStoreError>,
+    patchesOf: (scope: StudioScope, result: A) => Effect.Effect<ReadonlyArray<StudioPatch>>,
+  ): Effect.Effect<StudioAnswer<A>> =>
+    withActiveScope(expectedScope, (scope) =>
+      Effect.gen(function* () {
+        const answer = yield* runStoreAnswer(scope, change(scope));
+        if (answer.ok) {
+          yield* projection.emitScopePatches(scope, yield* patchesOf(scope, answer.data));
+        }
+        return answer;
+      }),
+    );
+
+  /** The chat's summary for the scope list, and its page if it is open. */
+  const emitChatChanged = (
+    scope: StudioScope,
+    chat: StudioChat,
+  ): Effect.Effect<StudioPatch | null> =>
+    Effect.gen(function* () {
+      const summary = yield* buildSingleChatSummary(store, scope, chat.chatId).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (summary === null) {
+        return null;
+      }
+      const patch: StudioPatch = { kind: "chat_upserted", summary };
+      yield* projection.emitChatPatchesOrInvalidate(scope, chat.chatId, [patch]);
+      return patch;
+    });
+
+  return {
+    createProject: (request) =>
+      changeAndEmit(
+        request.expectedScope,
+        (scope) =>
+          store.createProject(scope, {
+            name: request.name,
+            ...(request.tintIndex !== undefined ? { tintIndex: request.tintIndex } : {}),
+            ...(request.instructions !== undefined ? { instructions: request.instructions } : {}),
+          }),
+        (_scope, project) => projectPatch(project),
+      ),
+
+    updateProject: (request) =>
+      changeAndEmit(
+        request.expectedScope,
+        (scope) =>
+          store.updateProject(scope, {
+            projectId: request.projectId,
+            ...(request.name !== undefined ? { name: request.name } : {}),
+            ...(request.tintIndex !== undefined ? { tintIndex: request.tintIndex } : {}),
+            ...(request.instructions !== undefined ? { instructions: request.instructions } : {}),
+          }),
+        (_scope, project) => projectPatch(project),
+      ),
+
+    archiveProject: (projectId, expectedScope) =>
+      changeAndEmit(
+        expectedScope,
+        (scope) => store.archiveProject(scope, projectId),
+        (_scope, project) => projectPatch(project),
+      ),
+
+    renameChat: (request) =>
+      changeAndEmit(
+        request.expectedScope,
+        (scope) => store.renameChat(scope, request.chatId, request.title),
+        (scope, chat) =>
+          emitChatChanged(scope, chat).pipe(Effect.map((patch) => (patch === null ? [] : [patch]))),
+      ),
+
+    reopenChat: (chatId, expectedScope) =>
+      changeAndEmit(
+        expectedScope,
+        (scope) => store.reopenChat(scope, chatId),
+        (scope, chat) =>
+          Effect.gen(function* () {
+            const patch = yield* emitChatChanged(scope, chat);
+            const countPatches = yield* archivedCountPatches(store, scope);
+            return patch === null ? countPatches : [patch, ...countPatches];
+          }),
+      ),
+
+    listArchivedChats: (expectedScope) =>
+      withActiveScope(expectedScope, (scope) =>
+        runStoreAnswer(scope, store.listArchivedChats(scope)),
+      ),
+
+    moveChatToProject: (request) =>
+      changeAndEmit(
+        request.expectedScope,
+        (scope) => store.moveChatToProject(scope, request.chatId, request.projectId),
+        (scope, moved) =>
+          Effect.gen(function* () {
+            const filePatches: Array<StudioPatch> = moved.files.map((file) => ({
+              kind: "library_file_upserted",
+              file,
+            }));
+            if (filePatches.length > 0) {
+              yield* projection.emitChatPatchesOrInvalidate(scope, moved.chat.chatId, filePatches);
+            }
+            const patch = yield* emitChatChanged(scope, moved.chat);
+            return patch === null ? filePatches : [patch, ...filePatches];
+          }),
+      ).pipe(
+        Effect.map((answer): StudioAnswer<StudioChat> =>
+          answer.ok ? { ok: true, data: answer.data.chat } : answer,
+        ),
+      ),
+
+    moveFileToProject: (request) =>
+      changeAndEmit(
+        request.expectedScope,
+        (scope) => store.moveLibraryFileToProject(scope, request.fileId, request.projectId),
+        (_scope, file) => Effect.succeed([{ kind: "library_file_upserted", file }]),
+      ),
+
+    getSettings: (expectedScope) =>
+      withActiveScope(expectedScope, (scope) => runStoreAnswer(scope, store.getSettings(scope))),
+
+    updateSettings: (request) =>
+      changeAndEmit(
+        request.expectedScope,
+        (scope) =>
+          store.updateSettings(
+            scope,
+            request.titleModel !== undefined ? { titleModel: request.titleModel } : {},
+          ),
+        (_scope, settings) => Effect.succeed([{ kind: "settings_changed", settings }]),
+      ),
+  };
+};

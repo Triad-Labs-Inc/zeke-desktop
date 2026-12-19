@@ -1258,6 +1258,9 @@ export {
   studioSnippetOpenSentinel,
   studioTerminalApprovalStatuses,
   studioTerminalRunStatuses,
+  studioTitleSources,
+  isStudioTitleSource,
+  studioProjectTintCount,
   transitionRunStatus,
   upsertStudioActivity,
 } from "./studioState.ts";
@@ -1297,6 +1300,11 @@ export {
   StudioPlan,
   StudioPlanStep,
   StudioPlanStepStatus,
+  StudioProject,
+  StudioProjectId,
+  StudioProjectInstructions,
+  StudioProjectName,
+  StudioProjectTintIndex,
   StudioProvider,
   StudioProviderHealthStatus,
   StudioProviderSession,
@@ -1310,8 +1318,11 @@ export {
   StudioRunOrigin,
   StudioRunStatus,
   StudioScope,
+  StudioSettings,
   StudioTerminalRunStatus,
   StudioTitle,
+  StudioTitleModelSetting,
+  StudioTitleSource,
   StudioVersionId,
 } from "./DesktopStudio.ts";
 export {
@@ -1328,6 +1339,7 @@ export {
   defaultRunnerLimits,
   DocumentOpRequestEvent,
   DocumentOpResponseCommand,
+  GenerateTitleCommand,
   HelloEvent,
   InitializeCommand,
   LivenessReportEvent,
@@ -1353,6 +1365,7 @@ export {
   StartRunCommand,
   studioRunnerProtocolVersion,
   TextDeltaEvent,
+  TitleGeneratedEvent,
 } from "./StudioRunnerProtocol.ts";
 export {
   computeStudioChartLayout,

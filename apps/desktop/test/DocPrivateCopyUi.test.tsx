@@ -47,6 +47,7 @@ const copyFileId = "f-doc-copy";
 const copyFile: StudioLibraryFile = {
   fileId: copyFileId,
   sourceChatId: null,
+  projectId: null,
   sourceChatTitle: null,
   origin: "generated",
   relativePath: "Offsite-notes.doc.json",

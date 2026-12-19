@@ -41,7 +41,9 @@ import { StudioChatFilesBar, StudioMessageAttachmentChips } from "./studio-file-
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 import { StudioFilesView } from "./studio-files-view.tsx";
 import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-dialog.tsx";
+import { StudioPageHeading } from "./studio-page-heading.tsx";
 import { StudioPreviewPane } from "./studio-preview-pane.tsx";
+import { StudioProjectHome } from "./studio-project-home.tsx";
 import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
 import { StudioSplitIcon } from "./studio-split-icon.tsx";
 
@@ -706,9 +708,15 @@ const StudioProviderSetupSlot = memo(function StudioProviderSetupSlot() {
 export function StudioPage({ notices }: { readonly notices?: ReactNode }) {
   const activeView = useStudioStore((s) => s.activeView);
   const selectedChatId = useStudioStore((s) => s.selectedChatId);
+  const homeProjectId = useStudioStore((s) =>
+    s.activeView === "project" ? s.selectedProjectId : null,
+  );
   const title = useStudioStore((s) => {
     if (s.activeView === "files") {
       return "Private files";
+    }
+    if (s.activeView === "project") {
+      return s.projects.find((p) => p.projectId === s.selectedProjectId)?.name ?? "Studio";
     }
     if (s.selectedChatId === null) {
       return "Studio";
@@ -741,7 +749,7 @@ export function StudioPage({ notices }: { readonly notices?: ReactNode }) {
 
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <PageHeader title={title} meta={meta} />
+      <PageHeader title={title} heading={<StudioPageHeading fallbackTitle={title} />} meta={meta} />
       {notices}
 
       {errorText !== null ? (
@@ -783,6 +791,8 @@ export function StudioPage({ notices }: { readonly notices?: ReactNode }) {
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {activeView === "files" ? (
           <StudioFilesView />
+        ) : homeProjectId !== null ? (
+          <StudioProjectHome projectId={homeProjectId} />
         ) : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <StudioChatViewport />

@@ -181,6 +181,19 @@ export interface HarnessAdapter extends ExecutionBackend {
   }) => Promise<void>;
   /** Synchronously tears down adapter-owned resources (e.g., probes & pooled daemons) on shutdown. */
   readonly dispose?: (graceMillis?: number) => void;
+  /**
+   * Answers `prompt` in one turn with no tools, no MCP servers, no file or
+   * command access, and no saved session, for a chat title. Optional: a
+   * harness without it leaves titles as Phase 1 made them. Resolves `null`
+   * on any failure; never throws for a provider error.
+   */
+  readonly generateTitle?: (input: AdapterTitleInput) => Promise<string | null>;
+}
+
+export interface AdapterTitleInput {
+  readonly model: string;
+  readonly prompt: string;
+  readonly abortSignal: AbortSignal;
 }
 
 export interface HarnessRegistryService {

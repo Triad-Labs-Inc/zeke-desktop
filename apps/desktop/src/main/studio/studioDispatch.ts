@@ -29,6 +29,7 @@ import {
   type StudioStoreService,
 } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import { quoteSlashCommands } from "./studioHandoffFormat.ts";
 import {
   bindPendingAttachmentsToChat,
   type StudioStagedAttachmentTracker,
@@ -110,6 +111,43 @@ export interface PreparedRunCancellation {
   readonly dispatchedToForget: ReadonlyArray<ActiveRunEntry>;
   readonly dispatchingToAwait: ReadonlyArray<string>;
 }
+
+const maxProjectInstructionsChars = 8_000;
+
+/**
+ * Instructions are user text placed inside our own delimiter: strip control
+ * characters (keeping newlines and tabs), stop them from closing the block
+ * early, and quote leading slash commands so the CLI never runs them.
+ */
+const sanitizeProjectInstructions = (raw: string): string =>
+  quoteSlashCommands(
+    raw
+      .replace(/\r\n?/g, "\n")
+      .replace(/[\p{Cc}\u2028\u2029]/gu, (ch) => (ch === "\n" || ch === "\t" ? ch : ""))
+      .replace(/<\s*\/\s*project_instructions/giu, "<\\/project_instructions")
+      .trim()
+      .slice(0, maxProjectInstructionsChars),
+  );
+
+/**
+ * Puts an active project's instructions ahead of the prompt a run sends, so
+ * every turn in the project's chats follows them. Leaves `prompt` as it is
+ * when there are none. The saved user message never includes them.
+ */
+export const wrapPromptWithProjectInstructions = (instructions: string, prompt: string): string => {
+  const trimmed = sanitizeProjectInstructions(instructions);
+  if (trimmed.length === 0) {
+    return prompt;
+  }
+  return [
+    "<project_instructions>",
+    "Instructions for every thread in this project:",
+    trimmed,
+    "</project_instructions>",
+    "",
+    prompt,
+  ].join("\n");
+};
 
 export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
   const {
@@ -280,6 +318,17 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     });
 
   const isShuttingDown = (): boolean => supervisor.state().phase === "shutting_down";
+
+  /** The chat's active project's instructions, or `""` (no project, archived, or unreadable). */
+  const readProjectInstructions = (scope: StudioScope, chatId: string): Effect.Effect<string> =>
+    Effect.gen(function* () {
+      const chat = yield* store.getChat(scope, chatId);
+      if (chat === undefined || chat.projectId === null) {
+        return "";
+      }
+      const project = yield* store.getProject(scope, chat.projectId);
+      return project === undefined || project.archivedAt !== null ? "" : project.instructions;
+    }).pipe(Effect.orElseSucceed(() => ""));
 
   const canFinalizeChat = (entry: QueuedRunEntry): boolean =>
     knownOpenScopes.has(entry.scopeKey) && !isChatDeleting(entry.scopeKey, entry.chatId);
@@ -455,11 +504,16 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         pendingFallbackReceipts.set(entry.runId, pendingFallbackReceipt);
       }
 
+      const projectInstructions = yield* readProjectInstructions(entry.scope, entry.chatId);
+
       const didDispatch = yield* supervisor.dispatchRun(entry.scope, {
         runId: entry.runId,
         chatId: entry.chatId,
-        prompt: dispatchPrompt,
-        fallbackPrompt,
+        prompt: wrapPromptWithProjectInstructions(projectInstructions, dispatchPrompt),
+        fallbackPrompt:
+          fallbackPrompt === null
+            ? null
+            : wrapPromptWithProjectInstructions(projectInstructions, fallbackPrompt),
         workDir: entry.workDir,
         protectedRoots: directories.protectedRootsForScope(entry.scope),
         inputsDir: null,
@@ -612,7 +666,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
       const workDir = dirResult.paths.workDir;
       const shouldSetTitle =
-        chat.title.trim().length === 0 || chat.title.trim() === "New conversation";
+        chat.titleSource !== "user" &&
+        (chat.title.trim().length === 0 || chat.title.trim() === "New conversation");
       const effectiveChatTitle = shouldSetTitle ? deriveChatTitle(request.prompt) : chat.title;
       if (chat.workDir !== workDir || shouldSetTitle) {
         yield* store

@@ -83,6 +83,7 @@ const q4Deck: StudioSlidesDeck = {
 const copyFile: StudioLibraryFile = {
   fileId: copyFileId,
   sourceChatId: null,
+  projectId: null,
   sourceChatTitle: null,
   origin: "generated",
   relativePath: "Q4-business-review.slides.json",

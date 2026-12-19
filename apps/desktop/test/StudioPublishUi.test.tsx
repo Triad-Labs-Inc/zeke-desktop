@@ -514,6 +514,7 @@ describe("Publish to Space dialog", () => {
 const deckFile: StudioLibraryFile = {
   fileId: "file-deck",
   sourceChatId: null,
+  projectId: null,
   sourceChatTitle: null,
   origin: "generated",
   relativePath: "leadership-deck.slides.json",

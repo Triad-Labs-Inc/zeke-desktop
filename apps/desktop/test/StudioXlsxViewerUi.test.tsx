@@ -96,6 +96,7 @@ const sampleParsedXlsx: ParsedXlsxWorkbook = {
 const makeLibraryFile = (overrides: Partial<StudioLibraryFile>): StudioLibraryFile => ({
   fileId: "file-1",
   sourceChatId: null,
+  projectId: null,
   sourceChatTitle: null,
   origin: "imported",
   relativePath: "Forecast.xlsx",

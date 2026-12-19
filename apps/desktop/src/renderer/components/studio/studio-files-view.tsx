@@ -140,6 +140,7 @@ export function StudioFilesView({
       const file: StudioLibraryFile = existing ?? {
         fileId: match.fileId,
         sourceChatId: match.sourceChatId,
+        projectId: null,
         sourceChatTitle: match.sourceChatTitle,
         origin: "generated",
         relativePath: match.relativePath,

@@ -135,6 +135,7 @@ const slideStore = (
 const deckFile = (fileId: string, latestVersionId: string): StudioLibraryFile => ({
   fileId,
   sourceChatId: null,
+  projectId: null,
   sourceChatTitle: null,
   origin: "generated",
   relativePath: "q4-review.slides.json",

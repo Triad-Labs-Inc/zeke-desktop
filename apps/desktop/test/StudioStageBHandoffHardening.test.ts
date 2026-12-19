@@ -690,6 +690,8 @@ describe("Stage B Handoff, Idempotency & Renderer Sync Hardening", () => {
     const fakeChat = {
       chatId: "chat-io",
       title: "IO fail",
+      titleSource: "auto" as const,
+      projectId: null,
       status: "active" as const,
       workDir: "/tmp/io",
       draftText: "",

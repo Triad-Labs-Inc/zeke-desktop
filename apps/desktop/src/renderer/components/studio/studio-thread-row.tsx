@@ -1,0 +1,186 @@
+import type { StudioProject } from "@zeke/shared";
+import { unreadCountWords } from "@zeke/shared/unreadCounts";
+import { CheckIcon } from "lucide-react";
+import { useState } from "react";
+import type { StudioChatSummary } from "../../../studioIpc.ts";
+import { studioTimeMs } from "../../lib/studioActivityBursts.ts";
+import { activeProjectIdOf, studioThreadTitle } from "../../lib/studioProjects.ts";
+import { useStudioStore } from "../../lib/studioStore.ts";
+import { cn } from "../../lib/utils.ts";
+import { RowMenu } from "../docs-sidebar-rows.tsx";
+import { pageButtonClass } from "../sidebar.tsx";
+import { Badge } from "../ui/badge.tsx";
+import {
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+} from "../ui/dropdown-menu.tsx";
+import { StudioClayScanner } from "./studio-clay-scanner.tsx";
+import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
+import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
+import { StudioProjectBadge } from "./studio-project-badge.tsx";
+
+/**
+ * A working thread's scanner and live timer. It reads the run from
+ * `activeRuns` itself, so a run starting re-renders this row only, and the
+ * once-a-second tick stays inside `StudioElapsedTimer`.
+ */
+function StudioThreadRunIndicator({ chatId }: { readonly chatId: string }) {
+  const startedAt = useStudioStore((s) => {
+    const run = s.activeRuns.find((item) => item.chatId === chatId);
+    return run === undefined ? null : (run.startedAt ?? run.createdAt);
+  });
+  const sinceMs = studioTimeMs(startedAt);
+  return (
+    <span aria-hidden="true" className="flex shrink-0 items-center gap-1.5">
+      <StudioClayScanner size="sm" bars={5} />
+      {sinceMs !== null ? (
+        <StudioElapsedTimer sinceMs={sinceMs} className="text-[11px]/4 text-muted-foreground" />
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * One thread in the sidebar: opens it, and its ⋯ menu offers Rename (in
+ * place), Settle, Move to project, and Delete (after a confirmation the
+ * sidebar shows). Status marks hide while the menu button shows.
+ */
+export function StudioThreadRow({
+  summary,
+  selected,
+  projects,
+  onOpen,
+  onDelete,
+}: {
+  readonly summary: StudioChatSummary;
+  readonly selected: boolean;
+  readonly projects: ReadonlyArray<StudioProject>;
+  readonly onOpen: () => void;
+  readonly onDelete: (chatId: string, title: string) => void;
+}) {
+  const actions = useStudioStore((s) => s.actions);
+  const busyAction = useStudioStore((s) => s.busyAction);
+  const [renaming, setRenaming] = useState(false);
+  const { chat } = summary;
+  const title = studioThreadTitle(chat);
+  const currentProjectId = activeProjectIdOf(chat.projectId, projects);
+  const isWorking = summary.activeRunStatus !== null;
+  const hidesOnHover = "group-focus-within/row:opacity-0 group-hover/row:opacity-0";
+
+  if (renaming) {
+    return (
+      <li className="px-0.5">
+        <StudioInlineTitleInput
+          initial={title}
+          label={`Rename ${title}`}
+          onCommit={(next) => actions.renameChat(chat.chatId, next)}
+          onDone={() => setRenaming(false)}
+        />
+      </li>
+    );
+  }
+
+  return (
+    <li className="group/row relative">
+      <button
+        type="button"
+        aria-current={selected ? "page" : undefined}
+        onClick={onOpen}
+        className={cn(pageButtonClass, "pr-8")}
+      >
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        {isWorking ? (
+          <span className={cn("flex shrink-0", hidesOnHover)}>
+            <StudioThreadRunIndicator chatId={chat.chatId} />
+          </span>
+        ) : null}
+        {summary.pendingApprovalCount > 0 ? (
+          <>
+            <Badge variant="count" aria-hidden="true" className={hidesOnHover}>
+              {summary.pendingApprovalCount}
+            </Badge>
+            <span className="sr-only">
+              ,{" "}
+              {unreadCountWords(
+                summary.pendingApprovalCount,
+                "pending approval",
+                "pending approvals",
+              )}
+            </span>
+          </>
+        ) : summary.hasInterruptedRun ? (
+          <>
+            <span
+              aria-hidden="true"
+              title="Interrupted — click to continue or retry"
+              className={cn("size-1.5 shrink-0 rounded-full bg-clay", hidesOnHover)}
+            />
+            <span className="sr-only">, interrupted</span>
+          </>
+        ) : null}
+      </button>
+      <RowMenu label={`Actions for ${title}`} align="end">
+        {(then) => (
+          <>
+            <DropdownMenuItem onSelect={() => then(() => setRenaming(true))}>
+              Rename
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={busyAction}
+              onSelect={() => {
+                void actions.archiveChat(chat.chatId);
+              }}
+            >
+              Settle
+            </DropdownMenuItem>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Move to project</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent aria-label="Move to project" className="w-56">
+                {projects.map((project) => (
+                  <DropdownMenuItem
+                    key={project.projectId}
+                    label={project.name}
+                    disabled={project.projectId === currentProjectId}
+                    onSelect={() => {
+                      void actions.moveChatToProject(chat.chatId, project.projectId);
+                    }}
+                  >
+                    <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
+                    <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                    {project.projectId === currentProjectId ? (
+                      <CheckIcon aria-hidden="true" className="text-muted-foreground" />
+                    ) : null}
+                  </DropdownMenuItem>
+                ))}
+                {projects.length > 0 ? <DropdownMenuSeparator /> : null}
+                <DropdownMenuItem
+                  label="No project"
+                  disabled={currentProjectId === null}
+                  onSelect={() => {
+                    void actions.moveChatToProject(chat.chatId, null);
+                  }}
+                >
+                  <span className="min-w-0 flex-1 truncate">No project</span>
+                  {currentProjectId === null ? (
+                    <CheckIcon aria-hidden="true" className="text-muted-foreground" />
+                  ) : null}
+                </DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              variant="destructive"
+              disabled={busyAction}
+              onSelect={() => then(() => onDelete(chat.chatId, title))}
+            >
+              Delete
+            </DropdownMenuItem>
+          </>
+        )}
+      </RowMenu>
+    </li>
+  );
+}

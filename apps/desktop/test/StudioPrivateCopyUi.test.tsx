@@ -77,6 +77,7 @@ type Role = DocEncoded["role"];
 const copyFile: StudioLibraryFile = {
   fileId: copyFileId,
   sourceChatId: null,
+  projectId: null,
   sourceChatTitle: null,
   origin: "generated",
   relativePath: "FY27-revenue-model.sheets.json",

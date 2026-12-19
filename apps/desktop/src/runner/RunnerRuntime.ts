@@ -5,6 +5,7 @@ import {
   studioDocumentToolSchemas,
   studioMaxDocumentBytes,
 } from "@zeke/shared";
+import { sanitizeGeneratedTitle } from "@zeke/shared/studioTitles";
 import { Effect, Option, Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import {
@@ -19,6 +20,9 @@ import {
 import { makeProcessHost, type ProcessHostService } from "./ProcessHost.ts";
 import { makeRunnerOutboundQueue, type RunnerOutboundQueue } from "./runnerQueue.ts";
 import { createTextCoalescer, type TextCoalescer } from "./textCoalescer.ts";
+
+/** A title turn the harness has not finished by now is abandoned; Main keeps Phase 1's title. */
+const runnerTitleTimeoutMillis = 18_000;
 
 /**
  * Core bidirectional runner process runtime (`runner.js`).
@@ -525,6 +529,10 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
   let closed = false;
 
   const activeRuns = new Map<string, ActiveRunEntry>();
+  const activeTitleGenerations = new Set<{
+    readonly abort: AbortController;
+    readonly timer: ReturnType<typeof setTimeout>;
+  }>();
   const pendingChildAcks = new Map<
     string,
     {
@@ -701,6 +709,11 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
       }
     }
     abortAllActiveRuns(reason);
+    for (const title of activeTitleGenerations) {
+      clearTimeout(title.timer);
+      title.abort.abort(reason);
+    }
+    activeTitleGenerations.clear();
     // Reserve part of graceMillis so queued TextDelta / completed RunTerminal frames
     // can drain and be Acked by Main before ShutdownComplete kills the runner.
     const killBudget = Math.floor(Math.max(0, graceMillis) * 0.6);
@@ -843,6 +856,36 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
               probeId: payload.probeId,
               capabilities: [],
             });
+          });
+        return;
+      }
+      case "GenerateTitle": {
+        if (shuttingDown) {
+          queue.emit({ _tag: "TitleGenerated", probeId: payload.probeId, title: null });
+          return;
+        }
+        const adapter = registry.get(payload.provider);
+        const abort = new AbortController();
+        const timer = setTimeout(() => abort.abort("title_timeout"), runnerTitleTimeoutMillis);
+        const tracked = { abort, timer };
+        activeTitleGenerations.add(tracked);
+        const generate =
+          adapter?.generateTitle === undefined
+            ? Promise.resolve(null)
+            : adapter.generateTitle({
+                model: payload.model,
+                prompt: payload.prompt,
+                abortSignal: abort.signal,
+              });
+        void generate
+          .then((reply) => (reply === null ? null : sanitizeGeneratedTitle(reply)))
+          .catch(() => null)
+          .then((title) => {
+            queue.emit({ _tag: "TitleGenerated", probeId: payload.probeId, title });
+          })
+          .finally(() => {
+            clearTimeout(timer);
+            activeTitleGenerations.delete(tracked);
           });
         return;
       }

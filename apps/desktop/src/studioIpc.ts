@@ -26,9 +26,11 @@ import type {
   StudioLibraryFileVersion,
   StudioLibrarySearchMatch,
   StudioMessage,
+  StudioProject,
   StudioProvider,
   StudioRun,
   StudioScope,
+  StudioSettings,
   StudioSheetsWorkbook,
   StudioSlidesDeck,
 } from "@zeke/shared";
@@ -81,6 +83,16 @@ export const StudioIpcChannel = {
   importStudioDocImage: "studio:import-doc-image",
   saveStudioDocumentExportToDownloads: "studio:save-document-export-to-downloads",
   showStudioDocumentExport: "studio:show-document-export",
+  createStudioProject: "studio:create-project",
+  updateStudioProject: "studio:update-project",
+  archiveStudioProject: "studio:archive-project",
+  renameStudioChat: "studio:rename-chat",
+  reopenStudioChat: "studio:reopen-chat",
+  listArchivedStudioChats: "studio:list-archived-chats",
+  moveStudioChatToProject: "studio:move-chat-to-project",
+  moveStudioFileToProject: "studio:move-file-to-project",
+  getStudioSettings: "studio:get-settings",
+  updateStudioSettings: "studio:update-settings",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
   studioChanged: "studio:changed",
   /** Main -> window: coarse invalidation for hidden chats, scope switches, or crashes. */
@@ -125,6 +137,16 @@ export const studioChannels = [
   StudioIpcChannel.importStudioDocImage,
   StudioIpcChannel.saveStudioDocumentExportToDownloads,
   StudioIpcChannel.showStudioDocumentExport,
+  StudioIpcChannel.createStudioProject,
+  StudioIpcChannel.updateStudioProject,
+  StudioIpcChannel.archiveStudioProject,
+  StudioIpcChannel.renameStudioChat,
+  StudioIpcChannel.reopenStudioChat,
+  StudioIpcChannel.listArchivedStudioChats,
+  StudioIpcChannel.moveStudioChatToProject,
+  StudioIpcChannel.moveStudioFileToProject,
+  StudioIpcChannel.getStudioSettings,
+  StudioIpcChannel.updateStudioSettings,
 ] as const;
 
 export type StudioChannel = (typeof studioChannels)[number];
@@ -205,6 +227,11 @@ export interface StudioSnapshot {
   readonly runnerPhase: RunnerSupervisorPhase;
   readonly notice: string | null;
   readonly libraryFiles?: ReadonlyArray<StudioLibraryFile>;
+  /** Active projects; archived ones are left out. */
+  readonly projects: ReadonlyArray<StudioProject>;
+  /** How many chats are settled (archived), for the sidebar's Settled row. */
+  readonly archivedChatCount: number;
+  readonly settings: StudioSettings;
 }
 
 export interface StudioChatPage {
@@ -283,6 +310,19 @@ export type StudioPatch =
       readonly file: StudioLibraryFile;
     }
   | {
+      /** A project was made or changed; one with `archivedAt` set leaves the lists. */
+      readonly kind: "project_upserted";
+      readonly project: StudioProject;
+    }
+  | {
+      readonly kind: "archived_count_changed";
+      readonly archivedChatCount: number;
+    }
+  | {
+      readonly kind: "settings_changed";
+      readonly settings: StudioSettings;
+    }
+  | {
       readonly kind: "library_file_rename_ambiguous";
       readonly fileId: string;
       readonly expectedName: string;
@@ -329,6 +369,42 @@ export interface StudioExpectedScopeGuard {
 export interface StudioCreateChatRequest extends StudioExpectedScopeGuard {
   readonly title?: string;
   readonly lastTarget?: RunTarget | null;
+  /** An active project to start the chat in; missing or `null` for none. */
+  readonly projectId?: string | null;
+}
+
+export interface StudioCreateProjectRequest extends StudioExpectedScopeGuard {
+  readonly name: string;
+  readonly tintIndex?: number;
+  readonly instructions?: string;
+}
+
+export interface StudioUpdateProjectRequest extends StudioExpectedScopeGuard {
+  readonly projectId: string;
+  readonly name?: string;
+  readonly tintIndex?: number;
+  readonly instructions?: string;
+}
+
+export interface StudioRenameChatRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  readonly title: string;
+}
+
+export interface StudioMoveChatToProjectRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  /** `null` takes the chat out of any project. */
+  readonly projectId: string | null;
+}
+
+export interface StudioMoveFileToProjectRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  /** `null` takes the file out of any project. */
+  readonly projectId: string | null;
+}
+
+export interface StudioUpdateSettingsRequest extends StudioExpectedScopeGuard {
+  readonly titleModel?: StudioSettings["titleModel"];
 }
 
 export interface StudioUpdateDraftRequest extends StudioExpectedScopeGuard {
@@ -429,6 +505,8 @@ export interface StudioImportDroppedFilesRequest extends StudioExpectedScopeGuar
 
 export interface StudioListLibraryFilesRequest extends StudioExpectedScopeGuard {
   readonly sourceChatId?: string | null;
+  /** String lists one project's files, `null` files in no project. */
+  readonly projectId?: string | null;
   readonly origin?: StudioLibraryFileOrigin;
   readonly filter?: StudioLibraryFileFilter;
   readonly limit?: number;
@@ -438,6 +516,8 @@ export interface StudioSearchLibraryFilesRequest extends StudioExpectedScopeGuar
   readonly query: string;
   readonly filter?: StudioLibraryFileFilter;
   readonly sourceChatId?: string | null;
+  /** String searches one project's files, `null` files in no project. */
+  readonly projectId?: string | null;
   readonly limit?: number;
 }
 
@@ -751,6 +831,38 @@ export interface StudioZekeApi {
   readonly showStudioDocumentExport: (
     request: StudioShowDocumentExportRequest,
   ) => Promise<StudioAnswer<{ readonly shown: boolean }>>;
+  readonly createStudioProject: (
+    request: StudioCreateProjectRequest,
+  ) => Promise<StudioAnswer<StudioProject>>;
+  readonly updateStudioProject: (
+    request: StudioUpdateProjectRequest,
+  ) => Promise<StudioAnswer<StudioProject>>;
+  readonly archiveStudioProject: (
+    projectId: string,
+    expectedScope?: StudioScope,
+  ) => Promise<StudioAnswer<StudioProject>>;
+  readonly renameStudioChat: (
+    request: StudioRenameChatRequest,
+  ) => Promise<StudioAnswer<StudioChat>>;
+  readonly reopenStudioChat: (
+    chatId: string,
+    expectedScope?: StudioScope,
+  ) => Promise<StudioAnswer<StudioChat>>;
+  readonly listArchivedStudioChats: (
+    expectedScope?: StudioScope,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioChat>>>;
+  readonly moveStudioChatToProject: (
+    request: StudioMoveChatToProjectRequest,
+  ) => Promise<StudioAnswer<StudioChat>>;
+  readonly moveStudioFileToProject: (
+    request: StudioMoveFileToProjectRequest,
+  ) => Promise<StudioAnswer<StudioLibraryFile>>;
+  readonly getStudioSettings: (
+    expectedScope?: StudioScope,
+  ) => Promise<StudioAnswer<StudioSettings>>;
+  readonly updateStudioSettings: (
+    request: StudioUpdateSettingsRequest,
+  ) => Promise<StudioAnswer<StudioSettings>>;
   readonly onStudioChanged: (listener: (event: StudioChangedEvent) => void) => () => void;
   readonly onStudioInvalidated: (listener: (event: StudioInvalidatedEvent) => void) => () => void;
 }

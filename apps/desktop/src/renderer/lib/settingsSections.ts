@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { ComponentType, SVGProps } from "react";
 import { SlackMark } from "../components/slack-mark.tsx";
+import { StudioSplitIcon } from "../components/studio/studio-split-icon.tsx";
 
 /** What the list and the page show of one section of Settings. */
 export interface SettingsSectionEntry {
@@ -59,6 +60,11 @@ const settingsSections = {
     label: "Accounts",
     icon: UsersIcon,
     description: "The Google accounts signed in to Zeke on this computer.",
+  },
+  studio: {
+    label: "Studio",
+    icon: StudioSplitIcon,
+    description: "Your private Studio in the selected workspace, on this computer.",
   },
   updates: { label: "Updates", icon: CircleArrowUpIcon },
   workspace: {

@@ -515,6 +515,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
         runStoreAnswer(
           store.listLibraryFiles(scope, {
             ...(request?.sourceChatId !== undefined ? { sourceChatId: request.sourceChatId } : {}),
+            ...(request?.projectId !== undefined ? { projectId: request.projectId } : {}),
             ...(request?.origin !== undefined ? { origin: request.origin } : {}),
             ...(request?.filter !== undefined ? { filter: request.filter } : {}),
             ...(request?.limit !== undefined ? { limit: request.limit } : {}),
@@ -531,6 +532,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
           store.searchLibraryFiles(scope, request.query, {
             ...(request.filter !== undefined ? { filter: request.filter } : {}),
             ...(request.sourceChatId !== undefined ? { sourceChatId: request.sourceChatId } : {}),
+            ...(request.projectId !== undefined ? { projectId: request.projectId } : {}),
             ...(request.limit !== undefined ? { limit: request.limit } : {}),
           }),
           (err) => recordScopeError(scope, err),

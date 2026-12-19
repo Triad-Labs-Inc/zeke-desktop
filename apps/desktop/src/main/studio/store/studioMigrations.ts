@@ -209,6 +209,47 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       ) STRICT;
     `);
   },
+  // Migration 3 (user_version 2 -> 3): Projects, title sources, and Studio settings.
+  // `projects`: private groups of chats and files with instructions added to every
+  // run in them (`studioProjectOps.ts`). `chats.project_id` and
+  // `library_files.project_id` fall back to no project when a project row goes.
+  // `chats.title_source` says who titled a chat so a generated title never replaces
+  // a rename (`studioChatOps.ts`). `studio_settings`: this scope's Studio
+  // preferences as JSON by key (`studioSettingsOps.ts`).
+  (database) => {
+    database.exec(`
+      CREATE TABLE projects (
+        project_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        tint_index INTEGER NOT NULL DEFAULT 0,
+        instructions TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        archived_at TEXT
+      ) STRICT;
+      CREATE INDEX idx_projects_archived_updated ON projects (archived_at, updated_at DESC);
+
+      ALTER TABLE chats
+        ADD COLUMN project_id TEXT REFERENCES projects (project_id) ON DELETE SET NULL;
+      ALTER TABLE chats
+        ADD COLUMN title_source TEXT NOT NULL DEFAULT 'auto'
+          CHECK (title_source IN ('auto', 'generated', 'user'));
+      CREATE INDEX idx_chats_project_id ON chats (project_id) WHERE project_id IS NOT NULL;
+      CREATE INDEX idx_chats_status_updated ON chats (status, deleted_at, updated_at DESC);
+
+      ALTER TABLE library_files
+        ADD COLUMN project_id TEXT REFERENCES projects (project_id) ON DELETE SET NULL;
+      CREATE INDEX idx_library_files_project_id
+        ON library_files (project_id)
+        WHERE project_id IS NOT NULL;
+
+      CREATE TABLE studio_settings (
+        setting_key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -224,6 +265,8 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "created_at",
     "updated_at",
     "deleted_at",
+    "project_id",
+    "title_source",
   ],
   messages: [
     "message_id",
@@ -305,6 +348,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "created_at",
     "updated_at",
     "deleted_at",
+    "project_id",
   ],
   library_file_versions: [
     "version_id",
@@ -329,6 +373,16 @@ export const studioExpectedSchema: StudioExpectedSchema = {
   ],
   pending_publishes: ["file_id", "space_id", "request_id", "title", "seed_sha256", "started_at"],
   copied_from: ["file_id", "doc_id", "space_id", "space_name", "title", "copied_at"],
+  projects: [
+    "project_id",
+    "name",
+    "tint_index",
+    "instructions",
+    "created_at",
+    "updated_at",
+    "archived_at",
+  ],
+  studio_settings: ["setting_key", "value_json", "updated_at"],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -338,6 +392,18 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   published_copies: 2,
   pending_publishes: 2,
   copied_from: 2,
+  projects: 3,
+  studio_settings: 3,
+};
+
+/**
+ * The schema version that added each column to a table that existed before
+ * it (`ALTER TABLE ... ADD COLUMN`), by table, so an older database is not
+ * refused for lacking a column its own version never had.
+ */
+const studioColumnAddedIn: Readonly<Record<string, Readonly<Record<string, number>>>> = {
+  chats: { project_id: 3, title_source: 3 },
+  library_files: { project_id: 3 },
 };
 
 /**
@@ -346,9 +412,12 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
  */
 export const studioExpectedSchemaAt = (version: number): StudioExpectedSchema =>
   Object.fromEntries(
-    Object.entries(studioExpectedSchema).filter(
-      ([table]) => (studioTableAddedIn[table] ?? 1) <= version,
-    ),
+    Object.entries(studioExpectedSchema)
+      .filter(([table]) => (studioTableAddedIn[table] ?? 1) <= version)
+      .map(([table, columns]) => [
+        table,
+        columns.filter((column) => (studioColumnAddedIn[table]?.[column] ?? 1) <= version),
+      ]),
   );
 
 export const studioSchemaVersion = studioMigrations.length;

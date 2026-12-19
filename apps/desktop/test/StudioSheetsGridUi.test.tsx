@@ -169,6 +169,7 @@ async function setupRealSheetsPreview(seedWorkbook: StudioSheetsWorkbook = initi
   const makeFile = (): StudioLibraryFile => ({
     fileId,
     sourceChatId: null,
+    projectId: null,
     sourceChatTitle: null,
     origin: "generated",
     relativePath: "Quarterly-Budget.sheets.json",

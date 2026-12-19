@@ -296,6 +296,7 @@ describe("Imported PowerPoint previews in <StudioPreviewPane> (#386)", () => {
       const pptxFile: StudioLibraryFile = {
         fileId: "file-pptx-comp-1",
         sourceChatId: null,
+        projectId: null,
         sourceChatTitle: null,
         origin: "imported",
         relativePath: "board.pptx",

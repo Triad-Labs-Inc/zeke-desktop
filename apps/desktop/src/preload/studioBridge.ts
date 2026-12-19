@@ -131,6 +131,37 @@ export const createStudioPreloadApi = (
     ipcRenderer.invoke(StudioIpcChannel.saveStudioDocumentExportToDownloads, request),
   showStudioDocumentExport: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.showStudioDocumentExport, request),
+  createStudioProject: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.createStudioProject, request),
+  updateStudioProject: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.updateStudioProject, request),
+  archiveStudioProject: (projectId, expectedScope) =>
+    ipcRenderer.invoke(StudioIpcChannel.archiveStudioProject, {
+      projectId,
+      ...(expectedScope !== undefined ? { expectedScope } : {}),
+    }),
+  renameStudioChat: (request) => ipcRenderer.invoke(StudioIpcChannel.renameStudioChat, request),
+  reopenStudioChat: (chatId, expectedScope) =>
+    ipcRenderer.invoke(StudioIpcChannel.reopenStudioChat, {
+      chatId,
+      ...(expectedScope !== undefined ? { expectedScope } : {}),
+    }),
+  listArchivedStudioChats: (expectedScope) =>
+    ipcRenderer.invoke(
+      StudioIpcChannel.listArchivedStudioChats,
+      expectedScope !== undefined ? { expectedScope } : {},
+    ),
+  moveStudioChatToProject: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.moveStudioChatToProject, request),
+  moveStudioFileToProject: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.moveStudioFileToProject, request),
+  getStudioSettings: (expectedScope) =>
+    ipcRenderer.invoke(
+      StudioIpcChannel.getStudioSettings,
+      expectedScope !== undefined ? { expectedScope } : {},
+    ),
+  updateStudioSettings: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.updateStudioSettings, request),
   onStudioChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, event: StudioChangedEvent) => listener(event);
     ipcRenderer.on(StudioIpcChannel.studioChanged, handler);

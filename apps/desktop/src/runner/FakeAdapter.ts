@@ -5,6 +5,7 @@ import { isRecord, resolveEffectivePrompt } from "./adapters/adapterUtils.ts";
 import type {
   AdapterRunHandle,
   AdapterRunInput,
+  AdapterTitleInput,
   HarnessAdapter,
   HarnessAdapterDescriptor,
 } from "./HarnessAdapter.ts";
@@ -44,6 +45,11 @@ export interface FakeAdapterOptions {
   readonly onSimulateCrash?: (info: { readonly runId: string; readonly pgid: number }) => void;
   /** Optional hook to observe the spawned detached child PGID in tests. */
   readonly onChildSpawned?: (info: { readonly runId: string; readonly pgid: number }) => void;
+  /**
+   * Answers a `GenerateTitle` turn. Missing answers `"Fake generated title."`
+   * (quoted, so tests see Main's cleanup); `null` turns titling off.
+   */
+  readonly generateTitle?: ((input: AdapterTitleInput) => Promise<string | null>) | null;
 }
 
 /**
@@ -165,6 +171,13 @@ export const makeFakeAdapter = (options: FakeAdapterOptions = {}): HarnessAdapte
     }),
 
     retireSessions: async () => {},
+
+    ...(options.generateTitle === null
+      ? {}
+      : {
+          generateTitle:
+            options.generateTitle ?? (async () => Promise.resolve('"Fake generated title."')),
+        }),
 
     startRun: async (input: AdapterRunInput): Promise<AdapterRunHandle> => {
       const scenario = scenarioOf(input);

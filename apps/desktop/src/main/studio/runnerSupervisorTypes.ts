@@ -122,6 +122,19 @@ export interface RunnerSupervisorService {
     providers?: ReadonlyArray<StudioProvider>,
     timeoutMillis?: number,
   ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
+  /**
+   * Asks the runner for a chat title in one tool-free turn that keeps no
+   * provider session (`GenerateTitle`). Best effort: `null` on timeout, an
+   * unsupported harness, a stopped runner, or any failure.
+   */
+  readonly generateTitle: (
+    input: {
+      readonly provider: StudioProvider;
+      readonly model: string;
+      readonly prompt: string;
+    },
+    timeoutMillis?: number,
+  ) => Effect.Effect<string | null>;
   readonly retireSessions: (input: {
     readonly provider: StudioProvider;
     readonly configDir: string | null;
@@ -191,3 +204,6 @@ export const makeInFlightDocOpTracker = (maxPerRun = 8, maxGlobal = 16): InFligh
     },
   };
 };
+
+/** How long Main waits for a generated title before keeping the first message's. */
+export const studioTitleProbeTimeoutMillis = 20_000;

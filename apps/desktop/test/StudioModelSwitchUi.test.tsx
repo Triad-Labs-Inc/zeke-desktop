@@ -102,6 +102,8 @@ describe("Studio timeline model-switch and cross-provider handoff UI", () => {
     const chat: StudioChat = {
       chatId: "chat-switch",
       title: "Cross-provider thread",
+      titleSource: "auto",
+      projectId: null,
       status: "active",
       workDir: "/tmp/studio/chat-switch/work",
       draftText: "",

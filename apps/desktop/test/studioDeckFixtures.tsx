@@ -41,6 +41,7 @@ export const studioDeckDocumentProps = (
     file: {
       fileId,
       sourceChatId: null,
+      projectId: null,
       sourceChatTitle: null,
       origin: "generated",
       relativePath,

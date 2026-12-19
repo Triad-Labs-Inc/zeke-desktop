@@ -180,6 +180,20 @@ export type StudioPlanStepStatus = (typeof studioPlanStepStatuses)[number];
 export const studioChatStatuses = ["active", "archived"] as const;
 export type StudioChatStatus = (typeof studioChatStatuses)[number];
 
+/**
+ * Where a chat's title came from: `auto` from the first message, `generated`
+ * by a model after the first reply, `user` when the person renamed it. A
+ * `user` title is never replaced by either of the others.
+ */
+export const studioTitleSources = ["auto", "generated", "user"] as const;
+export type StudioTitleSource = (typeof studioTitleSources)[number];
+
+export const isStudioTitleSource = (value: unknown): value is StudioTitleSource =>
+  value === "auto" || value === "generated" || value === "user";
+
+/** How many warm tints a project's monogram can take (`--avatar-1` to `--avatar-6`). */
+export const studioProjectTintCount = 6;
+
 export const studioLibraryFileOrigins = [
   "attachment",
   "generated",

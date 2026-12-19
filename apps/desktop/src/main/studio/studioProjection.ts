@@ -7,11 +7,14 @@ import {
   type StudioChat,
   StudioHandoffReceipt,
   type StudioLibraryFile,
+  type StudioProject,
   type StudioRun,
   type StudioRunEvent,
   type StudioScope,
+  type StudioSettings,
   upsertStudioActivity,
 } from "@zeke/shared";
+import { defaultStudioSettings, deriveStudioChatTitle } from "@zeke/shared/studioTitles";
 import { Effect, Option, Schema, Semaphore } from "effect";
 import {
   type RunnerSupervisorPhase,
@@ -80,21 +83,16 @@ export const buildEmptyStudioSnapshot = (args: {
   runnerPhase: args.runnerPhase,
   notice: args.notice,
   libraryFiles: [],
+  projects: [],
+  archivedChatCount: 0,
+  settings: defaultStudioSettings,
 });
 
 export const scopeKeyOf = (scope: StudioScope): string =>
   studioScopeHash(scope.accountId, scope.workspaceId);
 
-export const deriveChatTitle = (prompt: string): string => {
-  const firstLine = prompt
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0);
-  if (firstLine === undefined) {
-    return "New conversation";
-  }
-  return firstLine.length > 72 ? `${firstLine.slice(0, 71).trimEnd()}…` : firstLine;
-};
+/** Phase 1 title: the first message without conversational filler (`studioTitles.ts`). */
+export const deriveChatTitle = deriveStudioChatTitle;
 
 export const isRecoveryStoreError = (error: StudioStoreError): boolean =>
   error instanceof StudioStoreCorruptError || error instanceof StudioStoreVersionError;
@@ -236,19 +234,32 @@ export const buildStudioScopeData = (
     readonly activeRuns: ReadonlyArray<StudioRun>;
     readonly pendingApprovals: ReadonlyArray<StudioApproval>;
     readonly libraryFiles: ReadonlyArray<StudioLibraryFile>;
+    readonly projects: ReadonlyArray<StudioProject>;
+    readonly archivedChatCount: number;
+    readonly settings: StudioSettings;
   },
   StudioStoreError
 > =>
   Effect.gen(function* () {
-    const [allChats, activeRuns, pendingApprovals, latestStatusByChat, libraryFiles] =
-      yield* Effect.all([
-        store.listChats(scope),
-        store.listActiveRuns(scope),
-        store.listApprovals(scope, { pendingOnly: true }),
-        store.listLatestRunStatusByChat(scope),
-        store.listLibraryFiles(scope),
-      ]);
+    const [
+      allChats,
+      activeRuns,
+      pendingApprovals,
+      latestStatusByChat,
+      libraryFiles,
+      projects,
+      settings,
+    ] = yield* Effect.all([
+      store.listChats(scope),
+      store.listActiveRuns(scope),
+      store.listApprovals(scope, { pendingOnly: true }),
+      store.listLatestRunStatusByChat(scope),
+      store.listLibraryFiles(scope),
+      store.listProjects(scope),
+      store.getSettings(scope),
+    ]);
     const activeChats = allChats.filter((chat) => chat.status === "active");
+    const archivedChatCount = allChats.length - activeChats.length;
     const activeRunByChat = new Map<string, StudioRun>();
     for (const run of activeRuns) {
       if (!activeRunByChat.has(run.chatId)) {
@@ -267,7 +278,15 @@ export const buildStudioScopeData = (
       hasInterruptedRun: latestStatusByChat.get(chat.chatId) === "interrupted",
     }));
 
-    return { chats, activeRuns, pendingApprovals, libraryFiles };
+    return {
+      chats,
+      activeRuns,
+      pendingApprovals,
+      libraryFiles,
+      projects,
+      archivedChatCount,
+      settings,
+    };
   });
 
 export const buildStudioChatPage = (
@@ -590,6 +609,9 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           runnerPhase: args.runnerPhase,
           notice: args.notice,
           libraryFiles: data.libraryFiles,
+          projects: data.projects,
+          archivedChatCount: data.archivedChatCount,
+          settings: data.settings,
         };
       }),
     );

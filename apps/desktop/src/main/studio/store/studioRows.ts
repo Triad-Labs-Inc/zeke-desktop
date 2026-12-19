@@ -7,6 +7,7 @@ import {
   StudioMessage,
   StudioMessageChunk,
   studioNonTerminalApprovalStatuses,
+  StudioProject,
   studioNonTerminalRunStatuses,
   StudioProviderSession,
   StudioRun,
@@ -74,6 +75,7 @@ const decodeApproval = Schema.decodeUnknownSync(StudioApproval);
 const decodeProviderSession = Schema.decodeUnknownSync(StudioProviderSession);
 const decodeLibraryFile = Schema.decodeUnknownSync(StudioLibraryFile);
 const decodeLibraryFileVersion = Schema.decodeUnknownSync(StudioLibraryFileVersion);
+const decodeProject = Schema.decodeUnknownSync(StudioProject);
 
 export interface StartRunHashPayload {
   readonly chatId: string;
@@ -187,6 +189,8 @@ export const decodeChatRow = (dbPath: string, row: SqlRow): StudioChat =>
   decodeSafe(dbPath, "corrupt_chat_row", decodeChat, {
     chatId: row.chat_id,
     title: row.title,
+    titleSource: row.title_source,
+    projectId: row.project_id ?? null,
     status: row.status,
     workDir: row.work_dir,
     draftText: row.draft_text,
@@ -293,6 +297,7 @@ export const decodeLibraryFileRow = (dbPath: string, row: SqlRow): StudioLibrary
   decodeSafe(dbPath, "corrupt_library_file_row", decodeLibraryFile, {
     fileId: row.file_id,
     sourceChatId: row.source_chat_id,
+    projectId: row.project_id ?? null,
     sourceChatTitle: row.source_chat_title,
     origin: row.origin,
     relativePath: row.relative_path,
@@ -305,6 +310,17 @@ export const decodeLibraryFileRow = (dbPath: string, row: SqlRow): StudioLibrary
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at,
+  });
+
+export const decodeProjectRow = (dbPath: string, row: SqlRow): StudioProject =>
+  decodeSafe(dbPath, "corrupt_project_row", decodeProject, {
+    projectId: row.project_id,
+    name: row.name,
+    tintIndex: row.tint_index,
+    instructions: row.instructions,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    archivedAt: row.archived_at,
   });
 
 export const decodeLibraryFileVersionRow = (
