@@ -436,8 +436,10 @@ describe("a channel's own notification setting", () => {
       ...controller.getSnapshot(),
       notify: new Map([[generalChannel.id, "nothing"]]),
     });
-    const [channels] = homeSections(muted, defaultViewOptions);
-    expect(channels?.rows[0]).toMatchObject({ muted: true, unread: false, mentionCount: 1 });
+    // A mention still lifts the muted channel into Home's Unread.
+    const [unread] = homeSections(muted, defaultViewOptions);
+    expect(unread?.key).toBe("unread");
+    expect(unread?.rows[0]).toMatchObject({ muted: true, unread: false, mentionCount: 1 });
     expect(tabBadges(muted, [], 0).home).toEqual({ unread: false, mentionCount: 1 });
     // "Unreads only" keeps a muted row only for its mentions.
     const [kept] = homeSections(muted, { ...defaultViewOptions, filter: "unreads" });

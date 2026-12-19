@@ -239,7 +239,11 @@ function SlackSettings() {
                     {slackChannelRowName(row)}
                   </AppText>
                   {row.isShared ? (
-                    <QuietLabel label="EXT" accessibilityLabel="Shared with another company" />
+                    <QuietLabel
+                      label="EXT"
+                      accessibilityLabel="Shared with another company"
+                      tone="external"
+                    />
                   ) : null}
                 </View>
                 <AppText variant="footnote" color="secondary" numberOfLines={3}>

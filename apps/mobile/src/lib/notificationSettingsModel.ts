@@ -8,7 +8,7 @@ import type { PushPermission } from "./pushNotifications.ts";
 import type { ServerNotificationSettings } from "./wire.ts";
 
 /**
- * The account's notification settings as the You tab edits them, as pure
+ * The account's notification settings as Account & Workspace edits them, as pure
  * functions: what the screen shows (the server's settings with the
  * person's edits on top), the whole body a save sends, the words of a
  * pause, and what the push section says.

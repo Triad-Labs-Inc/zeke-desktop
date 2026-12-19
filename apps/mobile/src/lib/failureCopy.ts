@@ -89,7 +89,7 @@ export const messageFailureSentence = (failure: ApiFailure): string => {
     case "ConversationPersonGone":
       return "This person is no longer in the workspace.";
     case "SlackAccountNeeded":
-      return "Connect your Slack account in You › Zeke Sync to write here.";
+      return "Connect your Slack account in More › Zeke Sync to write here.";
     case "SlackTextTooLong":
       return "This is too long for Slack. Shorten it and try again.";
     case "TooManyReactions":

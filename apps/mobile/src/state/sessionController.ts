@@ -179,7 +179,7 @@ export interface SessionSnapshot {
   readonly signIn: SignInView;
   readonly signingOut: boolean;
   readonly serverProblem: string | null;
-  /** The appearance chosen in the You tab, kept on the phone. */
+  /** The appearance chosen in Account & Workspace, kept on the phone. */
   readonly appearance: ThemePreference;
   /** A push's tap, checked to be the active account's, for the screens to open. */
   readonly pendingPush: PendingPush | null;
@@ -1027,7 +1027,7 @@ export const createSessionController = (services: SessionServices) => {
     /** The docs and folders of the workspace the person is in, and what changes them. */
     docsList,
 
-    /** The build, its version and the server it talks to, for the You tab: never a token. */
+    /** The build, its version and the server it talks to, for Account & Workspace: never a token. */
     diagnostics: () => diagnosticsRowsOf(config),
 
     /**
@@ -1084,7 +1084,7 @@ export const createSessionController = (services: SessionServices) => {
       }
     },
 
-    /** Keeps the appearance chosen in the You tab, on this phone, for every account. */
+    /** Keeps the appearance chosen in Account & Workspace, on this phone, for every account. */
     setAppearance: async (appearance: ThemePreference) => {
       update({ appearance });
       await cache?.setDeviceMeta(deviceMetaKeys.appearance, appearance).catch(() => undefined);

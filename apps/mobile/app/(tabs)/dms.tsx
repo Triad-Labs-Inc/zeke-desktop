@@ -1,23 +1,30 @@
 import { useMemo, useState } from "react";
-import { FlatList, Pressable, RefreshControl, StyleSheet, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { FlatList, RefreshControl, StyleSheet, View } from "react-native";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { dmRows, relativeTimeLabel } from "../../src/lib/sidebarModel.ts";
-import { NewMessageSheet } from "../../src/screens/NewMessageSheet.tsx";
 import { useRowActions } from "../../src/screens/useRowActions.ts";
 import { useWorkspace } from "../../src/state/AppSessionProvider.tsx";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
+import { iconStroke } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
-import { SearchButton } from "../../src/ui/SearchButton.tsx";
+import { dockClearance } from "../../src/ui/FloatingDock.tsx";
+import { ListFilter } from "../../src/ui/icons.ts";
+import { RoundIconButton } from "../../src/ui/RoundIconButton.tsx";
 import { SidebarRowView } from "../../src/ui/SidebarRowView.tsx";
 import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
+import { YouAvatarButton } from "../../src/ui/YouAvatarButton.tsx";
 
-/** Every conversation, newest first, with its last entry; hidden ones too. */
+/**
+ * Every conversation, newest first, with its last entry; hidden ones too.
+ * The filter keeps only those with news; Compose above Search starts one.
+ */
 export default function DirectMessages() {
   const { workspace, actions } = useWorkspace();
-  const { colors, radii, spacing } = useTheme();
+  const { colors, spacing } = useTheme();
+  const insets = useSafeAreaInsets();
   const rows = useRowActions();
-  const [composing, setComposing] = useState(false);
+  const [unreadOnly, setUnreadOnly] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const conversations = useMemo(
     () =>
@@ -39,6 +46,13 @@ export default function DirectMessages() {
       workspace.notify,
     ],
   );
+  const shown = useMemo(
+    () =>
+      unreadOnly
+        ? conversations.filter(({ unread, mentionCount }) => unread || mentionCount > 0)
+        : conversations,
+    [conversations, unreadOnly],
+  );
   const hiddenIds = useMemo(
     () => new Set(workspace.hiddenConversations.map(({ id }) => id)),
     [workspace.hiddenConversations],
@@ -47,30 +61,26 @@ export default function DirectMessages() {
 
   return (
     <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
-      <View style={[styles.header, { paddingHorizontal: spacing.lg, gap: spacing.sm }]}>
-        <AppText variant="title" style={styles.fill}>
-          Direct messages
+      <View style={[styles.header, { paddingHorizontal: spacing.gutter, gap: spacing.sm }]}>
+        <AppText variant="display" accessibilityRole="header" style={[styles.fill, styles.title]}>
+          DMs
         </AppText>
-        <SearchButton />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="New message"
-          onPress={() => setComposing(true)}
-          style={({ pressed }) => [
-            styles.compose,
-            {
-              borderRadius: radii.md,
-              backgroundColor: pressed ? colors.hover : colors.surface,
-              borderColor: colors.border,
-              paddingHorizontal: spacing.md,
-            },
-          ]}
+        <RoundIconButton
+          accessibilityLabel="Unread only"
+          accessibilityHint="Shows only conversations with something new"
+          selected={unreadOnly}
+          onPress={() => setUnreadOnly((on) => !on)}
         >
-          <AppText variant="footnote">New message</AppText>
-        </Pressable>
+          <ListFilter
+            size={18}
+            color={unreadOnly ? colors.mention : colors.onSurface}
+            strokeWidth={iconStroke.regular}
+          />
+        </RoundIconButton>
+        <YouAvatarButton />
       </View>
       {rows.problem === null ? null : (
-        <View style={{ paddingHorizontal: spacing.lg, paddingBottom: spacing.sm }}>
+        <View style={{ paddingHorizontal: spacing.gutter, paddingBottom: spacing.sm }}>
           <Banner
             tone="problem"
             message={rows.problem}
@@ -80,8 +90,12 @@ export default function DirectMessages() {
         </View>
       )}
       <FlatList
-        data={conversations}
+        data={shown}
         keyExtractor={(row) => row.id}
+        contentContainerStyle={{
+          paddingTop: spacing.xs,
+          paddingBottom: dockClearance(insets.bottom, true),
+        }}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -94,9 +108,13 @@ export default function DirectMessages() {
         ListEmptyComponent={
           workspace.status === "ready" ? (
             <View style={[styles.empty, { padding: spacing.xl, gap: spacing.sm }]}>
-              <AppText variant="headline">No conversations yet</AppText>
+              <AppText variant="headline">
+                {unreadOnly ? "You're all caught up" : "No conversations yet"}
+              </AppText>
               <AppText color="secondary" align="center">
-                Start one with New message.
+                {unreadOnly
+                  ? "Conversations with something new show here."
+                  : "Start one with New message."}
               </AppText>
             </View>
           ) : undefined
@@ -104,6 +122,7 @@ export default function DirectMessages() {
         renderItem={({ item }) => (
           <SidebarRowView
             row={item}
+            variant="dm"
             timeLabel={item.activityAt === null ? null : relativeTimeLabel(item.activityAt, now)}
             onPress={() => rows.open(item.id)}
             onToggleFavorite={() => rows.toggleFavorite(item.id)}
@@ -113,18 +132,13 @@ export default function DirectMessages() {
           />
         )}
       />
-      <NewMessageSheet
-        visible={composing}
-        onClose={() => setComposing(false)}
-        onOpened={rows.open}
-      />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  header: { flexDirection: "row", alignItems: "center", minHeight: 52 },
-  compose: { minHeight: 32, justifyContent: "center", borderWidth: StyleSheet.hairlineWidth * 2 },
+  header: { flexDirection: "row", alignItems: "center", minHeight: 60 },
+  title: { fontSize: 26, lineHeight: 32 },
   empty: { alignItems: "center" },
 });

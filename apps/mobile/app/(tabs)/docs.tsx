@@ -1,7 +1,7 @@
 import { useFocusEffect } from "expo-router";
 import { type ReactElement, useCallback, useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   type DocsTree,
   docsChannelsOf,
@@ -23,6 +23,7 @@ import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { iconStroke } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
+import { dockClearance } from "../../src/ui/FloatingDock.tsx";
 import {
   DocGroupRow,
   DocListRow,
@@ -31,7 +32,6 @@ import {
 } from "../../src/ui/DocListRows.tsx";
 import { IconButton } from "../../src/ui/IconButton.tsx";
 import { Folder, Hash, Lock, Plus } from "../../src/ui/icons.ts";
-import { SearchButton } from "../../src/ui/SearchButton.tsx";
 import { SmallButton } from "../../src/ui/SmallButton.tsx";
 
 /**
@@ -44,6 +44,7 @@ import { SmallButton } from "../../src/ui/SmallButton.tsx";
  */
 export default function Docs() {
   const { colors, spacing } = useTheme();
+  const insets = useSafeAreaInsets();
   const { docsList, actions } = useDocsList();
   const { workspace } = useWorkspace();
   const role = useWorkspaceRole();
@@ -104,7 +105,6 @@ export default function Docs() {
         <AppText variant="title" style={styles.fill}>
           Docs
         </AppText>
-        <SearchButton />
         <IconButton
           accessibilityLabel="New doc or folder"
           onPress={docActions.showNewMenu}
@@ -139,7 +139,10 @@ export default function Docs() {
 
       <ScrollView
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullToRefresh} />}
-        contentContainerStyle={{ paddingTop: spacing.xs, paddingBottom: spacing.xl }}
+        contentContainerStyle={{
+          paddingTop: spacing.xs,
+          paddingBottom: dockClearance(insets.bottom, false),
+        }}
       >
         {failedEmpty ? (
           <View style={[styles.center, { padding: spacing.xl, gap: spacing.md }]}>

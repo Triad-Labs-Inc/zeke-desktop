@@ -407,6 +407,7 @@ export default function ShareScreen() {
                                   <QuietLabel
                                     label="EXT"
                                     accessibilityLabel="Shared with another company"
+                                    tone="external"
                                   />
                                 ) : null}
                               </View>

@@ -58,7 +58,7 @@ function CountBadge({
         ringOf(ringColor),
       ]}
     >
-      <AppText variant="caption" style={[styles.badgeText, { color: colors.surface }]}>
+      <AppText variant="caption" style={[styles.badgeText, { color: colors.primaryForeground }]}>
         {unreadCountLabel(count)}
       </AppText>
     </View>
@@ -98,28 +98,42 @@ export function PresenceDot({ presence }: { readonly presence: LivePresence }) {
         styles.presence,
         {
           backgroundColor: fill,
-          borderColor: presence === "offline" ? colors.secondary : colors.surface,
+          borderColor: presence === "offline" ? colors.secondary : colors.surfacePaper,
         },
       ]}
     />
   );
 }
 
-/** A quiet word in a hairline box: `Slack` on a synced row, `EXT` on a shared one. */
+/**
+ * A quiet word in a soft pill: `Slack` on a synced row, and `EXT`, in slate
+ * (`tone="external"`), on one shared with another company.
+ */
 export function QuietLabel({
   label,
   accessibilityLabel,
+  tone = "default",
 }: {
   readonly label: string;
   readonly accessibilityLabel: string;
+  readonly tone?: "default" | "external";
 }) {
-  const { colors, radii } = useTheme();
+  const { colors } = useTheme();
+  const external = tone === "external";
   return (
     <View
       accessibilityLabel={accessibilityLabel}
-      style={[styles.label, { borderColor: colors.border, borderRadius: radii.sm }]}
+      style={[
+        styles.label,
+        external ? styles.externalLabel : null,
+        { backgroundColor: external ? colors.externalSurface : colors.surfaceMuted },
+      ]}
     >
-      <AppText variant="caption" color="secondary" style={styles.labelText}>
+      <AppText
+        variant="caption"
+        color={external ? "externalInk" : "secondary"}
+        style={[styles.labelText, external ? styles.externalText : null]}
+      >
         {label}
       </AppText>
     </View>
@@ -138,6 +152,8 @@ const styles = StyleSheet.create({
   ringedBadge: { minWidth: 24, height: 24, borderRadius: 12 },
   badgeText: { fontWeight: "700", letterSpacing: 0 },
   presence: { width: 10, height: 10, borderRadius: 5, borderWidth: 2 },
-  label: { borderWidth: StyleSheet.hairlineWidth * 2, paddingHorizontal: 4 },
+  label: { borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1 },
+  externalLabel: { paddingHorizontal: 6 },
   labelText: { fontSize: 10, lineHeight: 14, letterSpacing: 0.4 },
+  externalText: { fontWeight: "600" },
 });

@@ -36,9 +36,9 @@ export const SearchResultRow = memo(function SearchResultRow({
       style={({ pressed }) => [
         styles.row,
         {
-          paddingHorizontal: spacing.lg,
+          paddingHorizontal: spacing.gutter,
           paddingVertical: spacing.md,
-          gap: spacing.md,
+          gap: 14,
           backgroundColor: pressed ? colors.hover : "transparent",
         },
       ]}

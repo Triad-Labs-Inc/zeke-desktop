@@ -156,6 +156,7 @@ function ThemedStack() {
         <Stack.Screen name="threads" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="search" options={{ animation: "fade" }} />
         <Stack.Screen name="share" options={{ animation: "slide_from_bottom" }} />
+        <Stack.Screen name="you" options={{ animation: "slide_from_bottom" }} />
       </Stack>
       <RouteGuard />
       <PushRouter />
@@ -219,7 +220,7 @@ function ErrorFallback({
   );
 }
 
-/** The theme follows the appearance chosen in the You tab, which the session keeps. */
+/** The theme follows the appearance chosen in Account & Workspace, which the session keeps. */
 function ThemedApp() {
   const { session } = useAppSession();
   return (

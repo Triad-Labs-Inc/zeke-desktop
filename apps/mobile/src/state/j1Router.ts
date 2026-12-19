@@ -156,6 +156,7 @@ export const screenOfSegments = (segments: ReadonlyArray<string>): J1Screen | un
     case "slack-settings":
     case "threads":
     case "workspace-settings":
+    case "you":
       return "workspace";
     default:
       return undefined;

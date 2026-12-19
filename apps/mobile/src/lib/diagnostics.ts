@@ -1,7 +1,7 @@
 import type { AppConfig } from "./appConfig.ts";
 
 /**
- * The You tab's "About this app": the version, which build this is, and
+ * "About this app" in Account & Workspace: the version, which build this is, and
  * the server it talks to. Read only from the build's configuration, so it
  * can never show a session token or anything of an account.
  */

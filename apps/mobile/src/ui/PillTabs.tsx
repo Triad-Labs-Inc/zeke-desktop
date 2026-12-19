@@ -12,11 +12,14 @@ export function PillTabs<Value extends string>({
   value,
   onChange,
   accessibilityLabel,
+  inset,
 }: {
   readonly options: ReadonlyArray<{ readonly value: Value; readonly label: string }>;
   readonly value: Value;
   readonly onChange: (value: Value) => void;
   readonly accessibilityLabel: string;
+  /** The strip's side margin; 16 points unless said. */
+  readonly inset?: number;
 }) {
   const { colors, spacing } = useTheme();
   return (
@@ -27,7 +30,7 @@ export function PillTabs<Value extends string>({
       accessibilityRole="tablist"
       accessibilityLabel={accessibilityLabel}
       style={styles.noGrow}
-      contentContainerStyle={{ paddingHorizontal: spacing.lg, gap: spacing.xs }}
+      contentContainerStyle={{ paddingHorizontal: inset ?? spacing.lg, gap: spacing.xs }}
     >
       {options.map((option) => {
         const selected = option.value === value;

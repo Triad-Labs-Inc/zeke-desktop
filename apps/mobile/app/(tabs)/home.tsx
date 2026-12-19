@@ -9,12 +9,14 @@ import {
   StyleSheet,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   defaultViewOptions,
   homeSections,
+  relativeTimeLabel,
   rollupAccessibilityLabel,
   type SectionKey,
+  type SidebarSection,
   type ViewOptions,
 } from "../../src/lib/sidebarModel.ts";
 import { useRowActions } from "../../src/screens/useRowActions.ts";
@@ -30,33 +32,33 @@ import { iconStroke } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
 import { Avatar } from "../../src/ui/Avatar.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
-import { Disclosure } from "../../src/ui/Disclosure.tsx";
 import { Divider } from "../../src/ui/Divider.tsx";
-import { IconButton } from "../../src/ui/IconButton.tsx";
-import {
-  ChevronDown,
-  ChevronRight,
-  Compass,
-  Ellipsis,
-  MessageSquareText,
-  Plus,
-} from "../../src/ui/icons.ts";
+import { dockClearance } from "../../src/ui/FloatingDock.tsx";
+import { ChevronDown, ChevronRight, ListFilter, Plus } from "../../src/ui/icons.ts";
 import { LiveBanner } from "../../src/ui/LiveBanner.tsx";
 import { UnreadMarks } from "../../src/ui/Marks.tsx";
-import { SearchButton } from "../../src/ui/SearchButton.tsx";
+import { RoundIconButton } from "../../src/ui/RoundIconButton.tsx";
 import { SidebarRowView } from "../../src/ui/SidebarRowView.tsx";
+import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
+import { YouAvatarButton } from "../../src/ui/YouAvatarButton.tsx";
 
-/** Home: Threads, then the workspace's Favorites, Channels and Direct messages. */
+/**
+ * Home: Unread (whatever has news, newest first, hidden conversations
+ * included), then the workspace's Favorites, Channels and Direct messages.
+ * Threads, Spaces and Browse channels wait under the dock's More.
+ */
 export default function Home() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { workspace, actions } = useWorkspace();
-  const { colors, radii, spacing } = useTheme();
+  const { colors, spacing } = useTheme();
   const rows = useRowActions();
-  const { threads, actions: threadsActions } = useThreadsList();
+  const { actions: threadsActions } = useThreadsList();
   const [view, setView] = useState<ViewOptions>(defaultViewOptions);
   const [switching, setSwitching] = useState(false);
   const [choosingView, setChoosingView] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const now = useMinuteClock();
 
   const current = useCurrentWorkspace();
   const mayBrowse = current !== undefined && canBrowseChannels(current.role);
@@ -70,6 +72,7 @@ export default function Home() {
           viewerId: workspace.accountId ?? "",
           channels: workspace.channels,
           conversations: workspace.conversations,
+          hiddenConversations: workspace.hiddenConversations,
           readState: workspace.readState,
           presence: workspace.live.presence,
           notify: workspace.notify,
@@ -81,12 +84,17 @@ export default function Home() {
       workspace.accountId,
       workspace.channels,
       workspace.conversations,
+      workspace.hiddenConversations,
       workspace.readState,
       workspace.live.presence,
       workspace.notify,
       view,
       includeArchived,
     ],
+  );
+  const hiddenIds = useMemo(
+    () => new Set(workspace.hiddenConversations.map(({ id }) => id)),
+    [workspace.hiddenConversations],
   );
 
   const toggleSection = (key: SectionKey) => {
@@ -106,14 +114,14 @@ export default function Home() {
 
   return (
     <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
-      <View style={[styles.header, { paddingLeft: spacing.lg, paddingRight: spacing.sm }]}>
+      <View style={[styles.header, { paddingHorizontal: spacing.gutter }]}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`${current?.name ?? "Workspace"}, switch workspace or account`}
           onPress={() => setSwitching(true)}
-          style={styles.workspace}
+          style={({ pressed }) => [styles.workspace, { opacity: pressed ? 0.7 : 1 }]}
         >
-          <Avatar name={current?.name ?? "?"} tintKey={null} size={32} />
+          <Avatar name={current?.name ?? "?"} tintKey={null} size={34} shape="circle" />
           <AppText variant="headline" numberOfLines={1} style={styles.shrink}>
             {current?.name ?? ""}
           </AppText>
@@ -121,15 +129,24 @@ export default function Home() {
             <ChevronDown size={14} color={colors.secondary} strokeWidth={iconStroke.chevron} />
           </View>
         </Pressable>
-        <View style={styles.headerActions}>
-          <SearchButton />
-          <IconButton accessibilityLabel="View options" onPress={() => setChoosingView(true)}>
-            <Ellipsis size={20} color={colors.onSurface} strokeWidth={iconStroke.regular} />
-          </IconButton>
+        <View style={[styles.headerActions, { gap: spacing.sm }]}>
+          <RoundIconButton
+            accessibilityLabel="View options"
+            accessibilityHint="Show every row or only unread ones, and how channels are sorted"
+            selected={view.filter === "unreads"}
+            onPress={() => setChoosingView(true)}
+          >
+            <ListFilter
+              size={18}
+              color={view.filter === "unreads" ? colors.mention : colors.onSurface}
+              strokeWidth={iconStroke.regular}
+            />
+          </RoundIconButton>
+          <YouAvatarButton />
         </View>
       </View>
 
-      <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+      <View style={{ paddingHorizontal: spacing.gutter, gap: spacing.sm }}>
         <LiveBanner
           status={workspace.live.status}
           problem={workspace.problem}
@@ -144,12 +161,10 @@ export default function Home() {
           />
         )}
       </View>
-      <ThreadsRow hasUnread={threads.hasUnread} onPress={() => router.push("/threads")} />
-      <Divider />
 
       <ScrollView
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullToRefresh} />}
-        contentContainerStyle={{ paddingTop: spacing.sm, paddingBottom: spacing.xl }}
+        contentContainerStyle={{ paddingBottom: dockClearance(insets.bottom, true) }}
       >
         {workspace.status === "loading" ? (
           <ActivityIndicator
@@ -166,81 +181,32 @@ export default function Home() {
           </View>
         ) : null}
         {sections.map((section, index) => (
-          <View key={section.key} style={{ marginTop: index === 0 ? spacing.xs : spacing.sm }}>
-            <View style={[styles.sectionHeader, { paddingRight: spacing.sm }]}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={
-                  section.collapsed
-                    ? rollupAccessibilityLabel(section.title, section.rollup)
-                    : section.title
-                }
-                accessibilityState={{ expanded: !section.collapsed }}
-                onPress={() => toggleSection(section.key)}
-                style={[styles.sectionToggle, { paddingLeft: spacing.lg, gap: 6 }]}
-              >
-                <View style={styles.chevronSlot}>
-                  {section.collapsed ? (
-                    <ChevronRight
-                      size={12}
-                      color={colors.secondary}
-                      strokeWidth={iconStroke.smallChevron}
-                    />
-                  ) : (
-                    <ChevronDown
-                      size={12}
-                      color={colors.secondary}
-                      strokeWidth={iconStroke.smallChevron}
-                    />
-                  )}
-                </View>
-                <AppText
-                  variant="label"
-                  color="secondary"
-                  numberOfLines={1}
-                  style={styles.sectionTitle}
-                >
-                  {section.title}
-                </AppText>
-                {section.collapsed ? (
-                  <UnreadMarks
-                    unread={section.rollup.unread}
-                    mentionCount={section.rollup.mentionCount}
-                  />
-                ) : null}
-              </Pressable>
-              {section.key === "channels" && mayCreate ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Create channel"
-                  onPress={() => router.push("/channels?create=1")}
-                  hitSlop={8}
-                  style={({ pressed }) => [
-                    styles.sectionAction,
-                    {
-                      borderRadius: radii.md,
-                      backgroundColor: pressed ? colors.hover : "transparent",
-                    },
-                  ]}
-                >
-                  <Plus size={16} color={colors.secondary} strokeWidth={iconStroke.regular} />
-                </Pressable>
-              ) : null}
-            </View>
-            {section.rows.map((row) => (
-              <SidebarRowView
-                key={row.id}
-                row={row}
-                onPress={() => rows.open(row.id)}
-                onToggleFavorite={() => rows.toggleFavorite(row.id)}
-                {...(row.kind === "dm" || row.kind === "group"
-                  ? { onHide: () => rows.hide(row.id) }
+          <View key={section.key}>
+            {index === 0 ? null : <Divider />}
+            <View style={styles.section}>
+              <SectionHeader
+                section={section}
+                onToggle={() => toggleSection(section.key)}
+                {...(section.key === "channels" && mayCreate
+                  ? { onCreate: () => router.push("/channels?create=1") }
                   : {})}
               />
-            ))}
-            {section.key === "channels" && !section.collapsed && mayBrowse ? (
-              <BrowseChannelsButton onPress={() => router.push("/channels")} />
-            ) : null}
+              {section.rows.map((row) => (
+                <SidebarRowView
+                  key={row.id}
+                  row={row}
+                  variant={section.key === "unread" ? "unread" : "compact"}
+                  timeLabel={
+                    row.activityAt === null ? null : relativeTimeLabel(row.activityAt, now)
+                  }
+                  onPress={() => rows.open(row.id)}
+                  onToggleFavorite={() => rows.toggleFavorite(row.id)}
+                  {...((row.kind === "dm" || row.kind === "group") && !hiddenIds.has(row.id)
+                    ? { onHide: () => rows.hide(row.id) }
+                    : {})}
+                />
+              ))}
+            </View>
           </View>
         ))}
       </ScrollView>
@@ -262,97 +228,95 @@ export default function Home() {
   );
 }
 
-/** The pinned way into Threads, with the clay dot while a followed thread has news. */
-function ThreadsRow({
-  hasUnread,
-  onPress,
+/**
+ * A section's heading, which folds it away. Unread leads with the clay dot
+ * and counts its rows; Channels offers Create channel.
+ */
+function SectionHeader({
+  section,
+  onToggle,
+  onCreate,
 }: {
-  readonly hasUnread: boolean;
-  readonly onPress: () => void;
+  readonly section: SidebarSection;
+  readonly onToggle: () => void;
+  readonly onCreate?: () => void;
 }) {
-  const { colors, radii, spacing } = useTheme();
+  const { colors, spacing } = useTheme();
+  const unread = section.key === "unread";
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={hasUnread ? "Threads, new replies" : "Threads"}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.threadsRow,
-        {
-          paddingHorizontal: spacing.lg,
-          gap: spacing.md,
-          backgroundColor: pressed ? colors.hover : colors.surfacePaper,
-        },
-      ]}
-    >
-      <View
-        style={[
-          styles.threadsTile,
-          { borderRadius: radii.md, backgroundColor: colors.surfaceMuted },
-        ]}
-      >
-        <MessageSquareText size={16} color={colors.onSurface} strokeWidth={iconStroke.regular} />
-      </View>
-      <AppText variant="callout" style={styles.fill}>
-        Threads
-      </AppText>
-      <UnreadMarks unread={hasUnread} mentionCount={0} />
-      <Disclosure />
-    </Pressable>
-  );
-}
-
-/** Under Channels: a bordered button, so it never reads as one more channel. */
-function BrowseChannelsButton({ onPress }: { readonly onPress: () => void }) {
-  const { colors, radii, spacing } = useTheme();
-  return (
-    <View
-      style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.xs }}
-    >
+    <View style={[styles.sectionHeader, { paddingHorizontal: spacing.gutter }]}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Browse channels"
-        onPress={onPress}
-        style={({ pressed }) => [
-          styles.browse,
-          {
-            borderRadius: radii.lg,
-            borderColor: colors.border,
-            backgroundColor: pressed ? colors.hover : colors.surfaceMuted,
-            paddingHorizontal: spacing.md,
-          },
-        ]}
+        accessibilityLabel={
+          section.collapsed
+            ? rollupAccessibilityLabel(section.title, section.rollup)
+            : section.title
+        }
+        accessibilityState={{ expanded: !section.collapsed }}
+        onPress={onToggle}
+        hitSlop={6}
+        style={[styles.sectionToggle, { gap: spacing.sm }]}
       >
-        <Compass size={16} color={colors.secondary} strokeWidth={iconStroke.regular} />
-        <AppText variant="callout" style={[styles.fill, styles.browseLabel]}>
-          Browse channels
+        {unread ? <View style={[styles.unreadDot, { backgroundColor: colors.tertiary }]} /> : null}
+        <AppText variant="label" color="secondary" numberOfLines={1} style={styles.sectionTitle}>
+          {section.title}
         </AppText>
-        <Disclosure />
+        <View style={styles.chevronSlot}>
+          {section.collapsed ? (
+            <ChevronRight
+              size={12}
+              color={colors.secondary}
+              strokeWidth={iconStroke.smallChevron}
+            />
+          ) : (
+            <ChevronDown size={12} color={colors.secondary} strokeWidth={iconStroke.smallChevron} />
+          )}
+        </View>
+        {section.collapsed && !unread ? (
+          <UnreadMarks unread={section.rollup.unread} mentionCount={section.rollup.mentionCount} />
+        ) : null}
       </Pressable>
+      {unread ? (
+        <AppText variant="caption" color="secondary">
+          {`${section.count} active`}
+        </AppText>
+      ) : null}
+      {onCreate === undefined ? null : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Create channel"
+          onPress={onCreate}
+          hitSlop={8}
+          style={({ pressed }) => [
+            styles.sectionAction,
+            { backgroundColor: pressed ? colors.hover : "transparent" },
+          ]}
+        >
+          <Plus size={16} color={colors.secondary} strokeWidth={iconStroke.regular} />
+        </Pressable>
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  header: { flexDirection: "row", alignItems: "center", height: 52 },
+  header: { flexDirection: "row", alignItems: "center", minHeight: 60, gap: 12 },
   workspace: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10 },
   chevronSlot: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
   shrink: { flexShrink: 1 },
-  headerActions: { flexDirection: "row", alignItems: "center", gap: 2 },
-  threadsRow: { flexDirection: "row", alignItems: "center", paddingVertical: 10 },
-  threadsTile: { width: 32, height: 32, alignItems: "center", justifyContent: "center" },
-  sectionHeader: { flexDirection: "row", alignItems: "center", height: 32 },
-  sectionToggle: { flex: 1, flexDirection: "row", alignItems: "center", height: 32 },
+  headerActions: { flexDirection: "row", alignItems: "center" },
+  section: { paddingVertical: 18 },
+  sectionHeader: { flexDirection: "row", alignItems: "center", minHeight: 28, gap: 8 },
+  sectionToggle: { flex: 1, flexDirection: "row", alignItems: "center", minHeight: 28 },
   sectionTitle: { flexShrink: 1, textTransform: "uppercase" },
-  sectionAction: { width: 28, height: 28, alignItems: "center", justifyContent: "center" },
-  browse: {
-    flexDirection: "row",
+  unreadDot: { width: 7, height: 7, borderRadius: 3.5 },
+  sectionAction: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: "center",
-    height: 40,
-    gap: 10,
-    borderWidth: 1,
+    justifyContent: "center",
   },
-  browseLabel: { fontSize: 14, lineHeight: 18 },
   empty: { alignItems: "center", justifyContent: "center" },
 });
