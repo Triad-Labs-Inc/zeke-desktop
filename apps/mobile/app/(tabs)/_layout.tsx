@@ -79,7 +79,7 @@ export default function WorkspaceTabs() {
       <Tabs.Screen name="home" options={{ title: "Home" }} />
       <Tabs.Screen name="dms" options={{ title: "DMs" }} />
       <Tabs.Screen name="inbox" options={{ title: "Inbox" }} />
-      <Tabs.Screen name="docs" options={{ title: "Docs" }} />
+      <Tabs.Screen name="docs" options={{ title: "Spaces" }} />
     </Tabs>
   );
 }

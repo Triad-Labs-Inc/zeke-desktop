@@ -3,7 +3,13 @@ import {
   docImageMaxBytes,
   docImageMaxSide,
 } from "@zeke/shared/docImageRules";
-import { type DocAccessRole, docAccessRoles, isValidDocBlockId } from "@zeke/shared/docRules";
+import {
+  type DocAccessRole,
+  docAccessRoles,
+  type DocKind,
+  isDocKind,
+  isValidDocBlockId,
+} from "@zeke/shared/docRules";
 import {
   type DocCommentInboxReason,
   docCommentInboxReasons,
@@ -65,7 +71,7 @@ import { type DocLinkPreview, readDocLinkPreview } from "./docMediaModel.ts";
  * `Conversations.ts`, `Messages.ts`, `Threads.ts`, `WorkspaceMembers.ts`,
  * `Inbox.ts`, `NotificationSettings.ts`, `PushDevices.ts`, `Search.ts`, `MessageFiles.ts`,
  * `Slack.ts`, `WorkspaceStorage.ts`, `MessageRetentionRoutes.ts`, `Docs.ts`,
- * `DocComments.ts`, `DocVersions.ts`), which the app
+ * `DocComments.ts`, `DocVersions.ts`, `Spaces.ts`), which the app
  * does not bundle: React Native screens stay free of Effect.
  * `test/wire.test.ts` checks these types against the Schemas' encoded
  * types, so a change on either side fails `pnpm typecheck`.
@@ -2688,6 +2694,9 @@ export interface SearchPersonHit {
 export interface SearchDocHit {
   readonly _tag: "SearchDocHit";
   readonly docId: string;
+  /** As `Doc.kind`; left out by a server from before kinds, which reads as `doc`. */
+  readonly kind: DocKind;
+  readonly spaceId: string | null;
   readonly title: string;
   readonly ownerId: string;
   readonly ownerName: string;
@@ -2815,11 +2824,24 @@ const isDocAccessRole = (value: unknown): value is DocAccessRole =>
 
 const readString = (value: unknown) => (typeof value === "string" ? value : undefined);
 
+/** A doc's kind; left out (a server or a cached copy from before kinds) reads as `doc`. */
+const readDocKind = (value: unknown): DocKind | undefined =>
+  value === undefined ? "doc" : typeof value === "string" && isDocKind(value) ? value : undefined;
+
+/** A doc's Space; left out reads as none. */
+const readSpaceId = (value: unknown): string | null | undefined =>
+  value === undefined ? null : isStringOrNull(value) ? value : undefined;
+
 const readSearchDocHit = (value: Record<string, unknown>): SearchDocHit | undefined => {
   const { docId, title, ownerId, ownerName, isOwner, isShared, role } = value;
   const { excerpt, excerptCutBefore, excerptCut, editedAt, updatedAt } = value;
   const sharedChannelNames = readEach(value["sharedChannelNames"], readString);
+  const kind = readDocKind(value["kind"]);
+  const spaceId = readSpaceId(value["spaceId"]);
   if (!isUuid(docId) || typeof title !== "string" || typeof ownerId !== "string") {
+    return undefined;
+  }
+  if (kind === undefined || spaceId === undefined) {
     return undefined;
   }
   if (typeof ownerName !== "string" || !isBoolean(isOwner) || !isBoolean(isShared)) {
@@ -2835,6 +2857,8 @@ const readSearchDocHit = (value: Record<string, unknown>): SearchDocHit | undefi
     ? {
         _tag: "SearchDocHit",
         docId,
+        kind,
+        spaceId,
         title,
         ownerId,
         ownerName,
@@ -3765,11 +3789,19 @@ export interface DocSharedPerson {
 /** The fields a `Doc` and a `DocDetails` share. */
 interface DocFields {
   readonly id: string;
+  /**
+   * A prose doc, a deck or a workbook. The phone names every kind it opens
+   * (`docKindsRoutes.ts`); a server from before kinds, or a copy cached
+   * before them, leaves it out, which reads as `doc`.
+   */
+  readonly kind: DocKind;
+  /** The Space it is in, whose members have it; `null` outside one, and when left out. */
+  readonly spaceId: string | null;
   readonly title: string;
   readonly ownerId: string;
   readonly ownerName: string;
   readonly isOwner: boolean;
-  /** Whether the doc has any access list entry; Private when not. */
+  /** Whether the doc is in a Space or has any access list entry; Private when not. */
   readonly isShared: boolean;
   readonly hasPublicLink: boolean;
   /** The person's role on it: `edit` for its owner. */
@@ -3985,6 +4017,11 @@ const readDocSharedPerson = (value: unknown): DocSharedPerson | undefined => {
 
 const readDocFields = (value: Record<string, unknown>): DocFields | undefined => {
   const { id, title, ownerId, ownerName, isOwner, isShared, hasPublicLink, role } = value;
+  const kind = readDocKind(value["kind"]);
+  const spaceId = readSpaceId(value["spaceId"]);
+  if (kind === undefined || spaceId === undefined) {
+    return undefined;
+  }
   const { folderId, formatVersion, createdAt, updatedAt, editedAt } = value;
   const sharedChannelIds = readEach(value["sharedChannelIds"], readString);
   const sharedChannels = readEach(value["sharedChannels"], readDocSharedChannel);
@@ -4009,6 +4046,8 @@ const readDocFields = (value: Record<string, unknown>): DocFields | undefined =>
   }
   return {
     id,
+    kind,
+    spaceId,
     title,
     ownerId,
     ownerName,
@@ -4417,4 +4456,156 @@ export const readDocLinkPreviewResolved = (body: unknown): DocLinkPreviewResolve
   return preview !== undefined && isIntAtLeast(formatVersion, 1)
     ? { _tag: "DocLinkPreviewResolved", preview, formatVersion }
     : undefined;
+};
+
+/* ------------------------------------------------------------------ */
+/* Spaces (`Spaces.ts`): shared collections of docs, decks and sheets. */
+/* ------------------------------------------------------------------ */
+
+/** One member of a Space and their role on everything in it. */
+export interface SpaceMember {
+  readonly userId: string;
+  readonly name: string;
+  readonly image: string | null;
+  readonly role: DocRole;
+}
+
+/** The fields a `SpaceSummary` and a `SpaceDetails` share. */
+interface SpaceFields {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string | null;
+  /** Who created it; `null` once their account is gone. */
+  readonly createdBy: string | null;
+  /** The person's role in it. */
+  readonly role: DocRole;
+  /** Whether the person may delete it now: its creator while a member, else any editor. */
+  readonly canDelete: boolean;
+  readonly memberCount: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** A Space as the person sees it in their list. */
+export interface SpaceSummary extends SpaceFields {
+  readonly _tag: "SpaceSummary";
+}
+
+/** A Space with its members, by name. */
+export interface SpaceDetails extends SpaceFields {
+  readonly _tag: "SpaceDetails";
+  readonly members: ReadonlyArray<SpaceMember>;
+}
+
+/** The Spaces the person is in, by name. */
+export interface SpaceList {
+  readonly _tag: "SpaceList";
+  readonly spaces: ReadonlyArray<SpaceSummary>;
+}
+
+/** A Space's documents, most recently changed first. */
+export interface SpaceDocList {
+  readonly _tag: "SpaceDocList";
+  readonly docs: ReadonlyArray<Doc>;
+}
+
+/** The Space is gone; its documents are Private to their owners. */
+export interface SpaceDeleted {
+  readonly _tag: "SpaceDeleted";
+  readonly id: string;
+}
+
+/** The person is no longer in the Space. */
+export interface SpaceLeft {
+  readonly _tag: "SpaceLeft";
+  readonly id: string;
+}
+
+const readSpaceMember = (value: unknown): SpaceMember | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { userId, name, image, role } = value;
+  return typeof userId === "string" &&
+    typeof name === "string" &&
+    isStringOrNull(image) &&
+    isDocAccessRole(role)
+    ? { userId, name, image, role }
+    : undefined;
+};
+
+const readSpaceFields = (value: Record<string, unknown>): SpaceFields | undefined => {
+  const { id, name, description, createdBy, role, canDelete, memberCount } = value;
+  const { createdAt, updatedAt } = value;
+  if (typeof id !== "string" || typeof name !== "string" || !isStringOrNull(description)) {
+    return undefined;
+  }
+  if (!isStringOrNull(createdBy) || !isDocAccessRole(role) || !isBoolean(canDelete)) {
+    return undefined;
+  }
+  if (!isInt(memberCount) || !isDateTimeText(createdAt) || !isDateTimeText(updatedAt)) {
+    return undefined;
+  }
+  return {
+    id,
+    name,
+    description,
+    createdBy,
+    role,
+    canDelete,
+    memberCount,
+    createdAt,
+    updatedAt,
+  };
+};
+
+export const readSpaceSummary = (body: unknown): SpaceSummary | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SpaceSummary") {
+    return undefined;
+  }
+  const fields = readSpaceFields(body);
+  return fields === undefined ? undefined : { _tag: "SpaceSummary", ...fields };
+};
+
+export const readSpaceDetails = (body: unknown): SpaceDetails | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SpaceDetails") {
+    return undefined;
+  }
+  const fields = readSpaceFields(body);
+  const members = readEach(body["members"], readSpaceMember);
+  return fields === undefined || members === undefined
+    ? undefined
+    : { _tag: "SpaceDetails", ...fields, members };
+};
+
+export const readSpaceList = (body: unknown): SpaceList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SpaceList") {
+    return undefined;
+  }
+  const spaces = readEach(body["spaces"], readSpaceSummary);
+  return spaces === undefined ? undefined : { _tag: "SpaceList", spaces };
+};
+
+export const readSpaceDocList = (body: unknown): SpaceDocList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SpaceDocList") {
+    return undefined;
+  }
+  const docs = readEach(body["docs"], readDoc);
+  return docs === undefined ? undefined : { _tag: "SpaceDocList", docs };
+};
+
+export const readSpaceDeleted = (body: unknown): SpaceDeleted | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SpaceDeleted") {
+    return undefined;
+  }
+  const { id } = body;
+  return typeof id === "string" ? { _tag: "SpaceDeleted", id } : undefined;
+};
+
+export const readSpaceLeft = (body: unknown): SpaceLeft | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SpaceLeft") {
+    return undefined;
+  }
+  const { id } = body;
+  return typeof id === "string" ? { _tag: "SpaceLeft", id } : undefined;
 };

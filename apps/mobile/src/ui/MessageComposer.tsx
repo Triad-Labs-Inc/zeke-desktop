@@ -501,6 +501,7 @@ export function MessageComposer({
             accessibilityHint="Adds a photo, takes one, or chooses a file"
             accessibilityState={{ disabled: busy }}
             disabled={busy}
+            hitSlop={4}
             onPress={chooseAttachment}
             style={({ pressed }) => [
               styles.round,
@@ -531,6 +532,7 @@ export function MessageComposer({
           accessibilityLabel={editing === null ? "Send" : "Save"}
           accessibilityState={{ disabled: !canSubmit, busy }}
           disabled={!canSubmit}
+          hitSlop={4}
           onPress={submit}
           style={[
             styles.round,

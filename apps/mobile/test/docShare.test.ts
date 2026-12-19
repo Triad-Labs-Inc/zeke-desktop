@@ -58,6 +58,8 @@ const launchEntry: DocAccessEntry = {
 const detailsOf = (change: Partial<DocDetails> = {}): DocDetails => ({
   ...docOf(1, { title: "January board update" }),
   _tag: "DocDetails",
+  kind: "doc",
+  spaceId: null,
   ownerImage: null,
   entries: [],
   publicLink: null,
@@ -105,6 +107,9 @@ describe("who may share, and from where", () => {
     expect(docShareEntryOf(liveState(), docOf(1, { isOwner: false }))).toEqual({ isOwner: false });
     expect(docShareEntryOf(liveState({ role: "comment" }), docOf(1))).toBeNull();
     expect(docShareEntryOf(liveState({ role: "view" }), docOf(1))).toBeNull();
+    // A doc in a Space is shared by the Space; a deck has no access list either.
+    expect(docShareEntryOf(liveState(), docOf(1, { spaceId: "space-1" }))).toBeNull();
+    expect(docShareEntryOf(liveState(), docOf(1, { kind: "slides" }))).toBeNull();
     // Before the room says, the list's role decides.
     expect(docShareEntryOf(null, docOf(1, { role: "view" }))).toBeNull();
     expect(docShareEntryOf(null, docOf(1))).toEqual({ isOwner: true });

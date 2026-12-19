@@ -50,7 +50,7 @@ const longestIncreasing = (values: ReadonlyArray<number>): Array<number> => {
   });
   const run: Array<number> = [];
   for (let index = tails.at(-1) ?? -1; index >= 0; index = previous[index]!) run.push(index);
-  return run.toReversed();
+  return run.reverse();
 };
 
 /**

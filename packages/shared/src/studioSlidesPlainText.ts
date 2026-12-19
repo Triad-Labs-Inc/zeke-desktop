@@ -1,3 +1,4 @@
+import { toWellFormedText } from "./wellFormedText.ts";
 /** Small text rules the slides editor's tables and charts share. */
 
 /**
@@ -26,5 +27,5 @@ export const oneLineStudioSlideText = (text: string): string => {
       out += char;
     }
   }
-  return out.toWellFormed();
+  return toWellFormedText(out);
 };

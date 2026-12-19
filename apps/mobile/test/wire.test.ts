@@ -235,6 +235,7 @@ import {
 import { refusalStatuses } from "@zeke/shared/refusalStatuses";
 import { retentionChoices } from "@zeke/shared/messageRetention";
 import { isReactionEmoji } from "@zeke/shared/reactionEmoji";
+import type { DocKind } from "@zeke/shared/docRules";
 import { Option, Schema } from "effect";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
@@ -243,6 +244,7 @@ import {
   liveSocketUrl,
   type WorkspaceSearchOptions,
 } from "../src/lib/apiClient.ts";
+import { withDocKindsOnDocRoutes } from "../src/lib/docKindsRoutes.ts";
 import { quickReactions } from "../src/lib/messageModel.ts";
 import { saveRequestOf } from "../src/lib/notificationSettingsModel.ts";
 import {
@@ -1715,8 +1717,8 @@ describe("inbox, notification settings and push device wire contracts", () => {
     await api.listInbox("t", workspaceId, { filter: "mentions" });
     await api.markAllInboxRead("t", workspaceId);
     expect(requests.map((request) => request.url)).toEqual([
-      `https://work.zeke.so${workspaceInboxPath(workspaceId, { filter: "mentions", includeDocs: true, includePublicDocLinks: true })}`,
-      `https://work.zeke.so${workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true, includePublicDocLinks: true })}`,
+      `https://work.zeke.so${withDocKindsOnDocRoutes(workspaceInboxPath(workspaceId, { filter: "mentions", includeDocs: true, includePublicDocLinks: true }))}`,
+      `https://work.zeke.so${withDocKindsOnDocRoutes(workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true, includePublicDocLinks: true }))}`,
     ]);
   });
 
@@ -2083,6 +2085,8 @@ describe("workspace search wire contracts", () => {
   const docHit = {
     _tag: "SearchDocHit",
     docId: uuidOf(3, 8),
+    kind: "doc",
+    spaceId: null,
     title: "Board update",
     ownerId: "graceUser03",
     ownerName: "Grace",
@@ -2105,7 +2109,16 @@ describe("workspace search wire contracts", () => {
   });
 
   it("has types every server answer and query fits, both ways", () => {
-    expectTypeOf<typeof SharedSearchResults.Encoded>().toExtend<SearchResults>();
+    // A server from before kinds leaves a doc hit's `kind` and `spaceId` out; the app reads `doc` and `null`.
+    type EncodedHit = (typeof SharedSearchResults.Encoded)["hits"][number];
+    type WithKinds<Hit> = Hit extends { readonly _tag: "SearchDocHit" }
+      ? Omit<Hit, "kind" | "spaceId"> & { kind: DocKind; spaceId: string | null }
+      : Hit;
+    expectTypeOf<
+      Omit<typeof SharedSearchResults.Encoded, "hits"> & {
+        hits: ReadonlyArray<WithKinds<EncodedHit>>;
+      }
+    >().toExtend<SearchResults>();
     expectTypeOf<typeof SharedWorkspaceSearchOptions.Encoded>().toExtend<WorkspaceSearchOptions>();
     expectTypeOf<WorkspaceSearchOptions>().toExtend<typeof SharedWorkspaceSearchOptions.Encoded>();
   });
@@ -2168,7 +2181,7 @@ describe("workspace search wire contracts", () => {
     expect(answer).toEqual({ ok: true, value: readSearchResults(results([])) });
     expect(requests[0]).toMatchObject({
       method: "GET",
-      url: `https://work.zeke.so${workspaceSearchPath(workspaceId, { q: "deploy", tab: "files" })}`,
+      url: `https://work.zeke.so${withDocKindsOnDocRoutes(workspaceSearchPath(workspaceId, { q: "deploy", tab: "files" }))}`,
       body: undefined,
     });
     expect(requests[0]?.headers["authorization"]).toBe("Bearer t");
@@ -3816,6 +3829,8 @@ describe("doc wire contracts", () => {
 
   const doc = {
     _tag: "Doc",
+    kind: "doc",
+    spaceId: null,
     id: docId,
     title: "Board update",
     ownerId: "adaUser01",
@@ -3844,6 +3859,8 @@ describe("doc wire contracts", () => {
   const details = {
     ...doc,
     _tag: "DocDetails",
+    kind: "doc",
+    spaceId: null,
     ownerImage: "https://work.zeke.so/ada.png",
     entries: [
       { kind: "user", userId: "bramUser02", name: "Bram", image: null, role: "view" },
@@ -3952,13 +3969,23 @@ describe("doc wire contracts", () => {
   } as const;
 
   it("has types every server answer fits, both ways", () => {
-    expectTypeOf<typeof SharedDoc.Encoded>().toExtend<Doc>();
+    // A server from before kinds (and a copy cached before them) leaves `kind` and `spaceId`
+    // out; the app reads `doc` and `null`.
+    type WithKinds<Encoded> = Omit<Encoded, "kind" | "spaceId"> & {
+      kind: DocKind;
+      spaceId: string | null;
+    };
+    expectTypeOf<WithKinds<typeof SharedDoc.Encoded>>().toExtend<Doc>();
     expectTypeOf<Doc>().toExtend<typeof SharedDoc.Encoded>();
-    expectTypeOf<typeof SharedDocDetails.Encoded>().toExtend<DocDetails>();
+    expectTypeOf<WithKinds<typeof SharedDocDetails.Encoded>>().toExtend<DocDetails>();
     expectTypeOf<DocDetails>().toExtend<typeof SharedDocDetails.Encoded>();
     expectTypeOf<typeof SharedDocFolder.Encoded>().toExtend<DocFolder>();
     expectTypeOf<DocFolder>().toExtend<typeof SharedDocFolder.Encoded>();
-    expectTypeOf<typeof SharedDocList.Encoded>().toExtend<DocList>();
+    expectTypeOf<
+      Omit<typeof SharedDocList.Encoded, "docs"> & {
+        docs: ReadonlyArray<WithKinds<(typeof SharedDocList.Encoded)["docs"][number]>>;
+      }
+    >().toExtend<DocList>();
     expectTypeOf<DocList>().toExtend<typeof SharedDocList.Encoded>();
     expectTypeOf<typeof SharedDocLiveChecked.Encoded>().toExtend<DocLiveChecked>();
     expectTypeOf<DocLiveChecked>().toExtend<typeof SharedDocLiveChecked.Encoded>();
@@ -4290,34 +4317,40 @@ describe("doc wire contracts", () => {
     await api.copyDocVersion("t", workspaceId, docId, versionId);
     await api.listWorkspacePublicDocLinks("t", workspaceId);
     await api.revokeWorkspacePublicDocLink("t", workspaceId, docId);
-    expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      `POST ${workspaceDocsPath(workspaceId)}`,
-      `POST ${workspaceDocsPath(workspaceId)}`,
-      `PATCH ${docPath(workspaceId, docId)}`,
-      `PUT ${docFolderPlacePath(workspaceId, docId)}`,
-      `POST ${docSharePath(workspaceId, docId)}`,
-      `POST ${docUnsharePath(workspaceId, docId)}`,
-      `POST ${docPublicLinkPath(workspaceId, docId)}`,
-      `POST ${workspaceDocFoldersPath(workspaceId)}`,
-      `PATCH ${docFolderPath(workspaceId, folderId)}`,
-      `POST ${docCommentsPath(workspaceId, docId)}`,
-      `POST ${docCommentsPath(workspaceId, docId)}`,
-      `POST ${docCommentRepliesPath(workspaceId, docId, commentId)}`,
-      `POST ${docCommentResolvePath(workspaceId, docId, commentId)}`,
-      `PATCH ${workspacePublicDocLinksPath(workspaceId)}`,
-      `GET ${workspaceDocsPath(workspaceId)}`,
-      `DELETE ${docPath(workspaceId, docId)}`,
-      `POST ${docMakePrivatePath(workspaceId, docId)}`,
-      `DELETE ${docFolderPath(workspaceId, folderId)}`,
-      `GET ${docPath(workspaceId, docId)}`,
-      `POST ${docLiveCheckPath(workspaceId, docId)}`,
-      `GET ${docCommentsPath(workspaceId, docId)}`,
-      `GET ${docVersionsPath(workspaceId, docId)}`,
-      `GET ${docVersionPath(workspaceId, docId, versionId)}`,
-      `POST ${docVersionCopyPath(workspaceId, docId, versionId)}`,
-      `GET ${workspacePublicDocLinksPath(workspaceId)}`,
-      `DELETE ${workspacePublicDocLinkPath(workspaceId, docId)}`,
-    ]);
+    expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual(
+      [
+        `POST ${workspaceDocsPath(workspaceId)}`,
+        `POST ${workspaceDocsPath(workspaceId)}`,
+        `PATCH ${docPath(workspaceId, docId)}`,
+        `PUT ${docFolderPlacePath(workspaceId, docId)}`,
+        `POST ${docSharePath(workspaceId, docId)}`,
+        `POST ${docUnsharePath(workspaceId, docId)}`,
+        `POST ${docPublicLinkPath(workspaceId, docId)}`,
+        `POST ${workspaceDocFoldersPath(workspaceId)}`,
+        `PATCH ${docFolderPath(workspaceId, folderId)}`,
+        `POST ${docCommentsPath(workspaceId, docId)}`,
+        `POST ${docCommentsPath(workspaceId, docId)}`,
+        `POST ${docCommentRepliesPath(workspaceId, docId, commentId)}`,
+        `POST ${docCommentResolvePath(workspaceId, docId, commentId)}`,
+        `PATCH ${workspacePublicDocLinksPath(workspaceId)}`,
+        `GET ${workspaceDocsPath(workspaceId)}`,
+        `DELETE ${docPath(workspaceId, docId)}`,
+        `POST ${docMakePrivatePath(workspaceId, docId)}`,
+        `DELETE ${docFolderPath(workspaceId, folderId)}`,
+        `GET ${docPath(workspaceId, docId)}`,
+        `POST ${docLiveCheckPath(workspaceId, docId)}`,
+        `GET ${docCommentsPath(workspaceId, docId)}`,
+        `GET ${docVersionsPath(workspaceId, docId)}`,
+        `GET ${docVersionPath(workspaceId, docId, versionId)}`,
+        `POST ${docVersionCopyPath(workspaceId, docId, versionId)}`,
+        `GET ${workspacePublicDocLinksPath(workspaceId)}`,
+        `DELETE ${workspacePublicDocLinkPath(workspaceId, docId)}`,
+      ].map((line) => {
+        // Every doc route asks for the kinds the phone opens; folder and workspace routes do not.
+        const [method, path] = line.split(" ");
+        return `${method ?? ""} ${withDocKindsOnDocRoutes(path ?? "")}`;
+      }),
+    );
     expect(sent.every(({ auth }) => auth === "Bearer t")).toBe(true);
     expect(sent[0]?.body).toEqual({});
     expect(sent[3]?.body).toEqual({ folderId: null });

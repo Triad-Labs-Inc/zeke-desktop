@@ -14,6 +14,7 @@ import { docImageMaxBytes } from "@zeke/shared/docImageRules";
 import { Option, Schema } from "effect";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { createApiClient } from "../src/lib/apiClient.ts";
+import { withDocKindsOnDocRoutes } from "../src/lib/docKindsRoutes.ts";
 import {
   type DocImageUploaded,
   type DocLinkPreviewList,
@@ -164,7 +165,9 @@ describe("the doc media routes", () => {
     const result = await api.uploadDocImage("session-secret", workspaceId, docId, bytes);
     expect(result).toEqual({ ok: true, value: uploadedOf(imageId, docId) });
     const [sent] = requests;
-    expect(sent?.url).toBe(`${origin}${docImagesPath(workspaceId, docId)}`);
+    expect(sent?.url).toBe(
+      `${origin}${withDocKindsOnDocRoutes(docImagesPath(workspaceId, docId))}`,
+    );
     expect(sent?.method).toBe("POST");
     expect(sent?.headers["content-type"]).toBe("application/octet-stream");
     expect(sent?.headers["authorization"]).toBe("Bearer session-secret");
@@ -189,7 +192,9 @@ describe("the doc media routes", () => {
     const { api, requests } = apiWith(() => bytesResponse(bytes));
     const read = await api.readDocImage("t", workspaceId, docId, imageId, docImageMaxBytes);
     expect(read).toEqual({ ok: true, value: bytes });
-    expect(requests[0]?.url).toBe(`${origin}${docImagePath(workspaceId, docId, imageId)}`);
+    expect(requests[0]?.url).toBe(
+      `${origin}${withDocKindsOnDocRoutes(docImagePath(workspaceId, docId, imageId))}`,
+    );
     expect(requests[0]?.headers["accept"]).toBe("*/*");
 
     const said = apiWith(() => bytesResponse(bytes, { "content-length": String(1_000_000) }));
@@ -212,13 +217,13 @@ describe("the doc media routes", () => {
   it("lists, resolves and reads a preview's pictures on the doc's own routes", async () => {
     const url = "https://kestrel.example/fleet";
     const { api, requests } = apiWith((request) =>
-      request.url.endsWith("/resolve")
+      request.url.split("?")[0]!.endsWith("/resolve")
         ? json(200, {
             _tag: "DocLinkPreviewResolved",
             preview: previewOf(url),
             formatVersion: 2,
           })
-        : request.url.endsWith("/link-previews")
+        : request.url.split("?")[0]!.endsWith("/link-previews")
           ? json(200, { _tag: "DocLinkPreviewList", previews: [previewOf(url)] })
           : bytesResponse(pngBytes(8, 8)),
     );
@@ -236,9 +241,15 @@ describe("the doc media routes", () => {
     );
     expect(picture.ok).toBe(true);
     expect(requests.map((request) => [request.method, request.url])).toEqual([
-      ["GET", `${origin}${docLinkPreviewsPath(workspaceId, docId)}`],
-      ["POST", `${origin}${docLinkPreviewsResolvePath(workspaceId, docId)}`],
-      ["GET", `${origin}${docLinkPreviewPicturePath(workspaceId, docId, pageId, "icon")}`],
+      ["GET", `${origin}${withDocKindsOnDocRoutes(docLinkPreviewsPath(workspaceId, docId))}`],
+      [
+        "POST",
+        `${origin}${withDocKindsOnDocRoutes(docLinkPreviewsResolvePath(workspaceId, docId))}`,
+      ],
+      [
+        "GET",
+        `${origin}${withDocKindsOnDocRoutes(docLinkPreviewPicturePath(workspaceId, docId, pageId, "icon"))}`,
+      ],
     ]);
     // The resolve body is the shared request, nothing more.
     const body: unknown = JSON.parse(requests[1]?.body ?? "null");
@@ -249,9 +260,9 @@ describe("the doc media routes", () => {
   it("sends every raw-bytes call, and only those, through the bytes transport", async () => {
     const url = "https://kestrel.example/fleet";
     const route = (request: { readonly url: string }) =>
-      request.url.endsWith("/images")
+      request.url.split("?")[0]!.endsWith("/images")
         ? json(200, uploadedOf(imageId, docId))
-        : request.url.endsWith("/link-previews")
+        : request.url.split("?")[0]!.endsWith("/link-previews")
           ? json(200, { _tag: "DocLinkPreviewList", previews: [previewOf(url)] })
           : bytesResponse(pngBytes(8, 8));
     const jsonFetch = fakeFetch(route);
@@ -268,12 +279,15 @@ describe("the doc media routes", () => {
     await api.readDocLinkPreviewPicture("t", workspaceId, docId, pageId, "image", 1000);
     await api.listDocLinkPreviews("t", workspaceId, docId);
     expect(bytes.requests.map((request) => [request.method, request.url])).toEqual([
-      ["POST", `${origin}${docImagesPath(workspaceId, docId)}`],
-      ["GET", `${origin}${docImagePath(workspaceId, docId, imageId)}`],
-      ["GET", `${origin}${docLinkPreviewPicturePath(workspaceId, docId, pageId, "image")}`],
+      ["POST", `${origin}${withDocKindsOnDocRoutes(docImagesPath(workspaceId, docId))}`],
+      ["GET", `${origin}${withDocKindsOnDocRoutes(docImagePath(workspaceId, docId, imageId))}`],
+      [
+        "GET",
+        `${origin}${withDocKindsOnDocRoutes(docLinkPreviewPicturePath(workspaceId, docId, pageId, "image"))}`,
+      ],
     ]);
     expect(jsonFetch.requests.map((request) => [request.method, request.url])).toEqual([
-      ["GET", `${origin}${docLinkPreviewsPath(workspaceId, docId)}`],
+      ["GET", `${origin}${withDocKindsOnDocRoutes(docLinkPreviewsPath(workspaceId, docId))}`],
     ]);
   });
 

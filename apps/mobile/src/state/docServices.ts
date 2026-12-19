@@ -1,3 +1,4 @@
+import type { DocKind } from "@zeke/shared/docRules";
 import type { ApiClient, ApiFailure, ApiResult } from "../lib/apiClient.ts";
 import type { CacheDb } from "../lib/cacheDb.ts";
 import type { DocSocketFactory } from "../lib/docConnection.ts";
@@ -89,6 +90,8 @@ export interface DocServicesOptions {
 
 export interface OpenDocOptions {
   readonly docId: string;
+  /** The document's kind, when the screen knows it (`openDocSync`). */
+  readonly kind?: DocKind;
   readonly listener: DocSyncListener;
   /** The screen left before the doc opened. */
   readonly signal?: AbortSignal;
@@ -161,6 +164,8 @@ export interface NewDocCommentReply {
 const listedOf = (details: DocDetails): Doc => ({
   _tag: "Doc",
   id: details.id,
+  kind: details.kind,
+  spaceId: details.spaceId,
   title: details.title,
   ownerId: details.ownerId,
   ownerName: details.ownerName,
@@ -248,6 +253,7 @@ export const createDocServices = (options: DocServicesOptions) => {
       accountId,
       workspaceId,
       docId: request.docId,
+      ...(request.kind === undefined ? {} : { kind: request.kind }),
       tokenOf: () => Promise.resolve(bindingOf(accountId, workspaceId)?.token),
       services: {
         api: options.api,

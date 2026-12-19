@@ -293,6 +293,27 @@ export const docFailureSentence = (failure: ApiFailure): string => {
   }
 };
 
+/** The sentence of a failed Space action (making, renaming, leaving one, or a doc in it). */
+export const spaceFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failureSentence(failure);
+  }
+  switch (failure.tag) {
+    case "SpaceNotFound":
+      return "This space isn't available any more.";
+    case "SpaceActionNotAllowed":
+      return "Your role in this space can't do that.";
+    case "SpaceLastEditor":
+      return "A space needs at least one person who can edit it.";
+    case "SpaceMemberNotAddable":
+      return "That person can't be added to this space.";
+    case "InvalidWorkspaceRequest":
+      return "That didn't work. Check what you entered and try again.";
+    default:
+      return docFailureSentence(failure);
+  }
+};
+
 /**
  * The sentence of a failed share (adding a person or channel, or changing
  * their role): a bad request there is a target the server will not take,

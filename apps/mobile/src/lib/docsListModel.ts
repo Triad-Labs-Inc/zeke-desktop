@@ -1,3 +1,4 @@
+import { canHaveDocAccessList, type DocKind } from "@zeke/shared/docRules";
 import { canDeleteOthersSharedDoc } from "@zeke/shared/workspacePermissions";
 import { conversationKind } from "./sidebarModel.ts";
 import type {
@@ -7,6 +8,7 @@ import type {
   DocFolder,
   DocRole,
   DocSharedPerson,
+  SpaceSummary,
   WorkspaceRole,
 } from "./wire.ts";
 
@@ -23,10 +25,12 @@ import type {
  *   top of Private), not board M1's. Folders are Private-only and one level, so
  *   sharing a doc moves it to Shared and making it private again puts it
  *   back in its folder (the server keeps `folderId`).
- * - Shared: every other doc. Those on no channel the person sees sit right
+ * - Shared: every other doc outside a Space. Those on no channel the person sees sit right
  *   under the heading (shared with people); the others show under each
  *   such channel, so a doc shared with two channels shows twice. Channel
  *   groups come in the order of their newest doc.
+ * - A doc in a Space (`spaceId`) is in neither: it shows under its Space,
+ *   as the desktop sidebar has it (`docsSidebar.ts`).
  */
 
 /** A channel a group can be named after: the person's channel list knows it. */
@@ -87,6 +91,9 @@ export function docsTree(
   const privateDocs: Array<Doc> = [];
   const peopleDocs: Array<Doc> = [];
   for (const doc of docs) {
+    if (doc.spaceId !== null) {
+      continue;
+    }
     if (isPrivateDoc(doc)) {
       const inFolder = doc.folderId === null ? undefined : folderDocs.get(doc.folderId);
       (inFolder ?? privateDocs).push(doc);
@@ -380,6 +387,8 @@ function shareableTo(
   return byEdited(docs).filter(
     (doc) =>
       doc.isOwner &&
+      // A deck, a workbook, or a doc in a Space has no access list of its own.
+      canHaveDocAccessList(doc) &&
       (place.kind === "channel"
         ? !doc.sharedChannelIds.includes(place.channelId)
         : !doc.sharedPeople.some((person) => person.userId === place.userId)),
@@ -484,3 +493,147 @@ export function docRowDetail(
   const changed = Number.isNaN(edited) ? "Changed" : `Changed ${changedAgo(edited, now)}`;
   return options.showOwner ? `${doc.ownerName} · ${changed}` : changed;
 }
+
+/* ------------------------------------------------------------------ */
+/* Spaces, kinds and Recent (the Spaces hub and a Space's home).        */
+/* ------------------------------------------------------------------ */
+
+/** What the hub's and a Space's pills keep: every kind, or one. */
+export type DocKindFilter = "all" | DocKind;
+
+export const docKindFilters: ReadonlyArray<{
+  readonly filter: DocKindFilter;
+  readonly label: string;
+}> = [
+  { filter: "all", label: "All" },
+  { filter: "doc", label: "Docs" },
+  { filter: "slides", label: "Slides" },
+  { filter: "sheets", label: "Sheets" },
+];
+
+const kindOrder: ReadonlyArray<DocKind> = ["doc", "slides", "sheets"];
+
+/** What a count of each kind is called, one and many: "doc", "decks". */
+const kindCountWords: Readonly<Record<DocKind, readonly [string, string]>> = {
+  doc: ["doc", "docs"],
+  slides: ["deck", "decks"],
+  sheets: ["sheet", "sheets"],
+};
+
+/** A kind as a row's spoken label and a New menu say it. */
+export const docKindLabels: Readonly<Record<DocKind, string>> = {
+  doc: "Doc",
+  slides: "Slides",
+  sheets: "Sheet",
+};
+
+const keptBy = (doc: Pick<Doc, "kind">, filter: DocKindFilter) =>
+  filter === "all" || doc.kind === filter;
+
+/** How many of each kind `docs` holds. */
+export function kindCounts(docs: ReadonlyArray<Pick<Doc, "kind">>): Record<DocKind, number> {
+  const counts: Record<DocKind, number> = { doc: 0, slides: 0, sheets: 0 };
+  for (const doc of docs) {
+    counts[doc.kind] += 1;
+  }
+  return counts;
+}
+
+/** "6 members", "1 member". */
+export const memberCountLabel = (count: number) => `${count} ${count === 1 ? "member" : "members"}`;
+
+/**
+ * What a Space holds, as its row in the hub says it: "3 docs · 2 decks ·
+ * 1 sheet · 4 members", or "Empty · 4 members".
+ */
+export function spaceSummaryLine(
+  docs: ReadonlyArray<Pick<Doc, "kind">>,
+  memberCount: number,
+): string {
+  const counts = kindCounts(docs);
+  const parts = kindOrder.flatMap((kind) => {
+    const count = counts[kind];
+    if (count === 0) {
+      return [];
+    }
+    const [one, many] = kindCountWords[kind];
+    return [`${count} ${count === 1 ? one : many}`];
+  });
+  return [...(parts.length === 0 ? ["Empty"] : parts), memberCountLabel(memberCount)].join(" · ");
+}
+
+/** When a doc last changed: its last edit, else its last update. */
+const changedAtOf = (doc: Pick<Doc, "editedAt" | "updatedAt">) => {
+  const edited = Date.parse(doc.editedAt);
+  return Number.isNaN(edited) ? timeOf(doc.updatedAt) : edited;
+};
+
+/** Newest change first; the list's own order breaks ties. */
+const byChanged = (docs: ReadonlyArray<Doc>) =>
+  docs
+    .map((doc, index) => ({ doc, index }))
+    .sort((a, b) => changedAtOf(b.doc) - changedAtOf(a.doc) || a.index - b.index)
+    .map(({ doc }) => doc);
+
+/** The docs, decks and sheets the hub's Recent lists: of `filter`'s kind, newest change first. */
+export function recentDocsOf(
+  docs: ReadonlyArray<Doc>,
+  filter: DocKindFilter,
+  limit = 12,
+): ReadonlyArray<Doc> {
+  return byChanged(docs.filter((doc) => keptBy(doc, filter))).slice(0, limit);
+}
+
+/** A Space's documents of `filter`'s kind, newest change first. */
+export function spaceDocsOf(
+  docs: ReadonlyArray<Doc>,
+  spaceId: string,
+  filter: DocKindFilter,
+): ReadonlyArray<Doc> {
+  return byChanged(docs.filter((doc) => doc.spaceId === spaceId && keptBy(doc, filter)));
+}
+
+/** Only the docs of `filter`'s kind, in their order. */
+export const docsOfKind = (docs: ReadonlyArray<Doc>, filter: DocKindFilter) =>
+  filter === "all" ? docs : docs.filter((doc) => doc.kind === filter);
+
+/**
+ * A Space's docs as the hub shows them: the docs list's, with those the
+ * Space's own list answered (`listSpaceDocs`) laid over them, so a doc the
+ * workspace list has not caught up with yet shows too. Newest change first.
+ */
+export function mergedSpaceDocs(
+  listed: ReadonlyArray<Doc>,
+  fromSpace: ReadonlyArray<Doc> | undefined,
+  spaceId: string,
+): ReadonlyArray<Doc> {
+  const byId = new Map<string, Doc>();
+  for (const doc of listed) {
+    if (doc.spaceId === spaceId) byId.set(doc.id, doc);
+  }
+  for (const doc of fromSpace ?? []) {
+    if (doc.spaceId === spaceId) byId.set(doc.id, doc);
+  }
+  return byChanged([...byId.values()]);
+}
+
+/** Where a doc lives, as a Recent row says it: its Space's name, else Private or Shared. */
+export function docPlaceLabel(
+  doc: Pick<Doc, "spaceId" | "isOwner" | "isShared">,
+  spaces: ReadonlyArray<Pick<SpaceSummary, "id" | "name">>,
+): string {
+  if (doc.spaceId !== null) {
+    return spaces.find((space) => space.id === doc.spaceId)?.name ?? "Space";
+  }
+  return doc.isOwner && !doc.isShared ? "Private" : "Shared";
+}
+
+/** Spaces by name, case and accents aside; the id breaks a tie. */
+export const sortedSpaces = (spaces: ReadonlyArray<SpaceSummary>): ReadonlyArray<SpaceSummary> =>
+  [...spaces].sort(
+    (a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id),
+  );
+
+/** The Space screen of `spaceId`. */
+export const spacePath = (spaceId: string) => `/space/${encodeURIComponent(spaceId)}`;

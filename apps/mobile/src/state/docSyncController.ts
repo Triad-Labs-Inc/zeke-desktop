@@ -9,7 +9,8 @@ import {
   makeDocSession,
   mergedDocState,
 } from "@zeke/doc-sync";
-import type { DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
+import { type DocKind, docKindNounOf } from "@zeke/shared/docRules";
+import type { DocLocalPlace, DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
 import { reconnectDelayMillis, stableAfterMillis } from "@zeke/shared/reconnectTimings";
 import type { ApiClient } from "../lib/apiClient.ts";
 import type { CachedDoc, CacheDb, DocPlace } from "../lib/cacheDb.ts";
@@ -56,12 +57,16 @@ import type { Doc } from "../lib/wire.ts";
  * here logs a token, an id or a doc's bytes.
  */
 
-/** What the phone shows about an open doc's sync. */
-export const phoneDocNotices = {
-  ...docSyncNoticesOf("doc", "phone"),
-  nothingToSave: "There are no unsaved edits to save.",
-  stillEditable: "You can still edit this doc, so your edits are saved to it.",
-} as const;
+/** What the phone shows about an open document's sync, naming it as its kind is called. */
+export const phoneDocNoticesOf = (kind: DocKind) =>
+  ({
+    ...docSyncNoticesOf(kind, "phone"),
+    nothingToSave: "There are no unsaved edits to save.",
+    stillEditable: `You can still edit this ${docKindNounOf(kind)}, so your edits are saved to it.`,
+  }) as const;
+
+/** What the phone shows about an open prose doc's sync. */
+export const phoneDocNotices = phoneDocNoticesOf("doc");
 
 export interface DocSyncServices {
   readonly api: Pick<ApiClient, "checkDocLive" | "createDoc" | "deleteDoc">;
@@ -101,6 +106,11 @@ export interface OpenDocSyncOptions {
   readonly accountId: string;
   readonly workspaceId: string;
   readonly docId: string;
+  /**
+   * The document's kind, as the screen that opens it knows it; else as the
+   * phone last heard (its cached listing); else a prose doc.
+   */
+  readonly kind?: DocKind;
   /** The account's signed-in token, read again before each try; `undefined` once signed out. */
   readonly tokenOf: () => Promise<string | undefined>;
   readonly services: DocSyncServices;
@@ -214,6 +224,8 @@ export const saveClosedDocRescue = async (
   if (token === undefined) {
     return { status: "error", message: phoneDocNotices.sessionEnded };
   }
+  // A deck's or workbook's edits are saved as a copy of the same kind.
+  const kind = (await cache.loadCachedDocMeta(options.place).catch(ignore))?.kind ?? "doc";
   const saved = await saveRescueCopy({
     api: options.services.api,
     openSocket: options.services.openSocket,
@@ -223,7 +235,8 @@ export const saveClosedDocRescue = async (
     workspaceId: options.place.workspaceId,
     title,
     bytes: mergedDocState(cached.snapshot, cached.unsent),
-    notices: phoneDocNotices,
+    kind,
+    notices: phoneDocNoticesOf(kind),
   });
   if (saved.status === "done") {
     await rescueSavedInCache(
@@ -269,6 +282,8 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     : await services.cache.loadCachedDoc(place).catch(() => nothingCached);
   // The role and format the phone last heard, so an editor edits offline.
   const listed = left() ? undefined : await services.cache.loadCachedDocMeta(place).catch(ignore);
+  const docKind: DocKind = options.kind ?? listed?.kind ?? "doc";
+  const notices = phoneDocNoticesOf(docKind);
   const session = makeDocSession({
     sessionId: services.newSessionId(),
     ...place,
@@ -276,7 +291,8 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     unsent: cached.unsent,
     listed:
       listed === undefined ? undefined : { role: listed.role, formatVersion: listed.formatVersion },
-    notices: phoneDocNotices,
+    kind: docKind,
+    notices,
   });
 
   let phase: Phase = "open";
@@ -448,7 +464,7 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     const attempt = stable ? 0 : sessionEndedInARow;
     sessionEndedInARow = attempt + 1;
     reconnectAt = now + reconnectDelayMillis(attempt, services.random());
-    act(session.offline(phoneDocNotices.sessionEnded));
+    act(session.offline(notices.sessionEnded));
     options.onSessionEnded?.();
   };
 
@@ -534,11 +550,11 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
    */
   const rescueOf = (): DocsAnswer<Rescue> => {
     if (!session.isEnded() && session.canEdit()) {
-      return { status: "error", message: phoneDocNotices.stillEditable };
+      return { status: "error", message: notices.stillEditable };
     }
     const seqs = session.pending().map((each) => each.seq);
     return seqs.length === 0
-      ? { status: "error", message: phoneDocNotices.nothingToSave }
+      ? { status: "error", message: notices.nothingToSave }
       : { status: "done", value: { seqs, bytes: session.encode() } };
   };
 
@@ -565,7 +581,7 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
 
   const saveUnsentCopy = async (title: string): Promise<DocsAnswer<Doc>> => {
     if (closing !== undefined) {
-      return { status: "error", message: phoneDocNotices.copyFailed };
+      return { status: "error", message: notices.copyFailed };
     }
     // After every edit queued before it.
     const rescue = await serially(rescueOf);
@@ -574,7 +590,7 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     }
     const token = await options.tokenOf().catch(() => undefined);
     if (token === undefined) {
-      return { status: "error", message: phoneDocNotices.sessionEnded };
+      return { status: "error", message: notices.sessionEnded };
     }
     // The upload runs outside the steps: it may take a while, and the
     // room's frames and the editor's edits go on meanwhile.
@@ -587,7 +603,8 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
       workspaceId: place.workspaceId,
       title,
       bytes: rescue.value.bytes,
-      notices: phoneDocNotices,
+      kind: docKind,
+      notices,
     });
     if (saved.status !== "done") {
       return saved;
@@ -697,6 +714,16 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
             ),
           ),
         );
+      }
+    },
+
+    /**
+     * This phone's place in a deck (a slide) or a workbook (cells), or
+     * `null` for none, for the others; never stored.
+     */
+    sendPlace: (next: DocLocalPlace) => {
+      if (closing === undefined) {
+        later(() => act(session.cursor(next)));
       }
     },
 

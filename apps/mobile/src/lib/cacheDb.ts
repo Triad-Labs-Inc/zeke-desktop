@@ -6,6 +6,8 @@ import {
   type MessageFile,
   readDoc,
   readDocFolder,
+  readSpaceList,
+  type SpaceSummary,
   readMessageFiles,
 } from "./wire.ts";
 
@@ -222,6 +224,18 @@ export const cacheMigrations: ReadonlyArray<string> = [
 
   CREATE INDEX unsent_doc_updates_doc_idx
     ON unsent_doc_updates (account_id, workspace_id, doc_id, seq);
+  `,
+  // The Spaces the person is in, per workspace, as the server last listed
+  // them (`SpaceList`, its JSON), so the Spaces hub opens at once offline.
+  // Their documents are in `doc_list_docs` with the rest (`Doc.spaceId`).
+  `
+  CREATE TABLE space_lists (
+    account_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, workspace_id)
+  ) WITHOUT ROWID;
   `,
 ];
 
@@ -459,8 +473,8 @@ const readMessage = (row: SqlRow): CachedMessage => ({
   payload: text(row, "payload"),
 });
 
-/** The tables of a workspace's doc list, which the server answers again. */
-const docListTables = ["doc_lists", "doc_list_docs", "doc_list_folders"];
+/** The tables of a workspace's doc and Space lists, which the server answers again. */
+const docListTables = ["doc_lists", "doc_list_docs", "doc_list_folders", "space_lists"];
 
 /** The doc tables, every one keyed by account and workspace. */
 const docTables = [...docListTables, "doc_snapshots", "unsent_doc_updates"];
@@ -1169,6 +1183,43 @@ export const openCacheDb = async (driver: SqliteDriver) => {
         );
         return removed.changes > 0;
       }),
+
+    /** The workspace's Spaces as last saved, or `undefined` when none was (or it no longer reads). */
+    loadSpaceList: (
+      accountId: string,
+      workspaceId: string,
+    ): Promise<ReadonlyArray<SpaceSummary> | undefined> =>
+      serial(async () => {
+        const [row] = await driver.all(
+          "SELECT payload FROM space_lists WHERE account_id = ? AND workspace_id = ?",
+          [accountId, workspaceId],
+        );
+        if (row === undefined) {
+          return undefined;
+        }
+        try {
+          return readSpaceList(JSON.parse(text(row, "payload")))?.spaces;
+        } catch {
+          return undefined;
+        }
+      }),
+
+    /** Makes the workspace's saved Spaces exactly `spaces`, in their order. */
+    saveSpaceList: (
+      accountId: string,
+      workspaceId: string,
+      spaces: ReadonlyArray<SpaceSummary>,
+      now: number,
+    ) =>
+      serial(() =>
+        driver.run(
+          `INSERT INTO space_lists (account_id, workspace_id, payload, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT (account_id, workspace_id)
+           DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
+          [accountId, workspaceId, JSON.stringify({ _tag: "SpaceList", spaces }), now],
+        ),
+      ),
 
     /**
      * One doc as the phone last heard of it (its title, role and format),

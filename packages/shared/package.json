@@ -95,6 +95,7 @@
     "./unsentMessages": "./src/unsentMessages.ts",
     "./utcInstants": "./src/utcInstants.ts",
     "./uuids": "./src/uuids.ts",
+    "./wellFormedText": "./src/wellFormedText.ts",
     "./workspaceIcons": "./src/workspaceIcons.ts",
     "./workspaceNames": "./src/workspaceNames.ts",
     "./workspacePermissions": "./src/workspacePermissions.ts"

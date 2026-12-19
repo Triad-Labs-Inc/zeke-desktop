@@ -10,7 +10,6 @@ import {
   type DocTryOutcome,
 } from "@zeke/doc-sync";
 import { docPing } from "@zeke/shared/docSyncProtocol";
-import { docLiveSocketUrl } from "@zeke/shared/docUrls";
 import {
   openWithinMillis,
   pauseBeforeReconnect,
@@ -18,6 +17,7 @@ import {
   stableAfterMillis,
 } from "@zeke/shared/reconnectTimings";
 import type { ApiResult } from "./apiClient.ts";
+import { mobileDocLiveSocketUrl } from "./docKindsRoutes.ts";
 import type { AppActivity, AppActivityState, SetTimer } from "./liveRoom.ts";
 
 /**
@@ -121,7 +121,7 @@ export const docCheckFailureKind = (result: ApiResult<unknown>): DocCheckFailure
 
 export const createDocConnection = (options: DocConnectionOptions) => {
   const { services, hooks } = options;
-  const url = docLiveSocketUrl(options.serverOrigin, options.workspaceId, options.docId);
+  const url = mobileDocLiveSocketUrl(options.serverOrigin, options.workspaceId, options.docId);
 
   let started = false;
   let stopped = false;

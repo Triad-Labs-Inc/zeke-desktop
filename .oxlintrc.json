@@ -244,10 +244,13 @@
       }
     },
     {
-      // The doc format runs in the desktop renderer, the iPhone WebView, and
-      // the Cloudflare Worker, so it stays free of Effect.
+      // The doc format runs in the desktop renderer, the iPhone WebView, the
+      // Cloudflare Worker and the iPhone app itself (Hermes, ES2022), so it
+      // stays free of Effect and of ES2023 `toSorted`/`toReversed`.
       "files": ["packages/doc-format/src/**"],
       "rules": {
+        "unicorn/no-array-sort": "off",
+        "unicorn/no-array-reverse": "off",
         "no-restricted-imports": [
           "error",
           {

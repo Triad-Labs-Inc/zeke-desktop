@@ -55,6 +55,7 @@ import {
   type StudioSlideTextRun,
   studioSlideWidth,
 } from "./studioSlidesTypes.ts";
+import { toWellFormedText } from "./wellFormedText.ts";
 
 /**
  * Pure, Effect-free edit commands over a deck. Every editor change is one of
@@ -652,7 +653,7 @@ const stripDisallowed = (text: string): string => {
       out += text[i];
     }
   }
-  return out.toWellFormed();
+  return toWellFormedText(out);
 };
 
 export const insertStudioSlideText = (

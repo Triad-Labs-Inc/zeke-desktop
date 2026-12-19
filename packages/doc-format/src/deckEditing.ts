@@ -4,6 +4,8 @@
  * projection (`deckReading.ts`), which shares the prose reader's types and
  * with them the DOM's.
  */
+import { randomUuid } from "./randomUuid.ts";
+
 export { deckFromYjsUpdate, deckToYjsUpdate, writeDeckToYDoc } from "./deckYjs.ts";
 export { deckFormatVersionKey, deckRootNames } from "./deckYjsLayout.ts";
 export { readDeckFromYDoc } from "./deckYjsRead.ts";
@@ -23,4 +25,4 @@ export {
 } from "./deckCommentAnchors.ts";
 
 /** A Space deck's slide id: random, so two people adding a slide at once never pick the same. */
-export const newSpaceSlideId = (): string => `slide-${crypto.randomUUID()}`;
+export const newSpaceSlideId = (): string => `slide-${randomUuid()}`;

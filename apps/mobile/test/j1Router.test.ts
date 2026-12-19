@@ -140,6 +140,7 @@ describe("screenOfSegments", () => {
     expect(screenOfSegments(["(tabs)", "home"])).toBe("workspace");
     expect(screenOfSegments(["(tabs)", "docs"])).toBe("workspace");
     expect(screenOfSegments(["doc", "[docId]"])).toBe("workspace");
+    expect(screenOfSegments(["space", "[spaceId]"])).toBe("workspace");
     expect(screenOfSegments(["channel", "[channelId]"])).toBe("workspace");
     expect(screenOfSegments(["notification-settings"])).toBe("workspace");
     expect(screenOfSegments(["search"])).toBe("workspace");
@@ -153,6 +154,7 @@ describe("screenOfSegments", () => {
       ["(tabs)", "docs"],
       ["threads"],
       ["doc", "[docId]"],
+      ["space", "[spaceId]"],
       ["channels"],
       ["channel", "[channelId]", "details"],
       ["invites"],

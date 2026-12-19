@@ -71,7 +71,7 @@ export const readOrderedIds = (
     if (ids.length >= max) return ids;
     if (typeof value === "string") take(value);
   }
-  for (const id of [...keys].filter((key) => !seen.has(key)).toSorted()) {
+  for (const id of [...keys].filter((key) => !seen.has(key)).sort()) {
     if (ids.length >= max) break;
     take(id);
   }

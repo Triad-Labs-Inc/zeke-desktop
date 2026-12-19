@@ -41,6 +41,8 @@ const now = Date.parse(editedAt);
 
 const plans: Doc = {
   _tag: "Doc",
+  kind: "doc",
+  spaceId: null,
   id: docId,
   title: "Fernhill launch plan",
   ownerId: "adaUser01",
@@ -62,6 +64,8 @@ const plans: Doc = {
 const details: DocDetails = {
   ...plans,
   _tag: "DocDetails",
+  kind: "doc",
+  spaceId: null,
   isShared: true,
   isOwner: false,
   ownerImage: null,

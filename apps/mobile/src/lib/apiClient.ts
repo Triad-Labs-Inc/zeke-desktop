@@ -9,6 +9,7 @@ import {
   docPath,
   workspaceDocsPath,
 } from "@zeke/shared/docUrls";
+import type { DocKind } from "@zeke/shared/docRules";
 import type { InboxFilter } from "@zeke/shared/inboxFilters";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
@@ -16,6 +17,7 @@ import { type RefusalTag, refusalStatuses } from "@zeke/shared/refusalStatuses";
 import type { SearchFileType, SearchSort, SearchTab } from "@zeke/shared/searchQuery";
 import { serverOriginProblem } from "@zeke/shared/serverOrigins";
 import { readInviteCode } from "./deepLinks.ts";
+import { withDocKindsOnDocRoutes } from "./docKindsRoutes.ts";
 import type { SignInCodeContents } from "./signInCode.ts";
 import {
   type AcceptedInvite,
@@ -80,7 +82,17 @@ import {
   type NotificationSettings,
   type OpenedConversation,
   readServerNotificationSettings,
+  readSpaceDeleted,
+  readSpaceDetails,
+  readSpaceDocList,
+  readSpaceLeft,
+  readSpaceList,
   type ServerNotificationSettings,
+  type SpaceDeleted,
+  type SpaceDetails,
+  type SpaceDocList,
+  type SpaceLeft,
+  type SpaceList,
   type PublicChannelList,
   readAcceptedInvite,
   readAppBadge,
@@ -577,6 +589,25 @@ export const apiPaths = {
     `${workspacePath(workspaceId)}/doc-folders/${encodeURIComponent(folderId)}`,
   /** `docLiveCheckPath` in `docUrls.ts`. */
   docLiveCheck: docLiveCheckPath,
+  /** `workspaceSpacesPath` in `Spaces.ts`: `GET` lists the person's Spaces, `POST` creates one. */
+  spaces: (workspaceId: string) => `${workspacePath(workspaceId)}/spaces`,
+  /** `spacePath` in `Spaces.ts`: `GET` reads, `PATCH` renames or describes, `DELETE` deletes. */
+  space: (workspaceId: string, spaceId: string) =>
+    `${workspacePath(workspaceId)}/spaces/${encodeURIComponent(spaceId)}`,
+  /** `spaceDocsPath` in `Spaces.ts`: `GET` lists its documents, `POST` creates one in it. */
+  spaceDocs: (workspaceId: string, spaceId: string) =>
+    `${workspacePath(workspaceId)}/spaces/${encodeURIComponent(spaceId)}/docs`,
+  /** `spaceMembersPath` in `Spaces.ts`: `POST` adds a member or changes their role. */
+  spaceMembers: (workspaceId: string, spaceId: string) =>
+    `${workspacePath(workspaceId)}/spaces/${encodeURIComponent(spaceId)}/members`,
+  /** `spaceMemberPath` in `Spaces.ts`: `DELETE` removes another member. */
+  spaceMember: (workspaceId: string, spaceId: string, userId: string) =>
+    `${workspacePath(workspaceId)}/spaces/${encodeURIComponent(spaceId)}/members/${encodeURIComponent(userId)}`,
+  /** `spaceLeavePath` in `Spaces.ts`. */
+  spaceLeave: (workspaceId: string, spaceId: string) =>
+    `${workspacePath(workspaceId)}/spaces/${encodeURIComponent(spaceId)}/leave`,
+  /** `docSpacePlacePath` in `Spaces.ts`: `PUT` moves a doc into a Space. */
+  docSpacePlace: (workspaceId: string, docId: string) => `${docPath(workspaceId, docId)}/space`,
   /** `docCommentsPath` in `DocComments.ts`: `GET` lists, `POST` creates. */
   docComments: (workspaceId: string, docId: string) => `${docPath(workspaceId, docId)}/comments`,
   /** `docCommentRepliesPath` in `DocComments.ts`. */
@@ -989,6 +1020,27 @@ const docFolderRefusals: ReadonlyArray<RefusalTag> = [
   "DocFolderNotFound",
 ];
 
+/**
+ * A Space route: also a Space gone or not the person's, a role that does
+ * not allow the action, the last editor leaving, and someone who cannot be
+ * added.
+ */
+const spaceRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceRefusals,
+  "WorkspaceNotFound",
+  "SpaceNotFound",
+  "SpaceActionNotAllowed",
+  "SpaceLastEditor",
+  "SpaceMemberNotAddable",
+];
+
+/** A route that moves a doc into a Space or makes one there: the doc's refusals too. */
+const spaceDocRefusals: ReadonlyArray<RefusalTag> = [
+  ...spaceRefusals,
+  "DocNotFound",
+  "DocActionNotAllowed",
+];
+
 /** How long a piece may take: up to 8 MiB on a phone's connection. */
 const pieceTimeoutMs = 5 * 60_000;
 
@@ -1091,7 +1143,7 @@ export const createApiClient = (options: ApiClientOptions) => {
     }
     return withDeadline(spec, async (signal) => {
       const response = await (sendsBytes ? fetchBytes : options.fetch)(
-        `${options.serverOrigin}${spec.path}`,
+        `${options.serverOrigin}${withDocKindsOnDocRoutes(spec.path)}`,
         {
           method: spec.method,
           headers,
@@ -1154,13 +1206,16 @@ export const createApiClient = (options: ApiClientOptions) => {
     maxBytes: number,
   ): Promise<ApiResult<Uint8Array>> =>
     withDeadline(spec, async (signal, abort) => {
-      const response = await fetchBytes(`${options.serverOrigin}${spec.path}`, {
-        method: "GET",
-        headers: headersFor("*/*", spec.token),
-        credentials: "omit",
-        redirect: "error",
-        signal,
-      });
+      const response = await fetchBytes(
+        `${options.serverOrigin}${withDocKindsOnDocRoutes(spec.path)}`,
+        {
+          method: "GET",
+          headers: headersFor("*/*", spec.token),
+          credentials: "omit",
+          redirect: "error",
+          signal,
+        },
+      );
       if (response.status !== 200) {
         const body: unknown = refusalStatusSet.has(response.status)
           ? await response.json().catch(() => undefined)
@@ -2575,11 +2630,18 @@ export const createApiClient = (options: ApiClientOptions) => {
         readDocList,
       ),
 
-    /** A new Private doc of the person's own, in one of their folders with `folderId`. */
+    /**
+     * A new Private doc of the person's own, in one of their folders with
+     * `folderId`; a deck or workbook with `kind` (a prose doc when left out).
+     */
     createDoc: (
       token: string,
       workspaceId: string,
-      request: { readonly title?: string; readonly folderId?: string | null } = {},
+      request: {
+        readonly title?: string;
+        readonly folderId?: string | null;
+        readonly kind?: DocKind;
+      } = {},
     ): Promise<ApiResult<Doc>> =>
       call(
         { method: "POST", path: apiPaths.docs(workspaceId), token, body: JSON.stringify(request) },
@@ -2620,6 +2682,164 @@ export const createApiClient = (options: ApiClientOptions) => {
         },
         [...docRefusals, "DocFolderNotFound"],
         readDoc,
+      ),
+
+    /** The Spaces the person is in, by name (`GET workspaceSpacesPath`). */
+    listSpaces: (token: string, workspaceId: string): Promise<ApiResult<SpaceList>> =>
+      call(
+        { method: "GET", path: apiPaths.spaces(workspaceId), token },
+        spaceRefusals,
+        readSpaceList,
+      ),
+
+    /** A new Space the person makes and edits; a blank description is none. */
+    createSpace: (
+      token: string,
+      workspaceId: string,
+      request: { readonly name: string; readonly description?: string | null },
+    ): Promise<ApiResult<SpaceDetails>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.spaces(workspaceId),
+          token,
+          body: JSON.stringify(request),
+        },
+        spaceRefusals,
+        readSpaceDetails,
+      ),
+
+    /** One Space with its members. */
+    getSpace: (
+      token: string,
+      workspaceId: string,
+      spaceId: string,
+    ): Promise<ApiResult<SpaceDetails>> =>
+      call(
+        { method: "GET", path: apiPaths.space(workspaceId, spaceId), token },
+        spaceRefusals,
+        readSpaceDetails,
+      ),
+
+    /** Renames or describes a Space (editors); a field left out stays, a blank description clears it. */
+    updateSpace: (
+      token: string,
+      workspaceId: string,
+      spaceId: string,
+      request: { readonly name?: string; readonly description?: string | null },
+    ): Promise<ApiResult<SpaceDetails>> =>
+      call(
+        {
+          method: "PATCH",
+          path: apiPaths.space(workspaceId, spaceId),
+          token,
+          body: JSON.stringify(request),
+        },
+        spaceRefusals,
+        readSpaceDetails,
+      ),
+
+    /** Deletes a Space; its documents become Private to their owners. */
+    deleteSpace: (
+      token: string,
+      workspaceId: string,
+      spaceId: string,
+    ): Promise<ApiResult<SpaceDeleted>> =>
+      call(
+        { method: "DELETE", path: apiPaths.space(workspaceId, spaceId), token },
+        spaceRefusals,
+        readSpaceDeleted,
+      ),
+
+    /** A Space's documents, most recently changed first. */
+    listSpaceDocs: (
+      token: string,
+      workspaceId: string,
+      spaceId: string,
+    ): Promise<ApiResult<SpaceDocList>> =>
+      call(
+        { method: "GET", path: apiPaths.spaceDocs(workspaceId, spaceId), token },
+        spaceRefusals,
+        readSpaceDocList,
+      ),
+
+    /** A new document in a Space (editors): a prose doc, a deck or a workbook. */
+    createSpaceDoc: (
+      token: string,
+      workspaceId: string,
+      spaceId: string,
+      request: { readonly title?: string; readonly kind?: DocKind } = {},
+    ): Promise<ApiResult<Doc>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.spaceDocs(workspaceId, spaceId),
+          token,
+          body: JSON.stringify(request),
+        },
+        spaceDocRefusals,
+        readDoc,
+      ),
+
+    /** Adds a member to a Space, or changes their role (editors). Answers the Space with its members. */
+    setSpaceMember: (
+      token: string,
+      workspaceId: string,
+      spaceId: string,
+      member: { readonly userId: string; readonly role: DocRole },
+    ): Promise<ApiResult<SpaceDetails>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.spaceMembers(workspaceId, spaceId),
+          token,
+          body: JSON.stringify(member),
+        },
+        spaceRefusals,
+        readSpaceDetails,
+      ),
+
+    /** Removes another member from a Space (editors). Answers the Space with its members. */
+    removeSpaceMember: (
+      token: string,
+      workspaceId: string,
+      spaceId: string,
+      userId: string,
+    ): Promise<ApiResult<SpaceDetails>> =>
+      call(
+        { method: "DELETE", path: apiPaths.spaceMember(workspaceId, spaceId, userId), token },
+        spaceRefusals,
+        readSpaceDetails,
+      ),
+
+    /** Leaves a Space; refused for its last editor. */
+    leaveSpace: (
+      token: string,
+      workspaceId: string,
+      spaceId: string,
+    ): Promise<ApiResult<SpaceLeft>> =>
+      call(
+        { method: "POST", path: apiPaths.spaceLeave(workspaceId, spaceId), token, body: "{}" },
+        spaceRefusals,
+        readSpaceLeft,
+      ),
+
+    /** Moves a doc of the person's own into a Space where they can edit. Answers its details. */
+    moveDocToSpace: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      spaceId: string,
+    ): Promise<ApiResult<DocDetails>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.docSpacePlace(workspaceId, docId),
+          token,
+          body: JSON.stringify({ spaceId }),
+        },
+        spaceDocRefusals,
+        readDocDetails,
       ),
 
     /** Deletes the doc for everyone who has it. */

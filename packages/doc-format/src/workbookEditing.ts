@@ -4,6 +4,8 @@
  * server's projection (`workbookReading.ts`), which shares the prose
  * reader and with it the DOM's types.
  */
+import { randomUuid } from "./randomUuid.ts";
+
 export {
   formulaFitsAfterRenames,
   idRefsToSheetNames,
@@ -32,3 +34,6 @@ export {
   type WorkbookCommentAnchorCells,
   type WorkbookCommentAnchorPlace,
 } from "./workbookCommentAnchors.ts";
+
+/** A Space workbook's new sheet id: random, so two people adding a sheet at once never pick the same. */
+export const newSpaceSheetId = (): string => randomUuid();

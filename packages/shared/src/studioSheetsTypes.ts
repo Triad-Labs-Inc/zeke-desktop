@@ -4,6 +4,7 @@ import type {
   StudioChartSpec,
   StudioChartValueAxis,
 } from "./studioCharts.ts";
+import { isWellFormedText } from "./wellFormedText.ts";
 
 /**
  * Pure, Effect-free Native Sheets IR types, bounded limits, A1 coordinate
@@ -258,7 +259,7 @@ export const isSafeSheetId = (value: unknown): value is string =>
   value.length >= 1 &&
   value.length <= studioMaxSheetIdLength &&
   !prototypePollutingKeys.has(value) &&
-  value.isWellFormed() &&
+  isWellFormedText(value) &&
   safeSheetIdPattern.test(value);
 
 /**
@@ -267,7 +268,7 @@ export const isSafeSheetId = (value: unknown): value is string =>
  * trailing single quote, no control characters, and non-polluting.
  */
 export const isValidSheetName = (value: unknown): value is string => {
-  if (typeof value !== "string" || !value.isWellFormed()) {
+  if (typeof value !== "string" || !isWellFormedText(value)) {
     return false;
   }
   if (value.length < 1 || value.length > studioMaxSheetNameLength) {
@@ -297,7 +298,7 @@ export const isValidSheetName = (value: unknown): value is string => {
 /** Validates an Excel-compatible defined/named range identifier. */
 export const isValidNamedRangeName = (value: unknown): value is string =>
   typeof value === "string" &&
-  value.isWellFormed() &&
+  isWellFormedText(value) &&
   !prototypePollutingKeys.has(value) &&
   namedRangeNamePattern.test(value) &&
   parseA1Ref(value) === null;

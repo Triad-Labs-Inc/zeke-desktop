@@ -40,6 +40,7 @@ import {
   workbookRootNames,
   workbookSheetMapName,
 } from "./workbookYjsLayout.ts";
+import { isWellFormedText } from "@zeke/shared/wellFormedText";
 
 /** Reading a Space workbook from its Yjs layout (`workbookYjsLayout.ts`). */
 
@@ -147,7 +148,11 @@ const readFormulaText = (
   names: ReadonlyArray<WorkbookSheetName>,
   place: StudioSheetsFormulaPlace,
 ): ReturnType<typeof idRefsToSheetNames> | null => {
-  if (typeof stored !== "string" || !stored.isWellFormed() || !storedFormulaFits(stored, place)) {
+  if (
+    typeof stored !== "string" ||
+    !isWellFormedText(stored) ||
+    !storedFormulaFits(stored, place)
+  ) {
     return null;
   }
   const read = idRefsToSheetNames(stored, names);
@@ -200,7 +205,7 @@ const readCells = (
   const cells: Record<string, StudioSheetCell> = {};
   if (budget.cells <= 0) return cells;
   // Row by row, so every client past the limit reads the same cells.
-  const ordered = [...byAddress.values()].toSorted((a, b) => a.order - b.order);
+  const ordered = [...byAddress.values()].sort((a, b) => a.order - b.order);
   for (const { address, raw } of ordered) {
     const cell = readCell(raw, names);
     if (cell !== null) {
@@ -240,7 +245,7 @@ const readSheet = (
   const rowHeights: Record<string, number> = {};
   // Top to bottom, so every client past the limit reads the same heights.
   if (budget.rowHeights > 0) {
-    for (const { row, height } of heights.toSorted((a, b) => a.at - b.at)) {
+    for (const { row, height } of [...heights].sort((a, b) => a.at - b.at)) {
       rowHeights[row] = height;
       budget.rowHeights -= 1;
       if (budget.rowHeights <= 0) break;
@@ -279,7 +284,7 @@ const readCharts = (
     map.size,
   );
   const listedIds = new Set(listed);
-  const unlisted = [...map.keys()].filter((id) => !listedIds.has(id)).toSorted();
+  const unlisted = [...map.keys()].filter((id) => !listedIds.has(id)).sort();
   const charts: Array<StudioSheetChartBinding> = [];
   for (const id of [...listed, ...unlisted]) {
     if (charts.length >= max) break;
@@ -299,7 +304,7 @@ const readNamedRanges = (
   const sheetIds = new Set(names.map((sheet) => sheet.sheetId));
   const ranges: Array<StudioSheetNamedRange> = [];
   const map = ydoc.getMap<unknown>(workbookRootNames.namedRanges);
-  for (const key of [...map.keys()].toSorted()) {
+  for (const key of [...map.keys()].sort()) {
     if (ranges.length >= max) break;
     const raw = map.get(key);
     if (!isPlainSheetRecord(raw)) continue;

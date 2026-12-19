@@ -15,6 +15,7 @@ import {
 import type { ChatServices } from "./chatServices.ts";
 import type { DocServices } from "./docServices.ts";
 import type { DocsListController, DocsListSnapshot } from "./docsListController.ts";
+import type { SpacesController, SpacesSnapshot } from "./spacesController.ts";
 import type { InboxController, InboxSnapshot } from "./inboxController.ts";
 import type { ManagementServices } from "./managementServices.ts";
 import type {
@@ -134,6 +135,16 @@ export const useDocsList = (): {
 
 /** The docs list's actions alone, for a screen that reads it again without showing it. */
 export const useDocsListActions = (): DocsListController => useController().docsList;
+
+/** The workspace's Spaces and the homes opened, re-rendered on every change, and their actions. */
+export const useSpaces = (): {
+  readonly spaces: SpacesSnapshot;
+  readonly actions: SpacesController;
+} => {
+  const { spaces } = useController();
+  const snapshot = useSyncExternalStore(spaces.subscribe, spaces.getSnapshot);
+  return { spaces: snapshot, actions: spaces };
+};
 
 /** The services Workspace settings are made with. */
 export const useSettingsServices = (): WorkspaceSettingsServices => useController().settings;

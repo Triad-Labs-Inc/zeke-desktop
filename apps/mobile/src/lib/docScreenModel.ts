@@ -1,10 +1,10 @@
 import { type DocSessionState, docSyncNoticesOf } from "@zeke/doc-sync";
-import { normalizeDocTitle } from "@zeke/shared/docRules";
+import { type DocKind, docKindNounOf, normalizeDocTitle } from "@zeke/shared/docRules";
 import type { EditorConfig, EditorMode, EditorTheme } from "./docEditorBridge.ts";
 import { relativeTimeLabel } from "./sidebarModel.ts";
 import type { Doc, DocDetails } from "./wire.ts";
 
-const docSyncNotices = docSyncNoticesOf("doc");
+const proseSyncNotices = docSyncNoticesOf("doc");
 
 /**
  * What the doc screen shows around the editor, as pure functions of the
@@ -150,6 +150,12 @@ export const docGoneTitles: Readonly<Record<DocGone["why"], string>> = {
   deleted: "This doc was deleted",
 };
 
+/** The modal's words for a deck or sheet gone, as {@link docGoneTitles} says them for a doc. */
+export const docGoneTitleOf = (why: DocGone["why"], kind: DocKind): string =>
+  why === "access-ended"
+    ? `You no longer have access to this ${docKindNounOf(kind)}`
+    : `This ${docKindNounOf(kind)} was deleted`;
+
 /**
  * A notice at the top of the doc (Paper M22): `problem` in red (the doc
  * too large, an edit too large, a page or open that failed), `quiet` for
@@ -177,10 +183,13 @@ export const docUnsupportedNotice =
 export const docNoticeOf = (
   state: DocSessionState | null,
   screenProblem: string | null,
+  kind: DocKind = "doc",
 ): DocNotice | null => {
   if (docGoneOf(state) !== null) {
     return null;
   }
+  const docSyncNotices = kind === "doc" ? proseSyncNotices : docSyncNoticesOf(kind);
+  const noun = docKindNounOf(kind);
   const problem = state?.problem ?? null;
   if (state?.unsentConflict === "read-only" && state.unsentCount > 0) {
     // The room refuses what is unsent here: nothing may hide saving it as a copy.
@@ -190,14 +199,22 @@ export const docNoticeOf = (
     return { tone: "problem", text: screenProblem, rescue: false };
   }
   if (problem === docSyncNotices.tooLarge) {
-    return { tone: "problem", text: docTooLargeNotice, rescue: false };
+    return {
+      tone: "problem",
+      text: kind === "doc" ? docTooLargeNotice : `This ${noun} is too large to edit`,
+      rescue: false,
+    };
   }
   if (problem !== null) {
     const quiet = problem === docSyncNotices.sessionEnded || state?.unsentConflict === "read-only";
     return { tone: quiet ? "quiet" : "problem", text: problem, rescue: false };
   }
   return state?.unsupportedFormat === true
-    ? { tone: "quiet", text: docUnsupportedNotice, rescue: false }
+    ? {
+        tone: "quiet",
+        text: kind === "doc" ? docUnsupportedNotice : docUnsupportedNotice.replace("doc", noun),
+        rescue: false,
+      }
     : null;
 };
 

@@ -452,10 +452,10 @@ const styles = StyleSheet.create({
     minHeight: 56,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  // Equal sides keep the title centred whatever stands on each.
-  side: { flex: 1, minWidth: 38, flexDirection: "row" },
+  // Fixed matching sides reserve room for the Following pill so long titles truncate cleanly.
+  side: { width: 92, flexDirection: "row" },
   end: { justifyContent: "flex-end" },
-  headerCenter: { flexShrink: 1, alignItems: "center" },
+  headerCenter: { flex: 1, minWidth: 0, alignItems: "center" },
   follow: {
     minHeight: 34,
     borderRadius: 17,

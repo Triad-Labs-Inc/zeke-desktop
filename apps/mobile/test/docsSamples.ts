@@ -18,6 +18,8 @@ export const editedAt = (n: number) =>
 /** A Private doc of Ada's, edited `n` minutes before noon. */
 export const docOf = (n: number, change: Partial<Doc> = {}): Doc => ({
   _tag: "Doc",
+  kind: "doc",
+  spaceId: null,
   id: docIdOf(n),
   title: `Doc ${n}`,
   ownerId: ada.id,

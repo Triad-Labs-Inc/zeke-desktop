@@ -34,6 +34,8 @@ const place: DocPlace = { accountId: "ada", workspaceId: acmeWorkspace.id, docId
 
 const plans: Doc = {
   _tag: "Doc",
+  kind: "doc",
+  spaceId: null,
   id: docId,
   title: "Fernhill launch plan",
   ownerId: "adaUser01",
@@ -243,6 +245,8 @@ const answerLater = <A>() => {
 const detailsOf = (title: string): DocDetails => ({
   ...plans,
   _tag: "DocDetails",
+  kind: "doc",
+  spaceId: null,
   title,
   ownerImage: null,
   entries: [],
@@ -443,6 +447,8 @@ describe("doc services", () => {
       value: {
         ...plans,
         _tag: "DocDetails",
+        kind: "doc",
+        spaceId: null,
         title: "Kestrel plan",
         isOwner: false,
         ownerImage: null,
@@ -531,6 +537,8 @@ describe("doc services", () => {
       value: {
         ...plans,
         _tag: "DocDetails",
+        kind: "doc",
+        spaceId: null,
         ownerImage: null,
         entries: [],
         publicLink: null,
@@ -943,6 +951,8 @@ describe("the doc screen's model", () => {
     const details: DocDetails = {
       ...localDoc,
       _tag: "DocDetails",
+      kind: "doc",
+      spaceId: null,
       isShared: true,
       isOwner: false,
       ownerImage: null,
