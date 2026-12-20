@@ -385,10 +385,26 @@ describe("makeOpenCodeAdapter end-to-end loopback HTTP+SSE lifecycle", () => {
         resolvedPath: () => "/usr/local/bin",
         execProbe: async () => ({ exitCode: 0, stdout: "2.0.0\n", stderr: "", timedOut: false }),
       },
+      probeV2Inventory: async () => ({
+        models: [
+          {
+            id: "anthropic/claude-opus-4-6",
+            label: "Claude Opus 4.6",
+            description: "Anthropic",
+            isDefault: true,
+            supportsEffort: true,
+            supportedEfforts: ["low", "medium", "high"],
+          },
+        ],
+        variantsByModel: new Map([["anthropic/claude-opus-4-6", ["low", "medium", "high"]]]),
+        connectedProviders: ["anthropic"],
+        authenticated: true,
+      }),
     });
     const v2Cap = await v2.probeCapability();
-    expect(v2Cap.status).toBe("unsupported_version");
+    expect(v2Cap.status).toBe("ready");
     expect(v2Cap.version).toBe("2.0.0");
+    expect(v2Cap.models).toEqual(["anthropic/claude-opus-4-6"]);
 
     const ready = makeOpenCodeAdapter({
       discoveryDeps: {
