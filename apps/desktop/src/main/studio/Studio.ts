@@ -1,3 +1,5 @@
+import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
+import type { StudioChatPrStatus } from "@zeke/shared/studioPrLoop";
 import {
   type RunnerProviderCapability,
   type RunnerSupervisorPhase,
@@ -16,6 +18,13 @@ import type {
   StudioChatFolderRequest,
   StudioChatPage,
   StudioChatWorktreeInfo,
+  StudioChatFileDiffRequest,
+  StudioCommitChatChangesRequest,
+  StudioCommitResult,
+  StudioCreateChatPrRequest,
+  StudioCreatePrResult,
+  StudioMergeChatPrRequest,
+  StudioPushResult,
   StudioDeleteChatOptions,
   StudioDeleteChatResult,
   StudioCreateChatRequest,
@@ -43,6 +52,7 @@ import {
 import { makeStudioCapabilities } from "./studioCapabilities.ts";
 import { makeStudioCodebaseService, type StudioCodebaseService } from "./studioCodebases.ts";
 import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
+import { makeStudioChatGit } from "./studioChatGit.ts";
 import { makeStudioChatWorktree } from "./studioChatWorktree.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
 import { makeCheckoutLeases } from "./studioWorktrees.ts";
@@ -113,6 +123,8 @@ export class StudioConfig extends Context.Service<
     readonly indexWorkerFactory?: ExtractionWorkerFactory;
     readonly sheetsWorkerFactory?: SheetsWorkerFactory;
     readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
+    /** Tests pin `gh` (or `null` for none); the app looks one up. */
+    readonly ghBinary?: string | null;
   }
 >()("@zeke/desktop/StudioConfig") {}
 
@@ -150,6 +162,27 @@ export interface StudioService
   readonly revealChatFolder: (
     request: StudioChatFolderRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>>;
+  readonly getChatDiffSummary: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<StudioChatDiffSummary>>;
+  readonly getChatFileDiff: (
+    request: StudioChatFileDiffRequest,
+  ) => Effect.Effect<StudioAnswer<StudioChatFileDiff>>;
+  readonly getChatPrStatus: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<StudioChatPrStatus>>;
+  readonly commitChatChanges: (
+    request: StudioCommitChatChangesRequest,
+  ) => Effect.Effect<StudioAnswer<StudioCommitResult>>;
+  readonly pushChatBranch: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<StudioPushResult>>;
+  readonly createChatPr: (
+    request: StudioCreateChatPrRequest,
+  ) => Effect.Effect<StudioAnswer<StudioCreatePrResult>>;
+  readonly mergeChatPr: (
+    request: StudioMergeChatPrRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly merged: true }>>;
   readonly setVisibleChat: (
     chatId: string | null,
     expectedScope?: StudioScope,
@@ -217,6 +250,8 @@ const makeStudio = Effect.gen(function* () {
   const knownOpenScopes = new Map<string, StudioScope>();
   const scopeNotices = new Map<string, string>();
   const deletingChatKeys = new Set<string>();
+  const gitMutatingChatKeys = new Set<string>();
+  const gitMutatingCheckoutKeys = new Set<string>();
   const deletingAccountIds = new Set<string>();
   const knownWorkspaceIdsByAccount = new Map<string, Set<string>>();
   const signingOutAccountIds = new Set<string>();
@@ -292,6 +327,11 @@ const makeStudio = Effect.gen(function* () {
   // One lease per repository for `git worktree add/remove`, shared by runs and deletes.
   const checkoutLeases = makeCheckoutLeases();
   const chatWorktree = makeStudioChatWorktree({ store, directories, leases: checkoutLeases });
+  const chatGit = makeStudioChatGit({
+    gitFolderOfContext: chatWorktree.gitFolderOfContext,
+    leases: checkoutLeases,
+    ...(config.ghBinary !== undefined ? { ghBinary: config.ghBinary } : {}),
+  });
 
   const dispatcher = makeStudioDispatcher({
     checkoutLeases,
@@ -506,6 +546,115 @@ const makeStudio = Effect.gen(function* () {
         return yield* work(activeScope);
       }),
     );
+
+  const stillWorking = {
+    ok: false as const,
+    error: "invalid_state" as const,
+    message: "Studio is still working in this thread. Commit and push once the task finishes.",
+  };
+
+  const gitActionBusy = {
+    ok: false as const,
+    error: "invalid_state" as const,
+    message: "A Git action is already running in this thread. Wait for it to finish and try again.",
+  };
+
+  /**
+   * Reads a thread's context under `scopeSyncMutex`, then runs `run` after the
+   * mutex is released, so `git` and `gh` never hold up other Studio calls.
+   */
+  const outsideScopeLock = <A>(
+    request: { readonly chatId: string; readonly expectedScope?: StudioScope | undefined },
+    run: (ctx: Parameters<typeof chatGit.diffSummary>[0]) => Effect.Effect<StudioAnswer<A>>,
+  ): Effect.Effect<StudioAnswer<A>> =>
+    Effect.gen(function* () {
+      const ctxAnswer = yield* withActiveScope(request.expectedScope, (scope) => {
+        if (deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), request.chatId))) {
+          return Effect.succeed({
+            ok: false as const,
+            error: "not_found" as const,
+            message: "Studio conversation is being deleted.",
+          });
+        }
+        return chatWorktree
+          .readContext(scope, request.chatId)
+          .pipe(Effect.map((ctx) => ({ ok: true as const, data: ctx })));
+      });
+      if (!ctxAnswer.ok) {
+        return ctxAnswer;
+      }
+      return yield* run(ctxAnswer.data);
+    });
+
+  const hasActiveRunForCheckout = (checkoutKey: string): boolean => {
+    const matches = (entry: { readonly checkoutKey?: string }) => entry.checkoutKey === checkoutKey;
+    return (
+      scheduler.activeMatching(matches).length > 0 || scheduler.queuedMatching(matches).length > 0
+    );
+  };
+
+  /**
+   * Serializes mutating Git/PR actions (`commit`, `push`, `createPr`, `mergePr`)
+   * against active/queued runs (both this thread AND any other thread sharing a
+   * Main checkout), new `startRun` dispatches, and `deleteChat` while running
+   * the slow `git`/`gh` commands outside `scopeSyncMutex`.
+   */
+  const withGitMutationLock = <A>(
+    request: { readonly chatId: string; readonly expectedScope?: StudioScope | undefined },
+    options: { readonly rejectWhileWorking: boolean },
+    run: (ctx: Parameters<typeof chatGit.diffSummary>[0]) => Effect.Effect<StudioAnswer<A>>,
+  ): Effect.Effect<StudioAnswer<A>> =>
+    Effect.gen(function* () {
+      const prepared = yield* withActiveScope(request.expectedScope, (scope) =>
+        Effect.gen(function* () {
+          const key = chatDeleteKey(scopeKeyOf(scope), request.chatId);
+          if (deletingChatKeys.has(key)) {
+            return {
+              ok: false as const,
+              error: "not_found" as const,
+              message: "Studio conversation is being deleted.",
+            };
+          }
+          const ctx = yield* chatWorktree.readContext(scope, request.chatId);
+          const sharedCheckoutKey =
+            ctx !== null && ctx.chat.executionMode === "main" && ctx.codebase !== undefined
+              ? ctx.codebase.rootPath
+              : null;
+          if (
+            options.rejectWhileWorking &&
+            (hasActiveRunForChat(scope, request.chatId) ||
+              (sharedCheckoutKey !== null && hasActiveRunForCheckout(sharedCheckoutKey)))
+          ) {
+            return stillWorking;
+          }
+          if (
+            gitMutatingChatKeys.has(key) ||
+            (sharedCheckoutKey !== null && gitMutatingCheckoutKeys.has(sharedCheckoutKey))
+          ) {
+            return gitActionBusy;
+          }
+          gitMutatingChatKeys.add(key);
+          if (sharedCheckoutKey !== null) {
+            gitMutatingCheckoutKeys.add(sharedCheckoutKey);
+          }
+          return { ok: true as const, data: { key, sharedCheckoutKey, ctx } };
+        }),
+      );
+      if (!prepared.ok) {
+        return prepared;
+      }
+      const { key, sharedCheckoutKey, ctx } = prepared.data;
+      return yield* run(ctx).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            gitMutatingChatKeys.delete(key);
+            if (sharedCheckoutKey !== null) {
+              gitMutatingCheckoutKeys.delete(sharedCheckoutKey);
+            }
+          }),
+        ),
+      );
+    });
 
   const fileOps = makeStudioFileOperations({
     enabled: config.enabled,
@@ -817,6 +966,9 @@ const makeStudio = Effect.gen(function* () {
           Effect.gen(function* () {
             const sKey = scopeKeyOf(scope);
             const delKey = chatDeleteKey(sKey, chatId);
+            if (gitMutatingChatKeys.has(delKey)) {
+              return gitActionBusy;
+            }
             deletingChatKeys.add(delKey);
             const context = yield* chatWorktree.readContext(scope, chatId);
             yield* dispatcher.cancelMatchingRuns(
@@ -953,6 +1105,31 @@ const makeStudio = Effect.gen(function* () {
         return yield* chatWorktree.revealWithContext(ctxAnswer.data);
       }),
 
+    getChatDiffSummary: (request) => outsideScopeLock(request, chatGit.diffSummary),
+
+    getChatFileDiff: (request) =>
+      outsideScopeLock(request, (ctx) => chatGit.fileDiff(ctx, request.filePath)),
+
+    getChatPrStatus: (request) => outsideScopeLock(request, chatGit.prStatus),
+
+    commitChatChanges: (request) =>
+      withGitMutationLock(request, { rejectWhileWorking: true }, (ctx) =>
+        chatGit.commit(ctx, request),
+      ),
+
+    pushChatBranch: (request) =>
+      withGitMutationLock(request, { rejectWhileWorking: true }, (ctx) => chatGit.push(ctx)),
+
+    createChatPr: (request) =>
+      withGitMutationLock(request, { rejectWhileWorking: true }, (ctx) =>
+        chatGit.createPr(ctx, request),
+      ),
+
+    mergeChatPr: (request) =>
+      withGitMutationLock(request, { rejectWhileWorking: false }, (ctx) =>
+        chatGit.mergePr(ctx, request),
+      ),
+
     setVisibleChat: (chatId, expectedScope) =>
       scopeSyncMutex.withPermits(1)(
         Effect.gen(function* () {
@@ -986,7 +1163,26 @@ const makeStudio = Effect.gen(function* () {
       ),
 
     startRun: (request) =>
-      withActiveScope(request.expectedScope, (scope) => dispatcher.startRun(scope, request)),
+      withActiveScope(request.expectedScope, (scope) =>
+        Effect.gen(function* () {
+          const key = chatDeleteKey(scopeKeyOf(scope), request.chatId);
+          if (gitMutatingChatKeys.has(key)) {
+            return gitActionBusy;
+          }
+          if (gitMutatingCheckoutKeys.size > 0) {
+            const ctx = yield* chatWorktree.readContext(scope, request.chatId);
+            if (
+              ctx !== null &&
+              (ctx.chat.executionMode === "main" || ctx.chat.executionMode === "folder") &&
+              ctx.codebase !== undefined &&
+              gitMutatingCheckoutKeys.has(ctx.codebase.rootPath)
+            ) {
+              return gitActionBusy;
+            }
+          }
+          return yield* dispatcher.startRun(scope, request);
+        }),
+      ),
 
     cancelRun: (request) =>
       Effect.gen(function* () {

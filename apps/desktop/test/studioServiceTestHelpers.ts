@@ -75,6 +75,8 @@ export const makeStudioHarness = (options?: {
   readonly sheetsWorkerFactory?: SheetsWorkerFactory;
   readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
   readonly wrapStore?: (real: StudioStoreService) => Partial<StudioStoreService>;
+  /** The `gh` Studio's PR loop runs; missing pins none, so tests never reach a real one. */
+  readonly ghBinary?: string | null;
   readonly pickFiles?: () => Effect.Effect<ReadonlyArray<string>, StudioDirectoryError>;
   readonly pickFolder?: () => Effect.Effect<string | null, StudioDirectoryError>;
   readonly pickSavePath?: (
@@ -375,6 +377,7 @@ export const makeStudioHarness = (options?: {
             ...(options?.slidesPdfPrinter !== undefined
               ? { slidesPdfPrinter: options.slidesPdfPrinter }
               : {}),
+            ghBinary: options?.ghBinary ?? null,
           }),
         ),
       ),

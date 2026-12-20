@@ -21,6 +21,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "../ui/dropdown-menu.tsx";
+import { StudioThreadDiffCounts } from "./studio-changes-chrome.tsx";
 import { StudioClayScanner } from "./studio-clay-scanner.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
@@ -99,16 +100,30 @@ export function StudioThreadRow({
       <button
         type="button"
         aria-current={selected ? "page" : undefined}
-        onClick={onOpen}
+        onClick={(event) => {
+          onOpen();
+          if (
+            event.target instanceof Element &&
+            event.target.closest("[data-studio-diff-counts]") !== null
+          ) {
+            actions.openDiffPane(chat.chatId);
+          }
+        }}
         className={cn(pageButtonClass, "pr-8", caption !== null && "h-auto min-h-7 py-1")}
       >
         {caption === null ? (
-          <span className="min-w-0 flex-1 truncate">{title}</span>
+          <>
+            <span className="min-w-0 flex-1 truncate">{title}</span>
+            <StudioThreadDiffCounts chatId={chat.chatId} />
+          </>
         ) : (
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="truncate">{title}</span>
-            <span className="truncate font-mono text-[11px]/4 font-normal text-muted-foreground">
-              {caption}
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="truncate font-mono text-[11px]/4 font-normal text-muted-foreground">
+                {caption}
+              </span>
+              <StudioThreadDiffCounts chatId={chat.chatId} />
             </span>
           </span>
         )}

@@ -1,4 +1,5 @@
 import type { StudioScope } from "@zeke/shared";
+import type { StudioChatDiffSummary } from "@zeke/shared/studioDiff";
 import type { StoreApi } from "zustand/vanilla";
 import type { StudioAnswer, StudioZekeApi } from "../../studioIpc.ts";
 import { withChatChanged } from "./studioOrganizeActions.ts";
@@ -24,7 +25,19 @@ type CodebaseActionKeys =
   | "inspectChatWorktree"
   | "openChatInTerminal"
   | "openChatInEditor"
-  | "revealChatFolder";
+  | "revealChatFolder"
+  | "refreshDiffSummary"
+  | "loadFileDiff"
+  | "openDiffPane"
+  | "selectDiffFile"
+  | "closeDiffPane"
+  | "openPrPanel"
+  | "closePrPanel"
+  | "refreshPrStatus"
+  | "commitChatChanges"
+  | "pushChatBranch"
+  | "createChatPr"
+  | "mergeChatPr";
 
 export interface StudioCodebaseDeps {
   readonly getApi: () => StudioZekeApi | undefined;
@@ -37,10 +50,39 @@ const notReady: StudioCodebaseResult<never> = {
   message: "Studio isn't ready yet. Try again in a moment.",
 };
 
+const omitKeys = <T>(
+  record: Readonly<Record<string, T>>,
+  keys: ReadonlySet<string>,
+): Readonly<Record<string, T>> => {
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [k, v] of Object.entries(record)) {
+    if (keys.has(k)) {
+      changed = true;
+    } else {
+      next[k] = v;
+    }
+  }
+  return changed ? next : record;
+};
+
 export const createStudioCodebaseActions = (
   deps: StudioCodebaseDeps,
-): Pick<StudioStoreActions, CodebaseActionKeys> => {
+): {
+  readonly actions: Pick<StudioStoreActions, CodebaseActionKeys>;
+  readonly resetTrackers: () => void;
+} => {
   const { getApi, get, set } = deps;
+  // One summary read per thread at a time: callers share the read in flight.
+  const summaryReads = new Map<string, Promise<StudioChatDiffSummary | null>>();
+  const rereadAfter = new Set<string>();
+  const prStatusSeq = new Map<string, number>();
+
+  const resetTrackers = () => {
+    summaryReads.clear();
+    rereadAfter.clear();
+    prStatusSeq.clear();
+  };
 
   /** Runs one call in the current scope; a scope switch mid-call drops its answer. */
   const call = async <T>(
@@ -70,106 +112,274 @@ export const createStudioCodebaseActions = (
   };
 
   return {
-    pickCodebaseFolder: () =>
-      call("Could not open the folder picker.", (api, scope) =>
-        api.pickStudioCodebaseFolder({ expectedScope: scope }),
-      ),
+    resetTrackers,
+    actions: {
+      pickCodebaseFolder: () =>
+        call("Could not open the folder picker.", (api, scope) =>
+          api.pickStudioCodebaseFolder({ expectedScope: scope }),
+        ),
 
-    attachProjectCodebase: (input) =>
-      call(
-        "Could not attach this folder.",
-        (api, scope) =>
-          api.attachStudioProjectCodebase({
-            projectId: input.projectId,
-            rootPath: input.rootPath,
-            defaultMode: input.defaultMode,
-            setupCommand: input.setupCommand,
-            setupApproved: input.setupApproved,
-            trustConfirmed: true,
-            expectedScope: scope,
-          }),
-        (codebase) =>
-          set((prev) => ({ codebases: upsertStudioCodebase(prev.codebases, codebase) })),
-      ),
+      attachProjectCodebase: (input) =>
+        call(
+          "Could not attach this folder.",
+          (api, scope) =>
+            api.attachStudioProjectCodebase({
+              projectId: input.projectId,
+              rootPath: input.rootPath,
+              defaultMode: input.defaultMode,
+              setupCommand: input.setupCommand,
+              setupApproved: input.setupApproved,
+              trustConfirmed: true,
+              expectedScope: scope,
+            }),
+          (codebase) =>
+            set((prev) => ({ codebases: upsertStudioCodebase(prev.codebases, codebase) })),
+        ),
 
-    updateProjectCodebase: (codebaseId, patch) =>
-      call(
-        "Could not save this folder's settings.",
-        (api, scope) =>
-          api.updateStudioProjectCodebase({ codebaseId, ...patch, expectedScope: scope }),
-        (codebase) =>
-          set((prev) => ({ codebases: upsertStudioCodebase(prev.codebases, codebase) })),
-      ),
+      updateProjectCodebase: (codebaseId, patch) =>
+        call(
+          "Could not save this folder's settings.",
+          (api, scope) =>
+            api.updateStudioProjectCodebase({ codebaseId, ...patch, expectedScope: scope }),
+          (codebase) =>
+            set((prev) => ({ codebases: upsertStudioCodebase(prev.codebases, codebase) })),
+        ),
 
-    detachProjectCodebase: async (codebaseId) => {
-      const result = await call(
-        "Could not detach this folder.",
-        (api, scope) => api.detachStudioProjectCodebase({ codebaseId, expectedScope: scope }),
-        () =>
-          set((prev) => ({
-            codebases: prev.codebases.filter((codebase) => codebase.codebaseId !== codebaseId),
-            ...(prev.newChatCodebaseId === codebaseId
-              ? { newChatCodebaseId: null, newChatExecutionMode: "project_only" as const }
-              : {}),
-          })),
-      );
-      return result.ok ? { ok: true, data: true } : result;
-    },
+      detachProjectCodebase: async (codebaseId) => {
+        const result = await call(
+          "Could not detach this folder.",
+          (api, scope) => api.detachStudioProjectCodebase({ codebaseId, expectedScope: scope }),
+          () =>
+            set((prev) => {
+              const affectedChatIds = new Set<string>();
+              for (const entry of prev.chats) {
+                if (entry.chat.codebaseId === codebaseId) {
+                  affectedChatIds.add(entry.chat.chatId);
+                }
+              }
+              for (const page of Object.values(prev.chatPages)) {
+                if (page.chat.codebaseId === codebaseId) {
+                  affectedChatIds.add(page.chatId);
+                }
+              }
+              return {
+                codebases: prev.codebases.filter((codebase) => codebase.codebaseId !== codebaseId),
+                ...(affectedChatIds.size > 0
+                  ? {
+                      diffSummaries: omitKeys(prev.diffSummaries, affectedChatIds),
+                      diffSummaryErrors: omitKeys(prev.diffSummaryErrors, affectedChatIds),
+                      prStatuses: omitKeys(prev.prStatuses, affectedChatIds),
+                      ...(prev.diffPane !== null && affectedChatIds.has(prev.diffPane.chatId)
+                        ? { diffPane: null }
+                        : {}),
+                      ...(prev.prPanelChatId !== null && affectedChatIds.has(prev.prPanelChatId)
+                        ? { prPanelChatId: null }
+                        : {}),
+                    }
+                  : {}),
+                ...(prev.newChatCodebaseId === codebaseId
+                  ? { newChatCodebaseId: null, newChatExecutionMode: "project_only" as const }
+                  : {}),
+              };
+            }),
+        );
+        return result.ok ? { ok: true, data: true } : result;
+      },
 
-    setExecutionTarget: async (target) => {
-      const chatId = get().selectedChatId;
-      if (chatId === null) {
-        set({ newChatCodebaseId: target.codebaseId, newChatExecutionMode: target.executionMode });
-        return;
-      }
-      const result = await call(
-        "Could not change this thread's folder.",
-        (api, scope) =>
-          api.setStudioChatExecutionTarget({
+      setExecutionTarget: async (target) => {
+        const chatId = get().selectedChatId;
+        if (chatId === null) {
+          set({ newChatCodebaseId: target.codebaseId, newChatExecutionMode: target.executionMode });
+          return;
+        }
+        const result = await call(
+          "Could not change this thread's folder.",
+          (api, scope) =>
+            api.setStudioChatExecutionTarget({
+              chatId,
+              codebaseId: target.codebaseId,
+              executionMode: target.executionMode,
+              expectedScope: scope,
+            }),
+          (chat) =>
+            set((prev) => {
+              const cleared = new Set([chat.chatId]);
+              return {
+                ...withChatChanged(prev, chat),
+                diffSummaries: omitKeys(prev.diffSummaries, cleared),
+                diffSummaryErrors: omitKeys(prev.diffSummaryErrors, cleared),
+                prStatuses: omitKeys(prev.prStatuses, cleared),
+                ...(prev.diffPane?.chatId === chat.chatId ? { diffPane: null } : {}),
+                ...(prev.prPanelChatId === chat.chatId ? { prPanelChatId: null } : {}),
+              };
+            }),
+        );
+        if (!result.ok) {
+          set({ actionError: result.message });
+        }
+      },
+
+      inspectChatWorktree: async (chatId) => {
+        const result = await call("Could not read this thread's worktree.", (api, scope) =>
+          api.inspectStudioChatWorktree({ chatId, expectedScope: scope }),
+        );
+        return result.ok ? result.data : null;
+      },
+
+      openChatInTerminal: async (chatId) => {
+        const result = await call("Could not open Terminal.", (api, scope) =>
+          api.openStudioChatInTerminal({ chatId, expectedScope: scope }),
+        );
+        if (!result.ok) {
+          set({ actionError: result.message });
+        }
+      },
+
+      openChatInEditor: async (chatId) => {
+        const result = await call("Could not open this folder.", (api, scope) =>
+          api.openStudioChatInEditor({ chatId, expectedScope: scope }),
+        );
+        if (!result.ok) {
+          set({ actionError: result.message });
+        }
+      },
+
+      revealChatFolder: async (chatId) => {
+        const result = await call("Could not show this folder.", (api, scope) =>
+          api.revealStudioChatFolder({ chatId, expectedScope: scope }),
+        );
+        if (!result.ok) {
+          set({ actionError: result.message });
+        }
+      },
+
+      refreshDiffSummary: (chatId) => {
+        const inFlight = summaryReads.get(chatId);
+        if (inFlight !== undefined) {
+          // A read already under way may predate what changed since: read once more after it.
+          rereadAfter.add(chatId);
+          return inFlight;
+        }
+        const readOnce = (): Promise<StudioChatDiffSummary | null> =>
+          call("Could not read this thread's changes.", (api, scope) =>
+            api.getStudioChatDiffSummary({ chatId, expectedScope: scope }),
+          ).then((result) => {
+            if (!result.ok) {
+              set((prev) => ({
+                diffSummaryErrors: { ...prev.diffSummaryErrors, [chatId]: result.message },
+              }));
+              return null;
+            }
+            set((prev) => ({
+              diffSummaries: { ...prev.diffSummaries, [chatId]: result.data },
+              diffSummaryErrors: omitKeys(prev.diffSummaryErrors, new Set([chatId])),
+            }));
+            return result.data;
+          });
+        const read = (async () => {
+          let latest = await readOnce();
+          while (rereadAfter.delete(chatId)) {
+            latest = await readOnce();
+          }
+          return latest;
+        })().finally(() => {
+          summaryReads.delete(chatId);
+        });
+        summaryReads.set(chatId, read);
+        return read;
+      },
+
+      loadFileDiff: (chatId, filePath) =>
+        call("Could not read this file's changes.", (api, scope) =>
+          api.getStudioChatFileDiff({ chatId, filePath, expectedScope: scope }),
+        ),
+
+      openDiffPane: (chatId, filePath = null) => {
+        if (get().previewTarget !== null) {
+          get().actions.closeFilePreview();
+        }
+        set({ diffPane: { chatId, filePath }, prPanelChatId: null });
+      },
+
+      selectDiffFile: (filePath) => {
+        const pane = get().diffPane;
+        if (pane !== null && pane.filePath !== filePath) {
+          set({ diffPane: { chatId: pane.chatId, filePath } });
+        }
+      },
+
+      closeDiffPane: () => {
+        set({ diffPane: null });
+      },
+
+      openPrPanel: (chatId) => {
+        if (get().previewTarget !== null) {
+          get().actions.closeFilePreview();
+        }
+        set({ prPanelChatId: chatId, diffPane: null });
+      },
+
+      closePrPanel: () => {
+        set({ prPanelChatId: null });
+      },
+
+      refreshPrStatus: (chatId) => {
+        const seq = (prStatusSeq.get(chatId) ?? 0) + 1;
+        prStatusSeq.set(chatId, seq);
+        return call(
+          "Could not read this branch's pull request.",
+          (api, scope) => api.getStudioChatPrStatus({ chatId, expectedScope: scope }),
+          (status) => {
+            if (prStatusSeq.get(chatId) !== seq) {
+              return;
+            }
+            set((prev) => ({ prStatuses: { ...prev.prStatuses, [chatId]: status } }));
+          },
+        );
+      },
+
+      commitChatChanges: async (chatId, message) => {
+        const result = await call("Could not commit these changes.", (api, scope) =>
+          api.commitStudioChatChanges({ chatId, message, stageAll: true, expectedScope: scope }),
+        );
+        if (result.ok) {
+          void get().actions.refreshDiffSummary(chatId);
+        }
+        return result;
+      },
+
+      pushChatBranch: async (chatId) => {
+        const result = await call("Could not push this branch.", (api, scope) =>
+          api.pushStudioChatBranch({ chatId, expectedScope: scope }),
+        );
+        return result.ok ? { ok: true, data: true } : result;
+      },
+
+      createChatPr: (chatId, input) =>
+        call("Could not open this PR.", (api, scope) =>
+          api.createStudioChatPr({
             chatId,
-            codebaseId: target.codebaseId,
-            executionMode: target.executionMode,
+            title: input.title,
+            body: input.body,
+            ...(input.baseBranch !== undefined ? { baseBranch: input.baseBranch } : {}),
+            draft: input.draft,
             expectedScope: scope,
           }),
-        (chat) => set((prev) => withChatChanged(prev, chat)),
-      );
-      if (!result.ok) {
-        set({ actionError: result.message });
-      }
-    },
+        ),
 
-    inspectChatWorktree: async (chatId) => {
-      const result = await call("Could not read this thread's worktree.", (api, scope) =>
-        api.inspectStudioChatWorktree({ chatId, expectedScope: scope }),
-      );
-      return result.ok ? result.data : null;
-    },
-
-    openChatInTerminal: async (chatId) => {
-      const result = await call("Could not open Terminal.", (api, scope) =>
-        api.openStudioChatInTerminal({ chatId, expectedScope: scope }),
-      );
-      if (!result.ok) {
-        set({ actionError: result.message });
-      }
-    },
-
-    openChatInEditor: async (chatId) => {
-      const result = await call("Could not open this folder.", (api, scope) =>
-        api.openStudioChatInEditor({ chatId, expectedScope: scope }),
-      );
-      if (!result.ok) {
-        set({ actionError: result.message });
-      }
-    },
-
-    revealChatFolder: async (chatId) => {
-      const result = await call("Could not show this folder.", (api, scope) =>
-        api.revealStudioChatFolder({ chatId, expectedScope: scope }),
-      );
-      if (!result.ok) {
-        set({ actionError: result.message });
-      }
+      mergeChatPr: async (chatId, input) => {
+        const result = await call("Could not merge this PR.", (api, scope) =>
+          api.mergeStudioChatPr({
+            chatId,
+            prNumber: input.prNumber,
+            expectedHeadSha: input.expectedHeadSha,
+            method: input.method,
+            confirmed: true,
+            expectedScope: scope,
+          }),
+        );
+        return result.ok ? { ok: true, data: true } : result;
+      },
     },
   };
 };

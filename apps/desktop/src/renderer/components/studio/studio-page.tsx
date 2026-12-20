@@ -49,6 +49,10 @@ import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-
 import { StudioPageHeading } from "./studio-page-heading.tsx";
 import { StudioThreadCheckoutActions } from "./studio-thread-checkout-actions.tsx";
 import { type StudioPreviewFocus, StudioPreviewPane } from "./studio-preview-pane.tsx";
+import { StudioChangesSummaryBar } from "./studio-changes-chrome.tsx";
+import { StudioDiffPane } from "./studio-diff-pane.tsx";
+import { StudioPrPanel } from "./studio-pr-panel.tsx";
+import { useStudioDiffAutoRefresh } from "../../lib/studioGitReview.ts";
 import { StudioProjectHome } from "./studio-project-home.tsx";
 import { StudioFirstRunHome } from "./studio-first-run-home.tsx";
 import { StudioOnboarding } from "./studio-onboarding.tsx";
@@ -798,16 +802,31 @@ export function StudioPage({
   const meta = unusualStatusMeta(activeRunStatus, runnerPhase);
   const errorText = actionError ?? chatError ?? snapshotError ?? notice;
 
+  useStudioDiffAutoRefresh();
+
   // Expanded for one preview open: closing it, reopening the same file, or opening another goes back to split.
+  // The diff viewer stays expanded while its files are switched, so it is keyed by its thread.
   const previewTarget = useStudioStore((s) => s.previewTarget);
-  const [expandedTarget, setExpandedTarget] = useState<typeof previewTarget>(null);
-  const expanded = previewTarget !== null && expandedTarget === previewTarget;
+  const diffPaneKey = useStudioStore((s) =>
+    s.activeView === "chats" && s.diffPane !== null && s.diffPane.chatId === s.selectedChatId
+      ? `diff:${s.diffPane.chatId}`
+      : null,
+  );
+  const expandKey: object | string | null = previewTarget ?? diffPaneKey;
+  const [expandedTarget, setExpandedTarget] = useState<object | string | null>(null);
+  const expanded = expandKey !== null && expandedTarget === expandKey;
   const hasComposer = activeView !== "files";
+  // Closing or replacing the pane forgets its expansion, so the next one opens beside the chat.
+  const [lastExpandKey, setLastExpandKey] = useState(expandKey);
+  if (lastExpandKey !== expandKey) {
+    setLastExpandKey(expandKey);
+    if (expandedTarget !== null) {
+      setExpandedTarget(null);
+    }
+  }
   const toggleExpanded = useCallback(() => {
-    setExpandedTarget((current) =>
-      current !== null && current === previewTarget ? null : previewTarget,
-    );
-  }, [previewTarget]);
+    setExpandedTarget((current) => (current !== null && current === expandKey ? null : expandKey));
+  }, [expandKey]);
   const askStudio = useCallback(() => {
     setExpandedTarget(null);
     // The message box is back in the page on the next frame.
@@ -815,7 +834,7 @@ export function StudioPage({
       document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Studio"]')?.focus();
     });
   }, []);
-  useShortcut(previewTarget !== null ? studioExpandPreviewShortcut : null, toggleExpanded, {
+  useShortcut(expandKey !== null ? studioExpandPreviewShortcut : null, toggleExpanded, {
     when: () => !coveredBySettings && !modalDialogIsOpen(),
   });
   useShortcut(expanded && hasComposer ? studioAskStudioShortcut : null, askStudio, {
@@ -899,12 +918,16 @@ export function StudioPage({
 
               <StudioProviderSetupSlot />
 
+              <StudioChangesSummaryBar />
+
               <StudioComposer />
             </div>
           )}
         </div>
 
         <StudioPreviewPane focus={focus} />
+        <StudioDiffPane focus={focus} />
+        <StudioPrPanel />
       </div>
 
       <StudioHandoffDialog />

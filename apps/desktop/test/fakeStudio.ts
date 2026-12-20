@@ -29,6 +29,7 @@ import type {
   StudioStartNewChatWithFileResult,
   StudioZekeApi,
 } from "../src/studioIpc.ts";
+import { emptyStudioDiffSummary } from "@zeke/shared/studioDiff";
 import type { StudioPrivateCopyZekeApi } from "../src/studioPrivateCopyIpc.ts";
 import type { StudioPublishZekeApi } from "../src/studioPublishIpc.ts";
 
@@ -815,6 +816,78 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         return options.studioHandlers.revealStudioChatFolder(request);
       }
       return Promise.resolve({ ok: true, data: { revealed: true } });
+    },
+    getStudioChatDiffSummary: (request) => {
+      record("getStudioChatDiffSummary", request);
+      if (options.studioHandlers?.getStudioChatDiffSummary !== undefined) {
+        return options.studioHandlers.getStudioChatDiffSummary(request);
+      }
+      return Promise.resolve({
+        ok: true,
+        data: emptyStudioDiffSummary("2026-01-01T00:00:00.000Z"),
+      });
+    },
+    getStudioChatFileDiff: (request) => {
+      record("getStudioChatFileDiff", request);
+      if (options.studioHandlers?.getStudioChatFileDiff !== undefined) {
+        return options.studioHandlers.getStudioChatFileDiff(request);
+      }
+      return Promise.resolve({
+        ok: false,
+        error: "invalid_state" as const,
+        message: "This file has no changes to show. Refresh to see the latest.",
+      });
+    },
+    getStudioChatPrStatus: (request) => {
+      record("getStudioChatPrStatus", request);
+      if (options.studioHandlers?.getStudioChatPrStatus !== undefined) {
+        return options.studioHandlers.getStudioChatPrStatus(request);
+      }
+      return Promise.resolve({
+        ok: true,
+        data: {
+          available: false,
+          unavailableReason: "no_git" as const,
+          branch: null,
+          baseBranch: null,
+          hasUncommittedChanges: false,
+          aheadCount: 0,
+          behindCount: 0,
+          hasUpstream: false,
+          pr: null,
+        },
+      });
+    },
+    commitStudioChatChanges: (request) => {
+      record("commitStudioChatChanges", request);
+      if (options.studioHandlers?.commitStudioChatChanges !== undefined) {
+        return options.studioHandlers.commitStudioChatChanges(request);
+      }
+      return Promise.resolve({ ok: true, data: { sha: "abc1234", branch: null } });
+    },
+    pushStudioChatBranch: (request) => {
+      record("pushStudioChatBranch", request);
+      if (options.studioHandlers?.pushStudioChatBranch !== undefined) {
+        return options.studioHandlers.pushStudioChatBranch(request);
+      }
+      return Promise.resolve({ ok: true, data: { branch: "feat/thread", remote: "origin" } });
+    },
+    createStudioChatPr: (request) => {
+      record("createStudioChatPr", request);
+      if (options.studioHandlers?.createStudioChatPr !== undefined) {
+        return options.studioHandlers.createStudioChatPr(request);
+      }
+      return Promise.resolve({
+        ok: true,
+        data: { url: "https://github.com/example/repo/pull/1", number: 1 },
+      });
+    },
+    mergeStudioChatPr: (request) => {
+      record("mergeStudioChatPr", request);
+      if (options.studioHandlers?.mergeStudioChatPr !== undefined) {
+        return options.studioHandlers.mergeStudioChatPr(request);
+      }
+      return Promise.resolve({ ok: true, data: { merged: true as const } });
     },
     moveStudioFileToProject: (request) => {
       record("moveStudioFileToProject", request);

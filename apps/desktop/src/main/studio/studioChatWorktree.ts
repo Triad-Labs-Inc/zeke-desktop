@@ -55,6 +55,14 @@ export interface ChatWorktreeContext {
   readonly projectCodebases: ReadonlyArray<StudioProjectCodebase>;
 }
 
+/** A coding thread's verified Git checkout, for diff and PR reads. */
+export interface ChatGitFolder {
+  readonly git: string;
+  readonly folder: string;
+  readonly codebase: StudioProjectCodebase;
+  readonly mode: "worktree" | "main";
+}
+
 interface VerifiedChatWorktree {
   readonly git: string;
   readonly codebase: StudioProjectCodebase;
@@ -331,6 +339,38 @@ export const makeStudioChatWorktree = (deps: {
       return chat.workDir !== null && isDirectory(chat.workDir) ? chat.workDir : null;
     });
 
+  /**
+   * The Git checkout a coding thread works in, verified: its own worktree, or
+   * the attached repository's canonical root for Main folder. `null` for a
+   * project-only thread, a plain folder, or no usable `git`.
+   */
+  const gitFolderOfContext = (ctx: ChatWorktreeContext): Effect.Effect<ChatGitFolder | null> =>
+    Effect.gen(function* () {
+      const { chat, codebase } = ctx;
+      if (codebase === undefined || !codebase.isGitRepo) {
+        return null;
+      }
+      if (chat.executionMode === "worktree") {
+        const found = yield* ownedWorktreeOfContext(ctx);
+        return found === null
+          ? null
+          : { git: found.git, folder: found.owned.path, codebase, mode: "worktree" as const };
+      }
+      if (chat.executionMode !== "main") {
+        return null;
+      }
+      const git = yield* gitBinary;
+      if (git === null) {
+        return null;
+      }
+      const folder = yield* Effect.try(() =>
+        canonicalizeCodebaseFolder(codebase.rootPath, directories) === codebase.rootPath
+          ? codebase.rootPath
+          : null,
+      ).pipe(Effect.orElseSucceed(() => null));
+      return folder === null ? null : { git, folder, codebase, mode: "main" as const };
+    });
+
   const noFolder = {
     ok: false as const,
     error: "invalid_state" as const,
@@ -430,6 +470,7 @@ export const makeStudioChatWorktree = (deps: {
 
   return {
     readContext,
+    gitFolderOfContext,
     inspect,
     inspectWithContext,
     removeForDelete,

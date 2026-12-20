@@ -12,6 +12,8 @@ import type {
   StudioRun,
   StudioSettings,
 } from "@zeke/shared";
+import type { StudioChatDiffSummary } from "@zeke/shared/studioDiff";
+import type { StudioChatPrStatus } from "@zeke/shared/studioPrLoop";
 import type { StudioPendingHandoff, StudioRenameAmbiguityNotice } from "./studioStoreTypes.ts";
 import { isTerminalRunStatus, upsertStudioActivity } from "@zeke/shared/studioState";
 import type {
@@ -455,6 +457,11 @@ export interface RemovableChatSlice {
   readonly dirtyChats: Readonly<Record<string, boolean>>;
   readonly draftsByChat: Readonly<Record<string, string>>;
   readonly pendingAttachmentsByChat?: Readonly<Record<string, ReadonlyArray<StudioAttachmentRef>>>;
+  readonly diffSummaries?: Readonly<Record<string, StudioChatDiffSummary>>;
+  readonly diffSummaryErrors?: Readonly<Record<string, string>>;
+  readonly prStatuses?: Readonly<Record<string, StudioChatPrStatus>>;
+  readonly diffPane?: { readonly chatId: string; readonly filePath: string | null } | null;
+  readonly prPanelChatId?: string | null;
   readonly pendingHandoff: StudioPendingHandoff | null;
   readonly loadingHandoffPreview: boolean;
 }
@@ -486,6 +493,11 @@ export const removeChatsFromState = (
   const nextDrafts = { ...prev.draftsByChat };
   const nextPendingAttachments =
     prev.pendingAttachmentsByChat !== undefined ? { ...prev.pendingAttachmentsByChat } : undefined;
+  const nextDiffSummaries =
+    prev.diffSummaries !== undefined ? { ...prev.diffSummaries } : undefined;
+  const nextDiffSummaryErrors =
+    prev.diffSummaryErrors !== undefined ? { ...prev.diffSummaryErrors } : undefined;
+  const nextPrStatuses = prev.prStatuses !== undefined ? { ...prev.prStatuses } : undefined;
 
   for (const id of idSet) {
     delete nextPages[id];
@@ -497,11 +509,22 @@ export const removeChatsFromState = (
     if (nextPendingAttachments !== undefined) {
       delete nextPendingAttachments[id];
     }
+    if (nextDiffSummaries !== undefined) {
+      delete nextDiffSummaries[id];
+    }
+    if (nextDiffSummaryErrors !== undefined) {
+      delete nextDiffSummaryErrors[id];
+    }
+    if (nextPrStatuses !== undefined) {
+      delete nextPrStatuses[id];
+    }
   }
 
   const selectionCleared = prev.selectedChatId !== null && idSet.has(prev.selectedChatId);
   const handoffCleared =
     selectionCleared || (prev.pendingHandoff != null && idSet.has(prev.pendingHandoff.chatId));
+  const diffPaneCleared = prev.diffPane != null && idSet.has(prev.diffPane.chatId);
+  const prPanelCleared = prev.prPanelChatId != null && idSet.has(prev.prPanelChatId);
   return {
     selectionCleared,
     patch: {
@@ -517,6 +540,11 @@ export const removeChatsFromState = (
       ...(nextPendingAttachments !== undefined
         ? { pendingAttachmentsByChat: nextPendingAttachments }
         : {}),
+      ...(nextDiffSummaries !== undefined ? { diffSummaries: nextDiffSummaries } : {}),
+      ...(nextDiffSummaryErrors !== undefined ? { diffSummaryErrors: nextDiffSummaryErrors } : {}),
+      ...(nextPrStatuses !== undefined ? { prStatuses: nextPrStatuses } : {}),
+      ...(diffPaneCleared ? { diffPane: null } : {}),
+      ...(prPanelCleared ? { prPanelChatId: null } : {}),
       selectedChatId: selectionCleared ? null : prev.selectedChatId,
       ...(selectionCleared ? { selectedPermissionMode: newChatMode } : {}),
       ...(handoffCleared ? { pendingHandoff: null, loadingHandoffPreview: false } : {}),
