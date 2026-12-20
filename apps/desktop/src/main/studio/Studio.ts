@@ -352,8 +352,11 @@ const makeStudio = Effect.gen(function* () {
 
   const dispatcher = makeStudioDispatcher({
     checkoutLeases,
-    onCheckoutReady: (entry, workDir) =>
-      turnSnapshots.captureTurnStart(entry.scope, entry.chatId, entry.runId, workDir),
+    onCheckoutReady: (entry, workDir, isCancelled) =>
+      turnSnapshots.captureTurnStart(entry.scope, entry.chatId, entry.runId, workDir, isCancelled),
+    onStartupAborted: (runId) => {
+      turnSnapshots.discardOpenTurn(runId);
+    },
     store,
     directories,
     supervisor,

@@ -173,6 +173,7 @@ export const createStudioCodebaseActions = (
                       diffSummaries: omitKeys(prev.diffSummaries, affectedChatIds),
                       diffSummaryErrors: omitKeys(prev.diffSummaryErrors, affectedChatIds),
                       prStatuses: omitKeys(prev.prStatuses, affectedChatIds),
+                      turnSnapshots: omitKeys(prev.turnSnapshots, affectedChatIds),
                       ...(prev.diffPane !== null && affectedChatIds.has(prev.diffPane.chatId)
                         ? { diffPane: null }
                         : {}),
@@ -213,6 +214,7 @@ export const createStudioCodebaseActions = (
                 diffSummaries: omitKeys(prev.diffSummaries, cleared),
                 diffSummaryErrors: omitKeys(prev.diffSummaryErrors, cleared),
                 prStatuses: omitKeys(prev.prStatuses, cleared),
+                turnSnapshots: omitKeys(prev.turnSnapshots, cleared),
                 ...(prev.diffPane?.chatId === chat.chatId ? { diffPane: null } : {}),
                 ...(prev.prPanelChatId === chat.chatId ? { prPanelChatId: null } : {}),
               };

@@ -70,6 +70,7 @@ import {
   makeLibraryFileLock,
   promoteFileVersionToLibrary,
   studioMaxLibraryVersions,
+  StudioPromotionError,
   type StudioLibraryFileLock,
 } from "./studioLibraryPromotion.ts";
 import {
@@ -1121,15 +1122,23 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           ctx.chatId !== undefined && ctx.chatId !== null
             ? yield* store.getChat(scope, ctx.chatId).pipe(Effect.orElseSucceed(() => undefined))
             : undefined;
-        const tiers = [
-          ...(chat !== undefined ? [{ sourceChatId: chat.chatId, limit: 200 }] : []),
-          ...(chat?.projectId !== undefined && chat.projectId !== null
-            ? [{ projectId: chat.projectId, limit: 500 }]
-            : []),
-          { limit: 500 },
+        const chatProjectId = chat?.projectId ?? null;
+        const tiers: ReadonlyArray<{
+          readonly filter: {
+            readonly sourceChatId?: string;
+            readonly projectId?: string;
+            readonly limit: number;
+          };
+          readonly unattachedOnly?: boolean;
+        }> = [
+          ...(chat !== undefined ? [{ filter: { sourceChatId: chat.chatId, limit: 200 } }] : []),
+          ...(chatProjectId !== null ? [{ filter: { projectId: chatProjectId, limit: 500 } }] : []),
+          // When a chat belongs to a project, title fallback never crosses into
+          // *another* project's files (callers can still pass an explicit `fileId`).
+          { filter: { limit: 500 }, unattachedOnly: chatProjectId !== null },
         ];
         for (const tier of tiers) {
-          const files = yield* store.listLibraryFiles(scope, tier).pipe(
+          const files = yield* store.listLibraryFiles(scope, tier.filter).pipe(
             Effect.catch((err) => {
               onStoreError?.(scope, err);
               return Effect.succeed(null);
@@ -1138,7 +1147,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           if (files === null) {
             return failDocOp("storage_error", "Could not search Studio files.");
           }
-          const found = files.filter(matches);
+          const found = files.filter(
+            (file) => matches(file) && (tier.unattachedOnly !== true || file.projectId === null),
+          );
           if (found.length > 1) {
             return failDocOp(
               "invalid_payload",
@@ -1195,7 +1206,13 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         fileId,
         Effect.gen(function* () {
           // An unsaved edit made in another app becomes the newest point first.
+          if (!isContextActive(ctx)) {
+            return inactiveCtxError();
+          }
           const reconciled = yield* reconcileLiveExternalEditUnlocked(ctx, fileId);
+          if (!reconciled.ok && (reconciled.error === "not_found" || !isContextActive(ctx))) {
+            return reconciled;
+          }
           const file = reconciled.ok ? reconciled.file : resolved.file;
           const versions = yield* store
             .listLibraryFileVersions(scope, fileId)
@@ -1327,6 +1344,15 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         fileId,
         checkpoint.checkpointId,
         {
+          beforeCommit: () =>
+            isContextActive(ctx)
+              ? Effect.void
+              : Effect.fail(
+                  new StudioPromotionError({
+                    code: "io_error",
+                    message: "Studio session or scope is no longer active.",
+                  }),
+                ),
           validate: (file, bytes) =>
             validateRestoredBytes(scope, file, bytes).pipe(
               Effect.tap((checked) =>

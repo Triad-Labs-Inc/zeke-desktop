@@ -107,6 +107,7 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
           return;
         }
         case "run_dropped": {
+          deps.turnSnapshots?.discardOpenTurn(event.runId);
           dispatcher.clearPendingFallbackReceipt(event.runId);
           scheduler.releaseActive(event.runId);
           yield* dispatcher.pumpScheduler;
@@ -133,7 +134,16 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
         case "runner_crashed": {
           for (const runId of event.interruptedRunIds) {
             dispatcher.clearPendingFallbackReceipt(runId);
+            const closingSnapshot =
+              deps.turnSnapshots === undefined
+                ? null
+                : yield* deps.turnSnapshots.beginTurnEndByRunId(runId);
             scheduler.releaseActive(runId);
+            if (closingSnapshot !== null) {
+              yield* deps.forkInBackground === undefined
+                ? closingSnapshot
+                : deps.forkInBackground(closingSnapshot);
+            }
           }
           // Interrupted runs are NEVER auto-restarted; user explicitly chooses Continue or Retry.
           if (currentScope !== null && knownOpenScopes.has(scopeKeyOf(currentScope))) {

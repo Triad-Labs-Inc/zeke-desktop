@@ -192,16 +192,23 @@ export const makeCheckpointOps = (deps: {
     };
   };
 
-  const turnOf = (row: Record<string, SQLOutputValue>): StudioCodingTurnSnapshot => ({
-    runId: readTextColumn(dbPath, row.run_id),
-    chatId: readTextColumn(dbPath, row.chat_id),
-    codebaseId: readTextColumn(dbPath, row.codebase_id),
-    workDir: readTextColumn(dbPath, row.work_dir),
-    preTreeOid: readTextColumn(dbPath, row.pre_tree_oid),
-    postTreeOid: readNullableTextColumn(dbPath, row.post_tree_oid),
-    restoredAt: readNullableTextColumn(dbPath, row.restored_at),
-    createdAt: readTextColumn(dbPath, row.created_at),
-  });
+  const turnOf = (row: Record<string, SQLOutputValue>): StudioCodingTurnSnapshot => {
+    const preTreeOid = readTextColumn(dbPath, row.pre_tree_oid);
+    const postTreeOid = readNullableTextColumn(dbPath, row.post_tree_oid);
+    if (!isGitTreeOid(preTreeOid) || (postTreeOid !== null && !isGitTreeOid(postTreeOid))) {
+      return corruptRow(dbPath, "invalid_turn_snapshot_oid");
+    }
+    return {
+      runId: readTextColumn(dbPath, row.run_id),
+      chatId: readTextColumn(dbPath, row.chat_id),
+      codebaseId: readTextColumn(dbPath, row.codebase_id),
+      workDir: readTextColumn(dbPath, row.work_dir),
+      preTreeOid,
+      postTreeOid,
+      restoredAt: readNullableTextColumn(dbPath, row.restored_at),
+      createdAt: readTextColumn(dbPath, row.created_at),
+    };
+  };
 
   return {
     recordLibraryCheckpoint: (input: RecordLibraryCheckpointInput): RecordLibraryCheckpointResult =>

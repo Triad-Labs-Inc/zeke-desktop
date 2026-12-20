@@ -154,6 +154,17 @@ const ensureShadow = (
     return true;
   }).pipe(Effect.orElseSucceed(() => false));
 
+const waitForCancel = (isCancelled: () => boolean): Effect.Effect<"cancelled"> =>
+  Effect.gen(function* () {
+    while (!isCancelled()) {
+      yield* Effect.sleep(200);
+    }
+    return "cancelled" as const;
+  });
+
+const removeIndexFiles = (indexFile: string): Effect.Effect<void> =>
+  removeQuietly(indexFile).pipe(Effect.andThen(removeQuietly(`${indexFile}.lock`)));
+
 /**
  * Writes what `workDir` holds now as a tree in the private store, using a
  * copy of the store's own index (kept for speed: unchanged files are not
@@ -167,30 +178,58 @@ const captureTree = (
 ): Effect.Effect<CaptureResult> =>
   Effect.gen(function* () {
     const indexFile = path.join(paths.gitDir, `index-${tag}`);
-    yield* Effect.tryPromise(() => copyFile(paths.persistentIndex, indexFile)).pipe(Effect.ignore);
-    const env = isolatedEnv(paths, workDir, indexFile);
-    const add = yield* runStudioGitCommand(git, ["add", "--all", "--", "."], {
-      cwd: workDir,
-      timeoutMillis: captureTimeoutMillis,
-      maxStdoutBytes: 64 * 1024,
-      env,
-    });
-    if (!add.ok) {
-      yield* removeQuietly(indexFile);
-      return { ok: false as const, message: add.stderr || "Could not read the folder." };
-    }
-    const tree = yield* runStudioGitCommand(git, ["write-tree"], {
-      cwd: workDir,
-      timeoutMillis: captureTimeoutMillis,
-      maxStdoutBytes: 4 * 1024,
-      env,
-    });
-    const treeOid = tree.stdout.trim();
-    if (!tree.ok || !isGitTreeOid(treeOid)) {
-      yield* removeQuietly(indexFile);
-      return { ok: false as const, message: tree.stderr || "Could not save the folder." };
-    }
-    return { ok: true as const, treeOid, indexFile };
+    let handedOff = false;
+    return yield* Effect.gen(function* () {
+      yield* Effect.tryPromise(() => copyFile(paths.persistentIndex, indexFile)).pipe(
+        Effect.ignore,
+      );
+      const env = isolatedEnv(paths, workDir, indexFile);
+      // Drop entries that now match `.gitignore` / `info/exclude` so newly ignored
+      // files are never retained in the shadow index or reverted by `read-tree --reset -u`.
+      const ignored = yield* runStudioGitCommand(
+        git,
+        ["ls-files", "-i", "-c", "-z", "--exclude-standard"],
+        {
+          cwd: workDir,
+          timeoutMillis: captureTimeoutMillis,
+          maxStdoutBytes: 1024 * 1024,
+          readOnly: true,
+          env,
+        },
+      );
+      if (ignored.ok && ignored.stdout.length > 0) {
+        yield* runStudioGitCommand(git, ["update-index", "--force-remove", "-z", "--stdin"], {
+          cwd: workDir,
+          timeoutMillis: captureTimeoutMillis,
+          maxStdoutBytes: 64 * 1024,
+          input: ignored.stdout,
+          env,
+        });
+      }
+      const add = yield* runStudioGitCommand(git, ["add", "--all", "--", "."], {
+        cwd: workDir,
+        timeoutMillis: captureTimeoutMillis,
+        maxStdoutBytes: 64 * 1024,
+        env,
+      });
+      if (!add.ok) {
+        yield* removeIndexFiles(indexFile);
+        return { ok: false as const, message: add.stderr || "Could not read the folder." };
+      }
+      const tree = yield* runStudioGitCommand(git, ["write-tree"], {
+        cwd: workDir,
+        timeoutMillis: captureTimeoutMillis,
+        maxStdoutBytes: 4 * 1024,
+        env,
+      });
+      const treeOid = tree.stdout.trim();
+      if (!tree.ok || !isGitTreeOid(treeOid)) {
+        yield* removeIndexFiles(indexFile);
+        return { ok: false as const, message: tree.stderr || "Could not save the folder." };
+      }
+      handedOff = true;
+      return { ok: true as const, treeOid, indexFile };
+    }).pipe(Effect.onInterrupt(() => (handedOff ? Effect.void : removeIndexFiles(indexFile))));
   });
 
 const invalid = (message: string) => ({
@@ -199,24 +238,37 @@ const invalid = (message: string) => ({
   message,
 });
 
+const awaitDeferred = (pending: Deferred.Deferred<void> | undefined): Effect.Effect<void> =>
+  pending === undefined
+    ? Effect.void
+    : Deferred.await(pending).pipe(Effect.timeoutOption(listWaitMillis), Effect.asVoid);
+
 export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
   const { store, directories, leases } = deps;
-  /** Closing snapshots still being taken, per chat, so lists and the next turn wait for them. */
+  /** Closing snapshots still being taken, per chat AND per checkout workDir. */
   const closing = new Map<string, Deferred.Deferred<void>>();
+  const closingByCheckout = new Map<string, Deferred.Deferred<void>>();
   /** Turns whose starting tree was taken this session, so only they get a closing one. */
-  const opened = new Map<string, { readonly scope: StudioScope; readonly chatId: string }>();
+  const opened = new Map<
+    string,
+    { readonly scope: StudioScope; readonly chatId: string; readonly workDir: string }
+  >();
 
   const shadowPathsOf = (scope: StudioScope, chatId: string): ShadowPaths | null => {
     const gitDir = chatSnapshotDir(directories.scopeDir(scope), chatId);
     return gitDir === null ? null : { gitDir, persistentIndex: path.join(gitDir, "index") };
   };
 
-  const awaitClosing = (scope: StudioScope, chatId: string): Effect.Effect<void> =>
-    Effect.suspend(() => {
-      const pending = closing.get(chatKey(scope, chatId));
-      return pending === undefined
-        ? Effect.void
-        : Deferred.await(pending).pipe(Effect.timeoutOption(listWaitMillis), Effect.asVoid);
+  const awaitClosing = (
+    scope: StudioScope,
+    chatId: string,
+    workDir?: string,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      yield* awaitDeferred(closing.get(chatKey(scope, chatId)));
+      if (workDir !== undefined) {
+        yield* awaitDeferred(closingByCheckout.get(workDir));
+      }
     });
 
   /** The chat's verified Git checkout, under no lock. `null` for a thread without one. */
@@ -243,9 +295,11 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
     chatId: string,
     runId: string,
     workDir: string,
-  ): Effect.Effect<void> =>
-    Effect.gen(function* () {
-      yield* awaitClosing(scope, chatId);
+    isCancelled?: () => boolean,
+  ): Effect.Effect<void> => {
+    const work = Effect.gen(function* () {
+      yield* awaitClosing(scope, chatId, workDir);
+      yield* settleFinishedTurns(scope, chatId);
       const found = yield* gitFolderOf(scope, chatId);
       const paths = shadowPathsOf(scope, chatId);
       if (found === null || paths === null || found.folder.folder !== workDir) {
@@ -255,6 +309,9 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
       yield* leases.withCheckoutLease(
         checkoutLeaseKey(folder.codebase),
         Effect.gen(function* () {
+          if (isCancelled?.() === true) {
+            return;
+          }
           if (!(yield* ensureShadow(folder.git, paths, folder))) {
             return;
           }
@@ -265,6 +322,10 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
             );
             return;
           }
+          if (isCancelled?.() === true) {
+            yield* removeIndexFiles(captured.indexFile);
+            return;
+          }
           yield* keepIndex(paths, captured.indexFile);
           yield* store.recordTurnSnapshot(scope, {
             runId,
@@ -273,7 +334,7 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
             workDir,
             preTreeOid: captured.treeOid,
           });
-          opened.set(runId, { scope, chatId });
+          opened.set(runId, { scope, chatId, workDir });
         }),
       );
     }).pipe(
@@ -281,25 +342,34 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
         Effect.logWarning(`Studio could not take a turn's starting snapshot: ${String(error)}`),
       ),
     );
+    if (isCancelled === undefined) {
+      return work;
+    }
+    return Effect.raceFirst(work, waitForCancel(isCancelled)).pipe(Effect.asVoid);
+  };
 
   /**
    * Starts a finished turn's (completed, failed, or stopped) closing
-   * snapshot: registers it at once, so lists and the chat's next turn wait
-   * for it, and returns the slow work for the caller to run in the background.
-   * `null` when the turn's starting snapshot was never taken.
+   * snapshot: registers it at once, so lists and the next turn (on this chat
+   * OR on another thread sharing a Main folder) wait for it, and returns the
+   * slow work for the caller to run in the background. `null` when the turn's
+   * starting snapshot was never taken.
    */
   const beginTurnEnd = (
     scope: StudioScope,
     chatId: string,
     runId: string,
   ): Effect.Effect<Effect.Effect<void> | null> => {
-    if (!opened.has(runId)) {
+    const openEntry = opened.get(runId);
+    if (openEntry === undefined) {
       return Effect.succeed(null);
     }
     opened.delete(runId);
     const key = chatKey(scope, chatId);
+    const workDirKey = openEntry.workDir;
     return Effect.map(Deferred.make<void>(), (done) => {
       closing.set(key, done);
+      closingByCheckout.set(workDirKey, done);
       return Effect.gen(function* () {
         const row = yield* store.getTurnSnapshot(scope, runId);
         const paths = shadowPathsOf(scope, chatId);
@@ -333,11 +403,27 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
             if (closing.get(key) === done) {
               closing.delete(key);
             }
+            if (closingByCheckout.get(workDirKey) === done) {
+              closingByCheckout.delete(workDirKey);
+            }
             yield* Deferred.succeed(done, undefined);
           }),
         ),
       );
     });
+  };
+
+  /** Removes a never-dispatched/dropped turn so later edits are never attributed to it. */
+  const discardOpenTurn = (runId: string): void => {
+    opened.delete(runId);
+  };
+
+  /** Closes an already-dispatched turn by `runId` (e.g. on `runner_crashed`). */
+  const beginTurnEndByRunId = (runId: string): Effect.Effect<Effect.Effect<void> | null> => {
+    const entry = opened.get(runId);
+    return entry === undefined
+      ? Effect.succeed(null)
+      : beginTurnEnd(entry.scope, entry.chatId, runId);
   };
 
   /** Takes a finished turn's closing snapshot and waits for it (tests, recovery). */
@@ -378,8 +464,12 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
   ): Effect.Effect<ReadonlyArray<StudioTurnSnapshotSummary>, unknown> =>
     Effect.gen(function* () {
       yield* settleFinishedTurns(scope, chatId);
+      const active = yield* gitFolderOf(scope, chatId);
+      if (active === null) {
+        return [];
+      }
       const rows = yield* store.listChatTurnSnapshots(scope, chatId, maxSnapshotsListed);
-      return rows.map(summarizeTurnSnapshot);
+      return rows.filter((row) => row.workDir === active.folder.folder).map(summarizeTurnSnapshot);
     });
 
   /**
@@ -413,6 +503,10 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
       if (row.postTreeOid === null || row.postTreeOid === row.preTreeOid) {
         return invalid("This turn didn't change any files.");
       }
+      if (!isGitTreeOid(row.preTreeOid) || !isGitTreeOid(row.postTreeOid)) {
+        return invalid("This turn's snapshot is damaged and can't be undone.");
+      }
+      yield* awaitClosing(scope, chat.chatId, row.workDir);
       const paths = shadowPathsOf(scope, chat.chatId);
       if (ctx.codebase === undefined || !ctx.codebase.isGitRepo || paths === null) {
         return invalid("This thread doesn't work in a Git checkout.");
@@ -433,92 +527,105 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
               message: "Couldn't read this folder to undo the turn.",
             };
           }
-          if (current.treeOid !== postTreeOid && !confirmed) {
-            const diff = yield* runStudioGitCommand(
+          let indexHandedOff = false;
+          return yield* Effect.gen(function* () {
+            if (current.treeOid !== postTreeOid && !confirmed) {
+              const diff = yield* runStudioGitCommand(
+                folder.git,
+                ["diff-tree", "-r", "-z", "--name-only", postTreeOid, current.treeOid],
+                {
+                  cwd: row.workDir,
+                  timeoutMillis: captureTimeoutMillis,
+                  readOnly: true,
+                  env: isolatedEnv(paths, row.workDir, current.indexFile),
+                },
+              );
+              yield* removeIndexFiles(current.indexFile);
+              indexHandedOff = true;
+              const changedFilesCount = diff.stdout
+                .split("\0")
+                .filter((entry) => entry !== "").length;
+              return {
+                ok: true as const,
+                data: {
+                  restored: false,
+                  needsConfirmation: true,
+                  changedFilesCount: Math.max(1, changedFilesCount),
+                },
+              };
+            }
+            // The index holds what is there now, so this removes what the turn (and
+            // anything after it) added and brings back what it changed or removed.
+            const restored = yield* runStudioGitCommand(
               folder.git,
-              ["diff-tree", "-r", "-z", "--name-only", postTreeOid, current.treeOid],
+              ["read-tree", "--reset", "-u", row.preTreeOid],
               {
                 cwd: row.workDir,
-                timeoutMillis: captureTimeoutMillis,
-                readOnly: true,
+                timeoutMillis: restoreTimeoutMillis,
                 env: isolatedEnv(paths, row.workDir, current.indexFile),
               },
             );
-            yield* removeQuietly(current.indexFile);
-            const changedFilesCount = diff.stdout
-              .split("\0")
-              .filter((entry) => entry !== "").length;
+            if (!restored.ok) {
+              yield* removeIndexFiles(current.indexFile);
+              indexHandedOff = true;
+              return {
+                ok: false as const,
+                error: "internal_error" as const,
+                message: "Couldn't undo this turn. Your files were left as they are.",
+              };
+            }
+            yield* keepIndex(paths, current.indexFile);
+            indexHandedOff = true;
+            const restoredAt = new Date().toISOString();
+            yield* store
+              .markTurnSnapshotRestored(scope, runId, restoredAt)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            // Later turns' changes were undone with it.
+            const later = yield* store
+              .listChatTurnSnapshots(scope, chat.chatId, maxSnapshotsListed)
+              .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioCodingTurnSnapshot>));
+            for (const entry of later) {
+              if (entry.createdAt > row.createdAt && entry.restoredAt === null) {
+                yield* store
+                  .markTurnSnapshotRestored(scope, entry.runId, restoredAt)
+                  .pipe(Effect.orElseSucceed(() => undefined));
+              }
+            }
             return {
               ok: true as const,
-              data: {
-                restored: false,
-                needsConfirmation: true,
-                changedFilesCount: Math.max(1, changedFilesCount),
-              },
+              data: { restored: true, needsConfirmation: false, changedFilesCount: 0 },
             };
-          }
-          // The index holds what is there now, so this removes what the turn (and
-          // anything after it) added and brings back what it changed or removed.
-          const restored = yield* runStudioGitCommand(
-            folder.git,
-            ["read-tree", "--reset", "-u", row.preTreeOid],
-            {
-              cwd: row.workDir,
-              timeoutMillis: restoreTimeoutMillis,
-              env: isolatedEnv(paths, row.workDir, current.indexFile),
-            },
+          }).pipe(
+            Effect.onInterrupt(() =>
+              indexHandedOff ? Effect.void : removeIndexFiles(current.indexFile),
+            ),
           );
-          if (!restored.ok) {
-            yield* removeQuietly(current.indexFile);
-            return {
-              ok: false as const,
-              error: "internal_error" as const,
-              message: "Couldn't undo this turn. Your files were left as they are.",
-            };
-          }
-          yield* keepIndex(paths, current.indexFile);
-          const restoredAt = new Date().toISOString();
-          yield* store
-            .markTurnSnapshotRestored(scope, runId, restoredAt)
-            .pipe(Effect.orElseSucceed(() => undefined));
-          // Later turns' changes were undone with it.
-          const later = yield* store
-            .listChatTurnSnapshots(scope, chat.chatId, maxSnapshotsListed)
-            .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioCodingTurnSnapshot>));
-          for (const entry of later) {
-            if (entry.createdAt > row.createdAt && entry.restoredAt === null) {
-              yield* store
-                .markTurnSnapshotRestored(scope, entry.runId, restoredAt)
-                .pipe(Effect.orElseSucceed(() => undefined));
-            }
-          }
-          return {
-            ok: true as const,
-            data: { restored: true, needsConfirmation: false, changedFilesCount: 0 },
-          };
         }),
       );
     });
 
-  /** Removes a deleted chat's private store. */
+  /** Removes a deleted chat's private store after awaiting any in-flight closing snapshot. */
   const removeChatSnapshots = (scope: StudioScope, chatId: string): Effect.Effect<void> =>
-    Effect.suspend(() => {
-      const paths = shadowPathsOf(scope, chatId);
+    Effect.gen(function* () {
       for (const [runId, entry] of opened) {
         if (entry.chatId === chatId && scopeKeyOf(entry.scope) === scopeKeyOf(scope)) {
           opened.delete(runId);
         }
       }
-      return paths === null
-        ? Effect.void
-        : Effect.promise(() =>
-            rm(paths.gitDir, { recursive: true, force: true }).catch(() => undefined),
-          );
+      yield* awaitClosing(scope, chatId);
+      const paths = shadowPathsOf(scope, chatId);
+      if (paths !== null) {
+        yield* Effect.promise(() =>
+          rm(paths.gitDir, { recursive: true, force: true }).catch(() => undefined),
+        );
+      }
     });
 
   return {
     captureTurnStart,
     beginTurnEnd,
+    beginTurnEndByRunId,
+    discardOpenTurn,
     captureTurnEnd,
     hasOpenTurn,
     listForChat,

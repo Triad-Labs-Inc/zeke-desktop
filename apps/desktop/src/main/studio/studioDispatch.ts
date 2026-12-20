@@ -103,7 +103,13 @@ export interface StudioDispatchDeps {
    * Runs once a run's checkout is ready and before the agent starts: takes a
    * Git-backed turn's starting snapshot, so the turn can be undone.
    */
-  readonly onCheckoutReady?: (entry: QueuedRunEntry, workDir: string) => Effect.Effect<void>;
+  readonly onCheckoutReady?: (
+    entry: QueuedRunEntry,
+    workDir: string,
+    isCancelled: () => boolean,
+  ) => Effect.Effect<void>;
+  /** Called if startup exits before the run is actually dispatched. */
+  readonly onStartupAborted?: (runId: string) => void;
 }
 
 export interface StartRunExtraOptions {
@@ -478,7 +484,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       }
 
       if (deps.onCheckoutReady !== undefined) {
-        yield* deps.onCheckoutReady(entry, checkout.workDir);
+        yield* deps.onCheckoutReady(entry, checkout.workDir, () => shouldAbortStartup(entry));
         if (shouldAbortStartup(entry)) {
           yield* finalizeAbortedStartup(entry);
           return;
@@ -660,6 +666,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           // Any non-happy-path exit (abort, failure, or defect) still holds `starting`:
           // release the active slot (resolving the startup gate) and pump remaining work.
           if (scheduler.isStarting(entry.runId)) {
+            deps.onStartupAborted?.(entry.runId);
             pendingFallbackReceipts.delete(entry.runId);
             scheduler.releaseActive(entry.runId);
             yield* pumpScheduler;
