@@ -1,25 +1,45 @@
 # Architecture
 
-Zeke Desktop splits cleanly into an Electron client (`apps/desktop`) and a Cloudflare Worker service
-(`apps/server`), sharing typed Effect `Schema` contracts (`packages/shared`) and isolating all
+Zeke Desktop splits cleanly into an Electron desktop client (`apps/desktop`), an Expo React Native
+mobile client for iOS and Android (`apps/mobile`), and a Cloudflare Worker service (`apps/server`),
+sharing typed Effect `Schema` contracts (`packages/shared`), Effect-free collaborative document
+packages (`packages/doc-format`, `packages/doc-editor`, `packages/doc-sync`), and isolating all
 Postgres access inside `packages/db`.
 
 ## Ownership boundaries
 
 - **Server (`apps/server`).** Cloudflare Worker serving Better Auth sign-in, HTTP APIs, file
-  uploads/downloads, Slack webhooks, scheduled sweeps, and Cloudflare Queue consumers. Product rules
-  depend on Effect services; Cloudflare bindings live in Layer implementations.
+  uploads/downloads, workspace `Room` and per-document `DocRoom` Durable Objects, Slack webhooks,
+  APNs/FCM mobile pushes, Universal Links / Android App Links, scheduled sweeps, and four Cloudflare
+  Queues (`zeke-desktop-slack-live`, `zeke-desktop-slack-history`, `zeke-desktop-push`,
+  `zeke-desktop-doc-projection`). Product rules depend on Effect services; Cloudflare bindings live
+  in Layer implementations.
 - **Database (`packages/db`).** Owns Drizzle schema, generated migrations, and all SQL queries.
-  Tables and the raw client stay private so isolation checks cannot be bypassed. `apps/desktop`
-  never imports `@zeke/db`.
+  Tables and the raw client stay private so isolation checks cannot be bypassed. Neither
+  `apps/desktop` nor `apps/mobile` ever imports `@zeke/db`.
 - **Shared contracts (`packages/shared`).** Effect `Schema` definitions for every wire payload and
-  event. Pure helpers with lowercase filenames import **no** Effect so `apps/desktop/src/renderer`
-  can import them without bundling Effect.
+  event. Pure helpers with lowercase filenames import **no** Effect (and stay ES2022 for Hermes) so
+  `apps/desktop/src/renderer`, `apps/desktop/src/studio`, and `apps/mobile` can import them without
+  bundling Effect.
+- **Collaborative document packages (`packages/doc-format`, `packages/doc-editor`, `packages/doc-sync`).**
+  All three stay free of Effect (enforced by `.oxlintrc.json`). `@zeke/doc-format` and
+  `@zeke/doc-sync` also stay ES2022 (no `toSorted`/`toReversed`) so Hermes bundles them for mobile;
+  `@zeke/doc-editor` draws its own menus in plain React with zero third-party UI component
+  libraries so both desktop and the mobile WebView mount it directly.
 - **Desktop (`apps/desktop`).** Electron main process holds session tokens (`safeStorage`),
-  WebSockets, and the local `node:sqlite` cache. Preload exposes a narrow typed bridge (`src/ipc.ts`).
-  Renderer is plain React + Tailwind + UI SDK with zero logins or direct database access.
-- **Infrastructure (`alchemy.run.ts`).** Declares the Worker, Durable Objects, R2 buckets, Queues,
-  Cron triggers, PlanetScale Postgres, Hyperdrive, and Cloudflare for SaaS routing in one Stack.
+  WebSockets, the disposable `node:sqlite` server cache, the authoritative local Studio SQLite
+  store, and the isolated IronCalc WASM worker (`studioSheetsEngine.ts`). Preload exposes a narrow
+  typed bridge (`src/ipc.ts`). Renderer is plain React + Tailwind + UI SDK with zero logins or
+  direct database access. `src/runner` runs local agent harnesses in a single Electron utility
+  process, sharing plain-Node helpers in `src/studio` (no Effect, no Electron) with main.
+- **Mobile (`apps/mobile`).** Expo React Native app for iOS and Android (`app/` Expo Router
+  screens, `src/lib` plain-TypeScript client + `expo-sqlite` cache + ES2022 workbook formula engine
+  in `mobileSheetsFormulas.ts`, `src/state` session controllers). Keeps session tokens in OS secure
+  storage (`expo-secure-store`: iOS Keychain / Android Keystore), imports zero Effect, and opens
+  prose docs, decks (Slides), and workbooks (Sheets).
+- **Infrastructure (`alchemy.run.ts`).** Declares the Worker, Durable Objects (`Room`, `DocRoom`),
+  R2 buckets, Queues, Cron triggers, PlanetScale Postgres, Hyperdrive, and Cloudflare for SaaS
+  routing in one Stack.
 
 ## Single source of truth and room scaling
 
@@ -117,21 +137,26 @@ Durable Object room without changing message semantics.
   and runs committed Drizzle migrations during deploy; other preview stages run without a database
   and report `database: "none"` from `/health`.
 - **Secrets.** Read from Infisical project `zeke-desktop` (`prod` for the deployed `prod` stage,
-  `dev` everywhere else). Optional subsystems (Slack, PostHog email invites) read optional Config
-  values so a developer without those accounts can still run the server locally.
+  `dev` everywhere else). Optional subsystems (Slack, PostHog email invites, APNs/FCM mobile pushes,
+  Apple Universal Links, Android App Links) read optional Config values so a developer without those
+  accounts can still run the server locally.
 - **Workspace packages export TypeScript source.** Bundlers include them directly; desktop main and
   preload set `externalizeDeps: false` (`apps/desktop/electron.vite.config.ts`) so packaged builds
   ship `out/` with no `node_modules` (desktop dependencies live in `devDependencies`).
-- **The iPhone's doc editor is a generated page.** `apps/mobile/editor-web` (`@zeke/doc-editor` with
+- **The mobile doc editor is a generated page.** `apps/mobile/editor-web` (`@zeke/doc-editor` with
   the app's own React and Yjs) is bundled by esbuild into one offline HTML string that nothing
   commits: `metro.config.js` builds it synchronously before Metro starts, so a fresh checkout,
-  `expo export`, Xcode and EAS all get it, and Vitest's global setup builds the same file. Its
-  WebView loads it under a reserved `https://….invalid/` address because the editor needs a secure
-  context (`crypto.randomUUID` names new blocks); an `about:blank` page breaks typing.
+  `expo export`, Xcode, Android builds, and EAS all get it, and Vitest builds the same file lazily
+  on first import of `virtual:doc-editor-html`. Its WebView loads it under a reserved
+  `https://….invalid/` address because the editor needs a secure context (`crypto.randomUUID` names
+  new blocks); an `about:blank` page breaks typing.
 
 ## Dependency pinning
 
 Beta/RC packages and packages whose internals we couple to must stay pinned to exact versions and be
 upgraded deliberately: `alchemy`, `@alchemy.run/*`, `drizzle-orm`, `drizzle-kit`, `@ui-sdk/*`,
-`better-auth`, `@better-auth/*`, and `pdfjs-dist` (whose text-layer CSS is copied into
-`apps/desktop/src/renderer/styles.css`).
+`better-auth`, `@better-auth/*`, `pdfjs-dist` (whose text-layer CSS is copied into
+`apps/desktop/src/renderer/styles.css`), `yjs`, `y-protocols`, `lib0`, `@tiptap/*`,
+`@ironcalc/wasm-xlsx`, `pptxgenjs`, `@anthropic-ai/claude-agent-sdk`, `react-native-webview`, and
+`expo-share-intent`. Local pnpm patches (`patches/` via `pnpm-workspace.yaml`) currently apply to
+`pptxgenjs` and `react-native-webview`.

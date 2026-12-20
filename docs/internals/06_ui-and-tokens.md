@@ -1,4 +1,4 @@
-# Window UI, Tokens, and Composer
+# Window & Mobile UI, Tokens, and Composer
 
 ## Design philosophy
 
@@ -17,14 +17,18 @@ Zeke Desktop aims for a calm, plain-language interface:
   4 `:root`, `.dark`, and `@theme inline` tokens so themes exported from tweakcn paste cleanly.
   Extra tokens (`--online`, `--away`, `--avatar-1`..`--avatar-6`, `--thread-tint`,
   `--border-strong`, `--clay`) live in `styles.css` so theme pastes never overwrite them. Always
-  pick avatar tints deterministically via `lib/avatarTint.ts`. The iOS app copies the six tints into
-  `apps/mobile/src/theme/tokens.ts` (its test reads `styles.css`) and shares the hash through
+  pick avatar tints deterministically via `lib/avatarTint.ts`. The mobile app copies the six tints
+  into `apps/mobile/src/theme/tokens.ts` (its test reads `styles.css`) and shares the hash through
   `@zeke/shared/avatarTints`, so a teammate has one colour on both.
 - **UI SDK (`@ui-sdk/react`):** Owned component wrappers live in
   `apps/desktop/src/renderer/components/ui/`. Never import `@ui-sdk/*` outside `components/ui`, and
-  never add Radix, Base UI, React Aria, or shadcn CLI primitives.
+  never add Radix, Base UI, React Aria, or shadcn CLI primitives. `packages/doc-editor` draws its
+  own menus in plain React with zero third-party component libraries (enforced by `.oxlintrc.json`)
+  so desktop and the mobile WebView share it cleanly.
 - **Emoji picker:** `frimousse` + bundled `emojibase-data` is the one allowed third-party widget
   library beside UI SDK, also confined to `components/ui`.
+- **Mobile icons (`apps/mobile/src/ui/icons.ts`):** Never import from the `lucide-react-native`
+  barrel in mobile app code (enforced by `.oxlintrc.json`) — Metro does not tree-shake it.
 
 ## Layout and composer traps
 

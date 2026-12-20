@@ -103,6 +103,37 @@
   ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts)). A native session is
   resumed only in the folder it was bound in (`provider_sessions.work_dir`).
 
+## Studio runner, harnesses, and local Git/PR loop
+
+- **Epoch-fenced utility process (`RunnerSupervisor.ts`, `apps/desktop/src/runner/index.ts`):**
+  Main supervises one long-lived Electron `utilityProcess` (`out/main/runner.js`) over a versioned
+  handshake (`Hello` → `Initialize(epoch, limits)` → `Ready`). Every spawn or unexpected exit
+  advances `epoch` synchronously so stale messages and exits are ignored. Main emits cumulative
+  `Ack(seq)` only after the SQLite commit succeeds, tracks child process-group IDs per
+  `(epoch, runId)` to reap survivors on crash/shutdown/sleep-stall, and `runner.js` runs an
+  `.unref()`'d parent-PID liveness watchdog (`ZEKE_MAIN_PID`) because Electron `utilityProcess`
+  uses Mojo `parentPort` rather than Node IPC `"disconnect"`.
+- **Self-describing harnesses & sticky permissions (`HarnessAdapter.ts`, `studioState.ts`):**
+  Five local harnesses plug into the same `HarnessAdapter` registry (`claude-code`, `codex`,
+  `antigravity`, `opencode` 1.x & 2.x, and `pi`), sharing `credentialLock.ts`. Users sign in to
+  those CLIs directly; Zeke never stores provider credentials. Four permission tiers
+  (`supervised`, `allow_edits`, `auto`, `full_access`) clamp to what each harness can honestly
+  enforce (`auto` requires an OS sandbox and is Codex-only) and never widen across cross-provider
+  handoffs or resume fallbacks (`capPermissionMode`).
+- **Ephemeral loopback MCP bridge (`studioDocumentMcpHttp.ts`):** Harnesses that read/write Studio
+  documents over MCP connect to a per-run Streamable HTTP server bound strictly to `127.0.0.1:0`
+  with a fresh 256-bit Bearer token (`timingSafeEqual`), exact `Host` enforcement, browser `Origin`
+  rejection, bounded request bodies, and deterministic close on run end or cancel.
+- **Isolated IronCalc WASM worker (`studioSheetsEngine.ts`):** Both Studio workbooks and Space
+  workbooks evaluate formulas in a stateless worker (`utilityProcess.fork` in Electron,
+  `node:worker_threads` in Node) with a 15-second hard timeout that recycles wedged workers, a
+  64-request pending cap, idle shutdown, and process-local digest verification so externally edited
+  `.sheets.json` files always re-evaluate rather than trusting stale cached values.
+- **Local Git and `gh` PR loop (`studioPullRequests.ts`):** Coding threads commit, push, open PRs,
+  read checks/comments, and merge using only the user's own `git` and `gh` sign-ins — Zeke never
+  reads, stores, or passes a GitHub token. Commit and push stay available even when `gh` is
+  missing or signed out.
+
 ## macOS shell, updates, and releases
 
 - **Title bar & window lifecycle:** One 40px title bar spans the window on every platform; on macOS
