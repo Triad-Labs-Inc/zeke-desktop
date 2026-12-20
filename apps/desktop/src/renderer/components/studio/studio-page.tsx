@@ -57,6 +57,22 @@ import { StudioProjectHome } from "./studio-project-home.tsx";
 import { StudioFirstRunHome } from "./studio-first-run-home.tsx";
 import { StudioOnboarding } from "./studio-onboarding.tsx";
 import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
+import {
+  MarkdownContent,
+  type MarkdownLocalLinkResolution,
+} from "../file-preview/markdown-content.tsx";
+
+const openStudioLink = (url: string) => {
+  window.zeke.openMessageLink(url).catch(() => undefined);
+};
+
+const normalizeLocalLinkPath = (value: string): string =>
+  value.replaceAll("\\", "/").replace(/^\.\//, "").toLowerCase();
+
+const baseNameOf = (normalizedPath: string): string => {
+  const slash = normalizedPath.lastIndexOf("/");
+  return slash === -1 ? normalizedPath : normalizedPath.slice(slash + 1);
+};
 
 const autoScrollThresholdPx = 80;
 const emptyLibraryFiles: ReadonlyArray<StudioLibraryFile> = [];
@@ -102,6 +118,7 @@ function StudioTurn({
   activities,
   approvals,
   onDecideApproval,
+  resolveLocalLink,
 }: {
   readonly run: StudioRun | undefined;
   readonly content: string;
@@ -113,6 +130,11 @@ function StudioTurn({
     approvalId: string,
     decision: StudioApprovalDecision,
   ) => Promise<void>;
+  readonly resolveLocalLink: (
+    filePath: string,
+    label: string,
+    rawTarget: string,
+  ) => MarkdownLocalLinkResolution | null;
 }) {
   const segments = useMemo(() => splitStudioTurn(content, activities), [content, activities]);
   const working = run !== undefined && !isTerminalRunStatus(run.status);
@@ -150,13 +172,15 @@ function StudioTurn({
         const last = index === segments.length - 1;
         if (segment.kind === "prose") {
           return (
-            <div
+            <MarkdownContent
               key={segment.key}
-              className="min-w-0 text-[14px]/6 whitespace-pre-wrap wrap-anywhere text-foreground"
-            >
-              {segment.text}
-              {last ? caret : null}
-            </div>
+              text={segment.text}
+              showCopyButton
+              onOpenLink={openStudioLink}
+              resolveLocalLink={resolveLocalLink}
+              after={last ? caret : null}
+              className="text-[14px]/6"
+            />
           );
         }
         if (run === undefined) {
@@ -300,6 +324,40 @@ function StudioMessageTimeline({
     return set;
   }, [messages]);
 
+  const resolveLocalLink = useMemo(() => {
+    const byPath = new Map<string, StudioLibraryFile>();
+    const byBasename = new Map<string, StudioLibraryFile | null>();
+    for (const file of libraryFiles) {
+      const rel = normalizeLocalLinkPath(file.relativePath);
+      const storage = normalizeLocalLinkPath(file.storagePath);
+      byPath.set(rel, file);
+      byPath.set(storage, file);
+      const names = new Set([baseNameOf(rel), file.displayName.toLowerCase()]);
+      for (const name of names) {
+        if (name.length === 0) {
+          continue;
+        }
+        const existing = byBasename.get(name);
+        if (existing === undefined) {
+          byBasename.set(name, file);
+        } else if (existing !== null && existing.fileId !== file.fileId) {
+          byBasename.set(name, null);
+        }
+      }
+    }
+    return (filePath: string): MarkdownLocalLinkResolution | null => {
+      const normalized = normalizeLocalLinkPath(filePath);
+      const matched = byPath.get(normalized) ?? byBasename.get(baseNameOf(normalized)) ?? null;
+      if (matched === null) {
+        return null;
+      }
+      return {
+        title: matched.displayName,
+        onOpen: () => onPreviewFile(matched.fileId),
+      };
+    };
+  }, [libraryFiles, onPreviewFile]);
+
   const latestRun = runs.at(-1);
 
   return (
@@ -336,8 +394,17 @@ function StudioMessageTimeline({
                 <StudioHandoffReceiptCard receipt={receipt} capabilities={capabilities} />
               ) : null}
               <div className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 whitespace-pre-wrap wrap-anywhere text-foreground">
-                  {message.content}
+                <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 text-foreground">
+                  {message.content.trim().length > 0 ? (
+                    <MarkdownContent
+                      text={message.content}
+                      showCopyButton
+                      surface="muted"
+                      onOpenLink={openStudioLink}
+                      resolveLocalLink={resolveLocalLink}
+                      className="gap-2 text-[14px]/6"
+                    />
+                  ) : null}
                   <StudioMessageAttachmentChips
                     attachments={message.attachments}
                     disabled={busyAction}
@@ -356,6 +423,7 @@ function StudioMessageTimeline({
                     activities={runActivities}
                     approvals={runApprovals}
                     onDecideApproval={onDecideApproval}
+                    resolveLocalLink={resolveLocalLink}
                   />
                   <StudioRunArtifacts files={filesByRun?.[run.runId]} onOpen={onPreviewFile} />
                   <StudioUndoTurn run={run} />
@@ -381,6 +449,7 @@ function StudioMessageTimeline({
               activities={runActivities}
               approvals={runApprovals}
               onDecideApproval={onDecideApproval}
+              resolveLocalLink={resolveLocalLink}
             />
             {run !== undefined ? (
               <>

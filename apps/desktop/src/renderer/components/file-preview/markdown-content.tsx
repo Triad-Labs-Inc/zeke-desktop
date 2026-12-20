@@ -1,58 +1,96 @@
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
+import { isWordCharacter } from "@zeke/shared/messageMarkdown";
 import { Fragment, memo, type ReactNode, useMemo } from "react";
 import { useCopyFeedback } from "../../lib/useCopyFeedback.ts";
 import { cn } from "../../lib/utils.ts";
 
 /**
- * Safe, plain-React Markdown renderer shared by Studio assistant replies and
- * the File Preview Markdown viewer. Never uses `dangerouslySetInnerHTML`, never
- * executes HTML/script tags, and guarantees O(n) inline scanning.
+ * Safe, plain-React Markdown renderer shared by Studio chat messages
+ * (assistant replies and user messages) and the File Preview Markdown viewer.
+ * Never uses `dangerouslySetInnerHTML`, never executes HTML/script tags, and
+ * guarantees O(n) inline scanning with bounded nesting depth.
  */
+
+const maxInlineDepth = 4;
+const maxShownListStart = 999;
 
 const isWhitespace = (ch: string | undefined): boolean =>
   ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
 
-const inlineCodeClass = "rounded bg-muted px-1 py-0.5 font-mono text-[12px]/4 text-foreground";
+const isBareUrlStop = (ch: string | undefined): boolean =>
+  ch === undefined ||
+  isWhitespace(ch) ||
+  ch === "<" ||
+  ch === ">" ||
+  ch === '"' ||
+  ch === "'" ||
+  ch === "`";
 
-/** Single-pass O(n) inline-code scanner used inside bold/italic spans without recursion. */
-const renderInlineCodeOnly = (text: string): ReadonlyArray<ReactNode> => {
-  if (!text.includes("`")) {
-    return [text];
+const isTrailingUrlPunctuation = (ch: string): boolean =>
+  ch === "." ||
+  ch === "," ||
+  ch === "!" ||
+  ch === "?" ||
+  ch === ":" ||
+  ch === ";" ||
+  ch === "…" ||
+  ch === "。";
+
+const closingBracketOpenOf = (ch: string): string | null => {
+  switch (ch) {
+    case ")":
+      return "(";
+    case "]":
+      return "[";
+    case "}":
+      return "{";
+    default:
+      return null;
   }
-  const nodes: Array<ReactNode> = [];
-  const len = text.length;
-  let plainStart = 0;
-  let i = 0;
-  let key = 0;
-  let nextBacktick = -2;
+};
 
-  while (i < len) {
-    if (text[i] === "`") {
-      if (nextBacktick !== -1 && nextBacktick < i + 1) {
-        nextBacktick = text.indexOf("`", i + 1);
-      }
-      if (nextBacktick > i + 1) {
-        if (i > plainStart) {
-          nodes.push(text.slice(plainStart, i));
-        }
-        key += 1;
-        nodes.push(
-          <code key={key} className={inlineCodeClass}>
-            {text.slice(i + 1, nextBacktick)}
-          </code>,
-        );
-        i = nextBacktick + 1;
-        plainStart = i;
+const countChar = (text: string, target: string): number => {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === target) {
+      count += 1;
+    }
+  }
+  return count;
+};
+
+/**
+ * Trims trailing sentence punctuation and unbalanced closing brackets from a
+ * bare `http(s)://` token so `(https://example.com/foo_(bar)).` resolves to
+ * `https://example.com/foo_(bar)`.
+ */
+const trimBareUrlCandidate = (raw: string): string => {
+  let end = raw.length;
+  while (end > 0) {
+    const last = raw[end - 1]!;
+    if (isTrailingUrlPunctuation(last)) {
+      end -= 1;
+      continue;
+    }
+    const opener = closingBracketOpenOf(last);
+    if (opener !== null) {
+      const slice = raw.slice(0, end);
+      if (countChar(slice, last) > countChar(slice, opener)) {
+        end -= 1;
         continue;
       }
     }
-    i += 1;
+    break;
   }
-  if (len > plainStart) {
-    nodes.push(text.slice(plainStart, len));
-  }
-  return nodes;
+  return raw.slice(0, end);
 };
+
+export type MarkdownSurface = "default" | "muted";
+
+const inlineCodeClassFor = (surface: MarkdownSurface): string =>
+  surface === "muted"
+    ? "rounded border border-border/70 bg-background/75 px-1.5 py-0.5 font-mono text-[12.5px]/5 text-foreground"
+    : "rounded border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-[12.5px]/5 text-foreground";
 
 export interface MarkdownLocalLinkResolution {
   readonly label?: string;
@@ -67,6 +105,7 @@ export interface InlineMarkdownOptions {
     label: string,
     rawTarget: string,
   ) => MarkdownLocalLinkResolution | null;
+  readonly surface?: MarkdownSurface;
 }
 
 const stripFileLineColSuffix = (value: string): string => {
@@ -127,20 +166,107 @@ export const parseLocalFileLinkTarget = (rawTarget: string): string | null => {
   return withoutLine;
 };
 
+/**
+ * Finds the next exact run of `runLen` backticks at or after `from`, advancing
+ * monotonically through `text` using a per-length cursor cache so repeated
+ * unclosed backtick runs remain O(n).
+ */
+const findClosingBacktickRun = (
+  text: string,
+  from: number,
+  runLen: number,
+  cache: Map<number, number>,
+): number => {
+  const cached = cache.get(runLen);
+  if (cached !== undefined && (cached === -1 || cached >= from)) {
+    return cached;
+  }
+  const len = text.length;
+  let pos = from;
+  while (pos < len) {
+    if (text[pos] === "`") {
+      let end = pos + 1;
+      while (end < len && text[end] === "`") {
+        end += 1;
+      }
+      if (end - pos === runLen) {
+        cache.set(runLen, pos);
+        return pos;
+      }
+      pos = end;
+      continue;
+    }
+    pos += 1;
+  }
+  cache.set(runLen, -1);
+  return -1;
+};
+
+const renderWebLink = (
+  key: number,
+  safeUrl: string,
+  children: ReactNode,
+  onOpenLink: ((url: string) => void) | undefined,
+): ReactNode =>
+  onOpenLink !== undefined ? (
+    <a
+      key={key}
+      href={safeUrl}
+      title={safeUrl}
+      rel="noreferrer"
+      className="underline decoration-muted-foreground/60 underline-offset-2 hover:decoration-foreground"
+      onClick={(event) => {
+        event.preventDefault();
+        onOpenLink(safeUrl);
+      }}
+      onAuxClick={(event) => {
+        if (event.button === 1) {
+          event.preventDefault();
+          onOpenLink(safeUrl);
+        }
+      }}
+    >
+      {children}
+    </a>
+  ) : (
+    // Read-only file previews keep links non-navigating while showing safe addresses on hover.
+    <span
+      key={key}
+      title={safeUrl}
+      className="underline decoration-muted-foreground/60 underline-offset-2"
+    >
+      {children}
+    </span>
+  );
+
+const isWordCharAt = (text: string, index: number): boolean => {
+  if (index < 0 || index >= text.length) {
+    return false;
+  }
+  return isWordCharacter(text[index]);
+};
+
 const renderInlineTokens = (
   text: string,
   options: InlineMarkdownOptions | undefined,
-  allowEmphasis: boolean,
+  depth: number,
+  allowLinks: boolean,
 ): ReadonlyArray<ReactNode> => {
   const nodes: Array<ReactNode> = [];
   const len = text.length;
+  const allowEmphasis = depth < maxInlineDepth;
+  const codeClass = inlineCodeClassFor(options?.surface ?? "default");
   let plainStart = 0;
   let i = 0;
   let key = 0;
 
-  let nextBacktick = -2;
+  const backtickCache = new Map<number, number>();
+  let nextBoldItalic = -2;
   let nextBold = -2;
   let nextItalic = -2;
+  let nextUnderBold = -2;
+  let nextUnderItalic = -2;
+  let nextStrike = -2;
   let nextOpenBracket = -2;
   let nextCloseBracket = -2;
   let nextOpenParen = -2;
@@ -158,17 +284,65 @@ const renderInlineTokens = (
   while (i < len) {
     const ch = text[i];
 
+    // Multi-backtick inline code (e.g. `code` or ``a ` b``).
     if (ch === "`") {
-      nextBacktick = findNext(nextBacktick, "`", i + 1);
-      if (nextBacktick > i + 1) {
+      let runEnd = i + 1;
+      while (runEnd < len && text[runEnd] === "`") {
+        runEnd += 1;
+      }
+      const runLen = runEnd - i;
+      const close = findClosingBacktickRun(text, runEnd, runLen, backtickCache);
+      if (close > runEnd) {
+        let codeText = text.slice(runEnd, close);
+        if (
+          codeText.length >= 2 &&
+          codeText.startsWith(" ") &&
+          codeText.endsWith(" ") &&
+          codeText.trim().length > 0
+        ) {
+          codeText = codeText.slice(1, -1);
+        }
         flushPlain(i);
         key += 1;
         nodes.push(
-          <code key={key} className={inlineCodeClass}>
-            {text.slice(i + 1, nextBacktick)}
+          <code key={key} className={codeClass}>
+            {codeText}
           </code>,
         );
-        i = nextBacktick + 1;
+        i = close + runLen;
+        plainStart = i;
+        continue;
+      }
+      i = runEnd;
+      continue;
+    }
+
+    // Bold + italic (`***text***`).
+    if (
+      allowEmphasis &&
+      ch === "*" &&
+      text[i + 1] === "*" &&
+      text[i + 2] === "*" &&
+      text[i + 3] !== "*" &&
+      !isWhitespace(text[i + 3])
+    ) {
+      nextBoldItalic = findNext(nextBoldItalic, "***", i + 3);
+      if (nextBoldItalic > i + 3 && !isWhitespace(text[nextBoldItalic - 1])) {
+        flushPlain(i);
+        key += 1;
+        nodes.push(
+          <strong key={key} className="font-semibold text-foreground">
+            <em className="italic">
+              {renderInlineTokens(
+                text.slice(i + 3, nextBoldItalic),
+                options,
+                depth + 1,
+                allowLinks,
+              )}
+            </em>
+          </strong>,
+        );
+        i = nextBoldItalic + 3;
         plainStart = i;
         continue;
       }
@@ -176,6 +350,7 @@ const renderInlineTokens = (
       continue;
     }
 
+    // Bold (`**text**`).
     if (allowEmphasis && ch === "*" && text[i + 1] === "*" && !isWhitespace(text[i + 2])) {
       nextBold = findNext(nextBold, "**", i + 2);
       if (nextBold > i + 2 && !isWhitespace(text[nextBold - 1])) {
@@ -183,7 +358,7 @@ const renderInlineTokens = (
         key += 1;
         nodes.push(
           <strong key={key} className="font-semibold text-foreground">
-            {renderInlineTokens(text.slice(i + 2, nextBold), options, false)}
+            {renderInlineTokens(text.slice(i + 2, nextBold), options, depth + 1, allowLinks)}
           </strong>,
         );
         i = nextBold + 2;
@@ -194,6 +369,7 @@ const renderInlineTokens = (
       continue;
     }
 
+    // Italic (`*text*`).
     if (allowEmphasis && ch === "*" && text[i + 1] !== "*" && !isWhitespace(text[i + 1])) {
       nextItalic = findNext(nextItalic, "*", i + 1);
       if (nextItalic > i + 1 && !isWhitespace(text[nextItalic - 1])) {
@@ -201,7 +377,7 @@ const renderInlineTokens = (
         key += 1;
         nodes.push(
           <em key={key} className="italic">
-            {renderInlineTokens(text.slice(i + 1, nextItalic), options, false)}
+            {renderInlineTokens(text.slice(i + 1, nextItalic), options, depth + 1, allowLinks)}
           </em>,
         );
         i = nextItalic + 1;
@@ -212,7 +388,86 @@ const renderInlineTokens = (
       continue;
     }
 
-    if (ch === "[") {
+    // Word-boundary bold (`__text__`) — leaves snake_case / __dunder__ identifiers intact.
+    if (
+      allowEmphasis &&
+      ch === "_" &&
+      text[i + 1] === "_" &&
+      !isWordCharAt(text, i - 1) &&
+      !isWhitespace(text[i + 2]) &&
+      text[i + 2] !== "_"
+    ) {
+      nextUnderBold = findNext(nextUnderBold, "__", i + 2);
+      if (
+        nextUnderBold > i + 2 &&
+        !isWhitespace(text[nextUnderBold - 1]) &&
+        !isWordCharAt(text, nextUnderBold + 2)
+      ) {
+        flushPlain(i);
+        key += 1;
+        nodes.push(
+          <strong key={key} className="font-semibold text-foreground">
+            {renderInlineTokens(text.slice(i + 2, nextUnderBold), options, depth + 1, allowLinks)}
+          </strong>,
+        );
+        i = nextUnderBold + 2;
+        plainStart = i;
+        continue;
+      }
+      i += 2;
+      continue;
+    }
+
+    // Word-boundary italic (`_text_`) — never triggers inside `snake_case_names`.
+    if (
+      allowEmphasis &&
+      ch === "_" &&
+      text[i + 1] !== "_" &&
+      !isWordCharAt(text, i - 1) &&
+      !isWhitespace(text[i + 1])
+    ) {
+      nextUnderItalic = findNext(nextUnderItalic, "_", i + 1);
+      if (
+        nextUnderItalic > i + 1 &&
+        !isWhitespace(text[nextUnderItalic - 1]) &&
+        !isWordCharAt(text, nextUnderItalic + 1)
+      ) {
+        flushPlain(i);
+        key += 1;
+        nodes.push(
+          <em key={key} className="italic">
+            {renderInlineTokens(text.slice(i + 1, nextUnderItalic), options, depth + 1, allowLinks)}
+          </em>,
+        );
+        i = nextUnderItalic + 1;
+        plainStart = i;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+
+    // Strikethrough (`~~text~~`).
+    if (allowEmphasis && ch === "~" && text[i + 1] === "~" && !isWhitespace(text[i + 2])) {
+      nextStrike = findNext(nextStrike, "~~", i + 2);
+      if (nextStrike > i + 2 && !isWhitespace(text[nextStrike - 1])) {
+        flushPlain(i);
+        key += 1;
+        nodes.push(
+          <s key={key} className="line-through">
+            {renderInlineTokens(text.slice(i + 2, nextStrike), options, depth + 1, allowLinks)}
+          </s>,
+        );
+        i = nextStrike + 2;
+        plainStart = i;
+        continue;
+      }
+      i += 2;
+      continue;
+    }
+
+    // Markdown links (`[label](url)` or local file links).
+    if (allowLinks && ch === "[") {
       nextCloseBracket = findNext(nextCloseBracket, "]", i + 1);
       if (nextCloseBracket > i + 1 && text[nextCloseBracket + 1] === "(") {
         nextOpenBracket = findNext(nextOpenBracket, "[", i + 1);
@@ -229,41 +484,14 @@ const renderInlineTokens = (
               if (safeUrl !== undefined) {
                 flushPlain(i);
                 key += 1;
-                if (options?.onOpenLink !== undefined) {
-                  const openLink = options.onOpenLink;
-                  nodes.push(
-                    <a
-                      key={key}
-                      href={safeUrl}
-                      title={safeUrl}
-                      rel="noreferrer"
-                      className="underline decoration-muted-foreground/60 underline-offset-2 hover:decoration-foreground"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        openLink(safeUrl);
-                      }}
-                      onAuxClick={(event) => {
-                        if (event.button === 1) {
-                          event.preventDefault();
-                          openLink(safeUrl);
-                        }
-                      }}
-                    >
-                      {renderInlineCodeOnly(label)}
-                    </a>,
-                  );
-                } else {
-                  // Read-only file previews keep links non-navigating while showing safe addresses on hover.
-                  nodes.push(
-                    <span
-                      key={key}
-                      title={safeUrl}
-                      className="underline decoration-muted-foreground/60 underline-offset-2"
-                    >
-                      {renderInlineCodeOnly(label)}
-                    </span>,
-                  );
-                }
+                nodes.push(
+                  renderWebLink(
+                    key,
+                    safeUrl,
+                    renderInlineTokens(label, options, depth + 1, false),
+                    options?.onOpenLink,
+                  ),
+                );
                 i = nextCloseParen + 1;
                 plainStart = i;
                 continue;
@@ -286,7 +514,7 @@ const renderInlineTokens = (
                       onClick={openLocal}
                       className="inline cursor-pointer align-baseline underline decoration-muted-foreground/60 underline-offset-2 hover:decoration-foreground focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
                     >
-                      {renderInlineCodeOnly(displayLabel)}
+                      {renderInlineTokens(displayLabel, options, depth + 1, false)}
                     </button>,
                   );
                 } else {
@@ -296,7 +524,7 @@ const renderInlineTokens = (
                       title={displayTitle}
                       className="underline decoration-muted-foreground/50 decoration-dotted underline-offset-2"
                     >
-                      {renderInlineCodeOnly(displayLabel)}
+                      {renderInlineTokens(displayLabel, options, depth + 1, false)}
                     </span>,
                   );
                 }
@@ -314,6 +542,31 @@ const renderInlineTokens = (
       continue;
     }
 
+    // Bare `http://` or `https://` URLs.
+    if (
+      allowLinks &&
+      (ch === "h" || ch === "H") &&
+      !isWordCharAt(text, i - 1) &&
+      /^https?:\/\//i.test(text.slice(i, i + 8))
+    ) {
+      let end = i;
+      while (end < len && !isBareUrlStop(text[end])) {
+        end += 1;
+      }
+      const candidate = trimBareUrlCandidate(text.slice(i, end));
+      const safeUrl = safeLinkUrl(candidate);
+      if (safeUrl !== undefined) {
+        flushPlain(i);
+        key += 1;
+        nodes.push(renderWebLink(key, safeUrl, candidate, options?.onOpenLink));
+        i += candidate.length;
+        plainStart = i;
+        continue;
+      }
+      i = end;
+      continue;
+    }
+
     i += 1;
   }
 
@@ -322,25 +575,196 @@ const renderInlineTokens = (
 };
 
 /**
- * Strict O(n) single-pass inline Markdown scanner (code, bold, italic, and
- * safe web/file links). Monotonic cursor indices guarantee that repeated
- * unclosed delimiters (e.g. `[a](` repeated thousands of times) never re-scan
- * the remaining line.
+ * Strict O(n) single-pass inline Markdown scanner (code, bold, italic,
+ * strikethrough, safe web/file links, and bare `http(s)://` URLs). Monotonic
+ * cursor indices guarantee that repeated unclosed delimiters (e.g. `[a](`
+ * repeated thousands of times) never re-scan the remaining line.
  */
 export const renderInlineMarkdown = (
   text: string,
   options?: InlineMarkdownOptions,
-): ReadonlyArray<ReactNode> => renderInlineTokens(text, options, true);
+): ReadonlyArray<ReactNode> => renderInlineTokens(text, options, 0, true);
+
+export type MarkdownTableAlign = "left" | "center" | "right";
+
+export interface MarkdownListItem {
+  readonly text: string;
+  readonly depth: number;
+  readonly checked?: boolean;
+}
 
 export type MarkdownBlock =
   | { readonly kind: "heading"; readonly level: number; readonly text: string }
-  | { readonly kind: "code"; readonly code: string }
+  | { readonly kind: "code"; readonly code: string; readonly language: string | null }
   | { readonly kind: "quote"; readonly lines: ReadonlyArray<string> }
-  | { readonly kind: "list"; readonly ordered: boolean; readonly items: ReadonlyArray<string> }
+  | {
+      readonly kind: "list";
+      readonly ordered: boolean;
+      readonly start: number;
+      readonly items: ReadonlyArray<MarkdownListItem>;
+    }
+  | {
+      readonly kind: "table";
+      readonly headers: ReadonlyArray<string>;
+      readonly alignments: ReadonlyArray<MarkdownTableAlign>;
+      readonly rows: ReadonlyArray<ReadonlyArray<string>>;
+    }
   | { readonly kind: "hr" }
   | { readonly kind: "paragraph"; readonly lines: ReadonlyArray<string> };
 
 const isHorizontalRule = (trimmed: string): boolean => /^(-{3,}|\*{3,}|_{3,})$/.test(trimmed);
+
+interface CodeFenceOpen {
+  readonly char: "`" | "~";
+  readonly length: number;
+  readonly language: string | null;
+}
+
+const parseCodeFenceOpen = (trimmed: string): CodeFenceOpen | null => {
+  const match = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+  if (match === null) {
+    return null;
+  }
+  const marker = match[1]!;
+  const info = match[2]!.trim();
+  // CommonMark: backtick info strings cannot contain backticks (so ```code``` is inline code).
+  if (marker[0] === "`" && info.includes("`")) {
+    return null;
+  }
+  const firstToken = info.split(/\s+/)[0] ?? "";
+  const language = firstToken.length > 0 && firstToken.length <= 32 ? firstToken : null;
+  return {
+    char: marker[0] === "~" ? "~" : "`",
+    length: marker.length,
+    language,
+  };
+};
+
+const isCodeFenceClose = (trimmed: string, fence: CodeFenceOpen): boolean => {
+  if (trimmed.length < fence.length) {
+    return false;
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] !== fence.char) {
+      return false;
+    }
+  }
+  return true;
+};
+
+/** Splits a GFM table row on unescaped `|` outside backticks, stripping outer pipes. */
+const splitTableRow = (rawLine: string): Array<string> => {
+  const trimmed = rawLine.trim();
+  const start = trimmed.startsWith("|") ? 1 : 0;
+  const end =
+    trimmed.endsWith("|") && !trimmed.endsWith("\\|") ? trimmed.length - 1 : trimmed.length;
+  const cells: Array<string> = [];
+  let current = "";
+  let inCode = false;
+  for (let i = start; i < end; i += 1) {
+    const ch = trimmed[i]!;
+    if (ch === "`") {
+      inCode = !inCode;
+      current += ch;
+      continue;
+    }
+    if (!inCode && ch === "\\" && trimmed[i + 1] === "|") {
+      current += "|";
+      i += 1;
+      continue;
+    }
+    if (!inCode && ch === "|") {
+      cells.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+};
+
+const parseTableDelimiterRow = (
+  rawLine: string,
+  expectedCols: number,
+): ReadonlyArray<MarkdownTableAlign> | null => {
+  if (!rawLine.includes("|") && expectedCols > 1) {
+    return null;
+  }
+  const cells = splitTableRow(rawLine);
+  if (cells.length !== expectedCols || cells.length === 0) {
+    return null;
+  }
+  const alignments: Array<MarkdownTableAlign> = [];
+  for (const cell of cells) {
+    if (!/^:?-{3,}:?$/.test(cell)) {
+      return null;
+    }
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    alignments.push(left && right ? "center" : right ? "right" : "left");
+  }
+  return alignments;
+};
+
+const isTableStartAt = (lines: ReadonlyArray<string>, index: number): boolean => {
+  const headerLine = lines[index];
+  const delimLine = lines[index + 1];
+  if (headerLine === undefined || delimLine === undefined || !headerLine.includes("|")) {
+    return false;
+  }
+  const headers = splitTableRow(headerLine);
+  return headers.length >= 2 && parseTableDelimiterRow(delimLine, headers.length) !== null;
+};
+
+const leadingIndentDepth = (rawLine: string): number => {
+  let spaces = 0;
+  for (let i = 0; i < rawLine.length; i += 1) {
+    if (rawLine[i] === " ") {
+      spaces += 1;
+    } else if (rawLine[i] === "\t") {
+      spaces += 2;
+    } else {
+      break;
+    }
+  }
+  return Math.min(3, Math.floor(spaces / 2));
+};
+
+const parseUnorderedListItem = (rawLine: string): MarkdownListItem | null => {
+  const trimmed = rawLine.trim();
+  if (!/^[-*+]\s+/.test(trimmed)) {
+    return null;
+  }
+  const depth = leadingIndentDepth(rawLine);
+  const body = trimmed.replace(/^[-*+]\s+/, "");
+  const taskMatch = /^\[([ xX])\]\s+(.*)$/.exec(body);
+  if (taskMatch !== null) {
+    return {
+      text: taskMatch[2]!,
+      depth,
+      checked: taskMatch[1]!.toLowerCase() === "x",
+    };
+  }
+  return { text: body, depth };
+};
+
+const parseOrderedListItem = (
+  rawLine: string,
+): { readonly number: number; readonly item: MarkdownListItem } | null => {
+  const trimmed = rawLine.trim();
+  const match = /^(\d{1,9})\.\s+(.*)$/.exec(trimmed);
+  if (match === null) {
+    return null;
+  }
+  return {
+    number: Number.parseInt(match[1]!, 10),
+    item: {
+      text: match[2]!,
+      depth: leadingIndentDepth(rawLine),
+    },
+  };
+};
 
 export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> => {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
@@ -355,17 +779,18 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
       continue;
     }
 
-    if (trimmed.startsWith("```")) {
+    const fence = parseCodeFenceOpen(trimmed);
+    if (fence !== null) {
       const codeLines: Array<string> = [];
       i += 1;
-      while (i < lines.length && !(lines[i] ?? "").trim().startsWith("```")) {
+      while (i < lines.length && !isCodeFenceClose((lines[i] ?? "").trim(), fence)) {
         codeLines.push(lines[i] ?? "");
         i += 1;
       }
       if (i < lines.length) {
         i += 1;
       }
-      blocks.push({ kind: "code", code: codeLines.join("\n") });
+      blocks.push({ kind: "code", code: codeLines.join("\n"), language: fence.language });
       continue;
     }
 
@@ -396,38 +821,82 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
       continue;
     }
 
-    if (/^[-*+]\s+/.test(trimmed)) {
-      const items: Array<string> = [];
-      while (i < lines.length && /^[-*+]\s+/.test((lines[i] ?? "").trim())) {
-        items.push((lines[i] ?? "").trim().replace(/^[-*+]\s+/, ""));
+    if (isTableStartAt(lines, i)) {
+      const headers = splitTableRow(line);
+      const alignments = parseTableDelimiterRow(lines[i + 1]!, headers.length)!;
+      i += 2;
+      const rows: Array<ReadonlyArray<string>> = [];
+      while (i < lines.length) {
+        const rowLine = lines[i] ?? "";
+        const rowTrimmed = rowLine.trim();
+        if (
+          rowTrimmed.length === 0 ||
+          !rowTrimmed.includes("|") ||
+          parseCodeFenceOpen(rowTrimmed) !== null ||
+          /^(#{1,6})\s+/.test(rowTrimmed) ||
+          rowTrimmed.startsWith(">") ||
+          isHorizontalRule(rowTrimmed)
+        ) {
+          break;
+        }
+        const cells = splitTableRow(rowLine);
+        const normalized: Array<string> = [];
+        for (let col = 0; col < headers.length; col += 1) {
+          normalized.push(cells[col] ?? "");
+        }
+        rows.push(normalized);
         i += 1;
       }
-      blocks.push({ kind: "list", ordered: false, items });
+      blocks.push({ kind: "table", headers, alignments, rows });
       continue;
     }
 
-    if (/^\d+\.\s+/.test(trimmed)) {
-      const items: Array<string> = [];
-      while (i < lines.length && /^\d+\.\s+/.test((lines[i] ?? "").trim())) {
-        items.push((lines[i] ?? "").trim().replace(/^\d+\.\s+/, ""));
+    const firstUnordered = parseUnorderedListItem(line);
+    if (firstUnordered !== null) {
+      const items: Array<MarkdownListItem> = [firstUnordered];
+      i += 1;
+      while (i < lines.length) {
+        const nextItem = parseUnorderedListItem(lines[i] ?? "");
+        if (nextItem === null) {
+          break;
+        }
+        items.push(nextItem);
         i += 1;
       }
-      blocks.push({ kind: "list", ordered: true, items });
+      blocks.push({ kind: "list", ordered: false, start: 1, items });
+      continue;
+    }
+
+    const firstOrdered = parseOrderedListItem(line);
+    if (firstOrdered !== null) {
+      const items: Array<MarkdownListItem> = [firstOrdered.item];
+      i += 1;
+      while (i < lines.length) {
+        const nextItem = parseOrderedListItem(lines[i] ?? "");
+        if (nextItem === null) {
+          break;
+        }
+        items.push(nextItem.item);
+        i += 1;
+      }
+      blocks.push({ kind: "list", ordered: true, start: firstOrdered.number, items });
       continue;
     }
 
     const paraLines: Array<string> = [trimmed];
     i += 1;
     while (i < lines.length) {
-      const next = (lines[i] ?? "").trim();
+      const nextRaw = lines[i] ?? "";
+      const next = nextRaw.trim();
       if (
         next.length === 0 ||
         /^(#{1,6})\s+/.test(next) ||
-        next.startsWith("```") ||
+        parseCodeFenceOpen(next) !== null ||
         next.startsWith(">") ||
         isHorizontalRule(next) ||
-        /^[-*+]\s+/.test(next) ||
-        /^\d+\.\s+/.test(next)
+        isTableStartAt(lines, i) ||
+        parseUnorderedListItem(nextRaw) !== null ||
+        parseOrderedListItem(nextRaw) !== null
       ) {
         break;
       }
@@ -451,22 +920,63 @@ const renderParagraphLines = (
     </Fragment>
   ));
 
-const codeBlockClass =
-  "overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-[12px]/5 whitespace-pre text-foreground";
+const codeBlockClassFor = (surface: MarkdownSurface): string =>
+  surface === "muted"
+    ? "overflow-x-auto rounded-lg border border-border bg-background/80 p-3 font-mono text-[12px]/5 whitespace-pre text-foreground"
+    : "overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-[12px]/5 whitespace-pre text-foreground";
 
-function CopyableMarkdownCodeBlock({ code }: { readonly code: string }) {
+const codeCopyButtonClass =
+  "h-[22px] rounded-[5px] border border-border bg-background px-2 font-sans text-[11px]/[14px] font-medium text-muted-foreground select-none hover:border-border-strong hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none";
+
+function CopyableMarkdownCodeBlock({
+  code,
+  language,
+  surface,
+}: {
+  readonly code: string;
+  readonly language: string | null;
+  readonly surface: MarkdownSurface;
+}) {
   const { result, copy } = useCopyFeedback("Could not copy a code block");
   const copied = result === "copied";
+  if (language !== null) {
+    return (
+      <div
+        className={cn(
+          "min-w-0 overflow-hidden rounded-lg border border-border",
+          surface === "muted" ? "bg-background/80" : "bg-muted/40",
+        )}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/40 px-3 py-1.5">
+          <span className="truncate font-mono text-[11px]/4 text-muted-foreground select-none">
+            {language}
+          </span>
+          <button
+            type="button"
+            data-code-copy=""
+            aria-label={copied ? "Copied" : "Copy code"}
+            className={codeCopyButtonClass}
+            onClick={() => void copy(code)}
+          >
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </div>
+        <pre className="overflow-x-auto p-3 font-mono text-[12px]/5 whitespace-pre text-foreground">
+          <code>{code}</code>
+        </pre>
+      </div>
+    );
+  }
   return (
     <div className="relative min-w-0">
-      <pre className={cn(codeBlockClass, "pr-[72px]")}>
+      <pre className={cn(codeBlockClassFor(surface), "pr-[72px]")}>
         <code>{code}</code>
       </pre>
       <button
         type="button"
         data-code-copy=""
         aria-label={copied ? "Copied" : "Copy code"}
-        className="absolute top-2 right-2 h-[22px] rounded-[5px] border border-border bg-background px-2 font-sans text-[11px]/[14px] font-medium text-muted-foreground select-none hover:border-border-strong hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+        className={cn(codeCopyButtonClass, "absolute top-2 right-2")}
         onClick={() => void copy(code)}
       >
         {copied ? "Copied" : "Copy"}
@@ -479,40 +989,70 @@ const renderMarkdownHeading = (
   level: number,
   text: string,
   key: number,
-  inlineOptions?: InlineMarkdownOptions,
+  inlineOptions: InlineMarkdownOptions | undefined,
+  trailing: ReactNode,
 ): ReactNode => {
   const content = renderInlineMarkdown(text, inlineOptions);
   switch (level) {
     case 1:
       return (
-        <h2 key={key} className="mt-2 text-[20px]/7 font-semibold">
+        <h2 key={key} className="mt-2 text-[19px]/7 font-semibold">
           {content}
+          {trailing}
         </h2>
       );
     case 2:
       return (
         <h3 key={key} className="mt-2 text-[16px]/6 font-semibold">
           {content}
+          {trailing}
         </h3>
       );
     case 3:
       return (
-        <h4 key={key} className="mt-1 text-[14px]/5 font-semibold">
+        <h4 key={key} className="mt-1 text-[14.5px]/5 font-semibold">
           {content}
+          {trailing}
         </h4>
       );
     case 4:
       return (
         <h5 key={key} className="mt-1 text-[13.5px]/5 font-semibold">
           {content}
+          {trailing}
         </h5>
       );
     default:
       return (
         <h6 key={key} className="mt-1 text-[13px]/5 font-semibold text-muted-foreground">
           {content}
+          {trailing}
         </h6>
       );
+  }
+};
+
+const listIndentClass = (depth: number): string => {
+  switch (depth) {
+    case 1:
+      return "ml-4";
+    case 2:
+      return "ml-8";
+    case 3:
+      return "ml-12";
+    default:
+      return "";
+  }
+};
+
+const tableAlignClass = (align: MarkdownTableAlign | undefined): string => {
+  switch (align) {
+    case "center":
+      return "text-center";
+    case "right":
+      return "text-right";
+    default:
+      return "text-left";
   }
 };
 
@@ -520,12 +1060,16 @@ export const MarkdownContent = memo(function MarkdownContent({
   text,
   className,
   showCopyButton = false,
+  surface = "default",
+  after = null,
   onOpenLink,
   resolveLocalLink,
 }: {
   readonly text: string;
   readonly className?: string;
   readonly showCopyButton?: boolean;
+  readonly surface?: MarkdownSurface;
+  readonly after?: ReactNode;
   readonly onOpenLink?: ((url: string) => void) | undefined;
   readonly resolveLocalLink?:
     | ((filePath: string, label: string, rawTarget: string) => MarkdownLocalLinkResolution | null)
@@ -534,25 +1078,41 @@ export const MarkdownContent = memo(function MarkdownContent({
   const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
   const inlineOptions = useMemo<InlineMarkdownOptions | undefined>(
     () =>
-      onOpenLink !== undefined || resolveLocalLink !== undefined
+      onOpenLink !== undefined || resolveLocalLink !== undefined || surface !== "default"
         ? {
             ...(onOpenLink !== undefined ? { onOpenLink } : {}),
             ...(resolveLocalLink !== undefined ? { resolveLocalLink } : {}),
+            ...(surface !== "default" ? { surface } : {}),
           }
         : undefined,
-    [onOpenLink, resolveLocalLink],
+    [onOpenLink, resolveLocalLink, surface],
   );
+  const lastIndex = blocks.length - 1;
+  const lastBlock = blocks[lastIndex];
+  const afterBelow =
+    after !== null &&
+    (lastBlock === undefined ||
+      lastBlock.kind === "code" ||
+      lastBlock.kind === "table" ||
+      lastBlock.kind === "hr");
+
   return (
     <div className={cn("flex min-w-0 flex-col gap-3 wrap-anywhere text-foreground", className)}>
       {blocks.map((block, idx) => {
+        const trailing = idx === lastIndex && !afterBelow ? after : null;
         if (block.kind === "heading") {
-          return renderMarkdownHeading(block.level, block.text, idx, inlineOptions);
+          return renderMarkdownHeading(block.level, block.text, idx, inlineOptions, trailing);
         }
         if (block.kind === "code") {
           return showCopyButton ? (
-            <CopyableMarkdownCodeBlock key={idx} code={block.code} />
+            <CopyableMarkdownCodeBlock
+              key={idx}
+              code={block.code}
+              language={block.language}
+              surface={surface}
+            />
           ) : (
-            <pre key={idx} className={codeBlockClass}>
+            <pre key={idx} className={codeBlockClassFor(surface)}>
               <code>{block.code}</code>
             </pre>
           );
@@ -564,20 +1124,107 @@ export const MarkdownContent = memo(function MarkdownContent({
               className="rounded-md border border-border bg-muted/30 px-3.5 py-2 whitespace-pre-wrap text-muted-foreground italic"
             >
               {renderParagraphLines(block.lines, inlineOptions)}
+              {trailing}
             </blockquote>
           );
         }
-        if (block.kind === "list") {
-          const ListTag = block.ordered ? "ol" : "ul";
+        if (block.kind === "table") {
           return (
-            <ListTag
+            <div
               key={idx}
-              className={block.ordered ? "list-decimal space-y-1 pl-5" : "list-disc space-y-1 pl-5"}
+              className={cn(
+                "min-w-0 overflow-x-auto rounded-lg border border-border",
+                surface === "muted" ? "bg-background/70" : "bg-background",
+              )}
+            >
+              <table className="w-full border-collapse text-[13px]/5">
+                <thead>
+                  <tr className="border-b border-border bg-muted/40">
+                    {block.headers.map((header, colIdx) => (
+                      <th
+                        key={colIdx}
+                        className={cn(
+                          "px-3 py-2 font-medium text-foreground",
+                          tableAlignClass(block.alignments[colIdx]),
+                        )}
+                      >
+                        {renderInlineMarkdown(header, inlineOptions)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, rowIdx) => (
+                    <tr key={rowIdx} className="border-t border-border/70">
+                      {row.map((cell, colIdx) => (
+                        <td
+                          key={colIdx}
+                          className={cn(
+                            "px-3 py-2 align-top text-foreground",
+                            tableAlignClass(block.alignments[colIdx]),
+                          )}
+                        >
+                          {renderInlineMarkdown(cell, inlineOptions)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+        if (block.kind === "list") {
+          const hasTasks = !block.ordered && block.items.some((item) => item.checked !== undefined);
+          if (block.ordered) {
+            return (
+              <ol
+                key={idx}
+                start={Math.min(Math.max(1, block.start), maxShownListStart)}
+                className="list-decimal space-y-1 pl-5"
+              >
+                {block.items.map((item, itemIdx) => (
+                  <li key={itemIdx} className={listIndentClass(item.depth)}>
+                    {renderInlineMarkdown(item.text, inlineOptions)}
+                    {itemIdx === block.items.length - 1 ? trailing : null}
+                  </li>
+                ))}
+              </ol>
+            );
+          }
+          return (
+            <ul
+              key={idx}
+              className={cn("space-y-1", hasTasks ? "list-none pl-1" : "list-disc pl-5")}
             >
               {block.items.map((item, itemIdx) => (
-                <li key={itemIdx}>{renderInlineMarkdown(item, inlineOptions)}</li>
+                <li
+                  key={itemIdx}
+                  className={cn(
+                    listIndentClass(item.depth),
+                    item.checked !== undefined ? "flex items-baseline gap-2" : undefined,
+                  )}
+                >
+                  {item.checked !== undefined ? (
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "inline-flex size-3.5 shrink-0 translate-y-[2px] items-center justify-center rounded-[3px] border text-[10px]/none",
+                        item.checked
+                          ? "border-foreground/70 bg-foreground text-background"
+                          : "border-border-strong bg-background text-transparent",
+                      )}
+                    >
+                      ✓
+                    </span>
+                  ) : null}
+                  <span className={item.checked !== undefined ? "min-w-0 flex-1" : undefined}>
+                    {renderInlineMarkdown(item.text, inlineOptions)}
+                    {itemIdx === block.items.length - 1 ? trailing : null}
+                  </span>
+                </li>
               ))}
-            </ListTag>
+            </ul>
           );
         }
         if (block.kind === "hr") {
@@ -586,9 +1233,11 @@ export const MarkdownContent = memo(function MarkdownContent({
         return (
           <p key={idx} className="whitespace-pre-wrap">
             {renderParagraphLines(block.lines, inlineOptions)}
+            {trailing}
           </p>
         );
       })}
+      {afterBelow ? <div className="select-none">{after}</div> : null}
     </div>
   );
 });
