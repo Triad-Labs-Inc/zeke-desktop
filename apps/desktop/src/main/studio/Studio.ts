@@ -348,6 +348,8 @@ const makeStudio = Effect.gen(function* () {
     leases: checkoutLeases,
     readContext: chatWorktree.readContext,
     gitFolderOfContext: chatWorktree.gitFolderOfContext,
+    onTurnSnapshotUpdated: (scope, chatId) =>
+      projection.emitScopePatches(scope, [{ kind: "turn_snapshot_updated", chatId }]),
   });
 
   const dispatcher = makeStudioDispatcher({

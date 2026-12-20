@@ -613,13 +613,21 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
         clearChatCaches(applied.deletedChatIds);
       }
       const upsertedLibraryFiles: Array<StudioLibraryFile> = [];
+      const updatedSnapshotChats = new Set<string>();
       for (const patch of event.patches) {
         if (patch.kind === "library_file_upserted") {
           upsertedLibraryFiles.push(patch.file);
+        } else if (patch.kind === "turn_snapshot_updated") {
+          updatedSnapshotChats.add(patch.chatId);
         }
       }
       if (upsertedLibraryFiles.length > 0) {
         onLibraryFilesUpserted?.(upsertedLibraryFiles);
+      }
+      for (const updatedChatId of updatedSnapshotChats) {
+        if (get().selectedChatId === updatedChatId) {
+          void get().actions.refreshTurnSnapshots(updatedChatId);
+        }
       }
       if (selectionCleared) {
         syncMainVisibility();

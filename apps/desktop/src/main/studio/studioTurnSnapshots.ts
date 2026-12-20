@@ -67,6 +67,8 @@ export interface StudioTurnSnapshotsDeps {
     chatId: string,
   ) => Effect.Effect<ChatWorktreeContext | null>;
   readonly gitFolderOfContext: (ctx: ChatWorktreeContext) => Effect.Effect<ChatGitFolder | null>;
+  /** Fires after a closing snapshot commits so slow captures still surface Undo turn live. */
+  readonly onTurnSnapshotUpdated?: (scope: StudioScope, chatId: string) => Effect.Effect<void>;
 }
 
 interface ShadowPaths {
@@ -232,6 +234,82 @@ const captureTree = (
     }).pipe(Effect.onInterrupt(() => (handedOff ? Effect.void : removeIndexFiles(indexFile))));
   });
 
+/**
+ * Excludes paths that are *currently* ignored in `workDir` from `preTreeOid`
+ * before `read-tree --reset -u`, so a file that existed before the turn and
+ * was later added to `.gitignore` and edited is never silently overwritten.
+ */
+const excludeCurrentlyIgnoredFromTree = (
+  git: string,
+  paths: ShadowPaths,
+  workDir: string,
+  preTreeOid: string,
+  tag: string,
+): Effect.Effect<string> =>
+  Effect.gen(function* () {
+    const tempIndex = path.join(paths.gitDir, `index-${tag}-target`);
+    const env = isolatedEnv(paths, workDir, tempIndex);
+    const listed = yield* runStudioGitCommand(
+      git,
+      ["ls-tree", "-r", "-z", "--name-only", preTreeOid],
+      {
+        cwd: workDir,
+        timeoutMillis: captureTimeoutMillis,
+        maxStdoutBytes: 2 * 1024 * 1024,
+        readOnly: true,
+        env,
+      },
+    );
+    if (!listed.ok || listed.stdout.length === 0) {
+      return preTreeOid;
+    }
+    const ignored = yield* runStudioGitCommand(git, ["check-ignore", "-z", "--stdin"], {
+      cwd: workDir,
+      timeoutMillis: captureTimeoutMillis,
+      maxStdoutBytes: 1024 * 1024,
+      input: listed.stdout,
+      readOnly: true,
+      env,
+    });
+    // `git check-ignore` exits 1 when no paths match; stdout is empty in that case.
+    if (ignored.stdout.length === 0) {
+      return preTreeOid;
+    }
+    return yield* Effect.gen(function* () {
+      const read = yield* runStudioGitCommand(git, ["read-tree", preTreeOid], {
+        cwd: workDir,
+        timeoutMillis: captureTimeoutMillis,
+        maxStdoutBytes: 64 * 1024,
+        env,
+      });
+      if (!read.ok) {
+        return preTreeOid;
+      }
+      const dropped = yield* runStudioGitCommand(
+        git,
+        ["update-index", "--force-remove", "-z", "--stdin"],
+        {
+          cwd: workDir,
+          timeoutMillis: captureTimeoutMillis,
+          maxStdoutBytes: 64 * 1024,
+          input: ignored.stdout,
+          env,
+        },
+      );
+      if (!dropped.ok) {
+        return preTreeOid;
+      }
+      const written = yield* runStudioGitCommand(git, ["write-tree"], {
+        cwd: workDir,
+        timeoutMillis: captureTimeoutMillis,
+        maxStdoutBytes: 4 * 1024,
+        env,
+      });
+      const filteredOid = written.stdout.trim();
+      return written.ok && isGitTreeOid(filteredOid) ? filteredOid : preTreeOid;
+    }).pipe(Effect.ensuring(removeIndexFiles(tempIndex)));
+  });
+
 const invalid = (message: string) => ({
   ok: false as const,
   error: "invalid_state" as const,
@@ -392,6 +470,11 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
             }
             yield* keepIndex(paths, captured.indexFile);
             yield* store.completeTurnSnapshot(scope, runId, captured.treeOid);
+            if (deps.onTurnSnapshotUpdated !== undefined) {
+              yield* deps
+                .onTurnSnapshotUpdated(scope, chatId)
+                .pipe(Effect.orElseSucceed(() => undefined));
+            }
           }),
         );
       }).pipe(
@@ -554,11 +637,20 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
                 },
               };
             }
+            // Exclude currently ignored paths from the target tree so edits to files
+            // added to `.gitignore` during or after the turn are never silently overwritten.
+            const restoreTreeOid = yield* excludeCurrentlyIgnoredFromTree(
+              folder.git,
+              paths,
+              row.workDir,
+              row.preTreeOid,
+              runId,
+            );
             // The index holds what is there now, so this removes what the turn (and
             // anything after it) added and brings back what it changed or removed.
             const restored = yield* runStudioGitCommand(
               folder.git,
-              ["read-tree", "--reset", "-u", row.preTreeOid],
+              ["read-tree", "--reset", "-u", restoreTreeOid],
               {
                 cwd: row.workDir,
                 timeoutMillis: restoreTimeoutMillis,
@@ -580,12 +672,17 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
             yield* store
               .markTurnSnapshotRestored(scope, runId, restoredAt)
               .pipe(Effect.orElseSucceed(() => undefined));
-            // Later turns' changes were undone with it.
+            // Later turns' changes in the SAME checkout were undone with it; turns
+            // in other attached checkouts remain untouched and undoable.
             const later = yield* store
               .listChatTurnSnapshots(scope, chat.chatId, maxSnapshotsListed)
               .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioCodingTurnSnapshot>));
             for (const entry of later) {
-              if (entry.createdAt > row.createdAt && entry.restoredAt === null) {
+              if (
+                entry.workDir === row.workDir &&
+                entry.createdAt > row.createdAt &&
+                entry.restoredAt === null
+              ) {
                 yield* store
                   .markTurnSnapshotRestored(scope, entry.runId, restoredAt)
                   .pipe(Effect.orElseSucceed(() => undefined));

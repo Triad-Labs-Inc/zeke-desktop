@@ -379,6 +379,10 @@ export type StudioPatch =
       readonly archivedChatCount: number;
     }
   | {
+      readonly kind: "turn_snapshot_updated";
+      readonly chatId: string;
+    }
+  | {
       readonly kind: "settings_changed";
       readonly settings: StudioSettings;
     }

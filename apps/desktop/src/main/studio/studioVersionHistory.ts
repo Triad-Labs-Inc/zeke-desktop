@@ -21,7 +21,11 @@ import {
   studioMaxLibraryVersions,
   StudioPromotionError,
 } from "./studioLibraryPromotion.ts";
-import { recordCheckpointFromFile, readCheckpointBytes } from "./studioLibraryCheckpoints.ts";
+import {
+  isCheckpointEligible,
+  recordCheckpointFromFile,
+  readCheckpointBytes,
+} from "./studioLibraryCheckpoints.ts";
 import { hasVerifiedCommittedCopyOnDiskAsync } from "./studioLibraryPublish.ts";
 import {
   formatStudioStoreError,
@@ -609,6 +613,21 @@ const restoreLibraryFileFromSource = (
           const liveMatchesTarget = observedLiveSha256 === target.sha256;
 
           if (liveCurrentAbs !== null && liveHash !== null) {
+            // Never discard a live file that grew past the checkpoint size cap (e.g. > 2 MiB):
+            // if its current bytes cannot be checkpointed before replacing `current/`, refuse cleanly.
+            if (
+              options?.beforeRestoreSummary !== undefined &&
+              !liveMatchesTarget &&
+              !isCheckpointEligible(currentFile, liveHash.sizeBytes)
+            ) {
+              return yield* Effect.fail(
+                new RestoreFailure({
+                  error: "invalid_state",
+                  message:
+                    "This file's current contents are too large to checkpoint before restoring. Save a copy first.",
+                }),
+              );
+            }
             const liveMatchesLatestOnDisk =
               latestVersion !== undefined &&
               liveHash.sha256 === latestVersion.sha256 &&
@@ -648,10 +667,32 @@ const restoreLibraryFileFromSource = (
               preservedExternalEditVersion = preserved.version;
               currentFile = preserved.file;
               deps.onVersionCommitted?.(scope, preserved.file, preserved.version);
-            } else if (options?.beforeRestoreSummary !== undefined) {
+              if (options?.beforeRestoreSummary !== undefined && !liveMatchesTarget) {
+                const ensured = yield* recordCheckpointFromFile({
+                  store,
+                  directories,
+                  scope,
+                  file: currentFile,
+                  absPath: liveCurrentAbs,
+                  sizeBytes: liveHash.sizeBytes,
+                  expectedSha256: liveHash.sha256,
+                  summary: options.beforeRestoreSummary,
+                  runId: null,
+                });
+                if (ensured === null) {
+                  return yield* Effect.fail(
+                    new RestoreFailure({
+                      error: "storage_error",
+                      message:
+                        "Could not save this file's current contents before restoring. Your file was left as it is.",
+                    }),
+                  );
+                }
+              }
+            } else if (options?.beforeRestoreSummary !== undefined && !liveMatchesTarget) {
               // What `current/` holds is the latest version already; checkpoint it too
               // (a no-op when the newest checkpoint holds it) so the restore can be undone.
-              yield* recordCheckpointFromFile({
+              const ensured = yield* recordCheckpointFromFile({
                 store,
                 directories,
                 scope,
@@ -662,6 +703,15 @@ const restoreLibraryFileFromSource = (
                 summary: options.beforeRestoreSummary,
                 runId: null,
               });
+              if (ensured === null) {
+                return yield* Effect.fail(
+                  new RestoreFailure({
+                    error: "storage_error",
+                    message:
+                      "Could not save this file's current contents before restoring. Your file was left as it is.",
+                  }),
+                );
+              }
             }
           }
 

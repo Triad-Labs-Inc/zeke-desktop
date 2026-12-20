@@ -345,6 +345,8 @@ export const applyScopePatches = (
       case "archived_count_changed":
         archivedChatCount = patch.archivedChatCount;
         break;
+      case "turn_snapshot_updated":
+        break;
       case "settings_changed":
         studioSettings = patch.settings;
         break;
@@ -643,6 +645,7 @@ export const applyChatPatches = (
       case "project_codebase_upserted":
       case "project_codebase_deleted":
       case "archived_count_changed":
+      case "turn_snapshot_updated":
       case "settings_changed":
         break;
     }

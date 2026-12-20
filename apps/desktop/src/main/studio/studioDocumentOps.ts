@@ -1123,33 +1123,75 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             ? yield* store.getChat(scope, ctx.chatId).pipe(Effect.orElseSucceed(() => undefined))
             : undefined;
         const chatProjectId = chat?.projectId ?? null;
+        const pageSize = 500;
         const tiers: ReadonlyArray<{
           readonly filter: {
             readonly sourceChatId?: string;
             readonly projectId?: string;
-            readonly limit: number;
           };
-          readonly unattachedOnly?: boolean;
+          readonly allowFile: (file: StudioLibraryFile) => boolean;
         }> = [
-          ...(chat !== undefined ? [{ filter: { sourceChatId: chat.chatId, limit: 200 } }] : []),
-          ...(chatProjectId !== null ? [{ filter: { projectId: chatProjectId, limit: 500 } }] : []),
+          // Even if a file originally came from this chat, moving it to a *different*
+          // project excludes it from title matching here (explicit `fileId` still works).
+          ...(chat !== undefined
+            ? [
+                {
+                  filter: { sourceChatId: chat.chatId },
+                  allowFile: (file: StudioLibraryFile) =>
+                    chatProjectId === null ||
+                    file.projectId === chatProjectId ||
+                    file.projectId === null,
+                },
+              ]
+            : []),
+          ...(chatProjectId !== null
+            ? [
+                {
+                  filter: { projectId: chatProjectId },
+                  allowFile: () => true,
+                },
+              ]
+            : []),
           // When a chat belongs to a project, title fallback never crosses into
           // *another* project's files (callers can still pass an explicit `fileId`).
-          { filter: { limit: 500 }, unattachedOnly: chatProjectId !== null },
+          {
+            filter: {},
+            allowFile: (file: StudioLibraryFile) =>
+              chatProjectId === null || file.projectId === null,
+          },
         ];
         for (const tier of tiers) {
-          const files = yield* store.listLibraryFiles(scope, tier.filter).pipe(
-            Effect.catch((err) => {
-              onStoreError?.(scope, err);
-              return Effect.succeed(null);
-            }),
-          );
-          if (files === null) {
-            return failDocOp("storage_error", "Could not search Studio files.");
+          const found: Array<StudioLibraryFile> = [];
+          let after: { readonly updatedAt: string; readonly fileId: string } | undefined;
+          // Keyset-paginate the entire tier so older documents are never missed and
+          // duplicate titles outside the first page are always detected.
+          while (true) {
+            const page = yield* store
+              .listLibraryFiles(scope, {
+                ...tier.filter,
+                limit: pageSize,
+                ...(after !== undefined ? { after } : {}),
+              })
+              .pipe(
+                Effect.catch((err) => {
+                  onStoreError?.(scope, err);
+                  return Effect.succeed(null);
+                }),
+              );
+            if (page === null) {
+              return failDocOp("storage_error", "Could not search Studio files.");
+            }
+            for (const file of page) {
+              if (matches(file) && tier.allowFile(file)) {
+                found.push(file);
+              }
+            }
+            if (page.length < pageSize) {
+              break;
+            }
+            const last = page[page.length - 1]!;
+            after = { updatedAt: last.updatedAt, fileId: last.fileId };
           }
-          const found = files.filter(
-            (file) => matches(file) && (tier.unattachedOnly !== true || file.projectId === null),
-          );
           if (found.length > 1) {
             return failDocOp(
               "invalid_payload",
