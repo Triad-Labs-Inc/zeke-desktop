@@ -1,15 +1,19 @@
 # Zeke Desktop
 
-An open-source desktop workspace where people and agents share channels, direct messages, threads, files, and an optional two-way Slack bridge (**Zeke Sync**).
+An open-source workspace for desktop (macOS / Electron) and mobile (iOS & Android / Expo) where people and agents share channels, direct messages, threads, files, collaborative **Docs, Slides, and Sheets** in **Spaces**, a local **Agentic Studio**, and an optional two-way Slack bridge (**Zeke Sync**).
 
 Read [AGENTS.md](AGENTS.md) and [docs/README.md](docs/README.md) before changing anything.
 
 ## Repository layout
 
-- `apps/desktop` — Electron desktop app (`src/main` Effect services + `node:sqlite` cache, `src/preload` IPC bridge, `src/renderer` React + Tailwind UI, `src/runner` local agent process).
-- `apps/server` — Cloudflare Worker, Better Auth, Durable Object rooms, R2 file storage, email invites, and the Zeke Sync Slack bridge.
+- `apps/desktop` — Electron desktop app (`src/main` Effect services, disposable `node:sqlite` cache, authoritative local Studio SQLite store, and IronCalc WASM worker; `src/preload` IPC bridge; `src/renderer` React + Tailwind UI including Docs, Slides, Sheets, and Studio; `src/runner` multi-harness agent utility process; `src/studio` shared plain-Node helpers).
+- `apps/mobile` — Expo React Native app for iOS and Android (`app/` Expo Router screens, `src/lib` plain-TypeScript client + `expo-sqlite` cache + formula engine, `src/state` session controllers, `editor-web/` offline-bundled prose doc WebView, APNs & FCM push notifications, and Universal Links / Android App Links).
+- `apps/server` — Cloudflare Worker, Better Auth, Durable Object workspace `Room`s and per-document `DocRoom`s, R2 file & release storage, Cloudflare Queues (Slack live/history, mobile push, doc projections), PostHog email invites, APNs & FCM pushes, and the Zeke Sync Slack bridge.
 - `packages/db` — Drizzle Postgres schema, migrations, and workspace-isolated database operations.
-- `packages/shared` — Effect `Schema` wire contracts and pure renderer-safe helpers.
+- `packages/shared` — Effect `Schema` wire contracts and pure Effect-free helpers (`lowercase` filenames) safe for the desktop renderer and mobile bundles.
+- `packages/doc-format` — Effect-free, ES2022 shared Yjs + Tiptap document format for prose docs, decks (Slides), and workbooks (Sheets).
+- `packages/doc-editor` — Effect-free shared Tiptap prose editor UI mounted in the desktop window and the mobile WebView.
+- `packages/doc-sync` — Effect-free, ES2022 Yjs binary sync state machine shared by desktop and mobile.
 - `alchemy.run.ts` — Alchemy Stack declaring all cloud resources.
 
 ## Local checks and tests (no cloud accounts required)
@@ -25,7 +29,7 @@ pnpm check        # Format, lint, typecheck, tests, and build
 
 Tests never touch `zeke_desktop`: they create and migrate an isolated `zeke_desktop_test` database on the same Postgres instance.
 
-## Running the Worker and desktop app locally
+## Running the Worker, desktop app, and mobile app locally
 
 ```sh
 pnpm alchemy dev                    # Local Worker at http://localhost:1337
@@ -35,6 +39,12 @@ In a second terminal (while `pnpm alchemy dev` stays running in the foreground):
 
 ```sh
 pnpm --filter @zeke/desktop dev     # Electron desktop app
+```
+
+To run the Expo mobile app locally:
+
+```sh
+pnpm --filter @zeke/mobile start    # Expo dev server (or `ios` / `android` for native builds)
 ```
 
 `pnpm alchemy dev` requires an Alchemy profile signed in to Cloudflare and Infisical (`curl http://localhost:1337/health` returns `"database":"ok"`). See [docs/README.md](docs/README.md) for tunnel, Slack app, deploy, and release runbooks.

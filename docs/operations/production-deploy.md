@@ -6,33 +6,6 @@ Cloudflare Hyperdrive and Google sign-in. Every deploy runs from the
 **Deploy production** workflow (`.github/workflows/deploy-production.yml`);
 nobody deploys `prod` from their own computer.
 
-> **Not run anywhere yet.** None of this has been deployed. Nothing below has
-> run against Cloudflare, PlanetScale, Infisical or GitHub Actions: the
-> PlanetScale resources, the Cloudflare for SaaS address, the deploy
-> workflow, the API token permissions, the restore steps and the cost
-> figures are from the providers' documentation and Alchemy's source. What
-> has run: the committed migrations under Alchemy's migration runner on an
-> empty Postgres, compared with `drizzle-kit migrate`
-> (`packages/db/test/alchemyMigrations.test.ts`), and the server's
-> read-and-write role working in the result. Expect to fix something on the
-> first deploy, and read each step's output.
->
-> The releases bucket adds four things only a deploy can prove: that the
-> bucket's binding resolves in the running Worker as declared, that
-> Alchemy's R2 provider code stays out of the Worker's bundle, that a
-> 150 MB file streams through the Worker at `/download/mac/`, and that
-> Cloudflare passes the feed, markers and archives there uncompressed and
-> with their `content-length` (they say `no-transform`): an installed app
-> cancels any of them that arrives otherwise, and would never update. A
-> `GET` shows it (a `HEAD` cannot), asking for the encodings the app asks
-> for, since curl asks only for those its own build supports:
-> `curl -s -H 'accept-encoding: gzip, deflate, br, zstd' -D - -o /dev/null https://work.zeke.so/download/mac/latest-mac.yml`,
-> and the same for `Zeke-<version>-arm64-mac.zip`, must each show
-> `content-length`, no `content-encoding`, no `transfer-encoding: chunked`,
-> and `cache-control` with `no-transform` (`releases.md`, "Verify a
-> release"). The download routes have run only
-> in tests, with a fake store.
-
 What the Stack creates for `prod` and why is in the code:
 `alchemy.run.ts`, `apps/server/src/serverDatabase.ts` (which kind of
 database a Worker gets, and the deploy's order),
@@ -173,8 +146,10 @@ CNAME across accounts to its own hostnames).
    - Account > **Secrets Store** > Edit (Alchemy's state store keeps its
      token there)
    - Account > **Account Settings** > Read
-   - Account > **Workers R2 Storage** > Edit (the releases bucket and its
-     lock)
+   - Account > **Workers R2 Storage** > Edit (the releases and message files
+     buckets and their locks/lifecycle rules)
+   - Account > **Queues** > Edit (Slack live/history, mobile push, and doc
+     projection queues)
    - Zone > **Zone** > Read
    - Zone > **Workers Routes** > Edit
    - Zone > **DNS** > Edit
@@ -280,6 +255,25 @@ A second OAuth client, in the same Google Cloud project as the local one.
    gateways: each device says whether it is a `production` (TestFlight,
    App Store) or `sandbox` (development) build.
 
+   Optionally, for Android App Links, add `ANDROID_APP_LINK_SHA256_FINGERPRINTS`:
+   comma-separated 32-byte colon-hex SHA-256 signing certificate fingerprints.
+   The server then serves `/.well-known/assetlinks.json` for `so.zeke.mobile`;
+   without it that path is a 404. A malformed value stops the start without
+   logging it.
+
+   Optionally, for Android push notifications (FCM HTTP v1), add all three of:
+   - `FCM_PROJECT_ID`: the Firebase / Google Cloud project ID.
+   - `FCM_CLIENT_EMAIL`: the Firebase service account email.
+   - `FCM_PRIVATE_KEY`: secret, the service account's PKCS#8 RSA private key
+     PEM (real line breaks or `\n`).
+
+   `FCM_BUNDLE_ID` is optional. Unset, or `so.zeke.mobile`, pushes go to both
+   the production and development (`so.zeke.mobile.dev`) packages; any other
+   value (a fork's own package) is the only one sent to. With none of the three
+   required values set, Android devices still register and the consumer skips
+   them; setting only some, or a malformed value, stops the start without
+   printing the key.
+
 2. A machine identity for GitHub Actions: **Organization** > **Access
    Control** > **Identities** > **Create identity**, name
    `zeke-desktop-github-deploy`. On the identity, remove **Universal Auth**
@@ -301,13 +295,9 @@ A second OAuth client, in the same Google Cloud project as the local one.
 
 **Settings** > **Environments** > **New environment**, name `production`:
 
-1. **Required reviewers**: nothing to do while the repository is private.
-   On GitHub Free, Pro and Team plans they work only for public
-   repositories, so the gate is the workflow's own `action` choice: a run
-   deploys only when started with `deploy` (step 7). Once the repository
-   is public, add yourself (and anyone else who may approve a production
-   deploy) as an extra: every run, plan or deploy, then also waits for one
-   approval before it starts.
+1. **Required reviewers**: add the maintainers who may approve a production
+   deploy so every run (`plan` or `deploy`) waits for approval before starting.
+   The workflow's `action` input also separates `plan` from `deploy` (step 7).
 2. **Deployment branches and tags**: **Selected branches and tags**, add
    `main`. The workflow also refuses any other ref itself.
 3. **Environment secrets** (**Add environment secret** — all seven are
@@ -332,10 +322,12 @@ A second OAuth client, in the same Google Cloud project as the local one.
    commit**: the full SHA of the `main` commit it planned.
 2. Read the plan: the first one creates `ProductionDatabase`,
    `ProductionServerRole`, the Hyperdrive connection `Database`, the
-   Worker `Server` and its room namespace, `ProductionFallbackRecord`,
+   Worker `Server` with its `Room` and `DocRoom` Durable Object namespaces,
+   its Cloudflare Queues (`zeke-desktop-slack-live`, `zeke-desktop-slack-history`,
+   `zeke-desktop-push`, `zeke-desktop-doc-projection`), `ProductionFallbackRecord`,
    `ProductionFallbackOrigin`, `ProductionHostname`, `ProductionRoute`,
    `ReleasesBucket` and `MessageFilesBucket`, and the Worker's Cron Trigger
-   for the message files sweep. It must delete nothing. If anything looks wrong, stop here.
+   for the hourly sweeps. It must delete nothing. If anything looks wrong, stop here.
 3. **Run workflow** again on `main`, **action** `deploy`, **planned_commit**
    the SHA from step 1, and tick **skip_public_check** (the first deploy
    cannot pass the final check until the Namecheap record and the

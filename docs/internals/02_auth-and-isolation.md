@@ -13,6 +13,8 @@ values that only its own lookups can construct:
   separately).
 - **`DocAccess`** (`findDocAccess` in `packages/db/src/docs.ts`): required by doc-scoped
   operations; verifies active workspace membership and the person's role on the doc (see below).
+- **`SpaceAccess`** (`findSpaceAccess` in `packages/db/src/spaces.ts`): required by Space-scoped
+  operations; verifies active workspace membership and the person's own `space_members` row.
 - **`LinkedChannel`** (`findLinkedChannel` / `findLinkedChannelOfLink` in
   `packages/db/src/slack/slackLinks.ts`): required by Slack-to-Zeke writers; built only from an active
   link on a connected Slack workspace whose Slack channel is not deleted, archived, or gone.
@@ -104,13 +106,15 @@ trusted.
   edit. "Make private" takes it out of its Space.
 - Decks and workbooks (`kind` `slides`, `sheets`) outside a Space are Private to their owner: a Space
   is the only way to share them (`canHaveDocAccessList`).
-- A client names the kinds it can open (`?kinds=`, `parseDocKinds`); without it — older desktop
-  builds and the mobile app — lists, search, open-by-id (every doc route) and the doc room's connect
-  answer prose docs only, and any other kind is the same not-found as a doc they cannot see. A prose
-  doc in a Space lists as shared there, and its "Make private" works as before. The Inbox's doc
-  comments and doc pushes follow the same rule: the Inbox reads `?kinds=` per request, and a phone's
-  kinds are stored when it registers (`push_devices.doc_kinds`), so the mobile app is never told of
-  a deck or a workbook.
+- A client names the kinds it can open (`?kinds=`, `parseDocKinds`; both desktop's
+  `apps/desktop/src/main/serverApi/docKindsRoutes.ts` and mobile's
+  `apps/mobile/src/lib/docKindsRoutes.ts` now request `doc`, `slides`, and `sheets`). Without it —
+  older desktop and mobile builds — lists, search, open-by-id (every doc route), and the doc room's
+  connect answer prose docs only, and any other kind is the same not-found as a doc they cannot see.
+  A prose doc in a Space lists as shared there, and its "Make private" works as before. The Inbox's
+  doc comments and doc pushes follow the same rule: the Inbox reads `?kinds=` per request, and a
+  phone's kinds are stored when it registers (`push_devices.doc_kinds`), so an older mobile build
+  is never pushed a deck or workbook event.
 - A Space write that changes anyone's role tells the open rooms of the Space's documents each
   person's role, read again from Postgres (`tellSpaceChanged` in `tellDocRooms.ts`). That push is
   best-effort and bounded; the doc room's check deadline (`docCheckDeadlineSeconds`) is the
@@ -143,14 +147,16 @@ across workspaces or run in background sweeps/queues:
 
 - **Google-only sign-in** via Better Auth wrapped in one module (`apps/server/src/betterAuth.ts`).
   Better Auth handles authentication only; workspaces, roles, and invites live in our own tables.
-- **Multiple accounts per desktop app (strict account-scoped mode):** Instead of Better Auth's
+- **Multiple accounts per app (strict account-scoped mode):** Instead of Better Auth's
   multi-session plugin, each sign-in completes a browser OAuth PKCE flow returning to
-  `<scheme>://` and mints an independent server session token. Electron's main process stores one
-  token per account encrypted with async `safeStorage`. Signing out of one account leaves others
-  valid. Exactly one account is active at a time (`WorkspacesView.activeAccountId`, persisted with
-  each account's last workspace in `SelectionFile`): the workspace rail, live WebSocket connections,
-  unread state, Dock badge, and desktop notifications are scoped strictly to the active account so
-  two signed-in accounts sharing workspaces never flatten in the rail or duplicate alerts.
+  `<scheme>://` (or Universal Links / Android App Links on mobile) and mints an independent server
+  session token. Electron's main process stores one token per account encrypted with async
+  `safeStorage`; mobile stores tokens in OS secure storage (`expo-secure-store`: iOS Keychain /
+  Android Keystore) and never in SQLite. Signing out of one account leaves others valid. Exactly
+  one account is active at a time (`WorkspacesView.activeAccountId`, persisted with each account's
+  last workspace in `SelectionFile`): the workspace rail, live WebSocket connections, unread state,
+  Dock badge, and desktop notifications are scoped strictly to the active account so two signed-in
+  accounts sharing workspaces never flatten in the rail or duplicate alerts.
 
 ## Roles and guests
 

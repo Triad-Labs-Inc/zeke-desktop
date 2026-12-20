@@ -17,29 +17,37 @@
 Slowness is a bug. If a test suite or command drags, find and fix the bottleneck instead of raising
 global timeouts.
 
-1. **Shared module graph (`isolate: false`):** `apps/server`, `packages/db`, and `packages/shared`
-   run Vitest with `isolate: false` for speed. **Never** mock modules, stub globals, or mutate
-   `process.env` in those suites, and always restore every spy after its test. (`apps/desktop` keeps
-   isolation because renderer modules hold state and tests mock modules.)
+1. **Shared module graph (`isolate: false`):** `apps/server`, `packages/db`, `packages/shared`,
+   `packages/doc-sync`, `apps/mobile`, and `apps/desktop`'s `node` project run Vitest with
+   `isolate: false` for speed. **Never** mock modules, stub globals, or mutate `process.env` in
+   those suites, and always restore every spy after its test. (`apps/desktop`'s `isolated` project
+   isolates `.test.tsx` renderer files and the explicit `isolatedNodeTests` list in
+   `apps/desktop/vitest.config.ts`; `packages/doc-format` keeps isolation so its jsdom file does
+   not leak DOM globals into Node tests; `packages/doc-editor` runs in jsdom.)
 2. **One Postgres pool per route test:** Route tests use `makeSignInServer` with
    `makeScopedDatabaseForTests` / `makeScopedAuthDatabaseForTests` so one pool serves the test file
    instead of opening thousands of per-request Postgres connections.
-3. **Query plan tests (`EXPLAIN`):** Run inside `atPlanDatabase` (a dedicated migrated DB) and call
+3. **Mobile tests run on Node with real SQLite:** `apps/mobile` unit tests import only plain
+   TypeScript (`src/lib`, `src/state`) — never React Native — run `cacheDb.ts` against `node:sqlite`
+   so real SQL and migrations are tested, and build `virtual:doc-editor-html` lazily on demand.
+4. **Query plan tests (`EXPLAIN`):** Run inside `atPlanDatabase` (a dedicated migrated DB) and call
    `analyzePlanDatabase` first. Never `ANALYZE` or `REINDEX` the shared `zeke_desktop_test` DB, and
    seed enough rows that the asserted index wins decisively rather than by a random-ID tie.
-4. **Bulk inserts in tests:** Helpers like `insertMessagesForTests` compute per-channel starting
+5. **Bulk inserts in tests:** Helpers like `insertMessagesForTests` compute per-channel starting
    state once in a `MATERIALIZED` CTE — never in a per-row correlated subquery that degrades to full
    table scans on small stats.
-5. **Parallel contention timeouts:** Under `pnpm check`, Turborepo runs all packages' tests in
+6. **Parallel contention timeouts:** Under `pnpm check`, Turborepo runs all packages' tests in
    parallel (jsdom workers beside Postgres tests). Give genuinely heavy multi-round race tests
    explicit room (`timeout * 3`) instead of flaky 10s defaults.
 
 ## Specialized checks
 
-- **`pnpm --filter @zeke/desktop electron-check`:** Runs cache tests inside the real Electron Node
-  binary plus `scripts/electron-check.mjs` (proving `node:sqlite` and global `WebSocket` `headers`
-  work in Electron's main process, and that a SIGTERM quit still exits while `before-quit` holds
-  for a doc save; runs under `xvfb-run` in CI).
+- **`pnpm --filter @zeke/desktop electron-check`:** Runs `Cache` and `StudioStore` SQLite tests
+  inside the real Electron Node binary plus `scripts/electron-check.mjs` — proving `node:sqlite`,
+  global `WebSocket` `headers`, Electron `net.WebSocket` binary doc sync, `webContents.copyImageAt`
+  for GIF/WebP clipboard writes, SIGTERM exit while `before-quit` holds for a doc save, and (with
+  `--require-built` in CI) the emitted `out/main/` bundles (`runner`, `studioSheetsWorker` +
+  IronCalc WASM, `studioIndexWorker`). Runs under `xvfb-run` in CI.
 - **`pnpm --filter @zeke/desktop cache-benchmark`:** Benchmarks SQLite cache queries on a 1M-message
   dataset (`--messages`, `--channels`, `--huge`). Run after changing cache SQL or indexes.
 - **`pnpm --filter @zeke/server live:check`:** Verifies live Durable Object WebSockets, hibernation,

@@ -7,12 +7,6 @@ why nothing is orphaned), `apps/server/src/fileRoutes.ts` (the routes and the
 headers), `packages/shared/src/MessageFiles.ts` (the steps an app takes) and
 `packages/shared/src/messageFileRules.ts` (the limits).
 
-> **Not run anywhere yet.** The routes have run only in tests, against the
-> local Postgres with an in-memory store in place of R2. R2's multipart
-> uploads, its range reads, the bucket's lifecycle rule, the binding in a
-> running Worker and the Cron Trigger have run nowhere, not even under
-> `alchemy dev`. The costs below are from Cloudflare's price pages.
-
 ## Where things are
 
 - **The bytes**: a private R2 bucket, `zeke-desktop-message-files`, declared
@@ -23,6 +17,10 @@ headers), `packages/shared/src/MessageFiles.ts` (the steps an app takes) and
   of its own, `files/<workspace>/<file id>/preview/<n>` (`n` from 1 to 5,
   the row naming the one shown), so a preview sent again never replaces
   bytes a row names: ids only, never the name.
+- **Doc images** (`apps/server/src/DocMedia.ts`, [04_files-and-media.md](../internals/04_files-and-media.md))
+  also share the bucket under `doc-images/<workspace>/<image id>` and count toward
+  `workspace_storage.used_bytes` via Postgres triggers on `doc_images`, with the
+  same row-first write and 15-minute grace sweep invariants.
 - **Custom emoji** (Settings › Emoji, `apps/server/src/CustomEmoji.ts`)
   share the bucket, under a prefix of their own: `emoji/<workspace>/<emoji
 id>`, one image of at most 256 KB per emoji, never written over (a new
@@ -106,13 +104,13 @@ Settings › Messages (`GET /api/workspaces/<id>/storage`). There is no
 cap per person.
 
 What counts is every `message_files` row of the workspace that is
-`uploading` or `ready`, at the size it claims: unsent uploads, files in
-conversations and notes spaces, and Slack copies alike.
+`uploading` or `ready`, plus `doc_images` rows that are `storing` or
+`ready`, at the size they claim: unsent uploads, files in channels,
+conversations, and notes spaces, doc images, and Slack copies alike.
 `workspace_storage.used_bytes` holds the sum, kept by statement-level
-triggers on `message_files` (migration `workspace_storage_trigger`), so
+triggers on `message_files` and `doc_images`, so
 no write path can forget it: a row turning `removing`, or deleted, frees
-its size at once, before its bytes are gone. The migration's backfill is
-safe to run twice.
+its size at once, before its bytes are gone.
 
 A full pool refuses the next upload start (409 `StoragePoolFull`, a
 sentence that asks an admin to contact Zeke) and leaves a new Slack file
@@ -328,8 +326,7 @@ uploaded from the app downloads with the headers above, a range included.
 
 ## What it costs, roughly
 
-Unconfirmed until the first deploy, from
-[R2 pricing](https://developers.cloudflare.com/r2/pricing/) and
+From [R2 pricing](https://developers.cloudflare.com/r2/pricing/) and
 [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/):
 
 - **Storage**: $0.015 per GB-month past 10 GB-month free. Unsent uploads are

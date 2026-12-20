@@ -65,18 +65,20 @@ Worker so channel access checks and limits cannot be bypassed:
   and copying on-screen images through Chromium (`apps/desktop/src/renderer/lib/clipboard.ts`),
   because Electron's `nativeImage` decodes only PNG and JPEG whereas Chromium decodes all four doc
   image kinds.
-- The iPhone's doc WebView stays `img-src data:` with no network at all: React Native reads images,
-  previews and their pictures with the Keychain token (`apps/mobile/src/state/docMedia.ts`) and
-  hands the page `data:` addresses and plain texts over the bridge. Uploads also run in React
-  Native, and only the stored image's id and sides go to the page: upload bytes never cross the
-  bridge into the WebView, which only receives validated `data:` URLs for drawing after the upload.
-  Never widen the page's policy to `https:` to load media.
+- The mobile doc WebView (iOS and Android) stays `img-src data:` with no network at all: React
+  Native reads images, previews and their pictures with the token from OS secure storage
+  (`apps/mobile/src/state/docMedia.ts`) and hands the page `data:` addresses and plain texts over
+  the bridge. Uploads also run in React Native, and only the stored image's id and sides go to the
+  page: upload bytes never cross the bridge into the WebView, which only receives validated `data:`
+  URLs for drawing after the upload. Never widen the page's policy to `https:` to load media.
 
 ## Hourly sweep and call budget
 
-The Worker's hourly Cron Trigger (`23 * * * *`) cleans up expired unsent uploads, files of deleted
-messages, removed doc images, retention-expired messages, and expired rows. R2 deletes and
-retention work share a bounded external call budget (`apps/server/src/sweepBudget.ts`) so a single
+The Worker's hourly Cron Trigger (`23 * * * *`) runs isolated sweeps for expired unsent uploads,
+files of deleted messages, custom emoji, removed doc images, Slack state/history, expired link
+preview rows, retention-expired messages, abandoned Space publishes (`abandonedPublishesSweep`),
+and editor-less Spaces (`spacesSweep`). R2 deletes, retention, abandoned publish wipes, and Space
+promotions share one bounded external call budget (`apps/server/src/sweepBudget.ts`) so a single
 hourly invocation does not hit Cloudflare Workers' subrequest cap.
 
 ## Video, audio, and PDFs

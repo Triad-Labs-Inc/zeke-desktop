@@ -102,8 +102,10 @@ updates. Moving from an ad-hoc build to the first release asks once more.
 | Bundle id     | `so.zeke.desktop`                    | Electron's own                                |
 | Server        | `https://work.zeke.so` only          | `http://localhost:1337` or `ZEKE_SERVER_URL`  |
 
-The data folder holds the accounts, the remembered selections and the
-local cache. The two never share anything; `installedAppName` in
+The data folder holds the accounts, the remembered selections, the
+local cache, and local Agentic Studio data (`studio/`, which persists across
+sign-out and is only removed by explicit account removal or deleting the
+folder below). The two never share anything; `installedAppName` in
 `apps/desktop/src/main/appIdentity.ts` says how.
 
 ## Remove the app and its data
