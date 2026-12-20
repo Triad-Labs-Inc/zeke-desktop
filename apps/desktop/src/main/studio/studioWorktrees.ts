@@ -271,6 +271,100 @@ const resolveBaseRef = (
     return "HEAD";
   });
 
+const appendBounded = (current: string, chunk: Buffer | string): string =>
+  (current + chunk.toString()).slice(-setupOutputTailBytes);
+
+/**
+ * Runs a slow Git command (such as `git worktree add`) in its own process group
+ * so interrupting or timing out stops Git AND any child filter/LFS processes and
+ * awaits their exit before partial-directory cleanup or lease release runs.
+ */
+const runGitWorktreeAddProcess = (
+  git: string,
+  args: ReadonlyArray<string>,
+  cwd: string,
+  timeoutMillis: number,
+): Effect.Effect<
+  | { readonly ok: true; readonly stdout: string }
+  | { readonly ok: false; readonly stderr: string; readonly timedOut: boolean }
+> =>
+  Effect.callback((resume) => {
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    let timedOut = false;
+    const child = spawn(git, [...args], {
+      cwd,
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_OPTIONAL_LOCKS: "0",
+        LC_ALL: "C",
+      },
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const pgid = child.pid ?? 0;
+    const closed = new Promise<void>((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        resolve();
+        return;
+      }
+      child.once("close", () => resolve());
+      child.once("error", () => resolve());
+    });
+    const killGroupAndWait = async (): Promise<void> => {
+      if (process.platform !== "win32" && isSafeTargetPgid(pgid)) {
+        await escalateKillProcessGroup(pgid, 2_000);
+      } else if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+      await closed;
+    };
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      stdout = appendBounded(stdout, chunk);
+    });
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderr = appendBounded(stderr, chunk);
+    });
+    const finish = (
+      result:
+        | { readonly ok: true; readonly stdout: string }
+        | { readonly ok: false; readonly stderr: string; readonly timedOut: boolean },
+    ) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resume(Effect.succeed(result));
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      void killGroupAndWait().then(() => {
+        finish({ ok: false, stderr: stderr.trim(), timedOut: true });
+      });
+    }, timeoutMillis);
+    child.on("error", (error) => {
+      finish({ ok: false, stderr: error.message, timedOut: false });
+    });
+    child.on("close", (code) => {
+      if (code === 0 && !timedOut) {
+        finish({ ok: true, stdout: stdout.trim() });
+      } else {
+        finish({ ok: false, stderr: stderr.trim(), timedOut });
+      }
+    });
+    return Effect.promise(async () => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        await killGroupAndWait();
+      }
+    });
+  });
+
 export interface ProvisionedWorktree extends OwnedWorktree {
   /** `true` when this call made the worktree; `false` when it adopted an earlier one. */
   readonly created: boolean;
@@ -368,7 +462,7 @@ export const provisionChatWorktree = (args: {
         );
       }
     });
-    const added = yield* runFileDetailed(
+    const added = yield* runGitWorktreeAddProcess(
       args.git,
       ["worktree", "add", "-b", branch, "--", target, baseRef],
       args.codebase.rootPath,
