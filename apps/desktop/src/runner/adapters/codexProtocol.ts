@@ -16,12 +16,12 @@ import path from "node:path";
 import {
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
+  filterVerifiedExtraWritableRoots,
   rootsGrantsMustNotEnclose,
   type StudioWriteRoots,
 } from "../../studio/fileWritePolicy.ts";
 import {
   canonicalizePathWithMissingTail,
-  isWithinDirectory,
   isWithinDirectoryCaseInsensitive,
 } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput, HarnessAdapterDescriptor } from "../HarnessAdapter.ts";
@@ -132,43 +132,12 @@ export const verifiedCodexExtraWritableRoots = (
   canonicalWork: string,
   roots: Pick<StudioWriteRoots, "extraWritableRoots" | "readOnlyRoots">,
   protectedRoots: ReadonlyArray<string>,
-): ReadonlyArray<string> => {
-  const canonicalReadOnly = (roots.readOnlyRoots ?? [])
-    .map((root) => canonicalizePathWithMissingTail(path.resolve(root.trim())))
-    .filter((root): root is string => root !== null);
-  const canonicalProtected = protectedRoots
-    .map((root) => root.trim())
-    .filter((root) => root.length > 0)
-    .map((root) => canonicalizePathWithMissingTail(path.resolve(root)));
-  if (canonicalProtected.some((root) => root === null)) {
-    return [];
-  }
-  const verified: Array<string> = [];
-  for (const raw of roots.extraWritableRoots ?? []) {
-    const trimmed = raw.trim();
-    if (trimmed.length === 0 || trimmed.includes("\0") || !path.isAbsolute(trimmed)) {
-      continue;
-    }
-    const canonical = canonicalizePathWithMissingTail(trimmed);
-    if (
-      canonical === null ||
-      canonical === canonicalWork ||
-      path.dirname(canonical) === canonical ||
-      isCanonicalDirEnclosingProtectedRoot(canonical, protectedRoots) ||
-      canonicalProtected.some(
-        (root) => root !== null && isWithinDirectoryCaseInsensitive(root, canonical),
-      ) ||
-      canonicalReadOnly.some((root) => isWithinDirectoryCaseInsensitive(canonical, root)) ||
-      isWithinDirectory(canonical, canonicalWork)
-    ) {
-      continue;
-    }
-    if (!verified.includes(canonical)) {
-      verified.push(canonical);
-    }
-  }
-  return verified;
-};
+): ReadonlyArray<string> =>
+  filterVerifiedExtraWritableRoots(canonicalWork, {
+    protectedRoots,
+    readOnlyRoots: roots.readOnlyRoots ?? null,
+    extraWritableRoots: roots.extraWritableRoots ?? null,
+  }).filter((canonical) => !isCanonicalDirEnclosingProtectedRoot(canonical, protectedRoots));
 
 /**
  * Fail-closed mapping from Zeke permission tiers to Codex v2 `AskForApproval`
@@ -194,14 +163,14 @@ export const mapCodexPermissionPolicy = (
     canonicalWork,
     ...verifiedCodexExtraWritableRoots(canonicalWork, roots, protectedRoots),
   ];
-  // Read-only roots, like protected ones, keep even `full_access` inside the OS sandbox.
-  const hasProtectedRoots =
-    protectedRoots.some((root) => root.trim().length > 0) ||
-    (roots.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
+  // Read-only roots, like protected ones, keep even `full_access` inside the OS sandbox
+  // and exclude `/tmp` / `$TMPDIR` whenever a guarded root lives inside them.
+  const guardedRoots = [...protectedRoots, ...(roots.readOnlyRoots ?? [])];
+  const hasProtectedRoots = guardedRoots.some((root) => root.trim().length > 0);
   const excludeTmpdirEnvVar =
-    hasProtectedRootInsideDir(process.env.TMPDIR, protectedRoots) ||
-    hasProtectedRootInsideDir(tmpdir(), protectedRoots);
-  const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", protectedRoots);
+    hasProtectedRootInsideDir(process.env.TMPDIR, guardedRoots) ||
+    hasProtectedRootInsideDir(tmpdir(), guardedRoots);
+  const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", guardedRoots);
 
   switch (mode) {
     case "supervised":

@@ -222,6 +222,38 @@ describe("Composer: queue while a task runs", () => {
       }),
     );
   });
+
+  it("keeps the running task as Stop target when a queued run shares the same timestamp", async () => {
+    const sameTime = later(5);
+    const queued = makeRun("run-a-queued", "queued", sameTime);
+    const running = makeRun("run-z-running", "running", sameTime);
+    const { zeke, user } = await mountStudio(baseSnapshot({ activeRuns: [queued, running] }), {
+      getStudioChatPage: () =>
+        Promise.resolve({
+          ok: true,
+          data: pageOf({
+            messages: [
+              userMessage("run-z-running", "Currently running"),
+              userMessage("run-a-queued", "Queued behind it"),
+            ],
+            runs: [queued, running],
+          }),
+        }),
+    });
+
+    await act(() => studioStore.getState().actions.selectChat(fixThread.chatId));
+
+    const strip = await screen.findByRole("region", { name: "Queued next" });
+    expect(within(strip).getByText("Queued behind it")).toBeTruthy();
+    expect(within(strip).queryByText("Currently running")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Stop task" }));
+    await waitFor(() =>
+      expect(zeke.studioCalls.find((c) => c.name === "cancelStudioRun")?.args[0]).toMatchObject({
+        runId: "run-z-running",
+      }),
+    );
+  });
 });
 
 const openDelete = async (user: ReturnType<typeof userEvent.setup>) => {

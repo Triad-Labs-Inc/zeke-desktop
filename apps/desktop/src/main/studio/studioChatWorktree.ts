@@ -1,11 +1,12 @@
 import type { StudioChat, StudioProjectCodebase, StudioScope } from "@zeke/shared";
 import { Effect } from "effect";
-import { lstatSync } from "node:fs";
+import { lstatSync, readdirSync, rmdirSync } from "node:fs";
 import type { StudioAnswer, StudioChatWorktreeInfo } from "../../studioIpc.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { canonicalizeCodebaseFolder, resolveGitBinary } from "./studioCodebases.ts";
 import {
+  chatWorktreeContainerDir,
   chatWorktreeDir,
   checkoutLeaseKey,
   inspectWorktreeChanges,
@@ -46,6 +47,55 @@ const isDirectory = (candidate: string): boolean => {
   }
 };
 
+export interface ChatWorktreeContext {
+  readonly scope: StudioScope;
+  readonly chat: StudioChat;
+  readonly codebase: StudioProjectCodebase | undefined;
+  readonly projectCodebases: ReadonlyArray<StudioProjectCodebase>;
+}
+
+interface VerifiedChatWorktree {
+  readonly git: string;
+  readonly codebase: StudioProjectCodebase;
+  readonly owned: OwnedWorktree;
+}
+
+const verifyForCodebase = (
+  git: string,
+  scopeDir: string,
+  chatId: string,
+  codebase: StudioProjectCodebase,
+  explicitPath: string | null,
+): Effect.Effect<VerifiedChatWorktree | null> =>
+  Effect.gen(function* () {
+    if (!codebase.isGitRepo) {
+      return null;
+    }
+    const candidates = [
+      ...(explicitPath !== null ? [explicitPath] : []),
+      chatWorktreeDir(scopeDir, chatId, codebase.codebaseId),
+      chatWorktreeDir(scopeDir, chatId),
+    ];
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      if (seen.has(candidate) || !isDirectory(candidate)) {
+        continue;
+      }
+      seen.add(candidate);
+      const owned = yield* verifyOwnedWorktree({
+        git,
+        codebase,
+        scopeDir,
+        chatId,
+        worktreePath: candidate,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (owned !== null) {
+        return { git, codebase, owned };
+      }
+    }
+    return null;
+  });
+
 export const makeStudioChatWorktree = (deps: {
   readonly store: StudioStoreService;
   readonly directories: StudioDirectoriesService;
@@ -71,55 +121,92 @@ export const makeStudioChatWorktree = (deps: {
       ? Effect.undefined
       : store.getCodebase(scope, chat.codebaseId).pipe(Effect.orElseSucceed(() => undefined));
 
-  /**
-   * The thread's verified worktree: its saved one, or one made for it whose
-   * setup never finished (so it was never saved). `null` when there is none
-   * Zeke can prove it made, or no `git`.
-   */
-  const ownedWorktreeOf = (
+  /** Fast SQLite-only read meant to run inside `withActiveScope` before releasing `scopeSyncMutex`. */
+  const readContext = (
     scope: StudioScope,
-    chat: StudioChat,
-  ): Effect.Effect<{
-    readonly git: string;
-    readonly codebase: StudioProjectCodebase;
-    readonly owned: OwnedWorktree;
-  } | null> =>
+    chatId: string,
+  ): Effect.Effect<ChatWorktreeContext | null> =>
     Effect.gen(function* () {
-      const codebase = yield* readCodebase(scope, chat);
-      if (codebase === undefined || !codebase.isGitRepo) {
+      const chat = yield* readChat(scope, chatId);
+      if (chat === undefined) {
         return null;
       }
-      const scopeDir = directories.scopeDir(scope);
-      const worktreePath = chat.worktreePath ?? chatWorktreeDir(scopeDir, chat.chatId);
-      if (!isDirectory(worktreePath)) {
+      const codebase = yield* readCodebase(scope, chat);
+      const projectCodebases =
+        chat.projectId === null
+          ? []
+          : yield* store
+              .listCodebases(scope, { projectId: chat.projectId })
+              .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioProjectCodebase>));
+      return { scope, chat, codebase, projectCodebases };
+    });
+
+  /**
+   * The thread's active verified worktree: its saved one, or one made for its
+   * current codebase whose setup never finished. Runs purely outside SQLite.
+   */
+  const ownedWorktreeOfContext = (
+    ctx: ChatWorktreeContext,
+  ): Effect.Effect<VerifiedChatWorktree | null> =>
+    Effect.gen(function* () {
+      if (ctx.codebase === undefined || !ctx.codebase.isGitRepo) {
         return null;
       }
       const git = yield* gitBinary;
       if (git === null) {
         return null;
       }
-      return yield* verifyOwnedWorktree({
+      return yield* verifyForCodebase(
         git,
-        codebase,
-        scopeDir,
-        chatId: chat.chatId,
-        worktreePath,
-      }).pipe(
-        Effect.map((owned) => ({ git, codebase, owned })),
-        Effect.orElseSucceed(() => null),
+        directories.scopeDir(ctx.scope),
+        ctx.chat.chatId,
+        ctx.codebase,
+        ctx.chat.worktreePath,
       );
     });
 
-  const inspect = (
-    scope: StudioScope,
-    chatId: string,
+  /**
+   * Finds all verified worktrees under `<scopeDir>/worktrees/<chatId>` (including
+   * any left behind from an earlier codebase before the thread switched repos).
+   */
+  const allOwnedWorktreesOfContext = (
+    ctx: ChatWorktreeContext,
+  ): Effect.Effect<ReadonlyArray<VerifiedChatWorktree>> =>
+    Effect.gen(function* () {
+      const git = yield* gitBinary;
+      if (git === null) {
+        return [];
+      }
+      const scopeDir = directories.scopeDir(ctx.scope);
+      const codebasesById = new Map<string, StudioProjectCodebase>();
+      if (ctx.codebase !== undefined) {
+        codebasesById.set(ctx.codebase.codebaseId, ctx.codebase);
+      }
+      for (const cb of ctx.projectCodebases) {
+        codebasesById.set(cb.codebaseId, cb);
+      }
+      const results: Array<VerifiedChatWorktree> = [];
+      const seenPaths = new Set<string>();
+      for (const cb of codebasesById.values()) {
+        const explicitPath = ctx.chat.codebaseId === cb.codebaseId ? ctx.chat.worktreePath : null;
+        const found = yield* verifyForCodebase(git, scopeDir, ctx.chat.chatId, cb, explicitPath);
+        if (found !== null && !seenPaths.has(found.owned.path)) {
+          seenPaths.add(found.owned.path);
+          results.push(found);
+        }
+      }
+      return results;
+    });
+
+  const inspectWithContext = (
+    ctx: ChatWorktreeContext | null,
   ): Effect.Effect<StudioAnswer<StudioChatWorktreeInfo>> =>
     Effect.gen(function* () {
-      const chat = yield* readChat(scope, chatId);
-      if (chat === undefined) {
+      if (ctx === null) {
         return notFound;
       }
-      const found = yield* ownedWorktreeOf(scope, chat);
+      const active = yield* ownedWorktreeOfContext(ctx);
+      const found = active ?? (yield* allOwnedWorktreesOfContext(ctx))[0] ?? null;
       if (found === null) {
         return { ok: true as const, data: noWorktree };
       }
@@ -133,53 +220,77 @@ export const makeStudioChatWorktree = (deps: {
         data: {
           hasWorktree: true,
           codebaseName: found.codebase.name,
-          branch: found.owned.branch ?? chat.worktreeBranch,
+          branch: found.owned.branch ?? ctx.chat.worktreeBranch,
           worktreePath: found.owned.path,
           ...changes,
         },
       };
     });
 
+  const inspect = (
+    scope: StudioScope,
+    chatId: string,
+  ): Effect.Effect<StudioAnswer<StudioChatWorktreeInfo>> =>
+    readContext(scope, chatId).pipe(Effect.flatMap(inspectWithContext));
+
   /**
-   * Removes the thread's worktree folder before the thread is deleted. `true`
-   * when there was none to remove or it was removed; `false` when removing failed.
+   * Removes all verified worktree folders belonging to this thread before it is
+   * deleted. `true` when there was none to remove or all were removed.
    */
-  const removeForDelete = (scope: StudioScope, chatId: string): Effect.Effect<boolean> =>
+  const removeForDeleteWithContext = (ctx: ChatWorktreeContext | null): Effect.Effect<boolean> =>
     Effect.gen(function* () {
-      const chat = yield* readChat(scope, chatId);
-      if (chat === undefined) {
+      if (ctx === null) {
         return true;
       }
-      const found = yield* ownedWorktreeOf(scope, chat);
-      if (found === null) {
+      const foundList = yield* allOwnedWorktreesOfContext(ctx);
+      if (foundList.length === 0) {
         return true;
       }
-      return yield* leases
-        .withCheckoutLease(
-          checkoutLeaseKey(found.codebase),
-          removeOwnedWorktree({
-            git: found.git,
-            codebase: found.codebase,
-            scopeDir: directories.scopeDir(scope),
-            chatId,
-            worktreePath: found.owned.path,
-          }),
-        )
-        .pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        );
+      const scopeDir = directories.scopeDir(ctx.scope);
+      for (const found of foundList) {
+        const ok = yield* leases
+          .withCheckoutLease(
+            checkoutLeaseKey(found.codebase),
+            removeOwnedWorktree({
+              git: found.git,
+              codebase: found.codebase,
+              scopeDir,
+              chatId: ctx.chat.chatId,
+              worktreePath: found.owned.path,
+            }),
+          )
+          .pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          );
+        if (!ok) {
+          return false;
+        }
+      }
+      // Remove now-empty `<scopeDir>/worktrees/<chatId>` container directory if empty.
+      const container = chatWorktreeContainerDir(scopeDir, ctx.chat.chatId);
+      try {
+        if (isDirectory(container) && readdirSync(container).length === 0) {
+          rmdirSync(container);
+        }
+      } catch {
+        // Best-effort cleanup of empty parent container.
+      }
+      return true;
     });
 
+  const removeForDelete = (scope: StudioScope, chatId: string): Effect.Effect<boolean> =>
+    readContext(scope, chatId).pipe(Effect.flatMap(removeForDeleteWithContext));
+
   /** The folder the thread works in now, checked to exist; `null` when it has none yet. */
-  const workingFolder = (scope: StudioScope, chat: StudioChat): Effect.Effect<string | null> =>
+  const workingFolderOfContext = (ctx: ChatWorktreeContext): Effect.Effect<string | null> =>
     Effect.gen(function* () {
+      const { chat, codebase } = ctx;
       if (chat.executionMode === "worktree") {
-        const found = yield* ownedWorktreeOf(scope, chat);
+        const found = yield* ownedWorktreeOfContext(ctx);
         return found?.owned.path ?? null;
       }
       if (chat.executionMode === "main" || chat.executionMode === "folder") {
-        const codebase = yield* readCodebase(scope, chat);
         if (codebase === undefined) {
           return null;
         }
@@ -198,16 +309,14 @@ export const makeStudioChatWorktree = (deps: {
     message: "This thread has no folder to open yet. Send a message first.",
   };
 
-  const openInTerminal = (
-    scope: StudioScope,
-    chatId: string,
+  const openInTerminalWithContext = (
+    ctx: ChatWorktreeContext | null,
   ): Effect.Effect<StudioAnswer<{ readonly opened: boolean }>> =>
     Effect.gen(function* () {
-      const chat = yield* readChat(scope, chatId);
-      if (chat === undefined) {
+      if (ctx === null) {
         return notFound;
       }
-      const folder = yield* workingFolder(scope, chat);
+      const folder = yield* workingFolderOfContext(ctx);
       if (folder === null) {
         return noFolder;
       }
@@ -223,16 +332,20 @@ export const makeStudioChatWorktree = (deps: {
       );
     });
 
-  const openInEditor = (
+  const openInTerminal = (
     scope: StudioScope,
     chatId: string,
+  ): Effect.Effect<StudioAnswer<{ readonly opened: boolean }>> =>
+    readContext(scope, chatId).pipe(Effect.flatMap(openInTerminalWithContext));
+
+  const openInEditorWithContext = (
+    ctx: ChatWorktreeContext | null,
   ): Effect.Effect<StudioAnswer<{ readonly openedIn: "editor" | "file_manager" }>> =>
     Effect.gen(function* () {
-      const chat = yield* readChat(scope, chatId);
-      if (chat === undefined) {
+      if (ctx === null) {
         return notFound;
       }
-      const folder = yield* workingFolder(scope, chat);
+      const folder = yield* workingFolderOfContext(ctx);
       if (folder === null) {
         return noFolder;
       }
@@ -248,16 +361,20 @@ export const makeStudioChatWorktree = (deps: {
       );
     });
 
-  const reveal = (
+  const openInEditor = (
     scope: StudioScope,
     chatId: string,
+  ): Effect.Effect<StudioAnswer<{ readonly openedIn: "editor" | "file_manager" }>> =>
+    readContext(scope, chatId).pipe(Effect.flatMap(openInEditorWithContext));
+
+  const revealWithContext = (
+    ctx: ChatWorktreeContext | null,
   ): Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>> =>
     Effect.gen(function* () {
-      const chat = yield* readChat(scope, chatId);
-      if (chat === undefined) {
+      if (ctx === null) {
         return notFound;
       }
-      const folder = yield* workingFolder(scope, chat);
+      const folder = yield* workingFolderOfContext(ctx);
       if (folder === null) {
         return noFolder;
       }
@@ -265,5 +382,23 @@ export const makeStudioChatWorktree = (deps: {
       return { ok: true as const, data: { revealed: true } };
     });
 
-  return { inspect, removeForDelete, openInTerminal, openInEditor, reveal };
+  const reveal = (
+    scope: StudioScope,
+    chatId: string,
+  ): Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>> =>
+    readContext(scope, chatId).pipe(Effect.flatMap(revealWithContext));
+
+  return {
+    readContext,
+    inspect,
+    inspectWithContext,
+    removeForDelete,
+    removeForDeleteWithContext,
+    openInTerminal,
+    openInTerminalWithContext,
+    openInEditor,
+    openInEditorWithContext,
+    reveal,
+    revealWithContext,
+  };
 };

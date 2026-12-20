@@ -186,6 +186,50 @@ export const checkProtectedStudioFolder = (
   return null;
 };
 
+/**
+ * Filters `extraWritableRoots` to canonical directories safe to grant beside
+ * `workDir` (e.g. a linked worktree's `.git` common dir). Fails closed (`[]`)
+ * if any non-empty protected or read-only root cannot be canonicalized, and
+ * rejects disk roots, `workDir` itself/ancestors, anything inside or enclosing
+ * a protected root, and anything equal to or enclosing a read-only root.
+ */
+export const filterVerifiedExtraWritableRoots = (
+  canonicalWorkDir: string,
+  roots: StudioWriteRoots,
+): ReadonlyArray<string> => {
+  const canonicalProtected = canonicalizeProtectedRoots(roots.protectedRoots);
+  const canonicalReadOnly = canonicalizeProtectedRoots(roots.readOnlyRoots);
+  if (canonicalProtected === null || canonicalReadOnly === null) {
+    return [];
+  }
+  const verified: Array<string> = [];
+  for (const raw of roots.extraWritableRoots ?? []) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed.includes("\0") || !path.isAbsolute(trimmed)) {
+      continue;
+    }
+    const canonical = canonicalizePathWithMissingTail(trimmed);
+    if (
+      canonical === null ||
+      canonical === canonicalWorkDir ||
+      path.dirname(canonical) === canonical ||
+      isWithinDirectory(canonical, canonicalWorkDir) ||
+      canonicalProtected.some(
+        (root) =>
+          isWithinDirectoryCaseInsensitive(root, canonical) ||
+          isWithinDirectoryCaseInsensitive(canonical, root),
+      ) ||
+      canonicalReadOnly.some((root) => isWithinDirectoryCaseInsensitive(canonical, root))
+    ) {
+      continue;
+    }
+    if (!verified.includes(canonical)) {
+      verified.push(canonical);
+    }
+  }
+  return verified;
+};
+
 const inspectWorkDirTarget = (
   workDir: string,
   targetPath: string,
@@ -198,12 +242,8 @@ const inspectWorkDirTarget = (
 
   const canonicalProtectedRoots = canonicalizeProtectedRoots(roots.protectedRoots);
   const canonicalReadOnlyRoots = canonicalizeProtectedRoots(roots.readOnlyRoots);
-  const canonicalExtraRoots = canonicalizeProtectedRoots(roots.extraWritableRoots);
-  if (
-    canonicalProtectedRoots === null ||
-    canonicalReadOnlyRoots === null ||
-    canonicalExtraRoots === null
-  ) {
+  const canonicalExtraRoots = filterVerifiedExtraWritableRoots(canonicalWorkDir, roots);
+  if (canonicalProtectedRoots === null || canonicalReadOnlyRoots === null) {
     return { ok: false, canonicalWorkDir, reason: "invalid_target_path" };
   }
 

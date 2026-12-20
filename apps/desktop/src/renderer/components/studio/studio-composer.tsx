@@ -56,14 +56,19 @@ export const StudioComposer = memo(function StudioComposer() {
   const loadingHandoffPreview = useStudioStore((s) => s.loadingHandoffPreview);
   const busyAction = useStudioStore((s) => s.busyAction);
   const activeRuns = useStudioStore((s) => s.activeRuns);
-  // A thread's runs go one at a time, oldest first: the first is the one working.
+  // Active (non-queued) runs always sort ahead of queued follow-ups, even on tied timestamps.
   const chatRuns = useMemo(
     () =>
       selectedChatId === null
         ? []
         : activeRuns
             .filter((run) => run.chatId === selectedChatId && !isTerminalRunStatus(run.status))
-            .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt)),
+            .toSorted(
+              (a, b) =>
+                Number(a.status === "queued") - Number(b.status === "queued") ||
+                a.createdAt.localeCompare(b.createdAt) ||
+                a.runId.localeCompare(b.runId),
+            ),
     [activeRuns, selectedChatId],
   );
   const activeRunId = chatRuns[0]?.runId ?? null;

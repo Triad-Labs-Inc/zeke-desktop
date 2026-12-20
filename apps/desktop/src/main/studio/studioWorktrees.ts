@@ -1,10 +1,11 @@
 import type { StudioProjectCodebase } from "@zeke/shared";
 import { Data, Effect, Semaphore } from "effect";
 import { spawn } from "node:child_process";
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
 import { buildSanitizedChildEnv, resolveFinderSafePathAsync } from "../../runner/pathResolver.ts";
 import { escalateKillProcessGroup, isSafeTargetPgid } from "../../runner/ProcessHost.ts";
+import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
 import { isWithinDirectory } from "../../studio/pathContainment.ts";
 import { runFileDetailed } from "./studioCodebases.ts";
 
@@ -40,8 +41,17 @@ const maxSlugLength = 40;
 
 export const worktreesRootDir = (scopeDir: string): string => path.join(scopeDir, "worktrees");
 
-export const chatWorktreeDir = (scopeDir: string, chatId: string): string =>
+export const chatWorktreeContainerDir = (scopeDir: string, chatId: string): string =>
   path.join(worktreesRootDir(scopeDir), chatId);
+
+/**
+ * Worktree path namespaced per `(chatId, codebaseId)` so switching a thread to
+ * another codebase never collides with or bricks its prior worktree.
+ */
+export const chatWorktreeDir = (scopeDir: string, chatId: string, codebaseId?: string): string =>
+  codebaseId !== undefined
+    ? path.join(worktreesRootDir(scopeDir), chatId, codebaseId)
+    : path.join(worktreesRootDir(scopeDir), chatId);
 
 /** A branch-safe slug of a thread title: lowercase words joined by `-`, or `thread`. */
 export const worktreeBranchSlug = (title: string): string => {
@@ -164,15 +174,22 @@ export const verifyOwnedWorktree = (args: {
     if (canonicalRoot === null) {
       return yield* missing;
     }
-    const expected = path.join(canonicalRoot, args.chatId);
-    if (!isRealDirectory(args.worktreePath) || !isRealDirectory(expected)) {
+    if (!isSafeIdSegment(args.chatId) || !isSafeIdSegment(args.codebase.codebaseId)) {
+      return yield* notOwned;
+    }
+    const expectedScoped = path.join(canonicalRoot, args.chatId, args.codebase.codebaseId);
+    const expectedLegacy = path.join(canonicalRoot, args.chatId);
+    if (!isRealDirectory(args.worktreePath)) {
       return yield* missing;
     }
     const canonical = realpathOrNull(args.worktreePath);
     if (canonical === null) {
       return yield* missing;
     }
-    if (canonical !== expected || !isWithinDirectory(canonicalRoot, canonical)) {
+    if (
+      (canonical !== expectedScoped && canonical !== expectedLegacy) ||
+      !isWithinDirectory(canonicalRoot, canonical)
+    ) {
       return yield* notOwned;
     }
     const listed = yield* listWorktrees(args.git, args.codebase.rootPath);
@@ -274,13 +291,24 @@ export const provisionChatWorktree = (args: {
   readonly title: string;
 }): Effect.Effect<ProvisionedWorktree, StudioWorktreeError> =>
   Effect.gen(function* () {
+    if (!isSafeIdSegment(args.chatId) || !isSafeIdSegment(args.codebase.codebaseId)) {
+      return yield* new StudioWorktreeError({
+        code: "io_error",
+        message: "Invalid identifier for this thread's worktree.",
+      });
+    }
     const root = worktreesRootDir(args.scopeDir);
-    const target = chatWorktreeDir(args.scopeDir, args.chatId);
+    const chatContainer = chatWorktreeContainerDir(args.scopeDir, args.chatId);
+    const target = chatWorktreeDir(args.scopeDir, args.chatId, args.codebase.codebaseId);
     yield* Effect.try({
       try: () => {
         mkdirSync(root, { recursive: true, mode: 0o700 });
         if (!isRealDirectory(root)) {
           throw new Error("worktrees root is not a real directory");
+        }
+        mkdirSync(chatContainer, { recursive: true, mode: 0o700 });
+        if (!isRealDirectory(chatContainer)) {
+          throw new Error("chat worktree container is not a real directory");
         }
       },
       catch: () =>
@@ -320,6 +348,31 @@ export const provisionChatWorktree = (args: {
       worktreeAddTimeoutMillis,
     );
     if (!added.ok) {
+      // Clean up any partial directory left behind by a failed/timed-out `git worktree add`
+      // (we verified `lstatOrNull(target) === null` beforehand under `checkoutLeases`) so
+      // retries aren't permanently blocked by an un-adoptable stub folder.
+      const canonicalRoot = realpathOrNull(root);
+      const statAfter = lstatOrNull(target);
+      const canonicalTarget =
+        statAfter !== null && !statAfter.isSymbolicLink() ? realpathOrNull(target) : null;
+      if (
+        canonicalRoot !== null &&
+        canonicalTarget !== null &&
+        isWithinDirectory(canonicalRoot, canonicalTarget) &&
+        canonicalTarget !== canonicalRoot
+      ) {
+        try {
+          rmSync(canonicalTarget, { recursive: true, force: true });
+        } catch {
+          // Best-effort partial cleanup before returning the original Git failure.
+        }
+        yield* runFileDetailed(
+          args.git,
+          ["worktree", "prune"],
+          args.codebase.rootPath,
+          gitQueryTimeoutMillis,
+        );
+      }
       const detail = firstLine(added.stderr);
       return yield* new StudioWorktreeError({
         code: "create_failed",
@@ -448,16 +501,22 @@ export const runWorktreeSetupCommand = (args: {
         windowsHide: true,
       });
       const pgid = child.pid ?? 0;
-      const killGroup = () => {
+      const killGroupAndWait = (): Promise<void> => {
         if (process.platform !== "win32" && isSafeTargetPgid(pgid)) {
-          void escalateKillProcessGroup(pgid, 2_000);
-        } else {
-          child.kill("SIGKILL");
+          return escalateKillProcessGroup(pgid, 2_000).then(() => undefined);
         }
+        return new Promise((resolve) => {
+          if (child.exitCode !== null || child.signalCode !== null) {
+            resolve();
+            return;
+          }
+          child.once("close", () => resolve());
+          child.kill("SIGKILL");
+        });
       };
       const timer = setTimeout(() => {
         timedOut = true;
-        killGroup();
+        void killGroupAndWait();
       }, args.timeoutMillis ?? worktreeSetupTimeoutMillis);
       child.stdout?.on("data", append);
       child.stderr?.on("data", append);
@@ -475,11 +534,11 @@ export const runWorktreeSetupCommand = (args: {
       child.on("close", (code) => {
         finish({ ok: code === 0 && !timedOut, exitCode: code, timedOut, outputTail: tail });
       });
-      return Effect.sync(() => {
+      return Effect.promise(async () => {
         clearTimeout(timer);
         if (!settled) {
           settled = true;
-          killGroup();
+          await killGroupAndWait();
         }
       });
     });

@@ -929,7 +929,9 @@ export const handleAcpPermissionRequest = async (
     return rejectResult();
   }
 
-  const hasProtectedRoots = input.protectedRoots.some((root) => root.trim().length > 0);
+  const hasProtectedRoots =
+    input.protectedRoots.some((root) => root.trim().length > 0) ||
+    (input.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
   // In `full_access`:
   // - Auto-approve read-only / network tools (`read`, `search`, `think`, `fetch`).
   // - Auto-approve inspectable `execute` commands ONLY when no protected roots are active:

@@ -142,6 +142,18 @@ describe("Studio write policy: read-only and extra writable roots", () => {
       expect(library.decision).toBe("deny");
     }
 
+    // An "extra" root enclosing a read-only root is rejected too.
+    const enclosingExtra = evaluateStudioFileWritePolicy({
+      workDir: layout.workDir,
+      targetPath: path.join(layout.sibling, "server.ts"),
+      mode: "allow_edits",
+      protectedRoots: layout.protectedRoots,
+      readOnlyRoots: layout.readOnlyRoots,
+      extraWritableRoots: [path.dirname(layout.sibling)],
+      allowCreateInSupervised: false,
+    });
+    expect(enclosingExtra.decision).toBe("deny");
+
     // Writing in the worktree itself is unchanged.
     const own = evaluateStudioFileWritePolicy({
       workDir: layout.workDir,
@@ -285,18 +297,30 @@ describe("Claude Code with worktree roots", () => {
     expect(prompted).toHaveLength(0);
   });
 
-  it("lets sandboxed commands write the Git dir but never a protected root", () => {
+  it("lets sandboxed commands write the Git dir, denies read-only roots, and stays sandboxed even with readOnlyRoots only", () => {
     const layout = makeLayout();
     const nestedReadOnly = path.join(layout.workDir, "vendor", "api");
     mkdirSync(nestedReadOnly, { recursive: true });
     const sandbox = buildClaudeSandboxSettings(layout.workDir, layout.protectedRoots, {
-      extraWritableRoots: [layout.gitDir, layout.libraryDir],
+      extraWritableRoots: [layout.gitDir, layout.libraryDir, path.dirname(layout.sibling)],
       readOnlyRoots: [...layout.readOnlyRoots, nestedReadOnly],
     });
     expect(sandbox?.filesystem?.allowWrite).toEqual([layout.gitDir]);
     expect(sandbox?.filesystem?.denyWrite).toContain(nestedReadOnly);
+    expect(sandbox?.filesystem?.denyWrite).toContain(layout.sibling);
+    // `layout.repo` holds `layout.gitDir` (`allowWrite`); default-deny-write already blocks
+    // writes to `layout.repo` without letting `denyWrite` override `allowWrite`.
+    expect(sandbox?.filesystem?.denyWrite).not.toContain(layout.repo);
     expect(sandbox?.filesystem?.denyWrite).toContain(layout.libraryDir);
     expect(sandbox?.allowUnsandboxedCommands).toBe(false);
+
+    // Even with no protectedRoots, readOnlyRoots alone keep the sandbox active.
+    const readOnlyOnly = buildClaudeSandboxSettings(layout.workDir, [], {
+      readOnlyRoots: [layout.sibling],
+    });
+    expect(readOnlyOnly?.enabled).toBe(true);
+    expect(readOnlyOnly?.allowUnsandboxedCommands).toBe(false);
+    expect(readOnlyOnly?.filesystem?.denyWrite).toContain(layout.sibling);
   });
 });
 
@@ -332,5 +356,27 @@ describe("Antigravity with worktree roots", () => {
     );
     expect(write).toEqual({ outcome: { outcome: "selected", optionId: "reject-once" } });
     expect(prompted).toHaveLength(0);
+
+    // Even without protectedRoots, readOnlyRoots still enforce execute checks in full_access.
+    const readOnlyOnlyInput: AdapterRunInput = {
+      ...makeAntigravityRunInput({
+        workDir: layout.workDir,
+        protectedRoots: [],
+        target: targetFor("antigravity", "full_access"),
+        onApproval: async (req) => {
+          prompted.push(req);
+          return { decision: "denied", decisionNote: null };
+        },
+      }),
+      readOnlyRoots: [layout.sibling],
+    };
+    const readOnlyOnlyWrite = await handleAcpPermissionRequest(
+      readOnlyOnlyInput,
+      signal,
+      acpRequest("edit", path.join(layout.sibling, "server.ts")),
+    );
+    expect(readOnlyOnlyWrite).toEqual({
+      outcome: { outcome: "selected", optionId: "reject-once" },
+    });
   });
 });

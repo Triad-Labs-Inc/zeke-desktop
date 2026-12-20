@@ -175,7 +175,10 @@ describe("studioWorktrees: real Git worktrees", () => {
         });
         assert.isTrue(first.created);
         assert.strictEqual(first.branch, "feat/fix-the-scroll-jump");
-        assert.strictEqual(first.path, path.join(scopeDir, "worktrees", "chat-1"));
+        assert.strictEqual(
+          first.path,
+          path.join(scopeDir, "worktrees", "chat-1", codebase.codebaseId),
+        );
         assert.strictEqual(first.gitCommonDir, codebase.gitCommonDir);
         assert.strictEqual(git(first.path, "rev-parse", "--abbrev-ref", "HEAD"), first.branch);
         assert.isTrue(existsSync(path.join(first.path, "README.md")));
@@ -214,8 +217,9 @@ describe("studioWorktrees: real Git worktrees", () => {
         const codebase = codebaseFor(repo);
 
         // A plain folder squatting on the thread's worktree path is never adopted or removed.
-        mkdirSync(chatWorktreeDir(scopeDir, "chat-1"), { recursive: true });
-        writeFileSync(path.join(chatWorktreeDir(scopeDir, "chat-1"), "keep.txt"), "mine");
+        const squattedDir = chatWorktreeDir(scopeDir, "chat-1", codebase.codebaseId);
+        mkdirSync(squattedDir, { recursive: true });
+        writeFileSync(path.join(squattedDir, "keep.txt"), "mine");
         const squatted = yield* provisionChatWorktree({
           git: gitBinary!,
           codebase,
@@ -229,10 +233,10 @@ describe("studioWorktrees: real Git worktrees", () => {
           codebase,
           scopeDir,
           chatId: "chat-1",
-          worktreePath: chatWorktreeDir(scopeDir, "chat-1"),
+          worktreePath: squattedDir,
         }).pipe(Effect.flip);
         assert.strictEqual(refusedRemove.code, "not_owned");
-        assert.isTrue(existsSync(path.join(chatWorktreeDir(scopeDir, "chat-1"), "keep.txt")));
+        assert.isTrue(existsSync(path.join(squattedDir, "keep.txt")));
 
         // Another repository's worktree in this thread's place is refused too.
         const foreign = yield* provisionChatWorktree({
@@ -433,7 +437,7 @@ describe("Studio service: worktree threads end to end", () => {
           yield* waitForEffect(() => Effect.sync(() => runs.length === 1), 15_000);
 
           const scopeDir = yield* scopeDirOf(scopeA);
-          const worktree = path.join(scopeDir, "worktrees", chatId);
+          const worktree = path.join(scopeDir, "worktrees", chatId, attached.data.codebaseId);
           const run = runs[0]!;
           assert.strictEqual(run.workDir, worktree);
           assert.notStrictEqual(run.workDir, repo);
@@ -596,7 +600,7 @@ describe("Studio service: worktree threads end to end", () => {
           assert.isTrue((yield* startRun("req-unapproved")).ok);
           yield* waitForEffect(() => Effect.sync(() => runs.length === 1), 15_000);
           const scopeDir = yield* scopeDirOf(scopeA);
-          const worktree = path.join(scopeDir, "worktrees", chatId);
+          const worktree = path.join(scopeDir, "worktrees", chatId, codebaseId);
           assert.strictEqual(runs[0]!.workDir, worktree);
           assert.isFalse(existsSync(path.join(worktree, "should-not-run")));
           assert.strictEqual((yield* store.getChat(scopeA, chatId))?.worktreePath, worktree);
@@ -625,6 +629,116 @@ describe("Studio service: worktree threads end to end", () => {
           assert.isFalse(existsSync(worktree));
           assert.isTrue(existsSync(path.join(repo, "README.md")));
           assert.strictEqual(git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "main");
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    30_000,
+  );
+
+  it.effect.skipIf(gitBinary === null)(
+    "namespaces worktrees per codebase when a thread switches repos and cleans all of them on delete",
+    () =>
+      Effect.gen(function* () {
+        const repoA = makeGitRepo("repo-a");
+        const repoB = makeGitRepo("repo-b");
+        const runs: Array<AdapterRunInput> = [];
+        let nextPick = repoA;
+        const harness = makeStudioHarness({
+          adapters: () => [recordingAdapter(runs)],
+          pickFolder: () => Effect.succeed(nextPick),
+        });
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+
+          const project = yield* studio.createProject({ name: "Multi-repo Switch" });
+          assert.isTrue(project.ok);
+          if (!project.ok) return;
+
+          nextPick = repoA;
+          yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+          const attachedA = yield* studio.attachProjectCodebase({
+            projectId: project.data.projectId,
+            rootPath: repoA,
+            defaultMode: "worktree",
+            trustConfirmed: true,
+          });
+          nextPick = repoB;
+          yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+          const attachedB = yield* studio.attachProjectCodebase({
+            projectId: project.data.projectId,
+            rootPath: repoB,
+            defaultMode: "worktree",
+            trustConfirmed: true,
+          });
+          assert.isTrue(attachedA.ok && attachedB.ok);
+          if (!attachedA.ok || !attachedB.ok) return;
+
+          const chat = yield* studio.createChat({
+            projectId: project.data.projectId,
+            codebaseId: attachedA.data.codebaseId,
+          });
+          assert.isTrue(chat.ok);
+          if (!chat.ok) return;
+          const chatId = chat.data.chatId;
+
+          const waitForRunComplete = (expectedCount: number) =>
+            waitForEffect(
+              () =>
+                Effect.gen(function* () {
+                  if (runs.length < expectedCount) return false;
+                  const page = yield* studio.getChatPage(chatId);
+                  return page.ok && page.data.runs.at(-1)?.status === "completed";
+                }),
+              15_000,
+            );
+
+          assert.isTrue(
+            (yield* studio.startRun({
+              chatId,
+              clientRequestId: "req-repo-a",
+              prompt: "Touch repo A",
+              target: makeBaseTarget({ fakeScenario: "normal" }),
+            })).ok,
+          );
+          yield* waitForRunComplete(1);
+
+          const scopeDir = yield* scopeDirOf(scopeA);
+          const worktreeA = path.join(scopeDir, "worktrees", chatId, attachedA.data.codebaseId);
+          assert.strictEqual(runs[0]!.workDir, worktreeA);
+          assert.isTrue(existsSync(worktreeA));
+
+          // Switch the same thread to Repo B and run again — must not collide with Repo A's worktree.
+          const switched = yield* studio.setChatExecutionTarget({
+            chatId,
+            codebaseId: attachedB.data.codebaseId,
+            executionMode: "worktree",
+          });
+          assert.isTrue(switched.ok);
+
+          assert.isTrue(
+            (yield* studio.startRun({
+              chatId,
+              clientRequestId: "req-repo-b",
+              prompt: "Touch repo B",
+              target: makeBaseTarget({ fakeScenario: "normal" }),
+            })).ok,
+          );
+          yield* waitForRunComplete(2);
+
+          const worktreeB = path.join(scopeDir, "worktrees", chatId, attachedB.data.codebaseId);
+          assert.strictEqual(runs[1]!.workDir, worktreeB);
+          assert.notStrictEqual(worktreeA, worktreeB);
+          assert.isTrue(existsSync(worktreeA));
+          assert.isTrue(existsSync(worktreeB));
+
+          // Explicit delete with removeWorktree cleans both owned worktrees and the chat container.
+          const removed = yield* studio.deleteChat(chatId, undefined, { removeWorktree: true });
+          assert.isTrue(removed.ok);
+          if (removed.ok) assert.isTrue(removed.data.removedWorktree);
+          assert.isFalse(existsSync(worktreeA));
+          assert.isFalse(existsSync(worktreeB));
+          assert.isFalse(existsSync(path.join(scopeDir, "worktrees", chatId)));
+          assert.isUndefined(yield* store.getChat(scopeA, chatId));
         }).pipe(Effect.provide(harness.layer));
       }),
     30_000,
