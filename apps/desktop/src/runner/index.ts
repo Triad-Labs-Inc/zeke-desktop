@@ -3,6 +3,7 @@ import { makeAntigravityAdapter } from "./adapters/antigravityAdapter.ts";
 import { makeClaudeCodeAdapter } from "./adapters/claudeCodeAdapter.ts";
 import { makeCodexAdapter } from "./adapters/codexAdapter.ts";
 import { makeCredentialLock } from "./adapters/credentialLock.ts";
+import { makeOpenCodeAdapter } from "./adapters/opencodeAdapter.ts";
 import { makePiAdapter } from "./adapters/piAdapter.ts";
 import { makeFakeAdapter, shouldEnableFakeAdapter } from "./FakeAdapter.ts";
 import {
@@ -108,6 +109,7 @@ if (port !== undefined) {
         makeClaudeCodeAdapter({ credentialLock }),
         makeCodexAdapter({ credentialLock }),
         makeAntigravityAdapter({ credentialLock }),
+        makeOpenCodeAdapter({ credentialLock }),
         makePiAdapter({ credentialLock }),
       ];
   startRunnerRuntime({
