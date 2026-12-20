@@ -61,6 +61,8 @@ const handoffProviderLabels: Readonly<Record<StudioProvider, string>> = {
   "claude-code": "Claude Code",
   codex: "Codex",
   antigravity: "Antigravity",
+  opencode: "OpenCode",
+  pi: "Pi",
 };
 
 const permissionModeLabels: Readonly<Record<StudioPermissionMode, string>> = {

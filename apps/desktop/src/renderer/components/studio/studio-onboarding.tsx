@@ -1,5 +1,9 @@
 import type { RunnerProviderCapability, StudioProvider } from "@zeke/shared";
-import { studioProviders } from "@zeke/shared/studioState";
+import {
+  studioDeveloperCliProviders,
+  studioPrimaryConsumerProviders,
+  studioProviders,
+} from "@zeke/shared/studioState";
 import {
   ArrowRightIcon,
   CheckIcon,
@@ -176,7 +180,7 @@ export function StudioOnboarding({
             Which AI do you already use?
           </h3>
           <div role="group" aria-labelledby={chooseHeadingId} className="grid gap-2 sm:grid-cols-3">
-            {studioProviders.map((provider) => {
+            {studioPrimaryConsumerProviders.map((provider) => {
               const checked = selected.includes(provider);
               const isReady = capabilityOf(provider)?.status === "ready";
               return (
@@ -220,10 +224,51 @@ export function StudioOnboarding({
           <Collapsible>
             <CollapsibleTrigger variant="disclosure">
               <ChevronRightIcon aria-hidden="true" />
-              Using another developer tool or Terminal?
+              Using OpenCode, Pi, or another developer tool?
             </CollapsibleTrigger>
             <CollapsiblePanel>
-              <div className="flex flex-col gap-1.5 rounded-lg border border-border p-3 text-[12px]/5 text-muted-foreground">
+              <div className="flex flex-col gap-3 rounded-lg border border-border p-3 text-[12px]/5 text-muted-foreground">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {studioDeveloperCliProviders.map((provider) => {
+                    const checked = selected.includes(provider);
+                    const isReady = capabilityOf(provider)?.status === "ready";
+                    return (
+                      <button
+                        key={provider}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={checked}
+                        onClick={() => toggle(provider)}
+                        className={cn(
+                          "flex flex-col items-start gap-1 rounded-lg border bg-card p-2.5 text-left transition-colors",
+                          "hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                          checked ? "border-foreground/50" : "border-border",
+                        )}
+                      >
+                        <span className="flex w-full items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[13px]/5 font-medium text-foreground">
+                            <StudioProviderIcon provider={provider} className="size-3.5" />
+                            {studioProviderLabels[provider]}
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "flex size-4 items-center justify-center rounded-sm border",
+                              checked
+                                ? "border-foreground bg-foreground text-background"
+                                : "border-border",
+                            )}
+                          >
+                            {checked ? <CheckIcon className="size-3" /> : null}
+                          </span>
+                        </span>
+                        <span className="text-[11.5px]/4 text-muted-foreground">
+                          {isReady ? "Ready on this Mac" : studioProviderVendors[provider]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
                 <p>
                   Studio drives each AI through its own command-line tool on this Mac. If you
                   already use one in Terminal, sign in there and Studio finds it.

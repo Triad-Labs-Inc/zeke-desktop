@@ -179,9 +179,13 @@ describe("Studio first-run setup", () => {
     // Disclosures stay collapsed until asked for.
     expect(within(setup).queryByText(/command-line tool/)).toBeNull();
     await user.click(
-      within(setup).getByRole("button", { name: "Using another developer tool or Terminal?" }),
+      within(setup).getByRole("button", {
+        name: "Using OpenCode, Pi, or another developer tool?",
+      }),
     );
     expect(within(setup).getByText(/command-line tool/)).toBeTruthy();
+    expect(within(setup).getByRole("checkbox", { name: /OpenCode/ })).toBeTruthy();
+    expect(within(setup).getByRole("checkbox", { name: /Pi/ })).toBeTruthy();
     await user.click(within(setup).getByRole("button", { name: "Don't have a subscription yet?" }));
     await user.click(within(setup).getByRole("button", { name: "Learn about ChatGPT" }));
     expect(providerActions(zeke).at(-1)).toMatchObject({
@@ -475,6 +479,8 @@ describe("Settings › Studio › AI Accounts", () => {
       expect.stringMatching(/Claude.*Claude Code.*Connected/),
       expect.stringMatching(/ChatGPT.*Codex.*Connected/),
       expect.stringMatching(/Google Gemini.*Antigravity.*Signed out/),
+      expect.stringMatching(/OpenCode/),
+      expect.stringMatching(/Pi/),
     ]);
     expect(rows[0]?.textContent).toContain("claude-code:default");
     // The spoofed sign-in link is never offered.

@@ -4,8 +4,14 @@
  * can import it without pulling Effect into their bundles.
  */
 
-export const studioProviders = ["claude-code", "codex", "antigravity"] as const;
+export const studioProviders = ["claude-code", "codex", "antigravity", "opencode", "pi"] as const;
 export type StudioProvider = (typeof studioProviders)[number];
+
+/** Consumer-subscription harnesses shown as primary onboarding cards. */
+export const studioPrimaryConsumerProviders = ["claude-code", "codex", "antigravity"] as const;
+
+/** Developer-CLI harnesses tucked under onboarding's developer disclosure. */
+export const studioDeveloperCliProviders = ["opencode", "pi"] as const;
 
 /**
  * The harness instance a provider resolves to when its capability names no
@@ -50,6 +56,8 @@ export const studioProviderPermissionModes: Readonly<
   "claude-code": ["supervised", "allow_edits", "full_access"],
   codex: ["supervised", "allow_edits", "auto", "full_access"],
   antigravity: ["supervised", "allow_edits", "full_access"],
+  opencode: ["supervised", "allow_edits", "full_access"],
+  pi: ["supervised", "allow_edits", "full_access"],
 };
 
 /**

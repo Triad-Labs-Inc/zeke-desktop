@@ -20,6 +20,7 @@ import {
   studioProviderConsumerLabels,
   studioProviderLabels,
   studioReasoningChoices,
+  upstreamProviderOfModel,
 } from "../../lib/studioModels.ts";
 import { cn } from "../../lib/utils.ts";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
@@ -48,6 +49,7 @@ const matchesQuery = (choice: StudioModelChoice, query: string): boolean => {
   return (
     choice.label.toLowerCase().includes(needle) ||
     choice.model.toLowerCase().includes(needle) ||
+    (choice.description?.toLowerCase().includes(needle) ?? false) ||
     studioProviderLabels[choice.provider].toLowerCase().includes(needle)
   );
 };
@@ -235,6 +237,14 @@ export function StudioModelPicker({
                 />
               ) : null}
               <span className="min-w-0 flex-1 truncate">{choice.label}</span>
+              {(() => {
+                const upstream = upstreamProviderOfModel(choice.provider, choice.model);
+                return upstream !== null ? (
+                  <span className="shrink-0 font-mono text-[10.5px]/4 text-muted-foreground">
+                    {upstream}
+                  </span>
+                ) : null;
+              })()}
               {active ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
             </button>
             <button
