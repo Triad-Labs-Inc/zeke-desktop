@@ -611,6 +611,10 @@ describe("makeOpenCodeAdapter end-to-end loopback HTTP+SSE lifecycle", () => {
   it("sends POST /session/:id/abort on cancellation and terminates server cleanly", async () => {
     let expectedAuth = "";
     let abortCalled = false;
+    let resolvePromptReceived: (() => void) | undefined;
+    const promptReceived = new Promise<void>((resolve) => {
+      resolvePromptReceived = resolve;
+    });
     const terminated = vi.fn<(graceMillis?: number) => Promise<void>>(async () => undefined);
 
     const server = createServer((req, res) => {
@@ -642,6 +646,7 @@ describe("makeOpenCodeAdapter end-to-end loopback HTTP+SSE lifecycle", () => {
         if (req.url === "/session/ses_cancel/prompt_async" && req.method === "POST") {
           await readHttpBody(req);
           res.writeHead(204).end();
+          resolvePromptReceived?.();
           return;
         }
         if (req.url === "/session/ses_cancel/abort" && req.method === "POST") {
@@ -688,7 +693,7 @@ describe("makeOpenCodeAdapter end-to-end loopback HTTP+SSE lifecycle", () => {
 
       const { input, stub } = makeRunInput();
       const handle = await adapter.startRun(input);
-      await new Promise((r) => setTimeout(r, 40));
+      await promptReceived;
       await handle.cancel("user_stop");
       await handle.done;
 
