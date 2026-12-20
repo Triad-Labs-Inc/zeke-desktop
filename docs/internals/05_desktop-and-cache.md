@@ -55,6 +55,23 @@
   the scope rather than individual chats ([studioLibraryOps.ts](../../apps/desktop/src/main/studio/store/studioLibraryOps.ts)).
   Deleting a chat removes transient chat history and clears the source link while preserving library
   files; explicit file deletion is a separate action that leaves chats intact.
+- **One uncompressed copy, silent checkpoints for the rest:** `library/<fileId>/versions/` keeps
+  only the latest committed copy (`current/` is republished and verified from it). Every committed
+  state of a Studio document or small text file is also a brotli checkpoint in
+  `library_file_checkpoints` (`node:zlib`, never `git`), deduplicated by SHA-256 and pruned by count
+  and bytes ([studioLibraryCheckpoints.ts](../../apps/desktop/src/main/studio/studioLibraryCheckpoints.ts)).
+  The revision number and `latest_version_id` stay the optimistic lock behind `version_conflict`,
+  but the window never shows them; agents bring earlier states back with `document_history_*`,
+  through the same serialized, non-clobbering restore a version uses, which saves `Before restore`
+  first. Reading or exporting an older revision number answers not found once a newer save exists.
+- **Undo turn never touches the person's repository:** a Git-backed turn's starting and closing
+  trees go into a private bare store at `<scopeDir>/snapshots/<chatId>/`, with `GIT_DIR`,
+  `GIT_WORK_TREE`, and `GIT_INDEX_FILE` all Studio's own and global and system Git config not read,
+  so their filters, hooks, and line-ending settings never touch it. Undo is `read-tree --reset -u`
+  from an index of what is there now, so ignored files and `.git` stay
+  ([studioTurnSnapshots.ts](../../apps/desktop/src/main/studio/studioTurnSnapshots.ts)). The
+  closing snapshot is registered before the run's scheduler slot frees, so the thread's next turn
+  and any list or undo wait for it.
 - **No silent wipes & safe crash recovery:** Corrupt, foreign, or future-version databases are
   refused non-destructively via typed recovery errors naming the intact file path
   ([studioDatabase.ts](../../apps/desktop/src/main/studio/store/studioDatabase.ts)). First scope

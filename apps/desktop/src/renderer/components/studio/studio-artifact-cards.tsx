@@ -1,9 +1,9 @@
 import type { StudioLibraryFile } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
-import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
+import { isNativeStudioDocumentPath, studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { ArrowRightIcon } from "lucide-react";
 import { memo } from "react";
-import { useStudioStore } from "../../lib/studioStore.ts";
+import { studioUpdatedLabel } from "./studio-file-card.tsx";
 import {
   StudioFileKindTile,
   studioFileDisplayKind,
@@ -12,8 +12,9 @@ import {
 
 /**
  * The files a run made or changed, as cards at the end of its turn (boards
- * 03A, 07): kind, title, kind word with version or size, and Open, which
- * opens the file beside the chat. Plain 1px cards, no coloured stripe.
+ * 03A, 07): kind, title, kind word with when it was updated (and size, for
+ * a file that is not a Studio document), and Open, which opens the file
+ * beside the chat. No revision numbers. Plain 1px cards, no coloured stripe.
  */
 export const StudioRunArtifacts = memo(function StudioRunArtifacts({
   files,
@@ -22,8 +23,6 @@ export const StudioRunArtifacts = memo(function StudioRunArtifacts({
   readonly files: ReadonlyArray<StudioLibraryFile> | undefined;
   readonly onOpen: (fileId: string) => void;
 }) {
-  // Only the version lists, which change when a file's history loads or moves.
-  const versionsById = useStudioStore((s) => s.fileVersionsById);
   const live = files?.filter((file) => file.deletedAt === null) ?? [];
   if (live.length === 0) {
     return null;
@@ -33,7 +32,7 @@ export const StudioRunArtifacts = memo(function StudioRunArtifacts({
       {live.map((file) => {
         const kind = studioFileDisplayKind(file);
         const title = studioDisplayTitle(file);
-        const versionNumber = versionsById[file.fileId]?.[0]?.versionNumber;
+        const updated = studioUpdatedLabel(file.updatedAt);
         return (
           <li key={file.fileId}>
             <button
@@ -50,10 +49,10 @@ export const StudioRunArtifacts = memo(function StudioRunArtifacts({
                 </span>
                 <span className="truncate text-[12px]/4 text-muted-foreground">
                   {studioFileKindLabel[kind]}
-                  {" · "}
-                  {versionNumber !== undefined
-                    ? `v${versionNumber}`
-                    : formatFileSize(file.sizeBytes)}
+                  {updated.length > 0 ? ` · ${updated}` : ""}
+                  {isNativeStudioDocumentPath(file.relativePath)
+                    ? ""
+                    : ` · ${formatFileSize(file.sizeBytes)}`}
                 </span>
               </span>
               <span

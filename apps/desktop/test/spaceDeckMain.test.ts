@@ -500,11 +500,11 @@ describe("Agents and Space decks", () => {
       packages.filter((name) => /^@zeke\/(?:doc-sync|doc-editor|db)(?:\/|$)/.test(name)),
       [],
     );
-    // Its document tools are Studio's four, over Studio's own files.
+    // Its document tools are Studio's own (four for documents, two for their history), over Studio's own files.
     assert.sameMembers(
       getStudioDocumentToolSchemas().map((tool) => tool.name),
       Object.values(studioDocumentToolNames),
     );
-    assert.strictEqual(studioDocumentToolSchemas.length, 4);
+    assert.strictEqual(studioDocumentToolSchemas.length, 6);
   });
 });

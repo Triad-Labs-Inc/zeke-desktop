@@ -37,7 +37,9 @@ type CodebaseActionKeys =
   | "commitChatChanges"
   | "pushChatBranch"
   | "createChatPr"
-  | "mergeChatPr";
+  | "mergeChatPr"
+  | "refreshTurnSnapshots"
+  | "undoChatTurn";
 
 export interface StudioCodebaseDeps {
   readonly getApi: () => StudioZekeApi | undefined;
@@ -77,11 +79,13 @@ export const createStudioCodebaseActions = (
   const summaryReads = new Map<string, Promise<StudioChatDiffSummary | null>>();
   const rereadAfter = new Set<string>();
   const prStatusSeq = new Map<string, number>();
+  const turnSnapshotSeq = new Map<string, number>();
 
   const resetTrackers = () => {
     summaryReads.clear();
     rereadAfter.clear();
     prStatusSeq.clear();
+    turnSnapshotSeq.clear();
   };
 
   /** Runs one call in the current scope; a scope switch mid-call drops its answer. */
@@ -169,6 +173,7 @@ export const createStudioCodebaseActions = (
                       diffSummaries: omitKeys(prev.diffSummaries, affectedChatIds),
                       diffSummaryErrors: omitKeys(prev.diffSummaryErrors, affectedChatIds),
                       prStatuses: omitKeys(prev.prStatuses, affectedChatIds),
+                      turnSnapshots: omitKeys(prev.turnSnapshots, affectedChatIds),
                       ...(prev.diffPane !== null && affectedChatIds.has(prev.diffPane.chatId)
                         ? { diffPane: null }
                         : {}),
@@ -209,6 +214,7 @@ export const createStudioCodebaseActions = (
                 diffSummaries: omitKeys(prev.diffSummaries, cleared),
                 diffSummaryErrors: omitKeys(prev.diffSummaryErrors, cleared),
                 prStatuses: omitKeys(prev.prStatuses, cleared),
+                turnSnapshots: omitKeys(prev.turnSnapshots, cleared),
                 ...(prev.diffPane?.chatId === chat.chatId ? { diffPane: null } : {}),
                 ...(prev.prPanelChatId === chat.chatId ? { prPanelChatId: null } : {}),
               };
@@ -379,6 +385,41 @@ export const createStudioCodebaseActions = (
           }),
         );
         return result.ok ? { ok: true, data: true } : result;
+      },
+
+      refreshTurnSnapshots: async (chatId) => {
+        const seq = (turnSnapshotSeq.get(chatId) ?? 0) + 1;
+        turnSnapshotSeq.set(chatId, seq);
+        await call(
+          "Could not read this thread's turns.",
+          (api, scope) => api.listStudioChatTurnSnapshots({ chatId, expectedScope: scope }),
+          (rows) => {
+            if (turnSnapshotSeq.get(chatId) !== seq) {
+              return;
+            }
+            const byRun: Record<string, (typeof rows)[number]> = {};
+            for (const row of rows) {
+              byRun[row.runId] = row;
+            }
+            set((prev) => ({ turnSnapshots: { ...prev.turnSnapshots, [chatId]: byRun } }));
+          },
+        );
+      },
+
+      undoChatTurn: async (chatId, runId, confirmed) => {
+        const result = await call("Could not undo this turn.", (api, scope) =>
+          api.undoStudioChatTurn({
+            chatId,
+            runId,
+            ...(confirmed ? { confirmed: true } : {}),
+            expectedScope: scope,
+          }),
+        );
+        if (result.ok && result.data.restored) {
+          void get().actions.refreshDiffSummary(chatId);
+          void get().actions.refreshTurnSnapshots(chatId);
+        }
+        return result;
       },
     },
   };

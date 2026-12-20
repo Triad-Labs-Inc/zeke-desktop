@@ -138,7 +138,7 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
 
           const assertLastGoodPreserved = Effect.gen(function* () {
             const versions = yield* store.listLibraryFileVersions(scopeA, fileId);
-            assert.strictEqual(versions.length, 2);
+            assert.strictEqual(versions.length, 1);
             assert.strictEqual(versions[0]!.versionId, lastGoodVersionId);
             assert.strictEqual(versions[0]!.versionNumber, 2);
             assert.strictEqual(readFileSync(currentPath, "utf8"), lastGoodBytes);
@@ -500,6 +500,16 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
       read: async () => ({ ok: false as const, error: "not_found" as const, message: "unused" }),
       patch: async () => ({ ok: false as const, error: "not_found" as const, message: "unused" }),
       export: async () => ({ ok: false as const, error: "not_found" as const, message: "unused" }),
+      historyList: async () => ({
+        ok: false as const,
+        error: "not_found" as const,
+        message: "unused",
+      }),
+      historyRestore: async () => ({
+        ok: false as const,
+        error: "not_found" as const,
+        message: "unused",
+      }),
       execute: async (req: Record<string, unknown>): Promise<StudioDocumentOpResponse> => {
         calls.push(req);
         if (req.operation === "read") {

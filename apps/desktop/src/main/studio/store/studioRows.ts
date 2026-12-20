@@ -110,7 +110,7 @@ export const computeStartRunRequestHash = (payload: StartRunHashPayload): string
     )
     .digest("hex");
 
-const corruptRow = (dbPath: string, reason: string): never => {
+export const corruptRow = (dbPath: string, reason: string): never => {
   throw new StudioStoreCorruptError({ dbPath, reason });
 };
 

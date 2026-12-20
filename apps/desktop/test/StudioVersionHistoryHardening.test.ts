@@ -15,7 +15,8 @@ import {
 } from "../src/main/studio/studioLibraryPromotion.ts";
 import { makeStudioProjection, scopeKeyOf } from "../src/main/studio/studioProjection.ts";
 import { recoverInterruptedScopeStorage } from "../src/main/studio/studioScopeRecovery.ts";
-import { restoreLibraryFileVersion } from "../src/main/studio/studioVersionHistory.ts";
+import { readCheckpointBytes } from "../src/main/studio/studioLibraryCheckpoints.ts";
+import { restoreLibraryCheckpoint } from "../src/main/studio/studioVersionHistory.ts";
 import { sha256FileNoFollowAsync } from "../src/studio/fsHelpers.ts";
 import type { StudioPatch } from "../src/studioIpc.ts";
 import { waitForEffect } from "./studioRunnerTestHelpers.ts";
@@ -88,9 +89,15 @@ describe("Studio PR 11 version history, external watch & recovery hardening", ()
           );
           assert.strictEqual(lstatSync(currentAbs).ino, inodeBefore);
 
+          // Only the latest copy stays uncompressed; v1 lives on as a checkpoint.
           const versions = yield* store.listLibraryFileVersions(scopeA, fileId);
-          assert.strictEqual(versions.length, 2);
+          assert.strictEqual(versions.length, 1);
           assert.strictEqual(versions[0]?.versionNumber, 2);
+          const checkpoints = yield* store.listLibraryCheckpoints(scopeA, fileId, 10);
+          assert.deepStrictEqual(
+            checkpoints.map((checkpoint) => checkpoint.seq),
+            [2, 1],
+          );
           const v2SnapAbs = yield* dirs.validateAttachmentRelativePath(
             scopeA,
             versions[0]!.snapshotPath,
@@ -186,13 +193,14 @@ describe("Studio PR 11 version history, external watch & recovery hardening", ()
             ),
           );
 
-          // 3. Delete entire current/ directory -> restoreLibraryFileVersion recreates current/ and restores v1 cleanly!
+          // 3. Delete entire current/ directory -> restoring v1's checkpoint recreates current/ cleanly!
           rmSync(libPaths.currentDir, { recursive: true, force: true });
-          const restored = yield* restoreLibraryFileVersion(
+          const firstPoint = (yield* store.listLibraryCheckpoints(scopeA, fileId, 10)).at(-1)!;
+          const restored = yield* restoreLibraryCheckpoint(
             { store, directories: dirs, fileLock, projection },
             scopeA,
             fileId,
-            1,
+            firstPoint.checkpointId,
           );
           assert.isTrue(restored.ok);
           assert.strictEqual(readFileSync(currentAbs, "utf8"), "Notes v1");
@@ -269,7 +277,7 @@ describe("Studio PR 11 version history, external watch & recovery hardening", ()
             () =>
               Effect.gen(function* () {
                 const vers = yield* store.listLibraryFileVersions(scopeA, fileId);
-                return vers.length >= 2;
+                return (vers[0]?.versionNumber ?? 0) >= 2;
               }),
             8_000,
           );
@@ -308,13 +316,33 @@ describe("Studio PR 11 version history, external watch & recovery hardening", ()
           );
           writeFileSync(raceCurrentAbs, "Race v2 initial");
 
+          const racePoints = yield* store.listLibraryCheckpoints(scopeA, raceFileId, 10);
+          const raceV1Point = racePoints.at(-1)!;
+          const checkpointTexts = (targetFileId: string) =>
+            Effect.gen(function* () {
+              const points = yield* store.listLibraryCheckpoints(scopeA, targetFileId, 50);
+              const texts: Array<string> = [];
+              for (const point of points) {
+                const read = yield* readCheckpointBytes(
+                  store,
+                  scopeA,
+                  targetFileId,
+                  point.checkpointId,
+                );
+                if (read.ok) {
+                  texts.push(read.bytes.toString("utf8"));
+                }
+              }
+              return texts;
+            });
+
           let injectedBeforeCommit = false;
           let injectedBeforePublish = false;
-          const restored = yield* restoreLibraryFileVersion(
+          const restored = yield* restoreLibraryCheckpoint(
             { store, directories: dirs, fileLock },
             scopeA,
             raceFileId,
-            1,
+            raceV1Point.checkpointId,
             {
               beforeCommit: () =>
                 Effect.sync(() => {
@@ -335,27 +363,22 @@ describe("Studio PR 11 version history, external watch & recovery hardening", ()
           assert.isTrue(restored.ok);
           assert.strictEqual(readFileSync(raceCurrentAbs, "utf8"), "Race v1");
 
-          const allVersions = yield* store.listLibraryFileVersions(scopeA, raceFileId);
-          const allSnapshots = yield* Effect.all(
-            allVersions.map((ver) =>
-              dirs
-                .validateAttachmentRelativePath(scopeA, ver.snapshotPath)
-                .pipe(Effect.map((snapAbs) => readFileSync(snapAbs, "utf8"))),
-            ),
-          );
-          assert.isTrue(allSnapshots.includes("Concurrent external edit during staging"));
-          assert.isTrue(allSnapshots.includes("Concurrent external edit right before rename"));
+          // Every concurrent save survives as a checkpoint; only one uncompressed copy remains.
+          const preservedTexts = yield* checkpointTexts(raceFileId);
+          assert.isTrue(preservedTexts.includes("Race v2 initial"));
+          assert.isTrue(preservedTexts.includes("Concurrent external edit during staging"));
+          assert.isTrue(preservedTexts.includes("Concurrent external edit right before rename"));
+          assert.strictEqual((yield* store.listLibraryFileVersions(scopeA, raceFileId)).length, 1);
 
-          // 4. Exhausted concurrent-save retries still enforce maxVersions pruning and preserve live bytes.
+          // 4. Exhausted concurrent-save retries keep the live bytes and checkpoint them.
           writeFileSync(raceCurrentAbs, "Race pre-exhausted edit");
           let writeCounter = 0;
-          const exhausted = yield* restoreLibraryFileVersion(
+          const exhausted = yield* restoreLibraryCheckpoint(
             { store, directories: dirs, fileLock },
             scopeA,
             raceFileId,
-            1,
+            raceV1Point.checkpointId,
             {
-              maxVersions: 3,
               beforePublishCurrent: () =>
                 Effect.sync(() => {
                   writeCounter += 1;
@@ -372,9 +395,10 @@ describe("Studio PR 11 version history, external watch & recovery hardening", ()
             readFileSync(raceCurrentAbs, "utf8"),
             `Continuous external writer #${writeCounter}`,
           );
-          const boundedVersions = yield* store.listLibraryFileVersions(scopeA, raceFileId);
-          assert.strictEqual(boundedVersions.length, 3);
-          assert.isTrue(boundedVersions.some((v) => v.versionNumber === 1));
+          const exhaustedTexts = yield* checkpointTexts(raceFileId);
+          assert.strictEqual(exhaustedTexts[0], `Continuous external writer #${writeCounter}`);
+          assert.isTrue(exhaustedTexts.includes("Race pre-exhausted edit"));
+          assert.strictEqual((yield* store.listLibraryFileVersions(scopeA, raceFileId)).length, 1);
         }).pipe(Effect.provide(harness.layer));
       }),
   );

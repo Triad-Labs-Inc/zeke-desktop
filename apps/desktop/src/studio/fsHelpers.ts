@@ -828,3 +828,55 @@ export const areRunAttachmentsContainedInImports = (
   attachments: ReadonlyArray<{ readonly relativePath: string }>,
 ): boolean =>
   attachments.every((att) => resolveContainedImportFile(importsRootDir, att.relativePath) !== null);
+
+/** Reads a regular file under `containmentRoot` (`O_NOFOLLOW`), refusing one past `maxBytes`. */
+export const readContainedBytesAsync = async (
+  filePath: string,
+  containmentRoot: string,
+  maxBytes: number,
+): Promise<
+  | { readonly ok: true; readonly bytes: Buffer }
+  | { readonly ok: false; readonly error: "limit_exceeded" | "storage_error" }
+> => {
+  let fd: number;
+  try {
+    const opened = openFileNoFollow(filePath, { containmentRoot });
+    fd = opened.fd;
+    if (opened.stat.size > maxBytes) {
+      closeSync(fd);
+      return { ok: false, error: "limit_exceeded" };
+    }
+  } catch {
+    return { ok: false, error: "storage_error" };
+  }
+
+  let stream: ReturnType<typeof createReadStream>;
+  try {
+    stream = createReadStream("", { fd, autoClose: true, highWaterMark: 64 * 1024 });
+  } catch {
+    try {
+      closeSync(fd);
+    } catch {
+      // Already closed.
+    }
+    return { ok: false, error: "storage_error" };
+  }
+
+  const chunks: Array<Uint8Array> = [];
+  let total = 0;
+  try {
+    for await (const chunk of stream) {
+      const buf = chunk instanceof Uint8Array ? chunk : Buffer.from(String(chunk), "utf8");
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        stream.destroy();
+        return { ok: false, error: "limit_exceeded" };
+      }
+      chunks.push(buf);
+    }
+  } catch {
+    return { ok: false, error: "storage_error" };
+  }
+
+  return { ok: true, bytes: Buffer.concat(chunks, total) };
+};

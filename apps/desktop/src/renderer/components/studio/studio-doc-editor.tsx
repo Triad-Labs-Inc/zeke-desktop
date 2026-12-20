@@ -53,8 +53,8 @@ import { StudioPublishBar } from "./studio-publish-bar.tsx";
  * one else's carets, no Share, no link previews (a pasted link stays a
  * link). Its images are library files, drawn only from `data:` addresses
  * main read for the preview or from the bytes just added; nothing here
- * fetches. An older version opens read-only, to restore from the preview's
- * header.
+ * fetches. A copy that is no longer the latest opens read-only until it is
+ * reloaded; earlier states are silent checkpoints, never shown as versions.
  */
 
 /** How long after the last edit it saves. */
@@ -119,7 +119,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
   onReloadLatest,
 }: {
   readonly payload: StudioLibraryFileDocPreviewPayload;
-  /** An older version: shown read-only, restored from the preview's header. */
+  /** A copy that is no longer the latest: shown read-only until reloaded. */
   readonly readOnly: boolean;
   readonly scope: StudioScope | null;
   readonly onPatchDocument: StudioStoreActions["patchDocument"];

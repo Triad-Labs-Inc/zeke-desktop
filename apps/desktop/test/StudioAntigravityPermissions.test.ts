@@ -688,6 +688,8 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       read: stubDocOpsFail,
       patch: stubDocOpsFail,
       export: stubDocOpsFail,
+      historyList: stubDocOpsFail,
+      historyRestore: stubDocOpsFail,
     };
     const standardOpts = [
       { optionId: "always-1", kind: "allow_always" },

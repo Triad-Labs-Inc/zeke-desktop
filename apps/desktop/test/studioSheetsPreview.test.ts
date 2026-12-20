@@ -40,7 +40,7 @@ const sampleWorkbook: StudioSheetsWorkbook = {
 
 describe("Native Sheets preview reader (Main -> StudioLibraryFileSheetsPreviewPayload)", () => {
   it.effect(
-    "returns validated kind='sheets' preview payload with evaluated workbook, bound charts, and historical read-only metadata",
+    "returns validated kind='sheets' preview payload with evaluated workbook and bound charts",
     () =>
       Effect.gen(function* () {
         const harness = makeStudioHarness();
@@ -94,16 +94,12 @@ describe("Native Sheets preview reader (Main -> StudioLibraryFileSheetsPreviewPa
             assert.deepStrictEqual(latestPreview.data.charts[0]?.series[0]?.values, [250, 500]);
           }
 
+          // Only the latest copy is kept uncompressed; v1 is a silent checkpoint now.
           const historicalPreview = yield* studio.readLibraryFilePreview({
             fileId,
             versionNumber: 1,
           });
-          assert.isTrue(historicalPreview.ok);
-          if (historicalPreview.ok && historicalPreview.data.kind === "sheets") {
-            assert.strictEqual(historicalPreview.data.isLatest, false);
-            assert.strictEqual(historicalPreview.data.versionNumber, 1);
-            assert.strictEqual(historicalPreview.data.workbook.sheets[0]?.cells.B3?.value, 200);
-          }
+          assert.isFalse(historicalPreview.ok);
 
           // Stale optimistic base version returns structured `version_conflict` with latest v2 metadata.
           const conflict = yield* studio.patchDocument({

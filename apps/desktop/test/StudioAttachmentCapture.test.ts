@@ -136,7 +136,7 @@ describe("Studio M1 attachment import, file capture & restart recovery", () => {
                 return false;
               }
               const notesVers = yield* store.listLibraryFileVersions(scopeA, notesRef.fileId!);
-              if (notesVers.length !== 2) {
+              if (notesVers[0]?.versionNumber !== 2) {
                 return false;
               }
               const indexedNotes = yield* store.searchLibraryFiles(scopeA, "forecast alpha");
@@ -154,12 +154,17 @@ describe("Studio M1 attachment import, file capture & restart recovery", () => {
           const budgetVersions = yield* store.listLibraryFileVersions(scopeA, budgetRef.fileId);
           assert.strictEqual(budgetVersions.length, 1);
 
-          // Modified notes.md promoted to v2 on the SAME stable fileId while imports/ original and v1 remain untouched!
+          // Modified notes.md promoted to v2 on the SAME stable fileId while the imports/ original
+          // stays untouched; v1 lives on as a checkpoint rather than an uncompressed copy.
           const notesVersions = yield* store.listLibraryFileVersions(scopeA, notesRef.fileId);
-          assert.strictEqual(notesVersions.length, 2);
+          assert.strictEqual(notesVersions.length, 1);
           assert.strictEqual(notesVersions[0]?.versionNumber, 2);
-          assert.strictEqual(notesVersions[1]?.versionNumber, 1);
-          assert.isTrue(notesVersions[1]?.pinned);
+          assert.deepStrictEqual(
+            (yield* store.listLibraryCheckpoints(scopeA, notesRef.fileId, 10)).map(
+              (checkpoint) => checkpoint.summary,
+            ),
+            ["Changed by the agent", "Imported"],
+          );
           assert.strictEqual(
             readFileSync(notesImportPath, "utf8"),
             "# Original Notes\nKeep original safe.",

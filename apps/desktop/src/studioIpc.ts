@@ -114,6 +114,8 @@ export const StudioIpcChannel = {
   pushStudioChatBranch: "studio:push-chat-branch",
   createStudioChatPr: "studio:create-chat-pr",
   mergeStudioChatPr: "studio:merge-chat-pr",
+  listStudioChatTurnSnapshots: "studio:list-chat-turn-snapshots",
+  undoStudioChatTurn: "studio:undo-chat-turn",
   getStudioSettings: "studio:get-settings",
   updateStudioSettings: "studio:update-settings",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
@@ -185,6 +187,8 @@ export const studioChannels = [
   StudioIpcChannel.pushStudioChatBranch,
   StudioIpcChannel.createStudioChatPr,
   StudioIpcChannel.mergeStudioChatPr,
+  StudioIpcChannel.listStudioChatTurnSnapshots,
+  StudioIpcChannel.undoStudioChatTurn,
   StudioIpcChannel.getStudioSettings,
   StudioIpcChannel.updateStudioSettings,
 ] as const;
@@ -375,6 +379,10 @@ export type StudioPatch =
       readonly archivedChatCount: number;
     }
   | {
+      readonly kind: "turn_snapshot_updated";
+      readonly chatId: string;
+    }
+  | {
       readonly kind: "settings_changed";
       readonly settings: StudioSettings;
     }
@@ -532,6 +540,28 @@ export interface StudioMergeChatPrRequest extends StudioExpectedScopeGuard {
   readonly method?: StudioPrMergeMethod;
   /** Only the explicit Confirm merge sends this. */
   readonly confirmed: true;
+}
+
+/** Whether a coding turn changed files Studio can put back, and whether it already did. */
+export interface StudioTurnSnapshotSummary {
+  readonly runId: string;
+  readonly changedFiles: boolean;
+  readonly restored: boolean;
+  readonly restoredAt: string | null;
+}
+
+export interface StudioUndoChatTurnRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  readonly runId: string;
+  /** Sent once the person confirmed undoing despite later changes. */
+  readonly confirmed?: boolean;
+}
+
+export interface StudioUndoChatTurnResult {
+  readonly restored: boolean;
+  /** Files changed after the turn ended; ask before undoing over them. */
+  readonly needsConfirmation: boolean;
+  readonly changedFilesCount: number;
 }
 
 export interface StudioSetChatExecutionTargetRequest extends StudioExpectedScopeGuard {
@@ -1087,6 +1117,14 @@ export interface StudioZekeApi {
   readonly mergeStudioChatPr: (
     request: StudioMergeChatPrRequest,
   ) => Promise<StudioAnswer<{ readonly merged: true }>>;
+  /** Which of the thread's coding turns changed files and can be undone. */
+  readonly listStudioChatTurnSnapshots: (
+    request: StudioChatFolderRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioTurnSnapshotSummary>>>;
+  /** Puts the thread's checkout back to how it was before one turn. */
+  readonly undoStudioChatTurn: (
+    request: StudioUndoChatTurnRequest,
+  ) => Promise<StudioAnswer<StudioUndoChatTurnResult>>;
   readonly getStudioSettings: (
     expectedScope?: StudioScope,
   ) => Promise<StudioAnswer<StudioSettings>>;

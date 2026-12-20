@@ -1,35 +1,19 @@
 import { formatFileSize } from "@zeke/shared/fileSizes";
 import { isNativeStudioDocumentPath } from "@zeke/shared/studioDisplayNames";
 import {
-  ChevronDownIcon,
   DownloadIcon,
   ExternalLinkIcon,
   FolderOpenIcon,
-  HistoryIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
   MinusIcon,
   PlusIcon,
-  RotateCcwIcon,
   Table2Icon,
   XIcon,
 } from "lucide-react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { Button } from "../ui/button.tsx";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "../ui/dropdown-menu.tsx";
-import type {
-  FilePreviewActions,
-  FilePreviewSource,
-  FilePreviewVersionOption,
-} from "./file-preview-types.ts";
+import type { FilePreviewActions, FilePreviewSource } from "./file-preview-types.ts";
 
 const minZoom = 0.5;
 const maxZoom = 2;
@@ -37,14 +21,11 @@ const maxZoom = 2;
 const clampZoom = (z: number): number =>
   Math.round(Math.max(minZoom, Math.min(maxZoom, z)) * 100) / 100;
 
-/** The preview's name, size and version, its version picker and file actions, and close. */
+/** The preview's name and size, its file actions, and close. No revision numbers or pickers. */
 export function FilePreviewHeader({
   source,
   actions,
   busy,
-  versions,
-  activeVersionNumber,
-  isHistorical,
   displaySizeBytes,
   supportsZoom,
   zoom,
@@ -54,9 +35,6 @@ export function FilePreviewHeader({
   readonly source: FilePreviewSource;
   readonly actions: FilePreviewActions;
   readonly busy: boolean;
-  readonly versions: ReadonlyArray<FilePreviewVersionOption>;
-  readonly activeVersionNumber: number | null;
-  readonly isHistorical: boolean;
   readonly displaySizeBytes: number;
   readonly supportsZoom: boolean;
   readonly zoom: number;
@@ -80,64 +58,11 @@ export function FilePreviewHeader({
           </h2>
           <p className="truncate text-[11.5px]/4 text-muted-foreground">
             <span>{formatFileSize(displaySizeBytes)}</span>
-            {activeVersionNumber !== null ? <span> · v{activeVersionNumber}</span> : null}
-            {isHistorical ? <span> · Read-only version</span> : null}
             {shownPath !== undefined ? <span> · {shownPath}</span> : null}
           </p>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {versions.length > 0 && actions.onSelectVersion !== undefined ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="md"
-                    aria-label={`Version history for ${source.displayName}`}
-                    className="h-7 gap-1 px-2 text-[11.5px]/4"
-                  />
-                }
-              >
-                <HistoryIcon aria-hidden="true" className="size-3.5" />
-                {activeVersionNumber !== null ? `v${activeVersionNumber}` : "Versions"}
-                <ChevronDownIcon aria-hidden="true" className="size-3 text-muted-foreground" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuRadioGroup
-                  value={activeVersionNumber !== null ? String(activeVersionNumber) : ""}
-                  onValueChange={(nextValue) => {
-                    const parsed = Number(nextValue);
-                    if (Number.isInteger(parsed)) {
-                      actions.onSelectVersion?.(parsed);
-                    }
-                  }}
-                >
-                  <DropdownMenuLabel>Versions ({versions.length})</DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                  {versions.map((v) => (
-                    <DropdownMenuRadioItem
-                      key={v.versionNumber}
-                      value={String(v.versionNumber)}
-                      label={`v${v.versionNumber}`}
-                      closeOnSelect
-                    >
-                      <span className="font-medium">v{v.versionNumber}</span>
-                      <span className="ml-auto text-[11px] text-muted-foreground">
-                        {v.isLatest
-                          ? "Latest"
-                          : v.isInitial
-                            ? "Original"
-                            : formatFileSize(v.sizeBytes)}
-                      </span>
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null}
-
           {headerTrail}
 
           <Button
@@ -283,22 +208,6 @@ export function FilePreviewHeader({
           <span className="px-1.5 text-[11px] text-muted-foreground">
             Source conversation deleted
           </span>
-        ) : null}
-
-        {isHistorical && activeVersionNumber !== null && actions.onRestoreVersion !== undefined ? (
-          <Button
-            type="button"
-            variant="secondary"
-            size="md"
-            disabled={busy}
-            onClick={() => {
-              void actions.onRestoreVersion?.(activeVersionNumber);
-            }}
-            className="ml-auto h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
-          >
-            <RotateCcwIcon aria-hidden="true" />
-            Restore v{activeVersionNumber}
-          </Button>
         ) : null}
       </div>
     </header>

@@ -94,6 +94,7 @@ export function useStudioDiffAutoRefresh(): void {
     }
     lastReadRef.current = Date.now();
     void studioStore.getState().actions.refreshDiffSummary(chatId);
+    void studioStore.getState().actions.refreshTurnSnapshots(chatId);
   }, [chatId, targetKey]);
 
   useEffect(() => {
@@ -102,6 +103,8 @@ export function useStudioDiffAutoRefresh(): void {
     if (finished && chatId !== null) {
       lastReadRef.current = Date.now();
       void studioStore.getState().actions.refreshDiffSummary(chatId);
+      // Main answers once the finished turn's closing snapshot is taken.
+      void studioStore.getState().actions.refreshTurnSnapshots(chatId);
     }
   }, [working, chatId]);
 

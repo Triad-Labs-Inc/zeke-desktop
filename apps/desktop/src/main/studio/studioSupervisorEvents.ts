@@ -8,6 +8,7 @@ import type { makeStudioDispatcher } from "./studioDispatch.ts";
 import type { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { type makeStudioProjection, scopeKeyOf } from "./studioProjection.ts";
 import type { StudioTitleGenerator } from "./studioTitleGeneration.ts";
+import type { StudioTurnSnapshots } from "./studioTurnSnapshots.ts";
 import type { ActiveRunEntry, QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
 
 export interface DrainedShutdownEntries {
@@ -27,6 +28,10 @@ export interface StudioSupervisorEventDeps {
   readonly getCurrentScope: () => StudioScope | null;
   readonly getVisibleChatId: () => string | null;
   readonly scopeNoticeFor: (scope: StudioScope, phase: RunnerSupervisorPhase) => string | null;
+  /** Takes a finished coding turn's closing snapshot, so it can be undone. */
+  readonly turnSnapshots?: StudioTurnSnapshots;
+  /** Runs slow follow-up work in the background, in the service's scope. */
+  readonly forkInBackground?: (effect: Effect.Effect<void>) => Effect.Effect<void>;
 }
 
 /**
@@ -78,7 +83,17 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
               // generation so runner crashes/restarts never re-admit the stale ref.
               yield* capabilities.retireProviderOnSessionRetired(event.detail.run.target.provider);
             }
+            // Registered before the slot frees, so the thread's next turn waits for it.
+            const closingSnapshot =
+              deps.turnSnapshots === undefined
+                ? null
+                : yield* deps.turnSnapshots.beginTurnEnd(event.scope, event.chatId, event.runId);
             scheduler.releaseActive(event.runId);
+            if (closingSnapshot !== null) {
+              yield* deps.forkInBackground === undefined
+                ? closingSnapshot
+                : deps.forkInBackground(closingSnapshot);
+            }
             yield* fileCapture.schedulePostRunCapture(event.scope, event.chatId, event.runId);
             yield* dispatcher.pumpScheduler;
             yield* titleGenerator.onRunFinished(event.scope, event.chatId, event.detail.run);
@@ -92,6 +107,7 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
           return;
         }
         case "run_dropped": {
+          deps.turnSnapshots?.discardOpenTurn(event.runId);
           dispatcher.clearPendingFallbackReceipt(event.runId);
           scheduler.releaseActive(event.runId);
           yield* dispatcher.pumpScheduler;
@@ -118,7 +134,16 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
         case "runner_crashed": {
           for (const runId of event.interruptedRunIds) {
             dispatcher.clearPendingFallbackReceipt(runId);
+            const closingSnapshot =
+              deps.turnSnapshots === undefined
+                ? null
+                : yield* deps.turnSnapshots.beginTurnEndByRunId(runId);
             scheduler.releaseActive(runId);
+            if (closingSnapshot !== null) {
+              yield* deps.forkInBackground === undefined
+                ? closingSnapshot
+                : deps.forkInBackground(closingSnapshot);
+            }
           }
           // Interrupted runs are NEVER auto-restarted; user explicitly chooses Continue or Retry.
           if (currentScope !== null && knownOpenScopes.has(scopeKeyOf(currentScope))) {

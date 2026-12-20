@@ -24,9 +24,9 @@ import {
 } from "@zeke/shared";
 import { Effect } from "effect";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, createReadStream } from "node:fs";
+import { constants } from "node:fs";
 import { open, rm } from "node:fs/promises";
-import { lstatIfExists, openFileNoFollow } from "../../studio/fsHelpers.ts";
+import { lstatIfExists, readContainedBytesAsync } from "../../studio/fsHelpers.ts";
 import { assertContainedPath } from "../../studio/pathContainment.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
@@ -154,50 +154,11 @@ export const readContainedUtf8Async = async (
   | { readonly ok: true; readonly text: string }
   | { readonly ok: false; readonly error: "limit_exceeded" | "storage_error" }
 > => {
-  let fd: number;
-  try {
-    const opened = openFileNoFollow(filePath, { containmentRoot });
-    fd = opened.fd;
-    if (opened.stat.size > maxBytes) {
-      closeSync(fd);
-      return { ok: false, error: "limit_exceeded" };
-    }
-  } catch {
-    return { ok: false, error: "storage_error" };
-  }
-
-  let stream: ReturnType<typeof createReadStream>;
-  try {
-    stream = createReadStream("", { fd, autoClose: true, highWaterMark: 64 * 1024 });
-  } catch {
-    try {
-      closeSync(fd);
-    } catch {
-      // Already closed.
-    }
-    return { ok: false, error: "storage_error" };
-  }
-
-  const chunks: Array<Uint8Array> = [];
-  let total = 0;
-  try {
-    for await (const chunk of stream) {
-      const buf = chunk instanceof Uint8Array ? chunk : Buffer.from(String(chunk), "utf8");
-      total += buf.byteLength;
-      if (total > maxBytes) {
-        stream.destroy();
-        return { ok: false, error: "limit_exceeded" };
-      }
-      chunks.push(buf);
-    }
-  } catch {
-    return { ok: false, error: "storage_error" };
-  }
-
-  return { ok: true, text: Buffer.concat(chunks, total).toString("utf8") };
+  const read = await readContainedBytesAsync(filePath, containmentRoot, maxBytes);
+  return read.ok ? { ok: true, text: read.bytes.toString("utf8") } : read;
 };
 
-export const stageCanonicalDocumentAsync = async (args: {
+export const stageCanonicalDocumentAsync = (args: {
   readonly stagingDir: string;
   readonly studioRoot: string;
   readonly canonicalJson: string;
@@ -205,10 +166,30 @@ export const stageCanonicalDocumentAsync = async (args: {
   readonly tmpAbs: string;
   readonly sha256: string;
   readonly sizeBytes: number;
+}> =>
+  stageVerifiedBytesAsync({
+    stagingDir: args.stagingDir,
+    studioRoot: args.studioRoot,
+    bytes: Buffer.from(args.canonicalJson, "utf8"),
+    tmpPrefix: ".doc-stage-",
+    tmpExtension: ".json",
+  });
+
+/** Writes `bytes` to a new owner-only file in `stagingDir` (`O_EXCL | O_NOFOLLOW`) and fsyncs it. */
+export const stageVerifiedBytesAsync = async (args: {
+  readonly stagingDir: string;
+  readonly studioRoot: string;
+  readonly bytes: Uint8Array;
+  readonly tmpPrefix: string;
+  readonly tmpExtension: string;
+}): Promise<{
+  readonly tmpAbs: string;
+  readonly sha256: string;
+  readonly sizeBytes: number;
 }> => {
-  const buf = Buffer.from(args.canonicalJson, "utf8");
+  const buf = args.bytes;
   const sha256 = createHash("sha256").update(buf).digest("hex");
-  const tmpName = `.doc-stage-${randomUUID()}.json`;
+  const tmpName = `${args.tmpPrefix}${randomUUID()}${args.tmpExtension}`;
   const tmpAbs = assertContainedPath(args.stagingDir, tmpName, {
     allowNonExistent: true,
     rejectSymlinks: true,
@@ -226,7 +207,7 @@ export const stageCanonicalDocumentAsync = async (args: {
     while (offset < buf.byteLength) {
       const { bytesWritten } = await handle.write(buf, offset, buf.byteLength - offset);
       if (bytesWritten <= 0) {
-        throw new Error("Short write while staging Studio document.");
+        throw new Error("Short write while staging Studio file.");
       }
       offset += bytesWritten;
     }
@@ -782,7 +763,7 @@ export const classifyRawDocumentValidationFailure = (raw: unknown): StudioDocume
  * library holds a record of can count as gone; one with no record here may be
  * another scope's and stays refused.
  */
-const isGoneFromOwnLibrary = (args: {
+export const isGoneFromOwnLibrary = (args: {
   readonly store: StudioStoreService;
   readonly directories: StudioDirectoriesService;
   readonly scope: StudioScope;

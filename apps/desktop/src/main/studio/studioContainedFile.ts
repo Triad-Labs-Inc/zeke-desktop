@@ -130,7 +130,7 @@ export const resolveContainedLibraryFile = (args: {
         return {
           ok: false as const,
           error: "not_found" as const,
-          message: `Version v${versionNumber} was not found.`,
+          message: "That earlier copy of this file is no longer kept.",
         };
       }
       const requiredPrefix = `library/${fileId}/versions/`;

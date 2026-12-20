@@ -322,6 +322,20 @@ const startAdapterRun = (args: {
         ? { ok: true, data: res.data }
         : unexpectedDocOpResponse(res.operation);
     },
+    historyList: async (req) => {
+      const res = await executeDocumentOp({ ...req, operation: "history_list" });
+      if (!res.ok) return res;
+      return res.operation === "history_list"
+        ? { ok: true, data: res.data }
+        : unexpectedDocOpResponse(res.operation);
+    },
+    historyRestore: async (req) => {
+      const res = await executeDocumentOp({ ...req, operation: "history_restore" });
+      if (!res.ok) return res;
+      return res.operation === "history_restore"
+        ? { ok: true, data: res.data }
+        : unexpectedDocOpResponse(res.operation);
+    },
     execute: executeDocumentOp,
   };
 

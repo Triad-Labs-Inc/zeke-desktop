@@ -47,6 +47,13 @@ import {
   studioMigrations,
   studioSchemaVersion,
 } from "./studioMigrations.ts";
+import {
+  makeCheckpointOps,
+  type PruneLibraryCheckpointsOptions,
+  type RecordLibraryCheckpointInput,
+  type RecordLibraryCheckpointResult,
+  type RecordTurnSnapshotInput,
+} from "./studioCheckpointOps.ts";
 import { makeCopiedFromOps, type RecordCopiedFromInput } from "./studioCopiedFromOps.ts";
 import { makePublishOps, type RecordPublishedCopyInput } from "./studioPublishOps.ts";
 import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
@@ -76,6 +83,10 @@ import { assertStudioScope } from "./studioValidation.ts";
  */
 
 export type {
+  PruneLibraryCheckpointsOptions,
+  RecordLibraryCheckpointInput,
+  RecordLibraryCheckpointResult,
+  RecordTurnSnapshotInput,
   AttachCodebaseInput,
   DetachCodebaseResult,
   UpdateCodebaseInput,
@@ -330,6 +341,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
     });
     const publish = makePublishOps({ db: database, dbPath, runOp });
     const copiedFrom = makeCopiedFromOps({ db: database, dbPath, runOp });
+    const checkpoints = makeCheckpointOps({ db: database, dbPath, runOp });
     const project = makeProjectOps({ db: database, dbPath, runOp });
     const settings = makeSettingsOps({ db: database, runOp });
 
@@ -357,6 +369,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...library,
       ...publish,
       ...copiedFrom,
+      ...checkpoints,
       ...project,
       ...codebase.ops,
       ...settings,

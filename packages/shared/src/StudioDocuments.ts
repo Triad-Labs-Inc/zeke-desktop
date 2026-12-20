@@ -24,6 +24,7 @@ import {
   studioDocumentElementKinds,
   studioDocumentExportFormats,
   studioDocumentFailureCodes,
+  studioDocumentHistoryMaxLimit,
   studioDocumentKinds,
   studioDocumentSchemaVersion,
   studioMaxDocumentTitleLength,
@@ -247,6 +248,29 @@ export const StudioDocumentExportRequestSchema = Schema.Struct({
   sheetId: Schema.optionalKey(StudioDocumentId),
 });
 
+const StudioDocumentTitleRef = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(studioMaxDocumentTitleLength),
+  Schema.makeFilter((value) => value.isWellFormed(), { title: "WellFormedUnicode" }),
+);
+
+export const StudioDocumentHistoryListRequestSchema = Schema.Struct({
+  fileId: Schema.optionalKey(StudioDocumentFileRef),
+  title: Schema.optionalKey(StudioDocumentTitleRef),
+  limit: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(studioDocumentHistoryMaxLimit),
+    ),
+  ),
+});
+
+export const StudioDocumentHistoryRestoreRequestSchema = Schema.Struct({
+  fileId: Schema.optionalKey(StudioDocumentFileRef),
+  title: Schema.optionalKey(StudioDocumentTitleRef),
+  checkpointId: StudioNonEmptyId,
+});
+
 export const StudioDocumentOpRequestSchema = Schema.Union([
   Schema.Struct({
     operation: Schema.Literal("create"),
@@ -263,6 +287,14 @@ export const StudioDocumentOpRequestSchema = Schema.Union([
   Schema.Struct({
     operation: Schema.Literal("export"),
     ...StudioDocumentExportRequestSchema.fields,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("history_list"),
+    ...StudioDocumentHistoryListRequestSchema.fields,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("history_restore"),
+    ...StudioDocumentHistoryRestoreRequestSchema.fields,
   }),
 ]);
 export type StudioDocumentOpRequestWire = typeof StudioDocumentOpRequestSchema.Type;
@@ -304,6 +336,38 @@ export const StudioDocumentExportResultSchema = Schema.Struct({
 });
 export type StudioDocumentExportResultWire = typeof StudioDocumentExportResultSchema.Type;
 
+/** What a file's history kind is: a Studio document's kind, or `file` for a text file. */
+export const StudioDocumentHistoryKindSchema = Schema.Literals([...studioDocumentKinds, "file"]);
+
+export const StudioDocumentCheckpointSchema = Schema.Struct({
+  checkpointId: StudioNonEmptyId,
+  seq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  summary: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  uncompressedBytes: StudioNonNegativeInt,
+  isCurrent: Schema.Boolean,
+});
+export type StudioDocumentCheckpoint = typeof StudioDocumentCheckpointSchema.Type;
+
+export const StudioDocumentHistoryListResultSchema = Schema.Struct({
+  fileId: StudioFileId,
+  title: Schema.String,
+  kind: StudioDocumentHistoryKindSchema,
+  checkpoints: Schema.Array(StudioDocumentCheckpointSchema),
+});
+export type StudioDocumentHistoryListResult = typeof StudioDocumentHistoryListResultSchema.Type;
+
+export const StudioDocumentHistoryRestoreResultSchema = Schema.Struct({
+  fileId: StudioFileId,
+  title: Schema.String,
+  restoredCheckpointId: StudioNonEmptyId,
+  summary: Schema.NullOr(Schema.String),
+  /** Pictures the restored document names that are no longer in the library. */
+  missingAssetCount: Schema.optionalKey(StudioNonNegativeInt),
+});
+export type StudioDocumentHistoryRestoreResult =
+  typeof StudioDocumentHistoryRestoreResultSchema.Type;
+
 export const StudioDocumentOpFailureSchema = Schema.Struct({
   ok: Schema.Literal(false),
   error: StudioDocumentFailureCodeSchema,
@@ -332,6 +396,16 @@ export const StudioDocumentOpResponseSchema = Schema.Union([
     ok: Schema.Literal(true),
     operation: Schema.Literal("export"),
     data: StudioDocumentExportResultSchema,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    operation: Schema.Literal("history_list"),
+    data: StudioDocumentHistoryListResultSchema,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    operation: Schema.Literal("history_restore"),
+    data: StudioDocumentHistoryRestoreResultSchema,
   }),
   StudioDocumentOpFailureSchema,
 ]);

@@ -64,7 +64,6 @@ export const studioDeckDocumentProps = (
   return {
     payload,
     title: displayName,
-    historicalVersionNumber: null,
     menuGroups: [],
     onPatchDocument: async () => ({ ok: false, error: "internal_error", message: "No." }),
     onRefreshLatest: async () => undefined,

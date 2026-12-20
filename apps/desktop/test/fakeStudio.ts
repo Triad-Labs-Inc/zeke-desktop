@@ -889,6 +889,23 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       }
       return Promise.resolve({ ok: true, data: { merged: true as const } });
     },
+    listStudioChatTurnSnapshots: (request) => {
+      record("listStudioChatTurnSnapshots", request);
+      if (options.studioHandlers?.listStudioChatTurnSnapshots !== undefined) {
+        return options.studioHandlers.listStudioChatTurnSnapshots(request);
+      }
+      return Promise.resolve({ ok: true, data: [] });
+    },
+    undoStudioChatTurn: (request) => {
+      record("undoStudioChatTurn", request);
+      if (options.studioHandlers?.undoStudioChatTurn !== undefined) {
+        return options.studioHandlers.undoStudioChatTurn(request);
+      }
+      return Promise.resolve({
+        ok: true,
+        data: { restored: true, needsConfirmation: false, changedFilesCount: 0 },
+      });
+    },
     moveStudioFileToProject: (request) => {
       record("moveStudioFileToProject", request);
       if (options.studioHandlers?.moveStudioFileToProject !== undefined) {

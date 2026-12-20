@@ -202,11 +202,29 @@ export interface StudioDocumentExportRequest {
   readonly sheetId?: string;
 }
 
+/** Earlier states of a file are found by its `fileId` or its title as the person sees it. */
+export interface StudioDocumentHistoryListRequest {
+  readonly fileId?: string;
+  readonly title?: string;
+  readonly limit?: number;
+}
+
+export interface StudioDocumentHistoryRestoreRequest {
+  readonly fileId?: string;
+  readonly title?: string;
+  readonly checkpointId: string;
+}
+
+export const studioDocumentHistoryDefaultLimit = 10;
+export const studioDocumentHistoryMaxLimit = 25;
+
 export type StudioDocumentOpRequest =
   | ({ readonly operation: "create" } & StudioDocumentCreateRequest)
   | ({ readonly operation: "read" } & StudioDocumentReadRequest)
   | ({ readonly operation: "patch" } & StudioDocumentPatchRequest)
-  | ({ readonly operation: "export" } & StudioDocumentExportRequest);
+  | ({ readonly operation: "export" } & StudioDocumentExportRequest)
+  | ({ readonly operation: "history_list" } & StudioDocumentHistoryListRequest)
+  | ({ readonly operation: "history_restore" } & StudioDocumentHistoryRestoreRequest);
 
 export interface StudioDocumentExportResult {
   readonly fileId: string;
@@ -236,6 +254,8 @@ export const studioDocumentToolNames = {
   read: "studio_document_read",
   patch: "studio_document_patch",
   export: "studio_document_export",
+  historyList: "document_history_list",
+  historyRestore: "document_history_restore",
 } as const;
 
 export type StudioDocumentToolName =
@@ -549,6 +569,62 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
           maxLength: studioMaxDocumentIdLength,
           description: "Optional worksheet ID when exporting a single sheet (for example CSV).",
         },
+      },
+    },
+  },
+  {
+    name: studioDocumentToolNames.historyList,
+    operation: "history_list",
+    description:
+      'List the earlier saved points of a Studio document (slides, sheets, doc) or small text file, newest first, so you can bring back an earlier state when the person asks (for example "undo what you changed" or "bring back the layout from earlier"). Each point has a checkpointId, a short summary of what made it, when it was saved, and isCurrent for the point matching the file now. Pass fileId, or the document\'s title as the person calls it.',
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        fileId: {
+          type: "string",
+          minLength: 1,
+          maxLength: 512,
+          description: "Canonical Studio fileId (preferred).",
+        },
+        title: {
+          type: "string",
+          minLength: 1,
+          maxLength: studioMaxDocumentTitleLength,
+          description: "The document's title as shown to the person, for example Q3 Board Deck.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: studioDocumentHistoryMaxLimit,
+          description: `How many points to list (default ${studioDocumentHistoryDefaultLimit}).`,
+        },
+      },
+    },
+  },
+  {
+    name: studioDocumentToolNames.historyRestore,
+    operation: "history_restore",
+    description:
+      "Bring a Studio document or small text file back to one of its earlier saved points (a checkpointId from document_history_list). What the file holds now is saved as a point first, so the restore can be undone the same way. Read the document again before patching it afterwards.",
+    inputSchema: {
+      type: "object",
+      required: ["checkpointId"],
+      additionalProperties: false,
+      properties: {
+        fileId: {
+          type: "string",
+          minLength: 1,
+          maxLength: 512,
+          description: "Canonical Studio fileId (preferred).",
+        },
+        title: {
+          type: "string",
+          minLength: 1,
+          maxLength: studioMaxDocumentTitleLength,
+          description: "The document's title as shown to the person, for example Q3 Board Deck.",
+        },
+        checkpointId: { type: "string", minLength: 1, maxLength: 128 },
       },
     },
   },

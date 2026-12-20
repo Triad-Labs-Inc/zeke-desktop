@@ -188,6 +188,9 @@ export const createStudioPreloadApi = (
     ipcRenderer.invoke(StudioIpcChannel.pushStudioChatBranch, request),
   createStudioChatPr: (request) => ipcRenderer.invoke(StudioIpcChannel.createStudioChatPr, request),
   mergeStudioChatPr: (request) => ipcRenderer.invoke(StudioIpcChannel.mergeStudioChatPr, request),
+  listStudioChatTurnSnapshots: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.listStudioChatTurnSnapshots, request),
+  undoStudioChatTurn: (request) => ipcRenderer.invoke(StudioIpcChannel.undoStudioChatTurn, request),
   getStudioSettings: (expectedScope) =>
     ipcRenderer.invoke(
       StudioIpcChannel.getStudioSettings,

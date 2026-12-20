@@ -55,6 +55,8 @@ import {
   type StudioChatPage,
   type StudioChatWorktreeInfo,
   type StudioCommitResult,
+  type StudioTurnSnapshotSummary,
+  type StudioUndoChatTurnResult,
   type StudioCreatePrResult,
   type StudioPushResult,
   type StudioDeleteChatResult,
@@ -512,6 +514,15 @@ const decodeCreateChatPr = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeUndoChatTurn = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    runId: SafeStudioChatId,
+    confirmed: Schema.optionalKey(Schema.Boolean),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
 const decodeMergeChatPr = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: SafeStudioChatId,
@@ -598,6 +609,12 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.mergeStudioChatPr]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly merged: true }>>;
+  readonly [StudioIpcChannel.listStudioChatTurnSnapshots]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioTurnSnapshotSummary>>>;
+  readonly [StudioIpcChannel.undoStudioChatTurn]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioUndoChatTurnResult>>;
   readonly [StudioIpcChannel.setStudioVisibleChat]: (input: unknown) => Effect.Effect<void>;
   readonly [StudioIpcChannel.previewStudioHandoff]: (
     input: unknown,
@@ -822,6 +839,16 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
 
     [StudioIpcChannel.mergeStudioChatPr]: onValid(decodeMergeChatPr, "merge request", (req) =>
       studio.mergeChatPr(req),
+    ),
+
+    [StudioIpcChannel.listStudioChatTurnSnapshots]: onValid(
+      decodeChatIdRequest,
+      "turn snapshots request",
+      (req) => studio.listChatTurnSnapshots(req),
+    ),
+
+    [StudioIpcChannel.undoStudioChatTurn]: onValid(decodeUndoChatTurn, "undo turn request", (req) =>
+      studio.undoChatTurn(req),
     ),
 
     [StudioIpcChannel.setStudioVisibleChat]: (input) => {

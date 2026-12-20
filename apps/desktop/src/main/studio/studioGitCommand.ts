@@ -39,6 +39,12 @@ export interface StudioGitCommandOptions {
   readonly input?: string;
   /** Read-only commands skip optional index locks so they never block a run's own Git. */
   readonly readOnly?: boolean;
+  /**
+   * Extra environment (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`) for a
+   * command aimed at Studio's own private object store rather than the
+   * person's repository.
+   */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 const defaultTimeoutMillis = 15_000;
@@ -56,11 +62,21 @@ const finderSafePath = (): Promise<string> => {
   return cachedPath;
 };
 
-const commandEnv = (pathValue: string, readOnly: boolean): NodeJS.ProcessEnv => {
+const withoutGitVariables = (source: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(source).filter(([key]) => !key.startsWith("GIT_")));
+
+const commandEnv = (
+  pathValue: string,
+  readOnly: boolean,
+  extra?: Readonly<Record<string, string>>,
+): NodeJS.ProcessEnv => {
   // The person's own environment, so `git` and `gh` find their own sign-in
   // (credential helpers, `GH_CONFIG_DIR`, `SSH_AUTH_SOCK`); Zeke adds none.
+  // A command aimed at Studio's own store sees none of the person's `GIT_*`
+  // settings (a stray `GIT_DIR` or `GIT_INDEX_FILE` would reach their repository).
+  const inherited = extra === undefined ? process.env : withoutGitVariables(process.env);
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...inherited,
     PATH: pathValue,
     GIT_TERMINAL_PROMPT: "0",
     GH_PROMPT_DISABLED: "1",
@@ -74,6 +90,7 @@ const commandEnv = (pathValue: string, readOnly: boolean): NodeJS.ProcessEnv => 
     // A changed file named `[id].tsx` or `:x` is that file, never a pattern.
     GIT_LITERAL_PATHSPECS: "1",
     ...(readOnly ? { GIT_OPTIONAL_LOCKS: "0" } : {}),
+    ...extra,
   };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.GIT_ASKPASS;
@@ -101,7 +118,7 @@ export const runStudioGitCommand = (
       const detached = process.platform !== "win32";
       const child = spawn(file, [...args], {
         cwd: options.cwd,
-        env: commandEnv(pathValue, options.readOnly === true),
+        env: commandEnv(pathValue, options.readOnly === true, options.env),
         stdio: [options.input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
         detached,
         windowsHide: true,

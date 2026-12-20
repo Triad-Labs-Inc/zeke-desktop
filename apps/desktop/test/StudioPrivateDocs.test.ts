@@ -23,6 +23,7 @@ import * as Y from "yjs";
 import { makeSpacesApi } from "../src/main/serverApi/spacesApi.ts";
 import { makeServerApiTransport } from "../src/main/serverApi/transport.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
+import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { makeStudioPrivateCopier } from "../src/main/studio/studioPrivateCopy.ts";
 import {
@@ -32,6 +33,7 @@ import {
 } from "../src/main/studio/studioPublish.ts";
 import { buildStudioPublishSeed } from "../src/main/studio/studioPublishSeeds.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
+import { makeTestDocumentOps } from "./studioCheckpointTestHelpers.ts";
 import { cleanupTempDirs, makeBaseTarget, waitForEffect } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA, wsAId } from "./studioServiceTestHelpers.ts";
 
@@ -194,7 +196,7 @@ describe("A private doc in Studio", () => {
     }),
   );
 
-  it.effect("saves, reopens and restores a version with its text and image", () =>
+  it.effect("saves, reopens and restores an earlier checkpoint with its text and image", () =>
     Effect.gen(function* () {
       const harness = makeStudioHarness();
       yield* Effect.gen(function* () {
@@ -248,39 +250,39 @@ describe("A private doc in Studio", () => {
           "",
         ]);
 
-        // The version list and an older version's preview, with its image.
+        // Only the latest copy is kept uncompressed; v1 is a silent checkpoint an agent restores.
         const versions = yield* studio.listLibraryFileVersions({ expectedScope: scopeA, fileId });
         assert.deepStrictEqual(
           versions.ok ? versions.data.map((version) => version.versionNumber) : [],
-          [2, 1],
+          [2],
         );
-        const v1Preview = yield* studio.readLibraryFilePreview({
-          expectedScope: scopeA,
-          fileId,
-          versionNumber: 1,
-        });
-        assert.isTrue(v1Preview.ok);
-        if (!v1Preview.ok || v1Preview.data.kind !== "doc") {
-          assert.fail("Expected a doc preview of v1.");
-          return;
-        }
-        assert.isFalse(v1Preview.data.isLatest);
-        assert.deepStrictEqual(textOf(v1Preview.data.body.snapshot), [
-          "Launch plan",
-          "First draft",
-          "",
-        ]);
-        assert.strictEqual(
-          v1Preview.data.resolvedAssets["img-a"]?.dataUrl,
-          `data:image/png;base64,${Buffer.from(red).toString("base64")}`,
+        const store = yield* StudioStore;
+        const directories = yield* StudioDirectories;
+        const docOps = makeTestDocumentOps(store, directories);
+        const history = yield* docOps.execute(
+          { scope: scopeA, caller: "agent" },
+          { operation: "history_list", title: "Launch plan" },
+        );
+        assert.isTrue(history.ok && history.operation === "history_list");
+        if (!history.ok || history.operation !== "history_list") return;
+        assert.strictEqual(history.data.kind, "doc");
+        assert.deepStrictEqual(
+          history.data.checkpoints.map((point) => [point.summary, point.isCurrent]),
+          [
+            ["Edited in Docs", true],
+            ["Created", false],
+          ],
         );
 
-        const restored = yield* studio.restoreLibraryFileVersion({
-          expectedScope: scopeA,
-          fileId,
-          versionNumber: 1,
-        });
-        assert.isTrue(restored.ok);
+        const restored = yield* docOps.execute(
+          { scope: scopeA, caller: "agent" },
+          {
+            operation: "history_restore",
+            fileId,
+            checkpointId: history.data.checkpoints[1]!.checkpointId,
+          },
+        );
+        assert.isTrue(restored.ok, restored.ok ? "" : restored.message);
         const afterRestore = yield* studio.readDocument({ expectedScope: scopeA, fileId });
         assert.isTrue(afterRestore.ok);
         if (!afterRestore.ok) return;

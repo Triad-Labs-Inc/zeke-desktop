@@ -39,6 +39,8 @@ import type {
   StudioChatWorktreeInfo,
   StudioCommitResult,
   StudioCreatePrResult,
+  StudioTurnSnapshotSummary,
+  StudioUndoChatTurnResult,
   StudioDeleteChatOptions,
   StudioDocumentIpcAnswer,
   StudioDocumentPatchResult,
@@ -206,6 +208,10 @@ export interface StudioStoreState {
   readonly diffSummaryErrors: Readonly<Record<string, string>>;
   /** Pull request status per thread, as the PR panel last read it. */
   readonly prStatuses: Readonly<Record<string, StudioChatPrStatus>>;
+  /** Per Git-backed thread, its coding turns that can be undone, by run. */
+  readonly turnSnapshots: Readonly<
+    Record<string, Readonly<Record<string, StudioTurnSnapshotSummary>>>
+  >;
   /** The diff viewer in the right pane; it and the file preview never show together. */
   readonly diffPane: StudioDiffPaneTarget | null;
   /** The thread whose Commit & PR panel is open in the right pane. */
@@ -461,6 +467,17 @@ export interface StudioStoreActions {
       readonly method: StudioPrMergeMethod;
     },
   ) => Promise<StudioCodebaseResult<boolean>>;
+  /** Reads which of a Git-backed thread's coding turns changed files and can be undone. */
+  readonly refreshTurnSnapshots: (chatId: string) => Promise<void>;
+  /**
+   * Puts the thread's checkout back to how it was before `runId`'s turn.
+   * Answers `needsConfirmation` when files changed since, until `confirmed`.
+   */
+  readonly undoChatTurn: (
+    chatId: string,
+    runId: string,
+    confirmed: boolean,
+  ) => Promise<StudioCodebaseResult<StudioUndoChatTurnResult>>;
   readonly applyChangedEvent: (event: StudioChangedEvent) => void;
   readonly applyInvalidatedEvent: (event: StudioInvalidatedEvent) => void;
   readonly resetForTests: () => void;
@@ -512,6 +529,7 @@ export const initialScopedFields = (): Omit<
   diffSummaries: {},
   diffSummaryErrors: {},
   prStatuses: {},
+  turnSnapshots: {},
   diffPane: null,
   prPanelChatId: null,
   pendingTitleFocusFileId: null,

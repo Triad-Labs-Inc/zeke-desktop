@@ -189,10 +189,14 @@ describe("Studio PR 10 security, concurrency, crash-repair & durability hardenin
           assert.strictEqual(res1.captured.length, 1);
           assert.strictEqual(res2.captured.length, 1);
 
+          // One uncompressed copy (v3); every serialized save is a checkpoint.
           const versions = yield* store.listLibraryFileVersions(scopeA, fileId);
-          assert.strictEqual(versions.length, 3);
           assert.deepStrictEqual(
             versions.map((v) => v.versionNumber),
+            [3],
+          );
+          assert.deepStrictEqual(
+            (yield* store.listLibraryCheckpoints(scopeA, fileId, 10)).map((c) => c.seq),
             [3, 2, 1],
           );
 
@@ -298,7 +302,10 @@ describe("Studio PR 10 security, concurrency, crash-repair & durability hardenin
           assert.strictEqual(rec.recoveredOutputFileIds.length, 1);
           assert.strictEqual(rec.recoveredOutputFileIds[0], fileId2);
           assert.strictEqual((yield* store.listLibraryFiles(scopeA)).length, 2);
-          assert.strictEqual((yield* store.listLibraryFileVersions(scopeA, fileId2)).length, 2);
+          assert.deepStrictEqual(
+            (yield* store.listLibraryFileVersions(scopeA, fileId2)).map((v) => v.versionNumber),
+            [2],
+          );
 
           // Archiving collisionChatId MUST emit detachLibraryFiles: false so renderer preserves sourceChatId!
           const beforeArchive = harness2.changed.length;
@@ -446,7 +453,10 @@ describe("Studio PR 10 security, concurrency, crash-repair & durability hardenin
           const allAfterBig = yield* store.listLibraryFiles(scopeA, { limit: 1_000 });
           assert.strictEqual(allAfterBig.length, 506);
           const item0Versions = yield* store.listLibraryFileVersions(scopeA, "big-file-0000");
-          assert.strictEqual(item0Versions.length, 2);
+          assert.deepStrictEqual(
+            item0Versions.map((v) => v.versionNumber),
+            [2],
+          );
 
           // 3. Studio.deleteChat directly drains uncaptured outputs and preserves FTS5 search!
           const chat3 = yield* studio.createChat({ title: "Direct Delete Drain" });

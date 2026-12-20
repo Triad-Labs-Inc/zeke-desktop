@@ -59,6 +59,8 @@ export const studioInvalidInputEntities = [
   "project",
   "project_codebase",
   "settings",
+  "library_file_checkpoint",
+  "coding_turn_snapshot",
 ] as const;
 export type StudioInvalidInputEntity = (typeof studioInvalidInputEntities)[number];
 

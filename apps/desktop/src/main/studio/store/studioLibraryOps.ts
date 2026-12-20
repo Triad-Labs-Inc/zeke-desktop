@@ -372,7 +372,7 @@ export const makeLibraryOps = (args: {
   );
   const deleteVersionStmt = db.prepare(
     `DELETE FROM library_file_versions
-      WHERE file_id = ? AND version_id = ? AND version_number > 1 AND pinned = 0
+      WHERE file_id = ? AND version_id = ?
       RETURNING *`,
   );
   const softDeleteFileStmt = db.prepare(
