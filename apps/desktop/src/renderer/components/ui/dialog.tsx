@@ -45,7 +45,8 @@ function DialogOverlay({
  * `centered` (the default): a box in the middle of the window over a dim
  * backdrop. `window`: the content covers the whole window itself, with no
  * box, border or padding of its own and no backdrop (a picture opened
- * large).
+ * large). `sheet`: a panel the window's full height along its right edge,
+ * over a dim backdrop (a settings drawer).
  */
 const dialogContentVariants = cva("window-no-drag fixed z-50 bg-background text-foreground", {
   variants: {
@@ -53,6 +54,8 @@ const dialogContentVariants = cva("window-no-drag fixed z-50 bg-background text-
       centered:
         "top-1/2 left-1/2 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border p-6 sm:max-w-lg",
       window: "inset-0 flex h-full max-h-none w-full max-w-none flex-col",
+      sheet:
+        "inset-y-0 right-0 left-auto flex h-full max-h-none w-full max-w-[452px] flex-col border-l shadow-lg",
     },
   },
   defaultVariants: { layout: "centered" },
@@ -67,7 +70,7 @@ type DialogContentProps = Omit<
   /** The corner's close button; by default only for `centered`, since `window` brings its own. */
   showCloseButton?: boolean;
   /** See {@link dialogContentVariants}. */
-  layout?: "centered" | "window";
+  layout?: "centered" | "window" | "sheet";
 };
 
 function DialogContent({
@@ -79,7 +82,7 @@ function DialogContent({
 }: DialogContentProps) {
   return (
     <>
-      {layout === "centered" ? <DialogOverlay /> : null}
+      {layout === "window" ? null : <DialogOverlay />}
       <DialogContentPrimitive
         className={cn(dialogContentVariants({ layout }), className)}
         {...props}

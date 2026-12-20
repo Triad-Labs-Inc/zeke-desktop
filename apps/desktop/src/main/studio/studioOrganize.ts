@@ -93,8 +93,10 @@ export const makeStudioOrganizeOps = (deps: {
     effect: Effect.Effect<A, StudioStoreError>,
   ) => Effect.Effect<StudioAnswer<A>>;
   readonly fileLock?: StudioLibraryFileLock;
+  readonly hasActiveRunForChat?: (scope: StudioScope, chatId: string) => boolean;
 }): StudioOrganizeService => {
-  const { store, projection, withActiveScope, runStoreAnswer, fileLock } = deps;
+  const { store, projection, withActiveScope, runStoreAnswer, fileLock, hasActiveRunForChat } =
+    deps;
 
   /** Runs a store change, then emits the scope patches its result calls for. */
   const changeAndEmit = <A>(
@@ -156,10 +158,44 @@ export const makeStudioOrganizeOps = (deps: {
       ),
 
     archiveProject: (projectId, expectedScope) =>
-      changeAndEmit(
-        expectedScope,
-        (scope) => store.archiveProject(scope, projectId),
-        (_scope, project) => projectPatch(project),
+      withActiveScope(expectedScope, (scope) =>
+        Effect.gen(function* () {
+          const chatsAnswer = yield* runStoreAnswer(scope, store.listChats(scope));
+          if (!chatsAnswer.ok) {
+            return chatsAnswer;
+          }
+          const boundChats = chatsAnswer.data.filter(
+            (chat) =>
+              chat.projectId === projectId &&
+              (chat.codebaseId !== null || chat.executionMode !== "project_only"),
+          );
+          if (
+            hasActiveRunForChat !== undefined &&
+            boundChats.some((chat) => hasActiveRunForChat(scope, chat.chatId))
+          ) {
+            return {
+              ok: false as const,
+              error: "invalid_state" as const,
+              message: "A thread in this project is still running in a folder. Stop it first.",
+            };
+          }
+          const archived = yield* runStoreAnswer(scope, store.archiveProject(scope, projectId));
+          if (!archived.ok) {
+            return archived;
+          }
+          const chatPatches: Array<StudioPatch> = [];
+          for (const chat of boundChats) {
+            const patch = yield* emitChatChanged(scope, chat);
+            if (patch !== null) {
+              chatPatches.push(patch);
+            }
+          }
+          yield* projection.emitScopePatches(scope, [
+            { kind: "project_upserted", project: archived.data },
+            ...chatPatches,
+          ]);
+          return archived;
+        }),
       ),
 
     renameChat: (request) =>
@@ -188,25 +224,37 @@ export const makeStudioOrganizeOps = (deps: {
       ),
 
     moveChatToProject: (request) =>
-      changeAndEmit(
-        request.expectedScope,
-        (scope) => store.moveChatToProject(scope, request.chatId, request.projectId),
-        (scope, moved) =>
-          Effect.gen(function* () {
-            const filePatches: Array<StudioPatch> = moved.files.map((file) => ({
-              kind: "library_file_upserted",
-              file,
-            }));
-            if (filePatches.length > 0) {
-              yield* projection.emitChatPatchesOrInvalidate(scope, moved.chat.chatId, filePatches);
-            }
-            const patch = yield* emitChatChanged(scope, moved.chat);
-            return patch === null ? filePatches : [patch, ...filePatches];
-          }),
-      ).pipe(
-        Effect.map((answer): StudioAnswer<StudioChat> =>
-          answer.ok ? { ok: true, data: answer.data.chat } : answer,
-        ),
+      withActiveScope(request.expectedScope, (scope) =>
+        Effect.gen(function* () {
+          if (hasActiveRunForChat?.(scope, request.chatId) === true) {
+            return {
+              ok: false as const,
+              error: "invalid_state" as const,
+              message: "Wait for this thread's task to finish, then move it.",
+            };
+          }
+          const answer = yield* runStoreAnswer(
+            scope,
+            store.moveChatToProject(scope, request.chatId, request.projectId),
+          );
+          if (!answer.ok) {
+            return answer;
+          }
+          const moved = answer.data;
+          const filePatches: Array<StudioPatch> = moved.files.map((file) => ({
+            kind: "library_file_upserted",
+            file,
+          }));
+          if (filePatches.length > 0) {
+            yield* projection.emitChatPatchesOrInvalidate(scope, moved.chat.chatId, filePatches);
+          }
+          const patch = yield* emitChatChanged(scope, moved.chat);
+          const patches = patch === null ? filePatches : [patch, ...filePatches];
+          if (patches.length > 0) {
+            yield* projection.emitScopePatches(scope, patches);
+          }
+          return { ok: true as const, data: moved.chat };
+        }),
       ),
 
     moveFileToProject: (request) =>

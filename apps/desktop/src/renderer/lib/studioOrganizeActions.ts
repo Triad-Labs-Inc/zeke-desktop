@@ -56,7 +56,10 @@ export interface StudioOrganizeDeps {
 }
 
 /** Puts a changed chat into the sidebar's summaries and its open page, if any. */
-const withChatChanged = (state: StudioStoreSlice, chat: StudioChat): Partial<StudioStoreSlice> => {
+export const withChatChanged = (
+  state: StudioStoreSlice,
+  chat: StudioChat,
+): Partial<StudioStoreSlice> => {
   const index = state.chats.findIndex((entry) => entry.chat.chatId === chat.chatId);
   let chats = state.chats;
   if (chat.status !== "active") {
@@ -130,6 +133,8 @@ export const createStudioOrganizeActions = (
       activeView: "project",
       selectedChatId: null,
       newChatProjectId: projectId,
+      newChatCodebaseId: null,
+      newChatExecutionMode: "project_only",
       // Project Home starts a new thread, so a chat's own mode must not carry over.
       selectedPermissionMode: newChatPermissionMode(prev),
       sidebarMode: "active",
@@ -147,7 +152,13 @@ export const createStudioOrganizeActions = (
         set((prev) => ({
           selectedProjectId: null,
           sidebarPane: "threads",
-          newChatProjectId: prev.selectedChatId === null ? null : prev.newChatProjectId,
+          ...(prev.selectedChatId === null
+            ? {
+                newChatProjectId: null,
+                newChatCodebaseId: null,
+                newChatExecutionMode: "project_only" as const,
+              }
+            : {}),
           ...(prev.activeView === "project" ? { activeView: "chats" as const } : {}),
         }));
         return;
@@ -219,6 +230,7 @@ export const createStudioOrganizeActions = (
         onSuccess: (project) => {
           set((prev) => ({
             projects: upsertStudioProject(prev.projects, project),
+            codebases: prev.codebases.filter((codebase) => codebase.projectId !== projectId),
             ...(prev.selectedProjectId === projectId
               ? {
                   selectedProjectId: null,
@@ -226,7 +238,13 @@ export const createStudioOrganizeActions = (
                   ...(prev.activeView === "project" ? { activeView: "chats" as const } : {}),
                 }
               : {}),
-            ...(prev.newChatProjectId === projectId ? { newChatProjectId: null } : {}),
+            ...(prev.newChatProjectId === projectId
+              ? {
+                  newChatProjectId: null,
+                  newChatCodebaseId: null,
+                  newChatExecutionMode: "project_only" as const,
+                }
+              : {}),
           }));
         },
       });

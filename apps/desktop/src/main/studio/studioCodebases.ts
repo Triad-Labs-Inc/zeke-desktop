@@ -1,0 +1,818 @@
+import {
+  sameStudioScope,
+  type StudioChat,
+  type StudioPickedCodebaseFolder,
+  type StudioProjectCodebase,
+  type StudioScope,
+} from "@zeke/shared";
+import { Data, Effect } from "effect";
+import { execFile } from "node:child_process";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  type Stats,
+} from "node:fs";
+import path from "node:path";
+import type {
+  StudioAnswer,
+  StudioAttachProjectCodebaseRequest,
+  StudioDetachProjectCodebaseRequest,
+  StudioPatch,
+  StudioPickCodebaseFolderRequest,
+  StudioSetChatExecutionTargetRequest,
+  StudioUpdateProjectCodebaseRequest,
+} from "../../studioIpc.ts";
+import {
+  type DetachCodebaseResult,
+  StudioInvalidInputError,
+  type StudioStoreError,
+  type StudioStoreService,
+} from "./store/StudioStore.ts";
+import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import {
+  buildSingleChatSummary,
+  scopeKeyOf,
+  studioDisabledAnswer,
+  type StudioProjection,
+} from "./studioProjection.ts";
+
+/**
+ * Folders and Git checkouts a project's threads may work in (`Effect 4`).
+ *
+ * Every path is canonicalized before it is trusted, so a symlink can never
+ * stand in for Zeke's own storage. Git is asked only through a binary that is
+ * really installed: on a Mac without developer tools `/usr/bin/git` is a stub
+ * that opens the "install command line tools" prompt, so it is used only when
+ * `xcode-select` reports tools that hold a real `git`.
+ */
+
+export class StudioCodebaseError extends Data.TaggedError("StudioCodebaseError")<{
+  readonly code:
+    | "invalid_path"
+    | "not_found"
+    | "not_directory"
+    | "containment"
+    | "changed"
+    | "worktree_unavailable"
+    | "git_inspection_failed"
+    | "io_error";
+  readonly message: string;
+}> {}
+
+/** What `canonicalizeCodebaseFolder` needs from `StudioDirectories`. */
+export type StudioCodebaseRootGuard = Pick<
+  StudioDirectoriesService,
+  "isInsideManagedOrDeniedRoot" | "enclosesManagedOrDeniedRoot"
+>;
+
+const gitTimeoutMillis = 3_000;
+
+/**
+ * The folder's real absolute path. Refuses anything that is not a directory,
+ * and any folder inside, or holding, Zeke's own storage or a denied root.
+ */
+export const canonicalizeCodebaseFolder = (
+  rawPath: string,
+  guard: StudioCodebaseRootGuard,
+): string => {
+  if (rawPath.length === 0 || rawPath.includes("\0") || !path.isAbsolute(rawPath)) {
+    throw new StudioCodebaseError({
+      code: "invalid_path",
+      message: "Choose a folder on this computer.",
+    });
+  }
+  let canonical: string;
+  try {
+    lstatSync(rawPath);
+    canonical = realpathSync.native(rawPath);
+  } catch {
+    throw new StudioCodebaseError({
+      code: "not_found",
+      message: "That folder could not be found.",
+    });
+  }
+  let isDirectory = false;
+  try {
+    isDirectory = lstatSync(canonical).isDirectory();
+  } catch {
+    isDirectory = false;
+  }
+  if (!isDirectory) {
+    throw new StudioCodebaseError({
+      code: "not_directory",
+      message: "Choose a folder, not a file.",
+    });
+  }
+  if (path.dirname(canonical) === canonical) {
+    throw new StudioCodebaseError({
+      code: "containment",
+      message: "Choose a project folder, not the whole disk.",
+    });
+  }
+  if (
+    guard.isInsideManagedOrDeniedRoot(canonical) ||
+    guard.enclosesManagedOrDeniedRoot(canonical)
+  ) {
+    throw new StudioCodebaseError({
+      code: "containment",
+      message: "Zeke's own folders can't be attached. Choose a project folder.",
+    });
+  }
+  return canonical;
+};
+
+const isExecutableFile = (candidate: string): boolean => {
+  try {
+    if (!lstatSync(realpathSync.native(candidate)).isFile()) {
+      return false;
+    }
+    accessSync(candidate, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+type RunFileResult =
+  | { readonly ok: true; readonly stdout: string }
+  | { readonly ok: false; readonly stderr: string; readonly timedOut: boolean };
+
+const runFileDetailed = (
+  file: string,
+  args: ReadonlyArray<string>,
+  cwd?: string,
+): Effect.Effect<RunFileResult> =>
+  Effect.callback<RunFileResult>((resume) => {
+    const child = execFile(
+      file,
+      [...args],
+      {
+        ...(cwd !== undefined ? { cwd } : {}),
+        timeout: gitTimeoutMillis,
+        windowsHide: true,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_OPTIONAL_LOCKS: "0",
+          LC_ALL: "C",
+        },
+      },
+      (error, stdout, stderr) => {
+        if (error === null) {
+          resume(Effect.succeed({ ok: true, stdout: stdout.trim() }));
+        } else {
+          resume(
+            Effect.succeed({
+              ok: false,
+              stderr: typeof stderr === "string" ? stderr.trim() : "",
+              timedOut: Boolean((error as { killed?: boolean }).killed),
+            }),
+          );
+        }
+      },
+    );
+    return Effect.sync(() => {
+      child.kill();
+    });
+  });
+
+const runFile = (
+  file: string,
+  args: ReadonlyArray<string>,
+  cwd?: string,
+): Effect.Effect<string | null> =>
+  runFileDetailed(file, args, cwd).pipe(Effect.map((result) => (result.ok ? result.stdout : null)));
+
+const macosStubGit = "/usr/bin/git";
+
+/**
+ * A `git` that runs without asking to install anything, or `null`. Looks on
+ * `PATH` and in the usual Homebrew places; on macOS the system stub counts
+ * only when `xcode-select -p` names tools that hold their own `git`.
+ */
+export const resolveGitBinary = (
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): Effect.Effect<string | null> =>
+  Effect.gen(function* () {
+    const exe = platform === "win32" ? "git.exe" : "git";
+    const searchDirs = [
+      ...(env.PATH ?? "").split(path.delimiter).filter((dir) => dir.length > 0),
+      ...(platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin"] : []),
+    ];
+    for (const dir of searchDirs) {
+      const candidate = path.join(dir, exe);
+      if (platform === "darwin" && candidate === macosStubGit) {
+        continue;
+      }
+      if (isExecutableFile(candidate)) {
+        return candidate;
+      }
+    }
+    if (platform !== "darwin") {
+      return null;
+    }
+    const developerDir = yield* runFile("/usr/bin/xcode-select", ["-p"]);
+    if (
+      developerDir !== null &&
+      developerDir.length > 0 &&
+      existsSync(path.join(developerDir, "usr", "bin", "git")) &&
+      isExecutableFile(macosStubGit)
+    ) {
+      return macosStubGit;
+    }
+    return null;
+  });
+
+/** `ref: refs/heads/<branch>` from `<root>/.git/HEAD`, for when no `git` is installed. */
+const readHeadBranch = (gitDir: string): string | null => {
+  try {
+    const head = readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
+    const match = /^ref: refs\/heads\/(.+)$/u.exec(head);
+    return match?.[1] ?? null;
+  } catch {
+    return null;
+  }
+};
+
+const lstatOrNull = (candidate: string): Stats | null => {
+  try {
+    return lstatSync(candidate);
+  } catch {
+    return null;
+  }
+};
+
+const realpathOrNull = (candidate: string): string | null => {
+  try {
+    return realpathSync.native(candidate);
+  } catch {
+    return null;
+  }
+};
+
+const notGit = (rootPath: string): StudioPickedCodebaseFolder => ({
+  name: path.basename(rootPath),
+  rootPath,
+  isGitRepo: false,
+  defaultBranch: null,
+  gitCommonDir: null,
+});
+
+/**
+ * What Git says about a canonical folder. Only a checkout's own top folder
+ * counts as a Git repository; a folder inside one is attached as a plain folder.
+ */
+export const discoverGitInfo = (
+  rootPath: string,
+  options?: { readonly gitBinary?: string | null },
+): Effect.Effect<StudioPickedCodebaseFolder, StudioCodebaseError> =>
+  Effect.gen(function* () {
+    const dotGit = path.join(rootPath, ".git");
+    const dotGitStat = lstatOrNull(dotGit);
+    if (dotGitStat === null) {
+      return notGit(rootPath);
+    }
+    const git = options?.gitBinary !== undefined ? options.gitBinary : yield* resolveGitBinary();
+    if (git === null) {
+      // No usable git: read `.git/HEAD` directly; a `.git` file (a worktree) stays a folder.
+      return dotGitStat.isDirectory()
+        ? {
+            ...notGit(rootPath),
+            isGitRepo: true,
+            defaultBranch: readHeadBranch(dotGit),
+            gitCommonDir: dotGit,
+          }
+        : notGit(rootPath);
+    }
+    const topLevelResult = yield* runFileDetailed(git, ["rev-parse", "--show-toplevel"], rootPath);
+    if (!topLevelResult.ok) {
+      // Distinguish a genuine non-repo from ownership, config, permission, or timeout failures
+      // so a broken Git inspection never silently downgrades `worktree` mode to plain `folder`.
+      if (!topLevelResult.timedOut && /not a git repository/iu.test(topLevelResult.stderr)) {
+        return notGit(rootPath);
+      }
+      return yield* new StudioCodebaseError({
+        code: "git_inspection_failed",
+        message:
+          "Could not inspect this Git repository. Check its ownership, permissions, or Git configuration and try again.",
+      });
+    }
+    if (topLevelResult.stdout.length === 0 || realpathOrNull(topLevelResult.stdout) !== rootPath) {
+      return notGit(rootPath);
+    }
+    const commonDirResult = yield* runFileDetailed(
+      git,
+      ["rev-parse", "--git-common-dir"],
+      rootPath,
+    );
+    if (!commonDirResult.ok || commonDirResult.stdout.length === 0) {
+      return yield* new StudioCodebaseError({
+        code: "git_inspection_failed",
+        message:
+          "Could not inspect this Git repository's metadata. Check its permissions or Git configuration and try again.",
+      });
+    }
+    const gitCommonDir = realpathOrNull(path.resolve(rootPath, commonDirResult.stdout));
+    const remoteHead = yield* runFile(
+      git,
+      ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+      rootPath,
+    );
+    const currentBranch =
+      remoteHead !== null && remoteHead.length > 0
+        ? null
+        : yield* runFile(git, ["symbolic-ref", "--quiet", "--short", "HEAD"], rootPath);
+    const defaultBranch =
+      remoteHead !== null && remoteHead.startsWith("origin/") && remoteHead.length > 7
+        ? remoteHead.slice("origin/".length)
+        : currentBranch !== null && currentBranch.length > 0
+          ? currentBranch
+          : null;
+    return {
+      name: path.basename(rootPath),
+      rootPath,
+      isGitRepo: true,
+      defaultBranch,
+      gitCommonDir,
+    };
+  });
+
+/** Canonicalizes a picked folder and asks Git about it. */
+export const inspectCodebaseFolder = (
+  rawPath: string,
+  guard: StudioCodebaseRootGuard,
+  options?: { readonly gitBinary?: string | null },
+): Effect.Effect<StudioPickedCodebaseFolder, StudioCodebaseError> =>
+  Effect.try({
+    try: () => canonicalizeCodebaseFolder(rawPath, guard),
+    catch: (error) =>
+      error instanceof StudioCodebaseError
+        ? error
+        : new StudioCodebaseError({ code: "io_error", message: "Could not read that folder." }),
+  }).pipe(Effect.flatMap((rootPath) => discoverGitInfo(rootPath, options)));
+
+/**
+ * Where a thread's run works: Studio's managed chat folder, or an attached
+ * codebase checked again right before the run. Attachments always stay in the
+ * managed chat folder, which the run may read as its inputs folder.
+ */
+export type StudioExecutionDirectory =
+  | { readonly kind: "managed" }
+  | {
+      readonly kind: "codebase";
+      readonly dir: string;
+      readonly codebase: StudioProjectCodebase;
+    };
+
+export const worktreeUnavailableMessage =
+  "Isolated worktrees aren't available yet. Switch this thread to Main folder or Project only to keep working.";
+
+export const resolveExecutionDirectory = (args: {
+  readonly chat: StudioChat;
+  readonly codebase: StudioProjectCodebase | undefined;
+  readonly guard: StudioCodebaseRootGuard;
+}): Effect.Effect<StudioExecutionDirectory, StudioCodebaseError> =>
+  Effect.gen(function* () {
+    const { chat, codebase } = args;
+    if (chat.executionMode === "project_only" || chat.codebaseId === null) {
+      return { kind: "managed" as const };
+    }
+    if (codebase === undefined || codebase.projectId !== chat.projectId) {
+      return yield* new StudioCodebaseError({
+        code: "changed",
+        message:
+          "This thread's folder is no longer attached to its project. Choose another folder or Project only.",
+      });
+    }
+    if (chat.executionMode === "worktree") {
+      if (chat.worktreePath === null) {
+        return yield* new StudioCodebaseError({
+          code: "worktree_unavailable",
+          message: worktreeUnavailableMessage,
+        });
+      }
+      const worktreePath = chat.worktreePath;
+      const dir = yield* Effect.try({
+        try: () => canonicalizeCodebaseFolder(worktreePath, args.guard),
+        catch: () =>
+          new StudioCodebaseError({
+            code: "changed",
+            message:
+              "This thread's worktree folder is missing. Switch to Main folder or Project only.",
+          }),
+      });
+      return { kind: "codebase" as const, dir, codebase };
+    }
+    const modeFits = codebase.isGitRepo
+      ? chat.executionMode === "main"
+      : chat.executionMode === "folder";
+    if (!modeFits) {
+      return yield* new StudioCodebaseError({
+        code: "changed",
+        message: `Choose how this thread works in ${codebase.name} again.`,
+      });
+    }
+    // The folder must still be where it was trusted: never follow a swapped symlink or a moved folder.
+    const dir = yield* Effect.try({
+      try: () => canonicalizeCodebaseFolder(codebase.rootPath, args.guard),
+      catch: () =>
+        new StudioCodebaseError({
+          code: "changed",
+          message: `${codebase.name} could not be found where it was attached. Attach it again to keep working in it.`,
+        }),
+    });
+    if (dir !== codebase.rootPath) {
+      return yield* new StudioCodebaseError({
+        code: "changed",
+        message: `${codebase.name} moved since it was attached. Attach it again to keep working in it.`,
+      });
+    }
+    return { kind: "codebase" as const, dir, codebase };
+  });
+
+/** One line telling the agent where this thread's attached files are, when it works in a codebase. */
+export const codebaseRunNote = (managedWorkDir: string): string =>
+  `Files attached to this thread are in ${managedWorkDir} (read them there; keep your changes in the current folder).`;
+
+/** Plain words for the store's refusals about codebases and execution targets. */
+const codebaseRefusalMessages: Readonly<Record<string, string>> = {
+  already_attached: "That folder is already attached to this project.",
+  codebase_not_in_chat_project: "That folder belongs to another project.",
+  codebase_required: "Choose a folder for this thread, or Project only.",
+  mode_not_allowed_for_codebase: "That folder can't be used that way.",
+  expected_git_mode: "A Git repository starts threads in a worktree or its main folder.",
+  expected_folder_mode: "A plain folder starts threads in the folder itself.",
+};
+
+const toCodebaseAnswer =
+  <A>(
+    runStoreAnswer: (effect: Effect.Effect<A, StudioStoreError>) => Effect.Effect<StudioAnswer<A>>,
+  ) =>
+  (effect: Effect.Effect<A, StudioStoreError>): Effect.Effect<StudioAnswer<A>> =>
+    effect.pipe(
+      Effect.map((data): StudioAnswer<A> => ({ ok: true, data })),
+      Effect.catch((error) =>
+        error instanceof StudioInvalidInputError &&
+        codebaseRefusalMessages[error.reason] !== undefined
+          ? Effect.succeed<StudioAnswer<A>>({
+              ok: false,
+              error: "invalid_request",
+              message: codebaseRefusalMessages[error.reason]!,
+            })
+          : runStoreAnswer(Effect.fail(error)),
+      ),
+    );
+
+const codebaseErrorAnswer = (error: StudioCodebaseError) => ({
+  ok: false as const,
+  error: "invalid_request" as const,
+  message: error.message,
+});
+
+export interface StudioCodebaseService {
+  readonly pickCodebaseFolder: (
+    request?: StudioPickCodebaseFolderRequest,
+  ) => Effect.Effect<StudioAnswer<StudioPickedCodebaseFolder | null>>;
+  readonly attachProjectCodebase: (
+    request: StudioAttachProjectCodebaseRequest,
+  ) => Effect.Effect<StudioAnswer<StudioProjectCodebase>>;
+  readonly updateProjectCodebase: (
+    request: StudioUpdateProjectCodebaseRequest,
+  ) => Effect.Effect<StudioAnswer<StudioProjectCodebase>>;
+  readonly detachProjectCodebase: (
+    request: StudioDetachProjectCodebaseRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly detached: boolean }>>;
+  readonly setChatExecutionTarget: (
+    request: StudioSetChatExecutionTargetRequest,
+  ) => Effect.Effect<StudioAnswer<StudioChat>>;
+}
+
+export const makeStudioCodebaseService = (deps: {
+  readonly enabled?: boolean;
+  readonly store: StudioStoreService;
+  readonly directories: StudioDirectoriesService;
+  readonly projection: StudioProjection;
+  readonly resolveActiveScope?: Effect.Effect<StudioScope | null>;
+  readonly withActiveScope: <A>(
+    expectedScope: StudioScope | undefined,
+    work: (scope: StudioScope) => Effect.Effect<StudioAnswer<A>>,
+  ) => Effect.Effect<StudioAnswer<A>>;
+  readonly runStoreAnswer: <A>(
+    scope: StudioScope,
+    effect: Effect.Effect<A, StudioStoreError>,
+  ) => Effect.Effect<StudioAnswer<A>>;
+  readonly hasActiveRunForChat: (scope: StudioScope, chatId: string) => boolean;
+  /** Tests pass a fixed `git` (or `null` for none); the app looks one up. */
+  readonly gitBinary?: string | null;
+}): StudioCodebaseService => {
+  const { store, directories, projection, withActiveScope } = deps;
+  const enabled = deps.enabled ?? true;
+  const gitOptions = deps.gitBinary !== undefined ? { gitBinary: deps.gitBinary } : undefined;
+  /**
+   * Canonical folder paths returned by Main's native OS folder picker per scope.
+   * `attachProjectCodebase` refuses any renderer-supplied path that did not come
+   * through `pickCodebaseFolder` in the same active scope.
+   */
+  const pickedFoldersByScope = new Map<string, Set<string>>();
+  const recordPickedFolder = (scope: StudioScope, canonicalRootPath: string): void => {
+    const key = scopeKeyOf(scope);
+    let set = pickedFoldersByScope.get(key);
+    if (set === undefined) {
+      set = new Set<string>();
+      pickedFoldersByScope.set(key, set);
+    }
+    if (set.size >= 32) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) {
+        set.delete(oldest);
+      }
+    }
+    set.add(canonicalRootPath);
+  };
+  const consumePickedFolder = (scope: StudioScope, canonicalRootPath: string): boolean => {
+    const key = scopeKeyOf(scope);
+    const set = pickedFoldersByScope.get(key);
+    if (set === undefined || !set.has(canonicalRootPath)) {
+      return false;
+    }
+    set.delete(canonicalRootPath);
+    if (set.size === 0) {
+      pickedFoldersByScope.delete(key);
+    }
+    return true;
+  };
+  const answerOf =
+    <A>(scope: StudioScope) =>
+    (effect: Effect.Effect<A, StudioStoreError>) =>
+      toCodebaseAnswer<A>((inner) => deps.runStoreAnswer(scope, inner))(effect);
+
+  const emitChatsChanged = (
+    scope: StudioScope,
+    chats: ReadonlyArray<StudioChat>,
+  ): Effect.Effect<ReadonlyArray<StudioPatch>> =>
+    Effect.forEach(chats, (chat) =>
+      Effect.gen(function* () {
+        const summary = yield* buildSingleChatSummary(store, scope, chat.chatId).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (summary === null) {
+          return [];
+        }
+        const patch: StudioPatch = { kind: "chat_upserted", summary };
+        yield* projection.emitChatPatchesOrInvalidate(scope, chat.chatId, [patch]);
+        return [patch];
+      }),
+    ).pipe(Effect.map((lists) => lists.flat()));
+
+  return {
+    pickCodebaseFolder: (request) =>
+      Effect.gen(function* () {
+        if (!enabled) {
+          return studioDisabledAnswer();
+        }
+        // Validate active scope, open the blocking OS dialog, and inspect the
+        // folder OUTSIDE `scopeSyncMutex` so runs, approvals, and sign-out
+        // never stall while the picker is open.
+        let preScope: StudioScope | null = null;
+        if (deps.resolveActiveScope !== undefined) {
+          preScope = yield* deps.resolveActiveScope;
+          if (preScope === null) {
+            return {
+              ok: false as const,
+              error: "not_signed_in" as const,
+              message: "Sign in and select a workspace to use Studio.",
+            };
+          }
+          if (
+            request?.expectedScope !== undefined &&
+            !sameStudioScope(preScope, request.expectedScope)
+          ) {
+            return {
+              ok: false as const,
+              error: "scope_mismatch" as const,
+              message: "Active workspace changed. Please try again.",
+            };
+          }
+        }
+        const picked = yield* directories.pickFolder.pipe(
+          Effect.map((folder) => ({ ok: true as const, folder })),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
+        );
+        if (!picked.ok) {
+          return {
+            ok: false as const,
+            error: "internal_error" as const,
+            message: picked.message,
+          };
+        }
+        if (picked.folder === null) {
+          return { ok: true as const, data: null };
+        }
+        const inspected = yield* inspectCodebaseFolder(picked.folder, directories, gitOptions).pipe(
+          Effect.map((data): StudioAnswer<StudioPickedCodebaseFolder | null> => ({
+            ok: true,
+            data,
+          })),
+          Effect.catch((error) => Effect.succeed(codebaseErrorAnswer(error))),
+        );
+        if (!inspected.ok || inspected.data === null) {
+          return inspected;
+        }
+        const targetGuard = request?.expectedScope ?? preScope ?? undefined;
+        const verified = yield* withActiveScope(targetGuard, (scope) => {
+          recordPickedFolder(scope, inspected.data!.rootPath);
+          return Effect.succeed({ ok: true as const, data: inspected.data });
+        });
+        return verified;
+      }),
+
+    attachProjectCodebase: (request) =>
+      Effect.gen(function* () {
+        if (!enabled) {
+          return studioDisabledAnswer();
+        }
+        let preScope: StudioScope | null = null;
+        if (deps.resolveActiveScope !== undefined) {
+          preScope = yield* deps.resolveActiveScope;
+          if (preScope === null) {
+            return {
+              ok: false as const,
+              error: "not_signed_in" as const,
+              message: "Sign in and select a workspace to use Studio.",
+            };
+          }
+          if (
+            request.expectedScope !== undefined &&
+            !sameStudioScope(preScope, request.expectedScope)
+          ) {
+            return {
+              ok: false as const,
+              error: "scope_mismatch" as const,
+              message: "Active workspace changed. Please try again.",
+            };
+          }
+        }
+        // Inspect the folder & Git metadata OUTSIDE `scopeSyncMutex` so slow or
+        // network-mounted checkouts never delay Stop, approvals, or scope switches.
+        // `trustConfirmed: true` is required by the IPC decoder; nothing attaches without it.
+        const inspected = yield* inspectCodebaseFolder(
+          request.rootPath,
+          directories,
+          gitOptions,
+        ).pipe(
+          Effect.map((folder) => ({ ok: true as const, folder })),
+          Effect.catch((error) => Effect.succeed(codebaseErrorAnswer(error))),
+        );
+        if (!inspected.ok) {
+          return inspected;
+        }
+        const { folder } = inspected;
+        const targetGuard = request.expectedScope ?? preScope ?? undefined;
+        return yield* withActiveScope(targetGuard, (scope) =>
+          Effect.gen(function* () {
+            const stillCanonical = yield* Effect.try(
+              () => canonicalizeCodebaseFolder(folder.rootPath, directories) === folder.rootPath,
+            ).pipe(Effect.orElseSucceed(() => false));
+            if (!stillCanonical) {
+              return {
+                ok: false as const,
+                error: "invalid_request" as const,
+                message: "That folder changed while attaching. Pick it again.",
+              };
+            }
+            if (!consumePickedFolder(scope, folder.rootPath)) {
+              return {
+                ok: false as const,
+                error: "invalid_request" as const,
+                message: "Choose this folder through the folder picker first.",
+              };
+            }
+            const defaultMode = folder.isGitRepo ? request.defaultMode : "folder";
+            if (folder.isGitRepo && defaultMode === "folder") {
+              return {
+                ok: false as const,
+                error: "invalid_request" as const,
+                message: codebaseRefusalMessages.expected_git_mode!,
+              };
+            }
+            const setupCommand = folder.isGitRepo ? (request.setupCommand ?? null) : null;
+            const attached = yield* answerOf<StudioProjectCodebase>(scope)(
+              store.attachCodebase(scope, {
+                projectId: request.projectId,
+                name: folder.name,
+                rootPath: folder.rootPath,
+                isGitRepo: folder.isGitRepo,
+                defaultBranch: folder.defaultBranch,
+                gitCommonDir: folder.gitCommonDir,
+                defaultMode,
+                setupCommand,
+                setupApproved: setupCommand !== null && request.setupApproved === true,
+              }),
+            );
+            if (attached.ok) {
+              yield* projection.emitScopePatches(scope, [
+                { kind: "project_codebase_upserted", codebase: attached.data },
+              ]);
+            }
+            return attached;
+          }),
+        );
+      }),
+
+    updateProjectCodebase: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        Effect.gen(function* () {
+          const updated = yield* answerOf<StudioProjectCodebase>(scope)(
+            store.updateCodebase(scope, {
+              codebaseId: request.codebaseId,
+              ...(request.defaultMode !== undefined ? { defaultMode: request.defaultMode } : {}),
+              ...(request.setupCommand !== undefined ? { setupCommand: request.setupCommand } : {}),
+              ...(request.setupApproved !== undefined
+                ? { setupApproved: request.setupApproved }
+                : {}),
+            }),
+          );
+          if (updated.ok) {
+            yield* projection.emitScopePatches(scope, [
+              { kind: "project_codebase_upserted", codebase: updated.data },
+            ]);
+          }
+          return updated;
+        }),
+      ),
+
+    detachProjectCodebase: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        Effect.gen(function* () {
+          const chatsAnswer = yield* answerOf<ReadonlyArray<StudioChat>>(scope)(
+            store.listChats(scope),
+          );
+          if (!chatsAnswer.ok) {
+            return chatsAnswer;
+          }
+          const working = chatsAnswer.data.some(
+            (chat) =>
+              chat.codebaseId === request.codebaseId &&
+              deps.hasActiveRunForChat(scope, chat.chatId),
+          );
+          if (working) {
+            return {
+              ok: false as const,
+              error: "invalid_state" as const,
+              message: "A thread is working in this folder. Stop it, then detach.",
+            };
+          }
+          const detached = yield* answerOf<DetachCodebaseResult>(scope)(
+            store.detachCodebase(scope, request.codebaseId),
+          );
+          if (!detached.ok) {
+            return detached;
+          }
+          // The folder itself stays exactly as it is; only Zeke's record of it goes.
+          const chatPatches = yield* emitChatsChanged(scope, detached.data.chats);
+          yield* projection.emitScopePatches(scope, [
+            {
+              kind: "project_codebase_deleted",
+              codebaseId: detached.data.codebase.codebaseId,
+              projectId: detached.data.codebase.projectId,
+            },
+            ...chatPatches,
+          ]);
+          return { ok: true as const, data: { detached: true } };
+        }),
+      ),
+
+    setChatExecutionTarget: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        Effect.gen(function* () {
+          if (deps.hasActiveRunForChat(scope, request.chatId)) {
+            return {
+              ok: false as const,
+              error: "invalid_state" as const,
+              message: "Wait for this thread's task to finish, then change its folder.",
+            };
+          }
+          const changed = yield* answerOf<StudioChat>(scope)(
+            store.setChatExecutionTarget(scope, {
+              chatId: request.chatId,
+              codebaseId: request.codebaseId,
+              executionMode: request.executionMode,
+            }),
+          );
+          if (changed.ok) {
+            yield* projection.emitScopePatches(
+              scope,
+              yield* emitChatsChanged(scope, [changed.data]),
+            );
+          }
+          return changed;
+        }),
+      ),
+  };
+};

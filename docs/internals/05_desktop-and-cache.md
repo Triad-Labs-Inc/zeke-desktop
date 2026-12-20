@@ -61,6 +61,15 @@
   open reconciles unfinished runs, partial streamed text, unsettled approvals, and active sessions
   without replaying side effects ([studioReconcile.ts](../../apps/desktop/src/main/studio/store/studioReconcile.ts)).
 
+- **Attached folders are the person's, not Studio's:** a project can attach folders and Git
+  checkouts ([studioCodebaseOps.ts](../../apps/desktop/src/main/studio/store/studioCodebaseOps.ts)).
+  A thread working in one runs with that folder as its working directory, but its chat folder
+  stays the managed one: attachments stage there (passed to the run as its inputs folder), and
+  file capture and every clean-up only ever read or trash managed paths, so a codebase never
+  enters the library and detaching or removing an account never touches it. Paths are
+  canonicalized and checked again right before each run, and a folder inside, or holding,
+  Studio's own storage is refused ([studioCodebases.ts](../../apps/desktop/src/main/studio/studioCodebases.ts)).
+
 ## macOS shell, updates, and releases
 
 - **Title bar & window lifecycle:** One 40px title bar spans the window on every platform; on macOS

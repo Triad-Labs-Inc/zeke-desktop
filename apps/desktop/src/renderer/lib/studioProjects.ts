@@ -1,4 +1,10 @@
-import type { StudioChat, StudioLibraryFile, StudioProject } from "@zeke/shared";
+import type {
+  StudioChat,
+  StudioExecutionMode,
+  StudioLibraryFile,
+  StudioProject,
+  StudioProjectCodebase,
+} from "@zeke/shared";
 import type { StudioChatSummary } from "../../studioIpc.ts";
 
 /**
@@ -74,3 +80,48 @@ export const studioFilesIn = (
 /** A thread's title as the sidebar shows it. */
 export const studioThreadTitle = (chat: Pick<StudioChat, "title">): string =>
   chat.title.trim().length > 0 ? chat.title : "New conversation";
+
+/** The folders attached to one project, oldest first. */
+export const studioCodebasesIn = (
+  codebases: ReadonlyArray<StudioProjectCodebase>,
+  projectId: string | null,
+): ReadonlyArray<StudioProjectCodebase> =>
+  projectId === null ? [] : codebases.filter((codebase) => codebase.projectId === projectId);
+
+/** "1 repo", "3 repos": the sidebar's quiet count beside a project. */
+export const studioRepoCountLabel = (count: number): string =>
+  count === 1 ? "1 repo" : `${count} repos`;
+
+const executionModeLabels: Readonly<Record<StudioExecutionMode, string>> = {
+  worktree: "Worktree",
+  main: "Main folder",
+  folder: "Folder",
+  project_only: "Project only",
+};
+
+/** The composer's words for where a thread works. */
+export const studioExecutionModeLabel = (mode: StudioExecutionMode): string =>
+  executionModeLabels[mode];
+
+/** The modes a codebase allows: a Git checkout's worktree or main folder, else the folder itself. */
+export const studioModesFor = (
+  codebase: Pick<StudioProjectCodebase, "isGitRepo">,
+): ReadonlyArray<StudioExecutionMode> => (codebase.isGitRepo ? ["worktree", "main"] : ["folder"]);
+
+/**
+ * A thread's quiet sub-caption in a project with folders attached:
+ * "zeke-desktop · worktree", or "Project only".
+ */
+export const studioThreadCodebaseCaption = (
+  chat: Pick<StudioChat, "codebaseId" | "executionMode">,
+  codebases: ReadonlyArray<StudioProjectCodebase>,
+): string => {
+  const codebase =
+    chat.codebaseId === null
+      ? undefined
+      : codebases.find((entry) => entry.codebaseId === chat.codebaseId);
+  if (codebase === undefined || chat.executionMode === "project_only") {
+    return "Project only";
+  }
+  return `${codebase.name} · ${chat.executionMode}`;
+};

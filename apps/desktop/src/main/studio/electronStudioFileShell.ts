@@ -50,6 +50,22 @@ export const electronStudioFileShell = Layer.succeed(
       },
       catch: toShellIoError("Could not open file picker."),
     }),
+    pickFolder: Effect.tryPromise({
+      try: async () => {
+        const parent = BrowserWindow.getFocusedWindow();
+        const options: OpenDialogOptions = {
+          title: "Choose a folder",
+          buttonLabel: "Choose",
+          properties: ["openDirectory"],
+        };
+        const result =
+          parent !== null
+            ? await dialog.showOpenDialog(parent, options)
+            : await dialog.showOpenDialog(options);
+        return result.canceled ? null : (result.filePaths[0] ?? null);
+      },
+      catch: toShellIoError("Could not open folder picker."),
+    }),
     pickSavePath: (defaultName) =>
       Effect.tryPromise({
         try: async () => {

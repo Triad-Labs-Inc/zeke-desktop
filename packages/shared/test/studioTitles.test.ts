@@ -1,6 +1,12 @@
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { StudioChat, StudioProject, StudioTitleModelSetting } from "../src/DesktopStudio.ts";
+import {
+  StudioChat,
+  StudioExecutionMode,
+  StudioProject,
+  StudioProjectCodebase,
+  StudioTitleModelSetting,
+} from "../src/DesktopStudio.ts";
 import {
   deriveStudioChatTitle,
   lightestStudioTitleModel,
@@ -113,6 +119,10 @@ describe("Studio project and title contracts", () => {
       title: "T",
       titleSource: "generated",
       projectId: null,
+      codebaseId: null,
+      executionMode: "project_only",
+      worktreePath: null,
+      worktreeBranch: null,
       status: "active",
       workDir: null,
       draftText: "",
@@ -123,5 +133,31 @@ describe("Studio project and title contracts", () => {
     };
     expect(decodeChat(chat).titleSource).toBe("generated");
     expect(Schema.is(StudioChat)({ ...chat, titleSource: "model" })).toBe(false);
+    expect(Schema.is(StudioChat)({ ...chat, executionMode: "sandbox" })).toBe(false);
+  });
+
+  it("decodes attached codebases, refusing unknown modes and blank setup commands", () => {
+    const codebase = {
+      codebaseId: "cb-1",
+      projectId: "p-1",
+      name: "zeke-desktop",
+      rootPath: "/work/zeke-desktop",
+      isGitRepo: true,
+      defaultBranch: "main",
+      gitCommonDir: "/work/zeke-desktop/.git",
+      defaultMode: "worktree",
+      setupCommand: "pnpm install --frozen-lockfile",
+      setupApprovedAt: "2026-01-01T00:00:00.000Z",
+      trustedAt: "2026-01-01T00:00:00.000Z",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const isCodebase = Schema.is(StudioProjectCodebase);
+    expect(isCodebase(codebase)).toBe(true);
+    expect(isCodebase({ ...codebase, defaultMode: "project_only" })).toBe(false);
+    expect(isCodebase({ ...codebase, setupCommand: "   " })).toBe(false);
+    expect(isCodebase({ ...codebase, setupCommand: null, setupApprovedAt: null })).toBe(true);
+    expect(Schema.is(StudioExecutionMode)("worktree")).toBe(true);
+    expect(Schema.is(StudioExecutionMode)("sandbox")).toBe(false);
   });
 });

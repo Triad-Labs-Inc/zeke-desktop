@@ -3,8 +3,10 @@ import type {
   StudioAttachmentRef,
   StudioChat,
   StudioChatStatus,
+  StudioExecutionMode,
   StudioLibraryFile,
   StudioMessage,
+  StudioProjectCodebase,
   StudioTitleSource,
 } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
@@ -33,6 +35,7 @@ import {
   isStudioChatStatus,
 } from "./studioValidation.ts";
 import { isStudioTitleSource } from "@zeke/shared/studioState";
+import { assertExecutionTarget } from "./studioCodebaseOps.ts";
 
 /**
  * Chat CRUD, atomic chat deletion (detaching scope-owned library files), and
@@ -46,6 +49,10 @@ export interface CreateChatInput {
   readonly titleSource?: StudioTitleSource;
   /** An active project's id; `null` or missing for a chat in no project. */
   readonly projectId?: string | null;
+  /** One of the project's codebases to work in; missing or `null` for the project only. */
+  readonly codebaseId?: string | null;
+  /** Missing picks `project_only`, or the codebase's default mode when one is named. */
+  readonly executionMode?: StudioExecutionMode;
   readonly workDir?: string | null;
   readonly lastTarget?: RunTarget | null;
   readonly createdAt?: string;
@@ -91,8 +98,9 @@ export const makeChatOps = (args: {
   readonly dbPath: string;
   readonly runOp: <A>(operation: string, work: () => A) => A;
   readonly streamingMessageLengths?: Map<string, number>;
+  readonly getCodebase: (codebaseId: string) => StudioProjectCodebase | undefined;
 }) => {
-  const { db, dbPath, runOp, streamingMessageLengths } = args;
+  const { db, dbPath, runOp, streamingMessageLengths, getCodebase } = args;
 
   const selectActiveProjectStmt = db.prepare(
     "SELECT 1 FROM projects WHERE project_id = ? AND archived_at IS NULL",
@@ -110,8 +118,8 @@ export const makeChatOps = (args: {
   );
   const listAllChatsStmt = db.prepare("SELECT * FROM chats ORDER BY updated_at DESC, chat_id ASC");
   const insertChatStmt = db.prepare(
-    `INSERT INTO chats (chat_id, title, title_source, project_id, status, work_dir, draft_text, last_target_json, created_at, updated_at, deleted_at)
-     VALUES (?, ?, ?, ?, 'active', ?, '', ?, ?, ?, NULL)
+    `INSERT INTO chats (chat_id, title, title_source, project_id, codebase_id, execution_mode, status, work_dir, draft_text, last_target_json, created_at, updated_at, deleted_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'active', ?, '', ?, ?, ?, NULL)
      RETURNING *`,
   );
   const renameChatStmt = db.prepare(
@@ -142,8 +150,13 @@ export const makeChatOps = (args: {
   const countArchivedChatsStmt = db.prepare(
     "SELECT count(*) AS count FROM chats WHERE status = 'archived' AND deleted_at IS NULL",
   );
+  // A codebase belongs to one project, so a thread leaving it works in the project only.
   const moveChatStmt = db.prepare(
-    `UPDATE chats SET project_id = ? WHERE chat_id = ? AND deleted_at IS NULL RETURNING *`,
+    `UPDATE chats
+        SET project_id = ?, codebase_id = NULL, execution_mode = 'project_only',
+            worktree_path = NULL, worktree_branch = NULL
+      WHERE chat_id = ? AND deleted_at IS NULL
+      RETURNING *`,
   );
   const moveChatFilesStmt = db.prepare(
     `UPDATE library_files
@@ -192,6 +205,11 @@ export const makeChatOps = (args: {
   );
   const deleteChatRunsStmt = db.prepare("DELETE FROM runs WHERE chat_id = ?");
   const deleteChatSessionsStmt = db.prepare("DELETE FROM provider_sessions WHERE chat_id = ?");
+  const retireChatSessionsStmt = db.prepare(
+    `UPDATE provider_sessions
+        SET status = 'retired', updated_at = ?
+      WHERE chat_id = ? AND status != 'retired'`,
+  );
   const deleteChatMessagesStmt = db.prepare("DELETE FROM messages WHERE chat_id = ?");
   const deleteChatStmt = db.prepare("DELETE FROM chats WHERE chat_id = ?");
 
@@ -279,6 +297,7 @@ export const makeChatOps = (args: {
             assertGuard("chat", "lastTarget", "invalid_run_target", isRunTarget, input.lastTarget);
           }
           assertNullableId("chat", "projectId", input.projectId);
+          assertNullableId("chat", "codebaseId", input.codebaseId);
           if (input.titleSource !== undefined) {
             assertGuard(
               "chat",
@@ -296,6 +315,18 @@ export const makeChatOps = (args: {
             if (projectId !== null) {
               assertActiveProject(projectId);
             }
+            const codebaseId = input.codebaseId ?? null;
+            const executionMode =
+              input.executionMode ??
+              (codebaseId === null
+                ? "project_only"
+                : (getCodebase(codebaseId)?.defaultMode ?? "project_only"));
+            assertExecutionTarget({
+              chatProjectId: projectId,
+              codebaseId,
+              executionMode,
+              getCodebase,
+            });
             const workDir = input.workDir ?? null;
             const lastTargetJson =
               input.lastTarget === undefined || input.lastTarget === null
@@ -306,6 +337,8 @@ export const makeChatOps = (args: {
               title,
               input.titleSource ?? "auto",
               projectId,
+              codebaseId,
+              executionMode,
               workDir,
               lastTargetJson,
               createdAt,
@@ -438,6 +471,9 @@ export const makeChatOps = (args: {
             }
             if (existing.projectId === projectId) {
               return { chat: existing, files: [] };
+            }
+            if (existing.codebaseId !== null || existing.executionMode !== "project_only") {
+              retireChatSessionsStmt.run(nowIso(), chatId);
             }
             const row = moveChatStmt.get(projectId, chatId);
             const files = moveChatFilesStmt

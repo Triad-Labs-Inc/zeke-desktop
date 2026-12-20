@@ -84,6 +84,8 @@ export interface StudioFileShellService {
   readonly showItemInFolder: (filePath: string) => Effect.Effect<void>;
   readonly openPath: (filePath: string) => Effect.Effect<string, StudioDirectoryError>;
   readonly pickFiles: Effect.Effect<ReadonlyArray<string>, StudioDirectoryError>;
+  /** One folder the person chose, or `null` when they closed the picker. */
+  readonly pickFolder: Effect.Effect<string | null, StudioDirectoryError>;
   readonly pickSavePath: (
     defaultName: string,
   ) => Effect.Effect<string | null, StudioDirectoryError>;
@@ -128,6 +130,8 @@ export interface StudioDirectoriesService {
     extraProtectedRoots?: ReadonlyArray<string>,
   ) => ReadonlyArray<string>;
   readonly isInsideManagedOrDeniedRoot: (candidatePath: string) => boolean;
+  /** Whether `candidatePath` holds Studio's own storage or another denied root inside it. */
+  readonly enclosesManagedOrDeniedRoot: (candidatePath: string) => boolean;
   readonly ensureScopeRoots: (
     scope: StudioScope,
   ) => Effect.Effect<StudioScopeRoots, StudioDirectoryError>;
@@ -170,6 +174,7 @@ export interface StudioDirectoriesService {
     accountId: string,
   ) => Effect.Effect<boolean, StudioDirectoryError>;
   readonly pickFiles: Effect.Effect<ReadonlyArray<string>, StudioDirectoryError>;
+  readonly pickFolder: Effect.Effect<string | null, StudioDirectoryError>;
 }
 
 const attachmentTooLargeMessage = "Attached files must be 256 MB or smaller.";
@@ -341,6 +346,20 @@ const makeStudioDirectories = Effect.gen(function* () {
     }
     for (const deniedRoot of deniedSourceRoots) {
       if (isInsideManagedRoot(deniedRoot, canonical)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const enclosesManagedOrDeniedRoot = (candidatePath: string): boolean => {
+    const canonical = canonicalizePathWithMissingTail(candidatePath);
+    if (canonical === null) {
+      return true;
+    }
+    for (const root of [config.studioRoot, ...deniedSourceRoots]) {
+      const canonicalRoot = canonicalizePathWithMissingTail(root);
+      if (canonicalRoot === null || isWithinDirectoryCaseInsensitive(canonical, canonicalRoot)) {
         return true;
       }
     }
@@ -716,6 +735,7 @@ const makeStudioDirectories = Effect.gen(function* () {
     libraryFilePaths: (scope, fileId) => buildLibraryFilePaths(buildRoot, scope, fileId),
     protectedRootsForScope,
     isInsideManagedOrDeniedRoot,
+    enclosesManagedOrDeniedRoot,
     ensureScopeRoots,
     ensurePreviewsDir,
     ensureChatWorkDir,
@@ -732,6 +752,7 @@ const makeStudioDirectories = Effect.gen(function* () {
     listAccountScopeHashes,
     trashAccountDirectories,
     pickFiles: fileShell.pickFiles,
+    pickFolder: fileShell.pickFolder,
   };
 
   return service;

@@ -7,6 +7,7 @@ import type {
   StudioAttachmentRef,
   StudioChartSpec,
   StudioChat,
+  StudioCodebaseDefaultMode,
   StudioDocumentAssetRef,
   StudioDocumentCreateRequest,
   StudioDocumentCreateResult,
@@ -25,8 +26,11 @@ import type {
   StudioLibraryFileOrigin,
   StudioLibraryFileVersion,
   StudioLibrarySearchMatch,
+  StudioExecutionMode,
   StudioMessage,
+  StudioPickedCodebaseFolder,
   StudioProject,
+  StudioProjectCodebase,
   StudioProvider,
   StudioRun,
   StudioScope,
@@ -92,6 +96,11 @@ export const StudioIpcChannel = {
   moveStudioChatToProject: "studio:move-chat-to-project",
   moveStudioFileToProject: "studio:move-file-to-project",
   deleteStudioLibraryFile: "studio:delete-library-file",
+  pickStudioCodebaseFolder: "studio:pick-codebase-folder",
+  attachStudioProjectCodebase: "studio:attach-project-codebase",
+  updateStudioProjectCodebase: "studio:update-project-codebase",
+  detachStudioProjectCodebase: "studio:detach-project-codebase",
+  setStudioChatExecutionTarget: "studio:set-chat-execution-target",
   getStudioSettings: "studio:get-settings",
   updateStudioSettings: "studio:update-settings",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
@@ -147,6 +156,11 @@ export const studioChannels = [
   StudioIpcChannel.moveStudioChatToProject,
   StudioIpcChannel.moveStudioFileToProject,
   StudioIpcChannel.deleteStudioLibraryFile,
+  StudioIpcChannel.pickStudioCodebaseFolder,
+  StudioIpcChannel.attachStudioProjectCodebase,
+  StudioIpcChannel.updateStudioProjectCodebase,
+  StudioIpcChannel.detachStudioProjectCodebase,
+  StudioIpcChannel.setStudioChatExecutionTarget,
   StudioIpcChannel.getStudioSettings,
   StudioIpcChannel.updateStudioSettings,
 ] as const;
@@ -231,6 +245,8 @@ export interface StudioSnapshot {
   readonly libraryFiles?: ReadonlyArray<StudioLibraryFile>;
   /** Active projects; archived ones are left out. */
   readonly projects: ReadonlyArray<StudioProject>;
+  /** Folders and Git checkouts attached to the active projects. */
+  readonly codebases: ReadonlyArray<StudioProjectCodebase>;
   /** How many chats are settled (archived), for the sidebar's Settled row. */
   readonly archivedChatCount: number;
   readonly settings: StudioSettings;
@@ -321,6 +337,16 @@ export type StudioPatch =
       readonly project: StudioProject;
     }
   | {
+      readonly kind: "project_codebase_upserted";
+      readonly codebase: StudioProjectCodebase;
+    }
+  | {
+      /** The codebase left its project; its threads now work in the project only. */
+      readonly kind: "project_codebase_deleted";
+      readonly codebaseId: string;
+      readonly projectId: string;
+    }
+  | {
       readonly kind: "archived_count_changed";
       readonly archivedChatCount: number;
     }
@@ -377,6 +403,42 @@ export interface StudioCreateChatRequest extends StudioExpectedScopeGuard {
   readonly lastTarget?: RunTarget | null;
   /** An active project to start the chat in; missing or `null` for none. */
   readonly projectId?: string | null;
+  /** One of that project's codebases to work in; missing or `null` for the project only. */
+  readonly codebaseId?: string | null;
+  /** Missing uses the codebase's default mode, or `project_only` without one. */
+  readonly executionMode?: StudioExecutionMode;
+}
+
+export type StudioPickCodebaseFolderRequest = StudioExpectedScopeGuard;
+
+export interface StudioAttachProjectCodebaseRequest extends StudioExpectedScopeGuard {
+  readonly projectId: string;
+  /** The folder as the picker returned it; Main checks it again before saving. */
+  readonly rootPath: string;
+  readonly defaultMode: StudioCodebaseDefaultMode;
+  readonly setupCommand?: string | null;
+  /** The person approved `setupCommand` to run in new worktrees. */
+  readonly setupApproved?: boolean;
+  /** The person read the trust note and chose Trust & attach. */
+  readonly trustConfirmed: true;
+}
+
+export interface StudioUpdateProjectCodebaseRequest extends StudioExpectedScopeGuard {
+  readonly codebaseId: string;
+  readonly defaultMode?: StudioCodebaseDefaultMode;
+  readonly setupCommand?: string | null;
+  readonly setupApproved?: boolean;
+}
+
+export interface StudioDetachProjectCodebaseRequest extends StudioExpectedScopeGuard {
+  readonly codebaseId: string;
+}
+
+export interface StudioSetChatExecutionTargetRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  /** `null` with `project_only` works in the project only. */
+  readonly codebaseId: string | null;
+  readonly executionMode: StudioExecutionMode;
 }
 
 export interface StudioCreateProjectRequest extends StudioExpectedScopeGuard {
@@ -871,6 +933,22 @@ export interface StudioZekeApi {
   readonly deleteStudioLibraryFile: (
     request: StudioDeleteLibraryFileRequest,
   ) => Promise<StudioAnswer<StudioLibraryFile>>;
+  /** `null` when the person closed the picker without choosing. */
+  readonly pickStudioCodebaseFolder: (
+    request?: StudioPickCodebaseFolderRequest,
+  ) => Promise<StudioAnswer<StudioPickedCodebaseFolder | null>>;
+  readonly attachStudioProjectCodebase: (
+    request: StudioAttachProjectCodebaseRequest,
+  ) => Promise<StudioAnswer<StudioProjectCodebase>>;
+  readonly updateStudioProjectCodebase: (
+    request: StudioUpdateProjectCodebaseRequest,
+  ) => Promise<StudioAnswer<StudioProjectCodebase>>;
+  readonly detachStudioProjectCodebase: (
+    request: StudioDetachProjectCodebaseRequest,
+  ) => Promise<StudioAnswer<{ readonly detached: boolean }>>;
+  readonly setStudioChatExecutionTarget: (
+    request: StudioSetChatExecutionTargetRequest,
+  ) => Promise<StudioAnswer<StudioChat>>;
   readonly getStudioSettings: (
     expectedScope?: StudioScope,
   ) => Promise<StudioAnswer<StudioSettings>>;

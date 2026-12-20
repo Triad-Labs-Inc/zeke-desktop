@@ -23,6 +23,9 @@ import { formatStudioStoreError, studioDisabledAnswer } from "./studioProjection
  * deletes ALL SQLite databases + `-wal`/`-shm`/`-journal` sidecars (including
  * any legacy unprefixed scope DBs for known workspaces), and trashes the
  * account's managed Studio directory tree (including staged previews).
+ * Folders attached to projects are never touched: only their rows go with
+ * the database, and every trash is contained in `studioRoot`, which an
+ * attached folder can neither sit in nor hold (`studioCodebases.ts`).
  */
 
 const isAccountSignedIn = (

@@ -1,4 +1,4 @@
-import type { StudioLibraryFile, StudioProject } from "@zeke/shared";
+import type { StudioLibraryFile, StudioProject, StudioProjectCodebase } from "@zeke/shared";
 import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import {
   CheckIcon,
@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { StudioChatSummary } from "../../../studioIpc.ts";
-import { studioFilesIn, studioThreadsIn } from "../../lib/studioProjects.ts";
+import { studioFilesIn, studioRepoCountLabel, studioThreadsIn } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { useAfterMenuClose } from "../../lib/useAfterMenuClose.ts";
 import type { WorkspacePageController } from "../../lib/useWorkspacePage.ts";
@@ -201,6 +201,8 @@ function StudioProjectFileRow({
   );
 }
 
+const noCodebases: ReadonlyArray<StudioProjectCodebase> = [];
+
 /**
  * Studio's left sidebar. All projects shows every project as a group of its
  * threads, then threads in no project; a single project shows its threads or
@@ -214,6 +216,7 @@ export function StudioSidebar({
 }) {
   const chats = useStudioStore((s) => s.chats);
   const projects = useStudioStore((s) => s.projects);
+  const codebases = useStudioStore((s) => s.codebases);
   const libraryFiles = useStudioStore((s) => s.libraryFiles);
   const selectedChatId = useStudioStore((s) => s.selectedChatId);
   const selectedProjectId = useStudioStore((s) => s.selectedProjectId);
@@ -250,6 +253,15 @@ export function StudioSidebar({
     () => libraryFiles.filter((file) => file.deletedAt === null).length,
     [libraryFiles],
   );
+  const codebasesByProject = useMemo(() => {
+    const byProject = new Map<string, Array<StudioProjectCodebase>>();
+    for (const codebase of codebases) {
+      const list = byProject.get(codebase.projectId) ?? [];
+      list.push(codebase);
+      byProject.set(codebase.projectId, list);
+    }
+    return byProject;
+  }, [codebases]);
   const looseThreads = useMemo(() => studioThreadsIn(chats, null, projects), [chats, projects]);
 
   const askDelete = (chatId: string, title: string) => {
@@ -269,6 +281,11 @@ export function StudioSidebar({
           key={summary.chat.chatId}
           summary={summary}
           projects={projects}
+          projectCodebases={
+            summary.chat.projectId === null
+              ? noCodebases
+              : (codebasesByProject.get(summary.chat.projectId) ?? noCodebases)
+          }
           selected={
             studioOnScreen && activeView === "chats" && selectedChatId === summary.chat.chatId
           }
@@ -333,7 +350,9 @@ export function StudioSidebar({
                 <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
                 <span className="min-w-0 flex-1 truncate">{project.name}</span>
                 <span className="shrink-0 text-[11px]/4 font-normal text-muted-foreground">
-                  {rows.length}
+                  {codebasesByProject.has(project.projectId)
+                    ? studioRepoCountLabel(codebasesByProject.get(project.projectId)?.length ?? 0)
+                    : rows.length}
                 </span>
               </button>
             </div>

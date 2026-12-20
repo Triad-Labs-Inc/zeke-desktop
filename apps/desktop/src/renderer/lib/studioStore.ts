@@ -11,6 +11,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 import type { StudioAnswer, StudioZekeApi } from "../../studioIpc.ts";
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
+import { createStudioCodebaseActions } from "./studioCodebaseActions.ts";
 import { createStudioOrganizeActions } from "./studioOrganizeActions.ts";
 import {
   buildRunTarget,
@@ -387,13 +388,15 @@ export const createStudioStore = (
         }
       },
 
-      startNewChat: (projectId) => {
+      startNewChat: (projectId, target) => {
         handoffPreviewSeq += 1;
         set((prev) => ({
           activeView: "chats",
           selectedChatId: null,
           sidebarMode: "active",
           newChatProjectId: projectId === undefined ? prev.selectedProjectId : projectId,
+          newChatCodebaseId: target?.codebaseId ?? null,
+          newChatExecutionMode: target?.executionMode ?? "project_only",
           selectedPermissionMode: newChatPermissionMode(prev),
           selectionEpoch: prev.selectionEpoch + 1,
           pendingHandoff: null,
@@ -710,6 +713,12 @@ export const createStudioStore = (
             const created = await api.createStudioChat({
               lastTarget: target,
               projectId: state.newChatProjectId,
+              ...(state.newChatProjectId !== null && state.newChatCodebaseId !== null
+                ? {
+                    codebaseId: state.newChatCodebaseId,
+                    executionMode: state.newChatExecutionMode,
+                  }
+                : {}),
               expectedScope,
             });
             if (get().scopeGeneration !== gen) {
@@ -981,6 +990,7 @@ export const createStudioStore = (
 
       ...fileActions,
       ...previewAndSearch.actions,
+      ...createStudioCodebaseActions({ getApi, get, set }),
       ...createStudioOrganizeActions({
         getApi,
         get,

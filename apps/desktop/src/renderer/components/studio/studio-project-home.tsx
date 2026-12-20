@@ -1,11 +1,21 @@
-import { MessageSquareIcon } from "lucide-react";
+import type { StudioProject, StudioProjectCodebase } from "@zeke/shared";
+import { FolderIcon, GitBranchIcon, MessageSquareIcon, PlusIcon } from "lucide-react";
 import { useId, useMemo, useState } from "react";
-import { studioFilesIn, studioThreadsIn, studioThreadTitle } from "../../lib/studioProjects.ts";
+import {
+  studioCodebasesIn,
+  studioFilesIn,
+  studioThreadsIn,
+  studioThreadTitle,
+} from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { RowMenu } from "../docs-sidebar-rows.tsx";
 import { Button } from "../ui/button.tsx";
 import { DropdownMenuItem } from "../ui/dropdown-menu.tsx";
 import { Textarea } from "../ui/textarea.tsx";
+import {
+  StudioAttachCodebaseDrawer,
+  type StudioCodebaseDrawerTarget,
+} from "./studio-attach-codebase-drawer.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
 import { StudioFileCard } from "./studio-file-card.tsx";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
@@ -70,6 +80,176 @@ function StudioProjectInstructions({
           Save instructions
         </Button>
       </div>
+    </section>
+  );
+}
+
+/** One attached folder: its name, Git branch, path, Configure, and New thread in it. */
+function StudioCodebaseRow({
+  codebase,
+  onConfigure,
+}: {
+  readonly codebase: StudioProjectCodebase;
+  readonly onConfigure: () => void;
+}) {
+  const actions = useStudioStore((s) => s.actions);
+  const Icon = codebase.isGitRepo ? GitBranchIcon : FolderIcon;
+  return (
+    <li className="flex items-center gap-3 rounded-md border border-border bg-card px-3 py-2.5">
+      <span
+        aria-hidden="true"
+        className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
+      >
+        <Icon className="size-4" />
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="truncate text-[14px]/5 font-semibold text-foreground">
+            {codebase.name}
+          </span>
+          {codebase.isGitRepo ? (
+            <span className="rounded-sm bg-pill-connected px-1.5 font-mono text-[11px]/4 text-pill-connected-foreground">
+              Git{codebase.defaultBranch !== null ? ` · ${codebase.defaultBranch}` : ""}
+            </span>
+          ) : null}
+          {codebase.setupCommand !== null && codebase.setupApprovedAt !== null ? (
+            <span className="rounded-sm border border-border px-1.5 font-mono text-[11px]/4 text-muted-foreground">
+              Setup approved
+            </span>
+          ) : null}
+        </div>
+        <span
+          title={codebase.rootPath}
+          className="truncate font-mono text-[11px]/4 text-muted-foreground"
+        >
+          {codebase.rootPath}
+        </span>
+      </div>
+      <Button
+        type="button"
+        variant="outline"
+        size="md"
+        onClick={onConfigure}
+        className="shrink-0 text-[12px]/4"
+      >
+        Configure
+      </Button>
+      <Button
+        type="button"
+        size="md"
+        aria-label={`New thread in ${codebase.name}`}
+        onClick={() =>
+          actions.startNewChat(codebase.projectId, {
+            codebaseId: codebase.codebaseId,
+            executionMode: codebase.defaultMode,
+          })
+        }
+        className="shrink-0 text-[12px]/4"
+      >
+        New thread
+      </Button>
+    </li>
+  );
+}
+
+/**
+ * The folders a project's threads may work in. With none, only a quiet Add
+ * folder shows: a project of docs and decks sees no Git words at all.
+ */
+function StudioProjectCodebases({ project }: { readonly project: StudioProject }) {
+  const allCodebases = useStudioStore((s) => s.codebases);
+  const actions = useStudioStore((s) => s.actions);
+  const codebases = useMemo(
+    () => studioCodebasesIn(allCodebases, project.projectId),
+    [allCodebases, project.projectId],
+  );
+  const [drawer, setDrawer] = useState<StudioCodebaseDrawerTarget | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+
+  const addFolder = async () => {
+    setError(null);
+    setPicking(true);
+    const picked = await actions.pickCodebaseFolder();
+    setPicking(false);
+    if (!picked.ok) {
+      setError(picked.message);
+      return;
+    }
+    if (picked.data !== null) {
+      setDrawer({ kind: "attach", folder: picked.data });
+    }
+  };
+
+  const drawerView =
+    drawer === null ? null : (
+      <StudioAttachCodebaseDrawer
+        projectId={project.projectId}
+        projectName={project.name}
+        target={drawer}
+        onClose={() => setDrawer(null)}
+      />
+    );
+  const errorView =
+    error === null ? null : (
+      <p role="alert" className="text-[12px]/4 text-destructive">
+        {error}
+      </p>
+    );
+
+  if (codebases.length === 0) {
+    return (
+      <div className="flex flex-col gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="md"
+          disabled={picking}
+          onClick={() => {
+            void addFolder();
+          }}
+          className="gap-1 self-start px-1.5 text-[12px]/4 text-muted-foreground hover:text-foreground"
+        >
+          <PlusIcon aria-hidden="true" className="size-3.5" />
+          Add folder
+        </Button>
+        {errorView}
+        {drawerView}
+      </div>
+    );
+  }
+
+  return (
+    <section aria-label="Codebases and folders" className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="font-mono text-[11px]/4 font-medium tracking-wide text-muted-foreground uppercase">
+          Codebases & folders · {codebases.length}
+        </h3>
+        <Button
+          type="button"
+          variant="outline"
+          size="md"
+          disabled={picking}
+          onClick={() => {
+            void addFolder();
+          }}
+          className="gap-1 text-[12px]/4"
+        >
+          <PlusIcon aria-hidden="true" className="size-3.5" />
+          Add codebase
+        </Button>
+      </div>
+      {errorView}
+      <ul className="flex flex-col gap-1.5">
+        {codebases.map((codebase) => (
+          <StudioCodebaseRow
+            key={codebase.codebaseId}
+            codebase={codebase}
+            onConfigure={() => setDrawer({ kind: "configure", codebase })}
+          />
+        ))}
+      </ul>
+      {drawerView}
     </section>
   );
 }
@@ -156,6 +336,8 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
             projectId={project.projectId}
             saved={project.instructions}
           />
+
+          <StudioProjectCodebases key={project.projectId} project={project} />
 
           <section aria-label="Project files" className="flex flex-col gap-2">
             <h3 className="text-[13px]/5 font-semibold text-foreground">Files</h3>

@@ -5,13 +5,17 @@ import type {
   StudioApprovalDecision,
   StudioAttachmentRef,
   StudioChat,
+  StudioCodebaseDefaultMode,
   StudioDocumentExportFormat,
+  StudioExecutionMode,
   StudioHandoffPreview,
   StudioLibraryFile,
   StudioLibraryFileVersion,
   StudioLibrarySearchMatch,
   StudioPermissionMode,
+  StudioPickedCodebaseFolder,
   StudioProject,
+  StudioProjectCodebase,
   StudioProvider,
   StudioReasoningEffort,
   StudioRun,
@@ -81,6 +85,16 @@ export interface StudioRenameAmbiguityNotice {
   readonly message: string;
 }
 
+/** Which attached codebase a thread works in, and how. */
+export interface StudioExecutionTarget {
+  readonly codebaseId: string | null;
+  readonly executionMode: StudioExecutionMode;
+}
+
+/** A codebase action's outcome: its data, or the plain message to show in place. */
+export type StudioCodebaseResult<T> =
+  { readonly ok: true; readonly data: T } | { readonly ok: false; readonly message: string };
+
 /** `project` is a project's home page (`studio-project-home.tsx`). */
 export type StudioActiveView = "chats" | "files" | "project";
 
@@ -142,6 +156,8 @@ export interface StudioStoreState {
   readonly notice: string | null;
   /** Active projects, by name. */
   readonly projects: ReadonlyArray<StudioProject>;
+  /** Folders attached to the active projects, oldest first within each. */
+  readonly codebases: ReadonlyArray<StudioProjectCodebase>;
   readonly archivedChatCount: number;
   readonly studioSettings: StudioSettings;
   /** The project the sidebar is narrowed to, or `null` for All projects. */
@@ -153,6 +169,9 @@ export interface StudioStoreState {
   readonly settledLoading: boolean;
   /** The project a new thread starts in when its first message is sent. */
   readonly newChatProjectId: string | null;
+  /** The codebase a new thread works in, and how; `null` and `project_only` for none. */
+  readonly newChatCodebaseId: string | null;
+  readonly newChatExecutionMode: StudioExecutionMode;
   readonly selectedChatId: string | null;
   readonly chatPages: Readonly<Record<string, StudioChatPage>>;
   readonly chatRevisions: Readonly<Record<string, number>>;
@@ -210,7 +229,7 @@ export interface StudioStoreActions {
    * Opens a new-thread draft. `projectId` picks its project; missing uses
    * the project the sidebar is narrowed to, if any.
    */
-  readonly startNewChat: (projectId?: string | null) => void;
+  readonly startNewChat: (projectId?: string | null, target?: StudioExecutionTarget) => void;
   readonly setDraft: (chatId: string | null, text: string) => void;
   readonly flushDraft: (chatId: string) => Promise<void>;
   readonly setModelSelection: (provider: StudioProvider, model: string) => void;
@@ -355,6 +374,29 @@ export interface StudioStoreActions {
   readonly updateStudioSettings: (patch: Partial<StudioSettings>) => Promise<boolean>;
   /** Sets the sticky mode new threads start in, as the composer's pill does. */
   readonly setDefaultPermissionMode: (mode: StudioPermissionMode) => void;
+  /** Opens the system folder picker; answers what Main found, or `null` when closed. */
+  readonly pickCodebaseFolder: () => Promise<
+    StudioCodebaseResult<StudioPickedCodebaseFolder | null>
+  >;
+  readonly attachProjectCodebase: (input: {
+    readonly projectId: string;
+    readonly rootPath: string;
+    readonly defaultMode: StudioCodebaseDefaultMode;
+    readonly setupCommand: string | null;
+    readonly setupApproved: boolean;
+  }) => Promise<StudioCodebaseResult<StudioProjectCodebase>>;
+  readonly updateProjectCodebase: (
+    codebaseId: string,
+    patch: {
+      readonly defaultMode?: StudioCodebaseDefaultMode;
+      readonly setupCommand?: string | null;
+      readonly setupApproved?: boolean;
+    },
+  ) => Promise<StudioCodebaseResult<StudioProjectCodebase>>;
+  /** Removes the folder from its project; the folder itself is never touched. */
+  readonly detachProjectCodebase: (codebaseId: string) => Promise<StudioCodebaseResult<boolean>>;
+  /** Where the open thread works, or the new-thread draft when none is open. */
+  readonly setExecutionTarget: (target: StudioExecutionTarget) => Promise<void>;
   readonly applyChangedEvent: (event: StudioChangedEvent) => void;
   readonly applyInvalidatedEvent: (event: StudioInvalidatedEvent) => void;
   readonly resetForTests: () => void;
@@ -377,6 +419,7 @@ export const initialScopedFields = (): Omit<
   pendingApprovals: [],
   notice: null,
   projects: [],
+  codebases: [],
   archivedChatCount: 0,
   studioSettings: defaultStudioSettings,
   selectedProjectId: null,
@@ -385,6 +428,8 @@ export const initialScopedFields = (): Omit<
   settledChats: null,
   settledLoading: false,
   newChatProjectId: null,
+  newChatCodebaseId: null,
+  newChatExecutionMode: "project_only",
   selectedChatId: null,
   chatPages: {},
   chatRevisions: {},

@@ -250,6 +250,45 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       ) STRICT;
     `);
   },
+  // Migration 4 (user_version 3 -> 4): Folders and Git checkouts attached to projects.
+  // `project_codebases`: a folder on this computer a project's threads may work in
+  // (`studioCodebaseOps.ts`); it goes with its project, and Zeke never touches the
+  // folder itself. `chats.codebase_id` and `execution_mode` say where a thread's agent
+  // works; a detached codebase leaves its threads pointing at none, and the store
+  // reads such a thread as `project_only`. `worktree_path` and `worktree_branch` name
+  // a thread's own Git worktree once one is made.
+  (database) => {
+    database.exec(`
+      CREATE TABLE project_codebases (
+        codebase_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects (project_id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        root_path TEXT NOT NULL,
+        is_git_repo INTEGER NOT NULL DEFAULT 0 CHECK (is_git_repo IN (0, 1)),
+        default_branch TEXT,
+        git_common_dir TEXT,
+        default_mode TEXT NOT NULL DEFAULT 'worktree'
+          CHECK (default_mode IN ('worktree', 'main', 'folder')),
+        setup_command TEXT,
+        setup_approved_at TEXT,
+        trusted_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (project_id, root_path)
+      ) STRICT;
+      CREATE INDEX idx_project_codebases_project_created
+        ON project_codebases (project_id, created_at ASC);
+
+      ALTER TABLE chats
+        ADD COLUMN codebase_id TEXT REFERENCES project_codebases (codebase_id) ON DELETE SET NULL;
+      ALTER TABLE chats
+        ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'project_only'
+          CHECK (execution_mode IN ('project_only', 'folder', 'main', 'worktree'));
+      ALTER TABLE chats ADD COLUMN worktree_path TEXT;
+      ALTER TABLE chats ADD COLUMN worktree_branch TEXT;
+      CREATE INDEX idx_chats_codebase_id ON chats (codebase_id) WHERE codebase_id IS NOT NULL;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -267,6 +306,10 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "deleted_at",
     "project_id",
     "title_source",
+    "codebase_id",
+    "execution_mode",
+    "worktree_path",
+    "worktree_branch",
   ],
   messages: [
     "message_id",
@@ -383,6 +426,21 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "archived_at",
   ],
   studio_settings: ["setting_key", "value_json", "updated_at"],
+  project_codebases: [
+    "codebase_id",
+    "project_id",
+    "name",
+    "root_path",
+    "is_git_repo",
+    "default_branch",
+    "git_common_dir",
+    "default_mode",
+    "setup_command",
+    "setup_approved_at",
+    "trusted_at",
+    "created_at",
+    "updated_at",
+  ],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -394,6 +452,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   copied_from: 2,
   projects: 3,
   studio_settings: 3,
+  project_codebases: 4,
 };
 
 /**
@@ -402,7 +461,14 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
  * refused for lacking a column its own version never had.
  */
 const studioColumnAddedIn: Readonly<Record<string, Readonly<Record<string, number>>>> = {
-  chats: { project_id: 3, title_source: 3 },
+  chats: {
+    project_id: 3,
+    title_source: 3,
+    codebase_id: 4,
+    execution_mode: 4,
+    worktree_path: 4,
+    worktree_branch: 4,
+  },
   library_files: { project_id: 3 },
 };
 

@@ -3,6 +3,7 @@ import type {
   RunTarget,
   StudioLibraryFile,
   StudioProject,
+  StudioProjectCodebase,
   StudioProvider,
   StudioReasoningEffort,
 } from "@zeke/shared";
@@ -17,6 +18,7 @@ import {
 import {
   applyChatPatches,
   applyScopePatches,
+  sortStudioCodebases,
   sortStudioProjects,
   pruneFileCachesForLibraryFiles,
   removeChatsFromState,
@@ -69,9 +71,25 @@ const withoutVanishedProjects = (
           ...(prev.activeView === "project" ? { activeView: "chats" as const } : {}),
         }
       : {}),
-    ...(draftGone ? { newChatProjectId: null } : {}),
+    ...(draftGone
+      ? {
+          newChatProjectId: null,
+          newChatCodebaseId: null,
+          newChatExecutionMode: "project_only" as const,
+        }
+      : {}),
   };
 };
+
+/** Points the new-thread draft at the project only when its codebase was detached. */
+const withoutVanishedCodebase = (
+  prev: StudioStoreSlice,
+  codebases: ReadonlyArray<StudioProjectCodebase>,
+): Partial<StudioStoreSlice> =>
+  prev.newChatCodebaseId !== null &&
+  !codebases.some((codebase) => codebase.codebaseId === prev.newChatCodebaseId)
+    ? { newChatCodebaseId: null, newChatExecutionMode: "project_only" }
+    : {};
 
 export interface StudioStoreSyncDeps {
   readonly getApi: StudioApiProvider;
@@ -233,9 +251,11 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           runnerPhase: snapshot.runnerPhase,
           notice: snapshot.notice,
           projects: sortStudioProjects(snapshot.projects),
+          codebases: sortStudioCodebases(snapshot.codebases),
           archivedChatCount: snapshot.archivedChatCount,
           studioSettings: snapshot.settings,
           ...withoutVanishedProjects(prev, snapshot.projects),
+          ...withoutVanishedCodebase(prev, snapshot.codebases),
           ...(snapshot.libraryFiles !== undefined && prunedFileCaches !== null
             ? {
                 libraryFiles: snapshot.libraryFiles,
@@ -556,6 +576,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           fileVersionsById: state.fileVersionsById,
           renameAmbiguitiesByFileId: state.renameAmbiguitiesByFileId,
           projects: state.projects,
+          codebases: state.codebases,
           archivedChatCount: state.archivedChatCount,
           studioSettings: state.studioSettings,
         },
@@ -582,6 +603,9 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           ...modelUpdate,
           ...(applied.next.projects !== undefined
             ? withoutVanishedProjects(prev, applied.next.projects)
+            : {}),
+          ...(applied.next.codebases !== undefined
+            ? withoutVanishedCodebase(prev, applied.next.codebases)
             : {}),
         });
       });

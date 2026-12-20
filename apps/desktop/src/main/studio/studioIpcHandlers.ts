@@ -9,6 +9,9 @@ import {
   type StudioChat,
   StudioChatId,
   StudioClientRequestId,
+  StudioCodebaseDefaultMode,
+  StudioCodebaseId,
+  StudioCodebaseSetupCommand,
   StudioDocumentCreateRequestSchema,
   type StudioDocumentCreateResult,
   StudioDocumentExportRequestSchema,
@@ -17,13 +20,16 @@ import {
   type StudioDocumentPatchResult,
   StudioDocumentReadRequestSchema,
   type StudioDocumentReadResult,
+  StudioExecutionMode,
   type StudioHandoffPreview,
   type StudioLibraryFile,
   StudioLibraryFileFilter,
   StudioLibraryFileOrigin,
   type StudioLibraryFileVersion,
   type StudioLibrarySearchMatch,
+  type StudioPickedCodebaseFolder,
   type StudioProject,
+  type StudioProjectCodebase,
   StudioProjectId,
   StudioProjectInstructions,
   StudioProjectName,
@@ -89,11 +95,61 @@ const SafeStudioProjectId = StudioProjectId.pipe(
   ),
 );
 
+const SafeStudioCodebaseId = StudioCodebaseId.pipe(
+  Schema.check(
+    Schema.makeFilter((value) => isSafeIdSegment(value), { title: "SafeStudioCodebaseId" }),
+  ),
+);
+
 const decodeCreateChat = Schema.decodeUnknownOption(
   Schema.Struct({
     title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
     lastTarget: Schema.optionalKey(Schema.NullOr(RunTarget)),
     projectId: Schema.optionalKey(Schema.NullOr(SafeStudioProjectId)),
+    codebaseId: Schema.optionalKey(Schema.NullOr(SafeStudioCodebaseId)),
+    executionMode: Schema.optionalKey(StudioExecutionMode),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodePickCodebaseFolder = Schema.decodeUnknownOption(
+  Schema.Struct({ expectedScope: Schema.optionalKey(ExpectedScope) }),
+);
+
+const decodeAttachProjectCodebase = Schema.decodeUnknownOption(
+  Schema.Struct({
+    projectId: SafeStudioProjectId,
+    rootPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
+    defaultMode: StudioCodebaseDefaultMode,
+    setupCommand: Schema.optionalKey(Schema.NullOr(StudioCodebaseSetupCommand)),
+    setupApproved: Schema.optionalKey(Schema.Boolean),
+    trustConfirmed: Schema.Literal(true),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeUpdateProjectCodebase = Schema.decodeUnknownOption(
+  Schema.Struct({
+    codebaseId: SafeStudioCodebaseId,
+    defaultMode: Schema.optionalKey(StudioCodebaseDefaultMode),
+    setupCommand: Schema.optionalKey(Schema.NullOr(StudioCodebaseSetupCommand)),
+    setupApproved: Schema.optionalKey(Schema.Boolean),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeDetachProjectCodebase = Schema.decodeUnknownOption(
+  Schema.Struct({
+    codebaseId: SafeStudioCodebaseId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeSetChatExecutionTarget = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    codebaseId: Schema.NullOr(SafeStudioCodebaseId),
+    executionMode: StudioExecutionMode,
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -547,6 +603,21 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.updateStudioSettings]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioSettings>>;
+  readonly [StudioIpcChannel.pickStudioCodebaseFolder]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioPickedCodebaseFolder | null>>;
+  readonly [StudioIpcChannel.attachStudioProjectCodebase]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioProjectCodebase>>;
+  readonly [StudioIpcChannel.updateStudioProjectCodebase]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioProjectCodebase>>;
+  readonly [StudioIpcChannel.detachStudioProjectCodebase]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly detached: boolean }>>;
+  readonly [StudioIpcChannel.setStudioChatExecutionTarget]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioChat>>;
 } & Record<StudioChannel, (input: unknown) => Effect.Effect<unknown>>;
 
 export const makeStudioIpcHandlers = Effect.gen(function* () {
@@ -829,6 +900,36 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeUpdateSettings,
       "update studio settings request",
       (req) => studio.updateSettings(req),
+    ),
+
+    [StudioIpcChannel.pickStudioCodebaseFolder]: onValid(
+      decodePickCodebaseFolder,
+      "pick folder request",
+      (req) => studio.pickCodebaseFolder(req),
+    ),
+
+    [StudioIpcChannel.attachStudioProjectCodebase]: onValid(
+      decodeAttachProjectCodebase,
+      "attach folder request",
+      (req) => studio.attachProjectCodebase(req),
+    ),
+
+    [StudioIpcChannel.updateStudioProjectCodebase]: onValid(
+      decodeUpdateProjectCodebase,
+      "update folder request",
+      (req) => studio.updateProjectCodebase(req),
+    ),
+
+    [StudioIpcChannel.detachStudioProjectCodebase]: onValid(
+      decodeDetachProjectCodebase,
+      "detach folder request",
+      (req) => studio.detachProjectCodebase(req),
+    ),
+
+    [StudioIpcChannel.setStudioChatExecutionTarget]: onValid(
+      decodeSetChatExecutionTarget,
+      "thread folder request",
+      (req) => studio.setChatExecutionTarget(req),
     ),
   };
   return handlers;

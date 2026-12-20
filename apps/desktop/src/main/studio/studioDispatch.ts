@@ -29,6 +29,11 @@ import {
   type StudioStoreService,
 } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import {
+  canonicalizeCodebaseFolder,
+  codebaseRunNote,
+  resolveExecutionDirectory,
+} from "./studioCodebases.ts";
 import { quoteSlashCommands } from "./studioHandoffFormat.ts";
 import {
   bindPendingAttachmentsToChat,
@@ -330,6 +335,14 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       return project === undefined || project.archivedAt !== null ? "" : project.instructions;
     }).pipe(Effect.orElseSucceed(() => ""));
 
+  const codebaseStillAt = (dir: string): boolean => {
+    try {
+      return canonicalizeCodebaseFolder(dir, directories) === dir;
+    } catch {
+      return false;
+    }
+  };
+
   const canFinalizeChat = (entry: QueuedRunEntry): boolean =>
     knownOpenScopes.has(entry.scopeKey) && !isChatDeleting(entry.scopeKey, entry.chatId);
 
@@ -504,19 +517,38 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         pendingFallbackReceipts.set(entry.runId, pendingFallbackReceipt);
       }
 
+      const inputsDir = entry.inputsDir ?? null;
+      if (inputsDir !== null && !codebaseStillAt(entry.workDir)) {
+        // A queued run checks its folder again: it may have moved or been swapped since it queued.
+        pendingFallbackReceipts.delete(entry.runId);
+        if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
+            runId: entry.runId,
+            status: "interrupted",
+            errorCode: "codebase_changed",
+            errorMessage:
+              "This thread's folder moved or changed. Attach it again, or switch to Project only.",
+          });
+        }
+        return;
+      }
+
       const projectInstructions = yield* readProjectInstructions(entry.scope, entry.chatId);
+      const runNote = inputsDir === null ? null : codebaseRunNote(inputsDir);
+      const withRunNote = (prompt: string): string =>
+        runNote === null ? prompt : `${runNote}\n\n${prompt}`;
 
       const didDispatch = yield* supervisor.dispatchRun(entry.scope, {
         runId: entry.runId,
         chatId: entry.chatId,
-        prompt: wrapPromptWithProjectInstructions(projectInstructions, dispatchPrompt),
+        prompt: withRunNote(wrapPromptWithProjectInstructions(projectInstructions, dispatchPrompt)),
         fallbackPrompt:
           fallbackPrompt === null
             ? null
-            : wrapPromptWithProjectInstructions(projectInstructions, fallbackPrompt),
+            : withRunNote(wrapPromptWithProjectInstructions(projectInstructions, fallbackPrompt)),
         workDir: entry.workDir,
         protectedRoots: directories.protectedRootsForScope(entry.scope),
-        inputsDir: null,
+        inputsDir,
         attachments: entry.attachments,
         target: effectiveTarget,
         providerSessionId: reusable?.providerSessionId ?? null,
@@ -637,6 +669,32 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         };
       }
 
+      // Where the agent works. Attachments still stage in the managed chat folder below.
+      // Defense-in-depth: never resolve a codebase that belongs to an archived project.
+      const activeProject =
+        chat.projectId === null
+          ? undefined
+          : yield* store
+              .getProject(scope, chat.projectId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+      const codebase =
+        chat.codebaseId === null || activeProject === undefined || activeProject.archivedAt !== null
+          ? undefined
+          : yield* store
+              .getCodebase(scope, chat.codebaseId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+      const execution = yield* resolveExecutionDirectory({
+        chat,
+        codebase,
+        guard: directories,
+      }).pipe(
+        Effect.map((dir) => ({ ok: true as const, dir })),
+        Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
+      );
+      if (!execution.ok) {
+        return { ok: false as const, error: "invalid_state" as const, message: execution.message };
+      }
+
       let validatedAttachments = request.attachments;
       if (request.attachments !== undefined && request.attachments.length > 0) {
         const staged = yield* validateAndStageRunAttachments({
@@ -748,7 +806,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         target: effectiveTarget,
         requestedPermissionMode,
         attachments: validatedAttachments ?? [],
-        workDir,
+        workDir: execution.dir.kind === "codebase" ? execution.dir.dir : workDir,
+        inputsDir: execution.dir.kind === "codebase" ? workDir : null,
         resumeGeneration: extra?.resumeGeneration ?? 0,
       });
       yield* pumpScheduler;
