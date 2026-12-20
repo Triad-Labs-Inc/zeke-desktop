@@ -265,6 +265,17 @@
   --slide-selection: #37352f;
   --slide-selection-ring: transparent;
   --slide-handle: #ffffff;
+  /*
+   * A coding thread's diff (studio-diff-view.tsx): added and removed lines
+   * as faint green and clay tints of the page, their line numbers on a
+   * slightly stronger tint, and the +/- counts in a darker ink of each.
+   */
+  --diff-add: #2f7d4f12;
+  --diff-add-strong: #2f7d4f24;
+  --diff-add-foreground: #2a7247;
+  --diff-del: #c2603f12;
+  --diff-del-strong: #c2603f24;
+  --diff-del-foreground: #ad4a2b;
   color-scheme: light;
 }
 
@@ -334,6 +345,12 @@
   --onboarding-canvas: #191816;
   --onboarding-surface: #22211f;
   --onboarding-border: #2e2c2a;
+  --diff-add: #4cc47e17;
+  --diff-add-strong: #4cc47e2e;
+  --diff-add-foreground: #6fd197;
+  --diff-del: #e08b6b17;
+  --diff-del-strong: #e08b6b2e;
+  --diff-del-foreground: #f0a184;
   color-scheme: dark;
 }
 
@@ -412,6 +429,12 @@
   --color-border-strong: var(--border-strong);
   --color-clay: var(--clay);
   --color-clay-foreground: var(--clay-foreground);
+  --color-diff-add: var(--diff-add);
+  --color-diff-add-strong: var(--diff-add-strong);
+  --color-diff-add-foreground: var(--diff-add-foreground);
+  --color-diff-del: var(--diff-del);
+  --color-diff-del-strong: var(--diff-del-strong);
+  --color-diff-del-foreground: var(--diff-del-foreground);
   --color-mention: var(--mention);
   --color-mention-chip: var(--mention-chip);
   --color-mention-chip-selected: var(--mention-chip-selected);

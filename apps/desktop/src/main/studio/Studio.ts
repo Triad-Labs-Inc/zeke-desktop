@@ -1,3 +1,5 @@
+import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
+import type { StudioChatPrStatus } from "@zeke/shared/studioPrLoop";
 import {
   type RunnerProviderCapability,
   type RunnerSupervisorPhase,
@@ -16,6 +18,13 @@ import type {
   StudioChatFolderRequest,
   StudioChatPage,
   StudioChatWorktreeInfo,
+  StudioChatFileDiffRequest,
+  StudioCommitChatChangesRequest,
+  StudioCommitResult,
+  StudioCreateChatPrRequest,
+  StudioCreatePrResult,
+  StudioMergeChatPrRequest,
+  StudioPushResult,
   StudioDeleteChatOptions,
   StudioDeleteChatResult,
   StudioCreateChatRequest,
@@ -43,6 +52,7 @@ import {
 import { makeStudioCapabilities } from "./studioCapabilities.ts";
 import { makeStudioCodebaseService, type StudioCodebaseService } from "./studioCodebases.ts";
 import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
+import { makeStudioChatGit } from "./studioChatGit.ts";
 import { makeStudioChatWorktree } from "./studioChatWorktree.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
 import { makeCheckoutLeases } from "./studioWorktrees.ts";
@@ -113,6 +123,8 @@ export class StudioConfig extends Context.Service<
     readonly indexWorkerFactory?: ExtractionWorkerFactory;
     readonly sheetsWorkerFactory?: SheetsWorkerFactory;
     readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
+    /** Tests pin `gh` (or `null` for none); the app looks one up. */
+    readonly ghBinary?: string | null;
   }
 >()("@zeke/desktop/StudioConfig") {}
 
@@ -150,6 +162,27 @@ export interface StudioService
   readonly revealChatFolder: (
     request: StudioChatFolderRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>>;
+  readonly getChatDiffSummary: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<StudioChatDiffSummary>>;
+  readonly getChatFileDiff: (
+    request: StudioChatFileDiffRequest,
+  ) => Effect.Effect<StudioAnswer<StudioChatFileDiff>>;
+  readonly getChatPrStatus: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<StudioChatPrStatus>>;
+  readonly commitChatChanges: (
+    request: StudioCommitChatChangesRequest,
+  ) => Effect.Effect<StudioAnswer<StudioCommitResult>>;
+  readonly pushChatBranch: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<StudioPushResult>>;
+  readonly createChatPr: (
+    request: StudioCreateChatPrRequest,
+  ) => Effect.Effect<StudioAnswer<StudioCreatePrResult>>;
+  readonly mergeChatPr: (
+    request: StudioMergeChatPrRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly merged: true }>>;
   readonly setVisibleChat: (
     chatId: string | null,
     expectedScope?: StudioScope,
@@ -292,6 +325,11 @@ const makeStudio = Effect.gen(function* () {
   // One lease per repository for `git worktree add/remove`, shared by runs and deletes.
   const checkoutLeases = makeCheckoutLeases();
   const chatWorktree = makeStudioChatWorktree({ store, directories, leases: checkoutLeases });
+  const chatGit = makeStudioChatGit({
+    gitFolderOfContext: chatWorktree.gitFolderOfContext,
+    leases: checkoutLeases,
+    ...(config.ghBinary !== undefined ? { ghBinary: config.ghBinary } : {}),
+  });
 
   const dispatcher = makeStudioDispatcher({
     checkoutLeases,
@@ -506,6 +544,39 @@ const makeStudio = Effect.gen(function* () {
         return yield* work(activeScope);
       }),
     );
+
+  /** A commit or push mid-task could take half-written edits, or race the agent's own Git. */
+  const chatIsWorking = (ctx: { readonly scope: StudioScope; readonly chat: StudioChat } | null) =>
+    ctx !== null &&
+    scheduler.activeMatching(
+      (entry) => entry.scopeKey === scopeKeyOf(ctx.scope) && entry.chatId === ctx.chat.chatId,
+    ).length > 0;
+
+  const stillWorking = {
+    ok: false as const,
+    error: "invalid_state" as const,
+    message: "Studio is still working in this thread. Commit and push once the task finishes.",
+  };
+
+  /**
+   * Reads a thread's context under `scopeSyncMutex`, then runs `run` after the
+   * mutex is released, so `git` and `gh` never hold up other Studio calls.
+   */
+  const outsideScopeLock = <A>(
+    request: { readonly chatId: string; readonly expectedScope?: StudioScope | undefined },
+    run: (ctx: Parameters<typeof chatGit.diffSummary>[0]) => Effect.Effect<StudioAnswer<A>>,
+  ): Effect.Effect<StudioAnswer<A>> =>
+    Effect.gen(function* () {
+      const ctxAnswer = yield* withActiveScope(request.expectedScope, (scope) =>
+        chatWorktree
+          .readContext(scope, request.chatId)
+          .pipe(Effect.map((ctx) => ({ ok: true as const, data: ctx }))),
+      );
+      if (!ctxAnswer.ok) {
+        return ctxAnswer;
+      }
+      return yield* run(ctxAnswer.data);
+    });
 
   const fileOps = makeStudioFileOperations({
     enabled: config.enabled,
@@ -952,6 +1023,27 @@ const makeStudio = Effect.gen(function* () {
         }
         return yield* chatWorktree.revealWithContext(ctxAnswer.data);
       }),
+
+    getChatDiffSummary: (request) => outsideScopeLock(request, chatGit.diffSummary),
+
+    getChatFileDiff: (request) =>
+      outsideScopeLock(request, (ctx) => chatGit.fileDiff(ctx, request.filePath)),
+
+    getChatPrStatus: (request) => outsideScopeLock(request, chatGit.prStatus),
+
+    commitChatChanges: (request) =>
+      outsideScopeLock(request, (ctx) =>
+        chatIsWorking(ctx) ? Effect.succeed(stillWorking) : chatGit.commit(ctx, request),
+      ),
+
+    pushChatBranch: (request) =>
+      outsideScopeLock(request, (ctx) =>
+        chatIsWorking(ctx) ? Effect.succeed(stillWorking) : chatGit.push(ctx),
+      ),
+
+    createChatPr: (request) => outsideScopeLock(request, (ctx) => chatGit.createPr(ctx, request)),
+
+    mergeChatPr: (request) => outsideScopeLock(request, (ctx) => chatGit.mergePr(ctx, request)),
 
     setVisibleChat: (chatId, expectedScope) =>
       scopeSyncMutex.withPermits(1)(

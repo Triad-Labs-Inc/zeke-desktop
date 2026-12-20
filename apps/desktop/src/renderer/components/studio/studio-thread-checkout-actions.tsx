@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { Button } from "../ui/button.tsx";
+import { StudioChangesHeaderPills } from "./studio-changes-chrome.tsx";
 
 const copiedResetMillis = 1_500;
 
@@ -51,6 +52,7 @@ export function StudioThreadCheckoutActions() {
 
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1">
+      <StudioChangesHeaderPills />
       {branch !== null ? (
         <Button
           type="button"

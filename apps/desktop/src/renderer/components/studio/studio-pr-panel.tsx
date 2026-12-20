@@ -1,0 +1,612 @@
+import {
+  buildStudioAddressFeedbackPrompt,
+  type StudioChatPrStatus,
+  type StudioChatPullRequest,
+  type StudioPrCheck,
+  type StudioPrMergeMethod,
+  studioPrUnavailableText,
+} from "@zeke/shared/studioPrLoop";
+import {
+  CircleCheckIcon,
+  CircleDashedIcon,
+  CircleMinusIcon,
+  CircleXIcon,
+  ExternalLinkIcon,
+  LoaderCircleIcon,
+  RefreshCwIcon,
+  XIcon,
+} from "lucide-react";
+import { memo, type ReactNode, useCallback, useEffect, useState } from "react";
+import { changedSummaryOf, changedFilesLabel } from "../../lib/studioGitReview.ts";
+import { useStudioStore } from "../../lib/studioStore.ts";
+import { cn } from "../../lib/utils.ts";
+import { Button } from "../ui/button.tsx";
+import { Input } from "../ui/input.tsx";
+import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
+import { Switch } from "../ui/switch.tsx";
+import { Textarea } from "../ui/textarea.tsx";
+import { StudioDiffCounts } from "./studio-diff-pane.tsx";
+import { StudioSidePane } from "./studio-side-pane.tsx";
+
+const mergeMethodLabels: Readonly<Record<StudioPrMergeMethod, string>> = {
+  squash: "Squash",
+  merge: "Merge",
+  rebase: "Rebase",
+};
+
+/** Opens a PR or check link in the browser; only web links. */
+const openLink = (url: string | null) => {
+  if (url !== null && url.startsWith("https://")) {
+    window.zeke.openMessageLink(url).catch(() => undefined);
+  }
+};
+
+function Section({ title, children }: { readonly title: string; readonly children: ReactNode }) {
+  return (
+    <section className="space-y-2 border-b border-border px-4 py-3.5">
+      <h3 className="text-[12px]/4 font-medium text-muted-foreground">{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+const checkIcons = {
+  passed: { Icon: CircleCheckIcon, tone: "text-online" },
+  failed: { Icon: CircleXIcon, tone: "text-diff-del-foreground" },
+  skipped: { Icon: CircleMinusIcon, tone: "text-muted-foreground" },
+  pending: { Icon: CircleDashedIcon, tone: "text-muted-foreground" },
+} as const;
+
+function CheckIconFor({ check }: { readonly check: StudioPrCheck }) {
+  const { Icon, tone } = checkIcons[check.status];
+  return <Icon aria-hidden="true" className={cn("size-3.5 shrink-0", tone)} />;
+}
+
+const checkWords: Readonly<Record<StudioPrCheck["status"], string>> = {
+  passed: "passed",
+  failed: "failed",
+  pending: "running",
+  skipped: "skipped",
+};
+
+const prStateLabel = (pr: StudioChatPullRequest): string =>
+  pr.state === "merged"
+    ? "Merged"
+    : pr.state === "closed"
+      ? "Closed"
+      : pr.isDraft
+        ? "Draft"
+        : "Open";
+
+/** The two-step merge: Merge PR only reveals this bar; Confirm merge sends the head the person saw. */
+function MergeConfirmBar({
+  pr,
+  baseBranch,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  readonly pr: StudioChatPullRequest;
+  readonly baseBranch: string;
+  readonly busy: boolean;
+  readonly onConfirm: (method: StudioPrMergeMethod) => void;
+  readonly onCancel: () => void;
+}) {
+  const [method, setMethod] = useState<StudioPrMergeMethod>("squash");
+  return (
+    <div
+      role="group"
+      aria-label="Confirm merge"
+      className="space-y-2.5 rounded-md border border-border bg-muted/40 p-3"
+    >
+      <p className="text-[13px]/5 font-medium text-foreground">
+        Merge PR #{pr.number} into {baseBranch}?
+      </p>
+      <SegmentedControl<StudioPrMergeMethod>
+        aria-label="Merge method"
+        value={method}
+        onValueChange={(next) => {
+          if (next === "squash" || next === "merge" || next === "rebase") {
+            setMethod(next);
+          }
+        }}
+      >
+        {(["squash", "merge", "rebase"] as const).map((value) => (
+          <SegmentedControlItem key={value} value={value} className="text-[12px]">
+            {mergeMethodLabels[value]}
+          </SegmentedControlItem>
+        ))}
+      </SegmentedControl>
+      <div className="flex items-center gap-2">
+        <Button type="button" size="md" disabled={busy} onClick={() => onConfirm(method)}>
+          Confirm merge
+        </Button>
+        <Button type="button" variant="ghost" size="md" disabled={busy} onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function PullRequestStatus({
+  chatId,
+  status,
+  pr,
+  busy,
+  onRun,
+  onRefresh,
+}: {
+  readonly chatId: string;
+  readonly status: StudioChatPrStatus;
+  readonly pr: StudioChatPullRequest;
+  readonly busy: boolean;
+  readonly onRun: (work: () => Promise<string | null>) => void;
+  readonly onRefresh: () => void;
+}) {
+  const actions = useStudioStore((s) => s.actions);
+  const [confirming, setConfirming] = useState(false);
+  const feedback = pr.state === "open" ? buildStudioAddressFeedbackPrompt(pr) : null;
+  const baseBranch = status.baseBranch ?? "main";
+
+  return (
+    <>
+      <Section title="Pull request">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => openLink(pr.url)}
+            className="inline-flex items-center gap-1 rounded-sm text-[13px]/5 font-medium text-link hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            PR #{pr.number}
+            <ExternalLinkIcon aria-hidden="true" className="size-3" />
+          </button>
+          <span
+            data-pr-state={pr.state}
+            className="rounded-full border border-border px-2 text-[11px]/5 text-muted-foreground"
+          >
+            {prStateLabel(pr)}
+          </span>
+        </div>
+        <p className="text-[13px]/5 text-foreground">{pr.title}</p>
+        {pr.state === "open" && status.aheadCount > 0 ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            disabled={busy}
+            onClick={() =>
+              onRun(async () => {
+                const pushed = await actions.pushChatBranch(chatId);
+                return pushed.ok ? null : pushed.message;
+              })
+            }
+          >
+            Push {status.aheadCount} new {status.aheadCount === 1 ? "commit" : "commits"}
+          </Button>
+        ) : null}
+      </Section>
+
+      {pr.checks.length > 0 ? (
+        <Section title="Checks">
+          <ul className="space-y-1.5">
+            {pr.checks.map((check, index) => (
+              <li
+                key={`${check.name}-${index}`}
+                data-check-status={check.status}
+                className="flex items-center gap-2 text-[12.5px]/5"
+              >
+                <CheckIconFor check={check} />
+                <span className="min-w-0 flex-1 truncate text-foreground">{check.name}</span>
+                <span className="text-muted-foreground">{checkWords[check.status]}</span>
+                {check.url !== null ? (
+                  <button
+                    type="button"
+                    aria-label={`Details for ${check.name}`}
+                    onClick={() => openLink(check.url)}
+                    className="rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <ExternalLinkIcon aria-hidden="true" className="size-3" />
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      ) : null}
+
+      {pr.comments.length > 0 ? (
+        <Section title="Review comments">
+          <ul className="space-y-3">
+            {pr.comments.map((comment) => (
+              <li key={comment.id} className="space-y-1">
+                <p className="flex items-center gap-1.5 text-[12px]/4 text-muted-foreground">
+                  <span className="font-medium text-foreground">{comment.author}</span>
+                  {comment.path !== null ? (
+                    <span className="truncate font-mono text-[11px]">
+                      {comment.path}
+                      {comment.line !== null ? `:${comment.line}` : ""}
+                    </span>
+                  ) : null}
+                  {comment.url !== null ? (
+                    <button
+                      type="button"
+                      aria-label={`Open comment by ${comment.author}`}
+                      onClick={() => openLink(comment.url)}
+                      className="ml-auto rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      <ExternalLinkIcon aria-hidden="true" className="size-3" />
+                    </button>
+                  ) : null}
+                </p>
+                <p className="line-clamp-4 text-[12.5px]/5 whitespace-pre-wrap text-foreground">
+                  {comment.body}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      ) : null}
+
+      {pr.state === "open" ? (
+        <div className="space-y-2.5 px-4 py-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {feedback !== null ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                onClick={() => {
+                  actions.setDraft(chatId, feedback);
+                  actions.closePrPanel();
+                  requestAnimationFrame(() => {
+                    document
+                      .querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Studio"]')
+                      ?.focus();
+                  });
+                }}
+              >
+                Address feedback
+              </Button>
+            ) : null}
+            {!confirming ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                disabled={busy || pr.headSha === null}
+                onClick={() => setConfirming(true)}
+              >
+                Merge PR
+              </Button>
+            ) : null}
+          </div>
+          {confirming && pr.headSha !== null ? (
+            <MergeConfirmBar
+              pr={pr}
+              baseBranch={baseBranch}
+              busy={busy}
+              onCancel={() => setConfirming(false)}
+              onConfirm={(method) => {
+                const headSha = pr.headSha;
+                if (headSha === null) {
+                  return;
+                }
+                onRun(async () => {
+                  const merged = await actions.mergeChatPr(chatId, {
+                    prNumber: pr.number,
+                    expectedHeadSha: headSha,
+                    method,
+                  });
+                  setConfirming(false);
+                  if (!merged.ok) {
+                    onRefresh();
+                    return merged.message;
+                  }
+                  return null;
+                });
+              }}
+            />
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function OpenPrForm({
+  chatId,
+  status,
+  defaultTitle,
+  busy,
+  onRun,
+}: {
+  readonly chatId: string;
+  readonly status: StudioChatPrStatus;
+  readonly defaultTitle: string;
+  readonly busy: boolean;
+  readonly onRun: (work: () => Promise<string | null>) => void;
+}) {
+  const actions = useStudioStore((s) => s.actions);
+  const [title, setTitle] = useState(defaultTitle);
+  const [body, setBody] = useState("");
+  const [draft, setDraft] = useState(false);
+  const baseBranch = status.baseBranch ?? "main";
+  return (
+    <Section title="Open a pull request">
+      <form
+        className="space-y-2.5"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (title.trim().length === 0) {
+            return;
+          }
+          onRun(async () => {
+            const created = await actions.createChatPr(chatId, {
+              title: title.trim(),
+              body,
+              baseBranch,
+              draft,
+            });
+            return created.ok ? null : created.message;
+          });
+        }}
+      >
+        <Input aria-label="PR title" value={title} onValueChange={setTitle} placeholder="Title" />
+        <Textarea
+          aria-label="PR description"
+          value={body}
+          onValueChange={setBody}
+          placeholder="What changed, and why (optional)"
+          className="min-h-20 text-[13px]/5"
+        />
+        <div className="flex items-center gap-3 text-[12px]/4 text-muted-foreground">
+          <span>
+            Into <span className="font-mono text-foreground">{baseBranch}</span>
+          </span>
+          <label className="ml-auto flex items-center gap-2">
+            <Switch checked={draft} onCheckedChange={setDraft} />
+            Draft
+          </label>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button type="submit" size="md" disabled={busy || title.trim().length === 0}>
+            Open PR
+          </Button>
+          {status.aheadCount > 0 || !status.hasUpstream ? (
+            <span className="text-[12px]/4 text-muted-foreground">Pushes the branch first.</span>
+          ) : null}
+        </div>
+      </form>
+    </Section>
+  );
+}
+
+/**
+ * The minimum GitHub loop for a coding thread (board 04): commit what changed,
+ * push the branch, open a PR, follow its checks and review comments, and
+ * merge it after an explicit confirmation. Without GitHub CLI, commit and
+ * push still work and a calm note says what PRs need.
+ */
+export const StudioPrPanel = memo(function StudioPrPanel() {
+  const chatId = useStudioStore((s) =>
+    s.activeView === "chats" && s.prPanelChatId !== null && s.prPanelChatId === s.selectedChatId
+      ? s.prPanelChatId
+      : null,
+  );
+  // Keyed by thread: a commit message, error, or busy state never carries to another thread.
+  return chatId === null ? null : <StudioPrPanelBody key={chatId} chatId={chatId} />;
+});
+
+function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
+  const status = useStudioStore((s) => s.prStatuses[chatId]);
+  const changes = useStudioStore((s) => changedSummaryOf(s, chatId));
+  const chatTitle = useStudioStore((s) => {
+    const chat =
+      s.chatPages[chatId]?.chat ?? s.chats.find((entry) => entry.chat.chatId === chatId)?.chat;
+    return chat?.title ?? "";
+  });
+  const actions = useStudioStore((s) => s.actions);
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState("");
+
+  const read = useCallback(
+    (id: string) =>
+      Promise.all([actions.refreshPrStatus(id), actions.refreshDiffSummary(id)]).then(([result]) =>
+        setError(result.ok ? null : result.message),
+      ),
+    [actions],
+  );
+
+  const refresh = useCallback(() => {
+    setLoading(true);
+    void read(chatId).finally(() => setLoading(false));
+  }, [chatId, read]);
+
+  // A fresh read each time the panel opens on a thread.
+  useEffect(() => {
+    void read(chatId);
+  }, [chatId, read]);
+
+  const run = useCallback(
+    (work: () => Promise<string | null>) => {
+      setBusy(true);
+      setError(null);
+      void work()
+        .then((failure) => {
+          setError(failure);
+          refresh();
+        })
+        .finally(() => setBusy(false));
+    },
+    [refresh],
+  );
+
+  const unavailable =
+    status !== undefined ? studioPrUnavailableText(status.unavailableReason) : null;
+  const canPush =
+    status !== undefined &&
+    status.unavailableReason !== "on_default_branch" &&
+    status.unavailableReason !== "no_remote" &&
+    status.unavailableReason !== "no_git" &&
+    status.branch !== null &&
+    (status.aheadCount > 0 || !status.hasUpstream);
+  const pr = status?.pr ?? null;
+
+  return (
+    <StudioSidePane label="Commit and PR" defaultWidthPx={400} onClose={actions.closePrPanel}>
+      <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
+        <h2 className="text-[13px]/5 font-medium text-foreground">Commit & PR</h2>
+        {status?.branch !== null && status?.branch !== undefined ? (
+          <span className="truncate font-mono text-[11.5px]/4 text-muted-foreground">
+            {status.branch}
+          </span>
+        ) : null}
+        <div className="ml-auto flex items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-label="Refresh"
+            disabled={loading}
+            onClick={refresh}
+            className="size-7 p-0 text-muted-foreground [&_svg]:size-3.5"
+          >
+            <RefreshCwIcon
+              aria-hidden="true"
+              className={cn(loading && "animate-spin motion-reduce:animate-none")}
+            />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-label="Close Commit & PR"
+            onClick={actions.closePrPanel}
+            className="size-7 p-0 text-muted-foreground [&_svg]:size-3.5"
+          >
+            <XIcon aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {error !== null ? (
+          <p
+            role="alert"
+            className="border-b border-border bg-muted/40 px-4 py-2 text-[12.5px]/5 text-foreground"
+          >
+            {error}
+          </p>
+        ) : null}
+
+        {status === undefined ? (
+          <div className="flex items-center justify-center p-8 text-[13px]/5 text-muted-foreground">
+            <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
+            Reading this branch…
+          </div>
+        ) : (
+          <>
+            {status.hasUncommittedChanges ? (
+              <Section title="Commit changes">
+                {changes !== null ? (
+                  <p className="flex items-center gap-2 text-[12.5px]/5 text-foreground">
+                    {changedFilesLabel(changes)}
+                    <StudioDiffCounts
+                      additions={changes.totalAdditions}
+                      deletions={changes.totalDeletions}
+                      className="text-[12px]"
+                    />
+                  </p>
+                ) : null}
+                <form
+                  className="flex items-center gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const text = message.trim();
+                    if (text.length === 0) {
+                      return;
+                    }
+                    run(async () => {
+                      const committed = await actions.commitChatChanges(chatId, text);
+                      if (committed.ok) {
+                        setMessage("");
+                        return null;
+                      }
+                      return committed.message;
+                    });
+                  }}
+                >
+                  <Input
+                    aria-label="Commit message"
+                    value={message}
+                    onValueChange={setMessage}
+                    placeholder="What this change does"
+                  />
+                  <Button type="submit" size="md" disabled={busy || message.trim().length === 0}>
+                    Commit
+                  </Button>
+                </form>
+              </Section>
+            ) : null}
+
+            {pr === null || pr.state !== "open" ? (
+              <>
+                {canPush && (!status.available || pr !== null) ? (
+                  <Section title="Push">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="md"
+                      disabled={busy}
+                      onClick={() =>
+                        run(async () => {
+                          const pushed = await actions.pushChatBranch(chatId);
+                          return pushed.ok ? null : pushed.message;
+                        })
+                      }
+                    >
+                      Push branch
+                    </Button>
+                  </Section>
+                ) : null}
+                {status.available && (pr === null || pr.state === "closed") ? (
+                  <OpenPrForm
+                    key={chatId}
+                    chatId={chatId}
+                    status={status}
+                    defaultTitle={chatTitle}
+                    busy={busy}
+                    onRun={run}
+                  />
+                ) : null}
+              </>
+            ) : null}
+
+            {pr !== null ? (
+              <PullRequestStatus
+                chatId={chatId}
+                status={status}
+                pr={pr}
+                busy={busy}
+                onRun={run}
+                onRefresh={refresh}
+              />
+            ) : null}
+
+            {unavailable !== null ? (
+              <p
+                data-pr-unavailable={status.unavailableReason ?? undefined}
+                className="px-4 py-3.5 text-[12.5px]/5 text-muted-foreground"
+              >
+                {unavailable}
+              </p>
+            ) : null}
+          </>
+        )}
+      </div>
+    </StudioSidePane>
+  );
+}

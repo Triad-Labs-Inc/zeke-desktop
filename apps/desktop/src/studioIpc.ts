@@ -38,6 +38,8 @@ import type {
   StudioSheetsWorkbook,
   StudioSlidesDeck,
 } from "@zeke/shared";
+import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
+import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studioPrLoop";
 import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
 
@@ -105,6 +107,13 @@ export const StudioIpcChannel = {
   openStudioChatInTerminal: "studio:open-chat-in-terminal",
   openStudioChatInEditor: "studio:open-chat-in-editor",
   revealStudioChatFolder: "studio:reveal-chat-folder",
+  getStudioChatDiffSummary: "studio:get-chat-diff-summary",
+  getStudioChatFileDiff: "studio:get-chat-file-diff",
+  getStudioChatPrStatus: "studio:get-chat-pr-status",
+  commitStudioChatChanges: "studio:commit-chat-changes",
+  pushStudioChatBranch: "studio:push-chat-branch",
+  createStudioChatPr: "studio:create-chat-pr",
+  mergeStudioChatPr: "studio:merge-chat-pr",
   getStudioSettings: "studio:get-settings",
   updateStudioSettings: "studio:update-settings",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
@@ -169,6 +178,13 @@ export const studioChannels = [
   StudioIpcChannel.openStudioChatInTerminal,
   StudioIpcChannel.openStudioChatInEditor,
   StudioIpcChannel.revealStudioChatFolder,
+  StudioIpcChannel.getStudioChatDiffSummary,
+  StudioIpcChannel.getStudioChatFileDiff,
+  StudioIpcChannel.getStudioChatPrStatus,
+  StudioIpcChannel.commitStudioChatChanges,
+  StudioIpcChannel.pushStudioChatBranch,
+  StudioIpcChannel.createStudioChatPr,
+  StudioIpcChannel.mergeStudioChatPr,
   StudioIpcChannel.getStudioSettings,
   StudioIpcChannel.updateStudioSettings,
 ] as const;
@@ -469,6 +485,53 @@ export interface StudioChatWorktreeInfo {
 
 export interface StudioChatFolderRequest extends StudioExpectedScopeGuard {
   readonly chatId: string;
+}
+
+export interface StudioChatFileDiffRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  /** A path Git reports as changed, relative to the thread's checkout. */
+  readonly filePath: string;
+}
+
+export interface StudioCommitChatChangesRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  readonly message: string;
+  /** Stage every change, new files too, before committing. Missing means `true`. */
+  readonly stageAll?: boolean;
+}
+
+export interface StudioCommitResult {
+  readonly sha: string;
+  readonly branch: string | null;
+}
+
+export interface StudioPushResult {
+  readonly branch: string;
+  readonly remote: string;
+}
+
+export interface StudioCreateChatPrRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  readonly title: string;
+  readonly body: string;
+  /** Missing uses the repository's default branch. */
+  readonly baseBranch?: string;
+  readonly draft?: boolean;
+}
+
+export interface StudioCreatePrResult {
+  readonly url: string;
+  readonly number: number | null;
+}
+
+export interface StudioMergeChatPrRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  readonly prNumber: number;
+  /** The PR head the person confirmed; a newer head refuses the merge. */
+  readonly expectedHeadSha: string;
+  readonly method?: StudioPrMergeMethod;
+  /** Only the explicit Confirm merge sends this. */
+  readonly confirmed: true;
 }
 
 export interface StudioSetChatExecutionTargetRequest extends StudioExpectedScopeGuard {
@@ -1002,6 +1065,28 @@ export interface StudioZekeApi {
   readonly revealStudioChatFolder: (
     request: StudioChatFolderRequest,
   ) => Promise<StudioAnswer<{ readonly revealed: boolean }>>;
+  /** What the thread changed in its Git checkout; `hasGitRepo: false` without one. */
+  readonly getStudioChatDiffSummary: (
+    request: StudioChatFolderRequest,
+  ) => Promise<StudioAnswer<StudioChatDiffSummary>>;
+  readonly getStudioChatFileDiff: (
+    request: StudioChatFileDiffRequest,
+  ) => Promise<StudioAnswer<StudioChatFileDiff>>;
+  readonly getStudioChatPrStatus: (
+    request: StudioChatFolderRequest,
+  ) => Promise<StudioAnswer<StudioChatPrStatus>>;
+  readonly commitStudioChatChanges: (
+    request: StudioCommitChatChangesRequest,
+  ) => Promise<StudioAnswer<StudioCommitResult>>;
+  readonly pushStudioChatBranch: (
+    request: StudioChatFolderRequest,
+  ) => Promise<StudioAnswer<StudioPushResult>>;
+  readonly createStudioChatPr: (
+    request: StudioCreateChatPrRequest,
+  ) => Promise<StudioAnswer<StudioCreatePrResult>>;
+  readonly mergeStudioChatPr: (
+    request: StudioMergeChatPrRequest,
+  ) => Promise<StudioAnswer<{ readonly merged: true }>>;
   readonly getStudioSettings: (
     expectedScope?: StudioScope,
   ) => Promise<StudioAnswer<StudioSettings>>;

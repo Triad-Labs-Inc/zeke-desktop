@@ -179,6 +179,9 @@ export const createStudioPreviewAndSearchActions = (
       set((prev) => ({
         previewTarget: { fileId, versionNumber: targetVersion },
         previewState: { status: "loading", fileId, versionNumber: targetVersion },
+        // One pane on the right: a file preview replaces the diff viewer or PR panel.
+        diffPane: null,
+        prPanelChatId: null,
         ...(prev.previewDisclosure !== null &&
         (prev.previewDisclosure.fileId !== fileId ||
           prev.previewDisclosure.versionNumber !== targetVersion)

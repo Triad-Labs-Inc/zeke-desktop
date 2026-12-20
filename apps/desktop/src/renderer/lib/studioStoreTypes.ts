@@ -26,6 +26,8 @@ import type {
   StudioDocumentKind,
   StudioDocumentPatchRequest,
 } from "@zeke/shared/studioDocumentContracts";
+import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
+import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studioPrLoop";
 import { sameStudioScope } from "@zeke/shared/studioState";
 import { defaultStudioSettings } from "@zeke/shared/studioTitles";
 import type {
@@ -35,6 +37,8 @@ import type {
   StudioChatPage,
   StudioChatSummary,
   StudioChatWorktreeInfo,
+  StudioCommitResult,
+  StudioCreatePrResult,
   StudioDeleteChatOptions,
   StudioDocumentIpcAnswer,
   StudioDocumentPatchResult,
@@ -96,6 +100,13 @@ export interface StudioExecutionTarget {
 /** A codebase action's outcome: its data, or the plain message to show in place. */
 export type StudioCodebaseResult<T> =
   { readonly ok: true; readonly data: T } | { readonly ok: false; readonly message: string };
+
+/** The diff viewer beside a coding thread, and the changed file it shows. */
+export interface StudioDiffPaneTarget {
+  readonly chatId: string;
+  /** `null` shows the first changed file. */
+  readonly filePath: string | null;
+}
 
 /** `project` is a project's home page (`studio-project-home.tsx`). */
 export type StudioActiveView = "chats" | "files" | "project";
@@ -189,6 +200,14 @@ export interface StudioStoreState {
   readonly previewTarget: StudioPreviewTarget | null;
   readonly previewState: StudioPreviewLoadState;
   readonly previewDisclosure: StudioPreviewDisclosure | null;
+  /** What each Git-backed thread changed, as last read; a thread without one has none yet. */
+  readonly diffSummaries: Readonly<Record<string, StudioChatDiffSummary>>;
+  /** Pull request status per thread, as the PR panel last read it. */
+  readonly prStatuses: Readonly<Record<string, StudioChatPrStatus>>;
+  /** The diff viewer in the right pane; it and the file preview never show together. */
+  readonly diffPane: StudioDiffPaneTarget | null;
+  /** The thread whose Commit & PR panel is open in the right pane. */
+  readonly prPanelChatId: string | null;
   /** The doc a New doc just made: its title takes the caret when its editor opens. */
   readonly pendingTitleFocusFileId: string | null;
   readonly fileSearchQuery: string;
@@ -404,6 +423,42 @@ export interface StudioStoreActions {
   readonly openChatInTerminal: (chatId: string) => Promise<void>;
   readonly openChatInEditor: (chatId: string) => Promise<void>;
   readonly revealChatFolder: (chatId: string) => Promise<void>;
+  /** Reads what a thread changed again; one read per thread at a time. */
+  readonly refreshDiffSummary: (chatId: string) => Promise<StudioChatDiffSummary | null>;
+  readonly loadFileDiff: (
+    chatId: string,
+    filePath: string,
+  ) => Promise<StudioCodebaseResult<StudioChatFileDiff>>;
+  /** Opens the diff viewer beside the thread (closing a file preview or the PR panel). */
+  readonly openDiffPane: (chatId: string, filePath?: string | null) => void;
+  readonly selectDiffFile: (filePath: string) => void;
+  readonly closeDiffPane: () => void;
+  readonly openPrPanel: (chatId: string) => void;
+  readonly closePrPanel: () => void;
+  readonly refreshPrStatus: (chatId: string) => Promise<StudioCodebaseResult<StudioChatPrStatus>>;
+  readonly commitChatChanges: (
+    chatId: string,
+    message: string,
+  ) => Promise<StudioCodebaseResult<StudioCommitResult>>;
+  readonly pushChatBranch: (chatId: string) => Promise<StudioCodebaseResult<boolean>>;
+  readonly createChatPr: (
+    chatId: string,
+    input: {
+      readonly title: string;
+      readonly body: string;
+      readonly baseBranch?: string;
+      readonly draft: boolean;
+    },
+  ) => Promise<StudioCodebaseResult<StudioCreatePrResult>>;
+  /** Merges only with the head the person confirmed; `confirmed` is always sent `true`. */
+  readonly mergeChatPr: (
+    chatId: string,
+    input: {
+      readonly prNumber: number;
+      readonly expectedHeadSha: string;
+      readonly method: StudioPrMergeMethod;
+    },
+  ) => Promise<StudioCodebaseResult<boolean>>;
   readonly applyChangedEvent: (event: StudioChangedEvent) => void;
   readonly applyInvalidatedEvent: (event: StudioInvalidatedEvent) => void;
   readonly resetForTests: () => void;
@@ -452,6 +507,10 @@ export const initialScopedFields = (): Omit<
   previewTarget: null,
   previewState: { status: "idle" },
   previewDisclosure: null,
+  diffSummaries: {},
+  prStatuses: {},
+  diffPane: null,
+  prPanelChatId: null,
   pendingTitleFocusFileId: null,
   fileSearchQuery: "",
   fileSearchFilter: "all",

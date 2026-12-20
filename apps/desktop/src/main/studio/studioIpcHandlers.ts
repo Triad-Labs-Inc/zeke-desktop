@@ -40,12 +40,23 @@ import {
   type StudioSettings,
   StudioTitleModelSetting,
 } from "@zeke/shared";
+import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
+import {
+  type StudioChatPrStatus,
+  studioCommitMessageMaxLength,
+  studioPrBodyMaxLength,
+  studioPrMergeMethods,
+  studioPrTitleMaxLength,
+} from "@zeke/shared/studioPrLoop";
 import { Effect, Option, Schema } from "effect";
 import {
   type StudioAnswer,
   type StudioChannel,
   type StudioChatPage,
   type StudioChatWorktreeInfo,
+  type StudioCommitResult,
+  type StudioCreatePrResult,
+  type StudioPushResult,
   type StudioDeleteChatResult,
   type StudioDocumentIpcAnswer,
   type StudioImportSpreadsheetCopyResult,
@@ -462,6 +473,63 @@ const decodeShowDocumentExport = Schema.decodeUnknownOption(
   Schema.Struct({ exportId: Schema.String }),
 );
 
+const nonBlankText = (maxLength: number, title: string) =>
+  Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(maxLength),
+    Schema.makeFilter((value) => value.trim().length > 0 && !value.includes("\0"), { title }),
+  );
+
+const decodeChatFileDiff = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    // Main checks it again against the files Git reports as changed.
+    filePath: nonBlankText(4_096, "ChangedFilePath"),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeCommitChatChanges = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    message: nonBlankText(studioCommitMessageMaxLength, "CommitMessage"),
+    stageAll: Schema.optionalKey(Schema.Boolean),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeCreateChatPr = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    title: nonBlankText(studioPrTitleMaxLength, "PrTitle"),
+    body: Schema.String.check(
+      Schema.isMaxLength(studioPrBodyMaxLength),
+      Schema.makeFilter((value) => !value.includes("\0"), { title: "PrBody" }),
+    ),
+    baseBranch: Schema.optionalKey(nonBlankText(255, "BaseBranch")),
+    draft: Schema.optionalKey(Schema.Boolean),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeMergeChatPr = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    prNumber: Schema.Number.check(
+      Schema.makeFilter((value) => Number.isSafeInteger(value) && value > 0, {
+        title: "PrNumber",
+      }),
+    ),
+    expectedHeadSha: Schema.String.check(
+      Schema.makeFilter((value) => /^[0-9a-f]{7,64}$/iu.test(value), { title: "HeadSha" }),
+    ),
+    method: Schema.optionalKey(Schema.Literals(studioPrMergeMethods)),
+    // Only the explicit Confirm merge sends `true`; anything else is refused here.
+    confirmed: Schema.Literal(true),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
 const invalidRequest = (what: string): Effect.Effect<StudioAnswer<never>> =>
   Effect.succeed({
     ok: false as const,
@@ -509,6 +577,27 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.revealStudioChatFolder]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>>;
+  readonly [StudioIpcChannel.getStudioChatDiffSummary]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioChatDiffSummary>>;
+  readonly [StudioIpcChannel.getStudioChatFileDiff]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioChatFileDiff>>;
+  readonly [StudioIpcChannel.getStudioChatPrStatus]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioChatPrStatus>>;
+  readonly [StudioIpcChannel.commitStudioChatChanges]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioCommitResult>>;
+  readonly [StudioIpcChannel.pushStudioChatBranch]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioPushResult>>;
+  readonly [StudioIpcChannel.createStudioChatPr]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioCreatePrResult>>;
+  readonly [StudioIpcChannel.mergeStudioChatPr]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly merged: true }>>;
   readonly [StudioIpcChannel.setStudioVisibleChat]: (input: unknown) => Effect.Effect<void>;
   readonly [StudioIpcChannel.previewStudioHandoff]: (
     input: unknown,
@@ -697,6 +786,42 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeChatIdRequest,
       "show folder request",
       (req) => studio.revealChatFolder(req),
+    ),
+
+    [StudioIpcChannel.getStudioChatDiffSummary]: onValid(
+      decodeChatIdRequest,
+      "changed files request",
+      (req) => studio.getChatDiffSummary(req),
+    ),
+
+    [StudioIpcChannel.getStudioChatFileDiff]: onValid(
+      decodeChatFileDiff,
+      "file changes request",
+      (req) => studio.getChatFileDiff(req),
+    ),
+
+    [StudioIpcChannel.getStudioChatPrStatus]: onValid(
+      decodeChatIdRequest,
+      "pull request status request",
+      (req) => studio.getChatPrStatus(req),
+    ),
+
+    [StudioIpcChannel.commitStudioChatChanges]: onValid(
+      decodeCommitChatChanges,
+      "commit request",
+      (req) => studio.commitChatChanges(req),
+    ),
+
+    [StudioIpcChannel.pushStudioChatBranch]: onValid(decodeChatIdRequest, "push request", (req) =>
+      studio.pushChatBranch(req),
+    ),
+
+    [StudioIpcChannel.createStudioChatPr]: onValid(decodeCreateChatPr, "pull request", (req) =>
+      studio.createChatPr(req),
+    ),
+
+    [StudioIpcChannel.mergeStudioChatPr]: onValid(decodeMergeChatPr, "merge request", (req) =>
+      studio.mergeChatPr(req),
     ),
 
     [StudioIpcChannel.setStudioVisibleChat]: (input) => {
