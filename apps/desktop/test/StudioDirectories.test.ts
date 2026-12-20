@@ -75,6 +75,8 @@ const makeDirsLayer = (
       pickFolder: Effect.succeed(null),
       pickSavePath: () => Effect.succeed(null),
       downloadsFolder: Effect.succeed(undefined),
+      openInTerminal: () => Effect.void,
+      openInEditor: () => Effect.succeed("file_manager" as const),
     }),
   );
   return StudioDirectories.layer.pipe(

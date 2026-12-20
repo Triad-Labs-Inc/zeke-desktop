@@ -195,6 +195,16 @@ export interface AdapterRunInput {
   readonly fallbackPrompt?: string | null;
   readonly workDir: string;
   readonly protectedRoots: ReadonlyArray<string>;
+  /**
+   * Folders outside `workDir` this run may also write: only a linked worktree's
+   * Git common dir, verified by Main, so Git commands work in the worktree.
+   */
+  readonly extraWritableRoots?: ReadonlyArray<string>;
+  /**
+   * Folders this run may read but never write, in every permission mode
+   * (including `full_access`): a project's other attached codebases.
+   */
+  readonly readOnlyRoots?: ReadonlyArray<string>;
   readonly inputsDir: string | null;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;
   readonly target: RunTarget;

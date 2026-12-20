@@ -45,6 +45,8 @@ import {
   type StudioAnswer,
   type StudioChannel,
   type StudioChatPage,
+  type StudioChatWorktreeInfo,
+  type StudioDeleteChatResult,
   type StudioDocumentIpcAnswer,
   type StudioImportSpreadsheetCopyResult,
   type StudioSlidesImageImport,
@@ -86,6 +88,14 @@ const decodeChatIdRequest = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: SafeStudioChatId,
     expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeDeleteChat = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+    removeWorktree: Schema.optionalKey(Schema.Boolean),
   }),
 );
 
@@ -486,7 +496,19 @@ export type StudioIpcHandlers = {
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
   readonly [StudioIpcChannel.deleteStudioChat]: (
     input: unknown,
-  ) => Effect.Effect<StudioAnswer<{ readonly deleted: boolean; readonly trashedFolder: boolean }>>;
+  ) => Effect.Effect<StudioAnswer<StudioDeleteChatResult>>;
+  readonly [StudioIpcChannel.inspectStudioChatWorktree]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioChatWorktreeInfo>>;
+  readonly [StudioIpcChannel.openStudioChatInTerminal]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly opened: boolean }>>;
+  readonly [StudioIpcChannel.openStudioChatInEditor]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly openedIn: "editor" | "file_manager" }>>;
+  readonly [StudioIpcChannel.revealStudioChatFolder]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>>;
   readonly [StudioIpcChannel.setStudioVisibleChat]: (input: unknown) => Effect.Effect<void>;
   readonly [StudioIpcChannel.previewStudioHandoff]: (
     input: unknown,
@@ -645,10 +667,36 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       (req) => studio.archiveChat(req.chatId, req.expectedScope),
     ),
 
-    [StudioIpcChannel.deleteStudioChat]: onValid(
+    [StudioIpcChannel.deleteStudioChat]: onValid(decodeDeleteChat, "delete chat request", (req) =>
+      studio.deleteChat(
+        req.chatId,
+        req.expectedScope,
+        req.removeWorktree === true ? { removeWorktree: true } : undefined,
+      ),
+    ),
+
+    [StudioIpcChannel.inspectStudioChatWorktree]: onValid(
       decodeChatIdRequest,
-      "delete chat request",
-      (req) => studio.deleteChat(req.chatId, req.expectedScope),
+      "thread worktree request",
+      (req) => studio.inspectChatWorktree(req),
+    ),
+
+    [StudioIpcChannel.openStudioChatInTerminal]: onValid(
+      decodeChatIdRequest,
+      "open in terminal request",
+      (req) => studio.openChatInTerminal(req),
+    ),
+
+    [StudioIpcChannel.openStudioChatInEditor]: onValid(
+      decodeChatIdRequest,
+      "open in editor request",
+      (req) => studio.openChatInEditor(req),
+    ),
+
+    [StudioIpcChannel.revealStudioChatFolder]: onValid(
+      decodeChatIdRequest,
+      "show folder request",
+      (req) => studio.revealChatFolder(req),
     ),
 
     [StudioIpcChannel.setStudioVisibleChat]: (input) => {

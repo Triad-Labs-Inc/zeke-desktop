@@ -19,16 +19,6 @@ import type { WorkspacePageController } from "../../lib/useWorkspacePage.ts";
 import { cn } from "../../lib/utils.ts";
 import { RowMenu } from "../docs-sidebar-rows.tsx";
 import { pageButtonClass, sectionHeadingClass } from "../sidebar.tsx";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "../ui/alert-dialog.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import {
@@ -42,6 +32,7 @@ import {
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
 import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
+import { StudioDeleteChatDialog } from "./studio-delete-chat-dialog.tsx";
 import { StudioNewProjectDialog } from "./studio-new-project-dialog.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
 import { StudioSettledDrawer } from "./studio-settled-drawer.tsx";
@@ -547,34 +538,16 @@ export function StudioSidebar({
         defaultTintIndex={projects.length % 6}
       />
 
-      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        {confirmDelete !== null ? (
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                Move &ldquo;{confirmDelete.title}&rdquo; to Trash?
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                This removes the thread from Studio and moves its working folder to Trash. Saved
-                library files and other threads stay untouched.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                action={() =>
-                  sidebarMode === "settled"
-                    ? actions.deleteSettledChat(confirmDelete.chatId)
-                    : actions.deleteChat(confirmDelete.chatId)
-                }
-              >
-                Move to Trash
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        ) : null}
-      </AlertDialog>
+      <StudioDeleteChatDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        chat={confirmDelete}
+        onDelete={(chatId, options) =>
+          sidebarMode === "settled"
+            ? actions.deleteSettledChat(chatId, options)
+            : actions.deleteChat(chatId, options)
+        }
+      />
     </div>
   );
 }

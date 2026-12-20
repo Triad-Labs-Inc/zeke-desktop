@@ -1,6 +1,8 @@
 import {
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
+  rootsGrantsMustNotEnclose,
+  writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
@@ -137,7 +139,7 @@ const hasDeniedWritePath = (turn: ActiveTurnController, paths: ReadonlyArray<str
       workDir: turn.input.workDir,
       targetPath: candidate,
       mode: turn.input.target.options.permissionMode,
-      protectedRoots: turn.input.protectedRoots,
+      ...writeRootsOf(turn.input),
       allowCreateInSupervised: false,
       canEnforceNewFileOnly: false,
     });
@@ -158,7 +160,7 @@ const handleCommandApproval = async (
   const additionalCheck = validateCodexAdditionalPermissions(params.additionalPermissions, {
     workDir: turn.input.workDir,
     mode: turn.input.target.options.permissionMode,
-    protectedRoots: turn.input.protectedRoots,
+    ...writeRootsOf(turn.input),
   });
   if (!additionalCheck.ok) {
     return { decision: "decline" };
@@ -170,7 +172,7 @@ const handleCommandApproval = async (
       doesDirectoryGrantEncloseProtectedRoot(
         params.cwd,
         turn.input.workDir,
-        turn.input.protectedRoots,
+        rootsGrantsMustNotEnclose(turn.input),
       ))
   ) {
     return { decision: "decline" };
@@ -215,7 +217,7 @@ const handleFileChangeApproval = async (
     doesDirectoryGrantEncloseProtectedRoot(
       params.grantRoot,
       turn.input.workDir,
-      turn.input.protectedRoots,
+      rootsGrantsMustNotEnclose(turn.input),
     )
   ) {
     return { decision: "decline" };
@@ -228,7 +230,8 @@ const handleFileChangeApproval = async (
   }
 
   // In `allow_edits` and `auto`, auto-approve file changes strictly verified inside
-  // `workDir` and outside `protectedRoots`; anything else asks the user.
+  // `workDir` (or the worktree's Git dir) and outside protected and read-only roots;
+  // anything else asks the user.
   const grantRootSafeForAutoApprove =
     typeof params.grantRoot !== "string" ||
     params.grantRoot.trim().length === 0 ||
@@ -236,7 +239,7 @@ const handleFileChangeApproval = async (
       workDir: turn.input.workDir,
       targetPath: params.grantRoot.trim(),
       mode: "allow_edits",
-      protectedRoots: turn.input.protectedRoots,
+      ...writeRootsOf(turn.input),
       allowCreateInSupervised: false,
       canEnforceNewFileOnly: false,
     }).decision === "allow";
@@ -252,7 +255,7 @@ const handleFileChangeApproval = async (
           workDir: turn.input.workDir,
           targetPath: candidate,
           mode: "allow_edits",
-          protectedRoots: turn.input.protectedRoots,
+          ...writeRootsOf(turn.input),
           allowCreateInSupervised: false,
           canEnforceNewFileOnly: false,
         }).decision === "allow",
@@ -304,7 +307,7 @@ const handlePermissionsApproval = async (
     const validated = validateCodexFileSystemPermissions(permissions.fileSystem, {
       workDir: turn.input.workDir,
       mode: turn.input.target.options.permissionMode,
-      protectedRoots: turn.input.protectedRoots,
+      ...writeRootsOf(turn.input),
     });
     if (!validated.ok) {
       return { permissions: {}, scope: "turn" };

@@ -16,6 +16,9 @@ import path from "node:path";
 import {
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
+  filterVerifiedExtraWritableRoots,
+  rootsGrantsMustNotEnclose,
+  type StudioWriteRoots,
 } from "../../studio/fileWritePolicy.ts";
 import {
   canonicalizePathWithMissingTail,
@@ -121,6 +124,22 @@ const hasProtectedRootInsideDir = (
 };
 
 /**
+ * The extra folders Codex's OS sandbox may write beside `workDir`: each one
+ * canonical, outside every protected root, not holding one, and not holding
+ * or equal to a read-only root. Anything else is dropped, never widened.
+ */
+export const verifiedCodexExtraWritableRoots = (
+  canonicalWork: string,
+  roots: Pick<StudioWriteRoots, "extraWritableRoots" | "readOnlyRoots">,
+  protectedRoots: ReadonlyArray<string>,
+): ReadonlyArray<string> =>
+  filterVerifiedExtraWritableRoots(canonicalWork, {
+    protectedRoots,
+    readOnlyRoots: roots.readOnlyRoots ?? null,
+    extraWritableRoots: roots.extraWritableRoots ?? null,
+  }).filter((canonical) => !isCanonicalDirEnclosingProtectedRoot(canonical, protectedRoots));
+
+/**
  * Fail-closed mapping from Zeke permission tiers to Codex v2 `AskForApproval`
  * and `SandboxPolicy`.
  *
@@ -137,13 +156,48 @@ export const mapCodexPermissionPolicy = (
   mode: StudioPermissionMode,
   workDir: string,
   protectedRoots: ReadonlyArray<string> = [],
+  roots: Pick<StudioWriteRoots, "extraWritableRoots" | "readOnlyRoots"> = {},
 ): CodexPermissionPolicy => {
   const canonicalWork = canonicalizeFsPath(workDir);
-  const hasProtectedRoots = protectedRoots.some((root) => root.trim().length > 0);
+  const writableRoots = [
+    canonicalWork,
+    ...verifiedCodexExtraWritableRoots(canonicalWork, roots, protectedRoots),
+  ];
+  // Read-only roots, like protected ones, keep even `full_access` inside the OS sandbox
+  // and exclude `/tmp` / `$TMPDIR` whenever a guarded root lives inside them.
+  const guardedRoots = [...protectedRoots, ...(roots.readOnlyRoots ?? [])];
+  const hasProtectedRoots = guardedRoots.some((root) => root.trim().length > 0);
+  // Codex's `workspaceWrite` sandbox grants an entire root without a nested `denyWrite`
+  // carve-out. If a read-only root sits strictly inside any writable root (e.g. a nested
+  // codebase), fail closed to `read-only` + `untrusted` so shell commands never bypass it.
+  const hasNestedReadOnlyRoot = (roots.readOnlyRoots ?? []).some((rawRoot) => {
+    const trimmed = rawRoot.trim();
+    if (trimmed.length === 0) {
+      return false;
+    }
+    const canonicalReadOnly = canonicalizePathWithMissingTail(path.resolve(trimmed));
+    if (canonicalReadOnly === null) {
+      return false;
+    }
+    return writableRoots.some(
+      (writable) =>
+        isWithinDirectoryCaseInsensitive(writable, canonicalReadOnly) &&
+        !isWithinDirectoryCaseInsensitive(canonicalReadOnly, writable),
+    );
+  });
   const excludeTmpdirEnvVar =
-    hasProtectedRootInsideDir(process.env.TMPDIR, protectedRoots) ||
-    hasProtectedRootInsideDir(tmpdir(), protectedRoots);
-  const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", protectedRoots);
+    hasProtectedRootInsideDir(process.env.TMPDIR, guardedRoots) ||
+    hasProtectedRootInsideDir(tmpdir(), guardedRoots);
+  const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", guardedRoots);
+
+  if (hasNestedReadOnlyRoot) {
+    return {
+      approvalPolicy: "untrusted",
+      approvalsReviewer: "user",
+      sandbox: "read-only",
+      sandboxPolicy: { type: "readOnly", networkAccess: false },
+    };
+  }
 
   switch (mode) {
     case "supervised":
@@ -163,7 +217,7 @@ export const mapCodexPermissionPolicy = (
         sandbox: "workspace-write",
         sandboxPolicy: {
           type: "workspaceWrite",
-          writableRoots: [canonicalWork],
+          writableRoots,
           networkAccess: false,
           excludeTmpdirEnvVar,
           excludeSlashTmp,
@@ -181,7 +235,7 @@ export const mapCodexPermissionPolicy = (
         sandbox: "workspace-write",
         sandboxPolicy: {
           type: "workspaceWrite",
-          writableRoots: [canonicalWork],
+          writableRoots,
           networkAccess: false,
           excludeTmpdirEnvVar,
           excludeSlashTmp,
@@ -204,7 +258,7 @@ export const mapCodexPermissionPolicy = (
           sandbox: "workspace-write",
           sandboxPolicy: {
             type: "workspaceWrite",
-            writableRoots: [canonicalWork],
+            writableRoots,
             networkAccess: true,
             excludeTmpdirEnvVar,
             excludeSlashTmp,
@@ -430,6 +484,8 @@ const validateDirectoryWriteCandidate = (
     readonly workDir: string;
     readonly mode: StudioPermissionMode;
     readonly protectedRoots: ReadonlyArray<string>;
+    readonly readOnlyRoots?: ReadonlyArray<string>;
+    readonly extraWritableRoots?: ReadonlyArray<string>;
   },
 ):
   | { readonly ok: true; readonly canonicalTarget: string }
@@ -443,6 +499,8 @@ const validateDirectoryWriteCandidate = (
     targetPath: trimmed,
     mode: options.mode,
     protectedRoots: options.protectedRoots,
+    readOnlyRoots: options.readOnlyRoots ?? null,
+    extraWritableRoots: options.extraWritableRoots ?? null,
     allowCreateInSupervised: false,
     canEnforceNewFileOnly: false,
   });
@@ -453,7 +511,7 @@ const validateDirectoryWriteCandidate = (
     doesDirectoryGrantEncloseProtectedRoot(
       policy.canonicalTarget,
       options.workDir,
-      options.protectedRoots,
+      rootsGrantsMustNotEnclose(options),
     )
   ) {
     return { ok: false, reason: "encloses_protected_root" };
@@ -472,6 +530,8 @@ export const validateCodexFileSystemPermissions = (
     readonly workDir: string;
     readonly mode: StudioPermissionMode;
     readonly protectedRoots: ReadonlyArray<string>;
+    readonly readOnlyRoots?: ReadonlyArray<string>;
+    readonly extraWritableRoots?: ReadonlyArray<string>;
   },
 ): ValidatedCodexFileSystemPermissions | RejectedCodexFileSystemPermissions => {
   if (!isRecord(rawFileSystem)) {
@@ -612,6 +672,8 @@ export const validateCodexAdditionalPermissions = (
     readonly workDir: string;
     readonly mode: StudioPermissionMode;
     readonly protectedRoots: ReadonlyArray<string>;
+    readonly readOnlyRoots?: ReadonlyArray<string>;
+    readonly extraWritableRoots?: ReadonlyArray<string>;
   },
 ): { readonly ok: true } | { readonly ok: false; readonly reason: string } => {
   if (additionalPermissions === undefined || additionalPermissions === null) {

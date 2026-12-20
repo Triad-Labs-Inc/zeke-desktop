@@ -101,6 +101,10 @@ export const StudioIpcChannel = {
   updateStudioProjectCodebase: "studio:update-project-codebase",
   detachStudioProjectCodebase: "studio:detach-project-codebase",
   setStudioChatExecutionTarget: "studio:set-chat-execution-target",
+  inspectStudioChatWorktree: "studio:inspect-chat-worktree",
+  openStudioChatInTerminal: "studio:open-chat-in-terminal",
+  openStudioChatInEditor: "studio:open-chat-in-editor",
+  revealStudioChatFolder: "studio:reveal-chat-folder",
   getStudioSettings: "studio:get-settings",
   updateStudioSettings: "studio:update-settings",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
@@ -161,6 +165,10 @@ export const studioChannels = [
   StudioIpcChannel.updateStudioProjectCodebase,
   StudioIpcChannel.detachStudioProjectCodebase,
   StudioIpcChannel.setStudioChatExecutionTarget,
+  StudioIpcChannel.inspectStudioChatWorktree,
+  StudioIpcChannel.openStudioChatInTerminal,
+  StudioIpcChannel.openStudioChatInEditor,
+  StudioIpcChannel.revealStudioChatFolder,
   StudioIpcChannel.getStudioSettings,
   StudioIpcChannel.updateStudioSettings,
 ] as const;
@@ -432,6 +440,35 @@ export interface StudioUpdateProjectCodebaseRequest extends StudioExpectedScopeG
 
 export interface StudioDetachProjectCodebaseRequest extends StudioExpectedScopeGuard {
   readonly codebaseId: string;
+}
+
+export interface StudioDeleteChatOptions {
+  /**
+   * Also remove the thread's own worktree folder (never its branch, never a
+   * main checkout). Missing or `false` keeps the worktree on disk.
+   */
+  readonly removeWorktree?: boolean;
+}
+
+export interface StudioDeleteChatResult {
+  readonly deleted: boolean;
+  readonly trashedFolder: boolean;
+  readonly removedWorktree: boolean;
+}
+
+/** What deleting a thread would leave behind in its worktree, for the delete dialog. */
+export interface StudioChatWorktreeInfo {
+  readonly hasWorktree: boolean;
+  readonly worktreeCount?: number;
+  readonly codebaseName: string | null;
+  readonly branch: string | null;
+  readonly worktreePath: string | null;
+  readonly modifiedCount: number;
+  readonly unpushedCount: number;
+}
+
+export interface StudioChatFolderRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
 }
 
 export interface StudioSetChatExecutionTargetRequest extends StudioExpectedScopeGuard {
@@ -811,7 +848,8 @@ export interface StudioZekeApi {
   readonly deleteStudioChat: (
     chatId: string,
     expectedScope?: StudioScope,
-  ) => Promise<StudioAnswer<{ readonly deleted: boolean; readonly trashedFolder: boolean }>>;
+    options?: StudioDeleteChatOptions,
+  ) => Promise<StudioAnswer<StudioDeleteChatResult>>;
   readonly setStudioVisibleChat: (
     chatId: string | null,
     expectedScope?: StudioScope,
@@ -949,6 +987,21 @@ export interface StudioZekeApi {
   readonly setStudioChatExecutionTarget: (
     request: StudioSetChatExecutionTargetRequest,
   ) => Promise<StudioAnswer<StudioChat>>;
+  readonly inspectStudioChatWorktree: (
+    request: StudioChatFolderRequest,
+  ) => Promise<StudioAnswer<StudioChatWorktreeInfo>>;
+  /** Opens a terminal at the folder the thread works in. */
+  readonly openStudioChatInTerminal: (
+    request: StudioChatFolderRequest,
+  ) => Promise<StudioAnswer<{ readonly opened: boolean }>>;
+  /** Opens the folder the thread works in, in a code editor or the file manager. */
+  readonly openStudioChatInEditor: (
+    request: StudioChatFolderRequest,
+  ) => Promise<StudioAnswer<{ readonly openedIn: "editor" | "file_manager" }>>;
+  /** Shows the folder the thread works in, in Finder. */
+  readonly revealStudioChatFolder: (
+    request: StudioChatFolderRequest,
+  ) => Promise<StudioAnswer<{ readonly revealed: boolean }>>;
   readonly getStudioSettings: (
     expectedScope?: StudioScope,
   ) => Promise<StudioAnswer<StudioSettings>>;

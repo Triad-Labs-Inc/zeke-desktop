@@ -6,7 +6,12 @@ import type {
   StudioScope,
 } from "@zeke/shared";
 import type { StoreApi } from "zustand/vanilla";
-import type { StudioAnswer, StudioChatSummary, StudioZekeApi } from "../../studioIpc.ts";
+import type {
+  StudioAnswer,
+  StudioChatSummary,
+  StudioDeleteChatOptions,
+  StudioZekeApi,
+} from "../../studioIpc.ts";
 import { clampPermissionModeForProvider, writeDefaultPermissionMode } from "./studioModels.ts";
 import { upsertStudioProject } from "./studioPatches.ts";
 import {
@@ -50,7 +55,7 @@ export interface StudioOrganizeDeps {
     readonly onSuccess?: (data: T) => void;
   }) => Promise<void>;
   /** Resolves `true` only when Main deleted the chat in the scope it started in. */
-  readonly deleteChat: (chatId: string) => Promise<boolean>;
+  readonly deleteChat: (chatId: string, options?: StudioDeleteChatOptions) => Promise<boolean>;
   readonly syncMainVisibility: () => void;
   readonly onResetHandoff: () => void;
 }
@@ -291,9 +296,9 @@ export const createStudioOrganizeActions = (
       });
     },
 
-    deleteSettledChat: async (chatId) => {
+    deleteSettledChat: async (chatId, options) => {
       const gen = get().scopeGeneration;
-      const deleted = await deps.deleteChat(chatId);
+      const deleted = await deps.deleteChat(chatId, options);
       if (!deleted || get().scopeGeneration !== gen) {
         return;
       }

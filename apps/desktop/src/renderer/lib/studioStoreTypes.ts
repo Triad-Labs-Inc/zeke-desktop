@@ -34,6 +34,8 @@ import type {
   StudioChangedEvent,
   StudioChatPage,
   StudioChatSummary,
+  StudioChatWorktreeInfo,
+  StudioDeleteChatOptions,
   StudioDocumentIpcAnswer,
   StudioDocumentPatchResult,
   StudioDocImageImport,
@@ -261,7 +263,7 @@ export interface StudioStoreActions {
   ) => Promise<void>;
   readonly recoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly archiveChat: (chatId: string) => Promise<void>;
-  readonly deleteChat: (chatId: string) => Promise<void>;
+  readonly deleteChat: (chatId: string, options?: StudioDeleteChatOptions) => Promise<void>;
   readonly pickAttachments: () => Promise<ReadonlyArray<StudioAttachmentRef>>;
   readonly importAttachments: (
     files: ReadonlyArray<File>,
@@ -368,7 +370,7 @@ export interface StudioStoreActions {
   /** Renames a thread; the new title is kept over any generated one. */
   readonly renameChat: (chatId: string, title: string) => Promise<boolean>;
   readonly reopenChat: (chatId: string) => Promise<void>;
-  readonly deleteSettledChat: (chatId: string) => Promise<void>;
+  readonly deleteSettledChat: (chatId: string, options?: StudioDeleteChatOptions) => Promise<void>;
   readonly moveChatToProject: (chatId: string, projectId: string | null) => Promise<void>;
   readonly moveFileToProject: (fileId: string, projectId: string | null) => Promise<void>;
   readonly updateStudioSettings: (patch: Partial<StudioSettings>) => Promise<boolean>;
@@ -397,6 +399,11 @@ export interface StudioStoreActions {
   readonly detachProjectCodebase: (codebaseId: string) => Promise<StudioCodebaseResult<boolean>>;
   /** Where the open thread works, or the new-thread draft when none is open. */
   readonly setExecutionTarget: (target: StudioExecutionTarget) => Promise<void>;
+  /** What a thread's worktree holds, for the delete dialog; `null` when it can't be read. */
+  readonly inspectChatWorktree: (chatId: string) => Promise<StudioChatWorktreeInfo | null>;
+  readonly openChatInTerminal: (chatId: string) => Promise<void>;
+  readonly openChatInEditor: (chatId: string) => Promise<void>;
+  readonly revealChatFolder: (chatId: string) => Promise<void>;
   readonly applyChangedEvent: (event: StudioChangedEvent) => void;
   readonly applyInvalidatedEvent: (event: StudioInvalidatedEvent) => void;
   readonly resetForTests: () => void;

@@ -20,7 +20,11 @@ type CodebaseActionKeys =
   | "attachProjectCodebase"
   | "updateProjectCodebase"
   | "detachProjectCodebase"
-  | "setExecutionTarget";
+  | "setExecutionTarget"
+  | "inspectChatWorktree"
+  | "openChatInTerminal"
+  | "openChatInEditor"
+  | "revealChatFolder";
 
 export interface StudioCodebaseDeps {
   readonly getApi: () => StudioZekeApi | undefined;
@@ -128,6 +132,40 @@ export const createStudioCodebaseActions = (
             expectedScope: scope,
           }),
         (chat) => set((prev) => withChatChanged(prev, chat)),
+      );
+      if (!result.ok) {
+        set({ actionError: result.message });
+      }
+    },
+
+    inspectChatWorktree: async (chatId) => {
+      const result = await call("Could not read this thread's worktree.", (api, scope) =>
+        api.inspectStudioChatWorktree({ chatId, expectedScope: scope }),
+      );
+      return result.ok ? result.data : null;
+    },
+
+    openChatInTerminal: async (chatId) => {
+      const result = await call("Could not open Terminal.", (api, scope) =>
+        api.openStudioChatInTerminal({ chatId, expectedScope: scope }),
+      );
+      if (!result.ok) {
+        set({ actionError: result.message });
+      }
+    },
+
+    openChatInEditor: async (chatId) => {
+      const result = await call("Could not open this folder.", (api, scope) =>
+        api.openStudioChatInEditor({ chatId, expectedScope: scope }),
+      );
+      if (!result.ok) {
+        set({ actionError: result.message });
+      }
+    },
+
+    revealChatFolder: async (chatId) => {
+      const result = await call("Could not show this folder.", (api, scope) =>
+        api.revealStudioChatFolder({ chatId, expectedScope: scope }),
       );
       if (!result.ok) {
         set({ actionError: result.message });

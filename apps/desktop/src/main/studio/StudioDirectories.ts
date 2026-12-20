@@ -91,6 +91,15 @@ export interface StudioFileShellService {
   ) => Effect.Effect<string | null, StudioDirectoryError>;
   /** The system's Downloads folder, or `undefined` when it has none. */
   readonly downloadsFolder: Effect.Effect<string | undefined>;
+  /** Opens a terminal window at `folder` (Terminal.app on macOS). */
+  readonly openInTerminal: (folder: string) => Effect.Effect<void, StudioDirectoryError>;
+  /**
+   * Opens `folder` in a code editor (VS Code, then Cursor), or shows it in the
+   * file manager when neither is installed.
+   */
+  readonly openInEditor: (
+    folder: string,
+  ) => Effect.Effect<"editor" | "file_manager", StudioDirectoryError>;
 }
 
 export class StudioFileShell extends Context.Service<StudioFileShell, StudioFileShellService>()(
@@ -160,6 +169,8 @@ export interface StudioDirectoriesService {
   ) => Effect.Effect<string, StudioDirectoryError>;
   readonly revealPath: (filePath: string) => Effect.Effect<void>;
   readonly openExternalPath: (filePath: string) => Effect.Effect<string, StudioDirectoryError>;
+  readonly openFolderInTerminal: StudioFileShellService["openInTerminal"];
+  readonly openFolderInEditor: StudioFileShellService["openInEditor"];
   readonly pickSavePath: (
     defaultName: string,
   ) => Effect.Effect<string | null, StudioDirectoryError>;
@@ -744,6 +755,8 @@ const makeStudioDirectories = Effect.gen(function* () {
     validateAttachmentRelativePath,
     openLibraryCurrentFile,
     revealPath: fileShell.showItemInFolder,
+    openFolderInTerminal: fileShell.openInTerminal,
+    openFolderInEditor: fileShell.openInEditor,
     openExternalPath: fileShell.openPath,
     pickSavePath: fileShell.pickSavePath,
     downloadsFolder: fileShell.downloadsFolder,

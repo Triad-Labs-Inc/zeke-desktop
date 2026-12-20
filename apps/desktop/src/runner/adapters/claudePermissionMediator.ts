@@ -14,8 +14,17 @@ import { Effect } from "effect";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { evaluateStudioFileWritePolicy } from "../../studio/fileWritePolicy.ts";
-import { canonicalizePathWithMissingTail, isPathWithinRoot } from "../../studio/pathContainment.ts";
+import {
+  evaluateStudioFileWritePolicy,
+  filterVerifiedExtraWritableRoots,
+  type StudioWriteRoots,
+  writeRootsOf,
+} from "../../studio/fileWritePolicy.ts";
+import {
+  canonicalizePathWithMissingTail,
+  isPathWithinRoot,
+  isWithinDirectoryCaseInsensitive,
+} from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import { killProcessGroup } from "../ProcessHost.ts";
 import {
@@ -320,15 +329,57 @@ export const buildClaudeChildEnv = (
  *   `library/`, `imports/`, and `storeDir`) using both raw and canonical paths;
  *   ancestors of `workDir` (such as `studioRoot`) are omitted because `denyWrite`
  *   overrides `allowWrite`, while default-deny-write keeps every sibling path locked.
+ * - `filesystem.allowWrite` adds only a linked worktree's Git common dir (so `git
+ *   commit` works) and never a protected root or a folder holding one. Read-only
+ *   roots already sit outside `cwd` under default-deny-write; one nested inside
+ *   `workDir` is added to `denyWrite`.
  */
 export const buildClaudeSandboxSettings = (
   workDir: string,
   protectedRoots: ReadonlyArray<string>,
+  roots: Pick<StudioWriteRoots, "extraWritableRoots" | "readOnlyRoots"> = {},
 ): SandboxSettings | undefined => {
-  if (protectedRoots.length === 0) {
+  const hasProtected = protectedRoots.some((root) => root.trim().length > 0);
+  const hasReadOnly = (roots.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
+  if (!hasProtected && !hasReadOnly) {
     return undefined;
   }
+  const canonicalWorkDir =
+    canonicalizePathWithMissingTail(path.resolve(workDir)) ?? path.resolve(workDir);
+  const allowWrite = Array.from(
+    filterVerifiedExtraWritableRoots(canonicalWorkDir, {
+      protectedRoots,
+      readOnlyRoots: roots.readOnlyRoots ?? null,
+      extraWritableRoots: roots.extraWritableRoots ?? null,
+    }),
+  );
   const denyWrite = new Set<string>();
+  const addDenied = (raw: string): void => {
+    const resolved = path.resolve(raw);
+    denyWrite.add(resolved);
+    const canonical = canonicalizePathWithMissingTail(resolved);
+    if (canonical !== null) {
+      denyWrite.add(canonical);
+    }
+  };
+  for (const rawRoot of roots.readOnlyRoots ?? []) {
+    const trimmed = rawRoot.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    const canonicalRoot = canonicalizePathWithMissingTail(path.resolve(trimmed));
+    // Omit only read-only ancestors of `workDir` or of a verified extraWritableRoot
+    // (such as a repo root holding its own `.git` common dir) because `denyWrite`
+    // overrides `allowWrite`; every other read-only root is explicitly denied.
+    if (
+      isPathWithinRoot(trimmed, workDir) ||
+      (canonicalRoot !== null &&
+        allowWrite.some((extra) => isWithinDirectoryCaseInsensitive(canonicalRoot, extra)))
+    ) {
+      continue;
+    }
+    addDenied(trimmed);
+  }
   for (const rawRoot of protectedRoots) {
     const trimmed = rawRoot.trim();
     if (trimmed.length === 0) {
@@ -337,20 +388,19 @@ export const buildClaudeSandboxSettings = (
     if (isPathWithinRoot(trimmed, workDir)) {
       continue;
     }
-    const resolved = path.resolve(trimmed);
-    denyWrite.add(resolved);
-    const canonical = canonicalizePathWithMissingTail(resolved);
-    if (canonical !== null) {
-      denyWrite.add(canonical);
-    }
+    addDenied(trimmed);
   }
   const denyWriteList = Array.from(denyWrite);
+  const filesystem = {
+    ...(allowWrite.length > 0 ? { allowWrite } : {}),
+    ...(denyWriteList.length > 0 ? { denyWrite: denyWriteList } : {}),
+  };
   return {
     enabled: true,
     failIfUnavailable: true,
     autoAllowBashIfSandboxed: false,
     allowUnsandboxedCommands: false,
-    ...(denyWriteList.length > 0 ? { filesystem: { denyWrite: denyWriteList } } : {}),
+    ...(Object.keys(filesystem).length > 0 ? { filesystem } : {}),
   };
 };
 
@@ -637,7 +687,7 @@ export const evaluateClaudeToolPermission = async (
         workDir: input.workDir,
         targetPath: field.value,
         mode,
-        protectedRoots: input.protectedRoots,
+        ...writeRootsOf(input),
         allowCreateInSupervised,
         canEnforceNewFileOnly: false,
       });
@@ -700,7 +750,14 @@ export const evaluateClaudeToolPermission = async (
         const inWork = isPathWithinRoot(input.workDir, field.value, input.workDir);
         const inInputs =
           input.inputsDir !== null && isPathWithinRoot(input.inputsDir, field.value, input.workDir);
-        return inWork || inInputs;
+        // A project's other codebases are readable, never writable.
+        const inReadOnlyRoot = (input.readOnlyRoots ?? []).some((root) =>
+          isPathWithinRoot(root, field.value, input.workDir),
+        );
+        const inGitDir = (input.extraWritableRoots ?? []).some((root) =>
+          isPathWithinRoot(root, field.value, input.workDir),
+        );
+        return inWork || inInputs || inReadOnlyRoot || inGitDir;
       });
       if (mode === "full_access" || (allPathsAllowed && !hasDisallowedGlobPattern)) {
         return { behavior: "allow", updatedInput: toolInput };
@@ -711,9 +768,12 @@ export const evaluateClaudeToolPermission = async (
     }
   }
 
+  const hasSandboxGuardRoots =
+    input.protectedRoots.some((root) => root.trim().length > 0) ||
+    (input.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
   if (
     (toolName === "Bash" || toolName === "Shell") &&
-    input.protectedRoots.length > 0 &&
+    hasSandboxGuardRoots &&
     toolInput.dangerouslyDisableSandbox === true
   ) {
     return {

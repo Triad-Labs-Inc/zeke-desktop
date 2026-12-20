@@ -45,6 +45,11 @@ export interface ProviderSessionPolicy {
   readonly expectedConfigDir?: string | null;
   readonly minCredentialGeneration: number;
   readonly minSessionUpdatedAt?: string | null;
+  /**
+   * The folder this run works in. A session bound in another folder (another
+   * checkout, worktree, or the managed chat folder) is never resumed here.
+   */
+  readonly expectedWorkDir?: string;
 }
 
 export const isSessionCompatible = (
@@ -55,6 +60,14 @@ export const isSessionCompatible = (
     return false;
   }
   if (policy.expectedConfigDir !== undefined && session.configDir !== policy.expectedConfigDir) {
+    return false;
+  }
+  if (
+    policy.expectedWorkDir !== undefined &&
+    session.workDir !== undefined &&
+    session.workDir !== null &&
+    session.workDir !== policy.expectedWorkDir
+  ) {
     return false;
   }
   if (
@@ -657,6 +670,8 @@ export const resolveSessionAndPrompts = (deps: {
   readonly requestedPermissionMode?: StudioPermissionMode;
   readonly resumeGeneration: number;
   readonly policy: ProviderSessionPolicy;
+  /** Where this run works; sessions bound elsewhere are retired instead of resumed. */
+  readonly workDir?: string;
   readonly ensureRunnerSynced?: (provider: StudioProvider) => Effect.Effect<void>;
 }): Effect.Effect<ResolvedRunSessionAndPrompts> =>
   Effect.gen(function* () {
@@ -673,7 +688,7 @@ export const resolveSessionAndPrompts = (deps: {
       sessions,
       provider,
       providerInstanceId,
-      deps.policy,
+      deps.workDir !== undefined ? { ...deps.policy, expectedWorkDir: deps.workDir } : deps.policy,
     );
 
     if (mismatched.length > 0) {

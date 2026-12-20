@@ -24,6 +24,7 @@ export type PathContainmentDenialReason =
   | "protected_studio_root"
   | "protected_versions_dir"
   | "protected_inputs_dir"
+  | "read_only_root"
   | "symlink_target_forbidden"
   | "dangling_symlink_ancestor"
   | "symlink_loop_or_unreadable"
@@ -47,6 +48,16 @@ export interface StudioFileWritePolicyOptions {
   readonly targetPath: string;
   readonly mode: StudioPermissionMode;
   readonly protectedRoots?: ReadonlyArray<string> | null;
+  /**
+   * Folders the run may read but never write, denied before `full_access`
+   * allows anything. A root that holds `workDir` still lets `workDir` itself be written.
+   */
+  readonly readOnlyRoots?: ReadonlyArray<string> | null;
+  /**
+   * Folders outside `workDir` that count as inside it (a linked worktree's Git
+   * common dir). They never override `protectedRoots`.
+   */
+  readonly extraWritableRoots?: ReadonlyArray<string> | null;
   readonly allowCreateInSupervised: boolean;
   /**
    * Whether the caller/tool can enforce new-file-only creation atomically.
@@ -80,8 +91,16 @@ type InspectedWorkDirTarget =
       readonly canonicalTarget: string;
       readonly exists: boolean;
       readonly protectedReason: ProtectedFolderReason | null;
+      readonly readOnlyDenial: "read_only_root" | null;
       readonly containmentDenial: PathContainmentDenialReason | null;
     };
+
+/** The extra roots a write may be checked against beside `workDir`. */
+export interface StudioWriteRoots {
+  readonly protectedRoots?: ReadonlyArray<string> | null;
+  readonly readOnlyRoots?: ReadonlyArray<string> | null;
+  readonly extraWritableRoots?: ReadonlyArray<string> | null;
+}
 
 const canonicalizeProtectedRoots = (
   protectedRoots?: ReadonlyArray<string> | null,
@@ -167,18 +186,64 @@ export const checkProtectedStudioFolder = (
   return null;
 };
 
+/**
+ * Filters `extraWritableRoots` to canonical directories safe to grant beside
+ * `workDir` (e.g. a linked worktree's `.git` common dir). Fails closed (`[]`)
+ * if any non-empty protected or read-only root cannot be canonicalized, and
+ * rejects disk roots, `workDir` itself/ancestors, anything inside or enclosing
+ * a protected root, and anything equal to or enclosing a read-only root.
+ */
+export const filterVerifiedExtraWritableRoots = (
+  canonicalWorkDir: string,
+  roots: StudioWriteRoots,
+): ReadonlyArray<string> => {
+  const canonicalProtected = canonicalizeProtectedRoots(roots.protectedRoots);
+  const canonicalReadOnly = canonicalizeProtectedRoots(roots.readOnlyRoots);
+  if (canonicalProtected === null || canonicalReadOnly === null) {
+    return [];
+  }
+  const verified: Array<string> = [];
+  for (const raw of roots.extraWritableRoots ?? []) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed.includes("\0") || !path.isAbsolute(trimmed)) {
+      continue;
+    }
+    const canonical = canonicalizePathWithMissingTail(trimmed);
+    if (
+      canonical === null ||
+      canonical === canonicalWorkDir ||
+      path.dirname(canonical) === canonical ||
+      isWithinDirectory(canonical, canonicalWorkDir) ||
+      canonicalProtected.some(
+        (root) =>
+          isWithinDirectoryCaseInsensitive(root, canonical) ||
+          isWithinDirectoryCaseInsensitive(canonical, root),
+      ) ||
+      canonicalReadOnly.some((root) => isWithinDirectoryCaseInsensitive(canonical, root))
+    ) {
+      continue;
+    }
+    if (!verified.includes(canonical)) {
+      verified.push(canonical);
+    }
+  }
+  return verified;
+};
+
 const inspectWorkDirTarget = (
   workDir: string,
   targetPath: string,
-  protectedRoots?: ReadonlyArray<string> | null,
+  roots: StudioWriteRoots = {},
 ): InspectedWorkDirTarget => {
   const canonicalWorkDir = resolveExistingDirectory(workDir);
   if (canonicalWorkDir === null) {
     return { ok: false, canonicalWorkDir: null, reason: "work_dir_unavailable" };
   }
 
-  const canonicalProtectedRoots = canonicalizeProtectedRoots(protectedRoots);
-  if (canonicalProtectedRoots === null) {
+  const canonicalProtectedRoots = canonicalizeProtectedRoots(roots.protectedRoots);
+  const canonicalReadOnlyRoots = canonicalizeProtectedRoots(roots.readOnlyRoots);
+  const canonicalExtraRoots = filterVerifiedExtraWritableRoots(canonicalWorkDir, roots);
+  if (canonicalProtectedRoots === null || canonicalReadOnlyRoots === null) {
     return { ok: false, canonicalWorkDir, reason: "invalid_target_path" };
   }
 
@@ -193,7 +258,23 @@ const inspectWorkDirTarget = (
     canonicalWorkDir,
     canonicalProtectedRoots,
   );
-  const insideWorkDir = isWithinDirectory(canonicalWorkDir, walked.resolvedPath);
+  const insideExtraRoot = canonicalExtraRoots.some((root) =>
+    isWithinDirectory(root, walked.resolvedPath),
+  );
+  const insideWorkDir = isWithinDirectory(canonicalWorkDir, walked.resolvedPath) || insideExtraRoot;
+  const readOnlyDenial =
+    !insideExtraRoot &&
+    canonicalReadOnlyRoots.some(
+      (root) =>
+        isWithinDirectoryCaseInsensitive(root, walked.resolvedPath) &&
+        // A read-only root that holds `workDir` keeps `workDir` itself writable.
+        !(
+          isWithinDirectory(root, canonicalWorkDir) &&
+          isWithinDirectory(canonicalWorkDir, walked.resolvedPath)
+        ),
+    )
+      ? ("read_only_root" as const)
+      : null;
   const containmentDenial: PathContainmentDenialReason | null = walked.danglingSymlink
     ? "dangling_symlink_ancestor"
     : !insideWorkDir
@@ -208,6 +289,7 @@ const inspectWorkDirTarget = (
     canonicalTarget: walked.resolvedPath,
     exists: walked.exists,
     protectedReason,
+    readOnlyDenial,
     containmentDenial,
   };
 };
@@ -221,12 +303,11 @@ const inspectWorkDirTarget = (
 export const verifyPathContainedInWorkDir = (
   workDir: string,
   targetPath: string,
-  options?: {
+  options?: StudioWriteRoots & {
     readonly createOnly?: boolean;
-    readonly protectedRoots?: ReadonlyArray<string> | null;
   },
 ): PathContainmentCheck => {
-  const inspected = inspectWorkDirTarget(workDir, targetPath, options?.protectedRoots);
+  const inspected = inspectWorkDirTarget(workDir, targetPath, options);
   if (!inspected.ok) {
     return {
       allowed: false,
@@ -235,7 +316,8 @@ export const verifyPathContainedInWorkDir = (
       reason: inspected.reason,
     };
   }
-  const denial = inspected.protectedReason ?? inspected.containmentDenial;
+  const denial =
+    inspected.protectedReason ?? inspected.readOnlyDenial ?? inspected.containmentDenial;
   if (denial !== null) {
     return {
       allowed: false,
@@ -272,7 +354,9 @@ export const isProtectedStudioWritePath = (
   targetPath: string,
   protectedRoots?: ReadonlyArray<string> | null,
 ): boolean => {
-  const inspected = inspectWorkDirTarget(workDir, targetPath, protectedRoots);
+  const inspected = inspectWorkDirTarget(workDir, targetPath, {
+    protectedRoots: protectedRoots ?? null,
+  });
   return !inspected.ok || inspected.protectedReason !== null;
 };
 
@@ -325,16 +409,16 @@ export const doesDirectoryGrantEncloseProtectedRoot = (
 export const evaluateStudioFileWritePolicy = (
   options: StudioFileWritePolicyOptions,
 ): StudioFileWritePolicyDecision => {
-  const inspected = inspectWorkDirTarget(
-    options.workDir,
-    options.targetPath,
-    options.protectedRoots,
-  );
+  const inspected = inspectWorkDirTarget(options.workDir, options.targetPath, options);
   if (!inspected.ok) {
     return { decision: "deny", reason: inspected.reason };
   }
   if (inspected.protectedReason !== null) {
     return { decision: "deny", reason: inspected.protectedReason };
+  }
+  // Read-only roots stay unwritable even in `full_access`.
+  if (inspected.readOnlyDenial !== null) {
+    return { decision: "deny", reason: inspected.readOnlyDenial };
   }
   if (options.mode === "full_access") {
     return { decision: "allow", canonicalTarget: inspected.canonicalTarget };
@@ -369,3 +453,37 @@ export const evaluateStudioFileWritePolicy = (
     reason: "supervised_requires_approval",
   };
 };
+
+/**
+ * The roots a directory grant (a command's working folder, a Codex `grantRoot`)
+ * must never enclose: protected roots and read-only roots alike.
+ */
+export const rootsGrantsMustNotEnclose = (roots: StudioWriteRoots): ReadonlyArray<string> => [
+  ...(roots.protectedRoots ?? []),
+  ...(roots.readOnlyRoots ?? []),
+];
+
+/** `true` when `candidatePath` resolves inside a read-only root (and outside any extra writable root). */
+export const isReadOnlyRootWritePath = (
+  workDir: string,
+  targetPath: string,
+  roots: StudioWriteRoots,
+): boolean => {
+  const inspected = inspectWorkDirTarget(workDir, targetPath, roots);
+  return !inspected.ok || inspected.readOnlyDenial !== null;
+};
+
+/** A run's roots in the shape every write check takes, with missing lists as empty ones. */
+export const writeRootsOf = (input: {
+  readonly protectedRoots: ReadonlyArray<string>;
+  readonly readOnlyRoots?: ReadonlyArray<string>;
+  readonly extraWritableRoots?: ReadonlyArray<string>;
+}): {
+  readonly protectedRoots: ReadonlyArray<string>;
+  readonly readOnlyRoots: ReadonlyArray<string>;
+  readonly extraWritableRoots: ReadonlyArray<string>;
+} => ({
+  protectedRoots: input.protectedRoots,
+  readOnlyRoots: input.readOnlyRoots ?? [],
+  extraWritableRoots: input.extraWritableRoots ?? [],
+});

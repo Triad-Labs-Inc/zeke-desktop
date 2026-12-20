@@ -159,6 +159,13 @@ export const StartRunCommand = Schema.TaggedStruct("StartRun", {
   fallbackPrompt: Schema.NullOr(Schema.String),
   workDir: Schema.String.check(Schema.isMinLength(1)),
   protectedRoots: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+  /**
+   * Folders outside `workDir` the run may also write: only a linked worktree's
+   * verified Git common dir, so `git add` and `git commit` work there.
+   */
+  extraWritableRoots: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
+  /** Folders the run may read but never write, such as a project's other codebases. */
+  readOnlyRoots: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
   inputsDir: Schema.NullOr(Schema.String),
   attachments: Schema.Array(StudioAttachmentRef),
   target: RunTarget,
@@ -318,6 +325,8 @@ export const ProviderSessionBoundEvent = Schema.TaggedStruct("ProviderSessionBou
     Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))),
   ),
   credentialGeneration: StudioNonNegativeInt,
+  /** The folder the run worked in, so Main resumes the session only there. */
+  workDir: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 export const RunTerminalEvent = Schema.TaggedStruct("RunTerminal", {

@@ -43,10 +43,11 @@ export const createStudioPreloadApi = (
       chatId,
       ...(expectedScope !== undefined ? { expectedScope } : {}),
     }),
-  deleteStudioChat: (chatId, expectedScope) =>
+  deleteStudioChat: (chatId, expectedScope, options) =>
     ipcRenderer.invoke(StudioIpcChannel.deleteStudioChat, {
       chatId,
       ...(expectedScope !== undefined ? { expectedScope } : {}),
+      ...(options?.removeWorktree === true ? { removeWorktree: true } : {}),
     }),
   setStudioVisibleChat: (chatId, expectedScope) =>
     ipcRenderer.invoke(StudioIpcChannel.setStudioVisibleChat, {
@@ -167,6 +168,14 @@ export const createStudioPreloadApi = (
     ipcRenderer.invoke(StudioIpcChannel.detachStudioProjectCodebase, request),
   setStudioChatExecutionTarget: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.setStudioChatExecutionTarget, request),
+  inspectStudioChatWorktree: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.inspectStudioChatWorktree, request),
+  openStudioChatInTerminal: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.openStudioChatInTerminal, request),
+  openStudioChatInEditor: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.openStudioChatInEditor, request),
+  revealStudioChatFolder: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.revealStudioChatFolder, request),
   getStudioSettings: (expectedScope) =>
     ipcRenderer.invoke(
       StudioIpcChannel.getStudioSettings,

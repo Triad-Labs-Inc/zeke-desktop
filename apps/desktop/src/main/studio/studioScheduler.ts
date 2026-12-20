@@ -11,6 +11,8 @@ import { Deferred, Effect } from "effect";
  * Pure in-memory concurrency scheduler for Agentic Studio runs:
  * - At most 1 active run per `(scope, chatId)` (strict FIFO queue per chat).
  * - At most `maxGlobalConcurrentRuns` (3 in M1) active runs across all chats.
+ * - At most 1 active run per shared checkout (`checkoutKey`): another thread's
+ *   run in the same attached folder waits its turn instead of racing edits.
  * - Startup state (`starting?: { cancelReason; gate }`) lives directly on the
  *   active slot inside `activeRunsById` so there is never a split-brain window
  *   between startup cancellation, `forgetRun`, and active-slot release.
@@ -34,6 +36,16 @@ export interface QueuedRunEntry {
    * stay there and the agent may read it. `null`/missing when `workDir` is managed.
    */
   readonly inputsDir?: string | null;
+  /**
+   * Set when the run works in its thread's own worktree, made or verified at
+   * dispatch; `workDir` is then only the managed chat folder until then.
+   */
+  readonly worktreeCodebaseId?: string;
+  /**
+   * A shared checkout (an attached folder or a Git main folder) the run works
+   * in. Two runs never work in the same shared checkout at once.
+   */
+  readonly checkoutKey?: string;
   readonly resumeGeneration: number;
 }
 
@@ -43,6 +55,7 @@ export interface ActiveRunEntry {
   readonly chatId: string;
   readonly runId: string;
   readonly provider: StudioProvider;
+  readonly checkoutKey?: string;
 }
 
 export type StartupCancelReason = "caller" | "shutdown";
@@ -103,8 +116,16 @@ export class StudioRunScheduler {
     if (this.activeRunsById.size >= this.maxGlobal || this.queuedOrder.length === 0) {
       return undefined;
     }
+    const busyCheckouts = new Set<string>();
+    for (const slot of this.activeRunsById.values()) {
+      if (slot.checkoutKey !== undefined) {
+        busyCheckouts.add(slot.checkoutKey);
+      }
+    }
     const nextIndex = this.queuedOrder.findIndex(
-      (candidate) => !this.activeRunByChat.has(chatKeyOf(candidate.scopeKey, candidate.chatId)),
+      (candidate) =>
+        !this.activeRunByChat.has(chatKeyOf(candidate.scopeKey, candidate.chatId)) &&
+        (candidate.checkoutKey === undefined || !busyCheckouts.has(candidate.checkoutKey)),
     );
     if (nextIndex === -1) {
       return undefined;
@@ -121,6 +142,7 @@ export class StudioRunScheduler {
       chatId: entry.chatId,
       runId: entry.runId,
       provider: entry.target.provider,
+      ...(entry.checkoutKey !== undefined ? { checkoutKey: entry.checkoutKey } : {}),
       starting: {
         cancelReason: null,
         gate: Deferred.makeUnsafe<void>(),

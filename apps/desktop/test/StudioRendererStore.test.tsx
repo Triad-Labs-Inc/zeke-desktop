@@ -574,7 +574,11 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     });
 
     let resolveDelete:
-      ((val: { ok: true; data: { deleted: boolean; trashedFolder: boolean } }) => void) | undefined;
+      | ((val: {
+          ok: true;
+          data: { deleted: boolean; trashedFolder: boolean; removedWorktree: boolean };
+        }) => void)
+      | undefined;
 
     const fake = fakeStudioApi({
       studioSnapshot: {
@@ -625,7 +629,10 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(store.getState().draftsByChat["chat-1"]).toBeUndefined();
     expect(store.getState().chatPages["chat-1"]).toBeUndefined();
 
-    resolveDelete?.({ ok: true, data: { deleted: true, trashedFolder: true } });
+    resolveDelete?.({
+      ok: true,
+      data: { deleted: true, trashedFolder: true, removedWorktree: false },
+    });
     await deletePromise;
     expect(store.getState().selectedPermissionMode).toBe("supervised");
 
@@ -997,7 +1004,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
         }),
         deleteStudioChat: async () => ({
           ok: true as const,
-          data: { deleted: true, trashedFolder: true },
+          data: { deleted: true, trashedFolder: true, removedWorktree: false },
         }),
       },
     });

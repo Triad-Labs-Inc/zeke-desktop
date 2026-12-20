@@ -25,7 +25,6 @@ import {
   resolveGitBinary,
   StudioCodebaseError,
   type StudioCodebaseRootGuard,
-  worktreeUnavailableMessage,
 } from "../src/main/studio/studioCodebases.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
@@ -214,7 +213,7 @@ describe("studioCodebases: folders and Git discovery", () => {
     assert.strictEqual(reasonOf(makeFolder()), "accepted");
   });
 
-  it.effect("resolves where a run works, and refuses a worktree before one exists", () =>
+  it.effect("resolves where a run works, leaving a worktree to be made at dispatch", () =>
     Effect.gen(function* () {
       const guard = guardFor(makeTempDir("zeke-managed-"));
       const folder = makeFolder("zeke-desktop");
@@ -234,9 +233,16 @@ describe("studioCodebases: folders and Git discovery", () => {
         chat: chatIn({ executionMode: "worktree" }),
         codebase,
         guard,
+      });
+      assert.deepStrictEqual(worktree, { kind: "worktree", codebase });
+
+      // A plain folder can never run as a worktree.
+      const plainWorktree = yield* resolveExecutionDirectory({
+        chat: chatIn({ executionMode: "worktree" }),
+        codebase: codebaseFor(folder, { isGitRepo: false }),
+        guard,
       }).pipe(Effect.flip);
-      assert.strictEqual(worktree.code, "worktree_unavailable");
-      assert.strictEqual(worktree.message, worktreeUnavailableMessage);
+      assert.strictEqual(plainWorktree.code, "changed");
 
       const otherProject = yield* resolveExecutionDirectory({
         chat: chatIn({ projectId: "project-2" }),
@@ -415,7 +421,7 @@ describe("Studio service: codebases end to end", () => {
   );
 
   it.effect.skipIf(gitBinary === null)(
-    "refuses a worktree thread before worktrees exist, and never runs in the main checkout",
+    "runs a Main folder thread in the checkout, and keeps codebases inside their project",
     () =>
       Effect.gen(function* () {
         const runs: Array<AdapterRunInput> = [];
@@ -454,20 +460,6 @@ describe("Studio service: codebases end to end", () => {
           assert.isTrue(chat.ok);
           if (!chat.ok) return;
           assert.strictEqual(chat.data.executionMode, "worktree");
-
-          const refused = yield* studio.startRun({
-            chatId: chat.data.chatId,
-            clientRequestId: "req-worktree-1",
-            prompt: "Fix the scroll jump",
-            target: makeBaseTarget({ fakeScenario: "normal" }),
-          });
-          assert.isFalse(refused.ok);
-          if (!refused.ok) {
-            assert.strictEqual(refused.error, "invalid_state");
-            assert.strictEqual(refused.message, worktreeUnavailableMessage);
-          }
-          assert.lengthOf(runs, 0);
-          assert.isFalse(existsSync(path.join(repo, "agent-output.md")));
 
           // Switching to Main folder runs there.
           const switched = yield* studio.setChatExecutionTarget({
@@ -515,5 +507,51 @@ describe("Studio service: codebases end to end", () => {
           }
         }).pipe(Effect.provide(harness.layer));
       }),
+  );
+
+  it.effect("refuses attaching overlapping parent/child folders in the same project", () =>
+    Effect.gen(function* () {
+      const parent = makeTempDir("zeke-parent-");
+      const child = path.join(parent, "nested");
+      mkdirSync(child, { recursive: true });
+      let nextPick = parent;
+      const harness = makeStudioHarness({
+        pickFolder: () => Effect.succeed(nextPick),
+      });
+
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        const project = yield* studio.createProject({ name: "Monorepo" });
+        assert.isTrue(project.ok);
+        if (!project.ok) return;
+
+        nextPick = parent;
+        const pickedParent = yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+        assert.isTrue(pickedParent.ok);
+        if (!pickedParent.ok || pickedParent.data === null) return;
+        const first = yield* studio.attachProjectCodebase({
+          projectId: project.data.projectId,
+          rootPath: pickedParent.data.rootPath,
+          defaultMode: "folder",
+          trustConfirmed: true,
+        });
+        assert.isTrue(first.ok);
+
+        nextPick = child;
+        const pickedChild = yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+        assert.isTrue(pickedChild.ok);
+        if (!pickedChild.ok || pickedChild.data === null) return;
+        const nested = yield* studio.attachProjectCodebase({
+          projectId: project.data.projectId,
+          rootPath: pickedChild.data.rootPath,
+          defaultMode: "folder",
+          trustConfirmed: true,
+        });
+        assert.isFalse(nested.ok);
+        if (!nested.ok) {
+          assert.include(nested.message, "overlaps");
+        }
+      }).pipe(Effect.provide(harness.layer));
+    }),
   );
 });

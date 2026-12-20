@@ -13,7 +13,11 @@ import type {
   StudioAnswer,
   StudioCancelRunRequest,
   StudioChangedEvent,
+  StudioChatFolderRequest,
   StudioChatPage,
+  StudioChatWorktreeInfo,
+  StudioDeleteChatOptions,
+  StudioDeleteChatResult,
   StudioCreateChatRequest,
   StudioDecideApprovalRequest,
   StudioHandoffPreviewRequest,
@@ -39,7 +43,9 @@ import {
 import { makeStudioCapabilities } from "./studioCapabilities.ts";
 import { makeStudioCodebaseService, type StudioCodebaseService } from "./studioCodebases.ts";
 import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
+import { makeStudioChatWorktree } from "./studioChatWorktree.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
+import { makeCheckoutLeases } from "./studioWorktrees.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
 import {
@@ -130,7 +136,20 @@ export interface StudioService
   readonly deleteChat: (
     chatId: string,
     expectedScope?: StudioScope,
-  ) => Effect.Effect<StudioAnswer<{ readonly deleted: boolean; readonly trashedFolder: boolean }>>;
+    options?: StudioDeleteChatOptions,
+  ) => Effect.Effect<StudioAnswer<StudioDeleteChatResult>>;
+  readonly inspectChatWorktree: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<StudioChatWorktreeInfo>>;
+  readonly openChatInTerminal: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly opened: boolean }>>;
+  readonly openChatInEditor: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly openedIn: "editor" | "file_manager" }>>;
+  readonly revealChatFolder: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>>;
   readonly setVisibleChat: (
     chatId: string | null,
     expectedScope?: StudioScope,
@@ -270,7 +289,12 @@ const makeStudio = Effect.gen(function* () {
     },
   });
 
+  // One lease per repository for `git worktree add/remove`, shared by runs and deletes.
+  const checkoutLeases = makeCheckoutLeases();
+  const chatWorktree = makeStudioChatWorktree({ store, directories, leases: checkoutLeases });
+
   const dispatcher = makeStudioDispatcher({
+    checkoutLeases,
     store,
     directories,
     supervisor,
@@ -786,43 +810,148 @@ const makeStudio = Effect.gen(function* () {
         }),
       ),
 
-    deleteChat: (chatId, expectedScope) =>
-      withActiveScope(expectedScope, (scope) =>
-        Effect.gen(function* () {
-          const sKey = scopeKeyOf(scope);
-          const delKey = chatDeleteKey(sKey, chatId);
-          deletingChatKeys.add(delKey);
-          return yield* Effect.gen(function* () {
+    deleteChat: (chatId, expectedScope, options) =>
+      Effect.gen(function* () {
+        // Phase 1 (locked): fence new runs, cancel active/queued runs, and read chat + codebase context.
+        const prepared = yield* withActiveScope(expectedScope, (scope) =>
+          Effect.gen(function* () {
+            const sKey = scopeKeyOf(scope);
+            const delKey = chatDeleteKey(sKey, chatId);
+            deletingChatKeys.add(delKey);
+            const context = yield* chatWorktree.readContext(scope, chatId);
             yield* dispatcher.cancelMatchingRuns(
               (entry) => entry.scopeKey === sKey && entry.chatId === chatId,
               "chat_deleted",
               false,
             );
-            const verifiedCapture = yield* fileCapture.drainAndVerifyBeforeDelete(scope, chatId);
-            if (!verifiedCapture.ok) {
-              return verifiedCapture;
-            }
-            const deleted = yield* runStoreAnswer(scope, store.deleteChat(scope, chatId));
-            if (!deleted.ok) {
-              return deleted;
-            }
-            stagedTracker.clearChat(sKey, chatId);
-            const trashedFolder = yield* directories
-              .trashChatWorkDir(scope, chatId)
-              .pipe(Effect.orElseSucceed(() => false));
-            if (visibleChatId === chatId) {
-              visibleChatId = null;
-            }
-            projection.clearHiddenDirty(scope, chatId);
-            yield* projection.emitScopePatches(scope, [
-              { kind: "chat_deleted", chatId, detachLibraryFiles: true },
-              // A settled thread deleted from the drawer lowers the Settled count.
-              ...(yield* archivedCountPatches(store, scope)),
-            ]);
-            return { ok: true as const, data: { deleted: true, trashedFolder } };
-          }).pipe(Effect.ensuring(Effect.sync(() => deletingChatKeys.delete(delKey))));
-        }),
-      ),
+            return {
+              ok: true as const,
+              data: { scope, sKey, delKey, context },
+            };
+          }),
+        );
+        if (!prepared.ok) {
+          return prepared;
+        }
+        const { scope, sKey, delKey, context } = prepared.data;
+        // Phase 2 (unlocked): run slow file-capture drain and optional Git worktree removal
+        // outside `scopeSyncMutex` so Stop, approvals, and scope switches stay responsive.
+        return yield* Effect.gen(function* () {
+          const verifiedCapture = yield* fileCapture.drainAndVerifyBeforeDelete(scope, chatId);
+          if (!verifiedCapture.ok) {
+            return verifiedCapture;
+          }
+          // Only an explicit choice removes the worktree folder, before the thread
+          // goes, so a failed removal leaves both in place to try again.
+          const removedWorktree =
+            options?.removeWorktree === true
+              ? yield* chatWorktree.removeForDeleteWithContext(context)
+              : false;
+          if (options?.removeWorktree === true && !removedWorktree) {
+            return {
+              ok: false as const,
+              error: "invalid_state" as const,
+              message:
+                "Could not remove this thread's worktree folder, so the thread was kept. Try again, or delete the thread only.",
+            };
+          }
+          // Phase 3 (locked): finish the already-accepted deletion against its captured
+          // `scope` even if the user switched workspaces during Phase 2, so an already
+          // removed worktree never leaves a broken thread behind.
+          return yield* scopeSyncMutex.withPermits(1)(
+            Effect.gen(function* () {
+              if (!config.enabled) {
+                return studioDisabledAnswer();
+              }
+              const opened = yield* ensureScopeOpenLocked(scope);
+              if (!opened) {
+                return {
+                  ok: false as const,
+                  error: "storage_recovery_required" as const,
+                  message:
+                    scopeNotices.get(scopeKeyOf(scope)) ??
+                    "Studio storage needs attention before opening.",
+                };
+              }
+              const deleted = yield* runStoreAnswer(scope, store.deleteChat(scope, chatId));
+              if (!deleted.ok) {
+                return deleted;
+              }
+              stagedTracker.clearChat(sKey, chatId);
+              const trashedFolder = yield* directories
+                .trashChatWorkDir(scope, chatId)
+                .pipe(Effect.orElseSucceed(() => false));
+              if (sameStudioScope(currentScope, scope) && visibleChatId === chatId) {
+                visibleChatId = null;
+              }
+              projection.clearHiddenDirty(scope, chatId);
+              if (sameStudioScope(currentScope, scope)) {
+                yield* projection.emitScopePatches(scope, [
+                  { kind: "chat_deleted", chatId, detachLibraryFiles: true },
+                  // A settled thread deleted from the drawer lowers the Settled count.
+                  ...(yield* archivedCountPatches(store, scope)),
+                ]);
+              }
+              return {
+                ok: true as const,
+                data: { deleted: true, trashedFolder, removedWorktree },
+              };
+            }),
+          );
+        }).pipe(Effect.ensuring(Effect.sync(() => deletingChatKeys.delete(delKey))));
+      }),
+
+    inspectChatWorktree: (request) =>
+      Effect.gen(function* () {
+        const ctxAnswer = yield* withActiveScope(request.expectedScope, (scope) =>
+          chatWorktree
+            .readContext(scope, request.chatId)
+            .pipe(Effect.map((ctx) => ({ ok: true as const, data: ctx }))),
+        );
+        if (!ctxAnswer.ok) {
+          return ctxAnswer;
+        }
+        return yield* chatWorktree.inspectWithContext(ctxAnswer.data);
+      }),
+
+    openChatInTerminal: (request) =>
+      Effect.gen(function* () {
+        const ctxAnswer = yield* withActiveScope(request.expectedScope, (scope) =>
+          chatWorktree
+            .readContext(scope, request.chatId)
+            .pipe(Effect.map((ctx) => ({ ok: true as const, data: ctx }))),
+        );
+        if (!ctxAnswer.ok) {
+          return ctxAnswer;
+        }
+        return yield* chatWorktree.openInTerminalWithContext(ctxAnswer.data);
+      }),
+
+    openChatInEditor: (request) =>
+      Effect.gen(function* () {
+        const ctxAnswer = yield* withActiveScope(request.expectedScope, (scope) =>
+          chatWorktree
+            .readContext(scope, request.chatId)
+            .pipe(Effect.map((ctx) => ({ ok: true as const, data: ctx }))),
+        );
+        if (!ctxAnswer.ok) {
+          return ctxAnswer;
+        }
+        return yield* chatWorktree.openInEditorWithContext(ctxAnswer.data);
+      }),
+
+    revealChatFolder: (request) =>
+      Effect.gen(function* () {
+        const ctxAnswer = yield* withActiveScope(request.expectedScope, (scope) =>
+          chatWorktree
+            .readContext(scope, request.chatId)
+            .pipe(Effect.map((ctx) => ({ ok: true as const, data: ctx }))),
+        );
+        if (!ctxAnswer.ok) {
+          return ctxAnswer;
+        }
+        return yield* chatWorktree.revealWithContext(ctxAnswer.data);
+      }),
 
     setVisibleChat: (chatId, expectedScope) =>
       scopeSyncMutex.withPermits(1)(
@@ -860,7 +989,23 @@ const makeStudio = Effect.gen(function* () {
       withActiveScope(request.expectedScope, (scope) => dispatcher.startRun(scope, request)),
 
     cancelRun: (request) =>
-      withActiveScope(request.expectedScope, (scope) => dispatcher.cancelRun(scope, request)),
+      Effect.gen(function* () {
+        const initiated = yield* withActiveScope(request.expectedScope, (scope) =>
+          dispatcher
+            .initiateCancelRun(scope, request)
+            .pipe(Effect.map((step) => ({ ok: true as const, data: { scope, step } }))),
+        );
+        if (!initiated.ok) {
+          return initiated;
+        }
+        const { scope, step } = initiated.data;
+        if (step.kind === "done") {
+          return step.answer;
+        }
+        // Wait for startup (e.g. worktree creation / setup) to finish OUTSIDE `scopeSyncMutex`
+        // so other Studio actions never stall behind Stop.
+        return yield* dispatcher.finishCancelledStartingRun(scope, step.chatId, step.runId);
+      }),
 
     decideApproval: (request) =>
       withActiveScope(request.expectedScope, (scope) => dispatcher.decideApproval(scope, request)),

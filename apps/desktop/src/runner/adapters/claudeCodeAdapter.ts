@@ -448,7 +448,10 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 };
 
                 const effort = mapReasoningEffort(input.target.options.reasoningEffort);
-                const sandbox = buildClaudeSandboxSettings(input.workDir, input.protectedRoots);
+                const sandbox = buildClaudeSandboxSettings(input.workDir, input.protectedRoots, {
+                  extraWritableRoots: input.extraWritableRoots ?? [],
+                  readOnlyRoots: input.readOnlyRoots ?? [],
+                });
                 const settingsDelivery: "initialize" | "argv" | undefined =
                   sandbox !== undefined
                     ? capability.version !== null && semver.gte(capability.version, "2.1.327")

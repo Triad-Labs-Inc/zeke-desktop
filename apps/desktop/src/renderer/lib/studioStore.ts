@@ -9,7 +9,7 @@ import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
-import type { StudioAnswer, StudioZekeApi } from "../../studioIpc.ts";
+import type { StudioAnswer, StudioDeleteChatOptions, StudioZekeApi } from "../../studioIpc.ts";
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import { createStudioCodebaseActions } from "./studioCodebaseActions.ts";
 import { createStudioOrganizeActions } from "./studioOrganizeActions.ts";
@@ -239,12 +239,15 @@ export const createStudioStore = (
       syncMainVisibility();
     };
 
-    const deleteChatReportingResult = async (chatId: string): Promise<boolean> => {
+    const deleteChatReportingResult = async (
+      chatId: string,
+      options?: StudioDeleteChatOptions,
+    ): Promise<boolean> => {
       let deleted = false;
       await runScopedAction({
         busy: true,
         fallbackError: "Could not delete this conversation.",
-        run: (api, scope) => api.deleteStudioChat(chatId, scope),
+        run: (api, scope) => api.deleteStudioChat(chatId, scope, options),
         onSuccess: () => {
           deleted = true;
           onChatRemoved(chatId);
@@ -984,8 +987,8 @@ export const createStudioStore = (
         });
       },
 
-      deleteChat: async (chatId) => {
-        await deleteChatReportingResult(chatId);
+      deleteChat: async (chatId, options) => {
+        await deleteChatReportingResult(chatId, options);
       },
 
       ...fileActions,

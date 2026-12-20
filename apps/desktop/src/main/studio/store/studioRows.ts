@@ -304,6 +304,7 @@ export const decodeProviderSessionRow = (dbPath: string, row: SqlRow): StudioPro
     accountFingerprint: row.account_fingerprint ?? null,
     credentialGeneration: row.credential_generation,
     status: row.status,
+    workDir: row.work_dir ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastUsedAt: row.last_used_at,

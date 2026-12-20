@@ -585,6 +585,7 @@ export const commitRunPayload = (
             accountFingerprint: payload.accountFingerprint ?? null,
             credentialGeneration: payload.credentialGeneration,
             status: "busy",
+            ...(payload.workDir !== undefined ? { workDir: payload.workDir } : {}),
           })
           .pipe(
             Effect.andThen(

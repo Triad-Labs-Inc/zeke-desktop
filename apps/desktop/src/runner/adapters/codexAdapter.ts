@@ -600,6 +600,10 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             input.target.options.permissionMode,
             input.workDir,
             input.protectedRoots,
+            {
+              extraWritableRoots: input.extraWritableRoots ?? [],
+              readOnlyRoots: input.readOnlyRoots ?? [],
+            },
           );
 
           const setup = await credentialLock.withReadLock(

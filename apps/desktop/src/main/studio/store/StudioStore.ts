@@ -226,6 +226,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       updateCodebase: lift((db) => db.updateCodebase),
       detachCodebase: lift((db) => db.detachCodebase),
       setChatExecutionTarget: lift((db) => db.setChatExecutionTarget),
+      setChatWorktree: lift((db) => db.setChatWorktree),
       getSettings: lift((db) => db.getSettings),
       updateSettings: lift((db) => db.updateSettings),
       deleteChat: lift((db) => db.deleteChat),
