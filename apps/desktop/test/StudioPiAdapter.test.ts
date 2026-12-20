@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AdapterApprovalRequest,
@@ -19,19 +20,23 @@ import { makeProcessHost } from "../src/runner/ProcessHost.ts";
 import { isRecord } from "../src/runner/adapters/adapterUtils.ts";
 import { makePiAdapter } from "../src/runner/adapters/piAdapter.ts";
 import {
+  materializeZekePiExtension,
   zekePiGateNonceEnv,
   zekeStudioMcpTokenEnv,
   zekeStudioMcpUrlEnv,
 } from "../src/runner/adapters/piExtension.ts";
 import {
+  createPiEventHandlerState,
   createPiRpcTransport,
   evaluatePiToolGate,
+  handlePiRpcStreamEvent,
   parsePiDiscoveredInventory,
   parsePiToolGateRequest,
   piGateTitlePrefix,
   resolvePiModelSlug,
   resolvePiThinkingLevel,
 } from "../src/runner/adapters/piProtocol.ts";
+import { startStudioDocumentMcpHttpServer } from "../src/runner/adapters/studioDocumentMcpHttp.ts";
 
 const tempDirs: Array<string> = [];
 
@@ -278,6 +283,160 @@ describe("Pi RPC protocol & model helpers", () => {
 
     expect(events).toEqual([{ type: "ping", text: "line\u2028sep\u2029ok" }]);
     transport.close("done");
+  });
+
+  it("skips provider/model IDs exceeding 200 characters so capability validation stays valid", () => {
+    const longProvider = "p".repeat(110);
+    const longModel = "m".repeat(110);
+    const inventory = parsePiDiscoveredInventory({
+      models: [
+        { provider: longProvider, id: longModel, name: "Too Long", reasoning: false },
+        {
+          provider: "anthropic",
+          id: "claude-sonnet-4-6",
+          name: "Claude Sonnet 4.6",
+          reasoning: true,
+        },
+      ],
+    });
+    expect(inventory.models.map((m) => m.id)).toEqual(["anthropic/claude-sonnet-4-6"]);
+  });
+
+  it("clears failed attempt error when Pi retries and later succeeds", () => {
+    const stub = makeStubEmitter();
+    const state = createPiEventHandlerState();
+    handlePiRpcStreamEvent(
+      stub.emitter,
+      { type: "message_start", message: { role: "assistant" } },
+      state,
+    );
+    handlePiRpcStreamEvent(
+      stub.emitter,
+      {
+        type: "message_end",
+        message: { role: "assistant", stopReason: "error", errorMessage: "rate limited" },
+      },
+      state,
+    );
+    expect(state.turnErrorMessage).toBe("rate limited");
+    expect(
+      handlePiRpcStreamEvent(stub.emitter, { type: "agent_end", willRetry: true }, state),
+    ).toEqual({ turnEnded: false });
+    expect(state.turnErrorMessage).toBeNull();
+
+    handlePiRpcStreamEvent(stub.emitter, { type: "auto_retry_start" }, state);
+    handlePiRpcStreamEvent(
+      stub.emitter,
+      { type: "message_start", message: { role: "assistant" } },
+      state,
+    );
+    handlePiRpcStreamEvent(
+      stub.emitter,
+      {
+        type: "message_update",
+        assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "Recovered!" },
+      },
+      state,
+    );
+    handlePiRpcStreamEvent(
+      stub.emitter,
+      { type: "message_end", message: { role: "assistant", stopReason: "stop" } },
+      state,
+    );
+    expect(
+      handlePiRpcStreamEvent(stub.emitter, { type: "agent_end", willRetry: false }, state),
+    ).toEqual({ turnEnded: true });
+    expect(state.turnErrorMessage).toBeNull();
+    expect(stub.texts.join("")).toBe("Recovered!");
+  });
+
+  it("loads the generated Pi extension, clears env secrets, bridges Studio MCP tools, and gates tool_call", async () => {
+    const executeSpy = vi.fn<(req: Record<string, unknown>) => Promise<StudioDocumentOpResponse>>(
+      async () => ({ ok: false, error: "not_found", message: "test-doc-response" }),
+    );
+    const docOps: AdapterDocumentOpsBridge = {
+      ...makeStubDocumentOps(),
+      execute: executeSpy,
+    };
+    const mcpServer = await startStudioDocumentMcpHttpServer(docOps);
+    const ext = await materializeZekePiExtension();
+    try {
+      process.env[zekePiGateNonceEnv] = ext.gateNonce;
+      process.env[zekeStudioMcpUrlEnv] = mcpServer.url;
+      process.env[zekeStudioMcpTokenEnv] = mcpServer.token;
+
+      const mod: unknown = await import(`${pathToFileURL(ext.extensionPath).href}?t=${Date.now()}`);
+      expect(process.env[zekePiGateNonceEnv]).toBeUndefined();
+      expect(process.env[zekeStudioMcpUrlEnv]).toBeUndefined();
+      expect(process.env[zekeStudioMcpTokenEnv]).toBeUndefined();
+
+      const registeredTools = new Map<
+        string,
+        {
+          readonly name: string;
+          readonly execute: (id: string, params: unknown, signal?: AbortSignal) => Promise<unknown>;
+        }
+      >();
+      const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
+      const fakePiApi = {
+        registerTool: (tool: {
+          readonly name: string;
+          readonly execute: (id: string, params: unknown, signal?: AbortSignal) => Promise<unknown>;
+        }) => {
+          registeredTools.set(tool.name, tool);
+        },
+        getAllTools: () =>
+          Array.from(registeredTools.values(), (tool) => ({
+            name: tool.name,
+            sourceInfo: { path: ext.extensionPath },
+          })),
+        on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) => {
+          handlers.set(event, handler);
+        },
+      };
+
+      expect(isRecord(mod) && typeof mod.default === "function").toBe(true);
+      if (isRecord(mod) && typeof mod.default === "function") {
+        await Promise.resolve(Reflect.apply(mod.default, undefined, [fakePiApi]));
+      }
+
+      // Studio document tools were discovered and registered from the loopback MCP server.
+      const readTool = registeredTools.get("studio_document_read");
+      expect(readTool).toBeDefined();
+      await readTool?.execute("call-1", { documentId: "doc-1" });
+      expect(executeSpy).toHaveBeenCalledWith({ documentId: "doc-1", operation: "read" });
+
+      // Own registered doc tool bypasses tool_call confirmation gate.
+      const toolCallHandler = handlers.get("tool_call");
+      expect(toolCallHandler).toBeDefined();
+      const confirmSpy = vi.fn<(title: string, message: string) => Promise<boolean>>(
+        async () => false,
+      );
+      const docGateRes = await toolCallHandler?.(
+        { toolName: "studio_document_read", input: { documentId: "doc-1" } },
+        { cwd: "/tmp", ui: { confirm: confirmSpy } },
+      );
+      expect(docGateRes).toBeUndefined();
+      expect(confirmSpy).not.toHaveBeenCalled();
+
+      // Non-doc tool routes through nonce-authenticated ZEKE_TOOL_GATE confirm and blocks when denied.
+      const bashGateRes = await toolCallHandler?.(
+        { toolName: "bash", input: { command: "echo hi" } },
+        { cwd: "/tmp", ui: { confirm: confirmSpy } },
+      );
+      expect(confirmSpy).toHaveBeenCalledWith(
+        `${piGateTitlePrefix}${ext.gateNonce}`,
+        expect.stringContaining('"toolName":"bash"'),
+        expect.anything(),
+      );
+      expect(bashGateRes).toMatchObject({ block: true });
+    } finally {
+      delete process.env[zekePiGateNonceEnv];
+      delete process.env[zekeStudioMcpUrlEnv];
+      delete process.env[zekeStudioMcpTokenEnv];
+      await mcpServer.close();
+      await ext.cleanup();
+    }
   });
 });
 

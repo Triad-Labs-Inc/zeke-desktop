@@ -428,11 +428,14 @@ export const parsePiDiscoveredInventory = (
     }
     rawModels.push(model);
     const id = `${model.provider}/${model.id}`;
+    if (id.length > 200) {
+      continue;
+    }
     const efforts = supportedStudioEffortsForPiModel(model);
     const supportsEffort = efforts.length > 0;
     parsed.push({
       id,
-      label: model.name ?? id,
+      label: model.name ?? id.slice(0, 200),
       description: model.provider,
       ...(activeModelSlug !== null && id === activeModelSlug ? { isDefault: true } : {}),
       supportsEffort,
@@ -638,10 +641,16 @@ export const handlePiRpcStreamEvent = (
 ): { readonly turnEnded: boolean } => {
   const eventType = typeof event.type === "string" ? event.type : "";
 
+  if (eventType === "auto_retry_start") {
+    state.turnErrorMessage = null;
+    return { turnEnded: false };
+  }
+
   if (eventType === "message_start") {
     const message = isRecord(event.message) ? event.message : null;
     if (message?.role === "assistant") {
       state.sawTextDelta = false;
+      state.turnErrorMessage = null;
     }
     return { turnEnded: false };
   }
@@ -725,7 +734,11 @@ export const handlePiRpcStreamEvent = (
   }
 
   if (eventType === "agent_end") {
-    return { turnEnded: event.willRetry !== true };
+    if (event.willRetry === true) {
+      state.turnErrorMessage = null;
+      return { turnEnded: false };
+    }
+    return { turnEnded: true };
   }
   if (eventType === "agent_settled") {
     return { turnEnded: true };

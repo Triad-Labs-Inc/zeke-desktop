@@ -166,9 +166,21 @@ export default async function zekeStudioPiExtension(pi) {
       connected = true;
     };
 
-    await ensureConnected().catch(() => undefined);
-    pi.on("session_start", async () => {
-      await ensureConnected().catch(() => undefined);
+    let initialError = null;
+    try {
+      await ensureConnected();
+    } catch (error) {
+      initialError = error instanceof Error ? error.message : String(error);
+    }
+    pi.on("session_start", async (_event, ctx) => {
+      if (connected) return;
+      try {
+        await ensureConnected();
+        initialError = null;
+      } catch (error) {
+        const msg = (error instanceof Error ? error.message : String(error)) || initialError || "connection failed";
+        ctx?.ui?.notify?.("Zeke Studio document tools unavailable: " + msg.slice(0, 200), "warning");
+      }
     });
   }
 
