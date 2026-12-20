@@ -44,6 +44,16 @@ import {
   parseOpenCodeProvidersResponse,
   resolveOpenCodeVariant,
 } from "./opencodeProtocol.ts";
+import {
+  buildOpenCode2Env,
+  consumeOpenCode2SseStream,
+  createOpenCode2StreamState,
+  fetchOpenCode2Json,
+  handleOpenCode2SseEvent,
+  parseOpenCode2PermissionRequest,
+  probeOpenCode2Inventory,
+  verifyOpenCode2Info,
+} from "./opencodeV2Protocol.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
 import {
   startStudioDocumentMcpHttpServer,
@@ -94,9 +104,16 @@ export interface OpenCodeAdapterOptions {
     readonly timeoutMillis: number;
     readonly tracker: ProbeTracker;
   }) => Promise<OpenCodeDiscoveredInventory | null>;
+  readonly probeV2Inventory?: (options: {
+    readonly binaryPath: string;
+    readonly env: NodeJS.ProcessEnv;
+    readonly timeoutMillis: number;
+    readonly tracker: ProbeTracker;
+  }) => Promise<OpenCodeDiscoveredInventory | null>;
   readonly spawnServer?: (options: {
     readonly runId: string;
     readonly binaryPath: string;
+    readonly generation: "v1" | "v2";
     readonly cwd: string;
     readonly configDir: string | null;
     readonly password: string;
@@ -201,6 +218,29 @@ const fetchOpenCodeJson = async (options: {
   return { ok: response.ok, status: response.status, data };
 };
 
+const openBoundedSseStream = async (options: {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly connectTimeoutMillis: number;
+  readonly streamSignal: AbortSignal;
+}): Promise<Response> => {
+  const connectTimeout = new AbortController();
+  const timer = setTimeout(
+    () => connectTimeout.abort("sse_connect_timeout"),
+    options.connectTimeoutMillis,
+  );
+  timer.unref();
+  try {
+    return await fetch(options.url, {
+      method: "GET",
+      headers: options.headers,
+      signal: AbortSignal.any([options.streamSignal, connectTimeout.signal]),
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 const defaultProbeV1Inventory = async (options: {
   readonly binaryPath: string;
   readonly env: NodeJS.ProcessEnv;
@@ -287,6 +327,7 @@ const defaultProbeV1Inventory = async (options: {
 const defaultSpawnOpenCodeServer = async (options: {
   readonly runId: string;
   readonly binaryPath: string;
+  readonly generation: "v1" | "v2";
   readonly cwd: string;
   readonly configDir: string | null;
   readonly password: string;
@@ -294,14 +335,26 @@ const defaultSpawnOpenCodeServer = async (options: {
   readonly processHost: AdapterRunInput["processHost"];
   readonly signal: AbortSignal;
 }): Promise<SpawnedOpenCodeServer> => {
-  const extraEnv: Record<string, string | undefined> = {
-    OPENCODE_SERVER_PASSWORD: options.password,
-    OPENCODE_CONFIG_CONTENT: options.configContent,
-  };
-  const dir = options.configDir ?? process.env[opencodeConfigDirEnvKey];
-  if (dir !== undefined) {
-    extraEnv[opencodeConfigDirEnvKey] = dir;
-  }
+  const extraEnv: Record<string, string | undefined> =
+    options.generation === "v2"
+      ? buildOpenCode2Env({
+          baseEnv: process.env,
+          password: options.password,
+          configContent: options.configContent,
+          configDirEnvKey: opencodeConfigDirEnvKey,
+          configDir: options.configDir,
+        })
+      : (() => {
+          const env: Record<string, string | undefined> = {
+            OPENCODE_SERVER_PASSWORD: options.password,
+            OPENCODE_CONFIG_CONTENT: options.configContent,
+          };
+          const dir = options.configDir ?? process.env[opencodeConfigDirEnvKey];
+          if (dir !== undefined) {
+            env[opencodeConfigDirEnvKey] = dir;
+          }
+          return env;
+        })();
 
   let output = "";
   let exited = false;
@@ -502,21 +555,10 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       };
     }
 
-    if (classified.generation === "v2") {
-      return {
-        capability: buildOpenCodeCapability({
-          status: "unsupported_version",
-          binaryPath,
-          version: classified.version,
-          configDir: requestedConfigDir,
-          detail: `OpenCode ${classified.version} (2.x) requires the OpenCode 2.x transport.`,
-        }),
-        generation: "v2",
-        variantsByModel: new Map(),
-      };
-    }
-
-    const inventoryRunner = options.probeV1Inventory ?? defaultProbeV1Inventory;
+    const inventoryRunner =
+      classified.generation === "v2"
+        ? (options.probeV2Inventory ?? probeOpenCode2Inventory)
+        : (options.probeV1Inventory ?? defaultProbeV1Inventory);
     const inventory = await inventoryRunner({
       binaryPath,
       env: probeEnv,
@@ -534,7 +576,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           configDir: resolvedConfigDir,
           detail: "Sign in to a provider in OpenCode with `opencode auth login`.",
         }),
-        generation: "v1",
+        generation: classified.generation,
         variantsByModel: new Map(),
       };
     }
@@ -551,7 +593,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
     if (startEpoch === invalidationEpoch) {
       cachedReady = {
         capability,
-        generation: "v1",
+        generation: classified.generation,
         variantsByModel: inventory.variantsByModel,
         expiresAt: Date.now() + defaultReadyCacheTtlMillis,
       };
@@ -559,7 +601,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
     return {
       capability,
-      generation: "v1",
+      generation: classified.generation,
       variantsByModel: inventory.variantsByModel,
     };
   };
@@ -618,6 +660,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
       const probed = await probeOpenCodeCapability({ useCache: true });
       const { capability, variantsByModel } = probed;
+      const runGeneration: "v1" | "v2" = probed.generation === "v2" ? "v2" : "v1";
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
@@ -737,6 +780,16 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           return;
         }
         abortRequestSent = true;
+        if (runGeneration === "v2") {
+          await fetchOpenCode2Json({
+            baseUrl: serverHandle.baseUrl,
+            pathname: `/api/session/${encodeURIComponent(activeSessionId)}/interrupt`,
+            method: "POST",
+            password: serverHandle.password,
+            timeoutMillis: 1_500,
+          }).catch(() => undefined);
+          return;
+        }
         await fetchOpenCodeJson({
           baseUrl: serverHandle.baseUrl,
           pathname: `/session/${encodeURIComponent(activeSessionId)}/abort`,
@@ -837,6 +890,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           serverHandle = await spawnServer({
             runId: input.runId,
             binaryPath,
+            generation: runGeneration,
             cwd: input.workDir,
             configDir: opencodeConfigDir,
             password,
@@ -847,6 +901,358 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
           if (cancelController.signal.aborted || startDisposeEpoch !== disposeEpoch) {
             emitAbortedTerminal("OpenCode stopped before server health check.");
+            return;
+          }
+
+          const permissionRules = buildOpenCodePermissionRuleset({
+            studioDocumentMcpActive: docMcpServer !== undefined && input.documentOps !== undefined,
+          });
+          const parsedModel = parseOpenCodeModelSlug(input.target.model);
+          const requestedEffort = input.target.options.reasoningEffort;
+          const resolvedVariant =
+            parsedModel !== null && requestedEffort !== undefined
+              ? resolveOpenCodeVariant(
+                  requestedEffort,
+                  variantsByModel.get(`${parsedModel.providerID}/${parsedModel.modelID}`),
+                )
+              : undefined;
+
+          if (runGeneration === "v2") {
+            const v2Info = await verifyOpenCode2Info({
+              baseUrl: serverHandle.baseUrl,
+              password: serverHandle.password,
+              signal: cancelController.signal,
+              timeoutMillis: requestTimeoutMillis,
+            });
+            if (v2Info === null) {
+              throw new Error("OpenCode 2.x server `/api/info` verification failed.");
+            }
+
+            let sessionId: string | undefined;
+            let resumedExisting = false;
+            let fellBackToFreshSession = false;
+
+            if (input.nativeSessionRef !== null && input.nativeSessionRef.trim().length > 0) {
+              const candidateId = input.nativeSessionRef.trim();
+              try {
+                const existing = await fetchOpenCode2Json({
+                  baseUrl: serverHandle.baseUrl,
+                  pathname: `/api/session/${encodeURIComponent(candidateId)}`,
+                  password: serverHandle.password,
+                  signal: cancelController.signal,
+                  timeoutMillis: requestTimeoutMillis,
+                });
+                const existingRecord =
+                  isRecord(existing.data) && isRecord(existing.data.data)
+                    ? existing.data.data
+                    : existing.data;
+                if (
+                  existing.ok &&
+                  isRecord(existingRecord) &&
+                  typeof existingRecord.id === "string"
+                ) {
+                  sessionId = existingRecord.id;
+                  resumedExisting = true;
+                } else {
+                  fellBackToFreshSession = true;
+                }
+              } catch {
+                if (cancelController.signal.aborted) {
+                  emitAbortedTerminal("OpenCode stopped while resuming session.");
+                  return;
+                }
+                fellBackToFreshSession = true;
+              }
+            }
+
+            if (sessionId === undefined) {
+              const created = await fetchOpenCode2Json({
+                baseUrl: serverHandle.baseUrl,
+                pathname: "/api/session",
+                method: "POST",
+                password: serverHandle.password,
+                body: {
+                  location: { directory: input.workDir },
+                  ...(parsedModel !== null
+                    ? {
+                        model: {
+                          providerID: parsedModel.providerID,
+                          id: parsedModel.modelID,
+                          ...(resolvedVariant !== undefined ? { variant: resolvedVariant } : {}),
+                        },
+                      }
+                    : {}),
+                  permissions: permissionRules,
+                },
+                signal: cancelController.signal,
+                timeoutMillis: requestTimeoutMillis,
+              });
+              const createdRecord =
+                isRecord(created.data) && isRecord(created.data.data)
+                  ? created.data.data
+                  : created.data;
+              if (
+                !created.ok ||
+                !isRecord(createdRecord) ||
+                typeof createdRecord.id !== "string" ||
+                createdRecord.id.trim().length === 0
+              ) {
+                throw new Error(`OpenCode 2.x could not create session (${created.status}).`);
+              }
+              sessionId = createdRecord.id.trim();
+            } else if (resumedExisting && parsedModel !== null) {
+              // Apply current model & reasoning variant on resumed sessions so mid-chat changes take effect.
+              const switched = await fetchOpenCode2Json({
+                baseUrl: serverHandle.baseUrl,
+                pathname: `/api/session/${encodeURIComponent(sessionId)}/model`,
+                method: "POST",
+                password: serverHandle.password,
+                body: {
+                  model: {
+                    providerID: parsedModel.providerID,
+                    id: parsedModel.modelID,
+                    ...(resolvedVariant !== undefined ? { variant: resolvedVariant } : {}),
+                  },
+                },
+                signal: cancelController.signal,
+                timeoutMillis: requestTimeoutMillis,
+              });
+              if (!switched.ok) {
+                throw new Error(
+                  `OpenCode 2.x could not apply model selection (${switched.status}).`,
+                );
+              }
+            }
+
+            activeSessionId = sessionId;
+
+            const boundValid = await credentialLock.withReadLock(
+              { provider: "opencode", configDir: opencodeConfigDir },
+              async (currentGen) => {
+                if (
+                  currentGen !== setup.expectedGen ||
+                  retiredByCredentials ||
+                  disposedByAdapter ||
+                  isUserCancelled()
+                ) {
+                  return false;
+                }
+                const providerSessionId =
+                  fellBackToFreshSession || input.providerSessionId === null
+                    ? randomUUID()
+                    : input.providerSessionId;
+                input.emitter.emitProviderSessionBound({
+                  providerSessionId,
+                  nativeSessionRef: sessionId,
+                  configDir: opencodeConfigDir,
+                  accountFingerprint: null,
+                  credentialGeneration: setup.expectedGen,
+                });
+                accountTracker.recordBoundSession({
+                  canonicalConfigDir,
+                  nativeSessionRef: sessionId,
+                  credentialGeneration: setup.expectedGen,
+                  accountFingerprint: null,
+                });
+                return true;
+              },
+            );
+            if (!boundValid) {
+              emitAbortedTerminal("OpenCode credentials changed before the turn could start.");
+              return;
+            }
+
+            const v2StreamSignal = AbortSignal.any([cancelController.signal, sseController.signal]);
+            const sseResponse = await openBoundedSseStream({
+              url: `${serverHandle.baseUrl}/api/event`,
+              headers: {
+                Authorization: buildOpenCodeBasicAuth(serverHandle.password),
+                Accept: "text/event-stream",
+              },
+              connectTimeoutMillis: requestTimeoutMillis,
+              streamSignal: v2StreamSignal,
+            });
+            if (!sseResponse.ok || sseResponse.body === null) {
+              throw new Error(`OpenCode 2.x SSE stream failed (${sseResponse.status}).`);
+            }
+
+            const proseEmitter = withParagraphBreaks(input.emitter);
+            const streamState = createOpenCode2StreamState(sessionId);
+            const handledPermissions = new Set<string>();
+            let acceptingTurnEvents = false;
+            let resolveTurn: ((outcome: "ended" | "stream_closed") => void) | undefined;
+            const turnOutcomePromise = new Promise<"ended" | "stream_closed">((resolve) => {
+              resolveTurn = resolve;
+            });
+
+            const sseTask = consumeOpenCode2SseStream({
+              body: sseResponse.body,
+              signal: v2StreamSignal,
+              onEvent: (event) => {
+                if (!acceptingTurnEvents || cancelController.signal.aborted || isUserCancelled()) {
+                  return;
+                }
+                if (
+                  event.type === "permission.requested" ||
+                  event.type === "session.permission.requested"
+                ) {
+                  const permReq = parseOpenCode2PermissionRequest(event.data);
+                  if (
+                    permReq !== null &&
+                    permReq.sessionID === sessionId &&
+                    !handledPermissions.has(permReq.id)
+                  ) {
+                    handledPermissions.add(permReq.id);
+                    const srv = serverHandle;
+                    if (srv !== undefined) {
+                      void (async () => {
+                        const reply = await evaluateOpenCodePermissionRequest({
+                          input,
+                          signal: cancelController.signal,
+                          request: permReq,
+                          studioDocumentMcpActive:
+                            docMcpServer !== undefined && input.documentOps !== undefined,
+                        }).catch((): "reject" => "reject");
+                        const sendReply = () =>
+                          fetchOpenCode2Json({
+                            baseUrl: srv.baseUrl,
+                            pathname: `/api/session/${encodeURIComponent(sessionId)}/permission/request/${encodeURIComponent(permReq.id)}/reply`,
+                            method: "POST",
+                            password: srv.password,
+                            body: { reply },
+                            signal: cancelController.signal,
+                            timeoutMillis: requestTimeoutMillis,
+                          });
+                        let delivered = false;
+                        for (let attempt = 0; attempt < 2; attempt += 1) {
+                          try {
+                            const res = await sendReply();
+                            if (res.ok) {
+                              delivered = true;
+                              break;
+                            }
+                          } catch {
+                            // Retry once on transient transport failure.
+                          }
+                          if (cancelController.signal.aborted) {
+                            return;
+                          }
+                        }
+                        if (!delivered && !cancelController.signal.aborted) {
+                          streamState.turnErrorMessage =
+                            "Failed to deliver permission reply to OpenCode 2.x.";
+                          resolveTurn?.("ended");
+                        }
+                      })();
+                    }
+                  }
+                  return;
+                }
+                if (event.type === "form.created") {
+                  const form = isRecord(event.data.form) ? event.data.form : null;
+                  const formId = form !== null && typeof form.id === "string" ? form.id.trim() : "";
+                  const formSession =
+                    form !== null && typeof form.sessionID === "string"
+                      ? form.sessionID.trim()
+                      : "";
+                  if (
+                    formId.length > 0 &&
+                    formSession === sessionId &&
+                    serverHandle !== undefined
+                  ) {
+                    void fetchOpenCode2Json({
+                      baseUrl: serverHandle.baseUrl,
+                      pathname: `/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}/cancel`,
+                      method: "POST",
+                      password: serverHandle.password,
+                      signal: cancelController.signal,
+                      timeoutMillis: requestTimeoutMillis,
+                    }).catch(() => undefined);
+                  }
+                  return;
+                }
+                const { turnEnded } = handleOpenCode2SseEvent(proseEmitter, event, streamState);
+                if (turnEnded) {
+                  resolveTurn?.("ended");
+                }
+              },
+            })
+              .then(() => resolveTurn?.("stream_closed"))
+              .catch(() => resolveTurn?.("stream_closed"));
+            void sseTask;
+
+            const effectivePrompt = resolveEffectivePrompt(input, fellBackToFreshSession);
+            acceptingTurnEvents = true;
+            const promptResp = await fetchOpenCode2Json({
+              baseUrl: serverHandle.baseUrl,
+              pathname: `/api/session/${encodeURIComponent(sessionId)}/prompt`,
+              method: "POST",
+              password: serverHandle.password,
+              body: {
+                prompt: [{ type: "text", text: effectivePrompt }],
+              },
+              signal: cancelController.signal,
+              timeoutMillis: requestTimeoutMillis,
+            });
+            if (!promptResp.ok) {
+              throw new Error(`OpenCode 2.x prompt submission failed (${promptResp.status}).`);
+            }
+
+            let promptTimer: ReturnType<typeof setTimeout> | undefined;
+            const outcome = await Promise.race([
+              turnOutcomePromise,
+              new Promise<"aborted">((resolve) => {
+                if (cancelController.signal.aborted) {
+                  resolve("aborted");
+                  return;
+                }
+                cancelController.signal.addEventListener("abort", () => resolve("aborted"), {
+                  once: true,
+                });
+              }),
+              new Promise<"timeout">((resolve) => {
+                promptTimer = setTimeout(() => resolve("timeout"), promptTimeoutMillis);
+                promptTimer.unref();
+              }),
+            ]).finally(() => {
+              if (promptTimer !== undefined) {
+                clearTimeout(promptTimer);
+              }
+            });
+
+            if (
+              outcome === "aborted" ||
+              cancelController.signal.aborted ||
+              streamState.interrupted
+            ) {
+              emitAbortedTerminal("OpenCode stopped before completing the turn.");
+              return;
+            }
+            if (outcome === "timeout") {
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: "opencode_timeout",
+                errorMessage: "OpenCode timed out before finishing the turn.",
+              });
+              return;
+            }
+            if (streamState.turnErrorMessage !== null) {
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: "opencode_provider_error",
+                errorMessage: streamState.turnErrorMessage,
+              });
+              return;
+            }
+            if (outcome === "stream_closed") {
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: "opencode_unexpected_exit",
+                errorMessage: "OpenCode 2.x event stream closed before completing the turn.",
+              });
+              return;
+            }
+            emitTerminalOnce({ status: "completed" });
             return;
           }
 
@@ -861,10 +1267,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             throw new Error(`OpenCode server health check failed (${health.status}).`);
           }
 
-          // Open or resume OpenCode session.
-          const permissionRules = buildOpenCodePermissionRuleset({
-            studioDocumentMcpActive: docMcpServer !== undefined && input.documentOps !== undefined,
-          });
+          // Open or resume OpenCode 1.x session.
           let sessionId: string | undefined;
           let fellBackToFreshSession = false;
 
@@ -954,14 +1357,16 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           }
 
           // Connect SSE stream BEFORE submitting prompt_async so early deltas & permissions are never missed.
-          const sseResponse = await fetch(`${serverHandle.baseUrl}/event`, {
-            method: "GET",
+          const v1StreamSignal = AbortSignal.any([cancelController.signal, sseController.signal]);
+          const sseResponse = await openBoundedSseStream({
+            url: `${serverHandle.baseUrl}/event`,
             headers: {
               Authorization: buildOpenCodeBasicAuth(serverHandle.password),
               Accept: "text/event-stream",
               "x-opencode-directory": encodeURIComponent(input.workDir),
             },
-            signal: AbortSignal.any([cancelController.signal, sseController.signal]),
+            connectTimeoutMillis: requestTimeoutMillis,
+            streamSignal: v1StreamSignal,
           });
           if (!sseResponse.ok || sseResponse.body === null) {
             throw new Error(`OpenCode SSE stream failed (${sseResponse.status}).`);
@@ -978,7 +1383,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
           const sseTask = consumeOpenCodeSseStream({
             body: sseResponse.body,
-            signal: AbortSignal.any([cancelController.signal, sseController.signal]),
+            signal: v1StreamSignal,
             onEvent: (event) => {
               if (!acceptingTurnEvents || cancelController.signal.aborted || isUserCancelled()) {
                 return;
@@ -993,15 +1398,15 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                   handledPermissions.add(permReq.id);
                   const srv = serverHandle;
                   if (srv !== undefined) {
-                    void evaluateOpenCodePermissionRequest({
-                      input,
-                      signal: cancelController.signal,
-                      request: permReq,
-                      studioDocumentMcpActive:
-                        docMcpServer !== undefined && input.documentOps !== undefined,
-                    })
-                      .catch((): "reject" => "reject")
-                      .then((reply) =>
+                    void (async () => {
+                      const reply = await evaluateOpenCodePermissionRequest({
+                        input,
+                        signal: cancelController.signal,
+                        request: permReq,
+                        studioDocumentMcpActive:
+                          docMcpServer !== undefined && input.documentOps !== undefined,
+                      }).catch((): "reject" => "reject");
+                      const sendReply = () =>
                         fetchOpenCodeJson({
                           baseUrl: srv.baseUrl,
                           pathname: `/permission/${encodeURIComponent(permReq.id)}/reply`,
@@ -1011,8 +1416,28 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                           body: { reply },
                           signal: cancelController.signal,
                           timeoutMillis: requestTimeoutMillis,
-                        }).catch(() => undefined),
-                      );
+                        });
+                      let delivered = false;
+                      for (let attempt = 0; attempt < 2; attempt += 1) {
+                        try {
+                          const res = await sendReply();
+                          if (res.ok) {
+                            delivered = true;
+                            break;
+                          }
+                        } catch {
+                          // Retry once on transient transport failure.
+                        }
+                        if (cancelController.signal.aborted) {
+                          return;
+                        }
+                      }
+                      if (!delivered && !cancelController.signal.aborted) {
+                        streamState.turnErrorMessage =
+                          "Failed to deliver permission reply to OpenCode.";
+                        resolveTurn?.("ended");
+                      }
+                    })();
                   }
                 }
                 return;
@@ -1053,15 +1478,6 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
           // Submit prompt_async with model and reasoning variant when specified.
           const effectivePrompt = resolveEffectivePrompt(input, fellBackToFreshSession);
-          const parsedModel = parseOpenCodeModelSlug(input.target.model);
-          const requestedEffort = input.target.options.reasoningEffort;
-          const resolvedVariant =
-            parsedModel !== null && requestedEffort !== undefined
-              ? resolveOpenCodeVariant(
-                  requestedEffort,
-                  variantsByModel.get(`${parsedModel.providerID}/${parsedModel.modelID}`),
-                )
-              : undefined;
 
           acceptingTurnEvents = true;
           const promptResp = await fetchOpenCodeJson({
