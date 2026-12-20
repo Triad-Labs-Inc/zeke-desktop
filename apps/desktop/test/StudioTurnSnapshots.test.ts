@@ -326,6 +326,156 @@ describe.skipIf(gitBinary === null)("Undo turn: private shadow Git snapshots", (
     60_000,
   );
 
+  it.effect(
+    "preserves edits to a file added to .gitignore during the turn when undoing",
+    () =>
+      Effect.gen(function* () {
+        const repo = makeRepo();
+        const base = makeFakeAdapter({ provider: "claude-code" });
+        const harness = makeStudioHarness({
+          adapters: () => [
+            {
+              ...base,
+              startRun: async (input) => {
+                // `notes.txt` existed before the turn; the agent adds it to `.gitignore`
+                // and modifies `README.md`.
+                writeFileSync(path.join(input.workDir, ".gitignore"), "node_modules/\nnotes.txt\n");
+                writeFileSync(path.join(input.workDir, "README.md"), "# Updated\n");
+                return base.startRun(input);
+              },
+            },
+          ],
+          pickFolder: () => Effect.succeed(repo),
+        });
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const project = yield* studio.createProject({ name: "Ignore guard" });
+          assert.isTrue(project.ok);
+          if (!project.ok) return;
+          yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+          const attached = yield* studio.attachProjectCodebase({
+            projectId: project.data.projectId,
+            rootPath: repo,
+            defaultMode: "main",
+            trustConfirmed: true,
+          });
+          assert.isTrue(attached.ok);
+          if (!attached.ok) return;
+          const chat = yield* studio.createChat({
+            projectId: project.data.projectId,
+            codebaseId: attached.data.codebaseId,
+          });
+          assert.isTrue(chat.ok);
+          if (!chat.ok) return;
+          const chatId = chat.data.chatId;
+
+          const runId = yield* runTurn(chatId, "ignore-turn-1");
+          // Wait for the closing snapshot to settle before editing the ignored file.
+          const listed = yield* studio.listChatTurnSnapshots({ chatId, expectedScope: scopeA });
+          assert.isTrue(listed.ok && listed.data[0]?.changedFiles === true);
+
+          // User edits the now-ignored `notes.txt` after the turn finished.
+          writeFileSync(path.join(repo, "notes.txt"), "keep my ignored edits!\n");
+
+          const undone = yield* studio.undoChatTurn({ chatId, runId, expectedScope: scopeA });
+          assert.deepStrictEqual(undone, {
+            ok: true,
+            data: { restored: true, needsConfirmation: false, changedFilesCount: 0 },
+          });
+          assert.strictEqual(readFileSync(path.join(repo, "README.md"), "utf8"), "# Shop\n");
+          assert.strictEqual(
+            readFileSync(path.join(repo, ".gitignore"), "utf8"),
+            "node_modules/\n",
+          );
+          // The now-ignored `notes.txt` must NOT have been overwritten back to "draft notes\n".
+          assert.strictEqual(
+            readFileSync(path.join(repo, "notes.txt"), "utf8"),
+            "keep my ignored edits!\n",
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    60_000,
+  );
+
+  it.effect(
+    "stops safely and leaves files untouched if ignored-path filtering cannot read the pre-turn tree",
+    () =>
+      Effect.gen(function* () {
+        const repo = makeRepo();
+        const base = makeFakeAdapter({ provider: "claude-code" });
+        const harness = makeStudioHarness({
+          adapters: () => [
+            {
+              ...base,
+              startRun: async (input) => {
+                writeFileSync(path.join(input.workDir, ".gitignore"), "node_modules/\nnotes.txt\n");
+                writeFileSync(path.join(input.workDir, "README.md"), "# Updated\n");
+                return base.startRun(input);
+              },
+            },
+          ],
+          pickFolder: () => Effect.succeed(repo),
+        });
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const dirs = yield* StudioDirectories;
+          const project = yield* studio.createProject({ name: "Fail-closed guard" });
+          assert.isTrue(project.ok);
+          if (!project.ok) return;
+          yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+          const attached = yield* studio.attachProjectCodebase({
+            projectId: project.data.projectId,
+            rootPath: repo,
+            defaultMode: "main",
+            trustConfirmed: true,
+          });
+          assert.isTrue(attached.ok);
+          if (!attached.ok) return;
+          const chat = yield* studio.createChat({
+            projectId: project.data.projectId,
+            codebaseId: attached.data.codebaseId,
+          });
+          assert.isTrue(chat.ok);
+          if (!chat.ok) return;
+          const chatId = chat.data.chatId;
+
+          const runId = yield* runTurn(chatId, "fail-closed-turn-1");
+          const listed = yield* studio.listChatTurnSnapshots({ chatId, expectedScope: scopeA });
+          assert.isTrue(listed.ok && listed.data[0]?.changedFiles === true);
+          writeFileSync(path.join(repo, "notes.txt"), "keep my ignored edits!\n");
+
+          const row = yield* store.getTurnSnapshot(scopeA, runId);
+          assert.isDefined(row);
+          if (row === undefined) return;
+          const shadow = chatSnapshotDir(dirs.scopeDir(scopeA), chatId)!;
+          const preObject = path.join(
+            shadow,
+            "objects",
+            row.preTreeOid.slice(0, 2),
+            row.preTreeOid.slice(2),
+          );
+          rmSync(preObject, { force: true });
+
+          const undone = yield* studio.undoChatTurn({ chatId, runId, expectedScope: scopeA });
+          assert.isFalse(undone.ok);
+          if (!undone.ok) {
+            assert.strictEqual(undone.error, "internal_error");
+            assert.include(undone.message, "Couldn't verify ignored files before undoing");
+          }
+          // Checkout must remain completely untouched.
+          assert.strictEqual(readFileSync(path.join(repo, "README.md"), "utf8"), "# Updated\n");
+          assert.strictEqual(
+            readFileSync(path.join(repo, "notes.txt"), "utf8"),
+            "keep my ignored edits!\n",
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    60_000,
+  );
+
   it.effect("takes no snapshot for a project-only thread and offers it no undo", () =>
     Effect.gen(function* () {
       const runs: Array<AdapterRunInput> = [];

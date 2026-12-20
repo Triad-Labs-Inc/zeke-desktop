@@ -194,19 +194,37 @@ const captureTree = (
         {
           cwd: workDir,
           timeoutMillis: captureTimeoutMillis,
-          maxStdoutBytes: 1024 * 1024,
+          maxStdoutBytes: 2 * 1024 * 1024,
           readOnly: true,
           env,
         },
       );
-      if (ignored.ok && ignored.stdout.length > 0) {
-        yield* runStudioGitCommand(git, ["update-index", "--force-remove", "-z", "--stdin"], {
-          cwd: workDir,
-          timeoutMillis: captureTimeoutMillis,
-          maxStdoutBytes: 64 * 1024,
-          input: ignored.stdout,
-          env,
-        });
+      if (!ignored.ok || ignored.truncated) {
+        yield* removeIndexFiles(indexFile);
+        return {
+          ok: false as const,
+          message: ignored.stderr || "Could not check ignored files.",
+        };
+      }
+      if (ignored.stdout.length > 0) {
+        const dropped = yield* runStudioGitCommand(
+          git,
+          ["update-index", "--force-remove", "-z", "--stdin"],
+          {
+            cwd: workDir,
+            timeoutMillis: captureTimeoutMillis,
+            maxStdoutBytes: 64 * 1024,
+            input: ignored.stdout,
+            env,
+          },
+        );
+        if (!dropped.ok) {
+          yield* removeIndexFiles(indexFile);
+          return {
+            ok: false as const,
+            message: dropped.stderr || "Could not update ignored files.",
+          };
+        }
       }
       const add = yield* runStudioGitCommand(git, ["add", "--all", "--", "."], {
         cwd: workDir,
@@ -238,6 +256,8 @@ const captureTree = (
  * Excludes paths that are *currently* ignored in `workDir` from `preTreeOid`
  * before `read-tree --reset -u`, so a file that existed before the turn and
  * was later added to `.gitignore` and edited is never silently overwritten.
+ * Fails closed (`{ ok: false }`) if inspection or filtering fails or truncates,
+ * so undo stops safely instead of falling back to an unfiltered tree.
  */
 const excludeCurrentlyIgnoredFromTree = (
   git: string,
@@ -245,36 +265,10 @@ const excludeCurrentlyIgnoredFromTree = (
   workDir: string,
   preTreeOid: string,
   tag: string,
-): Effect.Effect<string> =>
+): Effect.Effect<{ readonly ok: true; readonly treeOid: string } | { readonly ok: false }> =>
   Effect.gen(function* () {
     const tempIndex = path.join(paths.gitDir, `index-${tag}-target`);
     const env = isolatedEnv(paths, workDir, tempIndex);
-    const listed = yield* runStudioGitCommand(
-      git,
-      ["ls-tree", "-r", "-z", "--name-only", preTreeOid],
-      {
-        cwd: workDir,
-        timeoutMillis: captureTimeoutMillis,
-        maxStdoutBytes: 2 * 1024 * 1024,
-        readOnly: true,
-        env,
-      },
-    );
-    if (!listed.ok || listed.stdout.length === 0) {
-      return preTreeOid;
-    }
-    const ignored = yield* runStudioGitCommand(git, ["check-ignore", "-z", "--stdin"], {
-      cwd: workDir,
-      timeoutMillis: captureTimeoutMillis,
-      maxStdoutBytes: 1024 * 1024,
-      input: listed.stdout,
-      readOnly: true,
-      env,
-    });
-    // `git check-ignore` exits 1 when no paths match; stdout is empty in that case.
-    if (ignored.stdout.length === 0) {
-      return preTreeOid;
-    }
     return yield* Effect.gen(function* () {
       const read = yield* runStudioGitCommand(git, ["read-tree", preTreeOid], {
         cwd: workDir,
@@ -283,7 +277,24 @@ const excludeCurrentlyIgnoredFromTree = (
         env,
       });
       if (!read.ok) {
-        return preTreeOid;
+        return { ok: false as const };
+      }
+      const ignored = yield* runStudioGitCommand(
+        git,
+        ["ls-files", "-i", "-c", "-z", "--exclude-standard"],
+        {
+          cwd: workDir,
+          timeoutMillis: captureTimeoutMillis,
+          maxStdoutBytes: 2 * 1024 * 1024,
+          readOnly: true,
+          env,
+        },
+      );
+      if (!ignored.ok || ignored.truncated) {
+        return { ok: false as const };
+      }
+      if (ignored.stdout.length === 0) {
+        return { ok: true as const, treeOid: preTreeOid };
       }
       const dropped = yield* runStudioGitCommand(
         git,
@@ -297,7 +308,7 @@ const excludeCurrentlyIgnoredFromTree = (
         },
       );
       if (!dropped.ok) {
-        return preTreeOid;
+        return { ok: false as const };
       }
       const written = yield* runStudioGitCommand(git, ["write-tree"], {
         cwd: workDir,
@@ -306,7 +317,9 @@ const excludeCurrentlyIgnoredFromTree = (
         env,
       });
       const filteredOid = written.stdout.trim();
-      return written.ok && isGitTreeOid(filteredOid) ? filteredOid : preTreeOid;
+      return written.ok && isGitTreeOid(filteredOid)
+        ? { ok: true as const, treeOid: filteredOid }
+        : { ok: false as const };
     }).pipe(Effect.ensuring(removeIndexFiles(tempIndex)));
   });
 
@@ -448,6 +461,7 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
     return Effect.map(Deferred.make<void>(), (done) => {
       closing.set(key, done);
       closingByCheckout.set(workDirKey, done);
+      let committed = false;
       return Effect.gen(function* () {
         const row = yield* store.getTurnSnapshot(scope, runId);
         const paths = shadowPathsOf(scope, chatId);
@@ -470,11 +484,7 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
             }
             yield* keepIndex(paths, captured.indexFile);
             yield* store.completeTurnSnapshot(scope, runId, captured.treeOid);
-            if (deps.onTurnSnapshotUpdated !== undefined) {
-              yield* deps
-                .onTurnSnapshotUpdated(scope, chatId)
-                .pipe(Effect.orElseSucceed(() => undefined));
-            }
+            committed = true;
           }),
         );
       }).pipe(
@@ -490,6 +500,11 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
               closingByCheckout.delete(workDirKey);
             }
             yield* Deferred.succeed(done, undefined);
+            if (committed && deps.onTurnSnapshotUpdated !== undefined) {
+              yield* deps
+                .onTurnSnapshotUpdated(scope, chatId)
+                .pipe(Effect.orElseSucceed(() => undefined));
+            }
           }),
         ),
       );
@@ -639,18 +654,28 @@ export const makeStudioTurnSnapshots = (deps: StudioTurnSnapshotsDeps) => {
             }
             // Exclude currently ignored paths from the target tree so edits to files
             // added to `.gitignore` during or after the turn are never silently overwritten.
-            const restoreTreeOid = yield* excludeCurrentlyIgnoredFromTree(
+            const restoreTarget = yield* excludeCurrentlyIgnoredFromTree(
               folder.git,
               paths,
               row.workDir,
               row.preTreeOid,
               runId,
             );
+            if (!restoreTarget.ok) {
+              yield* removeIndexFiles(current.indexFile);
+              indexHandedOff = true;
+              return {
+                ok: false as const,
+                error: "internal_error" as const,
+                message:
+                  "Couldn't verify ignored files before undoing. Your files were left as they are.",
+              };
+            }
             // The index holds what is there now, so this removes what the turn (and
             // anything after it) added and brings back what it changed or removed.
             const restored = yield* runStudioGitCommand(
               folder.git,
-              ["read-tree", "--reset", "-u", restoreTreeOid],
+              ["read-tree", "--reset", "-u", restoreTarget.treeOid],
               {
                 cwd: row.workDir,
                 timeoutMillis: restoreTimeoutMillis,
