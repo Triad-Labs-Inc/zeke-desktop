@@ -16,6 +16,7 @@ import {
   RefreshCwIcon,
   XIcon,
 } from "lucide-react";
+import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { memo, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   changedFilesLabel,
@@ -147,9 +148,16 @@ function PullRequestStatus({
   readonly onRun: (work: () => Promise<string | null>) => void;
 }) {
   const actions = useStudioStore((s) => s.actions);
-  const [confirming, setConfirming] = useState(false);
+  const [confirmTarget, setConfirmTarget] = useState<{
+    readonly prNumber: number;
+    readonly headSha: string;
+  } | null>(null);
+  const confirming =
+    confirmTarget !== null &&
+    confirmTarget.prNumber === pr.number &&
+    confirmTarget.headSha === pr.headSha;
   const feedback = pr.state === "open" ? buildStudioAddressFeedbackPrompt(pr) : null;
-  const baseBranch = status.baseBranch ?? "main";
+  const baseBranch = pr.baseBranch ?? status.baseBranch ?? "main";
 
   return (
     <>
@@ -277,30 +285,32 @@ function PullRequestStatus({
                 variant="outline"
                 size="md"
                 disabled={busy || pr.headSha === null}
-                onClick={() => setConfirming(true)}
+                onClick={() => {
+                  if (pr.headSha !== null) {
+                    setConfirmTarget({ prNumber: pr.number, headSha: pr.headSha });
+                  }
+                }}
               >
                 Merge PR
               </Button>
             ) : null}
           </div>
-          {confirming && pr.headSha !== null ? (
+          {confirming && confirmTarget !== null ? (
             <MergeConfirmBar
               pr={pr}
               baseBranch={baseBranch}
               busy={busy}
-              onCancel={() => setConfirming(false)}
+              onCancel={() => setConfirmTarget(null)}
               onConfirm={(method) => {
-                const headSha = pr.headSha;
-                if (headSha === null) {
-                  return;
-                }
+                const pinnedSha = confirmTarget.headSha;
+                const pinnedNumber = confirmTarget.prNumber;
                 onRun(async () => {
                   const merged = await actions.mergeChatPr(chatId, {
-                    prNumber: pr.number,
-                    expectedHeadSha: headSha,
+                    prNumber: pinnedNumber,
+                    expectedHeadSha: pinnedSha,
                     method,
                   });
-                  setConfirming(false);
+                  setConfirmTarget(null);
                   if (!merged.ok) {
                     return merged.message;
                   }
@@ -440,10 +450,46 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
     [chatId, read],
   );
 
+  const working = useStudioStore(
+    (s) => s.chatPages[chatId]?.runs.some((run) => !isTerminalRunStatus(run.status)) === true,
+  );
+  const wasWorkingRef = useRef(working);
+
   // A fresh read each time the panel opens on a thread.
   useEffect(() => {
     void read(chatId);
   }, [chatId, read]);
+
+  // Refresh PR status once a task in this thread finishes.
+  useEffect(() => {
+    const finished = wasWorkingRef.current && !working;
+    wasWorkingRef.current = working;
+    if (finished) {
+      void read(chatId, { preserveError: true });
+    }
+  }, [working, chatId, read]);
+
+  // Bounded refresh while the panel is open and an open PR is visible or window regains focus.
+  const hasOpenPr = status?.pr?.state === "open";
+  useEffect(() => {
+    const onFocus = () => {
+      void read(chatId, { preserveError: true });
+    };
+    window.addEventListener("focus", onFocus);
+    const interval = hasOpenPr
+      ? setInterval(() => {
+          if (document.visibilityState === "visible") {
+            void read(chatId, { preserveError: true });
+          }
+        }, 30_000)
+      : null;
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      if (interval !== null) {
+        clearInterval(interval);
+      }
+    };
+  }, [chatId, hasOpenPr, read]);
 
   const run = useCallback(
     (work: () => Promise<string | null>) => {

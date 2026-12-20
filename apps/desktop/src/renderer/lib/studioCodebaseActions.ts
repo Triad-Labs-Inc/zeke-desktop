@@ -167,6 +167,7 @@ export const createStudioCodebaseActions = (
                 ...(affectedChatIds.size > 0
                   ? {
                       diffSummaries: omitKeys(prev.diffSummaries, affectedChatIds),
+                      diffSummaryErrors: omitKeys(prev.diffSummaryErrors, affectedChatIds),
                       prStatuses: omitKeys(prev.prStatuses, affectedChatIds),
                       ...(prev.diffPane !== null && affectedChatIds.has(prev.diffPane.chatId)
                         ? { diffPane: null }
@@ -206,6 +207,7 @@ export const createStudioCodebaseActions = (
               return {
                 ...withChatChanged(prev, chat),
                 diffSummaries: omitKeys(prev.diffSummaries, cleared),
+                diffSummaryErrors: omitKeys(prev.diffSummaryErrors, cleared),
                 prStatuses: omitKeys(prev.prStatuses, cleared),
                 ...(prev.diffPane?.chatId === chat.chatId ? { diffPane: null } : {}),
                 ...(prev.prPanelChatId === chat.chatId ? { prPanelChatId: null } : {}),
@@ -263,9 +265,15 @@ export const createStudioCodebaseActions = (
             api.getStudioChatDiffSummary({ chatId, expectedScope: scope }),
           ).then((result) => {
             if (!result.ok) {
+              set((prev) => ({
+                diffSummaryErrors: { ...prev.diffSummaryErrors, [chatId]: result.message },
+              }));
               return null;
             }
-            set((prev) => ({ diffSummaries: { ...prev.diffSummaries, [chatId]: result.data } }));
+            set((prev) => ({
+              diffSummaries: { ...prev.diffSummaries, [chatId]: result.data },
+              diffSummaryErrors: omitKeys(prev.diffSummaryErrors, new Set([chatId])),
+            }));
             return result.data;
           });
         const read = (async () => {

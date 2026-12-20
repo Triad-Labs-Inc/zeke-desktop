@@ -456,4 +456,53 @@ describe("Commit & PR panel", () => {
       await within(panel).findByText("New commits were pushed to this PR since you checked."),
     ).toBeTruthy();
   });
+
+  it("shows a stacked PR's actual base branch and cancels confirmation when headSha changes", async () => {
+    let headSha = "abc1234def";
+    const { user } = await mountStudio({
+      getStudioChatPrStatus: () =>
+        Promise.resolve({
+          ok: true,
+          data: prStatus({
+            baseBranch: "main",
+            pr: {
+              ...prStatus().pr!,
+              baseBranch: "feat/parent-stack",
+              headSha,
+            },
+          }),
+        }),
+    });
+    await act(() => studioStore.getState().actions.selectChat(codingThread.chatId));
+    await user.click(await screen.findByRole("button", { name: "Commit & PR" }));
+    const panel = await screen.findByRole("complementary", { name: "Commit and PR" });
+    await user.click(await within(panel).findByRole("button", { name: "Merge PR" }));
+    const confirm = within(panel).getByRole("group", { name: "Confirm merge" });
+    expect(within(confirm).getByText("Merge PR #7 into feat/parent-stack?")).toBeTruthy();
+
+    // New commit lands on GitHub and user refreshes: confirmation must close rather than silently confirming the new SHA.
+    headSha = "9998887fff";
+    await user.click(within(panel).getByRole("button", { name: "Refresh" }));
+    await waitFor(() =>
+      expect(within(panel).queryByRole("group", { name: "Confirm merge" })).toBeNull(),
+    );
+  });
+
+  it("shows a retry error state in the diff pane when reading changes fails", async () => {
+    await mountStudio({
+      getStudioChatDiffSummary: () =>
+        Promise.resolve({
+          ok: false,
+          error: "internal_error",
+          message: "Could not inspect this checkout.",
+        }),
+    });
+    await act(() => studioStore.getState().actions.selectChat(codingThread.chatId));
+    act(() => {
+      studioStore.getState().actions.openDiffPane(codingThread.chatId);
+    });
+    const pane = await screen.findByRole("complementary", { name: "Changed files" });
+    expect(await within(pane).findByText("Could not inspect this checkout.")).toBeTruthy();
+    expect(within(pane).getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
 });

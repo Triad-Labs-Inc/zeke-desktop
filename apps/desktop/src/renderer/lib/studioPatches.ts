@@ -458,6 +458,7 @@ export interface RemovableChatSlice {
   readonly draftsByChat: Readonly<Record<string, string>>;
   readonly pendingAttachmentsByChat?: Readonly<Record<string, ReadonlyArray<StudioAttachmentRef>>>;
   readonly diffSummaries?: Readonly<Record<string, StudioChatDiffSummary>>;
+  readonly diffSummaryErrors?: Readonly<Record<string, string>>;
   readonly prStatuses?: Readonly<Record<string, StudioChatPrStatus>>;
   readonly diffPane?: { readonly chatId: string; readonly filePath: string | null } | null;
   readonly prPanelChatId?: string | null;
@@ -494,6 +495,8 @@ export const removeChatsFromState = (
     prev.pendingAttachmentsByChat !== undefined ? { ...prev.pendingAttachmentsByChat } : undefined;
   const nextDiffSummaries =
     prev.diffSummaries !== undefined ? { ...prev.diffSummaries } : undefined;
+  const nextDiffSummaryErrors =
+    prev.diffSummaryErrors !== undefined ? { ...prev.diffSummaryErrors } : undefined;
   const nextPrStatuses = prev.prStatuses !== undefined ? { ...prev.prStatuses } : undefined;
 
   for (const id of idSet) {
@@ -508,6 +511,9 @@ export const removeChatsFromState = (
     }
     if (nextDiffSummaries !== undefined) {
       delete nextDiffSummaries[id];
+    }
+    if (nextDiffSummaryErrors !== undefined) {
+      delete nextDiffSummaryErrors[id];
     }
     if (nextPrStatuses !== undefined) {
       delete nextPrStatuses[id];
@@ -535,6 +541,7 @@ export const removeChatsFromState = (
         ? { pendingAttachmentsByChat: nextPendingAttachments }
         : {}),
       ...(nextDiffSummaries !== undefined ? { diffSummaries: nextDiffSummaries } : {}),
+      ...(nextDiffSummaryErrors !== undefined ? { diffSummaryErrors: nextDiffSummaryErrors } : {}),
       ...(nextPrStatuses !== undefined ? { prStatuses: nextPrStatuses } : {}),
       ...(diffPaneCleared ? { diffPane: null } : {}),
       ...(prPanelCleared ? { prPanelChatId: null } : {}),

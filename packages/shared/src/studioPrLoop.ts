@@ -33,6 +33,8 @@ export interface StudioChatPullRequest {
   readonly state: StudioPrState;
   readonly isDraft: boolean;
   readonly headSha: string | null;
+  /** The PR's actual target branch on GitHub (e.g. a parent feature branch for stacked PRs). */
+  readonly baseBranch?: string | null;
   /** GitHub's word for it: `MERGEABLE`, `CONFLICTING`, or `UNKNOWN`. */
   readonly mergeable: string | null;
   readonly checks: ReadonlyArray<StudioPrCheck>;

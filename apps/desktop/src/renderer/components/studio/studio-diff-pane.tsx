@@ -92,7 +92,11 @@ function FileStrip({
                 Deleted
               </span>
             ) : null}
-            {file.binary ? null : (
+            {file.binary ? null : file.countPartial ? (
+              <span className="font-mono text-[11px] text-muted-foreground">
+                {file.additions > 0 ? `+${file.additions}+` : "Large"}
+              </span>
+            ) : (
               <StudioDiffCounts
                 additions={file.additions}
                 deletions={file.deletions}
@@ -262,6 +266,9 @@ export const StudioDiffPane = memo(function StudioDiffPane({
   });
   const chatId = pane?.chatId ?? null;
   const summary = useStudioStore((s) => (chatId !== null ? s.diffSummaries[chatId] : undefined));
+  const summaryError = useStudioStore((s) =>
+    chatId !== null ? s.diffSummaryErrors[chatId] : undefined,
+  );
   const executionMode = useStudioStore((s) => {
     if (chatId === null) {
       return null;
@@ -377,11 +384,39 @@ export const StudioDiffPane = memo(function StudioDiffPane({
       ) : null}
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {summary !== undefined && summaryError !== undefined ? (
+          <div
+            role="alert"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-destructive/5 px-3.5 py-1.5 text-[12px]/4 text-destructive"
+          >
+            <span className="truncate">{summaryError}</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              onClick={refresh}
+              className="h-6 px-2 text-[11.5px]"
+            >
+              Try again
+            </Button>
+          </div>
+        ) : null}
         {summary === undefined ? (
-          <Quiet>
-            <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
-            Reading changes…
-          </Quiet>
+          summaryError !== undefined ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+              <p role="alert" className="text-[13px]/5 text-muted-foreground">
+                {summaryError}
+              </p>
+              <Button type="button" variant="outline" size="md" onClick={refresh}>
+                Try again
+              </Button>
+            </div>
+          ) : (
+            <Quiet>
+              <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
+              Reading changes…
+            </Quiet>
+          )
         ) : !summary.hasGitRepo ? (
           <Quiet>This thread doesn't work in a Git checkout, so there's nothing to compare.</Quiet>
         ) : selected === null ? (
@@ -395,9 +430,11 @@ export const StudioDiffPane = memo(function StudioDiffPane({
             mode={mode}
           />
         )}
-        {summary?.truncated === true ? (
+        {summary?.truncated === true || summary?.countsPartial === true ? (
           <p className="shrink-0 border-t border-border px-3.5 py-1.5 text-[11.5px]/4 text-muted-foreground">
-            Many files changed, so only the first {files.length} are listed.
+            {summary.truncated
+              ? `Many files changed, so only the first ${files.length} are listed.`
+              : "Some new files are large, so line counts are partial."}
           </p>
         ) : null}
       </div>

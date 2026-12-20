@@ -304,7 +304,7 @@ const prStateOf = (value: unknown): StudioPrState => {
 };
 
 const prViewFields =
-  "number,title,url,state,isDraft,headRefOid,headRefName,mergeable,statusCheckRollup,comments,reviews";
+  "number,title,url,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup,comments,reviews";
 
 const parseJson = (text: string): unknown => {
   try {
@@ -353,9 +353,14 @@ const viewBranchPr = (
     let inline: unknown = [];
     if (state === "open") {
       // `{owner}/{repo}` is filled in by `gh` from this checkout's remote.
+      // Sort descending so even on heavily reviewed PRs (>100 comments), the
+      // newest inline review comments are always fetched within one bounded call.
       const inlineAnswer = yield* runStudioGitCommand(
         gh,
-        ["api", `repos/{owner}/{repo}/pulls/${prNumber}/comments?per_page=100`],
+        [
+          "api",
+          `repos/{owner}/{repo}/pulls/${prNumber}/comments?sort=created&direction=desc&per_page=100`,
+        ],
         { cwd: folder, timeoutMillis: ghReadTimeoutMillis, maxStdoutBytes: maxGhOutputBytes },
       );
       inline = inlineAnswer.ok ? parseJson(inlineAnswer.stdout) : [];
@@ -367,6 +372,7 @@ const viewBranchPr = (
       state,
       isDraft: data.isDraft === true,
       headSha: asString(data.headRefOid),
+      baseBranch: asString(data.baseRefName),
       mergeable: asString(data.mergeable),
       checks: parsePrChecks(data.statusCheckRollup),
       comments: parsePrComments(data, inline),

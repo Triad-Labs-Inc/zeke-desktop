@@ -141,7 +141,7 @@ export const isSafeChangedFilePath = (filePath: string): boolean => {
     filePath.length === 0 ||
     filePath.length > 4_096 ||
     filePath.includes("\0") ||
-    filePath.includes("\\") ||
+    (process.platform === "win32" && filePath.includes("\\")) ||
     path.isAbsolute(filePath) ||
     path.win32.isAbsolute(filePath)
   ) {
@@ -255,7 +255,7 @@ type WorkingFile =
       readonly truncated: boolean;
       readonly bytesRead: number;
     }
-  | { readonly kind: "binary" }
+  | { readonly kind: "binary"; readonly bytesRead: number }
   | { readonly kind: "missing" };
 
 /**
@@ -276,7 +276,7 @@ const readWorkingFile = (
     try {
       const stats = await lstat(fullPath);
       if (stats.isSymbolicLink()) {
-        return { kind: "binary" };
+        return { kind: "binary", bytesRead: 0 };
       }
       if (!stats.isFile()) {
         return { kind: "missing" };
@@ -303,13 +303,16 @@ const readWorkingFile = (
           return { kind: "missing" };
         }
         const limit = Math.max(0, Math.min(maxBytes, stats.size));
-        const buffer = Buffer.alloc(limit);
+        // Sniff the first `binarySniffBytes` before reading the rest so large binary
+        // files stop early and charge only the sniff bytes against the summary budget.
+        const probeLimit = Math.min(limit, binarySniffBytes);
+        const probeBuffer = Buffer.alloc(probeLimit);
         let bytesRead = 0;
-        while (bytesRead < limit) {
+        while (bytesRead < probeLimit) {
           const { bytesRead: count } = await handle.read(
-            buffer,
+            probeBuffer,
             bytesRead,
-            limit - bytesRead,
+            probeLimit - bytesRead,
             bytesRead,
           );
           if (count === 0) {
@@ -317,9 +320,28 @@ const readWorkingFile = (
           }
           bytesRead += count;
         }
-        const content = buffer.subarray(0, bytesRead);
-        if (content.subarray(0, binarySniffBytes).includes(0)) {
-          return { kind: "binary" };
+        if (probeBuffer.subarray(0, bytesRead).includes(0)) {
+          return { kind: "binary", bytesRead };
+        }
+        let content: Buffer;
+        if (bytesRead < limit) {
+          const buffer = Buffer.alloc(limit);
+          probeBuffer.copy(buffer, 0, 0, bytesRead);
+          while (bytesRead < limit) {
+            const { bytesRead: count } = await handle.read(
+              buffer,
+              bytesRead,
+              limit - bytesRead,
+              bytesRead,
+            );
+            if (count === 0) {
+              break;
+            }
+            bytesRead += count;
+          }
+          content = buffer.subarray(0, bytesRead);
+        } else {
+          content = probeBuffer.subarray(0, bytesRead);
         }
         const truncated = stats.size > bytesRead;
         let text = content.toString("utf8");
@@ -360,10 +382,15 @@ const compareByPath = (a: { readonly path: string }, b: { readonly path: string 
 /** The changed files Git reports, one per path, ignored files left out. */
 const changedEntries = (
   entries: ReadonlyArray<StudioStatusEntry>,
-): ReadonlyArray<StudioStatusEntry> => {
+): { readonly entries: ReadonlyArray<StudioStatusEntry>; readonly skippedUnsafe: boolean } => {
   const byPath = new Map<string, StudioStatusEntry>();
+  let skippedUnsafe = false;
   for (const entry of entries) {
-    if (entry.x === "!" || !isSafeChangedFilePath(entry.path)) {
+    if (entry.x === "!") {
+      continue;
+    }
+    if (!isSafeChangedFilePath(entry.path)) {
+      skippedUnsafe = true;
       continue;
     }
     const existing = byPath.get(entry.path);
@@ -372,7 +399,7 @@ const changedEntries = (
       byPath.set(entry.path, entry);
     }
   }
-  return [...byPath.values()].toSorted(compareByPath);
+  return { entries: [...byPath.values()].toSorted(compareByPath), skippedUnsafe };
 };
 
 export interface InspectDiffSummaryArgs {
@@ -389,7 +416,7 @@ export const inspectStudioDiffSummary = (
   Effect.gen(function* () {
     const limits = { ...defaultStudioDiffLimits, ...args.limits };
     const status = yield* readStatus(args.git, args.folder);
-    const entries = changedEntries(status.entries);
+    const { entries, skippedUnsafe } = changedEntries(status.entries);
     const branch = yield* readCurrentBranch(args.git, args.folder);
     const hasTracked = entries.some((entry) => entry.x !== "?");
     const base = hasTracked ? yield* diffBase(args.git, args.folder) : "HEAD";
@@ -408,12 +435,14 @@ export const inspectStudioDiffSummary = (
 
     const listed = entries.slice(0, limits.maxFiles);
     let countBudget = limits.maxCountBytesTotal;
+    let countsPartial = false;
     const files: Array<StudioGitChangedFile> = [];
     for (const entry of listed) {
       const fileStatus = statusOf(entry);
       if (fileStatus === "untracked") {
         let additions = 0;
         let binary = false;
+        let fileCountPartial = false;
         if (countBudget > 0) {
           const read = yield* readWorkingFile(
             args.folder,
@@ -422,10 +451,18 @@ export const inspectStudioDiffSummary = (
           );
           if (read.kind === "text") {
             additions = splitStudioTextLines(read.text).length;
-            countBudget -= read.bytesRead;
+            countBudget = Math.max(0, countBudget - read.bytesRead);
+            if (read.truncated) {
+              fileCountPartial = true;
+              countsPartial = true;
+            }
           } else if (read.kind === "binary") {
             binary = true;
+            countBudget = Math.max(0, countBudget - read.bytesRead);
           }
+        } else {
+          fileCountPartial = true;
+          countsPartial = true;
         }
         totalAdditions += additions;
         files.push({
@@ -435,6 +472,7 @@ export const inspectStudioDiffSummary = (
           additions,
           deletions: 0,
           binary,
+          ...(fileCountPartial ? { countPartial: true } : {}),
           staged: false,
           unstaged: true,
         });
@@ -461,8 +499,9 @@ export const inspectStudioDiffSummary = (
       totalAdditions,
       totalDeletions,
       files,
-      truncated: status.cut || entries.length > listed.length,
-      clean: entries.length === 0 && !status.cut,
+      truncated: status.cut || skippedUnsafe || entries.length > listed.length,
+      ...(countsPartial ? { countsPartial: true } : {}),
+      clean: entries.length === 0 && !status.cut && !skippedUnsafe,
       inspectedAt: (args.now?.() ?? new Date()).toISOString(),
     };
   });
@@ -496,7 +535,9 @@ export const readStudioFileDiff = (
     }
     const limits = { ...defaultStudioDiffLimits, ...args.limits };
     const status = yield* readStatus(args.git, args.folder);
-    const entry = changedEntries(status.entries).find((item) => item.path === args.filePath);
+    const entry = changedEntries(status.entries).entries.find(
+      (item) => item.path === args.filePath,
+    );
     if (entry === undefined) {
       return yield* notChanged;
     }

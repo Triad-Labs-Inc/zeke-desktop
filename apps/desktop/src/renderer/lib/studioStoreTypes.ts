@@ -202,6 +202,8 @@ export interface StudioStoreState {
   readonly previewDisclosure: StudioPreviewDisclosure | null;
   /** What each Git-backed thread changed, as last read; a thread without one has none yet. */
   readonly diffSummaries: Readonly<Record<string, StudioChatDiffSummary>>;
+  /** Last diff-summary read failure per thread, cleared once a read succeeds. */
+  readonly diffSummaryErrors: Readonly<Record<string, string>>;
   /** Pull request status per thread, as the PR panel last read it. */
   readonly prStatuses: Readonly<Record<string, StudioChatPrStatus>>;
   /** The diff viewer in the right pane; it and the file preview never show together. */
@@ -508,6 +510,7 @@ export const initialScopedFields = (): Omit<
   previewState: { status: "idle" },
   previewDisclosure: null,
   diffSummaries: {},
+  diffSummaryErrors: {},
   prStatuses: {},
   diffPane: null,
   prPanelChatId: null,

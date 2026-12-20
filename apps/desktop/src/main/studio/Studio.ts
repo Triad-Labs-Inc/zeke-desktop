@@ -251,6 +251,7 @@ const makeStudio = Effect.gen(function* () {
   const scopeNotices = new Map<string, string>();
   const deletingChatKeys = new Set<string>();
   const gitMutatingChatKeys = new Set<string>();
+  const gitMutatingCheckoutKeys = new Set<string>();
   const deletingAccountIds = new Set<string>();
   const knownWorkspaceIdsByAccount = new Map<string, Set<string>>();
   const signingOutAccountIds = new Set<string>();
@@ -585,10 +586,18 @@ const makeStudio = Effect.gen(function* () {
       return yield* run(ctxAnswer.data);
     });
 
+  const hasActiveRunForCheckout = (checkoutKey: string): boolean => {
+    const matches = (entry: { readonly checkoutKey?: string }) => entry.checkoutKey === checkoutKey;
+    return (
+      scheduler.activeMatching(matches).length > 0 || scheduler.queuedMatching(matches).length > 0
+    );
+  };
+
   /**
    * Serializes mutating Git/PR actions (`commit`, `push`, `createPr`, `mergePr`)
-   * against active/queued runs, new `startRun` dispatches, and `deleteChat` while
-   * running the slow `git`/`gh` commands outside `scopeSyncMutex`.
+   * against active/queued runs (both this thread AND any other thread sharing a
+   * Main checkout), new `startRun` dispatches, and `deleteChat` while running
+   * the slow `git`/`gh` commands outside `scopeSyncMutex`.
    */
   const withGitMutationLock = <A>(
     request: { readonly chatId: string; readonly expectedScope?: StudioScope | undefined },
@@ -596,32 +605,54 @@ const makeStudio = Effect.gen(function* () {
     run: (ctx: Parameters<typeof chatGit.diffSummary>[0]) => Effect.Effect<StudioAnswer<A>>,
   ): Effect.Effect<StudioAnswer<A>> =>
     Effect.gen(function* () {
-      const prepared = yield* withActiveScope(request.expectedScope, (scope) => {
-        const key = chatDeleteKey(scopeKeyOf(scope), request.chatId);
-        if (deletingChatKeys.has(key)) {
-          return Effect.succeed({
-            ok: false as const,
-            error: "not_found" as const,
-            message: "Studio conversation is being deleted.",
-          });
-        }
-        if (options.rejectWhileWorking && hasActiveRunForChat(scope, request.chatId)) {
-          return Effect.succeed(stillWorking);
-        }
-        if (gitMutatingChatKeys.has(key)) {
-          return Effect.succeed(gitActionBusy);
-        }
-        gitMutatingChatKeys.add(key);
-        return chatWorktree
-          .readContext(scope, request.chatId)
-          .pipe(Effect.map((ctx) => ({ ok: true as const, data: { key, ctx } })));
-      });
+      const prepared = yield* withActiveScope(request.expectedScope, (scope) =>
+        Effect.gen(function* () {
+          const key = chatDeleteKey(scopeKeyOf(scope), request.chatId);
+          if (deletingChatKeys.has(key)) {
+            return {
+              ok: false as const,
+              error: "not_found" as const,
+              message: "Studio conversation is being deleted.",
+            };
+          }
+          const ctx = yield* chatWorktree.readContext(scope, request.chatId);
+          const sharedCheckoutKey =
+            ctx !== null && ctx.chat.executionMode === "main" && ctx.codebase !== undefined
+              ? ctx.codebase.rootPath
+              : null;
+          if (
+            options.rejectWhileWorking &&
+            (hasActiveRunForChat(scope, request.chatId) ||
+              (sharedCheckoutKey !== null && hasActiveRunForCheckout(sharedCheckoutKey)))
+          ) {
+            return stillWorking;
+          }
+          if (
+            gitMutatingChatKeys.has(key) ||
+            (sharedCheckoutKey !== null && gitMutatingCheckoutKeys.has(sharedCheckoutKey))
+          ) {
+            return gitActionBusy;
+          }
+          gitMutatingChatKeys.add(key);
+          if (sharedCheckoutKey !== null) {
+            gitMutatingCheckoutKeys.add(sharedCheckoutKey);
+          }
+          return { ok: true as const, data: { key, sharedCheckoutKey, ctx } };
+        }),
+      );
       if (!prepared.ok) {
         return prepared;
       }
-      const { key, ctx } = prepared.data;
+      const { key, sharedCheckoutKey, ctx } = prepared.data;
       return yield* run(ctx).pipe(
-        Effect.ensuring(Effect.sync(() => gitMutatingChatKeys.delete(key))),
+        Effect.ensuring(
+          Effect.sync(() => {
+            gitMutatingChatKeys.delete(key);
+            if (sharedCheckoutKey !== null) {
+              gitMutatingCheckoutKeys.delete(sharedCheckoutKey);
+            }
+          }),
+        ),
       );
     });
 
@@ -1132,12 +1163,26 @@ const makeStudio = Effect.gen(function* () {
       ),
 
     startRun: (request) =>
-      withActiveScope(request.expectedScope, (scope) => {
-        if (gitMutatingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), request.chatId))) {
-          return Effect.succeed(gitActionBusy);
-        }
-        return dispatcher.startRun(scope, request);
-      }),
+      withActiveScope(request.expectedScope, (scope) =>
+        Effect.gen(function* () {
+          const key = chatDeleteKey(scopeKeyOf(scope), request.chatId);
+          if (gitMutatingChatKeys.has(key)) {
+            return gitActionBusy;
+          }
+          if (gitMutatingCheckoutKeys.size > 0) {
+            const ctx = yield* chatWorktree.readContext(scope, request.chatId);
+            if (
+              ctx !== null &&
+              (ctx.chat.executionMode === "main" || ctx.chat.executionMode === "folder") &&
+              ctx.codebase !== undefined &&
+              gitMutatingCheckoutKeys.has(ctx.codebase.rootPath)
+            ) {
+              return gitActionBusy;
+            }
+          }
+          return yield* dispatcher.startRun(scope, request);
+        }),
+      ),
 
     cancelRun: (request) =>
       Effect.gen(function* () {

@@ -15,6 +15,8 @@ export interface StudioGitChangedFile {
   readonly additions: number;
   readonly deletions: number;
   readonly binary: boolean;
+  /** `true` when line counts for a large/uncounted new file were capped or skipped. */
+  readonly countPartial?: boolean;
   readonly staged: boolean;
   readonly unstaged: boolean;
 }
@@ -30,6 +32,8 @@ export interface StudioChatDiffSummary {
   readonly files: ReadonlyArray<StudioGitChangedFile>;
   /** More files changed than the list keeps. */
   readonly truncated: boolean;
+  /** `true` when one or more new files exceeded the line-counting budget. */
+  readonly countsPartial?: boolean;
   readonly clean: boolean;
   readonly inspectedAt: string;
 }
