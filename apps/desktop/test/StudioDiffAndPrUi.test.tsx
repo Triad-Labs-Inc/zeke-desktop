@@ -505,4 +505,74 @@ describe("Commit & PR panel", () => {
     expect(await within(pane).findByText("Could not inspect this checkout.")).toBeTruthy();
     expect(within(pane).getByRole("button", { name: "Try again" })).toBeTruthy();
   });
+
+  it("does not overlap slow PR status polls and applies responses taking longer than 30s", async () => {
+    let resolveSlowRead: ((value: { ok: true; data: StudioChatPrStatus }) => void) | null = null;
+    let statusReadCount = 0;
+    const { zeke } = await mountStudio({
+      getStudioChatPrStatus: () => {
+        statusReadCount += 1;
+        if (statusReadCount === 1) {
+          return Promise.resolve({ ok: true, data: prStatus() });
+        }
+        return new Promise((resolve) => {
+          resolveSlowRead = resolve;
+        });
+      },
+    });
+    await act(() => studioStore.getState().actions.selectChat(codingThread.chatId));
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        studioStore.getState().actions.openPrPanel(codingThread.chatId);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(calls(zeke, "getStudioChatPrStatus")).toHaveLength(1);
+
+      // Advance 30s to trigger the first background poll, which stays in flight.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(calls(zeke, "getStudioChatPrStatus")).toHaveLength(2);
+      expect(resolveSlowRead).not.toBeNull();
+
+      // Advance another 60s while poll #2 is still in flight: no overlapping poll should start.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(calls(zeke, "getStudioChatPrStatus")).toHaveLength(2);
+
+      // When the slow read finally resolves, its updated PR checks still land in the store.
+      await act(async () => {
+        resolveSlowRead!({
+          ok: true,
+          data: prStatus({
+            pr: {
+              ...prStatus().pr!,
+              checks: [
+                { name: "check", status: "passed", url: "https://ci/1" },
+                { name: "typecheck", status: "passed", url: "https://ci/2" },
+              ],
+            },
+          }),
+        });
+        await Promise.resolve();
+      });
+      expect(
+        studioStore
+          .getState()
+          .prStatuses[codingThread.chatId]?.pr?.checks.every((check) => check.status === "passed"),
+      ).toBe(true);
+
+      // Next poll schedules 30s after the slow read finished.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(calls(zeke, "getStudioChatPrStatus")).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

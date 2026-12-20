@@ -470,23 +470,37 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
   }, [working, chatId, read]);
 
   // Bounded refresh while the panel is open and an open PR is visible or window regains focus.
+  // Schedule the next poll after the current read finishes so slow GitHub/gh reads never overlap.
   const hasOpenPr = status?.pr?.state === "open";
   useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      if (cancelled || !hasOpenPr) {
+        return;
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        if (cancelled) {
+          return;
+        }
+        if (document.visibilityState !== "visible") {
+          schedule();
+          return;
+        }
+        void read(chatId, { preserveError: true }).finally(schedule);
+      }, 30_000);
+    };
     const onFocus = () => {
       void read(chatId, { preserveError: true });
     };
     window.addEventListener("focus", onFocus);
-    const interval = hasOpenPr
-      ? setInterval(() => {
-          if (document.visibilityState === "visible") {
-            void read(chatId, { preserveError: true });
-          }
-        }, 30_000)
-      : null;
+    schedule();
     return () => {
+      cancelled = true;
       window.removeEventListener("focus", onFocus);
-      if (interval !== null) {
-        clearInterval(interval);
+      if (timer !== null) {
+        clearTimeout(timer);
       }
     };
   }, [chatId, hasOpenPr, read]);
