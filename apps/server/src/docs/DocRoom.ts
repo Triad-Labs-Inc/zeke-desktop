@@ -1,10 +1,9 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import type { RuntimeContext } from "alchemy";
 import { docPing, docPong, docSyncCloseCodes } from "@zeke/shared/docSyncProtocol";
 import { Clock, Duration, Effect, Exit, Option, Semaphore } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { connectDocProjectionWriter, type SendDocProjection } from "./docProjectionQueue.ts";
+import { connectDocProjectionWriter } from "./docProjectionQueue.ts";
 import {
   type DocCommentMarkRequest,
   type DocFormatChange,
@@ -12,7 +11,6 @@ import {
   type DocSocket,
   makeDocRoomCore,
 } from "./docRoomCore.ts";
-import type { RoomCommand } from "../live/roomProtocol.ts";
 import Room from "../live/Room.ts";
 import {
   type DocRoomAccessChange,
@@ -102,345 +100,6 @@ const toDocSocket = (
   };
 };
 
-/** Host hooks `DocRoom` needs from Cloudflare (or a workerd-like test fake). */
-export interface DocRoomHost {
-  readonly roomState: Cloudflare.DurableObjectState["Service"];
-  readonly sendProjection: SendDocProjection;
-  readonly tellWorkspaceRoom: (
-    workspaceId: string,
-    command: RoomCommand,
-  ) => Effect.Effect<void, unknown, RuntimeContext>;
-  readonly upgrade: () => Effect.Effect<
-    readonly [HttpServerResponse.HttpServerResponse, Cloudflare.WebSocket],
-    never,
-    RuntimeContext
-  >;
-  readonly setAutoResponse: () => Effect.Effect<void, never, RuntimeContext>;
-}
-
-/**
- * Builds one `DocRoom` instance over `host`: everything the Durable Object
- * does on wake, upgrade, RPC, alarm and WebSocket events. Exported so tests
- * drive the real room shell over a strict fake `DurableObjectState`.
- */
-export const makeDocRoom = ({
-  roomState,
-  sendProjection,
-  tellWorkspaceRoom,
-  upgrade,
-  setAutoResponse,
-}: DocRoomHost) =>
-  Effect.gen(function* () {
-    const nativeStorage = roomState.raw.storage;
-    const sql: DocSql = {
-      exec: (query, ...bindings) =>
-        nativeStorage.sql
-          .exec(
-            query,
-            ...bindings.map((value) => (value instanceof Uint8Array ? ownBuffer(value) : value)),
-          )
-          .toArray(),
-      transaction: (run) => nativeStorage.transactionSync(run),
-    };
-    const storage = makeDocRoomStorage(sql);
-
-    // Decoded attachment cache per live WebSocket; survives across events
-    // until eviction and stays in sync through `setAttachment`.
-    const attachmentCache = new WeakMap<object, CachedAttachment>();
-    // The open sockets as of the current event, read once at its start.
-    let current: Array<DocSocket> = [];
-
-    const lastPingOf = (socket: Cloudflare.WebSocket): (() => number | null) => {
-      let cached: number | null | undefined;
-      return () => {
-        if (cached === undefined) {
-          const pingedAt = roomState.raw.getWebSocketAutoResponseTimestamp(socket.ws);
-          cached = pingedAt === null ? null : pingedAt.getTime();
-        }
-        return cached;
-      };
-    };
-
-    const readSockets = Effect.gen(function* () {
-      const sockets: Array<DocSocket> = [];
-      for (const socket of yield* roomState.getWebSockets()) {
-        sockets.push(toDocSocket(socket, attachmentCache, lastPingOf(socket)));
-      }
-      current = sockets;
-    });
-
-    // `ping` is answered by the runtime itself, without waking the room.
-    yield* setAutoResponse();
-
-    // A socket whose attachment cannot be read: its app reconnects.
-    for (const socket of yield* roomState.getWebSockets()) {
-      const decoded = Option.getOrUndefined(
-        decodeDocRoomAttachment(socket.deserializeAttachment()),
-      );
-      attachmentCache.set(socket.ws, { attachment: decoded });
-      if (decoded === undefined) {
-        yield* socket
-          .close(docSyncCloseCodes.checkAgain, "check again")
-          .pipe(Effect.catchDefect(() => Effect.void));
-      }
-    }
-
-    // Read before the core is made: one that wakes from hibernation with
-    // people here starts from their sockets (`docRoomSpaceCount.ts`).
-    yield* readSockets;
-    const core = makeDocRoomCore({ storage, sockets: () => current });
-
-    let armedAt = yield* roomState.storage.getAlarm();
-
-    /**
-     * Moves the alarm earlier when something is due sooner, and deletes it
-     * when nothing is due. A later deadline keeps the earlier alarm, which
-     * fires, finds nothing and sets the next: one storage write per
-     * keystroke would cost more than that wake. A deadline already due (now
-     * or earlier, including `0`) arms for now: workerd rejects `<= 0`, and
-     * comparing the clamped time keeps `armedAt` equal to what was set
-     * without rewriting an already-due alarm on every event.
-     */
-    const rearm = (exact: boolean) =>
-      Effect.gen(function* () {
-        const next = core.nextAlarmAt();
-        if (next === null) {
-          if (armedAt !== null) {
-            yield* roomState.storage.deleteAlarm();
-            armedAt = null;
-          }
-          return;
-        }
-        const target = Math.max(next, yield* Clock.currentTimeMillis, 1);
-        if (exact || armedAt === null || target < armedAt) {
-          yield* roomState.storage.setAlarm(target);
-          armedAt = target;
-        }
-      });
-
-    /**
-     * Sends the projection job that is due, if one is, and records
-     * whether it went: an edit is covered only by a job that was sent.
-     */
-    const flushProjection = Effect.gen(function* () {
-      const due = core.takeProjection(yield* Clock.currentTimeMillis);
-      if (due === null) {
-        return;
-      }
-      const sent = yield* sendProjection({
-        kind: "project",
-        workspaceId: due.workspaceId,
-        docId: due.docId,
-      }).pipe(
-        Effect.as(true),
-        // A fixed sentence, never the cause: it could hold an id.
-        Effect.catchCause(() =>
-          Effect.logWarning("A doc projection job could not be sent.").pipe(Effect.as(false)),
-        ),
-      );
-      core.projectionDone(due, sent, yield* Clock.currentTimeMillis);
-    });
-
-    // One head count told at a time, in order: a caller that finds one on
-    // its way waits for it, so the deleted doc's `0` is never skipped.
-    const spaceCountTurn = yield* Semaphore.make(1);
-
-    /**
-     * Tells the workspace's room the head count that is due, if one is,
-     * and records whether it was told; one not told is tried again later.
-     * `immediate` tells a change without the wait between reports. The
-     * report is always settled, even when the telling is interrupted, so
-     * the next one is never held back for good.
-     */
-    const flushSpaceCount = (immediate: boolean) =>
-      Semaphore.withPermit(
-        spaceCountTurn,
-        Effect.acquireUseRelease(
-          Effect.map(Clock.currentTimeMillis, (now) => core.takeSpaceCount(now, immediate)),
-          (due) =>
-            due === null
-              ? Effect.succeed(false)
-              : tellWorkspaceRoom(due.workspaceId, {
-                  kind: "SpaceDocPresence",
-                  docId: due.docId,
-                  spaceId: due.spaceId,
-                  previousSpaceId: due.previousSpaceId,
-                  count: due.count,
-                }).pipe(
-                  Effect.timeout(spaceCountTellTimeout),
-                  Effect.as(true),
-                  // A fixed sentence, never the cause: it could hold an id.
-                  Effect.catchCause(() =>
-                    Effect.logWarning("A doc's head count could not be told.").pipe(
-                      Effect.as(false),
-                    ),
-                  ),
-                ),
-          (due, exit) =>
-            due === null
-              ? Effect.void
-              : Effect.map(Clock.currentTimeMillis, (now) =>
-                  core.spaceCountDone(due, Exit.isSuccess(exit) && exit.value, now),
-                ),
-        ),
-      );
-
-    /**
-     * Tells a due head count in the background, then rearms for its retry
-     * or repeat: opening or closing a doc never waits on the workspace's
-     * room.
-     */
-    const flushSpaceCountLater = roomState.waitUntil(
-      Effect.gen(function* () {
-        yield* flushSpaceCount(false);
-        yield* rearm(false);
-      }),
-    );
-
-    /** After any event: sends a projection job and a head count that are due, then rearms. */
-    const afterChange = (exact: boolean) =>
-      Effect.gen(function* () {
-        yield* flushProjection;
-        yield* rearm(exact);
-        yield* flushSpaceCountLater;
-      });
-
-    /** Reads the open sockets, runs `use` with them, then settles ({@link afterChange}). */
-    const withSockets = <A>(use: (now: number) => A) =>
-      Effect.gen(function* () {
-        yield* readSockets;
-        const result = use(yield* Clock.currentTimeMillis);
-        yield* afterChange(false);
-        return result;
-      });
-
-    return {
-      /** The upgrade the Worker forwards, with the connecting person's checked access. */
-      fetch: Effect.gen(function* () {
-        const request = yield* HttpServerRequest;
-        const connectRequest = decodeDocConnectRequest(request.headers[docConnectionHeader] ?? "");
-        if (Option.isNone(connectRequest)) {
-          return HttpServerResponse.text("Bad request", { status: 400 });
-        }
-        if ((request.headers["upgrade"] ?? "").toLowerCase() !== "websocket") {
-          return HttpServerResponse.text("Upgrade required", { status: 426 });
-        }
-        const admitted = core.admit(connectRequest.value, yield* Clock.currentTimeMillis);
-        if (admitted.kind === "refused") {
-          return HttpServerResponse.text("Not found", { status: 404 });
-        }
-        const [response, socket] = yield* upgrade();
-        // After the upgrade, so the socket just accepted is among them.
-        yield* readSockets;
-        core.open(
-          toDocSocket(socket, attachmentCache, () => null),
-          connectRequest.value,
-          yield* Clock.currentTimeMillis,
-        );
-        yield* rearm(false);
-        yield* flushSpaceCountLater;
-        return response;
-      }),
-
-      /** The check route's fresh read of one person's access. */
-      check: (input: DocRoomCheck) => withSockets((now) => core.check(input, now)),
-
-      /** A write changed these people's roles on the doc. */
-      accessChanged: (changes: DocRoomAccessChange) =>
-        withSockets((now) => core.accessChanged(changes, now)),
-
-      /** The doc's stored format rose: older connections take it; whether the room holds the doc. */
-      formatVersionChanged: (change: DocFormatChange) =>
-        withSockets(() => core.formatVersionChanged(change)),
-
-      /** Marks the text of a comment the Worker just stored; whether it did. */
-      addCommentMark: (input: DocCommentMarkRequest) =>
-        withSockets((now) => core.addCommentMark(input, now)),
-
-      /**
-       * Gives a brand-new doc's empty room its first state (a copy of a
-       * kept version); refuses any room that already holds state. Its
-       * projection job goes out as after an edit.
-       */
-      seedSnapshot: (input: DocSeedRequest) => withSockets((now) => core.seedSnapshot(input, now)),
-
-      /**
-       * The doc was deleted: closes everyone, then deletes the alarm and
-       * every byte the room stored, so nothing of the doc outlives it.
-       */
-      docDeleted: () =>
-        Effect.gen(function* () {
-          yield* readSockets;
-          core.docDeleted();
-          // Its Space's members see nobody here any more, now: the room's
-          // storage and alarm go next, so a later report would never go.
-          // A `0` that times out is still cleared by `DocsChanged` and the
-          // workspace room's sweep of counts no longer repeated.
-          yield* flushSpaceCount(true);
-          yield* roomState.storage.deleteAlarm();
-          armedAt = null;
-          yield* roomState.storage.deleteAll();
-        }),
-
-      /**
-       * The editing copy for the projection consumer, read without
-       * changing it; `null` before the first connection or after a delete.
-       */
-      readSnapshot: () => Effect.sync(() => core.readSnapshot()),
-
-      /** A deadline came, updates waited long enough, or a projection job is due. */
-      alarm: () =>
-        Effect.gen(function* () {
-          // The alarm that just fired is spent.
-          armedAt = null;
-          yield* readSockets;
-          core.alarm(yield* Clock.currentTimeMillis);
-          yield* afterChange(true);
-        }),
-
-      webSocketMessage: Effect.fn(function* (
-        socket: Cloudflare.WebSocket,
-        message: string | ArrayBuffer,
-      ) {
-        yield* withSockets((now) =>
-          core.receive(
-            toDocSocket(socket, attachmentCache, () => null),
-            message,
-            now,
-          ),
-        );
-      }),
-
-      webSocketClose: Effect.fn(function* (
-        socket: Cloudflare.WebSocket,
-        code: number,
-        reason: string,
-      ) {
-        // The last connection gone sends a waiting projection job at once.
-        yield* withSockets((now) =>
-          core.socketClosed(
-            toDocSocket(socket, attachmentCache, () => null),
-            now,
-          ),
-        );
-        // Complete the closing handshake the client started.
-        yield* socket
-          .close(echoableCloseCode(code), reason)
-          .pipe(Effect.catchDefect(() => Effect.void));
-      }),
-
-      webSocketError: Effect.fn(function* (socket: Cloudflare.WebSocket) {
-        // The runtime closes the socket after this handler.
-        yield* withSockets((now) =>
-          core.socketClosed(
-            toDocSocket(socket, attachmentCache, () => null),
-            now,
-          ),
-        );
-      }),
-    };
-  });
-
 export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
   "DocRoom",
   Effect.gen(function* () {
@@ -453,14 +112,315 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
     // Runs each time the object is constructed, a wake from hibernation
     // included, under the runtime's concurrency gate.
     // @effect-diagnostics-next-line returnEffectInGen:off
-    return makeDocRoom({
-      roomState,
-      sendProjection,
-      tellWorkspaceRoom: (workspaceId, command) => rooms.getByName(workspaceId).tell(command),
-      upgrade: () =>
-        Cloudflare.upgrade().pipe(Effect.provideService(Cloudflare.DurableObjectState, roomState)),
-      setAutoResponse: () =>
-        roomState.setWebSocketAutoResponse(new WebSocketRequestResponsePair(docPing, docPong)),
+    return Effect.gen(function* () {
+      const nativeStorage = roomState.raw.storage;
+      const sql: DocSql = {
+        exec: (query, ...bindings) =>
+          nativeStorage.sql
+            .exec(
+              query,
+              ...bindings.map((value) => (value instanceof Uint8Array ? ownBuffer(value) : value)),
+            )
+            .toArray(),
+        transaction: (run) => nativeStorage.transactionSync(run),
+      };
+      const storage = makeDocRoomStorage(sql);
+
+      // Decoded attachment cache per live WebSocket; survives across events
+      // until eviction and stays in sync through `setAttachment`.
+      const attachmentCache = new WeakMap<object, CachedAttachment>();
+      // The open sockets as of the current event, read once at its start.
+      let current: Array<DocSocket> = [];
+
+      const lastPingOf = (socket: Cloudflare.WebSocket): (() => number | null) => {
+        let cached: number | null | undefined;
+        return () => {
+          if (cached === undefined) {
+            const pingedAt = roomState.raw.getWebSocketAutoResponseTimestamp(socket.ws);
+            cached = pingedAt === null ? null : pingedAt.getTime();
+          }
+          return cached;
+        };
+      };
+
+      const readSockets = Effect.gen(function* () {
+        const sockets: Array<DocSocket> = [];
+        for (const socket of yield* roomState.getWebSockets()) {
+          sockets.push(toDocSocket(socket, attachmentCache, lastPingOf(socket)));
+        }
+        current = sockets;
+      });
+
+      // `ping` is answered by the runtime itself, without waking the room.
+      yield* roomState.setWebSocketAutoResponse(new WebSocketRequestResponsePair(docPing, docPong));
+
+      // A socket whose attachment cannot be read: its app reconnects.
+      for (const socket of yield* roomState.getWebSockets()) {
+        const decoded = Option.getOrUndefined(
+          decodeDocRoomAttachment(socket.deserializeAttachment()),
+        );
+        attachmentCache.set(socket.ws, { attachment: decoded });
+        if (decoded === undefined) {
+          yield* socket
+            .close(docSyncCloseCodes.checkAgain, "check again")
+            .pipe(Effect.catchDefect(() => Effect.void));
+        }
+      }
+
+      // Read before the core is made: one that wakes from hibernation with
+      // people here starts from their sockets (`docRoomSpaceCount.ts`).
+      yield* readSockets;
+      const core = makeDocRoomCore({ storage, sockets: () => current });
+
+      let armedAt = yield* roomState.storage.getAlarm();
+
+      /**
+       * Moves the alarm earlier when something is due sooner, and deletes it
+       * when nothing is due. A later deadline keeps the earlier alarm, which
+       * fires, finds nothing and sets the next: one storage write per
+       * keystroke would cost more than that wake.
+       */
+      const rearm = (exact: boolean) =>
+        Effect.gen(function* () {
+          const next = core.nextAlarmAt();
+          if (next === null) {
+            if (armedAt !== null) {
+              yield* roomState.storage.deleteAlarm();
+              armedAt = null;
+            }
+          } else if (exact || armedAt === null || next < armedAt) {
+            yield* roomState.storage.setAlarm(next);
+            armedAt = next;
+          }
+        });
+
+      /**
+       * Sends the projection job that is due, if one is, and records
+       * whether it went: an edit is covered only by a job that was sent.
+       */
+      const flushProjection = Effect.gen(function* () {
+        const due = core.takeProjection(yield* Clock.currentTimeMillis);
+        if (due === null) {
+          return;
+        }
+        const sent = yield* sendProjection({
+          kind: "project",
+          workspaceId: due.workspaceId,
+          docId: due.docId,
+        }).pipe(
+          Effect.as(true),
+          // A fixed sentence, never the cause: it could hold an id.
+          Effect.catchCause(() =>
+            Effect.logWarning("A doc projection job could not be sent.").pipe(Effect.as(false)),
+          ),
+        );
+        core.projectionDone(due, sent, yield* Clock.currentTimeMillis);
+      });
+
+      // One head count told at a time, in order: a caller that finds one on
+      // its way waits for it, so the deleted doc's `0` is never skipped.
+      const spaceCountTurn = yield* Semaphore.make(1);
+
+      /**
+       * Tells the workspace's room the head count that is due, if one is,
+       * and records whether it was told; one not told is tried again later.
+       * `immediate` tells a change without the wait between reports. The
+       * report is always settled, even when the telling is interrupted, so
+       * the next one is never held back for good.
+       */
+      const flushSpaceCount = (immediate: boolean) =>
+        Semaphore.withPermit(
+          spaceCountTurn,
+          Effect.acquireUseRelease(
+            Effect.map(Clock.currentTimeMillis, (now) => core.takeSpaceCount(now, immediate)),
+            (due) =>
+              due === null
+                ? Effect.succeed(false)
+                : rooms
+                    .getByName(due.workspaceId)
+                    .tell({
+                      kind: "SpaceDocPresence",
+                      docId: due.docId,
+                      spaceId: due.spaceId,
+                      previousSpaceId: due.previousSpaceId,
+                      count: due.count,
+                    })
+                    .pipe(
+                      Effect.timeout(spaceCountTellTimeout),
+                      Effect.as(true),
+                      // A fixed sentence, never the cause: it could hold an id.
+                      Effect.catchCause(() =>
+                        Effect.logWarning("A doc's head count could not be told.").pipe(
+                          Effect.as(false),
+                        ),
+                      ),
+                    ),
+            (due, exit) =>
+              due === null
+                ? Effect.void
+                : Effect.map(Clock.currentTimeMillis, (now) =>
+                    core.spaceCountDone(due, Exit.isSuccess(exit) && exit.value, now),
+                  ),
+          ),
+        );
+
+      /**
+       * Tells a due head count in the background, then rearms for its retry
+       * or repeat: opening or closing a doc never waits on the workspace's
+       * room.
+       */
+      const flushSpaceCountLater = roomState.waitUntil(
+        Effect.gen(function* () {
+          yield* flushSpaceCount(false);
+          yield* rearm(false);
+        }),
+      );
+
+      /** After any event: sends a projection job and a head count that are due, then rearms. */
+      const afterChange = (exact: boolean) =>
+        Effect.gen(function* () {
+          yield* flushProjection;
+          yield* rearm(exact);
+          yield* flushSpaceCountLater;
+        });
+
+      /** Reads the open sockets, runs `use` with them, then settles ({@link afterChange}). */
+      const withSockets = <A>(use: (now: number) => A) =>
+        Effect.gen(function* () {
+          yield* readSockets;
+          const result = use(yield* Clock.currentTimeMillis);
+          yield* afterChange(false);
+          return result;
+        });
+
+      return {
+        /** The upgrade the Worker forwards, with the connecting person's checked access. */
+        fetch: Effect.gen(function* () {
+          const request = yield* HttpServerRequest;
+          const connectRequest = decodeDocConnectRequest(
+            request.headers[docConnectionHeader] ?? "",
+          );
+          if (Option.isNone(connectRequest)) {
+            return HttpServerResponse.text("Bad request", { status: 400 });
+          }
+          if ((request.headers["upgrade"] ?? "").toLowerCase() !== "websocket") {
+            return HttpServerResponse.text("Upgrade required", { status: 426 });
+          }
+          const admitted = core.admit(connectRequest.value, yield* Clock.currentTimeMillis);
+          if (admitted.kind === "refused") {
+            return HttpServerResponse.text("Not found", { status: 404 });
+          }
+          const [response, socket] = yield* Cloudflare.upgrade();
+          // After the upgrade, so the socket just accepted is among them.
+          yield* readSockets;
+          core.open(
+            toDocSocket(socket, attachmentCache, () => null),
+            connectRequest.value,
+            yield* Clock.currentTimeMillis,
+          );
+          yield* rearm(false);
+          yield* flushSpaceCountLater;
+          return response;
+        }),
+
+        /** The check route's fresh read of one person's access. */
+        check: (input: DocRoomCheck) => withSockets((now) => core.check(input, now)),
+
+        /** A write changed these people's roles on the doc. */
+        accessChanged: (changes: DocRoomAccessChange) =>
+          withSockets((now) => core.accessChanged(changes, now)),
+
+        /** The doc's stored format rose: older connections take it; whether the room holds the doc. */
+        formatVersionChanged: (change: DocFormatChange) =>
+          withSockets(() => core.formatVersionChanged(change)),
+
+        /** Marks the text of a comment the Worker just stored; whether it did. */
+        addCommentMark: (input: DocCommentMarkRequest) =>
+          withSockets((now) => core.addCommentMark(input, now)),
+
+        /**
+         * Gives a brand-new doc's empty room its first state (a copy of a
+         * kept version); refuses any room that already holds state. Its
+         * projection job goes out as after an edit.
+         */
+        seedSnapshot: (input: DocSeedRequest) =>
+          withSockets((now) => core.seedSnapshot(input, now)),
+
+        /**
+         * The doc was deleted: closes everyone, then deletes the alarm and
+         * every byte the room stored, so nothing of the doc outlives it.
+         */
+        docDeleted: () =>
+          Effect.gen(function* () {
+            yield* readSockets;
+            core.docDeleted();
+            // Its Space's members see nobody here any more, now: the room's
+            // storage and alarm go next, so a later report would never go.
+            // A `0` that times out is still cleared by `DocsChanged` and the
+            // workspace room's sweep of counts no longer repeated.
+            yield* flushSpaceCount(true);
+            yield* roomState.storage.deleteAlarm();
+            armedAt = null;
+            yield* roomState.storage.deleteAll();
+          }),
+
+        /**
+         * The editing copy for the projection consumer, read without
+         * changing it; `null` before the first connection or after a delete.
+         */
+        readSnapshot: () => Effect.sync(() => core.readSnapshot()),
+
+        /** A deadline came, updates waited long enough, or a projection job is due. */
+        alarm: () =>
+          Effect.gen(function* () {
+            // The alarm that just fired is spent.
+            armedAt = null;
+            yield* readSockets;
+            core.alarm(yield* Clock.currentTimeMillis);
+            yield* afterChange(true);
+          }),
+
+        webSocketMessage: Effect.fn(function* (
+          socket: Cloudflare.WebSocket,
+          message: string | ArrayBuffer,
+        ) {
+          yield* withSockets((now) =>
+            core.receive(
+              toDocSocket(socket, attachmentCache, () => null),
+              message,
+              now,
+            ),
+          );
+        }),
+
+        webSocketClose: Effect.fn(function* (
+          socket: Cloudflare.WebSocket,
+          code: number,
+          reason: string,
+        ) {
+          // The last connection gone sends a waiting projection job at once.
+          yield* withSockets((now) =>
+            core.socketClosed(
+              toDocSocket(socket, attachmentCache, () => null),
+              now,
+            ),
+          );
+          // Complete the closing handshake the client started.
+          yield* socket
+            .close(echoableCloseCode(code), reason)
+            .pipe(Effect.catchDefect(() => Effect.void));
+        }),
+
+        webSocketError: Effect.fn(function* (socket: Cloudflare.WebSocket) {
+          // The runtime closes the socket after this handler.
+          yield* withSockets((now) =>
+            core.socketClosed(
+              toDocSocket(socket, attachmentCache, () => null),
+              now,
+            ),
+          );
+        }),
+      };
     });
   }),
 ) {}
