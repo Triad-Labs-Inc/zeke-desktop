@@ -286,10 +286,11 @@ export const spawnTrackedStdioChild = async (options: {
   readonly cwd: string;
   readonly configDir: string | null;
   readonly processHost: AdapterRunInput["processHost"];
+  readonly extraEnv?: Readonly<Record<string, string | undefined>>;
   readonly sharedDaemon?: boolean;
   readonly killGraceMillis?: number;
 }): Promise<SpawnedStdioTransport> => {
-  const extraEnv: Record<string, string | undefined> = {};
+  const extraEnv: Record<string, string | undefined> = { ...options.extraEnv };
   const dir = options.configDir ?? process.env[options.configDirEnvKey];
   if (dir !== undefined) {
     extraEnv[options.configDirEnvKey] = dir;
