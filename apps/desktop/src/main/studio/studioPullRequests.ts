@@ -69,13 +69,20 @@ export const resolveGhBinary = (
     return null;
   });
 
+const redactSecrets = (text: string): string =>
+  text
+    .replace(/\b(https?:\/\/)[^@\s/]+@/giu, "$1***@")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/gu, "***");
+
 const shortDetail = (stderr: string): string => {
-  const line = stderr
-    .split("\n")
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0 && !/^hint:/iu.test(item))
-    .slice(-2)
-    .join(" ");
+  const line = redactSecrets(
+    stderr
+      .split("\n")
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0 && !/^hint:/iu.test(item))
+      .slice(-2)
+      .join(" "),
+  );
   return line.length > maxErrorDetailChars ? `${line.slice(0, maxErrorDetailChars)}…` : line;
 };
 
@@ -297,7 +304,7 @@ const prStateOf = (value: unknown): StudioPrState => {
 };
 
 const prViewFields =
-  "number,title,url,state,isDraft,headRefOid,mergeable,statusCheckRollup,comments,reviews";
+  "number,title,url,state,isDraft,headRefOid,headRefName,mergeable,statusCheckRollup,comments,reviews";
 
 const parseJson = (text: string): unknown => {
   try {
@@ -319,7 +326,10 @@ const viewBranchPr = (
   branch: string,
 ): Effect.Effect<StudioChatPullRequest | null, StudioGitError> =>
   Effect.gen(function* () {
-    const view = yield* runStudioGitCommand(gh, ["pr", "view", branch, "--json", prViewFields], {
+    // Omit a positional branch argument because `gh pr view 42` interprets an all-digit
+    // branch name as PR #42; inspecting the current checkout in `cwd` and verifying
+    // `headRefName` avoids resolving an unrelated PR.
+    const view = yield* runStudioGitCommand(gh, ["pr", "view", "--json", prViewFields], {
       cwd: folder,
       timeoutMillis: ghReadTimeoutMillis,
       maxStdoutBytes: maxGhOutputBytes,
@@ -334,6 +344,10 @@ const viewBranchPr = (
     const prNumber = data?.number;
     if (data === null || typeof prNumber !== "number") {
       return yield* prReadFailed;
+    }
+    const headRefName = asString(data.headRefName);
+    if (headRefName !== null && headRefName !== branch) {
+      return null;
     }
     const state = prStateOf(data.state);
     let inline: unknown = [];
@@ -677,6 +691,7 @@ export interface MergePrArgs {
   readonly git: string;
   readonly gh: string | null;
   readonly folder: string;
+  readonly defaultBranch: string | null;
   readonly prNumber: number;
   readonly expectedHeadSha: string;
   readonly method: StudioPrMergeMethod;
@@ -694,12 +709,19 @@ export const mergeStudioPr = (
         message: "Confirm the merge first.",
       });
     }
+    if (!Number.isSafeInteger(args.prNumber) || args.prNumber <= 0) {
+      return yield* new StudioGitError({
+        code: "pr_failed",
+        message: "Invalid pull request number.",
+      });
+    }
     if (!/^[0-9a-f]{7,64}$/iu.test(args.expectedHeadSha)) {
       return yield* new StudioGitError({
         code: "stale_head",
         message: studioStaleMergeMessage,
       });
     }
+    const branch = yield* requireFeatureBranch(args.git, args.folder, args.defaultBranch);
     const gh = yield* requireGh(args.gh, args.folder);
     const prRef = String(args.prNumber);
     const view = yield* runStudioGitCommand(
@@ -718,8 +740,7 @@ export const mergeStudioPr = (
       });
     }
     // Only this thread's own PR: one whose head is the branch checked out here.
-    const branch = yield* readCurrentBranch(args.git, args.folder);
-    if (branch === null || asString(data.headRefName) !== branch) {
+    if (asString(data.headRefName) !== branch) {
       return yield* new StudioGitError({
         code: "pr_failed",
         message: "That PR isn't for this thread's branch. Refresh and try again.",

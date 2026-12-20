@@ -390,6 +390,7 @@ describe.skipIf(gitBinary === null)("studioPullRequests: real Git, fake gh", () 
         git: gitBinary!,
         gh: fake.gh,
         folder: repo,
+        defaultBranch: "main",
         prNumber: 7,
         method: "squash" as const,
       };
@@ -439,6 +440,7 @@ describe.skipIf(gitBinary === null)("studioPullRequests: real Git, fake gh", () 
             git: gitBinary!,
             gh: fake.gh,
             folder: repo,
+            defaultBranch: "main",
             prNumber: 7,
             method: "squash",
             expectedHeadSha: "abc1234def",
@@ -447,6 +449,30 @@ describe.skipIf(gitBinary === null)("studioPullRequests: real Git, fake gh", () 
         ),
       );
       assert.strictEqual(refused?.code, "pr_failed");
+      assert.isNull(fake.read("merge-args"));
+    }),
+  );
+
+  it.effect("refuses to merge while on the default branch", () =>
+    Effect.gen(function* () {
+      const { repo } = makeRepoWithRemote();
+      const fake = makeFakeGh();
+      fake.setPr(samplePr("abc1234def", "main"));
+      const refused = failureOf(
+        yield* Effect.exit(
+          mergeStudioPr({
+            git: gitBinary!,
+            gh: fake.gh,
+            folder: repo,
+            defaultBranch: "main",
+            prNumber: 7,
+            method: "squash",
+            expectedHeadSha: "abc1234def",
+            confirmed: true,
+          }),
+        ),
+      );
+      assert.strictEqual(refused?.code, "default_branch");
       assert.isNull(fake.read("merge-args"));
     }),
   );

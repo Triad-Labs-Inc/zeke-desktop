@@ -107,12 +107,33 @@ export const runStudioGitCommand = (
         windowsHide: true,
       });
       const pgid = child.pid ?? 0;
-      const stopGroup = (): Promise<void> => {
-        if (detached && isSafeTargetPgid(pgid)) {
-          return escalateKillProcessGroup(pgid, killGraceMillis);
+      const closed = new Promise<void>((resolve) => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          resolve();
+          return;
         }
-        child.kill("SIGKILL");
-        return Promise.resolve();
+        child.once("close", () => resolve());
+        child.once("error", () => resolve());
+      });
+      let stopPromise: Promise<void> | null = null;
+      const stopGroupAndWait = (): Promise<void> => {
+        if (stopPromise !== null) {
+          return stopPromise;
+        }
+        stopPromise = (async () => {
+          if (detached && isSafeTargetPgid(pgid)) {
+            await escalateKillProcessGroup(pgid, killGraceMillis);
+          } else if (child.exitCode === null && child.signalCode === null) {
+            child.kill("SIGKILL");
+          }
+          await Promise.race([
+            closed,
+            new Promise<void>((resolve) => {
+              setTimeout(resolve, exitGraceMillis);
+            }),
+          ]);
+        })();
+        return stopPromise;
       };
       const result = (): StudioGitCommandResult => ({
         ok: truncated ? !timedOut : exitCode === 0 && !timedOut,
@@ -136,9 +157,9 @@ export const runStudioGitCommand = (
       };
       const timer = setTimeout(() => {
         timedOut = true;
-        void stopGroup();
-        // A child that ignores even SIGKILL's group still answers.
-        graceTimer ??= setTimeout(() => finish(result()), killGraceMillis + exitGraceMillis);
+        void stopGroupAndWait().then(() => {
+          finish(result());
+        });
       }, options.timeoutMillis ?? defaultTimeoutMillis);
       child.stdout?.on("data", (chunk: Buffer) => {
         if (truncated) {
@@ -149,7 +170,9 @@ export const runStudioGitCommand = (
           stdoutChunks.push(chunk.subarray(0, Math.max(0, room)));
           stdoutBytes = maxStdout;
           truncated = true;
-          void stopGroup();
+          void stopGroupAndWait().then(() => {
+            finish(result());
+          });
           return;
         }
         stdoutChunks.push(chunk);
@@ -178,21 +201,29 @@ export const runStudioGitCommand = (
       });
       child.on("exit", (code) => {
         exitCode = code;
+        // When `stopGroupAndWait` is killing the whole group (timeout/truncation),
+        // wait for it to finish before resolving so leases don't release early.
+        if (stopPromise !== null) {
+          return;
+        }
         // `close` waits for every holder of the pipes; a leftover child must not hold the answer.
         graceTimer ??= setTimeout(() => finish(result()), exitGraceMillis);
       });
       child.on("close", (code) => {
         exitCode ??= code;
+        if (stopPromise !== null) {
+          return;
+        }
         finish(result());
       });
       return Effect.promise(async () => {
+        clearTimeout(timer);
+        if (graceTimer !== null) {
+          clearTimeout(graceTimer);
+        }
         if (!settled) {
           settled = true;
-          clearTimeout(timer);
-          if (graceTimer !== null) {
-            clearTimeout(graceTimer);
-          }
-          await stopGroup();
+          await stopGroupAndWait();
         }
       });
     });

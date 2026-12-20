@@ -39,12 +39,12 @@ export const selectGitBackedChatId = (s: StudioStoreSlice): string | null => {
   return isGitBackedChat(s, chatOf(s, s.selectedChatId)) ? s.selectedChatId : null;
 };
 
-/** The thread's last read changes, only while it has some to show. */
+/** The thread's last read changes, only while it is Git-backed and has some to show. */
 export const changedSummaryOf = (
   s: StudioStoreSlice,
   chatId: string | null,
 ): StudioChatDiffSummary | null => {
-  if (chatId === null) {
+  if (chatId === null || !isGitBackedChat(s, chatOf(s, chatId))) {
     return null;
   }
   const summary = s.diffSummaries[chatId];
@@ -68,6 +68,16 @@ const focusRefreshMinGapMillis = 4_000;
  */
 export function useStudioDiffAutoRefresh(): void {
   const chatId = useStudioStore(selectGitBackedChatId);
+  const targetKey = useStudioStore((s) => {
+    const id = selectGitBackedChatId(s);
+    if (id === null) {
+      return null;
+    }
+    const chat = chatOf(s, id);
+    return chat === undefined
+      ? null
+      : `${id}\0${chat.codebaseId ?? ""}\0${chat.executionMode}\0${chat.worktreeBranch ?? ""}`;
+  });
   const working = useStudioStore((s) => {
     if (s.selectedChatId === null) {
       return false;
@@ -79,12 +89,12 @@ export function useStudioDiffAutoRefresh(): void {
   const wasWorkingRef = useRef(working);
 
   useEffect(() => {
-    if (chatId === null) {
+    if (chatId === null || targetKey === null) {
       return;
     }
     lastReadRef.current = Date.now();
     void studioStore.getState().actions.refreshDiffSummary(chatId);
-  }, [chatId]);
+  }, [chatId, targetKey]);
 
   useEffect(() => {
     const finished = wasWorkingRef.current && !working;

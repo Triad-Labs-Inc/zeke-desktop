@@ -87,9 +87,6 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
       return checkout === null ? noCheckout : yield* run(checkout);
     });
 
-  const lease = <A>(checkout: ChatGitFolder, effect: Effect.Effect<A, StudioGitError>) =>
-    deps.leases.withCheckoutLease(checkoutLeaseKey(checkout.codebase), effect);
-
   const diffSummary = (
     ctx: ChatWorktreeContext | null,
   ): Effect.Effect<StudioAnswer<StudioChatDiffSummary>> =>
@@ -155,36 +152,73 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
       );
     });
 
+  /**
+   * Acquires the repo's checkout lease BEFORE verifying the working folder so a
+   * concurrent worktree delete/add cannot remove the folder between check and run.
+   */
+  const withLeasedCheckout = <A>(
+    ctx: ChatWorktreeContext | null,
+    run: (checkout: ChatGitFolder) => Effect.Effect<A, StudioGitError>,
+  ): Effect.Effect<StudioAnswer<A>> => {
+    if (ctx === null) {
+      return Effect.succeed(notFound);
+    }
+    if (ctx.codebase === undefined || !ctx.codebase.isGitRepo) {
+      return Effect.succeed(noCheckout);
+    }
+    return deps.leases.withCheckoutLease(
+      checkoutLeaseKey(ctx.codebase),
+      Effect.gen(function* () {
+        const checkout = yield* deps.gitFolderOfContext(ctx);
+        return checkout === null ? noCheckout : yield* answer(run(checkout));
+      }),
+    );
+  };
+
   const commit = (
     ctx: ChatWorktreeContext | null,
     request: Pick<StudioCommitChatChangesRequest, "message" | "stageAll">,
   ): Effect.Effect<StudioAnswer<StudioCommitResult>> =>
-    withCheckout(ctx, (checkout) =>
-      answer(
-        lease(
-          checkout,
-          commitStudioChanges({
-            git: checkout.git,
-            folder: checkout.folder,
-            message: request.message,
-            ...(request.stageAll !== undefined ? { stageAll: request.stageAll } : {}),
-          }),
-        ),
-      ),
+    withLeasedCheckout(ctx, (checkout) =>
+      commitStudioChanges({
+        git: checkout.git,
+        folder: checkout.folder,
+        message: request.message,
+        ...(request.stageAll !== undefined ? { stageAll: request.stageAll } : {}),
+      }),
     );
 
-  const pushOf = (checkout: ChatGitFolder) =>
-    lease(
-      checkout,
+  const pushUnderLease = (
+    ctx: ChatWorktreeContext,
+  ): Effect.Effect<StudioPushResult, StudioGitError> =>
+    ctx.codebase === undefined || !ctx.codebase.isGitRepo
+      ? Effect.fail(new StudioGitError({ code: "git_failed", message: noCheckout.message }))
+      : deps.leases.withCheckoutLease(
+          checkoutLeaseKey(ctx.codebase),
+          Effect.gen(function* () {
+            const checkout = yield* deps.gitFolderOfContext(ctx);
+            if (checkout === null) {
+              return yield* new StudioGitError({
+                code: "git_failed",
+                message: noCheckout.message,
+              });
+            }
+            return yield* pushStudioBranch({
+              git: checkout.git,
+              folder: checkout.folder,
+              baseBranch: checkout.codebase.defaultBranch,
+            });
+          }),
+        );
+
+  const push = (ctx: ChatWorktreeContext | null): Effect.Effect<StudioAnswer<StudioPushResult>> =>
+    withLeasedCheckout(ctx, (checkout) =>
       pushStudioBranch({
         git: checkout.git,
         folder: checkout.folder,
         baseBranch: checkout.codebase.defaultBranch,
       }),
     );
-
-  const push = (ctx: ChatWorktreeContext | null): Effect.Effect<StudioAnswer<StudioPushResult>> =>
-    withCheckout(ctx, (checkout) => answer(pushOf(checkout)));
 
   const createPr = (
     ctx: ChatWorktreeContext | null,
@@ -203,7 +237,7 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
             title: request.title,
             body: request.body,
             ...(request.draft !== undefined ? { draft: request.draft } : {}),
-            push: pushOf(checkout),
+            push: pushUnderLease(ctx!),
           }),
         );
       }),
@@ -224,6 +258,7 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
             git: checkout.git,
             gh,
             folder: checkout.folder,
+            defaultBranch: checkout.codebase.defaultBranch,
             prNumber: request.prNumber,
             expectedHeadSha: request.expectedHeadSha,
             method: request.method ?? "squash",

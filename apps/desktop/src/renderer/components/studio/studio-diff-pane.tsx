@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { memo, type ReactNode, useCallback, useEffect, useState } from "react";
 import { copyToClipboard } from "../../lib/clipboard.ts";
-import { changedFilesLabel } from "../../lib/studioGitReview.ts";
+import { changedFilesLabel, selectGitBackedChatId } from "../../lib/studioGitReview.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -131,13 +131,13 @@ function FileDiffBody({
 }) {
   const loadFileDiff = useStudioStore((s) => s.actions.loadFileDiff);
   const [attempt, setAttempt] = useState(0);
-  // Each read answers for one file, one inspection, and one try; an older answer is never shown.
-  const key = `${file.path}\0${inspectedAt}\0${attempt}`;
+  // Each read answers for one thread, one file, one inspection, and one try; an older answer is never shown.
+  const filePath = file.path;
+  const key = `${chatId}\0${filePath}\0${inspectedAt}\0${attempt}`;
   const [state, setState] = useState<FileDiffState | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    const filePath = key.slice(0, key.indexOf("\0"));
     void loadFileDiff(chatId, filePath).then((result) => {
       if (!cancelled) {
         setState(
@@ -150,7 +150,7 @@ function FileDiffBody({
     return () => {
       cancelled = true;
     };
-  }, [chatId, key, loadFileDiff]);
+  }, [chatId, filePath, key, loadFileDiff]);
 
   if (state === null || state.key !== key) {
     return (
@@ -177,6 +177,13 @@ function FileDiffBody({
     return <Quiet>This is a binary file, so there are no lines to compare.</Quiet>;
   }
   if (diff.hunks.length === 0) {
+    if (diff.truncated) {
+      return (
+        <Quiet>
+          This change is too long to display inline. Open it in your editor to see it all.
+        </Quiet>
+      );
+    }
     return (
       <Quiet>
         {diff.status === "renamed" && diff.oldPath !== null
@@ -247,11 +254,12 @@ export const StudioDiffPane = memo(function StudioDiffPane({
 }: {
   readonly focus?: StudioPreviewFocus | undefined;
 }) {
-  const pane = useStudioStore((s) =>
-    s.activeView === "chats" && s.diffPane !== null && s.diffPane.chatId === s.selectedChatId
+  const pane = useStudioStore((s) => {
+    const gitChatId = selectGitBackedChatId(s);
+    return gitChatId !== null && s.diffPane !== null && s.diffPane.chatId === gitChatId
       ? s.diffPane
-      : null,
-  );
+      : null;
+  });
   const chatId = pane?.chatId ?? null;
   const summary = useStudioStore((s) => (chatId !== null ? s.diffSummaries[chatId] : undefined));
   const executionMode = useStudioStore((s) => {
@@ -380,7 +388,7 @@ export const StudioDiffPane = memo(function StudioDiffPane({
           <Quiet>No uncommitted changes. Everything here is committed.</Quiet>
         ) : (
           <FileDiffBody
-            key={selected.path}
+            key={`${chatId}\0${selected.path}`}
             chatId={chatId}
             file={selected}
             inspectedAt={summary.inspectedAt}

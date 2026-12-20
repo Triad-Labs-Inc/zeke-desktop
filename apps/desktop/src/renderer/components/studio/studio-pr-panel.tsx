@@ -16,8 +16,12 @@ import {
   RefreshCwIcon,
   XIcon,
 } from "lucide-react";
-import { memo, type ReactNode, useCallback, useEffect, useState } from "react";
-import { changedSummaryOf, changedFilesLabel } from "../../lib/studioGitReview.ts";
+import { memo, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import {
+  changedFilesLabel,
+  changedSummaryOf,
+  selectGitBackedChatId,
+} from "../../lib/studioGitReview.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -135,14 +139,12 @@ function PullRequestStatus({
   pr,
   busy,
   onRun,
-  onRefresh,
 }: {
   readonly chatId: string;
   readonly status: StudioChatPrStatus;
   readonly pr: StudioChatPullRequest;
   readonly busy: boolean;
   readonly onRun: (work: () => Promise<string | null>) => void;
-  readonly onRefresh: () => void;
 }) {
   const actions = useStudioStore((s) => s.actions);
   const [confirming, setConfirming] = useState(false);
@@ -300,7 +302,6 @@ function PullRequestStatus({
                   });
                   setConfirming(false);
                   if (!merged.ok) {
-                    onRefresh();
                     return merged.message;
                   }
                   return null;
@@ -389,11 +390,10 @@ function OpenPrForm({
  * push still work and a calm note says what PRs need.
  */
 export const StudioPrPanel = memo(function StudioPrPanel() {
-  const chatId = useStudioStore((s) =>
-    s.activeView === "chats" && s.prPanelChatId !== null && s.prPanelChatId === s.selectedChatId
-      ? s.prPanelChatId
-      : null,
-  );
+  const chatId = useStudioStore((s) => {
+    const gitChatId = selectGitBackedChatId(s);
+    return gitChatId !== null && s.prPanelChatId === gitChatId ? gitChatId : null;
+  });
   // Keyed by thread: a commit message, error, or busy state never carries to another thread.
   return chatId === null ? null : <StudioPrPanelBody key={chatId} chatId={chatId} />;
 });
@@ -411,19 +411,34 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState("");
+  const readSeqRef = useRef(0);
 
   const read = useCallback(
-    (id: string) =>
-      Promise.all([actions.refreshPrStatus(id), actions.refreshDiffSummary(id)]).then(([result]) =>
-        setError(result.ok ? null : result.message),
-      ),
+    (id: string, options?: { readonly preserveError?: boolean }) => {
+      const seq = (readSeqRef.current += 1);
+      return Promise.all([actions.refreshPrStatus(id), actions.refreshDiffSummary(id)]).then(
+        ([result]) => {
+          if (readSeqRef.current !== seq) {
+            return;
+          }
+          if (!result.ok) {
+            setError(result.message);
+          } else if (options?.preserveError !== true) {
+            setError(null);
+          }
+        },
+      );
+    },
     [actions],
   );
 
-  const refresh = useCallback(() => {
-    setLoading(true);
-    void read(chatId).finally(() => setLoading(false));
-  }, [chatId, read]);
+  const refresh = useCallback(
+    (options?: { readonly preserveError?: boolean }) => {
+      setLoading(true);
+      void read(chatId, options).finally(() => setLoading(false));
+    },
+    [chatId, read],
+  );
 
   // A fresh read each time the panel opens on a thread.
   useEffect(() => {
@@ -437,7 +452,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
       void work()
         .then((failure) => {
           setError(failure);
-          refresh();
+          refresh({ preserveError: failure !== null });
         })
         .finally(() => setBusy(false));
     },
@@ -471,7 +486,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
             size="md"
             aria-label="Refresh"
             disabled={loading}
-            onClick={refresh}
+            onClick={() => refresh()}
             className="size-7 p-0 text-muted-foreground [&_svg]:size-3.5"
           >
             <RefreshCwIcon
@@ -586,14 +601,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
             ) : null}
 
             {pr !== null ? (
-              <PullRequestStatus
-                chatId={chatId}
-                status={status}
-                pr={pr}
-                busy={busy}
-                onRun={run}
-                onRefresh={refresh}
-              />
+              <PullRequestStatus chatId={chatId} status={status} pr={pr} busy={busy} onRun={run} />
             ) : null}
 
             {unavailable !== null ? (

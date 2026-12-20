@@ -166,6 +166,7 @@ export const createStudioStore = (
       },
       onScopeChangedReset: () => {
         previewAndSearch.resetTrackers();
+        codebaseActions.resetTrackers();
       },
       onLibraryFilesReconciled: (files) => {
         previewAndSearch.reconcileLibraryFiles(files);
@@ -175,9 +176,12 @@ export const createStudioStore = (
       },
     });
 
+    const codebaseActions = createStudioCodebaseActions({ getApi, get, set });
+
     const resetTransientTrackers = () => {
       sync.resetSyncTrackers();
       previewAndSearch.resetTrackers();
+      codebaseActions.resetTrackers();
       sendInFlight = false;
       lastReportedVisibleChat = undefined;
       lastReportedScope = null;
@@ -993,7 +997,7 @@ export const createStudioStore = (
 
       ...fileActions,
       ...previewAndSearch.actions,
-      ...createStudioCodebaseActions({ getApi, get, set }),
+      ...codebaseActions.actions,
       ...createStudioOrganizeActions({
         getApi,
         get,

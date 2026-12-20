@@ -91,7 +91,8 @@ export const parsePorcelainStatusZ = (output: string): ReadonlyArray<StudioStatu
     const entryPath = field.slice(3);
     let origPath: string | null = null;
     if (x === "R" || x === "C" || y === "R" || y === "C") {
-      origPath = fields[index + 1] ?? null;
+      const candidate = fields[index + 1];
+      origPath = candidate !== undefined && candidate.length > 0 ? candidate : null;
       index += 1;
     }
     entries.push({ x, y, path: entryPath, origPath });
@@ -532,7 +533,10 @@ export const readStudioFileDiff = (
       };
     }
     const base = yield* diffBase(args.git, args.folder);
-    const oldPath = fileStatus === "renamed" ? entry.origPath : null;
+    const oldPath =
+      fileStatus === "renamed" && entry.origPath !== null && isSafeChangedFilePath(entry.origPath)
+        ? entry.origPath
+        : null;
     const paths = oldPath !== null ? [oldPath, entry.path] : [entry.path];
     const diff = yield* runStudioGitCommand(
       args.git,

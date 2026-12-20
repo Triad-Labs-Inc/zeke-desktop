@@ -435,4 +435,25 @@ describe("Commit & PR panel", () => {
       }),
     );
   });
+
+  it("keeps an action error visible after the follow-up status refresh succeeds", async () => {
+    const { user } = await mountStudio({
+      getStudioChatPrStatus: () => Promise.resolve({ ok: true, data: prStatus() }),
+      mergeStudioChatPr: () =>
+        Promise.resolve({
+          ok: false,
+          error: "invalid_state",
+          message: "New commits were pushed to this PR since you checked.",
+        }),
+    });
+    await act(() => studioStore.getState().actions.selectChat(codingThread.chatId));
+    await user.click(await screen.findByRole("button", { name: "Commit & PR" }));
+    const panel = await screen.findByRole("complementary", { name: "Commit and PR" });
+    await user.click(await within(panel).findByRole("button", { name: "Merge PR" }));
+    const confirm = within(panel).getByRole("group", { name: "Confirm merge" });
+    await user.click(within(confirm).getByRole("button", { name: "Confirm merge" }));
+    expect(
+      await within(panel).findByText("New commits were pushed to this PR since you checked."),
+    ).toBeTruthy();
+  });
 });

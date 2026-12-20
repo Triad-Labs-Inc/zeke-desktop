@@ -250,6 +250,7 @@ const makeStudio = Effect.gen(function* () {
   const knownOpenScopes = new Map<string, StudioScope>();
   const scopeNotices = new Map<string, string>();
   const deletingChatKeys = new Set<string>();
+  const gitMutatingChatKeys = new Set<string>();
   const deletingAccountIds = new Set<string>();
   const knownWorkspaceIdsByAccount = new Map<string, Set<string>>();
   const signingOutAccountIds = new Set<string>();
@@ -545,17 +546,16 @@ const makeStudio = Effect.gen(function* () {
       }),
     );
 
-  /** A commit or push mid-task could take half-written edits, or race the agent's own Git. */
-  const chatIsWorking = (ctx: { readonly scope: StudioScope; readonly chat: StudioChat } | null) =>
-    ctx !== null &&
-    scheduler.activeMatching(
-      (entry) => entry.scopeKey === scopeKeyOf(ctx.scope) && entry.chatId === ctx.chat.chatId,
-    ).length > 0;
-
   const stillWorking = {
     ok: false as const,
     error: "invalid_state" as const,
     message: "Studio is still working in this thread. Commit and push once the task finishes.",
+  };
+
+  const gitActionBusy = {
+    ok: false as const,
+    error: "invalid_state" as const,
+    message: "A Git action is already running in this thread. Wait for it to finish and try again.",
   };
 
   /**
@@ -567,15 +567,62 @@ const makeStudio = Effect.gen(function* () {
     run: (ctx: Parameters<typeof chatGit.diffSummary>[0]) => Effect.Effect<StudioAnswer<A>>,
   ): Effect.Effect<StudioAnswer<A>> =>
     Effect.gen(function* () {
-      const ctxAnswer = yield* withActiveScope(request.expectedScope, (scope) =>
-        chatWorktree
+      const ctxAnswer = yield* withActiveScope(request.expectedScope, (scope) => {
+        if (deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), request.chatId))) {
+          return Effect.succeed({
+            ok: false as const,
+            error: "not_found" as const,
+            message: "Studio conversation is being deleted.",
+          });
+        }
+        return chatWorktree
           .readContext(scope, request.chatId)
-          .pipe(Effect.map((ctx) => ({ ok: true as const, data: ctx }))),
-      );
+          .pipe(Effect.map((ctx) => ({ ok: true as const, data: ctx })));
+      });
       if (!ctxAnswer.ok) {
         return ctxAnswer;
       }
       return yield* run(ctxAnswer.data);
+    });
+
+  /**
+   * Serializes mutating Git/PR actions (`commit`, `push`, `createPr`, `mergePr`)
+   * against active/queued runs, new `startRun` dispatches, and `deleteChat` while
+   * running the slow `git`/`gh` commands outside `scopeSyncMutex`.
+   */
+  const withGitMutationLock = <A>(
+    request: { readonly chatId: string; readonly expectedScope?: StudioScope | undefined },
+    options: { readonly rejectWhileWorking: boolean },
+    run: (ctx: Parameters<typeof chatGit.diffSummary>[0]) => Effect.Effect<StudioAnswer<A>>,
+  ): Effect.Effect<StudioAnswer<A>> =>
+    Effect.gen(function* () {
+      const prepared = yield* withActiveScope(request.expectedScope, (scope) => {
+        const key = chatDeleteKey(scopeKeyOf(scope), request.chatId);
+        if (deletingChatKeys.has(key)) {
+          return Effect.succeed({
+            ok: false as const,
+            error: "not_found" as const,
+            message: "Studio conversation is being deleted.",
+          });
+        }
+        if (options.rejectWhileWorking && hasActiveRunForChat(scope, request.chatId)) {
+          return Effect.succeed(stillWorking);
+        }
+        if (gitMutatingChatKeys.has(key)) {
+          return Effect.succeed(gitActionBusy);
+        }
+        gitMutatingChatKeys.add(key);
+        return chatWorktree
+          .readContext(scope, request.chatId)
+          .pipe(Effect.map((ctx) => ({ ok: true as const, data: { key, ctx } })));
+      });
+      if (!prepared.ok) {
+        return prepared;
+      }
+      const { key, ctx } = prepared.data;
+      return yield* run(ctx).pipe(
+        Effect.ensuring(Effect.sync(() => gitMutatingChatKeys.delete(key))),
+      );
     });
 
   const fileOps = makeStudioFileOperations({
@@ -888,6 +935,9 @@ const makeStudio = Effect.gen(function* () {
           Effect.gen(function* () {
             const sKey = scopeKeyOf(scope);
             const delKey = chatDeleteKey(sKey, chatId);
+            if (gitMutatingChatKeys.has(delKey)) {
+              return gitActionBusy;
+            }
             deletingChatKeys.add(delKey);
             const context = yield* chatWorktree.readContext(scope, chatId);
             yield* dispatcher.cancelMatchingRuns(
@@ -1032,18 +1082,22 @@ const makeStudio = Effect.gen(function* () {
     getChatPrStatus: (request) => outsideScopeLock(request, chatGit.prStatus),
 
     commitChatChanges: (request) =>
-      outsideScopeLock(request, (ctx) =>
-        chatIsWorking(ctx) ? Effect.succeed(stillWorking) : chatGit.commit(ctx, request),
+      withGitMutationLock(request, { rejectWhileWorking: true }, (ctx) =>
+        chatGit.commit(ctx, request),
       ),
 
     pushChatBranch: (request) =>
-      outsideScopeLock(request, (ctx) =>
-        chatIsWorking(ctx) ? Effect.succeed(stillWorking) : chatGit.push(ctx),
+      withGitMutationLock(request, { rejectWhileWorking: true }, (ctx) => chatGit.push(ctx)),
+
+    createChatPr: (request) =>
+      withGitMutationLock(request, { rejectWhileWorking: true }, (ctx) =>
+        chatGit.createPr(ctx, request),
       ),
 
-    createChatPr: (request) => outsideScopeLock(request, (ctx) => chatGit.createPr(ctx, request)),
-
-    mergeChatPr: (request) => outsideScopeLock(request, (ctx) => chatGit.mergePr(ctx, request)),
+    mergeChatPr: (request) =>
+      withGitMutationLock(request, { rejectWhileWorking: false }, (ctx) =>
+        chatGit.mergePr(ctx, request),
+      ),
 
     setVisibleChat: (chatId, expectedScope) =>
       scopeSyncMutex.withPermits(1)(
@@ -1078,7 +1132,12 @@ const makeStudio = Effect.gen(function* () {
       ),
 
     startRun: (request) =>
-      withActiveScope(request.expectedScope, (scope) => dispatcher.startRun(scope, request)),
+      withActiveScope(request.expectedScope, (scope) => {
+        if (gitMutatingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), request.chatId))) {
+          return Effect.succeed(gitActionBusy);
+        }
+        return dispatcher.startRun(scope, request);
+      }),
 
     cancelRun: (request) =>
       Effect.gen(function* () {
