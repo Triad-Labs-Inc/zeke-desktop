@@ -607,4 +607,97 @@ describe("makeOpenCodeAdapter end-to-end loopback HTTP+SSE lifecycle", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("sends POST /session/:id/abort on cancellation and terminates server cleanly", async () => {
+    let expectedAuth = "";
+    let abortCalled = false;
+    const terminated = vi.fn<(graceMillis?: number) => Promise<void>>(async () => undefined);
+
+    const server = createServer((req, res) => {
+      void (async () => {
+        if (req.headers.authorization !== expectedAuth) {
+          res.writeHead(401).end();
+          return;
+        }
+        if (req.url === "/global/health") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ healthy: true, version: "1.16.2" }));
+          return;
+        }
+        if (req.url === "/session" && req.method === "POST") {
+          await readHttpBody(req);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ id: "ses_cancel" }));
+          return;
+        }
+        if (req.url === "/event" && req.method === "GET") {
+          res.writeHead(200, {
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            Connection: "keep-alive",
+          });
+          res.write(": connected\n\n");
+          return;
+        }
+        if (req.url === "/session/ses_cancel/prompt_async" && req.method === "POST") {
+          await readHttpBody(req);
+          res.writeHead(204).end();
+          return;
+        }
+        if (req.url === "/session/ses_cancel/abort" && req.method === "POST") {
+          abortCalled = true;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(true));
+          return;
+        }
+        res.writeHead(404).end();
+      })();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    const port = addr !== null && typeof addr !== "string" ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const adapter = makeOpenCodeAdapter({
+        discoveryDeps: {
+          findBinary: () => "/usr/local/bin/opencode",
+          resolvedPath: () => "/usr/local/bin",
+          execProbe: async () => ({ exitCode: 0, stdout: "1.16.2\n", stderr: "", timedOut: false }),
+        },
+        probeV1Inventory: async () =>
+          parseOpenCodeProvidersResponse({
+            connected: ["anthropic"],
+            default: { anthropic: "claude-sonnet-4-6" },
+            all: [
+              {
+                id: "anthropic",
+                name: "Anthropic",
+                models: {
+                  "claude-sonnet-4-6": { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+                },
+              },
+            ],
+          }),
+        spawnServer: async ({ password }) => {
+          expectedAuth = buildOpenCodeBasicAuth(password);
+          return { baseUrl, password, terminate: terminated };
+        },
+      });
+
+      const { input, stub } = makeRunInput();
+      const handle = await adapter.startRun(input);
+      await new Promise((r) => setTimeout(r, 40));
+      await handle.cancel("user_stop");
+      await handle.done;
+
+      expect(abortCalled).toBe(true);
+      expect(terminated).toHaveBeenCalled();
+      expect(stub.terminals).toEqual([{ status: "cancelled" }]);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

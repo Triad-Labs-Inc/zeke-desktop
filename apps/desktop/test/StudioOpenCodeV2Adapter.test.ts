@@ -14,6 +14,7 @@ import { makeOpenCodeAdapter } from "../src/runner/adapters/opencodeAdapter.ts";
 import { buildOpenCodeBasicAuth } from "../src/runner/adapters/opencodeProtocol.ts";
 import {
   buildOpenCode2Env,
+  consumeOpenCode2SseStream,
   createOpenCode2StreamState,
   handleOpenCode2SseEvent,
   parseOpenCode2Catalog,
@@ -192,6 +193,37 @@ describe("OpenCode 2.x protocol helpers", () => {
       supportsEffort: true,
       supportedEfforts: ["low", "medium", "high", "max"],
     });
+
+    // A 190-character model ID under a short provider fits <=200 chars and must NOT be truncated.
+    const longButValidModelId = "m".repeat(190);
+    const exactCatalog = parseOpenCode2Catalog({
+      data: [{ providerID: "p", id: longButValidModelId, name: "Exact Long", variants: [] }],
+    });
+    expect(exactCatalog.models.map((m) => m.id)).toEqual([`p/${longButValidModelId}`]);
+  });
+
+  it("caps repeated empty SSE data lines so malformed streams cannot grow unboundedly", async () => {
+    const encoder = new TextEncoder();
+    const received: Array<{ readonly type: string }> = [];
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        // 400 empty `data:\n` lines exceed a 128-byte cap and must be dropped cleanly.
+        controller.enqueue(encoder.encode(`${"data:\n".repeat(400)}\n`));
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({ type: "session.execution.succeeded", data: {} })}\n\n`,
+          ),
+        );
+        controller.close();
+      },
+    });
+    await consumeOpenCode2SseStream({
+      body,
+      signal: new AbortController().signal,
+      maxEventBytes: 128,
+      onEvent: (event) => received.push({ type: event.type }),
+    });
+    expect(received).toEqual([{ type: "session.execution.succeeded" }]);
   });
 
   it("clears retry error on session.retry.scheduled and normalizes v2 permission requests", () => {
@@ -425,6 +457,112 @@ describe("makeOpenCodeAdapter OpenCode 2.x end-to-end lifecycle", () => {
       expect(permReplies.get("per_bad")).toEqual({ reply: "reject" });
       expect(permReplies.get("per_good")).toEqual({ reply: "once" });
       expect(terminated).toHaveBeenCalled();
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("applies updated model and variant on resumed OpenCode 2.x sessions before submitting prompt", async () => {
+    let expectedAuth = "";
+    let sseRes: ServerResponse | null = null;
+    const switchedModelPayloads: Array<unknown> = [];
+
+    const server = createServer((req, res) => {
+      void (async () => {
+        if (req.headers.authorization !== expectedAuth) {
+          res.writeHead(401).end();
+          return;
+        }
+        if (req.url === "/api/info" && req.method === "GET") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ version: "2.1.0", pid: 4242 }));
+          return;
+        }
+        if (req.url === "/api/session/ses_existing" && req.method === "GET") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ id: "ses_existing" }));
+          return;
+        }
+        if (req.url === "/api/session/ses_existing/model" && req.method === "POST") {
+          switchedModelPayloads.push(JSON.parse(await readHttpBody(req)));
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (req.url === "/api/event" && req.method === "GET") {
+          res.writeHead(200, {
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            Connection: "keep-alive",
+          });
+          sseRes = res;
+          res.write(": ok\n\n");
+          return;
+        }
+        if (req.url === "/api/session/ses_existing/prompt" && req.method === "POST") {
+          await readHttpBody(req);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ data: { accepted: true } }));
+          sseRes?.write(
+            `data: ${JSON.stringify({
+              type: "session.text.delta",
+              data: { sessionID: "ses_existing", id: "t1", delta: "Switched." },
+            })}\n\n`,
+          );
+          sseRes?.write(
+            `data: ${JSON.stringify({
+              type: "session.execution.succeeded",
+              data: { sessionID: "ses_existing" },
+            })}\n\n`,
+          );
+          return;
+        }
+        res.writeHead(404).end();
+      })();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    const port = addr !== null && typeof addr !== "string" ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const adapter = makeOpenCodeAdapter({
+        discoveryDeps: {
+          findBinary: () => "/usr/local/bin/opencode",
+          resolvedPath: () => "/usr/local/bin",
+          execProbe: async () => ({ exitCode: 0, stdout: "2.1.0\n", stderr: "", timedOut: false }),
+        },
+        probeV2Inventory: async () =>
+          parseOpenCode2Catalog({
+            data: [
+              {
+                providerID: "openai",
+                id: "gpt-5.4",
+                name: "GPT-5.4",
+                variants: [{ id: "high" }],
+              },
+            ],
+          }),
+        spawnServer: async ({ password }) => {
+          expectedAuth = buildOpenCodeBasicAuth(password);
+          return { baseUrl, password, terminate: async () => undefined };
+        },
+      });
+
+      const { input, stub } = makeRunInput({
+        nativeSessionRef: "ses_existing",
+        providerSessionId: "ps-1",
+        target: makeRunTarget({ model: "openai/gpt-5.4", reasoningEffort: "high" }),
+      });
+      const handle = await adapter.startRun(input);
+      await handle.done;
+
+      expect(stub.terminals).toEqual([{ status: "completed" }]);
+      expect(switchedModelPayloads).toEqual([
+        { model: { providerID: "openai", id: "gpt-5.4", variant: "high" } },
+      ]);
     } finally {
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));

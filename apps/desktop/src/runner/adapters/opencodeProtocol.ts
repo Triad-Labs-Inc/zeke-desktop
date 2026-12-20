@@ -258,6 +258,23 @@ export const resolveOpenCodeVariant = (
   return undefined;
 };
 
+const readExactModelToken = (raw: unknown): string | null => {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      return null;
+    }
+  }
+  return trimmed;
+};
+
 /** Parses OpenCode 1.x `GET /provider` payload into connected models & variant maps. */
 export const parseOpenCodeProvidersResponse = (payload: unknown): OpenCodeDiscoveredInventory => {
   if (!isRecord(payload)) {
@@ -282,14 +299,14 @@ export const parseOpenCodeProvidersResponse = (payload: unknown): OpenCodeDiscov
   let primaryDefaultId: string | null = null;
 
   for (const provider of allProviders) {
-    if (!isRecord(provider) || typeof provider.id !== "string") {
+    if (!isRecord(provider)) {
       continue;
     }
-    const providerId = provider.id.trim();
-    if (providerId.length === 0 || !connectedSet.has(providerId)) {
+    const providerId = readExactModelToken(provider.id);
+    if (providerId === null || !connectedSet.has(providerId)) {
       continue;
     }
-    const providerLabel = sanitizeModelText(provider.name, 120) ?? providerId;
+    const providerLabel = sanitizeModelText(provider.name, 120) ?? providerId.slice(0, 120);
     const providerDefaultModel =
       typeof defaultsRecord[providerId] === "string" ? defaultsRecord[providerId] : null;
     const modelsRecord = isRecord(provider.models) ? provider.models : null;
@@ -301,7 +318,7 @@ export const parseOpenCodeProvidersResponse = (payload: unknown): OpenCodeDiscov
       if (!isRecord(rawModel)) {
         continue;
       }
-      const modelId = sanitizeModelText(rawModel.id, 180) ?? sanitizeModelText(modelKey, 180);
+      const modelId = readExactModelToken(rawModel.id) ?? readExactModelToken(modelKey);
       if (modelId === null) {
         continue;
       }
@@ -420,7 +437,8 @@ export const consumeOpenCodeSseStream = async (options: {
     if (line.startsWith("data:")) {
       const value = line.slice(5).startsWith(" ") ? line.slice(6) : line.slice(5);
       if (!droppingEvent) {
-        eventBytes += Buffer.byteLength(value, "utf8");
+        // Count the newline separator too so repeated empty `data:\n` lines stay bounded.
+        eventBytes += Buffer.byteLength(value, "utf8") + 1;
         if (eventBytes > maxBytes) {
           droppingEvent = true;
           dataLines = [];

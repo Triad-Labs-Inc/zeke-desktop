@@ -218,6 +218,29 @@ const fetchOpenCodeJson = async (options: {
   return { ok: response.ok, status: response.status, data };
 };
 
+const openBoundedSseStream = async (options: {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly connectTimeoutMillis: number;
+  readonly streamSignal: AbortSignal;
+}): Promise<Response> => {
+  const connectTimeout = new AbortController();
+  const timer = setTimeout(
+    () => connectTimeout.abort("sse_connect_timeout"),
+    options.connectTimeoutMillis,
+  );
+  timer.unref();
+  try {
+    return await fetch(options.url, {
+      method: "GET",
+      headers: options.headers,
+      signal: AbortSignal.any([options.streamSignal, connectTimeout.signal]),
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 const defaultProbeV1Inventory = async (options: {
   readonly binaryPath: string;
   readonly env: NodeJS.ProcessEnv;
@@ -906,6 +929,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             }
 
             let sessionId: string | undefined;
+            let resumedExisting = false;
             let fellBackToFreshSession = false;
 
             if (input.nativeSessionRef !== null && input.nativeSessionRef.trim().length > 0) {
@@ -928,6 +952,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                   typeof existingRecord.id === "string"
                 ) {
                   sessionId = existingRecord.id;
+                  resumedExisting = true;
                 } else {
                   fellBackToFreshSession = true;
                 }
@@ -975,6 +1000,28 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                 throw new Error(`OpenCode 2.x could not create session (${created.status}).`);
               }
               sessionId = createdRecord.id.trim();
+            } else if (resumedExisting && parsedModel !== null) {
+              // Apply current model & reasoning variant on resumed sessions so mid-chat changes take effect.
+              const switched = await fetchOpenCode2Json({
+                baseUrl: serverHandle.baseUrl,
+                pathname: `/api/session/${encodeURIComponent(sessionId)}/model`,
+                method: "POST",
+                password: serverHandle.password,
+                body: {
+                  model: {
+                    providerID: parsedModel.providerID,
+                    id: parsedModel.modelID,
+                    ...(resolvedVariant !== undefined ? { variant: resolvedVariant } : {}),
+                  },
+                },
+                signal: cancelController.signal,
+                timeoutMillis: requestTimeoutMillis,
+              });
+              if (!switched.ok) {
+                throw new Error(
+                  `OpenCode 2.x could not apply model selection (${switched.status}).`,
+                );
+              }
             }
 
             activeSessionId = sessionId;
@@ -1015,13 +1062,15 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
               return;
             }
 
-            const sseResponse = await fetch(`${serverHandle.baseUrl}/api/event`, {
-              method: "GET",
+            const v2StreamSignal = AbortSignal.any([cancelController.signal, sseController.signal]);
+            const sseResponse = await openBoundedSseStream({
+              url: `${serverHandle.baseUrl}/api/event`,
               headers: {
                 Authorization: buildOpenCodeBasicAuth(serverHandle.password),
                 Accept: "text/event-stream",
               },
-              signal: AbortSignal.any([cancelController.signal, sseController.signal]),
+              connectTimeoutMillis: requestTimeoutMillis,
+              streamSignal: v2StreamSignal,
             });
             if (!sseResponse.ok || sseResponse.body === null) {
               throw new Error(`OpenCode 2.x SSE stream failed (${sseResponse.status}).`);
@@ -1038,7 +1087,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
             const sseTask = consumeOpenCode2SseStream({
               body: sseResponse.body,
-              signal: AbortSignal.any([cancelController.signal, sseController.signal]),
+              signal: v2StreamSignal,
               onEvent: (event) => {
                 if (!acceptingTurnEvents || cancelController.signal.aborted || isUserCancelled()) {
                   return;
@@ -1056,15 +1105,15 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                     handledPermissions.add(permReq.id);
                     const srv = serverHandle;
                     if (srv !== undefined) {
-                      void evaluateOpenCodePermissionRequest({
-                        input,
-                        signal: cancelController.signal,
-                        request: permReq,
-                        studioDocumentMcpActive:
-                          docMcpServer !== undefined && input.documentOps !== undefined,
-                      })
-                        .catch((): "reject" => "reject")
-                        .then((reply) =>
+                      void (async () => {
+                        const reply = await evaluateOpenCodePermissionRequest({
+                          input,
+                          signal: cancelController.signal,
+                          request: permReq,
+                          studioDocumentMcpActive:
+                            docMcpServer !== undefined && input.documentOps !== undefined,
+                        }).catch((): "reject" => "reject");
+                        const sendReply = () =>
                           fetchOpenCode2Json({
                             baseUrl: srv.baseUrl,
                             pathname: `/api/session/${encodeURIComponent(sessionId)}/permission/request/${encodeURIComponent(permReq.id)}/reply`,
@@ -1073,8 +1122,28 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                             body: { reply },
                             signal: cancelController.signal,
                             timeoutMillis: requestTimeoutMillis,
-                          }).catch(() => undefined),
-                        );
+                          });
+                        let delivered = false;
+                        for (let attempt = 0; attempt < 2; attempt += 1) {
+                          try {
+                            const res = await sendReply();
+                            if (res.ok) {
+                              delivered = true;
+                              break;
+                            }
+                          } catch {
+                            // Retry once on transient transport failure.
+                          }
+                          if (cancelController.signal.aborted) {
+                            return;
+                          }
+                        }
+                        if (!delivered && !cancelController.signal.aborted) {
+                          streamState.turnErrorMessage =
+                            "Failed to deliver permission reply to OpenCode 2.x.";
+                          resolveTurn?.("ended");
+                        }
+                      })();
                     }
                   }
                   return;
@@ -1288,14 +1357,16 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           }
 
           // Connect SSE stream BEFORE submitting prompt_async so early deltas & permissions are never missed.
-          const sseResponse = await fetch(`${serverHandle.baseUrl}/event`, {
-            method: "GET",
+          const v1StreamSignal = AbortSignal.any([cancelController.signal, sseController.signal]);
+          const sseResponse = await openBoundedSseStream({
+            url: `${serverHandle.baseUrl}/event`,
             headers: {
               Authorization: buildOpenCodeBasicAuth(serverHandle.password),
               Accept: "text/event-stream",
               "x-opencode-directory": encodeURIComponent(input.workDir),
             },
-            signal: AbortSignal.any([cancelController.signal, sseController.signal]),
+            connectTimeoutMillis: requestTimeoutMillis,
+            streamSignal: v1StreamSignal,
           });
           if (!sseResponse.ok || sseResponse.body === null) {
             throw new Error(`OpenCode SSE stream failed (${sseResponse.status}).`);
@@ -1312,7 +1383,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
           const sseTask = consumeOpenCodeSseStream({
             body: sseResponse.body,
-            signal: AbortSignal.any([cancelController.signal, sseController.signal]),
+            signal: v1StreamSignal,
             onEvent: (event) => {
               if (!acceptingTurnEvents || cancelController.signal.aborted || isUserCancelled()) {
                 return;
@@ -1327,15 +1398,15 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                   handledPermissions.add(permReq.id);
                   const srv = serverHandle;
                   if (srv !== undefined) {
-                    void evaluateOpenCodePermissionRequest({
-                      input,
-                      signal: cancelController.signal,
-                      request: permReq,
-                      studioDocumentMcpActive:
-                        docMcpServer !== undefined && input.documentOps !== undefined,
-                    })
-                      .catch((): "reject" => "reject")
-                      .then((reply) =>
+                    void (async () => {
+                      const reply = await evaluateOpenCodePermissionRequest({
+                        input,
+                        signal: cancelController.signal,
+                        request: permReq,
+                        studioDocumentMcpActive:
+                          docMcpServer !== undefined && input.documentOps !== undefined,
+                      }).catch((): "reject" => "reject");
+                      const sendReply = () =>
                         fetchOpenCodeJson({
                           baseUrl: srv.baseUrl,
                           pathname: `/permission/${encodeURIComponent(permReq.id)}/reply`,
@@ -1345,8 +1416,28 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                           body: { reply },
                           signal: cancelController.signal,
                           timeoutMillis: requestTimeoutMillis,
-                        }).catch(() => undefined),
-                      );
+                        });
+                      let delivered = false;
+                      for (let attempt = 0; attempt < 2; attempt += 1) {
+                        try {
+                          const res = await sendReply();
+                          if (res.ok) {
+                            delivered = true;
+                            break;
+                          }
+                        } catch {
+                          // Retry once on transient transport failure.
+                        }
+                        if (cancelController.signal.aborted) {
+                          return;
+                        }
+                      }
+                      if (!delivered && !cancelController.signal.aborted) {
+                        streamState.turnErrorMessage =
+                          "Failed to deliver permission reply to OpenCode.";
+                        resolveTurn?.("ended");
+                      }
+                    })();
                   }
                 }
                 return;

@@ -168,6 +168,23 @@ const mapV2VariantsToEfforts = (
   return studioReasoningEfforts.filter((effort) => found.has(effort));
 };
 
+const readExactV2ModelToken = (raw: unknown): string | null => {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      return null;
+    }
+  }
+  return trimmed;
+};
+
 /** Parses OpenCode 2.x `/api/model`, `/api/provider`, and `/api/model/default` payloads. */
 export const parseOpenCode2Catalog = (
   modelsPayload: unknown,
@@ -223,8 +240,8 @@ export const parseOpenCode2Catalog = (
 
   for (const entry of rawModels) {
     if (!isRecord(entry)) continue;
-    const providerId = sanitizeModelText(entry.providerID, 120);
-    const modelId = sanitizeModelText(entry.id, 180);
+    const providerId = readExactV2ModelToken(entry.providerID);
+    const modelId = readExactV2ModelToken(entry.id);
     if (providerId === null || modelId === null) continue;
     const slug = `${providerId}/${modelId}`;
     if (slug.length > 200) continue;
@@ -236,7 +253,7 @@ export const parseOpenCode2Catalog = (
     }
     const efforts = mapV2VariantsToEfforts(rawVariants);
     const label = sanitizeModelText(entry.name, 200) ?? slug.slice(0, 200);
-    const providerLabel = providerNames.get(providerId) ?? providerId;
+    const providerLabel = providerNames.get(providerId) ?? providerId.slice(0, 120);
 
     parsed.push({
       id: slug,
@@ -431,7 +448,8 @@ export const consumeOpenCode2SseStream = async (options: {
     if (line.startsWith("data:")) {
       const value = line.slice(5).startsWith(" ") ? line.slice(6) : line.slice(5);
       if (!droppingEvent) {
-        eventBytes += Buffer.byteLength(value, "utf8");
+        // Count the newline separator too so repeated empty `data:\n` lines stay bounded.
+        eventBytes += Buffer.byteLength(value, "utf8") + 1;
         if (eventBytes > maxBytes) {
           droppingEvent = true;
           dataLines = [];
