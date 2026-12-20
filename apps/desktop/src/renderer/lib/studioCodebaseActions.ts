@@ -1,5 +1,6 @@
 import type { StudioScope } from "@zeke/shared";
 import type { StudioChatDiffSummary } from "@zeke/shared/studioDiff";
+import type { StudioChatPrStatus } from "@zeke/shared/studioPrLoop";
 import type { StoreApi } from "zustand/vanilla";
 import type { StudioAnswer, StudioZekeApi } from "../../studioIpc.ts";
 import { withChatChanged } from "./studioOrganizeActions.ts";
@@ -75,16 +76,18 @@ export const createStudioCodebaseActions = (
   readonly resetTrackers: () => void;
 } => {
   const { getApi, get, set } = deps;
-  // One summary read per thread at a time: callers share the read in flight.
+  // One summary or PR status read per thread at a time: callers share the read in flight.
   const summaryReads = new Map<string, Promise<StudioChatDiffSummary | null>>();
   const rereadAfter = new Set<string>();
-  const prStatusSeq = new Map<string, number>();
+  const prStatusReads = new Map<string, Promise<StudioCodebaseResult<StudioChatPrStatus>>>();
+  const rereadPrAfter = new Set<string>();
   const turnSnapshotSeq = new Map<string, number>();
 
   const resetTrackers = () => {
     summaryReads.clear();
     rereadAfter.clear();
-    prStatusSeq.clear();
+    prStatusReads.clear();
+    rereadPrAfter.clear();
     turnSnapshotSeq.clear();
   };
 
@@ -330,18 +333,39 @@ export const createStudioCodebaseActions = (
       },
 
       refreshPrStatus: (chatId) => {
-        const seq = (prStatusSeq.get(chatId) ?? 0) + 1;
-        prStatusSeq.set(chatId, seq);
-        return call(
-          "Could not read this branch's pull request.",
-          (api, scope) => api.getStudioChatPrStatus({ chatId, expectedScope: scope }),
-          (status) => {
-            if (prStatusSeq.get(chatId) !== seq) {
-              return;
-            }
-            set((prev) => ({ prStatuses: { ...prev.prStatuses, [chatId]: status } }));
-          },
-        );
+        const inFlight = prStatusReads.get(chatId);
+        if (inFlight !== undefined) {
+          // A read already under way may predate what changed since: read once more after it.
+          rereadPrAfter.add(chatId);
+          return inFlight;
+        }
+        const gen = get().scopeGeneration;
+        const readOnce = (): Promise<StudioCodebaseResult<StudioChatPrStatus>> =>
+          call(
+            "Could not read this branch's pull request.",
+            (api, scope) => api.getStudioChatPrStatus({ chatId, expectedScope: scope }),
+            (status) => {
+              set((prev) => ({ prStatuses: { ...prev.prStatuses, [chatId]: status } }));
+            },
+          );
+        let read: Promise<StudioCodebaseResult<StudioChatPrStatus>> | undefined;
+        read = (async () => {
+          let latest = await readOnce();
+          while (
+            get().scopeGeneration === gen &&
+            prStatusReads.get(chatId) === read &&
+            rereadPrAfter.delete(chatId)
+          ) {
+            latest = await readOnce();
+          }
+          return latest;
+        })().finally(() => {
+          if (prStatusReads.get(chatId) === read) {
+            prStatusReads.delete(chatId);
+          }
+        });
+        prStatusReads.set(chatId, read);
+        return read;
       },
 
       commitChatChanges: async (chatId, message) => {
