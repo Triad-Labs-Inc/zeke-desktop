@@ -534,8 +534,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       }
 
       const projectInstructions = yield* readProjectInstructions(entry.scope, entry.chatId);
-      const runNote =
-        inputsDir === null ? null : codebaseRunNote(inputsDir, entry.attachments.length > 0);
+      const runNote = inputsDir === null ? null : codebaseRunNote(inputsDir);
       const withRunNote = (prompt: string): string =>
         runNote === null ? prompt : `${runNote}\n\n${prompt}`;
 

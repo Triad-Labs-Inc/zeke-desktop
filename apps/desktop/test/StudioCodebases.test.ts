@@ -156,6 +156,23 @@ describe("studioCodebases: folders and Git discovery", () => {
     }),
   );
 
+  it.effect(
+    "refuses attachment when Git inspection fails instead of downgrading to a plain folder",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeFolder("dubious-repo");
+        mkdirSync(path.join(folder, ".git"));
+        const failingGit = path.join(makeTempDir("zeke-fake-git-"), "git");
+        writeFileSync(
+          failingGit,
+          "#!/bin/sh\necho 'fatal: detected dubious ownership in repository' >&2\nexit 128\n",
+          { mode: 0o755 },
+        );
+        const err = yield* discoverGitInfo(folder, { gitBinary: failingGit }).pipe(Effect.flip);
+        assert.strictEqual(err.code, "git_inspection_failed");
+      }),
+  );
+
   it.effect("finds git on PATH, never the macOS stub", () =>
     Effect.gen(function* () {
       const bin = makeTempDir("zeke-fake-bin-");
