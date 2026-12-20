@@ -121,6 +121,14 @@ const activity = (
   };
 };
 
+const waitForCancel = (isCancelled: () => boolean): Effect.Effect<"cancelled"> =>
+  Effect.gen(function* () {
+    while (!isCancelled()) {
+      yield* Effect.sleep(200);
+    }
+    return "cancelled" as const;
+  });
+
 export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
   const { store, directories, projection, leases } = deps;
   let cachedGit: string | null | undefined = deps.gitBinary;
@@ -204,15 +212,9 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
           startedAt,
         }),
       );
-      const waitForCancel = Effect.gen(function* () {
-        while (!isCancelled()) {
-          yield* Effect.sleep(200);
-        }
-        return "cancelled" as const;
-      });
       const outcome = yield* Effect.raceFirst(
         runWorktreeSetupCommand({ command, cwd }),
-        waitForCancel,
+        waitForCancel(isCancelled),
       );
       if (outcome === "cancelled") {
         yield* emitActivity(
@@ -277,23 +279,33 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
         );
       }
 
-      const provisioned = yield* leases
-        .withCheckoutLease(
-          checkoutLeaseKey(codebase),
-          provisionChatWorktree({
-            git,
-            codebase,
-            scopeDir,
-            chatId: entry.chatId,
-            title: chat.title,
-          }),
-        )
-        .pipe(
-          Effect.map((worktree) => ({ ok: true as const, worktree })),
-          Effect.catch((error: StudioWorktreeError) =>
-            Effect.succeed(failed(`worktree_${error.code}`, error.message)),
+      if (isCancelled()) {
+        return { ok: false, aborted: true, errorCode: "user_stop", errorMessage: "Cancelled." };
+      }
+
+      const provisioned = yield* Effect.raceFirst(
+        leases
+          .withCheckoutLease(
+            checkoutLeaseKey(codebase),
+            provisionChatWorktree({
+              git,
+              codebase,
+              scopeDir,
+              chatId: entry.chatId,
+              title: chat.title,
+            }),
+          )
+          .pipe(
+            Effect.map((worktree) => ({ ok: true as const, worktree })),
+            Effect.catch((error: StudioWorktreeError) =>
+              Effect.succeed(failed(`worktree_${error.code}`, error.message)),
+            ),
           ),
-        );
+        waitForCancel(isCancelled),
+      );
+      if (provisioned === "cancelled") {
+        return { ok: false, aborted: true, errorCode: "user_stop", errorMessage: "Cancelled." };
+      }
       if (!provisioned.ok) {
         return provisioned;
       }

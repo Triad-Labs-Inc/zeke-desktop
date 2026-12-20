@@ -1,6 +1,6 @@
 import type { StudioChat, StudioProjectCodebase, StudioScope } from "@zeke/shared";
 import { Effect } from "effect";
-import { lstatSync, readdirSync, rmdirSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, rmdirSync } from "node:fs";
 import type { StudioAnswer, StudioChatWorktreeInfo } from "../../studioIpc.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
@@ -26,6 +26,7 @@ import {
 
 const noWorktree: StudioChatWorktreeInfo = {
   hasWorktree: false,
+  worktreeCount: 0,
   codebaseName: null,
   branch: null,
   worktreePath: null,
@@ -205,24 +206,51 @@ export const makeStudioChatWorktree = (deps: {
       if (ctx === null) {
         return notFound;
       }
-      const active = yield* ownedWorktreeOfContext(ctx);
-      const found = active ?? (yield* allOwnedWorktreesOfContext(ctx))[0] ?? null;
-      if (found === null) {
+      const foundList = yield* allOwnedWorktreesOfContext(ctx);
+      if (foundList.length === 0) {
         return { ok: true as const, data: noWorktree };
       }
-      const changes = yield* inspectWorktreeChanges({
-        git: found.git,
-        worktreePath: found.owned.path,
-        defaultBranch: found.codebase.defaultBranch,
-      });
+      // Inspect every worktree that `removeForDeleteWithContext` would delete so
+      // switching codebases never hides uncommitted or unpushed work in an older repo.
+      let modifiedCount = 0;
+      let unpushedCount = 0;
+      let primary = foundList[0]!;
+      let primaryHasChanges = false;
+      for (const found of foundList) {
+        const changes = yield* inspectWorktreeChanges({
+          git: found.git,
+          worktreePath: found.owned.path,
+          defaultBranch: found.codebase.defaultBranch,
+        });
+        modifiedCount += changes.modifiedCount;
+        unpushedCount += changes.unpushedCount;
+        if (!primaryHasChanges && (changes.modifiedCount > 0 || changes.unpushedCount > 0)) {
+          primary = found;
+          primaryHasChanges = true;
+        }
+      }
+      const scopeDir = directories.scopeDir(ctx.scope);
+      const container = chatWorktreeContainerDir(scopeDir, ctx.chat.chatId);
+      const canonicalContainer = (() => {
+        try {
+          return realpathSync.native(container);
+        } catch {
+          return container;
+        }
+      })();
+      const inspectPath = foundList.length > 1 ? canonicalContainer : primary.owned.path;
       return {
         ok: true as const,
         data: {
           hasWorktree: true,
-          codebaseName: found.codebase.name,
-          branch: found.owned.branch ?? ctx.chat.worktreeBranch,
-          worktreePath: found.owned.path,
-          ...changes,
+          worktreeCount: foundList.length,
+          codebaseName: primary.codebase.name,
+          branch:
+            primary.owned.branch ??
+            (primary.codebase.codebaseId === ctx.chat.codebaseId ? ctx.chat.worktreeBranch : null),
+          worktreePath: inspectPath,
+          modifiedCount,
+          unpushedCount,
         },
       };
     });
@@ -374,7 +402,19 @@ export const makeStudioChatWorktree = (deps: {
       if (ctx === null) {
         return notFound;
       }
-      const folder = yield* workingFolderOfContext(ctx);
+      const ownedList = yield* allOwnedWorktreesOfContext(ctx);
+      let folder: string | null = null;
+      if (ownedList.length > 1) {
+        const container = chatWorktreeContainerDir(
+          directories.scopeDir(ctx.scope),
+          ctx.chat.chatId,
+        );
+        folder = isDirectory(container) ? container : ownedList[0]!.owned.path;
+      } else if (ownedList.length === 1) {
+        folder = ownedList[0]!.owned.path;
+      } else {
+        folder = yield* workingFolderOfContext(ctx);
+      }
       if (folder === null) {
         return noFolder;
       }

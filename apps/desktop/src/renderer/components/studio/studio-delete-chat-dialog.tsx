@@ -82,10 +82,13 @@ export function StudioDeleteChatDialog({
   const worktree = open && inspected?.chatId === chatId ? inspected.info : null;
   const choice: WorktreeChoice = open && chosen?.chatId === chatId ? chosen.choice : "keep";
   const hasWorktree = worktree?.hasWorktree === true;
+  const worktreeCount = hasWorktree ? Math.max(1, worktree?.worktreeCount ?? 1) : 0;
+  const hasMultipleWorktrees = worktreeCount > 1;
   const changes = worktree !== null && hasWorktree ? worktreeChangesSummary(worktree) : null;
   const removeWorktree = hasWorktree && choice === "remove";
-  const branchNote =
-    worktree?.branch !== null && worktree?.branch !== undefined
+  const branchNote = hasMultipleWorktrees
+    ? ` Its ${worktreeCount} worktree branches stay in their repositories.`
+    : worktree?.branch !== null && worktree?.branch !== undefined
       ? ` Its branch ${worktree.branch} stays in ${worktree.codebaseName ?? "the repository"}.`
       : "";
 
@@ -119,7 +122,11 @@ export function StudioDeleteChatDialog({
                     aria-hidden="true"
                     className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-300"
                   />
-                  <span>This worktree has {changes}.</span>
+                  <span>
+                    {hasMultipleWorktrees
+                      ? `These ${worktreeCount} worktrees have ${changes}.`
+                      : `This worktree has ${changes}.`}
+                  </span>
                 </div>
               ) : null}
 
@@ -145,9 +152,13 @@ export function StudioDeleteChatDialog({
                 <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-[13px]/5">
                   <RadioGroupItem value="remove" className="mt-0.5" />
                   <span className="min-w-0 flex-1">
-                    Delete thread and remove local worktree folder
+                    {hasMultipleWorktrees
+                      ? `Delete thread and remove all ${worktreeCount} local worktree folders`
+                      : "Delete thread and remove local worktree folder"}
                     <span className="block text-[12px]/4 text-muted-foreground">
-                      The branch stays; uncommitted changes in the folder are lost.
+                      {hasMultipleWorktrees
+                        ? "The branches stay; uncommitted changes in those folders are lost."
+                        : "The branch stays; uncommitted changes in the folder are lost."}
                     </span>
                   </span>
                 </label>

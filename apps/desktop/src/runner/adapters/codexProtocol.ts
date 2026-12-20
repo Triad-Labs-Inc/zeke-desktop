@@ -167,10 +167,37 @@ export const mapCodexPermissionPolicy = (
   // and exclude `/tmp` / `$TMPDIR` whenever a guarded root lives inside them.
   const guardedRoots = [...protectedRoots, ...(roots.readOnlyRoots ?? [])];
   const hasProtectedRoots = guardedRoots.some((root) => root.trim().length > 0);
+  // Codex's `workspaceWrite` sandbox grants an entire root without a nested `denyWrite`
+  // carve-out. If a read-only root sits strictly inside any writable root (e.g. a nested
+  // codebase), fail closed to `read-only` + `untrusted` so shell commands never bypass it.
+  const hasNestedReadOnlyRoot = (roots.readOnlyRoots ?? []).some((rawRoot) => {
+    const trimmed = rawRoot.trim();
+    if (trimmed.length === 0) {
+      return false;
+    }
+    const canonicalReadOnly = canonicalizePathWithMissingTail(path.resolve(trimmed));
+    if (canonicalReadOnly === null) {
+      return false;
+    }
+    return writableRoots.some(
+      (writable) =>
+        isWithinDirectoryCaseInsensitive(writable, canonicalReadOnly) &&
+        !isWithinDirectoryCaseInsensitive(canonicalReadOnly, writable),
+    );
+  });
   const excludeTmpdirEnvVar =
     hasProtectedRootInsideDir(process.env.TMPDIR, guardedRoots) ||
     hasProtectedRootInsideDir(tmpdir(), guardedRoots);
   const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", guardedRoots);
+
+  if (hasNestedReadOnlyRoot) {
+    return {
+      approvalPolicy: "untrusted",
+      approvalsReviewer: "user",
+      sandbox: "read-only",
+      sandboxPolicy: { type: "readOnly", networkAccess: false },
+    };
+  }
 
   switch (mode) {
     case "supervised":

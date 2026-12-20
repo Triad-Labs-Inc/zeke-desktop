@@ -459,6 +459,7 @@ export interface StudioDeleteChatResult {
 /** What deleting a thread would leave behind in its worktree, for the delete dialog. */
 export interface StudioChatWorktreeInfo {
   readonly hasWorktree: boolean;
+  readonly worktreeCount?: number;
   readonly codebaseName: string | null;
   readonly branch: string | null;
   readonly worktreePath: string | null;

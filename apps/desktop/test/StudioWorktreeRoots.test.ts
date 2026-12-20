@@ -241,6 +241,20 @@ describe("Codex sandbox with worktree roots", () => {
     );
     expect(refused.ok).toBe(false);
   });
+
+  it("fails closed to read-only when a read-only root is nested strictly inside workDir", () => {
+    const layout = makeLayout();
+    const nestedReadOnly = path.join(layout.workDir, "packages", "nested-repo");
+    mkdirSync(nestedReadOnly, { recursive: true });
+    for (const mode of ["allow_edits", "auto", "full_access"] as const) {
+      const policy = mapCodexPermissionPolicy(mode, layout.workDir, layout.protectedRoots, {
+        readOnlyRoots: [nestedReadOnly],
+      });
+      expect(policy.sandbox).toBe("read-only");
+      expect(policy.approvalPolicy).toBe("untrusted");
+      expect(policy.sandboxPolicy).toEqual({ type: "readOnly", networkAccess: false });
+    }
+  });
 });
 
 const runInputWithRoots = (

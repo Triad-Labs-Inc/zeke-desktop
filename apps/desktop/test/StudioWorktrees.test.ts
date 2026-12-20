@@ -706,6 +706,8 @@ describe("Studio service: worktree threads end to end", () => {
           const worktreeA = path.join(scopeDir, "worktrees", chatId, attachedA.data.codebaseId);
           assert.strictEqual(runs[0]!.workDir, worktreeA);
           assert.isTrue(existsSync(worktreeA));
+          // Leave an uncommitted change in Repo A before switching to Repo B.
+          writeFileSync(path.join(worktreeA, "dirty-in-a.txt"), "unsaved work\n");
 
           // Switch the same thread to Repo B and run again — must not collide with Repo A's worktree.
           const switched = yield* studio.setChatExecutionTarget({
@@ -730,6 +732,20 @@ describe("Studio service: worktree threads end to end", () => {
           assert.notStrictEqual(worktreeA, worktreeB);
           assert.isTrue(existsSync(worktreeA));
           assert.isTrue(existsSync(worktreeB));
+
+          // Inspecting the thread before delete surfaces changes across ALL its worktrees,
+          // including older Repo A even though the thread now points at Repo B.
+          const inspected = yield* studio.inspectChatWorktree({ chatId });
+          assert.isTrue(inspected.ok);
+          if (inspected.ok) {
+            assert.isTrue(inspected.data.hasWorktree);
+            assert.strictEqual(inspected.data.worktreeCount, 2);
+            assert.isAtLeast(inspected.data.modifiedCount, 2);
+            assert.strictEqual(
+              inspected.data.worktreePath,
+              path.join(scopeDir, "worktrees", chatId),
+            );
+          }
 
           // Explicit delete with removeWorktree cleans both owned worktrees and the chat container.
           const removed = yield* studio.deleteChat(chatId, undefined, { removeWorktree: true });

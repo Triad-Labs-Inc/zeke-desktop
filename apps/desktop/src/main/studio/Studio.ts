@@ -855,29 +855,43 @@ const makeStudio = Effect.gen(function* () {
                 "Could not remove this thread's worktree folder, so the thread was kept. Try again, or delete the thread only.",
             };
           }
-          // Phase 3 (locked): commit SQLite deletion, trash managed chat dir, and emit patches.
-          return yield* withActiveScope(scope, (verifiedScope) =>
+          // Phase 3 (locked): finish the already-accepted deletion against its captured
+          // `scope` even if the user switched workspaces during Phase 2, so an already
+          // removed worktree never leaves a broken thread behind.
+          return yield* scopeSyncMutex.withPermits(1)(
             Effect.gen(function* () {
-              const deleted = yield* runStoreAnswer(
-                verifiedScope,
-                store.deleteChat(verifiedScope, chatId),
-              );
+              if (!config.enabled) {
+                return studioDisabledAnswer();
+              }
+              const opened = yield* ensureScopeOpenLocked(scope);
+              if (!opened) {
+                return {
+                  ok: false as const,
+                  error: "storage_recovery_required" as const,
+                  message:
+                    scopeNotices.get(scopeKeyOf(scope)) ??
+                    "Studio storage needs attention before opening.",
+                };
+              }
+              const deleted = yield* runStoreAnswer(scope, store.deleteChat(scope, chatId));
               if (!deleted.ok) {
                 return deleted;
               }
               stagedTracker.clearChat(sKey, chatId);
               const trashedFolder = yield* directories
-                .trashChatWorkDir(verifiedScope, chatId)
+                .trashChatWorkDir(scope, chatId)
                 .pipe(Effect.orElseSucceed(() => false));
-              if (visibleChatId === chatId) {
+              if (sameStudioScope(currentScope, scope) && visibleChatId === chatId) {
                 visibleChatId = null;
               }
-              projection.clearHiddenDirty(verifiedScope, chatId);
-              yield* projection.emitScopePatches(verifiedScope, [
-                { kind: "chat_deleted", chatId, detachLibraryFiles: true },
-                // A settled thread deleted from the drawer lowers the Settled count.
-                ...(yield* archivedCountPatches(store, verifiedScope)),
-              ]);
+              projection.clearHiddenDirty(scope, chatId);
+              if (sameStudioScope(currentScope, scope)) {
+                yield* projection.emitScopePatches(scope, [
+                  { kind: "chat_deleted", chatId, detachLibraryFiles: true },
+                  // A settled thread deleted from the drawer lowers the Settled count.
+                  ...(yield* archivedCountPatches(store, scope)),
+                ]);
+              }
               return {
                 ok: true as const,
                 data: { deleted: true, trashedFolder, removedWorktree },
@@ -975,7 +989,23 @@ const makeStudio = Effect.gen(function* () {
       withActiveScope(request.expectedScope, (scope) => dispatcher.startRun(scope, request)),
 
     cancelRun: (request) =>
-      withActiveScope(request.expectedScope, (scope) => dispatcher.cancelRun(scope, request)),
+      Effect.gen(function* () {
+        const initiated = yield* withActiveScope(request.expectedScope, (scope) =>
+          dispatcher
+            .initiateCancelRun(scope, request)
+            .pipe(Effect.map((step) => ({ ok: true as const, data: { scope, step } }))),
+        );
+        if (!initiated.ok) {
+          return initiated;
+        }
+        const { scope, step } = initiated.data;
+        if (step.kind === "done") {
+          return step.answer;
+        }
+        // Wait for startup (e.g. worktree creation / setup) to finish OUTSIDE `scopeSyncMutex`
+        // so other Studio actions never stall behind Stop.
+        return yield* dispatcher.finishCancelledStartingRun(scope, step.chatId, step.runId);
+      }),
 
     decideApproval: (request) =>
       withActiveScope(request.expectedScope, (scope) => dispatcher.decideApproval(scope, request)),

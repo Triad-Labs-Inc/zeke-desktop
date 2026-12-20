@@ -341,16 +341,10 @@ export const provisionChatWorktree = (args: {
       args.codebase.rootPath,
       args.codebase.defaultBranch,
     );
-    const added = yield* runFileDetailed(
-      args.git,
-      ["worktree", "add", "-b", branch, "--", target, baseRef],
-      args.codebase.rootPath,
-      worktreeAddTimeoutMillis,
-    );
-    if (!added.ok) {
-      // Clean up any partial directory left behind by a failed/timed-out `git worktree add`
-      // (we verified `lstatOrNull(target) === null` beforehand under `checkoutLeases`) so
-      // retries aren't permanently blocked by an un-adoptable stub folder.
+    const cleanupPartialWorktree = Effect.gen(function* () {
+      // Clean up any partial directory left behind by a failed/timed-out/interrupted
+      // `git worktree add` (we verified `lstatOrNull(target) === null` beforehand under
+      // `checkoutLeases`) so retries aren't permanently blocked by an un-adoptable stub folder.
       const canonicalRoot = realpathOrNull(root);
       const statAfter = lstatOrNull(target);
       const canonicalTarget =
@@ -373,6 +367,15 @@ export const provisionChatWorktree = (args: {
           gitQueryTimeoutMillis,
         );
       }
+    });
+    const added = yield* runFileDetailed(
+      args.git,
+      ["worktree", "add", "-b", branch, "--", target, baseRef],
+      args.codebase.rootPath,
+      worktreeAddTimeoutMillis,
+    ).pipe(Effect.onInterrupt(() => cleanupPartialWorktree));
+    if (!added.ok) {
+      yield* cleanupPartialWorktree;
       const detail = firstLine(added.stderr);
       return yield* new StudioWorktreeError({
         code: "create_failed",

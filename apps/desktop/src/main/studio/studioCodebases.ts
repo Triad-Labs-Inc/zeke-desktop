@@ -17,6 +17,7 @@ import {
   type Stats,
 } from "node:fs";
 import path from "node:path";
+import { isWithinDirectoryCaseInsensitive } from "../../studio/pathContainment.ts";
 import type {
   StudioAnswer,
   StudioAttachProjectCodebaseRequest,
@@ -701,6 +702,22 @@ export const makeStudioCodebaseService = (deps: {
                 ok: false as const,
                 error: "invalid_request" as const,
                 message: "Choose this folder through the folder picker first.",
+              };
+            }
+            const existingCodebases = yield* store
+              .listCodebases(scope, { projectId: request.projectId })
+              .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioProjectCodebase>));
+            const overlapping = existingCodebases.find(
+              (existing) =>
+                existing.rootPath !== folder.rootPath &&
+                (isWithinDirectoryCaseInsensitive(existing.rootPath, folder.rootPath) ||
+                  isWithinDirectoryCaseInsensitive(folder.rootPath, existing.rootPath)),
+            );
+            if (overlapping !== undefined) {
+              return {
+                ok: false as const,
+                error: "invalid_request" as const,
+                message: `This folder overlaps with "${overlapping.name}" in this project. Attach separate folders rather than nested ones.`,
               };
             }
             const defaultMode = folder.isGitRepo ? request.defaultMode : "folder";

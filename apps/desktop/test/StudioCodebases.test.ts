@@ -508,4 +508,50 @@ describe("Studio service: codebases end to end", () => {
         }).pipe(Effect.provide(harness.layer));
       }),
   );
+
+  it.effect("refuses attaching overlapping parent/child folders in the same project", () =>
+    Effect.gen(function* () {
+      const parent = makeTempDir("zeke-parent-");
+      const child = path.join(parent, "nested");
+      mkdirSync(child, { recursive: true });
+      let nextPick = parent;
+      const harness = makeStudioHarness({
+        pickFolder: () => Effect.succeed(nextPick),
+      });
+
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        const project = yield* studio.createProject({ name: "Monorepo" });
+        assert.isTrue(project.ok);
+        if (!project.ok) return;
+
+        nextPick = parent;
+        const pickedParent = yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+        assert.isTrue(pickedParent.ok);
+        if (!pickedParent.ok || pickedParent.data === null) return;
+        const first = yield* studio.attachProjectCodebase({
+          projectId: project.data.projectId,
+          rootPath: pickedParent.data.rootPath,
+          defaultMode: "folder",
+          trustConfirmed: true,
+        });
+        assert.isTrue(first.ok);
+
+        nextPick = child;
+        const pickedChild = yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+        assert.isTrue(pickedChild.ok);
+        if (!pickedChild.ok || pickedChild.data === null) return;
+        const nested = yield* studio.attachProjectCodebase({
+          projectId: project.data.projectId,
+          rootPath: pickedChild.data.rootPath,
+          defaultMode: "folder",
+          trustConfirmed: true,
+        });
+        assert.isFalse(nested.ok);
+        if (!nested.ok) {
+          assert.include(nested.message, "overlaps");
+        }
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
 });

@@ -862,10 +862,39 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       return { ok: true as const, data: { run, replayed: false } };
     });
 
-  const cancelRun = (
+  const finishCancelledStartingRun = (
+    scope: StudioScope,
+    chatId: string,
+    runId: string,
+  ): Effect.Effect<StudioAnswer<{ readonly cancelled: boolean }>> =>
+    Effect.gen(function* () {
+      yield* scheduler.waitForDispatchingToFinish(runId);
+      const outcome = yield* finalizeWithRetry(scope, chatId, {
+        runId,
+        status: "cancelled",
+        errorCode: "user_stop",
+        errorMessage: null,
+      });
+      yield* pumpScheduler;
+      if (outcome !== "committed") {
+        return cancelStorageError();
+      }
+      return { ok: true as const, data: { cancelled: true } };
+    });
+
+  /**
+   * Synchronous/fast phase of `cancelRun` that may run under `scopeSyncMutex`.
+   * When the run is currently starting (e.g. provisioning a worktree or running
+   * setup), it signals cancellation and returns `awaitStarting` so the caller
+   * can wait for startup teardown AFTER releasing `scopeSyncMutex`.
+   */
+  const initiateCancelRun = (
     scope: StudioScope,
     request: StudioCancelRunRequest,
-  ): Effect.Effect<StudioAnswer<{ readonly cancelled: boolean }>> =>
+  ): Effect.Effect<
+    | { readonly kind: "done"; readonly answer: StudioAnswer<{ readonly cancelled: boolean }> }
+    | { readonly kind: "await_starting"; readonly chatId: string; readonly runId: string }
+  > =>
     Effect.gen(function* () {
       const removedQueue = scheduler.removeQueuedMatching(request.runId, (entry) =>
         sameStudioScope(entry.scope, scope),
@@ -888,36 +917,28 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
                 serviceScope,
               );
             }
-            return { ok: true as const, data: { cancelled: true } };
+            return {
+              kind: "done" as const,
+              answer: { ok: true as const, data: { cancelled: true } },
+            };
           }
           if (result.outcome === "retryable_error") {
             scheduler.requeueAt(removedQueue.entry, removedQueue.index);
             yield* pumpScheduler;
           }
-          return cancelStorageError();
+          return { kind: "done" as const, answer: cancelStorageError() };
         }
-        return { ok: true as const, data: { cancelled: true } };
+        return { kind: "done" as const, answer: { ok: true as const, data: { cancelled: true } } };
       }
 
       const active = scheduler.getActive(request.runId);
       if (active !== undefined && sameStudioScope(active.scope, scope)) {
         if (scheduler.isStarting(request.runId)) {
           scheduler.cancelStarting(request.runId);
-          yield* scheduler.waitForDispatchingToFinish(request.runId);
-          const outcome = yield* finalizeWithRetry(scope, active.chatId, {
-            runId: request.runId,
-            status: "cancelled",
-            errorCode: "user_stop",
-            errorMessage: null,
-          });
-          yield* pumpScheduler;
-          if (outcome !== "committed") {
-            return cancelStorageError();
-          }
-          return { ok: true as const, data: { cancelled: true } };
+          return { kind: "await_starting" as const, chatId: active.chatId, runId: request.runId };
         }
         yield* supervisor.cancelRun(request.runId, "user_stop");
-        return { ok: true as const, data: { cancelled: true } };
+        return { kind: "done" as const, answer: { ok: true as const, data: { cancelled: true } } };
       }
 
       // Handle runs that might be non-terminal in SQLite without an active scheduler slot.
@@ -940,15 +961,30 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
                 serviceScope,
               );
             }
-            return { ok: true as const, data: { cancelled: true } };
+            return {
+              kind: "done" as const,
+              answer: { ok: true as const, data: { cancelled: true } },
+            };
           }
-          return cancelStorageError();
+          return { kind: "done" as const, answer: cancelStorageError() };
         }
-        return { ok: true as const, data: { cancelled: true } };
+        return { kind: "done" as const, answer: { ok: true as const, data: { cancelled: true } } };
       }
 
-      return { ok: true as const, data: { cancelled: false } };
+      return { kind: "done" as const, answer: { ok: true as const, data: { cancelled: false } } };
     });
+
+  const cancelRun = (
+    scope: StudioScope,
+    request: StudioCancelRunRequest,
+  ): Effect.Effect<StudioAnswer<{ readonly cancelled: boolean }>> =>
+    initiateCancelRun(scope, request).pipe(
+      Effect.flatMap((step) =>
+        step.kind === "done"
+          ? Effect.succeed(step.answer)
+          : finishCancelledStartingRun(scope, step.chatId, step.runId),
+      ),
+    );
 
   const decideApproval = (
     scope: StudioScope,
@@ -1144,6 +1180,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
   return {
     startRun,
+    initiateCancelRun,
+    finishCancelledStartingRun,
     cancelRun,
     decideApproval,
     recoverRun,
