@@ -507,7 +507,7 @@ describe("Commit & PR panel", () => {
   });
 
   it("does not overlap slow PR status polls and applies responses taking longer than 30s", async () => {
-    let resolveSlowRead: ((value: { ok: true; data: StudioChatPrStatus }) => void) | null = null;
+    const pendingReads: Array<(value: { ok: true; data: StudioChatPrStatus }) => void> = [];
     let statusReadCount = 0;
     const { zeke } = await mountStudio({
       getStudioChatPrStatus: () => {
@@ -516,7 +516,7 @@ describe("Commit & PR panel", () => {
           return Promise.resolve({ ok: true, data: prStatus() });
         }
         return new Promise((resolve) => {
-          resolveSlowRead = resolve;
+          pendingReads.push(resolve);
         });
       },
     });
@@ -536,7 +536,7 @@ describe("Commit & PR panel", () => {
         await vi.advanceTimersByTimeAsync(30_000);
       });
       expect(calls(zeke, "getStudioChatPrStatus")).toHaveLength(2);
-      expect(resolveSlowRead).not.toBeNull();
+      expect(pendingReads).toHaveLength(1);
 
       // Advance another 60s while poll #2 is still in flight: no overlapping poll should start.
       await act(async () => {
@@ -544,9 +544,19 @@ describe("Commit & PR panel", () => {
       });
       expect(calls(zeke, "getStudioChatPrStatus")).toHaveLength(2);
 
-      // When the slow read finally resolves, its updated PR checks still land in the store.
+      // Multiple focus refreshes while poll #2 is still in flight share the in-flight read
+      // and coalesce into a single follow-up read once poll #2 finishes.
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(calls(zeke, "getStudioChatPrStatus")).toHaveLength(2);
+
+      // When the slow read finally resolves, its updated PR checks still land in the store,
+      // and exactly one coalesced follow-up read starts sequentially.
+      const resolveFirstSlow = pendingReads.shift()!;
       await act(async () => {
-        resolveSlowRead!({
+        resolveFirstSlow({
           ok: true,
           data: prStatus({
             pr: {
@@ -559,18 +569,42 @@ describe("Commit & PR panel", () => {
           }),
         });
         await Promise.resolve();
+        await Promise.resolve();
       });
       expect(
         studioStore
           .getState()
           .prStatuses[codingThread.chatId]?.pr?.checks.every((check) => check.status === "passed"),
       ).toBe(true);
+      expect(calls(zeke, "getStudioChatPrStatus")).toHaveLength(3);
+      expect(pendingReads).toHaveLength(1);
 
-      // Next poll schedules 30s after the slow read finished.
+      // When the coalesced follow-up finishes, its newer headSha reaches the store.
+      const resolveFollowUp = pendingReads.shift()!;
+      await act(async () => {
+        resolveFollowUp({
+          ok: true,
+          data: prStatus({
+            pr: {
+              ...prStatus().pr!,
+              headSha: "newsha999",
+              checks: [
+                { name: "check", status: "passed", url: "https://ci/1" },
+                { name: "typecheck", status: "passed", url: "https://ci/2" },
+              ],
+            },
+          }),
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(studioStore.getState().prStatuses[codingThread.chatId]?.pr?.headSha).toBe("newsha999");
+
+      // Next poll schedules 30s after the chain finished.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(30_000);
       });
-      expect(calls(zeke, "getStudioChatPrStatus")).toHaveLength(3);
+      expect(calls(zeke, "getStudioChatPrStatus")).toHaveLength(4);
     } finally {
       vi.useRealTimers();
     }

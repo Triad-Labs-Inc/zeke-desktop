@@ -348,9 +348,14 @@ export const createStudioCodebaseActions = (
               set((prev) => ({ prStatuses: { ...prev.prStatuses, [chatId]: status } }));
             },
           );
-        const read = (async () => {
+        let read: Promise<StudioCodebaseResult<StudioChatPrStatus>> | undefined;
+        read = (async () => {
           let latest = await readOnce();
-          while (rereadPrAfter.delete(chatId) && get().scopeGeneration === gen) {
+          while (
+            get().scopeGeneration === gen &&
+            prStatusReads.get(chatId) === read &&
+            rereadPrAfter.delete(chatId)
+          ) {
             latest = await readOnce();
           }
           return latest;
