@@ -45,24 +45,32 @@ export const allowedProviderInstallUrls: Readonly<Record<StudioProvider, string>
   "claude-code": "https://claude.ai/code",
   codex: "https://developers.openai.com/codex",
   antigravity: "https://antigravity.google/download",
+  opencode: "https://opencode.ai",
+  pi: "https://pi.dev",
 };
 
 export const fallbackInstallCommands: Readonly<Record<StudioProvider, string>> = {
   "claude-code": "curl -fsSL https://claude.ai/install.sh | bash",
   codex: "npm install -g @openai/codex",
   antigravity: "Download Antigravity (>= 1.5.1) from https://antigravity.google/download",
+  opencode: "curl -fsSL https://opencode.ai/install | bash",
+  pi: "npm install -g @mariozechner/pi-coding-agent",
 };
 
 export const fallbackAuthCommands: Readonly<Record<StudioProvider, string>> = {
   "claude-code": "claude auth login",
   codex: "codex login",
   antigravity: "agy login",
+  opencode: "opencode auth login",
+  pi: "pi",
 };
 
 export const fallbackLogoutCommands: Readonly<Record<StudioProvider, string>> = {
   "claude-code": "claude auth logout",
   codex: "codex logout",
   antigravity: "agy logout",
+  opencode: "opencode auth logout",
+  pi: "pi",
 };
 
 export const disconnectedProviderDetail =

@@ -48,6 +48,8 @@ export const studioProviderLabels: Readonly<Record<StudioProvider, string>> = {
   "claude-code": "Claude Code",
   codex: "Codex",
   antigravity: "Antigravity",
+  opencode: "OpenCode",
+  pi: "Pi",
 };
 
 /** The product people subscribe to, for onboarding and AI Accounts copy. */
@@ -55,12 +57,28 @@ export const studioProviderConsumerLabels: Readonly<Record<StudioProvider, strin
   "claude-code": "Claude",
   codex: "ChatGPT",
   antigravity: "Google Gemini",
+  opencode: "OpenCode",
+  pi: "Pi",
 };
 
 export const studioProviderVendors: Readonly<Record<StudioProvider, string>> = {
   "claude-code": "Anthropic",
   codex: "OpenAI",
   antigravity: "Google",
+  opencode: "Multi-provider CLI",
+  pi: "Multi-provider CLI",
+};
+
+/** Upstream provider prefix for multi-provider harness slugs (`anthropic/claude-sonnet-4-6` -> `anthropic`). */
+export const upstreamProviderOfModel = (provider: StudioProvider, model: string): string | null => {
+  if (provider !== "opencode" && provider !== "pi") {
+    return null;
+  }
+  const slashIdx = model.indexOf("/");
+  if (slashIdx <= 0 || slashIdx >= model.length - 1) {
+    return null;
+  }
+  return model.slice(0, slashIdx);
 };
 
 /** "Claude", "Claude & ChatGPT", "Claude, ChatGPT & Google Gemini". */
@@ -155,6 +173,26 @@ export const studioDefaultCatalog: ReadonlyArray<StudioModelChoice> = [
     overflow: false,
     supportsEffort: false,
     supportedEfforts: [],
+  },
+  {
+    provider: "opencode",
+    model: "default",
+    label: "OpenCode default",
+    description: "Uses the default model configured in OpenCode",
+    isDefault: true,
+    overflow: false,
+    supportsEffort: true,
+    supportedEfforts: allStudioEfforts,
+  },
+  {
+    provider: "pi",
+    model: "default",
+    label: "Pi default",
+    description: "Uses the active default model configured in Pi",
+    isDefault: true,
+    overflow: false,
+    supportsEffort: true,
+    supportedEfforts: allStudioEfforts,
   },
 ];
 

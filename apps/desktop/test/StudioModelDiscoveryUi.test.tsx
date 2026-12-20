@@ -270,7 +270,12 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
       "Claude Code",
       "Codex",
       "Antigravity",
+      "OpenCode",
+      "Pi",
     ]);
+    for (const provider of ["claude-code", "codex", "antigravity", "opencode", "pi"] as const) {
+      expect(rail.querySelector(`[data-provider-icon="${provider}"]`)).not.toBeNull();
+    }
     expect(
       within(rail)
         .getByRole("tab", { name: /Claude Code/ })

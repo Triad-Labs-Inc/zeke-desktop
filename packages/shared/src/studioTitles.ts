@@ -144,7 +144,16 @@ export const studioTitlePrompt = (firstMessage: string, firstReply: string): str
   ].join("\n");
 
 const humanizeModelId = (provider: StudioProvider, model: string): string => {
-  const words = model
+  if (model === "default") {
+    if (provider === "opencode") return "OpenCode default";
+    if (provider === "pi") return "Pi default";
+  }
+  const slashIdx = model.indexOf("/");
+  const baseModel =
+    (provider === "opencode" || provider === "pi") && slashIdx > 0 && slashIdx < model.length - 1
+      ? model.slice(slashIdx + 1)
+      : model;
+  const words = baseModel
     .replace(/(\d)[-_](?=\d)/g, "$1.")
     .replace(/[-_]+/g, " ")
     .replace(/\b(\d{8})\b/g, "")
