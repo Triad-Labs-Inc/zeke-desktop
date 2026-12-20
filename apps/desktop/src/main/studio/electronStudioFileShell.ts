@@ -7,6 +7,7 @@ import {
   shell,
 } from "electron";
 import { Effect, Layer } from "effect";
+import { execFile } from "node:child_process";
 import { StudioDirectoryError, StudioFileShell } from "./StudioDirectories.ts";
 
 const toShellIoError =
@@ -16,6 +17,23 @@ const toShellIoError =
       code: "io_error",
       message: fallback,
     });
+
+/** VS Code, then Cursor: the editors a folder opens in before falling back to Finder. */
+const macEditorBundleIds = ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92"] as const;
+
+/**
+ * `/usr/bin/open` with fixed arguments (no shell); `true` when it opened
+ * something. Folders passed here are absolute, so none reads as an option.
+ */
+const runOpen = (args: ReadonlyArray<string>): Effect.Effect<boolean> =>
+  Effect.callback<boolean>((resume) => {
+    const child = execFile("/usr/bin/open", [...args], { timeout: 10_000 }, (error) => {
+      resume(Effect.succeed(error === null));
+    });
+    return Effect.sync(() => {
+      child.kill();
+    });
+  });
 
 /**
  * Live Electron implementation of `StudioFileShell`, isolated in its own module
@@ -30,6 +48,31 @@ export const electronStudioFileShell = Layer.succeed(
         catch: toShellIoError("Could not move Studio folder to Trash."),
       }),
     showItemInFolder: (filePath) => Effect.sync(() => shell.showItemInFolder(filePath)),
+    openInTerminal: (folder) =>
+      process.platform === "darwin"
+        ? runOpen(["-a", "Terminal", folder]).pipe(
+            Effect.flatMap((opened) =>
+              opened
+                ? Effect.void
+                : Effect.fail(toShellIoError("Could not open Terminal.")(undefined)),
+            ),
+          )
+        : Effect.tryPromise({
+            try: () => shell.openPath(folder),
+            catch: toShellIoError("Could not open a terminal."),
+          }).pipe(Effect.asVoid),
+    openInEditor: (folder) =>
+      Effect.gen(function* () {
+        if (process.platform === "darwin") {
+          for (const bundleId of macEditorBundleIds) {
+            if (yield* runOpen(["-b", bundleId, folder])) {
+              return "editor" as const;
+            }
+          }
+        }
+        shell.showItemInFolder(folder);
+        return "file_manager" as const;
+      }),
     openPath: (filePath) =>
       Effect.tryPromise({
         try: () => shell.openPath(filePath),

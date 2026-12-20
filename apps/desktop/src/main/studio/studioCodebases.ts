@@ -57,7 +57,6 @@ export class StudioCodebaseError extends Data.TaggedError("StudioCodebaseError")
     | "not_directory"
     | "containment"
     | "changed"
-    | "worktree_unavailable"
     | "git_inspection_failed"
     | "io_error";
   readonly message: string;
@@ -137,14 +136,16 @@ const isExecutableFile = (candidate: string): boolean => {
   }
 };
 
-type RunFileResult =
+export type RunFileResult =
   | { readonly ok: true; readonly stdout: string }
   | { readonly ok: false; readonly stderr: string; readonly timedOut: boolean };
 
-const runFileDetailed = (
+/** Runs `file` without a shell; never fails, and kills the child when interrupted. */
+export const runFileDetailed = (
   file: string,
   args: ReadonlyArray<string>,
   cwd?: string,
+  timeoutMillis: number = gitTimeoutMillis,
 ): Effect.Effect<RunFileResult> =>
   Effect.callback<RunFileResult>((resume) => {
     const child = execFile(
@@ -152,7 +153,8 @@ const runFileDetailed = (
       [...args],
       {
         ...(cwd !== undefined ? { cwd } : {}),
-        timeout: gitTimeoutMillis,
+        timeout: timeoutMillis,
+        maxBuffer: 4 * 1024 * 1024,
         windowsHide: true,
         encoding: "utf8",
         env: {
@@ -368,10 +370,12 @@ export type StudioExecutionDirectory =
       readonly kind: "codebase";
       readonly dir: string;
       readonly codebase: StudioProjectCodebase;
+    }
+  | {
+      /** The thread's own worktree, made or verified right before the run starts. */
+      readonly kind: "worktree";
+      readonly codebase: StudioProjectCodebase;
     };
-
-export const worktreeUnavailableMessage =
-  "Isolated worktrees aren't available yet. Switch this thread to Main folder or Project only to keep working.";
 
 export const resolveExecutionDirectory = (args: {
   readonly chat: StudioChat;
@@ -391,23 +395,29 @@ export const resolveExecutionDirectory = (args: {
       });
     }
     if (chat.executionMode === "worktree") {
-      if (chat.worktreePath === null) {
+      if (!codebase.isGitRepo) {
         return yield* new StudioCodebaseError({
-          code: "worktree_unavailable",
-          message: worktreeUnavailableMessage,
+          code: "changed",
+          message: `Choose how this thread works in ${codebase.name} again.`,
         });
       }
-      const worktreePath = chat.worktreePath;
-      const dir = yield* Effect.try({
-        try: () => canonicalizeCodebaseFolder(worktreePath, args.guard),
+      // The main checkout must still be where it was trusted; the worktree itself
+      // is made or verified by `studioWorktrees.ts` right before the run starts.
+      const root = yield* Effect.try({
+        try: () => canonicalizeCodebaseFolder(codebase.rootPath, args.guard),
         catch: () =>
           new StudioCodebaseError({
             code: "changed",
-            message:
-              "This thread's worktree folder is missing. Switch to Main folder or Project only.",
+            message: `${codebase.name} could not be found where it was attached. Attach it again to keep working in it.`,
           }),
       });
-      return { kind: "codebase" as const, dir, codebase };
+      if (root !== codebase.rootPath) {
+        return yield* new StudioCodebaseError({
+          code: "changed",
+          message: `${codebase.name} moved since it was attached. Attach it again to keep working in it.`,
+        });
+      }
+      return { kind: "worktree" as const, codebase };
     }
     const modeFits = codebase.isGitRepo
       ? chat.executionMode === "main"

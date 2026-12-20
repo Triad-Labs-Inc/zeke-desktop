@@ -69,6 +69,22 @@
   enters the library and detaching or removing an account never touches it. Paths are
   canonicalized and checked again right before each run, and a folder inside, or holding,
   Studio's own storage is refused ([studioCodebases.ts](../../apps/desktop/src/main/studio/studioCodebases.ts)).
+- **A thread's worktree lives in Studio's storage, not beside the checkout:** it is made on the
+  thread's first run at `<scopeDir>/worktrees/<chatId>/` on a new `feat/<slug>` branch, so it
+  stays inside the scope's account and workspace
+  ([studioWorktrees.ts](../../apps/desktop/src/main/studio/studioWorktrees.ts)). Zeke uses or
+  removes a folder there only after `git worktree list` proves it is this thread's worktree of
+  the thread's own repository; a saved worktree that went missing fails the run rather than
+  falling back to the main checkout. A codebase's setup command runs only once its exact text
+  was approved, and a worktree is saved on the thread only after setup finished, so a failed
+  setup runs again next time. Settling never touches a worktree; deleting removes it only when
+  the person chooses to. Removing an account trashes these folders with the rest of its Studio
+  storage, which leaves Git a stale worktree entry that `git worktree prune` clears.
+- **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
+  the repository's Git common dir (so commits work), but never the project's other codebases or
+  a worktree thread's main checkout, in any permission mode
+  ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts)). A native session is
+  resumed only in the folder it was bound in (`provider_sessions.work_dir`).
 
 ## macOS shell, updates, and releases
 

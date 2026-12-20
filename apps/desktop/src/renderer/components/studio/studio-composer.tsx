@@ -1,6 +1,6 @@
-import type { StudioAttachmentRef } from "@zeke/shared";
+import type { StudioAttachmentRef, StudioRun } from "@zeke/shared";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
-import { ArrowUpIcon, PaperclipIcon, SquareIcon } from "lucide-react";
+import { ArrowUpIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
 import {
   type DragEvent,
   type KeyboardEvent,
@@ -33,6 +33,9 @@ const emptyPendingAttachments: ReadonlyArray<StudioAttachmentRef> = [];
  *   billing or local-machine controls, and folder pills only in a project with
  *   folders attached (`studio-codebase-picker.tsx`).
  * - 500ms post-stop guard prevents accidental sends immediately after Stop.
+ * - While a task runs the box stays open: sending queues the message (Main runs
+ *   a thread's messages one at a time, in order), and a "Queued next" strip
+ *   lists what waits, each with Cancel.
  */
 export const StudioComposer = memo(function StudioComposer() {
   const selectedChatId = useStudioStore((s) => s.selectedChatId);
@@ -52,15 +55,19 @@ export const StudioComposer = memo(function StudioComposer() {
   const sending = useStudioStore((s) => s.sending);
   const loadingHandoffPreview = useStudioStore((s) => s.loadingHandoffPreview);
   const busyAction = useStudioStore((s) => s.busyAction);
-  const activeRunId = useStudioStore((s) => {
-    if (s.selectedChatId === null) {
-      return null;
-    }
-    const active = s.activeRuns.find(
-      (run) => run.chatId === s.selectedChatId && !isTerminalRunStatus(run.status),
-    );
-    return active?.runId ?? null;
-  });
+  const activeRuns = useStudioStore((s) => s.activeRuns);
+  // A thread's runs go one at a time, oldest first: the first is the one working.
+  const chatRuns = useMemo(
+    () =>
+      selectedChatId === null
+        ? []
+        : activeRuns
+            .filter((run) => run.chatId === selectedChatId && !isTerminalRunStatus(run.status))
+            .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt)),
+    [activeRuns, selectedChatId],
+  );
+  const activeRunId = chatRuns[0]?.runId ?? null;
+  const queuedRuns = useMemo(() => chatRuns.slice(1), [chatRuns]);
   const actions = useStudioStore((s) => s.actions);
 
   const [stopGuardActive, setStopGuardActive] = useState(false);
@@ -146,8 +153,7 @@ export const StudioComposer = memo(function StudioComposer() {
     !sending &&
     !loadingHandoffPreview &&
     !busyAction &&
-    !stopGuardActive &&
-    activeRunId === null;
+    !stopGuardActive;
 
   const submit = async () => {
     if (!canSend) {
@@ -229,6 +235,15 @@ export const StudioComposer = memo(function StudioComposer() {
 
   return (
     <div className="shrink-0 border-t border-border bg-background px-4 py-3 sm:px-6">
+      {selectedChatId !== null && queuedRuns.length > 0 ? (
+        <StudioQueuedNextStrip
+          chatId={selectedChatId}
+          runs={queuedRuns}
+          onCancel={(runId) => {
+            void actions.cancelRun(runId);
+          }}
+        />
+      ) : null}
       <div
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -302,19 +317,34 @@ export const StudioComposer = memo(function StudioComposer() {
           </div>
 
           {activeRunId !== null ? (
-            <Button
-              type="button"
-              variant="secondary"
-              size="md"
-              aria-label="Stop task"
-              onClick={() => {
-                void handleStop();
-              }}
-              className="h-7 gap-1.5 px-2.5 text-[12px]/4"
-            >
-              <SquareIcon aria-hidden="true" className="size-3 fill-current" />
-              Stop
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                aria-label="Stop task"
+                onClick={() => {
+                  void handleStop();
+                }}
+                className="h-7 gap-1.5 px-2.5 text-[12px]/4"
+              >
+                <SquareIcon aria-hidden="true" className="size-3 fill-current" />
+                Stop
+              </Button>
+              <Button
+                type="button"
+                size="md"
+                aria-label="Queue message"
+                disabled={!canSend}
+                onClick={() => {
+                  void submit();
+                }}
+                className="h-7 gap-1 px-2.5 text-[12px]/4"
+              >
+                Queue
+                <ArrowUpIcon aria-hidden="true" className="size-3.5" />
+              </Button>
+            </div>
           ) : (
             <Button
               type="button"
@@ -335,3 +365,63 @@ export const StudioComposer = memo(function StudioComposer() {
     </div>
   );
 });
+
+const queuedPreviewChars = 140;
+
+/**
+ * Messages waiting behind the running task, oldest first. Its own component so
+ * only it reads the thread's messages (for their text), never the composer.
+ */
+function StudioQueuedNextStrip({
+  chatId,
+  runs,
+  onCancel,
+}: {
+  readonly chatId: string;
+  readonly runs: ReadonlyArray<StudioRun>;
+  readonly onCancel: (runId: string) => void;
+}) {
+  const messages = useStudioStore((s) => s.chatPages[chatId]?.messages);
+  const textOf = (run: StudioRun): string => {
+    const content = messages?.find((message) => message.messageId === run.userMessageId)?.content;
+    const oneLine = (content ?? "").replace(/\s+/gu, " ").trim();
+    if (oneLine.length === 0) {
+      return "Queued message";
+    }
+    return oneLine.length > queuedPreviewChars
+      ? `${oneLine.slice(0, queuedPreviewChars - 1)}…`
+      : oneLine;
+  };
+
+  return (
+    <section
+      aria-label="Queued next"
+      className="mx-auto mb-2 flex w-full max-w-3xl flex-col gap-1 rounded-xl border border-border bg-muted/40 px-3 py-2"
+    >
+      <h2 className="text-[11px]/4 font-medium tracking-wide text-muted-foreground uppercase">
+        Queued next
+      </h2>
+      <ol className="flex flex-col gap-0.5">
+        {runs.map((run) => {
+          const text = textOf(run);
+          return (
+            <li key={run.runId} className="flex min-w-0 items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-[13px]/5 text-foreground">{text}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="md"
+                aria-label={`Cancel queued message: ${text}`}
+                onClick={() => onCancel(run.runId)}
+                className="h-6 shrink-0 gap-1 px-1.5 text-[12px]/4 text-muted-foreground hover:text-foreground"
+              >
+                <XIcon aria-hidden="true" className="size-3" />
+                Cancel
+              </Button>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}

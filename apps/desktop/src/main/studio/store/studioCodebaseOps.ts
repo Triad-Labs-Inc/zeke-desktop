@@ -209,6 +209,14 @@ export const makeCodebaseOps = (args: {
       RETURNING *`,
   );
 
+  const setChatWorktreeStmt = db.prepare(
+    `UPDATE chats
+        SET worktree_path = ?, worktree_branch = ?
+      WHERE chat_id = ? AND deleted_at IS NULL
+        AND codebase_id = ? AND execution_mode = 'worktree'
+      RETURNING *`,
+  );
+
   const getCodebaseSync = (codebaseId: string): StudioProjectCodebase | undefined => {
     const row = selectCodebaseStmt.get(codebaseId);
     return row === undefined ? undefined : decodeProjectCodebaseRow(dbPath, row);
@@ -374,6 +382,43 @@ export const makeCodebaseOps = (args: {
             }
             deleteCodebaseStmt.run(codebaseId);
             return { codebase, chats };
+          });
+        }),
+
+      /**
+       * Records the worktree made for a thread. Refused (not found) unless the
+       * thread still works in `codebaseId` in `worktree` mode, so a thread
+       * switched elsewhere while its worktree was being made keeps its new target.
+       */
+      setChatWorktree: (input: {
+        readonly chatId: string;
+        readonly codebaseId: string;
+        readonly worktreePath: string;
+        readonly worktreeBranch: string | null;
+      }): StudioChat =>
+        runOp("set_chat_worktree", () => {
+          assertNonEmptyId("chat", "chatId", input.chatId);
+          assertNonEmptyId("chat", "codebaseId", input.codebaseId);
+          assertBoundedString("chat", "worktreePath", input.worktreePath, 1, 4_096);
+          if (input.worktreePath.includes("\0") || !path.isAbsolute(input.worktreePath)) {
+            throw new StudioInvalidInputError({
+              entity: "chat",
+              field: "worktreePath",
+              reason: "expected_absolute_path",
+            });
+          }
+          assertNullableBoundedString("chat", "worktreeBranch", input.worktreeBranch, 1, 255);
+          return inStudioTransaction(db, () => {
+            const row = setChatWorktreeStmt.get(
+              input.worktreePath,
+              input.worktreeBranch,
+              input.chatId,
+              input.codebaseId,
+            );
+            if (row === undefined) {
+              throw new StudioNotFoundError({ entity: "chat", id: input.chatId });
+            }
+            return decodeChatRow(dbPath, row);
           });
         }),
 

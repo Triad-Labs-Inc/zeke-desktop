@@ -11,11 +11,14 @@ import {
   checkProtectedStudioFolder,
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
+  rootsGrantsMustNotEnclose,
+  writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
 import {
   canonicalizePathWithMissingTail,
   collectAllowedAncestorSymlinks,
   foldPathSegment,
+  isPathWithinRoot,
   isWithinDirectory,
   isWithinDirectoryCaseInsensitive,
   resolveExistingDirectory,
@@ -782,6 +785,22 @@ export const doesExecuteCommandTouchProtectedRoot = (
   return false;
 };
 
+/** Whether a read target sits in `workDir`, the inputs folder, or a read-only root. */
+const isReadablePath = (
+  input: Pick<AdapterRunInput, "workDir" | "inputsDir" | "readOnlyRoots" | "protectedRoots">,
+  candidate: string,
+): boolean => {
+  if (candidate.includes("\0")) {
+    return false;
+  }
+  const roots = [
+    input.workDir,
+    ...(input.inputsDir !== null ? [input.inputsDir] : []),
+    ...(input.readOnlyRoots ?? []),
+  ];
+  return roots.some((root) => isPathWithinRoot(root, candidate, input.workDir));
+};
+
 const mapAcpApprovalKind = (toolKind: string, isFileWrite: boolean): StudioApprovalKind => {
   if (toolKind === "execute") {
     return "command";
@@ -871,13 +890,17 @@ export const handleAcpPermissionRequest = async (
         workDir: input.workDir,
         targetPath: candidate,
         mode,
-        protectedRoots: input.protectedRoots,
+        ...writeRootsOf(input),
         allowCreateInSupervised: false,
         canEnforceNewFileOnly: false,
       });
       if (
         policy.decision === "deny" ||
-        doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
+        doesDirectoryGrantEncloseProtectedRoot(
+          candidate,
+          input.workDir,
+          rootsGrantsMustNotEnclose(input),
+        )
       ) {
         return rejectResult();
       }
@@ -888,6 +911,16 @@ export const handleAcpPermissionRequest = async (
     if (isFileWrite && allAllowed) {
       return allowResult();
     }
+  }
+
+  // Reads inside this thread's folder, its attachments, or a project's other
+  // codebases (read-only roots) need no approval; writes there were refused above.
+  if (
+    (toolKind === "read" || toolKind === "search") &&
+    targetPaths.length > 0 &&
+    targetPaths.every((candidate) => isReadablePath(input, candidate))
+  ) {
+    return allowResult();
   }
 
   // Reject any `execute` command explicitly referencing or enclosing a protected root

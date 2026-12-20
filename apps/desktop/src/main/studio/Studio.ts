@@ -13,7 +13,11 @@ import type {
   StudioAnswer,
   StudioCancelRunRequest,
   StudioChangedEvent,
+  StudioChatFolderRequest,
   StudioChatPage,
+  StudioChatWorktreeInfo,
+  StudioDeleteChatOptions,
+  StudioDeleteChatResult,
   StudioCreateChatRequest,
   StudioDecideApprovalRequest,
   StudioHandoffPreviewRequest,
@@ -39,7 +43,9 @@ import {
 import { makeStudioCapabilities } from "./studioCapabilities.ts";
 import { makeStudioCodebaseService, type StudioCodebaseService } from "./studioCodebases.ts";
 import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
+import { makeStudioChatWorktree } from "./studioChatWorktree.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
+import { makeCheckoutLeases } from "./studioWorktrees.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
 import {
@@ -130,7 +136,20 @@ export interface StudioService
   readonly deleteChat: (
     chatId: string,
     expectedScope?: StudioScope,
-  ) => Effect.Effect<StudioAnswer<{ readonly deleted: boolean; readonly trashedFolder: boolean }>>;
+    options?: StudioDeleteChatOptions,
+  ) => Effect.Effect<StudioAnswer<StudioDeleteChatResult>>;
+  readonly inspectChatWorktree: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<StudioChatWorktreeInfo>>;
+  readonly openChatInTerminal: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly opened: boolean }>>;
+  readonly openChatInEditor: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly openedIn: "editor" | "file_manager" }>>;
+  readonly revealChatFolder: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>>;
   readonly setVisibleChat: (
     chatId: string | null,
     expectedScope?: StudioScope,
@@ -270,7 +289,12 @@ const makeStudio = Effect.gen(function* () {
     },
   });
 
+  // One lease per repository for `git worktree add/remove`, shared by runs and deletes.
+  const checkoutLeases = makeCheckoutLeases();
+  const chatWorktree = makeStudioChatWorktree({ store, directories, leases: checkoutLeases });
+
   const dispatcher = makeStudioDispatcher({
+    checkoutLeases,
     store,
     directories,
     supervisor,
@@ -786,7 +810,7 @@ const makeStudio = Effect.gen(function* () {
         }),
       ),
 
-    deleteChat: (chatId, expectedScope) =>
+    deleteChat: (chatId, expectedScope, options) =>
       withActiveScope(expectedScope, (scope) =>
         Effect.gen(function* () {
           const sKey = scopeKeyOf(scope);
@@ -801,6 +825,20 @@ const makeStudio = Effect.gen(function* () {
             const verifiedCapture = yield* fileCapture.drainAndVerifyBeforeDelete(scope, chatId);
             if (!verifiedCapture.ok) {
               return verifiedCapture;
+            }
+            // Only an explicit choice removes the worktree folder, before the thread
+            // goes, so a failed removal leaves both in place to try again.
+            const removedWorktree =
+              options?.removeWorktree === true
+                ? yield* chatWorktree.removeForDelete(scope, chatId)
+                : false;
+            if (options?.removeWorktree === true && !removedWorktree) {
+              return {
+                ok: false as const,
+                error: "invalid_state" as const,
+                message:
+                  "Could not remove this thread's worktree folder, so the thread was kept. Try again, or delete the thread only.",
+              };
             }
             const deleted = yield* runStoreAnswer(scope, store.deleteChat(scope, chatId));
             if (!deleted.ok) {
@@ -819,10 +857,31 @@ const makeStudio = Effect.gen(function* () {
               // A settled thread deleted from the drawer lowers the Settled count.
               ...(yield* archivedCountPatches(store, scope)),
             ]);
-            return { ok: true as const, data: { deleted: true, trashedFolder } };
+            return {
+              ok: true as const,
+              data: { deleted: true, trashedFolder, removedWorktree },
+            };
           }).pipe(Effect.ensuring(Effect.sync(() => deletingChatKeys.delete(delKey))));
         }),
       ),
+
+    inspectChatWorktree: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        chatWorktree.inspect(scope, request.chatId),
+      ),
+
+    openChatInTerminal: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        chatWorktree.openInTerminal(scope, request.chatId),
+      ),
+
+    openChatInEditor: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        chatWorktree.openInEditor(scope, request.chatId),
+      ),
+
+    revealChatFolder: (request) =>
+      withActiveScope(request.expectedScope, (scope) => chatWorktree.reveal(scope, request.chatId)),
 
     setVisibleChat: (chatId, expectedScope) =>
       scopeSyncMutex.withPermits(1)(

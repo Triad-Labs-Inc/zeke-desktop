@@ -83,6 +83,8 @@ export interface UpsertProviderSessionInput {
   readonly accountFingerprint?: string | null;
   readonly credentialGeneration?: number;
   readonly status: StudioProviderSessionStatus;
+  /** The folder the session was bound in; `undefined` keeps what an existing row has. */
+  readonly workDir?: string | null;
   readonly at?: string;
 }
 
@@ -134,8 +136,8 @@ export const makeApprovalOps = (args: {
     `INSERT INTO provider_sessions (
        provider_session_id, chat_id, provider, provider_instance_id,
        native_session_ref, config_dir, account_fingerprint, credential_generation, status,
-       created_at, updated_at, last_used_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       created_at, updated_at, last_used_at, work_dir
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING *`,
   );
   const updateSessionStmt = db.prepare(
@@ -146,7 +148,8 @@ export const makeApprovalOps = (args: {
             credential_generation = ?,
             status = ?,
             updated_at = ?,
-            last_used_at = ?
+            last_used_at = ?,
+            work_dir = ?
       WHERE provider_session_id = ?
       RETURNING *`,
   );
@@ -324,6 +327,7 @@ export const makeApprovalOps = (args: {
           0,
           64,
         );
+        assertNullableBoundedString("provider_session", "workDir", input.workDir, 1, 4_096);
         assertOptionalNonNegativeInt(
           "provider_session",
           "credentialGeneration",
@@ -359,6 +363,7 @@ export const makeApprovalOps = (args: {
               at,
               at,
               input.status === "busy" || input.status === "warm" ? at : null,
+              input.workDir ?? null,
             );
             return decodeProviderSessionRow(
               dbPath,
@@ -389,6 +394,7 @@ export const makeApprovalOps = (args: {
             input.status,
             at,
             input.status === "busy" || input.status === "warm" ? at : decoded.lastUsedAt,
+            input.workDir === undefined ? (decoded.workDir ?? null) : input.workDir,
             providerSessionId,
           );
           return decodeProviderSessionRow(

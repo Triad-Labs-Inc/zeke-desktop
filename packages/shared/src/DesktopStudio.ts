@@ -388,6 +388,8 @@ export const StudioProviderSession = Schema.Struct({
   ),
   credentialGeneration: StudioNonNegativeInt,
   status: StudioProviderSessionStatus,
+  /** The folder the session was bound in; `null` for sessions saved before it was kept. */
+  workDir: Schema.optionalKey(Schema.NullOr(Schema.String)),
   createdAt: StudioIsoTimestamp,
   updatedAt: StudioIsoTimestamp,
   lastUsedAt: Schema.NullOr(StudioIsoTimestamp),

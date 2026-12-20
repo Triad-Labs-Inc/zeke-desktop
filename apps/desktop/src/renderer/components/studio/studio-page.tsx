@@ -47,6 +47,7 @@ import { studioAskStudioShortcut, studioExpandPreviewShortcut } from "./studio-f
 import { StudioFilesView } from "./studio-files-view.tsx";
 import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-dialog.tsx";
 import { StudioPageHeading } from "./studio-page-heading.tsx";
+import { StudioThreadCheckoutActions } from "./studio-thread-checkout-actions.tsx";
 import { type StudioPreviewFocus, StudioPreviewPane } from "./studio-preview-pane.tsx";
 import { StudioProjectHome } from "./studio-project-home.tsx";
 import { StudioFirstRunHome } from "./studio-first-run-home.tsx";
@@ -837,7 +838,12 @@ export function StudioPage({
 
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <PageHeader title={title} heading={<StudioPageHeading fallbackTitle={title} />} meta={meta} />
+      <PageHeader
+        title={title}
+        heading={<StudioPageHeading fallbackTitle={title} />}
+        meta={meta}
+        action={<StudioThreadCheckoutActions />}
+      />
       {notices}
 
       {errorText !== null ? (

@@ -55,7 +55,7 @@ describe("StudioStore schema v4: project codebases", () => {
     assert.property(studioExpectedSchemaAt(4), "project_codebases");
   });
 
-  it.effect("upgrades a v3 database to v4, keeping its projects, chats and files", () =>
+  it.effect("upgrades a v3 database to the latest, keeping its projects, chats and files", () =>
     Effect.gen(function* () {
       const root = makeTempRoot();
       const dbPath = studioDbPath(root, scopeA);
@@ -105,8 +105,11 @@ describe("StudioStore schema v4: project codebases", () => {
 
       const inspect = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 4);
-        assert.strictEqual(studioSchemaVersion, 4);
+        assert.strictEqual(
+          inspect.prepare("PRAGMA user_version").get()?.user_version,
+          studioSchemaVersion,
+        );
+        assert.isAtLeast(studioSchemaVersion, 4);
         const indexes = inspect
           .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
           .all()

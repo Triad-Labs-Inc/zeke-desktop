@@ -289,6 +289,15 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       CREATE INDEX idx_chats_codebase_id ON chats (codebase_id) WHERE codebase_id IS NOT NULL;
     `);
   },
+  // Migration 5 (user_version 4 -> 5): `provider_sessions.work_dir` is the folder a
+  // native session was bound in. A session is resumed only in that same folder, so a
+  // thread that moved to another checkout or worktree never resumes in the wrong one.
+  // Rows saved before it carry `NULL` (bound before a thread could change folders).
+  (database) => {
+    database.exec(`
+      ALTER TABLE provider_sessions ADD COLUMN work_dir TEXT;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -337,6 +346,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "created_at",
     "updated_at",
     "last_used_at",
+    "work_dir",
   ],
   runs: [
     "run_id",
@@ -470,6 +480,7 @@ const studioColumnAddedIn: Readonly<Record<string, Readonly<Record<string, numbe
     worktree_branch: 4,
   },
   library_files: { project_id: 3 },
+  provider_sessions: { work_dir: 5 },
 };
 
 /**

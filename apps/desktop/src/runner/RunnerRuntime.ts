@@ -456,6 +456,7 @@ const startAdapterRun = (args: {
         configDir: info.configDir,
         accountFingerprint: info.accountFingerprint ?? null,
         credentialGeneration: info.credentialGeneration,
+        workDir: command.workDir,
       });
     },
     emitTerminal: emitTerminalOnce,
@@ -470,6 +471,8 @@ const startAdapterRun = (args: {
         fallbackPrompt: command.fallbackPrompt ?? null,
         workDir: command.workDir,
         protectedRoots: command.protectedRoots,
+        extraWritableRoots: command.extraWritableRoots ?? [],
+        readOnlyRoots: command.readOnlyRoots ?? [],
         inputsDir: command.inputsDir ?? null,
         attachments: command.attachments,
         target: clampRunTargetToDescriptor(command.target, adapter.descriptor),

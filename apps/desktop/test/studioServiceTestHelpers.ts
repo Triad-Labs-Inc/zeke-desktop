@@ -248,6 +248,15 @@ export const makeStudioHarness = (options?: {
       pickSavePath: (defaultName) =>
         Effect.suspend(() => options?.pickSavePath?.(defaultName) ?? Effect.succeed(null)),
       downloadsFolder: Effect.sync(() => options?.downloadsFolder),
+      openInTerminal: (folder) =>
+        Effect.sync(() => {
+          openedPaths.push(`terminal:${folder}`);
+        }),
+      openInEditor: (folder) =>
+        Effect.sync(() => {
+          openedPaths.push(`editor:${folder}`);
+          return "editor" as const;
+        }),
     }),
   );
 

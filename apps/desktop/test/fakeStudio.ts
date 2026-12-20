@@ -18,6 +18,7 @@ import type {
   StudioAnswer,
   StudioChangedEvent,
   StudioChatPage,
+  StudioChatWorktreeInfo,
   StudioInvalidatedEvent,
   StudioLibraryFilePreviewPayload,
   StudioOpenLibraryFileResult,
@@ -178,12 +179,19 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         },
       });
     },
-    deleteStudioChat: (chatId, expectedScope) => {
-      record("deleteStudioChat", chatId, expectedScope);
+    deleteStudioChat: (chatId, expectedScope, deleteOptions) => {
+      record("deleteStudioChat", chatId, expectedScope, deleteOptions);
       if (options.studioHandlers?.deleteStudioChat !== undefined) {
-        return options.studioHandlers.deleteStudioChat(chatId, expectedScope);
+        return options.studioHandlers.deleteStudioChat(chatId, expectedScope, deleteOptions);
       }
-      return Promise.resolve({ ok: true, data: { deleted: true, trashedFolder: true } });
+      return Promise.resolve({
+        ok: true,
+        data: {
+          deleted: true,
+          trashedFolder: true,
+          removedWorktree: deleteOptions?.removeWorktree === true,
+        },
+      });
     },
     setStudioVisibleChat: (chatId, expectedScope) => {
       record("setStudioVisibleChat", chatId, expectedScope);
@@ -768,6 +776,45 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       };
       changedChats.set(moved.chatId, moved);
       return Promise.resolve<StudioAnswer<StudioChat>>({ ok: true, data: moved });
+    },
+    inspectStudioChatWorktree: (request) => {
+      record("inspectStudioChatWorktree", request);
+      if (options.studioHandlers?.inspectStudioChatWorktree !== undefined) {
+        return options.studioHandlers.inspectStudioChatWorktree(request);
+      }
+      const chat = chatNow(request.chatId);
+      return Promise.resolve<StudioAnswer<StudioChatWorktreeInfo>>({
+        ok: true,
+        data: {
+          hasWorktree: chat?.worktreePath !== null && chat?.worktreePath !== undefined,
+          codebaseName: null,
+          branch: chat?.worktreeBranch ?? null,
+          worktreePath: chat?.worktreePath ?? null,
+          modifiedCount: 0,
+          unpushedCount: 0,
+        },
+      });
+    },
+    openStudioChatInTerminal: (request) => {
+      record("openStudioChatInTerminal", request);
+      if (options.studioHandlers?.openStudioChatInTerminal !== undefined) {
+        return options.studioHandlers.openStudioChatInTerminal(request);
+      }
+      return Promise.resolve({ ok: true, data: { opened: true } });
+    },
+    openStudioChatInEditor: (request) => {
+      record("openStudioChatInEditor", request);
+      if (options.studioHandlers?.openStudioChatInEditor !== undefined) {
+        return options.studioHandlers.openStudioChatInEditor(request);
+      }
+      return Promise.resolve({ ok: true, data: { openedIn: "editor" as const } });
+    },
+    revealStudioChatFolder: (request) => {
+      record("revealStudioChatFolder", request);
+      if (options.studioHandlers?.revealStudioChatFolder !== undefined) {
+        return options.studioHandlers.revealStudioChatFolder(request);
+      }
+      return Promise.resolve({ ok: true, data: { revealed: true } });
     },
     moveStudioFileToProject: (request) => {
       record("moveStudioFileToProject", request);

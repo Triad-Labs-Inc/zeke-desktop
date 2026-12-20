@@ -35,6 +35,8 @@ import {
   resolveExecutionDirectory,
 } from "./studioCodebases.ts";
 import { quoteSlashCommands } from "./studioHandoffFormat.ts";
+import { makeStudioRunCheckout } from "./studioRunCheckout.ts";
+import { makeCheckoutLeases, type StudioCheckoutLeases } from "./studioWorktrees.ts";
 import {
   bindPendingAttachmentsToChat,
   type StudioStagedAttachmentTracker,
@@ -93,6 +95,10 @@ export interface StudioDispatchDeps {
   readonly getProviderSessionPolicy?: (provider: StudioProvider) => ProviderSessionPolicy;
   readonly ensureRunnerCredentialsSynced?: (provider: StudioProvider) => Effect.Effect<void>;
   readonly isProviderDisconnected?: (provider: StudioProvider, scope: StudioScope) => boolean;
+  /** Serializes `git worktree add/remove` per repository; shared with chat deletion. */
+  readonly checkoutLeases?: StudioCheckoutLeases;
+  /** Tests pass a fixed `git` (or `null` for none); the app looks one up. */
+  readonly gitBinary?: string | null;
 }
 
 export interface StartRunExtraOptions {
@@ -166,6 +172,13 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     isChatDeleting,
     onStoreError,
   } = deps;
+  const runCheckout = makeStudioRunCheckout({
+    store,
+    directories,
+    projection,
+    leases: deps.checkoutLeases ?? makeCheckoutLeases(),
+    ...(deps.gitBinary !== undefined ? { gitBinary: deps.gitBinary } : {}),
+  });
 
   const finalizeAndEmit = (
     scope: StudioScope,
@@ -419,6 +432,46 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return;
       }
 
+      const inputsDir = entry.inputsDir ?? null;
+      if (
+        inputsDir !== null &&
+        entry.worktreeCodebaseId === undefined &&
+        !codebaseStillAt(entry.workDir)
+      ) {
+        // A queued run checks its folder again: it may have moved or been swapped since it queued.
+        if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
+            runId: entry.runId,
+            status: "interrupted",
+            errorCode: "codebase_changed",
+            errorMessage:
+              "This thread's folder moved or changed. Attach it again, or switch to Project only.",
+          });
+        }
+        return;
+      }
+
+      // Where the run works: a worktree is made (and set up) or verified here,
+      // before the agent starts, so a missing one never falls back to the main checkout.
+      const checkout = yield* runCheckout.prepare(entry, () => shouldAbortStartup(entry));
+      if (shouldAbortStartup(entry)) {
+        yield* finalizeAbortedStartup(entry);
+        return;
+      }
+      if (!checkout.ok) {
+        if (checkout.aborted) {
+          yield* finalizeAbortedStartup(entry);
+        } else if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
+            runId: entry.runId,
+            status: "failed",
+            errorCode: checkout.errorCode,
+            errorMessage: checkout.errorMessage,
+          });
+        }
+        return;
+      }
+
       const sessionPolicy = deps.getProviderSessionPolicy?.(entry.target.provider) ?? {
         minCredentialGeneration: 0,
       };
@@ -443,6 +496,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           : {}),
         resumeGeneration: entry.resumeGeneration,
         policy: sessionPolicy,
+        workDir: checkout.workDir,
         ...(deps.ensureRunnerCredentialsSynced !== undefined
           ? { ensureRunnerSynced: deps.ensureRunnerCredentialsSynced }
           : {}),
@@ -517,26 +571,13 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         pendingFallbackReceipts.set(entry.runId, pendingFallbackReceipt);
       }
 
-      const inputsDir = entry.inputsDir ?? null;
-      if (inputsDir !== null && !codebaseStillAt(entry.workDir)) {
-        // A queued run checks its folder again: it may have moved or been swapped since it queued.
-        pendingFallbackReceipts.delete(entry.runId);
-        if (canFinalizeChat(entry)) {
-          yield* finalizeWithRetry(entry.scope, entry.chatId, {
-            runId: entry.runId,
-            status: "interrupted",
-            errorCode: "codebase_changed",
-            errorMessage:
-              "This thread's folder moved or changed. Attach it again, or switch to Project only.",
-          });
-        }
-        return;
-      }
-
       const projectInstructions = yield* readProjectInstructions(entry.scope, entry.chatId);
-      const runNote = inputsDir === null ? null : codebaseRunNote(inputsDir);
+      const runNotes = [
+        ...(inputsDir === null ? [] : [codebaseRunNote(inputsDir)]),
+        ...(checkout.contextNote === null ? [] : [checkout.contextNote]),
+      ];
       const withRunNote = (prompt: string): string =>
-        runNote === null ? prompt : `${runNote}\n\n${prompt}`;
+        runNotes.length === 0 ? prompt : `${runNotes.join("\n\n")}\n\n${prompt}`;
 
       const didDispatch = yield* supervisor.dispatchRun(entry.scope, {
         runId: entry.runId,
@@ -546,8 +587,10 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           fallbackPrompt === null
             ? null
             : withRunNote(wrapPromptWithProjectInstructions(projectInstructions, fallbackPrompt)),
-        workDir: entry.workDir,
+        workDir: checkout.workDir,
         protectedRoots: directories.protectedRootsForScope(entry.scope),
+        extraWritableRoots: checkout.extraWritableRoots,
+        readOnlyRoots: checkout.readOnlyRoots,
         inputsDir,
         attachments: entry.attachments,
         target: effectiveTarget,
@@ -807,7 +850,11 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         requestedPermissionMode,
         attachments: validatedAttachments ?? [],
         workDir: execution.dir.kind === "codebase" ? execution.dir.dir : workDir,
-        inputsDir: execution.dir.kind === "codebase" ? workDir : null,
+        inputsDir: execution.dir.kind === "managed" ? null : workDir,
+        ...(execution.dir.kind === "worktree"
+          ? { worktreeCodebaseId: execution.dir.codebase.codebaseId }
+          : {}),
+        ...(execution.dir.kind === "codebase" ? { checkoutKey: execution.dir.dir } : {}),
         resumeGeneration: extra?.resumeGeneration ?? 0,
       });
       yield* pumpScheduler;
