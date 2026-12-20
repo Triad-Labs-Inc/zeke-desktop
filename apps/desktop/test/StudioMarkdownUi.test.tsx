@@ -286,4 +286,46 @@ describe("Studio Markdown rendering", () => {
     expect(screen.queryByRole("link", { name: "bad" })).toBeNull();
     expect(container.textContent).toContain("<script>alert(1)</script>");
   });
+
+  it("handles pathological URL brackets, huge tables, distinct backticks, multi-backtick table cells, task a11y, list starts, and snake_case inside underscore emphasis", () => {
+    // 1. Multi-backtick pipe in table + accessible task status + ordered list starts (0 and 1000) + underscore emphasis around snake_case.
+    const text = [
+      "| Expr | Value |",
+      "| --- | --- |",
+      "| ``a|b`` | ok |",
+      "",
+      "- [x] Done item",
+      "- [ ] Open item",
+      "",
+      "0. Zero item",
+      "",
+      "1000. Thousand item",
+      "",
+      "_use snake_case here_ and __keep foo__bar bold__",
+    ].join("\n");
+    const { container } = render(<MarkdownContent text={text} />);
+
+    const cells = Array.from(container.querySelectorAll("tbody td")).map((el) => el.textContent);
+    expect(cells).toEqual(["a|b", "ok"]);
+    expect(container.textContent).toContain("Completed task: ");
+    expect(container.textContent).toContain("Incomplete task: ");
+
+    const ols = Array.from(container.querySelectorAll("ol"));
+    expect(ols.map((el) => el.getAttribute("start"))).toEqual(["0", "1000"]);
+    expect(container.querySelector("em")?.textContent).toBe("use snake_case here");
+    expect(container.querySelector("strong")?.textContent).toBe("keep foo__bar bold");
+
+    // 2. Pathological inputs stay linear and bounded (zero hang / cell explosion).
+    const start = performance.now();
+    const adversarial = [
+      `https://example.com/${")".repeat(50_000)}`,
+      Array.from({ length: 200 }, (_, n) => "`".repeat(n + 1)).join(" x "),
+      `| ${Array.from({ length: 120 }, (_, n) => `c${n}`).join(" | ")} |`,
+      `| ${Array.from({ length: 120 }, () => "---").join(" | ")} |`,
+      ...Array.from({ length: 200 }, () => "|"),
+    ].join("\n");
+    const { container: advContainer } = render(<MarkdownContent text={adversarial} />);
+    expect(advContainer.querySelector("table")).toBeNull();
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
 });

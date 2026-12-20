@@ -12,7 +12,9 @@ import { cn } from "../../lib/utils.ts";
  */
 
 const maxInlineDepth = 4;
-const maxShownListStart = 999;
+const maxTableColumns = 64;
+const maxTableRows = 250;
+const maxTableCells = 5_000;
 
 const isWhitespace = (ch: string | undefined): boolean =>
   ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
@@ -36,35 +38,40 @@ const isTrailingUrlPunctuation = (ch: string): boolean =>
   ch === "…" ||
   ch === "。";
 
-const closingBracketOpenOf = (ch: string): string | null => {
-  switch (ch) {
-    case ")":
-      return "(";
-    case "]":
-      return "[";
-    case "}":
-      return "{";
-    default:
-      return null;
-  }
-};
-
-const countChar = (text: string, target: string): number => {
-  let count = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    if (text[i] === target) {
-      count += 1;
-    }
-  }
-  return count;
-};
-
 /**
  * Trims trailing sentence punctuation and unbalanced closing brackets from a
- * bare `http(s)://` token so `(https://example.com/foo_(bar)).` resolves to
- * `https://example.com/foo_(bar)`.
+ * bare `http(s)://` token in a single O(k) pass so `(https://example.com/a_(b)).`
+ * resolves to `https://example.com/a_(b)` without quadratic rescanning.
  */
 const trimBareUrlCandidate = (raw: string): string => {
+  let openParen = 0;
+  let closeParen = 0;
+  let openBracket = 0;
+  let closeBracket = 0;
+  let openBrace = 0;
+  let closeBrace = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    switch (raw[i]) {
+      case "(":
+        openParen += 1;
+        break;
+      case ")":
+        closeParen += 1;
+        break;
+      case "[":
+        openBracket += 1;
+        break;
+      case "]":
+        closeBracket += 1;
+        break;
+      case "{":
+        openBrace += 1;
+        break;
+      case "}":
+        closeBrace += 1;
+        break;
+    }
+  }
   let end = raw.length;
   while (end > 0) {
     const last = raw[end - 1]!;
@@ -72,13 +79,20 @@ const trimBareUrlCandidate = (raw: string): string => {
       end -= 1;
       continue;
     }
-    const opener = closingBracketOpenOf(last);
-    if (opener !== null) {
-      const slice = raw.slice(0, end);
-      if (countChar(slice, last) > countChar(slice, opener)) {
-        end -= 1;
-        continue;
-      }
+    if (last === ")" && closeParen > openParen) {
+      closeParen -= 1;
+      end -= 1;
+      continue;
+    }
+    if (last === "]" && closeBracket > openBracket) {
+      closeBracket -= 1;
+      end -= 1;
+      continue;
+    }
+    if (last === "}" && closeBrace > openBrace) {
+      closeBrace -= 1;
+      end -= 1;
+      continue;
     }
     break;
   }
@@ -166,40 +180,49 @@ export const parseLocalFileLinkTarget = (rawTarget: string): string | null => {
   return withoutLine;
 };
 
-/**
- * Finds the next exact run of `runLen` backticks at or after `from`, advancing
- * monotonically through `text` using a per-length cursor cache so repeated
- * unclosed backtick runs remain O(n).
- */
-const findClosingBacktickRun = (
-  text: string,
-  from: number,
-  runLen: number,
-  cache: Map<number, number>,
-): number => {
-  const cached = cache.get(runLen);
-  if (cached !== undefined && (cached === -1 || cached >= from)) {
-    return cached;
-  }
+interface BacktickIndex {
+  readonly byLength: Map<number, Array<number>>;
+  readonly cursorByLength: Map<number, number>;
+}
+
+/** Indexes all backtick runs in `text` in a single O(n) pass. */
+const buildBacktickIndex = (text: string): BacktickIndex => {
+  const byLength = new Map<number, Array<number>>();
   const len = text.length;
-  let pos = from;
+  let pos = 0;
   while (pos < len) {
     if (text[pos] === "`") {
       let end = pos + 1;
       while (end < len && text[end] === "`") {
         end += 1;
       }
-      if (end - pos === runLen) {
-        cache.set(runLen, pos);
-        return pos;
+      const runLen = end - pos;
+      const list = byLength.get(runLen);
+      if (list !== undefined) {
+        list.push(pos);
+      } else {
+        byLength.set(runLen, [pos]);
       }
       pos = end;
       continue;
     }
     pos += 1;
   }
-  cache.set(runLen, -1);
-  return -1;
+  return { byLength, cursorByLength: new Map() };
+};
+
+/** Finds the next exact run of `runLen` backticks at or after `from` in amortized O(1). */
+const findClosingBacktickRun = (index: BacktickIndex, from: number, runLen: number): number => {
+  const positions = index.byLength.get(runLen);
+  if (positions === undefined) {
+    return -1;
+  }
+  let cursor = index.cursorByLength.get(runLen) ?? 0;
+  while (cursor < positions.length && positions[cursor]! < from) {
+    cursor += 1;
+  }
+  index.cursorByLength.set(runLen, cursor);
+  return cursor < positions.length ? positions[cursor]! : -1;
 };
 
 const renderWebLink = (
@@ -260,7 +283,7 @@ const renderInlineTokens = (
   let i = 0;
   let key = 0;
 
-  const backtickCache = new Map<number, number>();
+  let backtickIndex: BacktickIndex | null = null;
   let nextBoldItalic = -2;
   let nextBold = -2;
   let nextItalic = -2;
@@ -275,6 +298,55 @@ const renderInlineTokens = (
   const findNext = (cached: number, needle: string, from: number): number =>
     cached === -1 || cached >= from ? cached : text.indexOf(needle, from);
 
+  /** Finds the next word-boundary closing `__` monotonically in O(n) total time. */
+  const findNextValidUnderBold = (from: number): number => {
+    if (nextUnderBold === -1 || nextUnderBold >= from) {
+      return nextUnderBold;
+    }
+    let pos = from;
+    while (pos < len) {
+      const found = text.indexOf("__", pos);
+      if (found === -1) {
+        nextUnderBold = -1;
+        return -1;
+      }
+      if (!isWhitespace(text[found - 1]) && !isWordCharAt(text, found + 2)) {
+        nextUnderBold = found;
+        return found;
+      }
+      pos = found + 2;
+    }
+    nextUnderBold = -1;
+    return -1;
+  };
+
+  /** Finds the next single word-boundary closing `_` monotonically in O(n) total time. */
+  const findNextValidUnderItalic = (from: number): number => {
+    if (nextUnderItalic === -1 || nextUnderItalic >= from) {
+      return nextUnderItalic;
+    }
+    let pos = from;
+    while (pos < len) {
+      const found = text.indexOf("_", pos);
+      if (found === -1) {
+        nextUnderItalic = -1;
+        return -1;
+      }
+      if (
+        text[found - 1] !== "_" &&
+        text[found + 1] !== "_" &&
+        !isWhitespace(text[found - 1]) &&
+        !isWordCharAt(text, found + 1)
+      ) {
+        nextUnderItalic = found;
+        return found;
+      }
+      pos = found + 1;
+    }
+    nextUnderItalic = -1;
+    return -1;
+  };
+
   const flushPlain = (end: number) => {
     if (end > plainStart) {
       nodes.push(text.slice(plainStart, end));
@@ -286,12 +358,15 @@ const renderInlineTokens = (
 
     // Multi-backtick inline code (e.g. `code` or ``a ` b``).
     if (ch === "`") {
+      if (backtickIndex === null) {
+        backtickIndex = buildBacktickIndex(text);
+      }
       let runEnd = i + 1;
       while (runEnd < len && text[runEnd] === "`") {
         runEnd += 1;
       }
       const runLen = runEnd - i;
-      const close = findClosingBacktickRun(text, runEnd, runLen, backtickCache);
+      const close = findClosingBacktickRun(backtickIndex, runEnd, runLen);
       if (close > runEnd) {
         let codeText = text.slice(runEnd, close);
         if (
@@ -388,7 +463,7 @@ const renderInlineTokens = (
       continue;
     }
 
-    // Word-boundary bold (`__text__`) — leaves snake_case / __dunder__ identifiers intact.
+    // Word-boundary bold (`__text__`) — skips interior underscores like `foo__bar` when scanning.
     if (
       allowEmphasis &&
       ch === "_" &&
@@ -397,20 +472,16 @@ const renderInlineTokens = (
       !isWhitespace(text[i + 2]) &&
       text[i + 2] !== "_"
     ) {
-      nextUnderBold = findNext(nextUnderBold, "__", i + 2);
-      if (
-        nextUnderBold > i + 2 &&
-        !isWhitespace(text[nextUnderBold - 1]) &&
-        !isWordCharAt(text, nextUnderBold + 2)
-      ) {
+      const close = findNextValidUnderBold(i + 2);
+      if (close > i + 2) {
         flushPlain(i);
         key += 1;
         nodes.push(
           <strong key={key} className="font-semibold text-foreground">
-            {renderInlineTokens(text.slice(i + 2, nextUnderBold), options, depth + 1, allowLinks)}
+            {renderInlineTokens(text.slice(i + 2, close), options, depth + 1, allowLinks)}
           </strong>,
         );
-        i = nextUnderBold + 2;
+        i = close + 2;
         plainStart = i;
         continue;
       }
@@ -418,7 +489,7 @@ const renderInlineTokens = (
       continue;
     }
 
-    // Word-boundary italic (`_text_`) — never triggers inside `snake_case_names`.
+    // Word-boundary italic (`_text_`) — never triggers inside `snake_case_names` and skips them as closers.
     if (
       allowEmphasis &&
       ch === "_" &&
@@ -426,20 +497,16 @@ const renderInlineTokens = (
       !isWordCharAt(text, i - 1) &&
       !isWhitespace(text[i + 1])
     ) {
-      nextUnderItalic = findNext(nextUnderItalic, "_", i + 1);
-      if (
-        nextUnderItalic > i + 1 &&
-        !isWhitespace(text[nextUnderItalic - 1]) &&
-        !isWordCharAt(text, nextUnderItalic + 1)
-      ) {
+      const close = findNextValidUnderItalic(i + 1);
+      if (close > i + 1) {
         flushPlain(i);
         key += 1;
         nodes.push(
           <em key={key} className="italic">
-            {renderInlineTokens(text.slice(i + 1, nextUnderItalic), options, depth + 1, allowLinks)}
+            {renderInlineTokens(text.slice(i + 1, close), options, depth + 1, allowLinks)}
           </em>,
         );
-        i = nextUnderItalic + 1;
+        i = close + 1;
         plainStart = i;
         continue;
       }
@@ -652,33 +719,48 @@ const isCodeFenceClose = (trimmed: string, fence: CodeFenceOpen): boolean => {
   return true;
 };
 
-/** Splits a GFM table row on unescaped `|` outside backticks, stripping outer pipes. */
+/** Splits a GFM table row on unescaped `|` outside matched backtick code spans, stripping outer pipes. */
 const splitTableRow = (rawLine: string): Array<string> => {
   const trimmed = rawLine.trim();
   const start = trimmed.startsWith("|") ? 1 : 0;
   const end =
     trimmed.endsWith("|") && !trimmed.endsWith("\\|") ? trimmed.length - 1 : trimmed.length;
+  const slice = trimmed.slice(start, end);
+  const backticks = slice.includes("`") ? buildBacktickIndex(slice) : null;
   const cells: Array<string> = [];
   let current = "";
-  let inCode = false;
-  for (let i = start; i < end; i += 1) {
-    const ch = trimmed[i]!;
-    if (ch === "`") {
-      inCode = !inCode;
-      current += ch;
+  let i = 0;
+  while (i < slice.length) {
+    const ch = slice[i]!;
+    if (ch === "`" && backticks !== null) {
+      let runEnd = i + 1;
+      while (runEnd < slice.length && slice[runEnd] === "`") {
+        runEnd += 1;
+      }
+      const runLen = runEnd - i;
+      const close = findClosingBacktickRun(backticks, runEnd, runLen);
+      if (close > runEnd) {
+        current += slice.slice(i, close + runLen);
+        i = close + runLen;
+        continue;
+      }
+      current += slice.slice(i, runEnd);
+      i = runEnd;
       continue;
     }
-    if (!inCode && ch === "\\" && trimmed[i + 1] === "|") {
+    if (ch === "\\" && slice[i + 1] === "|") {
       current += "|";
+      i += 2;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(current.trim());
+      current = "";
       i += 1;
       continue;
     }
-    if (!inCode && ch === "|") {
-      cells.push(current.trim());
-      current = "";
-      continue;
-    }
     current += ch;
+    i += 1;
   }
   cells.push(current.trim());
   return cells;
@@ -714,7 +796,11 @@ const isTableStartAt = (lines: ReadonlyArray<string>, index: number): boolean =>
     return false;
   }
   const headers = splitTableRow(headerLine);
-  return headers.length >= 2 && parseTableDelimiterRow(delimLine, headers.length) !== null;
+  return (
+    headers.length >= 2 &&
+    headers.length <= maxTableColumns &&
+    parseTableDelimiterRow(delimLine, headers.length) !== null
+  );
 };
 
 const leadingIndentDepth = (rawLine: string): number => {
@@ -826,7 +912,12 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
       const alignments = parseTableDelimiterRow(lines[i + 1]!, headers.length)!;
       i += 2;
       const rows: Array<ReadonlyArray<string>> = [];
-      while (i < lines.length) {
+      let totalCells = headers.length;
+      while (
+        i < lines.length &&
+        rows.length < maxTableRows &&
+        totalCells + headers.length <= maxTableCells
+      ) {
         const rowLine = lines[i] ?? "";
         const rowTrimmed = rowLine.trim();
         if (
@@ -845,6 +936,7 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
           normalized.push(cells[col] ?? "");
         }
         rows.push(normalized);
+        totalCells += headers.length;
         i += 1;
       }
       blocks.push({ kind: "table", headers, alignments, rows });
@@ -1178,11 +1270,7 @@ export const MarkdownContent = memo(function MarkdownContent({
           const hasTasks = !block.ordered && block.items.some((item) => item.checked !== undefined);
           if (block.ordered) {
             return (
-              <ol
-                key={idx}
-                start={Math.min(Math.max(1, block.start), maxShownListStart)}
-                className="list-decimal space-y-1 pl-5"
-              >
+              <ol key={idx} start={block.start} className="list-decimal space-y-1 pl-6">
                 {block.items.map((item, itemIdx) => (
                   <li key={itemIdx} className={listIndentClass(item.depth)}>
                     {renderInlineMarkdown(item.text, inlineOptions)}
@@ -1206,17 +1294,22 @@ export const MarkdownContent = memo(function MarkdownContent({
                   )}
                 >
                   {item.checked !== undefined ? (
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "inline-flex size-3.5 shrink-0 translate-y-[2px] items-center justify-center rounded-[3px] border text-[10px]/none",
-                        item.checked
-                          ? "border-foreground/70 bg-foreground text-background"
-                          : "border-border-strong bg-background text-transparent",
-                      )}
-                    >
-                      ✓
-                    </span>
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "inline-flex size-3.5 shrink-0 translate-y-[2px] items-center justify-center rounded-[3px] border text-[10px]/none",
+                          item.checked
+                            ? "border-foreground/70 bg-foreground text-background"
+                            : "border-border-strong bg-background text-transparent",
+                        )}
+                      >
+                        ✓
+                      </span>
+                      <span className="sr-only">
+                        {item.checked ? "Completed task: " : "Incomplete task: "}
+                      </span>
+                    </>
                   ) : null}
                   <span className={item.checked !== undefined ? "min-w-0 flex-1" : undefined}>
                     {renderInlineMarkdown(item.text, inlineOptions)}
