@@ -39,7 +39,7 @@ import type { JsonRpcServerRequest } from "./jsonRpcTransport.ts";
  *   or `reject_always` grants for any action, command, or MCP tool call.
  * - Auto-approves `studio_documents` MCP tool calls ONLY when this run started
  *   Studio's own loopback `studio_documents` HTTP MCP server AND the ACP request
- *   affirmatively identifies both `studio_documents` and one of the 4 canonical
+ *   affirmatively identifies both `studio_documents` and one of the canonical
  *   `studio_document_*` tool names with zero filesystem/command targets.
  * - Rejects `execute` commands referencing or enclosing any protected root
  *   (`library/`, `imports/`, SQLite store dir, other account scopes) across ALL
@@ -229,7 +229,7 @@ const hasAllowedStudioDocRawInput = (toolName: string, rawInput: unknown): boole
 /**
  * Verifies that an ACP `session/request_permission` request is affirmatively a
  * call to Studio's own registered loopback `studio_documents` MCP server and
- * one of the 4 canonical `studio_document_*` tools. Fails closed on inactive
+ * one of the canonical `studio_document_*` tools. Fails closed on inactive
  * MCP servers, foreign/third-party servers, contradictory fields, unexpected
  * `rawInput` keys, filesystem targets, shell commands, or bare unqualified titles.
  */
@@ -253,7 +253,7 @@ export const isVerifiedStudioDocumentMcpCall = (
     return false;
   }
 
-  // Studio's 4 document MCP tools never carry filesystem locations, diffs, path keys, or shell commands.
+  // Studio's document MCP tools never carry filesystem locations, diffs, path keys, or shell commands.
   if (extractAcpTargetPaths(params).length > 0 || hasExecuteCommandInput(toolCall.rawInput)) {
     return false;
   }

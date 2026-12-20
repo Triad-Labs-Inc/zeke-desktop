@@ -31,8 +31,6 @@ import { type SlidesEditorMenuGroup, StudioSlidesEditor } from "./studio-slides-
 export interface StudioSlidesDocumentProps {
   readonly payload: StudioLibraryFileSlidesPreviewPayload;
   readonly title: string;
-  /** An older version: shown read-only. */
-  readonly historicalVersionNumber: number | null;
   readonly menuGroups: ReadonlyArray<SlidesEditorMenuGroup>;
   readonly onPatchDocument: (
     request: StudioDocumentPatchRequest,
@@ -65,7 +63,6 @@ export interface StudioSlidesDocumentProps {
 export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   payload,
   title,
-  historicalVersionNumber,
   menuGroups,
   onPatchDocument,
   onRefreshLatest,
@@ -91,7 +88,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       otherCharts: chartsOutsideDeck(payload.charts, payload.deck),
       versionId: payload.versionId,
       versionNumber: payload.versionNumber,
-      canEdit: historicalVersionNumber === null && payload.isLatest,
+      canEdit: payload.isLatest,
       save: makeStudioSlidesSave(payload.fileId, onPatchDocument),
       requestLatest: () => {
         void onRefreshLatest();
@@ -150,7 +147,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   useReloadForMissingPreviews({
     payload,
     addedImages,
-    live: historicalVersionNumber === null && payload.isLatest,
+    live: payload.isLatest,
     onRefreshLatest,
   });
 
@@ -161,7 +158,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
     ...(publishApi === undefined ? {} : { api: publishApi }),
   });
   // Publishing reads the latest saved version, so only it offers to.
-  const publishable = publish !== null && historicalVersionNumber === null && payload.isLatest;
+  const publishable = publish !== null && payload.isLatest;
   // A narrow window's header keeps the slide large: Publish shows its first word (F31a).
   const narrowWindow = useNarrowEditor();
 
@@ -189,9 +186,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       session={session}
       title={title}
       subtitle={
-        historicalVersionNumber !== null ? (
-          `Studio · Version ${historicalVersionNumber}, read-only`
-        ) : publishable && publish.latest !== undefined ? (
+        publishable && publish.latest !== undefined ? (
           <>
             <span className="shrink-0">Studio · Only you</span>
             <span aria-hidden="true">·</span>

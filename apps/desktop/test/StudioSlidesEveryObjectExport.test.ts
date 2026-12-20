@@ -199,7 +199,8 @@ describe("exports of a hand-built deck holding every kind of object", () => {
         const unknown = yield* studio.showDocumentExport({ exportId: "not-one" });
         assert.deepStrictEqual(unknown, { ok: true, data: { shown: false } });
 
-        // Once there is a newer version, an older one's file says which it is.
+        // Once there is a newer save, only the latest copy is kept to export; earlier states
+        // are silent checkpoints an agent restores, never exported by revision number.
         const patched = yield* studio.patchDocument({
           fileId: created.data.file.fileId,
           expectedBaseVersionId: created.data.version.versionId,
@@ -212,8 +213,11 @@ describe("exports of a hand-built deck holding every kind of object", () => {
           versionNumber: 1,
           expectedScope: scopeA,
         });
-        assert.strictEqual(older.ok ? older.data.fileName : older.message, "Every-object-v1.pptx");
-        assert.isTrue(older.ok && !older.data.isLatestVersion && older.data.versionNumber === 1);
+        assert.isFalse(older.ok);
+        if (!older.ok) {
+          assert.strictEqual(older.error, "not_found");
+          assert.notInclude(older.message, "v1");
+        }
         const latest = yield* studio.saveDocumentExportToDownloads({
           fileId: created.data.file.fileId,
           format: "pptx",

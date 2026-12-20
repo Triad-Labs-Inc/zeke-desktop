@@ -311,6 +311,9 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     onVersionCommitted: (scope, file, version) => {
       indexer.enqueue(scope, file, version);
     },
+    onRestored: (scope, fileId) => {
+      externalWatcher.clearAmbiguity(scope, fileId);
+    },
   });
   docOps.registry.register(
     makeStudioSlidesHandler(

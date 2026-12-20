@@ -49,7 +49,7 @@ import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-
 import { StudioPageHeading } from "./studio-page-heading.tsx";
 import { StudioThreadCheckoutActions } from "./studio-thread-checkout-actions.tsx";
 import { type StudioPreviewFocus, StudioPreviewPane } from "./studio-preview-pane.tsx";
-import { StudioChangesSummaryBar } from "./studio-changes-chrome.tsx";
+import { StudioChangesSummaryBar, StudioUndoTurn } from "./studio-changes-chrome.tsx";
 import { StudioDiffPane } from "./studio-diff-pane.tsx";
 import { StudioPrPanel } from "./studio-pr-panel.tsx";
 import { useStudioDiffAutoRefresh } from "../../lib/studioGitReview.ts";
@@ -358,6 +358,7 @@ function StudioMessageTimeline({
                     onDecideApproval={onDecideApproval}
                   />
                   <StudioRunArtifacts files={filesByRun?.[run.runId]} onOpen={onPreviewFile} />
+                  <StudioUndoTurn run={run} />
                 </div>
               ) : null}
             </div>
@@ -382,7 +383,10 @@ function StudioMessageTimeline({
               onDecideApproval={onDecideApproval}
             />
             {run !== undefined ? (
-              <StudioRunArtifacts files={filesByRun?.[run.runId]} onOpen={onPreviewFile} />
+              <>
+                <StudioRunArtifacts files={filesByRun?.[run.runId]} onOpen={onPreviewFile} />
+                <StudioUndoTurn run={run} />
+              </>
             ) : null}
           </article>
         );

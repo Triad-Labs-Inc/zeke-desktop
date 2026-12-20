@@ -223,7 +223,7 @@ afterEach(() => {
 });
 
 describe("Studio M1 PR 12 · File cards, split preview, private search & preserved drafts UI", () => {
-  it("renders file cards, handles deleted source chats calmly, shows rename ambiguity banner with restore, and switches versions in split preview", async () => {
+  it("renders file cards, handles deleted source chats calmly, shows rename ambiguity banner with restore, and shows no version chrome in split preview", async () => {
     const user = userEvent.setup();
     const chatSource = makeChat("chat-source", "Q4 Planning");
     const restoreMock = vi.fn<
@@ -403,7 +403,7 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     expect(screen.getByText("External rename needs attention")).toBeTruthy();
     expect(screen.getByText(/summary-a\.md, summary-b\.md/)).toBeTruthy();
 
-    // Preview summary.md -> switches to v1 historical read-only -> restores v1!
+    // Preview summary.md: its header shows no revision number and no version picker.
     const summaryCard = screen.getByLabelText("File: summary.md");
     const summaryButton = summaryCard.querySelector("button[type='button']");
     expect(summaryButton).not.toBeNull();
@@ -413,21 +413,17 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     await waitFor(() => {
       expect(screen.getByText("Latest executive report.")).toBeTruthy();
     });
+    const preview = screen.getByRole("complementary", { name: "Preview of summary.md" });
+    expect(preview.textContent).not.toMatch(/\bv\d/);
+    expect(within(preview).queryByRole("button", { name: /Version history/ })).toBeNull();
+    expect(within(preview).queryByRole("button", { name: /^Restore v/ })).toBeNull();
 
-    // Switch preview to historical v1 via store/switcher and verify non-destructive Restore v1 button.
-    await act(async () => {
-      await studioStore.getState().actions.openFilePreview("file-summary", 1);
-    });
-    await waitFor(() => {
-      expect(screen.getByText("Initial draft body.")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Restore v1" })).toBeTruthy();
-    });
-
-    await user.click(screen.getByRole("button", { name: "Restore v1" }));
+    // The rename banner puts the latest saved copy back where the file was.
+    await user.click(within(summaryCard).getByRole("button", { name: "Restore saved copy" }));
     await waitFor(() => {
       expect(restoreMock).toHaveBeenCalledWith({
         fileId: "file-summary",
-        versionNumber: 1,
+        versionNumber: summaryVersions[0]!.versionNumber,
         expectedScope: scopeA,
       });
     });
@@ -1177,7 +1173,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
     ).toBeTruthy();
   });
 
-  it("offers open, show, save, history, move and delete in a row's ··· menu", async () => {
+  it("offers open, show, save, move and delete in a row's ··· menu, and no version history", async () => {
     const { zeke, user } = await mountStudio(snapshotWithFiles([deckFile, modelFile]), {
       listStudioLibraryFileVersions: async (req) => ({
         ok: true,
@@ -1215,15 +1211,10 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
     for (const name of ["Open in app", "Show in Finder", "Save a copy", "Delete"]) {
       expect(await screen.findByRole("menuitem", { name })).toBeTruthy();
     }
-    await user.click(screen.getByRole("menuitem", { name: "Version history" }));
-    expect(await screen.findByRole("menuitem", { name: /^v2/ })).toBeTruthy();
-    await user.click(screen.getByRole("menuitem", { name: /^v1/ }));
-    await waitFor(() =>
-      expect(studioStore.getState().previewTarget).toEqual({
-        fileId: "file-model",
-        versionNumber: 1,
-      }),
-    );
+    // No version history: earlier states are silent checkpoints an agent brings back.
+    expect(screen.queryByRole("menuitem", { name: "Version history" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /^v\d/ })).toBeNull();
+    await user.keyboard("{Escape}");
 
     await user.click(screen.getByRole("button", { name: "Actions for Enterprise Variance Model" }));
     await user.click(await screen.findByRole("menuitem", { name: "Move to project" }));
@@ -1321,7 +1312,10 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
     const cards = await within(turn).findByRole("list", { name: "Files from this turn" });
     const deckCard = within(cards).getByRole("button", { name: "Open Q3 Board Deck" });
     expect(deckCard.textContent).toContain("Slides");
-    expect(deckCard.textContent).toContain("2 KB");
+    // A Studio document reads as its kind and when it was updated: no size, no revision.
+    expect(deckCard.textContent).toContain("Updated");
+    expect(deckCard.textContent).not.toContain("KB");
+    expect(deckCard.textContent).not.toMatch(/\bv\d/);
     expectNoNativeSuffix(turn.textContent);
     // A 1px card: no coloured left stripe.
     expect(deckCard.className).not.toMatch(/border-l-(?!0)/);

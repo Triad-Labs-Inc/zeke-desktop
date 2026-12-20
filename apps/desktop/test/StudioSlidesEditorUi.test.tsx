@@ -368,7 +368,7 @@ describe("<StudioSlidesEditor>", () => {
     });
     const banner = await screen.findByTestId("decks-conflict-banner");
     expect(banner.textContent).toContain(
-      "This deck changed to v4 while you were editing. Reload to see the latest version, or reapply your edit on top.",
+      "This deck changed while you were editing. Reload to see the latest, or reapply your edit on top.",
     );
     expect(within(banner).getByRole("button", { name: "Reapply edit" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Undo" }).hasAttribute("disabled")).toBe(true);
@@ -717,7 +717,7 @@ describe("the Slides editor in the Studio preview pane", () => {
     });
   });
 
-  it("shows an older version read-only and exports that version", async () => {
+  it("shows a stale deck read-only with no version chrome and exports what it shows", async () => {
     const zeke = stubZeke({});
     const file = deckFile("file-hist-1", "ver-2");
     const v1 = deckVersion(file.fileId, 1);
@@ -725,11 +725,12 @@ describe("the Slides editor in the Studio preview pane", () => {
     slideStore(deckPayload(file, v1, false), [v2, v1], 1);
     render(<StudioPreviewPane />);
 
-    expect(screen.getByText("Studio · Version 1, read-only")).toBeTruthy();
+    expect(screen.queryByText(/Version 1/)).toBeNull();
     expect(screen.queryByRole("button", { name: "New slide" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Publish to a Space" })).toBeNull();
     openMoreMenu();
-    expect(screen.getByRole("menuitem", { name: "Open version 2, the latest" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /^Open version/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /^Restore version/ })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "PowerPoint" }));
     await waitFor(() => {
       const call = zeke.studioCalls.find((c) => c.name === "saveStudioDocumentExportToDownloads");
@@ -873,7 +874,6 @@ const openWithCutPicture = () => {
     <StudioSlidesDocument
       payload={payload}
       title="Q4 Review"
-      historicalVersionNumber={null}
       menuGroups={[]}
       onPatchDocument={async () => ({ ok: false, error: "internal_error", message: "No." })}
       onRefreshLatest={onRefreshLatest}

@@ -42,6 +42,12 @@ class TransientScanError extends Data.TaggedError("TransientScanError")<{
   readonly message: string;
 }> {}
 
+/**
+ * These scenarios keep several uncompressed copies on purpose: the version
+ * restore core they harden is the same one checkpoint restores run through.
+ */
+const legacyRetention = 20;
+
 describe("Studio M1 version history, verified CoW snapshots, external watch & recovery", () => {
   it.effect(
     "stages verified CoW snapshots with mandatory SHA-256 read-back and falls back safely to handle-bound O_NOFOLLOW copy on unsupported filesystems",
@@ -133,6 +139,7 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
           writeFileSync(workFile, "# Report v1\nOriginal verified bytes.");
           const c1 = yield* captureChatWorkFiles(store, dirs, scopeA, chat.data.chatId, {
             strictVerify: true,
+            maxVersions: legacyRetention,
           });
           assert.strictEqual(c1.captured.length, 1);
           const fileId = c1.captured[0]!.file.fileId;
@@ -140,6 +147,7 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
           writeFileSync(workFile, "# Report v2\nLive current version bytes.");
           const c2 = yield* captureChatWorkFiles(store, dirs, scopeA, chat.data.chatId, {
             strictVerify: true,
+            maxVersions: legacyRetention,
           });
           assert.strictEqual(c2.captured.length, 1);
 
@@ -208,94 +216,6 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
       }),
   );
 
-  it.effect(
-    "protects unsaved external edits before restore (v2 external edit, v3 restored v1, and v2 remains restorable)",
-    () =>
-      Effect.gen(function* () {
-        const harness = makeStudioHarness();
-        yield* Effect.gen(function* () {
-          const studio = yield* Studio;
-          const store = yield* StudioStore;
-          const dirs = yield* StudioDirectories;
-
-          const chat = yield* studio.createChat({ title: "Preserve External Edit" });
-          assert.isTrue(chat.ok);
-          if (!chat.ok) return;
-          const workDir = (yield* dirs.ensureChatWorkDir(scopeA, chat.data.chatId)).workDir;
-          writeFileSync(path.join(workDir, "brief.md"), "Version 1 original token alpha-one.");
-          const c1 = yield* captureChatWorkFiles(store, dirs, scopeA, chat.data.chatId, {
-            strictVerify: true,
-          });
-          const fileId = c1.captured[0]!.file.fileId;
-          const file = (yield* store.getLibraryFile(scopeA, fileId))!;
-          const currentAbs = path.join(dirs.scopeDir(scopeA), ...file.storagePath.split("/"));
-
-          // Externally edit current/ directly WITHOUT capturing first.
-          writeFileSync(currentAbs, "Unsaved external edit token beta-two.");
-
-          const beforeRestoreEvents = harness.changed.length;
-          const restoredV1 = yield* studio.restoreLibraryFileVersion({
-            fileId,
-            versionNumber: 1,
-            expectedScope: scopeA,
-          });
-          assert.isTrue(restoredV1.ok);
-          if (!restoredV1.ok) return;
-
-          // External edit preserved as v2; restore recorded as v3; current/ equals v1.
-          assert.strictEqual(restoredV1.data.preservedExternalEditVersion?.versionNumber, 2);
-          assert.strictEqual(restoredV1.data.version.versionNumber, 3);
-          assert.strictEqual(
-            readFileSync(currentAbs, "utf8"),
-            "Version 1 original token alpha-one.",
-          );
-
-          // Emitted library_file_upserted patch for the restored file.
-          const newPatches = harness.changed.slice(beforeRestoreEvents).flatMap((e) => e.patches);
-          assert.isTrue(
-            newPatches.some((p) => p.kind === "library_file_upserted" && p.file.fileId === fileId),
-          );
-
-          // FTS5 re-indexed with restored v1 content.
-          const searchV1 = yield* studio.searchLibraryFiles({
-            query: "alpha-one",
-            expectedScope: scopeA,
-          });
-          assert.isTrue(searchV1.ok);
-          if (searchV1.ok) {
-            assert.strictEqual(searchV1.data.length, 1);
-          }
-
-          // Preserved external edit v2 is itself restorable!
-          const restoredV2 = yield* studio.restoreLibraryFileVersion({
-            fileId,
-            versionNumber: 2,
-            expectedScope: scopeA,
-          });
-          assert.isTrue(restoredV2.ok);
-          if (!restoredV2.ok) return;
-          assert.isNull(restoredV2.data.preservedExternalEditVersion);
-          assert.strictEqual(restoredV2.data.version.versionNumber, 4);
-          assert.strictEqual(
-            readFileSync(currentAbs, "utf8"),
-            "Unsaved external edit token beta-two.",
-          );
-
-          const versionsAns = yield* studio.listLibraryFileVersions({
-            fileId,
-            expectedScope: scopeA,
-          });
-          assert.isTrue(versionsAns.ok);
-          if (versionsAns.ok) {
-            assert.deepStrictEqual(
-              versionsAns.data.map((v) => v.versionNumber),
-              [4, 3, 2, 1],
-            );
-          }
-        }).pipe(Effect.provide(harness.layer));
-      }),
-  );
-
   it.live(
     "serializes concurrent external edits, skips identical saves, detects external rename ambiguity without guessing, and disposes watchers cleanly",
     () =>
@@ -333,6 +253,7 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
             runPromise,
             settleDelayMs: 40,
             maxWatchers: 4,
+            maxVersions: legacyRetention,
           });
 
           const chat = yield* studio.createChat({ title: "External Watch Test" });
@@ -342,6 +263,7 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
           writeFileSync(path.join(workDir, "model.csv"), "k,v\na,1\n");
           const c1 = yield* captureChatWorkFiles(store, dirs, scopeA, chat.data.chatId, {
             strictVerify: true,
+            maxVersions: legacyRetention,
           });
           const fileId = c1.captured[0]!.file.fileId;
           const file = (yield* store.getLibraryFile(scopeA, fileId))!;
@@ -420,6 +342,7 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
             scopeA,
             fileId,
             1,
+            { maxVersions: legacyRetention },
           );
           assert.isTrue(restored.ok);
           assert.isUndefined(watcher.getRenameAmbiguity(scopeA, fileId));
@@ -521,7 +444,10 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
           )!;
           const alphaWork = path.join(workDir, "alpha.md");
           writeFileSync(alphaWork, "Alpha output v2");
-          yield* captureChatWorkFiles(store, dirs, scopeA, chatId, { strictVerify: true });
+          yield* captureChatWorkFiles(store, dirs, scopeA, chatId, {
+            strictVerify: true,
+            maxVersions: legacyRetention,
+          });
 
           const alphaCurrentAbs = path.join(
             dirs.scopeDir(scopeA),
@@ -536,6 +462,7 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
             alphaFile.fileId,
             1,
             {
+              maxVersions: legacyRetention,
               beforePublishCurrent: () =>
                 Effect.fail(
                   new StudioPromotionError({
@@ -567,7 +494,7 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
   );
 
   it.effect(
-    "prunes beyond 20 versions retaining v1 (pinned) plus newest 19 (v7..v25) and removes pruned snapshots from disk",
+    "keeps only the latest uncompressed copy in versions/ and every earlier state as a compressed checkpoint",
     () =>
       Effect.gen(function* () {
         const harness = makeStudioHarness();
@@ -576,7 +503,7 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
           const store = yield* StudioStore;
           const dirs = yield* StudioDirectories;
 
-          const chat = yield* studio.createChat({ title: "Pruning 25 Versions" });
+          const chat = yield* studio.createChat({ title: "Pruning Versions" });
           assert.isTrue(chat.ok);
           if (!chat.ok) return;
           const workDir = (yield* dirs.ensureChatWorkDir(scopeA, chat.data.chatId)).workDir;
@@ -594,43 +521,30 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
             }
           }
 
+          // One committed copy on disk; the revision number still counts every save.
           const versions = yield* store.listLibraryFileVersions(scopeA, fileId);
-          assert.strictEqual(versions.length, 20);
-          const numbers = versions.map((v) => v.versionNumber);
-          assert.strictEqual(numbers[0], 25);
-          assert.strictEqual(numbers.at(-1), 1);
-          assert.isTrue(versions.at(-1)?.pinned);
-          for (let pruned = 2; pruned <= 6; pruned += 1) {
-            assert.isFalse(numbers.includes(pruned));
-          }
-          for (let kept = 7; kept <= 25; kept += 1) {
-            assert.isTrue(numbers.includes(kept));
-          }
-
-          // Snapshot files on disk match exactly the 20 retained versions: v1 + v7..v25 (v2..v6 deleted).
+          assert.strictEqual(versions.length, 1);
+          assert.strictEqual(versions[0]?.versionNumber, 25);
           const versionsDir = dirs.libraryFilePaths(scopeA, fileId).versionsDir;
-          const onDisk = readdirSync(versionsDir).toSorted();
-          const expectedOnDisk = versions.map((v) => path.basename(v.snapshotPath)).toSorted();
-          assert.deepStrictEqual(onDisk, expectedOnDisk);
-          assert.strictEqual(onDisk.length, 20);
-          for (let pruned = 2; pruned <= 6; pruned += 1) {
-            assert.isFalse(onDisk.some((name) => name.startsWith(`v${pruned}-`)));
-          }
+          const onDisk = readdirSync(versionsDir);
+          assert.deepStrictEqual(onDisk, [path.basename(versions[0]!.snapshotPath)]);
 
-          // Restoring v1 after 25 versions records v26 and prunes v7 so total remains 20!
-          const restoredV1 = yield* studio.restoreLibraryFileVersion({
+          // Every save is a checkpoint, newest first.
+          const checkpoints = yield* store.listLibraryCheckpoints(scopeA, fileId, 100);
+          assert.strictEqual(checkpoints.length, 25);
+          assert.strictEqual(checkpoints[0]?.seq, 25);
+          assert.strictEqual(checkpoints.at(-1)?.seq, 1);
+          assert.strictEqual(checkpoints[0]?.sha256, versions[0]?.sha256);
+
+          // Restoring the latest copy (the rename-repair path) still works and keeps one copy.
+          const restoredLatest = yield* studio.restoreLibraryFileVersion({
             fileId,
-            versionNumber: 1,
+            versionNumber: 25,
             expectedScope: scopeA,
           });
-          assert.isTrue(restoredV1.ok);
-          if (!restoredV1.ok) return;
-          assert.strictEqual(restoredV1.data.version.versionNumber, 26);
-          const afterRestore = yield* store.listLibraryFileVersions(scopeA, fileId);
-          assert.strictEqual(afterRestore.length, 20);
-          assert.isFalse(afterRestore.some((v) => v.versionNumber === 7));
-          assert.isTrue(afterRestore.some((v) => v.versionNumber === 1));
-          assert.isTrue(afterRestore.some((v) => v.versionNumber === 26));
+          assert.isTrue(restoredLatest.ok);
+          assert.strictEqual((yield* store.listLibraryFileVersions(scopeA, fileId)).length, 1);
+          assert.strictEqual(readdirSync(versionsDir).length, 1);
         }).pipe(Effect.provide(harness.layer));
       }),
   );
@@ -657,11 +571,13 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
           writeFileSync(docA, "Plan v1");
           const c1 = yield* captureChatWorkFiles(store, dirs, scopeA, chatA.data.chatId, {
             strictVerify: true,
+            maxVersions: legacyRetention,
           });
           const fileIdA = c1.captured[0]!.file.fileId;
           writeFileSync(docA, "Plan v2");
           yield* captureChatWorkFiles(store, dirs, scopeA, chatA.data.chatId, {
             strictVerify: true,
+            maxVersions: legacyRetention,
           });
 
           // Scope A lists and restores cleanly via IPC.

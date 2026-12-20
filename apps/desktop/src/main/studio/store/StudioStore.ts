@@ -288,6 +288,17 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       recordCopiedFrom: lift((db) => db.recordCopiedFrom),
       getCopiedFrom: lift((db) => db.getCopiedFrom),
       listCopiedFrom: lift((db) => db.listCopiedFrom),
+      recordLibraryCheckpoint: lift((db) => db.recordLibraryCheckpoint),
+      listLibraryCheckpoints: lift((db) => db.listLibraryCheckpoints),
+      countLibraryCheckpoints: lift((db) => db.countLibraryCheckpoints),
+      getLibraryCheckpoint: lift((db) => db.getLibraryCheckpoint),
+      getLibraryCheckpointPayload: lift((db) => db.getLibraryCheckpointPayload),
+      pruneLibraryCheckpoints: lift((db) => db.pruneLibraryCheckpoints),
+      recordTurnSnapshot: lift((db) => db.recordTurnSnapshot),
+      completeTurnSnapshot: lift((db) => db.completeTurnSnapshot),
+      getTurnSnapshot: lift((db) => db.getTurnSnapshot),
+      listChatTurnSnapshots: lift((db) => db.listChatTurnSnapshots),
+      markTurnSnapshotRestored: lift((db) => db.markTurnSnapshotRestored),
     };
 
     return service;
@@ -301,6 +312,10 @@ export class StudioStore extends Context.Service<StudioStore, StudioStoreService
 }
 
 export type {
+  PruneLibraryCheckpointsOptions,
+  RecordLibraryCheckpointInput,
+  RecordLibraryCheckpointResult,
+  RecordTurnSnapshotInput,
   AttachCodebaseInput,
   DetachCodebaseResult,
   UpdateCodebaseInput,
@@ -359,3 +374,8 @@ export {
   studioScopeHash,
 } from "./studioStoreFiles.ts";
 export { studioSchemaVersion } from "./studioMigrations.ts";
+export type {
+  StudioCheckpointEncoding,
+  StudioCodingTurnSnapshot,
+  StudioLibraryCheckpoint,
+} from "./studioCheckpointOps.ts";

@@ -255,7 +255,12 @@ export const makeFakeAdapter = (options: FakeAdapterOptions = {}): HarnessAdapte
               }
               const res = await ops.execute(rec);
               results.push(res);
-              if (res.ok && res.operation !== "export") {
+              if (
+                res.ok &&
+                (res.operation === "create" ||
+                  res.operation === "read" ||
+                  res.operation === "patch")
+              ) {
                 lastFileId = res.data.file.fileId;
                 lastVersionId = res.data.version.versionId;
                 lastVersionNumber = res.data.version.versionNumber;

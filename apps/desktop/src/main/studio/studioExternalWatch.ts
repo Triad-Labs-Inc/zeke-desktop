@@ -341,6 +341,7 @@ export const makeStudioExternalWatchController = (deps: StudioExternalWatchContr
           skipIfLatestMatches: true,
           publishCurrent: false,
           pruneMaxVersions: maxVersions,
+          checkpointSummary: "Edited in another app",
         });
 
         const clearedAmbiguity = ambiguities.delete(key);

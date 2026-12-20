@@ -42,6 +42,10 @@ import {
   type StagedAttachmentEntry,
 } from "./studioStagedManifest.ts";
 import { extractIndexableTextAsync, isRichOffThreadIndexableFile } from "./studioTextExtract.ts";
+import {
+  backfillCheckpointsFromVersions,
+  recordCheckpointFromFile,
+} from "./studioLibraryCheckpoints.ts";
 
 export {
   cleanupUncommittedDir,
@@ -69,7 +73,12 @@ export {
  * import, post-run/pre-delete capture, and legacy directory migration.
  */
 
-export const studioMaxLibraryVersions = 20;
+/**
+ * Uncompressed copies kept in `library/<fileId>/versions/`: the latest
+ * committed one only (`current/` is republished and verified from it).
+ * Earlier states live on as compressed checkpoints (`studioLibraryCheckpoints.ts`).
+ */
+export const studioMaxLibraryVersions = 1;
 
 /** Per-key Effect semaphore serializer with automatic idle map cleanup. */
 export const makeKeyedEffectLock = () => {
@@ -123,8 +132,10 @@ export const extractIndexableTextEffect = (
 
 /**
  * Selects version IDs to prune when total versions exceed `maxVersions`.
- * `versionsDesc` is sorted newest-first (`version_number DESC`).
- * Always preserves: latest (`versionsDesc[0]`), `v1`, and any `pinned` version.
+ * `versionsDesc` is newest-first with the file's `latest_version_id` row
+ * first (`listLibraryFileVersions`). Always preserves that latest row and any
+ * row newer than it (a concurrent external save archived while a restore was
+ * publishing, not yet superseded by a later save).
  */
 export const selectPrunableVersionIds = (
   versionsDesc: ReadonlyArray<StudioLibraryFileVersion>,
@@ -133,13 +144,13 @@ export const selectPrunableVersionIds = (
   if (versionsDesc.length <= maxVersions) {
     return [];
   }
-  const protectedIds = new Set<string>();
   const latest = versionsDesc[0];
-  if (latest !== undefined) {
-    protectedIds.add(latest.versionId);
+  if (latest === undefined) {
+    return [];
   }
+  const protectedIds = new Set<string>([latest.versionId]);
   for (const v of versionsDesc) {
-    if (v.versionNumber === 1 || v.pinned) {
+    if (v.versionNumber > latest.versionNumber) {
       protectedIds.add(v.versionId);
     }
   }
@@ -160,6 +171,17 @@ export const pruneExcessVersions = (
     const prunableIds = selectPrunableVersionIds(versionsDesc, maxVersions);
     if (prunableIds.length === 0) {
       return 0;
+    }
+    // History saved before checkpoints existed becomes checkpoints before its copies go.
+    const file = yield* store.getLibraryFile(scope, fileId, { includeDeleted: true });
+    if (file !== undefined) {
+      yield* backfillCheckpointsFromVersions({
+        store,
+        directories,
+        scope,
+        file,
+        versions: versionsDesc,
+      });
     }
     const deletedRows = yield* store.deleteLibraryFileVersions(scope, fileId, prunableIds);
     const versionsDir = directories.libraryFilePaths(scope, fileId).versionsDir;
@@ -182,6 +204,18 @@ export const pruneExcessVersions = (
     }
     return deletedRows.length;
   });
+
+/** What a checkpoint says about the save that made it, when its caller names none. */
+const defaultCheckpointSummary = (args: {
+  readonly isNewFile: boolean;
+  readonly origin: StudioLibraryFileOrigin;
+  readonly runId: string | null;
+}): string => {
+  if (args.isNewFile) {
+    return args.origin === "generated" ? "Created" : "Added";
+  }
+  return args.runId !== null ? "Changed by the agent" : "Saved";
+};
 
 const ensureImmutableSnapshotAsync = async (
   srcAbsPath: string,
@@ -295,6 +329,11 @@ export interface PromoteFileVersionArgs {
    */
   readonly preferCoWFromSource?: boolean;
   readonly pruneMaxVersions?: number;
+  /**
+   * The short human note on the silent checkpoint this save records
+   * (`Edited in Slides`, `Before restore`); a plain default when left out.
+   */
+  readonly checkpointSummary?: string;
   /**
    * Optional optimistic live-file guard: when set, verifies live `current/`
    * still hashes to `expectedLiveSha256` before committing. If live `current/`
@@ -514,6 +553,7 @@ export const promoteFileVersionToLibrary = (
         runId: null,
         skipIfLatestMatches: false,
         publishCurrent: false,
+        checkpointSummary: "Edited in another app",
         ...(archiveOnly ? { preserveExistingLatest: true } : {}),
       });
 
@@ -922,6 +962,33 @@ export const promoteFileVersionToLibrary = (
           }
         }
       }
+
+      // Every committed state is checkpointed (compressed, deduplicated) before older
+      // uncompressed copies are pruned below; a checkpoint never fails the save.
+      yield* backfillCheckpointsFromVersions({
+        store,
+        directories,
+        scope,
+        file: finalFile,
+        versions: existingVersions,
+      });
+      yield* recordCheckpointFromFile({
+        store,
+        directories,
+        scope,
+        file: finalFile,
+        absPath: snapshotAbs,
+        sizeBytes: staged.sizeBytes,
+        expectedSha256: staged.sha256,
+        summary:
+          args.checkpointSummary ??
+          defaultCheckpointSummary({
+            isNewFile,
+            origin: finalFile.origin,
+            runId: args.runId ?? null,
+          }),
+        runId: args.runId ?? null,
+      });
 
       const indexSourceAbs = shouldPublishCurrent ? currentAbs : snapshotAbs;
       // Rich binary formats (e.g. PDF) are extracted strictly off-thread by

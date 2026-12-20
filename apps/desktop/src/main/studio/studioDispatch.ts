@@ -99,6 +99,11 @@ export interface StudioDispatchDeps {
   readonly checkoutLeases?: StudioCheckoutLeases;
   /** Tests pass a fixed `git` (or `null` for none); the app looks one up. */
   readonly gitBinary?: string | null;
+  /**
+   * Runs once a run's checkout is ready and before the agent starts: takes a
+   * Git-backed turn's starting snapshot, so the turn can be undone.
+   */
+  readonly onCheckoutReady?: (entry: QueuedRunEntry, workDir: string) => Effect.Effect<void>;
 }
 
 export interface StartRunExtraOptions {
@@ -470,6 +475,14 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           });
         }
         return;
+      }
+
+      if (deps.onCheckoutReady !== undefined) {
+        yield* deps.onCheckoutReady(entry, checkout.workDir);
+        if (shouldAbortStartup(entry)) {
+          yield* finalizeAbortedStartup(entry);
+          return;
+        }
       }
 
       const sessionPolicy = deps.getProviderSessionPolicy?.(entry.target.provider) ?? {

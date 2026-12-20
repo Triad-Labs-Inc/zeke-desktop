@@ -39,6 +39,7 @@ import {
   studioMaxFileBytes,
 } from "../src/studio/fsHelpers.ts";
 import { makeTempDir } from "./studioRunnerTestHelpers.ts";
+import { checkpointTexts } from "./studioCheckpointTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
 describe("Studio M1 Stage C Hardening · Containment, durability, PDF extraction & production account removal", () => {
@@ -160,15 +161,14 @@ describe("Studio M1 Stage C Hardening · Containment, durability, PDF extraction
           const secondCapture = yield* captureChatWorkFiles(store, dirs, scopeA, chatId);
           assert.strictEqual(secondCapture.captured.length, 1);
 
+          // The external edit became v2 before v3 replaced it; it is kept as a checkpoint.
           const versionsAfter = yield* store.listLibraryFileVersions(scopeA, fileId);
-          assert.strictEqual(versionsAfter.length, 3);
+          assert.deepStrictEqual(
+            versionsAfter.map((v) => v.versionNumber),
+            [3],
+          );
           assert.strictEqual(readFileSync(currentAbs, "utf8"), "v3-agent-revision");
-          const preservedV2 = versionsAfter.find((v) => v.versionNumber === 2);
-          assert.isDefined(preservedV2);
-          if (preservedV2) {
-            const v2Snap = path.join(dirs.scopeDir(scopeA), ...preservedV2.snapshotPath.split("/"));
-            assert.strictEqual(readFileSync(v2Snap, "utf8"), "v2-external-user-edit");
-          }
+          assert.include(yield* checkpointTexts(store, scopeA, fileId), "v2-external-user-edit");
 
           // 2. Pre-commit crash artifact at deterministic `v4.md` MUST NOT block v4 promotion.
           writeFileSync(path.join(libPaths.versionsDir, "v4.md"), "stale-crashed-bytes");
@@ -184,11 +184,10 @@ describe("Studio M1 Stage C Hardening · Containment, durability, PDF extraction
           const recovery = yield* recoverInterruptedScopeStorage(store, dirs, scopeA);
           assert.isTrue(recovery.repairedFileIds.includes(fileId));
           assert.isFalse(existsSync(crashBackupPath));
-          const versionsPostRecovery = yield* store.listLibraryFileVersions(scopeA, fileId);
-          const recoveredBodies = versionsPostRecovery.map((v) =>
-            readFileSync(path.join(dirs.scopeDir(scopeA), ...v.snapshotPath.split("/")), "utf8"),
+          assert.include(
+            yield* checkpointTexts(store, scopeA, fileId),
+            "unique-interrupted-restore-save",
           );
-          assert.isTrue(recoveredBodies.includes("unique-interrupted-restore-save"));
 
           // 4. Oversized live external edit (> 256 MiB) is NEVER overwritten by recovery.
           const oversizedId = "file-oversized-live";
@@ -524,17 +523,10 @@ describe("Studio M1 Stage C Hardening · Containment, durability, PDF extraction
             strictVerify: true,
           });
           assert.strictEqual(strictRes.skippedRegularFiles, 0);
-          const versionsAfterStrict = yield* store.listLibraryFileVersions(scopeA, fileId);
-          const hasWorkCopySnapshot = versionsAfterStrict.some((v) => {
-            const p = path.join(dirs.scopeDir(scopeA), ...v.snapshotPath.split("/"));
-            return existsSync(p) && readFileSync(p, "utf8") === "last-surviving-v1-bytes";
-          });
-          const hasExternalEditSnapshot = versionsAfterStrict.some((v) => {
-            const p = path.join(dirs.scopeDir(scopeA), ...v.snapshotPath.split("/"));
-            return existsSync(p) && readFileSync(p, "utf8") === "unsaved-external-edit-in-current";
-          });
-          assert.isTrue(hasWorkCopySnapshot);
-          assert.isTrue(hasExternalEditSnapshot);
+          // Both survive: as the kept copy or as checkpoints.
+          const textsAfterStrict = yield* checkpointTexts(store, scopeA, fileId);
+          assert.include(textsAfterStrict, "last-surviving-v1-bytes");
+          assert.include(textsAfterStrict, "unsaved-external-edit-in-current");
           // Live `current/` MUST remain on the active external edit (never reverted to stale work copy)!
           assert.strictEqual(readFileSync(currentAbs, "utf8"), "unsaved-external-edit-in-current");
 

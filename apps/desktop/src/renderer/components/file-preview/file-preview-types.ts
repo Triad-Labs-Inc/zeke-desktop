@@ -4,13 +4,6 @@
  * Plain TypeScript — ZERO Effect imports, ZERO pdfjs-dist imports.
  */
 
-export interface FilePreviewVersionOption {
-  readonly versionNumber: number;
-  readonly sizeBytes: number;
-  readonly isLatest: boolean;
-  readonly isInitial: boolean;
-}
-
 export type FilePreviewLoadedState =
   | { readonly status: "idle" }
   | { readonly status: "loading" }
@@ -33,9 +26,11 @@ export interface FilePreviewSource {
   readonly subtitlePath?: string;
   readonly mimeType: string;
   readonly sizeBytes: number;
+  /**
+   * The saved revision the preview shows, for keying viewers only; the window
+   * never shows revision numbers (earlier states are silent checkpoints).
+   */
   readonly activeVersionNumber?: number | null;
-  readonly isHistorical?: boolean;
-  readonly versions?: ReadonlyArray<FilePreviewVersionOption>;
   /** Source conversation status: non-null links to the chat; `deleted` shows a calm detached note. */
   readonly sourceChat?:
     | { readonly status: "active"; readonly chatId: string; readonly title: string | null }
@@ -44,25 +39,7 @@ export interface FilePreviewSource {
   readonly loaded: FilePreviewLoadedState;
 }
 
-const latestVersionNumber = (source: FilePreviewSource): number | null =>
-  (source.versions ?? []).find((v) => v.isLatest)?.versionNumber ?? null;
-
-/** The version the preview shows, or the latest when none was picked. */
-export const previewActiveVersionNumber = (source: FilePreviewSource): number | null =>
-  source.activeVersionNumber ?? latestVersionNumber(source);
-
-/** Whether the preview shows an older version than the latest. */
-export const isHistoricalPreview = (source: FilePreviewSource): boolean => {
-  const latest = latestVersionNumber(source);
-  return (
-    source.isHistorical === true ||
-    (latest !== null && previewActiveVersionNumber(source) !== latest)
-  );
-};
-
 export interface FilePreviewActions {
-  readonly onSelectVersion?: (versionNumber: number) => void;
-  readonly onRestoreVersion?: (versionNumber: number) => Promise<boolean>;
   readonly onReveal?: () => Promise<void>;
   readonly onOpenExternal?: () => Promise<void>;
   readonly onSaveCopy?: () => Promise<void>;

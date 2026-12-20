@@ -32,6 +32,7 @@ import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 
 type HarnessRunInput = Parameters<HarnessAdapter["startRun"]>[0];
+import { makeTestDocumentOps } from "./studioCheckpointTestHelpers.ts";
 import { cleanupTempDirs, makeTempDir, waitForEffect } from "./studioRunnerTestHelpers.ts";
 import {
   makeStudioHarness,
@@ -335,34 +336,32 @@ describe("Studio M1 combined end-to-end workflow regression suite", () => {
           assert.strictEqual(agyPatchedFileId, slideFileId);
           assert.strictEqual(agyPatchedVersionNumber, 2);
 
-          // Verify runner-attributed version history (v1 -> turn1, v2 -> turn2), then restore v1 -> v3 keeping v2.
-          const preRestoreVersions = requireOk(
-            yield* studio.listLibraryFileVersions({ fileId: slideFileId, expectedScope: scopeA }),
+          // Runner-attributed history (turn 1 made the first point, turn 2 the second), then
+          // restore the first point as v3; only the latest copy stays uncompressed.
+          const store = yield* StudioStore;
+          const directories = yield* StudioDirectories;
+          const points = yield* store.listLibraryCheckpoints(scopeA, slideFileId, 10);
+          assert.deepStrictEqual(
+            points.map((point) => point.sourceRunId),
+            [turn2.run.runId, turn1.run.runId],
           );
-          assert.strictEqual(
-            preRestoreVersions.find((v) => v.versionNumber === 1)?.runId,
-            turn1.run.runId,
-          );
-          assert.strictEqual(
-            preRestoreVersions.find((v) => v.versionNumber === 2)?.runId,
-            turn2.run.runId,
-          );
-
-          const restored = requireOk(
-            yield* studio.restoreLibraryFileVersion({
+          const docOps = makeTestDocumentOps(store, directories);
+          const restoredPoint = yield* docOps.execute(
+            { scope: scopeA, chatId: chatA.data.chatId, caller: "agent" },
+            {
+              operation: "history_restore",
               fileId: slideFileId,
-              versionNumber: 1,
-              expectedScope: scopeA,
-            }),
+              checkpointId: points[1]!.checkpointId,
+            },
           );
-          assert.strictEqual(restored.version.versionNumber, 3);
+          assert.isTrue(restoredPoint.ok, restoredPoint.ok ? "" : restoredPoint.message);
 
           const versions = requireOk(
             yield* studio.listLibraryFileVersions({ fileId: slideFileId, expectedScope: scopeA }),
           );
           assert.deepStrictEqual(
             versions.map((v) => v.versionNumber),
-            [3, 2, 1],
+            [3],
           );
           const readRestored = requireOk(
             yield* studio.readDocument({ fileId: slideFileId, expectedScope: scopeA }),
@@ -960,7 +959,7 @@ describe("Studio M1 combined end-to-end workflow regression suite", () => {
           );
           assert.deepStrictEqual(
             bVersions.map((v) => v.versionNumber),
-            [2, 1],
+            [2],
           );
 
           const bSlideSearch = requireOk(

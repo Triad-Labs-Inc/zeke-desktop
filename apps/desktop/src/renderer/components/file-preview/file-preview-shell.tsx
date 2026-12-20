@@ -19,8 +19,6 @@ import { escapeClosesPreview } from "../../lib/previewEscape.ts";
 import {
   type FilePreviewActions,
   type FilePreviewSource,
-  isHistoricalPreview,
-  previewActiveVersionNumber,
   resolveRegisteredViewer,
   viewerSupportsZoom,
 } from "./file-preview-types.ts";
@@ -338,8 +336,7 @@ export function FilePreviewShell({
     source.subtitlePath ?? source.displayName,
   );
   const supportsZoom = customViewer === undefined && viewerSupportsZoom(viewer);
-  const activeVersionNumber = previewActiveVersionNumber(source);
-  const isHistorical = isHistoricalPreview(source);
+  const activeVersionNumber = source.activeVersionNumber ?? null;
   const displaySizeBytes =
     source.loaded.status === "ready" ? source.loaded.sizeBytes : source.sizeBytes;
 
@@ -392,9 +389,6 @@ export function FilePreviewShell({
           source={source}
           actions={actions}
           busy={busy}
-          versions={source.versions ?? []}
-          activeVersionNumber={activeVersionNumber}
-          isHistorical={isHistorical}
           displaySizeBytes={displaySizeBytes}
           supportsZoom={supportsZoom}
           zoom={zoom}

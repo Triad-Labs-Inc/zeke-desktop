@@ -298,6 +298,47 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       ALTER TABLE provider_sessions ADD COLUMN work_dir TEXT;
     `);
   },
+  // Migration 6 (user_version 5 -> 6): Silent checkpoints and coding turn snapshots.
+  // `library_file_checkpoints`: compressed copies of a library file's earlier
+  // states (`node:zlib`, deduplicated by SHA-256, pruned by count and bytes), so
+  // `library/<fileId>/versions/` keeps only the latest committed copy
+  // (`studioCheckpointOps.ts`). `coding_turn_snapshots`: the Git tree a coding
+  // turn started from (and ended at), written to a private object store under
+  // `<scopeDir>/snapshots/<chatId>/`, so the turn can be undone without touching
+  // the person's own repository (`studioTurnSnapshots.ts`).
+  (database) => {
+    database.exec(`
+      CREATE TABLE library_file_checkpoints (
+        checkpoint_id TEXT PRIMARY KEY,
+        file_id TEXT NOT NULL REFERENCES library_files (file_id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        encoding TEXT NOT NULL CHECK (encoding IN ('br', 'gzip')),
+        uncompressed_bytes INTEGER NOT NULL,
+        compressed_bytes INTEGER NOT NULL,
+        payload BLOB NOT NULL,
+        summary TEXT,
+        source_run_id TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (file_id, seq)
+      ) STRICT;
+      CREATE INDEX idx_library_file_checkpoints_file_seq
+        ON library_file_checkpoints (file_id, seq DESC);
+
+      CREATE TABLE coding_turn_snapshots (
+        run_id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        codebase_id TEXT NOT NULL,
+        work_dir TEXT NOT NULL,
+        pre_tree_oid TEXT NOT NULL,
+        post_tree_oid TEXT,
+        restored_at TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX idx_coding_turn_snapshots_chat_created
+        ON coding_turn_snapshots (chat_id, created_at DESC);
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -451,6 +492,29 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "created_at",
     "updated_at",
   ],
+  library_file_checkpoints: [
+    "checkpoint_id",
+    "file_id",
+    "seq",
+    "sha256",
+    "encoding",
+    "uncompressed_bytes",
+    "compressed_bytes",
+    "payload",
+    "summary",
+    "source_run_id",
+    "created_at",
+  ],
+  coding_turn_snapshots: [
+    "run_id",
+    "chat_id",
+    "codebase_id",
+    "work_dir",
+    "pre_tree_oid",
+    "post_tree_oid",
+    "restored_at",
+    "created_at",
+  ],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -463,6 +527,8 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   projects: 3,
   studio_settings: 3,
   project_codebases: 4,
+  library_file_checkpoints: 6,
+  coding_turn_snapshots: 6,
 };
 
 /**

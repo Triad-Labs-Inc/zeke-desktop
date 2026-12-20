@@ -348,7 +348,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
           className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
         >
           <LockIcon aria-hidden="true" className="size-3" />
-          Read-only version
+          Read-only
         </span>
       )}
 

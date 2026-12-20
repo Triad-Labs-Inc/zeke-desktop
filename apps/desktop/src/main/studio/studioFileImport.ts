@@ -385,6 +385,7 @@ export const importAttachmentsToLibrary = (args: {
           sourceChatId: chatId,
           originalPathOverride: copied.ref.relativePath,
           writeLibraryOriginal: false,
+          checkpointSummary: "Imported",
           ...(args.fileLock !== undefined ? { fileLock: args.fileLock } : {}),
           onCommitted: () => {
             committedToStore = true;

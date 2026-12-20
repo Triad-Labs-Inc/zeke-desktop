@@ -1,7 +1,11 @@
-import { GitPullRequestIcon } from "lucide-react";
+import type { StudioRun } from "@zeke/shared";
+import { isTerminalRunStatus } from "@zeke/shared/studioState";
+import { CheckIcon, GitPullRequestIcon, RotateCcwIcon } from "lucide-react";
+import { useState } from "react";
 import {
   changedFilesLabel,
   changedSummaryOf,
+  isGitBackedChat,
   selectGitBackedChatId,
 } from "../../lib/studioGitReview.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
@@ -126,5 +130,121 @@ export function StudioThreadDiffCounts({
         , {additions} added and {deletions} removed lines
       </span>
     </span>
+  );
+}
+
+type UndoTurnPhase =
+  | { readonly kind: "idle" }
+  | { readonly kind: "working" }
+  | { readonly kind: "confirm"; readonly changedFilesCount: number }
+  | { readonly kind: "failed"; readonly message: string };
+
+/**
+ * `Undo turn` under a finished coding turn that changed files in its Git
+ * checkout: puts the files back to how they were before the turn, asking
+ * first when files changed since. Once done it says `Undone`, quietly. A
+ * project-only or plain-folder thread never shows it.
+ */
+export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
+  const chatId = run.chatId;
+  const snapshot = useStudioStore((s) =>
+    isGitBackedChat(
+      s,
+      s.chatPages[chatId]?.chat ?? s.chats.find((entry) => entry.chat.chatId === chatId)?.chat,
+    )
+      ? s.turnSnapshots[chatId]?.[run.runId]
+      : undefined,
+  );
+  const working = useStudioStore(
+    (s) => s.chatPages[chatId]?.runs.some((entry) => !isTerminalRunStatus(entry.status)) === true,
+  );
+  const actions = useStudioStore((s) => s.actions);
+  const [phase, setPhase] = useState<UndoTurnPhase>({ kind: "idle" });
+
+  if (!isTerminalRunStatus(run.status) || snapshot === undefined || !snapshot.changedFiles) {
+    return null;
+  }
+  if (snapshot.restored) {
+    return (
+      <p
+        data-studio-undo-turn="undone"
+        className="flex items-center gap-1.5 text-[12px]/4 text-muted-foreground"
+      >
+        <CheckIcon aria-hidden="true" className="size-3.5" />
+        Undone
+      </p>
+    );
+  }
+
+  const undo = async (confirmed: boolean) => {
+    setPhase({ kind: "working" });
+    const result = await actions.undoChatTurn(chatId, run.runId, confirmed);
+    if (!result.ok) {
+      setPhase({ kind: "failed", message: result.message });
+      return;
+    }
+    setPhase(
+      result.data.needsConfirmation
+        ? { kind: "confirm", changedFilesCount: result.data.changedFilesCount }
+        : { kind: "idle" },
+    );
+  };
+
+  if (phase.kind === "confirm") {
+    const count = phase.changedFilesCount;
+    return (
+      <div
+        role="group"
+        aria-label="Confirm undo turn"
+        data-studio-undo-turn="confirm"
+        className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-[12.5px]/5"
+      >
+        <span className="text-foreground">
+          {count === 1 ? "1 file changed" : `${count} files changed`} after this turn. Undoing puts
+          them back too.
+        </span>
+        <span className="ml-auto flex items-center gap-1.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            onClick={() => void undo(true)}
+            className="h-6 px-2 text-[11.5px]"
+          >
+            Undo anyway
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            onClick={() => setPhase({ kind: "idle" })}
+            className="h-6 px-2 text-[11.5px]"
+          >
+            Keep changes
+          </Button>
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div data-studio-undo-turn="" className="flex flex-wrap items-center gap-2">
+      <Button
+        type="button"
+        variant="ghost"
+        size="md"
+        disabled={phase.kind === "working" || working}
+        onClick={() => void undo(false)}
+        className="h-6 gap-1.5 px-2 text-[12px]/4 text-muted-foreground hover:text-foreground [&_svg]:size-3.5"
+      >
+        <RotateCcwIcon aria-hidden="true" />
+        {phase.kind === "working" ? "Undoing…" : "Undo turn"}
+      </Button>
+      {phase.kind === "failed" ? (
+        <span role="status" className="text-[12px]/4 text-muted-foreground">
+          {phase.message}
+        </span>
+      ) : null}
+    </div>
   );
 }

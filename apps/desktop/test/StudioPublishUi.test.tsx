@@ -578,7 +578,6 @@ const renderDeck = (
   options: {
     readonly versionNumber?: number;
     readonly isLatest?: boolean;
-    readonly historical?: number | null;
     readonly openDoc?: (docId: string) => void;
   } = {},
 ) =>
@@ -587,7 +586,6 @@ const renderDeck = (
       <StudioSlidesDocument
         payload={deckPayload(options.versionNumber ?? 2, options.isLatest ?? true)}
         title={deckFile.displayName}
-        historicalVersionNumber={options.historical ?? null}
         menuGroups={[]}
         onPatchDocument={async () => ({ ok: false, error: "internal_error", message: "No." })}
         onRefreshLatest={async () => undefined}
@@ -684,25 +682,18 @@ describe("Publishing a Studio deck from its editor (boards E27–E29)", () => {
     expect(note.textContent).toContain("Published to Finance on");
   });
 
-  it("offers no publish on an older version, or a version that is not the latest", async () => {
+  it("offers no publish on a version that is not the latest, and shows no version numbers", async () => {
     stubZeke({ spaces: spacesView });
     // The published copies' read is asked for and has answered: still nothing shows.
     const listSettled = async (api: ReturnType<typeof makeApi>["api"]) => {
       await waitFor(() => expect(api.listStudioPublishedCopies).toHaveBeenCalled());
       await act(async () => undefined);
     };
-    const olderApi = makeApi([copy]).api;
-    const older = renderDeck(olderApi, { versionNumber: 1, historical: 1 });
-    expect(screen.getByText("Studio · Version 1, read-only")).toBeTruthy();
-    await listSettled(olderApi);
-    expect(screen.queryByRole("button", { name: "Publish to a Space" })).toBeNull();
-    expect(screen.queryByTestId("studio-published-note")).toBeNull();
-    older.unmount();
-
     const notLatestApi = makeApi([copy]).api;
     renderDeck(notLatestApi, { versionNumber: 1, isLatest: false });
     await listSettled(notLatestApi);
     expect(screen.queryByRole("button", { name: "Publish to a Space" })).toBeNull();
     expect(screen.queryByTestId("studio-published-note")).toBeNull();
+    expect(screen.queryByText(/Version \d/)).toBeNull();
   });
 });

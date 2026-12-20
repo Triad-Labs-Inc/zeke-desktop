@@ -432,7 +432,7 @@ describe("A private doc in Studio", () => {
     expect(library.patches).toHaveLength(saves);
   }, 20_000);
 
-  it("shows an older version read-only and restores it", async () => {
+  it("shows a payload that is not the latest read-only, with no restore or revision chrome", async () => {
     const { library, user } = launch();
     await writeNewDoc(user, library);
     const before = library.versions.get("doc-1")!.length;
@@ -459,14 +459,9 @@ describe("A private doc in Studio", () => {
     await user.keyboard("No edits");
     expect(older.textContent).not.toContain("No edits");
 
-    await user.click(screen.getByRole("button", { name: `Restore v${before}` }));
-    await waitFor(() =>
-      expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Launch plan"),
-    );
-    const restored = await editorBody();
-    expect(restored.getAttribute("contenteditable")).toBe("true");
-    expect(restored.textContent).not.toContain("and Tuesday");
-    expect(library.latestText("doc-1")).not.toContain("and Tuesday");
+    // No restore button or revision number: earlier states are silent checkpoints.
+    expect(screen.queryByRole("button", { name: /^Restore v/ })).toBeNull();
+    expect(screen.queryByText(/Read-only version/)).toBeNull();
   }, 20_000);
 
   it("has nothing of a shared doc: no comments, carets, Share or link previews", async () => {
@@ -529,7 +524,7 @@ describe("A private doc in Studio", () => {
       window.dispatchEvent(new Event("blur"));
     });
     const banner = await screen.findByTestId("docs-conflict-banner");
-    expect(banner.textContent).toContain("This doc changed to v");
+    expect(banner.textContent).toContain("This doc changed while you were editing");
     expect(screen.getByTestId("studio-doc-save-word").textContent).toBe("Not saved");
     await user.click(within(banner).getByRole("button", { name: "Reload latest" }));
     await waitFor(() =>
@@ -865,12 +860,12 @@ describe("A private doc in Studio", () => {
       ops: [{ op: "set_title", title: "Theirs" }],
       expectedScope: scope,
     });
-    const latest = library.latestOf("doc-1").version.versionNumber;
     await act(async () => {
       await studioStore.getState().actions.refreshLivePreview("doc-1");
     });
     const banner = await screen.findByTestId("docs-conflict-banner");
-    expect(banner.textContent).toContain(`This doc changed to v${latest}`);
+    expect(banner.textContent).toContain("This doc changed while you were editing");
+    expect(banner.textContent).not.toMatch(/\bv\d/);
     expect(screen.getByTestId("studio-doc-save-word").textContent).toBe("Not saved");
     // The unsaved edit is kept on screen and never saved over theirs.
     expect(body.textContent).toContain("mine");
@@ -905,7 +900,7 @@ describe("A private doc in Studio", () => {
     expect((await editorBody()).textContent).toContain("Ship it on Monday");
   }, 20_000);
 
-  it("never reaches the network while it is made, edited, given an image, saved, opened again and restored", async () => {
+  it("never reaches the network while it is made, edited, given an image, saved and opened again", async () => {
     const network = spyOnNetwork();
     const { library, user } = launch();
     await writeNewDoc(user, library);
@@ -914,16 +909,9 @@ describe("A private doc in Studio", () => {
       window.dispatchEvent(new Event("blur"));
     });
     await waitFor(() => expect(library.latestOf("doc-1").document.assets).toHaveLength(1));
-    const saved = library.versions.get("doc-1")!.length;
 
     await user.click(screen.getByRole("button", { name: "Close preview" }));
     await user.click(await screen.findByRole("button", { name: "Launch plan" }));
-    await editorBody();
-    await act(async () => {
-      await studioStore.getState().actions.openFilePreview("doc-1", 1);
-    });
-    await user.click(await screen.findByRole("button", { name: "Restore v1" }));
-    await waitFor(() => expect(library.versions.get("doc-1")!.length).toBe(saved + 1));
     await editorBody();
 
     expect(network).toEqual([]);

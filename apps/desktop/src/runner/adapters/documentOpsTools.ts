@@ -3,6 +3,7 @@ import {
   type McpSdkServerConfigWithInstance,
 } from "@anthropic-ai/claude-agent-sdk";
 import {
+  type StudioDocumentOpRequest,
   type StudioDocumentOpResponse,
   type StudioDocumentToolName,
   studioDocumentToolNames,
@@ -23,12 +24,14 @@ export const studioDocumentMcpServerName = "studio_documents" as const;
 const studioDocumentMcpToolPrefix = `mcp__${studioDocumentMcpServerName}__`;
 
 const toolNameToOperation: Readonly<
-  Record<StudioDocumentToolName, "create" | "read" | "patch" | "export">
+  Record<StudioDocumentToolName, StudioDocumentOpRequest["operation"]>
 > = {
   [studioDocumentToolNames.create]: "create",
   [studioDocumentToolNames.read]: "read",
   [studioDocumentToolNames.patch]: "patch",
   [studioDocumentToolNames.export]: "export",
+  [studioDocumentToolNames.historyList]: "history_list",
+  [studioDocumentToolNames.historyRestore]: "history_restore",
 };
 
 export const isStudioDocumentToolName = (name: unknown): name is StudioDocumentToolName =>

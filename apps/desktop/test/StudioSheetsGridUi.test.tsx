@@ -629,7 +629,8 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
     fireEvent.keyDown(editor, { key: "Enter" });
 
     const banner = await screen.findByTestId("sheets-conflict-banner");
-    expect(banner.textContent).toContain("v2");
+    expect(banner.textContent).toContain("This sheet changed while you were editing");
+    expect(banner.textContent).not.toMatch(/\bv\d/);
     expect(studioStore.getState().draftsByChat["chat-active"]).toBe(draftText);
 
     // Click Reload latest -> banner clears, agent's v2 data loads (B5=900, B6=1350), draft stays intact!

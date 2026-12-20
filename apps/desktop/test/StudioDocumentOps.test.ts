@@ -255,7 +255,7 @@ const runWorkflowWithAdapters = (
       const parsed = decodeDocOpResponses(JSON.parse(assistantMsg.content));
       assertWorkflowResponses(harnessName, parsed);
 
-      // Verify document is durably stored in the workspace's Studio library with 2 versions.
+      // Verify document is durably stored in the workspace's Studio library.
       const files = yield* studio.listLibraryFiles();
       assert.isTrue(files.ok);
       if (!files.ok) return;
@@ -265,7 +265,8 @@ const runWorkflowWithAdapters = (
       });
       assert.isTrue(versions.ok);
       if (!versions.ok) return;
-      assert.strictEqual(versions.data.length, 2);
+      // Only the latest copy stays uncompressed; the revision number counts both saves.
+      assert.strictEqual(versions.data.length, 1);
       assert.strictEqual(versions.data[0]!.versionNumber, 2);
     }).pipe(Effect.provide(harness.layer));
   });
@@ -323,7 +324,12 @@ describe("Studio Shared Document Operations & Chart Data (#385)", () => {
                 const res = decodeDocOpResponse(JSON.parse(mcpRes.content[0]!.text));
                 assert.strictEqual(mcpRes.isError, !res.ok);
                 results.push(res);
-                if (res.ok && res.operation !== "export") {
+                if (
+                  res.ok &&
+                  (res.operation === "create" ||
+                    res.operation === "read" ||
+                    res.operation === "patch")
+                ) {
                   state.fileId = res.data.file.fileId;
                   state.versionId = res.data.version.versionId;
                   state.versionNumber = res.data.version.versionNumber;
@@ -427,7 +433,12 @@ describe("Studio Shared Document Operations & Chart Data (#385)", () => {
                 const res = decodeDocOpResponse(JSON.parse(wireResp.contentItems[0]!.text));
                 assert.strictEqual(wireResp.success, res.ok);
                 results.push(res);
-                if (res.ok && res.operation !== "export") {
+                if (
+                  res.ok &&
+                  (res.operation === "create" ||
+                    res.operation === "read" ||
+                    res.operation === "patch")
+                ) {
                   state.fileId = res.data.file.fileId;
                   state.versionId = res.data.version.versionId;
                   state.versionNumber = res.data.version.versionNumber;
@@ -497,7 +508,12 @@ describe("Studio Shared Document Operations & Chart Data (#385)", () => {
                 const res = decodeDocOpResponse(JSON.parse(callOut.content[0]!.text));
                 assert.strictEqual(callOut.isError, !res.ok);
                 results.push(res);
-                if (res.ok && res.operation !== "export") {
+                if (
+                  res.ok &&
+                  (res.operation === "create" ||
+                    res.operation === "read" ||
+                    res.operation === "patch")
+                ) {
                   state.fileId = res.data.file.fileId;
                   state.versionId = res.data.version.versionId;
                   state.versionNumber = res.data.version.versionNumber;

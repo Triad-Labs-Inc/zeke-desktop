@@ -1,6 +1,6 @@
 import type { StudioLibraryFile, StudioLibraryFileVersion, StudioProject } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
-import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
+import { isNativeStudioDocumentPath, studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { studioSnippetCloseSentinel, studioSnippetOpenSentinel } from "@zeke/shared/studioState";
 import {
   AlertTriangleIcon,
@@ -9,17 +9,16 @@ import {
   MessageSquarePlusIcon,
   RotateCcwIcon,
 } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import type { StudioCopiedFrom } from "../../../studioPrivateCopyIpc.ts";
+import { relativeTime } from "../../lib/relativeTime.ts";
 import { activeProjectIdOf } from "../../lib/studioProjects.ts";
 import type { StudioRenameAmbiguityNotice } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
 import { RowMenu } from "../docs-sidebar-rows.tsx";
 import { Button } from "../ui/button.tsx";
 import {
-  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -68,16 +67,6 @@ export const renderStudioSearchSnippet = (snippet: string): ReadonlyArray<ReactN
   return nodes;
 };
 
-/** Runs `onShown` once, when the menu it sits in opens: the version list loads then. */
-function LoadWhenShown({ onShown }: { readonly onShown: () => void }) {
-  // The first callback, kept: the menu's later renders never load again.
-  const [load] = useState(() => onShown);
-  useEffect(() => {
-    load();
-  }, [load]);
-  return null;
-}
-
 const formatUpdatedDate = (iso: string): string => {
   const parsed = Date.parse(iso);
   if (Number.isNaN(parsed)) {
@@ -87,6 +76,12 @@ const formatUpdatedDate = (iso: string): string => {
     month: "short",
     day: "numeric",
   });
+};
+
+/** When a file last changed, quietly: "Updated 18 minutes ago", "Updated yesterday". */
+export const studioUpdatedLabel = (iso: string, now: number = Date.now()): string => {
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? "" : `Updated ${relativeTime(parsed, now)}`;
 };
 
 const dayOf = (date: Date) =>
@@ -104,10 +99,11 @@ export const copiedWhen = (iso: string, now: Date = new Date()): string => {
 
 /**
  * One file in All files (board 07): a scannable row with its kind, its
- * title (a Studio document's, never its `.slides.json` name), version,
- * project, the chat that made it, when it changed and its size. New chat
- * and the ··· menu (open, show, save, history, move, delete) show on hover
- * or focus. 1px borders only, no coloured stripes.
+ * title (a Studio document's, never its `.slides.json` name), project, the
+ * chat that made it, when it changed and its size. No revision numbers or
+ * version history: earlier states are silent checkpoints an agent can bring
+ * back. New chat and the ··· menu (open, show, save, move, delete) show on
+ * hover or focus. 1px borders only, no coloured stripes.
  */
 export function StudioFileCard({
   file,
@@ -145,39 +141,32 @@ export function StudioFileCard({
   readonly onSaveCopy: (fileId: string, versionNumber?: number) => Promise<unknown>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
   readonly onOpenSourceChat: (chatId: string, fileId: string) => void;
+  /** The file's saved copy, read only when a rename needs it put back. */
   readonly onLoadVersions: (fileId: string) => Promise<ReadonlyArray<StudioLibraryFileVersion>>;
   readonly onRestoreVersion: (fileId: string, versionNumber: number) => Promise<unknown>;
   readonly onMoveToProject?: ((fileId: string, projectId: string | null) => void) | undefined;
   /** Asks to delete the file; the host confirms first. */
   readonly onDelete?: ((fileId: string, title: string) => void) | undefined;
 }) {
-  const [loadingVersions, setLoadingVersions] = useState(false);
   const title = studioDisplayTitle(file);
   const kind = studioFileDisplayKind(file);
-  const updatedLabel = formatUpdatedDate(file.updatedAt);
-  const latestVersion = versions?.[0];
+  const updatedLabel = studioUpdatedLabel(file.updatedAt);
+  // A Studio document's size is its stored data's, which says nothing to the person.
+  const showsSize = !isNativeStudioDocumentPath(file.relativePath);
   const projectId = activeProjectIdOf(file.projectId, projects);
   const project =
     projectId === null ? undefined : projects.find((entry) => entry.projectId === projectId);
   const hasDeletedSourceChat =
     file.sourceChatId === null && (file.sourceChatTitle !== null || file.origin === "generated");
 
-  const ensureVersionsLoaded = async (): Promise<ReadonlyArray<StudioLibraryFileVersion>> => {
-    if (versions !== undefined && versions.length > 0) {
-      return versions;
+  // Rename trouble puts the latest saved copy back where the file was.
+  const handleRestoreSavedCopy = async () => {
+    const loaded =
+      versions !== undefined && versions.length > 0 ? versions : await onLoadVersions(file.fileId);
+    const latest = loaded[0]?.versionNumber;
+    if (latest !== undefined) {
+      await onRestoreVersion(file.fileId, latest);
     }
-    setLoadingVersions(true);
-    try {
-      return await onLoadVersions(file.fileId);
-    } finally {
-      setLoadingVersions(false);
-    }
-  };
-
-  const handleRestorePreviousFromAmbiguity = async () => {
-    const loaded = await ensureVersionsLoaded();
-    const targetVersion = loaded[0]?.versionNumber ?? 1;
-    await onRestoreVersion(file.fileId, targetVersion);
   };
 
   return (
@@ -200,11 +189,6 @@ export function StudioFileCard({
             >
               {title}
             </button>
-            {latestVersion !== undefined ? (
-              <span className="shrink-0 rounded-sm border border-border px-1 font-mono text-[10.5px]/4 text-muted-foreground">
-                v{latestVersion.versionNumber}
-              </span>
-            ) : null}
             {project !== undefined ? (
               <span
                 data-studio-file-project=""
@@ -218,7 +202,9 @@ export function StudioFileCard({
           <p className="flex min-w-0 items-center gap-1 truncate text-[12px]/4 text-muted-foreground">
             <span className="shrink-0">{studioFileKindLabel[kind]}</span>
             {updatedLabel.length > 0 ? <span className="shrink-0">· {updatedLabel}</span> : null}
-            <span className="shrink-0">· {formatFileSize(file.sizeBytes)}</span>
+            {showsSize ? (
+              <span className="shrink-0">· {formatFileSize(file.sizeBytes)}</span>
+            ) : null}
             {copiedFrom === undefined ? null : (
               <span className="truncate">
                 {` · copied from ${copiedFrom.spaceName === "" ? "a document" : copiedFrom.spaceName}`}
@@ -317,48 +303,6 @@ export function StudioFileCard({
                 >
                   Save a copy
                 </DropdownMenuItem>
-                <LoadWhenShown
-                  onShown={() => {
-                    if (versions === undefined) {
-                      void ensureVersionsLoaded();
-                    }
-                  }}
-                />
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger>Version history</DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent aria-label="Version history" className="w-52">
-                    <DropdownMenuGroup>
-                      <DropdownMenuLabel>
-                        {loadingVersions
-                          ? "Loading versions…"
-                          : versions !== undefined && versions.length > 0
-                            ? `Versions (${versions.length})`
-                            : "No version history"}
-                      </DropdownMenuLabel>
-                      {(versions ?? []).map((version) => {
-                        const isLatest = version.versionNumber === latestVersion?.versionNumber;
-                        return (
-                          <DropdownMenuItem
-                            key={version.versionId}
-                            label={`v${version.versionNumber}`}
-                            onSelect={() =>
-                              onPreview(file.fileId, isLatest ? null : version.versionNumber)
-                            }
-                          >
-                            <span className="font-medium">v{version.versionNumber}</span>
-                            <span className="ml-auto text-[11px] text-muted-foreground">
-                              {isLatest
-                                ? "Latest"
-                                : version.versionNumber === 1
-                                  ? "Original"
-                                  : formatFileSize(version.sizeBytes)}
-                            </span>
-                          </DropdownMenuItem>
-                        );
-                      })}
-                    </DropdownMenuGroup>
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
                 {onMoveToProject !== undefined ? (
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger>Move to project</DropdownMenuSubTrigger>
@@ -435,12 +379,12 @@ export function StudioFileCard({
             size="md"
             disabled={busy}
             onClick={() => {
-              void handleRestorePreviousFromAmbiguity();
+              void handleRestoreSavedCopy();
             }}
             className="h-7 shrink-0 gap-1.5 px-2.5 text-[12px]/4"
           >
             <RotateCcwIcon aria-hidden="true" className="size-3.5" />
-            Restore previous version
+            Restore saved copy
           </Button>
         </div>
       ) : null}

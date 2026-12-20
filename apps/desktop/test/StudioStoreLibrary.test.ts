@@ -310,7 +310,7 @@ describe("StudioStore library & search", () => {
   );
 
   it.effect(
-    "sanitizes FTS5 queries, honors expectedVersionId guard, keeps latest version monotonic, and protects pinned/v1/latest versions on delete",
+    "sanitizes FTS5 queries, honors expectedVersionId guard, keeps latest version monotonic, and protects the latest version on delete",
     () =>
       withStudioStore(makeTempRoot(), (studio) =>
         Effect.gen(function* () {
@@ -398,20 +398,21 @@ describe("StudioStore library & search", () => {
           assert.strictEqual(listed?.latestVersionId, v4Latest.versionId);
           assert.strictEqual(listed?.sizeBytes, 256);
 
-          // deleteLibraryFileVersions deletes only unpinned intermediate versions (>1 and != latest).
+          // deleteLibraryFileVersions deletes every version except the latest: earlier
+          // states live on as compressed checkpoints, not uncompressed copies.
           const removed = yield* studio.deleteLibraryFileVersions(scopeA, file.fileId, [
             v1.versionId,
             v2.versionId,
             v3Pinned.versionId,
             v4Latest.versionId,
           ]);
-          assert.deepStrictEqual(
+          assert.sameMembers(
             removed.map((v) => v.versionId),
-            [v2.versionId],
+            [v1.versionId, v2.versionId, v3Pinned.versionId],
           );
           assert.deepStrictEqual(
             (yield* studio.listLibraryFileVersions(scopeA, file.fileId)).map((v) => v.versionId),
-            [v4Latest.versionId, v3Pinned.versionId, v1.versionId],
+            [v4Latest.versionId],
           );
 
           // Write-boundary validation on library files & versions returns StudioInvalidInputError.

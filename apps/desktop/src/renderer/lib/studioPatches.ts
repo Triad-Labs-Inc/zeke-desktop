@@ -21,6 +21,7 @@ import type {
   StudioChatPage,
   StudioChatSummary,
   StudioPatch,
+  StudioTurnSnapshotSummary,
 } from "../../studioIpc.ts";
 
 /**
@@ -460,6 +461,9 @@ export interface RemovableChatSlice {
   readonly diffSummaries?: Readonly<Record<string, StudioChatDiffSummary>>;
   readonly diffSummaryErrors?: Readonly<Record<string, string>>;
   readonly prStatuses?: Readonly<Record<string, StudioChatPrStatus>>;
+  readonly turnSnapshots?: Readonly<
+    Record<string, Readonly<Record<string, StudioTurnSnapshotSummary>>>
+  >;
   readonly diffPane?: { readonly chatId: string; readonly filePath: string | null } | null;
   readonly prPanelChatId?: string | null;
   readonly pendingHandoff: StudioPendingHandoff | null;
@@ -498,6 +502,8 @@ export const removeChatsFromState = (
   const nextDiffSummaryErrors =
     prev.diffSummaryErrors !== undefined ? { ...prev.diffSummaryErrors } : undefined;
   const nextPrStatuses = prev.prStatuses !== undefined ? { ...prev.prStatuses } : undefined;
+  const nextTurnSnapshots =
+    prev.turnSnapshots !== undefined ? { ...prev.turnSnapshots } : undefined;
 
   for (const id of idSet) {
     delete nextPages[id];
@@ -517,6 +523,9 @@ export const removeChatsFromState = (
     }
     if (nextPrStatuses !== undefined) {
       delete nextPrStatuses[id];
+    }
+    if (nextTurnSnapshots !== undefined) {
+      delete nextTurnSnapshots[id];
     }
   }
 
@@ -543,6 +552,7 @@ export const removeChatsFromState = (
       ...(nextDiffSummaries !== undefined ? { diffSummaries: nextDiffSummaries } : {}),
       ...(nextDiffSummaryErrors !== undefined ? { diffSummaryErrors: nextDiffSummaryErrors } : {}),
       ...(nextPrStatuses !== undefined ? { prStatuses: nextPrStatuses } : {}),
+      ...(nextTurnSnapshots !== undefined ? { turnSnapshots: nextTurnSnapshots } : {}),
       ...(diffPaneCleared ? { diffPane: null } : {}),
       ...(prPanelCleared ? { prPanelChatId: null } : {}),
       selectedChatId: selectionCleared ? null : prev.selectedChatId,

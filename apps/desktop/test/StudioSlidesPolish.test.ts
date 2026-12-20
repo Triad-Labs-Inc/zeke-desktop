@@ -236,16 +236,13 @@ describe("Studio Slides P2 Polish (Companion PDF E2E & PPTX Fidelity)", () => {
           assert.strictEqual(v2Preview.data.kind, "slides");
           assert.isUndefined(v2Preview.data.companionPdfBytes);
 
+          // v1's uncompressed copy is gone once v2 is saved (it lives on as a checkpoint).
           const v1HistPreview = yield* ipcHandlers[StudioIpcChannel.readStudioLibraryFilePreview]({
             fileId: created.data.file.fileId,
             versionNumber: 1,
             expectedScope: scopeA,
           });
-          assert.isTrue(v1HistPreview.ok);
-          if (!v1HistPreview.ok) return;
-          assert.strictEqual(v1HistPreview.data.kind, "slides");
-          if (v1HistPreview.data.kind !== "slides") return;
-          assert.deepStrictEqual(v1HistPreview.data.companionPdfBytes, fakePdfBytes);
+          assert.isFalse(v1HistPreview.ok);
 
           // Editing a referenced live image file invalidates the deck's cached companion PDF
           // even when the `.slides.json` document itself has not changed.

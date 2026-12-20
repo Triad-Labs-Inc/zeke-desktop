@@ -3,6 +3,7 @@ import {
   defaultMimeTypeForDocumentKind,
   defaultExtensionForDocumentKind,
   defaultRelativePathForDocument,
+  isSafeLibraryAssetFileId,
   isStudioAgentDocumentKind,
   renderStudioChartSvg,
   sanitizeDocumentFileStem,
@@ -12,6 +13,11 @@ import {
   StudioDocumentEnvelopeSchema,
   StudioDocumentExportRequestSchema,
   type StudioDocumentExportResult,
+  studioDocumentHistoryDefaultLimit,
+  StudioDocumentHistoryListRequestSchema,
+  type StudioDocumentHistoryListResult,
+  StudioDocumentHistoryRestoreRequestSchema,
+  type StudioDocumentHistoryRestoreResult,
   type StudioDocumentOpFailureWire,
   type StudioDocumentOpResponse,
   type StudioDocumentOpResult,
@@ -29,6 +35,7 @@ import {
   type StudioScope,
   studioDocumentKinds,
 } from "@zeke/shared";
+import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { Effect, Option, Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -49,6 +56,7 @@ import {
   dropGoneUnshownAssets,
   failDocOp,
   findChartInDocument,
+  isGoneFromOwnLibrary,
   isPlainRecord,
   isSafeDocumentRelativePath,
   makeStudioDocumentHandlerRegistry,
@@ -64,8 +72,14 @@ import {
   studioMaxLibraryVersions,
   type StudioLibraryFileLock,
 } from "./studioLibraryPromotion.ts";
+import {
+  backfillCheckpointsFromVersions,
+  listCheckpointEntries,
+  studioDocumentKindOfPath,
+} from "./studioLibraryCheckpoints.ts";
 import { resolveContainedLibraryFile } from "./studioPreviewReader.ts";
 import type { StudioProjection } from "./studioProjection.ts";
+import { restoreLibraryCheckpoint } from "./studioVersionHistory.ts";
 
 export {
   makeStudioDocumentHandlerRegistry,
@@ -145,6 +159,8 @@ export interface StudioDocumentOpsDeps {
     file: StudioLibraryFile,
     version: StudioLibraryFileVersion,
   ) => void;
+  /** After a checkpoint is restored (clears an external-rename notice on the file). */
+  readonly onRestored?: (scope: StudioScope, fileId: string) => void;
 }
 
 export interface StudioDocumentOpsService {
@@ -175,6 +191,14 @@ export interface StudioDocumentOpsService {
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
   ) => Effect.Effect<StudioDocumentOpResult<StudioDocumentExportResult>>;
+  readonly listDocumentHistory: (
+    ctx: StudioDocumentExecutionContext,
+    rawRequest: unknown,
+  ) => Effect.Effect<StudioDocumentOpResult<StudioDocumentHistoryListResult>>;
+  readonly restoreDocumentHistory: (
+    ctx: StudioDocumentExecutionContext,
+    rawRequest: unknown,
+  ) => Effect.Effect<StudioDocumentOpResult<StudioDocumentHistoryRestoreResult>>;
   readonly execute: (
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
@@ -186,6 +210,27 @@ const decodeReadRequest = Schema.decodeUnknownOption(StudioDocumentReadRequestSc
 const decodePatchRequest = Schema.decodeUnknownOption(StudioDocumentPatchRequestSchema);
 const decodeExportRequest = Schema.decodeUnknownOption(StudioDocumentExportRequestSchema);
 const decodeEnvelope = Schema.decodeUnknownOption(StudioDocumentEnvelopeSchema);
+const decodeHistoryListRequest = Schema.decodeUnknownOption(StudioDocumentHistoryListRequestSchema);
+const decodeHistoryRestoreRequest = Schema.decodeUnknownOption(
+  StudioDocumentHistoryRestoreRequestSchema,
+);
+
+/** The app a person edits a kind of Studio document in, for a checkpoint's note. */
+const documentAppName: Readonly<Record<StudioDocumentKind, string>> = {
+  doc: "Docs",
+  slides: "Slides",
+  sheets: "Sheets",
+};
+
+const parseJsonOrUndefined = (text: string): unknown => {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+};
+
+const normalizedTitle = (title: string): string => title.trim().replace(/\s+/g, " ").toLowerCase();
 
 const inactiveCtxError = () =>
   failDocOp("storage_error", "Studio session or scope is no longer active.");
@@ -346,6 +391,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         skipIfLatestMatches: false,
         publishCurrent: false,
         pruneMaxVersions: studioMaxLibraryVersions,
+        checkpointSummary: "Edited in another app",
       }).pipe(
         Effect.tap((res) =>
           Effect.gen(function* () {
@@ -474,6 +520,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     /** The name to show from this version on, when the document's title changed. */
     readonly nextDisplayName?: string;
     readonly expectedLiveSha256?: string;
+    readonly checkpointSummary: string;
   }): Effect.Effect<
     StudioDocumentOpResult<{
       readonly file: StudioLibraryFile;
@@ -523,6 +570,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         runId: args.runId,
         skipIfLatestMatches: false,
         pruneMaxVersions: studioMaxLibraryVersions,
+        checkpointSummary: args.checkpointSummary,
         rejectDeleted: true,
         ...(args.expectedLiveSha256 !== undefined
           ? { expectedLiveSha256: args.expectedLiveSha256 }
@@ -710,6 +758,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             sourceChatTitle,
             runId: ctx.runId ?? null,
             chatId: ctx.chatId ?? null,
+            checkpointSummary: ctx.caller === "agent" ? "Created by the agent" : "Created",
           });
           return committed.ok
             ? {
@@ -877,6 +926,10 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             runId: ctx.runId ?? null,
             chatId: ctx.chatId ?? null,
             expectedLiveSha256: latest.sha256,
+            checkpointSummary:
+              ctx.caller === "agent"
+                ? "Changed by the agent"
+                : `Edited in ${documentAppName[nextDocument.kind]}`,
           });
           if (!committed.ok) {
             return committed;
@@ -1038,6 +1091,288 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       return rendered;
     });
 
+  /**
+   * The library file a history request names: its `fileId` (or a unique
+   * scoped name), else its title as the person sees it, looked for in this
+   * conversation's files, then its project's, then the whole library.
+   */
+  const resolveHistoryFile = (
+    ctx: StudioDocumentExecutionContext,
+    req: { readonly fileId?: string; readonly title?: string },
+  ): Effect.Effect<
+    { readonly ok: true; readonly file: StudioLibraryFile } | StudioDocumentOpFailureWire
+  > =>
+    Effect.gen(function* () {
+      const { scope } = ctx;
+      let fileId: string | null = null;
+      if (req.fileId !== undefined) {
+        const resolved = yield* resolveTargetFileId(ctx, req.fileId);
+        if (!resolved.ok) {
+          return resolved;
+        }
+        fileId = resolved.fileId;
+      } else if (req.title !== undefined) {
+        const wanted = normalizedTitle(req.title);
+        const matches = (file: StudioLibraryFile) =>
+          file.deletedAt === null &&
+          (normalizedTitle(studioDisplayTitle(file)) === wanted ||
+            normalizedTitle(file.displayName) === wanted);
+        const chat =
+          ctx.chatId !== undefined && ctx.chatId !== null
+            ? yield* store.getChat(scope, ctx.chatId).pipe(Effect.orElseSucceed(() => undefined))
+            : undefined;
+        const tiers = [
+          ...(chat !== undefined ? [{ sourceChatId: chat.chatId, limit: 200 }] : []),
+          ...(chat?.projectId !== undefined && chat.projectId !== null
+            ? [{ projectId: chat.projectId, limit: 500 }]
+            : []),
+          { limit: 500 },
+        ];
+        for (const tier of tiers) {
+          const files = yield* store.listLibraryFiles(scope, tier).pipe(
+            Effect.catch((err) => {
+              onStoreError?.(scope, err);
+              return Effect.succeed(null);
+            }),
+          );
+          if (files === null) {
+            return failDocOp("storage_error", "Could not search Studio files.");
+          }
+          const found = files.filter(matches);
+          if (found.length > 1) {
+            return failDocOp(
+              "invalid_payload",
+              `More than one file is called "${req.title}" (${found
+                .slice(0, 5)
+                .map((file) => file.fileId)
+                .join(", ")}). Pass the fileId of the one you mean.`,
+            );
+          }
+          if (found.length === 1) {
+            fileId = found[0]!.fileId;
+            break;
+          }
+        }
+        if (fileId === null) {
+          return failDocOp("not_found", `No file called "${req.title}" was found.`);
+        }
+      } else {
+        return failDocOp("invalid_payload", "Pass the file's fileId or its title.");
+      }
+      const file = yield* store.getLibraryFile(scope, fileId).pipe(
+        Effect.catch((err) => {
+          onStoreError?.(scope, err);
+          return Effect.succeed(null);
+        }),
+      );
+      if (file === null) {
+        return failDocOp("storage_error", "Could not read Studio file metadata.");
+      }
+      if (file === undefined || file.deletedAt !== null) {
+        return failDocOp("not_found", "Studio file was not found.");
+      }
+      return { ok: true as const, file };
+    });
+
+  const listDocumentHistory: StudioDocumentOpsService["listDocumentHistory"] = (ctx, rawRequest) =>
+    Effect.gen(function* () {
+      const parsed = decodeHistoryListRequest(rawRequest);
+      if (Option.isNone(parsed)) {
+        return failDocOp("invalid_payload", "Invalid document history request.");
+      }
+      const req = parsed.value;
+      if (!isContextActive(ctx)) {
+        return inactiveCtxError();
+      }
+      const resolved = yield* resolveHistoryFile(ctx, req);
+      if (!resolved.ok) {
+        return resolved;
+      }
+      const { scope } = ctx;
+      const fileId = resolved.file.fileId;
+      return yield* fileLock(
+        scope,
+        fileId,
+        Effect.gen(function* () {
+          // An unsaved edit made in another app becomes the newest point first.
+          const reconciled = yield* reconcileLiveExternalEditUnlocked(ctx, fileId);
+          const file = reconciled.ok ? reconciled.file : resolved.file;
+          const versions = yield* store
+            .listLibraryFileVersions(scope, fileId)
+            .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioLibraryFileVersion>));
+          // A file saved before checkpoints existed gets its kept copies as points.
+          yield* backfillCheckpointsFromVersions({ store, directories, scope, file, versions });
+          const currentSha256 = reconciled.ok
+            ? reconciled.version.sha256
+            : (versions[0]?.sha256 ?? null);
+          const checkpoints = yield* listCheckpointEntries(
+            store,
+            scope,
+            fileId,
+            currentSha256,
+            req.limit ?? studioDocumentHistoryDefaultLimit,
+          ).pipe(Effect.orElseSucceed(() => null));
+          if (checkpoints === null) {
+            return failDocOp("storage_error", "Could not read this file's history.");
+          }
+          return {
+            ok: true as const,
+            data: {
+              fileId,
+              title: studioDisplayTitle(file),
+              kind: studioDocumentKindOfPath(file.relativePath) ?? ("file" as const),
+              checkpoints,
+            },
+          };
+        }),
+      );
+    });
+
+  /** Whether restored bytes still open as the Studio document their path names. */
+  const validateRestoredBytes = (
+    scope: StudioScope,
+    file: StudioLibraryFile,
+    bytes: Buffer,
+  ): Effect.Effect<
+    | { readonly ok: true; readonly missingAssetCount: number; readonly displayName?: string }
+    | { readonly ok: false; readonly message: string }
+  > =>
+    Effect.gen(function* () {
+      const kind = studioDocumentKindOfPath(file.relativePath);
+      if (kind === null) {
+        return { ok: true as const, missingAssetCount: 0 };
+      }
+      const refused = {
+        ok: false as const,
+        message: "That earlier point no longer opens as this document, so it was not restored.",
+      };
+      const parsedJson = parseJsonOrUndefined(bytes.toString("utf8"));
+      if (parsedJson === undefined) {
+        return refused;
+      }
+      const decoded = decodeEnvelope(parsedJson);
+      if (Option.isNone(decoded) || decoded.value.kind !== kind) {
+        return refused;
+      }
+      if (!validateDocumentStructureAndSerialize(decoded.value, registry).ok) {
+        return refused;
+      }
+      // Pictures stay in the library unless the person deleted them; say how many are gone.
+      let missingAssetCount = 0;
+      for (const asset of decoded.value.assets) {
+        if (
+          !isSafeLibraryAssetFileId(asset.libraryFileId) ||
+          (yield* isGoneFromOwnLibrary({
+            store,
+            directories,
+            scope,
+            libraryFileId: asset.libraryFileId,
+          }))
+        ) {
+          missingAssetCount += 1;
+        }
+      }
+      // The library shows the restored document's own title again.
+      const displayName = studioDocumentDisplayNameFor(decoded.value.title, kind);
+      return {
+        ok: true as const,
+        missingAssetCount,
+        ...(displayName !== undefined ? { displayName } : {}),
+      };
+    });
+
+  const restoreDocumentHistory: StudioDocumentOpsService["restoreDocumentHistory"] = (
+    ctx,
+    rawRequest,
+  ) =>
+    Effect.gen(function* () {
+      const parsed = decodeHistoryRestoreRequest(rawRequest);
+      if (Option.isNone(parsed)) {
+        return failDocOp("invalid_payload", "Invalid document history restore request.");
+      }
+      const req = parsed.value;
+      if (!isContextActive(ctx)) {
+        return inactiveCtxError();
+      }
+      const resolved = yield* resolveHistoryFile(ctx, req);
+      if (!resolved.ok) {
+        return resolved;
+      }
+      const { scope } = ctx;
+      const fileId = resolved.file.fileId;
+      const checkpoint = yield* store.getLibraryCheckpoint(scope, fileId, req.checkpointId).pipe(
+        Effect.catch((err) => {
+          onStoreError?.(scope, err);
+          return Effect.succeed(null);
+        }),
+      );
+      if (checkpoint === null) {
+        return failDocOp("storage_error", "Could not read this file's history.");
+      }
+      if (checkpoint === undefined) {
+        return failDocOp("not_found", "That point in this file's history was not found.");
+      }
+      let missingAssetCount = 0;
+      const answer = yield* restoreLibraryCheckpoint(
+        {
+          store,
+          directories,
+          fileLock,
+          projection,
+          ...(onStoreError !== undefined ? { onStoreError } : {}),
+          ...(deps.onRestored !== undefined ? { onRestored: deps.onRestored } : {}),
+          ...(onVersionCommitted !== undefined ? { onVersionCommitted } : {}),
+        },
+        scope,
+        fileId,
+        checkpoint.checkpointId,
+        {
+          validate: (file, bytes) =>
+            validateRestoredBytes(scope, file, bytes).pipe(
+              Effect.tap((checked) =>
+                Effect.sync(() => {
+                  if (checked.ok) {
+                    missingAssetCount = checked.missingAssetCount;
+                  }
+                }),
+              ),
+            ),
+        },
+      );
+      if (!answer.ok) {
+        return failDocOp(
+          answer.error === "not_found"
+            ? "not_found"
+            : answer.error === "invalid_request"
+              ? "invalid_payload"
+              : answer.error === "invalid_state"
+                ? "version_conflict"
+                : "storage_error",
+          answer.message,
+        );
+      }
+      const restoredFile = answer.data.file;
+      if (
+        ctx.chatId !== undefined &&
+        ctx.chatId !== null &&
+        ctx.chatId !== restoredFile.sourceChatId
+      ) {
+        yield* projection.emitChatPatchesOrInvalidate(scope, ctx.chatId, [
+          { kind: "library_file_upserted", file: restoredFile, runId: ctx.runId ?? null },
+        ]);
+      }
+      return {
+        ok: true as const,
+        data: {
+          fileId,
+          title: studioDisplayTitle(restoredFile),
+          restoredCheckpointId: checkpoint.checkpointId,
+          summary: checkpoint.summary,
+          ...(missingAssetCount > 0 ? { missingAssetCount } : {}),
+        },
+      };
+    });
+
   const execute: StudioDocumentOpsService["execute"] = (ctx, rawRequest) =>
     Effect.gen(function* () {
       if (!isPlainRecord(rawRequest) || typeof rawRequest.operation !== "string") {
@@ -1061,6 +1396,18 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           const res = yield* exportDocument(ctx, rest);
           return res.ok ? { ok: true as const, operation: "export" as const, data: res.data } : res;
         }
+        case "history_list": {
+          const res = yield* listDocumentHistory(ctx, rest);
+          return res.ok
+            ? { ok: true as const, operation: "history_list" as const, data: res.data }
+            : res;
+        }
+        case "history_restore": {
+          const res = yield* restoreDocumentHistory(ctx, rest);
+          return res.ok
+            ? { ok: true as const, operation: "history_restore" as const, data: res.data }
+            : res;
+        }
         default:
           return failDocOp("invalid_payload", `Unsupported document operation "${operation}".`);
       }
@@ -1073,6 +1420,8 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     patchDocument,
     prepareExport,
     exportDocument,
+    listDocumentHistory,
+    restoreDocumentHistory,
     execute,
   };
 };

@@ -3,13 +3,10 @@ import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import { memo, useCallback, useMemo } from "react";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { FilePreviewShell } from "../file-preview/file-preview-shell.tsx";
-import {
-  type FilePreviewActions,
-  type FilePreviewLoadedState,
-  type FilePreviewSource,
-  type FilePreviewVersionOption,
-  isHistoricalPreview,
-  previewActiveVersionNumber,
+import type {
+  FilePreviewActions,
+  FilePreviewLoadedState,
+  FilePreviewSource,
 } from "../file-preview/file-preview-types.ts";
 import { studioNameWithoutExtension } from "../../../studioPublishKinds.ts";
 import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
@@ -49,7 +46,6 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
   const previewState = useStudioStore((s) => s.previewState);
   const previewDisclosure = useStudioStore((s) => s.previewDisclosure);
   const libraryFiles = useStudioStore((s) => s.libraryFiles);
-  const fileVersionsById = useStudioStore((s) => s.fileVersionsById);
   const busyAction = useStudioStore((s) => s.busyAction);
   const actions = useStudioStore((s) => s.actions);
   const scope = useStudioStore((s) => s.scope);
@@ -62,23 +58,10 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
     [libraryFiles, previewTarget],
   );
 
-  const versions = previewTarget !== null ? fileVersionsById[previewTarget.fileId] : undefined;
-
   const source = useMemo<FilePreviewSource | null>(() => {
     if (previewTarget === null) {
       return null;
     }
-    const latestVersionNumber = versions?.[0]?.versionNumber ?? null;
-    const versionOptions: ReadonlyArray<FilePreviewVersionOption> | undefined =
-      versions !== undefined
-        ? versions.map((v) => ({
-            versionNumber: v.versionNumber,
-            sizeBytes: v.sizeBytes,
-            isLatest: v.versionNumber === latestVersionNumber,
-            isInitial: v.versionNumber === 1,
-          }))
-        : undefined;
-
     let loaded: FilePreviewLoadedState;
     if (previewState.status === "ready" && previewState.payload.fileId === previewTarget.fileId) {
       const companionPdfBytes = previewState.payload.companionPdfBytes;
@@ -106,20 +89,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
         ? previewState.payload
         : null;
 
-    const activeVersionNumber =
-      previewTarget.versionNumber ?? readyPayload?.versionNumber ?? latestVersionNumber;
-
-    const isHistorical =
-      (readyPayload !== null && !readyPayload.isLatest) ||
-      (activeVersionNumber !== null &&
-        latestVersionNumber !== null &&
-        activeVersionNumber < latestVersionNumber) ||
-      (previewTarget.versionNumber !== null &&
-        readyPayload !== null &&
-        file !== undefined &&
-        file.latestVersionId !== null &&
-        readyPayload.versionId !== null &&
-        readyPayload.versionId !== file.latestVersionId);
+    const activeVersionNumber = previewTarget.versionNumber ?? readyPayload?.versionNumber ?? null;
 
     const sourceChat: FilePreviewSource["sourceChat"] =
       file === undefined
@@ -142,12 +112,10 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
       mimeType: file?.mimeType ?? readyPayload?.mimeType ?? "application/octet-stream",
       sizeBytes: file?.sizeBytes ?? readyPayload?.sizeBytes ?? 0,
       activeVersionNumber,
-      isHistorical,
-      ...(versionOptions !== undefined ? { versions: versionOptions } : {}),
       sourceChat,
       loaded,
     };
-  }, [previewTarget, previewState, file, versions]);
+  }, [previewTarget, previewState, file]);
 
   const canImportAsSheet = useMemo(() => {
     if (source === null) {
@@ -168,16 +136,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
       return null;
     }
     const { fileId, versionNumber } = previewTarget;
-    const latestVersionNumber = versions?.[0]?.versionNumber ?? null;
     return {
-      onSelectVersion: (nextVersion) => {
-        const isLatest = latestVersionNumber !== null && nextVersion === latestVersionNumber;
-        void actions.openFilePreview(fileId, isLatest ? null : nextVersion);
-      },
-      onRestoreVersion: async (targetVersion) => {
-        const restored = await actions.restoreFileVersion(fileId, targetVersion);
-        return restored !== null;
-      },
       onOpenExternal: async () => {
         await actions.openLibraryFile(fileId, versionNumber ?? undefined);
       },
@@ -202,7 +161,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
       },
       onClose: actions.closeFilePreview,
     };
-  }, [previewTarget, versions, actions, canImportAsSheet]);
+  }, [previewTarget, actions, canImportAsSheet]);
 
   const readyPayload =
     previewTarget !== null &&
@@ -248,35 +207,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
         onSelect: () => openSourceChat(sourceChat.chatId),
       });
     }
-    const versionItems: Array<SlidesEditorMenuItem> = [];
-    const restore = previewActions.onRestoreVersion;
-    const viewing = previewActiveVersionNumber(source);
-    if (isHistoricalPreview(source) && viewing !== null && restore !== undefined) {
-      versionItems.push({
-        label: `Restore version ${viewing}`,
-        disabled: busyAction,
-        onSelect: () => void restore(viewing),
-      });
-    }
-    const selectVersion = previewActions.onSelectVersion;
-    if (selectVersion !== undefined) {
-      for (const version of source.versions ?? []) {
-        if (version.versionNumber === viewing) {
-          continue;
-        }
-        versionItems.push({
-          label: version.isLatest
-            ? `Open version ${version.versionNumber}, the latest`
-            : `Open version ${version.versionNumber}`,
-          onSelect: () => selectVersion(version.versionNumber),
-          leavesEditor: true,
-        });
-      }
-    }
-    return [
-      { items: fileItems },
-      ...(versionItems.length > 0 ? [{ label: "Versions", items: versionItems }] : []),
-    ];
+    return [{ items: fileItems }];
   }, [busyAction, previewActions, source]);
 
   if (source === null || previewActions === null) {
@@ -294,9 +225,6 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
         key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
         payload={readyPayload}
         title={source.displayName}
-        historicalVersionNumber={
-          isHistoricalPreview(source) ? previewActiveVersionNumber(source) : null
-        }
         menuGroups={slidesMenuGroups}
         onPatchDocument={actions.patchDocument}
         onRefreshLatest={handleRefreshLatest}
@@ -314,7 +242,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
       <div className="flex min-h-0 flex-1 flex-col">
         <StudioCopiedFromNote fileId={readyPayload.fileId} scope={scope} />
         {/* Publishing reads the latest saved version, so only it offers to. */}
-        {source.isHistorical === true || !readyPayload.isLatest ? null : (
+        {!readyPayload.isLatest ? null : (
           <StudioPublishBar
             fileId={readyPayload.fileId}
             documentKind="sheets"
@@ -330,7 +258,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
           workbook={readyPayload.workbook}
           charts={readyPayload.charts}
           title={source.displayName}
-          readOnly={source.isHistorical === true || !readyPayload.isLatest}
+          readOnly={!readyPayload.isLatest}
           exporting={busyAction}
           onExportSheet={async (format, sheetId) => {
             await actions.saveDocumentExport(
@@ -348,7 +276,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
       <StudioDocEditor
         key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
         payload={readyPayload}
-        readOnly={source.isHistorical === true || !readyPayload.isLatest}
+        readOnly={!readyPayload.isLatest}
         scope={scope}
         onPatchDocument={actions.patchDocument}
         onImportImage={actions.importDocImage}

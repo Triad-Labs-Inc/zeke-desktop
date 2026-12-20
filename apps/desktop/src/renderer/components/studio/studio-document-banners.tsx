@@ -16,7 +16,7 @@ export interface StudioConflictBannerProps {
   readonly message: string;
   readonly latestVersionNumber: number | undefined;
   readonly onReloadLatest: () => void;
-  /** Null when the edit cannot be put on top of the latest version. */
+  /** Null when the edit cannot be put on top of the latest save. */
   readonly onReapplyEdit: (() => void) | null;
   readonly onDismiss: () => void;
 }
@@ -45,8 +45,8 @@ export const StudioConflictBanner = memo(function StudioConflictBanner({
             ? message
             : latestVersionNumber !== undefined
               ? onReapplyEdit !== null
-                ? `This ${documentNoun} changed to v${latestVersionNumber} while you were editing. Reload to see the latest version, or reapply your edit on top.`
-                : `This ${documentNoun} changed to v${latestVersionNumber} while you were editing. Reload to see the latest version.`
+                ? `This ${documentNoun} changed while you were editing. Reload to see the latest, or reapply your edit on top.`
+                : `This ${documentNoun} changed while you were editing. Reload to see the latest.`
               : message}
         </span>
       </div>

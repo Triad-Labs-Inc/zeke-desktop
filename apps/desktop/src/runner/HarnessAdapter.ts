@@ -11,6 +11,10 @@ import type {
   StudioDocumentCreateResult,
   StudioDocumentExportRequest,
   StudioDocumentExportResult,
+  StudioDocumentHistoryListRequest,
+  StudioDocumentHistoryListResult,
+  StudioDocumentHistoryRestoreRequest,
+  StudioDocumentHistoryRestoreResult,
   StudioDocumentOpResponse,
   StudioDocumentOpResult,
   StudioDocumentPatchRequest,
@@ -160,6 +164,14 @@ export interface AdapterDocumentOpsBridge {
   readonly export: (
     request: StudioDocumentExportRequest,
   ) => Promise<StudioDocumentOpResult<StudioDocumentExportResult>>;
+  /** A file's silent checkpoints, newest first (`document_history_list`). */
+  readonly historyList: (
+    request: StudioDocumentHistoryListRequest,
+  ) => Promise<StudioDocumentOpResult<StudioDocumentHistoryListResult>>;
+  /** Brings a file back to one checkpoint, saving its current state first (`document_history_restore`). */
+  readonly historyRestore: (
+    request: StudioDocumentHistoryRestoreRequest,
+  ) => Promise<StudioDocumentOpResult<StudioDocumentHistoryRestoreResult>>;
   readonly execute: (request: Record<string, unknown>) => Promise<StudioDocumentOpResponse>;
 }
 

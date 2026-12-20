@@ -158,7 +158,7 @@ describe("Studio Native Slides Main Operations & Scoped Preview (#386)", () => {
 
           const assertV2Preserved = Effect.gen(function* () {
             const versions = yield* store.listLibraryFileVersions(scopeA, fileId);
-            assert.strictEqual(versions.length, 2);
+            assert.strictEqual(versions.length, 1);
             assert.strictEqual(versions[0]!.versionId, v2VersionId);
             assert.strictEqual(versions[0]!.versionNumber, 2);
             assert.strictEqual(readFileSync(currentPath, "utf8"), v2DiskBytes);

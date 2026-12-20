@@ -43,6 +43,8 @@ const stubDocOps: AdapterDocumentOpsBridge = {
   read: stubDocOpsFail,
   patch: stubDocOpsFail,
   export: stubDocOpsFail,
+  historyList: stubDocOpsFail,
+  historyRestore: stubDocOpsFail,
   execute: stubDocOpsFail,
 };
 

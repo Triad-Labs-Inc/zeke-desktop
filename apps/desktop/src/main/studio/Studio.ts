@@ -24,6 +24,9 @@ import type {
   StudioCreateChatPrRequest,
   StudioCreatePrResult,
   StudioMergeChatPrRequest,
+  StudioTurnSnapshotSummary,
+  StudioUndoChatTurnRequest,
+  StudioUndoChatTurnResult,
   StudioPushResult,
   StudioDeleteChatOptions,
   StudioDeleteChatResult,
@@ -53,6 +56,7 @@ import { makeStudioCapabilities } from "./studioCapabilities.ts";
 import { makeStudioCodebaseService, type StudioCodebaseService } from "./studioCodebases.ts";
 import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
 import { makeStudioChatGit } from "./studioChatGit.ts";
+import { makeStudioTurnSnapshots } from "./studioTurnSnapshots.ts";
 import { makeStudioChatWorktree } from "./studioChatWorktree.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
 import { makeCheckoutLeases } from "./studioWorktrees.ts";
@@ -183,6 +187,12 @@ export interface StudioService
   readonly mergeChatPr: (
     request: StudioMergeChatPrRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly merged: true }>>;
+  readonly listChatTurnSnapshots: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioTurnSnapshotSummary>>>;
+  readonly undoChatTurn: (
+    request: StudioUndoChatTurnRequest,
+  ) => Effect.Effect<StudioAnswer<StudioUndoChatTurnResult>>;
   readonly setVisibleChat: (
     chatId: string | null,
     expectedScope?: StudioScope,
@@ -332,9 +342,18 @@ const makeStudio = Effect.gen(function* () {
     leases: checkoutLeases,
     ...(config.ghBinary !== undefined ? { ghBinary: config.ghBinary } : {}),
   });
+  const turnSnapshots = makeStudioTurnSnapshots({
+    store,
+    directories,
+    leases: checkoutLeases,
+    readContext: chatWorktree.readContext,
+    gitFolderOfContext: chatWorktree.gitFolderOfContext,
+  });
 
   const dispatcher = makeStudioDispatcher({
     checkoutLeases,
+    onCheckoutReady: (entry, workDir) =>
+      turnSnapshots.captureTurnStart(entry.scope, entry.chatId, entry.runId, workDir),
     store,
     directories,
     supervisor,
@@ -733,6 +752,8 @@ const makeStudio = Effect.gen(function* () {
     getCurrentScope: () => currentScope,
     getVisibleChatId: () => visibleChatId,
     scopeNoticeFor,
+    turnSnapshots,
+    forkInBackground: (effect) => Effect.forkIn(effect, serviceScope).pipe(Effect.asVoid),
   });
 
   // Preserve strict FIFO ordering of supervisor events so stream revisions stay contiguous.
@@ -1010,46 +1031,53 @@ const makeStudio = Effect.gen(function* () {
           // Phase 3 (locked): finish the already-accepted deletion against its captured
           // `scope` even if the user switched workspaces during Phase 2, so an already
           // removed worktree never leaves a broken thread behind.
-          return yield* scopeSyncMutex.withPermits(1)(
-            Effect.gen(function* () {
-              if (!config.enabled) {
-                return studioDisabledAnswer();
-              }
-              const opened = yield* ensureScopeOpenLocked(scope);
-              if (!opened) {
+          return yield* scopeSyncMutex
+            .withPermits(1)(
+              Effect.gen(function* () {
+                if (!config.enabled) {
+                  return studioDisabledAnswer();
+                }
+                const opened = yield* ensureScopeOpenLocked(scope);
+                if (!opened) {
+                  return {
+                    ok: false as const,
+                    error: "storage_recovery_required" as const,
+                    message:
+                      scopeNotices.get(scopeKeyOf(scope)) ??
+                      "Studio storage needs attention before opening.",
+                  };
+                }
+                const deleted = yield* runStoreAnswer(scope, store.deleteChat(scope, chatId));
+                if (!deleted.ok) {
+                  return deleted;
+                }
+                stagedTracker.clearChat(sKey, chatId);
+                const trashedFolder = yield* directories
+                  .trashChatWorkDir(scope, chatId)
+                  .pipe(Effect.orElseSucceed(() => false));
+                if (sameStudioScope(currentScope, scope) && visibleChatId === chatId) {
+                  visibleChatId = null;
+                }
+                projection.clearHiddenDirty(scope, chatId);
+                if (sameStudioScope(currentScope, scope)) {
+                  yield* projection.emitScopePatches(scope, [
+                    { kind: "chat_deleted", chatId, detachLibraryFiles: true },
+                    // A settled thread deleted from the drawer lowers the Settled count.
+                    ...(yield* archivedCountPatches(store, scope)),
+                  ]);
+                }
                 return {
-                  ok: false as const,
-                  error: "storage_recovery_required" as const,
-                  message:
-                    scopeNotices.get(scopeKeyOf(scope)) ??
-                    "Studio storage needs attention before opening.",
+                  ok: true as const,
+                  data: { deleted: true, trashedFolder, removedWorktree },
                 };
-              }
-              const deleted = yield* runStoreAnswer(scope, store.deleteChat(scope, chatId));
-              if (!deleted.ok) {
-                return deleted;
-              }
-              stagedTracker.clearChat(sKey, chatId);
-              const trashedFolder = yield* directories
-                .trashChatWorkDir(scope, chatId)
-                .pipe(Effect.orElseSucceed(() => false));
-              if (sameStudioScope(currentScope, scope) && visibleChatId === chatId) {
-                visibleChatId = null;
-              }
-              projection.clearHiddenDirty(scope, chatId);
-              if (sameStudioScope(currentScope, scope)) {
-                yield* projection.emitScopePatches(scope, [
-                  { kind: "chat_deleted", chatId, detachLibraryFiles: true },
-                  // A settled thread deleted from the drawer lowers the Settled count.
-                  ...(yield* archivedCountPatches(store, scope)),
-                ]);
-              }
-              return {
-                ok: true as const,
-                data: { deleted: true, trashedFolder, removedWorktree },
-              };
-            }),
-          );
+              }),
+            )
+            .pipe(
+              // The private turn snapshots go with the thread, outside `scopeSyncMutex`.
+              Effect.tap((answer) =>
+                answer.ok ? turnSnapshots.removeChatSnapshots(scope, chatId) : Effect.void,
+              ),
+            );
         }).pipe(Effect.ensuring(Effect.sync(() => deletingChatKeys.delete(delKey))));
       }),
 
@@ -1128,6 +1156,35 @@ const makeStudio = Effect.gen(function* () {
     mergeChatPr: (request) =>
       withGitMutationLock(request, { rejectWhileWorking: false }, (ctx) =>
         chatGit.mergePr(ctx, request),
+      ),
+
+    listChatTurnSnapshots: (request) =>
+      outsideScopeLock(request, (ctx) =>
+        ctx === null
+          ? Effect.succeed({
+              ok: false as const,
+              error: "not_found" as const,
+              message: "Studio conversation was not found.",
+            })
+          : turnSnapshots.listForChat(ctx.scope, ctx.chat.chatId).pipe(
+              Effect.map((data) => ({ ok: true as const, data })),
+              Effect.orElseSucceed(() => ({
+                ok: false as const,
+                error: "storage_error" as const,
+                message: "Could not read this thread's turns.",
+              })),
+            ),
+      ),
+
+    undoChatTurn: (request) =>
+      withGitMutationLock(request, { rejectWhileWorking: true }, (ctx) =>
+        ctx === null
+          ? Effect.succeed({
+              ok: false as const,
+              error: "not_found" as const,
+              message: "Studio conversation was not found.",
+            })
+          : turnSnapshots.undoTurn(ctx, request.runId, request.confirmed === true),
       ),
 
     setVisibleChat: (chatId, expectedScope) =>
