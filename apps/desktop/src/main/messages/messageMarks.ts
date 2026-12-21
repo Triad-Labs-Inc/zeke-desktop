@@ -95,6 +95,54 @@ export const pinnedAs =
       : { ...message, pinned: pin };
   };
 
+/**
+ * `state` with each message in `savedById` updated to its fresh `isSaved`
+ * state on screen (main list, open thread parent, and open thread replies).
+ */
+export const withSavedFlagsOnScreen = (
+  state: MessagesState,
+  key: ChannelKey,
+  savedById: ReadonlyMap<string, boolean>,
+): MessagesState => {
+  const { channel, thread } = state;
+  if (channel === undefined || !isSameChannel(channel.target, key) || savedById.size === 0) {
+    return state;
+  }
+  const updateOne = (message: MessageViewEncoded): MessageViewEncoded => {
+    const saved = savedById.get(message.id);
+    return saved === undefined ? message : savedAs(saved)(message);
+  };
+  let messagesChanged = false;
+  const messages = channel.messages.map((message) => {
+    const next = updateOne(message);
+    if (next !== message) {
+      messagesChanged = true;
+    }
+    return next;
+  });
+  const parent = thread?.parent === undefined ? undefined : updateOne(thread.parent);
+  let repliesChanged = false;
+  const replies = thread?.replies.map((reply) => {
+    const next = updateOne(reply);
+    if (next !== reply) {
+      repliesChanged = true;
+    }
+    return next;
+  });
+  const threadChanged = thread !== undefined && (parent !== thread.parent || repliesChanged);
+  if (!messagesChanged && !threadChanged) {
+    return state;
+  }
+  return {
+    ...state,
+    channel: messagesChanged ? { ...channel, messages } : channel,
+    thread:
+      thread === undefined || !threadChanged
+        ? thread
+        : { ...thread, parent, replies: replies ?? thread.replies },
+  };
+};
+
 /** The sequence of message `messageId` of the channel on screen, if the state holds it. */
 export const sequenceOnScreen = (
   state: MessagesState,

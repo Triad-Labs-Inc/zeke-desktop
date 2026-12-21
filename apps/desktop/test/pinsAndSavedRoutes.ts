@@ -119,13 +119,20 @@ export const installPinsAndSavedRoutes = (server: FakeServer) => {
       routes.listQueries.push(url.searchParams);
       const status = statusOf(url.searchParams.get("status"));
       const remindersOnly = url.searchParams.get("remindersOnly") === "1";
+      const filtered = routes.saved.filter(
+        (item) => item.status === status && (!remindersOnly || item.remindAt !== null),
+      );
+      const rawLimit = Number(url.searchParams.get("limit") ?? "50");
+      const pageLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 50;
+      const offset = Number(url.searchParams.get("cursor") ?? "0");
+      const start = Number.isFinite(offset) && offset >= 0 ? offset : 0;
+      const page = filtered.slice(start, start + pageLimit);
+      const nextCursor = start + pageLimit < filtered.length ? String(start + pageLimit) : null;
       return json(200, {
         _tag: "SavedItemsList",
-        items: routes.saved.filter(
-          (item) => item.status === status && (!remindersOnly || item.remindAt !== null),
-        ),
+        items: page,
         counts: counts(),
-        nextCursor: null,
+        nextCursor,
       });
     }
     const savedItemId = one?.[1] ?? "";

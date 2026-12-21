@@ -145,29 +145,46 @@ function ReminderStrip({ item, pane }: { item: SavedItemEntry; pane: LaterViewPa
 export function LaterPane({
   parts,
   pane,
-  removed = false,
+  pickedSaved,
 }: {
   parts: PickedPaneParts;
   pane: LaterViewPane;
-  /** True when the picked message in the open thread is no longer saved. */
-  removed?: boolean;
+  /** Whether the picked message in the open thread currently reports `isSaved === true`. */
+  pickedSaved?: boolean | undefined;
 }) {
   const { channel, notices, viewerId } = parts;
   const pick = pane.pick;
   const target = pick?.target;
+  // Track when the picked thread message was seen as saved, so only a live
+  // transition `true -> false` (clicking "Remove from Later") clears the pane,
+  // never a stale pre-refresh cached message saved on another device.
+  const [sawSavedFor, setSawSavedFor] = useState<string | null>(null);
+  const pickedId = pick?.savedItemId ?? null;
+  if (pickedId !== null && pickedSaved === true && sawSavedFor !== pickedId) {
+    setSawSavedFor(pickedId);
+  } else if (pickedId === null && sawSavedFor !== null) {
+    setSawSavedFor(null);
+  }
+  const removed =
+    pane.item === undefined &&
+    pickedId !== null &&
+    sawSavedFor === pickedId &&
+    pickedSaved === false;
   // An item that left the tab (completed, archived) keeps its pane until
-  // another is picked, reflecting its latest applied status/reminder; if the
-  // message was unsaved ("Remove from Later"), clear the kept copy so stale
-  // actions and reminder strip disappear.
+  // another is picked, reflecting its latest applied status/reminder; if it
+  // left because the message was unsaved ("Remove from Later"), clear the kept
+  // copy so stale actions and reminder strip disappear.
   const [kept, setKept] = useState(pane.item);
-  if (pane.item !== undefined && pane.item !== kept) {
-    setKept(pane.item);
-  } else if (removed && kept !== undefined && kept.id === pick?.savedItemId) {
+  if (pane.item !== undefined) {
+    if (pane.item !== kept) {
+      setKept(pane.item);
+    }
+  } else if (removed && kept !== undefined && kept.id === pickedId) {
     setKept(undefined);
   }
   const item =
     pane.item ??
-    (!removed && kept !== undefined && kept.id === pick?.savedItemId
+    (!removed && kept !== undefined && kept.id === pickedId
       ? applySavedItemUpdate(kept, pane.lastUpdate)
       : undefined);
   const onPicked = channel !== undefined && target !== undefined && channel.id === target.channelId;

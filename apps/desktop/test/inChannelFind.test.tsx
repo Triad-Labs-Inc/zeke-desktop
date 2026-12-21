@@ -193,7 +193,9 @@ const members = {
   notice: null,
 } as const;
 
-function renderGeneral() {
+function renderGeneral(
+  searchAnswer?: (options: Parameters<typeof window.zeke.searchWorkspace>[2]) => SearchAnswer,
+) {
   const zeke = stubZeke({
     view: { ...emptyView, accounts: [adaAccount] },
     workspaces,
@@ -201,15 +203,17 @@ function renderGeneral() {
     members,
     messages: messagesView(general.id),
     selectsListedChannels: true,
-    searchAnswer: (options): SearchAnswer => ({
-      status: "loaded",
-      results: {
-        _tag: "SearchResults",
-        tab: "messages",
-        hits: options.pinned === true ? deployHits.filter((each) => each.isPinned) : deployHits,
-        nextCursor: null,
-      },
-    }),
+    searchAnswer:
+      searchAnswer ??
+      ((options): SearchAnswer => ({
+        status: "loaded",
+        results: {
+          _tag: "SearchResults",
+          tab: "messages",
+          hits: options.pinned === true ? deployHits.filter((each) => each.isPinned) : deployHits,
+          nextCursor: null,
+        },
+      })),
   });
   render(<App />);
   return zeke;
@@ -350,5 +354,42 @@ describe("Search in the channel", () => {
       zeke.pushMessages(messagesView(design.id));
     });
     await waitFor(() => expect(drawer()).toBeNull());
+  });
+
+  it("loads older search matches via Show more using nextCursor", async () => {
+    const olderHit = hit(10, "Older deploy note");
+    const page2Cursor = { key: "2026-11-25T10:00:00.000Z", id: "m-1", rank: null } as const;
+    const zeke = renderGeneral((options): SearchAnswer => {
+      if (options.cursor?.id === page2Cursor.id) {
+        return {
+          status: "loaded",
+          results: {
+            _tag: "SearchResults",
+            tab: "messages",
+            hits: [olderHit],
+            nextCursor: null,
+          },
+        };
+      }
+      return {
+        status: "loaded",
+        results: {
+          _tag: "SearchResults",
+          tab: "messages",
+          hits: deployHits,
+          nextCursor: page2Cursor,
+        },
+      };
+    });
+    const user = userEvent.setup();
+    await openSearch(user);
+    await user.type(searchBox(), "deploy");
+    const list = await results();
+    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+    const showMore = await screen.findByRole("button", { name: "Show more" });
+    await user.click(showMore);
+    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(4));
+    expect(zeke.searchCalls.at(-1)?.options.cursor).toEqual(page2Cursor);
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 });

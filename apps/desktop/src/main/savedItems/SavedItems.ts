@@ -319,30 +319,49 @@ const makeSavedItems = Effect.gen(function* () {
     });
 
   /**
-   * A reminder of `accountId`'s in `workspaceId` fired: the item, read
-   * among the due reminders (they come first), goes to `Notifications`.
+   * A reminder of `accountId`'s in `workspaceId` fired: follow due-reminder
+   * pages (ordered earliest `remind_at` first) until the named item is found,
+   * stopping once no more due items remain, and hand it to `Notifications`.
    */
+  const maxReminderLookupPages = 20;
   const reminderFired = (accountId: string, workspaceId: string, savedItemId: string) =>
     Effect.gen(function* () {
       const token = yield* tokenOf(accountId);
       if (token === undefined) {
         return;
       }
-      const answer = yield* server
-        .listSavedItems(token, workspaceId, {
-          status: "in_progress",
-          remindersOnly: true,
-          limit: savedItemsMaxLimit,
-        })
-        .pipe(Effect.result);
-      if (Result.isFailure(answer)) {
-        yield* callFailed("Reading a reminder for a notification failed", answer.failure);
-        return;
-      }
-      const item = answer.success.items.find((each) => each.id === savedItemId);
-      if (item !== undefined && item.isDue) {
-        yield* notifications.savedReminder(accountId, workspaceId, item);
-      }
+      const searchPage = (cursor: string | undefined, page: number): Effect.Effect<void> =>
+        Effect.gen(function* () {
+          if (page >= maxReminderLookupPages) {
+            return;
+          }
+          const answer = yield* server
+            .listSavedItems(token, workspaceId, {
+              status: "in_progress",
+              remindersOnly: true,
+              limit: savedItemsMaxLimit,
+              ...(cursor === undefined ? {} : { cursor }),
+            })
+            .pipe(Effect.result);
+          if (Result.isFailure(answer)) {
+            yield* callFailed("Reading a reminder for a notification failed", answer.failure);
+            return;
+          }
+          const { items, nextCursor } = answer.success;
+          const item = items.find((each) => each.id === savedItemId);
+          if (item !== undefined) {
+            if (item.isDue) {
+              yield* notifications.savedReminder(accountId, workspaceId, item);
+            }
+            return;
+          }
+          const last = items.at(-1);
+          if (nextCursor === null || last === undefined || !last.isDue) {
+            return;
+          }
+          yield* searchPage(nextCursor, page + 1);
+        });
+      yield* searchPage(undefined, 0);
     });
 
   yield* list.start((heard, held) =>
@@ -357,6 +376,11 @@ const makeSavedItems = Effect.gen(function* () {
         );
       }
       yield* list.reloadSoon(heard.accountId, heard.workspaceId);
+      // Keep bookmark flags on loaded messages in sync with changes from other devices.
+      yield* Effect.forkIn(
+        messages.refreshSavedOnScreen(heard.accountId, heard.workspaceId),
+        scope,
+      );
     }),
   );
 

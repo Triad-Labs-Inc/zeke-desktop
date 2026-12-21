@@ -59,7 +59,7 @@ type Services =
   | Accounts
   | NotificationSettings;
 
-const savedId = (index: number) => `0000000${index}-aaaa-4000-8000-000000000000`;
+const savedId = (index: number) => `${String(index).padStart(8, "0")}-aaaa-4000-8000-000000000000`;
 
 const adaWorld = () => {
   const world = makeWorld({ cache: Cache.layer({ folder: makeCacheFolder() }) });
@@ -466,6 +466,27 @@ describe("Saved for later", () => {
           });
           yield* settleALot;
           assert.strictEqual(setup.liveWorld.notifier.shown.length, afterFirst);
+
+          // A newly due reminder past the first 50 overdue items still notifies by following nextCursor.
+          const overdue = Array.from({ length: 55 }, (_, index) =>
+            savedItem(savedId(index + 10), setup.plan.id, setup.general.id, {
+              remindAt: "2026-12-20T08:00:00.000Z",
+              remindedAt: "2026-12-20T08:00:00.000Z",
+              isDue: true,
+            }),
+          );
+          setup.pinsAndSaved.saved = overdue;
+          const lateId = savedId(64);
+          roomSays(setup, {
+            _tag: "SavedItemsChanged",
+            dueCount: 55,
+            remindedItemId: lateId,
+          });
+          yield* waitUntil(
+            "the reminder on page 2 shown",
+            () => setup.liveWorld.notifier.shown.length > afterFirst,
+          );
+          assert.strictEqual(setup.liveWorld.notifier.shown.at(-1)?.id, `saved-reminder:${lateId}`);
         }),
       );
     }),

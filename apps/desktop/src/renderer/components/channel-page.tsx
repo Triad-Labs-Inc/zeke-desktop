@@ -419,9 +419,13 @@ export function ChannelPage({
   ).map(({ userId, name }) => ({ userId, name }));
   const pinnedCount = channel?.pinnedCount ?? 0;
   const listColumnRef = useRef<HTMLDivElement>(null);
-  /** "Jump to latest": the list goes back to its newest message. */
+  /** "Jump to latest": cancels any pending jump and returns to the newest message. */
   const jumpToLatest = () => {
     setViewed(null);
+    if (drawerJumpKey.current !== null) {
+      drawerJumpKey.current = null;
+      pages.stopSearchJump();
+    }
     const scroller = listColumnRef.current?.querySelector<HTMLElement>("[data-list-scroller]");
     if (scroller !== null && scroller !== undefined) {
       scroller.scrollTop = scroller.scrollHeight;
@@ -724,23 +728,22 @@ export function ChannelPage({
       threadPanel: (target, header) =>
         thread === null ? null : threadPanel(target, thread, header),
     };
-    const laterRemoved =
-      view.kind === "later" &&
-      view.pane.pick !== null &&
-      thread !== null &&
-      ((view.pane.pick.target.messageId === null &&
-        thread.parent?.id === view.pane.pick.target.parentMessageId &&
-        thread.parent.isSaved !== true) ||
-        (view.pane.pick.target.messageId !== null &&
-          thread.replies.some(
-            (reply) => reply.id === view.pane.pick?.target.messageId && reply.isSaved !== true,
-          )));
+    const pickedLaterMessage =
+      view.kind === "later" && view.pane.pick !== null && thread !== null
+        ? view.pane.pick.target.messageId === null
+          ? thread.parent?.id === view.pane.pick.target.parentMessageId
+            ? thread.parent
+            : undefined
+          : thread.replies.find((reply) => reply.id === view.pane.pick?.target.messageId)
+        : undefined;
+    const pickedLaterSaved =
+      pickedLaterMessage === undefined ? undefined : pickedLaterMessage.isSaved === true;
     return (
       <MentionPeopleContext value={mentionPeople}>
         {view.kind === "threads" ? (
           <ThreadsPane parts={parts} pane={view.pane} />
         ) : view.kind === "later" ? (
-          <LaterPane parts={parts} pane={view.pane} removed={laterRemoved} />
+          <LaterPane parts={parts} pane={view.pane} pickedSaved={pickedLaterSaved} />
         ) : (
           <InboxPane parts={parts} pane={view.pane} listColumn={listColumn} />
         )}

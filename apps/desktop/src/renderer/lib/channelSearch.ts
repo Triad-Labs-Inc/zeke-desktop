@@ -1,4 +1,4 @@
-import type { SearchHitEncoded } from "../../searchIpc.ts";
+import type { SearchHitEncoded, SearchResultsEncoded } from "../../searchIpc.ts";
 
 /**
  * Search inside one channel (the Search drawer), as plain values and pure
@@ -41,6 +41,9 @@ export type ChannelSearchResults =
       readonly status: "loaded";
       readonly hits: ReadonlyArray<ChannelSearchHit>;
       readonly more: boolean;
+      readonly nextCursor: SearchResultsEncoded["nextCursor"];
+      readonly loadingMore: boolean;
+      readonly loadMoreError: string | null;
     }
   | { readonly status: "error"; readonly message: string };
 

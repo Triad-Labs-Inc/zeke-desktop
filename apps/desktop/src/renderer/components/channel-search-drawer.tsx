@@ -457,6 +457,23 @@ export function ChannelSearchDrawer({
             />
           ))}
         </ResultsBody>
+        {search.results.status === "loaded" && search.results.loadMoreError !== null ? (
+          <p role="alert" className="mt-2 text-center text-xs/4 text-muted-foreground">
+            {search.results.loadMoreError}
+          </p>
+        ) : null}
+        {search.results.status === "loaded" && search.results.nextCursor !== null ? (
+          <div className="mt-3 flex justify-center">
+            <Button
+              variant="ghost"
+              size="md"
+              disabled={search.results.loadingMore}
+              onClick={search.loadMore}
+            >
+              {search.results.loadingMore ? "Loading more…" : "Show more"}
+            </Button>
+          </div>
+        ) : null}
       </div>
       <footer className="flex h-10 shrink-0 items-center gap-2 border-t border-border bg-background px-4 text-xs/4 text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">↑ ↓ Step matches · Enter to jump</span>

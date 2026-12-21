@@ -6,7 +6,7 @@ import type {
   SendReplyRequest,
 } from "@zeke/shared";
 import type { LinkPreviewPicturePlace } from "@zeke/shared/linkPreviewPictures";
-import { Context, Deferred, Effect, Layer, Ref } from "effect";
+import { Context, Deferred, Effect, Layer, Ref, Result } from "effect";
 import { Accounts, type SignedInSession, SystemBrowser } from "../accounts/Accounts.ts";
 import { isCurrentSession as isCurrent, sessionNotices } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -32,6 +32,7 @@ import {
   savedAs,
   sequenceOnScreen,
   withMessageOnScreen,
+  withSavedFlagsOnScreen,
 } from "./messageMarks.ts";
 import { makeMessagesCatchUp, type MessagesCatchUp } from "./messagesCatchUp.ts";
 import { makeMessageChangeRunner, makeMessagesEditsDeletes } from "./messagesEditsDeletes.ts";
@@ -454,6 +455,134 @@ const makeMessages = Effect.gen(function* () {
           withMessageOnScreen(current, key, messageId, savedAs(saved)),
         );
       }),
+    refreshSavedOnScreen: (accountId, workspaceId) =>
+      coalesced(
+        `saved:${accountId}:${workspaceId}`,
+        Effect.gen(function* () {
+          const current = yield* Ref.get(state);
+          const channel = current.channel;
+          if (
+            channel === undefined ||
+            channel.target.accountId !== accountId ||
+            channel.target.workspaceId !== workspaceId
+          ) {
+            return;
+          }
+          const session = (yield* accounts.signedInSessions).find(
+            (each) => each.accountId === accountId,
+          );
+          if (session === undefined) {
+            return;
+          }
+          const key = channel.target;
+          const savedById = new Map<string, boolean>();
+          const cacheUpdates: Array<{
+            readonly sequence: number;
+            readonly id: string;
+            readonly saved: boolean;
+          }> = [];
+          const record = (message: {
+            readonly id: string;
+            readonly sequence: number;
+            readonly isSaved?: boolean;
+            readonly deletedAt?: unknown;
+          }) => {
+            const saved =
+              message.deletedAt !== undefined && message.deletedAt !== null
+                ? false
+                : message.isSaved === true;
+            savedById.set(message.id, saved);
+            cacheUpdates.push({ sequence: message.sequence, id: message.id, saved });
+          };
+          if (channel.messages.length > 0) {
+            let oldestPosition = Number.POSITIVE_INFINITY;
+            let newestPosition = 0;
+            for (const message of channel.messages) {
+              if (message.position < oldestPosition) {
+                oldestPosition = message.position;
+              }
+              if (message.position > newestPosition) {
+                newestPosition = message.position;
+              }
+            }
+            let beforePosition = newestPosition + 1;
+            for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
+              const answer = yield* server
+                .listMessagesByPosition(session.token, workspaceId, key.channelId, {
+                  beforePosition,
+                  limit: 50,
+                })
+                .pipe(Effect.result);
+              if (Result.isFailure(answer)) {
+                break;
+              }
+              const pageMessages = answer.success.messages;
+              let minPosition = Number.POSITIVE_INFINITY;
+              for (const message of pageMessages) {
+                record(message);
+                if (message.position < minPosition) {
+                  minPosition = message.position;
+                }
+              }
+              if (
+                !answer.success.hasMore ||
+                !Number.isFinite(minPosition) ||
+                minPosition >= beforePosition ||
+                minPosition <= oldestPosition
+              ) {
+                break;
+              }
+              beforePosition = minPosition;
+            }
+          }
+          const thread = current.thread;
+          if (thread !== undefined) {
+            const oldestReplySequence = thread.replies[0]?.sequence ?? Number.POSITIVE_INFINITY;
+            let before: number | undefined = undefined;
+            for (let pageIndex = 0; pageIndex < 3; pageIndex += 1) {
+              const answer = yield* server
+                .listThreadReplies(
+                  session.token,
+                  workspaceId,
+                  key.channelId,
+                  thread.parentMessageId,
+                  before === undefined ? { limit: 50 } : { before, limit: 50 },
+                )
+                .pipe(Effect.result);
+              if (Result.isFailure(answer)) {
+                break;
+              }
+              if (pageIndex === 0) {
+                record(answer.success.parent);
+              }
+              const pageReplies = answer.success.replies;
+              let minSeq = Number.POSITIVE_INFINITY;
+              for (const reply of pageReplies) {
+                record(reply);
+                if (reply.sequence < minSeq) {
+                  minSeq = reply.sequence;
+                }
+              }
+              if (
+                !answer.success.hasMore ||
+                !Number.isFinite(minSeq) ||
+                (before !== undefined && minSeq >= before) ||
+                minSeq <= oldestReplySequence
+              ) {
+                break;
+              }
+              before = minSeq;
+            }
+          }
+          if (savedById.size === 0) {
+            return;
+          }
+          for (const entry of cacheUpdates) {
+            yield* cache.saveMessageSaved(key, entry.sequence, entry.id, entry.saved);
+          }
+          yield* updateState((latest) => withSavedFlagsOnScreen(latest, key, savedById));
+        }),
+      ),
     markPinned: (key, messageId, pin) =>
       updateState((current) => withMessageOnScreen(current, key, messageId, pinnedAs(pin))),
     previewThreadFollow: (key, parentMessageId, following) =>
@@ -692,6 +821,11 @@ export class Messages extends Context.Service<
       saved: boolean,
       sequence?: number,
     ): Effect.Effect<void>;
+    /**
+     * Re-reads `isSaved` for messages currently loaded in `(accountId, workspaceId)`
+     * so bookmark buttons stay accurate after another device changes Later.
+     */
+    refreshSavedOnScreen(accountId: string, workspaceId: string): Effect.Effect<void>;
     /**
      * The person pinned (`pin`) or unpinned (`null`) message `messageId` of
      * channel `key`, and the server took it: shown at once where the

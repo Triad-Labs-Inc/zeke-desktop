@@ -525,7 +525,15 @@ describe("Later", () => {
       messageId: null,
     });
     act(() => {
-      zeke.pushMessages(messagesWith([thread.parent], { thread }));
+      // Simulate opening an item saved on another device whose cached local
+      // thread message has isSaved unset: LaterPane must not crash with a
+      // re-render loop when pane.item is still present.
+      const { isSaved: _dropped, ...unsavedParent } = thread.parent;
+      zeke.pushMessages(
+        messagesWith([unsavedParent], {
+          thread: { ...thread, parent: unsavedParent },
+        }),
+      );
     });
     const strip = await waitFor(() => {
       const found = document.querySelector<HTMLElement>("[data-reminder-strip]");
