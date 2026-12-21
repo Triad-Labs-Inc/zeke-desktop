@@ -20,8 +20,10 @@ import {
   messagesOfRows,
   samePlace,
   saveMessages,
+  withSaved,
 } from "./chatServices.ts";
 import { coalesced } from "./coalesced.ts";
+import type { SavedMark } from "./savedMarks.ts";
 import {
   type ActionResult,
   type WorkspaceBinding,
@@ -122,6 +124,7 @@ export const createThreadController = (
   /** The generation whose seek for the target is running, so a second one never starts. */
   let seekingIn: number | null = null;
   let detach: (() => void) | null = null;
+  let stopMarks: (() => void) | null = null;
   let stopQueue: (() => void) | null = null;
   let stopSent: (() => void) | null = null;
   const listeners = new Set<() => void>();
@@ -561,7 +564,34 @@ export const createThreadController = (
     },
   });
 
+  /** A save or unsave of the parent or a reply, from any screen: shown on the copy held. */
+  const marked = (mark: SavedMark) => {
+    if (mark.channelId !== channelId || binding === null) {
+      return;
+    }
+    const held = findMessage(mark.messageId);
+    if (held === undefined || (held.isSaved === true) === mark.isSaved) {
+      return;
+    }
+    const next = withSaved(held, mark.isSaved);
+    if (held.id === parentMessageId) {
+      show(next, snapshot.replies);
+    } else {
+      show(
+        snapshot.parent,
+        snapshot.replies.map((reply) => (reply.id === held.id ? next : reply)),
+      );
+    }
+  };
+
   const heard = (notice: LiveNotice) => {
+    // A save takes no `change`: another device's reaches the thread by reading it again.
+    if (notice["_tag"] === "SavedItemsChanged") {
+      if (binding !== null && snapshot.status === "ready") {
+        void refreshLatest();
+      }
+      return;
+    }
     if (!("channelId" in notice) || notice.channelId !== channelId || binding === null) {
       return;
     }
@@ -660,6 +690,7 @@ export const createThreadController = (
           apply(generation, [message]);
         }
       });
+      stopMarks = services.savedMarks.subscribe(marked);
       detach = workspace.attach({ bind, heard, liveStatus });
       void queue.flush();
     },
@@ -670,6 +701,8 @@ export const createThreadController = (
         workspace.stopViewing(channelId);
       }
       detach?.();
+      stopMarks?.();
+      stopMarks = null;
       stopQueue?.();
       stopSent?.();
       detach = null;
@@ -810,5 +843,7 @@ export const createThreadController = (
     deleteMessage: actions.deleteMessage,
     toggleReaction: actions.toggleReaction,
     retrySlack: actions.retrySlack,
+    /** Pins (`true`) or unpins the parent or a reply. */
+    setPinned: actions.setPinned,
   };
 };

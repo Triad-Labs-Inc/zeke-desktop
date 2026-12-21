@@ -255,6 +255,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         latestSequence: state?.latestSequence ?? 0,
         lastReadSequence: state?.lastReadSequence ?? null,
         isHidden,
+        pinnedCount: item.pinnedCount ?? 0,
       };
     };
     const conversationRow = (conversation: Conversation, isHidden: boolean) =>
@@ -317,8 +318,16 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     const notify = new Map<string, ChannelNotify>();
     for (const row of rows) {
       const payload = parseJson(row.payload);
-      const channel = row.kind === "channel" ? readChannel(payload) : undefined;
-      const conversation = row.kind === "channel" ? undefined : readConversation(payload);
+      const read = row.kind === "channel" ? readChannel(payload) : readConversation(payload);
+      // The count is kept in its own column, which `PinsChanged` moves without the payload.
+      const counted =
+        read === undefined ||
+        row.pinnedCount === undefined ||
+        (row.pinnedCount === 0 && read.pinnedCount === undefined)
+          ? read
+          : { ...read, pinnedCount: row.pinnedCount };
+      const channel = counted?.["_tag"] === "Channel" ? counted : undefined;
+      const conversation = counted?.["_tag"] === "Conversation" ? counted : undefined;
       if (channel !== undefined) {
         channels.push(channel);
       } else if (conversation !== undefined) {
@@ -686,6 +695,9 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         void refreshMembers();
         services.onWorkspacesChanged();
         return;
+      case "PinsChanged":
+        setPinnedCount(notice.channelId, notice.pinnedCount);
+        return;
       default:
         // Threads, reactions, the Inbox and the account's notification
         // settings have controllers of their own.
@@ -804,6 +816,32 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     });
   };
 
+  /** A channel's count of shown pins, as `PinsChanged` or a pin's answer says it; kept in the cache too. */
+  const setPinnedCount = (channelId: string, pinnedCount: number) => {
+    const known = [
+      ...snapshot.channels,
+      ...snapshot.conversations,
+      ...snapshot.hiddenConversations,
+    ].find(({ id }) => id === channelId);
+    if (known === undefined || (known.pinnedCount ?? 0) === pinnedCount) {
+      return;
+    }
+    const counted = <A extends Channel | Conversation>(item: A): A =>
+      item.id === channelId ? { ...item, pinnedCount } : item;
+    update({
+      channels: snapshot.channels.map(counted),
+      conversations: snapshot.conversations.map(counted),
+      hiddenConversations: snapshot.hiddenConversations.map(counted),
+    });
+    const bound = binding;
+    const cache = services.cache();
+    if (bound !== null && cache !== null) {
+      void cache
+        .updateChannelPinnedCount(bound.accountId, bound.workspaceId, channelId, pinnedCount)
+        .catch(() => undefined);
+    }
+  };
+
   const isFavorite = (channelId: string) =>
     [...snapshot.channels, ...snapshot.conversations, ...snapshot.hiddenConversations].find(
       ({ id }) => id === channelId,
@@ -890,6 +928,9 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         participants.delete(participant);
       };
     },
+
+    /** A pin's or an unpin's answer: the channel's count of shown pins now. */
+    setPinnedCount,
 
     /** Sends `message` to the room when connected; `false` when it was not sent. */
     sendLive: (message: LiveClientMessage): boolean =>

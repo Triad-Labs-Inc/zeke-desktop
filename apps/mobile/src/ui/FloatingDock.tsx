@@ -10,6 +10,7 @@ import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "./AppText.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import {
+  Bookmark,
   ChevronDown,
   ChevronsUpDown,
   Compass,
@@ -61,13 +62,16 @@ export interface FloatingDockProps extends BottomTabBarProps {
   readonly accessibilityLabels: Readonly<Record<DockTab, string>>;
   readonly threadsHaveNews: boolean;
   readonly mayBrowseChannels: boolean;
+  /** How many saved messages' reminders are due: Later's pill, and a dot on More. */
+  readonly laterDueCount: number;
 }
 
 /**
  * The workspace's tab bar, floating over the list: a capsule of Home, DMs,
  * Inbox and More, a detached Search button, and on Home and DMs a Compose
  * button above Search. More opens a card of the places that are not tabs:
- * Spaces (the Docs tab), Threads, Browse channels and Zeke Sync.
+ * Later (first, with its due reminders), Spaces (the Docs tab), Threads,
+ * Browse channels and Zeke Sync.
  */
 export function FloatingDock({
   state,
@@ -78,6 +82,7 @@ export function FloatingDock({
   accessibilityLabels,
   threadsHaveNews,
   mayBrowseChannels,
+  laterDueCount,
 }: FloatingDockProps) {
   const router = useRouter();
   const { colors } = useTheme();
@@ -102,7 +107,7 @@ export function FloatingDock({
     }
   };
 
-  const openFromMore = (path: "/threads" | "/channels" | "/slack-settings") => {
+  const openFromMore = (path: "/later" | "/threads" | "/channels" | "/slack-settings") => {
     setMoreOpen(false);
     router.push(path);
   };
@@ -191,8 +196,12 @@ export function FloatingDock({
           })}
           <DockSlot
             label="More"
-            accessibilityLabel={threadsHaveNews ? "More, new replies in Threads" : "More"}
-            accessibilityHint="Spaces, Threads, Browse channels and Zeke Sync"
+            accessibilityLabel={[
+              "More",
+              ...(laterDueCount > 0 ? [`${laterDueCount} due in Later`] : []),
+              ...(threadsHaveNews ? ["new replies in Threads"] : []),
+            ].join(", ")}
+            accessibilityHint="Later, Spaces, Threads, Browse channels and Zeke Sync"
             expanded={moreOpen}
             selected={moreOpen || focusedName === "docs"}
             onPress={() => setMoreOpen((open) => !open)}
@@ -210,7 +219,7 @@ export function FloatingDock({
             marks={
               moreOpen ? null : (
                 <DockMarks
-                  rollup={{ unread: threadsHaveNews, mentionCount: 0 }}
+                  rollup={{ unread: threadsHaveNews || laterDueCount > 0, mentionCount: 0 }}
                   selected={focusedName === "docs"}
                 />
               )
@@ -258,6 +267,22 @@ export function FloatingDock({
             },
           ]}
         >
+          <MoreRow
+            Glyph={Bookmark}
+            label="Later"
+            hint="Messages you saved, and their reminders"
+            {...(laterDueCount > 0 ? { spokenDetail: `${laterDueCount} due` } : {})}
+            trailing={
+              laterDueCount > 0 ? (
+                <View style={[styles.duePill, { backgroundColor: colors.removedSurface }]}>
+                  <AppText variant="caption" color="problem">
+                    {`${laterDueCount} due`}
+                  </AppText>
+                </View>
+              ) : null
+            }
+            onPress={() => openFromMore("/later")}
+          />
           <MoreRow
             Glyph={Layers}
             label="Spaces"
@@ -496,4 +521,5 @@ const styles = StyleSheet.create({
   },
   rule: { height: StyleSheet.hairlineWidth, marginHorizontal: 10, marginVertical: 8 },
   groupLabel: { paddingHorizontal: 10, paddingBottom: 4 },
+  duePill: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2 },
 });

@@ -627,12 +627,13 @@ describe("session controller", () => {
     await run.controller.enterWorkspace(designWorkspace.id);
 
     await run.controller.signOut();
-    // The Inbox, Threads, docs and Spaces of the next workspace are read as it opens, beside
-    // the workspace list, and the next account's app badge.
+    // The Inbox, Threads, Later's due count, docs and Spaces of the next workspace are read as
+    // it opens, beside the workspace list, and the next account's app badge.
     const beyondLists = run.requests.filter(
       ({ url }) =>
         !url.endsWith("/inbox?includeDocs=1&includePublicDocLinks=1&kinds=doc,slides,sheets") &&
         !url.endsWith("/threads") &&
+        !url.endsWith("/saved/due-count") &&
         !url.endsWith("/docs?kinds=doc,slides,sheets") &&
         !url.endsWith("/spaces") &&
         !url.endsWith("/api/push/badge"),
@@ -1136,12 +1137,15 @@ describe("session controller and pushes", () => {
     const pending = run.controller.getSnapshot().pendingPush;
     expect(pending).toMatchObject({
       workspaceId: designWorkspace.id,
-      path: `/channel/${channelId}`,
+      path: `/channel/${channelId}?messageId=${uuidOf(8, 3)}`,
     });
     expect(run.destination()).toEqual({ screen: "workspace", workspaceId: designWorkspace.id });
     expect(pushNavigationAction("workspace-picker", pending)).toEqual({ kind: "enter-workspace" });
     const open = pushNavigationAction("workspace", pending);
-    expect(open).toMatchObject({ kind: "open", path: `/channel/${channelId}` });
+    expect(open).toMatchObject({
+      kind: "open",
+      path: `/channel/${channelId}?messageId=${uuidOf(8, 3)}`,
+    });
     run.controller.pushNavigated(pending?.id ?? 0);
     expect(run.controller.getSnapshot().pendingPush).toBeNull();
     // The same tap delivered again is not opened twice.

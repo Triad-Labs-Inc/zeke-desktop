@@ -16,13 +16,16 @@ import {
   unsentLabel,
   visibleLinkPreviewsOf,
 } from "../lib/messageModel.ts";
+import { pinnedLine } from "../lib/pinsModel.ts";
 import { relativeTimeLabel } from "../lib/sidebarModel.ts";
 import type { LinkPreview, Message } from "../lib/wire.ts";
 import { openLink } from "../platform/openLink.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
+import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "./AppText.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { DocMessageCard } from "./DocMessageCard.tsx";
+import { Pin } from "./icons.ts";
 import { MessageBody } from "./MessageBody.tsx";
 import { MessageFiles } from "./MessageFiles.tsx";
 import { SlackMark } from "./SlackMark.tsx";
@@ -104,7 +107,9 @@ function PreviewCard({ preview }: { readonly preview: LinkPreview }) {
 /**
  * One message of a list: its author and time (unless it continues a run),
  * its text or the tombstone, its previews, reactions, thread line and
- * Slack state. A history line is one quiet sentence.
+ * Slack state. A history line is one quiet sentence. A pinned message sits
+ * on the warm thread tint between hairlines, with "Pinned by Ada · Dec 3"
+ * above it: never a coloured stripe at its side.
  */
 export const MessageRow = memo(function MessageRow({
   message,
@@ -146,7 +151,9 @@ export const MessageRow = memo(function MessageRow({
     );
   }
   const deleted = isDeleted(message);
-  // A doc card has no actions: nobody edits, deletes, reacts to or replies to one.
+  const pin = deleted ? null : (message.pinned ?? null);
+  const pinLine = pin === null ? null : pinnedLine(pin, now);
+  // A doc card is never edited, deleted, reacted to or replied to; its sheet still saves and pins it.
   const card = deleted ? undefined : message.docShared;
   const company = message.slackAuthor?.company ?? null;
   const reactions = message.reactions ?? [];
@@ -164,21 +171,34 @@ export const MessageRow = memo(function MessageRow({
       ? [company === null ? "Slack" : `Slack, ${company}`]
       : []),
     createdTime,
+    ...(pinLine === null ? [] : [pinLine]),
   ].join(", ");
   return (
     <Pressable
       accessible={false}
-      {...(card === undefined ? { onLongPress: openActions } : {})}
+      onLongPress={openActions}
       delayLongPress={300}
       style={({ pressed }) => [
         styles.row,
         {
           paddingHorizontal: side,
-          paddingTop: grouped ? 3 : 14,
-          paddingBottom: 3,
+          paddingTop: grouped && pin === null ? 3 : pin === null ? 14 : 8,
+          paddingBottom: pin === null ? 3 : 8,
           gap: spacing.md,
-          backgroundColor: pressed ? colors.hover : "transparent",
+          backgroundColor: pressed
+            ? colors.hover
+            : pin === null
+              ? "transparent"
+              : colors.threadTint,
         },
+        pin === null
+          ? null
+          : {
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderColor: colors.border,
+              marginTop: grouped ? 2 : 6,
+            },
       ]}
     >
       <View style={{ width: avatarSize }} importantForAccessibility="no-hide-descendants">
@@ -192,16 +212,24 @@ export const MessageRow = memo(function MessageRow({
         )}
       </View>
       <View style={[styles.content, styles.breathe]}>
+        {pinLine === null ? null : (
+          <View
+            importantForAccessibility="no-hide-descendants"
+            accessibilityElementsHidden
+            style={[styles.header, { gap: spacing.xs }]}
+          >
+            <Pin size={12} color={colors.secondary} strokeWidth={iconStroke.regular} />
+            <AppText variant="caption" color="secondary" numberOfLines={1} style={styles.shrink}>
+              {pinLine}
+            </AppText>
+          </View>
+        )}
         {grouped ? null : (
           <View
             accessible
             accessibilityLabel={headerLabel}
-            {...(card === undefined
-              ? {
-                  accessibilityActions: messageAccessibilityActions,
-                  onAccessibilityAction: handleAccessibilityAction,
-                }
-              : {})}
+            accessibilityActions={messageAccessibilityActions}
+            onAccessibilityAction={handleAccessibilityAction}
             style={[styles.header, { gap: spacing.sm }]}
           >
             <AppText variant="callout" numberOfLines={1} style={styles.shrink}>

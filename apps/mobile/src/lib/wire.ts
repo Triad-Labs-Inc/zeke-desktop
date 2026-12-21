@@ -17,6 +17,12 @@ import {
   inboxReactorsNamed,
 } from "@zeke/shared/inboxFilters";
 import { isRetentionChoice, type RetentionChoice } from "@zeke/shared/messageRetention";
+import { pinnedMessagesMaxLimit } from "@zeke/shared/pinRules";
+import {
+  isSavedItemStatus,
+  type SavedItemStatus,
+  savedItemsMaxLimit,
+} from "@zeke/shared/savedItemRules";
 import {
   type FileKind,
   fileKinds,
@@ -303,6 +309,8 @@ export interface Channel {
   readonly createdAt?: string;
   /** Who created it, by name, or `null` once their account is gone. */
   readonly createdByName?: string | null;
+  /** How many of its messages are pinned and shown; missing from a server before pins (none). */
+  readonly pinnedCount?: number;
 }
 
 export interface ChannelRetention {
@@ -359,6 +367,8 @@ export interface Conversation {
   readonly isNotes: boolean;
   readonly isFavorite?: boolean;
   readonly lastEntryPreview?: ConversationLastEntryPreview | null;
+  /** As `Channel.pinnedCount`. */
+  readonly pinnedCount?: number;
 }
 
 export interface ChannelList {
@@ -612,10 +622,17 @@ const readChannelRetention = (value: unknown): ChannelRetention | undefined => {
     : undefined;
 };
 
+/** A count of shown pins: 0 or more. */
+const isPinnedCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0;
+
 /** The fields a `Channel` may leave out about how it is run: each absent, or of its type. */
 const readChannelDetails = (body: Record<string, unknown>) => {
-  const { isCreator, archivedAt, createdAt, createdByName } = body;
+  const { isCreator, archivedAt, createdAt, createdByName, pinnedCount } = body;
   if (!isAbsentOr(isCreator, isBoolean) || !isAbsentOr(createdByName, isStringOrNull)) {
+    return undefined;
+  }
+  if (!isAbsentOr(pinnedCount, isPinnedCount)) {
     return undefined;
   }
   if (!isAbsentOr(archivedAt, isDateTimeOrNull) || !isAbsentOr(createdAt, isDateTimeText)) {
@@ -630,6 +647,7 @@ const readChannelDetails = (body: Record<string, unknown>) => {
     ...(archivedAt === undefined ? {} : { archivedAt }),
     ...(createdAt === undefined ? {} : { createdAt }),
     ...(createdByName === undefined ? {} : { createdByName }),
+    ...(pinnedCount === undefined ? {} : { pinnedCount }),
   };
 };
 
@@ -755,11 +773,12 @@ export const readConversation = (body: unknown): Conversation | undefined => {
   if (!isRecord(body) || body["_tag"] !== "Conversation") {
     return undefined;
   }
-  const { id, lastEntryAt, isNotes, isFavorite, slackStopped } = body;
+  const { id, lastEntryAt, isNotes, isFavorite, slackStopped, pinnedCount } = body;
   if (
     !isUuid(id) ||
     typeof isNotes !== "boolean" ||
     !isAbsentOr(isFavorite, isBoolean) ||
+    !isAbsentOr(pinnedCount, isPinnedCount) ||
     (slackStopped !== undefined && slackStopped !== true)
   ) {
     return undefined;
@@ -796,6 +815,7 @@ export const readConversation = (body: unknown): Conversation | undefined => {
     isNotes,
     ...(isFavorite === undefined ? {} : { isFavorite }),
     ...(preview === undefined ? {} : { lastEntryPreview: preview }),
+    ...(pinnedCount === undefined ? {} : { pinnedCount }),
   };
 };
 
@@ -1135,6 +1155,17 @@ export interface Message {
   readonly linkPreviews?: ReadonlyArray<LinkPreview>;
   /** A doc card: the doc its author shared here. It grants nothing; opening it checks access. */
   readonly docShared?: DocSharedCard;
+  /** That it is pinned in its channel; missing or `null` when not. A deleted message never is. */
+  readonly pinned?: MessagePin | null;
+  /** The reader saved it for later, whatever its saved item's status; missing means not. */
+  readonly isSaved?: boolean;
+}
+
+/** Who pinned a message and when (`MessagePin` in `Messages.ts`); `null` names once their account is gone. */
+export interface MessagePin {
+  readonly pinnedByUserId: string | null;
+  readonly pinnedByName: string | null;
+  readonly pinnedAt: string;
 }
 
 /** The card of a doc shared with a channel or a one-to-one (`DocSharedCard` in `Messages.ts`). */
@@ -1682,6 +1713,20 @@ const readDocSharedCard = (value: unknown): DocSharedCard | undefined => {
     : undefined;
 };
 
+/** A message's pin (`MessagePin`), or `undefined` when it cannot be read. */
+export const readMessagePin = (value: unknown): MessagePin | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { pinnedByUserId, pinnedByName, pinnedAt } = value;
+  return isStringOrNull(pinnedByUserId) && isStringOrNull(pinnedByName) && isDateTimeText(pinnedAt)
+    ? { pinnedByUserId, pinnedByName, pinnedAt }
+    : undefined;
+};
+
+const readNullablePin = (value: unknown): MessagePin | null | undefined =>
+  value === null ? null : readMessagePin(value);
+
 export const readMessage = (body: unknown): Message | undefined => {
   if (!isRecord(body) || body["_tag"] !== "Message") {
     return undefined;
@@ -1708,7 +1753,11 @@ export const readMessage = (body: unknown): Message | undefined => {
   const slackAuthor = optionalField(body["slackAuthor"], readSlackAuthor);
   const previews = optionalField(body["linkPreviews"], (value) => readEach(value, readLinkPreview));
   const docShared = optionalField(body["docShared"], readDocSharedCard);
+  const pinned = optionalField(body["pinned"], readNullablePin);
+  const { isSaved } = body;
   if (
+    !isAbsentOr(isSaved, isBoolean) ||
+    pinned === false ||
     author === undefined ||
     event === undefined ||
     thread === undefined ||
@@ -1744,6 +1793,8 @@ export const readMessage = (body: unknown): Message | undefined => {
     ...(slackAuthor.present ? { slackAuthor: slackAuthor.value } : {}),
     ...(previews.present ? { linkPreviews: previews.value } : {}),
     ...(docShared.present ? { docShared: docShared.value } : {}),
+    ...(pinned.present && pinned.value !== null ? { pinned: pinned.value } : {}),
+    ...(isSaved === true ? { isSaved } : {}),
     ...extras,
   };
 };
@@ -2652,6 +2703,8 @@ export interface SearchMessageHit extends SearchPlace {
   readonly replyCount: number;
   readonly fileCount: number;
   readonly hasLink: boolean;
+  /** Pinned in its channel; missing from a server before pins, which reads as not. */
+  readonly isPinned?: boolean;
 }
 
 export interface SearchFileHit extends SearchPlace {
@@ -2752,8 +2805,8 @@ const readSearchMessageFields = (value: Record<string, unknown>) => {
 
 const readSearchMessageHit = (value: Record<string, unknown>): SearchMessageHit | undefined => {
   const fields = readSearchMessageFields(value);
-  const { excerpt, excerptCutBefore, excerptCut, replyCount, fileCount, hasLink } = value;
-  if (fields === undefined || typeof excerpt !== "string") {
+  const { excerpt, excerptCutBefore, excerptCut, replyCount, fileCount, hasLink, isPinned } = value;
+  if (fields === undefined || typeof excerpt !== "string" || !isAbsentOr(isPinned, isBoolean)) {
     return undefined;
   }
   if (!isBoolean(excerptCutBefore) || !isBoolean(excerptCut) || !isBoolean(hasLink)) {
@@ -2769,6 +2822,7 @@ const readSearchMessageHit = (value: Record<string, unknown>): SearchMessageHit 
         replyCount,
         fileCount,
         hasLink,
+        ...(isPinned === undefined ? {} : { isPinned }),
       }
     : undefined;
 };
@@ -4608,4 +4662,270 @@ export const readSpaceLeft = (body: unknown): SpaceLeft | undefined => {
   }
   const { id } = body;
   return typeof id === "string" ? { _tag: "SpaceLeft", id } : undefined;
+};
+
+/*
+ * Pinned messages (`Pins.ts`) and the person's saved items (`SavedItems.ts`).
+ * As above, each reader refuses a value of the wrong type and ignores
+ * fields the app does not read.
+ */
+
+/** One pinned message, with what its card shows and what a jump to it needs. */
+export interface PinnedMessageItem extends MessagePin {
+  readonly id: string;
+  readonly channelId: string;
+  readonly sequence: number;
+  readonly position: number;
+  /** Its thread's parent for a reply, else `null`. */
+  readonly parentMessageId: string | null;
+  readonly text: string;
+  readonly mentions: MessageMentions | null;
+  readonly author: MessageAuthor | null;
+  readonly slackAuthor: SlackAuthor | null;
+  readonly createdAt: string;
+  readonly editedAt: string | null;
+  readonly replyCount: number;
+  readonly files: ReadonlyArray<MessageFile>;
+  readonly docShared: DocSharedCard | null;
+  /** Whether the person reading saved it for later. */
+  readonly isSaved: boolean;
+}
+
+/** A page of a channel's pins, newest pin first. */
+export interface PinnedMessagesList {
+  readonly _tag: "PinnedMessagesList";
+  readonly items: ReadonlyArray<PinnedMessageItem>;
+  /** How many pins the channel shows now, whatever the page (`Channel.pinnedCount`). */
+  readonly totalCount: number;
+  readonly nextCursor: string | null;
+}
+
+/** The answer to a pin or an unpin. */
+export interface PinMessageResult {
+  readonly _tag: "PinMessageResult";
+  readonly pinned: boolean;
+  readonly pinnedCount: number;
+  readonly pin: MessagePin | null;
+}
+
+const readPinnedMessageItem = (value: unknown): PinnedMessageItem | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const pin = readMessagePin(value);
+  const { id, channelId, sequence, position, parentMessageId, text, createdAt, editedAt } = value;
+  const { replyCount, isSaved } = value;
+  const author = readMessageAuthor(value["author"]);
+  const slackAuthor = readSlackAuthor(value["slackAuthor"]);
+  const mentions = readMentions(value["mentions"]);
+  const files = readMessageFiles(value["files"]);
+  const docShared = value["docShared"] === null ? null : readDocSharedCard(value["docShared"]);
+  if (pin === undefined || !isUuid(id) || !isUuid(channelId) || !isUuidOrNull(parentMessageId)) {
+    return undefined;
+  }
+  if (!isPositive(sequence) || !isPositive(position) || typeof text !== "string") {
+    return undefined;
+  }
+  if (!isDateTimeText(createdAt) || !isDateTimeOrNull(editedAt) || !isCountFrom0(replyCount)) {
+    return undefined;
+  }
+  if (author === undefined || slackAuthor === undefined || mentions === undefined) {
+    return undefined;
+  }
+  if (files === undefined || docShared === undefined || typeof isSaved !== "boolean") {
+    return undefined;
+  }
+  return {
+    id,
+    channelId,
+    sequence,
+    position,
+    parentMessageId,
+    text,
+    mentions,
+    author,
+    slackAuthor,
+    createdAt,
+    editedAt,
+    replyCount,
+    files,
+    docShared,
+    ...pin,
+    isSaved,
+  };
+};
+
+export const readPinnedMessagesList = (body: unknown): PinnedMessagesList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "PinnedMessagesList") {
+    return undefined;
+  }
+  const items = readEach(body["items"], readPinnedMessageItem);
+  const { totalCount, nextCursor } = body;
+  if (items === undefined || items.length > pinnedMessagesMaxLimit) {
+    return undefined;
+  }
+  return isCountFrom0(totalCount) && isStringOrNull(nextCursor)
+    ? { _tag: "PinnedMessagesList", items, totalCount, nextCursor }
+    : undefined;
+};
+
+export const readPinMessageResult = (body: unknown): PinMessageResult | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "PinMessageResult") {
+    return undefined;
+  }
+  const { pinned, pinnedCount } = body;
+  const pin = readNullablePin(body["pin"]);
+  return typeof pinned === "boolean" && isCountFrom0(pinnedCount) && pin !== undefined
+    ? { _tag: "PinMessageResult", pinned, pinnedCount, pin }
+    : undefined;
+};
+
+export type { SavedItemStatus };
+
+/**
+ * A saved message as the person's list shows it (`SavedItem` in
+ * `SavedItems.ts`): the item, where its message is, and the message.
+ */
+export interface SavedItem extends Pick<
+  FollowedThreadItem,
+  "channelId" | "channelKind" | "channelName" | "channelVisibility" | "people" | "slackPeople"
+> {
+  readonly _tag: "SavedItem";
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly messageId: string;
+  readonly status: SavedItemStatus;
+  /** ISO 8601, or `null` for no reminder. */
+  readonly remindAt: string | null;
+  readonly remindedAt: string | null;
+  /** The reminder has passed, by the server's clock, for an item in progress. */
+  readonly isDue: boolean;
+  readonly savedAt: string;
+  readonly updatedAt: string;
+  /** Its thread's parent for a reply, else `null`. */
+  readonly parentMessageId: string | null;
+  readonly sequence: number;
+  readonly text: string;
+  readonly author: MessageAuthor | null;
+  readonly slackAuthor: SlackAuthor | null;
+  readonly messageCreatedAt: string;
+  readonly replyCount: number;
+  readonly fileCount: number;
+  readonly docShared: DocSharedCard | null;
+}
+
+export interface SavedItemCounts {
+  readonly inProgress: number;
+  readonly archived: number;
+  readonly completed: number;
+  readonly due: number;
+}
+
+/** A page of the person's saved items of one status. */
+export interface SavedItemsList {
+  readonly _tag: "SavedItemsList";
+  readonly items: ReadonlyArray<SavedItem>;
+  readonly counts: SavedItemCounts;
+  readonly nextCursor: string | null;
+}
+
+/** How many saved items in progress are due, and how many are in progress. */
+export interface SavedItemsDueCount {
+  readonly _tag: "SavedItemsDueCount";
+  readonly dueCount: number;
+  readonly inProgressCount: number;
+}
+
+export const readSavedItem = (body: unknown): SavedItem | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SavedItem") {
+    return undefined;
+  }
+  const place = readThreadPlace(body);
+  const { id, workspaceId, messageId, status, remindAt, remindedAt, isDue, savedAt } = body;
+  const { updatedAt, parentMessageId, sequence, text, messageCreatedAt } = body;
+  const { replyCount, fileCount } = body;
+  const author = readMessageAuthor(body["author"]);
+  const slackAuthor = readSlackAuthor(body["slackAuthor"]);
+  const docShared = body["docShared"] === null ? null : readDocSharedCard(body["docShared"]);
+  if (place === undefined || !isUuid(id) || typeof workspaceId !== "string") {
+    return undefined;
+  }
+  if (!isUuid(messageId) || typeof status !== "string" || !isSavedItemStatus(status)) {
+    return undefined;
+  }
+  if (!isDateTimeOrNull(remindAt) || !isDateTimeOrNull(remindedAt) || typeof isDue !== "boolean") {
+    return undefined;
+  }
+  if (!isDateTimeText(savedAt) || !isDateTimeText(updatedAt) || !isUuidOrNull(parentMessageId)) {
+    return undefined;
+  }
+  if (!isPositive(sequence) || typeof text !== "string" || !isDateTimeText(messageCreatedAt)) {
+    return undefined;
+  }
+  if (!isCountFrom0(replyCount) || !isCountFrom0(fileCount)) {
+    return undefined;
+  }
+  if (author === undefined || slackAuthor === undefined || docShared === undefined) {
+    return undefined;
+  }
+  return {
+    _tag: "SavedItem",
+    id,
+    workspaceId,
+    messageId,
+    status,
+    remindAt,
+    remindedAt,
+    isDue,
+    savedAt,
+    updatedAt,
+    ...place,
+    parentMessageId,
+    sequence,
+    text,
+    author,
+    slackAuthor,
+    messageCreatedAt,
+    replyCount,
+    fileCount,
+    docShared,
+  };
+};
+
+const readSavedItemCounts = (value: unknown): SavedItemCounts | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { inProgress, archived, completed, due } = value;
+  return isCountFrom0(inProgress) &&
+    isCountFrom0(archived) &&
+    isCountFrom0(completed) &&
+    isCountFrom0(due)
+    ? { inProgress, archived, completed, due }
+    : undefined;
+};
+
+export const readSavedItemsList = (body: unknown): SavedItemsList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SavedItemsList") {
+    return undefined;
+  }
+  const items = readEach(body["items"], readSavedItem);
+  const counts = readSavedItemCounts(body["counts"]);
+  const { nextCursor } = body;
+  if (items === undefined || items.length > savedItemsMaxLimit || counts === undefined) {
+    return undefined;
+  }
+  return isStringOrNull(nextCursor)
+    ? { _tag: "SavedItemsList", items, counts, nextCursor }
+    : undefined;
+};
+
+export const readSavedItemsDueCount = (body: unknown): SavedItemsDueCount | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SavedItemsDueCount") {
+    return undefined;
+  }
+  const { dueCount, inProgressCount } = body;
+  return isCountFrom0(dueCount) && isCountFrom0(inProgressCount)
+    ? { _tag: "SavedItemsDueCount", dueCount, inProgressCount }
+    : undefined;
 };

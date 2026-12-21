@@ -1,5 +1,6 @@
+import { conversationTitleOf } from "@zeke/shared/conversationTitles";
 import { searchMaxQueryLength, searchTextParts } from "@zeke/shared/searchQuery";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -21,6 +22,8 @@ import {
   personDetailOf,
   type RecoveryAction,
   recoveryActionsOf,
+  scopeChipLabel,
+  type SearchScope,
   searchHitKey,
   searchHitPath,
   type SearchRowView,
@@ -31,7 +34,7 @@ import {
   tabNarrows,
   tabTakesHas,
 } from "../src/lib/searchModel.ts";
-import type { SearchHit } from "../src/lib/wire.ts";
+import { isUuid, type SearchHit } from "../src/lib/wire.ts";
 import { SearchResultRow } from "../src/screens/SearchResultRow.tsx";
 import { useAppSession, useWorkspace } from "../src/state/AppSessionProvider.tsx";
 import { useWorkspaceSearch } from "../src/state/useChat.ts";
@@ -42,23 +45,54 @@ import { Banner } from "../src/ui/Banner.tsx";
 import { Button } from "../src/ui/Button.tsx";
 import { Chip } from "../src/ui/Chip.tsx";
 import { Divider } from "../src/ui/Divider.tsx";
-import { Search as SearchIcon, X } from "../src/ui/icons.ts";
+import { ArrowRight, Search as SearchIcon, X } from "../src/ui/icons.ts";
 import { PillTabs } from "../src/ui/PillTabs.tsx";
 import { useMinuteClock } from "../src/ui/useMinuteClock.ts";
 
 /**
  * Search the workspace: messages, docs, files, channels and people the
  * person may read now. The box takes words and `in:#channel`, `from:@person`,
- * `has:file` and `has:link`; filters show as chips that come off with a
- * tap (Docs take no `has:`). A tap on a hit opens its channel or thread, a
- * doc, a channel, or a direct message with the person.
+ * `has:file`, `has:link` and `is:pinned`; filters show as chips that come
+ * off with a tap (Docs take no `has:`). A tap on a hit opens its channel or
+ * thread, a doc, a channel, or a direct message with the person.
+ *
+ * Opened from a channel's Search button (`?channelId=&channelLabel=`, Paper
+ * M2), it looks in that channel: its `in:#design` chip sits in the box, and
+ * taking it off (or "Search all of …" below the results) searches the whole
+ * workspace with the same words. Pinned alone lists the channel's pins.
  */
 export default function Search() {
+  const params = useLocalSearchParams<{ channelId?: string; channelLabel?: string }>();
+  const { workspace } = useWorkspace();
+  const [scope] = useState((): SearchScope | null => {
+    const { channelId, channelLabel: given } = params;
+    if (!isUuid(channelId)) {
+      return null;
+    }
+    if (typeof given === "string" && given.trim() !== "") {
+      return { channelId, label: given.trim() };
+    }
+    const channel = workspace.channels.find(({ id }) => id === channelId);
+    const conversation = [...workspace.conversations, ...workspace.hiddenConversations].find(
+      ({ id }) => id === channelId,
+    );
+    const label =
+      channel !== undefined
+        ? `#${channel.name}`
+        : conversation !== undefined
+          ? conversationTitleOf(conversation, workspace.accountId ?? "")
+          : "this channel";
+    return { channelId, label };
+  });
+  return <SearchScreen scope={scope} />;
+}
+
+function SearchScreen({ scope }: { readonly scope: SearchScope | null }) {
   const router = useRouter();
   const { colors, radii, spacing, typography } = useTheme();
   const { session } = useAppSession();
   const { workspace, actions: workspaceActions } = useWorkspace();
-  const { search, actions } = useWorkspaceSearch();
+  const { search, actions } = useWorkspaceSearch(scope);
   const input = useRef<TextInputInstance>(null);
   const now = useMinuteClock();
   const [opening, setOpening] = useState<string | null>(null);
@@ -157,6 +191,12 @@ export default function Search() {
       case "messages":
         actions.setTab("messages");
         return;
+      case "unpin":
+        actions.setPinnedFilter(false);
+        return;
+      case "unscope":
+        actions.clearScope();
+        return;
       default:
         actions.clear();
         input.current?.focus();
@@ -249,9 +289,46 @@ export default function Search() {
       </View>
     ) : null;
 
+  const scoped = search.scope;
+  const searchAll =
+    scoped === null || !narrows ? null : (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Search all of ${workspaceName === "" ? "this workspace" : workspaceName}`}
+        onPress={actions.clearScope}
+        style={({ pressed }) => [
+          styles.searchAll,
+          {
+            gap: spacing.xs,
+            padding: spacing.md,
+            borderRadius: radii.md,
+            backgroundColor: pressed ? colors.hover : "transparent",
+          },
+        ]}
+      >
+        <AppText variant="footnote" color="mention">
+          {`Search all of ${workspaceName === "" ? "this workspace" : workspaceName}`}
+        </AppText>
+        <ArrowRight size={14} color={colors.mention} strokeWidth={iconStroke.regular} />
+      </Pressable>
+    );
+
   const empty = (() => {
     switch (search.status) {
       case "idle":
+        if (scoped !== null) {
+          return (
+            <View style={[styles.center, { padding: spacing.xl, gap: spacing.md }]}>
+              <AppText variant="headline" align="center">
+                {`Search ${scoped.label}`}
+              </AppText>
+              <AppText color="secondary" align="center">
+                {`Find messages in ${scoped.label}, or pick Pinned to see its pinned messages.`}
+              </AppText>
+              {searchAll}
+            </View>
+          );
+        }
         return (
           <View style={[styles.center, { padding: spacing.xl, gap: spacing.md }]}>
             <AppText variant="headline" align="center">
@@ -293,7 +370,7 @@ export default function Search() {
               {words.body}
             </AppText>
             <View style={[styles.recovery, { gap: spacing.sm, marginTop: spacing.sm }]}>
-              {recoveryActionsOf(query, controls).map((action) => (
+              {recoveryActionsOf(query, controls, scoped).map((action) => (
                 <Chip
                   key={action.kind === "remove" ? `remove:${action.filter}` : action.kind}
                   label={action.label}
@@ -301,6 +378,7 @@ export default function Search() {
                 />
               ))}
             </View>
+            {searchAll}
           </View>
         );
       }
@@ -324,13 +402,36 @@ export default function Search() {
           ]}
         >
           <SearchIcon size={16} color={colors.secondary} strokeWidth={iconStroke.regular} />
+          {scoped === null ? null : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Searching ${scoped.label}. Search the whole workspace instead`}
+              onPress={actions.clearScope}
+              hitSlop={6}
+              style={[
+                styles.scopeChip,
+                { backgroundColor: colors.threadTint, borderColor: colors.border, gap: 4 },
+              ]}
+            >
+              <AppText variant="footnote" numberOfLines={1} style={styles.scopeLabel}>
+                {scopeChipLabel(scoped)}
+              </AppText>
+              <X size={12} color={colors.secondary} strokeWidth={iconStroke.regular} />
+            </Pressable>
+          )}
           <TextInput
             ref={input}
             accessibilityLabel="Search"
             value={search.text}
             onChangeText={actions.setText}
             onSubmitEditing={actions.submit}
-            placeholder={workspaceName === "" ? "Search" : `Search ${workspaceName}`}
+            placeholder={
+              scoped !== null
+                ? "Search messages"
+                : workspaceName === ""
+                  ? "Search"
+                  : `Search ${workspaceName}`
+            }
             placeholderTextColor={colors.secondary}
             returnKeyType="search"
             autoCapitalize="none"
@@ -402,7 +503,17 @@ export default function Search() {
               onPress={() => actions.removeFilter(token.key)}
             />
           ))}
-          {query.inChannel === null ? (
+          {controls.tab === "messages" && query.isPinned ? (
+            <Chip
+              label="is:pinned"
+              selected
+              tone="thread"
+              removable
+              accessibilityLabel="Remove filter is:pinned"
+              onPress={() => actions.setPinnedFilter(false)}
+            />
+          ) : null}
+          {query.inChannel === null && scoped === null ? (
             <Chip label="In channel" onPress={() => startOperator("in")} />
           ) : null}
           {query.fromPerson === null ? (
@@ -413,6 +524,13 @@ export default function Search() {
           )}
           {!takesHas || query.hasLink ? null : (
             <Chip label="Has link" onPress={() => actions.setHasFilter("hasLink", true)} />
+          )}
+          {controls.tab !== "messages" || query.isPinned ? null : (
+            <Chip
+              label="Pinned"
+              accessibilityLabel="Only pinned messages"
+              onPress={() => actions.setPinnedFilter(true)}
+            />
           )}
           <Chip
             label={`${sortLabels[controls.sort]} ⇅`}
@@ -471,7 +589,7 @@ export default function Search() {
               )}
               {search.hasMore ? (
                 <Button
-                  label="Load more"
+                  label="Show more"
                   variant="secondary"
                   busy={search.loadingMore}
                   onPress={() => {
@@ -479,6 +597,7 @@ export default function Search() {
                   }}
                 />
               ) : null}
+              {searchAll}
             </View>
           )
         }
@@ -503,4 +622,15 @@ const styles = StyleSheet.create({
   noGrow: { flexGrow: 0 },
   center: { alignItems: "center", justifyContent: "center" },
   recovery: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center" },
+  searchAll: { flexDirection: "row", alignItems: "center", alignSelf: "center" },
+  scopeChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    maxWidth: 150,
+    minHeight: 26,
+    paddingHorizontal: 8,
+    borderRadius: 13,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  scopeLabel: { flexShrink: 1 },
 });

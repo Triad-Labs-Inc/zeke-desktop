@@ -12,6 +12,7 @@ import {
   appendedHits,
   type ChannelNamesLoad,
   defaultSearchControls,
+  type MobileSearchPlan,
   namedChannelsOf,
   needsPublicChannels,
   type PinnedAuthor,
@@ -21,15 +22,16 @@ import {
   type SearchFilterKey,
   searchFailureSentence,
   type SearchPersonName,
-  type SearchPlan,
+  type SearchScope,
   sameName,
+  scopedSearchPlanOf,
   searchPeopleOf,
-  searchPlanOf,
   tabNarrows,
   textWithAuthor,
   textWithHasFilter,
   textWithOperatorStarted,
   textWithoutFilter,
+  textWithPinnedFilter,
 } from "../lib/searchModel.ts";
 import type { Channel, SearchCursor, SearchHit, WorkspaceRole } from "../lib/wire.ts";
 import {
@@ -94,7 +96,9 @@ export interface SearchSnapshot {
   /** The query the results are for: the box as last searched. */
   readonly query: ParsedSearchQuery;
   readonly controls: SearchControls;
-  readonly plan: SearchPlan;
+  /** The channel a search opened from a channel looks in, or `null` for the whole workspace. */
+  readonly scope: SearchScope | null;
+  readonly plan: MobileSearchPlan;
   readonly status: SearchStatus;
   readonly hits: ReadonlyArray<SearchHit>;
   readonly hasMore: boolean;
@@ -109,6 +113,7 @@ const initialSnapshot: SearchSnapshot = {
   text: "",
   query: emptySearchQuery,
   controls: defaultSearchControls,
+  scope: null,
   plan: { kind: "empty" },
   status: "idle",
   hits: [],
@@ -118,7 +123,7 @@ const initialSnapshot: SearchSnapshot = {
   problem: null,
 };
 
-const statusOfPlan = (plan: SearchPlan): SearchStatus => {
+const statusOfPlan = (plan: MobileSearchPlan): SearchStatus => {
   switch (plan.kind) {
     case "empty":
       return "idle";
@@ -164,9 +169,12 @@ const listsOf = (lists: WorkspaceSnapshot): LastWorkspaceLists => ({
   members: lists.members,
 });
 
-export const createSearchController = (services: SearchServices) => {
+export const createSearchController = (
+  services: SearchServices,
+  options: { readonly scope?: SearchScope | null } = {},
+) => {
   const { api, workspace } = services;
-  let snapshot: SearchSnapshot = initialSnapshot;
+  let snapshot: SearchSnapshot = { ...initialSnapshot, scope: options.scope ?? null };
   let binding: WorkspaceBinding | null = null;
   /** Grows with every search started or dropped: only the current one's answers count. */
   let generation = 0;
@@ -220,7 +228,7 @@ export const createSearchController = (services: SearchServices) => {
   const startSearch = async (
     bound: WorkspaceBinding,
     query: ParsedSearchQuery,
-    plan: Extract<SearchPlan, { kind: "search" }>,
+    plan: Extract<MobileSearchPlan, { kind: "search" }>,
   ) => {
     dropSearch();
     const started = generation;
@@ -322,7 +330,7 @@ export const createSearchController = (services: SearchServices) => {
     );
     const channel = resolveChannel(query.inChannel, named, load);
     const person = resolvePerson(query.fromPerson, people, bound.accountId, !listsReady, pinned);
-    const plan = searchPlanOf(query, snapshot.controls, channel, person);
+    const plan = scopedSearchPlanOf(query, snapshot.controls, channel, person, snapshot.scope);
     // While the same workspace temporarily reloads its lists (for instance on
     // a token refresh), keep the settled search and its loaded pages intact
     // rather than flashing empty and re-running once the lists return.
@@ -386,7 +394,8 @@ export const createSearchController = (services: SearchServices) => {
     apply();
   };
 
-  const reset = () => {
+  /** Starts over from an empty box; `scope` is the channel it looks in after (none in another workspace). */
+  const reset = (scope: SearchScope | null) => {
     bindGeneration += 1;
     stopDebounce();
     dropSearch();
@@ -399,7 +408,7 @@ export const createSearchController = (services: SearchServices) => {
     publicChannels = [];
     publicLoad = "idle";
     lastLists = null;
-    snapshot = initialSnapshot;
+    snapshot = { ...initialSnapshot, scope };
     for (const listener of listeners) {
       listener();
     }
@@ -417,7 +426,7 @@ export const createSearchController = (services: SearchServices) => {
       binding.workspaceId === next.workspaceId;
     binding = next;
     if (next === null || (!sameWorkspace && !wasUnbound)) {
-      reset();
+      reset(null);
     } else if (wasUnbound && snapshot.text.trim() !== "") {
       // Keep anything typed before the workspace finished connecting and run it now.
       appliedText = snapshot.text;
@@ -461,7 +470,7 @@ export const createSearchController = (services: SearchServices) => {
       detach = null;
       unsubscribe = null;
       binding = null;
-      reset();
+      reset(options.scope ?? null);
     },
 
     /** The box changed: searched once typing pauses; an empty box clears at once. */
@@ -516,6 +525,22 @@ export const createSearchController = (services: SearchServices) => {
         pinned = null;
       }
       setTextNow(textWithoutFilter(snapshot.text, key));
+    },
+
+    /** Turns `is:pinned` on or off: pinned messages only, with words or alone. */
+    setPinnedFilter: (on: boolean) => {
+      setTextNow(textWithPinnedFilter(snapshot.text, on));
+    },
+
+    /**
+     * Takes the channel's scope off and searches the whole workspace with
+     * the same words and filters ("Search all of …").
+     */
+    clearScope: () => {
+      if (snapshot.scope !== null) {
+        update({ scope: null });
+        apply();
+      }
     },
 
     /** Turns `has:file` or `has:link` on or off. */

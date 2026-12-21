@@ -10,6 +10,7 @@ import {
   quickReactions,
   timeLabel,
 } from "../lib/messageModel.ts";
+import { isMarkable, type Pinning, pinActionOf } from "../lib/pinsModel.ts";
 import type { Message } from "../lib/wire.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { iconStroke } from "../theme/tokens.ts";
@@ -17,12 +18,25 @@ import { AppText } from "../ui/AppText.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { CompactSheet } from "../ui/CompactSheet.tsx";
 import { Divider } from "../ui/Divider.tsx";
-import { Copy, type Icon, Mail, MessageSquareText, Pencil, Trash2 } from "../ui/icons.ts";
+import {
+  AlarmClock,
+  Bookmark,
+  BookmarkCheck,
+  Copy,
+  type Icon,
+  Mail,
+  MessageSquareText,
+  Pencil,
+  Pin,
+  PinOff,
+  Trash2,
+} from "../ui/icons.ts";
 
 /**
  * The long-press sheet of a message: the message it acts on, the quick
- * reactions, then Reply in thread, Copy text, Edit, Mark unread and Delete
- * (after a question), as `messageMenu` offers them for the person.
+ * reactions, then Reply in thread, Save for later (with Remind beside it),
+ * Pin, Copy text, Edit, Mark unread and Delete (after a question), as
+ * `messageMenu` and `pinActionOf` offer them for the person.
  */
 export function MessageActionSheet({
   message,
@@ -34,6 +48,11 @@ export function MessageActionSheet({
   onEdit,
   onDelete,
   onMarkUnread,
+  onToggleSaved,
+  onRemind,
+  pinning = null,
+  onTogglePin,
+  onDismiss,
 }: {
   /** The message the sheet is for; `null` hides it. */
   readonly message: Message | null;
@@ -48,6 +67,15 @@ export function MessageActionSheet({
   readonly onDelete: (message: Message) => void;
   /** Missing in a thread: only the main list has a read position. */
   readonly onMarkUnread?: (message: Message) => void;
+  /** Save for later, or Remove from Later for a message saved; missing where not offered. */
+  readonly onToggleSaved?: (message: Message) => void;
+  /** The Remind pill beside Save: opens the reminder choices for the message. */
+  readonly onRemind?: (message: Message) => void;
+  /** Who may pin and unpin here; `null` offers neither. */
+  readonly pinning?: Pinning | null;
+  readonly onTogglePin?: (message: Message, pinned: boolean) => void;
+  /** Called once the sheet has finished closing: another sheet may open then. */
+  readonly onDismiss?: () => void;
 }) {
   const { colors, spacing } = useTheme();
   const visible = message !== null && menu !== null;
@@ -101,11 +129,17 @@ export function MessageActionSheet({
     );
   };
 
+  const markable = shownMessage !== null && isMarkable(shownMessage);
+  const isSaved = shownMessage?.isSaved === true;
+  const pinAction = shownMessage === null ? null : pinActionOf(shownMessage, pinning);
+
   const items: ReadonlyArray<{
     readonly label: string;
     readonly Glyph: Icon;
     readonly shown: boolean;
     readonly destructive?: boolean;
+    /** A pill at the row's end, a button of its own. */
+    readonly side?: { readonly label: string; readonly Glyph: Icon; readonly onPress: () => void };
     readonly onPress: () => void;
   }> = [
     {
@@ -113,6 +147,27 @@ export function MessageActionSheet({
       Glyph: MessageSquareText,
       shown: shownMenu?.reply === true && onReply !== undefined,
       onPress: act((target) => onReply?.(target)),
+    },
+    {
+      label: isSaved ? "Remove from Later" : "Save for later",
+      Glyph: isSaved ? BookmarkCheck : Bookmark,
+      shown: markable && onToggleSaved !== undefined,
+      onPress: act((target) => onToggleSaved?.(target)),
+      ...(onRemind === undefined
+        ? {}
+        : {
+            side: {
+              label: "Remind",
+              Glyph: AlarmClock,
+              onPress: act((target) => onRemind(target)),
+            },
+          }),
+    },
+    {
+      label: pinAction?.label ?? "Pin",
+      Glyph: pinAction?.pinned === true ? PinOff : Pin,
+      shown: pinAction !== null && onTogglePin !== undefined,
+      onPress: act((target) => onTogglePin?.(target, !(pinAction?.pinned ?? false))),
     },
     {
       label: "Copy text",
@@ -143,7 +198,11 @@ export function MessageActionSheet({
   const preview = shownMessage === null ? "" : messagePreviewLine(shownMessage, shownCopyText);
 
   return (
-    <CompactSheet visible={visible} onClose={onClose}>
+    <CompactSheet
+      visible={visible}
+      onClose={onClose}
+      {...(onDismiss === undefined ? {} : { onDismiss })}
+    >
       {shownMessage === null ? null : (
         <View
           accessible
@@ -206,29 +265,59 @@ export function MessageActionSheet({
         <View style={[styles.list, { borderColor: colors.border }]}>
           {shownItems.map((item, index) => {
             const destructive = item.destructive === true;
+            const side = item.side;
             return (
               <View key={item.label}>
                 {index === 0 ? null : <Divider inset={52} />}
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={item.label}
-                  onPress={item.onPress}
-                  style={({ pressed }) => [
-                    styles.item,
-                    {
-                      paddingHorizontal: spacing.lg,
-                      gap: spacing.md,
-                      backgroundColor: pressed ? colors.hover : "transparent",
-                    },
-                  ]}
-                >
-                  <item.Glyph
-                    size={20}
-                    color={destructive ? colors.problem : colors.secondary}
-                    strokeWidth={iconStroke.regular}
-                  />
-                  <AppText color={destructive ? "problem" : "onSurface"}>{item.label}</AppText>
-                </Pressable>
+                <View style={styles.itemRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={item.label}
+                    onPress={item.onPress}
+                    style={({ pressed }) => [
+                      styles.item,
+                      styles.fill,
+                      {
+                        paddingHorizontal: spacing.lg,
+                        gap: spacing.md,
+                        backgroundColor: pressed ? colors.hover : "transparent",
+                      },
+                    ]}
+                  >
+                    <item.Glyph
+                      size={20}
+                      color={destructive ? colors.problem : colors.secondary}
+                      strokeWidth={iconStroke.regular}
+                    />
+                    <AppText color={destructive ? "problem" : "onSurface"}>{item.label}</AppText>
+                  </Pressable>
+                  {side === undefined ? null : (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`${side.label} me about this message`}
+                      onPress={side.onPress}
+                      hitSlop={6}
+                      style={({ pressed }) => [
+                        styles.sidePill,
+                        {
+                          marginRight: spacing.md,
+                          gap: spacing.xs,
+                          borderColor: colors.border,
+                          backgroundColor: pressed ? colors.hover : colors.surfacePaper,
+                        },
+                      ]}
+                    >
+                      <side.Glyph
+                        size={14}
+                        color={colors.tertiaryInk}
+                        strokeWidth={iconStroke.regular}
+                      />
+                      <AppText variant="footnote" color="tertiaryInk">
+                        {side.label}
+                      </AppText>
+                    </Pressable>
+                  )}
+                </View>
               </View>
             );
           })}
@@ -261,4 +350,14 @@ const styles = StyleSheet.create({
   },
   list: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   item: { flexDirection: "row", alignItems: "center", minHeight: 50 },
+  itemRow: { flexDirection: "row", alignItems: "center" },
+  fill: { flex: 1 },
+  sidePill: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 30,
+    paddingHorizontal: 12,
+    borderRadius: 15,
+    borderWidth: StyleSheet.hairlineWidth * 2,
+  },
 });

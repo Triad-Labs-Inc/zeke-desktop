@@ -175,7 +175,7 @@ describe("push rules", () => {
     expect(invalid.push.getSnapshot().problem).toMatch(/couldn't set up push notifications/i);
   });
 
-  it("reads a tap's target only from UUIDs, and opens a reply in its thread", () => {
+  it("reads a tap's target only from UUIDs, and opens it at the message, a reply in its thread", () => {
     const target = pushTargetOf({ workspaceId, channelId, messageId, aps: {} });
     expect(target).toEqual({
       kind: "message",
@@ -184,10 +184,12 @@ describe("push rules", () => {
       messageId,
       parentMessageId: null,
     });
-    expect(target === undefined ? undefined : pushTargetPath(target)).toBe(`/channel/${channelId}`);
+    expect(target === undefined ? undefined : pushTargetPath(target)).toBe(
+      `/channel/${channelId}?messageId=${messageId}`,
+    );
     const reply = pushTargetOf({ workspaceId, channelId, messageId, parentMessageId });
     expect(reply === undefined ? undefined : pushTargetPath(reply)).toBe(
-      `/channel/${channelId}/thread/${parentMessageId}`,
+      `/channel/${channelId}/thread/${parentMessageId}?messageId=${messageId}`,
     );
     for (const data of [
       null,

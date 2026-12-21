@@ -14,6 +14,7 @@ import type { InboxFilter } from "@zeke/shared/inboxFilters";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { type RefusalTag, refusalStatuses } from "@zeke/shared/refusalStatuses";
+import type { SavedItemStatus } from "@zeke/shared/savedItemRules";
 import type { SearchFileType, SearchSort, SearchTab } from "@zeke/shared/searchQuery";
 import { serverOriginProblem } from "@zeke/shared/serverOrigins";
 import { readInviteCode } from "./deepLinks.ts";
@@ -81,6 +82,16 @@ import {
   type NewSession,
   type NotificationSettings,
   type OpenedConversation,
+  type PinMessageResult,
+  type PinnedMessagesList,
+  readPinMessageResult,
+  readPinnedMessagesList,
+  readSavedItem,
+  readSavedItemsDueCount,
+  readSavedItemsList,
+  type SavedItem,
+  type SavedItemsDueCount,
+  type SavedItemsList,
   readServerNotificationSettings,
   readSpaceDeleted,
   readSpaceDetails,
@@ -378,6 +389,53 @@ export const apiPaths = {
   slackConnectFinish: "/api/slack/connect/finish",
   /** `publicChannelsPath` in `Channels.ts`. */
   publicChannels: (workspaceId: string) => `${workspacePath(workspaceId)}/public-channels`,
+  /** `channelPinsPath` in `Pins.ts`. */
+  channelPins: (
+    workspaceId: string,
+    channelId: string,
+    page: { readonly limit?: number; readonly cursor?: string } = {},
+  ) => {
+    const query = new URLSearchParams();
+    if (page.limit !== undefined) {
+      query.set("limit", String(page.limit));
+    }
+    if (page.cursor !== undefined) {
+      query.set("cursor", page.cursor);
+    }
+    const text = query.toString();
+    const path = `${channelPath(workspaceId, channelId)}/pins`;
+    return text === "" ? path : `${path}?${text}`;
+  },
+  /** `messagePinPath` in `Pins.ts`. */
+  messagePin: (workspaceId: string, channelId: string, messageId: string) =>
+    `${oneMessagePath(workspaceId, channelId, messageId)}/pin`,
+  /** `messageSavePath` in `SavedItems.ts`. */
+  messageSave: (workspaceId: string, channelId: string, messageId: string) =>
+    `${oneMessagePath(workspaceId, channelId, messageId)}/save`,
+  /** `workspaceSavedItemsPath` in `SavedItems.ts`: defaults left out, as the server reads them. */
+  savedItems: (workspaceId: string, page: SavedItemsPage = {}) => {
+    const query = new URLSearchParams();
+    if (page.status !== undefined && page.status !== "in_progress") {
+      query.set("status", page.status);
+    }
+    if (page.remindersOnly === true) {
+      query.set("remindersOnly", "1");
+    }
+    if (page.limit !== undefined) {
+      query.set("limit", String(page.limit));
+    }
+    if (page.cursor !== undefined) {
+      query.set("cursor", page.cursor);
+    }
+    const text = query.toString();
+    const path = `${workspacePath(workspaceId)}/saved`;
+    return text === "" ? path : `${path}?${text}`;
+  },
+  /** `savedItemsDueCountPath` in `SavedItems.ts`. */
+  savedItemsDueCount: (workspaceId: string) => `${workspacePath(workspaceId)}/saved/due-count`,
+  /** `savedItemPath` in `SavedItems.ts`. */
+  savedItem: (workspaceId: string, savedItemId: string) =>
+    `${workspacePath(workspaceId)}/saved/${encodeURIComponent(savedItemId)}`,
   /** `joinChannelPath` in `Channels.ts`. */
   joinChannel: (workspaceId: string, channelId: string) =>
     `${channelPath(workspaceId, channelId)}/join`,
@@ -546,6 +604,9 @@ export const apiPaths = {
     if (options.hasLink === true) {
       query.set("hasLink", "1");
     }
+    if (options.pinned === true) {
+      query.set("pinned", "1");
+    }
     if (options.fileType !== undefined && options.fileType !== "all") {
       query.set("fileType", options.fileType);
     }
@@ -642,6 +703,20 @@ export const apiPaths = {
     }).toString()}`,
 } as const;
 
+/** What `GET …/saved` is asked (`workspaceSavedItemsPath` in `SavedItems.ts`). */
+export interface SavedItemsPage {
+  readonly status?: SavedItemStatus;
+  readonly remindersOnly?: boolean;
+  readonly limit?: number;
+  readonly cursor?: string;
+}
+
+/** A change to one saved item (`UpdateSavedItemRequest`): a status, a reminder (`null` clears it), or both. */
+export interface SavedItemChange {
+  readonly status?: SavedItemStatus;
+  readonly remindAt?: string | null;
+}
+
 /**
  * What `GET …/search` is asked (`WorkspaceSearchOptions` in `Search.ts`):
  * free text in `q` only, `in:` and `from:` already resolved to ids.
@@ -653,6 +728,8 @@ export interface WorkspaceSearchOptions {
   readonly authorUserId?: string | undefined;
   readonly hasFile?: boolean | undefined;
   readonly hasLink?: boolean | undefined;
+  /** `is:pinned`: only pinned messages (Messages only). */
+  readonly pinned?: boolean | undefined;
   readonly fileType?: SearchFileType | undefined;
   readonly sort?: SearchSort | undefined;
   readonly limit?: number | undefined;
@@ -921,6 +998,25 @@ const fileRefusals: ReadonlyArray<RefusalTag> = [
   "TooManyFileWrites",
   "FileTypeBlocked",
   "StoragePoolFull",
+];
+
+/** A pin or an unpin: a message's refusals, the channel's pin limit, and an entry that is no message. */
+const pinRefusals: ReadonlyArray<RefusalTag> = [
+  ...messageRefusals,
+  "PinLimitReached",
+  "MessageNotPinnable",
+];
+
+/** A save or an unsave of a message: the channel's refusals, and a message gone. */
+const messageSaveRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceItemRefusals,
+  "MessageNotFound",
+];
+
+/** A change to one saved item: the workspace's refusals, and an item not the person's any more. */
+const savedItemRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceSettingsRefusals,
+  "SavedItemNotFound",
 ];
 
 /** A send names its files: one gone or not complete is refused too. */
@@ -1612,6 +1708,134 @@ export const createApiClient = (options: ApiClientOptions) => {
         },
         workspaceItemRefusals,
         readPublicChannelList,
+      ),
+
+    /** A page of the channel's pins, newest pin first. */
+    listChannelPins: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      page: { readonly limit?: number; readonly cursor?: string } = {},
+      request: { readonly signal?: AbortSignal } = {},
+    ): Promise<ApiResult<PinnedMessagesList>> =>
+      call(
+        {
+          method: "GET",
+          path: apiPaths.channelPins(workspaceId, channelId, page),
+          token,
+          ...(request.signal === undefined ? {} : { signal: request.signal }),
+        },
+        workspaceItemRefusals,
+        readPinnedMessagesList,
+      ),
+
+    /** Pins the message (`true`) or unpins it; nothing changes when it already is (or is not). */
+    setMessagePinned: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      pinned: boolean,
+    ): Promise<ApiResult<PinMessageResult>> =>
+      call(
+        {
+          method: pinned ? "PUT" : "DELETE",
+          path: apiPaths.messagePin(workspaceId, channelId, messageId),
+          token,
+        },
+        pinRefusals,
+        readPinMessageResult,
+      ),
+
+    /** Saves the message for later (again: back in progress), with a reminder or none. */
+    saveMessage: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      remindAt: string | null,
+    ): Promise<ApiResult<SavedItem>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.messageSave(workspaceId, channelId, messageId),
+          token,
+          body: JSON.stringify(remindAt === null ? {} : { remindAt }),
+        },
+        messageSaveRefusals,
+        readSavedItem,
+      ),
+
+    /** Unsaves the message; answers the due count after it. */
+    unsaveMessage: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Promise<ApiResult<SavedItemsDueCount>> =>
+      call(
+        { method: "DELETE", path: apiPaths.messageSave(workspaceId, channelId, messageId), token },
+        messageSaveRefusals,
+        readSavedItemsDueCount,
+      ),
+
+    /** A page of the person's saved items of one status. */
+    listSavedItems: (
+      token: string,
+      workspaceId: string,
+      page: SavedItemsPage = {},
+      request: { readonly signal?: AbortSignal } = {},
+    ): Promise<ApiResult<SavedItemsList>> =>
+      call(
+        {
+          method: "GET",
+          path: apiPaths.savedItems(workspaceId, page),
+          token,
+          ...(request.signal === undefined ? {} : { signal: request.signal }),
+        },
+        workspaceSettingsRefusals,
+        readSavedItemsList,
+      ),
+
+    /** How many saved items in progress are due, for the More badge. */
+    savedItemsDueCount: (
+      token: string,
+      workspaceId: string,
+    ): Promise<ApiResult<SavedItemsDueCount>> =>
+      call(
+        { method: "GET", path: apiPaths.savedItemsDueCount(workspaceId), token },
+        workspaceSettingsRefusals,
+        readSavedItemsDueCount,
+      ),
+
+    /** Changes one saved item's status, its reminder, or both; answers the item. */
+    updateSavedItem: (
+      token: string,
+      workspaceId: string,
+      savedItemId: string,
+      change: SavedItemChange,
+    ): Promise<ApiResult<SavedItem>> =>
+      call(
+        {
+          method: "PATCH",
+          path: apiPaths.savedItem(workspaceId, savedItemId),
+          token,
+          body: JSON.stringify(change),
+        },
+        savedItemRefusals,
+        readSavedItem,
+      ),
+
+    /** Removes one saved item; answers the due count after it. */
+    deleteSavedItem: (
+      token: string,
+      workspaceId: string,
+      savedItemId: string,
+    ): Promise<ApiResult<SavedItemsDueCount>> =>
+      call(
+        { method: "DELETE", path: apiPaths.savedItem(workspaceId, savedItemId), token },
+        savedItemRefusals,
+        readSavedItemsDueCount,
       ),
 
     /** Joins a public channel; answers the person's channels after the change. */

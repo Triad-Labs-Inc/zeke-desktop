@@ -1,5 +1,11 @@
 import { emailInviteTryLaterMessage } from "@zeke/shared/inviteEmails";
 import { maxOpenUploads } from "@zeke/shared/messageFileRules";
+import {
+  messageNotPinnableRefusal,
+  pinJoinFirstRefusal,
+  pinLimitRefusal,
+} from "@zeke/shared/pinRules";
+import { savedItemNotFoundRefusal } from "@zeke/shared/savedItemRules";
 import type { ApiFailure } from "./apiClient.ts";
 import type { CodeCheck } from "./signIn.ts";
 
@@ -102,6 +108,50 @@ export const messageFailureSentence = (failure: ApiFailure): string => {
       return "A file in this message isn't available any more. Discard it and attach the file again.";
     case "FileNotReady":
       return "A file in this message hasn't finished uploading. Try again.";
+    default:
+      return failureSentence(failure);
+  }
+};
+
+/**
+ * The sentence of a failed pin or unpin: the channel's pin limit, an entry
+ * that is no message, someone who must join first, an archived channel, in
+ * the shared refusals' words.
+ */
+export const pinFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failureSentence(failure);
+  }
+  switch (failure.tag) {
+    case "PinLimitReached":
+      return pinLimitRefusal;
+    case "MessageNotPinnable":
+      return messageNotPinnableRefusal;
+    case "WorkspaceActionNotAllowed":
+      return failure.message ?? pinJoinFirstRefusal;
+    case "ChannelArchived":
+      return "This channel is archived, so its pins can't change.";
+    default:
+      return messageFailureSentence(failure);
+  }
+};
+
+/**
+ * The sentence of a failed save, unsave or change of a saved item: an item
+ * no longer in the person's list, a message gone, or a reminder time the
+ * server would not take.
+ */
+export const savedFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failureSentence(failure);
+  }
+  switch (failure.tag) {
+    case "SavedItemNotFound":
+      return savedItemNotFoundRefusal;
+    case "MessageNotFound":
+      return "That message isn't available any more.";
+    case "InvalidWorkspaceRequest":
+      return "Zeke couldn't take that reminder time. Pick another one.";
     default:
       return failureSentence(failure);
   }

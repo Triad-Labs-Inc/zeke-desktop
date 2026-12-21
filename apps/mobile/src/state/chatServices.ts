@@ -1,16 +1,20 @@
 import type { ApiClient, ApiFailure, ApiResult } from "../lib/apiClient.ts";
 import type { CacheDb, CachedMessage, ChannelPlace } from "../lib/cacheDb.ts";
-import { messageFailureSentence } from "../lib/failureCopy.ts";
+import { messageFailureSentence, pinFailureSentence } from "../lib/failureCopy.ts";
 import type { SetTimer } from "../lib/liveRoom.ts";
-import { isDroppedMessage, toggledReactions } from "../lib/messageModel.ts";
+import { isDeleted, isDroppedMessage, toggledReactions } from "../lib/messageModel.ts";
 import {
   type ChannelMember,
   type ChannelSlackPerson,
   type Message,
+  type MessagePin,
+  type PinMessageResult,
   readMessage,
+  readMessagePin,
   type WorkspaceRole,
 } from "../lib/wire.ts";
 import type { FileAccess } from "./fileAccess.ts";
+import type { SavedMarks } from "./savedMarks.ts";
 import type { SendQueue } from "./sendQueue.ts";
 import type { UploadController } from "./uploadController.ts";
 import {
@@ -39,6 +43,7 @@ export type WorkspaceHub = Pick<
   | "noteChannelRead"
   | "noteChannelUnread"
   | "refresh"
+  | "setPinnedCount"
 >;
 
 export interface ChatServices {
@@ -57,6 +62,8 @@ export interface ChatServices {
   readonly workspaceRole: () => WorkspaceRole | null;
   /** Search's typing pause. */
   readonly setTimer: SetTimer;
+  /** Saves and unsaves, told to every open conversation and thread. */
+  readonly savedMarks: SavedMarks;
 }
 
 /** How many messages a page asks for. */
@@ -78,23 +85,46 @@ const parseJson = (text: string): unknown => {
   }
 };
 
+/** `message` with its pin and saved state as the cache's columns hold them. */
+const withMarks = (message: Message, row: CachedMessage): Message => {
+  const { pinned: _pinned, isSaved: _isSaved, ...rest } = message;
+  const pin =
+    row.pinned === undefined
+      ? message.pinned
+      : row.pinned === null
+        ? undefined
+        : readMessagePin(parseJson(row.pinned));
+  const isSaved = row.isSaved === undefined ? message.isSaved === true : row.isSaved;
+  return {
+    ...rest,
+    ...(pin === undefined || pin === null ? {} : { pinned: pin }),
+    ...(isSaved ? { isSaved: true } : {}),
+  };
+};
+
 /** The messages of cache rows; a row this app can no longer read is skipped. */
 export const messagesOfRows = (rows: ReadonlyArray<CachedMessage>): Array<Message> =>
   rows.flatMap((row) => {
     const message = readMessage(parseJson(row.payload));
-    return message === undefined ? [] : [message];
+    return message === undefined ? [] : [withMarks(message, row)];
   });
 
-const rowOf = (message: Message): CachedMessage | undefined =>
-  message.position === undefined
-    ? undefined
-    : {
-        messageId: message.id,
-        sequence: message.sequence,
-        position: message.position,
-        parentMessageId: message.reply?.parentMessageId ?? null,
-        payload: JSON.stringify(message),
-      };
+/** A message's row: its pin and saved state go in their own columns, not the payload. */
+const rowOf = (message: Message): CachedMessage | undefined => {
+  if (message.position === undefined) {
+    return undefined;
+  }
+  const { pinned, isSaved, ...payload } = message;
+  return {
+    messageId: message.id,
+    sequence: message.sequence,
+    position: message.position,
+    parentMessageId: message.reply?.parentMessageId ?? null,
+    payload: JSON.stringify(payload),
+    pinned: pinned === undefined || pinned === null ? null : JSON.stringify(pinned),
+    isSaved: isSaved === true,
+  };
+};
 
 /** Keeps what the server answered: each message's row, and none for a dropped one. */
 export const saveMessages = async (
@@ -165,6 +195,18 @@ export const changesSince = async (
     hasMore = true;
   }
   return { ok: true, value: { messages, latest, hasMore } };
+};
+
+/** `message` pinned with `pin`, or not pinned with `null`. */
+export const withPin = (message: Message, pin: MessagePin | null): Message => {
+  const { pinned: _pinned, ...rest } = message;
+  return pin === null ? rest : { ...rest, pinned: pin };
+};
+
+/** `message` saved for later, or not; a deleted message is never marked saved. */
+export const withSaved = (message: Message, isSaved: boolean): Message => {
+  const { isSaved: _isSaved, ...rest } = message;
+  return isSaved && !isDeleted(message) ? { ...rest, isSaved: true } : rest;
 };
 
 /** What the message actions need of the controller that holds the messages. */
@@ -297,6 +339,66 @@ export const createMessageActions = (host: MessageActionsHost) => {
       }
       host.apply([result.value.message]);
       return { ok: true, value: undefined };
+    },
+
+    /**
+     * Pins the message (`true`) or unpins it: shown at once on the copy
+     * held, then the server's answer; the channel's count follows it. The
+     * message's change catch-up brings its pin to every copy.
+     */
+    setPinned: async (
+      messageId: string,
+      pinned: boolean,
+    ): Promise<ActionResult<PinMessageResult>> => {
+      const now = host.bound();
+      if (now === null) {
+        return { ok: false, problem: switchedProblem };
+      }
+      const { binding, started } = now;
+      const before = host.find(messageId);
+      if (before !== undefined) {
+        host.showLocal(
+          withPin(
+            before,
+            pinned
+              ? (before.pinned ?? {
+                  pinnedByUserId: binding.accountId,
+                  pinnedByName: null,
+                  pinnedAt: new Date(services.now()).toISOString(),
+                })
+              : null,
+          ),
+        );
+      }
+      const result = await services.api.setMessagePinned(
+        binding.token,
+        binding.workspaceId,
+        channelId,
+        messageId,
+        pinned,
+      );
+      if (!host.isCurrent(started)) {
+        return { ok: false, problem: switchedProblem };
+      }
+      const shown = host.find(messageId);
+      if (!result.ok) {
+        if (shown !== undefined && before !== undefined) {
+          host.showLocal(withPin(shown, before.pinned ?? null));
+        }
+        if (result.error.kind === "unauthorized") {
+          services.onSessionEnded(binding.accountId);
+        }
+        if (result.error.kind === "refused" && result.error.tag === "MessageNotFound") {
+          host.resync();
+        }
+        return { ok: false, problem: pinFailureSentence(result.error) };
+      }
+      if (shown !== undefined) {
+        host.showLocal(withPin(shown, result.value.pin));
+      }
+      services.workspace.setPinnedCount(channelId, result.value.pinnedCount);
+      host.resync();
+      return { ok: true, value: result.value };
     },
 
     /** Try again for what did not reach Slack; the message comes back through the change catch-up. */
