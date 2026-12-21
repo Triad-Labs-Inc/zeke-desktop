@@ -169,8 +169,14 @@ describe("the pin and saved item Schemas", () => {
     assert.strictEqual(due.dueCount, 2);
   });
 
-  it("refuse a status that is not one, and read a cleared reminder", () => {
+  it("refuse a status that is not one, unstorable reminder years, and read a cleared reminder", () => {
     assert.throws(() => Schema.decodeUnknownSync(UpdateSavedItemRequest)({ status: "done" }));
+    assert.throws(() =>
+      Schema.decodeUnknownSync(SaveMessageRequest)({ remindAt: "0000-06-01T00:00:00.000Z" }),
+    );
+    assert.throws(() =>
+      Schema.decodeUnknownSync(UpdateSavedItemRequest)({ remindAt: "+010000-01-01T00:00:00.000Z" }),
+    );
     assert.deepStrictEqual(Schema.decodeUnknownSync(UpdateSavedItemRequest)({ remindAt: null }), {
       remindAt: null,
     });

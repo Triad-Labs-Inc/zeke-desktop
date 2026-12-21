@@ -335,6 +335,35 @@ describe("saved items", () => {
             cursor = page.nextCursor;
           }
           assert.deepStrictEqual(seen, expected);
+
+          // Completed and archived lists sort strictly by most recently updated,
+          // even when an older completed item still holds an earlier remind_at.
+          const member = yield* team.memberOf(team.ada);
+          const dueOldId = ids["dueOld"] ?? "";
+          const plainId = ids["plain"] ?? "";
+          yield* updateSavedItem(member, dueOldId, { status: "completed" });
+          yield* Effect.sleep("15 millis");
+          yield* updateSavedItem(member, plainId, { status: "completed" });
+          const completed = yield* team.list(team.ada, { status: "completed" });
+          assert.deepStrictEqual(
+            completed.items.map((item) => item.id),
+            [plainId, dueOldId],
+          );
+          const completedPaged: Array<string> = [];
+          let completedCursor: SavedItemsCursor | undefined = undefined;
+          for (;;) {
+            const page: SavedItemsPage = yield* team.list(team.ada, {
+              status: "completed",
+              limit: 1,
+              cursor: completedCursor,
+            });
+            completedPaged.push(...page.items.map((item) => item.id));
+            if (page.nextCursor === null) {
+              break;
+            }
+            completedCursor = page.nextCursor;
+          }
+          assert.deepStrictEqual(completedPaged, [plainId, dueOldId]);
         }),
       ),
     timeout,

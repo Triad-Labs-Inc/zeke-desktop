@@ -341,7 +341,9 @@ export const searchMessagesStatement = (
 ): SQL | undefined => {
   const extra: Array<SQL> = [];
   const pinnedOnly = query.pinned === true;
-  if (pinnedOnly) {
+  const startsFromWorkspacePins =
+    pinnedOnly && query.channelId === undefined && query.authorUserId === undefined;
+  if (pinnedOnly && !startsFromWorkspacePins) {
     extra.push(isPinnedOf);
   }
   if (query.hasFile) {
@@ -360,14 +362,13 @@ export const searchMessagesStatement = (
     id: sql`${messages.id}`,
     // `is:pinned` with neither words, channel nor author starts from the
     // workspace's pins, a short list, rather than walking every message.
-    source:
-      pinnedOnly && query.channelId === undefined && query.authorUserId === undefined
-        ? sql`cross join ${pinnedMessages} as workspace_pin
+    source: startsFromWorkspacePins
+      ? sql`cross join ${pinnedMessages} as workspace_pin
           join ${messages}
             on ${messages.id} = workspace_pin.message_id
             and ${messages.channelId} = workspace_pin.channel_id
             and workspace_pin.workspace_id = ${member.workspaceId}::uuid`
-        : sql`cross join ${messages}`,
+      : sql`cross join ${messages}`,
     conditions: extra,
     innerColumns: sql`${messages.text} as text, ${messages.mentions} as mentions,
       ${messages.replyCount} as reply_count, ${messages.fileCount} as file_count,

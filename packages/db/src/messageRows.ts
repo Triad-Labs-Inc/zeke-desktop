@@ -954,7 +954,7 @@ export const toChannelMessages = (
             : (({ pinnedAt, ...pin }) => ({ ...pin, pinnedAt: new Date(pinnedAt) }))(
                 decodePin(row.pin),
               ),
-        isSaved: row.isSaved,
+        isSaved: !deleted && row.isSaved,
         linkPreviewsRemoved:
           !deleted &&
           row.slackAuthorId === null &&
@@ -1277,7 +1277,7 @@ export const selectMessages = (
         then ${pinOf(page.id, access.channelId)} end`,
       // One lookup per row by `saved_items`' unique key; false for a scope
       // that reads as nobody.
-      isSaved: sql<boolean>`exists (
+      isSaved: sql<boolean>`${page.deletedAt} is null and exists (
         select 1 from ${savedItems} as saved
         where saved.workspace_id = ${access.workspaceId}::uuid
           and saved.user_id = ${access.userId}

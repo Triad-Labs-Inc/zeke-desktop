@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { DateTime, Schema } from "effect";
 import { DocSharedCard, MessageAuthor, MessageId, messagePath, SlackAuthor } from "./Messages.ts";
 import { savedItemsMaxLimit, savedItemStatuses } from "./savedItemRules.ts";
 import { placeFields } from "./Threads.ts";
@@ -164,11 +164,31 @@ export const SavedItemsDueCount = Schema.TaggedStruct("SavedItemsDueCount", {
 export type SavedItemsDueCount = typeof SavedItemsDueCount.Type;
 
 /**
+ * Whether a date-time's year is 1 through 9999: the years Postgres can
+ * store, and the ones an ISO 8601 string writes with four digits.
+ */
+const hasStorableYear = (dateTime: DateTime.Utc) => {
+  const year = DateTime.getPartUtc(dateTime, "year");
+  return year >= 1 && year <= 9999;
+};
+
+/**
+ * A reminder instant in a request, as an ISO 8601 string. A year Postgres
+ * cannot store ({@link hasStorableYear}) is refused here so the server
+ * answers 400 rather than failing to cast it in Postgres.
+ */
+export const SavedReminderAt = Schema.DateTimeUtcFromString.check(
+  Schema.makeFilter((dateTime: DateTime.Utc) =>
+    hasStorableYear(dateTime) ? undefined : "The year must be 1 through 9999.",
+  ),
+);
+
+/**
  * The JSON body of `PUT …/save`: the reminder (`savedReminderProblemOf`'s
  * rules, by the server's clock), or none. Other fields are ignored.
  */
 export const SaveMessageRequest = Schema.Struct({
-  remindAt: Schema.optionalKey(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  remindAt: Schema.optionalKey(Schema.NullOr(SavedReminderAt)),
 });
 
 export type SaveMessageRequest = typeof SaveMessageRequest.Type;
@@ -179,7 +199,7 @@ export type SaveMessageRequest = typeof SaveMessageRequest.Type;
  */
 export const UpdateSavedItemRequest = Schema.Struct({
   status: Schema.optionalKey(SavedItemStatus),
-  remindAt: Schema.optionalKey(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  remindAt: Schema.optionalKey(Schema.NullOr(SavedReminderAt)),
 });
 
 export type UpdateSavedItemRequest = typeof UpdateSavedItemRequest.Type;

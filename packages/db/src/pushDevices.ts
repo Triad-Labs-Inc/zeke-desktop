@@ -727,6 +727,9 @@ export const readPushRecipientForSavedReminder = (input: {
             and item.channel_id = ${input.channelId}::uuid
             and item.message_id = ${input.messageId}::uuid
             and item.status = 'in_progress'
+            and item.remind_at is not null
+            and item.remind_at <= now()
+            and item.reminded_at is not null
             and ${reach.readable}`,
         "objects",
       )

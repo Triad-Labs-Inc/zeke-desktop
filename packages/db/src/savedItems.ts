@@ -288,6 +288,12 @@ export const savedItemsStatement = (owner: SavedItemOwner, filter: SavedItemsFil
   const bucket = inProgress
     ? sql`case when reach.is_due then 0 when reach.remind_at is not null then 1 else 2 end`
     : sql`0`;
+  const remindKey = inProgress
+    ? sql`coalesce(reach.remind_at, 'infinity'::timestamptz)`
+    : sql`'infinity'::timestamptz`;
+  const cursorRemind = inProgress
+    ? sql`case when page.remind_at is null then 'infinity' else ${exactTime(sql`page.remind_at`)} end`
+    : sql`'infinity'`;
   const pageConditions: Array<SQL> = [];
   let limit = 1;
   if (filter.kind === "page") {
@@ -323,7 +329,7 @@ export const savedItemsStatement = (owner: SavedItemOwner, filter: SavedItemsFil
   ), page as (
     select ordered.* from (
       select reach.*, ${bucket} as bucket,
-        coalesce(reach.remind_at, 'infinity'::timestamptz) as remind_key
+        ${remindKey} as remind_key
       from reach
       where ${sql.join(pageConditions, sql` and `)}
     ) as ordered
@@ -337,7 +343,7 @@ export const savedItemsStatement = (owner: SavedItemOwner, filter: SavedItemsFil
     ${exactTime(sql`page.reminded_at`)} as reminded_at,
     ${exactTime(sql`page.saved_at`)} as saved_at,
     ${exactTime(sql`page.updated_at`)} as updated_at,
-    case when page.remind_at is null then 'infinity' else ${exactTime(sql`page.remind_at`)} end
+    ${cursorRemind}
       as cursor_remind,
     page.message_id, ${placeColumns},
     message.parent_message_id, ${messageAuthorColumns(sql`message`)},

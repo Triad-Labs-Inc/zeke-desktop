@@ -397,6 +397,39 @@ describe("the reminder sweep", () => {
           }
           yield* consumer.deliverQueued;
           assert.deepStrictEqual(consumer.requests, []);
+
+          // Snoozing a claimed reminder before the push job runs also suppresses the stale push.
+          const messageId2 = yield* send(team, team.linus, general, "snooze me");
+          const item2 = yield* expectJson(
+            yield* save(team, team.ada, general, messageId2, { remindAt: inAnHour() }),
+            200,
+            SavedItem,
+          );
+          yield* onDatabase(team.database, makeSavedRemindersDueForTests([item2.id]));
+          team.pushJobs.splice(0);
+          yield* sweep(team);
+          assert.lengthOf(team.pushJobs, 1);
+          yield* expectJson(
+            yield* team.fetch(
+              savedItemPath(team.workspaceId, item2.id),
+              jsonRequest("PATCH", team.ada.token, { remindAt: inAnHour() }),
+            ),
+            200,
+            SavedItem,
+          );
+          yield* consumer.deliverQueued;
+          assert.deepStrictEqual(consumer.requests, []);
+
+          // Unstorable years on remindAt or cursors answer 400 rather than 503.
+          const badYear = yield* save(team, team.ada, general, messageId2, {
+            remindAt: "0000-06-01T00:00:00.000Z",
+          });
+          assert.strictEqual(badYear.status, 400);
+          const badCursor = yield* team.fetch(
+            `${workspaceSavedItemsPath(team.workspaceId)}?cursor=0~infinity~0000-01-01T00:00:00Z~${item2.id}`,
+            { headers: { authorization: `Bearer ${team.ada.token}` } },
+          );
+          assert.strictEqual(badCursor.status, 400);
         }),
       ),
     timeout,

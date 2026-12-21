@@ -1953,6 +1953,8 @@ export const pinnedMessages = pgTable(
     }).onDelete("cascade"),
     // A channel's pins, newest first, and their count.
     index("pinned_messages_channel_pinned_at_idx").on(table.channelId, table.pinnedAt),
+    // Workspace-wide `is:pinned` search starts from the workspace's pins.
+    index("pinned_messages_workspace_id_idx").on(table.workspaceId),
     // The foreign key to `users` when a user is deleted.
     index("pinned_messages_pinned_by_user_id_idx").on(table.pinnedByUserId),
   ],
@@ -1990,6 +1992,12 @@ export const savedItems = pgTable(
       name: "saved_items_workspace_member_fkey",
       columns: [table.workspaceId, table.userId],
       foreignColumns: [workspaceMembers.workspaceId, workspaceMembers.userId],
+    }).onDelete("cascade"),
+    // The channel and the row always belong to the same workspace.
+    foreignKey({
+      name: "saved_items_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
     }).onDelete("cascade"),
     foreignKey({
       name: "saved_items_message_fkey",
