@@ -468,6 +468,95 @@ describe("Telemetry in a release build", () => {
     }),
   );
 
+  for (const { before, start } of [
+    { before: "ada", start: "an account that allowed them" },
+    { before: null, start: "nobody signed in" },
+  ]) {
+    it.effect(`sends nothing for a new account until its choice is known, after ${start}`, () =>
+      Effect.gen(function* () {
+        for (const allowed of [true, false]) {
+          const world = makeWorld(
+            releaseSetup,
+            JSON.stringify({ version: 1, enabled: true, installId }),
+          );
+          yield* Effect.gen(function* () {
+            const telemetry = yield* Telemetry;
+            const sendBoth = Effect.gen(function* () {
+              yield* telemetry.capture("studio_run_started", { harness: "codex" });
+              yield* telemetry.captureException(new Error("boom"), { source: "main" });
+              yield* settle;
+            });
+            if (before !== null) {
+              yield* telemetry.heard(before, true);
+            }
+            yield* telemetry.accountActive(before);
+            yield* sendBoth;
+            assert.lengthOf(world.sent, 2);
+
+            yield* telemetry.accountActive("bram");
+            const waiting = yield* telemetry.view;
+            assert.strictEqual(waiting.accountId, before, "the window sees the mismatch too");
+            assert.isFalse(yield* telemetry.isEnabled);
+            yield* sendBoth;
+            // The answer alone is not enough: it counts once it is settled.
+            yield* telemetry.heard("bram", allowed);
+            yield* sendBoth;
+            assert.lengthOf(world.sent, 2);
+
+            yield* telemetry.accountSettled("bram");
+            assert.strictEqual(yield* telemetry.isEnabled, allowed);
+            yield* sendBoth;
+            assert.lengthOf(world.sent, allowed ? 4 : 2);
+          }).pipe(Effect.provide(world.layer));
+        }
+      }),
+    );
+  }
+
+  it.effect(
+    "takes a choice made while the account's own is not known, and sends from then on",
+    () =>
+      Effect.gen(function* () {
+        const world = makeWorld(
+          releaseSetup,
+          JSON.stringify({ version: 1, enabled: true, installId }),
+        );
+        yield* Effect.gen(function* () {
+          const telemetry = yield* Telemetry;
+          yield* telemetry.accountActive("bram");
+          yield* telemetry.setEnabled(true);
+          assert.strictEqual((yield* telemetry.view).accountId, "bram");
+          yield* settle;
+        }).pipe(Effect.provide(world.layer));
+        assert.deepStrictEqual(
+          world.sent.map((sent) => sent.body["event"]),
+          ["telemetry_preference_changed"],
+        );
+      }),
+  );
+
+  it.effect("starts off for an account whose choice was not known when the last run ended", () =>
+    Effect.gen(function* () {
+      const world = makeWorld(
+        releaseSetup,
+        JSON.stringify({ version: 1, enabled: true, installId }),
+      );
+      yield* Effect.gen(function* () {
+        const telemetry = yield* Telemetry;
+        yield* telemetry.heard("ada", true);
+        yield* telemetry.accountActive("ada");
+        yield* telemetry.accountActive("bram");
+      }).pipe(Effect.provide(world.layer));
+      const next = makeWorld(releaseSetup, world.file.contents);
+      yield* Effect.gen(function* () {
+        const telemetry = yield* Telemetry;
+        yield* telemetry.captureException(new Error("boom"), { source: "main-startup" });
+        yield* settle;
+      }).pipe(Effect.provide(next.layer));
+      assert.deepStrictEqual(next.sent, []);
+    }),
+  );
+
   it.effect("says nothing when only what it learned cannot be saved", () =>
     Effect.gen(function* () {
       const world = makeWorld(

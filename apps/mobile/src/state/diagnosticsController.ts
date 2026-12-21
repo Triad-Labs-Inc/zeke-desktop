@@ -3,6 +3,7 @@ import {
   type AnalyticsConsent,
   consentAllows,
   readAccountConsents,
+  undeliveredAccountIds,
   undeliveredChoice,
   withActiveAccount,
   withChoice,
@@ -22,7 +23,8 @@ import type { SetTimer } from "../lib/liveRoom.ts";
  *
  * A choice holds here the moment it is made and is sent afterwards, one
  * call at a time so two choices reach the server in order; a call that
- * failed is made again after a pause that grows. A phone that cannot read
+ * failed is made again after a pause that grows. That goes for every account
+ * signed in here, whichever is in use. A phone that cannot read
  * what it kept stays off for the run and tells the server nothing: it does
  * not know the person's choice.
  *
@@ -50,6 +52,8 @@ export interface DiagnosticsServices {
   /** Whether this build can send diagnostics at all; otherwise nothing is read, kept or synced. */
   readonly available: boolean;
   readonly api: Pick<ApiClient, "getAnalyticsPreference" | "saveAnalyticsPreference">;
+  /** The token of an account signed in on this phone, in use or not, or `null`. */
+  readonly sessionToken: (accountId: string) => Promise<string | null>;
   readonly cache: () => CacheDb | null;
   readonly setTimer: SetTimer;
   readonly onSessionEnded: (accountId: string) => void;
@@ -59,6 +63,9 @@ export interface DiagnosticsServices {
 
 const firstPauseMs = 5_000;
 const longestPauseMs = 10 * 60_000;
+
+/** `again` after an answer, in case more changed meanwhile; `failed` for a call to make again later. */
+type Outcome = "done" | "again" | "failed";
 
 const saveProblemFor = (enabled: boolean) =>
   enabled
@@ -96,6 +103,8 @@ export const createDiagnosticsController = (services: DiagnosticsServices) => {
   /** The token whose account's choice was read already. */
   let readWith: string | null = null;
   let syncing = false;
+  /** Something changed since the round of calls now out began. */
+  let woken = false;
   let stopped = false;
   let pauseMs = firstPauseMs;
   let cancelRetry: (() => void) | undefined;
@@ -163,27 +172,25 @@ export const createDiagnosticsController = (services: DiagnosticsServices) => {
     cancelRetry = undefined;
   };
 
-  /** One call to the server, when one is due; whether to look again at once. */
-  const step = async (): Promise<boolean> => {
+  /** One call for the account in use, when one is due. */
+  const syncActive = async (): Promise<Outcome> => {
     const id = accountId;
     const usedToken = token;
-    if (stopped || !available || !known || id === null || usedToken === null) {
-      return false;
+    if (id === null || usedToken === null) {
+      return "done";
     }
     const waiting = undeliveredChoice(consent, id);
     if (waiting === undefined && readWith === usedToken) {
-      return false;
+      return "done";
     }
     const result = await (waiting === undefined
       ? api.getAnalyticsPreference(usedToken)
       : api.saveAnalyticsPreference(usedToken, waiting));
     if (stopped) {
-      return false;
+      return "done";
     }
-    const stillCurrent = id === accountId && usedToken === token;
     if (result.ok) {
       readWith = usedToken;
-      pauseMs = firstPauseMs;
       // An account that signed out meanwhile stays forgotten.
       if (id === accountId || accountConsentOf(consent, id) !== undefined) {
         learn(withServerChoice(consent, id, result.value, waiting));
@@ -192,28 +199,65 @@ export const createDiagnosticsController = (services: DiagnosticsServices) => {
         speakFor(id);
         services.onChanged();
       }
-      return true;
+      return "again";
     }
-    if (!stillCurrent) {
-      return true;
+    if (id !== accountId || usedToken !== token) {
+      return "again";
     }
     // Not heard of yet, the account counts as off: what waited for it is dropped.
     speakFor(id);
     services.onChanged();
     if (result.error.kind === "unauthorized") {
       services.onSessionEnded(id);
-      return false;
+      return "done";
     }
-    if (undeliveredChoice(consent, id) !== waiting) {
-      return true;
+    return "failed";
+  };
+
+  /** Sends what waits for an account signed in here but not in use; the one in use stays as it is. */
+  const deliver = async (id: string): Promise<Outcome> => {
+    const usedToken = await services.sessionToken(id).catch(() => undefined);
+    const waiting = undeliveredChoice(consent, id);
+    // Who is signed in may have changed during the last call, or the Keychain's answer.
+    if (stopped || id === accountId || signedOutIds.has(id) || waiting === undefined) {
+      return "done";
     }
-    cancelPause();
-    cancelRetry = services.setTimer(() => {
-      cancelRetry = undefined;
-      void sync();
-    }, pauseMs);
-    pauseMs = Math.min(pauseMs * 2, longestPauseMs);
-    return false;
+    if (usedToken === undefined) {
+      return "failed";
+    }
+    if (usedToken === null) {
+      // Kept until the account signs in again, which binds it.
+      return "done";
+    }
+    const result = await api.saveAnalyticsPreference(usedToken, waiting);
+    if (stopped) {
+      return "done";
+    }
+    if (!result.ok) {
+      // An ended session is found out, and shown, once the person goes back to that account.
+      return result.error.kind === "unauthorized" ? "done" : "failed";
+    }
+    if (accountConsentOf(consent, id) !== undefined) {
+      learn(withServerChoice(consent, id, result.value, waiting));
+    }
+    if (id === accountId) {
+      // It came into use during the call, so this was its answer too.
+      readWith = usedToken;
+      services.onChanged();
+    }
+    return "again";
+  };
+
+  /** Every account once: one whose call fails holds back no other. */
+  const step = async (): Promise<Outcome> => {
+    if (stopped || !available || !known) {
+      return "done";
+    }
+    const outcomes = [await syncActive()];
+    for (const id of undeliveredAccountIds(consent)) {
+      outcomes.push(await deliver(id));
+    }
+    return outcomes.includes("failed") ? "failed" : outcomes.includes("again") ? "again" : "done";
   };
 
   const sync = async (): Promise<void> => {
@@ -222,8 +266,22 @@ export const createDiagnosticsController = (services: DiagnosticsServices) => {
     }
     syncing = true;
     try {
-      while (await step()) {
-        // Until the server and the phone hold the same choice.
+      let outcome: Outcome;
+      do {
+        woken = false;
+        outcome = await step();
+        if (outcome !== "failed") {
+          pauseMs = firstPauseMs;
+        }
+        // Until the server and the phone hold the same choices; stopped, a step does nothing.
+      } while (woken || outcome === "again");
+      if (!stopped && outcome === "failed") {
+        cancelPause();
+        cancelRetry = services.setTimer(() => {
+          cancelRetry = undefined;
+          void sync();
+        }, pauseMs);
+        pauseMs = Math.min(pauseMs * 2, longestPauseMs);
       }
     } finally {
       syncing = false;
@@ -233,6 +291,7 @@ export const createDiagnosticsController = (services: DiagnosticsServices) => {
   const syncNow = () => {
     cancelPause();
     pauseMs = firstPauseMs;
+    woken = true;
     void sync();
   };
 
@@ -284,6 +343,7 @@ export const createDiagnosticsController = (services: DiagnosticsServices) => {
       consent = { device: device !== "0", accounts };
       sessionReplay = consent.device && replay === "1";
       replayAccountId = replayAccount === "" ? null : replayAccount;
+      syncNow();
     },
 
     stop: () => {
@@ -321,11 +381,8 @@ export const createDiagnosticsController = (services: DiagnosticsServices) => {
       ) {
         speakFor(nextAccountId);
       }
-      if (nextToken !== null) {
-        syncNow();
-      } else {
-        cancelPause();
-      }
+      // Without a session of its own, the others' choices are still sent.
+      syncNow();
     },
 
     /** Turns diagnostics on or off, for this phone and the account in use. */

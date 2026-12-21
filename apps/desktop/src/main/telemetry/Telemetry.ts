@@ -123,7 +123,9 @@ const fileText = (installId: string, choices: Choices) =>
     enabled: choices.consent.device,
     installId,
     sessionReplayEnabled: choices.sessionReplay,
-    accountId: choices.spokenForAccountId,
+    // The one in use, even while its choice is not known: the next run then
+    // starts off for it, not with the permission of the account before it.
+    accountId: choices.activeAccountId,
     accounts: choices.consent.accounts,
   });
 
@@ -145,8 +147,8 @@ interface Choices {
   /** The account in use, or `null` for nobody signed in: a choice made now is its own. */
   readonly activeAccountId: string | null;
   /**
-   * The account the view and every send speak for. It is the one in use,
-   * except while that one's choice is not known yet.
+   * The account the view speaks for. It is the one in use, except while
+   * that one's choice is not known yet, when nothing is sent.
    */
   readonly spokenForAccountId: string | null;
   /** Asked for by the account in use. */
@@ -282,6 +284,12 @@ const makeTelemetry = (setup: TelemetrySetup) =>
       ({ consent, spokenForAccountId }) => available && consentAllows(consent, spokenForAccountId),
     );
 
+    /** `isOn` may still be the last account's answer; a send needs that of the account in use. */
+    const canSend = Effect.gen(function* () {
+      const { activeAccountId, spokenForAccountId } = yield* Ref.get(choices);
+      return activeAccountId === spokenForAccountId && (yield* isOn);
+    });
+
     const view: Effect.Effect<TelemetryView> = Effect.gen(function* () {
       const current = yield* isOn;
       const { spokenForAccountId, sessionReplay } = yield* Ref.get(choices);
@@ -311,10 +319,10 @@ const makeTelemetry = (setup: TelemetrySetup) =>
       arch: setup.arch,
     };
 
-    /** Queues one event in the background; sends nothing when off or unavailable. */
+    /** Queues one event in the background; sends nothing when off, unavailable or not known yet. */
     const send = (event: string, properties: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {
-        if (!(yield* isOn)) {
+        if (!(yield* canSend)) {
           return;
         }
         const body = JSON.stringify({
@@ -507,7 +515,7 @@ const makeTelemetry = (setup: TelemetrySetup) =>
 
     return Telemetry.of({
       view,
-      isEnabled: isOn,
+      isEnabled: canSend,
       setEnabled,
       setSessionReplayEnabled,
       retrySave,
@@ -529,7 +537,10 @@ export class Telemetry extends Context.Service<
   Telemetry,
   {
     readonly view: Effect.Effect<TelemetryView>;
-    /** Whether anything is sent now: the build has telemetry and the switch is on. */
+    /**
+     * Whether anything is sent now: the build has telemetry, the switch is
+     * on, and the choice of the account in use is known and is yes.
+     */
     readonly isEnabled: Effect.Effect<boolean>;
     setEnabled(on: boolean): Effect.Effect<void>;
     /** Asks for session replay, or no longer; nothing while diagnostics are off. */

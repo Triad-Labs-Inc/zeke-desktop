@@ -55,7 +55,9 @@ const consentWorld = (
   /** Each account's choice on the server, by user id: on when missing. */
   const choices = new Map<string, boolean>();
   const calls: Array<string> = [];
-  const control = { down: false };
+  /** `downFor`: the calls of that one account fail. */
+  const control = { down: false, downFor: undefined as TestUser | undefined };
+  const isDown = (user: TestUser) => control.down || control.downFor?.id === user.id;
   const answering = world.server.answer;
   world.server.answer = async (input, init) => {
     if (requestUrl(input).pathname !== analyticsPreferencePath) {
@@ -69,11 +71,11 @@ const consentWorld = (
     if (init?.method === "PUT") {
       const { enabled } = decodeSave(init.body);
       calls.push(`put ${user.name} ${enabled}`);
-      if (control.down) throw new TypeError("fetch failed");
+      if (isDown(user)) throw new TypeError("fetch failed");
       choices.set(user.id, enabled);
     } else {
       calls.push(`get ${user.name}`);
-      if (control.down) throw new TypeError("fetch failed");
+      if (isDown(user)) throw new TypeError("fetch failed");
     }
     return json(200, { _tag: "AnalyticsPreference", enabled: choices.get(user.id) ?? true });
   };
@@ -140,6 +142,27 @@ const callsReach = (calls: ReadonlyArray<string>, count: number) =>
     `${count} calls`,
     Effect.sync(() => calls.length >= count),
   );
+
+/** Ada opts out while her calls fail, then Grace is on screen with diagnostics on. */
+const adaOptsOutThenGrace = (run: ReturnType<typeof consentWorld>) =>
+  Effect.gen(function* () {
+    const telemetry = yield* Telemetry;
+    yield* speaksFor(ada, true);
+    yield* waitForWorkspaces((view) =>
+      view.accounts.every((account) => account.status === "loaded"),
+    );
+    run.control.downFor = ada;
+    yield* telemetry.setEnabled(false);
+    yield* callsReach(run.calls, 2);
+    yield* (yield* Workspaces).select(grace.id, run.workspaceIds[1] ?? "");
+    yield* speaksFor(grace, false);
+    // The computer was off, so she is too until she says otherwise.
+    yield* telemetry.setEnabled(true);
+    yield* speaksFor(grace, true);
+  });
+
+const putsOf = (calls: ReadonlyArray<string>, person: TestUser) =>
+  calls.filter((call) => call.startsWith(`put ${person.name}`));
 
 describe("The diagnostics choice and the server's", () => {
   it.effect("says nothing about an account until the server answered", () =>
@@ -400,6 +423,99 @@ describe("The diagnostics choice and the server's", () => {
         );
         assert.isTrue((yield* viewOf).sessionReplayEnabled, "Ada's own replay choice stays");
       }).pipe(Effect.provide(run.layer));
+    }),
+  );
+
+  it.effect("sends an opt-out made offline after its account left the screen", () =>
+    Effect.gen(function* () {
+      const run = consentWorld([ada, grace]);
+      yield* Effect.gen(function* () {
+        yield* adaOptsOutThenGrace(run);
+        run.control.down = true;
+        yield* settle;
+        const spokenFor: Array<string | null> = [];
+        run.listener.changed = (view) => void spokenFor.push(view.accountId);
+        run.control.down = false;
+        run.control.downFor = undefined;
+        yield* TestClock.adjust("2 minutes");
+        yield* until(
+          "Ada's opt-out on the server",
+          Effect.sync(() => run.choices.get(ada.id) === false),
+        );
+        yield* settle;
+        assert.notInclude(spokenFor, ada.id);
+        const view = yield* viewOf;
+        assert.strictEqual(view.accountId, grace.id);
+        assert.isTrue(view.enabled);
+        assert.isTrue(run.choices.get(grace.id));
+        assert.notInclude(run.calls, "put Ada true");
+      }).pipe(Effect.provide(run.layer));
+    }),
+  );
+
+  it.effect("tries again for an account not in use while the one in use is in step", () =>
+    Effect.gen(function* () {
+      const run = consentWorld([ada, grace]);
+      yield* Effect.gen(function* () {
+        yield* adaOptsOutThenGrace(run);
+        // Ada's failing calls hold back none of Grace's.
+        yield* until(
+          "Grace's choice on the server",
+          Effect.sync(() => run.choices.get(grace.id) === true),
+        );
+        yield* settle;
+        const gracesCalls = () => run.calls.filter((call) => call.includes("Grace")).length;
+        const inStep = gracesCalls();
+        for (let round = 0; round < 3; round += 1) {
+          const tried = putsOf(run.calls, ada).length;
+          yield* TestClock.adjust("10 minutes");
+          yield* until(
+            "another try for Ada",
+            Effect.sync(() => putsOf(run.calls, ada).length > tried),
+          );
+        }
+        assert.isFalse(run.choices.has(ada.id));
+        assert.strictEqual(gracesCalls(), inStep);
+
+        run.control.downFor = undefined;
+        yield* TestClock.adjust("10 minutes");
+        yield* until(
+          "Ada's opt-out on the server",
+          Effect.sync(() => run.choices.get(ada.id) === false),
+        );
+        yield* settle;
+        const settledCalls = run.calls.length;
+        yield* TestClock.adjust("1 hour");
+        yield* settle;
+        assert.strictEqual(run.calls.length, settledCalls, "nothing left to send");
+      }).pipe(Effect.provide(run.layer));
+    }),
+  );
+
+  it.effect("keeps the opt-out of an account that signed out, for when it signs in again", () =>
+    Effect.gen(function* () {
+      const run = consentWorld([ada, grace]);
+      yield* Effect.gen(function* () {
+        yield* adaOptsOutThenGrace(run);
+        yield* (yield* Accounts).signOut(ada.id);
+        yield* settle;
+        const tried = putsOf(run.calls, ada).length;
+        run.control.downFor = undefined;
+        yield* TestClock.adjust("1 hour");
+        yield* settle;
+        assert.strictEqual(putsOf(run.calls, ada).length, tried);
+        assert.isFalse(run.choices.has(ada.id));
+      }).pipe(Effect.provide(run.layer));
+
+      // Signed in again, with Grace still on screen.
+      const next = consentWorld([grace, ada], run.file);
+      yield* Effect.gen(function* () {
+        yield* until(
+          "Ada's opt-out on the server",
+          Effect.sync(() => next.choices.get(ada.id) === false),
+        );
+        yield* speaksFor(grace, true);
+      }).pipe(Effect.provide(next.layer));
     }),
   );
 

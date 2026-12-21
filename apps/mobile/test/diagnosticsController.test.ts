@@ -25,13 +25,19 @@ const setup = async (
   const calls: Array<string> = [];
   const ended: Array<string> = [];
   const clock = fakeClock();
+  /** Whose token the Keychain has, beside the one `bind` is given. */
+  const signedIn = new Set<string>();
   let failure: ApiFailure | undefined;
+  /** The only account whose calls fail, or everyone's. */
+  let failingId: string | undefined;
   let gate: Promise<void> | undefined;
   const opened: { cache: CacheDb | null } = { cache };
   const answer = async (call: string, run: () => boolean): Promise<ApiResult<boolean>> => {
     calls.push(call);
     await gate;
-    return failure === undefined ? { ok: true, value: run() } : { ok: false, error: failure };
+    return failure === undefined || (failingId !== undefined && call.split(" ")[1] !== failingId)
+      ? { ok: true, value: run() }
+      : { ok: false, error: failure };
   };
   const start = async () => {
     const controller = createDiagnosticsController({
@@ -45,6 +51,8 @@ const setup = async (
             return enabled;
           }),
       },
+      sessionToken: (accountId) =>
+        Promise.resolve(signedIn.has(accountId) ? `${accountId}-token` : null),
       cache: () => opened.cache,
       setTimer: clock.setTimer,
       onSessionEnded: (accountId) => ended.push(accountId),
@@ -61,8 +69,10 @@ const setup = async (
     calls,
     ended,
     clock,
-    fail: (next: ApiFailure | undefined) => {
+    signedIn,
+    fail: (next: ApiFailure | undefined, accountId?: string) => {
       failure = next;
+      failingId = accountId;
     },
     /** Holds every answer until the returned function is called. */
     hold: () => {
@@ -77,6 +87,24 @@ const setup = async (
     },
   };
 };
+
+/** Ada opts out offline, then Bram is in use, with diagnostics on. */
+const adaOptsOutThenBram = async (world: Awaited<ReturnType<typeof setup>>) => {
+  world.signedIn.add("ada").add("bram");
+  const controller = await world.start();
+  controller.bind("ada", "ada-token");
+  await settle();
+  world.fail(offline);
+  await controller.setEnabled(false);
+  await settle();
+  controller.bind("bram", "bram-token");
+  // The phone was off, so he is too until he says otherwise.
+  expect(controller.getSnapshot().telemetryEnabled).toBe(false);
+  await controller.setEnabled(true);
+  await settle();
+  return controller;
+};
+const bramIsOn = { telemetryEnabled: true, telemetryAccountId: "bram" };
 
 describe("diagnostics on the phone", () => {
   it("are on at first and record no session replay", async () => {
@@ -309,6 +337,87 @@ describe("diagnostics on the phone", () => {
     expect(
       JSON.parse((await world.cache.getDeviceMeta(deviceMetaKeys.telemetryAccounts)) ?? ""),
     ).toHaveProperty("ada", { enabled: false, delivered: true });
+  });
+
+  it("send an opt-out made offline after its account left the screen", async () => {
+    const world = await setup({ server: { ada: true } });
+    const controller = await adaOptsOutThenBram(world);
+    expect(controller.getSnapshot()).toMatchObject(bramIsOn);
+    expect(world.server.get("ada")).toBe(true);
+    world.fail(undefined);
+    await world.clock.advance(5_000);
+    expect(world.server.get("ada")).toBe(false);
+    expect(world.server.get("bram")).toBe(true);
+    expect(controller.getSnapshot()).toMatchObject(bramIsOn);
+    expect(world.calls).not.toContain("put ada true");
+    expect(world.clock.pending()).toBe(0);
+  });
+
+  it("try again for an account not in use while the one in use is in step", async () => {
+    const world = await setup();
+    const controller = await adaOptsOutThenBram(world);
+    world.fail(offline, "ada");
+    await world.clock.advance(5_000);
+    expect(world.server.get("bram")).toBe(true);
+    const callsOf = (id: string) => world.calls.filter((call) => call.includes(id)).length;
+    const bramsCalls = callsOf("bram");
+    for (let round = 0; round < 3; round += 1) {
+      const tried = callsOf("put ada");
+      await world.clock.advance(10 * 60_000);
+      expect(callsOf("put ada")).toBeGreaterThan(tried);
+      expect(world.clock.pending()).toBe(1);
+    }
+    expect(callsOf("bram")).toBe(bramsCalls);
+    world.fail(undefined);
+    await world.clock.advance(10 * 60_000);
+    expect(world.server.get("ada")).toBe(false);
+    expect(world.clock.pending()).toBe(0);
+    expect(controller.getSnapshot()).toMatchObject(bramIsOn);
+  });
+
+  it("keep the opt-out of an account that signed out, for when it signs in again", async () => {
+    const world = await setup();
+    const controller = await adaOptsOutThenBram(world);
+    // Ada goes back, signs out while still offline, and Bram is in use again.
+    controller.bind("ada", "ada-token");
+    await settle();
+    controller.bind("ada", null);
+    world.signedIn.delete("ada");
+    controller.signedOut("ada");
+    controller.bind("bram", "bram-token");
+    await settle();
+    const adasCalls = () => world.calls.filter((call) => call.includes("ada")).length;
+    const tried = adasCalls();
+    world.fail(undefined);
+    await world.clock.advance(60 * 60_000);
+    expect(adasCalls()).toBe(tried);
+    expect(world.clock.pending()).toBe(0);
+    expect(world.server.has("ada")).toBe(false);
+
+    world.signedIn.add("ada");
+    controller.bind("ada", "ada-token");
+    await settle();
+    expect(world.server.get("ada")).toBe(false);
+  });
+
+  it("send what waits for an account at the next launch, with nobody in use", async () => {
+    const world = await setup();
+    (await adaOptsOutThenBram(world)).stop();
+    world.fail(undefined);
+    const next = await world.start();
+    await settle();
+    expect(world.server.get("ada")).toBe(false);
+    expect(next.getSnapshot().telemetryAccountId).toBeNull();
+  });
+
+  it("stop at an ended session of an account not in use, and leave the one in use alone", async () => {
+    const world = await setup();
+    const controller = await adaOptsOutThenBram(world);
+    world.fail({ kind: "unauthorized" }, "ada");
+    await world.clock.advance(5_000);
+    expect(world.ended).toEqual([]);
+    expect(world.clock.pending()).toBe(0);
+    expect(controller.getSnapshot()).toMatchObject(bramIsOn);
   });
 
   it("stay off and tell the server nothing when what the phone kept cannot be read", async () => {

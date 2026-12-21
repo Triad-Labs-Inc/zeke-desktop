@@ -3,6 +3,7 @@ import {
   type AnalyticsConsent,
   consentAllows,
   readAccountConsents,
+  undeliveredAccountIds,
   undeliveredChoice,
   withActiveAccount,
   withChoice,
@@ -81,6 +82,15 @@ describe("analytics consent", () => {
     const answered = withServerChoice(onAgain, "ada", false, false);
     expect(answered).toBe(onAgain);
     expect(undeliveredChoice(answered, "ada")).toBe(true);
+  });
+
+  it("names every account the server still has to hear about, in use or not", () => {
+    expect(undeliveredAccountIds(session(fresh, "ada", true).consent)).toEqual([]);
+    const adaOff = withChoice(session(fresh, "ada", true).consent, false, "ada");
+    const bobOn = withChoice(withActiveAccount(adaOff, "bob"), true, "bob");
+    expect(undeliveredAccountIds(bobOn)).toEqual(["ada", "bob"]);
+    expect(undeliveredChoice(bobOn, "ada")).toBe(false);
+    expect(undeliveredAccountIds(withServerChoice(bobOn, "ada", false, false))).toEqual(["bob"]);
   });
 
   it("forgets a signed-out account, but not a choice the server never got", () => {

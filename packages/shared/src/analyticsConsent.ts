@@ -13,6 +13,8 @@
  *   says turns it on, so an opt-out made offline is never undone.
  * - A choice made here and not yet taken by the server wins over the
  *   server's answer, and is sent before anything is read ({@link undeliveredChoice}).
+ *   It is sent for as long as its account is signed in on the device, whichever
+ *   account is on screen ({@link undeliveredAccountIds}).
  * - An opt-out made on another device holds here for that account, and only
  *   for it, until the person turns diagnostics on for it on any device.
  * - An account this device has heard nothing of counts as off until the
@@ -90,6 +92,10 @@ export const undeliveredChoice = (
   const account = accountConsentOf(consent, accountId);
   return account === undefined || account.delivered ? undefined : account.enabled;
 };
+
+/** The accounts, in use or not, with a choice the server still has to hear. */
+export const undeliveredAccountIds = (consent: AnalyticsConsent): ReadonlyArray<string> =>
+  Object.keys(consent.accounts).filter((id) => undeliveredChoice(consent, id) !== undefined);
 
 /**
  * What the server holds for `accountId`: its answer to a read, or to a save

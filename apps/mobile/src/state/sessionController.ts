@@ -331,6 +331,7 @@ export const createSessionController = (services: SessionServices) => {
   const diagnostics = createDiagnosticsController({
     available: config.telemetry !== undefined,
     api,
+    sessionToken: authStore.getSessionToken,
     cache: () => cache,
     setTimer: services.live.setTimer,
     onSessionEnded: (accountId) => {

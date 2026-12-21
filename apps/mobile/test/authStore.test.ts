@@ -73,6 +73,21 @@ describe("authStore", () => {
     });
   });
 
+  it("gives the token of any signed-in account, but none left behind by a removed one", async () => {
+    const storage = memoryStorage();
+    const store = createAuthStore({
+      ...storage,
+      deleteItem: () => Promise.reject(new Error("The Keychain is locked.")),
+    });
+    await store.saveAccountSession({ user: ada, token: "token-ada" });
+    await store.saveAccountSession({ user: bram, token: "token-bram" });
+    expect(await store.getSessionToken(ada.id)).toBe("token-ada");
+    expect(await store.getSessionToken(bram.id)).toBe("token-bram");
+    await expect(store.removeAccount(ada.id)).rejects.toThrow("locked");
+    expect(storage.items.has(sessionKeyOf(ada.id))).toBe(true);
+    expect(await store.getSessionToken(ada.id)).toBeNull();
+  });
+
   it("reads unreadable or foreign stored data as no accounts", async () => {
     const storage = memoryStorage();
     const store = createAuthStore(storage);

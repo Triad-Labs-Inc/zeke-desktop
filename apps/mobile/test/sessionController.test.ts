@@ -394,6 +394,36 @@ describe("session controller", () => {
     expect(kept).toBe("{}");
   });
 
+  it("sends an opt-out made offline with its own account's token, once another is in use", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    server.workspacesOf.set(bram.id, [designWorkspace]);
+    const run = await setup({ server, config: telemetryConfig });
+    server.signInAs(bram);
+    await run.controller.signInWithGoogle();
+    server.signInAs(ada);
+    await run.controller.signInWithGoogle();
+    await settle();
+    server.setOffline(true);
+    await run.controller.setTelemetryEnabled(false);
+    await settle();
+    await run.controller.switchAccount(bram.id);
+    await run.controller.setTelemetryEnabled(true);
+    await settle();
+    expect(server.analyticsChoices.size).toBe(0);
+    server.setOffline(false);
+    // Any change here makes the calls again, as the retry's timer does.
+    await run.controller.setTelemetryEnabled(true);
+    await settle();
+    expect(server.analyticsChoices.get(ada.id)).toBe(false);
+    expect(server.analyticsChoices.get(bram.id)).toBe(true);
+    expect(run.controller.getSnapshot()).toMatchObject({
+      account: { id: bram.id },
+      telemetryEnabled: true,
+      telemetryAccountId: bram.id,
+    });
+  });
+
   it("asks the server nothing about diagnostics in a build that cannot send any", async () => {
     const { controller, requests } = await setup();
     await controller.signInWithGoogle();

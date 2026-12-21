@@ -158,6 +158,14 @@ export const createAuthStore = (storage: SecureStorage, now: () => number = Date
       return (await tokenOf(accountId)) !== null;
     },
 
+    /** The token of any account signed in on this phone, active or not, or `null`. */
+    getSessionToken: async (accountId: string): Promise<string | null> => {
+      await writeChain;
+      const { accounts } = await readSnapshot();
+      // A removed account's token may outlive a failed delete; it is not used.
+      return accounts.some(({ id }) => id === accountId) ? tokenOf(accountId) : null;
+    },
+
     /**
      * Keeps a new session: the token in its own entry, the profile added or
      * updated, and the account made active. When `options.isCurrent` turns

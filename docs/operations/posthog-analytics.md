@@ -134,7 +134,8 @@ limiting rule of `zeke.so`.
   sends nothing when it cannot tell. Another device hears of it when it next
   starts or signs in; until then it may still send its own events.
 - **Offline:** an opt-out holds on the device from the moment it is made and
-  is sent once the server can be reached. The server never turns a device's
+  is sent once the server can be reached, for every account signed in there
+  and not only the one on screen. The server never turns a device's
   own switch back on. The rules are in
   `packages/shared/src/analyticsConsent.ts`.
 - **When in doubt, off:** a device sends nothing for an account until the
