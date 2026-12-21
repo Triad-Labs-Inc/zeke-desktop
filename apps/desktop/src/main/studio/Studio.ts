@@ -69,6 +69,7 @@ import {
 import type { ExtractionWorkerFactory } from "./studioLibraryIndexer.ts";
 import type { SheetsWorkerFactory } from "./studioSheetsEngine.ts";
 import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
+import type { StudioSlidesPreviewRenderer } from "./studioSlidesPreview.ts";
 import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
 import { runScopedStudioProviderAction } from "./studioProviderActions.ts";
 import {
@@ -127,6 +128,7 @@ export class StudioConfig extends Context.Service<
     readonly indexWorkerFactory?: ExtractionWorkerFactory;
     readonly sheetsWorkerFactory?: SheetsWorkerFactory;
     readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
+    readonly slidesPreviewRenderer?: StudioSlidesPreviewRenderer;
     /** Tests pin `gh` (or `null` for none); the app looks one up. */
     readonly ghBinary?: string | null;
   }
@@ -695,6 +697,9 @@ const makeStudio = Effect.gen(function* () {
       ? { sheetsWorkerFactory: config.sheetsWorkerFactory }
       : {}),
     ...(config.slidesPdfPrinter !== undefined ? { slidesPdfPrinter: config.slidesPdfPrinter } : {}),
+    ...(config.slidesPreviewRenderer !== undefined
+      ? { slidesPreviewRenderer: config.slidesPreviewRenderer }
+      : {}),
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
     runPromise,
     runFork: (effect) => {

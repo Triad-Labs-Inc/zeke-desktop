@@ -26,9 +26,11 @@ const studioDocumentMcpToolPrefix = `mcp__${studioDocumentMcpServerName}__`;
 const toolNameToOperation: Readonly<
   Record<StudioDocumentToolName, StudioDocumentOpRequest["operation"]>
 > = {
+  [studioDocumentToolNames.guide]: "guide",
   [studioDocumentToolNames.create]: "create",
   [studioDocumentToolNames.read]: "read",
   [studioDocumentToolNames.patch]: "patch",
+  [studioDocumentToolNames.preview]: "preview",
   [studioDocumentToolNames.export]: "export",
   [studioDocumentToolNames.historyList]: "history_list",
   [studioDocumentToolNames.historyRestore]: "history_restore",
@@ -87,6 +89,70 @@ const makeMcpMethodSchema = (method: string): McpRequestSchemaShim => ({
   safeParse: (value: unknown) => ({ success: true as const, data: value }),
 });
 
+export type McpToolCallContentItem =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "image"; readonly data: string; readonly mimeType: string };
+
+export interface McpToolCallResult {
+  readonly content: ReadonlyArray<McpToolCallContentItem>;
+  readonly isError: boolean;
+}
+
+const extractSlidesPreviewImages = (
+  response: StudioDocumentOpResponse,
+): {
+  readonly summaryPayload: unknown;
+  readonly images: ReadonlyArray<{ readonly slideNumber: number; readonly pngBase64: string }>;
+} | null => {
+  if (!response.ok || response.operation !== "preview" || response.data.kind !== "slides") {
+    return null;
+  }
+  const images: Array<{ readonly slideNumber: number; readonly pngBase64: string }> = [];
+  const compactSlides = response.data.slides.map((slide) => {
+    const { pngBase64, ...rest } = slide;
+    if (pngBase64 !== undefined && pngBase64.length > 0) {
+      images.push({ slideNumber: slide.slideNumber, pngBase64 });
+      return { ...rest, imageAttached: true };
+    }
+    return { ...rest, imageAttached: false };
+  });
+  return {
+    summaryPayload: {
+      ...response,
+      data: {
+        ...response.data,
+        slides: compactSlides,
+      },
+    },
+    images,
+  };
+};
+
+/**
+ * Formats a `StudioDocumentOpResponse` as an MCP `tools/call` result.
+ * For Slides previews, moves PNG payloads out of the JSON text summary and
+ * emits standard MCP `image` content blocks so multimodal agents see the
+ * rendered slides without blowing up text token budgets.
+ */
+export const formatMcpDocumentToolCallResult = (
+  response: StudioDocumentOpResponse,
+): McpToolCallResult => {
+  const extracted = extractSlidesPreviewImages(response);
+  if (extracted === null) {
+    return {
+      content: [{ type: "text", text: JSON.stringify(response) }],
+      isError: !response.ok,
+    };
+  }
+  const content: Array<McpToolCallContentItem> = [
+    { type: "text", text: JSON.stringify(extracted.summaryPayload) },
+  ];
+  for (const img of extracted.images) {
+    content.push({ type: "image", data: img.pngBase64, mimeType: "image/png" });
+  }
+  return { content, isError: false };
+};
+
 /**
  * Builds an in-process Claude Agent SDK MCP server exposing Studio's canonical
  * `studio_document_*` tools without introducing a `zod` dependency.
@@ -120,10 +186,7 @@ export const makeStudioDocumentSdkMcpServer = (
     const toolName = typeof params.name === "string" ? params.name : "";
     const toolArgs = params.arguments ?? {};
     const result = await dispatchStudioDocumentToolCall(documentOps, toolName, toolArgs);
-    return {
-      content: [{ type: "text", text: JSON.stringify(result) }],
-      isError: !result.ok,
-    };
+    return formatMcpDocumentToolCallResult(result);
   });
   return mcpServer;
 };
@@ -135,8 +198,12 @@ export interface CodexDynamicToolFunctionSpec {
   readonly inputSchema: Readonly<Record<string, unknown>>;
 }
 
+export type CodexDynamicToolContentItem =
+  | { readonly type: "inputText"; readonly text: string }
+  | { readonly type: "inputImage"; readonly imageUrl: string };
+
 export interface CodexDynamicToolCallResponse {
-  readonly contentItems: ReadonlyArray<{ readonly type: "inputText"; readonly text: string }>;
+  readonly contentItems: ReadonlyArray<CodexDynamicToolContentItem>;
   readonly success: boolean;
 }
 
@@ -156,10 +223,25 @@ export const buildCodexDynamicDocumentTools = (
 
 export const formatCodexDynamicToolCallResponse = (
   response: StudioDocumentOpResponse,
-): CodexDynamicToolCallResponse => ({
-  contentItems: [{ type: "inputText", text: JSON.stringify(response) }],
-  success: response.ok,
-});
+): CodexDynamicToolCallResponse => {
+  const extracted = extractSlidesPreviewImages(response);
+  if (extracted === null) {
+    return {
+      contentItems: [{ type: "inputText", text: JSON.stringify(response) }],
+      success: response.ok,
+    };
+  }
+  const contentItems: Array<CodexDynamicToolContentItem> = [
+    { type: "inputText", text: JSON.stringify(extracted.summaryPayload) },
+  ];
+  for (const img of extracted.images) {
+    contentItems.push({
+      type: "inputImage",
+      imageUrl: `data:image/png;base64,${img.pngBase64}`,
+    });
+  }
+  return { contentItems, success: true };
+};
 
 /**
  * Inspects an incoming JSON-RPC server request (used by both Codex `app-server`
@@ -209,10 +291,9 @@ export const tryHandleStudioDocumentRpcRequest = (
       return undefined;
     }
     const rawArgs = params.arguments ?? params.input ?? {};
-    return dispatchStudioDocumentToolCall(input.documentOps, toolName, rawArgs).then((result) => ({
-      content: [{ type: "text", text: JSON.stringify(result) }],
-      isError: !result.ok,
-    }));
+    return dispatchStudioDocumentToolCall(input.documentOps, toolName, rawArgs).then(
+      formatMcpDocumentToolCallResult,
+    );
   }
   return undefined;
 };

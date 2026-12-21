@@ -11,6 +11,7 @@ import type { StudioModelCacheStore } from "../src/main/studio/studioCapabilityC
 import type { ExtractionWorkerFactory } from "../src/main/studio/studioLibraryIndexer.ts";
 import type { SheetsWorkerFactory } from "../src/main/studio/studioSheetsEngine.ts";
 import type { StudioSlidesPdfPrinter } from "../src/main/studio/studioSlidesPdfExport.ts";
+import type { StudioSlidesPreviewRenderer } from "../src/main/studio/studioSlidesPreview.ts";
 import {
   StudioDirectories,
   StudioDirectoriesConfig,
@@ -74,6 +75,7 @@ export const makeStudioHarness = (options?: {
   readonly indexWorkerFactory?: ExtractionWorkerFactory;
   readonly sheetsWorkerFactory?: SheetsWorkerFactory;
   readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
+  readonly slidesPreviewRenderer?: StudioSlidesPreviewRenderer;
   readonly wrapStore?: (real: StudioStoreService) => Partial<StudioStoreService>;
   /** The `gh` Studio's PR loop runs; missing pins none, so tests never reach a real one. */
   readonly ghBinary?: string | null;
@@ -376,6 +378,9 @@ export const makeStudioHarness = (options?: {
               : {}),
             ...(options?.slidesPdfPrinter !== undefined
               ? { slidesPdfPrinter: options.slidesPdfPrinter }
+              : {}),
+            ...(options?.slidesPreviewRenderer !== undefined
+              ? { slidesPreviewRenderer: options.slidesPreviewRenderer }
               : {}),
             ghBinary: options?.ghBinary ?? null,
           }),

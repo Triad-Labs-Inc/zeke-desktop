@@ -58,6 +58,7 @@ import { writeExportedBytesToPath } from "./studioContainedFile.ts";
 import { makeStudioExportDownloads } from "./studioExportDownloads.ts";
 import { makeStudioSlidesHandler } from "./studioSlidesHandler.ts";
 import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
+import type { StudioSlidesPreviewRenderer } from "./studioSlidesPreview.ts";
 import { makeStudioSheetsEngine, type SheetsWorkerFactory } from "./studioSheetsEngine.ts";
 import { makeStudioSheetsHandler } from "./studioSheetsHandler.ts";
 import {
@@ -218,6 +219,7 @@ export interface StudioFileOperationsDeps {
   readonly indexWorkerFactory?: ExtractionWorkerFactory;
   readonly sheetsWorkerFactory?: SheetsWorkerFactory;
   readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
+  readonly slidesPreviewRenderer?: StudioSlidesPreviewRenderer;
   readonly isScopeOpen: (scopeKey: string) => boolean;
   readonly runPromise: <A>(effect: Effect.Effect<A>) => Promise<A>;
   readonly runFork: (effect: Effect.Effect<void>) => void;
@@ -316,9 +318,12 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     },
   });
   docOps.registry.register(
-    makeStudioSlidesHandler(
-      deps.slidesPdfPrinter !== undefined ? { pdfPrinter: deps.slidesPdfPrinter } : undefined,
-    ),
+    makeStudioSlidesHandler({
+      ...(deps.slidesPdfPrinter !== undefined ? { pdfPrinter: deps.slidesPdfPrinter } : {}),
+      ...(deps.slidesPreviewRenderer !== undefined
+        ? { previewRenderer: deps.slidesPreviewRenderer }
+        : {}),
+    }),
   );
   docOps.registry.register(makeStudioSheetsHandler({ engine: sheetsEngine }));
 

@@ -1,4 +1,5 @@
 import type { StudioChartSpec } from "./studioCharts.ts";
+import type { StudioSlideOverflowIssue } from "./studioSlidesTypes.ts";
 import { isWellFormedText } from "./wellFormedText.ts";
 
 /**
@@ -57,6 +58,17 @@ export const studioMaxDocumentCharts = 64;
 export const studioMaxDocumentAssets = 256;
 export const studioMaxDocumentTitleLength = 200;
 export const studioMaxDocumentIdLength = 128;
+export const studioMaxDocumentValidationIssues = 20;
+export const studioMaxDocumentDiagnosticItems = 20;
+export const studioDefaultPreviewSlides = 4;
+export const studioMaxPreviewSlides = 6;
+export const studioSlidesPreviewWidth = 960;
+export const studioSlidesPreviewHeight = 540;
+export const studioMaxPreviewTotalPngBytes = 3 * 1024 * 1024;
+export const studioDefaultPreviewSheetRows = 30;
+export const studioMaxPreviewSheetRows = 100;
+export const studioDefaultPreviewSheetCols = 12;
+export const studioMaxPreviewSheetCols = 26;
 
 const safeDocumentIdPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
 const safeLibraryFileIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
@@ -215,13 +227,133 @@ export interface StudioDocumentHistoryRestoreRequest {
   readonly checkpointId: string;
 }
 
+export interface StudioDocumentGuideRequest {
+  readonly kind: StudioAgentDocumentKind;
+}
+
+export interface StudioDocumentPreviewRequest {
+  readonly fileId: string;
+  readonly versionNumber?: number;
+  readonly slideNumbers?: ReadonlyArray<number>;
+  readonly sheetId?: string;
+  readonly maxRows?: number;
+  readonly maxCols?: number;
+}
+
+export interface StudioDocumentValidationIssue {
+  readonly path: string;
+  readonly code: StudioDocumentFailureCode;
+  readonly message: string;
+}
+
+export interface StudioSlidesDiagnostics {
+  readonly kind: "slides";
+  readonly slideCount: number;
+  readonly overflowIssueCount: number;
+  readonly overflowIssues: ReadonlyArray<StudioSlideOverflowIssue>;
+}
+
+export interface StudioSheetsFormulaErrorCell {
+  readonly sheetId: string;
+  readonly sheetName: string;
+  readonly cell: string;
+  readonly input: string;
+  readonly error: string;
+}
+
+export interface StudioSheetsDiagnostics {
+  readonly kind: "sheets";
+  readonly sheetCount: number;
+  readonly cellCount: number;
+  readonly formulaErrorCount: number;
+  readonly formulaErrors: ReadonlyArray<StudioSheetsFormulaErrorCell>;
+}
+
+export type StudioDocumentDiagnostics = StudioSlidesDiagnostics | StudioSheetsDiagnostics;
+
+export interface StudioSlidesPreviewSlideEntry {
+  readonly slideNumber: number;
+  readonly slideId: string;
+  readonly title?: string;
+  readonly elementCount: number;
+  readonly textPreview: string;
+  readonly overflowCount: number;
+  readonly pngBase64?: string;
+  readonly renderError?: string;
+}
+
+export interface StudioSlidesPreviewResult {
+  readonly kind: "slides";
+  readonly fileId: string;
+  readonly versionId: string;
+  readonly versionNumber: number;
+  readonly title: string;
+  readonly slideCount: number;
+  readonly width: number;
+  readonly height: number;
+  readonly visualAvailable: boolean;
+  readonly overflowIssueCount: number;
+  readonly overflowIssues: ReadonlyArray<StudioSlideOverflowIssue>;
+  readonly slides: ReadonlyArray<StudioSlidesPreviewSlideEntry>;
+}
+
+export interface StudioSheetsPreviewSheetSummary {
+  readonly sheetId: string;
+  readonly name: string;
+  readonly index: number;
+  readonly cellCount: number;
+  readonly formulaErrorCount: number;
+}
+
+export interface StudioSheetsPreviewFormulaSample {
+  readonly cell: string;
+  readonly input: string;
+  readonly formatted: string;
+  readonly error?: string;
+}
+
+export interface StudioSheetsPreviewChartSummary {
+  readonly id: string;
+  readonly sheetId: string;
+  readonly kind: string;
+  readonly title?: string;
+  readonly resolved: boolean;
+}
+
+export interface StudioSheetsPreviewResult {
+  readonly kind: "sheets";
+  readonly fileId: string;
+  readonly versionId: string;
+  readonly versionNumber: number;
+  readonly title: string;
+  readonly sheets: ReadonlyArray<StudioSheetsPreviewSheetSummary>;
+  readonly selectedSheet: {
+    readonly sheetId: string;
+    readonly name: string;
+    readonly totalRows: number;
+    readonly totalCols: number;
+    readonly shownRows: number;
+    readonly shownCols: number;
+    readonly truncated: boolean;
+    readonly markdownTable: string;
+    readonly formulasSample: ReadonlyArray<StudioSheetsPreviewFormulaSample>;
+  };
+  readonly formulaErrorCount: number;
+  readonly formulaErrors: ReadonlyArray<StudioSheetsFormulaErrorCell>;
+  readonly charts: ReadonlyArray<StudioSheetsPreviewChartSummary>;
+}
+
+export type StudioDocumentPreviewResult = StudioSlidesPreviewResult | StudioSheetsPreviewResult;
+
 export const studioDocumentHistoryDefaultLimit = 10;
 export const studioDocumentHistoryMaxLimit = 25;
 
 export type StudioDocumentOpRequest =
+  | ({ readonly operation: "guide" } & StudioDocumentGuideRequest)
   | ({ readonly operation: "create" } & StudioDocumentCreateRequest)
   | ({ readonly operation: "read" } & StudioDocumentReadRequest)
   | ({ readonly operation: "patch" } & StudioDocumentPatchRequest)
+  | ({ readonly operation: "preview" } & StudioDocumentPreviewRequest)
   | ({ readonly operation: "export" } & StudioDocumentExportRequest)
   | ({ readonly operation: "history_list" } & StudioDocumentHistoryListRequest)
   | ({ readonly operation: "history_restore" } & StudioDocumentHistoryRestoreRequest);
@@ -247,12 +379,15 @@ export interface StudioDocumentOpFailure {
   readonly error: StudioDocumentFailureCode;
   readonly message: string;
   readonly latestVersion?: StudioDocumentVersionMeta;
+  readonly validationIssues?: ReadonlyArray<StudioDocumentValidationIssue>;
 }
 
 export const studioDocumentToolNames = {
+  guide: "studio_document_guide",
   create: "studio_document_create",
   read: "studio_document_read",
   patch: "studio_document_patch",
+  preview: "studio_document_preview",
   export: "studio_document_export",
   historyList: "document_history_list",
   historyRestore: "document_history_restore",
@@ -461,20 +596,38 @@ const documentPatchOpVariantsJsonSchema: ReadonlyArray<Readonly<Record<string, u
   },
 ];
 
-const slidesBodyFormat =
-  ' A slides body is { deck } with deck schemaVersion 2: each text element holds paragraphs: [{ bullet?: true, runs: [{ text, bold?: true, italic?: true, underline?: true, color?: "#RRGGBB" }] }], where run text has no line breaks and each paragraph is one line or bullet. Version 1 text (text plus bullets) is accepted and migrated to version 2. A slide draws its elements in list order, each later one on top of the ones before it. An element may set an integer zIndex from -1000 to 1000, which is drawn first, lowest first, before list order; when someone arranges objects in the editor, the list is rewritten in drawing order and zIndex is removed. Elements on one slide that share a groupId form a group, which the editor selects, moves and copies as one; there are no groups inside groups, and exports draw each element on its own.';
+const guidePointer =
+  " Call studio_document_guide(kind) first for the exact slides (deck schemaVersion 2; Version 1 text (text plus bullets) is accepted and migrated to version 2) or sheets body schema, supported ops, limits, and working JSON examples so you do not need to guess or probe.";
 
 /**
  * Provider-agnostic JSON-Schema tool definitions exposed identically to every
- * Studio harness (`claude-code`, `codex`, `antigravity`, `fake`).
+ * Studio harness (`claude-code`, `codex`, `antigravity`, `opencode`, `pi`, `fake`).
  */
 export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> = [
+  {
+    name: studioDocumentToolNames.guide,
+    operation: "guide",
+    description:
+      'Return the exact schema, allowed fields, built-in themes/ops, limits, and working copy-pasteable JSON examples for creating or patching a Studio document ("slides" or "sheets"). Call this once before your first studio_document_create or studio_document_patch for a document kind.',
+    inputSchema: {
+      type: "object",
+      required: ["kind"],
+      additionalProperties: false,
+      properties: {
+        kind: {
+          type: "string",
+          enum: [...studioAgentDocumentKinds],
+          description: 'Document kind to inspect ("slides" or "sheets").',
+        },
+      },
+    },
+  },
   {
     name: studioDocumentToolNames.create,
     operation: "create",
     description:
-      "Create a new scoped Studio document (slides or sheets) in the workspace library. Supply optional initialDocument (full versioned envelope) or initialBody." +
-      slidesBodyFormat,
+      "Create a new scoped Studio document (slides or sheets) in the workspace library. Supply initialBody ({ deck } for slides or { workbook } for sheets) or optional initialDocument. Returns version metadata plus immediate layout overflow or formula-error diagnostics." +
+      guidePointer,
     inputSchema: {
       type: "object",
       required: ["kind", "title"],
@@ -514,8 +667,8 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
     name: studioDocumentToolNames.patch,
     operation: "patch",
     description:
-      "Atomically patch a scoped Studio document using expectedBaseVersionId or expectedBaseVersionNumber. Supported ops: set_title, upsert_element, remove_element, reorder_elements, upsert_chart, remove_chart, upsert_asset, remove_asset, replace_body." +
-      slidesBodyFormat,
+      "Atomically patch a scoped Studio document using expectedBaseVersionId or expectedBaseVersionNumber. Supported ops: set_title, upsert_element, remove_element, reorder_elements, upsert_chart, remove_chart, upsert_asset, remove_asset, replace_body ({ deck } for slides; { sheetOps: [...] } or { workbook } for sheets). Returns updated version metadata plus immediate diagnostics." +
+      guidePointer,
     inputSchema: {
       type: "object",
       required: ["fileId", "ops"],
@@ -539,6 +692,53 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
           minItems: 1,
           maxItems: studioMaxDocumentPatchOps,
           items: { oneOf: documentPatchOpVariantsJsonSchema },
+        },
+      },
+    },
+  },
+  {
+    name: studioDocumentToolNames.preview,
+    operation: "preview",
+    description:
+      "Inspect a saved Studio presentation or spreadsheet before finishing. For slides, renders up to 6 slides per call to PNG images and returns layout overflow diagnostics. For sheets, returns the evaluated formatted grid, formula values, formula errors, and chart status.",
+    inputSchema: {
+      type: "object",
+      required: ["fileId"],
+      additionalProperties: false,
+      properties: {
+        fileId: {
+          type: "string",
+          minLength: 1,
+          maxLength: 512,
+          description:
+            "Canonical Studio document fileId (preferred) or unique scoped relativePath / displayName within the current workspace.",
+        },
+        versionNumber: { type: "integer", minimum: 1 },
+        slideNumbers: {
+          type: "array",
+          minItems: 1,
+          maxItems: studioMaxPreviewSlides,
+          items: { type: "integer", minimum: 1 },
+          description: `Slides only: 1-based slide numbers to render (default first ${studioDefaultPreviewSlides}, max ${studioMaxPreviewSlides} per call).`,
+        },
+        sheetId: {
+          type: "string",
+          minLength: 1,
+          maxLength: studioMaxDocumentIdLength,
+          description:
+            "Sheets only: optional sheetId or sheet name to inspect (defaults to first sheet).",
+        },
+        maxRows: {
+          type: "integer",
+          minimum: 1,
+          maximum: studioMaxPreviewSheetRows,
+          description: `Sheets only: max rows to show (default ${studioDefaultPreviewSheetRows}, max ${studioMaxPreviewSheetRows}).`,
+        },
+        maxCols: {
+          type: "integer",
+          minimum: 1,
+          maximum: studioMaxPreviewSheetCols,
+          description: `Sheets only: max columns to show (default ${studioDefaultPreviewSheetCols}, max ${studioMaxPreviewSheetCols}).`,
         },
       },
     },

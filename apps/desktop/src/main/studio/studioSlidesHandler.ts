@@ -1,4 +1,5 @@
 import {
+  checkStudioDeckOverflow,
   collectEnvelopeAndDeckCharts,
   collectReferencedSlideAssetIds,
   createDefaultStudioSlidesDeck,
@@ -7,12 +8,18 @@ import {
   sanitizeDocumentFileStem,
   type StudioChartSpec,
   type StudioDocumentEnvelope,
+  type StudioDocumentValidationIssue,
   studioMaxDocumentCharts,
+  studioMaxDocumentDiagnosticItems,
   validateStudioSlidesDeck,
 } from "@zeke/shared";
 import { Effect } from "effect";
 import { lstatIfExists } from "../../studio/fsHelpers.ts";
-import { failDocOp, type StudioDocumentKindHandler } from "./studioDocumentValidation.ts";
+import {
+  failDocOp,
+  formatValidationFailure,
+  type StudioDocumentKindHandler,
+} from "./studioDocumentValidation.ts";
 import { resolveStudioSlidesAssets } from "./studioSlidesAssets.ts";
 import {
   computeSlidesCompanionSourceSha256,
@@ -22,6 +29,11 @@ import {
   writeVerifiedCompanionPdfAsync,
 } from "./studioSlidesPdfExport.ts";
 import { exportSlidesToPptxEffect } from "./studioSlidesPptxExport.ts";
+import {
+  renderSlidesPreviewAsync,
+  resolveRequestedPreviewSlideNumbers,
+  type StudioSlidesPreviewRenderer,
+} from "./studioSlidesPreview.ts";
 
 /**
  * Main-process `StudioDocumentKindHandler` for Native Slides (`.slides.json`).
@@ -85,8 +97,12 @@ const normalizeSlidesBodyIfValid = (document: StudioDocumentEnvelope): StudioDoc
   };
 };
 
+const slidesGuideHint =
+  'Call studio_document_guide({ kind: "slides" }) for the exact deck schema, theme tokens, and working JSON examples.';
+
 export interface StudioSlidesHandlerOptions {
   readonly pdfPrinter?: StudioSlidesPdfPrinter;
+  readonly previewRenderer?: StudioSlidesPreviewRenderer;
 }
 
 export const makeStudioSlidesHandler = (
@@ -127,7 +143,10 @@ export const makeStudioSlidesHandler = (
       !("deck" in document.body) ||
       document.body.deck === undefined
     ) {
-      return failDocOp("invalid_payload", "Slides document body must contain a deck.");
+      return failDocOp(
+        "invalid_payload",
+        `Slides document body must contain a deck. ${slidesGuideHint}`,
+      );
     }
 
     const assetIds = new Set<string>(document.assets.map((asset) => asset.assetId));
@@ -150,41 +169,105 @@ export const makeStudioSlidesHandler = (
       chartIds: seenChartIds,
     });
     if (!validated.ok) {
-      const unauthorized = validated.issues.find((i) => i.code === "unauthorized_asset");
-      if (unauthorized !== undefined) {
-        return failDocOp("unauthorized_asset", unauthorized.message);
-      }
-      const limit = validated.issues.find((i) => i.code === "limit_exceeded");
-      if (limit !== undefined) {
-        return failDocOp("limit_exceeded", limit.message);
-      }
-      const first = validated.issues[0];
-      return failDocOp("invalid_payload", first?.message ?? "Invalid slides deck payload.");
+      return formatValidationFailure(
+        validated.issues,
+        "Invalid slides deck payload.",
+        slidesGuideHint,
+      );
     }
 
-    for (const slide of validated.value.slides) {
-      for (const el of slide.elements) {
+    const extraIssues: Array<StudioDocumentValidationIssue> = [];
+    for (let slideIdx = 0; slideIdx < validated.value.slides.length; slideIdx += 1) {
+      const slide = validated.value.slides[slideIdx]!;
+      for (let elIdx = 0; elIdx < slide.elements.length; elIdx += 1) {
+        const el = slide.elements[elIdx]!;
         if (el.kind === "chart" && el.chart !== undefined) {
           totalChartCount += 1;
           if (totalChartCount > studioMaxDocumentCharts) {
-            return failDocOp(
-              "limit_exceeded",
-              `Slides document exceeds maximum of ${studioMaxDocumentCharts} charts.`,
-            );
+            extraIssues.push({
+              path: `slides[${slideIdx}].elements[${elIdx}].chart`,
+              code: "limit_exceeded",
+              message: `Slides document exceeds maximum of ${studioMaxDocumentCharts} charts.`,
+            });
+          } else if (seenChartIds.has(el.chart.id)) {
+            extraIssues.push({
+              path: `slides[${slideIdx}].elements[${elIdx}].chart.id`,
+              code: "invalid_payload",
+              message: `Duplicate chart identifier "${el.chart.id}" in slides document.`,
+            });
+          } else {
+            seenChartIds.add(el.chart.id);
           }
-          if (seenChartIds.has(el.chart.id)) {
-            return failDocOp(
-              "invalid_payload",
-              `Duplicate chart identifier "${el.chart.id}" in slides document.`,
-            );
-          }
-          seenChartIds.add(el.chart.id);
         }
       }
+    }
+    if (extraIssues.length > 0) {
+      return formatValidationFailure(
+        extraIssues,
+        "Invalid slides chart declarations.",
+        slidesGuideHint,
+      );
     }
 
     return { ok: true as const };
   },
+
+  computeDiagnostics: (document) => {
+    const deck = extractSlidesDeckFromEnvelope(document);
+    if (deck === null) {
+      return undefined;
+    }
+    const overflow = checkStudioDeckOverflow(deck);
+    return {
+      kind: "slides",
+      slideCount: deck.slides.length,
+      overflowIssueCount: overflow.length,
+      overflowIssues: overflow.slice(0, studioMaxDocumentDiagnosticItems),
+    };
+  },
+
+  preparePreview: ({ scope, document, file, version, request, store, directories }) =>
+    Effect.gen(function* () {
+      const deck = extractSlidesDeckFromEnvelope(document);
+      if (deck === null) {
+        return () =>
+          Effect.succeed(
+            failDocOp("invalid_payload", "Slides document does not contain a valid deck."),
+          );
+      }
+      const selection = resolveRequestedPreviewSlideNumbers(
+        deck.slides.length,
+        request.slideNumbers,
+      );
+      if (!selection.ok) {
+        return () => Effect.succeed(failDocOp("invalid_payload", selection.message));
+      }
+      const charts = collectEnvelopeAndDeckCharts(document, deck);
+      const resolvedAssets = yield* resolveStudioSlidesAssets({
+        store,
+        directories,
+        scope,
+        envelope: document,
+        deck,
+        include: "used",
+      });
+      return () =>
+        Effect.promise(() =>
+          renderSlidesPreviewAsync({
+            fileId: file.fileId,
+            versionId: version.versionId,
+            versionNumber: version.versionNumber,
+            title: document.title,
+            deck,
+            charts,
+            resolvedAssets,
+            slideNumbers: selection.slideNumbers,
+            ...(options?.previewRenderer !== undefined
+              ? { renderer: options.previewRenderer }
+              : {}),
+          }),
+        ).pipe(Effect.map((data) => ({ ok: true as const, data })));
+    }),
 
   prepareExport: ({ scope, document, file, version, format, store, directories }) => {
     if (format !== "pdf" && format !== "pptx") {
