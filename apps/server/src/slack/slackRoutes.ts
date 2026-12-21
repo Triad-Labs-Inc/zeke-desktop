@@ -45,6 +45,7 @@ import {
 import { fileContentTypes } from "@zeke/shared/messageFileRules";
 import { slackIconsPathPrefix, slackIconTokenOf } from "@zeke/shared/slackIcons";
 import { Effect, Option, Schema } from "effect";
+import { captureMemberEvent } from "../analytics/Analytics.ts";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../Auth.ts";
@@ -282,6 +283,7 @@ const disconnect = (rawWorkspaceId: string) =>
     yield* slack.disconnect(member);
     // Disconnecting turns every link off.
     yield* tellSlackChanged(member.workspaceId, true);
+    yield* captureMemberEvent(member, "slack_disconnected", { scope: "workspace" });
     return yield* encodeConnection(yield* slack.connection(member), privateResponse);
   });
 
@@ -297,6 +299,7 @@ const disconnectOwn = (rawWorkspaceId: string) =>
     const slack = yield* Slack;
     yield* slack.disconnectOwn(member, { removeCopies: body.removeCopies === true });
     yield* tellSlackChanged(member.workspaceId, false);
+    yield* captureMemberEvent(member, "slack_disconnected", { scope: "account" });
     return yield* encodeConnection(yield* slack.connection(member), privateResponse);
   });
 
@@ -883,6 +886,9 @@ const finishConnect = Effect.gen(function* () {
   // an Approve changes the channel list's `botPosts` (`SLACK_BOT=on`).
   yield* tellSlackChanged(finished.workspaceId, finished.botApproved);
   yield* tellMembersChangedAfter(finished.member, finished.importTeamIcon);
+  yield* captureMemberEvent(finished.member, "slack_connected", {
+    bot_approved: finished.botApproved,
+  });
   yield* readInBackground(finished.workspaceId, finished.readPeople);
   // The channels' read, then (Zeke Sync approved, `SLACK_BOT=on`) the bot
   // into the linked channels: the approver's memberships are read first,

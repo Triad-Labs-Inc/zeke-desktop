@@ -26,6 +26,7 @@ import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import { SheetPage } from "./sheet-page.tsx";
 import { DeckPage } from "./deck-page.tsx";
 import { type DocEditor, docListStandingOf, useOpenDocEditor } from "../lib/docEditors.ts";
+import { useDocOpenedReport } from "../lib/useAnalyticsReports.ts";
 import { SpaceHome } from "./space-home.tsx";
 import { SpaceMembersDialog } from "./space-members-dialog.tsx";
 import { SpacesOverview } from "./spaces-overview.tsx";
@@ -148,12 +149,14 @@ export function MainArea({
         ? "thread"
         : "other",
   );
+  const openDocKind = docs.openDocId === null ? undefined : docs.kindOf(docs.openDocId);
   // The open doc opens in its kind's editor, wherever it was opened from.
   const openDocEditor = useOpenDocEditor(
     docs.openDocId,
-    docs.openDocId === null ? undefined : docs.kindOf(docs.openDocId),
+    openDocKind,
     docListStandingOf(docs.workspace),
   );
+  useDocOpenedReport(showsWorkspace && pages.page === "docs" ? docs.openDocId : null, openDocKind);
   // A notification's click shows the channel's page, from Members too.
   useNotificationTarget(messages, pages);
   useFocusAfterSearch(pages.page);

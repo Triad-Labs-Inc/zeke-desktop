@@ -192,7 +192,8 @@ export function ImageViewer({
           request.opener !== null && request.opener.isConnected ? request.opener : null
         }
         // Under macOS's lights, the strip at the top stays clear (`inset-title-bar`).
-        className="dark bg-reader-stage inset-title-bar:pt-(--title-bar-height) outline-none"
+        // `ph-no-capture`: never in session replay (`lib/analytics.ts`).
+        className="ph-no-capture dark bg-reader-stage inset-title-bar:pt-(--title-bar-height) outline-none"
         onKeyDown={onKeyDown}
         onClick={onClick}
       >

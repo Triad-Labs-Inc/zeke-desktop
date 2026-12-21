@@ -11,6 +11,7 @@ import type {
   JoinViewEncoded,
   LiveViewEncoded,
   MacOptionsViewEncoded,
+  TelemetryViewEncoded,
   MembersViewEncoded,
   MessageFilesViewEncoded,
   MessagesViewEncoded,
@@ -869,6 +870,15 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.macOptionsChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.macOptionsChanged, handler);
+    };
+  },
+  getTelemetry: () => ipcRenderer.invoke(IpcChannel.getTelemetry),
+  setTelemetryEnabled: (on) => ipcRenderer.invoke(IpcChannel.setTelemetryEnabled, { on }),
+  onTelemetryChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: TelemetryViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.telemetryChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.telemetryChanged, handler);
     };
   },
   getCustomEmoji: () => ipcRenderer.invoke(IpcChannel.getCustomEmoji),

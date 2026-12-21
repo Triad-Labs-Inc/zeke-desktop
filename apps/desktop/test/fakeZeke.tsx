@@ -10,6 +10,7 @@ import type {
   JoinViewEncoded,
   LiveViewEncoded,
   MacOptionsViewEncoded,
+  TelemetryViewEncoded,
   ComposerChoicesViewEncoded,
   MembersViewEncoded,
   CustomEmojiViewEncoded,
@@ -76,7 +77,9 @@ import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
  * `releaseNotesCalls`; appearance calls with `appearance`
  * and `pushAppearance`, choosing the theme as the main process does; Mac
  * option calls with `macOptions` (off macOS by default), `answerMacOptions`
- * and `pushMacOptions`, recorded in `macOptionCalls`; the message box's
+ * and `pushMacOptions`, recorded in `macOptionCalls`; the diagnostics
+ * switch with `telemetry` (a build without telemetry by default) and
+ * `pushTelemetry`, recorded in `telemetryCalls`; the message box's
  * choices with `composerChoices` (the row shown, no emoji used, by
  * default) and `pushComposerChoices`, recorded in `composerChoiceCalls`
  * and answered as the main process does; the message boxes' files with
@@ -145,6 +148,24 @@ export const installedOnMac: MacOptionsViewEncoded = {
 };
 
 type MacOptionsCall = "setOpenAtLogin" | "setKeepRunning";
+
+/** A build without telemetry: no switch, nothing sent. */
+export const noTelemetry: TelemetryViewEncoded = {
+  _tag: "TelemetryView",
+  available: false,
+  enabled: false,
+  ingestUrl: null,
+  appVersion: "0.0.0",
+  notice: null,
+};
+
+/** A release build with diagnostics on, the default. */
+export const telemetryOn: TelemetryViewEncoded = {
+  ...noTelemetry,
+  available: true,
+  enabled: true,
+  ingestUrl: "https://work.zeke.so/ingest",
+};
 
 export const emptyWorkspaces: WorkspacesViewEncoded = {
   _tag: "WorkspacesView",
@@ -621,6 +642,7 @@ export function stubZeke(
        * one with the value asked for.
        */
       answerMacOptions?: Partial<Record<MacOptionsCall, MacOptionsViewEncoded>>;
+      telemetry?: TelemetryViewEncoded;
       composerChoices?: ComposerChoicesViewEncoded;
       attachments?: AttachmentsViewEncoded;
       /** The attachments view each call answers with; defaults to the current one. */
@@ -852,6 +874,12 @@ export function stubZeke(
     currentMacOptions = options.answerMacOptions?.[name] ?? asked;
     return Promise.resolve(currentMacOptions);
   };
+
+  let currentTelemetry = options.telemetry ?? noTelemetry;
+  const telemetryListeners = new Set<(view: TelemetryViewEncoded) => void>();
+  const telemetryCalls: Array<
+    { name: "getTelemetry" } | { name: "setTelemetryEnabled"; on: boolean }
+  > = [];
 
   let currentAttachments = options.attachments ?? noAttachmentsView;
   let currentMessageFiles = options.messageFiles ?? noMessageFilesView;
@@ -1424,6 +1452,19 @@ export function stubZeke(
       macOptionListeners.add(listener);
       return () => macOptionListeners.delete(listener);
     },
+    getTelemetry: () => {
+      telemetryCalls.push({ name: "getTelemetry" });
+      return Promise.resolve(currentTelemetry);
+    },
+    setTelemetryEnabled: (on) => {
+      telemetryCalls.push({ name: "setTelemetryEnabled", on });
+      currentTelemetry = { ...currentTelemetry, enabled: on };
+      return Promise.resolve(currentTelemetry);
+    },
+    onTelemetryChanged: (listener) => {
+      telemetryListeners.add(listener);
+      return () => telemetryListeners.delete(listener);
+    },
     getComposerChoices: () => Promise.resolve(currentComposerChoices),
     setFormattingShown: (shown) => {
       composerChoiceCalls.push({ name: "setFormattingShown", shown });
@@ -1690,6 +1731,11 @@ export function stubZeke(
     pushMacOptions(view: MacOptionsViewEncoded) {
       currentMacOptions = view;
       for (const listener of macOptionListeners) listener(view);
+    },
+    telemetryCalls,
+    pushTelemetry(view: TelemetryViewEncoded) {
+      currentTelemetry = view;
+      for (const listener of telemetryListeners) listener(view);
     },
     composerChoiceCalls,
     sidebarWidthCalls,

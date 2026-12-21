@@ -9,6 +9,7 @@ import {
   expoConfigFor,
   photoLibraryAddUsage,
   photoLibraryUsage,
+  postHogSourceMapsPluginFor,
   shareIntentPluginFor,
   splashScreen,
 } from "../app.config.ts";
@@ -17,6 +18,12 @@ import { resolveAppConfig } from "../src/lib/appConfig.ts";
 import { failureSentence } from "../src/lib/failureCopy.ts";
 import { darkColors, lightColors, splashMarkSize } from "../src/theme/tokens.ts";
 import { initialOf } from "../src/ui/initials.ts";
+
+/** The names of the config plugins an installed build gets in `env`. */
+const pluginsOf = (env: Readonly<Record<string, string | undefined>>) =>
+  (expoConfigFor(undefined, undefined, env).plugins ?? []).map((plugin) =>
+    Array.isArray(plugin) ? plugin[0] : plugin,
+  );
 
 describe("resolveAppConfig", () => {
   it("always sends an installed build to production", () => {
@@ -219,5 +226,22 @@ describe("plain copy", () => {
     expect(initialOf("  ñandú")).toBe("Ñ");
     expect(initialOf("#42")).toBe("4");
     expect(initialOf("🎉")).toBe("?");
+  });
+
+  it("adds PostHog's source map upload only to a build with every credential it needs", () => {
+    const credentials = {
+      EXPO_PUBLIC_POSTHOG_TOKEN: "phc_test",
+      HOG_PERSONAL_API_KEY: "phx_test",
+      HOG_PROJECT_ID: "12345",
+    };
+    expect(pluginsOf({})).not.toContain("posthog-react-native/expo");
+    for (const missing of Object.keys(credentials)) {
+      expect(postHogSourceMapsPluginFor({ ...credentials, [missing]: " " })).toBeUndefined();
+    }
+    expect(pluginsOf(credentials)).toContain("posthog-react-native/expo");
+    expect(postHogSourceMapsPluginFor(credentials)).toEqual([
+      "posthog-react-native/expo",
+      { patchMainActivityNewIntent: false },
+    ]);
   });
 });

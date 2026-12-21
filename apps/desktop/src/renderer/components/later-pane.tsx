@@ -218,7 +218,7 @@ export function LaterPane({
       ? parts.threadPanel(channel, header())
       : null;
   return (
-    <main aria-label="Later" className="flex min-w-0 flex-1 flex-col bg-background">
+    <main aria-label="Later" className="ph-no-capture flex min-w-0 flex-1 flex-col bg-background">
       {thread !== null ? (
         <>
           <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">

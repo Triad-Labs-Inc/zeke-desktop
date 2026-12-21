@@ -17,6 +17,7 @@ import { useMessages } from "../lib/useMessages.ts";
 import { notificationNoticeOf, useNotificationSettings } from "../lib/useNotificationSettings.ts";
 import { useReleaseNotes } from "../lib/useReleaseNotes.ts";
 import { useSettings } from "../lib/useSettings.ts";
+import { screenPathFor, useAnalyticsReports } from "../lib/useAnalyticsReports.ts";
 import { OpenSettingsContext } from "../lib/openSettings.ts";
 import { useSlack } from "../lib/useSlack.ts";
 import { useUnread } from "../lib/useUnread.ts";
@@ -180,6 +181,19 @@ export function AppShell() {
     setInviteBehindSettings(false);
   }
   const onboarding = settingsOpen ? null : canvasScreen;
+  useAnalyticsReports({
+    accounts: accounts.view,
+    workspaces: workspaces.view,
+    accountId: selectedEntry?.accountId ?? workspaces.view?.activeAccountId ?? null,
+    workspaceId: selectedEntry?.workspace.id ?? null,
+    workspaceRole: selectedEntry?.workspace.role,
+    screen: screenPathFor({
+      settingsSection,
+      onboarding: onboarding !== null,
+      page: pages.page,
+      place: pages.place,
+    }),
+  });
   const notificationNotice = notificationNoticeOf(
     notificationSettings,
     shownAccountOf(accounts.view, workspaces.view),

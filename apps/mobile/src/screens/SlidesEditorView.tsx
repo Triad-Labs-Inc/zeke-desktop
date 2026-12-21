@@ -24,6 +24,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { PostHogMaskView } from "posthog-react-native";
 import { SvgXml } from "react-native-svg";
 import { commentsButtonLabel } from "../lib/docCommentsModel.ts";
 import { docTitleOf } from "../lib/docsListModel.ts";
@@ -717,7 +718,10 @@ const SlideCanvas = memo(function SlideCanvas({
   return xml === null ? (
     <View style={{ width, height, backgroundColor: colors.surfaceMuted }} />
   ) : (
-    <SvgXml xml={xml} width={width} height={height} />
+    // A slide's text and pictures never reach session replay: an SVG is no text input or image to mask.
+    <PostHogMaskView style={{ width, height }}>
+      <SvgXml xml={xml} width={width} height={height} />
+    </PostHogMaskView>
   );
 });
 
@@ -815,7 +819,10 @@ function PresentModal({
         accessibilityHint="Tap the right side for the next slide, the left side for the one before"
       >
         {slide === undefined ? null : (
-          <SvgXml xml={svgs.get(slide.id) ?? null} width={size.width} height={size.height} />
+          // Never in session replay, as `SlideCanvas`.
+          <PostHogMaskView style={{ width: size.width, height: size.height }}>
+            <SvgXml xml={svgs.get(slide.id) ?? null} width={size.width} height={size.height} />
+          </PostHogMaskView>
         )}
       </View>
       <View

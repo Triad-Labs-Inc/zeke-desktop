@@ -27,7 +27,14 @@
     "import/no-unassigned-import": [
       "error",
       {
-        "allow": ["**/*.css"]
+        // PostHog's replay recorder and exception capture register
+        // themselves on import; the desktop window compiles them in rather
+        // than loading them from PostHog (`renderer/lib/startAnalytics.ts`).
+        "allow": [
+          "**/*.css",
+          "posthog-js/dist/posthog-recorder",
+          "posthog-js/dist/exception-autocapture"
+        ]
       }
     ]
   },

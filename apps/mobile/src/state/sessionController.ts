@@ -184,6 +184,11 @@ export interface SessionSnapshot {
   readonly serverProblem: string | null;
   /** The appearance chosen in Account & Workspace, kept on the phone. */
   readonly appearance: ThemePreference;
+  /**
+   * "Send anonymous usage and crash diagnostics" in Account & Workspace,
+   * kept on the phone for every account. On unless the person turned it off.
+   */
+  readonly telemetryEnabled: boolean;
   /** A push's tap, checked to be the active account's, for the screens to open. */
   readonly pendingPush: PendingPush | null;
 }
@@ -208,6 +213,7 @@ export const initialSnapshot: SessionSnapshot = {
   signingOut: false,
   serverProblem: null,
   appearance: "system",
+  telemetryEnabled: true,
   pendingPush: null,
 };
 
@@ -985,6 +991,17 @@ export const createSessionController = (services: SessionServices) => {
       if (isThemePreference(appearance)) {
         update({ appearance });
       }
+      // Off when the person turned it off, and also when the phone cannot
+      // tell: a cache that did not open or read may hold their "off".
+      const telemetryEnabled =
+        openedCache !== null &&
+        (await openedCache.getDeviceMeta(deviceMetaKeys.telemetryEnabled).then(
+          (value) => value !== "0",
+          () => false,
+        ));
+      if (!telemetryEnabled) {
+        update({ telemetryEnabled: false });
+      }
       const promptDismissed = await openedCache
         ?.getDeviceMeta(deviceMetaKeys.pushPromptDismissed)
         .catch(() => undefined);
@@ -1008,6 +1025,8 @@ export const createSessionController = (services: SessionServices) => {
           serverProblem: config.serverProblem ?? null,
           phase: "signed-out",
           pendingInvite: snapshot.pendingInvite,
+          appearance: snapshot.appearance,
+          telemetryEnabled: snapshot.telemetryEnabled,
         });
       }
       await initialLink.catch(() => undefined);
@@ -1113,6 +1132,14 @@ export const createSessionController = (services: SessionServices) => {
     setAppearance: async (appearance: ThemePreference) => {
       update({ appearance });
       await cache?.setDeviceMeta(deviceMetaKeys.appearance, appearance).catch(() => undefined);
+    },
+
+    /** Keeps "Send anonymous usage and crash diagnostics" on this phone, for every account. */
+    setTelemetryEnabled: async (enabled: boolean) => {
+      update({ telemetryEnabled: enabled });
+      await cache
+        ?.setDeviceMeta(deviceMetaKeys.telemetryEnabled, enabled ? "1" : "0")
+        .catch(() => undefined);
     },
 
     /** Opens the server's sign-in page in the browser and finishes with the code it hands back. */

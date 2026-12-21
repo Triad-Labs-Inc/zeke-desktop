@@ -56,6 +56,8 @@ export const startStudioBootstrap = (options: {
   readonly runnerScriptPath: string;
   readonly onQuittingChanged: (quitting: boolean) => void;
   readonly onResetInstallingUpdate: () => void;
+  /** Sends the diagnostics still in flight before the app exits; see `ShutdownCoordinator`. */
+  readonly flushTelemetry?: () => Promise<void>;
   readonly env?: NodeJS.ProcessEnv;
 }) =>
   Effect.gen(function* () {
@@ -101,6 +103,7 @@ export const startStudioBootstrap = (options: {
       saveDocSync: () => docSyncHooks?.saveNow() ?? Promise.resolve(),
       shutdownRunner: () => runPromise(supervisor.shutdown(2_000)),
       checkpointStudio: () => runPromise(store.checkpointAll),
+      ...(options.flushTelemetry === undefined ? {} : { flushTelemetry: options.flushTelemetry }),
       quit: () => app.quit(),
       onQuittingChanged: options.onQuittingChanged,
       withinMillis: 4_000,

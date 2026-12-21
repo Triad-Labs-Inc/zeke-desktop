@@ -228,3 +228,28 @@ export const docHistoryAllowed = (
   doc: Pick<Doc, "role"> | undefined,
 ): boolean =>
   docRoleOf(state, doc) === "edit" && state?.status !== "offline" && !isEndedState(state);
+
+/** What the doc route knows of a doc's kind: known, gone for the person, still asked, or not readable now. */
+export type DocKindState =
+  | { readonly status: "known"; readonly kind: DocKind }
+  | { readonly status: "gone" }
+  | { readonly status: "asking" }
+  | { readonly status: "failed"; readonly problem: string };
+
+/**
+ * The editor the doc route opens, and the kind `doc_opened` records: none
+ * while the kind is asked or unreadable. A doc gone for the person opens
+ * the prose screen, which says so whatever the doc was, and records no open.
+ */
+export const docRouteOf = (
+  listedKind: DocKind | undefined,
+  asked: DocKindState,
+): { readonly editor: DocKind | undefined; readonly opened: DocKind | undefined } => {
+  if (listedKind !== undefined) {
+    return { editor: listedKind, opened: listedKind };
+  }
+  if (asked.status === "known") {
+    return { editor: asked.kind, opened: asked.kind };
+  }
+  return { editor: asked.status === "gone" ? "doc" : undefined, opened: undefined };
+};

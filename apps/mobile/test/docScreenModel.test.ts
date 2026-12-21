@@ -8,6 +8,7 @@ import {
   docPlaceOf,
   docStatusPill,
   docTooLargeNotice,
+  docRouteOf,
 } from "../src/lib/docScreenModel.ts";
 import type { Doc } from "../src/lib/wire.ts";
 import { phoneDocNotices } from "../src/state/docSyncController.ts";
@@ -132,5 +133,33 @@ describe("the doc screen's edge states", () => {
     expect(docPlaceOf(plans)).toBe("# launch");
     expect(docPlaceOf({ ...plans, sharedChannels: [], isShared: false })).toBe("Private");
     expect(docPlaceOf({ ...plans, sharedChannels: [], isOwner: false })).toBe("Shared by Ada");
+  });
+});
+
+describe("the doc route", () => {
+  it("opens the listed or answered kind, and records it as opened", () => {
+    expect(docRouteOf("slides", { status: "asking" })).toEqual({
+      editor: "slides",
+      opened: "slides",
+    });
+    expect(docRouteOf(undefined, { status: "known", kind: "sheets" })).toEqual({
+      editor: "sheets",
+      opened: "sheets",
+    });
+  });
+
+  it("opens a doc gone for the person on the prose screen, recording no open", () => {
+    expect(docRouteOf(undefined, { status: "gone" })).toEqual({ editor: "doc", opened: undefined });
+  });
+
+  it("opens nothing while the kind is asked or could not be read", () => {
+    expect(docRouteOf(undefined, { status: "asking" })).toEqual({
+      editor: undefined,
+      opened: undefined,
+    });
+    expect(docRouteOf(undefined, { status: "failed", problem: "Offline" })).toEqual({
+      editor: undefined,
+      opened: undefined,
+    });
   });
 });

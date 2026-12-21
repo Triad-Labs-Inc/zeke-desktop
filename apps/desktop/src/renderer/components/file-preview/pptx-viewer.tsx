@@ -666,7 +666,8 @@ export function PptxViewer({
           initialFocus="content"
           aria-label="Presentation mode"
           onKeyDown={handlePresentKeyDown}
-          className="dark inset-title-bar:pt-(--title-bar-height) flex flex-col bg-reader-stage text-foreground outline-none"
+          // `ph-no-capture`: never in session replay (`lib/analytics.ts`).
+          className="ph-no-capture dark inset-title-bar:pt-(--title-bar-height) flex flex-col bg-reader-stage text-foreground outline-none"
         >
           <div className="window-no-drag flex items-center justify-between px-5 py-3 text-[12px]/4 text-muted-foreground">
             <span>

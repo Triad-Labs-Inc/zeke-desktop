@@ -180,7 +180,7 @@ export function InboxPane({
       ? parts.threadPanel(channel, inboxThreadHeader(channel, viewerId, parentId, pane, reveal))
       : null;
   return (
-    <main aria-label="Inbox" className="flex min-w-0 flex-1 flex-col bg-background">
+    <main aria-label="Inbox" className="ph-no-capture flex min-w-0 flex-1 flex-col bg-background">
       {thread !== null ? (
         <>
           <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">{notices}</div>

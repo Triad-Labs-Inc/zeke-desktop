@@ -9,6 +9,7 @@ import {
   productionServerOrigin,
   serverOriginProblem,
 } from "@zeke/shared/serverOrigins";
+import { resolveTelemetryConfig, type TelemetryConfig } from "./analytics.ts";
 
 export interface AppConfig {
   readonly build: MobileBuild;
@@ -26,6 +27,12 @@ export interface AppConfig {
   readonly serverProblem?: string;
   /** The app's version (`version` in `app.config.ts`), for the diagnostics in Account & Workspace. */
   readonly version?: string;
+  /**
+   * Where product analytics and crash diagnostics go, when this build was
+   * given a PostHog project token (`EXPO_PUBLIC_POSTHOG_TOKEN`). Left out,
+   * the app sends nothing and shows no setting for it.
+   */
+  readonly telemetry?: TelemetryConfig;
 }
 
 /**
@@ -36,6 +43,22 @@ export interface AppConfig {
  * rather than silently hitting production and surfaces `serverProblem`.
  */
 export const resolveAppConfig = (input: {
+  readonly scheme: string | ReadonlyArray<string>;
+  readonly serverUrl: string | undefined;
+  readonly postHogToken?: string | undefined;
+  readonly postHogIngestUrl?: string | undefined;
+}): AppConfig => {
+  const config = resolveServer(input);
+  const telemetry = resolveTelemetryConfig({
+    build: config.build,
+    serverOrigin: config.serverOrigin,
+    projectToken: input.postHogToken,
+    ingestUrl: input.postHogIngestUrl,
+  });
+  return telemetry === undefined ? config : { ...config, telemetry };
+};
+
+const resolveServer = (input: {
   readonly scheme: string | ReadonlyArray<string>;
   readonly serverUrl: string | undefined;
 }): AppConfig => {

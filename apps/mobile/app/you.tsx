@@ -4,6 +4,7 @@ import { Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { canOpenInvites } from "../src/lib/invitesModel.ts";
 import { roleLabel } from "../src/lib/roleNames.ts";
+import { mobileAnalytics } from "../src/platform/analytics.ts";
 import { PasteCodeSheet } from "../src/screens/PasteCodeSheet.tsx";
 import { WorkspaceSwitcherSheet } from "../src/screens/WorkspaceSwitcherSheet.tsx";
 import {
@@ -22,6 +23,7 @@ import { Disclosure } from "../src/ui/Disclosure.tsx";
 import { FilterPills } from "../src/ui/FilterPills.tsx";
 import { X } from "../src/ui/icons.ts";
 import { RoundIconButton } from "../src/ui/RoundIconButton.tsx";
+import { SwitchRow } from "../src/ui/SwitchRow.tsx";
 import { useMounted } from "../src/ui/useMounted.ts";
 
 const appearances: ReadonlyArray<{ readonly value: ThemePreference; readonly label: string }> = [
@@ -34,7 +36,7 @@ const appearances: ReadonlyArray<{ readonly value: ThemePreference; readonly lab
  * Account & Workspace, opened from the avatar at the top right of Home,
  * DMs and the Inbox, and closed with X: the account, its workspaces and other accounts, appearance, the
  * workspace's settings, members, invites and Zeke Sync, notifications,
- * this phone's app details and cache, and signing out. Zeke Sync is for
+ * this phone's app details, diagnostics and cache, and signing out. Zeke Sync is for
  * every role: a guest connects their own Slack account to write in synced
  * channels.
  */
@@ -275,12 +277,13 @@ export default function You() {
 }
 
 /**
- * This phone: the app's version, build and server (never a token), and
- * Clear local cache, which keeps the session, drafts and messages waiting
- * to send.
+ * This phone: the app's version, build and server (never a token), the
+ * choice to send anonymous diagnostics (only in a build that can), and
+ * Clear local cache, which keeps the session, drafts, messages waiting to
+ * send and that choice.
  */
 function ThisPhoneSection() {
-  const { actions } = useAppSession();
+  const { session, actions } = useAppSession();
   const { spacing } = useTheme();
   const [clearing, setClearing] = useState(false);
   const [outcome, setOutcome] = useState<{
@@ -337,6 +340,18 @@ function ThisPhoneSection() {
           </View>
         ))}
       </Card>
+      {mobileAnalytics.available ? (
+        <Card>
+          <SwitchRow
+            label="Send anonymous usage and crash diagnostics"
+            detail="Helps improve Zeke. Never includes messages, documents, or your email."
+            value={session.telemetryEnabled}
+            onChange={(enabled) => {
+              void actions.setTelemetryEnabled(enabled);
+            }}
+          />
+        </Card>
+      ) : null}
       {outcome === null ? null : (
         <Banner
           tone={outcome.tone}

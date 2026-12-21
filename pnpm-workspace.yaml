@@ -18,6 +18,9 @@ allowBuilds:
   # (apps/mobile/editor-web/build.js). Its script only checks the platform
   # binary, which its optional `@esbuild/<platform>` package already holds.
   esbuild: false
+  # Pulled in by posthog-js (desktop analytics). Its script only prints a
+  # funding banner.
+  core-js: false
 
 patchedDependencies:
   pptxgenjs@4.0.1: patches/pptxgenjs@4.0.1.patch

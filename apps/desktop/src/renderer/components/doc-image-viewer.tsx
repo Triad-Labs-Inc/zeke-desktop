@@ -136,7 +136,8 @@ export function DocImageViewer({
         layout="window"
         initialFocus="content"
         finalFocus={() => (opener !== null && opener.isConnected ? opener : null)}
-        className="dark bg-reader-stage inset-title-bar:pt-(--title-bar-height) outline-none"
+        // `ph-no-capture`: never in session replay (`lib/analytics.ts`).
+        className="ph-no-capture dark bg-reader-stage inset-title-bar:pt-(--title-bar-height) outline-none"
         onKeyDown={onKeyDown}
         onClick={onClick}
       >

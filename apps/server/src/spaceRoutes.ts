@@ -17,6 +17,7 @@ import {
 } from "@zeke/shared";
 import { canEditWithDocRole } from "@zeke/shared/docRules";
 import { DateTime, Effect } from "effect";
+import { captureMemberEvent } from "./analytics/Analytics.ts";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
 import { Docs } from "./Docs.ts";
@@ -153,6 +154,9 @@ const createSpace = (rawWorkspaceId: string) =>
     const created = yield* (yield* Spaces).create(member, body);
     // Its creator's other devices and its first members list it.
     yield* tellSpaceMembershipChanged(member, created.affectedUserIds);
+    yield* captureMemberEvent(member, "space_created", {
+      member_count: created.affectedUserIds.length,
+    });
     return yield* encodeSpaceDetails(toSpaceDetails(created.space), privateResponse);
   });
 
@@ -219,6 +223,11 @@ const createSpaceDoc = (rawWorkspaceId: string, rawSpaceId: string) =>
       spaces.createDoc(access, { ...fields, ...start }),
     );
     yield* tellDocsChanged(member.workspaceId, created.affectedUserIds);
+    yield* captureMemberEvent(member, "doc_created", {
+      doc_kind: created.doc.kind,
+      in_space: true,
+      seeded: seed !== undefined,
+    });
     return yield* encodeDoc(toDoc(created.doc), privateResponse);
   });
 

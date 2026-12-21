@@ -112,7 +112,8 @@ export function DocumentFrame({
     <main
       aria-label={docTitleOf(frame.title)}
       // `relative`: a page's toasts sit at its bottom left (`PrivateCopyNotice`).
-      className="relative flex min-w-0 flex-1 flex-col bg-background"
+      // `ph-no-capture`: a deck or a sheet never reaches session replay (`lib/analytics.ts`).
+      className="ph-no-capture relative flex min-w-0 flex-1 flex-col bg-background"
     >
       {header}
       {notices === null ? null : <div className="px-4 pt-2">{notices}</div>}

@@ -1452,6 +1452,12 @@ export type CacheDb = Awaited<ReturnType<typeof openCacheDb>>;
 export const deviceMetaKeys = {
   /** The appearance chosen in Account & Workspace: `system`, `light` or `dark`. */
   appearance: "appearance",
+  /**
+   * `0` once the person turned off "Send anonymous usage and crash
+   * diagnostics" (`1` when they turned it back on). A privacy choice of the
+   * phone: Clear local cache and signing out keep it.
+   */
+  telemetryEnabled: "telemetry_enabled",
   /** `1` once the person chose "Not now" on the Inbox's push prompt. */
   pushPromptDismissed: "push_prompt_dismissed",
   /**

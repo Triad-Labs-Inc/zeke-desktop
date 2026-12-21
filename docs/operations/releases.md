@@ -32,6 +32,16 @@ Enter every secret by hand in **Settings > Environments > `release`** (never pas
 | `R2_SECRET_ACCESS_KEY`       | R2 account token Secret Access Key                                  | Step 3 |
 | `EXPO_TOKEN`                 | Expo / EAS access token for iOS TestFlight & Android APK builds     | Step 4 |
 
+Optional, for desktop diagnostics. Without `POSTHOG_PROJECT_TOKEN` the app is built with no telemetry at all; without the other two, source maps are not uploaded (and are still never shipped):
+
+| Secret                  | Value                                                                                  |
+| ----------------------- | -------------------------------------------------------------------------------------- |
+| `POSTHOG_PROJECT_TOKEN` | PostHog project token (`phc_…`, public by design; a `phs_`/`phx_` key fails the build) |
+| `POSTHOG_CLI_TOKEN`     | PostHog personal API key with error tracking write access, for source maps             |
+| `POSTHOG_PROJECT_ID`    | PostHog project ID, for source maps                                                    |
+
+Set the repository variable `POSTHOG_CLI_HOST` only for a project outside PostHog US Cloud (default `https://us.posthog.com`).
+
 ### 1. Developer ID Application certificate
 
 Requires the Apple Developer Program **Account Holder** (at most five certificates per team).
@@ -174,12 +184,13 @@ Installed apps validate updates by bundle ID (`so.zeke.desktop`) and Apple Team 
 - **Expiring certificate:** already-signed apps keep running, but new releases fail to sign. Issue a new Developer ID Application certificate on the same team (Step 1) and replace `MAC_CERTIFICATE_P12_BASE64` and `MAC_CERTIFICATE_PASSWORD` before expiry.
 - **Compromised certificate:** revoking it in Apple Developer stops every already-installed app signed with it from launching, so revoke _only_ on key leak. Report compromised keys to `product-security@apple.com`, issue a new certificate, and cut a new release.
 
-| Leaked secret                     | Action                                                                                                                                   |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `.p12` and password               | Revoke certificate in Apple Developer, issue a new one on the same team, cut a release.                                                  |
-| App Store Connect API key (`.p8`) | Revoke in **Users and Access > Integrations > Team Keys**, generate a new one, update secrets. Installed apps are unaffected.            |
-| R2 token                          | Delete in **R2 > API Tokens**, create a new scoped token, update secrets, and verify `latest-mac.yml` matches the last intended release. |
-| Expo access token (`EXPO_TOKEN`)  | Revoke in Expo **Access Tokens**, audit recent EAS builds and TestFlight submissions, create a new token, and update `EXPO_TOKEN`.       |
-| GitHub admin or tag bypass rights | Revoke access and audit the `release` environment, `release tags` ruleset, and recent **Release** runs.                                  |
+| Leaked secret                         | Action                                                                                                                                   |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `.p12` and password                   | Revoke certificate in Apple Developer, issue a new one on the same team, cut a release.                                                  |
+| App Store Connect API key (`.p8`)     | Revoke in **Users and Access > Integrations > Team Keys**, generate a new one, update secrets. Installed apps are unaffected.            |
+| R2 token                              | Delete in **R2 > API Tokens**, create a new scoped token, update secrets, and verify `latest-mac.yml` matches the last intended release. |
+| Expo access token (`EXPO_TOKEN`)      | Revoke in Expo **Access Tokens**, audit recent EAS builds and TestFlight submissions, create a new token, and update `EXPO_TOKEN`.       |
+| PostHog CLI key (`POSTHOG_CLI_TOKEN`) | Revoke the personal API key in PostHog, create a new one scoped to error tracking, and update the secret. Installed apps are unaffected. |
+| GitHub admin or tag bypass rights     | Revoke access and audit the `release` environment, `release tags` ruleset, and recent **Release** runs.                                  |
 
 To clear local updater caches on a Mac, see [packaged-app.md](packaged-app.md).

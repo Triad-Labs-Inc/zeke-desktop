@@ -36,7 +36,11 @@ export default Alchemy.Stack(
     // `apps/server/src/Server.ts`, the optional PostHog transactional email
     // secret (`POSTHOG_PROJECT_SECRET_API_KEY`) and its optional non-secret
     // config (`POSTHOG_HOST`, `EMAIL_FROM`) in `apps/server/src/email/emailSetUp.ts`,
-    // the optional non-secret `APPLE_TEAM_ID` of the mobile app's Universal
+    // the optional PostHog project token of product analytics and error
+    // tracking (`POSTHOG_PROJECT_TOKEN`, `phc_...`, with the optional
+    // non-secret `POSTHOG_INGEST_HOST`) in
+    // `apps/server/src/analytics/analyticsSetUp.ts`, which also turns on the
+    // `/ingest` proxy, the optional non-secret `APPLE_TEAM_ID` of the mobile app's Universal
     // Links in `apps/server/src/appleAppSiteAssociation.ts`, the optional
     // non-secret `ANDROID_APP_LINK_SHA256_FINGERPRINTS` of Android App Links
     // in `apps/server/src/androidAssetLinks.ts`, the optional APNs credentials

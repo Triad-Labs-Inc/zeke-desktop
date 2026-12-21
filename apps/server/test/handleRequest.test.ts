@@ -1,8 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import { type DatabaseStatus, HealthReport, SignInUnavailable } from "@zeke/shared";
-import { Context, Effect, Schema } from "effect";
+import { Context, Effect, Redacted, Schema } from "effect";
 import { createHash } from "node:crypto";
 import * as HttpEffect from "effect/http/HttpEffect";
+import { Analytics, type AnalyticsService } from "../src/analytics/Analytics.ts";
+import { IngestProxy, type IngestProxyService } from "../src/analytics/ingestProxy.ts";
 import { AndroidAssetLinks } from "../src/androidAssetLinks.ts";
 import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
@@ -41,10 +43,17 @@ import { fakeSignedInAuth as fakeAvailableAuth } from "./testBetterAuth.ts";
  * The Worker's handler with a database that always reports `status`, and
  * sign-in as `auth` (unavailable unless given).
  */
-const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.unavailable) =>
+const makeFetchWorker = (
+  status: DatabaseStatus,
+  auth: Auth["Service"] = Auth.unavailable,
+  analytics: AnalyticsService = Analytics.disabled,
+  ingestProxy: IngestProxyService = IngestProxy.none,
+) =>
   HttpEffect.toWebHandler(
     handleRequest
       .pipe(
+        Effect.provideService(Analytics, analytics),
+        Effect.provideService(IngestProxy, ingestProxy),
         Effect.provideService(Docs, Docs.unavailable),
         Effect.provideService(Spaces, Spaces.unavailable),
         Effect.provideService(DocMedia, DocMedia.unavailable),
@@ -128,6 +137,112 @@ describe("handleRequest", () => {
     Effect.gen(function* () {
       const response = yield* fetchFrom(fakeAvailableAuth, "/nope");
       assert.strictEqual(response.status, 404);
+    }),
+  );
+
+  it.effect("answers /ingest with 404 when analytics is off, even without sign-in", () =>
+    Effect.gen(function* () {
+      for (const path of ["/ingest/e/", "/ingest/static/array.js", "/ingest"]) {
+        const response = yield* fetchFrom(Auth.unavailable, path, { method: "POST", body: "{}" });
+        assert.strictEqual(response.status, 404, path);
+      }
+    }),
+  );
+
+  it.effect("serves /ingest before Auth, and never forwards a session", () =>
+    Effect.gen(function* () {
+      const forwarded: Array<{ readonly url: string; readonly headers: Headers }> = [];
+      const ingestProxy: IngestProxyService = {
+        setUp: {
+          projectToken: Redacted.make("phc_testtoken"),
+          ingestHost: "https://us.i.posthog.com",
+          assetsHost: "https://us-assets.i.posthog.com",
+        },
+        fetch: (url, init) => {
+          forwarded.push({ url, headers: new Headers(init?.headers) });
+          return Promise.resolve(new Response('{"status":1}', { status: 200 }));
+        },
+      };
+      // Any question to Auth here would fail the request with a 500.
+      const askAuth = Effect.die(new Error("Auth must not be asked for /ingest"));
+      const dyingAuth: Auth["Service"] = {
+        ...fakeAvailableAuth,
+        handleAuthRequest: askAuth,
+        currentUser: askAuth,
+        currentSession: askAuth,
+      };
+      for (const auth of [Auth.unavailable, dyingAuth]) {
+        const worker = makeFetchWorker("ok", auth, Analytics.disabled, ingestProxy);
+        const capture = yield* Effect.promise(() =>
+          worker(
+            new Request("https://server.example/ingest/e/", {
+              method: "POST",
+              body: "{}",
+              headers: {
+                "content-type": "application/json",
+                cookie: "better-auth.session_token=very-secret",
+                authorization: "Bearer very-secret",
+              },
+            }),
+          ),
+        );
+        assert.strictEqual(capture.status, 200);
+        const config = yield* Effect.promise(() =>
+          worker(new Request("https://server.example/ingest/array/phc_testtoken/config")),
+        );
+        assert.strictEqual(config.status, 200);
+      }
+      assert.deepStrictEqual(
+        forwarded.map(({ url }) => url),
+        [
+          "https://us.i.posthog.com/e/",
+          "https://us-assets.i.posthog.com/array/phc_testtoken/config",
+          "https://us.i.posthog.com/e/",
+          "https://us-assets.i.posthog.com/array/phc_testtoken/config",
+        ],
+      );
+      for (const { headers } of forwarded) {
+        assert.isNull(headers.get("cookie"));
+        assert.isNull(headers.get("authorization"));
+      }
+    }),
+  );
+
+  it.effect("tells error tracking of a defect and still fails the request", () =>
+    Effect.gen(function* () {
+      const reported: Array<{ readonly error: unknown; readonly properties: unknown }> = [];
+      const analytics: AnalyticsService = {
+        enabled: true,
+        capture: () => Effect.void,
+        captureException: (input) =>
+          Effect.sync(() => {
+            reported.push({ error: input.error, properties: input.properties });
+          }),
+      };
+      const dyingAuth: Auth["Service"] = {
+        ...fakeAvailableAuth,
+        currentUser: Effect.die(new Error("boom")),
+      };
+      const response = yield* Effect.promise(() =>
+        makeFetchWorker(
+          "ok",
+          dyingAuth,
+          analytics,
+        )(new Request("https://server.example/api/me?secret=1")),
+      );
+      assert.strictEqual(response.status, 500);
+      assert.strictEqual(reported.length, 1);
+      assert.deepStrictEqual(reported[0]?.properties, { route: "/api/me", method: "GET" });
+
+      // An answer the routes chose, such as a 404, is no defect.
+      yield* Effect.promise(() =>
+        makeFetchWorker(
+          "ok",
+          fakeAvailableAuth,
+          analytics,
+        )(new Request("https://server.example/nope")),
+      );
+      assert.strictEqual(reported.length, 1);
     }),
   );
 

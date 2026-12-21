@@ -21,6 +21,7 @@ import {
   slackPeopleQueryMaxLength,
 } from "@zeke/shared";
 import { DateTime, Effect } from "effect";
+import { captureMemberEvent } from "./analytics/Analytics.ts";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { channelListResponse, toChannel } from "./channelLists.ts";
@@ -188,6 +189,10 @@ const createChannel = (rawWorkspaceId: string) =>
     const body = yield* decodeJsonBody(CreateChannelRequest, invalidCreateRequest);
     const channel = yield* (yield* Channels).create(member, body);
     yield* tellNotesChanged(member, [member.userId], { membersChanged: false });
+    yield* captureMemberEvent(member, "channel_created", {
+      visibility: body.visibility,
+      has_description: body.description != null && body.description.trim() !== "",
+    });
     return yield* encodeChannel(toChannel(channel), privateResponse);
   });
 

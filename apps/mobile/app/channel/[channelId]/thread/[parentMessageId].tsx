@@ -34,6 +34,8 @@ import { type ComposerEdit, MessageComposer } from "../../../../src/ui/MessageCo
 import { MessageRow } from "../../../../src/ui/MessageRow.tsx";
 import { RoundIconButton } from "../../../../src/ui/RoundIconButton.tsx";
 import { useMinuteClock } from "../../../../src/ui/useMinuteClock.ts";
+import { conversationKindOf } from "../../../../src/lib/analytics.ts";
+import { mobileAnalytics } from "../../../../src/platform/analytics.ts";
 
 /**
  * A thread: its parent (or the tombstone of one deleted), its replies, and
@@ -435,7 +437,19 @@ function ThreadChat({
               void actions.saveDraft(text);
             }}
             onSend={(text, alsoInChannel) =>
-              sendWith((files) => actions.reply(text, alsoInChannel, files))
+              sendWith(async (files) => {
+                const result = await actions.reply(text, alsoInChannel, files);
+                if (result.ok) {
+                  const conversationKind = conversationKindOf(row?.kind);
+                  mobileAnalytics.track("message_sent", {
+                    conversation_kind: conversationKind,
+                    file_count: files.length,
+                    in_thread: true,
+                  });
+                  mobileAnalytics.track("thread_replied", { conversation_kind: conversationKind });
+                }
+                return result;
+              })
             }
             onSaveEdit={async (messageId, text) => {
               const result = await actions.editMessage(messageId, text);

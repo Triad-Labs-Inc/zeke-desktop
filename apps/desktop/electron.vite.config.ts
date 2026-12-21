@@ -5,28 +5,15 @@ import { copyFileSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import type { Plugin } from "vite";
-
-// ui-sdk adds a small <style> element at runtime, hence 'unsafe-inline' for
-// styles only. Scripts stay 'self'. Images may be `blob:`: the message box
-// draws an attached image from an object URL of its own bytes
-// (`attachments-provider.tsx`), never a remote address. `zeke-file:` is the
-// main process's own scheme for the pictures of message files
-// (`messageFileUrls.ts`), which fetches them with the account's token: the
-// page never reaches the server. Videos and sounds play from the same scheme
-// (`zeke-file://media/…`), the only `media-src` besides `blob:`, which the
-// message box uses to read a video's poster and length from the person's own
-// file before it is sent; nothing else may play. Workers may start only
-// from `blob:`: the PDF worker (`lib/pdf.ts`), built inline so it takes this
-// policy, whose `script-src 'self'` then holds inside it.
-const contentSecurityPolicy =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: zeke-file:; media-src blob: zeke-file:; worker-src blob:";
+import { telemetryBuildSettingsFrom } from "./src/telemetryBuild.ts";
+import { contentSecurityPolicyFor } from "./src/windowContentSecurityPolicy.ts";
 
 /**
  * Adds the Content Security Policy to the built window only. In development,
  * React Fast Refresh injects an inline script and Vite opens a websocket,
  * which this policy would block.
  */
-function contentSecurityPolicyForBuild(): Plugin {
+function contentSecurityPolicyForBuild(contentSecurityPolicy: string): Plugin {
   return {
     name: "zeke:content-security-policy",
     apply: "build",
@@ -62,6 +49,23 @@ function copyIronCalcWasmForMain(): Plugin {
   };
 }
 
+// Checked here, so a misconfigured token stops the build (see `telemetryBuild.ts`).
+const telemetry = telemetryBuildSettingsFrom(process.env);
+
+// Compiled into the main process and the window; `builtTelemetrySettings` reads them.
+const telemetryDefine = {
+  ZEKE_BUILD_POSTHOG_TOKEN: JSON.stringify(telemetry.token),
+  ZEKE_BUILD_POSTHOG_INGEST_URL: JSON.stringify(telemetry.ingestUrl),
+};
+
+// Source maps only for a build with telemetry, the release's: its job
+// uploads them to PostHog for error tracking, which strips the
+// `sourceMappingURL` comments that pair each file with its map, then
+// deletes every map before packaging (`.github/workflows/release.yml`);
+// `electron-builder.ts` and `scripts/packaged-app-rules.ts` keep any left
+// out of the app all the same. Other builds skip them, which keeps them fast.
+const sourcemap = telemetry.token !== "";
+
 // The main process, the runner and the preload bundle every dependency
 // (`externalizeDeps: false`); only Node's built-ins and `electron` stay
 // imports. So the packaged app holds `out/` and no `node_modules`, and
@@ -69,8 +73,10 @@ function copyIronCalcWasmForMain(): Plugin {
 export default defineConfig({
   main: {
     plugins: [copyIronCalcWasmForMain()],
+    define: telemetryDefine,
     build: {
       externalizeDeps: false,
+      sourcemap,
       rolldownOptions: {
         input: {
           index: resolve(import.meta.dirname, "src/main/index.ts"),
@@ -84,6 +90,7 @@ export default defineConfig({
   preload: {
     build: {
       externalizeDeps: false,
+      sourcemap,
       rolldownOptions: {
         // Presenter view's windows each have their own. A sandboxed preload
         // can require only `electron`, so no two may share a module: each
@@ -99,7 +106,12 @@ export default defineConfig({
     },
   },
   renderer: {
-    plugins: [react(), tailwindcss(), contentSecurityPolicyForBuild()],
+    plugins: [
+      react(),
+      tailwindcss(),
+      contentSecurityPolicyForBuild(contentSecurityPolicyFor(telemetry)),
+    ],
+    define: telemetryDefine,
     optimizeDeps: {
       // pdf.js is imported only when the first PDF opens (`lib/pdf.ts`, and
       // its worker's entry `lib/pdfWorker.ts`). Found then, Vite would
@@ -111,6 +123,7 @@ export default defineConfig({
       // Vite inlines small files as data: URLs, which the policy blocks for
       // fonts. The window loads from disk, so separate files cost nothing.
       assetsInlineLimit: 0,
+      sourcemap,
       rolldownOptions: {
         input: {
           index: resolve(import.meta.dirname, "src/renderer/index.html"),
