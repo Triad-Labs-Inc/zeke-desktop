@@ -379,6 +379,7 @@ export {
   savedItemsDueCountPath,
   SavedItemsList,
   SavedItemStatus,
+  SavedReminderAt,
   SaveMessageRequest,
   UpdateSavedItemRequest,
   workspaceSavedItemsPath,
@@ -612,6 +613,15 @@ export {
   SpacesWorkspaceView,
 } from "./DesktopSpaces.ts";
 export {
+  MessageRef,
+  SavedItemChange,
+  SavedItemRef,
+  SavedItemsStatus,
+  SavedItemsView,
+  type SavedItemsViewEncoded,
+  SavedItemsWorkspaceView,
+} from "./DesktopSavedItems.ts";
+export {
   InboxItemTarget,
   type InboxItemTargetEncoded,
   InboxStatus,
@@ -772,6 +782,7 @@ export {
   MessagesView,
   MessagesStatus,
   type MessagesViewEncoded,
+  MessagePinView,
   MessageView,
   SlackAuthorView,
   SlackFileView,

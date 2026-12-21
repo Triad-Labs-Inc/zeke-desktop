@@ -9,7 +9,8 @@ import {
   canInvitePeople,
   canManageSlack,
 } from "@zeke/shared/workspacePermissions";
-import { type ReactNode, useContext, useId, useMemo, useRef } from "react";
+import { PinIcon, SearchIcon } from "lucide-react";
+import { type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ChannelDetailsTab } from "../lib/channelDetails.ts";
 import { channelPageRules } from "../lib/channelPageRules.ts";
 import { useChannelDetails } from "../lib/useChannelDetails.ts";
@@ -40,7 +41,16 @@ import {
   membersOf,
   type MembersPageController,
 } from "../lib/useMembers.ts";
-import { useChannelFind } from "../lib/useChannelFind.ts";
+import { useChannelDrawer } from "../lib/useChannelDrawer.ts";
+import type { ChannelSearchHit } from "../lib/channelSearch.ts";
+import { useChannelSearch } from "../lib/useChannelSearch.ts";
+import { workspaceSearchOf } from "../lib/inChannelFind.ts";
+import { canSearchWorkspace } from "../lib/quickSwitcher.ts";
+import { recordRecentSearch } from "../lib/quickSwitcherRecents.ts";
+import { modalDialogIsOpen } from "../lib/modalDialog.ts";
+import { pinningOf } from "../lib/pinning.ts";
+import { cn } from "../lib/utils.ts";
+import type { PinnedMessageEncoded } from "../../pinsIpc.ts";
 import { useMessageEditing } from "../lib/useMessageEditing.ts";
 import { isMutedIn, newLineIn } from "../lib/useUnread.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
@@ -87,7 +97,12 @@ import { ThreadPanel, type ThreadPaneHeader } from "./thread-panel.tsx";
 import { type PickedPaneParts, ThreadsPane, type ThreadsViewPane } from "./threads-pane.tsx";
 import { ArchivedBar, CouldNotLoad, LeftWorkspaceBar, ReadingBar } from "./channel-bars.tsx";
 import { InboxPane, type InboxViewPane } from "./inbox-pane.tsx";
-import { ChannelFindBar } from "./channel-find-bar.tsx";
+import { LaterPane, type LaterViewPane } from "./later-pane.tsx";
+import { ChannelSearchDrawer } from "./channel-search-drawer.tsx";
+import { ChannelPinsDrawer } from "./channel-pins-drawer.tsx";
+import { Button } from "./ui/button.tsx";
+import { useShortcut } from "./ui/shortcuts.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { ConversationDocsPanel, ConversationTabs } from "./conversation-docs-tab.tsx";
 import type { ConversationDocsTab } from "../lib/useConversationDocsTab.ts";
 
@@ -98,7 +113,8 @@ import type { ConversationDocsTab } from "../lib/useConversationDocsTab.ts";
 export type ChannelPageView =
   | { readonly kind: "channel" }
   | { readonly kind: "threads"; readonly pane: ThreadsViewPane }
-  | { readonly kind: "inbox"; readonly pane: InboxViewPane };
+  | { readonly kind: "inbox"; readonly pane: InboxViewPane }
+  | { readonly kind: "later"; readonly pane: LaterViewPane };
 
 const channelView: ChannelPageView = { kind: "channel" };
 
@@ -142,10 +158,13 @@ const noMessages: ReadonlyArray<MessageViewEncoded> = [];
  * the notes, where nobody else writes. In a one-to-one whose other person
  * left the workspace, a line saying so replaces the text box.
  *
- * ⌘F (Ctrl+F) opens find under the header while `canFind` (the
- * channel's own page, on screen: `useChannelFind`): it marks the loaded
- * messages that match, and hands its words to the workspace's search
- * results.
+ * ⌘F (Ctrl+F), or the header's Search, opens Search in the right pane
+ * while `canFind` (the channel's own page, on screen): it searches the
+ * channel's whole history (`channel-search-drawer.tsx`), and a result
+ * brings its message into view in the list, marked, with "Jump to latest"
+ * to come back. The header's pinned count opens the channel's pins
+ * (`channel-pins-drawer.tsx`). Search, Pinned, Channel details and the
+ * thread share the right of the page: one at a time.
  *
  * A channel, a one-to-one or the notes with docs (`docsTab`) gets
  * Messages and Docs tabs under the header (`conversation-docs-tab.tsx`);
@@ -194,7 +213,7 @@ export function ChannelPage({
   notices: ReactNode;
   /** The channel's own page, or a list's pane showing only what was picked there. */
   view?: ChannelPageView;
-  /** Whether ⌘F finds here: the channel's own page (`view`), on screen (not under Settings). */
+  /** Whether ⌘F searches here: the channel's own page (`view`), on screen (not under Settings). */
   canFind?: boolean;
   /** The Messages and Docs tabs of the place on screen; the channel's own page only. */
   docsTab?: ConversationDocsTab | undefined;
@@ -252,6 +271,50 @@ export function ChannelPage({
    * (the header's buttons toggle it). Opening it closes an open thread,
    * whose panel takes the same place, and loads the channel's people.
    */
+  const sideDrawer = useChannelDrawer(
+    channel === undefined || view.kind !== "channel" ? null : channelKey(entry, channel),
+    thread?.parentMessageId ?? null,
+  );
+  const sideDrawerId = useId();
+  // The message a result or a pin brought into view, marked in the list.
+  const [viewed, setViewed] = useState<{
+    readonly key: string;
+    readonly messageId: string;
+    readonly request: number;
+  } | null>(null);
+  const pageKey = channel === undefined ? null : channelKey(entry, channel);
+  const viewedHere =
+    sideDrawer.drawer !== null && viewed !== null && viewed.key === pageKey ? viewed : null;
+  const findHighlight =
+    viewedHere === null
+      ? undefined
+      : {
+          matchIds: [viewedHere.messageId],
+          activeId: viewedHere.messageId,
+          scrollRequest: viewedHere.request,
+        };
+  // Cancel any in-flight search/pin jump when closing the drawer, leaving this channel, or unmounting.
+  const drawerJumpKey = useRef<string | null>(null);
+  const stopJump = useRef(pages.stopSearchJump);
+  useEffect(() => {
+    stopJump.current = pages.stopSearchJump;
+  });
+  useEffect(() => {
+    return () => {
+      if (drawerJumpKey.current !== null && drawerJumpKey.current === pageKey) {
+        drawerJumpKey.current = null;
+        stopJump.current();
+      }
+    };
+  }, [pageKey]);
+  const closeSideDrawer = () => {
+    setViewed(null);
+    if (drawerJumpKey.current !== null) {
+      drawerJumpKey.current = null;
+      pages.stopSearchJump();
+    }
+    sideDrawer.close();
+  };
   const toggleDetails = (tab: ChannelDetailsTab) => {
     if (channel === undefined) {
       return;
@@ -260,6 +323,7 @@ export function ChannelPage({
       details.close();
       return;
     }
+    closeSideDrawer();
     if (details.tab === null) {
       loadChannelDetails(entry, channel, channels, members);
       if (thread !== null) {
@@ -270,23 +334,103 @@ export function ChannelPage({
     }
     details.show(tab);
   };
-  const find = useChannelFind({
-    channel:
-      channel === undefined
-        ? null
-        : {
-            key: channelKey(entry, channel),
-            scope: {
-              name: rowNameOf(channel, entry.accountId),
-              isConversation: conversation !== undefined,
-            },
-          },
-    enabled: canFind,
-    messages: shownMessages?.messages ?? noMessages,
+  /**
+   * Opens Search or Pinned, or closes it when it is open already (the
+   * header's buttons toggle it). Opening one closes Channel details and an
+   * open thread, which take the same place.
+   */
+  const toggleDrawer = (next: "search" | "pins") => {
+    if (channel === undefined) {
+      return;
+    }
+    if (sideDrawer.drawer === next) {
+      closeSideDrawer();
+      return;
+    }
+    details.close();
+    if (thread !== null) {
+      void messages.act(() =>
+        window.zeke.closeThread(entry.accountId, entry.workspace.id, channel.id),
+      );
+    }
+    sideDrawer.show(next);
+  };
+  const search = useChannelSearch(
     entry,
-    members,
-    onSearchWorkspace: pages.openSearch,
-  });
+    sideDrawer.drawer === "search" && channel !== undefined ? channel.id : null,
+  );
+  // ⌘F opens Search; pressed again it takes the focus back to its box.
+  useShortcut(
+    "mod+f",
+    () => {
+      if (sideDrawer.drawer === "search") {
+        const box = document.querySelector<HTMLInputElement>(
+          "[data-channel-search] input[type=search]",
+        );
+        box?.focus();
+        box?.select();
+        return;
+      }
+      toggleDrawer("search");
+    },
+    { when: () => canFind && channel !== undefined && !modalDialogIsOpen() },
+  );
+  /** Brings `messageId` of the main list into view, marked; for a reply, its thread opens. */
+  const revealHere = (messageId: string, parentMessageId: string | null) => {
+    if (channel === undefined || pageKey === null) {
+      return;
+    }
+    setViewed((previous) => ({
+      key: pageKey,
+      messageId: parentMessageId === null ? messageId : parentMessageId,
+      request: (previous?.request ?? 0) + 1,
+    }));
+    drawerJumpKey.current = pageKey;
+    pages.markSearchJump();
+    void window.zeke
+      .openSearchResult(entry.accountId, entry.workspace.id, {
+        channelId: channel.id,
+        parentMessageId,
+        messageId,
+      })
+      .catch((error: unknown) => console.error("Could not show the message", error));
+  };
+  // A result in a thread brings its thread's message into view in the main
+  // list, so Search stays open beside it.
+  const jumpToHit = (hit: ChannelSearchHit) =>
+    revealHere(hit.parentMessageId ?? hit.messageId, null);
+  const jumpToPin = (item: PinnedMessageEncoded) => revealHere(item.id, item.parentMessageId);
+  const searchScope =
+    channel === undefined
+      ? { name: "", isConversation: false }
+      : { name: rowNameOf(channel, entry.accountId), isConversation: conversation !== undefined };
+  const searchWorkspace = () => {
+    const handed = workspaceSearchOf(searchScope, search.query);
+    if (canSearchWorkspace(handed)) {
+      recordRecentSearch(entry.accountId, entry.workspace.id, handed);
+    }
+    sideDrawer.close();
+    pages.openSearch(handed);
+  };
+  const workspacePeople = membersOf(members, entry)?.members;
+  // Who Search's From lists: a conversation's people, else the workspace's members.
+  const searchPeople = (
+    conversation !== undefined ? conversation.conversation.people : (workspacePeople ?? [])
+  ).map(({ userId, name }) => ({ userId, name }));
+  const pinnedCount = channel?.pinnedCount ?? 0;
+  const listColumnRef = useRef<HTMLDivElement>(null);
+  /** "Jump to latest": cancels any pending jump and returns to the newest message. */
+  const jumpToLatest = () => {
+    setViewed(null);
+    if (drawerJumpKey.current !== null) {
+      drawerJumpKey.current = null;
+      pages.stopSearchJump();
+    }
+    const scroller = listColumnRef.current?.querySelector<HTMLElement>("[data-list-scroller]");
+    if (scroller !== null && scroller !== undefined) {
+      scroller.scrollTop = scroller.scrollHeight;
+    }
+  };
   const mainEditing = useMessageEditing(channel === undefined ? "" : channelKey(entry, channel));
   // A channel synced with Slack takes writes only from someone whose own
   // Slack account is connected, or for whom Zeke Sync posts there: the text
@@ -475,7 +619,12 @@ export function ChannelPage({
   // (`useFileDrop`).
   const listColumn = (reveal: RevealMessageView | undefined) =>
     channel === undefined ? null : (
-      <div data-message-column="" className="flex min-w-[360px] flex-1 flex-col" {...fileDrop}>
+      <div
+        ref={listColumnRef}
+        data-message-column=""
+        className="flex min-w-[360px] flex-1 flex-col"
+        {...fileDrop}
+      >
         {/* A list that could not load still shows its channels, and says so
             in the sidebar; the messages say for themselves if they may be
             out of date, so nothing here stands in front of them. */}
@@ -509,8 +658,22 @@ export function ChannelPage({
             // The panel's thread; the Threads view shows no main list.
             activeThreadParentId={thread?.parentMessageId ?? null}
             reveal={reveal}
-            find={find.highlight}
+            find={reveal === undefined ? findHighlight : undefined}
           />
+          {reveal === undefined && viewedHere !== null && sideDrawer.drawer === "search" ? (
+            <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+              <Button
+                variant="outline"
+                size="md"
+                data-jump-to-latest=""
+                className="pointer-events-auto rounded-full bg-background shadow-sm"
+                onClick={jumpToLatest}
+              >
+                Jump to latest
+                <span aria-hidden="true">↓</span>
+              </Button>
+            </div>
+          ) : null}
         </div>
         <SlackNotDeletedList
           rows={shownMessages?.slackNotDeleted ?? []}
@@ -565,10 +728,22 @@ export function ChannelPage({
       threadPanel: (target, header) =>
         thread === null ? null : threadPanel(target, thread, header),
     };
+    const pickedLaterMessage =
+      view.kind === "later" && view.pane.pick !== null && thread !== null
+        ? view.pane.pick.target.messageId === null
+          ? thread.parent?.id === view.pane.pick.target.parentMessageId
+            ? thread.parent
+            : undefined
+          : thread.replies.find((reply) => reply.id === view.pane.pick?.target.messageId)
+        : undefined;
+    const pickedLaterSaved =
+      pickedLaterMessage === undefined ? undefined : pickedLaterMessage.isSaved === true;
     return (
       <MentionPeopleContext value={mentionPeople}>
         {view.kind === "threads" ? (
           <ThreadsPane parts={parts} pane={view.pane} />
+        ) : view.kind === "later" ? (
+          <LaterPane parts={parts} pane={view.pane} pickedSaved={pickedLaterSaved} />
         ) : (
           <InboxPane parts={parts} pane={view.pane} listColumn={listColumn} />
         )}
@@ -644,6 +819,60 @@ export function ChannelPage({
             channels={channels}
           />
         </div>
+        {channel === undefined || pinnedCount === 0 ? null : (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="md"
+                  data-pinned-button=""
+                  aria-label={
+                    pinnedCount === 1 ? "1 pinned message" : `${pinnedCount} pinned messages`
+                  }
+                  aria-expanded={sideDrawer.drawer === "pins"}
+                  aria-controls={sideDrawer.drawer === null ? undefined : sideDrawerId}
+                  onClick={() => toggleDrawer("pins")}
+                  className={cn(
+                    "h-7 gap-1 px-2 text-[13px]/4 text-muted-foreground",
+                    sideDrawer.drawer === "pins" && "bg-sidebar-accent font-medium text-foreground",
+                  )}
+                />
+              }
+            >
+              <PinIcon aria-hidden="true" />
+              {sideDrawer.drawer === "pins" ? `${pinnedCount} pinned` : pinnedCount}
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Pinned messages</TooltipContent>
+          </Tooltip>
+        )}
+        {channel === undefined || !canFind ? null : (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="md"
+                  data-search-button=""
+                  aria-label={`Search in ${placeName(channel, entry.accountId)}`}
+                  aria-keyshortcuts="Meta+F Control+F"
+                  aria-expanded={sideDrawer.drawer === "search"}
+                  aria-controls={sideDrawer.drawer === null ? undefined : sideDrawerId}
+                  onClick={() => toggleDrawer("search")}
+                  className={cn(
+                    "h-7 gap-1 px-2 text-[13px]/4 text-muted-foreground",
+                    sideDrawer.drawer === "search" &&
+                      "bg-sidebar-accent font-medium text-foreground",
+                  )}
+                />
+              }
+            >
+              <SearchIcon aria-hidden="true" />
+              Search
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Search · ⌘F</TooltipContent>
+          </Tooltip>
+        )}
         {conversation === undefined ? null : (
           <ConversationPeopleCount conversation={conversation} viewerId={entry.accountId} />
         )}
@@ -693,7 +922,6 @@ export function ChannelPage({
       {docsTab !== undefined && tabbedDocs !== null ? (
         <ConversationTabs tabs={docsTab} docs={tabbedDocs} panelId={docsPanelId} />
       ) : null}
-      {find.open ? <ChannelFindBar find={find} /> : null}
       {channel !== undefined && conversation === undefined ? (
         <SlackSharedInviteBanner sharedInvite={channel.slack?.sharedInvite} />
       ) : null}
@@ -728,7 +956,33 @@ export function ChannelPage({
             ) : (
               listColumn(undefined)
             )}
-            {details.tab !== null ? (
+            {sideDrawer.drawer === "search" ? (
+              <ChannelSearchDrawer
+                key={`search ${channelKey(entry, channel)}`}
+                id={sideDrawerId}
+                scope={searchScope}
+                search={search}
+                people={searchPeople}
+                viewedId={viewedHere?.messageId ?? null}
+                onJump={jumpToHit}
+                onSearchWorkspace={searchWorkspace}
+                onClose={closeSideDrawer}
+                focusWhenClosed={focusHeading}
+              />
+            ) : sideDrawer.drawer === "pins" ? (
+              <ChannelPinsDrawer
+                key={`pins ${channelKey(entry, channel)}`}
+                id={sideDrawerId}
+                entry={entry}
+                channel={channel}
+                placeName={placeName(channel, entry.accountId)}
+                people={searchPeople}
+                canUnpin={pinningOf(entry, channel).canUnpin}
+                onJump={jumpToPin}
+                onClose={closeSideDrawer}
+                focusWhenClosed={focusHeading}
+              />
+            ) : details.tab !== null ? (
               <ChannelDetailsDrawer
                 key={`details ${channelKey(entry, channel)}`}
                 id={drawerId}

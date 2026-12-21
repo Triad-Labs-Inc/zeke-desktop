@@ -46,6 +46,7 @@ import { type FakeDocsOptions, fakeDocsApi } from "./fakeDocs.ts";
 import { type FakeSpacesOptions, fakeSpacesApi } from "./fakeSpaces.ts";
 import { type FakeInboxOptions, fakeInboxApi } from "./fakeInbox.ts";
 import { type FakeSearchOptions, fakeSearchApi } from "./fakeSearch.ts";
+import { type FakePinsAndSavedOptions, fakePinsAndSavedApi } from "./fakePinsAndSaved.ts";
 import { fakePresenterApi } from "./fakeSlidesOutput.ts";
 import { type FakeStudioOptions, fakeStudioApi } from "./fakeStudio.ts";
 import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
@@ -518,6 +519,7 @@ export function stubZeke(
   options: FakeThreadsOptions &
     FakeInboxOptions &
     FakeSearchOptions &
+    FakePinsAndSavedOptions &
     FakeDocsOptions &
     FakeSpacesOptions &
     FakeStudioOptions & {
@@ -767,6 +769,7 @@ export function stubZeke(
   const threads = fakeThreadsApi(options);
   const inbox = fakeInboxApi(options);
   const search = fakeSearchApi(options);
+  const pinsAndSaved = fakePinsAndSavedApi(options);
   const docs = fakeDocsApi(options);
   const spaces = fakeSpacesApi(options);
   const studio = fakeStudioApi(options);
@@ -879,6 +882,7 @@ export function stubZeke(
     ...threads.api,
     ...inbox.api,
     ...search.api,
+    ...pinsAndSaved.api,
     ...docs.api,
     ...spaces.api,
     ...studio.api,
@@ -1650,6 +1654,10 @@ export function stubZeke(
     searchCalls: search.searchCalls,
     openSearchResultCalls: search.openSearchResultCalls,
     stopOpeningSearch: search.stopOpening,
+    pinCalls: pinsAndSaved.pinCalls,
+    savedCalls: pinsAndSaved.savedCalls,
+    pushSavedItems: pinsAndSaved.pushSavedItems,
+    pushPinsChanged: pinsAndSaved.pushPinsChanged,
     channelNotifyCalls,
     markUnreadCalls,
     copyMessageLinkCalls,

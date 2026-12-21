@@ -39,6 +39,7 @@ import { SlackProfiles } from "./slack-profile.tsx";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
 import { useListMarking } from "./message-marking.tsx";
+import { pinningOf } from "../lib/pinning.ts";
 import {
   CouldNotLoadMessages,
   messageListClass,
@@ -651,7 +652,20 @@ function ThreadReplies({
     askDelete: ask,
   });
   // Copy link on the parent only: a link opens a message of the main list.
-  const parentMarking = useListMarking({ entry, channel, markUnread: false, content, bar });
+  const parentMarking = useListMarking({
+    entry,
+    channel,
+    markUnread: false,
+    content,
+    bar,
+    pinning: pinningOf(entry, channel),
+  });
+  // Replies are saved and pinned too; Copy link opens only a message of the main list.
+  const { onSave, onRemind, pin } = parentMarking;
+  const replyMarking = useMemo(
+    () => ({ onCopyLink: null, onMarkUnread: null, onSave, onRemind, pin }),
+    [onSave, onRemind, pin],
+  );
   const replyCount = parent.thread?.replyCount ?? 0;
   const loadingReplies =
     thread.status === "loading" && thread.replies.length === 0 && replyCount > 0;
@@ -734,6 +748,7 @@ function ThreadReplies({
                       deleting={listDeleting}
                       reacting={listReacting}
                       previewing={listPreviewing}
+                      marking={replyMarking}
                       onOpenLink={messages.openLink}
                       onOpenInSlack={actions.openInSlack}
                       onOpenSlackFile={actions.openSlackFile}
@@ -765,6 +780,7 @@ function ThreadReplies({
           />
         ) : null}
       </div>
+      {parentMarking.reminderDialog}
       <DeleteMessageDialog
         ref={dialogRef}
         rows={rows}

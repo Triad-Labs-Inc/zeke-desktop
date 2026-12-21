@@ -280,6 +280,14 @@ export const LinkPreviewView = Schema.Struct({
 
 export type LinkPreviewView = typeof LinkPreviewView.Type;
 
+/** Who pinned a message and when (`MessagePin`), as the window shows it: never their id. */
+export const MessagePinView = Schema.Struct({
+  pinnedByName: Schema.NullOr(Schema.String),
+  pinnedAt: Schema.DateTimeUtcFromString,
+});
+
+export type MessagePinView = typeof MessagePinView.Type;
+
 /** One message, as the window shows it. */
 export const MessageView = Schema.Struct({
   id: Schema.String,
@@ -449,6 +457,18 @@ export const MessageView = Schema.Struct({
    * previews". Missing otherwise.
    */
   linkPreviewsRemoved: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * That it is pinned in its channel (`Message.pinned`): who pinned it, by
+   * name (`null` once their account is gone), and when. Missing when not
+   * pinned, and for a deleted message. The row draws its pinned cue.
+   */
+  pinned: Schema.optionalKey(MessagePinView),
+  /**
+   * `true` when the person looking saved it for later (`Message.isSaved`),
+   * whatever its saved item's status; missing otherwise, and for a deleted
+   * message. The bar's Save button shows it filled.
+   */
+  isSaved: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export type MessageView = typeof MessageView.Type;

@@ -1431,6 +1431,23 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     },
 
     /**
+     * The person saved or unsaved message `messageId` at `sequence` in the
+     * channel: written on its row in the channel's cached run, if it holds it.
+     */
+    saveMessageSaved: (
+      workspaceId: string,
+      channelId: string,
+      sequence: number | undefined,
+      messageId: string,
+      saved: boolean,
+    ) => {
+      const run = runOf(workspaceId, channelId);
+      if (run !== undefined) {
+        rows.setSaved(run.runId, sequence, messageId, saved);
+      }
+    },
+
+    /**
      * The person followed or unfollowed the thread of `parentMessageId` in
      * the channel: written on its parent in the channel's cached run, if
      * the run holds it (see `setThreadFollow` in `cacheMessages.ts`).

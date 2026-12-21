@@ -1604,6 +1604,11 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           database.saveThreadSeen(key.workspaceId, key.channelId, parentMessageId, sequence);
           return false;
         }),
+      saveMessageSaved: (key, sequence, messageId, saved) =>
+        write(key.accountId, false, (database) => {
+          database.saveMessageSaved(key.workspaceId, key.channelId, sequence, messageId, saved);
+          return false;
+        }),
       saveThreadFollow: (key, parentMessageId, following, lastSeenSequence) =>
         write(key.accountId, false, (database) => {
           database.saveThreadFollow(
@@ -2026,6 +2031,18 @@ export class Cache extends Context.Service<
         sequence: number,
       ): Effect.Effect<void>;
       /**
+       * The person saved or unsaved message `messageId` at `sequence` of
+       * channel `key` on this computer: written on its row in the channel's
+       * saved run, so the channel opened from the cache shows it at once.
+       * Nothing when the run does not hold it.
+       */
+      saveMessageSaved(
+        key: ChannelKey,
+        sequence: number | undefined,
+        messageId: string,
+        saved: boolean,
+      ): Effect.Effect<void>;
+      /**
        * The person followed or unfollowed the thread of `parentMessageId` in
        * channel `key` (their own answer, another computer's notice): written
        * on its parent in the channel's saved run as said, on screen or not,
@@ -2309,6 +2326,7 @@ export class Cache extends Context.Service<
         saveThreadPage: () => Effect.void,
         saveThreadSeen: () => Effect.void,
         saveThreadFollow: () => Effect.void,
+        saveMessageSaved: () => Effect.void,
         readPreview: () => Effect.succeed(undefined),
         savePreview: () => Effect.void,
         saveSummaries: () => Effect.void,

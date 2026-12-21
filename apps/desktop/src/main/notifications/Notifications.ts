@@ -5,8 +5,9 @@ import {
   type LiveMessagesChanged,
   type Message,
   NotSignedIn,
+  type SavedItem,
 } from "@zeke/shared";
-import { Clock, Context, Deferred, Effect, Layer, Ref, Result, Semaphore } from "effect";
+import { Clock, Context, DateTime, Deferred, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -19,6 +20,8 @@ import {
   notificationContent,
   type NotifyPlace,
   type NotifyRule,
+  savedReminderNotificationContent,
+  shouldNotifyForSavedReminder,
 } from "@zeke/shared/notificationRules";
 import {
   isNotificationsPaused,
@@ -219,6 +222,10 @@ const makeNotifications = Effect.gen(function* () {
   const reactionGroups = yield* Ref.make<ReactionGroups>(new Map());
   // Who already notified of which message, for the run (bounded per account).
   const notifiedReactors = yield* Ref.make<NotifiedReactors>(new Map());
+  // Saved reminders already notified (bounded), keyed by (account, workspace, id, remindedAt),
+  // so duplicate room notices never re-fire the same reminder with sound.
+  const notedReminders = new Set<string>();
+  const maxNotedReminders = 500;
   // The messages, or reactors' reactions, read within the minute as nothing to notify.
   const readAsNothing = yield* Ref.make<ReadAsNothing>(new Map());
   // The one read out per message (`reactionGroupKey`), for the notices
@@ -924,6 +931,70 @@ const makeNotifications = Effect.gen(function* () {
   );
   yield* workspaces.follow(badgeAgain);
 
+  /**
+   * One of the person's saved-message reminders fired: its notification,
+   * unless their notifications are paused (their own request; "Notify me
+   * about" does not apply), for the active account only. A click opens
+   * the message where it was written, as a message's notification does.
+   */
+  const savedReminder = (accountId: string, workspaceId: string, item: SavedItem) =>
+    Effect.gen(function* () {
+      const accountSettings = yield* settings.settingsOf(accountId);
+      if (accountSettings === undefined) {
+        return;
+      }
+      const paused = isNotificationsPaused(
+        accountSettings.pausedUntil,
+        yield* Clock.currentTimeMillis,
+      );
+      if (!shouldNotifyForSavedReminder({ paused }) || !(yield* isActiveAccount(accountId))) {
+        return;
+      }
+      const reminderStamp =
+        item.remindedAt !== null
+          ? DateTime.formatIso(item.remindedAt)
+          : item.remindAt !== null
+            ? DateTime.formatIso(item.remindAt)
+            : null;
+      const dedupeKey = JSON.stringify([accountId, workspaceId, item.id, reminderStamp]);
+      if (notedReminders.has(dedupeKey)) {
+        return;
+      }
+      if (notedReminders.size >= maxNotedReminders) {
+        const oldest = notedReminders.values().next().value;
+        if (oldest !== undefined) {
+          notedReminders.delete(oldest);
+        }
+      }
+      notedReminders.add(dedupeKey);
+      const key: ChannelKey = { accountId, workspaceId, channelId: item.channelId };
+      const place: NotifyPlace =
+        item.channelKind === "channel"
+          ? { kind: "channel", name: item.channelName ?? "" }
+          : { kind: "conversation", isNotes: false };
+      const target: NotificationTarget = {
+        key,
+        messageId: item.messageId,
+        threadParentId: item.parentMessageId,
+        pageBack: true,
+      };
+      yield* notifier.show(
+        savedReminderNotificationContent({
+          showMessage: accountSettings.showMessage,
+          place,
+          workspaceName: yield* workspaceNameOf(key),
+          authorName:
+            item.author?.name ??
+            (item.slackAuthor === null ? null : slackAuthorNameOf(item.slackAuthor)),
+          text: item.text,
+          mentions: null,
+        }),
+        // One per saved item: a reminder set again replaces the one shown.
+        { silent: !accountSettings.playSound, id: `saved-reminder:${item.id}` },
+        Effect.forkIn(open(target), scope).pipe(Effect.asVoid),
+      );
+    });
+
   return Notifications.of({
     channelMessage: (key, notice) =>
       channelMessage(key, notice).pipe(
@@ -938,6 +1009,10 @@ const makeNotifications = Effect.gen(function* () {
         Effect.catchCause(() => Effect.logWarning("Deciding a notification failed.")),
       ),
     openMessage: open,
+    savedReminder: (accountId, workspaceId, item) =>
+      savedReminder(accountId, workspaceId, item).pipe(
+        Effect.catchCause(() => Effect.logWarning("Showing a reminder failed.")),
+      ),
   });
 });
 
@@ -968,6 +1043,11 @@ export class Notifications extends Context.Service<
      * clicked in the app, which views a channel not in the person's list.
      */
     openMessage(target: NotificationTarget): Effect.Effect<OpenOutcome>;
+    /**
+     * For `SavedItems`: the person's reminder about saved `item` fired. It
+     * may show a notification (see `savedReminder`); it never fails.
+     */
+    savedReminder(accountId: string, workspaceId: string, item: SavedItem): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Notifications") {
   static readonly layer = Layer.effect(Notifications, makeNotifications);

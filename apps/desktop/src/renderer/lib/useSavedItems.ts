@@ -1,0 +1,168 @@
+import type { SavedItemsViewEncoded } from "@zeke/shared";
+import { useCallback, useState } from "react";
+import type { SavedItemAnswer, SavedItemUpdate } from "../../savedItemsIpc.ts";
+import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
+import type { AccountWorkspace } from "./workspaces.ts";
+
+/** The saved messages ("Later") of one workspace, as the main process keeps them. */
+export type WorkspaceSavedItems = NonNullable<SavedItemsViewEncoded["workspace"]>;
+export type SavedItemEntry = WorkspaceSavedItems["items"][number];
+
+export interface SavedItemsController extends MainProcessView<SavedItemsViewEncoded> {
+  /** Applies a status or reminder change, tracking the last applied update and any error. */
+  readonly updateItem: (
+    accountId: string,
+    workspaceId: string,
+    savedItemId: string,
+    update: SavedItemUpdate,
+  ) => Promise<SavedItemAnswer>;
+  /** The last succeeded update for an item that moved out of the visible tab, if any. */
+  readonly lastUpdateFor: (
+    accountId: string,
+    workspaceId: string,
+    savedItemId: string | undefined,
+  ) => SavedItemUpdate | undefined;
+  /** The last failed mutation message for the current workspace, or `null`. */
+  readonly actionErrorFor: (accountId: string, workspaceId: string) => string | null;
+}
+
+const getSavedItems = () => window.zeke.savedItems();
+const onSavedItemsChanged = (listener: (view: SavedItemsViewEncoded) => void) =>
+  window.zeke.onSavedItemsChanged(listener);
+
+const itemUpdateKey = (accountId: string, workspaceId: string, savedItemId: string) =>
+  JSON.stringify([accountId, workspaceId, savedItemId]);
+
+/** Merges a succeeded {@link SavedItemUpdate} into a previously displayed {@link SavedItemEntry}. */
+export function applySavedItemUpdate(
+  item: SavedItemEntry,
+  update: SavedItemUpdate | undefined,
+  nowMs: number = Date.now(),
+): SavedItemEntry {
+  if (update === undefined) {
+    return item;
+  }
+  const status = update.status ?? item.status;
+  const remindAt = update.remindAt !== undefined ? update.remindAt : item.remindAt;
+  const isDue =
+    status !== "in_progress" || remindAt === null
+      ? false
+      : update.remindAt !== undefined || update.status === "in_progress"
+        ? Date.parse(remindAt) <= nowMs
+        : item.isDue;
+  return {
+    ...item,
+    status,
+    remindAt,
+    isDue,
+  };
+}
+
+/**
+ * The saved messages, as the main process keeps them (see
+ * `useMainProcessView`). The main process loads them for the active
+ * workspace by itself, so the rail's Later badge shows from any place, and
+ * follows the live connection; the window shows them and changes them.
+ */
+export function useSavedItems(): SavedItemsController {
+  const base = useMainProcessView("saved messages", getSavedItems, onSavedItemsChanged);
+  const [updates, setUpdates] = useState<ReadonlyMap<string, SavedItemUpdate>>(() => new Map());
+  const [actionError, setActionError] = useState<{
+    readonly accountId: string;
+    readonly workspaceId: string;
+    readonly message: string;
+  } | null>(null);
+
+  const updateItem = useCallback(
+    async (
+      accountId: string,
+      workspaceId: string,
+      savedItemId: string,
+      update: SavedItemUpdate,
+    ): Promise<SavedItemAnswer> => {
+      setActionError((current) =>
+        current !== null && current.accountId === accountId && current.workspaceId === workspaceId
+          ? null
+          : current,
+      );
+      try {
+        const answer = await window.zeke.updateSavedItem(
+          accountId,
+          workspaceId,
+          savedItemId,
+          update,
+        );
+        if (!answer.ok) {
+          setActionError({ accountId, workspaceId, message: answer.message });
+          return answer;
+        }
+        const key = itemUpdateKey(accountId, workspaceId, savedItemId);
+        setUpdates((previous) => {
+          const next = new Map(previous);
+          const prior = next.get(key);
+          next.set(key, {
+            ...prior,
+            ...update,
+          });
+          return next;
+        });
+        return answer;
+      } catch {
+        const message = "Zeke could not change that saved message. Try again in a moment.";
+        setActionError({ accountId, workspaceId, message });
+        return { ok: false, message };
+      }
+    },
+    [],
+  );
+
+  const lastUpdateFor = useCallback(
+    (accountId: string, workspaceId: string, savedItemId: string | undefined) =>
+      savedItemId === undefined
+        ? undefined
+        : updates.get(itemUpdateKey(accountId, workspaceId, savedItemId)),
+    [updates],
+  );
+
+  const actionErrorFor = useCallback(
+    (accountId: string, workspaceId: string) =>
+      actionError !== null &&
+      actionError.accountId === accountId &&
+      actionError.workspaceId === workspaceId
+        ? actionError.message
+        : null,
+    [actionError],
+  );
+
+  return {
+    ...base,
+    updateItem,
+    lastUpdateFor,
+    actionErrorFor,
+  };
+}
+
+/**
+ * The view's saved items only when they are about `entry`, the workspace
+ * on screen: a view the main process has not replaced yet never shows
+ * another workspace's items.
+ */
+export function savedItemsOf(
+  view: SavedItemsViewEncoded | undefined,
+  entry: AccountWorkspace | undefined,
+): WorkspaceSavedItems | undefined {
+  const shown = view?.workspace ?? undefined;
+  return shown !== undefined &&
+    entry !== undefined &&
+    shown.accountId === entry.accountId &&
+    shown.workspaceId === entry.workspace.id
+    ? shown
+    : undefined;
+}
+
+/** Where a saved item opens: its thread (its own for a message of the main list). */
+export const savedItemTargetOf = (item: SavedItemEntry) => ({
+  channelId: item.channelId,
+  parentMessageId: item.parentMessageId ?? item.messageId,
+  messageId: item.parentMessageId === null ? null : item.messageId,
+});

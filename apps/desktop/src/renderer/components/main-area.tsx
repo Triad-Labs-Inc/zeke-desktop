@@ -4,6 +4,7 @@ import { isThreadPicked } from "../lib/followedThreads.ts";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { markReadRequestOf } from "../lib/inboxItems.ts";
 import { type InboxController, inboxOf } from "../lib/useInbox.ts";
+import { type SavedItemsController, savedItemsOf } from "../lib/useSavedItems.ts";
 import type { SlackController } from "../lib/useSlack.ts";
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
 import { type ChannelsController, channelsOf, selectedChannelOf } from "../lib/useChannels.ts";
@@ -61,6 +62,7 @@ export function MainArea({
   live,
   unread,
   inbox,
+  savedItems,
   docs,
   pages,
   slack,
@@ -80,6 +82,8 @@ export function MainArea({
   unread: UnreadViewEncoded | undefined;
   /** The Inbox, for the item picked there and its Mark read. */
   inbox: InboxController;
+  /** The saved messages, for the item picked in Later and its changes. */
+  savedItems: SavedItemsController;
   /** The workspace's docs, and the one open in Docs. */
   docs: DocsController;
   pages: WorkspacePageController;
@@ -257,6 +261,32 @@ export function MainArea({
               inbox.act(() =>
                 window.zeke.markInboxItemRead(accountId, workspaceId, markReadRequestOf(item)),
               ),
+            onOpenIn: (target) => {
+              pages.open({
+                place: target.isConversation ? "dms" : "home",
+                channelId: target.channelId,
+              });
+              void revealInChannel(target.channelId, target.messageId);
+            },
+          },
+        });
+      }
+      case "later": {
+        const pick = pages.laterPick;
+        return channelPage({
+          kind: "later",
+          pane: {
+            pick,
+            item:
+              pick === null
+                ? undefined
+                : savedItemsOf(savedItems.view, selected)?.items.find(
+                    (item) => item.id === pick.savedItemId,
+                  ),
+            lastUpdate: savedItems.lastUpdateFor(accountId, workspaceId, pick?.savedItemId),
+            actionError: savedItems.actionErrorFor(accountId, workspaceId),
+            onUpdate: (savedItemId, update) =>
+              savedItems.updateItem(accountId, workspaceId, savedItemId, update),
             onOpenIn: (target) => {
               pages.open({
                 place: target.isConversation ? "dms" : "home",

@@ -56,7 +56,9 @@ describe("The Docs place", () => {
     const names = within(places)
       .getAllByRole("button")
       .map((button) => button.textContent);
-    expect(names.indexOf("Spaces")).toBe(names.indexOf("Inbox") + 1);
+    // Inbox, then Later, then Spaces.
+    expect(names.indexOf("Later")).toBe(names.indexOf("Inbox") + 1);
+    expect(names.indexOf("Spaces")).toBe(names.indexOf("Later") + 1);
 
     await openDocsPlace(user);
     expect(

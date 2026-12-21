@@ -168,6 +168,13 @@ export const ChannelView = Schema.Struct({
   createdAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   /** Who created it, by name, `null` once their account is gone (`Channel.createdByName`). */
   createdByName: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /**
+   * How many of its messages are pinned and shown (`Channel.pinnedCount`,
+   * `Conversation.pinnedCount`): the header's pinned button shows it when
+   * above 0. Left out by a server or cache from before pins, which reads
+   * as none.
+   */
+  pinnedCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 
 export type ChannelView = typeof ChannelView.Type;

@@ -16,6 +16,7 @@ import type {
   MessagesViewEncoded,
   NotificationSettingsViewEncoded,
   ReleaseNotesViewEncoded,
+  SavedItemsViewEncoded,
   SlackViewEncoded,
   SpacesViewEncoded,
   UnreadViewEncoded,
@@ -26,6 +27,7 @@ import type {
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
 import type { DocCommentsChangedEvent, DocSessionEvent } from "../docsIpc.ts";
 import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
+import type { PinsChange } from "../pinsIpc.ts";
 import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
 import { handedFilesOf } from "./handedFiles.ts";
@@ -589,6 +591,65 @@ const api: ZekeApi = {
   openSearchResult: (accountId, workspaceId, target) =>
     ipcRenderer.invoke(IpcChannel.openSearchResult, { accountId, workspaceId, target }),
   stopOpeningSearchResult: () => ipcRenderer.invoke(IpcChannel.stopOpeningSearchResult),
+  listChannelPins: (accountId, workspaceId, channelId, cursor) =>
+    ipcRenderer.invoke(IpcChannel.listChannelPins, {
+      accountId,
+      workspaceId,
+      channelId,
+      ...(cursor === undefined ? {} : { cursor }),
+    }),
+  pinMessage: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.pinMessage, { accountId, workspaceId, channelId, messageId }),
+  unpinMessage: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.unpinMessage, { accountId, workspaceId, channelId, messageId }),
+  onPinsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, change: PinsChange) => listener(change);
+    ipcRenderer.on(IpcChannel.pinsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.pinsChanged, handler);
+    };
+  },
+  savedItems: () => ipcRenderer.invoke(IpcChannel.getSavedItems),
+  refreshSavedItems: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.refreshSavedItems, { accountId, workspaceId }),
+  setSavedItemsStatus: (accountId, workspaceId, status) =>
+    ipcRenderer.invoke(IpcChannel.setSavedItemsStatus, { accountId, workspaceId, status }),
+  setSavedItemsRemindersOnly: (accountId, workspaceId, remindersOnly) =>
+    ipcRenderer.invoke(IpcChannel.setSavedItemsRemindersOnly, {
+      accountId,
+      workspaceId,
+      remindersOnly,
+    }),
+  loadMoreSavedItems: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.loadMoreSavedItems, { accountId, workspaceId }),
+  saveMessage: (accountId, workspaceId, channelId, messageId, remindAt) =>
+    ipcRenderer.invoke(IpcChannel.saveMessage, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+      ...(remindAt === undefined ? {} : { remindAt }),
+    }),
+  unsaveMessage: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.unsaveMessage, { accountId, workspaceId, channelId, messageId }),
+  updateSavedItem: (accountId, workspaceId, savedItemId, update) =>
+    ipcRenderer.invoke(IpcChannel.updateSavedItem, {
+      accountId,
+      workspaceId,
+      savedItemId,
+      update,
+    }),
+  deleteSavedItem: (accountId, workspaceId, savedItemId) =>
+    ipcRenderer.invoke(IpcChannel.deleteSavedItem, { accountId, workspaceId, savedItemId }),
+  openSavedItem: (accountId, workspaceId, target) =>
+    ipcRenderer.invoke(IpcChannel.openSavedItem, { accountId, workspaceId, target }),
+  onSavedItemsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: SavedItemsViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.savedItemsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.savedItemsChanged, handler);
+    };
+  },
   docs: () => ipcRenderer.invoke(IpcChannel.getDocs),
   refreshDocs: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.refreshDocs, { accountId, workspaceId }),

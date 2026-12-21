@@ -1,0 +1,494 @@
+import { assert, describe, it } from "@effect/vitest";
+import { type LiveNotice, pinLimitRefusal, type SavedItemsView } from "@zeke/shared";
+import { Effect, Layer, Random } from "effect";
+import { TestClock } from "effect/testing";
+import { afterEach } from "vitest";
+import type { PinsChange } from "../src/pinsIpc.ts";
+import type { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
+import { Channels } from "../src/main/channels/Channels.ts";
+import type { Live } from "../src/main/live/Live.ts";
+import type { Members } from "../src/main/members/Members.ts";
+import { Messages } from "../src/main/messages/Messages.ts";
+import type { NotificationSettings } from "../src/main/notificationSettings/NotificationSettings.ts";
+import { Pins, PinsListener } from "../src/main/pins/Pins.ts";
+import { makePinsIpcHandlers } from "../src/main/pins/pinsIpc.ts";
+import { SavedItems, SavedItemsListener } from "../src/main/savedItems/SavedItems.ts";
+import { makeSavedItemsIpcHandlers } from "../src/main/savedItems/savedItemsIpc.ts";
+import { ServerApi } from "../src/main/ServerApi.ts";
+import type { Unread } from "../src/main/unread/Unread.ts";
+import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
+import { IpcChannel } from "../src/ipc.ts";
+import {
+  ada,
+  grace,
+  makeWorld,
+  scheme,
+  sealForTest,
+  settle,
+  type TestWorld,
+  waitForView,
+} from "./accountsFakes.ts";
+import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
+import { type LiveWorld, liveLayer, makeLiveWorld, waitForLive, waitUntil } from "./liveFakes.ts";
+import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
+import { installMessageRoutes, makeMessagesWorld, waitForMessages } from "./messagesFakes.ts";
+import { installPinsAndSavedRoutes, savedItem } from "./pinsAndSavedRoutes.ts";
+import { makeWorkspacesWorld, serverAddressOf, waitForWorkspaces } from "./workspacesFakes.ts";
+
+/**
+ * Pins and "Save for later" in the main process (`Pins.ts`,
+ * `SavedItems.ts`), over the fake server and the fake room: reading a
+ * channel's pins, a pin showing at once on its row and in the channel's
+ * count, a refusal said in plain words, the room's `PinsChanged`; the
+ * saved list loading by itself with its counts, its tabs, saving and
+ * unsaving a message shown on its row, the room's `SavedItemsChanged`
+ * moving the due count at once, and a reminder's notification.
+ */
+
+type Services =
+  | Pins
+  | SavedItems
+  | Unread
+  | Live
+  | Messages
+  | Channels
+  | Members
+  | Workspaces
+  | Accounts
+  | NotificationSettings;
+
+const savedId = (index: number) => `${String(index).padStart(8, "0")}-aaaa-4000-8000-000000000000`;
+
+const adaWorld = () => {
+  const world = makeWorld({ cache: Cache.layer({ folder: makeCacheFolder() }) });
+  installMemberRoutes(world.server);
+  const routes = installChannelRoutes(world.server);
+  const messageRoutes = installMessageRoutes(world.server, routes);
+  const pinsAndSaved = installPinsAndSavedRoutes(world.server);
+  const liveWorld = makeLiveWorld(world);
+  const token = world.server.addSession(ada);
+  world.file.contents = JSON.stringify({
+    version: 1,
+    accounts: [{ ...ada, encryptedToken: sealForTest(token) }],
+  });
+  const engine = world.server.addWorkspace("Analytical Engine", [
+    [ada, "owner"],
+    [grace, "member"],
+  ]);
+  const workspace = world.server.workspaces.find((candidate) => candidate.id === engine);
+  if (workspace === undefined) throw new Error("No workspace");
+  const general = routes.generalOf(workspace);
+  const plan = messageRoutes.post(general, grace, "Please read the plan");
+  const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+  return { world, liveWorld, routes, messageRoutes, pinsAndSaved, engine, general, plan, key };
+};
+
+type AdaWorld = ReturnType<typeof adaWorld>;
+
+const middleRandom: Random.Random = { nextDoubleUnsafe: () => 0.5, nextIntUnsafe: () => 0 };
+
+const run = <A, E>(
+  world: TestWorld,
+  liveWorld: LiveWorld,
+  use: (heard: {
+    readonly savedViews: Array<SavedItemsView>;
+    readonly pinChanges: Array<PinsChange>;
+  }) => Effect.Effect<A, E, Services>,
+) => {
+  const savedViews: Array<SavedItemsView> = [];
+  const pinChanges: Array<PinsChange> = [];
+  const server = ServerApi.layer({
+    serverAddress: serverAddressOf(),
+    scheme,
+    fetch: world.server.fetch,
+  });
+  const listeners = Layer.mergeAll(
+    Layer.succeed(
+      SavedItemsListener,
+      SavedItemsListener.of({ changed: (view) => Effect.sync(() => savedViews.push(view)) }),
+    ),
+    Layer.succeed(
+      PinsListener,
+      PinsListener.of({ changed: (change) => Effect.sync(() => pinChanges.push(change)) }),
+    ),
+  );
+  return Effect.gen(function* () {
+    yield* waitForView((view) => view.accounts.every((account) => account.status === "signed-in"));
+    yield* waitForWorkspaces((view) =>
+      view.accounts.every((account) => account.status !== "loading"),
+    );
+    yield* waitForChannels((view) => view.workspace?.status === "loaded");
+    yield* waitForMessages((view) => view.channel?.status === "loaded");
+    yield* waitUntil("the connection open", () => liveWorld.room.openSockets().length > 0);
+    yield* waitForLive((view) => view.workspace?.connection === "connected");
+    yield* waitForSaved((view) => view.workspace?.loadStatus === "loaded");
+    return yield* use({ savedViews, pinChanges });
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(Pins.layer, SavedItems.layer).pipe(
+        Layer.provide([server, listeners]),
+        Layer.provideMerge(
+          liveLayer(
+            world,
+            makeWorkspacesWorld(),
+            makeMembersWorld(),
+            makeChannelsWorld(),
+            makeMessagesWorld(),
+            liveWorld,
+          ),
+        ),
+      ),
+    ),
+    Effect.provideService(Random.Random, middleRandom),
+  );
+};
+
+const waitForSaved = (done: (view: SavedItemsView) => boolean) =>
+  Effect.gen(function* () {
+    const saved = yield* SavedItems;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const view = yield* saved.view;
+      if (done(view)) return view;
+      yield* settle;
+    }
+    return yield* Effect.die(new Error("The saved messages never got there"));
+  });
+
+const settleALot = Effect.gen(function* () {
+  for (let index = 0; index < 20; index += 1) yield* settle;
+});
+
+const roomSays = (setup: AdaWorld, notice: LiveNotice) => {
+  for (const socket of setup.liveWorld.room.openSockets(setup.engine)) socket.notify(notice);
+};
+
+/** The message `id` of the main list, as the window gets it. */
+const shownMessage = (id: string) =>
+  Effect.gen(function* () {
+    const view = yield* (yield* Messages).view;
+    return view.channel?.messages.find((message) => message.id === id);
+  });
+
+/** The channel `id` of the list, as the window gets it. */
+const shownChannel = (id: string) =>
+  Effect.gen(function* () {
+    const view = yield* (yield* Channels).view;
+    return view.workspace?.channels.find((channel) => channel.id === id);
+  });
+
+afterEach(removeCacheFolders);
+
+describe("Pins", () => {
+  it.effect("reads a channel's pins through the window's call, encoded for IPC", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.pinsAndSaved.pinnedCount = 1;
+      setup.pinsAndSaved.pins = [
+        {
+          id: setup.plan.id,
+          channelId: setup.general.id,
+          sequence: 1,
+          position: 1,
+          parentMessageId: null,
+          text: "Please read the plan",
+          mentions: null,
+          author: { _tag: "Person", userId: grace.id, name: "Grace", image: null },
+          slackAuthor: null,
+          createdAt: "2026-12-19T09:00:00.000Z",
+          editedAt: null,
+          replyCount: 0,
+          files: [],
+          docShared: null,
+          pinnedByUserId: ada.id,
+          pinnedByName: "Ada",
+          pinnedAt: "2026-12-20T09:00:00.000Z",
+          isSaved: false,
+        },
+      ];
+      yield* run(setup.world, setup.liveWorld, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makePinsIpcHandlers;
+          const answer = yield* handlers[IpcChannel.listChannelPins]({ ...setup.key });
+          assert.strictEqual(answer.status, "loaded");
+          if (answer.status !== "loaded") return;
+          assert.strictEqual(answer.list.totalCount, 1);
+          assert.strictEqual(answer.list.items[0]?.pinnedByName, "Ada");
+          const refused = yield* handlers[IpcChannel.listChannelPins]({ accountId: ada.id });
+          assert.strictEqual(refused.status, "error");
+        }),
+      );
+    }),
+  );
+
+  it.effect("shows a pin at once on its row and in the channel's count, and tells the window", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup.world, setup.liveWorld, ({ pinChanges }) =>
+        Effect.gen(function* () {
+          const pins = yield* Pins;
+          const answer = yield* pins.pin(setup.key, setup.plan.id);
+          assert.deepStrictEqual(answer, { ok: true, pinnedCount: 1 });
+          const message = yield* shownMessage(setup.plan.id);
+          assert.deepStrictEqual(message?.pinned, {
+            pinnedByName: "Ada",
+            pinnedAt: "2026-12-21T10:00:00.000Z",
+          });
+          assert.strictEqual((yield* shownChannel(setup.general.id))?.pinnedCount, 1);
+          assert.deepStrictEqual(pinChanges.at(-1), { ...setup.key, pinnedCount: 1 });
+
+          const unpinned = yield* pins.unpin(setup.key, setup.plan.id);
+          assert.deepStrictEqual(unpinned, { ok: true, pinnedCount: 0 });
+          assert.isUndefined((yield* shownMessage(setup.plan.id))?.pinned);
+          assert.strictEqual((yield* shownChannel(setup.general.id))?.pinnedCount, 0);
+        }),
+      );
+    }),
+  );
+
+  it.effect("says why a pin did not take, over the messages too", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.pinsAndSaved.pinLimit = true;
+      yield* run(setup.world, setup.liveWorld, () =>
+        Effect.gen(function* () {
+          const answer = yield* (yield* Pins).pin(setup.key, setup.plan.id);
+          assert.deepStrictEqual(answer, { ok: false, message: pinLimitRefusal });
+          assert.strictEqual((yield* (yield* Messages).view).notice, pinLimitRefusal);
+          assert.isUndefined((yield* shownMessage(setup.plan.id))?.pinned);
+        }),
+      );
+    }),
+  );
+
+  it.effect("follows the room's PinsChanged: the channel's count, and the window", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup.world, setup.liveWorld, ({ pinChanges }) =>
+        Effect.gen(function* () {
+          roomSays(setup, { _tag: "PinsChanged", channelId: setup.general.id, pinnedCount: 3 });
+          yield* waitUntil("the count heard", () => pinChanges.length > 0);
+          yield* settleALot;
+          assert.strictEqual((yield* shownChannel(setup.general.id))?.pinnedCount, 3);
+          assert.deepStrictEqual(pinChanges.at(-1), { ...setup.key, pinnedCount: 3 });
+        }),
+      );
+    }),
+  );
+});
+
+describe("Saved for later", () => {
+  it.effect("loads by itself for the selected workspace, with its counts, and its tabs ask", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.pinsAndSaved.saved = [
+        savedItem(savedId(1), setup.plan.id, setup.general.id, {
+          remindAt: "2026-12-20T08:00:00.000Z",
+          isDue: true,
+        }),
+        savedItem(savedId(2), setup.plan.id, setup.general.id, { status: "archived" }),
+      ];
+      setup.pinsAndSaved.dueCount = 1;
+      yield* run(setup.world, setup.liveWorld, () =>
+        Effect.gen(function* () {
+          const saved = yield* SavedItems;
+          const first = yield* saved.view;
+          assert.deepStrictEqual(
+            first.workspace?.items.map((item) => item.id),
+            [savedId(1)],
+          );
+          assert.deepStrictEqual(first.workspace?.counts, {
+            inProgress: 1,
+            archived: 1,
+            completed: 0,
+            due: 1,
+          });
+          yield* saved.setStatus(ada.id, setup.engine, "archived");
+          const archived = yield* waitForSaved((view) => view.workspace?.status === "archived");
+          assert.deepStrictEqual(
+            archived.workspace?.items.map((item) => item.id),
+            [savedId(2)],
+          );
+          assert.strictEqual(setup.pinsAndSaved.listQueries.at(-1)?.get("status"), "archived");
+          yield* saved.setRemindersOnly(ada.id, setup.engine, true);
+          assert.strictEqual(setup.pinsAndSaved.listQueries.at(-1)?.get("remindersOnly"), "1");
+        }),
+      );
+    }),
+  );
+
+  it.effect("saves and unsaves a message, shown on its row at once", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup.world, setup.liveWorld, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeSavedItemsIpcHandlers;
+          const saved = yield* handlers[IpcChannel.saveMessage]({
+            ...setup.key,
+            messageId: setup.plan.id,
+            remindAt: "2099-01-01T09:00:00Z",
+          });
+          assert.deepStrictEqual(saved, { ok: true });
+          assert.isTrue((yield* shownMessage(setup.plan.id))?.isSaved);
+          const sent = setup.world.server.requests.findLast((request) =>
+            request.path.endsWith("/save"),
+          );
+          assert.strictEqual(sent?.method, "PUT");
+          assert.include(sent?.body ?? "", "2099-01-01T09:00:00");
+
+          const unsaved = yield* handlers[IpcChannel.unsaveMessage]({
+            ...setup.key,
+            messageId: setup.plan.id,
+          });
+          assert.deepStrictEqual(unsaved, { ok: true });
+          assert.isUndefined((yield* shownMessage(setup.plan.id))?.isSaved);
+
+          const bad = yield* handlers[IpcChannel.saveMessage]({
+            ...setup.key,
+            messageId: setup.plan.id,
+            remindAt: "tomorrow",
+          });
+          assert.isFalse(bad.ok);
+        }),
+      );
+    }),
+  );
+
+  it.effect("completes, archives and reminds a saved item from the window", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.pinsAndSaved.saved = [savedItem(savedId(1), setup.plan.id, setup.general.id)];
+      yield* run(setup.world, setup.liveWorld, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeSavedItemsIpcHandlers;
+          const completed = yield* handlers[IpcChannel.updateSavedItem]({
+            accountId: ada.id,
+            workspaceId: setup.engine,
+            savedItemId: savedId(1),
+            update: { status: "completed" },
+          });
+          assert.deepStrictEqual(completed, { ok: true });
+          const view = yield* (yield* SavedItems).view;
+          // It leaves In progress at once, and the counts move with it.
+          assert.deepStrictEqual(view.workspace?.items, []);
+          assert.strictEqual(view.workspace?.counts.completed, 1);
+          const empty = yield* handlers[IpcChannel.updateSavedItem]({
+            accountId: ada.id,
+            workspaceId: setup.engine,
+            savedItemId: savedId(1),
+            update: {},
+          });
+          assert.isFalse(empty.ok);
+          const gone = yield* handlers[IpcChannel.deleteSavedItem]({
+            accountId: ada.id,
+            workspaceId: setup.engine,
+            savedItemId: savedId(9),
+          });
+          assert.deepStrictEqual(gone, { ok: true });
+        }),
+      );
+    }),
+  );
+
+  it.effect("shows the room's due count at once, then reads the list again", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup.world, setup.liveWorld, () =>
+        Effect.gen(function* () {
+          const queries = setup.pinsAndSaved.listQueries.length;
+          roomSays(setup, { _tag: "SavedItemsChanged", dueCount: 4, remindedItemId: null });
+          const view = yield* waitForSaved((next) => next.workspace?.counts.due === 4);
+          assert.strictEqual(view.workspace?.counts.due, 4);
+          yield* TestClock.adjust("500 millis");
+          yield* waitUntil(
+            "the list read again",
+            () => setup.pinsAndSaved.listQueries.length > queries,
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("shows a reminder's notification, which names its place and message", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.pinsAndSaved.saved = [
+        savedItem(savedId(1), setup.plan.id, setup.general.id, {
+          remindAt: "2026-12-20T08:00:00.000Z",
+          isDue: true,
+        }),
+      ];
+      yield* run(setup.world, setup.liveWorld, () =>
+        Effect.gen(function* () {
+          yield* waitUntil("the settings loaded", () =>
+            setup.world.server.requests.some((request) =>
+              request.path.includes("notification-settings"),
+            ),
+          );
+          yield* settleALot;
+          const before = setup.liveWorld.notifier.shown.length;
+          roomSays(setup, {
+            _tag: "SavedItemsChanged",
+            dueCount: 1,
+            remindedItemId: savedId(1),
+          });
+          yield* waitUntil(
+            "the reminder shown",
+            () => setup.liveWorld.notifier.shown.length > before,
+          );
+          const shown = setup.liveWorld.notifier.shown.at(-1);
+          assert.strictEqual(shown?.title, "Reminder · # general");
+          assert.include(shown?.body ?? "", "Please read the plan");
+          assert.strictEqual(shown?.id, `saved-reminder:${savedId(1)}`);
+
+          // A duplicate room notice for the same fired reminder does not re-notify.
+          const afterFirst = setup.liveWorld.notifier.shown.length;
+          roomSays(setup, {
+            _tag: "SavedItemsChanged",
+            dueCount: 1,
+            remindedItemId: savedId(1),
+          });
+          yield* settleALot;
+          assert.strictEqual(setup.liveWorld.notifier.shown.length, afterFirst);
+
+          // A snoozed (not due) item never notifies even if a stale room notice names it.
+          setup.pinsAndSaved.saved = [
+            savedItem(savedId(2), setup.plan.id, setup.general.id, {
+              remindAt: "2026-12-25T08:00:00.000Z",
+              isDue: false,
+            }),
+          ];
+          roomSays(setup, {
+            _tag: "SavedItemsChanged",
+            dueCount: 0,
+            remindedItemId: savedId(2),
+          });
+          yield* settleALot;
+          assert.strictEqual(setup.liveWorld.notifier.shown.length, afterFirst);
+
+          // A newly due reminder past the first 50 overdue items still notifies by following nextCursor.
+          const overdue = Array.from({ length: 55 }, (_, index) =>
+            savedItem(savedId(index + 10), setup.plan.id, setup.general.id, {
+              remindAt: "2026-12-20T08:00:00.000Z",
+              remindedAt: "2026-12-20T08:00:00.000Z",
+              isDue: true,
+            }),
+          );
+          setup.pinsAndSaved.saved = overdue;
+          const lateId = savedId(64);
+          roomSays(setup, {
+            _tag: "SavedItemsChanged",
+            dueCount: 55,
+            remindedItemId: lateId,
+          });
+          yield* waitUntil(
+            "the reminder on page 2 shown",
+            () => setup.liveWorld.notifier.shown.length > afterFirst,
+          );
+          assert.strictEqual(setup.liveWorld.notifier.shown.at(-1)?.id, `saved-reminder:${lateId}`);
+        }),
+      );
+    }),
+  );
+});

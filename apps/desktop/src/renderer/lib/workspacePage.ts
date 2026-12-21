@@ -16,6 +16,7 @@ export type WorkspacePage =
   | "members"
   | "invite"
   | "inbox"
+  | "later"
   | "docs"
   | "studio"
   | "threads"
@@ -27,6 +28,7 @@ const pagePlaces: ReadonlySet<Place> = new Set<Place>([
   "members",
   "browse-channels",
   "inbox",
+  "later",
   "docs",
   "studio",
 ]);

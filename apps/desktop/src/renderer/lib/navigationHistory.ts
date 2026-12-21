@@ -13,7 +13,7 @@
  * quick switcher open.
  */
 export type Place =
-  "home" | "dms" | "inbox" | "docs" | "studio" | "members" | "invite" | "browse-channels";
+  "home" | "dms" | "inbox" | "later" | "docs" | "studio" | "members" | "invite" | "browse-channels";
 
 /**
  * One stop in the history: a place, and the channel or conversation shown
@@ -164,6 +164,7 @@ export interface Screen {
 /** The places that never show a channel of their own. */
 const placesWithoutChannel: ReadonlySet<Place> = new Set([
   "inbox",
+  "later",
   "docs",
   "studio",
   "members",

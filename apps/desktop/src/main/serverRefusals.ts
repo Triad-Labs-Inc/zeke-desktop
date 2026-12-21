@@ -32,7 +32,13 @@ import {
   emailInviteTryLaterMessage,
   MemberNotFound,
   MessageNotFound,
+  MessageNotPinnable,
+  messageNotPinnableRefusal,
+  PinLimitReached,
+  pinLimitRefusal,
   ReactingTooFast,
+  SavedItemNotFound,
+  savedItemNotFoundRefusal,
   refusalStatuses,
   ReplyNotAllowed,
   SlackFileTryLater,
@@ -282,6 +288,15 @@ export const channelArchived = new ChannelArchived({ message: archivedChannelRef
 
 /** Only a reply's send and a thread's read answer it: no such message to reply to. */
 export const noSuchMessage = new MessageNotFound({ message: "No such message." });
+
+/** A pin past the most a channel keeps pinned. */
+export const pinLimitReached = new PinLimitReached({ message: pinLimitRefusal });
+
+/** A pin of a history line or a Slack link's line. */
+export const messageNotPinnable = new MessageNotPinnable({ message: messageNotPinnableRefusal });
+
+/** A saved item that is not the person's, or whose message they can no longer read. */
+export const noSuchSavedItem = new SavedItemNotFound({ message: savedItemNotFoundRefusal });
 
 /** Only a reply's send answers it: the message it replies to cannot have a thread. */
 export const cannotReply = new ReplyNotAllowed({ message: "This message cannot be replied to." });

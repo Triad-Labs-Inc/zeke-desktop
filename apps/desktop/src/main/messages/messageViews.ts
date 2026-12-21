@@ -302,6 +302,16 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
     ...(!deleted && !fromSlack && message.linkPreviewsRemoved === true
       ? { linkPreviewsRemoved: true as const }
       : {}),
+    // Never its pinner's id: the window shows a name.
+    ...(deleted || message.pinned === undefined || message.pinned === null
+      ? {}
+      : {
+          pinned: {
+            pinnedByName: message.pinned.pinnedByName,
+            pinnedAt: message.pinned.pinnedAt,
+          },
+        }),
+    ...(!deleted && message.isSaved === true ? { isSaved: true as const } : {}),
   });
 };
 
@@ -464,15 +474,35 @@ export const newerMessage = (
     incoming.slackFiles !== undefined && bringsSlackReasons(withMedia, incoming)
       ? { ...withMedia, slackFiles: incoming.slackFiles }
       : withMedia;
-  const base =
+  const onlyInZekeTaken =
     preferIncomingOnlyInZeke && incoming.change === known.change && !withSlackFiles.deleted
       ? withOnlyInZeke(withSlackFiles, incoming.onlyInZeke)
       : withSlackFiles;
+  // Saving takes no `change`: the newest read says it.
+  const base =
+    incoming.change === known.change && !onlyInZekeTaken.deleted
+      ? withSavedFlag(onlyInZekeTaken, incoming.isSaved === true)
+      : onlyInZekeTaken;
   if (!bringsSummaryWhole(known, incoming, dropped)) {
     return base;
   }
   const thread = outrightSummary(incoming.thread, known.thread, accountId);
   return thread === base.thread ? base : { ...base, thread };
+};
+
+/**
+ * `message` saved for later (`saved`) or not, as the person's own save or
+ * the newest read says; `message` itself when it already says so.
+ */
+export const withSavedFlag = (message: MessageViewEncoded, saved: boolean): MessageViewEncoded => {
+  if ((message.isSaved === true) === saved) {
+    return message;
+  }
+  if (saved) {
+    return { ...message, isSaved: true };
+  }
+  const { isSaved: _dropped, ...rest } = message;
+  return rest;
 };
 
 /** Reconciles `onlyInZeke` without allocating when unchanged, omitting the key when absent. */

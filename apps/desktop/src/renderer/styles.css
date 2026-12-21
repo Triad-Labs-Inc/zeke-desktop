@@ -657,9 +657,9 @@
 }
 
 /*
- * Find in the channel (⌘F, channel-find-bar.tsx, useFindHighlights.ts):
- * every loaded message it matched on a faint clay tint, and the one
- * stepped to a step stronger, inside a 1px hairline of clay all round
+ * Search in the channel (⌘F, channel-search-drawer.tsx, useFindHighlights.ts):
+ * a message it matched on a faint clay tint, and the one a result
+ * brought into view a step stronger, inside a 1px hairline of clay all round
  * (never a stripe on one side). Unlayered, so it wins over a row's own
  * background (the open thread's band), in both themes.
  */

@@ -598,6 +598,7 @@ export const fromConversation = (conversation: Conversation, accountId: string):
   // Includes Slack-only participants so group size and header counts match everyone in the DM.
   memberCount: conversation.people.length + (conversation.slackPeople?.length ?? 0),
   ...(conversation.isFavorite === undefined ? {} : { isFavorite: conversation.isFavorite }),
+  ...(conversation.pinnedCount === undefined ? {} : { pinnedCount: conversation.pinnedCount }),
   conversation: {
     people: conversation.people.map((person) => ({
       userId: person.userId,
