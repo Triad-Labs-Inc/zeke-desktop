@@ -326,16 +326,17 @@ describe("the reminder sweep", () => {
               remindedItemId: item.id,
             },
           ]);
-          assert.deepStrictEqual(team.pushJobs, [
-            {
-              kind: "saved_reminder",
-              workspaceId: team.workspaceId,
-              userId: team.ada.user.id,
-              savedItemId: item.id,
-              channelId: general,
-              messageId,
-            },
-          ]);
+          assert.lengthOf(team.pushJobs, 1);
+          const firstJob = team.pushJobs[0];
+          if (firstJob?.kind !== "saved_reminder") {
+            assert.fail("expected a saved_reminder push job");
+          }
+          assert.strictEqual(firstJob.workspaceId, team.workspaceId);
+          assert.strictEqual(firstJob.userId, team.ada.user.id);
+          assert.strictEqual(firstJob.savedItemId, item.id);
+          assert.strictEqual(firstJob.channelId, general);
+          assert.strictEqual(firstJob.messageId, messageId);
+          assert.isString(firstJob.remindedAt);
           const consumer = yield* makeConsumer(team);
           yield* consumer.deliverQueued;
           assert.lengthOf(consumer.requests, 1);
@@ -398,7 +399,8 @@ describe("the reminder sweep", () => {
           yield* consumer.deliverQueued;
           assert.deepStrictEqual(consumer.requests, []);
 
-          // Snoozing a claimed reminder before the push job runs also suppresses the stale push.
+          // Snoozing a claimed reminder and firing a replacement claim leaves an
+          // older delayed job unable to deliver a second alert.
           const messageId2 = yield* send(team, team.linus, general, "snooze me");
           const item2 = yield* expectJson(
             yield* save(team, team.ada, general, messageId2, { remindAt: inAnHour() }),
@@ -409,6 +411,7 @@ describe("the reminder sweep", () => {
           team.pushJobs.splice(0);
           yield* sweep(team);
           assert.lengthOf(team.pushJobs, 1);
+          const staleJob = team.pushJobs[0];
           yield* expectJson(
             yield* team.fetch(
               savedItemPath(team.workspaceId, item2.id),
@@ -420,16 +423,55 @@ describe("the reminder sweep", () => {
           yield* consumer.deliverQueued;
           assert.deepStrictEqual(consumer.requests, []);
 
+          // Even after the replacement reminder becomes due and is claimed,
+          // the older job's remindedAt no longer matches so it sends nothing.
+          yield* onDatabase(team.database, makeSavedRemindersDueForTests([item2.id]));
+          team.pushJobs.splice(0);
+          yield* sweep(team);
+          assert.lengthOf(team.pushJobs, 1);
+          team.pushJobs.splice(0);
+          if (staleJob !== undefined) {
+            team.pushJobs.push(staleJob);
+          }
+          yield* consumer.deliverQueued;
+          assert.deepStrictEqual(consumer.requests, []);
+
           // Unstorable years on remindAt or cursors answer 400 rather than 503.
           const badYear = yield* save(team, team.ada, general, messageId2, {
             remindAt: "0000-06-01T00:00:00.000Z",
           });
           assert.strictEqual(badYear.status, 400);
           const badCursor = yield* team.fetch(
-            `${workspaceSavedItemsPath(team.workspaceId)}?cursor=0~infinity~0000-01-01T00:00:00Z~${item2.id}`,
+            `${workspaceSavedItemsPath(team.workspaceId)}?cursor=infinity~0000-01-01T00:00:00Z~${item2.id}`,
             { headers: { authorization: `Bearer ${team.ada.token}` } },
           );
           assert.strictEqual(badCursor.status, 400);
+
+          // A queue send failure releases the claim so the next sweep retries and delivers it.
+          const messageId3 = yield* send(team, team.linus, general, "retry queue send");
+          const item3 = yield* expectJson(
+            yield* save(team, team.ada, general, messageId3, { remindAt: inAnHour() }),
+            200,
+            SavedItem,
+          );
+          yield* onDatabase(team.database, makeSavedRemindersDueForTests([item3.id]));
+          takeTold(team);
+          const failingPush = Push.of({
+            ...Push.none,
+            savedReminder: () => Effect.succeed(false),
+          });
+          const failedRun = yield* savedReminderSweep(
+            SavedItems.fromDatabase(team.database, { onlyWorkspaceIds: [team.workspaceId] }),
+          ).pipe(
+            Effect.provideService(Rooms, team.rooms),
+            Effect.provideService(Push, failingPush),
+          );
+          assert.deepStrictEqual(failedRun, { claimed: 1, delivered: 0, failed: true });
+          assert.deepStrictEqual(takeTold(team), []);
+          team.pushJobs.splice(0);
+          const retriedRun = yield* sweep(team);
+          assert.deepStrictEqual(retriedRun, { claimed: 1, delivered: 1, failed: false });
+          assert.lengthOf(team.pushJobs, 1);
         }),
       ),
     timeout,

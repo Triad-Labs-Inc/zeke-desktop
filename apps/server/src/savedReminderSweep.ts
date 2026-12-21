@@ -54,24 +54,39 @@ export const savedReminderSweep = (
     );
     const push = yield* Push;
     let delivered = 0;
+    let enqueueFailed = false;
     for (const reminder of claimed.reminders) {
       if (!reminder.deliverable) {
         continue;
       }
       const owner = { workspaceId: reminder.workspaceId, userId: reminder.userId };
-      yield* tellSavedItemsChanged(owner, reminder.dueCount, reminder.savedItemId);
-      yield* push.savedReminder({
+      const queued = yield* push.savedReminder({
         ...owner,
         savedItemId: reminder.savedItemId,
         channelId: reminder.channelId,
         messageId: reminder.messageId,
+        remindedAt: reminder.remindedAt,
       });
+      if (!queued) {
+        enqueueFailed = true;
+        yield* savedItems
+          .releaseClaim(reminder.savedItemId, reminder.remindedAt)
+          .pipe(
+            Effect.catchCause(() =>
+              Effect.logWarning(
+                "Releasing a failed reminder claim failed; the next run continues.",
+              ),
+            ),
+          );
+        continue;
+      }
+      yield* tellSavedItemsChanged(owner, reminder.dueCount, reminder.savedItemId);
       delivered += 1;
     }
     const counts: SavedReminderSweepCounts = {
       claimed: claimed.reminders.length,
       delivered,
-      failed: claimed.failed,
+      failed: claimed.failed || enqueueFailed,
     };
     if (counts.claimed > 0) {
       yield* Effect.logInfo("The saved reminders ran.").pipe(Effect.annotateLogs({ ...counts }));

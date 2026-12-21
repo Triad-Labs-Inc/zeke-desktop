@@ -140,13 +140,13 @@ export interface SavedItemCountsDetails {
 }
 
 /**
- * Where a page continues: its last item's place in the order (`bucket`:
- * due, upcoming, then without a reminder, for `in_progress`; 0 for every
- * other status), its reminder (`infinity` for none), its last change
- * exactly as Postgres stored it, and its id.
+ * Where a page continues: its last item's reminder key (`infinity` for
+ * none, or for statuses other than `in_progress`), its last change
+ * exactly as Postgres stored it, and its id. Because due reminders always
+ * precede upcoming ones by timestamp alone (`remind_at <= now()` < `remind_at > now()`),
+ * the order needs no time-dependent bucket and never skips rows as time passes.
  */
 export interface SavedItemsCursor {
-  readonly bucket: number;
   readonly remindKey: string;
   readonly updatedAt: string;
   readonly id: string;
@@ -285,9 +285,6 @@ type SavedItemsFilter =
 export const savedItemsStatement = (owner: SavedItemOwner, filter: SavedItemsFilter) => {
   const reach = savedItemReach(listAliases);
   const inProgress = filter.kind === "page" ? filter.query.status === "in_progress" : false;
-  const bucket = inProgress
-    ? sql`case when reach.is_due then 0 when reach.remind_at is not null then 1 else 2 end`
-    : sql`0`;
   const remindKey = inProgress
     ? sql`coalesce(reach.remind_at, 'infinity'::timestamptz)`
     : sql`'infinity'::timestamptz`;
@@ -309,8 +306,8 @@ export const savedItemsStatement = (owner: SavedItemOwner, filter: SavedItemsFil
   const after =
     cursor === undefined
       ? sql`true`
-      : sql`((ordered.bucket, ordered.remind_key) > (${cursor.bucket}::int, ${cursor.remindKey}::timestamptz)
-          or ((ordered.bucket, ordered.remind_key) = (${cursor.bucket}::int, ${cursor.remindKey}::timestamptz)
+      : sql`(ordered.remind_key > ${cursor.remindKey}::timestamptz
+          or (ordered.remind_key = ${cursor.remindKey}::timestamptz
             and (ordered.updated_at, ordered.id) < (${cursor.updatedAt}::timestamptz, ${cursor.id}::uuid)))`;
   return sql`with reach as (
     select item.id, item.status, item.remind_at, item.reminded_at, item.saved_at,
@@ -328,17 +325,16 @@ export const savedItemsStatement = (owner: SavedItemOwner, filter: SavedItemsFil
     from reach
   ), page as (
     select ordered.* from (
-      select reach.*, ${bucket} as bucket,
-        ${remindKey} as remind_key
+      select reach.*, ${remindKey} as remind_key
       from reach
       where ${sql.join(pageConditions, sql` and `)}
     ) as ordered
     where ${after}
-    order by ordered.bucket, ordered.remind_key, ordered.updated_at desc, ordered.id desc
+    order by ordered.remind_key, ordered.updated_at desc, ordered.id desc
     limit ${limit}
   )
   select counts.in_progress, counts.archived, counts.completed, counts.due,
-    page.id as item_id, page.status, page.is_due, page.bucket,
+    page.id as item_id, page.status, page.is_due,
     ${exactTime(sql`page.remind_at`)} as remind_at,
     ${exactTime(sql`page.reminded_at`)} as reminded_at,
     ${exactTime(sql`page.saved_at`)} as saved_at,
@@ -357,7 +353,7 @@ export const savedItemsStatement = (owner: SavedItemOwner, filter: SavedItemsFil
   left join ${channels} as place
     on place.id = page.channel_id and place.workspace_id = ${owner.workspaceId}::uuid
   left join ${users} as author on author.id = message.author_user_id
-  order by page.bucket, page.remind_key, page.updated_at desc, page.id desc`;
+  order by page.remind_key, page.updated_at desc, page.id desc`;
 };
 
 /** The counts every row of {@link savedItemsStatement} carries. */
@@ -378,7 +374,6 @@ interface ItemRow extends CountsRow, PlaceRow, MessageAuthorRow {
   readonly item_id: string;
   readonly status: SavedItemStatus;
   readonly is_due: boolean;
-  readonly bucket: number;
   readonly remind_at: string | null;
   readonly reminded_at: string | null;
   readonly saved_at: string;
@@ -733,7 +728,6 @@ export const listSavedItems = (
       nextCursor:
         hasMore && last !== undefined
           ? {
-              bucket: last.bucket,
               remindKey: last.cursor_remind,
               updatedAt: last.updated_at,
               id: last.item_id,
@@ -744,9 +738,6 @@ export const listSavedItems = (
 
 /** Whether `cursor` is of the form a page answers. */
 export const isSavedItemsCursor = (cursor: SavedItemsCursor) =>
-  Number.isSafeInteger(cursor.bucket) &&
-  cursor.bucket >= 0 &&
-  cursor.bucket <= 2 &&
   (cursor.remindKey === "infinity" || isUtcInstantText(cursor.remindKey)) &&
   isUtcInstantText(cursor.updatedAt) &&
   uuidShape.test(cursor.id);
@@ -777,6 +768,8 @@ export interface ClaimedSavedReminder {
   readonly userId: string;
   readonly channelId: string;
   readonly messageId: string;
+  /** Exact Postgres UTC instant stamped on `reminded_at` by this claim. */
+  readonly remindedAt: string;
   /**
    * Whether its owner may still read it now (active, in reach): only then
    * is anyone told. A reminder that is not is claimed all the same, so it
@@ -825,6 +818,7 @@ export const claimDueSavedReminders = (
         readonly user_id: string;
         readonly channel_id: string;
         readonly message_id: string;
+        readonly reminded_at: string;
         readonly deliverable: boolean;
         readonly due_count: number | null;
       }>(
@@ -843,10 +837,11 @@ export const claimDueSavedReminders = (
           from due
           where stamped.id = due.id
           returning stamped.id, stamped.workspace_id, stamped.user_id,
-            stamped.channel_id, stamped.message_id
+            stamped.channel_id, stamped.message_id, stamped.reminded_at
         )
         select claimed.id, claimed.workspace_id, claimed.user_id, claimed.channel_id,
-          claimed.message_id, coalesce(reached.ok, false) as deliverable,
+          claimed.message_id, ${exactTime(sql`claimed.reminded_at`)} as reminded_at,
+          coalesce(reached.ok, false) as deliverable,
           case when coalesce(reached.ok, false) then counts.due_count end as due_count
         from claimed
         left join lateral (
@@ -866,7 +861,32 @@ export const claimDueSavedReminders = (
       userId: row.user_id,
       channelId: row.channel_id,
       messageId: row.message_id,
+      remindedAt: row.reminded_at,
       deliverable: row.deliverable,
       dueCount: row.due_count ?? 0,
     }));
   }).pipe(Effect.withSpan("claimDueSavedReminders"));
+
+/**
+ * Releases a claim when enqueueing its push job failed, only if `reminded_at`
+ * still holds this exact claim's timestamp so a concurrent snooze or clear is
+ * never overwritten. The next sweep tick retries it.
+ */
+export const releaseClaimedSavedReminder = (
+  savedItemId: string,
+  remindedAt: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(savedItemId) || !isUtcInstantText(remindedAt)) {
+      return;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .execute(
+        sql`update ${savedItems}
+          set reminded_at = null
+          where id = ${savedItemId}::uuid
+            and reminded_at = ${remindedAt}::timestamptz`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("releaseClaimedSavedReminder"));

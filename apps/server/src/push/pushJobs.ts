@@ -76,6 +76,7 @@ export const SavedReminderPushJob = Schema.Struct({
   savedItemId: Schema.String,
   channelId: Schema.String,
   messageId: Schema.String,
+  remindedAt: Schema.String,
   targetDeviceId: Schema.optionalKey(Schema.String),
 });
 

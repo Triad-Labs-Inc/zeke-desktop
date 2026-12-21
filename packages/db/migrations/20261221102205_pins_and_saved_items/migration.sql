@@ -27,6 +27,7 @@ CREATE INDEX "pinned_messages_pinned_by_user_id_idx" ON "pinned_messages" ("pinn
 CREATE UNIQUE INDEX "saved_items_workspace_id_user_id_message_id_idx" ON "saved_items" ("workspace_id","user_id","message_id");--> statement-breakpoint
 CREATE INDEX "saved_items_list_idx" ON "saved_items" ("workspace_id","user_id","status","updated_at");--> statement-breakpoint
 CREATE INDEX "saved_items_due_idx" ON "saved_items" ("remind_at") WHERE "status" = 'in_progress' and "remind_at" is not null and "reminded_at" is null;--> statement-breakpoint
+CREATE INDEX "saved_items_channel_id_idx" ON "saved_items" ("channel_id");--> statement-breakpoint
 CREATE INDEX "saved_items_message_id_idx" ON "saved_items" ("message_id");--> statement-breakpoint
 ALTER TABLE "pinned_messages" ADD CONSTRAINT "pinned_messages_pinned_by_user_id_users_id_fkey" FOREIGN KEY ("pinned_by_user_id") REFERENCES "users"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "pinned_messages" ADD CONSTRAINT "pinned_messages_channel_fkey" FOREIGN KEY ("channel_id","workspace_id") REFERENCES "channels"("id","workspace_id") ON DELETE CASCADE;--> statement-breakpoint

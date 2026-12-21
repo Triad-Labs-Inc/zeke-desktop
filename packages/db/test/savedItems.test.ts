@@ -426,12 +426,16 @@ describe("saved items", () => {
           yield* addChannelMember(yield* team.accessOf(team.owner, eng.id), guest);
           const message = yield* team.send(team.owner, eng.id, "remember me");
           const saved = yield* team.save(guest, eng.id, message, inAnHour());
+          yield* makeDue(saved.id);
+          const claimed = yield* team.claim();
+          const remindedAt = claimed[0]?.remindedAt ?? "2026-12-21T00:00:00.000000Z";
           const job = {
             workspaceId: team.workspaceId,
             userId: guest,
             savedItemId: saved.id,
             channelId: eng.id,
             messageId: message,
+            remindedAt,
           };
           // No device: nobody to push to, though in reach.
           assert.isUndefined(yield* readPushRecipientForSavedReminder(job));

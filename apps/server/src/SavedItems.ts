@@ -6,6 +6,7 @@ import {
   type Database,
   deleteSavedItem,
   listSavedItems,
+  releaseClaimedSavedReminder,
   type SavedItemDetails,
   type SavedItemPatch,
   type SavedItemsDue,
@@ -99,6 +100,11 @@ export class SavedItems extends Context.Service<
     readonly claimDue: (
       limit: number,
     ) => Effect.Effect<ReadonlyArray<ClaimedSavedReminder>, WorkspacesUnavailable>;
+    /** Releases a claim if push enqueueing failed so the next tick retries it. */
+    readonly releaseClaim: (
+      savedItemId: string,
+      remindedAt: string,
+    ) => Effect.Effect<void, WorkspacesUnavailable>;
   }
 >()("@zeke/server/SavedItems") {
   /** For a server without a database: every call answers 503, and nothing is ever due. */
@@ -110,6 +116,7 @@ export class SavedItems extends Context.Service<
     update: () => Effect.fail(workspacesUnavailable),
     remove: () => Effect.fail(workspacesUnavailable),
     claimDue: () => Effect.succeed([]),
+    releaseClaim: () => Effect.void,
   });
 
   /**
@@ -146,6 +153,10 @@ export class SavedItems extends Context.Service<
         ),
       claimDue: (limit) =>
         run(claimDueSavedReminders(limit, scope)).pipe(Effect.catchTags(databaseFailures)),
+      releaseClaim: (savedItemId, remindedAt) =>
+        run(releaseClaimedSavedReminder(savedItemId, remindedAt)).pipe(
+          Effect.catchTags(databaseFailures),
+        ),
     });
   };
 }

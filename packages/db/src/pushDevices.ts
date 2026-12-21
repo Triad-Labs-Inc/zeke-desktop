@@ -13,6 +13,7 @@ import {
   type NotificationSettingsValues,
 } from "@zeke/shared/notifySettings";
 import type { PushEnvironment, PushPlatform } from "@zeke/shared/PushDevices";
+import { isUtcInstantText } from "@zeke/shared/utcInstants";
 import { and, desc, eq, exists, gt, inArray, notInArray, sql } from "drizzle-orm";
 import { Duration, Effect, Option } from "effect";
 import {
@@ -679,6 +680,7 @@ export const readPushRecipientForSavedReminder = (input: {
   readonly savedItemId: string;
   readonly channelId: string;
   readonly messageId: string;
+  readonly remindedAt: string;
 }): Effect.Effect<
   | {
       readonly message: PushMessage;
@@ -694,7 +696,8 @@ export const readPushRecipientForSavedReminder = (input: {
       ![input.workspaceId, input.savedItemId, input.channelId, input.messageId].every((id) =>
         uuidShape.test(id),
       ) ||
-      input.userId.includes("\u0000")
+      input.userId.includes("\u0000") ||
+      !isUtcInstantText(input.remindedAt)
     ) {
       return undefined;
     }
@@ -729,7 +732,7 @@ export const readPushRecipientForSavedReminder = (input: {
             and item.status = 'in_progress'
             and item.remind_at is not null
             and item.remind_at <= now()
-            and item.reminded_at is not null
+            and item.reminded_at = ${input.remindedAt}::timestamptz
             and ${reach.readable}`,
         "objects",
       )

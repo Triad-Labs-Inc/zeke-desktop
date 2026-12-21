@@ -498,6 +498,7 @@ export {
 } from "./pins.ts";
 export {
   claimDueSavedReminders,
+  releaseClaimedSavedReminder,
   type ClaimedSavedReminder,
   countDueSavedItems,
   deleteSavedItem,

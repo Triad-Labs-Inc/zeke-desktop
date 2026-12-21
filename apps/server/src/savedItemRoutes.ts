@@ -77,25 +77,23 @@ const invalidUpdateRequest = new InvalidWorkspaceRequest({
 
 /** A page's cursor as the wire carries it. */
 const cursorText = (cursor: SavedItemsCursor) =>
-  `${String(cursor.bucket)}~${cursor.remindKey}~${cursor.updatedAt}~${cursor.id}`;
+  `${cursor.remindKey}~${cursor.updatedAt}~${cursor.id}`;
 
 /** A cursor read back from {@link cursorText}, or `undefined` when it is not one. */
 const readCursor = (text: string): SavedItemsCursor | undefined => {
-  const [bucket, remindKey, updatedAt, id, ...rest] = text.split("~");
+  const [remindKey, updatedAt, id, ...rest] = text.split("~");
   if (
-    bucket === undefined ||
     remindKey === undefined ||
     updatedAt === undefined ||
     id === undefined ||
     rest.length > 0 ||
-    !/^[0-2]$/.test(bucket) ||
     !(remindKey === "infinity" || isUtcInstantText(remindKey)) ||
     !isUtcInstantText(updatedAt) ||
     !uuidPattern.test(id)
   ) {
     return undefined;
   }
-  return { bucket: Number(bucket), remindKey, updatedAt, id: id.toLowerCase() };
+  return { remindKey, updatedAt, id: id.toLowerCase() };
 };
 
 /** The query of `GET saved`, or `undefined` when it is not one. */

@@ -2024,6 +2024,8 @@ export const savedItems = pgTable(
       .where(
         sql`${table.status} = 'in_progress' and ${table.remindAt} is not null and ${table.remindedAt} is null`,
       ),
+    // The channel's foreign key when a channel is deleted (including Slack DM removal).
+    index("saved_items_channel_id_idx").on(table.channelId),
     // The message's foreign key when a message is deleted.
     index("saved_items_message_id_idx").on(table.messageId),
     check("saved_items_status_check", sql`${table.status} in ${valueList(savedItemStatuses)}`),
