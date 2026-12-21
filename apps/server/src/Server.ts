@@ -40,6 +40,9 @@ import { Members } from "./Members.ts";
 import { MessageFiles } from "./MessageFiles.ts";
 import { Messages } from "./Messages.ts";
 import { Inbox } from "./Inbox.ts";
+import { Pins } from "./Pins.ts";
+import { SavedItems } from "./SavedItems.ts";
+import { savedReminderSchedule, savedReminderSweep } from "./savedReminderSweep.ts";
 import { Search } from "./Search.ts";
 import { Spaces } from "./Spaces.ts";
 import { NotificationSettings } from "./NotificationSettings.ts";
@@ -218,6 +221,8 @@ const makeDatabaseServices = (
       }).deliver,
       inbox: Inbox.fromDatabase(database),
       search: Search.fromDatabase(database),
+      pins: Pins.fromDatabase(database),
+      savedItems: SavedItems.fromDatabase(database),
       routingNotes: RoutingNotes.fromDatabase(database),
       slack: Slack.fromDatabase(database, {
         publicOrigin,
@@ -259,6 +264,8 @@ const servicesWithoutDatabase = {
   projectDoc: (): Effect.Effect<DocProjectionOutcome> => Effect.succeed("ack"),
   inbox: Inbox.unavailable,
   search: Search.unavailable,
+  pins: Pins.unavailable,
+  savedItems: SavedItems.unavailable,
   routingNotes: RoutingNotes.unavailable,
   linkPreviews: LinkPreviews.none,
   slack: Slack.unavailable,
@@ -382,6 +389,8 @@ export default class Server extends Cloudflare.Worker<Server>()(
       projectDoc,
       inbox,
       search,
+      pins,
+      savedItems,
       routingNotes,
       linkPreviews,
       retentionSweep,
@@ -484,6 +493,19 @@ export default class Server extends Cloudflare.Worker<Server>()(
       );
     }
 
+    // Saved messages' reminders (`savedReminderSweep.ts`): their own Cron
+    // Trigger, every minute, apart from the hourly sweeps above, for
+    // exactly a Worker with a database, as they are.
+    if (serverDatabase.kind !== "none") {
+      yield* Cloudflare.Workers.cron(savedReminderSchedule, () =>
+        savedReminderSweep(savedItems).pipe(
+          Effect.provideService(Rooms, rooms),
+          Effect.provideService(Push, push),
+          Effect.asVoid,
+        ),
+      );
+    }
+
     // The desktop app's downloads and update feed, from the releases bucket
     // that only the Worker with the production database has
     // (`downloads/releasesBucket.ts`). The kind comes from the same decision
@@ -519,6 +541,8 @@ export default class Server extends Cloudflare.Worker<Server>()(
             Context.make(NotificationSettings, notificationSettings).pipe(
               Context.add(PushDevices, pushDevices),
               Context.add(Push, push),
+              Context.add(Pins, pins),
+              Context.add(SavedItems, savedItems),
             ),
           ),
           Effect.provideService(Inbox, inbox),

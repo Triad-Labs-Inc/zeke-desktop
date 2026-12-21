@@ -401,6 +401,44 @@ export const docCommentNotificationContent = (
  * person's doc: "Priya turned on a public link to Launch plan", the
  * workspace's name below, and what that means.
  */
+/**
+ * Whether a saved message's reminder also notifies the person's phone: it
+ * is their own request, so only paused notifications hold it back (their
+ * apps still show it as due). "Notify me about" is about other people's
+ * activity, and does not apply.
+ */
+export const shouldNotifyForSavedReminder = (rule: Pick<NotifyRule, "paused">) => !rule.paused;
+
+/**
+ * The notification of a saved message's reminder: "Reminder · # design"
+ * (a direct message: "Reminder · DM"), the workspace's name below it, and
+ * the message's text as a message's notification shows it (its author's
+ * name first); with "Show the message" off, only "Saved message".
+ */
+export const savedReminderNotificationContent = (facts: {
+  readonly showMessage: boolean;
+  readonly place: NotifyPlace;
+  readonly workspaceName: string;
+  readonly authorName: string | null;
+  readonly text: string;
+  readonly mentions: NotificationMentions | null;
+}): NotificationContent => {
+  const title =
+    facts.place.kind === "channel"
+      ? `Reminder · ${spacedChannelName(plainName(facts.place.name, "channel"))}`
+      : "Reminder · DM";
+  if (!facts.showMessage) {
+    return { title, subtitle: facts.workspaceName, body: "Saved message" };
+  }
+  const text = plainTextOf(facts.text, facts.mentions);
+  const who = plainName(facts.authorName ?? "", "Deleted account");
+  return {
+    title,
+    subtitle: facts.workspaceName,
+    body: cut(text === "" ? who : `${who}: ${text}`, bodyMaxLength),
+  };
+};
+
 export const docPublicLinkNotificationContent = (facts: {
   readonly workspaceName: string;
   readonly enabledByName: string | null;

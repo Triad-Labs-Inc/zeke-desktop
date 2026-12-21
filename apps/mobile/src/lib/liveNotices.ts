@@ -121,6 +121,17 @@ export type LiveNotice =
       readonly docId: string;
       readonly count: number;
     }
+  /**
+   * A channel's pins and the person's saved items. Typed only so this union
+   * matches `@zeke/shared`'s (`wire.test.ts`); the phone reads neither yet,
+   * so the reader never returns them.
+   */
+  | { readonly _tag: "PinsChanged"; readonly channelId: string; readonly pinnedCount: number }
+  | {
+      readonly _tag: "SavedItemsChanged";
+      readonly dueCount: number;
+      readonly remindedItemId: string | null;
+    }
   | {
       readonly _tag: "Presence";
       readonly userId: string;

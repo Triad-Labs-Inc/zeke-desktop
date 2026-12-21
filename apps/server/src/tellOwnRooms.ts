@@ -5,8 +5,9 @@ import { Rooms } from "./Rooms.ts";
 /**
  * What a person changed of their own, told only to their own connections
  * so their other computers follow: a thread's seen position
- * (`messageRoutes.ts`), a follow (`threadRoutes.ts`) and Inbox items read
- * (`inboxRoutes.ts`). Kept apart from `tellRooms.ts`, which holds every
+ * (`messageRoutes.ts`), a follow (`threadRoutes.ts`), Inbox items read
+ * (`inboxRoutes.ts`) and saved items (`savedItemRoutes.ts`, and the
+ * reminder sweep). Kept apart from `tellRooms.ts`, which holds every
  * notice to others.
  */
 
@@ -53,4 +54,23 @@ export const tellInboxChanged = (owner: {
 }) =>
   Effect.gen(function* () {
     yield* (yield* Rooms).tell(owner.workspaceId, { kind: "InboxChanged", userId: owner.userId });
+  });
+
+/**
+ * The person's saved items changed, or one of their reminders fired
+ * (`remindedItemId`): their own connections hear `SavedItemsChanged` with
+ * their due count, so their other computers follow. Nobody else hears it.
+ */
+export const tellSavedItemsChanged = (
+  owner: { readonly workspaceId: string; readonly userId: string },
+  dueCount: number,
+  remindedItemId: string | null = null,
+) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(owner.workspaceId, {
+      kind: "SavedItemsChanged",
+      userId: owner.userId,
+      dueCount,
+      remindedItemId,
+    });
   });

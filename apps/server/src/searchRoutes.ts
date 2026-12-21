@@ -31,8 +31,9 @@ import { wirePersonOf } from "./threadRoutes.ts";
  *   resolves `in:` and `from:` to the ids below first);
  * - `tab` (`searchTabs`, `messages` by default), `sort` (`searchSorts`,
  *   `newest` by default), `fileType` (`searchFileTypes`, `all` by default);
- * - `channelId` (a uuid), `authorUserId`, `hasFile=1`, `hasLink=1`
- *   (docs read only `channelId` and `authorUserId`);
+ * - `channelId` (a uuid), `authorUserId`, `hasFile=1`, `hasLink=1`,
+ *   `pinned=1` (messages only; docs read only `channelId` and
+ *   `authorUserId`);
  * - `limit`: 1 to `searchMaxLimit` (`searchPageSize` by default);
  * - `afterKey` with `afterId`, both or neither, and `afterRank` exactly
  *   for `relevant` messages, docs or files: the `nextCursor` of the page before;
@@ -48,7 +49,7 @@ const encodeSearchResults = HttpServerResponse.schemaJson(SearchResults);
 
 const invalidSearchRequest = new InvalidWorkspaceRequest({
   message:
-    "Search with q, tab, channelId, authorUserId, hasFile=1, hasLink=1, fileType, sort, limit, kinds, and afterKey with afterId (and afterRank) as the page before answered them.",
+    "Search with q, tab, channelId, authorUserId, hasFile=1, hasLink=1, pinned=1, fileType, sort, limit, kinds, and afterKey with afterId (and afterRank) as the page before answered them.",
 });
 
 const knownNames = new Set([
@@ -58,6 +59,7 @@ const knownNames = new Set([
   "authorUserId",
   "hasFile",
   "hasLink",
+  "pinned",
   "fileType",
   "sort",
   "limit",
@@ -84,6 +86,7 @@ const readSearchQuery = (query: URLSearchParams): WorkspaceSearchQuery | undefin
   const fileType = query.get("fileType") ?? "all";
   const rawHasFile = query.get("hasFile");
   const rawHasLink = query.get("hasLink");
+  const rawPinned = query.get("pinned");
   const limit = readLimit(query, searchPageSize, searchMaxLimit);
   if (
     limit === undefined ||
@@ -93,7 +96,8 @@ const readSearchQuery = (query: URLSearchParams): WorkspaceSearchQuery | undefin
     !isSearchSort(sort) ||
     !isSearchFileType(fileType) ||
     (rawHasFile !== null && rawHasFile !== "1") ||
-    (rawHasLink !== null && rawHasLink !== "1")
+    (rawHasLink !== null && rawHasLink !== "1") ||
+    (rawPinned !== null && rawPinned !== "1")
   ) {
     return undefined;
   }
@@ -134,6 +138,7 @@ const readSearchQuery = (query: URLSearchParams): WorkspaceSearchQuery | undefin
     authorUserId: authorUserId ?? undefined,
     hasFile: rawHasFile === "1",
     hasLink: rawHasLink === "1",
+    pinned: rawPinned === "1",
     fileType,
     sort,
     limit,

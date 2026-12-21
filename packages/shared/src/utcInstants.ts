@@ -16,7 +16,7 @@ export const utcInstantPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6}
  * would refuse).
  */
 export const isUtcInstantText = (text: string) => {
-  if (!utcInstantPattern.test(text)) {
+  if (!utcInstantPattern.test(text) || text.startsWith("0000-")) {
     return false;
   }
   const time = Date.parse(text);

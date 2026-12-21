@@ -51,6 +51,20 @@ Every message has two monotonic coordinates inside its channel:
 - **Reactions** support Unicode and workspace custom `:name:` emoji (capped per message), with
   separate `slack_reactions` rows keyed by Slack person so revoking/re-matching stays idempotent.
 
+## Pins and saved items
+
+- **Pins** belong to the channel (`packages/db/src/pins.ts`): anyone who can read it sees them;
+  people in it pin and unpin while it is not archived, and owners/admins may also unpin in named
+  channels. A pin or unpin stamps the message's `change` and the room hears `PinsChanged`. It never
+  writes a history line: apps from before pins refuse a page holding an event they do not know (the
+  same reason doc cards ride on `Message.docShared`).
+- **Saved items** are one person's (`packages/db/src/savedItems.ts`). Every list, count and
+  reminder re-checks reach in SQL (active member, `readablePlace`, not deleted, inside "Keep
+  messages"), so leaving a private channel hides its items at once without deleting rows.
+- **Reminders** fire by Postgres' clock from a per-minute Cron Trigger (`savedReminderSweep.ts`):
+  the claim stamps `reminded_at` with `FOR UPDATE SKIP LOCKED`, so nothing fires twice, and an item
+  out of reach is stamped but never told or pushed.
+
 ## Link previews
 
 Fetched server-side after a message send or edit (`apps/server/src/LinkPreviews.ts`) with strict

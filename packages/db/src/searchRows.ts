@@ -51,6 +51,8 @@ export interface SearchMessageHitDetails extends PlaceDetails {
   readonly replyCount: number;
   readonly fileCount: number;
   readonly hasLink: boolean;
+  /** Whether it is pinned in its channel. */
+  readonly isPinned: boolean;
 }
 
 /** A file whose name matches, with its message. */
@@ -150,6 +152,7 @@ export interface MessageHitRow extends MessagePartRow, CursorRow {
   readonly reply_count: number;
   readonly file_count: number;
   readonly has_link: boolean;
+  readonly is_pinned: boolean;
 }
 
 export interface FileHitRow extends MessagePartRow, CursorRow {
@@ -225,6 +228,7 @@ export const toMessageHit = (
     replyCount: row.reply_count,
     fileCount: row.file_count,
     hasLink: row.has_link,
+    isPinned: row.is_pinned,
   };
 };
 

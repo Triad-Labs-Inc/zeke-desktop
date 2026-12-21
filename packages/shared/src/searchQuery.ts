@@ -8,9 +8,10 @@
  * - `in:#channel` (or `in:channel`): only that channel;
  * - `from:@person` (or `from:person`, or `from:@"Ada Lovelace"`): only
  *   messages by that person;
- * - `has:file`, `has:link`: only messages with a file, or a link.
+ * - `has:file`, `has:link`: only messages with a file, or a link;
+ * - `is:pinned`: only pinned messages (with `in:`, a channel's pins).
  *
- * Operator keys and `has:` values are read in any case. A token that only
+ * Operator keys and `has:` and `is:` values are read in any case. A token that only
  * looks like an operator (`has:image`, `foo:bar`) stays free text. The
  * window resolves a channel's or a person's name to its id and sends the
  * ids (`workspaceSearchPath`); the server reads only free text in `q`.
@@ -100,6 +101,8 @@ export interface ParsedSearchQuery {
   readonly fromPerson: string | null;
   readonly hasFile: boolean;
   readonly hasLink: boolean;
+  /** `is:pinned`: only pinned messages. */
+  readonly isPinned: boolean;
 }
 
 /** Nothing typed. */
@@ -109,6 +112,7 @@ export const emptySearchQuery: ParsedSearchQuery = {
   fromPerson: null,
   hasFile: false,
   hasLink: false,
+  isPinned: false,
 };
 
 const isQuote = (character: string | undefined) =>
@@ -185,7 +189,7 @@ const operatorValue = (raw: string, sigil: string) => {
 
 /**
  * Reads what the search box holds: its operators (the last `in:` and
- * `from:` win; `has:` flags count once) and its free text. An `in:` or
+ * `from:` win; `has:` and `is:` flags count once) and its free text. An `in:` or
  * `from:` with no value yet is dropped, so a search typed half-way never
  * looks for the word `in`. Never fails.
  */
@@ -195,6 +199,7 @@ export const parseSearchQuery = (input: string): ParsedSearchQuery => {
   let fromPerson: string | null = null;
   let hasFile = false;
   let hasLink = false;
+  let isPinned = false;
   for (const token of tokensOf(input)) {
     const colon = token.indexOf(":");
     const key = colon > 0 && !isQuote(token[0]) ? token.slice(0, colon).toLowerCase() : "";
@@ -221,11 +226,15 @@ export const parseSearchQuery = (input: string): ParsedSearchQuery => {
       hasLink = true;
       continue;
     }
+    if (key === "is" && raw.toLowerCase() === "pinned") {
+      isPinned = true;
+      continue;
+    }
     if (token !== '""') {
       text.push(token);
     }
   }
-  return { text: text.join(" "), inChannel, fromPerson, hasFile, hasLink };
+  return { text: text.join(" "), inChannel, fromPerson, hasFile, hasLink, isPinned };
 };
 
 /** An operator's value as the box writes it: quoted when it holds a space. */
@@ -236,7 +245,7 @@ const writtenValue = (sigil: string, value: string) => {
 
 /**
  * What the search box shows for `query`: its operators first (`in:`,
- * `from:`, `has:file`, `has:link`), then its free text, so reading it
+ * `from:`, `has:file`, `has:link`, `is:pinned`), then its free text, so reading it
  * back ({@link parseSearchQuery}) gives the same query.
  */
 export const formatSearchQuery = (query: ParsedSearchQuery): string => {
@@ -252,6 +261,9 @@ export const formatSearchQuery = (query: ParsedSearchQuery): string => {
   }
   if (query.hasLink) {
     parts.push("has:link");
+  }
+  if (query.isPinned) {
+    parts.push("is:pinned");
   }
   if (query.text.trim() !== "") {
     parts.push(query.text.trim());

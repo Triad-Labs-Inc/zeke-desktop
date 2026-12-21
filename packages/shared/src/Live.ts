@@ -625,6 +625,36 @@ export const LiveSpaceDocHereNow = Schema.TaggedStruct("SpaceDocHereNow", {
 
 export type LiveSpaceDocHereNow = typeof LiveSpaceDocHereNow.Type;
 
+/**
+ * A channel's pins changed (a message pinned or unpinned): its count of
+ * shown pins is now `pinnedCount`; read its pins again (`channelPinsPath`)
+ * when they are on screen. Sent to the connections a `MessagesChanged` of
+ * the channel reaches, by the same test, beside that channel's
+ * `MessagesChanged` for the stamped message. It names no message and no
+ * person. An app that does not know it ignores it.
+ */
+export const LivePinsChanged = Schema.TaggedStruct("PinsChanged", {
+  channelId: ChannelId,
+  pinnedCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+export type LivePinsChanged = typeof LivePinsChanged.Type;
+
+/**
+ * The person's saved items changed (saved, unsaved, completed, archived,
+ * a reminder set), or one of their reminders fired (`remindedItemId`, else
+ * `null`): read the list again (`workspaceSavedItemsPath`) and show
+ * `dueCount`, the count of due `in_progress` items. Sent only to the
+ * person's own connections in that workspace. An app that does not know
+ * it ignores it.
+ */
+export const LiveSavedItemsChanged = Schema.TaggedStruct("SavedItemsChanged", {
+  dueCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  remindedItemId: Schema.NullOr(Schema.String),
+});
+
+export type LiveSavedItemsChanged = typeof LiveSavedItemsChanged.Type;
+
 /** Every notice the room sends to an app, as JSON text. */
 export const LiveNotice = Schema.Union([
   LiveHello,
@@ -646,6 +676,8 @@ export const LiveNotice = Schema.Union([
   LiveSpacesChanged,
   LiveDocCommentsChanged,
   LiveSpaceDocHereNow,
+  LivePinsChanged,
+  LiveSavedItemsChanged,
   LivePresenceNotice,
   LiveTypingNotice,
   LiveThreadTypingNotice,

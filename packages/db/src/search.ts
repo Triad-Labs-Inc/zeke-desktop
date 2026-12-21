@@ -21,6 +21,7 @@ import {
   isSearchableFileRow,
   messageFiles,
   messages,
+  pinnedMessages,
   searchVectorOf,
   users,
   workspaceMembers,
@@ -87,8 +88,11 @@ import { activeMember, uuidShape, type WorkspaceMember } from "./workspaces.ts";
  * indexes `messages_search_idx` and `message_files_search_idx`: every
  * word by its start (`'word':*`, read by Postgres' own parser), and each
  * quoted phrase in order (`phraseto_tsquery`). Messages and files with no
- * free text, no channel and no author find nothing: they would walk the
- * whole workspace.
+ * free text, no channel, no author and (messages) not `pinned` find
+ * nothing: they would walk the whole workspace. With a channel (`in:`) a
+ * filter alone browses it: `is:pinned`, `has:file`, `has:link` or `from:`
+ * with no words lists the channel's matches, newest first. `pinned` alone
+ * reads the workspace's pins first (`pinned_messages`), a short list.
  */
 
 export type {
@@ -113,6 +117,8 @@ export interface WorkspaceSearchQuery {
   readonly authorUserId?: string | undefined;
   readonly hasFile: boolean;
   readonly hasLink: boolean;
+  /** `is:pinned`: only pinned messages (the Messages tab; files ignore it). */
+  readonly pinned?: boolean | undefined;
   readonly fileType: SearchFileType;
   readonly sort: SearchSort;
   readonly limit: number;
@@ -259,10 +265,17 @@ const messageSearchStatement = (
     readonly conditions: ReadonlyArray<SQL>;
     readonly innerColumns: SQL;
     readonly outerColumns: SQL;
+    /** Whether the statement is bounded without words, channel or author (`is:pinned`). */
+    readonly boundedAlone?: boolean;
   },
 ): SQL | undefined => {
   const tsquery = searchQueryExpression(parts);
-  if (tsquery === undefined && query.channelId === undefined && query.authorUserId === undefined) {
+  if (
+    tsquery === undefined &&
+    query.channelId === undefined &&
+    query.authorUserId === undefined &&
+    spec.boundedAlone !== true
+  ) {
     return undefined;
   }
   const computesRank = query.sort === "relevant" && tsquery !== undefined;
@@ -311,9 +324,15 @@ const messageSearchStatement = (
   order by ${outerOrder}`;
 };
 
+/** Whether the `messages` row is pinned: by the primary key of `pinned_messages`. */
+const isPinnedOf = sql`exists (
+  select 1 from ${pinnedMessages} as pin
+  where pin.channel_id = ${messages.channelId} and pin.message_id = ${messages.id}
+)`;
+
 /**
  * The statement of the Messages tab, exported for the plan test; with no
- * free text, channel or author, `undefined` (nothing is found).
+ * free text, channel, author or `pinned`, `undefined` (nothing is found).
  */
 export const searchMessagesStatement = (
   member: WorkspaceMember,
@@ -321,6 +340,12 @@ export const searchMessagesStatement = (
   parts: SearchTextParts = searchTextParts(query.text),
 ): SQL | undefined => {
   const extra: Array<SQL> = [];
+  const pinnedOnly = query.pinned === true;
+  const startsFromWorkspacePins =
+    pinnedOnly && query.channelId === undefined && query.authorUserId === undefined;
+  if (pinnedOnly && !startsFromWorkspacePins) {
+    extra.push(isPinnedOf);
+  }
   if (query.hasFile) {
     extra.push(sql`${messages.fileCount} > 0`);
   }
@@ -335,14 +360,23 @@ export const searchMessagesStatement = (
   return messageSearchStatement(member, query, parts, {
     vector: searchVectorOf(messages.text),
     id: sql`${messages.id}`,
-    source: sql`cross join ${messages}`,
+    // `is:pinned` with neither words, channel nor author starts from the
+    // workspace's pins, a short list, rather than walking every message.
+    source: startsFromWorkspacePins
+      ? sql`cross join ${pinnedMessages} as workspace_pin
+          join ${messages}
+            on ${messages.id} = workspace_pin.message_id
+            and ${messages.channelId} = workspace_pin.channel_id
+            and workspace_pin.workspace_id = ${member.workspaceId}::uuid`
+      : sql`cross join ${messages}`,
     conditions: extra,
     innerColumns: sql`${messages.text} as text, ${messages.mentions} as mentions,
       ${messages.replyCount} as reply_count, ${messages.fileCount} as file_count,
-      ${hasLinkOf} as has_link`,
+      ${hasLinkOf} as has_link, ${pinnedOnly ? sql`true` : isPinnedOf} as is_pinned`,
     outerColumns: sql`hits.text,
       ${slackMentionPeopleOf(sql`hits.mentions`, member.workspaceId)} as slack_mention_people,
-      hits.reply_count, hits.file_count, hits.has_link`,
+      hits.reply_count, hits.file_count, hits.has_link, hits.is_pinned`,
+    boundedAlone: pinnedOnly,
   });
 };
 

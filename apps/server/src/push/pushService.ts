@@ -6,6 +6,7 @@ import {
   listPushRecipientsForReaction,
   readPushBadge,
   readPushRecipientForDocPublicLink,
+  readPushRecipientForSavedReminder,
   recordSentBadges,
   type PushDeviceTarget,
   type PushMessage,
@@ -18,6 +19,7 @@ import {
   notificationContent,
   type NotifyPlace,
   reactionNotificationContent,
+  savedReminderNotificationContent,
 } from "@zeke/shared/notificationRules";
 import { Effect } from "effect";
 import type { TimeoutError } from "effect/Cause";
@@ -39,10 +41,12 @@ import type { PushJob, PushWork } from "./pushJobs.ts";
  * 1. With neither APNs (`apnsSetUp.ts`) nor FCM (`fcmSetUp.ts`) set up,
  *    nothing: the job is done.
  * 2. Who it notifies, read from Postgres by the shared rules
- *    (`listPushRecipientsForMessage` / `listPushRecipientsForReaction`, and
- *    for a doc `listPushRecipientsForDocComment` /
- *    `readPushRecipientForDocPublicLink`): every membership, role, setting
- *    and device as they are now. A doc comment never reaches a viewer.
+ *    (`listPushRecipientsForMessage` / `listPushRecipientsForReaction`, for
+ *    a doc `listPushRecipientsForDocComment` /
+ *    `readPushRecipientForDocPublicLink`, and for a saved message's
+ *    reminder `readPushRecipientForSavedReminder`): every membership, role,
+ *    setting and device as they are now. A doc comment never reaches a
+ *    viewer; a reminder reaches its owner alone, unless paused.
  * 3. One alert to each of the others' reachable iOS (APNs) and Android (FCM)
  *    devices of a bundle that gateway is set up for (only the job's
  *    `targetDeviceId` for a retry of one device), worded by the shared
@@ -302,6 +306,31 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
               mentions: comment.mentions,
             }),
           ),
+        );
+      }
+      if (job.kind === "saved_reminder") {
+        const found = yield* run(readPushRecipientForSavedReminder(job));
+        if (found === undefined) {
+          return [];
+        }
+        const { message } = found;
+        return alertsFor(
+          job,
+          bundles,
+          {
+            threadId: message.channelId,
+            collapseId: `saved:${job.savedItemId}`,
+            target: messageTargetOf(message),
+          },
+          found.recipient,
+          savedReminderNotificationContent({
+            showMessage: found.recipient.showMessage,
+            place: found.place,
+            workspaceName: message.workspaceName,
+            authorName: message.authorName,
+            text: message.text,
+            mentions: message.mentions,
+          }),
         );
       }
       if (job.kind === "doc_public_link") {

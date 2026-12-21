@@ -69,6 +69,7 @@ import {
   spaceNameMaxLength,
 } from "@zeke/shared/docRules";
 import { retentionChoices } from "@zeke/shared/messageRetention";
+import { savedItemStatuses } from "@zeke/shared/savedItemRules";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, type SQL, sql } from "drizzle-orm";
 import {
@@ -1908,6 +1909,126 @@ export const threadReads = pgTable(
       .on(table.workspaceId, table.userId)
       .where(sql`${table.following}`),
     check("thread_reads_last_seen_sequence_check", sql`${table.lastSeenSequence} >= 0`),
+  ],
+);
+
+/**
+ * The messages pinned in a channel or conversation (`pins.ts` says who may
+ * pin and who sees them): one row per pinned message, with who pinned it
+ * (null once their account is gone) and when, by Postgres' clock. A pin
+ * belongs to the channel, not to a person: it stays when its pinner
+ * leaves. Writes take the channel's lock, so the count per channel
+ * (`maxPinnedMessagesPerChannel`) holds.
+ *
+ * The message's foreign key cascades, and through it the channel's and
+ * the workspace's, so the rows go with them. A message deleted, or past
+ * what its channel keeps, becomes a tombstone that keeps its row: every
+ * read, count and the limit leave it out.
+ */
+export const pinnedMessages = pgTable(
+  "pinned_messages",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    messageId: uuid("message_id").notNull(),
+    pinnedByUserId: text("pinned_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    pinnedAt: timestamp("pinned_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // One pin per message in its channel; a message's row in a page reads
+    // its pin by this key, and it serves the message's foreign key.
+    primaryKey({ columns: [table.channelId, table.messageId] }),
+    // The channel and the row always belong to the same workspace.
+    foreignKey({
+      name: "pinned_messages_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "pinned_messages_message_fkey",
+      columns: [table.messageId, table.channelId],
+      foreignColumns: [messages.id, messages.channelId],
+    }).onDelete("cascade"),
+    // A channel's pins, newest first, and their count.
+    index("pinned_messages_channel_pinned_at_idx").on(table.channelId, table.pinnedAt),
+    // Workspace-wide `is:pinned` search starts from the workspace's pins.
+    index("pinned_messages_workspace_id_idx").on(table.workspaceId),
+    // The foreign key to `users` when a user is deleted.
+    index("pinned_messages_pinned_by_user_id_idx").on(table.pinnedByUserId),
+  ],
+);
+
+/**
+ * A person's saved messages ("Save for later", `savedItems.ts` says the
+ * rules): one row per person and message, in a status
+ * (`savedItemStatuses`), with an optional reminder (`remind_at`) and when
+ * it fired (`reminded_at`, null until then; set back to null whenever the
+ * reminder changes, so it fires again). Every time is Postgres' clock.
+ *
+ * The person's `workspace_members` key cascades, so the rows go when they
+ * leave or are removed, as `inbox_reads` do; the message's cascades, and
+ * through it the channel's. Every read leaves out a row whose message the
+ * person can no longer read (`readablePlace`), deleted, or past what its
+ * channel keeps, without deleting it: being added back brings it back.
+ */
+export const savedItems = pgTable(
+  "saved_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: text("user_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    messageId: uuid("message_id").notNull(),
+    status: text("status", { enum: savedItemStatuses }).default("in_progress").notNull(),
+    remindAt: timestamp("remind_at", { withTimezone: true }),
+    remindedAt: timestamp("reminded_at", { withTimezone: true }),
+    savedAt: timestamp("saved_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: "saved_items_workspace_member_fkey",
+      columns: [table.workspaceId, table.userId],
+      foreignColumns: [workspaceMembers.workspaceId, workspaceMembers.userId],
+    }).onDelete("cascade"),
+    // The channel and the row always belong to the same workspace.
+    foreignKey({
+      name: "saved_items_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "saved_items_message_fkey",
+      columns: [table.messageId, table.channelId],
+      foreignColumns: [messages.id, messages.channelId],
+    }).onDelete("cascade"),
+    // One saved item per person and message; a message's row in a page
+    // reads whether its reader saved it by this key.
+    uniqueIndex("saved_items_workspace_id_user_id_message_id_idx").on(
+      table.workspaceId,
+      table.userId,
+      table.messageId,
+    ),
+    // A person's list of one status, most recently changed first, and its counts.
+    index("saved_items_list_idx").on(
+      table.workspaceId,
+      table.userId,
+      table.status,
+      table.updatedAt,
+    ),
+    // The reminders still to fire, soonest first (`claimDueSavedReminders`).
+    index("saved_items_due_idx")
+      .on(table.remindAt)
+      .where(
+        sql`${table.status} = 'in_progress' and ${table.remindAt} is not null and ${table.remindedAt} is null`,
+      ),
+    // The channel's foreign key when a channel is deleted (including Slack DM removal).
+    index("saved_items_channel_id_idx").on(table.channelId),
+    // The message's foreign key when a message is deleted.
+    index("saved_items_message_id_idx").on(table.messageId),
+    check("saved_items_status_check", sql`${table.status} in ${valueList(savedItemStatuses)}`),
   ],
 );
 

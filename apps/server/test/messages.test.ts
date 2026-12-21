@@ -57,6 +57,8 @@ import { Inbox } from "../src/Inbox.ts";
 import { Search } from "../src/Search.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Push } from "../src/Push.ts";
+import { Pins } from "../src/Pins.ts";
+import { SavedItems } from "../src/SavedItems.ts";
 import { PushDevices } from "../src/PushDevices.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
@@ -943,6 +945,8 @@ describe("the text of a message", () => {
                     Context.make(NotificationSettings, NotificationSettings.unavailable).pipe(
                       Context.add(PushDevices, PushDevices.unavailable),
                       Context.add(Push, Push.none),
+                      Context.add(Pins, Pins.unavailable),
+                      Context.add(SavedItems, SavedItems.unavailable),
                     ),
                   ),
                   Effect.provideService(Inbox, Inbox.unavailable),

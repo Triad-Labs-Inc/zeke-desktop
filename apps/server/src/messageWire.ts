@@ -129,6 +129,17 @@ export const toMessage = (message: ChannelMessage, byPosition: boolean): Message
     ...(byPosition && docCard !== null
       ? { docShared: { docId: docCard.docId, title: docCard.title, role: docCard.role } }
       : {}),
+    // Only by position, as previews: an answer by sequence stays exactly as it was.
+    ...(byPosition && message.pinned !== null
+      ? {
+          pinned: {
+            pinnedByUserId: message.pinned.pinnedByUserId,
+            pinnedByName: message.pinned.pinnedByName,
+            pinnedAt: DateTime.fromDateUnsafe(message.pinned.pinnedAt),
+          },
+        }
+      : {}),
+    ...(byPosition && message.isSaved ? { isSaved: true } : {}),
   };
 };
 

@@ -5,6 +5,7 @@ import {
   type NotifyRule,
   shouldNotifyForMessage,
   shouldNotifyForReaction,
+  shouldNotifyForSavedReminder,
 } from "@zeke/shared/notificationRules";
 import {
   defaultNotificationSettings,
@@ -12,6 +13,7 @@ import {
   type NotificationSettingsValues,
 } from "@zeke/shared/notifySettings";
 import type { PushEnvironment, PushPlatform } from "@zeke/shared/PushDevices";
+import { isUtcInstantText } from "@zeke/shared/utcInstants";
 import { and, desc, eq, exists, gt, inArray, notInArray, sql } from "drizzle-orm";
 import { Duration, Effect, Option } from "effect";
 import {
@@ -31,6 +33,7 @@ import {
   messages,
   notificationSettings,
   pushDevices,
+  savedItems,
   sessions,
   slackPeople,
   type StoredMentions,
@@ -38,6 +41,7 @@ import {
   workspaceMembers,
   workspaces,
 } from "./schema.ts";
+import { savedItemReach } from "./savedItems.ts";
 import { activeMember, peopleKey, uuidShape } from "./workspaces.ts";
 
 /**
@@ -253,6 +257,11 @@ const notifyPlaceOf = (
 const readPushMessage = (
   input: { readonly workspaceId: string; readonly channelId: string; readonly messageId: string },
   reaction?: { readonly reactorUserId: string; readonly emoji: string },
+  /**
+   * For a saved message's reminder, which the person asked for: a doc card
+   * and a message copied from Slack's history push too.
+   */
+  forReminder = false,
 ) =>
   Effect.gen(function* () {
     if (![input.workspaceId, input.channelId, input.messageId].every((id) => uuidShape.test(id))) {
@@ -319,8 +328,14 @@ const readPushMessage = (
         ),
       )
       .pipe(Effect.mapError(toDatabaseError));
-    // A history line, a deleted message and Slack's copied history never push.
-    if (row === undefined || row.kind !== "text" || row.deletedAt !== null || row.copiedFromSlack) {
+    // A history line, a deleted message and Slack's copied history never push
+    // of themselves; a reminder the person set may be of a card or a copy.
+    if (
+      row === undefined ||
+      row.deletedAt !== null ||
+      !(row.kind === "text" || (forReminder && row.kind === "doc-shared")) ||
+      (row.copiedFromSlack && !forReminder)
+    ) {
       return undefined;
     }
     const stored: StoredMentions | null = row.mentions;
@@ -649,6 +664,112 @@ export const listPushRecipientsForReaction = (input: {
       recipient,
     };
   }).pipe(Effect.withSpan("listPushRecipientsForReaction"));
+
+/**
+ * Who saved item `savedItemId`'s reminder notifies on a phone: its owner
+ * alone, while the item is still theirs, `in_progress`, of this message,
+ * and within reach (`savedItemReach`: an active member who may read the
+ * channel now, the message not deleted nor past what it keeps), unless
+ * their notifications are paused (`shouldNotifyForSavedReminder`), with a
+ * device. `undefined` when nobody is. Like the other reads here it acts
+ * for nobody, on ids the reminder sweep queued, and reads everything again.
+ */
+export const readPushRecipientForSavedReminder = (input: {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly savedItemId: string;
+  readonly channelId: string;
+  readonly messageId: string;
+  readonly remindedAt: string;
+}): Effect.Effect<
+  | {
+      readonly message: PushMessage;
+      readonly place: NotifyPlace;
+      readonly recipient: PushRecipient;
+    }
+  | undefined,
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (
+      ![input.workspaceId, input.savedItemId, input.channelId, input.messageId].every((id) =>
+        uuidShape.test(id),
+      ) ||
+      input.userId.includes("\u0000") ||
+      !isUtcInstantText(input.remindedAt)
+    ) {
+      return undefined;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const reach = savedItemReach({
+      item: "item",
+      message: "message",
+      place: "place",
+      kept: "kept_by",
+      own: "own",
+      member: "owner_now",
+    });
+    const [row] = yield* drizzle
+      .execute<{
+        readonly people_key: string | null;
+        readonly show_message: boolean | null;
+        readonly play_sound: boolean | null;
+        readonly paused_until: string | null;
+        readonly now_ms: number | string;
+      }>(
+        sql`select place.people_key, settings.show_message, settings.play_sound,
+            settings.paused_until::text as paused_until,
+            (extract(epoch from now()) * 1000)::float8 as now_ms
+          from ${savedItems} as item
+          ${reach.joins}
+          left join ${notificationSettings} as settings on settings.user_id = item.user_id
+          where item.id = ${input.savedItemId}::uuid
+            and item.workspace_id = ${input.workspaceId}::uuid
+            and item.user_id = ${input.userId}
+            and item.channel_id = ${input.channelId}::uuid
+            and item.message_id = ${input.messageId}::uuid
+            and item.status = 'in_progress'
+            and item.remind_at is not null
+            and item.remind_at <= now()
+            and item.reminded_at = ${input.remindedAt}::timestamptz
+            and ${reach.readable}`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row === undefined) {
+      return undefined;
+    }
+    const pausedUntil = row.paused_until === null ? null : new Date(row.paused_until).toISOString();
+    if (
+      !shouldNotifyForSavedReminder({
+        paused: isNotificationsPaused(pausedUntil, Number(row.now_ms)),
+      })
+    ) {
+      return undefined;
+    }
+    const read = yield* readPushMessage(input, undefined, true);
+    if (read === undefined) {
+      return undefined;
+    }
+    const devices = (yield* readDevices([input.userId], null)).get(input.userId) ?? [];
+    if (devices.length === 0) {
+      return undefined;
+    }
+    const badges = yield* readBadgesIfQuick([input.userId]);
+    return {
+      message: read.message,
+      place: notifyPlaceOf(read.message, row.people_key, input.userId),
+      recipient: {
+        userId: input.userId,
+        mentionsRecipient: false,
+        showMessage: row.show_message ?? defaultNotificationSettings.showMessage,
+        playSound: row.play_sound ?? defaultNotificationSettings.playSound,
+        badgeCount: badges.get(input.userId) ?? null,
+        devices,
+      },
+    };
+  }).pipe(Effect.withSpan("readPushRecipientForSavedReminder"));
 
 /**
  * Whether `userId` has a device with a live session: a read with no phone

@@ -72,6 +72,7 @@ export const toConversation = (conversation: ConversationOfMember): Conversation
   isNotes: conversation.isNotes,
   isFavorite: conversation.isFavorite,
   lastEntryPreview: conversation.lastEntryPreview,
+  pinnedCount: conversation.pinnedCount,
 });
 
 /**

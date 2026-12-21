@@ -4,6 +4,7 @@ import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { toDatabaseError, type Transaction } from "./Database.ts";
 import { historyStatusOf, latestHistoryOf, type SlackHistoryStatus } from "./historyBand.ts";
+import { shownPinCountOf } from "./pinRows.ts";
 import {
   type ChannelVisibility,
   channelFavorites,
@@ -78,6 +79,8 @@ export interface ChannelOfMember {
     readonly own: RetentionChoice | null;
     readonly keep: RetentionChoice;
   };
+  /** How many pins it shows now (`pinRows.ts`): not deleted, not past what it keeps. */
+  readonly pinnedCount: number;
   /** What it is for, or `null` for none. */
   readonly description: string | null;
   /** When it was archived, or `null` while active: nobody joins it then. */
@@ -168,6 +171,14 @@ export const channelListQuery = (
         isCreator: sql<boolean>`coalesce(${channels.createdBy} = ${userId}, false)`,
         memberCount: sql<number>`coalesce(${memberCounts.memberCount}, 0)`,
         isFavorite: sql<boolean>`${channelFavorites.userId} is not null`,
+        // Through `pinned_messages_channel_pinned_at_idx`: nothing to read
+        // for a channel with no pin.
+        pinnedCount: shownPinCountOf(
+          sql`${channels.id}`,
+          sql`${channels.messageRetention}`,
+          sql`(select ${workspaces.messageRetention} from ${workspaces}
+            where ${workspaces.id} = ${channels.workspaceId})`,
+        ),
         description: channels.description,
         archivedAt: channels.archivedAt,
         createdAt: channels.createdAt,

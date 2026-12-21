@@ -327,6 +327,14 @@ export interface RoomReaction {
  *   connections of `userIds`, and nobody else's. The Worker names only
  *   the people with `comment` or `edit` on the doc, never a viewer. A
  *   room from before it ignores it.
+ * - `PinsChanged`: a message of the channel was pinned or unpinned, and
+ *   it now shows `pinnedCount` pins: routed as a `MessagesChanged` of the
+ *   channel is (`isPublic` from the actor's `ChannelAccess`). A room from
+ *   before it ignores it; the stamped message still reaches every app.
+ * - `SavedItemsChanged`: the person `userId`'s saved items changed, or
+ *   one of their reminders fired (`remindedItemId`): tell their own
+ *   connections, and nobody else's, with their due count. A room from
+ *   before it ignores it.
  *
  * During a deploy an older Worker can call a newer room and the reverse,
  * so a field added to a command must read as "none" when missing (the
@@ -462,6 +470,18 @@ export type RoomCommand =
       readonly kind: "DocCommentsChanged";
       readonly docId: string;
       readonly userIds: ReadonlyArray<string>;
+    }
+  | {
+      readonly kind: "PinsChanged";
+      readonly channelId: string;
+      readonly isPublic: boolean;
+      readonly pinnedCount: number;
+    }
+  | {
+      readonly kind: "SavedItemsChanged";
+      readonly userId: string;
+      readonly dueCount: number;
+      readonly remindedItemId: string | null;
     };
 
 /** What the check route hands the room: the person's note, read again, and the session it checked. */
