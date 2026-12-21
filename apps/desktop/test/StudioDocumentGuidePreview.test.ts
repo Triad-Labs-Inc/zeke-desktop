@@ -16,6 +16,7 @@ import {
   studioDocumentWorkflowInstructions,
   wrapPromptWithStudioInstructions,
 } from "../src/main/studio/studioDispatch.ts";
+import { formatValidationFailure } from "../src/main/studio/studioDocumentValidation.ts";
 import type { StudioSlidesPreviewRenderer } from "../src/main/studio/studioSlidesPreview.ts";
 import { isVerifiedStudioDocumentMcpCall } from "../src/runner/adapters/antigravityPermissions.ts";
 import {
@@ -457,6 +458,17 @@ describe("Studio document guide, multi-issue validation, diagnostics, preview & 
                           B4: { input: "=B2/B3" },
                         },
                       },
+                      {
+                        sheetId: "offset-data",
+                        name: "Q3 Summary (USD)",
+                        index: 1,
+                        cells: {
+                          N35: { input: "Region" },
+                          O35: { input: "ARR" },
+                          N36: { input: "EMEA" },
+                          O36: { input: "42000", numberFormat: "$#,##0" },
+                        },
+                      },
                     ],
                     charts: [],
                   },
@@ -500,6 +512,11 @@ describe("Studio document guide, multi-issue validation, diagnostics, preview & 
                   operation: "preview",
                   fileId,
                   sheetId: "Summary",
+                });
+                responses.previewNamedSparseSheet = await exec({
+                  operation: "preview",
+                  fileId,
+                  sheetId: "Q3 Summary (USD)",
                 });
               }
             }),
@@ -600,6 +617,31 @@ describe("Studio document guide, multi-issue validation, diagnostics, preview & 
         ) {
           assert.strictEqual(responses.previewFixed.data.formulaErrorCount, 0);
           assert.include(responses.previewFixed.data.selectedSheet.markdownTable, "250");
+        }
+
+        // Preview accepts Excel sheet names with spaces/punctuation AND renders sparse/offset cells.
+        assert.isTrue(responses.previewNamedSparseSheet?.ok === true);
+        if (
+          responses.previewNamedSparseSheet?.ok &&
+          responses.previewNamedSparseSheet.operation === "preview" &&
+          responses.previewNamedSparseSheet.data.kind === "sheets"
+        ) {
+          assert.strictEqual(
+            responses.previewNamedSparseSheet.data.selectedSheet.name,
+            "Q3 Summary (USD)",
+          );
+          assert.include(
+            responses.previewNamedSparseSheet.data.selectedSheet.markdownTable,
+            "EMEA",
+          );
+          assert.include(
+            responses.previewNamedSparseSheet.data.selectedSheet.markdownTable,
+            "$42,000",
+          );
+          assert.include(
+            responses.previewNamedSparseSheet.data.selectedSheet.markdownTable,
+            "| N |",
+          );
         }
       }),
   );
@@ -792,5 +834,26 @@ describe("Studio document guide, multi-issue validation, diagnostics, preview & 
     assert.include(wrapped, "studio_document_guide");
     assert.include(wrapped, "studio_document_preview");
     assert.include(wrapped, ".doc.json");
+
+    // Higher-severity issues past index 20 still classify top-level error and surface first.
+    const manyInvalid = Array.from({ length: 25 }, (_, i) => ({
+      path: `slides[0].elements[${i}].color`,
+      code: "invalid_payload" as const,
+      message: "bad color",
+    }));
+    const classified = formatValidationFailure(
+      [
+        ...manyInvalid,
+        {
+          path: "slides[0].elements[25].assetId",
+          code: "unauthorized_asset" as const,
+          message: "asset not declared",
+        },
+      ],
+      "fallback",
+    );
+    assert.strictEqual(classified.error, "unauthorized_asset");
+    assert.strictEqual(classified.validationIssues?.[0]?.code, "unauthorized_asset");
+    assert.strictEqual(classified.validationIssues?.length, 20);
   });
 });

@@ -252,21 +252,32 @@ export const makeStudioSlidesHandler = (
         include: "used",
       });
       return () =>
-        Effect.promise(() =>
-          renderSlidesPreviewAsync({
-            fileId: file.fileId,
-            versionId: version.versionId,
-            versionNumber: version.versionNumber,
-            title: document.title,
-            deck,
-            charts,
-            resolvedAssets,
-            slideNumbers: selection.slideNumbers,
-            ...(options?.previewRenderer !== undefined
-              ? { renderer: options.previewRenderer }
-              : {}),
-          }),
-        ).pipe(Effect.map((data) => ({ ok: true as const, data })));
+        Effect.tryPromise({
+          try: () =>
+            renderSlidesPreviewAsync({
+              fileId: file.fileId,
+              versionId: version.versionId,
+              versionNumber: version.versionNumber,
+              title: document.title,
+              deck,
+              charts,
+              resolvedAssets,
+              slideNumbers: selection.slideNumbers,
+              ...(options?.previewRenderer !== undefined
+                ? { renderer: options.previewRenderer }
+                : {}),
+            }),
+          catch: (error) =>
+            failDocOp(
+              "storage_error",
+              error instanceof Error && error.message.length > 0
+                ? error.message
+                : "Could not render slides preview.",
+            ),
+        }).pipe(
+          Effect.map((data) => ({ ok: true as const, data })),
+          Effect.catch((failure) => Effect.succeed(failure)),
+        );
     }),
 
   prepareExport: ({ scope, document, file, version, format, store, directories }) => {

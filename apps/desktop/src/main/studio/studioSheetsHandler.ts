@@ -29,6 +29,7 @@ import {
   type StudioSheetsWorkbook,
   validateStudioSheetsWorkbook,
 } from "@zeke/shared";
+import { isFormulaInput } from "@zeke/shared/studioSheetsPatch";
 import { Effect } from "effect";
 import {
   failDocOp,
@@ -189,9 +190,9 @@ const buildSheetsPreviewResult = (args: {
     Math.max(1, args.maxCols ?? studioDefaultPreviewSheetCols),
   );
 
-  let totalRows = 0;
-  let totalCols = 0;
   const formulasSample: Array<StudioSheetsPreviewFormulaSample> = [];
+  const populatedRowSet = new Set<number>();
+  const populatedColSet = new Set<number>();
   const parsedEntries: Array<{
     readonly addr: string;
     readonly row: number;
@@ -201,19 +202,15 @@ const buildSheetsPreviewResult = (args: {
   for (const addr of Object.keys(selected.cells)) {
     const parsed = parseA1Ref(addr);
     if (parsed === null) continue;
-    if (parsed.row > totalRows) totalRows = parsed.row;
-    if (parsed.col > totalCols) totalCols = parsed.col;
+    populatedRowSet.add(parsed.row);
+    populatedColSet.add(parsed.col);
     parsedEntries.push({ addr, row: parsed.row, col: parsed.col });
   }
   parsedEntries.sort((a, b) => (a.row !== b.row ? a.row - b.row : a.col - b.col));
 
   for (const entry of parsedEntries) {
     const cell = selected.cells[entry.addr];
-    if (
-      cell !== undefined &&
-      cell.input.trimStart().startsWith("=") &&
-      formulasSample.length < 25
-    ) {
+    if (cell !== undefined && isFormulaInput(cell.input) && formulasSample.length < 25) {
       formulasSample.push({
         cell: entry.addr,
         input: cell.input,
@@ -223,21 +220,27 @@ const buildSheetsPreviewResult = (args: {
     }
   }
 
-  const shownRows = Math.min(totalRows, maxRows);
-  const shownCols = Math.min(totalCols, maxCols);
+  const populatedRows = [...populatedRowSet].toSorted((a, b) => a - b);
+  const populatedCols = [...populatedColSet].toSorted((a, b) => a - b);
+  const shownRowNums = populatedRows.slice(0, maxRows);
+  const shownColNums = populatedCols.slice(0, maxCols);
+  const totalRows = populatedRows.length;
+  const totalCols = populatedCols.length;
+  const shownRows = shownRowNums.length;
+  const shownCols = shownColNums.length;
+
   let markdownTable = "(empty sheet)";
   if (shownRows > 0 && shownCols > 0) {
-    const colHeaders = Array.from({ length: shownCols }, (_, idx) => colIndexToLetters(idx + 1));
+    const colHeaders = shownColNums.map((col) => colIndexToLetters(col));
     const lines: Array<string> = [
       `| Row | ${colHeaders.join(" | ")} |`,
       `| --- | ${colHeaders.map(() => "---").join(" | ")} |`,
     ];
-    for (let r = 1; r <= shownRows; r += 1) {
-      const cells: Array<string> = [];
-      for (let c = 1; c <= shownCols; c += 1) {
+    for (const r of shownRowNums) {
+      const cells = shownColNums.map((c) => {
         const ref = formatA1Ref(r, c);
-        cells.push(escapeMarkdownCell(formatCellDisplayValue(selected.cells[ref])));
-      }
+        return escapeMarkdownCell(formatCellDisplayValue(selected.cells[ref]));
+      });
       lines.push(`| ${r} | ${cells.join(" | ")} |`);
     }
     markdownTable = lines.join("\n");

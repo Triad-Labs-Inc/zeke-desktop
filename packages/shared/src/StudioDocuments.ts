@@ -35,6 +35,7 @@ import {
   studioMaxPreviewSheetRows,
   studioMaxPreviewSlides,
 } from "./studioDocumentContracts.ts";
+import { isValidSheetName } from "./studioSheetsTypes.ts";
 import { studioMaxSlides } from "./studioSlidesTypes.ts";
 
 /**
@@ -284,6 +285,15 @@ export const StudioDocumentGuideRequestSchema = Schema.Struct({
   kind: StudioAgentDocumentKindSchema,
 });
 
+/** Accepts either a canonical `sheetId` or a valid Excel-compatible worksheet tab name. */
+const StudioDocumentSheetRef = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(128),
+  Schema.makeFilter((value) => isSafeDocumentId(value) || isValidSheetName(value), {
+    title: "StudioDocumentSheetRef",
+  }),
+);
+
 export const StudioDocumentPreviewRequestSchema = Schema.Struct({
   fileId: StudioDocumentFileRef,
   versionNumber: Schema.optionalKey(PositiveInt),
@@ -295,7 +305,7 @@ export const StudioDocumentPreviewRequestSchema = Schema.Struct({
       ),
     ).check(Schema.isMinLength(1), Schema.isMaxLength(studioMaxPreviewSlides)),
   ),
-  sheetId: Schema.optionalKey(StudioDocumentId),
+  sheetId: Schema.optionalKey(StudioDocumentSheetRef),
   maxRows: Schema.optionalKey(
     Schema.Int.check(
       Schema.isGreaterThanOrEqualTo(1),

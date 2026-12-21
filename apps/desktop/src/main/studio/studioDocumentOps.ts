@@ -1035,6 +1035,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       if (!prepared.ok) {
         return prepared;
       }
+      if (!isContextActive(ctx)) {
+        return failDocOp("storage_error", "Studio session or scope is no longer active.");
+      }
       // Run visual slide rendering or workbook evaluation outside `fileLock`.
       const rendered = yield* prepared.render();
       if (!isContextActive(ctx)) {

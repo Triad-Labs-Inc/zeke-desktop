@@ -108,7 +108,7 @@ const slidesGuide: StudioDocumentGuideResult = {
       elements: "Array of positioned slide elements drawn in list order (later elements on top).",
     },
     elementBaseFields: {
-      id: "Required unique ID within the slide.",
+      id: "Required unique ID across the whole deck (1-128 chars, [A-Za-z0-9_.:-]).",
       kind: studioSlideElementKinds,
       x: "Number >= 0 (slide pixels on 1280x720 canvas).",
       y: "Number >= 0.",
@@ -116,7 +116,8 @@ const slidesGuide: StudioDocumentGuideResult = {
       height: "Positive number.",
       rotation: "Optional degrees (-360..360).",
       opacity: "Optional number (0..1).",
-      zIndex: "Optional integer (-1000..1000); elements with zIndex draw before list order.",
+      zIndex:
+        "Optional integer (-1000..1000); defaults to 0, drawn lowest-first (negative behind default elements, positive in front), ties broken by list order.",
       groupId: "Optional safe ID to group sibling elements on the same slide.",
     },
     elementsByKind: {
@@ -142,8 +143,8 @@ const slidesGuide: StudioDocumentGuideResult = {
         required: ["id", "kind", "shape", "x", "y", "width", "height"],
         shape: studioSlideShapeKinds,
         optional: {
-          fill: "#RRGGBB or 'none'",
-          stroke: "#RRGGBB or 'none'",
+          fill: "#RRGGBB (omit for no fill)",
+          stroke: "#RRGGBB (omit for no stroke)",
           strokeWidth: "Number >= 0",
           borderRadius: "Number >= 0",
           label: '{ text: string, color?: "#RRGGBB", fontSize?: number, fontWeight?, align? }',
@@ -200,7 +201,7 @@ const slidesGuide: StudioDocumentGuideResult = {
         required: ["id", "kind", "assetId", "x", "y", "width", "height"],
         optional: {
           fit: studioSlideImageFits,
-          crop: "{ left, top, right, bottom } fractions in [0, 0.95) with left+right < 1 and top+bottom < 1",
+          crop: "{ left, top, right, bottom } fractions in [0, 0.95] with left+right <= 0.95 and top+bottom <= 0.95",
           borderRadius: "Number >= 0",
           stroke: "#RRGGBB",
           strokeWidth: "Number >= 0",
@@ -220,7 +221,7 @@ const slidesGuide: StudioDocumentGuideResult = {
     },
   },
   rules: [
-    "All colors must be 6-digit #RRGGBB hex strings (never rgb(), hsl(), or CSS color names; shapes may use 'none' for fill/stroke).",
+    "All colors must be 6-digit #RRGGBB hex strings (never rgb(), hsl(), 'none', or CSS color names; omit fill/stroke when transparent).",
     "Never put \\n or \\r inside text runs; split lines into separate entries in paragraphs[]. (Legacy Version 1 text plus bullets is accepted and migrated to version 2, but prefer schemaVersion 2 paragraphs directly.)",
     "Keep every element inside 0..1280 x 0..720 and give text/table boxes generous height so diagnostics.overflowIssues stays empty.",
     "Never put file paths, data: URIs, or http(s) URLs in slide JSON. Images require a declared asset pointing to an existing workspace libraryFileId.",

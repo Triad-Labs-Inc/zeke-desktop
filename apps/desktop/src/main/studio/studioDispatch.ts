@@ -626,7 +626,12 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         runId: entry.runId,
         chatId: entry.chatId,
         prompt: assemblePrompt(dispatchPrompt, reusable === undefined),
-        fallbackPrompt: fallbackPrompt === null ? null : assemblePrompt(fallbackPrompt, true),
+        fallbackPrompt:
+          fallbackPrompt !== null
+            ? assemblePrompt(fallbackPrompt, true)
+            : reusable !== undefined
+              ? assemblePrompt(dispatchPrompt, true)
+              : null,
         workDir: checkout.workDir,
         protectedRoots: directories.protectedRootsForScope(entry.scope),
         extraWritableRoots: checkout.extraWritableRoots,

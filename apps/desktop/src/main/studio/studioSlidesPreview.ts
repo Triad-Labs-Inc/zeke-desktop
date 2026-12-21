@@ -246,29 +246,30 @@ export const createElectronSlidesPreviewRenderer = (options?: {
       }
     }
 
-    const win = new BrowserWindow({
-      show: false,
-      width: request.width,
-      height: request.height,
-      useContentSize: true,
-      enableLargerThanScreen: true,
-      paintWhenInitiallyHidden: true,
-      webPreferences: {
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        javascript: false,
-        webSecurity: true,
-        allowRunningInsecureContent: false,
-        plugins: false,
-        webgl: false,
-        partition,
-      },
-    });
-
-    const ses = win.webContents.session;
+    let win: Electron.BrowserWindow | undefined;
+    let ses: Electron.Session | undefined;
     let protocolHandled = false;
     try {
+      win = new BrowserWindow({
+        show: false,
+        width: request.width,
+        height: request.height,
+        useContentSize: true,
+        enableLargerThanScreen: true,
+        paintWhenInitiallyHidden: true,
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          javascript: false,
+          webSecurity: true,
+          allowRunningInsecureContent: false,
+          plugins: false,
+          webgl: false,
+          partition,
+        },
+      });
+      ses = win.webContents.session;
       ses.setPermissionRequestHandler((_wc, _permission, callback) => {
         callback(false);
       });
@@ -313,6 +314,7 @@ export const createElectronSlidesPreviewRenderer = (options?: {
         }
       });
 
+      const activeWin = win;
       const rendered = await withHardTimeout(
         (async (): Promise<Array<StudioSlidesPreviewRenderedSlide>> => {
           const results: Array<StudioSlidesPreviewRenderedSlide> = [];
@@ -332,13 +334,23 @@ export const createElectronSlidesPreviewRenderer = (options?: {
               });
               continue;
             }
-            await win.loadURL(url);
-            const captured = await win.webContents.capturePage({
-              x: 0,
-              y: 0,
-              width: request.width,
-              height: request.height,
-            });
+            await activeWin.loadURL(url);
+            const captured = await activeWin.webContents.capturePage(
+              {
+                x: 0,
+                y: 0,
+                width: request.width,
+                height: request.height,
+              },
+              { stayHidden: true },
+            );
+            if (captured.isEmpty()) {
+              results.push({
+                slideNumber: slide.slideNumber,
+                error: "Slide preview capture returned an empty image.",
+              });
+              continue;
+            }
             const size = captured.getSize();
             const normalized =
               size.width > request.width || size.height > request.height
@@ -349,6 +361,13 @@ export const createElectronSlidesPreviewRenderer = (options?: {
                   })
                 : captured;
             const pngBuffer = normalized.toPNG();
+            if (pngBuffer.byteLength === 0) {
+              results.push({
+                slideNumber: slide.slideNumber,
+                error: "Slide preview PNG encoding returned empty bytes.",
+              });
+              continue;
+            }
             results.push({
               slideNumber: slide.slideNumber,
               pngBytes: new Uint8Array(
@@ -376,26 +395,30 @@ export const createElectronSlidesPreviewRenderer = (options?: {
         })),
       };
     } finally {
-      try {
-        if (!win.isDestroyed()) {
-          win.destroy();
-        }
-      } catch {
-        // Window already destroyed.
-      }
-      try {
-        ses.webRequest.onBeforeRequest(null);
-      } catch {
-        // Ignore teardown errors.
-      }
-      if (protocolHandled) {
+      if (win !== undefined) {
         try {
-          ses.protocol.unhandle(studioSlidesPrintProtocolScheme);
+          if (!win.isDestroyed()) {
+            win.destroy();
+          }
+        } catch {
+          // Window already destroyed.
+        }
+      }
+      if (ses !== undefined) {
+        try {
+          ses.webRequest.onBeforeRequest(null);
         } catch {
           // Ignore teardown errors.
         }
+        if (protocolHandled) {
+          try {
+            ses.protocol.unhandle(studioSlidesPrintProtocolScheme);
+          } catch {
+            // Ignore teardown errors.
+          }
+        }
+        void ses.clearStorageData().catch(() => undefined);
       }
-      void ses.clearStorageData().catch(() => undefined);
     }
   };
 };

@@ -170,12 +170,19 @@ export const formatValidationFailure = (
       guideHint !== undefined ? `${fallback} ${guideHint}` : fallback,
     );
   }
-  const bounded = issues.slice(0, studioMaxDocumentValidationIssues);
-  const error: StudioDocumentFailureCode = bounded.some((i) => i.code === "unauthorized_asset")
+  const error: StudioDocumentFailureCode = issues.some((i) => i.code === "unauthorized_asset")
     ? "unauthorized_asset"
-    : bounded.some((i) => i.code === "limit_exceeded")
+    : issues.some((i) => i.code === "limit_exceeded")
       ? "limit_exceeded"
-      : (bounded[0]?.code ?? "invalid_payload");
+      : (issues[0]?.code ?? "invalid_payload");
+
+  // Surface issues matching the highest-severity top-level code first so they
+  // are never truncated away when a payload also has >20 lower-severity issues.
+  const prioritized =
+    error === "invalid_payload"
+      ? issues
+      : [...issues.filter((i) => i.code === error), ...issues.filter((i) => i.code !== error)];
+  const bounded = prioritized.slice(0, studioMaxDocumentValidationIssues);
 
   let summary: string;
   if (issues.length === 1) {
