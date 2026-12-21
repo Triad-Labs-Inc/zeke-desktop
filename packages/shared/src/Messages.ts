@@ -706,6 +706,19 @@ export const SlackFile = Schema.Struct({
 export type SlackFile = typeof SlackFile.Type;
 
 /**
+ * That a message is pinned in its channel (`Pins.ts`): who pinned it, by
+ * their account's id and name now (`null` once their account is gone),
+ * and when, by Postgres' clock.
+ */
+export const MessagePin = Schema.Struct({
+  pinnedByUserId: Schema.NullOr(Schema.String),
+  pinnedByName: Schema.NullOr(Schema.String),
+  pinnedAt: Schema.DateTimeUtcFromString,
+});
+
+export type MessagePin = typeof MessagePin.Type;
+
+/**
  * A message in a channel. Its author can edit its text; nothing keeps the
  * earlier text. A message stays when its author leaves the channel or the
  * workspace, still with their name.
@@ -936,6 +949,20 @@ export const Message = Schema.TaggedStruct("Message", {
    * reacts to or replies to a card. Missing for every other message.
    */
   docShared: Schema.optionalKey(DocSharedCard),
+  /**
+   * Only in an answer by position: the message is pinned in its channel
+   * ({@link MessagePin}). Missing, or `null`, means not pinned; a deleted
+   * message is never pinned. Pinning and unpinning stamp the message's
+   * `change`, so the change catch-up brings it.
+   */
+  pinned: Schema.optionalKey(Schema.NullOr(MessagePin)),
+  /**
+   * Only in an answer by position, sent only as `true`: the person reading
+   * saved it for later (`SavedItems.ts`), whatever its saved item's status.
+   * It is the reader's alone, and saving takes no `change`: the reader's
+   * apps hear `SavedItemsChanged` instead. Missing means not saved.
+   */
+  isSaved: Schema.optionalKey(Schema.Boolean),
 });
 
 export type Message = typeof Message.Type;

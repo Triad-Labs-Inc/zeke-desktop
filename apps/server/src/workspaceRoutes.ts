@@ -35,6 +35,7 @@ import { Slack } from "./Slack.ts";
 import { tellNotesChanged, tellWorkspaceDeleted } from "./tellRooms.ts";
 import { tellDocsDeleted } from "./tellDocRooms.ts";
 import { routeWorkspaceInbox } from "./inboxRoutes.ts";
+import { routeWorkspaceSaved } from "./savedItemRoutes.ts";
 import { routeWorkspaceSearch } from "./searchRoutes.ts";
 import { routeSpaces } from "./spaceRoutes.ts";
 import { routeWorkspaceThreads } from "./threadRoutes.ts";
@@ -80,6 +81,10 @@ import { Workspaces } from "./Workspaces.ts";
  * - The Inbox routes (`inboxRoutes.ts`): `GET <id>/inbox`,
  *   `POST <id>/inbox/read` and `POST <id>/inbox/mark-all-read`.
  * - The search route (`searchRoutes.ts`): `GET <id>/search`.
+ * - The saved item routes (`savedItemRoutes.ts`): `GET <id>/saved`,
+ *   `GET <id>/saved/due-count`, `PATCH` and `DELETE <id>/saved/<savedItemId>`
+ *   (saving a message is under its channel's messages, as its pin is:
+ *   `pinRoutes.ts`).
  * - The conversation routes (`conversationRoutes.ts`): everything under
  *   `<id>/conversations`, and `GET <id>/conversation-candidates`.
  * - The live routes (`liveRoutes.ts`): `GET <id>/live`, the WebSocket, and
@@ -248,6 +253,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "inbox") {
     return routeWorkspaceInbox(method, workspaceId, underWorkspace.slice(1));
+  }
+  if (collection === "saved") {
+    return routeWorkspaceSaved(method, workspaceId, underWorkspace.slice(1));
   }
   if (collection === "public-doc-links") {
     return routePublicDocLinkSettings(method, workspaceId, underWorkspace.slice(1));

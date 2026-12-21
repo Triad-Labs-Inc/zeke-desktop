@@ -489,6 +489,9 @@ export const sendMessage = (
                 filesNotCopied: 0,
                 linkPreviews: [],
                 linkPreviewsRemoved: false,
+                // A message just sent is in no one's pins or saved items yet.
+                pinned: null,
+                isSaved: false,
               }
             : yield* readMessage(tx, access, inserted.messageId);
         const sent: SentMessage = {

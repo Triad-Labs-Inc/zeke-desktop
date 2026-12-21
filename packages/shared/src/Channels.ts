@@ -258,6 +258,12 @@ export const Channel = Schema.TaggedStruct("Channel", {
   createdAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   /** The name of who created it, or `null` once their account is gone. Never their id or email. */
   createdByName: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /**
+   * How many of its messages are pinned and shown (`Pins.ts`: not deleted,
+   * not past what it keeps). Optional, so an answer from a server before
+   * pins still reads (as none), and an app before it ignores it.
+   */
+  pinnedCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 
 export type Channel = typeof Channel.Type;
@@ -373,6 +379,8 @@ export const Conversation = Schema.TaggedStruct("Conversation", {
    * (as no preview), and an app before it ignores it.
    */
   lastEntryPreview: Schema.optionalKey(Schema.NullOr(ConversationLastEntryPreview)),
+  /** As `Channel.pinnedCount`; optional for the same reasons. */
+  pinnedCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 
 export type Conversation = typeof Conversation.Type;

@@ -351,6 +351,52 @@ export {
   workspaceSearchPath,
 } from "./Search.ts";
 export {
+  channelPinsPath,
+  MessageNotPinnable,
+  MessagePin,
+  messagePinPath,
+  PinLimitReached,
+  PinMessageResult,
+  PinnedMessageItem,
+  PinnedMessagesList,
+} from "./Pins.ts";
+export {
+  maxPinnedMessagesPerChannel,
+  messageNotPinnableRefusal,
+  pinJoinFirstRefusal,
+  pinLimitRefusal,
+  pinnedMessagesMaxLimit,
+  pinnedMessagesPageSize,
+} from "./pinRules.ts";
+export {
+  messageSavePath,
+  SavedItem,
+  SavedItemCounts,
+  SavedItemId,
+  SavedItemNotFound,
+  savedItemPath,
+  SavedItemsDueCount,
+  savedItemsDueCountPath,
+  SavedItemsList,
+  SavedItemStatus,
+  SaveMessageRequest,
+  UpdateSavedItemRequest,
+  workspaceSavedItemsPath,
+} from "./SavedItems.ts";
+export {
+  isSavedItemStatus,
+  savedItemNotFoundRefusal,
+  savedItemsMaxLimit,
+  savedItemsPageSize,
+  savedItemStatuses,
+  savedItemStatusLabels,
+  type SavedReminderProblem,
+  savedReminderMaxFutureDays,
+  savedReminderPastGraceMillis,
+  savedReminderProblemOf,
+  savedReminderRefusals,
+} from "./savedItemRules.ts";
+export {
   emptySearchQuery,
   formatSearchQuery,
   hasSearchText,
@@ -396,6 +442,8 @@ export {
   LiveNotice,
   LiveNotificationSettingsChanged,
   LivePersonPresence,
+  LivePinsChanged,
+  LiveSavedItemsChanged,
   LiveSlackChanged,
   LiveSpaceDocCount,
   LiveSpaceDocHereNow,

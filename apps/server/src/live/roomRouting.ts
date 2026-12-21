@@ -175,6 +175,10 @@ export type {
  *   the Space): nobody else learns a Space exists.
  * - `DocCommentsChanged`: likewise only the people the Worker names (those
  *   with `comment` or `edit`): a viewer never hears of comments.
+ * - `PinsChanged`: the same connections as a `MessagesChanged` of the
+ *   channel, by the same test: everyone it reaches may read the pins.
+ * - `SavedItemsChanged`: the connections of the one person whose saved
+ *   items changed; nobody else learns what anyone saved.
  * - `SpaceDocHereNow`, and the counts in `Hello`: only connections whose
  *   note lists the doc's Space (`spaceIds`). A workspace owner or admin
  *   who is not in it hears nothing, not even that the doc exists; someone
@@ -1417,6 +1421,25 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
       ),
       closings: [],
     };
+  }
+  if (command.kind === "PinsChanged") {
+    return {
+      state,
+      deliveries: deliverTo(
+        state,
+        now,
+        { _tag: "PinsChanged", channelId: command.channelId, pinnedCount: command.pinnedCount },
+        hearsChannel(command.channelId, command.isPublic),
+      ),
+      closings: [],
+    };
+  }
+  if (command.kind === "SavedItemsChanged") {
+    return toOwnConnections(state, now, command.userId, {
+      _tag: "SavedItemsChanged",
+      dueCount: command.dueCount,
+      remindedItemId: command.remindedItemId ?? null,
+    });
   }
   // A kind this room does not know, from a Worker newer than it during a
   // deploy: ignored, so it can never be taken for another kind. Its notice

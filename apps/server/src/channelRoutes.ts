@@ -42,6 +42,8 @@ import {
   routeMessages,
 } from "./messageRoutes.ts";
 import { signedInAccess, signedInMember, signedInMemberAndChannel } from "./signedInRequests.ts";
+import { routeChannelPins, routeMessagePin } from "./pinRoutes.ts";
+import { routeMessageSave } from "./savedItemRoutes.ts";
 import { routeChannelThreads } from "./threadRoutes.ts";
 import { tellChannelRenamed, tellFavoriteChanged, tellNotesChanged } from "./tellRooms.ts";
 import { tellChannelDocsChanged } from "./tellDocRooms.ts";
@@ -350,7 +352,32 @@ export const routeChannels = (
 ) => {
   const [collection, rawChannelId, item, ...itemPath] = segments;
   if (collection === "channels" && rawChannelId !== undefined && item === "messages") {
+    const [rawMessageId, messageItem, ...beyond] = itemPath;
+    if (rawMessageId !== undefined && beyond.length === 0 && messageItem === "pin") {
+      return routeMessagePin(
+        method,
+        workspaceId,
+        decodeSegment(rawChannelId),
+        decodeSegment(rawMessageId),
+      );
+    }
+    if (rawMessageId !== undefined && beyond.length === 0 && messageItem === "save") {
+      return routeMessageSave(
+        method,
+        workspaceId,
+        decodeSegment(rawChannelId),
+        decodeSegment(rawMessageId),
+      );
+    }
     return routeMessages(method, workspaceId, decodeSegment(rawChannelId), itemPath);
+  }
+  if (
+    collection === "channels" &&
+    rawChannelId !== undefined &&
+    item === "pins" &&
+    itemPath.length === 0
+  ) {
+    return routeChannelPins(method, workspaceId, decodeSegment(rawChannelId));
   }
   if (collection === "channels" && rawChannelId !== undefined && item === "threads") {
     return routeChannelThreads(method, workspaceId, decodeSegment(rawChannelId), itemPath);

@@ -522,6 +522,28 @@ export const tellLinkPreviewsChanged = (place: MessagePlace, change: number) =>
   });
 
 /**
+ * A message was pinned or unpinned: when the write stamped it (`change`),
+ * the channel's room hears {@link quietChange}, so every app reads the
+ * message again with its `pinned` state, and `PinsChanged` with the
+ * channel's new count, both routed to whoever hears the channel. Never a
+ * name or any text. A write that changed nothing tells nobody.
+ */
+export const tellPinsChanged = (place: MessagePlace, change: number | null, pinnedCount: number) =>
+  Effect.gen(function* () {
+    if (change === null) {
+      return;
+    }
+    const rooms = yield* Rooms;
+    yield* rooms.tell(place.workspaceId, quietChange(place, change));
+    yield* rooms.tell(place.workspaceId, {
+      kind: "PinsChanged",
+      channelId: place.channelId,
+      isPublic: place.visibility === "public",
+      pinnedCount,
+    });
+  });
+
+/**
  * The Slack history copy wrote messages into a linked channel
  * (`slack/slackHistory.ts`): the channel's latest change is now `change`,
  * routed as an edit's notice is, with `copied` (apps holding a span the

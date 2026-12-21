@@ -1061,6 +1061,97 @@ describe("an Inbox change", () => {
   });
 });
 
+describe("a channel's pins", () => {
+  it("reach exactly the people the channel's changed messages reach, with its count alone", () => {
+    let state = fullRoom();
+    for (const name of ["linus", "quinn"]) {
+      state = receive(
+        state,
+        {
+          connectionId: `${name}-1`,
+          message: { _tag: "Viewing", channelId: news },
+          typingAllowed: false,
+        },
+        now,
+      ).state;
+    }
+    for (const [channelId, isPublic] of [
+      [secret, false],
+      [news, true],
+      [adaAndMary, false],
+    ] as const) {
+      const outcome = applyCommand(
+        state,
+        { kind: "PinsChanged", channelId, isPublic, pinnedCount: 3 },
+        now,
+      );
+      assert.deepStrictEqual(
+        recipients(outcome, "PinsChanged"),
+        recipients(applyCommand(state, edited(channelId, isPublic), now), "MessagesChanged"),
+        channelId,
+      );
+      assert.strictEqual(outcome.state, state);
+      for (const delivery of outcome.deliveries) {
+        assert.deepStrictEqual(delivery.notice, { _tag: "PinsChanged", channelId, pinnedCount: 3 });
+      }
+    }
+    // A private channel's pins reach only its people; a guest viewing a
+    // public channel she is not in hears nothing of it.
+    assert.deepStrictEqual(
+      recipients(
+        applyCommand(
+          state,
+          { kind: "PinsChanged", channelId: secret, isPublic: false, pinnedCount: 1 },
+          now,
+        ),
+        "PinsChanged",
+      ),
+      ["ada-1", "grace-1"],
+    );
+    assert.notInclude(
+      recipients(
+        applyCommand(
+          state,
+          { kind: "PinsChanged", channelId: news, isPublic: true, pinnedCount: 1 },
+          now,
+        ),
+        "PinsChanged",
+      ),
+      "quinn-1",
+    );
+  });
+});
+
+describe("a change of someone's saved items", () => {
+  it("reaches only that person's connections, with their due count and reminded item", () => {
+    const state = withSecondAda();
+    const outcome = applyCommand(
+      state,
+      { kind: "SavedItemsChanged", userId: "ada", dueCount: 2, remindedItemId: "item-1" },
+      now,
+    );
+    assert.strictEqual(outcome.state, state);
+    assert.deepStrictEqual(outcome.deliveries, [
+      {
+        connectionId: "ada-1",
+        notice: { _tag: "SavedItemsChanged", dueCount: 2, remindedItemId: "item-1" },
+      },
+      {
+        connectionId: "ada-2",
+        notice: { _tag: "SavedItemsChanged", dueCount: 2, remindedItemId: "item-1" },
+      },
+    ]);
+    assert.deepStrictEqual(
+      applyCommand(
+        fullRoom(),
+        { kind: "SavedItemsChanged", userId: "eve", dueCount: 0, remindedItemId: null },
+        now,
+      ).deliveries,
+      [],
+    );
+  });
+});
+
 describe("a change of someone's docs", () => {
   it("reaches only the connections of the people named, guests included, and changes nothing", () => {
     const state = withSecondAda();

@@ -151,6 +151,7 @@ describe("the channel routes", () => {
               isFavorite: false,
               slack: null,
               messageRetention: { own: null, keep: "forever" },
+              pinnedCount: 0,
               description: null,
               archivedAt: null,
               createdByName: "Linus",

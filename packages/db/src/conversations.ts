@@ -33,6 +33,7 @@ import { historyStatusOf, latestHistoryOf, type SlackHistoryStatus } from "./his
 import { latestSequenceOf } from "./latestSequence.ts";
 import { checkedPosition, livePositionNow } from "./messagePositions.ts";
 import { joinedChannelCutoff } from "./messageRetention.ts";
+import { shownPinCountOf } from "./pinRows.ts";
 import {
   channelFavorites,
   channelMembers,
@@ -174,6 +175,8 @@ export interface ConversationOfMember {
   readonly isHidden: boolean;
   /** Its last entry for the DMs list, `null` while it has none the asker can read. */
   readonly lastEntryPreview: ConversationLastEntryPreviewDetails | null;
+  /** How many pins it shows now (`pinRows.ts`). */
+  readonly pinnedCount: number;
 }
 
 /**
@@ -413,6 +416,11 @@ export const conversationRowsQuery = (
         slackStopped,
         isFavorite: sql<boolean>`${channelFavorites.userId} is not null`,
         isHidden: sql<boolean>`not coalesce(${isListedFor(userId)}, false)`,
+        pinnedCount: shownPinCountOf(
+          sql`${channels.id}`,
+          sql`${channels.messageRetention}`,
+          sql`${workspaces.messageRetention}`,
+        ),
         previewText: lastEntry.previewText,
         previewDeleted: lastEntry.previewDeleted,
         previewFileCount: lastEntry.previewFileCount,
@@ -657,6 +665,7 @@ const selectConversations = (
         isNotes: row.isNotes,
         isFavorite: row.isFavorite,
         isHidden: row.isHidden,
+        pinnedCount: row.pinnedCount,
         lastEntryPreview:
           row.previewDeleted === null
             ? null

@@ -8,6 +8,7 @@ import {
   type PushJob,
   type PushWork,
   type ReactionPushJob,
+  type SavedReminderPushJob,
 } from "./push/pushJobs.ts";
 import type { Rooms } from "./Rooms.ts";
 
@@ -144,6 +145,11 @@ export class Push extends Context.Service<
      * phones, a little later ({@link badgeJobDelaySeconds}).
      */
     readonly readMoved: (userId: string) => Effect.Effect<void>;
+    /**
+     * A saved message's reminder fired (`savedReminderSweep.ts`): queues its
+     * owner's push job; the consumer decides from Postgres whether it goes.
+     */
+    readonly savedReminder: (job: Omit<SavedReminderPushJob, "kind">) => Effect.Effect<void>;
   }
 >()("@zeke/server/Push") {
   /** For a server without the push queue: nothing is queued. */
@@ -153,6 +159,7 @@ export class Push extends Context.Service<
     docCommented: () => Effect.void,
     docPublicLinkTurnedOn: () => Effect.void,
     readMoved: () => Effect.void,
+    savedReminder: () => Effect.void,
   });
 
   /**
@@ -178,6 +185,7 @@ export class Push extends Context.Service<
           docId: place.docId,
           enabledByUserId,
         } satisfies DocPublicLinkPushJob),
+      savedReminder: (job) => enqueue({ kind: "saved_reminder", ...job }),
       readMoved: (userId) =>
         inBackground(
           Effect.gen(function* () {

@@ -83,6 +83,8 @@ export const WorkspaceSearchOptions = Schema.Struct({
   ),
   hasFile: Schema.optional(Schema.Boolean),
   hasLink: Schema.optional(Schema.Boolean),
+  /** `is:pinned`: only pinned messages (the Messages tab). */
+  pinned: Schema.optional(Schema.Boolean),
   fileType: Schema.optional(SearchFileType),
   sort: Schema.optional(SearchSort),
   limit: Schema.optional(
@@ -101,8 +103,8 @@ export type WorkspaceSearchOptions = typeof WorkspaceSearchOptions.Type;
 /**
  * `GET` a page of results ({@link SearchResults}). `q` is free text, at
  * most `searchMaxQueryLength` long; `tab` is `messages` by default;
- * `channelId` (`in:`), `authorUserId` (`from:`), `hasFile=1`, `hasLink=1`
- * and `fileType` narrow messages and files (`in:` and `from:` also docs:
+ * `channelId` (`in:`), `authorUserId` (`from:`), `hasFile=1`, `hasLink=1`,
+ * `pinned=1` (`is:pinned`, messages only) and `fileType` narrow messages and files (`in:` and `from:` also docs:
  * shared with that channel, or owned by that person); `sort` is `newest` by
  * default; `limit` is 1 to `searchMaxLimit` (`searchPageSize` by
  * default); `afterKey`, `afterId` and (`relevant` only) `afterRank` are
@@ -129,6 +131,9 @@ export const workspaceSearchPath = (workspaceId: string, options: WorkspaceSearc
   }
   if (options.hasLink === true) {
     query.set("hasLink", "1");
+  }
+  if (options.pinned === true) {
+    query.set("pinned", "1");
   }
   if (options.fileType !== undefined && options.fileType !== "all") {
     query.set("fileType", options.fileType);
@@ -160,7 +165,8 @@ export const workspaceSearchPath = (workspaceId: string, options: WorkspaceSearc
  * `excerpt` is the part of its text around the first match
  * (`searchExcerptOf`): `excerptCutBefore` and `excerptCut` say whether
  * text was left out before and after it. `hasLink` says whether its text
- * holds a link.
+ * holds a link. `isPinned` says whether it is pinned in its channel;
+ * missing from a server before pins, which reads as not.
  */
 export const SearchMessageHit = Schema.TaggedStruct("SearchMessageHit", {
   messageId: MessageId,
@@ -176,6 +182,7 @@ export const SearchMessageHit = Schema.TaggedStruct("SearchMessageHit", {
   replyCount: Count,
   fileCount: Count,
   hasLink: Schema.Boolean,
+  isPinned: Schema.optionalKey(Schema.Boolean),
 });
 
 export type SearchMessageHit = typeof SearchMessageHit.Type;

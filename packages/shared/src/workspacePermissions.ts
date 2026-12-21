@@ -486,6 +486,29 @@ export const canDeleteMessage = (input: {
 }) => input.isAuthor || (input.kind === "channel" && runsWorkspace(input.role));
 
 /**
+ * Pinning a message: whoever is in the channel or conversation, whatever
+ * their role, guests included, while it is not archived (an archived
+ * channel is read-only, its pins still shown). Someone who only views a
+ * public channel joins it first.
+ */
+export const canPinMessage = canPostInChannel;
+
+/**
+ * Unpinning a message: whoever may pin ({@link canPinMessage}), and in a
+ * channel (kind `channel`) also the workspace's owners and admins who can
+ * see it without being in it, as they may delete there; never in a
+ * conversation. Never while archived.
+ */
+export const canUnpinMessage = (input: {
+  readonly isInChannel: boolean;
+  readonly isArchived: boolean;
+  readonly role: WorkspaceRole;
+  readonly kind: ChannelKind;
+}) =>
+  !input.isArchived &&
+  (input.isInChannel || (input.kind === "channel" && runsWorkspace(input.role)));
+
+/**
  * Removing a preview of a message's link, or showing its previews again
  * (`linkPreviewRules.ts`): only its author, and only while they may still
  * post where it is, as for an edit ({@link canEditMessage}). Owners and

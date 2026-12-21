@@ -30,6 +30,7 @@ import {
   messageMentions,
   messages,
   pushDevices,
+  savedItems,
   slackAccounts,
   slackChannelReads,
   slackChannels,
@@ -813,6 +814,24 @@ export const endGuestAccessForTests = (input: {
           eq(workspaceMembers.role, "guest"),
         ),
       )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Moves saved items' reminders `minutes` into the past, by Postgres' clock,
+ * as time passing does, so a test can run the reminder sweep on them. For
+ * tests only: a reminder set through `saveMessage` may not be in the past.
+ */
+export const makeSavedRemindersDueForTests = (
+  savedItemIds: ReadonlyArray<string>,
+  minutes = 1,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(savedItems)
+      .set({ remindAt: sql`now() - make_interval(mins => ${minutes})` })
+      .where(inArray(savedItems.id, [...savedItemIds]))
       .pipe(Effect.mapError(toDatabaseError));
   });
 

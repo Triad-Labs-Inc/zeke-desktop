@@ -31,6 +31,7 @@ describe("parseSearchQuery", () => {
       fromPerson: "ada",
       hasFile: true,
       hasLink: true,
+      isPinned: false,
     });
     assert.deepStrictEqual(parseSearchQuery("IN:general FROM:Ada HAS:FILE"), {
       text: "",
@@ -38,6 +39,7 @@ describe("parseSearchQuery", () => {
       fromPerson: "Ada",
       hasFile: true,
       hasLink: false,
+      isPinned: false,
     });
   });
 
@@ -76,6 +78,18 @@ describe("parseSearchQuery", () => {
     assert.strictEqual(parsed.fromPerson, "y");
   });
 
+  it("reads is:pinned in any case, once, and leaves other is: values as free text", () => {
+    assert.deepStrictEqual(parseSearchQuery("IS:Pinned in:#eng is:pinned"), {
+      ...emptySearchQuery,
+      inChannel: "eng",
+      isPinned: true,
+    });
+    assert.deepStrictEqual(parseSearchQuery("is:starred deploy"), {
+      ...emptySearchQuery,
+      text: "is:starred deploy",
+    });
+  });
+
   it("drops an empty phrase", () => {
     assert.strictEqual(parseSearchQuery('"" hi').text, "hi");
   });
@@ -89,9 +103,13 @@ describe("formatSearchQuery", () => {
       fromPerson: "Ada Lovelace",
       hasFile: true,
       hasLink: true,
+      isPinned: true,
     };
     const text = formatSearchQuery(query);
-    assert.strictEqual(text, 'in:#eng from:@"Ada Lovelace" has:file has:link launch "go live"');
+    assert.strictEqual(
+      text,
+      'in:#eng from:@"Ada Lovelace" has:file has:link is:pinned launch "go live"',
+    );
     assert.deepStrictEqual(parseSearchQuery(text), query);
   });
 
@@ -276,6 +294,7 @@ describe("workspaceSearchPath", () => {
       authorUserId: "u",
       hasFile: true,
       hasLink: true,
+      pinned: true,
       fileType: "pdf",
       sort: "relevant",
       limit: 5,
@@ -289,6 +308,7 @@ describe("workspaceSearchPath", () => {
       authorUserId: "u",
       hasFile: "1",
       hasLink: "1",
+      pinned: "1",
       fileType: "pdf",
       sort: "relevant",
       limit: "5",

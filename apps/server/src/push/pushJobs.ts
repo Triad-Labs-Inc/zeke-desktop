@@ -64,6 +64,24 @@ export const DocPublicLinkPushJob = Schema.Struct({
 export type DocPublicLinkPushJob = typeof DocPublicLinkPushJob.Type;
 
 /**
+ * A saved message's reminder fired (`savedReminderSweep.ts`): its owner
+ * alone hears of it, while the item is still theirs, in progress and
+ * within reach, and their notifications are not paused
+ * (`readPushRecipientForSavedReminder`).
+ */
+export const SavedReminderPushJob = Schema.Struct({
+  kind: Schema.Literal("saved_reminder"),
+  workspaceId: Schema.String,
+  userId: Schema.String,
+  savedItemId: Schema.String,
+  channelId: Schema.String,
+  messageId: Schema.String,
+  targetDeviceId: Schema.optionalKey(Schema.String),
+});
+
+export type SavedReminderPushJob = typeof SavedReminderPushJob.Type;
+
+/**
  * A badge-only push after the person read on some device: their phones get
  * their app badge as it is when the job runs, only where it differs from
  * the one last sent there. Queued a little later (`badgeJobDelaySeconds`)
@@ -91,6 +109,7 @@ export const PushJob = Schema.Union([
   BadgePushJob,
   DocCommentPushJob,
   DocPublicLinkPushJob,
+  SavedReminderPushJob,
 ]);
 
 export type PushJob = typeof PushJob.Type;

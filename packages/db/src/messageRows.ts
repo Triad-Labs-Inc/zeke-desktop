@@ -52,6 +52,8 @@ import {
   messageReactions,
   messages,
   type PeopleAddedEvent,
+  pinnedMessages,
+  savedItems,
   type SlackLinkedEvent,
   slackChannels,
   slackFiles,
@@ -276,6 +278,17 @@ export interface ChannelMessage {
    * false for a deleted message and a message from Slack.
    */
   readonly linkPreviewsRemoved: boolean;
+  /**
+   * Who pinned it and when (`pins.ts`), with the pinner's name now; `null`
+   * when it is not pinned, and for a deleted message.
+   */
+  readonly pinned: {
+    readonly pinnedByUserId: string | null;
+    readonly pinnedByName: string | null;
+    readonly pinnedAt: Date;
+  } | null;
+  /** Whether the person reading saved it for later (`savedItems.ts`), whatever its status. */
+  readonly isSaved: boolean;
 }
 
 /** A Slack file of a message from Slack that is not one of its own files. */
@@ -555,6 +568,9 @@ export interface MessageRow {
   readonly linkPreviews: unknown;
   /** Its previews as read ({@link linkPreviewsOf}), unchecked; `null` for none to read. */
   readonly linkPreviewsRead: unknown;
+  /** Its pin with the pinner's name now ({@link pinOf}), unchecked; `null` when not pinned. */
+  readonly pin: unknown;
+  readonly isSaved: boolean;
 }
 
 /**
@@ -585,6 +601,15 @@ const DocSharedEventRow = Schema.Struct({
 });
 
 const decodeDocSharedEvent = Schema.decodeUnknownSync(DocSharedEventRow);
+
+/** A row's pin as {@link pinOf} reads it. */
+const PinRow = Schema.Struct({
+  pinnedByUserId: Schema.NullOr(Schema.String),
+  pinnedByName: Schema.NullOr(Schema.String),
+  pinnedAt: Schema.String,
+});
+
+const decodePin = Schema.decodeUnknownSync(PinRow);
 
 /**
  * What a row mentions, from `mentions` and the people read with it, checked
@@ -923,6 +948,13 @@ export const toChannelMessages = (
         onlyInZeke: row.onlyInZeke,
         slackFiles: deleted || row.slackFiles === null ? [] : decodeSlackFiles(row.slackFiles),
         linkPreviews: deleted ? [] : decodeLinkPreviews(row.linkPreviewsRead),
+        pinned:
+          deleted || row.pin === null
+            ? null
+            : (({ pinnedAt, ...pin }) => ({ ...pin, pinnedAt: new Date(pinnedAt) }))(
+                decodePin(row.pin),
+              ),
+        isSaved: row.isSaved,
         linkPreviewsRemoved:
           !deleted &&
           row.slackAuthorId === null &&
@@ -987,6 +1019,32 @@ const columnBy = (
   by: PageColumn | undefined,
 ): SQLWrapper =>
   by === "change" ? table.change : by === "position" ? table.position : table.sequence;
+
+/**
+ * Whether channel `channelId` has any pin row at all: uncorrelated, so
+ * Postgres runs it once per page (an InitPlan) through
+ * `pinned_messages_channel_pinned_at_idx`.
+ */
+const channelHasPins = (workspaceId: string, channelId: string) => sql`exists (
+  select 1 from ${pinnedMessages} as any_pin
+  where any_pin.channel_id = ${channelId}::uuid
+    and any_pin.workspace_id = ${workspaceId}::uuid
+)`;
+
+/**
+ * A message's pin, with the pinner's name now, as JSON, by the primary key
+ * of `pinned_messages`; null when it is not pinned. The time is exact
+ * text (`exactTime`).
+ */
+const pinOf = (messageId: SQLWrapper, channelId: string) => sql`(
+  select json_build_object(
+    'pinnedByUserId', pin.pinned_by_user_id,
+    'pinnedByName', pinner.name,
+    'pinnedAt', to_char(pin.pinned_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))
+  from ${pinnedMessages} as pin
+  left join ${users} as pinner on pinner.id = pin.pinned_by_user_id
+  where pin.channel_id = ${channelId}::uuid and pin.message_id = ${messageId}
+)`;
 
 /**
  * When `channelId` has an active Slack DM link with DM sync allowed, its
@@ -1211,6 +1269,20 @@ export const selectMessages = (
         then ${reactionsOf(page.id, access.workspaceId, access.channelId, access.userId)}
       end`,
       linkPreviewsRead: linkPreviewsOf(page, access.workspaceId),
+      // Gated by the uncorrelated `channelHasPins` InitPlan: a channel
+      // with no pin reads none, and one with pins one primary key lookup
+      // per row.
+      pin: sql<unknown>`case when ${page.deletedAt} is null
+        and ${channelHasPins(access.workspaceId, access.channelId)}
+        then ${pinOf(page.id, access.channelId)} end`,
+      // One lookup per row by `saved_items`' unique key; false for a scope
+      // that reads as nobody.
+      isSaved: sql<boolean>`exists (
+        select 1 from ${savedItems} as saved
+        where saved.workspace_id = ${access.workspaceId}::uuid
+          and saved.user_id = ${access.userId}
+          and saved.message_id = ${page.id}
+      )`,
       files: sql<unknown>`case when ${page.fileCount} > 0 and ${page.deletedAt} is null then (
         select coalesce(
           json_agg(json_build_object(

@@ -184,6 +184,8 @@ describe("sendMessage", () => {
               slackPending: false,
               onlyInZeke: false,
               slackFiles: [],
+              pinned: null,
+              isSaved: false,
             },
           );
           assert.instanceOf(first.message.createdAt, Date);
