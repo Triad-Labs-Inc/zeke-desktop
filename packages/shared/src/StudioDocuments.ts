@@ -21,14 +21,22 @@ import {
 } from "./studioCharts.ts";
 import {
   isSafeDocumentId,
+  studioAgentDocumentKinds,
   studioDocumentElementKinds,
   studioDocumentExportFormats,
   studioDocumentFailureCodes,
   studioDocumentHistoryMaxLimit,
   studioDocumentKinds,
   studioDocumentSchemaVersion,
+  studioMaxDocumentDiagnosticItems,
   studioMaxDocumentTitleLength,
+  studioMaxDocumentValidationIssues,
+  studioMaxPreviewSheetCols,
+  studioMaxPreviewSheetRows,
+  studioMaxPreviewSlides,
 } from "./studioDocumentContracts.ts";
+import { isValidSheetName } from "./studioSheetsTypes.ts";
+import { studioMaxSlides } from "./studioSlidesTypes.ts";
 
 /**
  * Effect 4 `Schema` wire contracts for Agentic Studio's shared document
@@ -62,6 +70,8 @@ export type StudioDocumentFileRef = typeof StudioDocumentFileRef.Type;
 
 export const StudioDocumentKindSchema = Schema.Literals(studioDocumentKinds);
 export type StudioDocumentKind = typeof StudioDocumentKindSchema.Type;
+
+export const StudioAgentDocumentKindSchema = Schema.Literals(studioAgentDocumentKinds);
 
 export const StudioDocumentElementKindSchema = Schema.Literals(studioDocumentElementKinds);
 export type StudioDocumentElementKind = typeof StudioDocumentElementKindSchema.Type;
@@ -271,7 +281,50 @@ export const StudioDocumentHistoryRestoreRequestSchema = Schema.Struct({
   checkpointId: StudioNonEmptyId,
 });
 
+export const StudioDocumentGuideRequestSchema = Schema.Struct({
+  kind: StudioAgentDocumentKindSchema,
+});
+
+/** Accepts either a canonical `sheetId` or a valid Excel-compatible worksheet tab name. */
+const StudioDocumentSheetRef = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(128),
+  Schema.makeFilter((value) => isSafeDocumentId(value) || isValidSheetName(value), {
+    title: "StudioDocumentSheetRef",
+  }),
+);
+
+export const StudioDocumentPreviewRequestSchema = Schema.Struct({
+  fileId: StudioDocumentFileRef,
+  versionNumber: Schema.optionalKey(PositiveInt),
+  slideNumbers: Schema.optionalKey(
+    Schema.Array(
+      Schema.Int.check(
+        Schema.isGreaterThanOrEqualTo(1),
+        Schema.isLessThanOrEqualTo(studioMaxSlides),
+      ),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(studioMaxPreviewSlides)),
+  ),
+  sheetId: Schema.optionalKey(StudioDocumentSheetRef),
+  maxRows: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(studioMaxPreviewSheetRows),
+    ),
+  ),
+  maxCols: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(studioMaxPreviewSheetCols),
+    ),
+  ),
+});
+
 export const StudioDocumentOpRequestSchema = Schema.Union([
+  Schema.Struct({
+    operation: Schema.Literal("guide"),
+    ...StudioDocumentGuideRequestSchema.fields,
+  }),
   Schema.Struct({
     operation: Schema.Literal("create"),
     ...StudioDocumentCreateRequestSchema.fields,
@@ -283,6 +336,10 @@ export const StudioDocumentOpRequestSchema = Schema.Union([
   Schema.Struct({
     operation: Schema.Literal("patch"),
     ...StudioDocumentPatchRequestSchema.fields,
+  }),
+  Schema.Struct({
+    operation: Schema.Literal("preview"),
+    ...StudioDocumentPreviewRequestSchema.fields,
   }),
   Schema.Struct({
     operation: Schema.Literal("export"),
@@ -299,10 +356,159 @@ export const StudioDocumentOpRequestSchema = Schema.Union([
 ]);
 export type StudioDocumentOpRequestWire = typeof StudioDocumentOpRequestSchema.Type;
 
+export const StudioDocumentValidationIssueSchema = Schema.Struct({
+  path: Schema.String,
+  code: StudioDocumentFailureCodeSchema,
+  message: Schema.String,
+});
+
+export const StudioSlideOverflowIssueSchema = Schema.Struct({
+  slideId: Schema.String,
+  elementId: Schema.String,
+  kind: Schema.Literals([
+    "text_overflow",
+    "table_overflow",
+    "shape_label_overflow",
+    "bounds_overflow",
+  ]),
+  severity: Schema.Literals(["warning", "error"]),
+  message: Schema.String,
+  estimatedHeight: Schema.Finite,
+  availableHeight: Schema.Finite,
+  overflowPx: Schema.Finite,
+});
+
+export const StudioSlidesDiagnosticsSchema = Schema.Struct({
+  kind: Schema.Literal("slides"),
+  slideCount: StudioNonNegativeInt,
+  overflowIssueCount: StudioNonNegativeInt,
+  overflowIssues: Schema.Array(StudioSlideOverflowIssueSchema).check(
+    Schema.isMaxLength(studioMaxDocumentDiagnosticItems),
+  ),
+});
+
+export const StudioSheetsFormulaErrorCellSchema = Schema.Struct({
+  sheetId: Schema.String,
+  sheetName: Schema.String,
+  cell: Schema.String,
+  input: Schema.String,
+  error: Schema.String,
+});
+
+export const StudioSheetsDiagnosticsSchema = Schema.Struct({
+  kind: Schema.Literal("sheets"),
+  sheetCount: StudioNonNegativeInt,
+  cellCount: StudioNonNegativeInt,
+  formulaErrorCount: StudioNonNegativeInt,
+  formulaErrors: Schema.Array(StudioSheetsFormulaErrorCellSchema).check(
+    Schema.isMaxLength(studioMaxDocumentDiagnosticItems),
+  ),
+});
+
+export const StudioDocumentDiagnosticsSchema = Schema.Union([
+  StudioSlidesDiagnosticsSchema,
+  StudioSheetsDiagnosticsSchema,
+]);
+export type StudioDocumentDiagnosticsWire = typeof StudioDocumentDiagnosticsSchema.Type;
+
+export const StudioDocumentGuideResultSchema = Schema.Struct({
+  kind: StudioAgentDocumentKindSchema,
+  schemaVersion: PositiveInt,
+  summary: Schema.String,
+  workflow: Schema.Array(Schema.String),
+  contract: Schema.Record(Schema.String, Schema.Unknown),
+  rules: Schema.Array(Schema.String),
+  examples: Schema.Record(Schema.String, Schema.Unknown),
+});
+export type StudioDocumentGuideResultWire = typeof StudioDocumentGuideResultSchema.Type;
+
+export const StudioSlidesPreviewSlideEntrySchema = Schema.Struct({
+  slideNumber: PositiveInt,
+  slideId: Schema.String,
+  title: Schema.optionalKey(Schema.String),
+  elementCount: StudioNonNegativeInt,
+  textPreview: Schema.String,
+  overflowCount: StudioNonNegativeInt,
+  pngBase64: Schema.optionalKey(Schema.String),
+  renderError: Schema.optionalKey(Schema.String),
+});
+
+export const StudioSlidesPreviewResultSchema = Schema.Struct({
+  kind: Schema.Literal("slides"),
+  fileId: StudioFileId,
+  versionId: StudioVersionId,
+  versionNumber: PositiveInt,
+  title: Schema.String,
+  slideCount: StudioNonNegativeInt,
+  width: PositiveInt,
+  height: PositiveInt,
+  visualAvailable: Schema.Boolean,
+  overflowIssueCount: StudioNonNegativeInt,
+  overflowIssues: Schema.Array(StudioSlideOverflowIssueSchema).check(
+    Schema.isMaxLength(studioMaxDocumentDiagnosticItems),
+  ),
+  slides: Schema.Array(StudioSlidesPreviewSlideEntrySchema),
+});
+
+export const StudioSheetsPreviewResultSchema = Schema.Struct({
+  kind: Schema.Literal("sheets"),
+  fileId: StudioFileId,
+  versionId: StudioVersionId,
+  versionNumber: PositiveInt,
+  title: Schema.String,
+  sheets: Schema.Array(
+    Schema.Struct({
+      sheetId: Schema.String,
+      name: Schema.String,
+      index: StudioNonNegativeInt,
+      cellCount: StudioNonNegativeInt,
+      formulaErrorCount: StudioNonNegativeInt,
+    }),
+  ),
+  selectedSheet: Schema.Struct({
+    sheetId: Schema.String,
+    name: Schema.String,
+    totalRows: StudioNonNegativeInt,
+    totalCols: StudioNonNegativeInt,
+    shownRows: StudioNonNegativeInt,
+    shownCols: StudioNonNegativeInt,
+    truncated: Schema.Boolean,
+    markdownTable: Schema.String,
+    formulasSample: Schema.Array(
+      Schema.Struct({
+        cell: Schema.String,
+        input: Schema.String,
+        formatted: Schema.String,
+        error: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  }),
+  formulaErrorCount: StudioNonNegativeInt,
+  formulaErrors: Schema.Array(StudioSheetsFormulaErrorCellSchema).check(
+    Schema.isMaxLength(studioMaxDocumentDiagnosticItems),
+  ),
+  charts: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      sheetId: Schema.String,
+      kind: Schema.String,
+      title: Schema.optionalKey(Schema.String),
+      resolved: Schema.Boolean,
+    }),
+  ),
+});
+
+export const StudioDocumentPreviewResultSchema = Schema.Union([
+  StudioSlidesPreviewResultSchema,
+  StudioSheetsPreviewResultSchema,
+]);
+export type StudioDocumentPreviewResultWire = typeof StudioDocumentPreviewResultSchema.Type;
+
 export const StudioDocumentCreateResultSchema = Schema.Struct({
   file: StudioLibraryFile,
   version: StudioLibraryFileVersion,
   document: StudioDocumentEnvelopeSchema,
+  diagnostics: Schema.optionalKey(StudioDocumentDiagnosticsSchema),
 });
 export type StudioDocumentCreateResult = typeof StudioDocumentCreateResultSchema.Type;
 
@@ -318,6 +524,7 @@ export const StudioDocumentPatchResultSchema = Schema.Struct({
   version: StudioLibraryFileVersion,
   document: StudioDocumentEnvelopeSchema,
   previousVersionNumber: PositiveInt,
+  diagnostics: Schema.optionalKey(StudioDocumentDiagnosticsSchema),
 });
 export type StudioDocumentPatchResult = typeof StudioDocumentPatchResultSchema.Type;
 
@@ -373,10 +580,20 @@ export const StudioDocumentOpFailureSchema = Schema.Struct({
   error: StudioDocumentFailureCodeSchema,
   message: Schema.String,
   latestVersion: Schema.optionalKey(StudioDocumentVersionMetaSchema),
+  validationIssues: Schema.optionalKey(
+    Schema.Array(StudioDocumentValidationIssueSchema).check(
+      Schema.isMaxLength(studioMaxDocumentValidationIssues),
+    ),
+  ),
 });
 export type StudioDocumentOpFailureWire = typeof StudioDocumentOpFailureSchema.Type;
 
 export const StudioDocumentOpResponseSchema = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    operation: Schema.Literal("guide"),
+    data: StudioDocumentGuideResultSchema,
+  }),
   Schema.Struct({
     ok: Schema.Literal(true),
     operation: Schema.Literal("create"),
@@ -391,6 +608,11 @@ export const StudioDocumentOpResponseSchema = Schema.Union([
     ok: Schema.Literal(true),
     operation: Schema.Literal("patch"),
     data: StudioDocumentPatchResultSchema,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    operation: Schema.Literal("preview"),
+    data: StudioDocumentPreviewResultSchema,
   }),
   Schema.Struct({
     ok: Schema.Literal(true),

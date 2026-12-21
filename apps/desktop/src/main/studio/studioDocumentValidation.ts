@@ -3,6 +3,7 @@ import {
   isSafeDocumentId,
   isSafeLibraryAssetFileId,
   type StudioChartSpec,
+  type StudioDocumentDiagnostics,
   type StudioDocumentElement,
   type StudioDocumentEnvelope,
   type StudioDocumentExportFormat,
@@ -12,6 +13,9 @@ import {
   type StudioDocumentOpFailureWire,
   type StudioDocumentOpResult,
   type StudioDocumentPatchOp,
+  type StudioDocumentPreviewRequest,
+  type StudioDocumentPreviewResult,
+  type StudioDocumentValidationIssue,
   type StudioLibraryFile,
   type StudioLibraryFileVersion,
   studioMaxDocumentAssets,
@@ -19,6 +23,7 @@ import {
   studioMaxDocumentCharts,
   studioMaxDocumentElements,
   studioMaxDocumentPatchOps,
+  studioMaxDocumentValidationIssues,
   type StudioScope,
   validateStudioChartSpec,
 } from "@zeke/shared";
@@ -49,6 +54,9 @@ export interface StudioDocumentKindHandler {
   readonly validateEnvelope?: (
     document: StudioDocumentEnvelope,
   ) => { readonly ok: true } | StudioDocumentOpFailureWire;
+  readonly computeDiagnostics?: (
+    document: StudioDocumentEnvelope,
+  ) => StudioDocumentDiagnostics | undefined;
   readonly prepareEnvelope?: (args: {
     readonly scope: StudioScope;
     readonly document: StudioDocumentEnvelope;
@@ -66,6 +74,17 @@ export interface StudioDocumentKindHandler {
     readonly directories: StudioDirectoriesService;
   }) => Effect.Effect<
     { readonly ok: true; readonly document: StudioDocumentEnvelope } | StudioDocumentOpFailureWire
+  >;
+  readonly preparePreview?: (args: {
+    readonly scope: StudioScope;
+    readonly document: StudioDocumentEnvelope;
+    readonly file: StudioLibraryFile;
+    readonly version: StudioLibraryFileVersion;
+    readonly request: StudioDocumentPreviewRequest;
+    readonly store: StudioStoreService;
+    readonly directories: StudioDirectoriesService;
+  }) => Effect.Effect<
+    (() => Effect.Effect<StudioDocumentOpResult<StudioDocumentPreviewResult>>) | undefined
   >;
   readonly prepareExport?: (args: {
     readonly scope: StudioScope;
@@ -121,12 +140,64 @@ export const failDocOp = (
   error: StudioDocumentFailureCode,
   message: string,
   latestVersion?: { readonly versionId: string; readonly versionNumber: number },
+  validationIssues?: ReadonlyArray<StudioDocumentValidationIssue>,
 ): StudioDocumentOpFailureWire => ({
   ok: false,
   error,
   message,
   ...(latestVersion !== undefined ? { latestVersion } : {}),
+  ...(validationIssues !== undefined && validationIssues.length > 0
+    ? { validationIssues: validationIssues.slice(0, studioMaxDocumentValidationIssues) }
+    : {}),
 });
+
+const formatSingleValidationIssue = (issue: StudioDocumentValidationIssue): string =>
+  issue.path.length > 0 ? `${issue.path}: ${issue.message}` : issue.message;
+
+/**
+ * Formats all collected structural validation issues into one failure response
+ * (bounded to `studioMaxDocumentValidationIssues`) so callers can fix every
+ * schema error in a single round-trip instead of probing one issue at a time.
+ */
+export const formatValidationFailure = (
+  issues: ReadonlyArray<StudioDocumentValidationIssue>,
+  fallback: string,
+  guideHint?: string,
+): StudioDocumentOpFailureWire => {
+  if (issues.length === 0) {
+    return failDocOp(
+      "invalid_payload",
+      guideHint !== undefined ? `${fallback} ${guideHint}` : fallback,
+    );
+  }
+  const error: StudioDocumentFailureCode = issues.some((i) => i.code === "unauthorized_asset")
+    ? "unauthorized_asset"
+    : issues.some((i) => i.code === "limit_exceeded")
+      ? "limit_exceeded"
+      : (issues[0]?.code ?? "invalid_payload");
+
+  // Surface issues matching the highest-severity top-level code first so they
+  // are never truncated away when a payload also has >20 lower-severity issues.
+  const prioritized =
+    error === "invalid_payload"
+      ? issues
+      : [...issues.filter((i) => i.code === error), ...issues.filter((i) => i.code !== error)];
+  const bounded = prioritized.slice(0, studioMaxDocumentValidationIssues);
+
+  let summary: string;
+  if (issues.length === 1) {
+    summary = formatSingleValidationIssue(bounded[0]!);
+  } else {
+    const shown = bounded.slice(0, 6).map(formatSingleValidationIssue).join("; ");
+    const remaining = issues.length - Math.min(issues.length, 6);
+    summary =
+      remaining > 0
+        ? `Found ${issues.length} validation issues: ${shown} (+${remaining} more in validationIssues).`
+        : `Found ${issues.length} validation issues: ${shown}.`;
+  }
+  const message = guideHint !== undefined ? `${summary} ${guideHint}` : summary;
+  return failDocOp(error, message, undefined, bounded);
+};
 
 export const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -752,6 +823,15 @@ export const classifyRawDocumentValidationFailure = (raw: unknown): StudioDocume
           `Document exceeds maximum of ${studioMaxDocumentAssets} assets.`,
         );
       }
+    }
+  }
+  if (isPlainRecord(raw)) {
+    const kind = raw.kind;
+    if (kind === "slides" || kind === "sheets") {
+      return failDocOp(
+        "invalid_payload",
+        `Invalid ${kind} document request payload. Call studio_document_guide({ kind: "${kind}" }) for the exact schema and examples.`,
+      );
     }
   }
   return failDocOp("invalid_payload", "Invalid document operation payload.");

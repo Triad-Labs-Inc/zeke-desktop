@@ -73,6 +73,7 @@
     "./studioDocs": "./src/studioDocs.ts",
     "./studioDisplayNames": "./src/studioDisplayNames.ts",
     "./studioDocumentContracts": "./src/studioDocumentContracts.ts",
+    "./studioDocumentGuide": "./src/studioDocumentGuide.ts",
     "./studioFileUrls": "./src/studioFileUrls.ts",
     "./studioSheets": "./src/studioSheets.ts",
     "./studioSheetsCsv": "./src/studioSheetsCsv.ts",

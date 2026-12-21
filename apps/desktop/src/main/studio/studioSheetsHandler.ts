@@ -1,24 +1,39 @@
 import { createHash } from "node:crypto";
 import {
   applyStudioSheetPatchOps,
+  colIndexToLetters,
   createDefaultStudioSheetsWorkbook,
   extractSheetsWorkbookFromEnvelope,
+  formatA1Ref,
   isPrototypePollutingKey,
+  parseA1Ref,
   renderStudioChartSvg,
   resolveStudioSheetChartSpec,
   sanitizeDocumentFileStem,
   serializeStudioSheetToCsv,
   type StudioChartSpec,
+  studioDefaultPreviewSheetCols,
+  studioDefaultPreviewSheetRows,
   type StudioDocumentEnvelope,
   type StudioDocumentOpFailureWire,
   studioMaxDocumentCharts,
+  studioMaxDocumentDiagnosticItems,
+  studioMaxPreviewSheetCols,
+  studioMaxPreviewSheetRows,
   type StudioSheetCellDelta,
+  type StudioSheetDefinition,
+  type StudioSheetsDiagnostics,
+  type StudioSheetsFormulaErrorCell,
+  type StudioSheetsPreviewFormulaSample,
+  type StudioSheetsPreviewResult,
   type StudioSheetsWorkbook,
   validateStudioSheetsWorkbook,
 } from "@zeke/shared";
+import { isFormulaInput } from "@zeke/shared/studioSheetsPatch";
 import { Effect } from "effect";
 import {
   failDocOp,
+  formatValidationFailure,
   isPlainRecord,
   type StudioDocumentKindHandler,
 } from "./studioDocumentValidation.ts";
@@ -45,19 +60,227 @@ export interface StudioSheetsHandlerOptions {
   readonly engine: StudioSheetsEngineService;
 }
 
+const sheetsGuideHint =
+  'Call studio_document_guide({ kind: "sheets" }) for the exact workbook schema, sheetOps, and working JSON examples.';
+
 const mapValidationFailure = (
   issues: ReadonlyArray<{
+    readonly path: string;
     readonly code: "invalid_payload" | "limit_exceeded";
     readonly message: string;
   }>,
   fallback: string,
-): StudioDocumentOpFailureWire => {
-  const limit = issues.find((i) => i.code === "limit_exceeded");
-  if (limit !== undefined) {
-    return failDocOp("limit_exceeded", limit.message);
+): StudioDocumentOpFailureWire => formatValidationFailure(issues, fallback, sheetsGuideHint);
+
+const collectWorkbookFormulaDiagnostics = (
+  workbook: StudioSheetsWorkbook,
+): {
+  readonly diagnostics: StudioSheetsDiagnostics;
+  readonly perSheetErrors: ReadonlyMap<string, number>;
+} => {
+  const orderedSheets = [...workbook.sheets].toSorted((a, b) => a.index - b.index);
+  const formulaErrors: Array<StudioSheetsFormulaErrorCell> = [];
+  const perSheetErrors = new Map<string, number>();
+  let totalCells = 0;
+  let totalErrors = 0;
+
+  for (const sheet of orderedSheets) {
+    let sheetErrs = 0;
+    const refs = Object.keys(sheet.cells)
+      .map((addr) => ({ addr, parsed: parseA1Ref(addr) }))
+      .toSorted((a, b) => {
+        if (a.parsed !== null && b.parsed !== null) {
+          return a.parsed.row !== b.parsed.row
+            ? a.parsed.row - b.parsed.row
+            : a.parsed.col - b.parsed.col;
+        }
+        return a.addr.localeCompare(b.addr);
+      });
+    for (const { addr } of refs) {
+      const cell = sheet.cells[addr];
+      if (cell === undefined) continue;
+      totalCells += 1;
+      if (typeof cell.error === "string" && cell.error.length > 0) {
+        totalErrors += 1;
+        sheetErrs += 1;
+        if (formulaErrors.length < studioMaxDocumentDiagnosticItems) {
+          formulaErrors.push({
+            sheetId: sheet.sheetId,
+            sheetName: sheet.name,
+            cell: addr,
+            input: cell.input,
+            error: cell.error,
+          });
+        }
+      }
+    }
+    perSheetErrors.set(sheet.sheetId, sheetErrs);
   }
-  const first = issues[0];
-  return failDocOp("invalid_payload", first?.message ?? fallback);
+
+  return {
+    diagnostics: {
+      kind: "sheets",
+      sheetCount: orderedSheets.length,
+      cellCount: totalCells,
+      formulaErrorCount: totalErrors,
+      formulaErrors,
+    },
+    perSheetErrors,
+  };
+};
+
+const escapeMarkdownCell = (value: string): string => {
+  const singleLine = value.replaceAll(/\r?\n/g, " ").replaceAll("|", "\\|").trim();
+  return singleLine.length > 80 ? `${singleLine.slice(0, 79)}…` : singleLine;
+};
+
+const formatCellDisplayValue = (
+  cell: StudioSheetDefinition["cells"][string] | undefined,
+): string => {
+  if (cell === undefined) {
+    return "";
+  }
+  if (typeof cell.error === "string" && cell.error.length > 0) {
+    return cell.error;
+  }
+  if (typeof cell.formatted === "string" && cell.formatted.length > 0) {
+    return cell.formatted;
+  }
+  if (cell.value !== undefined && cell.value !== null) {
+    return String(cell.value);
+  }
+  return cell.input;
+};
+
+const buildSheetsPreviewResult = (args: {
+  readonly fileId: string;
+  readonly versionId: string;
+  readonly versionNumber: number;
+  readonly title: string;
+  readonly workbook: StudioSheetsWorkbook;
+  readonly sheetId?: string;
+  readonly maxRows?: number;
+  readonly maxCols?: number;
+}):
+  { readonly ok: true; readonly data: StudioSheetsPreviewResult } | StudioDocumentOpFailureWire => {
+  const orderedSheets = [...args.workbook.sheets].toSorted((a, b) => a.index - b.index);
+  const selected =
+    args.sheetId !== undefined
+      ? (orderedSheets.find((sheet) => sheet.sheetId === args.sheetId) ??
+        orderedSheets.find((sheet) => sheet.name.toLowerCase() === args.sheetId!.toLowerCase()))
+      : orderedSheets[0];
+  if (selected === undefined) {
+    return failDocOp(
+      "not_found",
+      args.sheetId !== undefined
+        ? `Worksheet "${args.sheetId}" was not found in workbook.`
+        : "Workbook contains no worksheets.",
+    );
+  }
+
+  const maxRows = Math.min(
+    studioMaxPreviewSheetRows,
+    Math.max(1, args.maxRows ?? studioDefaultPreviewSheetRows),
+  );
+  const maxCols = Math.min(
+    studioMaxPreviewSheetCols,
+    Math.max(1, args.maxCols ?? studioDefaultPreviewSheetCols),
+  );
+
+  const formulasSample: Array<StudioSheetsPreviewFormulaSample> = [];
+  const populatedRowSet = new Set<number>();
+  const populatedColSet = new Set<number>();
+  const parsedEntries: Array<{
+    readonly addr: string;
+    readonly row: number;
+    readonly col: number;
+  }> = [];
+
+  for (const addr of Object.keys(selected.cells)) {
+    const parsed = parseA1Ref(addr);
+    if (parsed === null) continue;
+    populatedRowSet.add(parsed.row);
+    populatedColSet.add(parsed.col);
+    parsedEntries.push({ addr, row: parsed.row, col: parsed.col });
+  }
+  parsedEntries.sort((a, b) => (a.row !== b.row ? a.row - b.row : a.col - b.col));
+
+  for (const entry of parsedEntries) {
+    const cell = selected.cells[entry.addr];
+    if (cell !== undefined && isFormulaInput(cell.input) && formulasSample.length < 25) {
+      formulasSample.push({
+        cell: entry.addr,
+        input: cell.input,
+        formatted: formatCellDisplayValue(cell),
+        ...(typeof cell.error === "string" && cell.error.length > 0 ? { error: cell.error } : {}),
+      });
+    }
+  }
+
+  const populatedRows = [...populatedRowSet].toSorted((a, b) => a - b);
+  const populatedCols = [...populatedColSet].toSorted((a, b) => a - b);
+  const shownRowNums = populatedRows.slice(0, maxRows);
+  const shownColNums = populatedCols.slice(0, maxCols);
+  const totalRows = populatedRows.length;
+  const totalCols = populatedCols.length;
+  const shownRows = shownRowNums.length;
+  const shownCols = shownColNums.length;
+
+  let markdownTable = "(empty sheet)";
+  if (shownRows > 0 && shownCols > 0) {
+    const colHeaders = shownColNums.map((col) => colIndexToLetters(col));
+    const lines: Array<string> = [
+      `| Row | ${colHeaders.join(" | ")} |`,
+      `| --- | ${colHeaders.map(() => "---").join(" | ")} |`,
+    ];
+    for (const r of shownRowNums) {
+      const cells = shownColNums.map((c) => {
+        const ref = formatA1Ref(r, c);
+        return escapeMarkdownCell(formatCellDisplayValue(selected.cells[ref]));
+      });
+      lines.push(`| ${r} | ${cells.join(" | ")} |`);
+    }
+    markdownTable = lines.join("\n");
+  }
+
+  const { diagnostics, perSheetErrors } = collectWorkbookFormulaDiagnostics(args.workbook);
+  return {
+    ok: true,
+    data: {
+      kind: "sheets",
+      fileId: args.fileId,
+      versionId: args.versionId,
+      versionNumber: args.versionNumber,
+      title: args.title,
+      sheets: orderedSheets.map((sheet) => ({
+        sheetId: sheet.sheetId,
+        name: sheet.name,
+        index: sheet.index,
+        cellCount: Object.keys(sheet.cells).length,
+        formulaErrorCount: perSheetErrors.get(sheet.sheetId) ?? 0,
+      })),
+      selectedSheet: {
+        sheetId: selected.sheetId,
+        name: selected.name,
+        totalRows,
+        totalCols,
+        shownRows,
+        shownCols,
+        truncated: totalRows > shownRows || totalCols > shownCols,
+        markdownTable,
+        formulasSample,
+      },
+      formulaErrorCount: diagnostics.formulaErrorCount,
+      formulaErrors: diagnostics.formulaErrors,
+      charts: args.workbook.charts.map((binding) => ({
+        id: binding.id,
+        sheetId: binding.sheetId,
+        kind: binding.kind,
+        ...(binding.title !== undefined ? { title: binding.title } : {}),
+        resolved: (binding.spec ?? resolveStudioSheetChartSpec(args.workbook, binding)) !== null,
+      })),
+    },
+  };
 };
 
 const mapEngineFailure = (error: StudioSheetsEngineError): StudioDocumentOpFailureWire => {
@@ -404,7 +627,7 @@ export const makeStudioSheetsHandler = (
           if (hasSheetOps) {
             const applied = applyStudioSheetPatchOps(workingWorkbook, rawBody.sheetOps);
             if (!applied.ok) {
-              return failDocOp(applied.code, applied.message);
+              return failDocOp(applied.code, `${applied.message} ${sheetsGuideHint}`);
             }
             workingWorkbook = applied.workbook;
             for (const removedId of applied.removedChartIds) {
@@ -499,6 +722,56 @@ export const makeStudioSheetsHandler = (
       }
 
       return { ok: true as const };
+    },
+
+    computeDiagnostics: (document) => {
+      const workbook = extractSheetsWorkbookFromEnvelope(document);
+      if (workbook === null) {
+        return undefined;
+      }
+      return collectWorkbookFormulaDiagnostics(workbook).diagnostics;
+    },
+
+    preparePreview: ({ document, file, version, request }) => {
+      const workbook = extractSheetsWorkbookFromEnvelope(document);
+      if (workbook === null) {
+        return Effect.succeed(() =>
+          Effect.succeed(
+            failDocOp("invalid_payload", "Sheets document does not contain a valid workbook."),
+          ),
+        );
+      }
+      return Effect.succeed(() =>
+        Effect.gen(function* () {
+          let previewWorkbook = workbook;
+          if (!engine.isEvaluatedWorkbookTrusted(workbook)) {
+            const evaluated = yield* engine
+              .evaluateWorkbook({
+                workbook,
+                verifySnapshot: false,
+                includeSnapshot: false,
+              })
+              .pipe(
+                Effect.map((res) => ({ ok: true as const, workbook: res.workbook })),
+                Effect.catch((err) => Effect.succeed(mapEngineFailure(err))),
+              );
+            if (!evaluated.ok) {
+              return evaluated;
+            }
+            previewWorkbook = evaluated.workbook;
+          }
+          return buildSheetsPreviewResult({
+            fileId: file.fileId,
+            versionId: version.versionId,
+            versionNumber: version.versionNumber,
+            title: document.title,
+            workbook: previewWorkbook,
+            ...(request.sheetId !== undefined ? { sheetId: request.sheetId } : {}),
+            ...(request.maxRows !== undefined ? { maxRows: request.maxRows } : {}),
+            ...(request.maxCols !== undefined ? { maxCols: request.maxCols } : {}),
+          });
+        }),
+      );
     },
 
     prepareExport: ({ document, file, version, format, sheetId }) => {

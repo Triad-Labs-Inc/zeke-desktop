@@ -7,7 +7,11 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AdapterDocumentOpsBridge } from "../HarnessAdapter.ts";
 import { isRecord } from "./adapterUtils.ts";
-import { dispatchStudioDocumentToolCall, studioDocumentMcpServerName } from "./documentOpsTools.ts";
+import {
+  dispatchStudioDocumentToolCall,
+  formatMcpDocumentToolCallResult,
+  studioDocumentMcpServerName,
+} from "./documentOpsTools.ts";
 
 /**
  * Ephemeral loopback-only (`127.0.0.1:0`) Streamable HTTP MCP server exposing
@@ -294,10 +298,7 @@ export const startStudioDocumentMcpHttpServer = async (
         sendJson(res, 200, {
           jsonrpc: "2.0",
           id,
-          result: {
-            content: [{ type: "text", text: JSON.stringify(result) }],
-            isError: !result.ok,
-          },
+          result: formatMcpDocumentToolCallResult(result),
         });
       } catch {
         sendJson(res, 200, {

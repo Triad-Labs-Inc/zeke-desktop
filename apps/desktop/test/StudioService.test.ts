@@ -12,7 +12,10 @@ import {
 } from "../src/main/studio/store/StudioStore.ts";
 import { studioDbPath } from "../src/main/studio/store/studioStoreFiles.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
-import { wrapPromptWithProjectInstructions } from "../src/main/studio/studioDispatch.ts";
+import {
+  wrapPromptWithProjectInstructions,
+  wrapPromptWithStudioInstructions,
+} from "../src/main/studio/studioDispatch.ts";
 import { makeStudioIpcHandlers } from "../src/main/studio/studioIpcHandlers.ts";
 import { deriveChatTitle } from "../src/main/studio/studioProjection.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
@@ -102,7 +105,7 @@ describe("StudioService full private-chat desktop loop", () => {
           assert.isTrue(finalPage.data.messages[1]!.finalized);
           assert.strictEqual(
             finalPage.data.messages[1]!.content,
-            "Echo: Summarize the architecture",
+            `Echo: ${wrapPromptWithStudioInstructions("Summarize the architecture")}`,
           );
 
           // Verify contiguous revisioned incremental patches arrived on chat stream.

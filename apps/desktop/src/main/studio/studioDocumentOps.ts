@@ -3,6 +3,7 @@ import {
   defaultMimeTypeForDocumentKind,
   defaultExtensionForDocumentKind,
   defaultRelativePathForDocument,
+  getStudioDocumentGuide,
   isSafeLibraryAssetFileId,
   isStudioAgentDocumentKind,
   renderStudioChartSvg,
@@ -13,6 +14,8 @@ import {
   StudioDocumentEnvelopeSchema,
   StudioDocumentExportRequestSchema,
   type StudioDocumentExportResult,
+  StudioDocumentGuideRequestSchema,
+  type StudioDocumentGuideResult,
   studioDocumentHistoryDefaultLimit,
   StudioDocumentHistoryListRequestSchema,
   type StudioDocumentHistoryListResult,
@@ -23,6 +26,8 @@ import {
   type StudioDocumentOpResult,
   StudioDocumentPatchRequestSchema,
   type StudioDocumentPatchResult,
+  StudioDocumentPreviewRequestSchema,
+  type StudioDocumentPreviewResult,
   StudioDocumentReadRequestSchema,
   type StudioDocumentReadResult,
   studioDocumentSchemaVersion,
@@ -166,6 +171,9 @@ export interface StudioDocumentOpsDeps {
 
 export interface StudioDocumentOpsService {
   readonly registry: StudioDocumentHandlerRegistry;
+  readonly guideDocument: (
+    rawRequest: unknown,
+  ) => Effect.Effect<StudioDocumentOpResult<StudioDocumentGuideResult>>;
   readonly createDocument: (
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
@@ -178,6 +186,10 @@ export interface StudioDocumentOpsService {
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
   ) => Effect.Effect<StudioDocumentOpResult<StudioDocumentPatchResult>>;
+  readonly previewDocument: (
+    ctx: StudioDocumentExecutionContext,
+    rawRequest: unknown,
+  ) => Effect.Effect<StudioDocumentOpResult<StudioDocumentPreviewResult>>;
   readonly prepareExport: (
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
@@ -206,15 +218,33 @@ export interface StudioDocumentOpsService {
   ) => Effect.Effect<StudioDocumentOpResponse>;
 }
 
+const decodeGuideRequest = Schema.decodeUnknownOption(StudioDocumentGuideRequestSchema);
 const decodeCreateRequest = Schema.decodeUnknownOption(StudioDocumentCreateRequestSchema);
 const decodeReadRequest = Schema.decodeUnknownOption(StudioDocumentReadRequestSchema);
 const decodePatchRequest = Schema.decodeUnknownOption(StudioDocumentPatchRequestSchema);
+const decodePreviewRequest = Schema.decodeUnknownOption(StudioDocumentPreviewRequestSchema);
 const decodeExportRequest = Schema.decodeUnknownOption(StudioDocumentExportRequestSchema);
 const decodeEnvelope = Schema.decodeUnknownOption(StudioDocumentEnvelopeSchema);
 const decodeHistoryListRequest = Schema.decodeUnknownOption(StudioDocumentHistoryListRequestSchema);
 const decodeHistoryRestoreRequest = Schema.decodeUnknownOption(
   StudioDocumentHistoryRestoreRequestSchema,
 );
+
+const guideDocument: StudioDocumentOpsService["guideDocument"] = (rawRequest) => {
+  const parsed = decodeGuideRequest(rawRequest);
+  if (Option.isNone(parsed)) {
+    return Effect.succeed(
+      failDocOp(
+        "invalid_payload",
+        'Document guide requires kind: "slides" or "sheets". Prose docs (.doc.json) are user-edited only.',
+      ),
+    );
+  }
+  return Effect.succeed({
+    ok: true as const,
+    data: getStudioDocumentGuide(parsed.value.kind),
+  });
+};
 
 /** The app a person edits a kind of Studio document in, for a checkpoint's note. */
 const documentAppName: Readonly<Record<StudioDocumentKind, string>> = {
@@ -761,6 +791,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             chatId: ctx.chatId ?? null,
             checkpointSummary: ctx.caller === "agent" ? "Created by the agent" : "Created",
           });
+          const diagnostics = kindHandler?.computeDiagnostics?.(document);
           return committed.ok
             ? {
                 ok: true as const,
@@ -768,6 +799,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
                   file: committed.data.file,
                   version: committed.data.version,
                   document,
+                  ...(diagnostics !== undefined ? { diagnostics } : {}),
                 },
               }
             : committed;
@@ -935,6 +967,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           if (!committed.ok) {
             return committed;
           }
+          const diagnostics = kindHandler?.computeDiagnostics?.(nextDocument);
           return {
             ok: true as const,
             data: {
@@ -942,10 +975,75 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
               version: committed.data.version,
               document: nextDocument,
               previousVersionNumber: latest.versionNumber,
+              ...(diagnostics !== undefined ? { diagnostics } : {}),
             },
           };
         }),
       );
+    });
+
+  const previewDocument: StudioDocumentOpsService["previewDocument"] = (ctx, rawRequest) =>
+    Effect.gen(function* () {
+      const parsed = decodePreviewRequest(rawRequest);
+      if (Option.isNone(parsed)) {
+        return failDocOp("invalid_payload", "Invalid document preview request.");
+      }
+      const req = parsed.value;
+      if (!isContextActive(ctx)) {
+        return failDocOp("storage_error", "Studio session or scope is no longer active.");
+      }
+      const resolvedRef = yield* resolveTargetFileId(ctx, req.fileId);
+      if (!resolvedRef.ok) {
+        return resolvedRef;
+      }
+      const targetFileId = resolvedRef.fileId;
+
+      const prepared = yield* fileLock(
+        ctx.scope,
+        targetFileId,
+        Effect.gen(function* () {
+          const loaded = yield* readDocumentUnlocked(ctx, targetFileId, req.versionNumber);
+          if (!loaded.ok) {
+            return loaded;
+          }
+          const { file, version, document } = loaded.data;
+          const handler = registry.get(document.kind);
+          if (handler?.preparePreview === undefined) {
+            return failDocOp(
+              "unsupported_format",
+              `Preview is not supported for "${document.kind}" documents.`,
+            );
+          }
+          const renderThunk = yield* handler.preparePreview({
+            scope: ctx.scope,
+            document,
+            file,
+            version,
+            request: req,
+            store,
+            directories,
+          });
+          if (renderThunk === undefined) {
+            return failDocOp(
+              "unsupported_format",
+              `Preview is not supported for "${document.kind}" documents.`,
+            );
+          }
+          return { ok: true as const, render: renderThunk };
+        }),
+      );
+      if (!prepared.ok) {
+        return prepared;
+      }
+      if (!isContextActive(ctx)) {
+        return failDocOp("storage_error", "Studio session or scope is no longer active.");
+      }
+      // Run visual slide rendering or workbook evaluation outside `fileLock`.
+      const rendered = yield* prepared.render();
+      if (!isContextActive(ctx)) {
+        return failDocOp("storage_error", "Studio session or scope is no longer active.");
+      }
+      return rendered;
     });
 
   const prepareExport: StudioDocumentOpsService["prepareExport"] = (ctx, rawRequest) =>
@@ -1448,6 +1546,10 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       }
       const { operation, ...rest } = rawRequest;
       switch (operation) {
+        case "guide": {
+          const res = yield* guideDocument(rest);
+          return res.ok ? { ok: true as const, operation: "guide" as const, data: res.data } : res;
+        }
         case "create": {
           const res = yield* createDocument(ctx, rest);
           return res.ok ? { ok: true as const, operation: "create" as const, data: res.data } : res;
@@ -1459,6 +1561,12 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         case "patch": {
           const res = yield* patchDocument(ctx, rest);
           return res.ok ? { ok: true as const, operation: "patch" as const, data: res.data } : res;
+        }
+        case "preview": {
+          const res = yield* previewDocument(ctx, rest);
+          return res.ok
+            ? { ok: true as const, operation: "preview" as const, data: res.data }
+            : res;
         }
         case "export": {
           const res = yield* exportDocument(ctx, rest);
@@ -1483,9 +1591,11 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
 
   return {
     registry,
+    guideDocument,
     createDocument,
     readDocument,
     patchDocument,
+    previewDocument,
     prepareExport,
     exportDocument,
     listDocumentHistory,

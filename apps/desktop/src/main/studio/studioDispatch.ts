@@ -152,6 +152,26 @@ const sanitizeProjectInstructions = (raw: string): string =>
   );
 
 /**
+ * Built-in, harness-agnostic workflow guidance for Studio's native document
+ * tools. Injected once at the start of a fresh provider session (and on
+ * resume-fallback prompts) so agents fetch the exact Slides/Sheets schema on
+ * demand instead of guessing JSON shapes or running probe creates.
+ */
+export const studioDocumentWorkflowInstructions = [
+  "<studio_instructions>",
+  "When asked to create or edit a Zeke presentation (slides) or spreadsheet (sheets):",
+  '1. Call `studio_document_guide` first with `kind: "slides"` or `"sheets"` to get the exact schema, supported ops, limits, and working JSON examples. Do not guess JSON shapes or run probe creates.',
+  "2. Create or update the document with `studio_document_create` or `studio_document_patch` (pass `expectedBaseVersionNumber` on patches; prefer `{ sheetOps: [...] }` for incremental sheet edits).",
+  "3. Fix any reported `validationIssues`, slide `overflowIssues`, or sheet `formulaErrors` in `diagnostics`.",
+  "4. Call `studio_document_preview` before finishing to visually inspect rendered slides or verify evaluated sheet values.",
+  "Prose docs (`.doc.json`) are user-edited only; for written reports or notes, write Markdown files in the chat folder instead.",
+  "</studio_instructions>",
+].join("\n");
+
+export const wrapPromptWithStudioInstructions = (prompt: string): string =>
+  `${studioDocumentWorkflowInstructions}\n\n${prompt}`;
+
+/**
  * Puts an active project's instructions ahead of the prompt a run sends, so
  * every turn in the project's chats follows them. Leaves `prompt` as it is
  * when there are none. The saved user message never includes them.
@@ -597,15 +617,21 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       ];
       const withRunNote = (prompt: string): string =>
         runNotes.length === 0 ? prompt : `${runNotes.join("\n\n")}\n\n${prompt}`;
+      const assemblePrompt = (prompt: string, includeStudioInstructions: boolean): string => {
+        const body = withRunNote(wrapPromptWithProjectInstructions(projectInstructions, prompt));
+        return includeStudioInstructions ? wrapPromptWithStudioInstructions(body) : body;
+      };
 
       const didDispatch = yield* supervisor.dispatchRun(entry.scope, {
         runId: entry.runId,
         chatId: entry.chatId,
-        prompt: withRunNote(wrapPromptWithProjectInstructions(projectInstructions, dispatchPrompt)),
+        prompt: assemblePrompt(dispatchPrompt, reusable === undefined),
         fallbackPrompt:
-          fallbackPrompt === null
-            ? null
-            : withRunNote(wrapPromptWithProjectInstructions(projectInstructions, fallbackPrompt)),
+          fallbackPrompt !== null
+            ? assemblePrompt(fallbackPrompt, true)
+            : reusable !== undefined
+              ? assemblePrompt(dispatchPrompt, true)
+              : null,
         workDir: checkout.workDir,
         protectedRoots: directories.protectedRootsForScope(entry.scope),
         extraWritableRoots: checkout.extraWritableRoots,
