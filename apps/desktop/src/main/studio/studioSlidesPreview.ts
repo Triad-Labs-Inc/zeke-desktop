@@ -17,7 +17,7 @@ import {
   type StudioSlidesPreviewSlideEntry,
   studioSlidesPreviewWidth,
 } from "@zeke/shared";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   type StudioSlidesPrintAssetEntry,
   studioSlidesPrintProtocolScheme,
@@ -52,6 +52,7 @@ const previewCsp =
 export interface StudioSlidesPreviewRenderSlideInput {
   readonly slideNumber: number;
   readonly slideId: string;
+  readonly svg: string;
   readonly html: string;
 }
 
@@ -144,24 +145,11 @@ export const summarizeSlideTextPreview = (slide: StudioSlide): string => {
 
 const buildSingleSlidePreviewHtml = (args: {
   readonly title: string;
-  readonly slide: StudioSlide;
-  readonly deck: StudioSlidesDeck;
-  readonly charts: ReadonlyArray<StudioChartSpec>;
-  readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
-  readonly assetHrefById: Readonly<Record<string, string>>;
-  readonly slideIndex: number;
+  readonly svg: string;
   readonly width: number;
   readonly height: number;
-}): string => {
-  const svg = renderStudioSlideSvg({
-    slide: args.slide,
-    theme: args.deck.theme,
-    charts: args.charts,
-    resolvedAssets: args.resolvedAssets,
-    assetHrefById: args.assetHrefById,
-    slideIndex: args.slideIndex,
-  });
-  return [
+}): string =>
+  [
     `<!DOCTYPE html>`,
     `<html lang="en">`,
     `<head>`,
@@ -175,21 +163,50 @@ const buildSingleSlidePreviewHtml = (args: {
     `</style>`,
     `</head>`,
     `<body>`,
-    svg,
+    args.svg,
+    `</body></html>`,
+  ].join("");
+
+const buildSlideStripPreviewHtml = (args: {
+  readonly slides: ReadonlyArray<StudioSlidesPreviewRenderSlideInput>;
+  readonly width: number;
+  readonly height: number;
+}): string => {
+  const totalHeight = args.slides.length * args.height;
+  const sections = args.slides
+    .map(
+      (slide) =>
+        `<section class="slide-frame" data-slide-number="${slide.slideNumber}">${slide.svg}</section>`,
+    )
+    .join("");
+  return [
+    `<!DOCTYPE html>`,
+    `<html lang="en">`,
+    `<head>`,
+    `<meta charset="utf-8">`,
+    `<meta http-equiv="Content-Security-Policy" content="${previewCsp}">`,
+    `<style>`,
+    `* { box-sizing: border-box; }`,
+    `html, body { margin: 0; padding: 0; width: ${args.width}px; height: ${totalHeight}px; overflow: hidden; background: transparent; }`,
+    `.slide-frame { width: ${args.width}px; height: ${args.height}px; overflow: hidden; }`,
+    `.slide-frame > svg { display: block; width: 100%; height: 100%; }`,
+    `</style>`,
+    `</head>`,
+    `<body>`,
+    sections,
     `</body></html>`,
   ].join("");
 };
 
-const isOpaqueCapturedFrame = (image: Electron.NativeImage): boolean => {
+const isOpaqueCapturedStrip = (image: Electron.NativeImage): boolean => {
   if (image.isEmpty()) {
     return false;
   }
   const bmp = image.toBitmap();
-  return bmp.length >= 4 && bmp[3] === 255;
+  // Both top-left (first slide) and bottom-right (last slide) must be opaque
+  // so partial paints or unpainted transparent surfaces are never accepted.
+  return bmp.length >= 4 && bmp[3] === 255 && bmp[bmp.length - 1] === 255;
 };
-
-const capturedFrameDigest = (image: Electron.NativeImage): string =>
-  createHash("sha256").update(image.toBitmap()).digest("hex");
 
 /**
  * Production Electron offscreen `BrowserWindow` preview renderer using
@@ -230,20 +247,37 @@ export const createElectronSlidesPreviewRenderer = (options?: {
     const partition = `studio-slides-preview-${randomUUID()}`;
     const renderToken = request.renderToken;
     const expectedAssetPrefix = `${studioSlidesPrintProtocolScheme}://render/${renderToken}/assets/`;
-    const slideHtmlByUrl = new Map<string, Buffer>();
-    const slideUrlByNumber = new Map<number, string>();
+    const renderableSlides: Array<StudioSlidesPreviewRenderSlideInput> = [];
     const oversizedSlides = new Set<number>();
 
     for (const slide of request.slides) {
-      const buf = Buffer.from(slide.html, "utf8");
-      if (buf.byteLength > studioMaxSlidePreviewHtmlBytes) {
+      if (Buffer.byteLength(slide.html, "utf8") > studioMaxSlidePreviewHtmlBytes) {
         oversizedSlides.add(slide.slideNumber);
         continue;
       }
-      const url = `${studioSlidesPrintProtocolScheme}://render/${renderToken}/slide-${slide.slideNumber}.html`;
-      slideHtmlByUrl.set(url, buf);
-      slideUrlByNumber.set(slide.slideNumber, url);
+      renderableSlides.push(slide);
     }
+
+    if (renderableSlides.length === 0) {
+      return {
+        visualAvailable: false,
+        slides: request.slides.map((slide) => ({
+          slideNumber: slide.slideNumber,
+          error: "Slide preview HTML exceeds maximum allowed size.",
+        })),
+      };
+    }
+
+    const stripUrl = `${studioSlidesPrintProtocolScheme}://render/${renderToken}/strip.html`;
+    const stripHtmlBuf = Buffer.from(
+      buildSlideStripPreviewHtml({
+        slides: renderableSlides,
+        width: request.width,
+        height: request.height,
+      }),
+      "utf8",
+    );
+    const totalHeight = renderableSlides.length * request.height;
 
     const verifiedAssetsByUrl = new Map<string, StudioSlidesPrintAssetEntry>();
     if (request.assetsByUrl !== undefined) {
@@ -266,7 +300,7 @@ export const createElectronSlidesPreviewRenderer = (options?: {
         transparent: true,
         backgroundColor: "#00000000",
         width: request.width,
-        height: request.height,
+        height: totalHeight,
         useContentSize: true,
         enableLargerThanScreen: true,
         paintWhenInitiallyHidden: true,
@@ -290,9 +324,8 @@ export const createElectronSlidesPreviewRenderer = (options?: {
         callback(false);
       });
       ses.protocol.handle(studioSlidesPrintProtocolScheme, (protoReq) => {
-        const htmlBuf = slideHtmlByUrl.get(protoReq.url);
-        if (htmlBuf !== undefined) {
-          return new Response(htmlBuf, {
+        if (protoReq.url === stripUrl) {
+          return new Response(stripHtmlBuf, {
             status: 200,
             headers: {
               "content-type": "text/html; charset=utf-8",
@@ -318,24 +351,87 @@ export const createElectronSlidesPreviewRenderer = (options?: {
 
       ses.webRequest.onBeforeRequest((details, callback) => {
         const allowed =
-          slideHtmlByUrl.has(details.url) ||
+          details.url === stripUrl ||
           verifiedAssetsByUrl.has(details.url) ||
           isSafeStudioRasterDataUrl(details.url);
         callback({ cancel: !allowed });
       });
       win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       win.webContents.on("will-navigate", (event, url) => {
-        if (!slideHtmlByUrl.has(url)) {
+        if (url !== stripUrl) {
           event.preventDefault();
         }
       });
 
       const activeWin = win;
-
+      // Render all requested slides (at most 6) in one vertical strip load so
+      // there are zero cross-document white navigation-clear frames between slides.
       const rendered = await withHardTimeout(
         (async (): Promise<Array<StudioSlidesPreviewRenderedSlide>> => {
+          let opaqueStrip: Electron.NativeImage | null = null;
+          let resolveStrip: ((image: Electron.NativeImage) => void) | null = null;
+          const onPaint = (
+            _event: Electron.Event,
+            _dirty: Electron.Rectangle,
+            image: Electron.NativeImage,
+          ) => {
+            if (!isOpaqueCapturedStrip(image)) {
+              return;
+            }
+            opaqueStrip = image;
+            resolveStrip?.(image);
+          };
+          activeWin.webContents.on("paint", onPaint);
+          let painted: Electron.NativeImage | null = null;
+          try {
+            await activeWin.loadURL(stripUrl);
+            if (opaqueStrip !== null) {
+              painted = opaqueStrip;
+            } else {
+              painted = await new Promise<Electron.NativeImage | null>((resolve) => {
+                let settled = false;
+                const finish = (img: Electron.NativeImage | null) => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(timer);
+                  resolveStrip = null;
+                  resolve(img);
+                };
+                resolveStrip = (img) => finish(img);
+                const timer = setTimeout(() => finish(opaqueStrip), 3_000);
+                activeWin.webContents.invalidate();
+              });
+            }
+          } finally {
+            activeWin.webContents.removeListener("paint", onPaint);
+          }
+
+          const stripImage =
+            painted ??
+            (await activeWin.webContents.capturePage(
+              { x: 0, y: 0, width: request.width, height: totalHeight },
+              { stayHidden: true },
+            ));
+          if (stripImage.isEmpty()) {
+            return request.slides.map((slide) => ({
+              slideNumber: slide.slideNumber,
+              error: "Slide preview capture returned an empty image.",
+            }));
+          }
+          const stripSize = stripImage.getSize();
+          const normalizedStrip =
+            stripSize.width !== request.width || stripSize.height !== totalHeight
+              ? stripImage.resize({
+                  width: request.width,
+                  height: totalHeight,
+                  quality: "good",
+                })
+              : stripImage;
+
+          const renderIndexBySlide = new Map(
+            renderableSlides.map((slide, idx) => [slide.slideNumber, idx] as const),
+          );
           const results: Array<StudioSlidesPreviewRenderedSlide> = [];
-          let previousDigest: string | null = null;
           for (const slide of request.slides) {
             if (oversizedSlides.has(slide.slideNumber)) {
               results.push({
@@ -344,96 +440,28 @@ export const createElectronSlidesPreviewRenderer = (options?: {
               });
               continue;
             }
-            const url = slideUrlByNumber.get(slide.slideNumber);
-            if (url === undefined) {
+            const stripIdx = renderIndexBySlide.get(slide.slideNumber);
+            if (stripIdx === undefined) {
               results.push({
                 slideNumber: slide.slideNumber,
-                error: "Slide preview URL could not be constructed.",
+                error: "Slide preview could not be located in rendered strip.",
               });
               continue;
             }
-            // Subscribe BEFORE `loadURL` so we never miss the new page's first
-            // opaque compositor frame, while ignoring unpainted transparent
-            // frames and stale frames from the previous slide.
-            let latestOpaque: Electron.NativeImage | null = null;
-            let latestDistinct: Electron.NativeImage | null = null;
-            let resolveFresh: ((image: Electron.NativeImage) => void) | null = null;
-            const onPaint = (
-              _event: Electron.Event,
-              _dirty: Electron.Rectangle,
-              image: Electron.NativeImage,
-            ) => {
-              if (!isOpaqueCapturedFrame(image)) {
-                return;
-              }
-              latestOpaque = image;
-              const digest = capturedFrameDigest(image);
-              if (previousDigest === null || digest !== previousDigest) {
-                latestDistinct = image;
-                resolveFresh?.(image);
-              }
-            };
-            activeWin.webContents.on("paint", onPaint);
-            let painted: Electron.NativeImage | null = null;
-            try {
-              await activeWin.loadURL(url);
-              if (latestDistinct !== null) {
-                painted = latestDistinct;
-              } else {
-                painted = await new Promise<Electron.NativeImage | null>((resolve) => {
-                  let settled = false;
-                  const finish = (img: Electron.NativeImage | null) => {
-                    if (settled) return;
-                    settled = true;
-                    clearTimeout(distinctTimer);
-                    clearTimeout(hardTimer);
-                    resolveFresh = null;
-                    resolve(img);
-                  };
-                  resolveFresh = (img) => finish(img);
-                  // If two consecutive slides are genuinely identical, accept
-                  // the latest opaque frame after a brief compositor settle.
-                  const distinctTimer = setTimeout(() => {
-                    if (latestOpaque !== null) {
-                      finish(latestOpaque);
-                    }
-                  }, 300);
-                  const hardTimer = setTimeout(() => finish(latestOpaque), 3_000);
-                  activeWin.webContents.invalidate();
-                });
-              }
-            } finally {
-              activeWin.webContents.removeListener("paint", onPaint);
-            }
-            const captured =
-              painted ??
-              (await activeWin.webContents.capturePage(
-                {
-                  x: 0,
-                  y: 0,
-                  width: request.width,
-                  height: request.height,
-                },
-                { stayHidden: true },
-              ));
-            if (captured.isEmpty()) {
+            const cropped = normalizedStrip.crop({
+              x: 0,
+              y: stripIdx * request.height,
+              width: request.width,
+              height: request.height,
+            });
+            if (cropped.isEmpty()) {
               results.push({
                 slideNumber: slide.slideNumber,
-                error: "Slide preview capture returned an empty image.",
+                error: "Slide preview crop returned an empty image.",
               });
               continue;
             }
-            const size = captured.getSize();
-            const normalized =
-              size.width !== request.width || size.height !== request.height
-                ? captured.resize({
-                    width: request.width,
-                    height: request.height,
-                    quality: "good",
-                  })
-                : captured;
-            previousDigest = capturedFrameDigest(captured);
-            const pngBuffer = normalized.toPNG();
+            const pngBuffer = cropped.toPNG();
             if (pngBuffer.byteLength === 0) {
               results.push({
                 slideNumber: slide.slideNumber,
@@ -587,17 +615,21 @@ export const renderSlidesPreviewAsync = async (args: {
     (slideNumber) => {
       const slideIndex = slideNumber - 1;
       const slide = args.deck.slides[slideIndex]!;
+      const svg = renderStudioSlideSvg({
+        slide,
+        theme: args.deck.theme,
+        charts: args.charts,
+        resolvedAssets: args.resolvedAssets,
+        assetHrefById,
+        slideIndex,
+      });
       return {
         slideNumber,
         slideId: slide.id,
+        svg,
         html: buildSingleSlidePreviewHtml({
           title: args.title,
-          slide,
-          deck: args.deck,
-          charts: args.charts,
-          resolvedAssets: args.resolvedAssets,
-          assetHrefById,
-          slideIndex,
+          svg,
           width,
           height,
         }),
