@@ -525,4 +525,62 @@ describe("Later and saved marks", () => {
     await settle();
     expect(saved.getSnapshot().items).toEqual([]);
   });
+
+  it("clears SavedItemNotFound ghosts in removeItem, resets loadingMore on refresh failure, and ignores unpinned after stop", async () => {
+    const setup = await marksSetup();
+    for (let n = 1; n <= 52; n += 1) {
+      setup.marks.addSaved(n);
+    }
+    const saved = createSavedItemsController(setup.services);
+    const channel = createChannelController(setup.services, general);
+    saved.start();
+    setup.hub.bind(adaInAcme);
+    channel.start();
+    saved.open();
+    await settle();
+
+    // seekToMessage marks an already-loaded message as found without unmounting.
+    const loadedMessage = channel.getSnapshot().messages[0];
+    if (loadedMessage === undefined) {
+      throw new Error("Expected loaded message.");
+    }
+    channel.seekToMessage(loadedMessage.id);
+    expect(channel.getSnapshot().target).toEqual({
+      messageId: loadedMessage.id,
+      status: "found",
+    });
+
+    // removeItem on SavedItemNotFound clears the ghost card and unmarks isSaved.
+    const [first] = saved.getSnapshot().items;
+    if (first === undefined) {
+      throw new Error("Expected saved item.");
+    }
+    const marksSeen: Array<{ readonly messageId: string; readonly isSaved: boolean }> = [];
+    const unsub = setup.services.savedMarks.subscribe((m) =>
+      marksSeen.push({ messageId: m.messageId, isSaved: m.isSaved }),
+    );
+    setup.marks.saved.delete(first.id);
+    const removed = await saved.removeItem(first);
+    expect(removed).toEqual({ ok: false, problem: savedItemNotFoundRefusal });
+    expect(saved.getSnapshot().items.some(({ id }) => id === first.id)).toBe(false);
+    expect(marksSeen).toContainEqual({ messageId: first.messageId, isSaved: false });
+    unsub();
+
+    // Refresh racing with loadMore resets loadingMore even if refresh fails.
+    const morePromise = saved.loadMore();
+    expect(saved.getSnapshot().loadingMore).toBe(true);
+    setup.marks.refuse(`GET ${workspacePath}/saved`, json(503, {}));
+    await saved.refresh();
+    await morePromise;
+    expect(saved.getSnapshot().loadingMore).toBe(false);
+
+    // pinsController.unpinned after stop() is a safe no-op.
+    const pins = createPinsController(setup.services, general);
+    pins.start();
+    await settle();
+    pins.stop();
+    pins.unpinned("m-1", 5);
+    expect(pins.getSnapshot().totalCount).toBe(0);
+    channel.stop();
+  });
 });

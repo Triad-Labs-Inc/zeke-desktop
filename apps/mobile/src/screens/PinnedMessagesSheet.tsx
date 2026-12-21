@@ -59,6 +59,13 @@ export function PinnedMessagesSheet({
   const { pins, actions } = useChannelPins(channelId, visible);
   const [busy, setBusy] = useState<ReadonlyArray<string>>([]);
   const [problem, setProblem] = useState<string | null>(null);
+  const [wasVisible, setWasVisible] = useState(visible);
+  if (visible !== wasVisible) {
+    setWasVisible(visible);
+    if (visible) {
+      setProblem(null);
+    }
+  }
 
   const run = (id: string, work: () => Promise<ActionResult<unknown>>) => {
     if (busy.includes(id)) {
@@ -150,10 +157,7 @@ export function PinnedMessagesSheet({
               nameOf={nameOf}
               busy={busy.includes(item.id)}
               canUnpin={canUnpin}
-              onJump={() => {
-                onClose();
-                onJump(item);
-              }}
+              onJump={() => onJump(item)}
               onToggleSaved={() => run(item.id, () => onToggleSaved(item))}
               onUnpin={() => unpin(item)}
             />

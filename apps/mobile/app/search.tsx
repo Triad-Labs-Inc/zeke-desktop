@@ -61,16 +61,24 @@ import { useMinuteClock } from "../src/ui/useMinuteClock.ts";
  * taking it off (or "Search all of …" below the results) searches the whole
  * workspace with the same words. Pinned alone lists the channel's pins.
  */
+const firstParam = (value: string | ReadonlyArray<string> | undefined): string | undefined =>
+  typeof value === "string" ? value : value?.[0];
+
 export default function Search() {
-  const params = useLocalSearchParams<{ channelId?: string; channelLabel?: string }>();
+  const params = useLocalSearchParams<{
+    channelId?: string | string[];
+    channelLabel?: string | string[];
+  }>();
   const { workspace } = useWorkspace();
-  const [scope] = useState((): SearchScope | null => {
-    const { channelId, channelLabel: given } = params;
-    if (!isUuid(channelId)) {
+  const rawChannelId = firstParam(params.channelId);
+  const rawLabel = firstParam(params.channelLabel);
+  const channelId = isUuid(rawChannelId) ? rawChannelId : null;
+  const scope: SearchScope | null = (() => {
+    if (channelId === null) {
       return null;
     }
-    if (typeof given === "string" && given.trim() !== "") {
-      return { channelId, label: given.trim() };
+    if (typeof rawLabel === "string" && rawLabel.trim() !== "") {
+      return { channelId, label: rawLabel.trim() };
     }
     const channel = workspace.channels.find(({ id }) => id === channelId);
     const conversation = [...workspace.conversations, ...workspace.hiddenConversations].find(
@@ -83,8 +91,8 @@ export default function Search() {
           ? conversationTitleOf(conversation, workspace.accountId ?? "")
           : "this channel";
     return { channelId, label };
-  });
-  return <SearchScreen scope={scope} />;
+  })();
+  return <SearchScreen key={channelId ?? ""} scope={scope} />;
 }
 
 function SearchScreen({ scope }: { readonly scope: SearchScope | null }) {
@@ -289,9 +297,16 @@ function SearchScreen({ scope }: { readonly scope: SearchScope | null }) {
       </View>
     ) : null;
 
-  const scoped = search.scope;
+  // Prefer the latest hydrated label when `scope` matches the active channel
+  // scope, and hide the channel chip whenever an explicit `in:` operator or a
+  // non-narrowing tab (Channels/People) takes precedence.
+  const activeScope =
+    search.scope !== null && scope !== null && search.scope.channelId === scope.channelId
+      ? { channelId: search.scope.channelId, label: scope.label }
+      : search.scope;
+  const scoped = activeScope !== null && narrows && query.inChannel === null ? activeScope : null;
   const searchAll =
-    scoped === null || !narrows ? null : (
+    scoped === null ? null : (
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Search all of ${workspaceName === "" ? "this workspace" : workspaceName}`}

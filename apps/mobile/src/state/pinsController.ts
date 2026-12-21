@@ -220,6 +220,9 @@ export const createPinsController = (services: ChatServices, channelId: string) 
 
     /** An unpin was answered: its card leaves at once, the count with it. */
     unpinned: (messageId: string, pinnedCount: number) => {
+      if (binding === null) {
+        return;
+      }
       update({
         items: snapshot.items.filter(({ id }) => id !== messageId),
         totalCount: pinnedCount,

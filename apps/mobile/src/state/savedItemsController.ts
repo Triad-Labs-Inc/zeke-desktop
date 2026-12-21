@@ -157,7 +157,7 @@ export const createSavedItemsController = (services: ChatServices) => {
       }
       if (!result.ok) {
         failed(bound, result.error);
-        update({ status: "ready", problem: failureSentence(result.error) });
+        update({ status: "ready", loadingMore: false, problem: failureSentence(result.error) });
         return;
       }
       items = appended(items, result.value.items);
@@ -217,6 +217,7 @@ export const createSavedItemsController = (services: ChatServices) => {
       next !== null &&
       binding.accountId === next.accountId &&
       binding.workspaceId === next.workspaceId;
+    const keepFilter = binding !== null && next !== null && binding.accountId === next.accountId;
     generation += 1;
     refreshList = coalesced(loadList);
     refreshDue = coalesced(loadDue);
@@ -225,8 +226,8 @@ export const createSavedItemsController = (services: ChatServices) => {
       nextCursor = null;
       update({
         ...initialSnapshot,
-        filter: snapshot.filter,
-        remindersOnly: snapshot.remindersOnly,
+        filter: keepFilter ? snapshot.filter : initialSnapshot.filter,
+        remindersOnly: keepFilter ? snapshot.remindersOnly : initialSnapshot.remindersOnly,
         status: openCount > 0 && next !== null ? "loading" : "idle",
       });
     }
@@ -257,7 +258,14 @@ export const createSavedItemsController = (services: ChatServices) => {
   const restartList = () => {
     listVersion += 1;
     nextCursor = null;
-    update({ items: [], hasMore: false, loadingMore: false, problem: null, status: "loading" });
+    update({
+      items: [],
+      hasMore: false,
+      loadingMore: false,
+      problem: null,
+      actionProblem: null,
+      status: "loading",
+    });
     refreshList = coalesced(loadList);
     void refreshList();
   };
@@ -322,6 +330,9 @@ export const createSavedItemsController = (services: ChatServices) => {
     /** Reads the list again from its top: pull to refresh, or Try again. */
     refresh: async () => {
       listVersion += 1;
+      if (snapshot.loadingMore) {
+        update({ loadingMore: false });
+      }
       refreshList = coalesced(loadList);
       await Promise.all([refreshList(), refreshDue()]);
     },
@@ -388,6 +399,9 @@ export const createSavedItemsController = (services: ChatServices) => {
         return { ok: false, problem: savedFailureSentence(result.error) };
       }
       const saved = result.value;
+      // Re-publish on success so any concurrent in-flight message fetch at the
+      // same `change` cannot leave a stale `isSaved = false` in memory or SQLite.
+      mark(bound, target.channelId, target.messageId, true);
       if (snapshot.items.some(({ id }) => id === saved.id)) {
         update({
           items: belongs(saved, snapshot.filter, snapshot.remindersOnly)
@@ -421,6 +435,7 @@ export const createSavedItemsController = (services: ChatServices) => {
         failed(bound, result.error);
         return { ok: false, problem: savedFailureSentence(result.error) };
       }
+      mark(bound, target.channelId, target.messageId, false);
       update({
         dueCount: result.value.dueCount,
         items: snapshot.items.filter(({ messageId }) => messageId !== target.messageId),
@@ -484,7 +499,14 @@ export const createSavedItemsController = (services: ChatServices) => {
       if (!result.ok) {
         failed(bound, result.error);
         const problem = savedFailureSentence(result.error);
-        update({ actionProblem: problem });
+        const gone = result.error.kind === "refused" && result.error.tag === "SavedItemNotFound";
+        if (gone) {
+          mark(bound, item.channelId, item.messageId, false);
+        }
+        update({
+          actionProblem: problem,
+          ...(gone ? { items: snapshot.items.filter(({ id }) => id !== item.id) } : {}),
+        });
         return { ok: false, problem };
       }
       mark(bound, item.channelId, item.messageId, false);

@@ -790,6 +790,18 @@ export const createChannelController = (
     /** Reads the page before the oldest message held, by position. */
     loadOlder,
 
+    /** Seeks to `messageId` inside this open channel without unmounting it (e.g. a pin jump). */
+    seekToMessage: (messageId: string) => {
+      if (snapshot.messages.some(({ id }) => id === messageId)) {
+        update({ target: { messageId, status: "found" } });
+        return;
+      }
+      update({ target: { messageId, status: "seeking" } });
+      if (binding !== null && snapshot.status === "ready") {
+        void seekTarget(generation);
+      }
+    },
+
     /** Loads the newest page again: pull to refresh, or Try again. */
     refresh: async () => {
       const target = snapshot.target;

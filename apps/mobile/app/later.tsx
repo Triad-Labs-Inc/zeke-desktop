@@ -1,5 +1,5 @@
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -79,16 +79,13 @@ export default function LaterScreen() {
     return new Map(saved.items.map((item) => [item.id, laterCardOf(item, context)]));
   }, [saved.items, viewerId, now, memberNames]);
 
-  // A list that reads the next page once: `onEndReached` may fire again while it loads.
-  const loadingMore = useRef(false);
+  // Guarded on `saved.loadingMore` (set synchronously by the controller), so
+  // switching tabs never leaves a stale local ref blocking the new tab.
   const loadMore = () => {
-    if (loadingMore.current || !saved.hasMore) {
+    if (saved.loadingMore || !saved.hasMore) {
       return;
     }
-    loadingMore.current = true;
-    void actions.loadMore().finally(() => {
-      loadingMore.current = false;
-    });
+    void actions.loadMore();
   };
 
   const pullToRefresh = () => {

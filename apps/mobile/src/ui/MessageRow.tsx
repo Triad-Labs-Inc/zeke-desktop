@@ -269,7 +269,7 @@ export const MessageRow = memo(function MessageRow({
             </AppText>
           </View>
         ) : card !== undefined ? (
-          <DocMessageCard card={card} />
+          <DocMessageCard card={card} onMessageActions={openActions} />
         ) : message.text === "" ? null : (
           <MessageBody text={message.text} names={names} onMessageActions={openActions} />
         )}

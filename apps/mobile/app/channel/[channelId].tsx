@@ -114,6 +114,10 @@ function ChannelChat({
   const [selected, setSelected] = useState<Message | null>(null);
   const savedActions = useSavedItemsActions();
   const [pinsOpen, setPinsOpen] = useState(false);
+  const [jumpNonce, setJumpNonce] = useState(0);
+  // Deferred pin-jump action run once PinnedMessagesSheet finishes dismissing
+  // on iOS so navigation/seeking never races with the closing modal.
+  const afterPins = useRef<(() => void) | null>(null);
   const [reminding, setReminding] = useState<Message | null>(null);
   // What a choice in the message's sheet opens once that sheet has closed:
   // iOS drops a sheet asked to open while another is still closing.
@@ -335,7 +339,8 @@ function ChannelChat({
         }),
       );
     } else {
-      router.setParams({ messageId: item.id });
+      setJumpNonce((n) => n + 1);
+      actions.seekToMessage(item.id);
     }
   };
   const canJoin =
@@ -628,6 +633,7 @@ function ChannelChat({
               onRetryUnsent={onRetryUnsent}
               onDiscardUnsent={onDiscardUnsent}
               focusKey={chat.target?.status === "found" ? chat.target.messageId : null}
+              focusNonce={jumpNonce}
             />
           )}
 
@@ -804,7 +810,15 @@ function ChannelChat({
         now={now}
         nameOf={(userId) => place.known.get(userId)?.name}
         onClose={() => setPinsOpen(false)}
-        onJump={jumpToPin}
+        onDismiss={() => {
+          const next = afterPins.current;
+          afterPins.current = null;
+          next?.();
+        }}
+        onJump={(item) => {
+          afterPins.current = () => jumpToPin(item);
+          setPinsOpen(false);
+        }}
         onUnpin={async (item) => {
           const done = await actions.setPinned(item.id, false);
           return done.ok ? { ok: true, value: done.value.pinnedCount } : done;
