@@ -24,6 +24,7 @@ import type {
 } from "./notificationSettingsController.ts";
 import type { Member, Workspace, WorkspaceRole } from "../lib/wire.ts";
 import type { PushController, PushSnapshot } from "./pushController.ts";
+import type { SavedItemsController, SavedItemsSnapshot } from "./savedItemsController.ts";
 import type { SlackController, SlackSnapshot } from "./slackController.ts";
 import type { ThreadsController, ThreadsSnapshot } from "./threadsController.ts";
 import type { WorkspaceController, WorkspaceSnapshot } from "./workspaceController.ts";
@@ -172,6 +173,29 @@ export const useThreadsList = (): {
   const snapshot = useSyncExternalStore(threads.subscribe, threads.getSnapshot);
   return { threads: snapshot, actions: threads };
 };
+
+/**
+ * The person's saved messages in the workspace they are in, re-rendered on
+ * every change, and their actions: Later's list, the due count, and every
+ * save. The session keeps one, so the More button and Later share it.
+ */
+export const useSavedItems = (): {
+  readonly saved: SavedItemsSnapshot;
+  readonly actions: SavedItemsController;
+} => {
+  const { savedItems } = useController();
+  const snapshot = useSyncExternalStore(savedItems.subscribe, savedItems.getSnapshot);
+  return { saved: snapshot, actions: savedItems };
+};
+
+/** How many saved items are due, alone: re-renders only when it changes (the More button's dot). */
+export const useSavedDueCount = (): number => {
+  const { savedItems } = useController();
+  return useSyncExternalStore(savedItems.subscribe, () => savedItems.getSnapshot().dueCount);
+};
+
+/** The saved items' actions alone, for a screen that saves without showing Later. */
+export const useSavedItemsActions = (): SavedItemsController => useController().savedItems;
 
 /** The account's notification settings, re-rendered on every change, and their actions. */
 export const useNotificationSettings = (): {

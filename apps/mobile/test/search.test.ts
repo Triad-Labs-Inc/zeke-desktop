@@ -14,7 +14,9 @@ import {
   recoveryActionsOf,
   resolveChannel,
   resolvePerson,
+  scopedSearchPlanOf,
   type SearchPersonName,
+  type SearchScope,
   searchFailureSentence,
   searchHitKey,
   searchHitPath,
@@ -771,6 +773,7 @@ const setup = (
   options: {
     readonly role?: WorkspaceRole | null;
     readonly snapshot?: Partial<WorkspaceSnapshot>;
+    readonly scope?: SearchScope | null;
   } = {},
 ) => {
   const server = searchServer();
@@ -791,13 +794,16 @@ const setup = (
   const clock = fakeClock();
   const ended: Array<string> = [];
   const role = options.role === undefined ? "member" : options.role;
-  const search = createSearchController({
-    api,
-    workspace: hub,
-    workspaceRole: () => role,
-    setTimer: clock.setTimer,
-    onSessionEnded: (accountId) => ended.push(accountId),
-  });
+  const search = createSearchController(
+    {
+      api,
+      workspace: hub,
+      workspaceRole: () => role,
+      setTimer: clock.setTimer,
+      onSessionEnded: (accountId) => ended.push(accountId),
+    },
+    { scope: options.scope ?? null },
+  );
   hub.bind(adaInAcme);
   search.start();
   /** The search's query, less the doc kinds every search names (checked here). */
@@ -1311,5 +1317,119 @@ describe("search controller: pages and failures", () => {
     search.submit();
     await settle();
     expect(search.getSnapshot().status).toBe("ready");
+  });
+});
+
+describe("one channel's search, and pinned messages", () => {
+  const scope: SearchScope = { channelId: designChannel.id, label: "#design" };
+
+  it("plans a search in the scope's channel, and Pinned alone lists its pins", () => {
+    const controls = {
+      tab: "messages" as const,
+      sort: "newest" as const,
+      fileType: "all" as const,
+    };
+    const none = { status: "none" as const };
+    expect(scopedSearchPlanOf(parseSearchQuery("ship"), controls, none, none, scope)).toMatchObject(
+      {
+        kind: "search",
+        options: { q: "ship", channelId: designChannel.id },
+      },
+    );
+    // The scope alone asks nothing; Pinned alone asks for its pins.
+    expect(scopedSearchPlanOf(parseSearchQuery(""), controls, none, none, scope)).toEqual({
+      kind: "empty",
+    });
+    expect(
+      scopedSearchPlanOf(parseSearchQuery("is:pinned"), controls, none, none, scope),
+    ).toMatchObject({
+      kind: "search",
+      options: { channelId: designChannel.id, pinned: true, sort: "newest" },
+    });
+    expect(
+      scopedSearchPlanOf(parseSearchQuery("is:pinned"), controls, none, none, null),
+    ).toMatchObject({ kind: "search", options: { pinned: true } });
+    // An `in:` typed in the box wins over the scope.
+    expect(
+      scopedSearchPlanOf(
+        parseSearchQuery("in:#general ship"),
+        controls,
+        { status: "resolved", id: generalChannel.id },
+        none,
+        scope,
+      ),
+    ).toMatchObject({ options: { channelId: generalChannel.id } });
+    // Docs never take `is:pinned`.
+    expect(
+      scopedSearchPlanOf(
+        parseSearchQuery("is:pinned plan"),
+        { ...controls, tab: "docs" },
+        none,
+        none,
+        scope,
+      ),
+    ).not.toMatchObject({ options: { pinned: true } });
+    expect(recoveryActionsOf(parseSearchQuery("is:pinned"), controls, scope)).toEqual([
+      { kind: "unpin", label: "Remove is:pinned" },
+      { kind: "unscope", label: "Remove in:#design" },
+      { kind: "clear", label: "Clear search" },
+    ]);
+    expect(noResultsText(parseSearchQuery("is:pinned"), "messages").title).toBe(
+      "No pinned messages",
+    );
+  });
+
+  it("searches the channel, then all of the workspace with the same words", async () => {
+    const { clock, search, params } = setup({ scope });
+    expect(search.getSnapshot().scope).toEqual(scope);
+    search.setText("ship");
+    await clock.advance(searchDebounceMs);
+    expect(params(0)).toEqual({ q: "ship", channelId: designChannel.id });
+    search.setPinnedFilter(true);
+    await settle();
+    expect(search.getSnapshot().text).toBe("is:pinned ship");
+    expect(params(1)).toEqual({ q: "ship", channelId: designChannel.id, pinned: "1" });
+    // Pinned alone lists the channel's pins.
+    search.setText("is:pinned");
+    search.submit();
+    await settle();
+    expect(params(2)).toEqual({ channelId: designChannel.id, pinned: "1" });
+    // Older pins past the first page stay reachable, with the same filter.
+    await search.loadMore();
+    expect(params(3)).toMatchObject({ channelId: designChannel.id, pinned: "1" });
+    expect(params(3)["afterKey"]).toBeDefined();
+    expect(search.getSnapshot().hits).toHaveLength(3);
+    search.clearScope();
+    await settle();
+    expect(search.getSnapshot()).toMatchObject({ scope: null, text: "is:pinned" });
+    expect(params(4)).toEqual({ pinned: "1" });
+  });
+
+  it("drops the scope in another workspace, never searching its channel there", async () => {
+    const { hub, clock, search, server } = setup({ scope });
+    search.setText("ship");
+    await clock.advance(searchDebounceMs);
+    hub.bind({ ...adaInAcme, workspaceId: designWorkspace.id });
+    await settle();
+    expect(search.getSnapshot()).toMatchObject({ scope: null, text: "", hits: [] });
+    expect(server.searches()).toHaveLength(1);
+  });
+
+  it("shows Pinned on a pinned hit", () => {
+    const hit = readSearchHit({
+      ...messageHit(1, "Ship it"),
+      isPinned: true,
+    });
+    if (hit === undefined) {
+      throw new Error("The sample is not a hit.");
+    }
+    const row = searchRowOf(hit, {
+      viewerId: ada.id,
+      now: Date.parse(localTime(12)),
+      parts: searchTextParts(""),
+      nameOf: () => undefined,
+    });
+    expect(row.pinned).toBe(true);
+    expect(row.accessibilityLabel).toMatch(/Pinned/);
   });
 });

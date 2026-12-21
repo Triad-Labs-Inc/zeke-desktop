@@ -1,7 +1,7 @@
 import { archivedChannelRefusal } from "@zeke/shared/workspacePermissions";
 import * as Clipboard from "expo-clipboard";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { toTypedText } from "../../../../src/lib/mentionPicker.ts";
@@ -13,13 +13,16 @@ import {
   streamRows,
   targetNotice,
 } from "../../../../src/lib/messageModel.ts";
+import { pinningOf } from "../../../../src/lib/pinsModel.ts";
 import { type MessageJump, messageTargetOf } from "../../../../src/lib/searchModel.ts";
 import type { Message } from "../../../../src/lib/wire.ts";
 import { ChatStream } from "../../../../src/screens/ChatStream.tsx";
 import { MessageActionSheet } from "../../../../src/screens/MessageActionSheet.tsx";
+import { RemindMeSheet } from "../../../../src/screens/RemindMeSheet.tsx";
 import { useAttachments } from "../../../../src/screens/useAttachments.ts";
 import { useChatPlace } from "../../../../src/screens/useChatPlace.ts";
 import { usePushFocus } from "../../../../src/screens/usePushFocus.ts";
+import { useSavedItemsActions } from "../../../../src/state/AppSessionProvider.tsx";
 import { useThreadChat } from "../../../../src/state/useChat.ts";
 import type { ActionResult } from "../../../../src/state/workspaceController.ts";
 import { useTheme } from "../../../../src/theme/ThemeProvider.tsx";
@@ -71,6 +74,10 @@ function ThreadChat({
   usePushFocus(channelId, parentMessageId);
   const { attachments, sendWith } = useAttachments(channelId, parentMessageId);
   const [selected, setSelected] = useState<Message | null>(null);
+  const savedActions = useSavedItemsActions();
+  const [reminding, setReminding] = useState<Message | null>(null);
+  // Remind opens once the message's sheet has closed: iOS drops a sheet asked to open sooner.
+  const afterAction = useRef<(() => void) | null>(null);
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [targetDismissed, setTargetDismissed] = useState(false);
@@ -91,7 +98,7 @@ function ThreadChat({
     [actions],
   );
 
-  const report = useCallback((result: Promise<ActionResult>) => {
+  const report = useCallback((result: Promise<ActionResult<unknown>>) => {
     void result.then((done) => setProblem(done.ok ? null : done.problem));
   }, []);
 
@@ -155,6 +162,21 @@ function ThreadChat({
           inMainList: false,
         });
   const placeName = row === undefined ? "" : row.kind === "channel" ? `#${row.title}` : row.title;
+  const pinning = pinningOf({
+    isMember,
+    isArchived: place.isArchived,
+    role: place.role,
+    isChannel,
+    channelName: place.channel?.name ?? null,
+  });
+  const toggleSaved = (message: Message) => {
+    const saving = { channelId, messageId: message.id, wasSaved: message.isSaved === true };
+    report(
+      message.isSaved === true
+        ? savedActions.unsaveMessage(saving)
+        : savedActions.saveMessage(saving, null),
+    );
+  };
   const parentHeader = useMemo(
     () =>
       parent === null ? null : (
@@ -436,6 +458,37 @@ function ThreadChat({
         onReact={(message, emoji) => report(actions.toggleReaction(message.id, emoji))}
         onEdit={startEdit}
         onDelete={(message) => report(actions.deleteMessage(message.id))}
+        onToggleSaved={toggleSaved}
+        onRemind={(message) => {
+          afterAction.current = () => setReminding(message);
+        }}
+        pinning={pinning}
+        onTogglePin={(message, pinned) => report(actions.setPinned(message.id, pinned))}
+        onDismiss={() => {
+          const next = afterAction.current;
+          afterAction.current = null;
+          next?.();
+        }}
+      />
+
+      <RemindMeSheet
+        visible={reminding !== null}
+        {...(placeName === "" ? {} : { subtitle: `A message in ${placeName}` })}
+        now={Date.now}
+        onClose={() => setReminding(null)}
+        onPick={(remindAt) => {
+          if (reminding !== null) {
+            report(
+              savedActions.saveMessage(
+                { channelId, messageId: reminding.id, wasSaved: reminding.isSaved === true },
+                remindAt,
+              ),
+            );
+          }
+        }}
+        {...(reminding !== null && reminding.isSaved !== true
+          ? { onSaveWithout: () => toggleSaved(reminding) }
+          : {})}
       />
     </SafeAreaView>
   );

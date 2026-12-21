@@ -118,9 +118,35 @@ export const docTargetPath = (target: {
     : `${doc}?commentId=${encodeURIComponent(target.commentId)}`;
 };
 
-/** The route a tap opens: the thread of a reply, else the channel; a doc, at its comment. */
+/**
+ * The route of one message, opened at it: a reply in its thread, any other
+ * in its channel. A reply's `sequence`, when known, tells the thread when it
+ * has read back past it. The screen reads them with `messageTargetOf`.
+ */
+export const messageTargetPath = (target: {
+  readonly channelId: string;
+  readonly messageId: string;
+  readonly parentMessageId: string | null;
+  readonly sequence?: number | null;
+}): string => {
+  const query = new URLSearchParams({ messageId: target.messageId });
+  if (
+    target.parentMessageId !== null &&
+    target.sequence !== undefined &&
+    target.sequence !== null
+  ) {
+    query.set("sequence", String(target.sequence));
+  }
+  return `${channelTargetPath(target)}?${query.toString()}`;
+};
+
+/**
+ * The route a tap opens: a message in its thread (a reply) or its channel,
+ * opened at it, so a saved message's reminder lands on the message it is
+ * about; a doc, at its comment.
+ */
 export const pushTargetPath = (target: PushTarget): string =>
-  target.kind === "doc" ? docTargetPath(target) : channelTargetPath(target);
+  target.kind === "doc" ? docTargetPath(target) : messageTargetPath(target);
 
 /** A channel, a thread or a doc on screen, which needs no banner for its own pushes. */
 export type PushFocus =

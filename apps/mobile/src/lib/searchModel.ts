@@ -32,6 +32,7 @@ import {
   type SearchFilterToken,
   type SearchPersonName,
   type SearchPlan,
+  type SearchRequestOptions,
   sameName,
   searchPlanOf,
   sortLabels,
@@ -44,7 +45,7 @@ import { failureSentence } from "./failureCopy.ts";
 import { replyCountLabel, threadPlaceLabel } from "./messageModel.ts";
 import { docEditedLabel } from "./docScreenModel.ts";
 import { docTitleOf } from "./docsListModel.ts";
-import { channelTargetPath, docTargetPath } from "./pushNotifications.ts";
+import { channelTargetPath, docTargetPath, messageTargetPath } from "./pushNotifications.ts";
 import { roleLabel } from "./roleNames.ts";
 import { relativeTimeLabel } from "./sidebarModel.ts";
 import {
@@ -102,6 +103,10 @@ export const textWithoutFilter = (text: string, key: SearchFilterKey): string =>
 /** The box's text with `has:file` or `has:link` turned on or off. */
 export const textWithHasFilter = (text: string, key: "hasFile" | "hasLink", on: boolean): string =>
   formatSearchQuery({ ...parseSearchQuery(text), [key]: on });
+
+/** The box's text with `is:pinned` turned on or off. */
+export const textWithPinnedFilter = (text: string, on: boolean): string =>
+  formatSearchQuery({ ...parseSearchQuery(text), isPinned: on });
 
 /** The box's text with `from:` naming `name`. */
 export const textWithAuthor = (text: string, name: string): string =>
@@ -192,6 +197,72 @@ export const needsPublicChannels = (
   !named.some((channel) => sameName(channel.name, inChannel));
 
 // ---------------------------------------------------------------------------
+// One channel's search, and pinned messages.
+
+/**
+ * The channel or conversation a search opened from a channel looks in (its
+ * Search button), by id: its chip says `in:#design` (`label`), and taking
+ * it off searches the whole workspace with the same words.
+ */
+export interface SearchScope {
+  readonly channelId: string;
+  /** "#design", or a conversation's title. */
+  readonly label: string;
+}
+
+/** The chip of a scope: `in:#design`, or `in:Ada Lovelace` for a conversation. */
+export const scopeChipLabel = (scope: SearchScope): string => `in:${scope.label}`;
+
+/** What a search asks the server: `WorkspaceSearchOptions`, `is:pinned` included. */
+export type SearchOptions = SearchRequestOptions & { readonly pinned?: boolean };
+
+/** {@link SearchPlan}, whose search may also ask for pinned messages only. */
+export type MobileSearchPlan =
+  | Exclude<SearchPlan, { readonly kind: "search" }>
+  | { readonly kind: "search"; readonly key: string; readonly options: SearchOptions };
+
+const planOf = (options: SearchOptions): MobileSearchPlan => ({
+  kind: "search",
+  key: JSON.stringify(options),
+  options,
+});
+
+/**
+ * What to ask for `query`, as `searchPlanOf` says, in `scope` when no `in:`
+ * names another place, and with `is:pinned` on Messages: alone (no words,
+ * no other filter) it lists the pinned messages, in the scope's channel or
+ * the whole workspace.
+ */
+export const scopedSearchPlanOf = (
+  query: ParsedSearchQuery,
+  controls: SearchControls,
+  channel: NameResolution,
+  person: NameResolution,
+  scope: SearchScope | null,
+): MobileSearchPlan => {
+  const where: NameResolution =
+    scope !== null && query.inChannel === null
+      ? { status: "resolved", id: scope.channelId }
+      : channel;
+  const base = searchPlanOf(query, controls, where, person);
+  if (!query.isPinned || controls.tab !== "messages") {
+    return base;
+  }
+  if (base.kind === "search") {
+    return planOf({ ...base.options, pinned: true });
+  }
+  if (base.kind !== "empty") {
+    return base;
+  }
+  return planOf({
+    tab: controls.tab,
+    ...(where.status === "resolved" ? { channelId: where.id } : {}),
+    sort: controls.sort,
+    pinned: true,
+  });
+};
+
+// ---------------------------------------------------------------------------
 // Controls.
 
 export const defaultSearchControls: SearchControls = {
@@ -269,6 +340,17 @@ export const searchHitPath = (hit: SearchHit): string | null => {
   }
 };
 
+/**
+ * Where a saved message or a pinned card jumps: a reply in its thread, at
+ * the reply; any other message in its channel, at the message.
+ */
+export const messageJumpPath = (target: {
+  readonly channelId: string;
+  readonly messageId: string;
+  readonly parentMessageId: string | null;
+  readonly sequence: number;
+}): string => messageTargetPath(target);
+
 const targetQuery = (messageId: string, sequence: number | null) => {
   const query = new URLSearchParams({ messageId });
   if (sequence !== null) {
@@ -309,6 +391,8 @@ export const messageTargetOf = (messageId: unknown, sequence: unknown): MessageJ
 
 export type RecoveryAction =
   | { readonly kind: "remove"; readonly filter: SearchFilterKey; readonly label: string }
+  | { readonly kind: "unpin"; readonly label: string }
+  | { readonly kind: "unscope"; readonly label: string }
   | { readonly kind: "reset-type"; readonly label: string }
   | { readonly kind: "messages"; readonly label: string }
   | { readonly kind: "clear"; readonly label: string };
@@ -330,18 +414,27 @@ export const tabFilterTokensOf = (
 };
 
 /**
- * The one-tap ways out of no results: drop each filter the tab takes, the Files tab's
- * type, search messages instead (off Messages), or clear the search.
+ * The one-tap ways out of no results: drop each filter the tab takes
+ * (`is:pinned` too), search the whole workspace (one channel's search),
+ * the Files tab's type, search messages instead (off Messages), or clear
+ * the search.
  */
 export const recoveryActionsOf = (
   query: ParsedSearchQuery,
   controls: SearchControls,
+  scope: SearchScope | null = null,
 ): ReadonlyArray<RecoveryAction> => {
   const actions: Array<RecoveryAction> = tabFilterTokensOf(query, controls.tab).map((token) => ({
     kind: "remove",
     filter: token.key,
     label: `Remove ${token.label}`,
   }));
+  if (query.isPinned && controls.tab === "messages") {
+    actions.push({ kind: "unpin", label: "Remove is:pinned" });
+  }
+  if (scope !== null && query.inChannel === null && tabNarrows(controls.tab)) {
+    actions.push({ kind: "unscope", label: `Remove ${scopeChipLabel(scope)}` });
+  }
   if (controls.tab === "files" && controls.fileType !== "all") {
     actions.push({ kind: "reset-type", label: "Show all files" });
   }
@@ -376,6 +469,9 @@ export const noResultsText = (
   tab: SearchTab,
 ): { readonly title: string; readonly body: string } => {
   const text = query.text.trim();
+  if (text === "" && query.isPinned && tab === "messages") {
+    return { title: "No pinned messages", body: "Pin a message from its menu to find it here." };
+  }
   const what = searchTabLabels[tab].toLowerCase();
   const title = text === "" ? `No ${what} found` : `No ${what} match “${text}”`;
   const body = tabNarrows(tab)
@@ -438,6 +534,8 @@ export interface SearchRowView {
   /** Where it is, and what else is worth a glance: "#design · In a thread · 2 files". */
   readonly detail: string;
   readonly timeLabel: string | null;
+  /** A message pinned in its channel: the row shows a Pinned badge. */
+  readonly pinned: boolean;
   readonly accessibilityLabel: string;
 }
 
@@ -469,6 +567,7 @@ const messageRowOf = (hit: SearchMessageHit, context: SearchRowContext): SearchR
   ].filter((part): part is string => part !== null);
   const timeLabel = relativeTimeLabel(Date.parse(hit.createdAt), context.now);
   const title = authorOf(hit);
+  const pinned = hit.isPinned === true;
   return {
     key: searchHitKey(hit),
     title,
@@ -476,7 +575,8 @@ const messageRowOf = (hit: SearchMessageHit, context: SearchRowContext): SearchR
     excerptSegments: null,
     detail: notes.join(" · "),
     timeLabel,
-    accessibilityLabel: spoken([title, excerpt, ...notes, timeLabel]),
+    pinned,
+    accessibilityLabel: spoken([title, pinned ? "Pinned" : null, excerpt, ...notes, timeLabel]),
   };
 };
 
@@ -497,6 +597,7 @@ const fileRowOf = (hit: SearchFileHit, context: SearchRowContext): SearchRowView
     excerptSegments: null,
     detail: notes.join(" · "),
     timeLabel,
+    pinned: false,
     accessibilityLabel: spoken([`File ${hit.name}`, ...notes, timeLabel]),
   };
 };
@@ -514,6 +615,7 @@ const channelRowOf = (hit: SearchChannelHit, context: SearchRowContext): SearchR
     excerptSegments: null,
     detail: notes.join(" · "),
     timeLabel: null,
+    pinned: false,
     accessibilityLabel: spoken([`Channel ${hit.name}`, ...notes]),
   };
 };
@@ -529,6 +631,7 @@ const personRowOf = (hit: SearchPersonHit, context: SearchRowContext): SearchRow
     excerptSegments: null,
     detail: notes.join(" · "),
     timeLabel: null,
+    pinned: false,
     accessibilityLabel: spoken([
       hit.name,
       ...notes,
@@ -574,6 +677,7 @@ const docRowOf = (hit: SearchDocHit, context: SearchRowContext): SearchRowView =
     excerptSegments: excerpt === "" ? null : highlightSegments(excerpt, context.parts),
     detail: notes.join(" · "),
     timeLabel: null,
+    pinned: false,
     accessibilityLabel: spoken([`Doc ${title}`, ...notes, excerpt]),
   };
 };

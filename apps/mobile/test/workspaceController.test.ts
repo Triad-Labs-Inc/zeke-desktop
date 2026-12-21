@@ -991,3 +991,41 @@ describe("workspace controller", () => {
     expect(controller.getSnapshot().channels).toEqual([designChannel]);
   });
 });
+
+describe("workspace controller: pins", () => {
+  it("follows a channel's count of pins from the room, and draws it from the cache offline", async () => {
+    const { controller, cache, socket } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    socket().open();
+    // Connecting reads the lists again; the room's notices come after.
+    await settle();
+    socket().receive({ _tag: "PinsChanged", channelId: generalChannel.id, pinnedCount: 3 });
+    socket().receive({ _tag: "PinsChanged", channelId: bramDm.id, pinnedCount: 1 });
+    const pinnedCounts = () =>
+      new Map(
+        [...controller.getSnapshot().channels, ...controller.getSnapshot().conversations].map(
+          (item) => [item.id, item.pinnedCount],
+        ),
+      );
+    expect(pinnedCounts().get(generalChannel.id)).toBe(3);
+    expect(pinnedCounts().get(bramDm.id)).toBe(1);
+    // A pin's own answer moves it too.
+    controller.setPinnedCount(generalChannel.id, 2);
+    expect(pinnedCounts().get(generalChannel.id)).toBe(2);
+    await settle();
+    const rows = await cache.listChannels(ada.id, acmeWorkspace.id);
+    expect(rows.find(({ id }) => id === generalChannel.id)?.pinnedCount).toBe(2);
+
+    // Opened again with no server, the cache still says it.
+    const server = fakeServer();
+    server.setOffline(true);
+    const offline = await setup({ server, cache });
+    offline.controller.bind(adaInAcme);
+    await settle();
+    expect(
+      offline.controller.getSnapshot().channels.find(({ id }) => id === generalChannel.id)
+        ?.pinnedCount,
+    ).toBe(2);
+  });
+});

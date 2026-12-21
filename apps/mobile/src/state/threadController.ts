@@ -20,8 +20,10 @@ import {
   messagesOfRows,
   samePlace,
   saveMessages,
+  withSaved,
 } from "./chatServices.ts";
 import { coalesced } from "./coalesced.ts";
+import type { SavedMark } from "./savedMarks.ts";
 import {
   type ActionResult,
   type WorkspaceBinding,
@@ -122,6 +124,7 @@ export const createThreadController = (
   /** The generation whose seek for the target is running, so a second one never starts. */
   let seekingIn: number | null = null;
   let detach: (() => void) | null = null;
+  let stopMarks: (() => void) | null = null;
   let stopQueue: (() => void) | null = null;
   let stopSent: (() => void) | null = null;
   const listeners = new Set<() => void>();
@@ -561,7 +564,75 @@ export const createThreadController = (
     },
   });
 
+  /** A save or unsave of the parent or a reply, from any screen: shown on the copy held. */
+  const marked = (mark: SavedMark) => {
+    if (mark.channelId !== channelId || binding === null) {
+      return;
+    }
+    const held = findMessage(mark.messageId);
+    if (held === undefined || (held.isSaved === true) === mark.isSaved) {
+      return;
+    }
+    const next = withSaved(held, mark.isSaved);
+    if (held.id === parentMessageId) {
+      show(next, snapshot.replies);
+    } else {
+      show(
+        snapshot.parent,
+        snapshot.replies.map((reply) => (reply.id === held.id ? next : reply)),
+      );
+    }
+  };
+
+  /**
+   * Re-reads the parent and every held reply's page for the reader's saved
+   * marks so changes from another device reach scrolled-back replies too.
+   */
+  const loadSaved = async () => {
+    const started = generation;
+    const bound = binding;
+    if (bound === null || snapshot.status !== "ready") {
+      return;
+    }
+    const oldest = snapshot.replies[0]?.sequence;
+    let before: number | undefined = undefined;
+    while (true) {
+      const result = await api.listReplies(
+        bound.token,
+        bound.workspaceId,
+        channelId,
+        parentMessageId,
+        before === undefined ? {} : { before },
+      );
+      if (current(started) === null || !result.ok) {
+        return;
+      }
+      const page = result.value;
+      apply(started, before === undefined ? [page.parent, ...page.replies] : page.replies);
+      const firstSequence = page.replies[0]?.sequence;
+      if (
+        oldest === undefined ||
+        !page.hasMore ||
+        firstSequence === undefined ||
+        (before !== undefined && firstSequence >= before) ||
+        firstSequence <= oldest
+      ) {
+        return;
+      }
+      before = firstSequence;
+    }
+  };
+
+  let readSaved = coalesced(loadSaved);
+
   const heard = (notice: LiveNotice) => {
+    // A save takes no `change`: another device's reaches the thread by reading held pages again.
+    if (notice["_tag"] === "SavedItemsChanged") {
+      if (binding !== null && snapshot.status === "ready") {
+        void readSaved();
+      }
+      return;
+    }
     if (!("channelId" in notice) || notice.channelId !== channelId || binding === null) {
       return;
     }
@@ -602,6 +673,7 @@ export const createThreadController = (
     pendingChanges = false;
     refreshLatest = coalesced(loadLatest);
     readChanges = coalesced(loadChanges);
+    readSaved = coalesced(loadSaved);
     if (snapshot.loadingOlder) {
       update({ loadingOlder: false });
     }
@@ -660,6 +732,7 @@ export const createThreadController = (
           apply(generation, [message]);
         }
       });
+      stopMarks = services.savedMarks.subscribe(marked);
       detach = workspace.attach({ bind, heard, liveStatus });
       void queue.flush();
     },
@@ -670,6 +743,8 @@ export const createThreadController = (
         workspace.stopViewing(channelId);
       }
       detach?.();
+      stopMarks?.();
+      stopMarks = null;
       stopQueue?.();
       stopSent?.();
       detach = null;
@@ -810,5 +885,7 @@ export const createThreadController = (
     deleteMessage: actions.deleteMessage,
     toggleReaction: actions.toggleReaction,
     retrySlack: actions.retrySlack,
+    /** Pins (`true`) or unpins the parent or a reply. */
+    setPinned: actions.setPinned,
   };
 };

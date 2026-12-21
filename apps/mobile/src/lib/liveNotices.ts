@@ -121,12 +121,12 @@ export type LiveNotice =
       readonly docId: string;
       readonly count: number;
     }
-  /**
-   * A channel's pins and the person's saved items. Typed only so this union
-   * matches `@zeke/shared`'s (`wire.test.ts`); the phone reads neither yet,
-   * so the reader never returns them.
-   */
+  /** A channel's pins changed: its count of shown pins is now `pinnedCount`. */
   | { readonly _tag: "PinsChanged"; readonly channelId: string; readonly pinnedCount: number }
+  /**
+   * The person's saved items changed, or one of their reminders fired
+   * (`remindedItemId`): `dueCount` is how many in progress are due now.
+   */
   | {
       readonly _tag: "SavedItemsChanged";
       readonly dueCount: number;
@@ -360,6 +360,19 @@ const readNotice = (body: Record<string, unknown>): LiveNotice | undefined => {
       const { userId, presence } = body;
       return typeof userId === "string" && (isPresence(presence) || presence === "hidden")
         ? { _tag: "Presence", userId, presence }
+        : undefined;
+    }
+    case "PinsChanged": {
+      const { pinnedCount } = body;
+      return isUuid(channelId) && isIntAtLeast(pinnedCount, 0)
+        ? { _tag: "PinsChanged", channelId, pinnedCount }
+        : undefined;
+    }
+    case "SavedItemsChanged": {
+      const { dueCount, remindedItemId } = body;
+      return isIntAtLeast(dueCount, 0) &&
+        (remindedItemId === null || typeof remindedItemId === "string")
+        ? { _tag: "SavedItemsChanged", dueCount, remindedItemId }
         : undefined;
     }
     case "Typing":

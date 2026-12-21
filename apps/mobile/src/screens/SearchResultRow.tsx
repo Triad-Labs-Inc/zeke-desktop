@@ -8,7 +8,7 @@ import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "../ui/AppText.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { HighlightedText } from "../ui/HighlightedText.tsx";
-import { FileText } from "../ui/icons.ts";
+import { FileText, Pin } from "../ui/icons.ts";
 import { RowAvatar } from "../ui/RowAvatar.tsx";
 
 /** One hit of the Search screen: a message, a doc, a file, a channel or a person. */
@@ -51,6 +51,19 @@ export const SearchResultRow = memo(function SearchResultRow({
               <AppText variant="callout" numberOfLines={1} style={styles.shrink}>
                 {row.title}
               </AppText>
+              {row.pinned ? (
+                <View
+                  style={[
+                    styles.badge,
+                    { backgroundColor: colors.threadTint, borderColor: colors.border, gap: 3 },
+                  ]}
+                >
+                  <Pin size={10} color={colors.tertiaryInk} strokeWidth={iconStroke.regular} />
+                  <AppText variant="caption" color="tertiaryInk">
+                    Pinned
+                  </AppText>
+                </View>
+              ) : null}
               {row.timeLabel === null ? null : (
                 <AppText variant="caption" color="secondary">
                   {row.timeLabel}
@@ -136,6 +149,13 @@ const styles = StyleSheet.create({
   line: { flexDirection: "row", alignItems: "center" },
   shrink: { flex: 1 },
   docIcon: { width: 32, minHeight: 24, alignItems: "center", paddingTop: 2 },
+  badge: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 6,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   tile: {
     width: 36,
     height: 36,

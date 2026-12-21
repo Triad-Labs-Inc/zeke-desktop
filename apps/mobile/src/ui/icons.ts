@@ -5,10 +5,15 @@
  */
 import type HouseIcon from "lucide-react-native/icons/house";
 
+export { default as AlarmClock } from "lucide-react-native/icons/alarm-clock";
+export { default as Archive } from "lucide-react-native/icons/archive";
+export { default as ArrowRight } from "lucide-react-native/icons/arrow-right";
 export { default as ArrowUp } from "lucide-react-native/icons/arrow-up";
 export { default as Bell } from "lucide-react-native/icons/bell";
 export { default as BellOff } from "lucide-react-native/icons/bell-off";
 export { default as Bold } from "lucide-react-native/icons/bold";
+export { default as Bookmark } from "lucide-react-native/icons/bookmark";
+export { default as BookmarkCheck } from "lucide-react-native/icons/bookmark-check";
 export { default as Check } from "lucide-react-native/icons/check";
 export { default as CheckCheck } from "lucide-react-native/icons/check-check";
 export { default as ChevronDown } from "lucide-react-native/icons/chevron-down";
@@ -16,6 +21,8 @@ export { default as ChevronLeft } from "lucide-react-native/icons/chevron-left";
 export { default as ChevronRight } from "lucide-react-native/icons/chevron-right";
 export { default as ChevronsUpDown } from "lucide-react-native/icons/chevrons-up-down";
 export { default as CircleAlert } from "lucide-react-native/icons/circle-alert";
+export { default as CircleCheck } from "lucide-react-native/icons/circle-check";
+export { default as Clock } from "lucide-react-native/icons/clock";
 export { default as Code } from "lucide-react-native/icons/code";
 export { default as Compass } from "lucide-react-native/icons/compass";
 export { default as Copy } from "lucide-react-native/icons/copy";
@@ -47,6 +54,8 @@ export { default as MessageCircle } from "lucide-react-native/icons/message-circ
 export { default as MessageSquare } from "lucide-react-native/icons/message-square";
 export { default as MessageSquareText } from "lucide-react-native/icons/message-square-text";
 export { default as Pencil } from "lucide-react-native/icons/pencil";
+export { default as Pin } from "lucide-react-native/icons/pin";
+export { default as PinOff } from "lucide-react-native/icons/pin-off";
 export { default as Play } from "lucide-react-native/icons/play";
 export { default as Plug } from "lucide-react-native/icons/plug";
 export { default as Plus } from "lucide-react-native/icons/plus";

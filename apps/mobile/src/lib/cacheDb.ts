@@ -237,6 +237,17 @@ export const cacheMigrations: ReadonlyArray<string> = [
     PRIMARY KEY (account_id, workspace_id)
   ) WITHOUT ROWID;
   `,
+  // Pins and "Save for later": a message's pin (`MessagePin` as JSON, NULL
+  // when not pinned) and whether the reader saved it (0 or 1, never 1 on a
+  // deleted message), and a channel's count of shown pins. They stand beside
+  // the payload, which the app before them wrote without these fields, so
+  // every row already cached reads as unpinned and unsaved until the server
+  // says otherwise; a save changes the row without touching the payload.
+  `
+  ALTER TABLE messages ADD COLUMN pinned TEXT;
+  ALTER TABLE messages ADD COLUMN is_saved INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE channels ADD COLUMN pinned_count INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export interface CachedWorkspace {
@@ -289,6 +300,8 @@ export interface CachedChannel {
   readonly lastReadSequence: number | null;
   /** A conversation the person hid from Home, kept for the DMs list. */
   readonly isHidden: boolean;
+  /** How many of its messages are pinned and shown; 0 when not said. */
+  readonly pinnedCount?: number;
 }
 
 export interface CachedMember {
@@ -306,6 +319,10 @@ export interface CachedMessage {
   readonly parentMessageId: string | null;
   /** The message as the server sent it, as JSON text. */
   readonly payload: string;
+  /** Its pin (`MessagePin`) as JSON text, or `null` when not pinned; read over the payload's. */
+  readonly pinned?: string | null;
+  /** Whether the reader saved it for later; read over the payload's. */
+  readonly isSaved?: boolean;
 }
 
 export type QueueStatus = "queued" | "sending" | "failed";
@@ -471,7 +488,28 @@ const readMessage = (row: SqlRow): CachedMessage => ({
   position: integer(row, "position"),
   parentMessageId: textOrNull(row, "parent_message_id"),
   payload: text(row, "payload"),
+  pinned: textOrNull(row, "pinned"),
+  isSaved: integer(row, "is_saved") === 1,
 });
+
+const messageColumns =
+  "message_id, sequence, position, parent_message_id, payload, pinned, is_saved";
+
+/** Whether a message's payload is a tombstone: a deleted message is never marked saved. */
+const isDeletedPayload = (payload: string): boolean => {
+  try {
+    const parsed: unknown = JSON.parse(payload);
+    return (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "deletedAt" in parsed &&
+      parsed.deletedAt !== null &&
+      parsed.deletedAt !== undefined
+    );
+  } catch {
+    return false;
+  }
+};
 
 /** The tables of a workspace's doc and Space lists, which the server answers again. */
 const docListTables = ["doc_lists", "doc_list_docs", "doc_list_folders", "space_lists"];
@@ -638,7 +676,7 @@ export const openCacheDb = async (driver: SqliteDriver) => {
       const rows = await driver.all(
         `SELECT channel_id, kind, name, topic, unread_count, mention_count, is_favorite,
                 is_slack_linked, is_external, notify, payload, latest_sequence,
-                last_read_sequence, is_hidden
+                last_read_sequence, is_hidden, pinned_count
          FROM channels WHERE account_id = ? AND workspace_id = ? ORDER BY position`,
         [accountId, workspaceId],
       );
@@ -657,6 +695,7 @@ export const openCacheDb = async (driver: SqliteDriver) => {
         latestSequence: integer(row, "latest_sequence"),
         lastReadSequence: integerOrNull(row, "last_read_sequence"),
         isHidden: integer(row, "is_hidden") === 1,
+        pinnedCount: integer(row, "pinned_count"),
       }));
     },
 
@@ -675,9 +714,9 @@ export const openCacheDb = async (driver: SqliteDriver) => {
           driver,
           `INSERT INTO channels (account_id, workspace_id, channel_id, position, kind, name,
              topic, unread_count, mention_count, is_favorite, is_slack_linked, is_external, notify,
-             payload, latest_sequence, last_read_sequence, is_hidden)`,
-          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          17,
+             payload, latest_sequence, last_read_sequence, is_hidden, pinned_count)`,
+          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          18,
           channels,
           (channel, position) => [
             accountId,
@@ -697,6 +736,7 @@ export const openCacheDb = async (driver: SqliteDriver) => {
             channel.latestSequence,
             channel.lastReadSequence,
             flag(channel.isHidden),
+            channel.pinnedCount ?? 0,
           ],
         );
       }),
@@ -726,6 +766,19 @@ export const openCacheDb = async (driver: SqliteDriver) => {
           workspaceId,
           channelId,
         ],
+      ),
+
+    /** Updates one channel's cached count of shown pins in place, as `PinsChanged` says it. */
+    updateChannelPinnedCount: (
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      pinnedCount: number,
+    ) =>
+      write(
+        `UPDATE channels SET pinned_count = ?
+         WHERE account_id = ? AND workspace_id = ? AND channel_id = ?`,
+        [pinnedCount, accountId, workspaceId, channelId],
       ),
 
     /** Updates one channel's cached notification setting in place without rewriting the table. */
@@ -819,9 +872,9 @@ export const openCacheDb = async (driver: SqliteDriver) => {
             await runBatchedInsert(
               driver,
               `INSERT INTO messages (account_id, workspace_id, channel_id, sequence, message_id,
-                 position, parent_message_id, payload)`,
-              "(?, ?, ?, ?, ?, ?, ?, ?)",
-              8,
+                 position, parent_message_id, payload, pinned, is_saved)`,
+              "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              10,
               messages,
               (message) => [
                 place.accountId,
@@ -832,10 +885,13 @@ export const openCacheDb = async (driver: SqliteDriver) => {
                 message.position,
                 message.parentMessageId,
                 message.payload,
+                message.pinned ?? null,
+                flag(message.isSaved === true && !isDeletedPayload(message.payload)),
               ],
               ` ON CONFLICT (account_id, workspace_id, channel_id, sequence) DO UPDATE SET
                   message_id = excluded.message_id, position = excluded.position,
-                  parent_message_id = excluded.parent_message_id, payload = excluded.payload`,
+                  parent_message_id = excluded.parent_message_id, payload = excluded.payload,
+                  pinned = excluded.pinned, is_saved = excluded.is_saved`,
             );
           }),
 
@@ -849,7 +905,7 @@ export const openCacheDb = async (driver: SqliteDriver) => {
       page: { readonly limit: number; readonly before?: number },
     ): Promise<ReadonlyArray<CachedMessage>> => {
       const rows = await driver.all(
-        `SELECT message_id, sequence, position, parent_message_id, payload FROM messages
+        `SELECT ${messageColumns} FROM messages
          WHERE account_id = ? AND workspace_id = ? AND channel_id = ? AND position < ?
          ORDER BY position DESC LIMIT ?`,
         [
@@ -869,7 +925,7 @@ export const openCacheDb = async (driver: SqliteDriver) => {
       parentMessageId: string,
     ): Promise<ReadonlyArray<CachedMessage>> => {
       const rows = await driver.all(
-        `SELECT message_id, sequence, position, parent_message_id, payload FROM messages
+        `SELECT ${messageColumns} FROM messages
          WHERE account_id = ? AND workspace_id = ? AND channel_id = ? AND parent_message_id = ?
          ORDER BY sequence`,
         [place.accountId, place.workspaceId, place.channelId, parentMessageId],
@@ -893,13 +949,38 @@ export const openCacheDb = async (driver: SqliteDriver) => {
             }
           }),
 
+    /**
+     * Marks the account's cached copy of `messageId` saved for later or not,
+     * whether or not its channel is open (an unsave from Later, a save on
+     * another screen). A deleted message is never marked saved. Answers
+     * whether a row changed.
+     */
+    setMessageSaved: (accountId: string, messageId: string, saved: boolean): Promise<boolean> =>
+      transaction(async () => {
+        const [row] = await driver.all(
+          "SELECT payload, is_saved FROM messages WHERE account_id = ? AND message_id = ?",
+          [accountId, messageId],
+        );
+        if (row === undefined || (integer(row, "is_saved") === 1) === saved) {
+          return false;
+        }
+        if (saved && isDeletedPayload(text(row, "payload"))) {
+          return false;
+        }
+        const result = await driver.run(
+          "UPDATE messages SET is_saved = ? WHERE account_id = ? AND message_id = ?",
+          [flag(saved), accountId, messageId],
+        );
+        return result.changes > 0;
+      }),
+
     /** One cached message of the account, by its id. */
     getMessage: async (
       accountId: string,
       messageId: string,
     ): Promise<CachedMessage | undefined> => {
       const [row] = await driver.all(
-        `SELECT message_id, sequence, position, parent_message_id, payload FROM messages
+        `SELECT ${messageColumns} FROM messages
          WHERE account_id = ? AND message_id = ?`,
         [accountId, messageId],
       );

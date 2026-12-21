@@ -13,7 +13,13 @@ import { FileText } from "./icons.ts";
  * Open. The card grants nothing: the doc screen checks access when it
  * opens, and says so when the person no longer has it.
  */
-export function DocMessageCard({ card }: { readonly card: DocSharedCard }) {
+export function DocMessageCard({
+  card,
+  onMessageActions,
+}: {
+  readonly card: DocSharedCard;
+  readonly onMessageActions?: () => void;
+}) {
   const router = useRouter();
   const { colors, radii, spacing } = useTheme();
   const title = docTitleOf(card.title);
@@ -24,6 +30,20 @@ export function DocMessageCard({ card }: { readonly card: DocSharedCard }) {
       accessibilityLabel={`${title}, ${subtitle}`}
       accessibilityHint="Opens the doc"
       onPress={() => router.push(docPath(card.docId))}
+      {...(onMessageActions === undefined
+        ? {}
+        : {
+            onLongPress: onMessageActions,
+            delayLongPress: 300,
+            accessibilityActions: [{ name: "longpress", label: "Message actions" }],
+            onAccessibilityAction: (event: {
+              readonly nativeEvent: { readonly actionName: string };
+            }) => {
+              if (event.nativeEvent.actionName === "longpress") {
+                onMessageActions();
+              }
+            },
+          })}
       style={({ pressed }) => [
         styles.card,
         {

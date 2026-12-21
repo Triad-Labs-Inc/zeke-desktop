@@ -26,6 +26,7 @@ const channel = (id: string, overrides: Partial<CachedChannel> = {}): CachedChan
   latestSequence: 0,
   lastReadSequence: null,
   isHidden: false,
+  pinnedCount: 0,
   ...overrides,
 });
 

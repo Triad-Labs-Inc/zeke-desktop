@@ -21,8 +21,10 @@ import {
   messagesOfRows,
   samePlace,
   saveMessages,
+  withSaved,
 } from "./chatServices.ts";
 import { coalesced } from "./coalesced.ts";
+import type { SavedMark } from "./savedMarks.ts";
 import {
   type ActionResult,
   type WorkspaceBinding,
@@ -146,6 +148,7 @@ export const createChannelController = (
   /** The generation whose seek for the target is running, so a second one never starts. */
   let seekingIn: number | null = null;
   let detach: (() => void) | null = null;
+  let stopMarks: (() => void) | null = null;
   let stopQueue: (() => void) | null = null;
   let stopSent: (() => void) | null = null;
   const listeners = new Set<() => void>();
@@ -517,8 +520,48 @@ export const createChannelController = (
     }
   };
 
+  /**
+   * Re-reads every held message's page for the reader's saved marks: a save
+   * takes no `change`, so another device's reaches scrolled-back rows only by
+   * paging through the held span. Nothing held is dropped.
+   */
+  const loadSaved = async () => {
+    const started = generation;
+    const bound = binding;
+    if (bound === null || snapshot.status !== "ready" || snapshot.messages.length === 0) {
+      return;
+    }
+    const oldest = snapshot.messages[0]?.position;
+    if (oldest === undefined) {
+      return;
+    }
+    let beforePosition: number | undefined = undefined;
+    while (true) {
+      const result = await api.listMessages(bound.token, bound.workspaceId, channelId, {
+        ...(beforePosition === undefined ? {} : { beforePosition }),
+        limit: chatPageSize,
+      });
+      if (current(started) === null || !result.ok) {
+        return;
+      }
+      const page = result.value.messages;
+      apply(started, page);
+      const firstPosition = page[0]?.position;
+      if (
+        !result.value.hasMore ||
+        firstPosition === undefined ||
+        (beforePosition !== undefined && firstPosition >= beforePosition) ||
+        firstPosition <= oldest
+      ) {
+        return;
+      }
+      beforePosition = firstPosition;
+    }
+  };
+
   let runCatchUp = coalesced(catchUp);
   let readChanges = coalesced(loadChanges);
+  let readSaved = coalesced(loadSaved);
 
   /** Finds a public channel the person views without being in it, for its header and Join bar. */
   const findViewedChannel = async () => {
@@ -598,7 +641,28 @@ export const createChannelController = (
     },
   });
 
+  /** A save or unsave of a message here, from any screen: shown on the copy held. */
+  const marked = (mark: SavedMark) => {
+    if (mark.channelId !== channelId || binding === null) {
+      return;
+    }
+    const held = snapshot.messages.find(({ id }) => id === mark.messageId);
+    if (held !== undefined && (held.isSaved === true) !== mark.isSaved) {
+      setMessages(
+        snapshot.messages.map((message) =>
+          message.id === mark.messageId ? withSaved(message, mark.isSaved) : message,
+        ),
+      );
+    }
+  };
+
   const heard = (notice: LiveNotice) => {
+    if (notice["_tag"] === "SavedItemsChanged") {
+      if (binding !== null) {
+        void readSaved();
+      }
+      return;
+    }
     if (!("channelId" in notice) || notice.channelId !== channelId || binding === null) {
       return;
     }
@@ -606,6 +670,11 @@ export const createChannelController = (
       void runCatchUp();
     } else if (notice["_tag"] === "MessagesChanged") {
       void readChanges();
+    } else if (notice["_tag"] === "PinsChanged") {
+      const viewed = snapshot.viewedChannel;
+      if (viewed !== null && viewed.pinnedCount !== notice.pinnedCount) {
+        update({ viewedChannel: { ...viewed, pinnedCount: notice.pinnedCount } });
+      }
     }
   };
 
@@ -627,6 +696,7 @@ export const createChannelController = (
     pendingChanges = false;
     runCatchUp = coalesced(catchUp);
     readChanges = coalesced(loadChanges);
+    readSaved = coalesced(loadSaved);
     if (snapshot.loadingOlder) {
       update({ loadingOlder: false });
     }
@@ -688,6 +758,7 @@ export const createChannelController = (
           apply(generation, [message]);
         }
       });
+      stopMarks = services.savedMarks.subscribe(marked);
       detach = workspace.attach({ bind, heard, liveStatus });
       void queue.flush();
     },
@@ -699,9 +770,11 @@ export const createChannelController = (
         workspace.stopViewing(channelId);
       }
       detach?.();
+      stopMarks?.();
       stopQueue?.();
       stopSent?.();
       detach = null;
+      stopMarks = null;
       stopQueue = null;
       stopSent = null;
       generation += 1;
@@ -736,6 +809,18 @@ export const createChannelController = (
 
     /** Reads the page before the oldest message held, by position. */
     loadOlder,
+
+    /** Seeks to `messageId` inside this open channel without unmounting it (e.g. a pin jump). */
+    seekToMessage: (messageId: string) => {
+      if (snapshot.messages.some(({ id }) => id === messageId)) {
+        update({ target: { messageId, status: "found" } });
+        return;
+      }
+      update({ target: { messageId, status: "seeking" } });
+      if (binding !== null && snapshot.status === "ready") {
+        void seekTarget(generation);
+      }
+    },
 
     /** Loads the newest page again: pull to refresh, or Try again. */
     refresh: async () => {
@@ -809,6 +894,8 @@ export const createChannelController = (
     deleteMessage: actions.deleteMessage,
     toggleReaction: actions.toggleReaction,
     retrySlack: actions.retrySlack,
+    /** Pins (`true`) or unpins a message of this channel. */
+    setPinned: actions.setPinned,
 
     /** Marks the channel unread from `messageId`: the unread line moves there, and no read is marked until the person sends. */
     markUnreadFrom: async (messageId: string): Promise<ActionResult> => {

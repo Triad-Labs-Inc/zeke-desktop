@@ -46,6 +46,7 @@ export const ChatStream = memo(function ChatStream({
   onRetryUnsent,
   onDiscardUnsent,
   focusKey = null,
+  focusNonce = 0,
 }: {
   readonly rows: ReadonlyArray<StreamRow>;
   /** Drawn above the oldest row: a thread's parent. */
@@ -66,6 +67,8 @@ export const ChatStream = memo(function ChatStream({
   readonly onDiscardUnsent: (clientMessageId: string) => void;
   /** The row to scroll to and tint once it is listed, or `null`. */
   readonly focusKey?: string | null;
+  /** Incremented on repeat jumps to the same `focusKey` so it scrolls again. */
+  readonly focusNonce?: number;
 }) {
   const { colors, spacing } = useTheme();
   const newestFirst = useMemo(() => [...rows].reverse(), [rows]);
@@ -105,13 +108,14 @@ export const ChatStream = memo(function ChatStream({
 
   useEffect(() => {
     shownRows.current = newestFirst;
-    if (focusKey === null || focused.current === focusKey) {
+    const focusToken = focusKey === null ? null : `${focusKey}#${focusNonce}`;
+    if (focusKey === null || focusToken === null || focused.current === focusToken) {
       return;
     }
     if (!newestFirst.some((row) => row.key === focusKey)) {
       return;
     }
-    focused.current = focusKey;
+    focused.current = focusToken;
     retries.current = 0;
     // After this render, once the rows it just got are laid out.
     later(() => {
@@ -119,7 +123,7 @@ export const ChatStream = memo(function ChatStream({
       scrollTo(focusKey);
     }, 0);
     later(() => setLit((shown) => (shown === focusKey ? null : shown)), focusTintMs);
-  }, [focusKey, newestFirst, later, scrollTo]);
+  }, [focusKey, focusNonce, newestFirst, later, scrollTo]);
 
   const handleScrollToIndexFailed = useCallback(
     ({
@@ -136,12 +140,12 @@ export const ChatStream = memo(function ChatStream({
       }
       retries.current += 1;
       later(() => {
-        if (focused.current !== null) {
-          scrollTo(focused.current);
+        if (focusKey !== null && focused.current === `${focusKey}#${focusNonce}`) {
+          scrollTo(focusKey);
         }
       }, 120);
     },
-    [later, scrollTo],
+    [focusKey, focusNonce, later, scrollTo],
   );
 
   // Inverted: an offset of 0 is the newest message.

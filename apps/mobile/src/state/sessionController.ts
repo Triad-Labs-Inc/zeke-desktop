@@ -53,6 +53,8 @@ import { createPushController, noPushPlatform, type PushPlatform } from "./pushC
 import { createSendQueue } from "./sendQueue.ts";
 import { createSpacesController } from "./spacesController.ts";
 import { createSlackController } from "./slackController.ts";
+import { createSavedItemsController } from "./savedItemsController.ts";
+import { createSavedMarks } from "./savedMarks.ts";
 import { createThreadsController } from "./threadsController.ts";
 import { createUploadController, type UploadPlatform } from "./uploadController.ts";
 import {
@@ -444,11 +446,16 @@ export const createSessionController = (services: SessionServices) => {
         : (snapshot.workspaces.workspaces.find(({ id }) => id === bound.workspaceId)?.role ?? null);
     },
     setTimer: services.live.setTimer,
+    savedMarks: createSavedMarks(),
   };
 
   // One list for Home's Threads row and the Threads screen: one fetch and one live listener.
   const threads = createThreadsController(chat);
   threads.start();
+
+  // One due count for the More button and Later, and every save of a message.
+  const savedItems = createSavedItemsController(chat);
+  savedItems.start();
 
   /** What Browse channels, a channel's details and Invite people are made with. */
   const management: ManagementServices = {
@@ -1082,6 +1089,9 @@ export const createSessionController = (services: SessionServices) => {
 
     /** The threads the person follows in the workspace they are in, for Home and Threads. */
     threads,
+
+    /** The person's saved messages in the workspace they are in: Later, and the More button's dot. */
+    savedItems,
 
     /** Zeke Sync for the workspace the person is in: their Slack account, DM sync and links. */
     slack,

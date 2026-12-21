@@ -6,6 +6,7 @@ import type { LiveStatus } from "../src/lib/liveRoom.ts";
 import { isRecord } from "../src/lib/wire.ts";
 import type { ChatServices } from "../src/state/chatServices.ts";
 import { createFileAccess } from "../src/state/fileAccess.ts";
+import { createSavedMarks } from "../src/state/savedMarks.ts";
 import { createSendQueue } from "../src/state/sendQueue.ts";
 import { type FilePlatform, noFilePlatform } from "../src/state/sessionController.ts";
 import { createUploadController } from "../src/state/uploadController.ts";
@@ -530,6 +531,7 @@ export const fakeHub = (snapshot: WorkspaceSnapshot) => {
     viewing: [] as Array<string | null>,
     reads: [] as Array<{ channelId: string; lastReadSequence: number }>,
     unreads: [] as Array<{ channelId: string; lastReadSequence: number }>,
+    pinnedCounts: [] as Array<{ channelId: string; pinnedCount: number }>,
     refreshes: 0,
   };
   const hub = {
@@ -579,6 +581,9 @@ export const fakeHub = (snapshot: WorkspaceSnapshot) => {
     refresh: () => {
       events.refreshes += 1;
       return Promise.resolve();
+    },
+    setPinnedCount: (channelId: string, pinnedCount: number) => {
+      events.pinnedCounts.push({ channelId, pinnedCount });
     },
     bind: (next: WorkspaceBinding | null) => {
       binding = next;
@@ -689,6 +694,7 @@ export const chatSetup = async (
       const timer = setTimeout(callback, ms);
       return () => clearTimeout(timer);
     },
+    savedMarks: createSavedMarks(),
   };
   return {
     server,

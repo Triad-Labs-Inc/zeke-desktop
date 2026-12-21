@@ -1,5 +1,14 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import {
+  Animated,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "./AppText.tsx";
@@ -75,7 +84,10 @@ export function CompactSheet({
       {...(onShow === undefined ? {} : { onShow })}
       {...(Platform.OS === "ios" && onDismiss !== undefined ? { onDismiss } : {})}
     >
-      <View style={styles.root}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        style={styles.root}
+      >
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Close"
@@ -130,7 +142,7 @@ export function CompactSheet({
             {children}
           </ScrollView>
         </Animated.View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

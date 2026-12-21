@@ -7,14 +7,15 @@ import { conversationDocsOf, docsTabPlaceOf } from "../../src/lib/docsListModel.
 import { toTypedText } from "../../src/lib/mentionPicker.ts";
 import { copiedText, messageMenu, streamRows, targetNotice } from "../../src/lib/messageModel.ts";
 import { channelNotifyShortLabels } from "../../src/lib/notificationSettingsModel.ts";
-import { messageTargetOf } from "../../src/lib/searchModel.ts";
+import { pinnedBarLabel, pinningOf } from "../../src/lib/pinsModel.ts";
+import { messageJumpPath, messageTargetOf } from "../../src/lib/searchModel.ts";
 import { mergeSharedDraft } from "../../src/lib/shareModel.ts";
 import {
   channelAccessibilityName,
   dmSlackSyncCaption,
   historyTitle,
 } from "../../src/lib/slackModel.ts";
-import type { Message } from "../../src/lib/wire.ts";
+import type { Message, PinnedMessageItem } from "../../src/lib/wire.ts";
 import { ChannelNotifySheet } from "../../src/screens/ChannelNotifySheet.tsx";
 import { ChatStream } from "../../src/screens/ChatStream.tsx";
 import {
@@ -24,12 +25,15 @@ import {
 } from "../../src/screens/ConversationDocsTab.tsx";
 import { DmSlackSyncPill } from "../../src/screens/DmSlackSyncPill.tsx";
 import { MessageActionSheet } from "../../src/screens/MessageActionSheet.tsx";
+import { PinnedMessagesSheet } from "../../src/screens/PinnedMessagesSheet.tsx";
+import { RemindMeSheet } from "../../src/screens/RemindMeSheet.tsx";
 import { useAttachments } from "../../src/screens/useAttachments.ts";
 import { useChatPlace } from "../../src/screens/useChatPlace.ts";
 import { usePushFocus } from "../../src/screens/usePushFocus.ts";
 import {
   useAppSession,
   useDocsList,
+  useSavedItemsActions,
   useSlackActions,
   useWorkspace,
 } from "../../src/state/AppSessionProvider.tsx";
@@ -52,6 +56,8 @@ import {
   Ellipsis,
   type Icon,
   Info,
+  Pin,
+  Search as SearchIcon,
   Star,
 } from "../../src/ui/icons.ts";
 import { QuietLabel } from "../../src/ui/Marks.tsx";
@@ -106,6 +112,16 @@ function ChannelChat({
   const { attachments, sendWith, attachPicked } = useAttachments(channelId, null);
   const notify = workspace.notify.get(channelId) ?? "usual";
   const [selected, setSelected] = useState<Message | null>(null);
+  const savedActions = useSavedItemsActions();
+  const [pinsOpen, setPinsOpen] = useState(false);
+  const [jumpNonce, setJumpNonce] = useState(0);
+  // Deferred pin-jump action run once PinnedMessagesSheet finishes dismissing
+  // on iOS so navigation/seeking never races with the closing modal.
+  const afterPins = useRef<(() => void) | null>(null);
+  const [reminding, setReminding] = useState<Message | null>(null);
+  // What a choice in the message's sheet opens once that sheet has closed:
+  // iOS drops a sheet asked to open while another is still closing.
+  const afterAction = useRef<(() => void) | null>(null);
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
   const [sharePrefill, setSharePrefill] = useState<ComposerPrefill | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -221,7 +237,7 @@ function ChannelChat({
     setSharePrefill((current) => (current?.key === key ? null : current));
   }, []);
 
-  const report = useCallback((result: Promise<ActionResult>) => {
+  const report = useCallback((result: Promise<ActionResult<unknown>>) => {
     void result.then((done) => setProblem(done.ok ? null : done.problem));
   }, []);
 
@@ -293,6 +309,41 @@ function ChannelChat({
           inMainList: true,
         });
   const archived = place.isArchived;
+  const pinning = pinningOf({
+    isMember,
+    isArchived: archived,
+    role: place.role,
+    isChannel,
+    channelName: place.channel?.name ?? null,
+  });
+  const pinnedCount = place.channel?.pinnedCount ?? place.conversation?.pinnedCount;
+  const pinnedBar = pinnedBarLabel(pinnedCount);
+
+  const toggleSaved = (message: Message) => {
+    const target = { channelId, messageId: message.id, wasSaved: message.isSaved === true };
+    report(
+      message.isSaved === true
+        ? savedActions.unsaveMessage(target)
+        : savedActions.saveMessage(target, null),
+    );
+  };
+
+  const jumpToPin = (item: PinnedMessageItem) => {
+    if (item.parentMessageId !== null) {
+      router.push(
+        messageJumpPath({
+          channelId: item.channelId,
+          messageId: item.id,
+          parentMessageId: item.parentMessageId,
+          sequence: item.sequence,
+        }),
+      );
+    } else {
+      setPickedTab("messages");
+      setJumpNonce((n) => n + 1);
+      actions.seekToMessage(item.id);
+    }
+  };
   const canJoin =
     !isMember && !archived && place.channel !== undefined && place.channel.visibility === "public";
 
@@ -336,6 +387,10 @@ function ChannelChat({
     }
   };
   const openDetails = () => router.push(`/channel/${encodeURIComponent(channelId)}/details`);
+  const openSearch = () =>
+    router.push(
+      `/search?${new URLSearchParams({ channelId, channelLabel: placeName }).toString()}`,
+    );
   const openMenu = () => {
     afterMenu.current = null;
     setMenuOpen(true);
@@ -424,7 +479,12 @@ function ChannelChat({
         ) : (
           <View style={styles.headerCenter}>{headerTitle}</View>
         )}
-        <View style={[styles.side, styles.end]}>
+        <View style={[styles.side, styles.end, { gap: spacing.sm }]}>
+          {row === undefined ? null : (
+            <RoundIconButton accessibilityLabel={`Search in ${placeName}`} onPress={openSearch}>
+              <SearchIcon size={18} color={colors.onSurface} strokeWidth={iconStroke.regular} />
+            </RoundIconButton>
+          )}
           {row !== undefined && isMember ? (
             <View>
               <RoundIconButton
@@ -448,6 +508,30 @@ function ChannelChat({
           ) : null}
         </View>
       </View>
+
+      {pinnedBar === null ? null : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${pinnedBar} messages`}
+          accessibilityHint="Opens the pinned messages"
+          onPress={() => setPinsOpen(true)}
+          style={({ pressed }) => [
+            styles.pinnedBar,
+            {
+              paddingHorizontal: spacing.gutter,
+              gap: spacing.sm,
+              borderBottomColor: colors.border,
+              backgroundColor: pressed ? colors.hover : colors.threadTint,
+            },
+          ]}
+        >
+          <Pin size={14} color={colors.secondary} strokeWidth={iconStroke.regular} />
+          <AppText variant="footnote" color="secondary" style={styles.fill}>
+            {pinnedBar}
+          </AppText>
+          <ChevronRight size={14} color={colors.secondary} strokeWidth={iconStroke.chevron} />
+        </Pressable>
+      )}
 
       {conversationDocs === null ? null : (
         <ConversationTabs tab={tab} count={conversationDocs.count} onSelect={setPickedTab} />
@@ -550,6 +634,7 @@ function ChannelChat({
               onRetryUnsent={onRetryUnsent}
               onDiscardUnsent={onDiscardUnsent}
               focusKey={chat.target?.status === "found" ? chat.target.messageId : null}
+              focusNonce={jumpNonce}
             />
           )}
 
@@ -681,6 +766,72 @@ function ChannelChat({
         onEdit={startEdit}
         onDelete={(message) => report(actions.deleteMessage(message.id))}
         onMarkUnread={(message) => report(actions.markUnreadFrom(message.id))}
+        onToggleSaved={toggleSaved}
+        onRemind={(message) => {
+          afterAction.current = () => setReminding(message);
+        }}
+        pinning={pinning}
+        onTogglePin={(message, pinned) => report(actions.setPinned(message.id, pinned))}
+        onDismiss={() => {
+          const next = afterAction.current;
+          afterAction.current = null;
+          next?.();
+        }}
+      />
+
+      <RemindMeSheet
+        visible={reminding !== null}
+        {...(placeName === "" ? {} : { subtitle: `A message in ${placeName}` })}
+        now={Date.now}
+        onClose={() => setReminding(null)}
+        onPick={(remindAt) => {
+          if (reminding !== null) {
+            report(
+              savedActions.saveMessage(
+                {
+                  channelId,
+                  messageId: reminding.id,
+                  wasSaved: reminding.isSaved === true,
+                },
+                remindAt,
+              ),
+            );
+          }
+        }}
+        {...(reminding !== null && reminding.isSaved !== true
+          ? { onSaveWithout: () => toggleSaved(reminding) }
+          : {})}
+      />
+
+      <PinnedMessagesSheet
+        visible={pinsOpen}
+        channelId={channelId}
+        placeName={placeName}
+        canUnpin={pinning.canUnpin}
+        now={now}
+        nameOf={(userId) => place.known.get(userId)?.name}
+        onClose={() => setPinsOpen(false)}
+        onDismiss={() => {
+          const next = afterPins.current;
+          afterPins.current = null;
+          next?.();
+        }}
+        onJump={(item) => {
+          afterPins.current = () => jumpToPin(item);
+          setPinsOpen(false);
+        }}
+        onUnpin={async (item) => {
+          const done = await actions.setPinned(item.id, false);
+          return done.ok ? { ok: true, value: done.value.pinnedCount } : done;
+        }}
+        onToggleSaved={(item) => {
+          const target = { channelId, messageId: item.id, wasSaved: item.isSaved };
+          return item.isSaved
+            ? savedActions.unsaveMessage(target)
+            : savedActions
+                .saveMessage(target, null)
+                .then((done) => (done.ok ? { ok: true as const, value: undefined } : done));
+        }}
       />
     </SafeAreaView>
   );
@@ -763,6 +914,12 @@ const styles = StyleSheet.create({
   },
   menu: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   menuRow: { flexDirection: "row", alignItems: "center", minHeight: 50 },
+  pinnedBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 36,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   shrink: { flexShrink: 1 },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
   join: { borderTopWidth: StyleSheet.hairlineWidth },
