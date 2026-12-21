@@ -323,18 +323,15 @@ const makeSavedItems = Effect.gen(function* () {
    * pages (ordered earliest `remind_at` first) until the named item is found,
    * stopping once no more due items remain, and hand it to `Notifications`.
    */
-  const maxReminderLookupPages = 20;
   const reminderFired = (accountId: string, workspaceId: string, savedItemId: string) =>
     Effect.gen(function* () {
       const token = yield* tokenOf(accountId);
       if (token === undefined) {
         return;
       }
-      const searchPage = (cursor: string | undefined, page: number): Effect.Effect<void> =>
+      const seenCursors = new Set<string>();
+      const searchPage = (cursor: string | undefined): Effect.Effect<void> =>
         Effect.gen(function* () {
-          if (page >= maxReminderLookupPages) {
-            return;
-          }
           const answer = yield* server
             .listSavedItems(token, workspaceId, {
               status: "in_progress",
@@ -356,12 +353,18 @@ const makeSavedItems = Effect.gen(function* () {
             return;
           }
           const last = items.at(-1);
-          if (nextCursor === null || last === undefined || !last.isDue) {
+          if (
+            nextCursor === null ||
+            last === undefined ||
+            !last.isDue ||
+            seenCursors.has(nextCursor)
+          ) {
             return;
           }
-          yield* searchPage(nextCursor, page + 1);
+          seenCursors.add(nextCursor);
+          yield* searchPage(nextCursor);
         });
-      yield* searchPage(undefined, 0);
+      yield* searchPage(undefined);
     });
 
   yield* list.start((heard, held) =>
