@@ -182,7 +182,8 @@ function PrivateCopyToast({ copy }: { copy: PrivateCopyController }) {
       role="status"
       aria-live="polite"
       data-testid="private-copy-toast"
-      className="absolute bottom-4 left-4 z-30 flex w-[360px] max-w-[calc(100%-2rem)] items-center gap-3 rounded-[10px] bg-toast py-2.5 pr-2 pl-3.5 shadow-lg"
+      // `ph-no-capture`: outside Studio's page and names a file (`lib/noCapture.ts`).
+      className="ph-no-capture absolute bottom-4 left-4 z-30 flex w-[360px] max-w-[calc(100%-2rem)] items-center gap-3 rounded-[10px] bg-toast py-2.5 pr-2 pl-3.5 shadow-lg"
     >
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <p className="truncate text-[13px]/[18px] font-semibold text-toast-foreground">{heading}</p>

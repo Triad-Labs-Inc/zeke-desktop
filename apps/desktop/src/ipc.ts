@@ -274,6 +274,8 @@ export const IpcChannel = {
   macOptionsChanged: "mac-options:changed",
   getTelemetry: "telemetry:get",
   setTelemetryEnabled: "telemetry:set-enabled",
+  setSessionReplayEnabled: "telemetry:set-session-replay-enabled",
+  retryTelemetrySave: "telemetry:retry-save",
   /** Main to window: the diagnostics switch changed. */
   telemetryChanged: "telemetry:changed",
   getComposerChoices: "composer-choices:get",
@@ -565,7 +567,12 @@ export const macOptionsChannels = [
 export type MacOptionsChannel = (typeof macOptionsChannels)[number];
 
 /** The channels the window invokes for Settings › General's diagnostics switch, like `macOptionsChannels`. */
-export const telemetryChannels = [IpcChannel.getTelemetry, IpcChannel.setTelemetryEnabled] as const;
+export const telemetryChannels = [
+  IpcChannel.getTelemetry,
+  IpcChannel.setTelemetryEnabled,
+  IpcChannel.setSessionReplayEnabled,
+  IpcChannel.retryTelemetrySave,
+] as const;
 
 export type TelemetryChannel = (typeof telemetryChannels)[number];
 
@@ -1722,8 +1729,12 @@ export interface ZekeApi
    * its own analytics. `available` is `false` in a build without telemetry.
    */
   getTelemetry(): Promise<TelemetryViewEncoded>;
-  /** Lets Zeke send anonymous usage and crash diagnostics from this computer, or not. */
+  /** Lets Zeke send pseudonymous usage and crash diagnostics from this computer, or not. */
   setTelemetryEnabled(on: boolean): Promise<TelemetryViewEncoded>;
+  /** Asks for masked session replay, or no longer; nothing changes while diagnostics are off. */
+  setSessionReplayEnabled(on: boolean): Promise<TelemetryViewEncoded>;
+  /** Saves both choices again, after a view whose `notice` says they were not saved. */
+  retryTelemetrySave(): Promise<TelemetryViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onTelemetryChanged(listener: (view: TelemetryViewEncoded) => void): () => void;
 

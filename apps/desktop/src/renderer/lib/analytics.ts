@@ -7,6 +7,7 @@ import {
 } from "@zeke/shared/analyticsSanitize";
 import type { CaptureResult, PostHog, PostHogConfig } from "posthog-js/dist/module.no-external";
 import type { AnalyticsClient, AnalyticsIdentity } from "./analyticsClient.ts";
+import { noCaptureClass } from "./noCapture.ts";
 
 /**
  * The window's product analytics, session replay and error tracking with
@@ -17,12 +18,15 @@ import type { AnalyticsClient, AnalyticsIdentity } from "./analyticsClient.ts";
  * - No autocapture, no automatic page views, rage or dead clicks or
  *   heatmaps: only typed events (`@zeke/shared/analyticsEvents`), screens
  *   as route templates (`/channel`, `/settings/general`) and errors.
- * - Session replay masks every input and every piece of text
+ * - Session replay is off until the person asks for it in Settings ›
+ *   General, apart from diagnostics: PostHog starts with recording disabled
+ *   and records only while both switches are on. It masks every input and every piece of text
  *   (`maskTextSelector: "*"`), masks attributes that can hold names or
  *   addresses (`maskAttribute`), records no network request, header, body
  *   or console line, and leaves out everything inside `ph-no-capture`:
  *   messages, composers, documents, sheets, decks, Studio and search
- *   results, and every picture, video and PDF (`zeke-file:`).
+ *   results, every picture, video and PDF (`zeke-file:`), and every
+ *   dialog, menu, popover and tooltip (`noCapture.ts`).
  * - `before_send` (`scrubPostHogEvent`) scrubs every event, exception and
  *   address with `@zeke/shared/analyticsSanitize` before it leaves.
  * - It loads nothing from anywhere: the bundle without external
@@ -52,9 +56,6 @@ export type PostHogLike = Pick<
 > & {
   init(token: string, config: Partial<PostHogConfig>): unknown;
 };
-
-/** The class that keeps an element, and everything inside it, out of session replay. */
-export const noCaptureClass = "ph-no-capture";
 
 /**
  * Attributes session replay may record as they are: what draws the page,
@@ -320,6 +321,8 @@ export const postHogOptions = (
   // `before_send` does not see.
   save_referrer: false,
   save_campaign_params: false,
+  // Only `startSessionRecording`, below, turns it on.
+  disable_session_recording: true,
   enable_recording_console_log: false,
   disable_surveys: true,
   disable_product_tours: true,
@@ -357,14 +360,21 @@ export interface AnalyticsWhereabouts {
   readonly screen: string | null;
 }
 
+/** Events kept while a newly signed-in account's choice is not known yet. */
+const maxHeldEvents = 25;
+
 /**
  * Follows the main process's `TelemetryView` with one PostHog instance:
- * starts it the first time diagnostics are on, opts in and out (and starts
- * and stops replay) as the switch moves, and keeps identity per account:
+ * starts it the first time diagnostics are on, opts in and out as the
+ * switch moves, records replay only while its own switch is on too, and keeps identity per account:
  * a different person, or none, resets PostHog first, so two accounts on
  * one computer never share a profile. Switched off, it remembers who is
  * signed in and where, so turning it back on never speaks for whoever was
  * signed in before.
+ *
+ * The view speaks for one account (`accountId`). While another is on
+ * screen, its choice is not known yet: nothing goes out and nothing is
+ * recorded, and our own events wait for the view that says yes or no.
  */
 export const createPostHogAnalytics = (
   instance: PostHogLike,
@@ -380,9 +390,35 @@ export const createPostHogAnalytics = (
   /** The screen last sent as `screen_viewed`, so plugging in again sends no duplicate. */
   let sentScreen: string | null = null;
   let baseProperties: Readonly<Record<string, string>> = {};
+  /** The account the main process's last view speaks for. */
+  let consentAccountId: string | null = null;
+  let replayWanted = false;
+  let recording = false;
+  let held: Array<readonly [event: string, properties: Record<string, unknown>]> = [];
+
+  const isSettled = () => identity === null || identity.userId === consentAccountId;
+  const isActive = () => started && enabled && isSettled();
+  const isReplayMatched = () => (identity?.userId ?? null) === consentAccountId;
+
+  const syncRecording = () => {
+    const wanted = isActive() && replayWanted && isReplayMatched();
+    if (wanted === recording) {
+      return;
+    }
+    recording = wanted;
+    if (wanted) {
+      instance.startSessionRecording();
+    } else {
+      instance.stopSessionRecording();
+    }
+  };
 
   /** `reset` clears super properties too: the platform, version and environment go back at once. */
   const forgetPerson = () => {
+    if (recording) {
+      recording = false;
+      instance.stopSessionRecording();
+    }
     instance.reset();
     instance.register(baseProperties);
     told = null;
@@ -413,7 +449,7 @@ export const createPostHogAnalytics = (
   };
 
   const sendScreen = () => {
-    if (started && enabled && screen !== null && screen !== sentScreen) {
+    if (isActive() && screen !== null && screen !== sentScreen) {
       sentScreen = screen;
       instance.capture("screen_viewed", { screen });
     }
@@ -421,22 +457,28 @@ export const createPostHogAnalytics = (
 
   const client: AnalyticsClient = {
     identify: (next) => {
+      if (next?.userId !== identity?.userId) {
+        held = [];
+      }
       identity = next;
-      if (started && enabled) {
+      if (isActive()) {
         tell(next);
       }
+      syncRecording();
     },
     screen: (path) => {
       screen = sanitizeUrlOrPath(path);
       sendScreen();
     },
     capture: (event, properties) => {
-      if (started && enabled) {
+      if (isActive()) {
         instance.capture(event, sanitizeProperties(properties));
+      } else if (started && enabled && held.length < maxHeldEvents) {
+        held.push([event, sanitizeProperties(properties)]);
       }
     },
     captureException: (error) => {
-      if (started && enabled) {
+      if (isActive()) {
         instance.captureException(error);
       }
     },
@@ -447,10 +489,16 @@ export const createPostHogAnalytics = (
    * and screen; returns whether the client should be plugged in.
    */
   const follow = (view: TelemetryViewEncoded, now: AnalyticsWhereabouts): boolean => {
+    if (now.identity?.userId !== identity?.userId) {
+      // What waited was another person's.
+      held = [];
+    }
     identity = now.identity;
     if (now.screen !== null) {
       screen = sanitizeUrlOrPath(now.screen);
     }
+    consentAccountId = view.accountId;
+    replayWanted = view.sessionReplayEnabled;
     const usable = build.token !== "" && view.available && view.ingestUrl !== null;
     const on = usable && view.enabled;
     if (!started) {
@@ -460,7 +508,8 @@ export const createPostHogAnalytics = (
       instance.init(
         build.token,
         postHogOptions(view.ingestUrl, {
-          beforeSend: (event) => scrubPostHogEvent(event, screen),
+          // What PostHog catches by itself, such as an uncaught error, is dropped, not held.
+          beforeSend: (event) => (isSettled() ? scrubPostHogEvent(event, screen) : null),
           currentScreen: () => screen,
         }),
       );
@@ -481,15 +530,26 @@ export const createPostHogAnalytics = (
       enabled = true;
       // The main process already records `telemetry_preference_changed`.
       instance.opt_in_capturing({ captureEventName: false });
-      tell(identity);
-      instance.startSessionRecording();
-      sendScreen();
     } else if (!on && enabled) {
       enabled = false;
       sentScreen = null;
-      instance.stopSessionRecording();
+      // Before opting out, so nothing is recorded in between.
+      syncRecording();
       instance.opt_out_capturing();
     }
+    if (isActive()) {
+      if (told !== identity) {
+        tell(identity);
+      }
+      for (const [event, properties] of held) {
+        instance.capture(event, properties);
+      }
+      held = [];
+      sendScreen();
+    } else if (!on) {
+      held = [];
+    }
+    syncRecording();
     return enabled;
   };
 

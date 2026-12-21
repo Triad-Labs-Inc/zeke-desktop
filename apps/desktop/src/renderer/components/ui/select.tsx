@@ -8,6 +8,7 @@ import {
 } from "@ui-sdk/react/select";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
+import { noCaptureClass } from "../../lib/noCapture.ts";
 import { cn } from "../../lib/utils.ts";
 
 // ui-sdk's parts set their own data-slot (select-trigger, select-content,
@@ -72,6 +73,7 @@ function SelectContent({
       sideOffset={sideOffset}
       align={align}
       className={cn(
+        noCaptureClass,
         "window-no-drag z-50 min-w-(--anchor-width) overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md",
         "max-h-(--available-height)",
         className,

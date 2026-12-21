@@ -177,7 +177,7 @@ describe("handleRequest", () => {
           worker(
             new Request("https://server.example/ingest/e/", {
               method: "POST",
-              body: "{}",
+              body: '{"api_key":"phc_testtoken"}',
               headers: {
                 "content-type": "application/json",
                 cookie: "better-auth.session_token=very-secret",

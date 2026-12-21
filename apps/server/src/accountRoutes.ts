@@ -1,9 +1,12 @@
 import {
+  AnalyticsPreference,
+  analyticsPreferencePath,
   InvalidWorkspaceRequest,
   maxKeptUploads,
   NotificationSettings as NotificationSettingsAnswer,
   notificationSettingsPath,
   RemoveUnsentUploadsRequest,
+  SaveAnalyticsPreferenceRequest,
   SaveNotificationSettingsRequest,
   UnsentUploadsRemoved,
   unsentUploadsRemovePath,
@@ -11,6 +14,7 @@ import {
 import type { NotificationSettingsValues } from "@zeke/shared/notifySettings";
 import { Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { AnalyticsPreferences } from "./AnalyticsPreferences.ts";
 import { Auth } from "./Auth.ts";
 import { removeUnsentInBackground } from "./files/fileRemoval.ts";
 import { answerFailures, decodeJsonBody, privateResponse } from "./jsonRoutes.ts";
@@ -41,6 +45,11 @@ import { tellNotificationSettingsChanged } from "./tellRooms.ts";
  *   upload of the person's other installations and no sent file, and
  *   answers counts only. The installation id is never logged. The bytes
  *   go in the background.
+ * - `GET /api/me/analytics-preference` answers `AnalyticsPreference`, on
+ *   when they never chose; `PUT` with `SaveAnalyticsPreferenceRequest`
+ *   (`content-type: application/json`) saves it and answers what was
+ *   saved. Off, the server records no product analytics about them
+ *   (`analytics/postHogAnalytics.ts`).
  *
  * Only these exact paths; any other method on one is 404, like any route
  * the server does not have. Sign-in comes first, then the body. Success is
@@ -105,9 +114,40 @@ const removeUnsentUploads = Effect.gen(function* () {
   );
 });
 
+const invalidAnalyticsPreference = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "enabled": false }.',
+});
+
+const encodeAnalyticsPreference = HttpServerResponse.schemaJson(AnalyticsPreference);
+
+const answerAnalyticsPreference = (enabled: boolean) =>
+  encodeAnalyticsPreference({ _tag: "AnalyticsPreference", enabled }, privateResponse);
+
+/** `GET /api/me/analytics-preference`. */
+const getAnalyticsPreference = Effect.gen(function* () {
+  const user = yield* (yield* Auth).currentUser;
+  return yield* answerAnalyticsPreference(yield* (yield* AnalyticsPreferences).find(user.id));
+});
+
+/** `PUT /api/me/analytics-preference`. */
+const saveAnalyticsPreference = Effect.gen(function* () {
+  const user = yield* (yield* Auth).currentUser;
+  const { enabled } = yield* decodeJsonBody(
+    SaveAnalyticsPreferenceRequest,
+    invalidAnalyticsPreference,
+  );
+  yield* (yield* AnalyticsPreferences).save(user.id, enabled);
+  return yield* answerAnalyticsPreference(enabled);
+});
+
+const accountPaths: ReadonlySet<string> = new Set([
+  notificationSettingsPath,
+  unsentUploadsRemovePath,
+  analyticsPreferencePath,
+]);
+
 /** Whether a request path is one of the account routes. */
-export const isAccountPath = (pathname: string) =>
-  pathname === notificationSettingsPath || pathname === unsentUploadsRemovePath;
+export const isAccountPath = (pathname: string) => accountPaths.has(pathname);
 
 /**
  * The route for `method` on the account path `pathname`, with its failures
@@ -116,6 +156,11 @@ export const isAccountPath = (pathname: string) =>
 export const routeAccount = (method: string, pathname: string) => {
   if (pathname === unsentUploadsRemovePath) {
     return method === "POST" ? answerFailures(removeUnsentUploads) : undefined;
+  }
+  if (pathname === analyticsPreferencePath) {
+    if (method === "GET") return answerFailures(getAnalyticsPreference);
+    if (method === "PUT") return answerFailures(saveAnalyticsPreference);
+    return undefined;
   }
   if (method === "GET") return answerFailures(getSettings);
   if (method === "PUT") return answerFailures(saveSettings);

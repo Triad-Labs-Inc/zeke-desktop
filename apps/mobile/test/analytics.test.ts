@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  type AnalyticsChoices,
   type AnalyticsClient,
   type AnalyticsSession,
   analyticsScreenOf,
@@ -37,6 +38,8 @@ const fakeClient = () => {
     reset: () => calls.push(["reset"]),
     optIn: () => calls.push(["optIn"]),
     optOut: () => calls.push(["optOut"]),
+    startReplay: () => calls.push(["startReplay"]),
+    stopReplay: () => calls.push(["stopReplay"]),
     captureException: (error, properties) =>
       calls.push(["captureException", error.name, error.message, error.stack, properties]),
   };
@@ -47,19 +50,40 @@ const makeAnalytics = (...args: [TelemetryConfig | undefined] | []) => {
   const telemetry = args.length === 0 ? config : args[0];
   const { client, calls } = fakeClient();
   let made = 0;
-  const analytics = createMobileAnalytics({
+  let mayCapture: (() => boolean) | undefined;
+  const real = createMobileAnalytics({
     config: telemetry,
-    createClient: () => {
+    createClient: (_config, mayCaptureNow) => {
       made += 1;
+      mayCapture = mayCaptureNow;
       return client;
     },
     superProperties: { platform: "mobile-ios", environment: "production", app_version: "0.1.0" },
   });
+  let now = noAnalyticsSession;
+  let allowed: Omit<AnalyticsChoices, "accountId"> | undefined;
+  const analytics = {
+    available: real.available,
+    track: real.track,
+    captureException: real.captureException,
+    /** The session changed; whoever is signed in has the phone's choice, unless `choices` differ. */
+    sessionChanged: (next: AnalyticsSession, choices: Partial<AnalyticsChoices> = {}) => {
+      now = next;
+      if (allowed !== undefined) {
+        real.sessionChanged(next, { accountId: next.accountId, ...allowed, ...choices });
+      }
+    },
+    /** The choice is known: diagnostics on or off, and session replay, which starts off. */
+    choose: (enabled: boolean, sessionReplay = false) => {
+      allowed = { enabled, sessionReplay };
+      real.sessionChanged(now, { accountId: now.accountId, ...allowed });
+    },
+  };
   const captured = () =>
     calls
       .filter(([kind]) => kind === "capture")
       .map(([, event, properties]) => [event, properties]);
-  return { analytics, calls, captured, made: () => made };
+  return { analytics, calls, captured, made: () => made, mayCapture: () => mayCapture?.() };
 };
 
 const session = (change: Partial<AnalyticsSession>): AnalyticsSession => ({
@@ -316,10 +340,10 @@ describe("mobile analytics", () => {
   it("does nothing at all in a build without a token", () => {
     const { analytics, calls, made } = makeAnalytics(undefined);
     expect(analytics.available).toBe(false);
-    analytics.start(true);
+    analytics.choose(true);
     analytics.track("app_opened", { cold_start: true });
     analytics.sessionChanged(session({ accountId: adaId, workspaceId: acmeId }));
-    analytics.setEnabled(true);
+    analytics.choose(true);
     analytics.captureException(new Error("boom"));
     expect(made()).toBe(0);
     expect(calls).toEqual([]);
@@ -331,7 +355,7 @@ describe("mobile analytics", () => {
     analytics.sessionChanged(session({ accountId: adaId, workspaceId: acmeId }));
     expect(calls).toEqual([]);
 
-    analytics.start(true);
+    analytics.choose(true);
     expect(calls.slice(0, 5)).toEqual([
       ["register", { platform: "mobile-ios", environment: "production", app_version: "0.1.0" }],
       ["optIn"],
@@ -346,7 +370,7 @@ describe("mobile analytics", () => {
   it("never makes a client while the person has diagnostics off, and drops what waited", () => {
     const { analytics, calls, made } = makeAnalytics();
     analytics.track("app_opened", { cold_start: true });
-    analytics.start(false);
+    analytics.choose(false);
     analytics.track("screen_viewed", { screen: "/home" });
     analytics.sessionChanged(session({ accountId: adaId, workspaceId: acmeId }));
     analytics.captureException(new Error("boom"));
@@ -354,31 +378,99 @@ describe("mobile analytics", () => {
     expect(calls).toEqual([]);
   });
 
-  it("stops at once when turned off, sending nothing more, and says so when turned back on", () => {
-    const { analytics, calls, captured } = makeAnalytics();
-    analytics.start(true);
+  it("stops at once when turned off, sending nothing more, and resumes when turned back on", () => {
+    const { analytics, calls, mayCapture } = makeAnalytics();
+    analytics.choose(true);
     analytics.sessionChanged(session({ accountId: adaId, workspaceId: acmeId }));
+    expect(mayCapture()).toBe(true);
     calls.length = 0;
 
-    analytics.setEnabled(false);
+    analytics.choose(false);
     expect(calls).toEqual([["optOut"]]);
     analytics.track("screen_viewed", { screen: "/home" });
     analytics.captureException(new Error("boom"));
     expect(calls).toEqual([["optOut"]]);
+    expect(mayCapture()).toBe(false);
 
-    analytics.setEnabled(true);
+    analytics.choose(true);
+    analytics.track("telemetry_preference_changed", { enabled: true });
     expect(calls.slice(1)).toEqual([
       ["optIn"],
       ["capture", "telemetry_preference_changed", { enabled: true }],
     ]);
-    expect(captured()).toEqual([["telemetry_preference_changed", { enabled: true }]]);
+  });
+
+  it("records no replay until it is asked for, and only while diagnostics are on", () => {
+    const { analytics, calls } = makeAnalytics();
+    analytics.choose(true);
+    analytics.sessionChanged(session({ accountId: adaId, workspaceId: acmeId }));
+    expect(calls.map(([kind]) => kind)).not.toContain("startReplay");
+    calls.length = 0;
+
+    analytics.choose(true, true);
+    analytics.choose(true, true);
+    expect(calls).toEqual([["startReplay"]]);
+    analytics.choose(true, false);
+    expect(calls.slice(1)).toEqual([["stopReplay"]]);
+
+    // Diagnostics off stop it before the client opts out, which would otherwise start it again.
+    analytics.choose(true, true);
+    calls.length = 0;
+    analytics.choose(false, false);
+    expect(calls).toEqual([["stopReplay"], ["optOut"]]);
+    analytics.choose(true, false);
+    expect(calls.slice(2)).toEqual([["optIn"]]);
+  });
+
+  it("sends and records nothing for an account whose choice is not known yet", () => {
+    const { analytics, calls, mayCapture } = makeAnalytics();
+    analytics.choose(true, true);
+    analytics.sessionChanged(session({ accountId: adaId, workspaceId: acmeId }));
+    calls.length = 0;
+
+    // Bram is on screen; what is known is still Ada's choice.
+    const bram = session({ accountId: bramId, workspaceId: designId, accountCount: 2 });
+    analytics.sessionChanged(bram, { accountId: adaId });
+    analytics.track("screen_viewed", { screen: "/home" });
+    analytics.captureException(new Error("boom"));
+    expect(calls).toEqual([["stopReplay"]]);
+    expect(mayCapture()).toBe(false);
+
+    // The server says yes: what waited goes out as Bram, and never as Ada.
+    analytics.sessionChanged(bram);
+    expect(calls.slice(1).map((call) => call.slice(0, 2).join(" "))).toEqual([
+      "reset",
+      "register [object Object]",
+      `identify ${bramId}`,
+      "group workspace",
+      "startReplay",
+      "capture account_switched",
+      "capture screen_viewed",
+    ]);
+  });
+
+  it("drops what waited when the account turns out to have opted out", () => {
+    const { analytics, calls } = makeAnalytics();
+    analytics.choose(true);
+    analytics.sessionChanged(session({ accountId: adaId, workspaceId: acmeId }));
+    calls.length = 0;
+    const bram = session({ accountId: bramId, workspaceId: designId });
+    analytics.sessionChanged(bram, { accountId: adaId });
+    analytics.track("screen_viewed", { screen: "/home" });
+    analytics.sessionChanged(bram, { enabled: false });
+    expect(calls).toEqual([["optOut"]]);
+
+    // Back to Ada, who allows it: nothing of Bram's was kept.
+    analytics.sessionChanged(session({ accountId: adaId, workspaceId: acmeId }));
+    expect(calls.map(([kind]) => kind)).toEqual(["optOut", "optIn", "capture"]);
+    expect(JSON.stringify(calls)).not.toContain(bramId);
   });
 
   it("turned on after launch, identifies whoever is signed in by then", () => {
     const { analytics, calls } = makeAnalytics();
-    analytics.start(false);
+    analytics.choose(false);
     analytics.sessionChanged(session({ accountId: adaId, workspaceId: acmeId }));
-    analytics.setEnabled(true);
+    analytics.choose(true);
     expect(calls.slice(1, 4)).toEqual([
       ["optIn"],
       ["identify", adaId],
@@ -388,7 +480,7 @@ describe("mobile analytics", () => {
 
   it("records sign-in, workspace and account switches, and sign-out, by id alone", () => {
     const { analytics, calls, captured } = makeAnalytics();
-    analytics.start(true);
+    analytics.choose(true);
     analytics.sessionChanged(session({}));
     // Ada signs in with Google and enters Acme.
     analytics.sessionChanged(session({ signingIn: true }));
@@ -456,7 +548,7 @@ describe("mobile analytics", () => {
 
   it("registers the super properties again after every reset", () => {
     const { analytics, calls } = makeAnalytics();
-    analytics.start(true);
+    analytics.choose(true);
     analytics.sessionChanged(session({ accountId: adaId, workspaceId: acmeId }));
     analytics.sessionChanged(session({ accountId: bramId, workspaceId: acmeId }));
     analytics.sessionChanged(session({}));
@@ -475,7 +567,7 @@ describe("mobile analytics", () => {
 
   it("leaves the workspace group when out of every workspace", () => {
     const { analytics, calls } = makeAnalytics();
-    analytics.start(true);
+    analytics.choose(true);
     analytics.sessionChanged(session({ accountId: adaId, workspaceId: acmeId }));
     calls.length = 0;
     analytics.sessionChanged(session({ accountId: adaId, workspaceId: null }));
@@ -490,13 +582,13 @@ describe("mobile analytics", () => {
 
   it("resets a prior account before opting back in after an account switch while off", () => {
     const { analytics, calls } = makeAnalytics();
-    analytics.start(true);
+    analytics.choose(true);
     analytics.sessionChanged(session({ accountId: adaId, workspaceId: acmeId }));
-    analytics.setEnabled(false);
+    analytics.choose(false);
     analytics.sessionChanged(session({ accountId: bramId, workspaceId: designId }));
     calls.length = 0;
 
-    analytics.setEnabled(true);
+    analytics.choose(true);
 
     const actions = calls.map(([kind, first]) =>
       typeof first === "string" ? `${kind} ${first}` : kind,
@@ -509,7 +601,7 @@ describe("mobile analytics", () => {
 
   it("reports an exception scrubbed, with metadata only", () => {
     const { analytics, calls } = makeAnalytics();
-    analytics.start(true);
+    analytics.choose(true);
     const error = new Error(
       "Could not open https://work.zeke.so/invite/abc?code=secret for ada@acme.example",
     );
@@ -565,7 +657,7 @@ describe("the app's error boundary", () => {
 
     // The boundary's own report goes through the analytics, which scrubs it.
     const { analytics, calls } = makeAnalytics();
-    analytics.start(true);
+    analytics.choose(true);
     for (const error of reported) {
       analytics.captureException(error, { boundary: "app" });
     }

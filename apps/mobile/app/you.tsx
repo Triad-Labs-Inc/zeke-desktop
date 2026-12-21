@@ -278,9 +278,9 @@ export default function You() {
 
 /**
  * This phone: the app's version, build and server (never a token), the
- * choice to send anonymous diagnostics (only in a build that can), and
- * Clear local cache, which keeps the session, drafts, messages waiting to
- * send and that choice.
+ * choices to send diagnostics and to record session replays (only in a
+ * build that can), and Clear local cache, which keeps the session, drafts,
+ * messages waiting to send and those choices.
  */
 function ThisPhoneSection() {
   const { session, actions } = useAppSession();
@@ -344,11 +344,25 @@ function ThisPhoneSection() {
         <>
           <Card>
             <SwitchRow
-              label="Send anonymous usage and crash diagnostics"
-              detail="Helps improve Zeke. Never includes messages, documents, or your email."
+              label="Send usage and crash diagnostics"
+              detail="Pseudonymous: linked to a random account ID, never your name or email. Never includes messages or documents. Turning this off also stops our server from recording account activity, such as creating a channel."
               value={session.telemetryEnabled}
               onChange={(enabled) => {
                 void actions.setTelemetryEnabled(enabled);
+                if (enabled) {
+                  mobileAnalytics.track("telemetry_preference_changed", { enabled: true });
+                }
+              }}
+            />
+            <SwitchRow
+              label="Masked session replay"
+              detail={`Records which screens you use, with all text, inputs and images masked. Never includes messages or documents.${
+                session.telemetryEnabled ? "" : " Needs diagnostics on."
+              }`}
+              value={session.sessionReplayEnabled}
+              disabled={!session.telemetryEnabled}
+              onChange={(enabled) => {
+                void actions.setSessionReplayEnabled(enabled);
               }}
             />
           </Card>
@@ -358,7 +372,7 @@ function ThisPhoneSection() {
               message={session.telemetrySaveProblem}
               actionLabel="Try again"
               onAction={() => {
-                void actions.setTelemetryEnabled(session.telemetryEnabled);
+                void actions.retryTelemetrySave();
               }}
             />
           )}

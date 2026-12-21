@@ -47,6 +47,7 @@ import {
 } from "./notificationSettingsController.ts";
 import { createBadgeController } from "./badgeController.ts";
 import type { DocImageFiles } from "./docMedia.ts";
+import { createDiagnosticsController, type DiagnosticsSnapshot } from "./diagnosticsController.ts";
 import { createDocServices } from "./docServices.ts";
 import { createDocsListController } from "./docsListController.ts";
 import { createPushController, noPushPlatform, type PushPlatform } from "./pushController.ts";
@@ -172,7 +173,8 @@ export interface SignInView {
   readonly canPasteCode: boolean;
 }
 
-export interface SessionSnapshot {
+/** With the diagnostics choices (`diagnosticsController.ts`) for Account & Workspace. */
+export interface SessionSnapshot extends DiagnosticsSnapshot {
   readonly phase: SessionPhase;
   readonly account: AccountProfile | null;
   readonly accounts: ReadonlyArray<AccountEntry>;
@@ -184,13 +186,6 @@ export interface SessionSnapshot {
   readonly serverProblem: string | null;
   /** The appearance chosen in Account & Workspace, kept on the phone. */
   readonly appearance: ThemePreference;
-  /**
-   * "Send anonymous usage and crash diagnostics" in Account & Workspace,
-   * kept on the phone for every account. On unless the person turned it off.
-   */
-  readonly telemetryEnabled: boolean;
-  /** Shown when a diagnostics choice took effect for this run but could not be saved. */
-  readonly telemetrySaveProblem: string | null;
   /** A push's tap, checked to be the active account's, for the screens to open. */
   readonly pendingPush: PendingPush | null;
 }
@@ -215,15 +210,12 @@ export const initialSnapshot: SessionSnapshot = {
   signingOut: false,
   serverProblem: null,
   appearance: "system",
-  telemetryEnabled: true,
+  telemetryEnabled: false,
+  telemetryAccountId: null,
+  sessionReplayEnabled: false,
   telemetrySaveProblem: null,
   pendingPush: null,
 };
-
-const telemetrySaveProblemFor = (enabled: boolean) =>
-  enabled
-    ? "Diagnostics are on for this run, but Zeke could not save that choice. Try again."
-    : "Diagnostics are off for this run, but Zeke could not save that choice. Try again.";
 
 /** The router's view of a snapshot (`j1Router.ts`). */
 export const j1StateOf = (snapshot: SessionSnapshot): J1State => ({
@@ -255,8 +247,6 @@ export const createSessionController = (services: SessionServices) => {
   let workspaceListVersion = 0;
   /** Identifies the latest sign-in attempt so a dropped attempt never clears a newer one's UI. */
   let signInAttempt = 0;
-  /** Identifies the latest diagnostics save so an older failure never overwrites a newer save. */
-  let telemetrySaveAttempt = 0;
   let stopped = false;
   let stopLinks: (() => void) | undefined;
   /** A push's tap waiting until the account's workspaces are known. */
@@ -336,6 +326,18 @@ export const createSessionController = (services: SessionServices) => {
     api,
     onSessionEnded: (accountId) => {
       void verifySession(accountId);
+    },
+  });
+  const diagnostics = createDiagnosticsController({
+    available: config.telemetry !== undefined,
+    api,
+    cache: () => cache,
+    setTimer: services.live.setTimer,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+    onChanged: () => {
+      update({});
     },
   });
   // The account's settings hear the room of whichever workspace is open.
@@ -616,6 +618,7 @@ export const createSessionController = (services: SessionServices) => {
     notificationSettings.bind(account);
     push.bindAccount(account);
     badge.bindAccount(account);
+    diagnostics.bind(snapshot.account?.id ?? null, account?.token ?? null);
   };
 
   const update = (change: Partial<SessionSnapshot>) => {
@@ -629,6 +632,7 @@ export const createSessionController = (services: SessionServices) => {
       snapshot = { ...snapshot, pendingPush: null };
     }
     bindControllers();
+    snapshot = { ...snapshot, ...diagnostics.getSnapshot() };
     for (const listener of listeners) {
       listener();
     }
@@ -707,6 +711,7 @@ export const createSessionController = (services: SessionServices) => {
     queuedPush = null;
     dropToken();
     await authStore.clearSessionToken(accountId).catch(() => undefined);
+    diagnostics.signedOut(accountId);
     const accounts = await loadAccounts().catch(() => snapshot.accounts);
     if (endedGen !== generation) {
       return;
@@ -1001,17 +1006,7 @@ export const createSessionController = (services: SessionServices) => {
       if (isThemePreference(appearance)) {
         update({ appearance });
       }
-      // Off when the person turned it off, and also when the phone cannot
-      // tell: a cache that did not open or read may hold their "off".
-      const telemetryEnabled =
-        openedCache !== null &&
-        (await openedCache.getDeviceMeta(deviceMetaKeys.telemetryEnabled).then(
-          (value) => value !== "0",
-          () => false,
-        ));
-      if (!telemetryEnabled) {
-        update({ telemetryEnabled: false });
-      }
+      await diagnostics.start();
       const promptDismissed = await openedCache
         ?.getDeviceMeta(deviceMetaKeys.pushPromptDismissed)
         .catch(() => undefined);
@@ -1036,7 +1031,6 @@ export const createSessionController = (services: SessionServices) => {
           phase: "signed-out",
           pendingInvite: snapshot.pendingInvite,
           appearance: snapshot.appearance,
-          telemetryEnabled: snapshot.telemetryEnabled,
         });
       }
       await initialLink.catch(() => undefined);
@@ -1044,6 +1038,7 @@ export const createSessionController = (services: SessionServices) => {
 
     stop: async () => {
       stopped = true;
+      diagnostics.stop();
       badge.stop();
       bindControllers();
       push.stop();
@@ -1144,25 +1139,14 @@ export const createSessionController = (services: SessionServices) => {
       await cache?.setDeviceMeta(deviceMetaKeys.appearance, appearance).catch(() => undefined);
     },
 
-    /** Keeps "Send anonymous usage and crash diagnostics" on this phone, for every account. */
-    setTelemetryEnabled: async (enabled: boolean): Promise<boolean> => {
-      telemetrySaveAttempt += 1;
-      const attempt = telemetrySaveAttempt;
-      update({ telemetryEnabled: enabled, telemetrySaveProblem: null });
-      if (cache === null) {
-        update({ telemetrySaveProblem: telemetrySaveProblemFor(enabled) });
-        return false;
-      }
-      try {
-        await cache.setDeviceMeta(deviceMetaKeys.telemetryEnabled, enabled ? "1" : "0");
-        return true;
-      } catch {
-        if (attempt === telemetrySaveAttempt) {
-          update({ telemetrySaveProblem: telemetrySaveProblemFor(enabled) });
-        }
-        return false;
-      }
-    },
+    /** Turns diagnostics on or off, on this phone and for the account; whether it was saved. */
+    setTelemetryEnabled: diagnostics.setEnabled,
+
+    /** Turns masked session replay on this phone on or off; whether it was saved. */
+    setSessionReplayEnabled: diagnostics.setSessionReplayEnabled,
+
+    /** Saves the diagnostics choices again, after `telemetrySaveProblem`. */
+    retryTelemetrySave: diagnostics.retrySave,
 
     /** Opens the server's sign-in page in the browser and finishes with the code it hands back. */
     signInWithGoogle: async () => {
@@ -1375,6 +1359,7 @@ export const createSessionController = (services: SessionServices) => {
           }
           await closingDocs;
           await cache?.clearAccountData(accountId).catch(() => undefined);
+          diagnostics.signedOut(accountId);
         }
         if (started !== generation) {
           return;

@@ -174,6 +174,9 @@ describe("Telemetry in a release build", () => {
         _tag: "TelemetryView",
         available: true,
         enabled: true,
+        // Masked replay is only ever asked for.
+        sessionReplayEnabled: false,
+        accountId: null,
         ingestUrl,
         appVersion: "1.2.3",
         notice: null,
@@ -276,6 +279,9 @@ describe("Telemetry in a release build", () => {
         version: 1,
         enabled: false,
         installId,
+        sessionReplayEnabled: false,
+        accountId: null,
+        accounts: {},
       });
       assert.strictEqual(world.views.at(-1)?.enabled, false);
 
@@ -401,8 +407,195 @@ describe("Telemetry in a release build", () => {
           version: 1,
           enabled: false,
           installId,
+          sessionReplayEnabled: false,
+          accountId: null,
+          accounts: {},
         });
       }),
+  );
+
+  it.effect("records replay only when asked, and never with diagnostics off", () =>
+    Effect.gen(function* () {
+      const world = makeWorld(
+        releaseSetup,
+        JSON.stringify({ version: 1, enabled: true, installId }),
+      );
+      yield* Effect.gen(function* () {
+        const telemetry = yield* Telemetry;
+        assert.isFalse((yield* telemetry.view).sessionReplayEnabled);
+        yield* telemetry.setSessionReplayEnabled(true);
+        assert.isTrue((yield* telemetry.view).sessionReplayEnabled);
+      }).pipe(Effect.provide(world.layer));
+
+      // Remembered for the next run, until diagnostics go off.
+      const next = makeWorld(releaseSetup, world.file.contents);
+      yield* Effect.gen(function* () {
+        const telemetry = yield* Telemetry;
+        assert.isTrue((yield* telemetry.view).sessionReplayEnabled);
+        yield* telemetry.setEnabled(false);
+        assert.isFalse((yield* telemetry.view).sessionReplayEnabled);
+        yield* telemetry.setSessionReplayEnabled(true);
+        assert.isFalse((yield* telemetry.view).sessionReplayEnabled);
+        yield* telemetry.setEnabled(true);
+        assert.isFalse((yield* telemetry.view).sessionReplayEnabled);
+      }).pipe(Effect.provide(next.layer));
+      assert.strictEqual(parsed(next.file.contents)["sessionReplayEnabled"], false);
+    }),
+  );
+
+  it.effect("sends nothing while an account that opted out is in use", () =>
+    Effect.gen(function* () {
+      const world = makeWorld(
+        releaseSetup,
+        JSON.stringify({ version: 1, enabled: true, installId }),
+      );
+      yield* Effect.gen(function* () {
+        const telemetry = yield* Telemetry;
+        yield* telemetry.heard("ada", false);
+        yield* telemetry.accountActive("ada");
+        assert.isFalse(yield* telemetry.isEnabled);
+        yield* telemetry.capture("app_opened", { cold_start: true });
+        yield* settle;
+        assert.deepStrictEqual(world.sent, []);
+        // Not a choice about this computer: nobody signed in is on again.
+        yield* telemetry.accountActive(null);
+        assert.isTrue(yield* telemetry.isEnabled);
+      }).pipe(Effect.provide(world.layer));
+      // The next run holds it before the server is asked.
+      assert.deepStrictEqual(parsed(world.file.contents)["accounts"], {
+        ada: { enabled: false, delivered: true },
+      });
+    }),
+  );
+
+  it.effect("says nothing when only what it learned cannot be saved", () =>
+    Effect.gen(function* () {
+      const world = makeWorld(
+        releaseSetup,
+        JSON.stringify({ version: 1, enabled: true, installId }),
+      );
+      yield* Effect.gen(function* () {
+        const telemetry = yield* Telemetry;
+        world.file.failWrite = true;
+        yield* telemetry.heard("ada", true);
+        yield* telemetry.accountActive("ada");
+        assert.isNull((yield* telemetry.view).notice);
+        // The person's own choice does say so, until any write works.
+        yield* telemetry.setEnabled(false);
+        assert.include((yield* telemetry.view).notice ?? "", "Diagnostics are off");
+        world.file.failWrite = false;
+        yield* telemetry.heard("bram", true);
+        assert.isNull((yield* telemetry.view).notice);
+      }).pipe(Effect.provide(world.layer));
+      assert.isFalse(parsed(world.file.contents)["enabled"]);
+    }),
+  );
+
+  it.effect("says when the session replay choice could not be saved, and saves it again", () =>
+    Effect.gen(function* () {
+      const world = makeWorld(
+        releaseSetup,
+        JSON.stringify({ version: 1, enabled: true, installId }),
+      );
+      yield* Effect.gen(function* () {
+        const telemetry = yield* Telemetry;
+        for (const retry of [telemetry.setSessionReplayEnabled(true), telemetry.retrySave]) {
+          world.file.failWrite = true;
+          yield* telemetry.setSessionReplayEnabled(false);
+          yield* telemetry.setSessionReplayEnabled(true);
+          const failed = yield* telemetry.view;
+          assert.isTrue(failed.sessionReplayEnabled);
+          assert.include(failed.notice ?? "", "session replay");
+          yield* retry;
+          assert.isNotNull((yield* telemetry.view).notice, "still not saved");
+          world.file.failWrite = false;
+          yield* retry;
+          assert.isNull((yield* telemetry.view).notice);
+          assert.isTrue(parsed(world.file.contents)["sessionReplayEnabled"]);
+        }
+      }).pipe(Effect.provide(world.layer));
+      assert.deepStrictEqual(world.sent, [], "a retry is not a new choice");
+    }),
+  );
+
+  it.effect("takes replay back when the account changes or opted out elsewhere", () =>
+    Effect.gen(function* () {
+      const world = makeWorld(
+        releaseSetup,
+        JSON.stringify({ version: 1, enabled: true, installId }),
+      );
+      yield* Effect.gen(function* () {
+        const telemetry = yield* Telemetry;
+        const recordsReplay = Effect.map(telemetry.view, (view) => view.sessionReplayEnabled);
+        yield* telemetry.heard("ada", true);
+        yield* telemetry.heard("bram", true);
+        for (const next of ["bram", "never-heard-of", null]) {
+          yield* telemetry.accountActive("ada");
+          yield* telemetry.setSessionReplayEnabled(true);
+          yield* telemetry.accountActive("ada");
+          assert.isTrue(yield* recordsReplay, "the same account again changes nothing");
+          yield* telemetry.accountActive(next);
+          assert.isFalse(yield* recordsReplay);
+          yield* telemetry.accountActive("ada");
+          assert.isFalse(yield* recordsReplay, "it does not come back with her");
+        }
+
+        yield* telemetry.setSessionReplayEnabled(true);
+        yield* telemetry.heard("bram", false);
+        assert.isTrue(yield* recordsReplay, "another account's opt-out is not hers");
+        yield* telemetry.heard("ada", false);
+        yield* telemetry.heard("ada", true);
+        const back = yield* telemetry.view;
+        assert.isTrue(back.enabled);
+        assert.isFalse(back.sessionReplayEnabled);
+      }).pipe(Effect.provide(world.layer));
+      assert.isFalse(parsed(world.file.contents)["sessionReplayEnabled"]);
+    }),
+  );
+
+  it.effect("forgets the choice of an account that signed out, once the server has it", () =>
+    Effect.gen(function* () {
+      const world = makeWorld(
+        releaseSetup,
+        JSON.stringify({ version: 1, enabled: true, installId }),
+      );
+      const kept = () => parsed(world.file.contents)["accounts"];
+      yield* Effect.gen(function* () {
+        const telemetry = yield* Telemetry;
+        yield* telemetry.accountsSignedIn(["ada", "bram"]);
+        yield* telemetry.heard("bram", true);
+        yield* telemetry.accountActive("ada");
+        yield* telemetry.setEnabled(false);
+        yield* telemetry.accountActive(null);
+        yield* telemetry.accountsSignedIn([]);
+        // Signed out while the opt-out was on its way: kept until the server has it.
+        assert.deepStrictEqual(kept(), { ada: { enabled: false, delivered: false } });
+        yield* telemetry.heard("ada", false, false);
+        assert.deepStrictEqual(kept(), {});
+        // An answer to a read that arrives after the sign-out leaves nothing either.
+        yield* telemetry.heard("bram", true);
+        assert.deepStrictEqual(kept(), {});
+      }).pipe(Effect.provide(world.layer));
+    }),
+  );
+
+  it.effect("ignores an answer for an account no longer in use", () =>
+    Effect.gen(function* () {
+      const world = makeWorld(
+        releaseSetup,
+        JSON.stringify({ version: 1, enabled: true, installId }),
+      );
+      yield* Effect.gen(function* () {
+        const telemetry = yield* Telemetry;
+        yield* telemetry.accountActive("ada");
+        yield* telemetry.accountActive("bram");
+        yield* telemetry.accountSettled("ada");
+        assert.isNull((yield* telemetry.view).accountId);
+        yield* telemetry.accountSettled("bram");
+        assert.strictEqual((yield* telemetry.view).accountId, "bram");
+        assert.isFalse(yield* telemetry.isEnabled, "nothing known of him counts as off");
+      }).pipe(Effect.provide(world.layer));
+    }),
   );
 
   it.effect("names each frame's uploaded source map, when the release injected them", () =>
@@ -477,8 +670,13 @@ describe("Telemetry in a release build", () => {
           const unchanged = yield* handlers[IpcChannel.setTelemetryEnabled](input);
           assert.strictEqual(unchanged.enabled, false);
         }
+        yield* handlers[IpcChannel.setTelemetryEnabled]({ on: true });
+        const replay = yield* handlers[IpcChannel.setSessionReplayEnabled]({ on: true });
+        assert.strictEqual(replay.sessionReplayEnabled, true);
+        const same = yield* handlers[IpcChannel.setSessionReplayEnabled]("off");
+        assert.strictEqual(same.sessionReplayEnabled, true);
       }).pipe(Effect.provide(world.layer));
-      assert.strictEqual(world.file.writes, 1);
+      assert.strictEqual(world.file.writes, 3);
     }),
   );
 });

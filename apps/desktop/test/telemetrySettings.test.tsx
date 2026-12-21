@@ -20,7 +20,8 @@ const openGeneral = async (zeke: ReturnType<typeof stubZeke>) => {
   return screen.findByRole("main", { name: "General" });
 };
 
-const switchName = "Send anonymous usage and crash diagnostics";
+const switchName = "Send usage and crash diagnostics";
+const replayName = "Record masked session replays";
 
 describe("Settings' diagnostics switch", () => {
   it("is not there in a build without telemetry", async () => {
@@ -43,7 +44,11 @@ describe("Settings' diagnostics switch", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(
       document.getElementById(toggle.getAttribute("aria-describedby") ?? "")?.textContent,
-    ).toBe("Helps improve Zeke. Never includes messages, documents, code, or your email.");
+    ).toContain("Pseudonymous: linked to a random account ID, never your name or email.");
+    expect(group.textContent).toContain(
+      "Turning this off also stops our server from recording account activity",
+    );
+    expect(group.textContent?.toLowerCase()).not.toContain("anonymous");
 
     await user.click(toggle);
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
@@ -52,6 +57,31 @@ describe("Settings' diagnostics switch", () => {
     expect(zeke.telemetryCalls.filter((call) => call.name !== "getTelemetry")).toEqual([
       { name: "setTelemetryEnabled", on: false },
       { name: "setTelemetryEnabled", on: true },
+    ]);
+  });
+
+  it("offers masked session replay apart, off at first, and only with diagnostics on", async () => {
+    const zeke = stubZeke({ view: signedIn, telemetry: telemetryOn });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openGeneral(zeke);
+    const replay = await within(page).findByRole("switch", { name: replayName });
+    const diagnostics = within(page).getByRole("switch", { name: switchName });
+    const description = () =>
+      document.getElementById(replay.getAttribute("aria-describedby") ?? "")?.textContent;
+    expect(replay.getAttribute("aria-checked")).toBe("false");
+    expect(description()).toContain("with all text and inputs masked");
+    expect(description()).not.toContain("Needs diagnostics on.");
+
+    await user.click(replay);
+    await waitFor(() => expect(replay.getAttribute("aria-checked")).toBe("true"));
+    await user.click(diagnostics);
+    await waitFor(() => expect(replay.getAttribute("aria-checked")).toBe("false"));
+    expect(description()).toContain("Needs diagnostics on.");
+    await user.click(replay);
+    expect(zeke.telemetryCalls.filter((call) => call.name !== "getTelemetry")).toEqual([
+      { name: "setSessionReplayEnabled", on: true },
+      { name: "setTelemetryEnabled", on: false },
     ]);
   });
 
@@ -64,7 +94,7 @@ describe("Settings' diagnostics switch", () => {
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
   });
 
-  it("shows a save-failure notice and lets the person retry the same choice", async () => {
+  it("shows a save-failure notice and saves again without making a choice", async () => {
     const notice =
       "Diagnostics are off for this run, but Zeke could not save that choice. Try again.";
     const zeke = stubZeke({
@@ -77,7 +107,8 @@ describe("Settings' diagnostics switch", () => {
     expect((await within(page).findByRole("alert")).textContent).toBe(notice);
     await user.click(within(page).getByRole("button", { name: "Try again" }));
     expect(zeke.telemetryCalls.filter((call) => call.name !== "getTelemetry")).toEqual([
-      { name: "setTelemetryEnabled", on: false },
+      { name: "retryTelemetrySave" },
     ]);
+    await waitFor(() => expect(within(page).queryByRole("alert")).toBeNull());
   });
 });

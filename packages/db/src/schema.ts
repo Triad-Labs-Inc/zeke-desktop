@@ -879,6 +879,20 @@ export const notificationSettings = pgTable(
 );
 
 /**
+ * Whether the server may record product analytics about one person
+ * (`analyticsPreferences.ts`). No row means yes, so a row is written only
+ * when the person changes it. It belongs to the account, like
+ * `notification_settings`; deleting the user deletes it.
+ */
+export const analyticsPreferences = pgTable("analytics_preferences", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  enabled: boolean("enabled").default(true).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/**
  * The phones that get one person's mobile pushes (`pushDevices.ts`). A
  * device belongs to the account, not to a workspace, like
  * `notification_settings`; deleting the user deletes its rows. A token

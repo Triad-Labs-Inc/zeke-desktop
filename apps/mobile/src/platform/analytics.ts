@@ -41,14 +41,18 @@ const propertiesOf = (value: object): EventProperties => {
 };
 
 /**
- * The one module that speaks to `posthog-react-native`. Session replay
- * masks every text input, every image and every sandboxed view (the doc
+ * The one module that speaks to `posthog-react-native`. Session replay is
+ * left off here and records only between `startReplay` and `stopReplay`,
+ * always with the masking below: it masks every text input, every image and every sandboxed view (the doc
  * editor's WebView among them), and records neither logs nor network
  * calls. JavaScript crashes and unhandled promise rejections are caught by
  * the SDK's own handlers, which pass each error on to the handler before
  * them (React Native's red screen, or its crash), so nothing is swallowed.
  */
-const createPostHogClient = (config: TelemetryConfig): AnalyticsClient => {
+const createPostHogClient = (
+  config: TelemetryConfig,
+  mayCapture: () => boolean,
+): AnalyticsClient => {
   const posthog = new PostHog(config.projectToken, {
     host: config.host,
     // Nothing kept on disk: the person's choice lives in the cache database
@@ -64,7 +68,8 @@ const createPostHogClient = (config: TelemetryConfig): AnalyticsClient => {
     capturePushNotificationOpened: false,
     capturePushNotificationSubscriptions: false,
     rageClickConfig: { enabled: false },
-    enableSessionReplay: true,
+    // Read once, at setup: on, it would record before anyone asked for it.
+    enableSessionReplay: false,
     sessionReplayConfig: {
       maskAllTextInputs: true,
       maskAllImages: true,
@@ -85,6 +90,9 @@ const createPostHogClient = (config: TelemetryConfig): AnalyticsClient => {
       exceptionSteps: { enabled: false },
     },
     before_send: (event) => {
+      if (!mayCapture()) {
+        return null;
+      }
       const properties = scrubEventProperties(event.event, event.properties ?? {});
       if (properties === null) {
         return null;
@@ -118,6 +126,12 @@ const createPostHogClient = (config: TelemetryConfig): AnalyticsClient => {
     },
     optOut: () => {
       void posthog.optOut().catch(() => undefined);
+    },
+    startReplay: () => {
+      void posthog.startSessionRecording().catch(() => undefined);
+    },
+    stopReplay: () => {
+      void posthog.stopSessionRecording().catch(() => undefined);
     },
     captureException: (error, properties) =>
       posthog.captureException(error, propertiesOf(properties)),

@@ -571,6 +571,11 @@ export {
 } from "./messageFileRules.ts";
 export { CurrentUser, currentUserPath, NotSignedIn, SignInUnavailable } from "./CurrentUser.ts";
 export {
+  AnalyticsPreference,
+  analyticsPreferencePath,
+  SaveAnalyticsPreferenceRequest,
+} from "./AnalyticsPreference.ts";
+export {
   ChannelNotify,
   channelNotifyPath,
   ChannelNotifySaved,

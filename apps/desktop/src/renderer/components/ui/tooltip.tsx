@@ -5,6 +5,7 @@ import {
   TooltipTrigger as TooltipTriggerPrimitive,
 } from "@ui-sdk/react/tooltip";
 import type { ComponentProps } from "react";
+import { noCaptureClass } from "../../lib/noCapture.ts";
 import { cn } from "../../lib/utils.ts";
 
 // ui-sdk groups tooltips without a provider, so there is no TooltipProvider.
@@ -34,6 +35,7 @@ function TooltipContent<Payload = unknown>({
     <TooltipContentPrimitive<Payload>
       sideOffset={sideOffset}
       className={cn(
+        noCaptureClass,
         "window-no-drag z-50 w-fit rounded-sm bg-foreground px-2 py-1 text-xs/4 text-background",
         className,
       )}

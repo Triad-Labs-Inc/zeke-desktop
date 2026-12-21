@@ -1,7 +1,8 @@
 # Product analytics and error tracking (PostHog)
 
-The server, the Mac app and the mobile app send product analytics, error
-tracking and session replays to one PostHog project (US Cloud by default).
+The server, the Mac app and the mobile app send product analytics and error
+tracking to one PostHog project (US Cloud by default). The apps also send
+masked session replays, only from people who ask for it.
 Identity is pseudonymous: an account's opaque id and the `workspace` group's
 opaque id, never an email, a name or content. Each part is off unless it is
 given a project token, so local runs, tests, forks and self-hosted stacks
@@ -10,9 +11,19 @@ send nothing.
 Every client sends through the server's reverse proxy, `/ingest`
 (`apps/server/src/analytics/ingestProxy.ts`), never to PostHog's hosts
 directly. The proxy forwards only PostHog's ingestion paths and our own
-project's remote config (`/ingest/array/<our token>/config`). It sends no
-cookie or `Authorization` header and strips `Set-Cookie`. Without
-`POSTHOG_PROJECT_TOKEN` every `/ingest` path answers 404.
+project's remote config (`/ingest/array/<our token>/config`). It forwards no
+cookie and no caller's `Authorization` header, and strips `Set-Cookie`.
+Without `POSTHOG_PROJECT_TOKEN` every `/ingest` path answers 404.
+
+The proxy relays for our own project alone. Every project token in a request
+must be ours, wherever PostHog reads one: the query, a JSON body or batch,
+gzip (inflated piece by piece, up to 32 MiB), base64 or a form, or the
+`Authorization` header the mobile SDK uses. The proxy reads a body the way
+its `Content-Type` and `compression` parameter tell PostHog to, and takes only
+the combinations our SDKs send, so an SDK upgrade that sends a new one needs
+a change there. A request that names another project, or none, gets 403 (`apps/server/src/analytics/ingestToken.ts`).
+The server's token must therefore be the one the apps are built with: a
+different one there silently ends the apps' analytics.
 
 ## 1. Server (Infisical)
 
@@ -85,25 +96,69 @@ refuses older Xcode.
    curl -s -o /dev/null -w '%{http_code}\n' https://work.zeke.so/ingest/static/array.js   # 404
    ```
 
-## 5. Privacy and masking
+## 5. Rate limits on `/ingest`
+
+The project token is public, so the token check stops other projects, not
+someone sending junk to ours. Two limits do:
+
+1. **In the Worker**, already on in every stage with a database: 2,000
+   requests a minute for one address (`INGEST_RATE_LIMIT` in
+   `apps/server/src/Server.ts`), counted in each Cloudflare location, then 429. Such a request still runs the Worker.
+2. **At Cloudflare's edge**, set up by hand for production: a WAF rate
+   limiting rule, which stops a flood before the Worker runs or is billed. In
+   the `zeke.so` zone, **Security > Security rules > Rate limiting rules**:
+
+   | Field               | Value                                                                            |
+   | ------------------- | -------------------------------------------------------------------------------- |
+   | Expression          | `http.host eq "work.zeke.so" and starts_with(http.request.uri.path, "/ingest/")` |
+   | Count by            | IP                                                                               |
+   | Limit               | 500 requests in 10 seconds                                                       |
+   | Action and duration | Block, for 10 seconds or as long as the plan allows                              |
+
+   Keep it above the Worker's limit: an office can share one address, and a
+   blocked request is lost analytics, not an error anyone sees.
+
+The rule is not in the Alchemy Stack on purpose. `@alchemy.run/cloudflare`
+can declare one (`Ruleset` with phase `http_ratelimit`), but that resource
+owns the zone's whole phase, so a deploy would overwrite any other rate
+limiting rule of `zeke.so`.
+
+## 6. Privacy and masking
 
 - **Opt-out:** desktop **Settings > General** and mobile **Account &
-  Workspace > This phone** have "Send anonymous usage and crash
-  diagnostics", on by default in a build with a token. Turning it off stops
-  events and replays at once and sends nothing more. The choice is kept in
-  the desktop's `telemetry.json` and in the phone's `device_meta`, so Clear
-  local cache and signing out keep it. When the app cannot read that choice
-  (an unreadable file, a cache that does not open), diagnostics stay off for
-  that run. A desktop build turned off never loads PostHog's code at all.
-- **Identity:** neither app keeps PostHog's own state between launches
-  (`persistence: "memory"`), so an identity or workspace group never
-  outlives a sign-out or an account switch.
+  Workspace > This phone** have "Send usage and crash diagnostics", on by
+  default in a build with a token. Turning it off stops that device at once
+  and saves the choice for the account
+  (`PUT /api/me/analytics-preference`), so the server and the person's other
+  devices stop too. The server asks it before every event about a person and
+  sends nothing when it cannot tell. Another device hears of it when it next
+  starts or signs in; until then it may still send its own events.
+- **Offline:** an opt-out holds on the device from the moment it is made and
+  is sent once the server can be reached. The server never turns a device's
+  own switch back on. The rules are in
+  `packages/shared/src/analyticsConsent.ts`.
+- **When in doubt, off:** a device sends nothing for an account until the
+  server has answered for it once, and nothing for the whole run when it
+  cannot read its own stored choice (the desktop's `telemetry.json`, the
+  phone's `device_meta`). Clear local cache and signing out keep the
+  device's switch. A desktop build turned off never loads PostHog's code.
+- **Session replay is opt-in:** a second switch beside the first, off by
+  default. The answer holds on that device for the account that gave it:
+  switching account or signing out turns it off. It works only with
+  diagnostics on, and turning those off, on any device, turns it off too, so
+  it never comes back by itself. The project settings in section 4 only allow recording: neither
+  app records without that switch.
+- **Identity:** pseudonymous, not anonymous: events carry the account's
+  opaque id, which our own database can link to a person. The apps' copy says
+  so; never call it anonymous. Neither app keeps PostHog's own state between
+  launches (`persistence: "memory"`), so an identity or workspace group
+  never outlives a sign-out or an account switch.
 - **Replays:** desktop masks every input and all text, and leaves out
   everything marked `ph-no-capture`: messages, documents, decks, sheets,
-  Studio and its dialogs, search, and every picture and PDF. Mobile masks
-  all text and inputs, all images and sandboxed system views, records no
-  touches, and shows the doc editor's WebView and every slide as a blank box
-  (`PostHogMaskView`). Neither app records console logs or network calls.
+  Studio, search, every dialog, menu, popover and tooltip, and every picture
+  and PDF. Mobile masks all text and inputs, all images and sandboxed system
+  views, records no touches, and shows the doc editor's WebView and every
+  slide as a blank box (`PostHogMaskView`). Neither app records console logs or network calls.
 - **Scrubbing:** every event passes `@zeke/shared/analyticsSanitize` on the
   way out: the desktop window's `before_send`
   (`apps/desktop/src/renderer/lib/analytics.ts`), the desktop main process

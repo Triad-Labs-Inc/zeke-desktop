@@ -10,6 +10,7 @@ import {
 import { cva } from "class-variance-authority";
 import { XIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
+import { noCaptureClass } from "../../lib/noCapture.ts";
 import { cn } from "../../lib/utils.ts";
 import { buttonVariants } from "./button.tsx";
 
@@ -84,7 +85,7 @@ function DialogContent({
     <>
       {layout === "window" ? null : <DialogOverlay />}
       <DialogContentPrimitive
-        className={cn(dialogContentVariants({ layout }), className)}
+        className={cn(noCaptureClass, dialogContentVariants({ layout }), className)}
         {...props}
       >
         {children}

@@ -39,6 +39,7 @@ const parsePayload = (init: RequestInit | undefined): Record<string, unknown> =>
 const makeRecording = (
   respond: () => Promise<Response> = () => Promise.resolve(new Response("{}", { status: 200 })),
   timeout?: number,
+  allowsPerson: (userId: string) => Effect.Effect<boolean, unknown> = () => Effect.succeed(true),
 ) => {
   const sent: Array<Sent> = [];
   const background: Array<Effect.Effect<void>> = [];
@@ -47,6 +48,7 @@ const makeRecording = (
       Effect.sync(() => {
         background.push(work);
       }),
+    allowsPerson,
     fetch: (url, init) => {
       sent.push({ url, init, payload: parsePayload(init) });
       return respond();
@@ -233,6 +235,32 @@ describe("makePostHogAnalytics", () => {
     }),
   );
 
+  it.effect("sends nothing about a person who opted out, and nothing when it cannot tell", () =>
+    Effect.gen(function* () {
+      const asked: Array<string> = [];
+      const { analytics, sent, runBackground } = makeRecording(undefined, undefined, (userId) =>
+        Effect.suspend(() => {
+          asked.push(userId);
+          return userId === "unknown" ? Effect.fail("database down") : Effect.succeed(false);
+        }),
+      );
+      for (const distinctId of ["opted-out", "unknown"]) {
+        yield* analytics.capture({ distinctId, event: "space_created", workspaceId: "w-1" });
+        yield* analytics.captureException({ error: new Error("boom"), distinctId });
+      }
+      yield* runBackground;
+      assert.deepStrictEqual(sent, []);
+      assert.deepStrictEqual(asked, ["opted-out", "opted-out", "unknown", "unknown"]);
+
+      // A defect with no person in it is about the server: still reported.
+      yield* analytics.captureException({ error: new Error("queue defect") });
+      yield* runBackground;
+      assert.strictEqual(sent.length, 1);
+      assert.strictEqual(sent[0]?.payload["distinct_id"], "zeke-server");
+      assert.strictEqual(asked.length, 4);
+    }),
+  );
+
   it.effect("drops forbidden properties even when a caller slips one in", () =>
     Effect.gen(function* () {
       const { analytics, sent, runBackground } = makeRecording();
@@ -284,6 +312,7 @@ describe("makePostHogAnalytics", () => {
     Effect.gen(function* () {
       const analytics = makePostHogAnalytics(setUp, {
         inBackground: () => Effect.die(new Error("no waitUntil here")),
+        allowsPerson: () => Effect.succeed(true),
         fetch: () => Promise.resolve(new Response(null)),
       });
       ok(yield* Effect.exit(analytics.capture({ distinctId: "u", event: "user_signed_out" })));

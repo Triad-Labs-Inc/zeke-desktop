@@ -6,6 +6,7 @@ import { Analytics, reportDefects } from "./analytics/Analytics.ts";
 import { readAnalyticsSetUp } from "./analytics/analyticsSetUp.ts";
 import { IngestProxy, type IngestProxyService } from "./analytics/ingestProxy.ts";
 import { makePostHogAnalytics } from "./analytics/postHogAnalytics.ts";
+import { AnalyticsPreferences } from "./AnalyticsPreferences.ts";
 import { AndroidAssetLinks, readAndroidAssetLinks } from "./androidAssetLinks.ts";
 import { AppleAppSiteAssociation, readAppleAppSiteAssociation } from "./appleAppSiteAssociation.ts";
 import { Auth } from "./Auth.ts";
@@ -166,12 +167,14 @@ const makeDatabaseServices = (
       emailSetUp === undefined
         ? Email.disabled
         : makePostHogEmail(emailSetUp, (input, init) => fetch(input, init));
+    const analyticsPreferences = AnalyticsPreferences.fromDatabase(database);
     const analytics =
       analyticsSetUp === undefined
         ? Analytics.disabled
         : makePostHogAnalytics(analyticsSetUp, {
             // After the response, so PostHog never holds a request up.
             inBackground: rooms.inBackground,
+            allowsPerson: analyticsPreferences.find,
             // Called as a plain function, never as a method of another object.
             fetch: (input, init) => fetch(input, init),
           });
@@ -194,6 +197,7 @@ const makeDatabaseServices = (
     });
     return {
       analytics,
+      analyticsPreferences,
       ingestProxy,
       appleAppSiteAssociation,
       androidAssetLinks,
@@ -265,6 +269,7 @@ const makeDatabaseServices = (
 /** The services of a stage without a database: each one says it is unavailable. */
 const servicesWithoutDatabase = {
   analytics: Analytics.disabled,
+  analyticsPreferences: AnalyticsPreferences.unavailable,
   ingestProxy: IngestProxy.none,
   appleAppSiteAssociation: AppleAppSiteAssociation.none,
   androidAssetLinks: AndroidAssetLinks.none,
@@ -391,8 +396,19 @@ export default class Server extends Cloudflare.Worker<Server>()(
       serverDatabase.kind === "none"
         ? FileStore.unavailable
         : yield* connectMessageFiles(serverDatabase.kind);
+    // How much one address may send through `/ingest` (`analytics/ingestProxy.ts`),
+    // counted per Cloudflare location. Generous, since a whole office can share
+    // an address: an app sends a request every few seconds at its busiest.
+    const ingestRateLimit =
+      serverDatabase.kind === "none"
+        ? undefined
+        : yield* Cloudflare.Workers.RateLimit("INGEST_RATE_LIMIT", {
+            namespaceId: 4011,
+            simple: { limit: 2000, period: 60 },
+          });
     const {
       analytics,
+      analyticsPreferences,
       ingestProxy,
       appleAppSiteAssociation,
       androidAssetLinks,
@@ -567,7 +583,21 @@ export default class Server extends Cloudflare.Worker<Server>()(
       fetch: handleRequest
         .pipe(
           Effect.provideService(Analytics, analytics),
-          Effect.provideService(IngestProxy, ingestProxy),
+          Effect.provideService(
+            IngestProxy,
+            ingestRateLimit === undefined
+              ? ingestProxy
+              : {
+                  ...ingestProxy,
+                  allowsAddress: (address) =>
+                    ingestRateLimit.limit({ key: address }).pipe(
+                      Effect.map(({ success }) => success),
+                      Effect.provide(RuntimeContext.phantom),
+                      // A limiter that fails must not cost us our own events.
+                      Effect.catchCause(() => Effect.succeed(true)),
+                    ),
+                },
+          ),
           Effect.provideService(Docs, docs),
           Effect.provideService(Spaces, spaces),
           Effect.provideService(DocMedia, docMedia),
@@ -589,6 +619,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
           // One provide for the account's services: a pipe takes at most 20 steps.
           Effect.provide(
             Context.make(NotificationSettings, notificationSettings).pipe(
+              Context.add(AnalyticsPreferences, analyticsPreferences),
               Context.add(PushDevices, pushDevices),
               Context.add(Push, push),
               Context.add(Pins, pins),
@@ -613,6 +644,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       Cloudflare.Workers.CronEventSourceLive,
       Cloudflare.Queues.WriteQueueBinding,
       Cloudflare.Queues.EventSourceLive,
+      Cloudflare.Workers.RateLimitBinding,
     ]),
   ),
 ) {}

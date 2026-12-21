@@ -20,24 +20,28 @@ export type TelemetryIpcHandlers = Record<
   (input: unknown) => Effect.Effect<TelemetryViewEncoded>
 >;
 
+const withSwitch = (input: unknown, set: (on: boolean) => Effect.Effect<void>) => {
+  const request = decodeSetEnabled(input);
+  return Option.isSome(request)
+    ? set(request.value.on)
+    : Effect.logWarning(
+        "The window sent a diagnostics setting that is not valid; nothing was done.",
+      );
+};
+
 export const makeTelemetryIpcHandlers = Effect.gen(function* () {
   const telemetry = yield* Telemetry;
 
   const answer = (action: Effect.Effect<void>) =>
     action.pipe(Effect.andThen(telemetry.view), Effect.map(encodeTelemetryView));
 
-  const setEnabled = (input: unknown) => {
-    const request = decodeSetEnabled(input);
-    return Option.isSome(request)
-      ? telemetry.setEnabled(request.value.on)
-      : Effect.logWarning(
-          "The window sent a diagnostics setting that is not valid; nothing was done.",
-        );
-  };
-
   const handlers: TelemetryIpcHandlers = {
     [IpcChannel.getTelemetry]: () => answer(Effect.void),
-    [IpcChannel.setTelemetryEnabled]: (input) => answer(setEnabled(input)),
+    [IpcChannel.setTelemetryEnabled]: (input) =>
+      answer(withSwitch(input, (on) => telemetry.setEnabled(on))),
+    [IpcChannel.setSessionReplayEnabled]: (input) =>
+      answer(withSwitch(input, (on) => telemetry.setSessionReplayEnabled(on))),
+    [IpcChannel.retryTelemetrySave]: () => answer(telemetry.retrySave),
   };
   return handlers;
 });

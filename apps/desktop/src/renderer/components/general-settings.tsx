@@ -17,7 +17,7 @@ import { Switch } from "./ui/switch.tsx";
  * Settings' General section: the theme, as three pictures of the window,
  * then the Desktop group (opening at login and keeping Zeke running on
  * macOS, and spellcheck in the message box everywhere), then Privacy's
- * diagnostics switch in a build that has telemetry.
+ * diagnostics and session replay switches in a build that has telemetry.
  */
 export function GeneralSettings({ appearance }: { appearance: AppearanceController }) {
   return (
@@ -248,16 +248,20 @@ function DesktopSettings() {
 }
 
 /**
- * The Privacy group: whether Zeke may send anonymous usage and crash
- * diagnostics from this computer. Only in a build with telemetry: a build
- * without it (a fork, a self-hosted or local build) sends nothing, so it
- * shows no switch. The main process remembers the choice and tells the
- * window's own analytics, which stop or start at once.
+ * The Privacy group: whether Zeke may send pseudonymous usage and crash
+ * diagnostics, for this computer and the account in use, and apart from
+ * that whether it may record masked session replays, which start off and
+ * need diagnostics on. Only in a build with telemetry: a build without it
+ * (a fork, a self-hosted or local build) sends nothing, so it shows no
+ * switch. The main process remembers the choices and tells the window's own
+ * analytics, which stop or start at once.
  */
 function PrivacySettings() {
   const telemetry = useTelemetry();
   const titleId = useId();
   const descriptionId = useId();
+  const replayTitleId = useId();
+  const replayDescriptionId = useId();
   const view = telemetry.view;
   if (view === undefined || !view.available) {
     return null;
@@ -268,8 +272,19 @@ function PrivacySettings() {
         <SettingsRow
           titleId={titleId}
           descriptionId={descriptionId}
-          title="Send anonymous usage and crash diagnostics"
-          description="Helps improve Zeke. Never includes messages, documents, code, or your email."
+          title="Send usage and crash diagnostics"
+          description={
+            <>
+              <p>
+                Pseudonymous: linked to a random account ID, never your name or email. Never
+                includes messages, documents, or code.
+              </p>
+              <p>
+                Turning this off also stops our server from recording account activity, such as
+                creating a channel.
+              </p>
+            </>
+          }
         >
           <Switch
             aria-labelledby={titleId}
@@ -280,6 +295,30 @@ function PrivacySettings() {
             }}
           />
         </SettingsRow>
+        <SettingsRow
+          titleId={replayTitleId}
+          descriptionId={replayDescriptionId}
+          title="Record masked session replays"
+          description={
+            <>
+              <p>
+                Records which screens you use and where you click, with all text and inputs masked.
+                Never includes messages, documents, or anything in Studio.
+              </p>
+              {view.enabled ? null : <p>Needs diagnostics on.</p>}
+            </>
+          }
+        >
+          <Switch
+            aria-labelledby={replayTitleId}
+            aria-describedby={replayDescriptionId}
+            checked={view.sessionReplayEnabled}
+            disabled={!view.enabled}
+            onCheckedChange={(on) => {
+              void telemetry.act(() => window.zeke.setSessionReplayEnabled(on));
+            }}
+          />
+        </SettingsRow>
       </SettingsGroup>
       <Notice text={telemetry.notice} />
       {view.notice !== null ? (
@@ -287,7 +326,7 @@ function PrivacySettings() {
           <Button
             variant="outline"
             onClick={() => {
-              void telemetry.act(() => window.zeke.setTelemetryEnabled(view.enabled));
+              void telemetry.act(() => window.zeke.retryTelemetrySave());
             }}
           >
             Try again
