@@ -1016,7 +1016,7 @@ const checkStudioSlidesPreview = async () => {
     }
     check(
       nonBgPixels > 1_000,
-      `slide ${slide.slideNumber} preview PNG contains rendered content (${nonBgPixels} non-background pixels)`,
+      `slide ${slide.slideNumber} preview PNG contains rendered content (${nonBgPixels} non-background pixels, px0=[${bmp[0]},${bmp[1]},${bmp[2]},${bmp[3]}])`,
     );
   }
   check(

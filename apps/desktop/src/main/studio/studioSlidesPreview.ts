@@ -17,7 +17,7 @@ import {
   type StudioSlidesPreviewSlideEntry,
   studioSlidesPreviewWidth,
 } from "@zeke/shared";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   type StudioSlidesPrintAssetEntry,
   studioSlidesPrintProtocolScheme,
@@ -170,7 +170,7 @@ const buildSingleSlidePreviewHtml = (args: {
     `<title>${escapeSvgText(args.title)}</title>`,
     `<style>`,
     `* { box-sizing: border-box; }`,
-    `html, body { margin: 0; padding: 0; width: ${args.width}px; height: ${args.height}px; overflow: hidden; background: #ffffff; }`,
+    `html, body { margin: 0; padding: 0; width: ${args.width}px; height: ${args.height}px; overflow: hidden; background: transparent; }`,
     `body > svg { display: block; width: 100%; height: 100%; }`,
     `</style>`,
     `</head>`,
@@ -179,6 +179,17 @@ const buildSingleSlidePreviewHtml = (args: {
     `</body></html>`,
   ].join("");
 };
+
+const isOpaqueCapturedFrame = (image: Electron.NativeImage): boolean => {
+  if (image.isEmpty()) {
+    return false;
+  }
+  const bmp = image.toBitmap();
+  return bmp.length >= 4 && bmp[3] === 255;
+};
+
+const capturedFrameDigest = (image: Electron.NativeImage): string =>
+  createHash("sha256").update(image.toBitmap()).digest("hex");
 
 /**
  * Production Electron offscreen `BrowserWindow` preview renderer using
@@ -252,6 +263,8 @@ export const createElectronSlidesPreviewRenderer = (options?: {
     try {
       win = new BrowserWindow({
         show: false,
+        transparent: true,
+        backgroundColor: "#00000000",
         width: request.width,
         height: request.height,
         useContentSize: true,
@@ -318,9 +331,11 @@ export const createElectronSlidesPreviewRenderer = (options?: {
       });
 
       const activeWin = win;
+
       const rendered = await withHardTimeout(
         (async (): Promise<Array<StudioSlidesPreviewRenderedSlide>> => {
           const results: Array<StudioSlidesPreviewRenderedSlide> = [];
+          let previousDigest: string | null = null;
           for (const slide of request.slides) {
             if (oversizedSlides.has(slide.slideNumber)) {
               results.push({
@@ -337,29 +352,59 @@ export const createElectronSlidesPreviewRenderer = (options?: {
               });
               continue;
             }
-            await activeWin.loadURL(url);
-            const painted = await new Promise<Electron.NativeImage | null>((resolve) => {
-              let settled = false;
-              const finish = (image: Electron.NativeImage | null) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                activeWin.webContents.removeListener("paint", onPaint);
-                resolve(image);
-              };
-              const onPaint = (
-                _event: Electron.Event,
-                _dirty: Electron.Rectangle,
-                image: Electron.NativeImage,
-              ) => {
-                if (!image.isEmpty()) {
-                  finish(image);
-                }
-              };
-              const timer = setTimeout(() => finish(null), 500);
-              activeWin.webContents.on("paint", onPaint);
-              activeWin.webContents.invalidate();
-            });
+            // Subscribe BEFORE `loadURL` so we never miss the new page's first
+            // opaque compositor frame, while ignoring unpainted transparent
+            // frames and stale frames from the previous slide.
+            let latestOpaque: Electron.NativeImage | null = null;
+            let latestDistinct: Electron.NativeImage | null = null;
+            let resolveFresh: ((image: Electron.NativeImage) => void) | null = null;
+            const onPaint = (
+              _event: Electron.Event,
+              _dirty: Electron.Rectangle,
+              image: Electron.NativeImage,
+            ) => {
+              if (!isOpaqueCapturedFrame(image)) {
+                return;
+              }
+              latestOpaque = image;
+              const digest = capturedFrameDigest(image);
+              if (previousDigest === null || digest !== previousDigest) {
+                latestDistinct = image;
+                resolveFresh?.(image);
+              }
+            };
+            activeWin.webContents.on("paint", onPaint);
+            let painted: Electron.NativeImage | null = null;
+            try {
+              await activeWin.loadURL(url);
+              if (latestDistinct !== null) {
+                painted = latestDistinct;
+              } else {
+                painted = await new Promise<Electron.NativeImage | null>((resolve) => {
+                  let settled = false;
+                  const finish = (img: Electron.NativeImage | null) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(distinctTimer);
+                    clearTimeout(hardTimer);
+                    resolveFresh = null;
+                    resolve(img);
+                  };
+                  resolveFresh = (img) => finish(img);
+                  // If two consecutive slides are genuinely identical, accept
+                  // the latest opaque frame after a brief compositor settle.
+                  const distinctTimer = setTimeout(() => {
+                    if (latestOpaque !== null) {
+                      finish(latestOpaque);
+                    }
+                  }, 300);
+                  const hardTimer = setTimeout(() => finish(latestOpaque), 3_000);
+                  activeWin.webContents.invalidate();
+                });
+              }
+            } finally {
+              activeWin.webContents.removeListener("paint", onPaint);
+            }
             const captured =
               painted ??
               (await activeWin.webContents.capturePage(
@@ -387,6 +432,7 @@ export const createElectronSlidesPreviewRenderer = (options?: {
                     quality: "good",
                   })
                 : captured;
+            previousDigest = capturedFrameDigest(captured);
             const pngBuffer = normalized.toPNG();
             if (pngBuffer.byteLength === 0) {
               results.push({
