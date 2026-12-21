@@ -4,6 +4,7 @@ import { todayInputValue } from "../lib/days.ts";
 import { useNow } from "../lib/useNow.ts";
 import {
   customReminderInstant,
+  defaultCustomReminder,
   reminderAllowed,
   reminderInstant,
   reminderPresets,
@@ -66,14 +67,6 @@ export function RemindMeItems({
   );
 }
 
-/** The time a custom reminder starts at: the next whole hour. */
-const nextHour = () => {
-  const at = new Date();
-  at.setMinutes(0, 0, 0);
-  at.setHours(at.getHours() + 1);
-  return `${String(at.getHours()).padStart(2, "0")}:00`;
-};
-
 /**
  * "Remind me": a date and a time, in this computer's time zone, and Set
  * reminder, off with why while the time has passed or is more than a year
@@ -89,8 +82,17 @@ export function CustomReminderDialog({
   onOpenChange: (open: boolean) => void;
   onSet: (remindAt: string) => void;
 }) {
-  const [day, setDay] = useState(todayInputValue);
-  const [time, setTime] = useState(nextHour);
+  const [wasOpen, setWasOpen] = useState(open);
+  const [day, setDay] = useState(() => defaultCustomReminder().day);
+  const [time, setTime] = useState(() => defaultCustomReminder().time);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      const defaults = defaultCustomReminder();
+      setDay(defaults.day);
+      setTime(defaults.time);
+    }
+  }
   const dayId = useId();
   const timeId = useId();
   const nowMs = useNow(30_000);
@@ -105,16 +107,7 @@ export function CustomReminderDialog({
           ? "Pick a time that has not passed."
           : "Pick a time within a year.";
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (next) {
-          setDay(todayInputValue());
-          setTime(nextHour());
-        }
-        onOpenChange(next);
-      }}
-    >
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>Remind me</DialogTitle>

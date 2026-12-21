@@ -1437,7 +1437,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
     saveMessageSaved: (
       workspaceId: string,
       channelId: string,
-      sequence: number,
+      sequence: number | undefined,
       messageId: string,
       saved: boolean,
     ) => {

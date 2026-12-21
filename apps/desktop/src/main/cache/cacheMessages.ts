@@ -424,8 +424,8 @@ export const messageRowStatements = {
         slack_files),
       link_previews = iif(excluded.change > change, excluded.link_previews, link_previews),
       pinned = iif(excluded.change >= change, excluded.pinned, pinned),
-      -- Takes no change: the newest read of the row says it.
-      is_saved = excluded.is_saved,
+      -- Takes no change: the newest read of the row says it, never on a tombstone.
+      is_saved = iif(iif(excluded.change > change, excluded.deleted_at, deleted_at) IS NULL, excluded.is_saved, 0),
       deleted_at = iif(excluded.change > change, excluded.deleted_at, deleted_at),
       files = iif(excluded.change > change OR ${bringsMedia}, excluded.files, files),
       files_not_copied = iif(excluded.change > change, excluded.files_not_copied, files_not_copied),
@@ -445,7 +445,7 @@ export const messageRowStatements = {
           AND (mentions IS NOT excluded.mentions OR mentions_reader IS NOT excluded.mentions_reader
             OR reactions IS NOT excluded.reactions OR slack_author IS NOT excluded.slack_author
             OR only_in_zeke IS NOT excluded.only_in_zeke OR pinned IS NOT excluded.pinned))
-        OR is_saved IS NOT excluded.is_saved
+        OR is_saved IS NOT iif(iif(excluded.change > change, excluded.deleted_at, deleted_at) IS NULL, excluded.is_saved, 0)
         OR ${bringsMedia}
         OR ${bringsSlackReasons}
         OR parent_excerpt IS NOT excluded.parent_excerpt
@@ -468,9 +468,14 @@ export const messageRowStatements = {
       slack_files = ?, link_previews = ?, pinned = ?, is_saved = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change < ?`,
   // The person saved or unsaved a message on this computer: every run's
-  // row of it says so at once (a save takes no `change`).
+  // row of it says so at once (a save takes no `change`). Never marks a
+  // tombstone saved.
   setSaved: `UPDATE messages SET is_saved = ?
-    WHERE run_id = ? AND sequence = ? AND message_id = ? AND is_saved <> ?`,
+    WHERE run_id = ? AND sequence = ? AND message_id = ? AND is_saved <> ?
+      AND (deleted_at IS NULL OR ? = 0)`,
+  setSavedById: `UPDATE messages SET is_saved = ?
+    WHERE run_id = ? AND message_id = ? AND is_saved <> ?
+      AND (deleted_at IS NULL OR ? = 0)`,
   // A parent's summary from a copy that brings it whole, back as much as
   // forward (`summaryGoesWhole`, see the top of this file); only the
   // summary, never the text.
@@ -734,6 +739,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     heldText: database.prepare(messageRowStatements.heldText),
     saveAuthor: database.prepare(messageRowStatements.saveAuthor),
     setSaved: database.prepare(messageRowStatements.setSaved),
+    setSavedById: database.prepare(messageRowStatements.setSavedById),
   };
 
   /** Whether the run `runId` holds a tombstone at `sequence`. */
@@ -1222,12 +1228,16 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     },
 
     /**
-     * The person saved or unsaved message `messageId` at `sequence` on this
-     * computer: written on its row, if the run `runId` holds it.
+     * The person saved or unsaved message `messageId` (at `sequence` when
+     * known) on this computer: written on its row, if the run `runId` holds it.
      */
-    setSaved: (runId: string, sequence: number, messageId: string, saved: boolean) => {
+    setSaved: (runId: string, sequence: number | undefined, messageId: string, saved: boolean) => {
       const flag = saved ? 1 : 0;
-      statements.setSaved.run(flag, runId, sequence, messageId, flag);
+      if (sequence !== undefined) {
+        statements.setSaved.run(flag, runId, sequence, messageId, flag, flag);
+      } else {
+        statements.setSavedById.run(flag, runId, messageId, flag, flag);
+      }
     },
 
     /**

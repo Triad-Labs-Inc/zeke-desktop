@@ -188,7 +188,7 @@ const makeSavedItems = Effect.gen(function* () {
         yield* messages.showNotice(message);
         return failed(message);
       }
-      yield* messages.markSaved(key, messageId, true);
+      yield* messages.markSaved(key, messageId, true, answer.success.sequence);
       yield* list.updateFor(key.accountId, key.workspaceId, (current) =>
         withItemAnswered(current, answer.success),
       );
@@ -217,7 +217,11 @@ const makeSavedItems = Effect.gen(function* () {
           return failed(message);
         }
       }
-      yield* messages.markSaved(key, messageId, false);
+      const currentBefore = yield* list.current;
+      const heldBefore = isSavedItemsOf(currentBefore, key.accountId, key.workspaceId)
+        ? currentBefore.items.find((each) => each.messageId === messageId)
+        : undefined;
+      yield* messages.markSaved(key, messageId, false, heldBefore?.sequence);
       yield* list.updateFor(key.accountId, key.workspaceId, (current) => {
         const item = current.items.find((each) => each.messageId === messageId);
         return item === undefined ? current : withItemRemoved(current, item.id);
@@ -268,7 +272,10 @@ const makeSavedItems = Effect.gen(function* () {
       if (token === undefined) {
         return failed(savedItemsNotices.signedOut);
       }
-      const held = (yield* list.current)?.items.find((each) => each.id === savedItemId);
+      const currentBefore = yield* list.current;
+      const held = isSavedItemsOf(currentBefore, accountId, workspaceId)
+        ? currentBefore.items.find((each) => each.id === savedItemId)
+        : undefined;
       const answer = yield* server
         .deleteSavedItem(token, workspaceId, savedItemId)
         .pipe(Effect.result);
@@ -285,6 +292,7 @@ const makeSavedItems = Effect.gen(function* () {
           { accountId, workspaceId, channelId: held.channelId },
           held.messageId,
           false,
+          held.sequence,
         );
       }
       yield* list.updateFor(accountId, workspaceId, (current) =>
@@ -332,7 +340,7 @@ const makeSavedItems = Effect.gen(function* () {
         return;
       }
       const item = answer.success.items.find((each) => each.id === savedItemId);
-      if (item !== undefined) {
+      if (item !== undefined && item.isDue) {
         yield* notifications.savedReminder(accountId, workspaceId, item);
       }
     });

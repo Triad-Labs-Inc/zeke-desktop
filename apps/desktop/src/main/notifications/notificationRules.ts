@@ -667,6 +667,8 @@ export interface NotificationTarget {
   readonly messageId: string;
   /** For a plain reply (not in the main list), its thread's parent, which opens; else `null`. */
   readonly threadParentId: string | null;
+  /** When `true` (e.g. a saved reminder for an older message), page back to load `messageId`. */
+  readonly pageBack?: boolean | undefined;
 }
 
 /**

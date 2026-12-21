@@ -543,5 +543,29 @@ describe("Later", () => {
     expect(within(pane).getByRole("button", { name: /Open in channel/ })).toBeTruthy();
     await user.click(within(pane).getByRole("button", { name: "Archive" }));
     expect(zeke.savedCalls.at(-1)?.args[3]).toEqual({ status: "archived" });
+    // Once the archived item leaves the In progress list, the pane reflects its
+    // archived status (Move to In progress) and hides the overdue reminder strip.
+    act(() => {
+      zeke.pushSavedItems({
+        _tag: "SavedItemsView",
+        workspace: {
+          accountId: adaAccount.id,
+          workspaceId: engineId,
+          status: "in_progress",
+          remindersOnly: false,
+          items: [plainItem],
+          counts: { inProgress: 1, archived: 1, completed: 0, due: 0 },
+          hasMore: false,
+          reloading: false,
+          loadingMore: false,
+          loadStatus: "loaded",
+          error: null,
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(within(pane).getByRole("button", { name: "Move to In progress" })).toBeTruthy(),
+    );
+    expect(document.querySelector("[data-reminder-strip]")).toBeNull();
   });
 });

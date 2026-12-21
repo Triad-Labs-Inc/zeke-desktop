@@ -445,12 +445,11 @@ const makeMessages = Effect.gen(function* () {
           withThreadFollowOnScreen(current, key, parentMessageId, following, lastSeenSequence),
         );
       }),
-    markSaved: (key, messageId, saved) =>
+    markSaved: (key, messageId, saved, sequence) =>
       Effect.gen(function* () {
-        const sequence = sequenceOnScreen(yield* Ref.get(state), key, messageId);
-        if (sequence !== undefined) {
-          yield* cache.saveMessageSaved(key, sequence, messageId, saved);
-        }
+        const resolvedSequence =
+          sequence ?? sequenceOnScreen(yield* Ref.get(state), key, messageId);
+        yield* cache.saveMessageSaved(key, resolvedSequence, messageId, saved);
         yield* updateState((current) =>
           withMessageOnScreen(current, key, messageId, savedAs(saved)),
         );
@@ -687,7 +686,12 @@ export class Messages extends Context.Service<
      * `key`, and the server took it: shown at once where the channel is on
      * screen, and written on its cached row (a save takes no `change`).
      */
-    markSaved(key: ChannelKey, messageId: string, saved: boolean): Effect.Effect<void>;
+    markSaved(
+      key: ChannelKey,
+      messageId: string,
+      saved: boolean,
+      sequence?: number,
+    ): Effect.Effect<void>;
     /**
      * The person pinned (`pin`) or unpinned (`null`) message `messageId` of
      * channel `key`, and the server took it: shown at once where the

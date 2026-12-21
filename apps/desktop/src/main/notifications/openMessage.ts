@@ -1,6 +1,8 @@
-import { Deferred, Effect, Ref } from "effect";
+import { Deferred, Effect, Option, Ref } from "effect";
 import { Channels } from "../channels/Channels.ts";
 import { Messages } from "../messages/Messages.ts";
+import { makePagingTask } from "../messages/openMessageOnScreen.ts";
+import { pageBackTimeout, pageBackTo } from "../messages/pageBackTo.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import type { NotificationTarget } from "./notificationRules.ts";
 
@@ -51,6 +53,7 @@ export const makeMessageOpener = Effect.gen(function* () {
   const channels = yield* Channels;
   const messages = yield* Messages;
   const scope = yield* Effect.scope;
+  const paging = yield* makePagingTask;
   const pendingOpen = yield* Ref.make<PendingOpen | undefined>(undefined);
   let opensAsked = 0;
 
@@ -120,10 +123,42 @@ export const makeMessageOpener = Effect.gen(function* () {
     if (taken.threadParentId !== null) {
       yield* messages.openThread(accountId, workspaceId, channelId, taken.threadParentId);
     }
-    yield* messages.revealMessage(
-      taken.key,
-      taken.threadParentId === null ? taken.messageId : null,
-    );
+    if (taken.pageBack) {
+      const isStillLatest = Effect.map(
+        workspaces.view,
+        (view) =>
+          opensAsked === taken.id &&
+          view.selected?.accountId === accountId &&
+          view.selected.workspaceId === workspaceId,
+      );
+      yield* paging.start(
+        Effect.gen(function* () {
+          const step = yield* pageBackTo(
+            messages,
+            taken.key,
+            { parentMessageId: taken.threadParentId, messageId: taken.messageId },
+            isStillLatest,
+          ).pipe(Effect.timeoutOption(pageBackTimeout));
+          if (!(yield* isStillLatest)) {
+            return;
+          }
+          if (Option.isSome(step) && step.value === "found") {
+            yield* messages.revealMessage(
+              taken.key,
+              taken.messageId,
+              taken.threadParentId ?? undefined,
+            );
+          } else {
+            yield* messages.revealMessage(taken.key, null);
+          }
+        }),
+      );
+    } else {
+      yield* messages.revealMessage(
+        taken.key,
+        taken.threadParentId === null ? taken.messageId : null,
+      );
+    }
     yield* Deferred.succeed(taken.outcome, { kind: "opened" });
   });
 
@@ -156,6 +191,7 @@ export const makeMessageOpener = Effect.gen(function* () {
    */
   const open = (target: NotificationTarget) =>
     Effect.gen(function* () {
+      yield* paging.stop;
       opensAsked += 1;
       const id = opensAsked;
       const outcome = yield* Deferred.make<OpenOutcome>();

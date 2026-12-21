@@ -206,7 +206,8 @@ export function LaterDirectory({
   const items = shown?.items ?? [];
   const picked = pages.laterPick?.savedItemId ?? null;
   const update = (savedItemId: string, change: SavedItemUpdate) =>
-    window.zeke.updateSavedItem(accountId, workspaceId, savedItemId, change);
+    savedItems.updateItem(accountId, workspaceId, savedItemId, change);
+  const actionError = savedItems.actionErrorFor(accountId, workspaceId);
   const card = (item: SavedItemEntry) => (
     <LaterCard
       key={item.id}
@@ -277,6 +278,11 @@ export function LaterDirectory({
         aria-label="Later"
         className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3 [scrollbar-gutter:stable]"
       >
+        {actionError !== null ? (
+          <p role="alert" className="mb-2 px-2.5 text-[13px]/4 text-muted-foreground">
+            {actionError}
+          </p>
+        ) : null}
         {shown?.loadStatus === "error" && items.length === 0 ? (
           <div className="flex flex-wrap items-center gap-x-2 px-2.5 py-1.5 text-[13px]/4">
             <p className="text-muted-foreground">{shown.error}</p>

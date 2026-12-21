@@ -5,7 +5,7 @@ import { isConversation, placeName } from "../lib/conversations.ts";
 import { formatDay } from "../lib/days.ts";
 import { reminderInstant, reminderLabel } from "../lib/reminders.ts";
 import { useNow } from "../lib/useNow.ts";
-import type { SavedItemEntry } from "../lib/useSavedItems.ts";
+import { applySavedItemUpdate, type SavedItemEntry } from "../lib/useSavedItems.ts";
 import type { LaterPick } from "../lib/useWorkspacePage.ts";
 import { RemindButton } from "./remind-me.tsx";
 import type { ThreadPaneHeader } from "./thread-panel.tsx";
@@ -20,6 +20,8 @@ import { Button } from "./ui/button.tsx";
 export interface LaterViewPane {
   readonly pick: LaterPick | null;
   readonly item: SavedItemEntry | undefined;
+  readonly lastUpdate?: SavedItemUpdate | undefined;
+  readonly actionError?: string | null | undefined;
   readonly onUpdate: (savedItemId: string, update: SavedItemUpdate) => Promise<unknown>;
   readonly onOpenIn: (target: {
     readonly channelId: string;
@@ -140,20 +142,40 @@ function ReminderStrip({ item, pane }: { item: SavedItemEntry; pane: LaterViewPa
  * and Archive, and, while it has a reminder, a strip saying when, with
  * Snooze 1h and Clear. With nothing picked, or while it opens, a calm line.
  */
-export function LaterPane({ parts, pane }: { parts: PickedPaneParts; pane: LaterViewPane }) {
+export function LaterPane({
+  parts,
+  pane,
+  removed = false,
+}: {
+  parts: PickedPaneParts;
+  pane: LaterViewPane;
+  /** True when the picked message in the open thread is no longer saved. */
+  removed?: boolean;
+}) {
   const { channel, notices, viewerId } = parts;
   const pick = pane.pick;
   const target = pick?.target;
   // An item that left the tab (completed, archived) keeps its pane until
-  // another is picked: the last copy the list held of it.
+  // another is picked, reflecting its latest applied status/reminder; if the
+  // message was unsaved ("Remove from Later"), clear the kept copy so stale
+  // actions and reminder strip disappear.
   const [kept, setKept] = useState(pane.item);
   if (pane.item !== undefined && pane.item !== kept) {
     setKept(pane.item);
+  } else if (removed && kept !== undefined && kept.id === pick?.savedItemId) {
+    setKept(undefined);
   }
-  const item = pane.item ?? (kept?.id === pick?.savedItemId ? kept : undefined);
+  const item =
+    pane.item ??
+    (!removed && kept !== undefined && kept.id === pick?.savedItemId
+      ? applySavedItemUpdate(kept, pane.lastUpdate)
+      : undefined);
   const onPicked = channel !== undefined && target !== undefined && channel.id === target.channelId;
   const header = (): ThreadPaneHeader | undefined => {
-    if (channel === undefined || target === undefined || item === undefined) {
+    if (channel === undefined || target === undefined) {
+      return undefined;
+    }
+    if (item === undefined && !removed) {
       return undefined;
     }
     const placeWords = placeName(channel, viewerId);
@@ -167,7 +189,7 @@ export function LaterPane({ parts, pane }: { parts: PickedPaneParts; pane: Later
           messageId: target.parentMessageId,
           isConversation: conversation,
         }),
-      actions: <LaterActions item={item} pane={pane} />,
+      ...(item === undefined ? {} : { actions: <LaterActions item={item} pane={pane} /> }),
       reveal:
         pick === null || target.messageId === null
           ? undefined
@@ -182,15 +204,24 @@ export function LaterPane({ parts, pane }: { parts: PickedPaneParts; pane: Later
     <main aria-label="Later" className="flex min-w-0 flex-1 flex-col bg-background">
       {thread !== null ? (
         <>
-          <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">{notices}</div>
-          {item === undefined ? null : (
+          <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">
+            {notices}
+            {pane.actionError !== null && pane.actionError !== undefined ? (
+              <p role="alert" className="text-[13px]/4 text-muted-foreground">
+                {pane.actionError}
+              </p>
+            ) : null}
+          </div>
+          {item !== undefined ? (
             <>
               <ReminderStrip item={item} pane={pane} />
               <p className="shrink-0 px-6 pt-2 text-xs/4 text-muted-foreground">
                 Saved {formatDay(item.savedAt)}
               </p>
             </>
-          )}
+          ) : removed ? (
+            <p className="shrink-0 px-6 pt-2 text-xs/4 text-muted-foreground">Removed from Later</p>
+          ) : null}
           <div className="flex min-h-0 flex-1">{thread}</div>
         </>
       ) : (

@@ -11,6 +11,7 @@ import {
   PinnedMessagesList,
   WorkspaceActionNotAllowed,
 } from "@zeke/shared";
+import { pinnedMessagesMaxLimit } from "@zeke/shared/pinRules";
 import { Context, DateTime, Effect, Layer, Predicate, Result, Schema } from "effect";
 import type { PinAnswer, PinsAnswer, PinsChange } from "../../pinsIpc.ts";
 import { Accounts } from "../accounts/Accounts.ts";
@@ -123,7 +124,9 @@ const makePins = Effect.gen(function* () {
           token,
           key.workspaceId,
           key.channelId,
-          cursor === undefined ? {} : { cursor },
+          cursor === undefined
+            ? { limit: pinnedMessagesMaxLimit }
+            : { cursor, limit: pinnedMessagesMaxLimit },
         )
         .pipe(Effect.result);
       if (Result.isSuccess(answer)) {

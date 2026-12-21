@@ -57,9 +57,27 @@ export const reminderAllowed = (iso: string, nowMs: number) =>
   savedReminderProblemOf(iso, nowMs) === undefined;
 
 /**
+ * The default date and time a custom reminder opens with: the next whole
+ * hour from `now`, computed from a single `Date` so 23:xx rolls into
+ * tomorrow at 00:00 rather than today at 00:00.
+ */
+export const defaultCustomReminder = (
+  now: Date = new Date(),
+): { readonly day: string; readonly time: string } => {
+  const at = new Date(now.getTime());
+  at.setMinutes(0, 0, 0);
+  at.setHours(at.getHours() + 1);
+  const year = String(at.getFullYear()).padStart(4, "0");
+  const month = String(at.getMonth() + 1).padStart(2, "0");
+  const day = String(at.getDate()).padStart(2, "0");
+  const hour = String(at.getHours()).padStart(2, "0");
+  return { day: `${year}-${month}-${day}`, time: `${hour}:00` };
+};
+
+/**
  * The instant a custom date and time names (`YYYY-MM-DD` and `HH:MM`, from
  * a date input and a time input, in this computer's time zone), or `null`
- * for one that does not read as a date and time.
+ * for one that does not read as a valid calendar date and time.
  */
 export const customReminderInstant = (day: string, time: string): string | null => {
   const dayParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
@@ -67,14 +85,28 @@ export const customReminderInstant = (day: string, time: string): string | null 
   if (dayParts === null || timeParts === null) {
     return null;
   }
-  const at = new Date(
-    Number(dayParts[1]),
-    Number(dayParts[2]) - 1,
-    Number(dayParts[3]),
-    Number(timeParts[1]),
-    Number(timeParts[2]),
-  );
-  return Number.isNaN(at.getTime()) ? null : reminderInstant(at);
+  const year = Number(dayParts[1]);
+  const month = Number(dayParts[2]);
+  const date = Number(dayParts[3]);
+  const hour = Number(timeParts[1]);
+  const minute = Number(timeParts[2]);
+  if (year < 1 || year > 9999) {
+    return null;
+  }
+  const at = new Date(0);
+  at.setFullYear(year, month - 1, date);
+  at.setHours(hour, minute, 0, 0);
+  if (
+    Number.isNaN(at.getTime()) ||
+    at.getFullYear() !== year ||
+    at.getMonth() !== month - 1 ||
+    at.getDate() !== date ||
+    at.getHours() !== hour ||
+    at.getMinutes() !== minute
+  ) {
+    return null;
+  }
+  return reminderInstant(at);
 };
 
 /** Whether two dates fall on the same day, in this computer's time zone. */

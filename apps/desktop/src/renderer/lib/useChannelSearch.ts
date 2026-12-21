@@ -18,21 +18,36 @@ import type { AccountWorkspace } from "./workspaces.ts";
  * closed) asks nothing.
  */
 export function useChannelSearch(entry: AccountWorkspace, channelId: string | null) {
+  const accountId = entry.accountId;
+  const workspaceId = entry.workspace.id;
+  const scopeKey = JSON.stringify([accountId, workspaceId, channelId]);
+  const [lastScope, setLastScope] = useState(scopeKey);
   const [text, setText] = useState("");
   const [filters, setFilters] = useState<ChannelSearchFilters>(noFilters);
   const [sort, setSort] = useState<SearchSort>("newest");
-  // The latest answer, with the ask it answers (`askKey`).
+  // The latest answer, with the scope and ask it answers (`scope`, `key`).
   const [answered, setAnswered] = useState<{
+    readonly scope: string;
     readonly key: string;
     readonly results: ChannelSearchResults;
   } | null>(null);
   const asked = useRef(0);
-  const accountId = entry.accountId;
-  const workspaceId = entry.workspace.id;
-  const q = text.trim().slice(0, searchMaxQueryLength);
-  const anything = channelId !== null && asksAnything(q, filters);
-  const fromId = filters.from?.userId;
-  const { hasFile, hasLink, pinned } = filters;
+
+  if (lastScope !== scopeKey) {
+    setLastScope(scopeKey);
+    setText("");
+    setFilters(noFilters);
+    setSort("newest");
+    setAnswered(null);
+  }
+
+  const effectiveText = lastScope === scopeKey ? text : "";
+  const effectiveFilters = lastScope === scopeKey ? filters : noFilters;
+  const effectiveSort = lastScope === scopeKey ? sort : "newest";
+  const q = effectiveText.trim().slice(0, searchMaxQueryLength);
+  const anything = channelId !== null && asksAnything(q, effectiveFilters);
+  const fromId = effectiveFilters.from?.userId;
+  const { hasFile, hasLink, pinned } = effectiveFilters;
   const askKey = JSON.stringify([
     accountId,
     workspaceId,
@@ -42,7 +57,7 @@ export function useChannelSearch(entry: AccountWorkspace, channelId: string | nu
     hasFile,
     hasLink,
     pinned,
-    sort,
+    effectiveSort,
   ]);
 
   useEffect(() => {
@@ -56,7 +71,7 @@ export function useChannelSearch(entry: AccountWorkspace, channelId: string | nu
         .searchWorkspace(accountId, workspaceId, {
           tab: "messages",
           channelId,
-          sort,
+          sort: effectiveSort,
           limit: searchPageSize,
           ...(q === "" ? {} : { q }),
           ...(fromId === undefined ? {} : { authorUserId: fromId }),
@@ -80,12 +95,13 @@ export function useChannelSearch(entry: AccountWorkspace, channelId: string | nu
         )
         .then((results) => {
           if (asked.current === ask) {
-            setAnswered({ key: askKey, results });
+            setAnswered({ scope: scopeKey, key: askKey, results });
           }
         });
     }, searchDelayMillis);
     return () => clearTimeout(timer);
   }, [
+    scopeKey,
     askKey,
     accountId,
     workspaceId,
@@ -96,23 +112,26 @@ export function useChannelSearch(entry: AccountWorkspace, channelId: string | nu
     hasFile,
     hasLink,
     pinned,
-    sort,
+    effectiveSort,
   ]);
 
-  // Nothing asked shows nothing; while a newer ask is out, the last results
-  // stay (never emptied between keys), else "Searching…".
+  // Nothing asked shows nothing; while a newer ask in the same channel is out,
+  // its last results stay (never emptied between keys, never from another
+  // channel or workspace), else "Searching…".
   const results: ChannelSearchResults = !anything
     ? { status: "idle" }
-    : answered !== null && (answered.key === askKey || answered.results.status === "loaded")
+    : answered !== null &&
+        answered.scope === scopeKey &&
+        (answered.key === askKey || answered.results.status === "loaded")
       ? answered.results
       : { status: "loading" };
 
   return {
-    text,
+    text: effectiveText,
     setText,
-    filters,
+    filters: effectiveFilters,
     setFilters,
-    sort,
+    sort: effectiveSort,
     setSort,
     results,
     /** The words to hand to the workspace's search, without the drawer's filters. */

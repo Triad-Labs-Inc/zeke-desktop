@@ -7,7 +7,7 @@ import {
   NotSignedIn,
   type SavedItem,
 } from "@zeke/shared";
-import { Clock, Context, Deferred, Effect, Layer, Ref, Result, Semaphore } from "effect";
+import { Clock, Context, DateTime, Deferred, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -222,6 +222,10 @@ const makeNotifications = Effect.gen(function* () {
   const reactionGroups = yield* Ref.make<ReactionGroups>(new Map());
   // Who already notified of which message, for the run (bounded per account).
   const notifiedReactors = yield* Ref.make<NotifiedReactors>(new Map());
+  // Saved reminders already notified (bounded), keyed by (account, workspace, id, remindedAt),
+  // so duplicate room notices never re-fire the same reminder with sound.
+  const notedReminders = new Set<string>();
+  const maxNotedReminders = 500;
   // The messages, or reactors' reactions, read within the minute as nothing to notify.
   const readAsNothing = yield* Ref.make<ReadAsNothing>(new Map());
   // The one read out per message (`reactionGroupKey`), for the notices
@@ -946,6 +950,23 @@ const makeNotifications = Effect.gen(function* () {
       if (!shouldNotifyForSavedReminder({ paused }) || !(yield* isActiveAccount(accountId))) {
         return;
       }
+      const reminderStamp =
+        item.remindedAt !== null
+          ? DateTime.formatIso(item.remindedAt)
+          : item.remindAt !== null
+            ? DateTime.formatIso(item.remindAt)
+            : null;
+      const dedupeKey = JSON.stringify([accountId, workspaceId, item.id, reminderStamp]);
+      if (notedReminders.has(dedupeKey)) {
+        return;
+      }
+      if (notedReminders.size >= maxNotedReminders) {
+        const oldest = notedReminders.values().next().value;
+        if (oldest !== undefined) {
+          notedReminders.delete(oldest);
+        }
+      }
+      notedReminders.add(dedupeKey);
       const key: ChannelKey = { accountId, workspaceId, channelId: item.channelId };
       const place: NotifyPlace =
         item.channelKind === "channel"
@@ -955,6 +976,7 @@ const makeNotifications = Effect.gen(function* () {
         key,
         messageId: item.messageId,
         threadParentId: item.parentMessageId,
+        pageBack: true,
       };
       yield* notifier.show(
         savedReminderNotificationContent({

@@ -1,6 +1,7 @@
 import { BookmarkIcon, PinIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PinnedMessageEncoded } from "../../pinsIpc.ts";
+import type { SavedItemAnswer } from "../../savedItemsIpc.ts";
 import { plainExcerpt } from "../lib/mentions.ts";
 import { dayAndTime, deletedAccountName } from "../lib/messageGroups.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
@@ -92,15 +93,20 @@ function PinnedCard({
   people: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
   canUnpin: boolean;
   onJump: () => void;
-  onSave: (saved: boolean) => Promise<unknown>;
+  onSave: (saved: boolean) => Promise<SavedItemAnswer>;
   onUnpin: () => Promise<unknown>;
 }) {
   const name =
     item.author?.name ??
     (item.slackAuthor === null ? deletedAccountName : (item.slackAuthor.name ?? "Someone"));
   const words = item.docShared === null ? plainExcerpt(item.text, people) : item.docShared.title;
-  // Shown at once; the drawer reads the pins again after the server answers.
+  // Shown at once, synced whenever the pin list refreshes, and reverted if the save fails.
+  const [propSaved, setPropSaved] = useState(item.isSaved);
   const [saved, setSaved] = useState(item.isSaved);
+  if (propSaved !== item.isSaved) {
+    setPropSaved(item.isSaved);
+    setSaved(item.isSaved);
+  }
   return (
     <li
       data-pinned-message=""
@@ -143,8 +149,19 @@ function PinnedCard({
           aria-pressed={saved}
           className={saved ? "h-7 px-2 text-xs/4 text-clay" : "h-7 px-2 text-xs/4"}
           onClick={() => {
-            setSaved(!saved);
-            return onSave(!saved);
+            const previous = saved;
+            const next = !previous;
+            setSaved(next);
+            return onSave(next).then(
+              (answer) => {
+                if (!answer.ok) {
+                  setSaved(previous);
+                }
+              },
+              () => {
+                setSaved(previous);
+              },
+            );
           }}
         >
           <BookmarkIcon aria-hidden="true" className={saved ? "fill-current" : undefined} />

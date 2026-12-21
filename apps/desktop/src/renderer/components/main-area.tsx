@@ -283,8 +283,10 @@ export function MainArea({
                 : savedItemsOf(savedItems.view, selected)?.items.find(
                     (item) => item.id === pick.savedItemId,
                   ),
+            lastUpdate: savedItems.lastUpdateFor(accountId, workspaceId, pick?.savedItemId),
+            actionError: savedItems.actionErrorFor(accountId, workspaceId),
             onUpdate: (savedItemId, update) =>
-              window.zeke.updateSavedItem(accountId, workspaceId, savedItemId, update),
+              savedItems.updateItem(accountId, workspaceId, savedItemId, update),
             onOpenIn: (target) => {
               pages.open({
                 place: target.isConversation ? "dms" : "home",

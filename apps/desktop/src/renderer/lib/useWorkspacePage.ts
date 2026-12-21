@@ -1,6 +1,6 @@
 import type { ChannelsViewEncoded } from "@zeke/shared";
 import { canInvitePeople } from "@zeke/shared/workspacePermissions";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SavedItemTarget } from "../../savedItemsIpc.ts";
 import type { SearchResultTarget } from "../../searchIpc.ts";
 import { isConversation } from "./conversations.ts";
@@ -168,6 +168,10 @@ export interface WorkspacePageController {
    * place. A pick like the Inbox's: any move meanwhile wins.
    */
   readonly openSearchResult: (opening: SearchOpening) => void;
+  /** Marks a search/pin jump started from a channel drawer so navigation cancels it. */
+  readonly markSearchJump: () => void;
+  /** Cancels any pending search/pin jump in the main process. */
+  readonly stopSearchJump: () => void;
   /**
    * Starts a one-to-one with someone found in People, the results staying
    * until it opens; any move meanwhile (Escape too) wins, and the channel
@@ -352,27 +356,33 @@ export function useWorkspacePage(
   // Another workspace: a pick still opening in the last one is not wanted,
   // and puts nothing back there.
   const shownKey = useRef(key);
-  useEffect(() => {
-    shownKey.current = key;
-    pickOpens.current += 1;
-  }, [key]);
-
   // Whether a search hit was opened since the last stop: the main process
   // may still be paging back to its message, and would then show its
   // channel over wherever the person went.
   const searchJumpOut = useRef(false);
+  /** Marks a search/pin jump started from a channel drawer so navigation cancels it. */
+  const markSearchJump = () => {
+    searchJumpOut.current = true;
+  };
   /** Stops a search hit still opening in the background, if any, for a move elsewhere. */
-  const stopSearchJump = () => {
+  const stopSearchJump = useCallback(() => {
     searchJumpOut.current = false;
     window.zeke
       .stopOpeningSearchResult()
       .catch((error: unknown) => console.error("Could not stop opening a search result", error));
-  };
+  }, []);
   const leaveSearchJump = () => {
     if (searchJumpOut.current) {
       stopSearchJump();
     }
   };
+  useEffect(() => {
+    shownKey.current = key;
+    pickOpens.current += 1;
+    if (searchJumpOut.current) {
+      stopSearchJump();
+    }
+  }, [key, stopSearchJump]);
   /** Closes Settings and cancels any pending search jump before a workspace move. */
   const navigate = () => {
     onNavigate();
@@ -704,6 +714,8 @@ export function useWorkspacePage(
     openSearch,
     closeSearch,
     openSearchResult,
+    markSearchJump,
+    stopSearchJump,
     startSearchConversation,
     directory: key !== null && isDirectory(place) ? place : null,
   };

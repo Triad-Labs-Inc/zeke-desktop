@@ -10,7 +10,7 @@ import {
   canManageSlack,
 } from "@zeke/shared/workspacePermissions";
 import { PinIcon, SearchIcon } from "lucide-react";
-import { type ReactNode, useContext, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ChannelDetailsTab } from "../lib/channelDetails.ts";
 import { channelPageRules } from "../lib/channelPageRules.ts";
 import { useChannelDetails } from "../lib/useChannelDetails.ts";
@@ -276,6 +276,45 @@ export function ChannelPage({
     thread?.parentMessageId ?? null,
   );
   const sideDrawerId = useId();
+  // The message a result or a pin brought into view, marked in the list.
+  const [viewed, setViewed] = useState<{
+    readonly key: string;
+    readonly messageId: string;
+    readonly request: number;
+  } | null>(null);
+  const pageKey = channel === undefined ? null : channelKey(entry, channel);
+  const viewedHere =
+    sideDrawer.drawer !== null && viewed !== null && viewed.key === pageKey ? viewed : null;
+  const findHighlight =
+    viewedHere === null
+      ? undefined
+      : {
+          matchIds: [viewedHere.messageId],
+          activeId: viewedHere.messageId,
+          scrollRequest: viewedHere.request,
+        };
+  // Cancel any in-flight search/pin jump when closing the drawer, leaving this channel, or unmounting.
+  const drawerJumpKey = useRef<string | null>(null);
+  const stopJump = useRef(pages.stopSearchJump);
+  useEffect(() => {
+    stopJump.current = pages.stopSearchJump;
+  });
+  useEffect(() => {
+    return () => {
+      if (drawerJumpKey.current !== null && drawerJumpKey.current === pageKey) {
+        drawerJumpKey.current = null;
+        stopJump.current();
+      }
+    };
+  }, [pageKey]);
+  const closeSideDrawer = () => {
+    setViewed(null);
+    if (drawerJumpKey.current !== null) {
+      drawerJumpKey.current = null;
+      pages.stopSearchJump();
+    }
+    sideDrawer.close();
+  };
   const toggleDetails = (tab: ChannelDetailsTab) => {
     if (channel === undefined) {
       return;
@@ -284,7 +323,7 @@ export function ChannelPage({
       details.close();
       return;
     }
-    sideDrawer.close();
+    closeSideDrawer();
     if (details.tab === null) {
       loadChannelDetails(entry, channel, channels, members);
       if (thread !== null) {
@@ -305,7 +344,7 @@ export function ChannelPage({
       return;
     }
     if (sideDrawer.drawer === next) {
-      sideDrawer.close();
+      closeSideDrawer();
       return;
     }
     details.close();
@@ -336,22 +375,6 @@ export function ChannelPage({
     },
     { when: () => canFind && channel !== undefined && !modalDialogIsOpen() },
   );
-  // The message a result or a pin brought into view, marked in the list.
-  const [viewed, setViewed] = useState<{
-    readonly key: string;
-    readonly messageId: string;
-    readonly request: number;
-  } | null>(null);
-  const pageKey = channel === undefined ? null : channelKey(entry, channel);
-  const viewedHere = viewed !== null && viewed.key === pageKey ? viewed : null;
-  const findHighlight =
-    viewedHere === null
-      ? undefined
-      : {
-          matchIds: [viewedHere.messageId],
-          activeId: viewedHere.messageId,
-          scrollRequest: viewedHere.request,
-        };
   /** Brings `messageId` of the main list into view, marked; for a reply, its thread opens. */
   const revealHere = (messageId: string, parentMessageId: string | null) => {
     if (channel === undefined || pageKey === null) {
@@ -362,6 +385,8 @@ export function ChannelPage({
       messageId: parentMessageId === null ? messageId : parentMessageId,
       request: (previous?.request ?? 0) + 1,
     }));
+    drawerJumpKey.current = pageKey;
+    pages.markSearchJump();
     void window.zeke
       .openSearchResult(entry.accountId, entry.workspace.id, {
         channelId: channel.id,
@@ -699,12 +724,23 @@ export function ChannelPage({
       threadPanel: (target, header) =>
         thread === null ? null : threadPanel(target, thread, header),
     };
+    const laterRemoved =
+      view.kind === "later" &&
+      view.pane.pick !== null &&
+      thread !== null &&
+      ((view.pane.pick.target.messageId === null &&
+        thread.parent?.id === view.pane.pick.target.parentMessageId &&
+        thread.parent.isSaved !== true) ||
+        (view.pane.pick.target.messageId !== null &&
+          thread.replies.some(
+            (reply) => reply.id === view.pane.pick?.target.messageId && reply.isSaved !== true,
+          )));
     return (
       <MentionPeopleContext value={mentionPeople}>
         {view.kind === "threads" ? (
           <ThreadsPane parts={parts} pane={view.pane} />
         ) : view.kind === "later" ? (
-          <LaterPane parts={parts} pane={view.pane} />
+          <LaterPane parts={parts} pane={view.pane} removed={laterRemoved} />
         ) : (
           <InboxPane parts={parts} pane={view.pane} listColumn={listColumn} />
         )}
@@ -927,7 +963,7 @@ export function ChannelPage({
                 viewedId={viewedHere?.messageId ?? null}
                 onJump={jumpToHit}
                 onSearchWorkspace={searchWorkspace}
-                onClose={sideDrawer.close}
+                onClose={closeSideDrawer}
                 focusWhenClosed={focusHeading}
               />
             ) : sideDrawer.drawer === "pins" ? (
@@ -940,7 +976,7 @@ export function ChannelPage({
                 people={searchPeople}
                 canUnpin={pinningOf(entry, channel).canUnpin}
                 onJump={jumpToPin}
-                onClose={sideDrawer.close}
+                onClose={closeSideDrawer}
                 focusWhenClosed={focusHeading}
               />
             ) : details.tab !== null ? (

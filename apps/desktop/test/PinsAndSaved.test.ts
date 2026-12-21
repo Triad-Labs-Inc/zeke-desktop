@@ -441,6 +441,31 @@ describe("Saved for later", () => {
           assert.strictEqual(shown?.title, "Reminder · # general");
           assert.include(shown?.body ?? "", "Please read the plan");
           assert.strictEqual(shown?.id, `saved-reminder:${savedId(1)}`);
+
+          // A duplicate room notice for the same fired reminder does not re-notify.
+          const afterFirst = setup.liveWorld.notifier.shown.length;
+          roomSays(setup, {
+            _tag: "SavedItemsChanged",
+            dueCount: 1,
+            remindedItemId: savedId(1),
+          });
+          yield* settleALot;
+          assert.strictEqual(setup.liveWorld.notifier.shown.length, afterFirst);
+
+          // A snoozed (not due) item never notifies even if a stale room notice names it.
+          setup.pinsAndSaved.saved = [
+            savedItem(savedId(2), setup.plan.id, setup.general.id, {
+              remindAt: "2026-12-25T08:00:00.000Z",
+              isDue: false,
+            }),
+          ];
+          roomSays(setup, {
+            _tag: "SavedItemsChanged",
+            dueCount: 0,
+            remindedItemId: savedId(2),
+          });
+          yield* settleALot;
+          assert.strictEqual(setup.liveWorld.notifier.shown.length, afterFirst);
         }),
       );
     }),

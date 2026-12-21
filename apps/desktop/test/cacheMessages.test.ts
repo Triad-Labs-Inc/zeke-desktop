@@ -2557,7 +2557,7 @@ describe("a cached run past its channel's retention", () => {
 
 describe("pins and saved messages in the cache", () => {
   it("keeps a message's pin with its change, and whether it is saved by the newest read", () => {
-    const { database } = openFile();
+    const { filePath, database } = openFile();
     const pinnedAt = DateTime.makeUnsafe(Date.UTC(2026, 11, 20, 9));
     const pinned: PlacedMessage = {
       ...written(2),
@@ -2586,5 +2586,33 @@ describe("pins and saved messages in the cache", () => {
     // Unpinned: the newer change brings no pin.
     database.saveMessages(engine, generalId, feed([written(1), { ...written(2), change: 5 }], 0));
     assert.isUndefined(shown()?.pinned);
+
+    // Background unsave without sequence still clears is_saved in SQLite.
+    database.saveMessageSaved(engine, generalId, undefined, pinned.id, true);
+    assert.isTrue(shown()?.isSaved);
+    database.saveMessageSaved(engine, generalId, undefined, pinned.id, false);
+    assert.isUndefined(shown()?.isSaved);
+
+    // Tombstone rows never take is_saved = 1 from a stale pre-delete page.
+    const deletedAt = DateTime.makeUnsafe(Date.UTC(2026, 11, 20, 10));
+    database.saveMessages(
+      engine,
+      generalId,
+      feed([written(1), { ...written(2), change: 6, deletedAt, text: "" }], 0),
+    );
+    database.saveMessages(
+      engine,
+      generalId,
+      feed([written(1), { ...written(2), change: 3, isSaved: true }], 0),
+    );
+    const raw = new DatabaseSync(filePath);
+    try {
+      const savedOnTombstone = raw
+        .prepare("SELECT is_saved FROM messages WHERE message_id = ?")
+        .get(pinned.id);
+      assert.strictEqual(savedOnTombstone?.["is_saved"], 0);
+    } finally {
+      raw.close();
+    }
   });
 });

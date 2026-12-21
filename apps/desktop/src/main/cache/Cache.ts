@@ -2038,7 +2038,7 @@ export class Cache extends Context.Service<
        */
       saveMessageSaved(
         key: ChannelKey,
-        sequence: number,
+        sequence: number | undefined,
         messageId: string,
         saved: boolean,
       ): Effect.Effect<void>;
