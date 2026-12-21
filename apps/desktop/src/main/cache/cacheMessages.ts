@@ -15,6 +15,7 @@ import {
   MessageFile,
   SlackLinkedEvent,
   MessageMentions,
+  MessagePin,
   MessageReaction,
   SlackAuthor,
   SlackFile,
@@ -222,6 +223,22 @@ const slackFilesColumnOf = (message: Message) =>
     ? null
     : JSON.stringify(encodeSlackFiles(message.slackFiles));
 
+const encodeMessagePin = Schema.encodeSync(MessagePin);
+
+/**
+ * A message's pin as its column holds it: the JSON of `Message.pinned`,
+ * NULL when not pinned, and for a deleted message. It moves with `change`:
+ * a pin and an unpin each stamp the message.
+ */
+const pinnedColumnOf = (message: Message) =>
+  deletedAtOf(message) !== null || message.pinned === undefined || message.pinned === null
+    ? null
+    : JSON.stringify(encodeMessagePin(message.pinned));
+
+/** Whether the person saved a message for later, as its column holds it (0 for a deleted one). */
+const isSavedOf = (message: Message) =>
+  deletedAtOf(message) === null && message.isSaved === true ? 1 : 0;
+
 const encodeLinkPreviews = Schema.encodeSync(LinkPreviews);
 
 /**
@@ -331,7 +348,8 @@ const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_
   m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader,
   m.edited_at, m.change, m.deleted_at, m.files, m.reactions, m.files_not_copied,
   m.slack_author, m.open_in_slack, m.from_slack, m.slack_history, m.copied_from_slack,
-  m.slack_not_sent, m.only_in_zeke, m.slack_files, m.position, m.link_previews`;
+  m.slack_not_sent, m.only_in_zeke, m.slack_files, m.position, m.link_previews, m.pinned,
+  m.is_saved`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -386,9 +404,10 @@ export const messageRowStatements = {
        reply_count, last_reply_at, last_reply_sequence, recent_repliers, thread_following,
        thread_seen, mentions, mentions_reader, edited_at, change, deleted_at, files, reactions,
        files_not_copied, slack_author, open_in_slack, from_slack, slack_history,
-       copied_from_slack, slack_not_sent, only_in_zeke, slack_files, position, link_previews)
+       copied_from_slack, slack_not_sent, only_in_zeke, slack_files, position, link_previews,
+       pinned, is_saved)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?27, ?28,
-      ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38)
+      ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
       slack_history = max(slack_history, excluded.slack_history),
       copied_from_slack = max(copied_from_slack, excluded.copied_from_slack),
@@ -404,6 +423,9 @@ export const messageRowStatements = {
       slack_files = iif(excluded.change > change OR ${bringsSlackReasons}, excluded.slack_files,
         slack_files),
       link_previews = iif(excluded.change > change, excluded.link_previews, link_previews),
+      pinned = iif(excluded.change >= change, excluded.pinned, pinned),
+      -- Takes no change: the newest read of the row says it.
+      is_saved = excluded.is_saved,
       deleted_at = iif(excluded.change > change, excluded.deleted_at, deleted_at),
       files = iif(excluded.change > change OR ${bringsMedia}, excluded.files, files),
       files_not_copied = iif(excluded.change > change, excluded.files_not_copied, files_not_copied),
@@ -422,7 +444,8 @@ export const messageRowStatements = {
         OR (excluded.change = change
           AND (mentions IS NOT excluded.mentions OR mentions_reader IS NOT excluded.mentions_reader
             OR reactions IS NOT excluded.reactions OR slack_author IS NOT excluded.slack_author
-            OR only_in_zeke IS NOT excluded.only_in_zeke))
+            OR only_in_zeke IS NOT excluded.only_in_zeke OR pinned IS NOT excluded.pinned))
+        OR is_saved IS NOT excluded.is_saved
         OR ${bringsMedia}
         OR ${bringsSlackReasons}
         OR parent_excerpt IS NOT excluded.parent_excerpt
@@ -442,8 +465,12 @@ export const messageRowStatements = {
     SET text = ?, edited_at = ?, mentions = ?, mentions_reader = ?, change = ?, deleted_at = ?,
       author_id = ?, files = ?, reactions = ?, files_not_copied = ?, slack_author = ?,
       open_in_slack = ?, from_slack = ?, slack_not_sent = ?, only_in_zeke = ?,
-      slack_files = ?, link_previews = ?
+      slack_files = ?, link_previews = ?, pinned = ?, is_saved = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change < ?`,
+  // The person saved or unsaved a message on this computer: every run's
+  // row of it says so at once (a save takes no `change`).
+  setSaved: `UPDATE messages SET is_saved = ?
+    WHERE run_id = ? AND sequence = ? AND message_id = ? AND is_saved <> ?`,
   // A parent's summary from a copy that brings it whole, back as much as
   // forward (`summaryGoesWhole`, see the top of this file); only the
   // summary, never the text.
@@ -519,7 +546,7 @@ export const messageRowStatements = {
   editedIn: `SELECT text, edited_at, mentions, mentions_reader, change, deleted_at, author_id,
       files, parent_message_id, reply_count, last_reply_at, last_reply_sequence, recent_repliers,
       reactions, files_not_copied, slack_author, open_in_slack, from_slack, slack_not_sent,
-      only_in_zeke, slack_files, link_previews
+      only_in_zeke, slack_files, link_previews, pinned, is_saved
     FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change > 0`,
   saveAuthor: `INSERT INTO authors (user_id, name) VALUES (?, ?)
@@ -639,6 +666,10 @@ const messageOfRow = (channelId: string, row: Row) => ({
   ...(row["copied_from_slack"] === 1 ? { copiedFromSlack: true } : {}),
   // Left out with none, as the server leaves them out.
   ...linkPreviewFields(row["link_previews"]),
+  ...(row["pinned"] === null || row["pinned"] === undefined
+    ? {}
+    : { pinned: jsonColumn(row["pinned"]) }),
+  ...(row["is_saved"] === 1 ? { isSaved: true } : {}),
 });
 
 /** Where the run knows the thread of the parent's `row` from, a position; `undefined` for nowhere. */
@@ -702,6 +733,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     editedIn: database.prepare(messageRowStatements.editedIn),
     heldText: database.prepare(messageRowStatements.heldText),
     saveAuthor: database.prepare(messageRowStatements.saveAuthor),
+    setSaved: database.prepare(messageRowStatements.setSaved),
   };
 
   /** Whether the run `runId` holds a tombstone at `sequence`. */
@@ -813,6 +845,8 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       slackFilesColumnOf(message),
       message.position,
       linkPreviewsColumnOf(message),
+      pinnedColumnOf(message),
+      isSavedOf(message),
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
@@ -849,6 +883,8 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       readonly onlyInZeke: number;
       readonly slackFiles: string | null;
       readonly linkPreviews: string | null;
+      readonly pinned: string | null;
+      readonly isSaved: number;
     },
     held?: { readonly text: string; readonly linkPreviews: string | null },
   ) => {
@@ -870,6 +906,8 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       columns.onlyInZeke,
       columns.slackFiles,
       columns.linkPreviews,
+      columns.pinned,
+      columns.isSaved,
       runId,
       sequence,
       messageId,
@@ -986,6 +1024,8 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
           onlyInZeke: onlyInZekeOf(message),
           slackFiles: slackFilesColumnOf(message),
           linkPreviews: linkPreviewsColumnOf(message),
+          pinned: pinnedColumnOf(message),
+          isSaved: isSavedOf(message),
         },
         { text: textOf(held["text"]), linkPreviews: textOrNull(held["link_previews"]) },
       );
@@ -1182,6 +1222,15 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     },
 
     /**
+     * The person saved or unsaved message `messageId` at `sequence` on this
+     * computer: written on its row, if the run `runId` holds it.
+     */
+    setSaved: (runId: string, sequence: number, messageId: string, saved: boolean) => {
+      const flag = saved ? 1 : 0;
+      statements.setSaved.run(flag, runId, sequence, messageId, flag);
+    },
+
+    /**
      * The person followed or unfollowed the thread of `parentMessageId`
      * (their own answer, or another computer's notice): written on its
      * parent's row, if the run `runId` holds it, as said; a follow moves
@@ -1250,6 +1299,8 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
             onlyInZeke: numberOf(edited["only_in_zeke"]),
             slackFiles: textOrNull(edited["slack_files"]),
             linkPreviews: textOrNull(edited["link_previews"]),
+            pinned: textOrNull(edited["pinned"]),
+            isSaved: numberOf(edited["is_saved"]),
           });
           if (summaryWhole) {
             statements.summaryOutright.run(

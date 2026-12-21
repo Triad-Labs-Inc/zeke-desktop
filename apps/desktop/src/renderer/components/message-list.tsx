@@ -28,6 +28,7 @@ import type { ComposerMentions } from "./mention-picker.tsx";
 import { DeleteMessageDialog, useListDeleting } from "./message-delete.tsx";
 import { EditBoxContext, useListEditing } from "./message-edit.tsx";
 import { useListMarking } from "./message-marking.tsx";
+import { pinningOf } from "../lib/pinning.ts";
 import { ListReactionPicker, ListReactionTooltip, useListReacting } from "./message-reactions.tsx";
 import { useListPreviewing } from "./link-preview.tsx";
 import { SlackDmHistoryLine } from "./slack-dm-history.tsx";
@@ -64,9 +65,9 @@ import {
  * (`newAfterSequence`, from the main process's unread view), and stays
  * there while the channel is on screen.
  *
- * Find (⌘F, `useChannelFind`) tints the loaded messages it matched,
- * the one stepped to a step stronger and in the middle of the list
- * (`find`, `useFindHighlights`).
+ * Search (⌘F, `channel-search-drawer.tsx`) and the pins mark the message
+ * a result brought into view, on a clay tint inside a clay hairline, in
+ * the middle of the list (`find`, `useFindHighlights`).
  *
  * A notification's click brings its message into view once
  * (`view.reveal`, through `useListScroll`). The Inbox asks the same of
@@ -335,6 +336,7 @@ function MessageList({
     markUnread: canMarkUnread,
     content,
     bar,
+    pinning: pinningOf(entry, channel),
   });
 
   const unsentReplies = useMemo(
@@ -467,6 +469,7 @@ function MessageList({
           />
         ) : null}
       </div>
+      {listMarking.reminderDialog}
       <DeleteMessageDialog
         ref={dialogRef}
         rows={view.messages}

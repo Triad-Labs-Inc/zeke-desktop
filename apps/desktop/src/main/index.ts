@@ -18,6 +18,8 @@ import {
   channelsChannels,
   composerChoicesChannels,
   inboxChannels,
+  pinsChannels,
+  savedItemsChannels,
   IpcChannel,
   searchChannels,
   joinChannels,
@@ -130,6 +132,15 @@ import { makeSpacesIpcHandlers, type SpacesIpcHandlers } from "./spaces/spacesIp
 import { electronInboxListener } from "./inbox/electronServices.ts";
 import { Inbox } from "./inbox/Inbox.ts";
 import { type InboxIpcHandlers, makeInboxIpcHandlers } from "./inbox/inboxIpc.ts";
+import { electronPinsListener } from "./pins/electronServices.ts";
+import { Pins } from "./pins/Pins.ts";
+import { makePinsIpcHandlers, type PinsIpcHandlers } from "./pins/pinsIpc.ts";
+import { electronSavedItemsListener } from "./savedItems/electronServices.ts";
+import { SavedItems } from "./savedItems/SavedItems.ts";
+import {
+  makeSavedItemsIpcHandlers,
+  type SavedItemsIpcHandlers,
+} from "./savedItems/savedItemsIpc.ts";
 import { Search } from "./search/Search.ts";
 import { makeSearchIpcHandlers, type SearchIpcHandlers } from "./search/searchIpc.ts";
 import { electronFollowedThreadsListener } from "./threads/electronServices.ts";
@@ -457,6 +468,11 @@ const servicesLayer = (
   );
   const inbox = Inbox.layer.pipe(Layer.provide([server, electronInboxListener(appPageUrl())]));
   const search = Search.layer.pipe(Layer.provide(server));
+  // On top of `Live`, whose `PinsChanged` and `SavedItemsChanged` keep them live.
+  const pins = Pins.layer.pipe(Layer.provide([server, electronPinsListener(appPageUrl())]));
+  const savedItems = SavedItems.layer.pipe(
+    Layer.provide([server, electronSavedItemsListener(appPageUrl())]),
+  );
   // The open doc's sync, over Electron's `net.WebSocket` (main process
   // only, after `app.whenReady()`), and the docs list on top of it and of
   // `Live`, whose `DocsChanged` notices keep the list live.
@@ -508,6 +524,8 @@ const servicesLayer = (
     followedThreads,
     inbox,
     search,
+    pins,
+    savedItems,
     docs,
     spaces,
     docMedia,
@@ -623,6 +641,8 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const followedThreadsHandlers = Promise.withResolvers<FollowedThreadsIpcHandlers>();
     const inboxHandlers = Promise.withResolvers<InboxIpcHandlers>();
     const searchHandlers = Promise.withResolvers<SearchIpcHandlers>();
+    const pinsHandlers = Promise.withResolvers<PinsIpcHandlers>();
+    const savedItemsHandlers = Promise.withResolvers<SavedItemsIpcHandlers>();
     const docsHandlers = Promise.withResolvers<DocsIpcHandlers>();
     const spacesHandlers = Promise.withResolvers<SpacesIpcHandlers>();
     const docMediaHandlers = Promise.withResolvers<DocMediaIpcHandlers>();
@@ -678,6 +698,8 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(threadsChannels, followedThreadsHandlers.promise);
     answerWindowCalls(inboxChannels, inboxHandlers.promise);
     answerWindowCalls(searchChannels, searchHandlers.promise);
+    answerWindowCalls(pinsChannels, pinsHandlers.promise);
+    answerWindowCalls(savedItemsChannels, savedItemsHandlers.promise);
     answerWindowCalls(docsChannels, docsHandlers.promise);
     answerWindowCalls(spacesChannels, spacesHandlers.promise);
     answerWindowCalls(docMediaChannels, docMediaHandlers.promise);
@@ -846,6 +868,8 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       followedThreadsHandlers.resolve(yield* makeFollowedThreadsIpcHandlers);
       inboxHandlers.resolve(yield* makeInboxIpcHandlers);
       searchHandlers.resolve(yield* makeSearchIpcHandlers);
+      pinsHandlers.resolve(yield* makePinsIpcHandlers);
+      savedItemsHandlers.resolve(yield* makeSavedItemsIpcHandlers);
       docsHandlers.resolve(yield* makeDocsIpcHandlers);
       spacesHandlers.resolve(yield* makeSpacesIpcHandlers);
       docMediaHandlers.resolve(yield* makeDocMediaIpcHandlers);

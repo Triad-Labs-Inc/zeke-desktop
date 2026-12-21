@@ -51,6 +51,39 @@ export const setFavoriteHere = (
 };
 
 /**
+ * Sets the count of pins of `channelId` (`ChannelView.pinnedCount`) as the
+ * room or a pin's answer said it, wherever the state holds it: the list,
+ * the hidden conversations, and the channel being viewed. The same state
+ * when nothing changes.
+ */
+export const setPinnedCountHere = (
+  state: ChannelsState,
+  channelId: string,
+  pinnedCount: number,
+): ChannelsState => {
+  const withCount = (channel: ChannelView) =>
+    channel.id === channelId && (channel.pinnedCount ?? 0) !== pinnedCount
+      ? { ...channel, pinnedCount }
+      : channel;
+  const changes = (list: ReadonlyArray<ChannelView>) =>
+    list.some((channel) => withCount(channel) !== channel);
+  const viewed = state.viewedChannel === null ? null : withCount(state.viewedChannel);
+  if (
+    !changes(state.channels) &&
+    !changes(state.hiddenConversations) &&
+    viewed === state.viewedChannel
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    channels: state.channels.map(withCount),
+    hiddenConversations: state.hiddenConversations.map(withCount),
+    viewedChannel: viewed,
+  };
+};
+
+/**
  * Optimistically stars or unstars `channelId`, dropping any earlier in-flight
  * list load so a stale list cannot flicker the star back.
  */

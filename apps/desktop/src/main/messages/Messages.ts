@@ -26,6 +26,13 @@ import {
   revealMessage,
   unreadPreviewIn,
 } from "./messageLists.ts";
+import {
+  type PinMark,
+  pinnedAs,
+  savedAs,
+  sequenceOnScreen,
+  withMessageOnScreen,
+} from "./messageMarks.ts";
 import { makeMessagesCatchUp, type MessagesCatchUp } from "./messagesCatchUp.ts";
 import { makeMessageChangeRunner, makeMessagesEditsDeletes } from "./messagesEditsDeletes.ts";
 import { makeMessagesLifecycle, type MessagesLifecycle } from "./messagesLifecycle.ts";
@@ -438,6 +445,18 @@ const makeMessages = Effect.gen(function* () {
           withThreadFollowOnScreen(current, key, parentMessageId, following, lastSeenSequence),
         );
       }),
+    markSaved: (key, messageId, saved) =>
+      Effect.gen(function* () {
+        const sequence = sequenceOnScreen(yield* Ref.get(state), key, messageId);
+        if (sequence !== undefined) {
+          yield* cache.saveMessageSaved(key, sequence, messageId, saved);
+        }
+        yield* updateState((current) =>
+          withMessageOnScreen(current, key, messageId, savedAs(saved)),
+        );
+      }),
+    markPinned: (key, messageId, pin) =>
+      updateState((current) => withMessageOnScreen(current, key, messageId, pinnedAs(pin))),
     previewThreadFollow: (key, parentMessageId, following) =>
       modifyState((current) =>
         startOptimisticThreadFollow(current, key, parentMessageId, following),
@@ -663,6 +682,18 @@ export class Messages extends Context.Service<
      * only, without writing the cache) and returns the snapshot needed for
      * {@link restoreThreadFollow} if the server refuses.
      */
+    /**
+     * The person saved (`saved`) or unsaved message `messageId` of channel
+     * `key`, and the server took it: shown at once where the channel is on
+     * screen, and written on its cached row (a save takes no `change`).
+     */
+    markSaved(key: ChannelKey, messageId: string, saved: boolean): Effect.Effect<void>;
+    /**
+     * The person pinned (`pin`) or unpinned (`null`) message `messageId` of
+     * channel `key`, and the server took it: shown at once where the
+     * channel is on screen; the catch-up of changes brings the same.
+     */
+    markPinned(key: ChannelKey, messageId: string, pin: PinMark | null): Effect.Effect<void>;
     previewThreadFollow(
       key: ChannelKey,
       parentMessageId: string,

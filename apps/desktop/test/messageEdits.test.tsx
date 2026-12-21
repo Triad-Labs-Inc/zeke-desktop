@@ -280,6 +280,9 @@ describe("Edit message in More", () => {
       "Edit messageE",
       "Copy link",
       "Copy text",
+      "Save for laterS",
+      "Remind me about this",
+      "Pin to #generalP",
       "Delete message…Backspace",
     ]);
     expect(items[0]?.getAttribute("aria-keyshortcuts")).toBe("E");
@@ -290,7 +293,14 @@ describe("Edit message in More", () => {
       within(other)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Copy link", "Copy text", "Mark unreadU"]);
+    ).toEqual([
+      "Copy link",
+      "Copy text",
+      "Save for laterS",
+      "Remind me about this",
+      "Pin to #generalP",
+      "Mark unreadU",
+    ]);
   });
 
   it("opens the box in the message's place, names for its tokens, focus at the end", async () => {

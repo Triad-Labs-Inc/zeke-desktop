@@ -6,6 +6,7 @@ import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
 import { useDocs } from "../lib/useDocs.ts";
 import { useStudioSync } from "../lib/studioStore.ts";
 import { inboxOf, useInbox } from "../lib/useInbox.ts";
+import { savedItemsOf, useSavedItems } from "../lib/useSavedItems.ts";
 import { useAppearance } from "../lib/useAppearance.ts";
 import { useChannels } from "../lib/useChannels.ts";
 import { ComposerChoicesContext, useComposerChoices } from "../lib/useComposerChoices.ts";
@@ -83,6 +84,7 @@ export function AppShell() {
   const unread = useUnread();
   const threads = useFollowedThreads();
   const inbox = useInbox();
+  const savedItems = useSavedItems();
   const updates = useUpdates();
   const releaseNotes = useReleaseNotes();
   const appearance = useAppearance();
@@ -252,6 +254,7 @@ export function AppShell() {
               notificationSettings={notificationSettings}
               unread={unread}
               inboxUnread={inboxOf(inbox.view, selectedEntry)?.unreadCount ?? 0}
+              laterDue={savedItemsOf(savedItems.view, selectedEntry)?.counts.due ?? 0}
               onJoinWithCode={() => {
                 if (canvasScreen !== null) {
                   settings.close();
@@ -288,6 +291,7 @@ export function AppShell() {
                 unread={unread}
                 threads={threads}
                 inbox={inbox}
+                savedItems={savedItems}
                 docs={docs}
                 notificationSettings={notificationSettings}
               />
@@ -342,6 +346,7 @@ export function AppShell() {
                             live={live}
                             unread={unread}
                             inbox={inbox}
+                            savedItems={savedItems}
                             docs={docs}
                             pages={pages}
                             slack={slack}

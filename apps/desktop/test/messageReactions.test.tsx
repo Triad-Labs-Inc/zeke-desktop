@@ -637,6 +637,7 @@ describe("The bar over a message", () => {
       "React with party popper",
       "Add reaction",
       "Reply in thread",
+      "Save for later",
       "More",
     ]);
     expect(within(bar).getByRole("separator")).toBeTruthy();

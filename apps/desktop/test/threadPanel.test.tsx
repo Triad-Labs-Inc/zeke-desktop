@@ -430,7 +430,7 @@ const buttonNames = (bar: HTMLElement) =>
     .map((button) => button.getAttribute("aria-label"));
 
 describe("The bar over a message", () => {
-  it("holds Reply in thread then More in the main list, More alone in the panel", async () => {
+  it("holds Reply in thread, Save for later and More in the main list, no Reply in the panel", async () => {
     renderThreads({ messages: withThread({ replies: [reply(11, "Ship it", shipIt)] }) });
     const list = await mainList();
     const user = userEvent.setup();
@@ -444,17 +444,19 @@ describe("The bar over a message", () => {
     expect(buttonNames(await barAt(user, rowOf(list, "Lunch?")))).toEqual([
       ...reactions,
       "Reply in thread",
+      "Save for later",
       "More",
     ]);
     expect(buttonNames(await barAt(user, rowOf(list, "Shall we ship it?")))).toEqual([
       ...reactions,
       "Reply in thread",
+      "Save for later",
       "More",
     ]);
     const shown = await findPanel();
     // The parent and the reply: no Reply in thread, the thread being open already.
     for (const row of within(shown).getAllByRole("listitem")) {
-      expect(buttonNames(await barAt(user, row))).toEqual([...reactions, "More"]);
+      expect(buttonNames(await barAt(user, row))).toEqual([...reactions, "Save for later", "More"]);
     }
   });
 
@@ -526,7 +528,14 @@ describe("The bar over a message", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Copy link", "Copy text", "Mark unreadU"]);
+    ).toEqual([
+      "Copy link",
+      "Copy text",
+      "Save for laterS",
+      "Remind me about this",
+      "Pin to #generalP",
+      "Mark unreadU",
+    ]);
     await user.click(within(menu).getByRole("menuitem", { name: "Copy text" }));
     expect(await navigator.clipboard.readText()).toBe(
       "*Ready*, @Grace Hopper? Ask @unknown and @here\nthen `<@u-grace>`",

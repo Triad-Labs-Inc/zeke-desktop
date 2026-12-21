@@ -5,6 +5,8 @@ import { makeDocsApi, type DocsApi } from "./serverApi/docsApi.ts";
 import { makeFilesApi, type FilesApi } from "./serverApi/filesApi.ts";
 import { makeInboxApi, type InboxApi } from "./serverApi/inboxApi.ts";
 import { makeMessagesApi, type MessagesApi } from "./serverApi/messagesApi.ts";
+import { makePinsApi, type PinsApi } from "./serverApi/pinsApi.ts";
+import { makeSavedItemsApi, type SavedItemsApi } from "./serverApi/savedItemsApi.ts";
 import { makeSearchApi, type SearchApi } from "./serverApi/searchApi.ts";
 import { makeSlackApi, type SlackApi } from "./serverApi/slackApi.ts";
 import { makeSpacesApi, type SpacesApi } from "./serverApi/spacesApi.ts";
@@ -14,6 +16,12 @@ import type { ServerApiOptions } from "./serverApi/types.ts";
 import { makeWorkspacesApi, type WorkspacesApi } from "./serverApi/workspacesApi.ts";
 
 export * from "./serverApi/types.ts";
+export type { PinCallFailure } from "./serverApi/pinsApi.ts";
+export type {
+  SavedItemCallFailure,
+  SavedItemsQuery,
+  SaveMessageFailure,
+} from "./serverApi/savedItemsApi.ts";
 
 /**
  * The server calls the main process makes for accounts, their workspaces,
@@ -36,6 +44,8 @@ export class ServerApi extends Context.Service<
     MessagesApi &
     ThreadsApi &
     InboxApi &
+    PinsApi &
+    SavedItemsApi &
     FilesApi &
     SearchApi &
     DocsApi &
@@ -60,6 +70,8 @@ const makeServerApi = (options: ServerApiOptions): ServerApi["Service"] => {
     ...makeMessagesApi(transport),
     ...makeThreadsApi(transport),
     ...makeInboxApi(transport),
+    ...makePinsApi(transport),
+    ...makeSavedItemsApi(transport),
     ...makeFilesApi(transport),
     ...makeSearchApi(transport),
     ...makeDocsApi(transport),

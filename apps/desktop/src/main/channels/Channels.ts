@@ -98,6 +98,7 @@ import {
   revertChannelFieldIfUnchanged,
   rollbackHide,
   setFavoriteHere,
+  setPinnedCountHere,
   setFavoriteOptimistically,
   startHide,
 } from "./optimisticChannels.ts";
@@ -1767,6 +1768,12 @@ const makeChannels = Effect.gen(function* () {
             isConversation(current, key.channelId),
         ),
       ),
+    pinsChanged: (key, pinnedCount) =>
+      updateState((current) =>
+        isOnScreen(current, key.accountId, key.workspaceId)
+          ? setPinnedCountHere(current, key.channelId, pinnedCount)
+          : current,
+      ),
     isPeopleHeldFor: (key) =>
       Ref.get(state).pipe(
         Effect.map(
@@ -1891,6 +1898,11 @@ export class Channels extends Context.Service<
      * makes stale until the list loads again.
      */
     isConversationOnScreen(key: ChannelKey): Effect.Effect<boolean>;
+    /**
+     * For `Live` and a pin's answer: channel `key` shows `pinnedCount` pins
+     * now. Changes the workspace on screen only; the next list load keeps it.
+     */
+    pinsChanged(key: ChannelKey, pinnedCount: number): Effect.Effect<void>;
     /**
      * For `Live`: whether `key` is the channel whose people are currently held
      * in memory (so a live message from a Slack-only author refreshes them).

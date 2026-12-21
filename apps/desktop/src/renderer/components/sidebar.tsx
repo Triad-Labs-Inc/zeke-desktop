@@ -40,6 +40,8 @@ import type { DocsController } from "../lib/useDocs.ts";
 import { useStudioStore } from "../lib/studioStore.ts";
 import { StudioSidebar } from "./studio/studio-sidebar.tsx";
 import { InboxDirectory } from "./inbox-directory.tsx";
+import { LaterDirectory } from "./later-directory.tsx";
+import type { SavedItemsController } from "../lib/useSavedItems.ts";
 import type { InboxController } from "../lib/useInbox.ts";
 import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
 import { ChannelLabel } from "./channels.tsx";
@@ -87,8 +89,8 @@ export const sidebarColumnClass =
   "relative flex shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar px-2 py-3.5";
 
 /**
- * The column in the DMs place (`DmsDirectory`) and the Inbox
- * (`InboxDirectory`): shares the same user-resizable width as Home and
+ * The column in the DMs place (`DmsDirectory`), the Inbox
+ * (`InboxDirectory`) and Later (`LaterDirectory`): shares the same user-resizable width as Home and
  * Settings (`useSidebarWidth`), with its own horizontal padding.
  */
 export const directoryColumnClass =
@@ -99,12 +101,13 @@ export const directoryColumnClass =
  * themselves); Docs, like Home, sits in the padded sidebar column.
  */
 export const usesDirectoryColumn = (directory: WorkspaceDirectory | null) =>
-  directory === "dms" || directory === "inbox";
+  directory === "dms" || directory === "inbox" || directory === "later";
 
 /** The gap between a directory's own parts. */
 const directoryGapClass: Readonly<Record<WorkspaceDirectory, string | undefined>> = {
   dms: "gap-2",
   inbox: "gap-0",
+  later: "gap-0",
   docs: undefined,
   studio: undefined,
 };
@@ -150,6 +153,7 @@ export function Sidebar({
   unread,
   threads,
   inbox,
+  savedItems,
   docs,
   notificationSettings,
 }: {
@@ -165,6 +169,8 @@ export function Sidebar({
   threads: MainProcessView<FollowedThreadsViewEncoded>;
   /** The Inbox, listed in the Inbox place. */
   inbox: InboxController;
+  /** The saved messages, listed in Later. */
+  savedItems: SavedItemsController;
   /** The workspace's docs, listed in the Docs place. */
   docs: DocsController;
   /** The account's notification settings: the Inbox says while they are paused. */
@@ -196,6 +202,8 @@ export function Sidebar({
             notificationSettings={notificationSettings}
           />
         );
+      case "later":
+        return <LaterDirectory entry={entry} pages={pages} savedItems={savedItems} />;
       case "studio":
         return <StudioSidebar key={entryKey(entry)} pages={pages} />;
     }

@@ -50,7 +50,7 @@ const focusInListOrNowhere = (inner: HTMLElement) => {
 export const rowUnderKey = (
   inner: HTMLElement | null,
   bar: MessageBarStore,
-  flag: "canEdit" | "canDelete" | "canMarkUnread",
+  flag: "canEdit" | "canDelete" | "canMarkUnread" | "canSave" | "canPin",
 ): string | undefined => {
   if (inner === null || inner.closest("[hidden]") !== null || !nothingOnTop()) {
     return undefined;

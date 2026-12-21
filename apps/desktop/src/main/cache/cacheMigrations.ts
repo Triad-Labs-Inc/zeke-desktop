@@ -667,6 +667,24 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE unsent_doc_updates ADD COLUMN kind TEXT NOT NULL DEFAULT 'doc';
     `);
   },
+  (database) => {
+    // Pins and saved messages. `pinned`, on a message's row, holds the JSON
+    // of `Message.pinned` (who pinned it and when; NULL when not pinned),
+    // moving with `change` like the text, since a pin or an unpin stamps
+    // the message. `is_saved` is 1 when the person saved it for later
+    // (`Message.isSaved`), 0 otherwise: it takes no `change`, so the
+    // newest read of the row says it, and this computer's own save or
+    // unsave writes it at once. A channel's count of pins rides in the
+    // existing `details` JSON (`channelDetails.ts`).
+    //
+    // Runs and the send queue are kept: no released server sent pins or
+    // saved messages before this layout, so NULL and 0 are right for every
+    // row of layout 29.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN pinned TEXT;
+      ALTER TABLE messages ADD COLUMN is_saved INTEGER NOT NULL DEFAULT 0;
+    `);
+  },
 ];
 
 /** The first layout with the doc tables (`cacheDocs.ts`), for reading a kept or reduced file. */

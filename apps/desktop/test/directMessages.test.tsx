@@ -470,7 +470,7 @@ describe("The conversation page", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Ada Lovelace (you)" }),
     ).toBeTruthy();
-    expect(headerButtons()).toEqual(["Add to favorites"]);
+    expect(headerButtons()).toEqual(["Add to favorites", "Search in Ada Lovelace (you)"]);
     expect(screen.getByRole("textbox", { name: "Write a note" })).toBeTruthy();
   });
 
@@ -485,7 +485,13 @@ describe("The conversation page", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Grace Hopper, online" }),
     ).toBeTruthy();
-    expect(headerButtons()).toEqual(["Add to favorites", "Notifications", "Add people", "Hide"]);
+    expect(headerButtons()).toEqual([
+      "Add to favorites",
+      "Search in Grace Hopper",
+      "Notifications",
+      "Add people",
+      "Hide",
+    ]);
     expect(screen.getByRole("textbox", { name: "Message Grace Hopper" })).toBeTruthy();
   });
 
@@ -500,7 +506,13 @@ describe("The conversation page", () => {
       await screen.findByRole("heading", { level: 1, name: "Grace Hopper, Alan Turing" }),
     ).toBeTruthy();
     expect(header().textContent).toContain("3 people");
-    expect(headerButtons()).toEqual(["Add to favorites", "Notifications", "Add people", "Hide"]);
+    expect(headerButtons()).toEqual([
+      "Add to favorites",
+      "Search in Grace Hopper, Alan Turing",
+      "Notifications",
+      "Add people",
+      "Hide",
+    ]);
     expect(header().textContent).not.toContain("#");
     expect(screen.getByRole("textbox", { name: "Message Grace Hopper, Alan Turing" })).toBeTruthy();
   });

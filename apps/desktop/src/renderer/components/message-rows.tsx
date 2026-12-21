@@ -7,7 +7,14 @@ import {
   slackMessageRefusal,
 } from "@zeke/shared";
 import { savesEmptyText } from "@zeke/shared/messageText";
-import { ChevronRightIcon, Clock3Icon, MessageSquareIcon, TrashIcon } from "lucide-react";
+import {
+  BookmarkIcon,
+  ChevronRightIcon,
+  Clock3Icon,
+  MessageSquareIcon,
+  PinIcon,
+  TrashIcon,
+} from "lucide-react";
 import { memo, type ReactNode, useContext, useId, useMemo } from "react";
 import { copyToClipboard } from "../lib/clipboard.ts";
 import { historyLineText } from "../lib/conversations.ts";
@@ -27,6 +34,7 @@ import {
   type MessageLayout,
 } from "../lib/messageGroups.ts";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
+import { formatDay } from "../lib/days.ts";
 import {
   copiedMessageText,
   mentionNamesOf,
@@ -55,7 +63,14 @@ import {
 } from "./message-actions.tsx";
 import { DocCardRow } from "./doc-message-card.tsx";
 import type { ListDeleting } from "./message-delete.tsx";
-import { type ListMarking, noMarking, offersMarkUnread } from "./message-marking.tsx";
+import {
+  customReminder,
+  type ListMarking,
+  noMarking,
+  offersMarkUnread,
+  type PinOffer,
+} from "./message-marking.tsx";
+import { RemindMeItems } from "./remind-me.tsx";
 import {
   DraftNotSavedLine,
   EditedMark,
@@ -112,6 +127,9 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
 } from "./ui/dropdown-menu.tsx";
 import { useShortcutHint } from "./ui/shortcuts.tsx";
 
@@ -379,6 +397,12 @@ export function MessageRows({
         onMarkUnread={
           marking.onMarkUnread !== null && offersMarkUnread(message) ? marking.onMarkUnread : null
         }
+        isSaved={message.isSaved === true}
+        pinnedByName={message.pinned?.pinnedByName ?? null}
+        pinnedAt={message.pinned?.pinnedAt ?? null}
+        onSave={marking.onSave ?? null}
+        onRemind={marking.onRemind ?? null}
+        pin={marking.pin ?? null}
         onOpenLink={onOpenLink}
         onOpenInSlack={onOpenInSlack}
         slackLineKey={slackLineKeyOf(message, retryingSet, sentSet)}
@@ -723,6 +747,12 @@ const MessageRow = memo(function MessageRow({
   previewActions,
   onCopyLink,
   onMarkUnread,
+  isSaved,
+  pinnedByName,
+  pinnedAt,
+  onSave,
+  onRemind,
+  pin,
 }: RowThread & {
   /** For bringing it into view (`useListScroll`'s `reveal`). */
   messageId: string;
@@ -841,6 +871,17 @@ const MessageRow = memo(function MessageRow({
   onCopyLink: ((messageId: string) => Promise<boolean>) | null;
   /** "Mark unread" in More, and U (`ListMarking`); `null` where it is not offered. */
   onMarkUnread: ((messageId: string) => void) | null;
+  /** Whether the person saved it for later: the bar's Save is filled. */
+  isSaved: boolean;
+  /** Who pinned it, by name (`null` once their account is gone, or not pinned). */
+  pinnedByName: string | null;
+  /** When it was pinned, `null` when it is not: the row's pinned cue. */
+  pinnedAt: string | null;
+  /** Save for later and Remove from Later (`ListMarking`); `null` where not offered. */
+  onSave: ((messageId: string, saved: boolean) => void) | null;
+  onRemind: ((messageId: string, remindAt: string) => void) | null;
+  /** Pin and Unpin (`ListMarking`); `null` where neither is offered. */
+  pin: PinOffer | null;
 }) {
   const time = formatTime(sentAt);
   const deleting = deleteStatus === "deleting";
@@ -856,6 +897,9 @@ const MessageRow = memo(function MessageRow({
     [editedAt, deleting],
   );
   const onBand = threadIsOpen || isEditing;
+  // Pinned: on the warm band with a hairline above and below, never a stripe.
+  const pinned = pinnedAt !== null;
+  const pinnedBand = pinned && !onBand;
   const slackAuthor = useMemo(() => slackAuthorOfKey(slackAuthorKey), [slackAuthorKey]);
   const name = authorName ?? slackAuthor?.name ?? deletedAccountName;
   const mentions = useMemo(
@@ -889,6 +933,11 @@ const MessageRow = memo(function MessageRow({
       data-can-delete={canDelete && !deleting ? "true" : undefined}
       // For the U key (`useListMarking` in `message-marking.tsx`).
       data-can-mark-unread={onMarkUnread !== null && !deleting ? "true" : undefined}
+      // For S and P (`useListMarking`), and what they toggle.
+      data-can-save={onSave !== null && !deleting ? "true" : undefined}
+      data-can-pin={pin !== null && !deleting ? "true" : undefined}
+      data-saved={isSaved ? "true" : undefined}
+      data-pinned={pinned ? "true" : undefined}
       data-editing={isEditing ? "true" : undefined}
       // For tests: the mention band is the only sign on screen.
       data-mentions-reader={mentionsReader ? "true" : undefined}
@@ -897,6 +946,9 @@ const MessageRow = memo(function MessageRow({
     >
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
       {startsNew ? <NewLine /> : null}
+      {pinnedBand ? (
+        <PinnedEyebrow pinnedByName={pinnedByName} pinnedAt={pinnedAt} startsGroup={startsGroup} />
+      ) : null}
       {/* The band of a message whose thread is open reaches over the row's
           padding, edge to edge, and leaves the day above out. It has 6
           pixels of its own above and below the message; a group's gap
@@ -904,8 +956,9 @@ const MessageRow = memo(function MessageRow({
       <div
         className={cn(
           "relative flex gap-3",
-          startsGroup && (onBand ? "mt-1.5" : "pt-3"),
+          startsGroup && (onBand ? "mt-1.5" : pinnedBand ? "pt-1" : "pt-3"),
           onBand && "-mx-6 bg-thread-tint px-6",
+          pinnedBand && "-mx-6 border-b border-border bg-thread-tint px-6 pb-1.5",
           isEditing ? "py-2" : threadIsOpen && "py-1.5",
           deleting && "opacity-60",
         )}
@@ -1102,7 +1155,7 @@ const MessageRow = memo(function MessageRow({
             )}
           </div>
         </div>
-        {mentionsReader && !onBand ? (
+        {mentionsReader && !onBand && !pinnedBand ? (
           // The faint clay band of a message that mentions the person
           // looking, where the pointer's background would be, behind it
           // (the pointer's own background covers it while it shows). It
@@ -1115,7 +1168,7 @@ const MessageRow = memo(function MessageRow({
             )}
           />
         ) : null}
-        {hasBar && !onBand ? (
+        {hasBar && !onBand && !pinnedBand ? (
           // The pointer's background, from 6 pixels above the message (in a
           // group's 12-pixel gap) to its end, edge to edge, behind the row's
           // content (the row is `isolate`). Not on the band, which keeps its
@@ -1135,7 +1188,7 @@ const MessageRow = memo(function MessageRow({
             // 14 pixels above that background's top and 20 from the list's
             // right edge: over a group's gap, or the row above.
             className={
-              threadIsOpen
+              threadIsOpen || pinnedBand
                 ? "-top-3.5 right-5"
                 : startsGroup
                   ? "-top-2 -right-1"
@@ -1163,6 +1216,11 @@ const MessageRow = memo(function MessageRow({
             filesKey={filesKey}
             onCopyLink={onCopyLink}
             onMarkUnread={onMarkUnread}
+            isSaved={isSaved}
+            pinned={pinned}
+            onSave={onSave}
+            onRemind={onRemind}
+            pin={pin}
           />
         ) : (
           <MessageBarStandIn />
@@ -1221,6 +1279,11 @@ function RowBar({
   filesKey,
   onCopyLink,
   onMarkUnread,
+  isSaved,
+  pinned,
+  onSave,
+  onRemind,
+  pin,
 }: {
   messageId: string;
   /** Mounted but out of sight: it holds the focus while another row shows its bar. */
@@ -1251,6 +1314,11 @@ function RowBar({
   filesKey: string | null;
   onCopyLink: ((messageId: string) => Promise<boolean>) | null;
   onMarkUnread: ((messageId: string) => void) | null;
+  isSaved: boolean;
+  pinned: boolean;
+  onSave: ((messageId: string, saved: boolean) => void) | null;
+  onRemind: ((messageId: string, remindAt: string) => void) | null;
+  pin: PinOffer | null;
 }) {
   const { people, inChannel } = useMentionPeople();
   // The list's one polite region says whether the link was copied.
@@ -1301,6 +1369,14 @@ function RowBar({
           onClick={() => onOpenThread(openThreadId)}
         />
       )}
+      {onSave === null ? null : (
+        <MessageActionButton
+          label={isSaved ? "Saved" : "Save for later"}
+          icon={BookmarkIcon}
+          pressed={isSaved}
+          onClick={() => onSave(messageId, !isSaved)}
+        />
+      )}
       <MessageMoreMenu messageId={messageId}>
         {canEdit ? (
           <DropdownMenuItem
@@ -1325,6 +1401,37 @@ function RowBar({
           <DropdownMenuItem onSelect={() => copyLink(onCopyLink)}>Copy link</DropdownMenuItem>
         )}
         <DropdownMenuItem onSelect={() => copyText(copiedText())}>Copy text</DropdownMenuItem>
+        {onSave === null ? null : (
+          <DropdownMenuItem
+            label={isSaved ? "Remove from Later" : "Save for later"}
+            aria-keyshortcuts="S"
+            onSelect={() => onSave(messageId, !isSaved)}
+          >
+            {isSaved ? "Remove from Later" : "Save for later"}
+            <DropdownMenuShortcut>S</DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )}
+        {onRemind === null ? null : (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>Remind me about this</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="w-56">
+              <RemindMeItems
+                onPick={(remindAt) => onRemind(messageId, remindAt)}
+                onCustom={() => onRemind(messageId, customReminder)}
+              />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
+        {pin !== null && (pinned ? pin.canUnpin : pin.canPin) ? (
+          <DropdownMenuItem
+            label={pinned ? `Unpin from ${pin.placeLabel}` : `Pin to ${pin.placeLabel}`}
+            aria-keyshortcuts="P"
+            onSelect={() => pin.onPin(messageId, !pinned)}
+          >
+            {pinned ? `Unpin from ${pin.placeLabel}` : `Pin to ${pin.placeLabel}`}
+            <DropdownMenuShortcut>P</DropdownMenuShortcut>
+          </DropdownMenuItem>
+        ) : null}
         {onMarkUnread === null ? null : (
           <DropdownMenuItem
             // The children hold the shortcut too: typeahead takes the label alone.
@@ -1407,6 +1514,38 @@ function RowBar({
     </MessageActionBar>
   );
 }
+
+/**
+ * The quiet line above a pinned message, on its band: a pin, "Pinned by
+ * Ada · 17 Dec", aligned with the message's text. The band starts here,
+ * with a hairline above; the row under it closes it with one below.
+ */
+function PinnedEyebrow({
+  pinnedByName,
+  pinnedAt,
+  startsGroup,
+}: {
+  pinnedByName: string | null;
+  pinnedAt: string;
+  startsGroup: boolean;
+}) {
+  return (
+    <p
+      data-pinned-cue=""
+      className={cn(
+        "-mx-6 flex items-center gap-1.5 border-t border-border bg-thread-tint pt-1.5 pr-6 pl-[68px] text-xs/4 text-muted-foreground",
+        startsGroup && "mt-1.5",
+      )}
+    >
+      <PinIcon aria-hidden="true" className="size-3" />
+      {pinnedLine(pinnedByName, pinnedAt)}
+    </p>
+  );
+}
+
+/** "Pinned by Ada · 17 Dec", or "Pinned · 17 Dec" once the pinner's account is gone. */
+export const pinnedLine = (pinnedByName: string | null, pinnedAt: string) =>
+  `${pinnedByName === null ? "Pinned" : `Pinned by ${pinnedByName}`} · ${formatDay(pinnedAt)}`;
 
 /** What the list's polite region says after "Copy link". */
 export const linkCopiedWords = "Link copied.";

@@ -857,6 +857,8 @@ describe("edits in the cache", () => {
     const raw = new DatabaseSync(filePath);
     raw.exec(`
       UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
+      ALTER TABLE messages DROP COLUMN pinned;
+      ALTER TABLE messages DROP COLUMN is_saved;
       DROP TABLE space_lists;
       DROP TABLE space_homes;
       DROP TABLE doc_lists;
@@ -2550,5 +2552,39 @@ describe("a cached run past its channel's retention", () => {
     assert.deepStrictEqual(database.dropRunsPastRetention(engine, below100), []);
     assert.lengthOf(cachedMessages(database.newestMessages(engine, generalId, 50)), 2);
     database.close();
+  });
+});
+
+describe("pins and saved messages in the cache", () => {
+  it("keeps a message's pin with its change, and whether it is saved by the newest read", () => {
+    const { database } = openFile();
+    const pinnedAt = DateTime.makeUnsafe(Date.UTC(2026, 11, 20, 9));
+    const pinned: PlacedMessage = {
+      ...written(2),
+      change: 4,
+      pinned: { pinnedByUserId: ada, pinnedByName: "Ada", pinnedAt },
+      isSaved: true,
+    };
+    const shown = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50)).find(
+        (entry) => entry.id === pinned.id,
+      );
+    database.saveMessages(engine, generalId, feed([written(1), pinned], 0));
+    assert.strictEqual(shown()?.pinned?.pinnedByName, "Ada");
+    assert.isTrue(shown()?.isSaved);
+
+    // An older copy (a page read before the pin) never takes the pin away,
+    // but says it is no longer saved: saving takes no change.
+    database.saveMessages(engine, generalId, feed([written(1), { ...written(2), change: 3 }], 0));
+    assert.strictEqual(shown()?.pinned?.pinnedByName, "Ada");
+    assert.isUndefined(shown()?.isSaved);
+
+    // Saved here: written at once.
+    database.saveMessageSaved(engine, generalId, 2, pinned.id, true);
+    assert.isTrue(shown()?.isSaved);
+
+    // Unpinned: the newer change brings no pin.
+    database.saveMessages(engine, generalId, feed([written(1), { ...written(2), change: 5 }], 0));
+    assert.isUndefined(shown()?.pinned);
   });
 });

@@ -283,10 +283,16 @@ describe("a channel whose Slack side is not synced any more", () => {
       `Edit message, ${slackMessageRefusal}`,
       "Copy link",
       "Copy text",
+      "Save for laterS",
+      "Remind me about this",
+      "Pin to #generalP",
       `Delete message…, ${slackMessageRefusal}`,
     ]);
     expect(items.map((item) => item.getAttribute("aria-disabled"))).toEqual([
       "true",
+      null,
+      null,
+      null,
       null,
       null,
       "true",
@@ -493,6 +499,9 @@ describe("the More menu in a locked channel", () => {
         `Edit message, ${slackLockedReason}`,
         "Copy link",
         "Copy text",
+        "Save for laterS",
+        "Remind me about this",
+        "Pin to #generalP",
         `Delete message…, ${slackLockedReason}`,
       ]);
       for (const name of ["Edit message", "Delete message…"]) {
@@ -765,6 +774,9 @@ describe("what did not reach Slack, more", () => {
       expect(within(menu).getAllByRole("menuitem").map(menuItemWords)).toEqual([
         "Copy link",
         "Copy text",
+        "Save for laterS",
+        "Remind me about this",
+        "Pin to #generalP",
         "Mark unreadU",
         "Delete message…\u2066Backspace\u2069",
       ]);
@@ -797,6 +809,9 @@ describe("what did not reach Slack, more", () => {
     expect(within(menu).getAllByRole("menuitem").map(menuItemWords)).toEqual([
       "Copy link",
       "Copy text",
+      "Save for laterS",
+      "Remind me about this",
+      "Pin to #generalP",
       "Mark unreadU",
     ]);
   });

@@ -109,15 +109,21 @@ export const barButtonClass = cn(
   "data-disabled:hover:text-muted-foreground",
 );
 
-/** One button of the bar: an icon, named by `label`, which its tooltip shows. */
+/**
+ * One button of the bar: an icon, named by `label`, which its tooltip
+ * shows. With `pressed` it is a toggle (`aria-pressed`): pressed, its icon
+ * is filled in clay (Save for later on a saved message).
+ */
 export function MessageActionButton({
   label,
   icon: Icon,
   onClick,
+  pressed,
 }: {
   label: string;
   icon: LucideIcon;
   onClick: () => unknown;
+  pressed?: boolean | undefined;
 }) {
   return (
     <Tooltip>
@@ -129,7 +135,11 @@ export function MessageActionButton({
                 variant="ghost"
                 size="icon-sm"
                 aria-label={label}
-                className={barButtonClass}
+                aria-pressed={pressed}
+                className={cn(
+                  barButtonClass,
+                  pressed === true && "text-clay hover:text-clay [&_svg]:fill-current",
+                )}
                 onClick={onClick}
               />
             }

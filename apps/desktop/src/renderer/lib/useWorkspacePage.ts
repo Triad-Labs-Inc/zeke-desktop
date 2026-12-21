@@ -1,6 +1,7 @@
 import type { ChannelsViewEncoded } from "@zeke/shared";
 import { canInvitePeople } from "@zeke/shared/workspacePermissions";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { SavedItemTarget } from "../../savedItemsIpc.ts";
 import type { SearchResultTarget } from "../../searchIpc.ts";
 import { isConversation } from "./conversations.ts";
 import type { InboxChoice } from "./inboxItems.ts";
@@ -60,10 +61,24 @@ export type HomeView = "chats" | "threads";
  * `null` is the workspace's own sidebar (Home's Chats and Threads views
  * both stay inside it).
  */
-export type WorkspaceDirectory = "dms" | "inbox" | "docs" | "studio";
+export type WorkspaceDirectory = "dms" | "inbox" | "later" | "docs" | "studio";
 
 const isDirectory = (place: Place): place is WorkspaceDirectory =>
-  place === "dms" || place === "inbox" || place === "docs" || place === "studio";
+  place === "dms" ||
+  place === "inbox" ||
+  place === "later" ||
+  place === "docs" ||
+  place === "studio";
+
+/**
+ * An item picked in Later: the saved item, and where it opens (its
+ * thread), numbered so each pick brings its message into view once.
+ */
+export interface LaterPick {
+  readonly savedItemId: string;
+  readonly target: SavedItemTarget;
+  readonly pick: number;
+}
 
 /** An item picked in the Inbox, numbered so each pick brings its message into view once. */
 export interface InboxPick {
@@ -132,6 +147,10 @@ export interface WorkspacePageController {
   readonly directory: WorkspaceDirectory | null;
   /** Picks an item in the Inbox: its channel is selected, and its thread or message shows beside. */
   readonly openInboxItem: (choice: InboxChoice) => void;
+  /** The item picked in Later, while Later is the place. */
+  readonly laterPick: LaterPick | null;
+  /** Picks a saved item in Later: its channel is selected, and its thread shows beside. */
+  readonly openLaterItem: (savedItemId: string, target: SavedItemTarget) => void;
   /** The search results on screen, if any (`page` is then `search`). */
   readonly search: SearchPage | null;
   /**
@@ -202,15 +221,20 @@ interface PagesState {
   readonly pickOpening: number | null;
   /** The item picked in the Inbox; any move leaves it. */
   readonly inboxPick: InboxPick | null;
+  /** The item picked in Later; any move leaves it. */
+  readonly laterPick: LaterPick | null;
   /** The search results over the place; any move leaves them. */
   readonly search: SearchPage | null;
 }
 
 /** Leaves the Threads view, the Inbox's pick and the search results, for a move. */
 const withoutPicks = (state: PagesState): PagesState =>
-  state.threadsView === null && state.inboxPick === null && state.search === null
+  state.threadsView === null &&
+  state.inboxPick === null &&
+  state.laterPick === null &&
+  state.search === null
     ? state
-    : { ...state, threadsView: null, inboxPick: null, search: null };
+    : { ...state, threadsView: null, inboxPick: null, laterPick: null, search: null };
 
 /** The thread an Inbox pick opens, for a reply or a thread. */
 const threadOfPick = (pick: InboxPick | null): ThreadChoice | null => {
@@ -271,6 +295,7 @@ export function useWorkspacePage(
     threadsView: null,
     pickOpening: null,
     inboxPick: null,
+    laterPick: null,
     search: null,
   });
   // The latest pick, or a move or another workspace since: a pick that
@@ -302,6 +327,7 @@ export function useWorkspacePage(
       threadsView: null,
       pickOpening: null,
       inboxPick: null,
+      laterPick: null,
       search: null,
     }));
   } else if (key !== null && threadsView === null && state.pickOpening === null) {
@@ -560,6 +586,21 @@ export function useWorkspacePage(
     );
   };
 
+  const openLaterItem = (savedItemId: string, target: SavedItemTarget) => {
+    if (key === null || place !== "later" || accountId === undefined || workspaceId === undefined) {
+      return;
+    }
+    navigate();
+    setState((previous) => ({
+      ...previous,
+      laterPick: { savedItemId, target, pick: (previous.laterPick?.pick ?? 0) + 1 },
+      search: null,
+    }));
+    void startPickOpen(accountId, workspaceId, target.channelId, () =>
+      window.zeke.openSavedItem(accountId, workspaceId, target),
+    );
+  };
+
   const openSearch = (query: string) => {
     if (key === null) {
       return;
@@ -625,8 +666,17 @@ export function useWorkspacePage(
     canInvite: selected !== undefined && canInvitePeople(selected.workspace.role),
   });
   const inboxPick = place === "inbox" ? state.inboxPick : null;
+  const laterPick = place === "later" ? state.laterPick : null;
   // The results leave every pick (`withoutPicks`), so none shows under them.
-  const pickedThread = page === "threads" ? (threadsView?.thread ?? null) : threadOfPick(inboxPick);
+  const pickedThread =
+    page === "threads"
+      ? (threadsView?.thread ?? null)
+      : laterPick !== null
+        ? {
+            channelId: laterPick.target.channelId,
+            parentMessageId: laterPick.target.parentMessageId,
+          }
+        : threadOfPick(inboxPick);
   return {
     place,
     location,
@@ -647,6 +697,8 @@ export function useWorkspacePage(
     showThreadInChannel,
     inboxPick,
     openInboxItem,
+    laterPick,
+    openLaterItem,
     pickedThread,
     search: searching ? state.search : null,
     openSearch,

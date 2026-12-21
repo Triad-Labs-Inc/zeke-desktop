@@ -224,6 +224,9 @@ describe("Delete message… in More", () => {
       "Edit messageE",
       "Copy link",
       "Copy text",
+      "Save for laterS",
+      "Remind me about this",
+      "Pin to #generalP",
       "Delete message…Backspace",
     ]);
     expect(within(menu).getByRole("separator")).toBeTruthy();
@@ -240,6 +243,9 @@ describe("Delete message… in More", () => {
     expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual([
       "Copy link",
       "Copy text",
+      "Save for laterS",
+      "Remind me about this",
+      "Pin to #generalP",
       "Mark unreadU",
       "Delete message…Backspace",
     ]);
@@ -251,6 +257,9 @@ describe("Delete message… in More", () => {
     expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual([
       "Copy link",
       "Copy text",
+      "Save for laterS",
+      "Remind me about this",
+      "Pin to #generalP",
       "Mark unreadU",
     ]);
     expect(within(menu).queryByRole("separator")).toBeNull();
@@ -456,6 +465,9 @@ describe("A delete not done yet", () => {
     expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual([
       "Copy link",
       "Copy text",
+      "Save for laterS",
+      "Remind me about this",
+      "Pin to #generalP",
       "Delete message…Backspace",
     ]);
     await user.keyboard("{Escape}");

@@ -5,6 +5,7 @@ import type { ChannelsViewEncoded, MessagesViewEncoded, WorkspacesViewEncoded } 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { readQuickSwitcherRecents } from "../src/renderer/lib/quickSwitcherRecents.ts";
+import type { SearchAnswer, SearchHitEncoded } from "../src/searchIpc.ts";
 import {
   adaAccount,
   emptyChannels,
@@ -16,12 +17,12 @@ import {
 } from "./fakeZeke.tsx";
 
 /*
- * Find in the channel (⌘F, Ctrl+F here): the bar under the header, where
- * it looks, the counter starting at the newest match, stepping with the
- * keys and the arrows, the marked rows, the active match held through
- * older pages loading, Close giving the focus back, the handoff to
- * searching the whole workspace, and find belonging to the channel it
- * opened in.
+ * Search inside the channel (⌘F, Ctrl+F here, or the header's Search): the
+ * drawer in the right pane, scoped to the channel, its filters asking the
+ * server (From, Has file, Has link, Pinned), the results, a result
+ * bringing its message into view and marking it, ↑ ↓ and Enter, "Jump to
+ * latest", Escape giving the focus back, the handoff to the workspace's
+ * search, and the drawer belonging to the channel it opened in.
  */
 
 installDialogShims();
@@ -135,214 +136,219 @@ const messagesView = (channelId: string): MessagesViewEncoded => ({
   },
 });
 
+type MessageHitEncoded = Extract<SearchHitEncoded, { _tag: "SearchMessageHit" }>;
+
+const hit = (sequence: number, excerpt: string, extra: Partial<MessageHitEncoded> = {}) =>
+  ({
+    _tag: "SearchMessageHit",
+    messageId: `m-${sequence}`,
+    sequence,
+    parentMessageId: null,
+    channelId: general.id,
+    channelKind: "channel",
+    channelName: "general",
+    channelVisibility: "public",
+    people: [],
+    slackPeople: [],
+    author: { _tag: "Person", userId: grace.userId, name: grace.name, image: null },
+    slackAuthor: null,
+    excerpt,
+    excerptCutBefore: false,
+    excerptCut: false,
+    createdAt: new Date(Date.UTC(2026, 10, 25, 10, sequence)).toISOString(),
+    replyCount: 0,
+    fileCount: 0,
+    hasLink: false,
+    ...extra,
+  }) satisfies MessageHitEncoded;
+
+const deployHits = [
+  hit(5, "Rolling back the DEPLOY now", { isPinned: true }),
+  hit(3, "The deploy went out", { replyCount: 2 }),
+  hit(1, "Deploy is scheduled for Friday", { fileCount: 1 }),
+];
+
+const members = {
+  _tag: "MembersView",
+  workspace: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    status: "loaded",
+    members: [
+      {
+        userId: grace.userId,
+        name: grace.name,
+        email: "grace@test.invalid",
+        image: null,
+        role: "member",
+        accessEndsAt: null,
+        joinedAt: "2026-11-01T12:00:00.000Z",
+        accessEnded: false,
+        isYou: false,
+      },
+    ],
+    invites: [],
+    createdInvite: null,
+  },
+  notice: null,
+} as const;
+
 function renderGeneral() {
   const zeke = stubZeke({
     view: { ...emptyView, accounts: [adaAccount] },
     workspaces,
     channels,
+    members,
     messages: messagesView(general.id),
     selectsListedChannels: true,
+    searchAnswer: (options): SearchAnswer => ({
+      status: "loaded",
+      results: {
+        _tag: "SearchResults",
+        tab: "messages",
+        hits: options.pinned === true ? deployHits.filter((each) => each.isPinned) : deployHits,
+        nextCursor: null,
+      },
+    }),
   });
   render(<App />);
   return zeke;
 }
 
-const findBar = () => screen.findByRole("search", { name: "Find in #general" });
-const findBox = (bar: HTMLElement) =>
-  within(bar).getByRole<HTMLInputElement>("searchbox", { name: "Find in #general" });
-const counterOf = (bar: HTMLElement) => within(bar).getByRole("status").textContent;
-const markOf = (messageId: string) =>
-  document.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)?.dataset["findMatch"];
-const marks = () => generalMessages.map((each) => markOf(each.id) ?? null);
+const drawer = () => document.querySelector<HTMLElement>("[data-channel-search]");
+const searchBox = () =>
+  screen.getByRole<HTMLInputElement>("searchbox", { name: "Search in #general" });
 const composer = () =>
   screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message #general" });
+const results = () => screen.findByRole("list", { name: "Results" });
 
-async function openFind(user: ReturnType<typeof userEvent.setup>) {
+async function openSearch(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByRole("region", { name: "Messages in #general" });
   composer().focus();
   await user.keyboard("{Control>}f{/Control}");
-  return findBar();
+  return waitFor(() => {
+    const shown = drawer();
+    if (shown === null) throw new Error("No Search drawer yet");
+    return shown;
+  });
 }
 
-describe("Find in the channel", () => {
-  it("opens under the channel's header with Ctrl+F, scoped to the channel", async () => {
+describe("Search in the channel", () => {
+  it("opens in the right pane with Ctrl+F, scoped to the channel, its box focused", async () => {
     renderGeneral();
     const user = userEvent.setup();
-    const bar = await openFind(user);
-
-    const header = screen.getByRole("heading", { level: 1, name: "general" }).closest("header");
-    expect(header).toBeTruthy();
-    expect(header?.nextElementSibling).toBe(bar);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(bar.querySelector("[data-find-scope]")?.textContent).toBe("in:#general");
-    const box = findBox(bar);
-    expect(box.placeholder).toBe("Find in #general…");
-    expect(document.activeElement).toBe(box);
-    expect(counterOf(bar)).toBe("");
-    expect(within(bar).getByRole("button", { name: "Newer match" })).toHaveProperty(
-      "disabled",
-      true,
-    );
+    const shown = await openSearch(user);
+    expect(within(shown).getByRole("heading", { name: "Search" })).toBeTruthy();
+    expect(shown.querySelector("[data-find-scope]")?.textContent).toBe("in:#general");
+    expect(document.activeElement).toBe(searchBox());
+    expect(within(shown).getByText(/Search every message here/)).toBeTruthy();
+    // The header's Search shows it open.
+    const button = screen.getByRole("button", { name: "Search in #general" });
+    expect(button.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("starts at the newest match and steps older with Enter, newer with Shift+Enter", async () => {
-    renderGeneral();
-    const user = userEvent.setup();
-    const bar = await openFind(user);
-    await user.type(findBox(bar), "deploy");
-
-    expect(counterOf(bar)).toBe("3 of 3");
-    expect(within(bar).getByRole("status").getAttribute("aria-label")).toBe("Match 3 of 3");
-    expect(marks()).toEqual(["match", null, "match", null, "active"]);
-
-    await user.keyboard("{Enter}");
-    expect(counterOf(bar)).toBe("2 of 3");
-    expect(marks()).toEqual(["match", null, "active", null, "match"]);
-
-    await user.keyboard("{Shift>}{Enter}{/Shift}");
-    expect(counterOf(bar)).toBe("3 of 3");
-    // Past the newest, it wraps to the oldest.
-    await user.keyboard("{Shift>}{Enter}{/Shift}");
-    expect(counterOf(bar)).toBe("1 of 3");
-    expect(markOf("m-1")).toBe("active");
-
-    await user.click(within(bar).getByRole("button", { name: "Older match" }));
-    expect(counterOf(bar)).toBe("3 of 3");
-    await user.click(within(bar).getByRole("button", { name: "Newer match" }));
-    expect(counterOf(bar)).toBe("1 of 3");
-  });
-
-  it("keeps the active match and the scroll while older pages load under it", async () => {
-    const scrolled: Array<string | undefined> = [];
-    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
-      scrolled.push(this instanceof HTMLElement ? this.dataset["messageId"] : undefined);
-    });
+  it("searches the channel's whole history, and its filters ask the server", async () => {
     const zeke = renderGeneral();
     const user = userEvent.setup();
-    const bar = await openFind(user);
-    await user.type(findBox(bar), "deploy");
-    await user.keyboard("{Enter}");
-    expect(counterOf(bar)).toBe("2 of 3");
-    expect(scrolled.at(-1)).toBe("m-3");
-    const scrolls = scrolled.length;
+    await openSearch(user);
+    await user.type(searchBox(), "deploy");
+    const list = await results();
+    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.getByText("3 results")).toBeTruthy();
+    const asked = zeke.searchCalls.at(-1);
+    expect(asked?.options).toMatchObject({ q: "deploy", channelId: general.id, tab: "messages" });
+    // Chips: in a thread, pinned, a file; the words found in clay.
+    expect(within(list).getByText("In a thread · 2 replies")).toBeTruthy();
+    expect(within(list).getByText("Pinned")).toBeTruthy();
+    expect(within(list).getByText("1 file")).toBeTruthy();
 
-    // Two older pages' worth of matches arrive above, as "Load older" brings them.
-    const older = [message(-2, "First deploy plan"), message(-1, "Deploy checklist")];
-    const view = messagesView(general.id);
-    const shown = view.channel;
-    if (shown === null) throw new Error("No channel");
-    act(() =>
-      zeke.pushMessages({
-        ...view,
-        channel: { ...shown, messages: [...older, ...generalMessages], hasOlder: true },
-      }),
+    await user.click(screen.getByRole("button", { name: "Pinned" }));
+    await waitFor(() => expect(zeke.searchCalls.at(-1)?.options.pinned).toBe(true));
+    await waitFor(async () =>
+      expect(within(await results()).getAllByRole("listitem")).toHaveLength(1),
     );
+    await user.click(screen.getByRole("button", { name: "Has file" }));
+    await waitFor(() => expect(zeke.searchCalls.at(-1)?.options.hasFile).toBe(true));
+    await user.click(screen.getByRole("button", { name: "Has link" }));
+    await waitFor(() => expect(zeke.searchCalls.at(-1)?.options.hasLink).toBe(true));
 
-    await waitFor(() => expect(counterOf(bar)).toBe("4 of 5"));
-    expect(markOf("m-3")).toBe("active");
-    expect(markOf("m--2")).toBe("match");
-    expect(scrolled).toHaveLength(scrolls);
+    await user.click(screen.getByRole("button", { name: /From/ }));
+    await user.click(await screen.findByRole("menuitem", { name: grace.name }));
+    await waitFor(() => expect(zeke.searchCalls.at(-1)?.options.authorUserId).toBe(grace.userId));
+    expect(drawer()?.querySelector("[data-from-chip]")?.textContent).toContain(
+      `from:@${grace.name}`,
+    );
   });
 
-  it("says 0 of 0 and turns the arrows off when nothing matches", async () => {
-    renderGeneral();
+  it("brings a result's message into view, marked, with Jump to latest; ↑ ↓ and Enter step", async () => {
+    const zeke = renderGeneral();
     const user = userEvent.setup();
-    const bar = await openFind(user);
-    await user.type(findBox(bar), "kubernetes");
-
-    expect(counterOf(bar)).toBe("0 of 0");
-    expect(within(bar).getByRole("button", { name: "Older match" })).toHaveProperty(
-      "disabled",
-      true,
+    await openSearch(user);
+    await user.type(searchBox(), "deploy");
+    const list = await results();
+    const second = within(list).getAllByRole("button")[1];
+    if (second === undefined) throw new Error("No second result");
+    await user.click(second);
+    await waitFor(() => expect(zeke.openSearchResultCalls.length).toBe(1));
+    expect(zeke.openSearchResultCalls[0]?.target).toEqual({
+      channelId: general.id,
+      parentMessageId: null,
+      messageId: "m-3",
+    });
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLElement>('[data-message-id="m-3"]')?.dataset["findMatch"],
+      ).toBe("active"),
     );
-    expect(within(bar).getByRole("button", { name: "Newer match" })).toHaveProperty(
-      "disabled",
-      true,
+    expect(within(list).getAllByRole("button")[1]?.getAttribute("aria-current")).toBe("true");
+    const jump = await screen.findByRole("button", { name: /Jump to latest/ });
+    await user.click(jump);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Jump to latest/ })).toBeNull(),
     );
-    expect(marks()).toEqual([null, null, null, null, null]);
-  });
 
-  it("selects the box again on a second Ctrl+F", async () => {
-    renderGeneral();
-    const user = userEvent.setup();
-    const bar = await openFind(user);
-    const box = findBox(bar);
-    await user.type(box, "deploy");
-    composer().focus();
-
-    await user.keyboard("{Control>}f{/Control}");
-    expect(document.activeElement).toBe(box);
-    expect([box.selectionStart, box.selectionEnd]).toEqual([0, "deploy".length]);
-    expect(screen.getAllByRole("search", { name: "Find in #general" })).toHaveLength(1);
-  });
-
-  it("closes with Escape or Close, clearing the marks and giving the focus back", async () => {
-    renderGeneral();
-    const user = userEvent.setup();
-    let bar = await openFind(user);
-    await user.type(findBox(bar), "deploy");
-    await user.keyboard("{Escape}");
-
-    expect(screen.queryByRole("search", { name: "Find in #general" })).toBeNull();
-    expect(marks()).toEqual([null, null, null, null, null]);
-    expect(document.activeElement).toBe(composer());
-
-    bar = await openFind(user);
-    // It opens empty again.
-    expect(findBox(bar).value).toBe("");
-    await user.click(within(bar).getByRole("button", { name: "Close find" }));
-    expect(screen.queryByRole("search", { name: "Find in #general" })).toBeNull();
-    expect(document.activeElement).toBe(composer());
+    searchBox().focus();
+    // From the result shown (the second), one step down is the third.
+    await user.keyboard("{ArrowDown}{Enter}");
+    await waitFor(() => expect(zeke.openSearchResultCalls.length).toBe(2));
+    expect(zeke.openSearchResultCalls[1]?.target.messageId).toBe("m-1");
   });
 
   it("hands the words to the workspace's search, in this channel", async () => {
-    const zeke = renderGeneral();
+    renderGeneral();
     const user = userEvent.setup();
-    const bar = await openFind(user);
-    await user.type(findBox(bar), "deploy");
-    await user.click(within(bar).getByRole("button", { name: "Search the workspace" }));
-
-    const results = await screen.findByRole("main", { name: "Search results" });
-    expect(
-      within(results).getByRole<HTMLInputElement>("searchbox", {
-        name: "Search messages and files",
-      }).value,
-    ).toBe("deploy");
-    expect(within(results).getByRole("button", { name: "Remove in:#general" })).toBeTruthy();
-    await waitFor(() =>
-      expect(zeke.searchCalls.at(-1)?.options).toMatchObject({
-        q: "deploy",
-        channelId: general.id,
-      }),
-    );
+    await openSearch(user);
+    await user.type(searchBox(), "deploy");
+    await user.click(screen.getByRole("button", { name: /Search all workspace/ }));
+    await waitFor(() => expect(drawer()).toBeNull());
     expect(readQuickSwitcherRecents(adaAccount.id, engineId).searches).toEqual([
       "in:#general deploy",
     ]);
   });
 
-  it("belongs to the channel it opened in", async () => {
+  it("closes with Escape, giving the focus back, and belongs to the channel it opened in", async () => {
     const zeke = renderGeneral();
     const user = userEvent.setup();
-    const bar = await openFind(user);
-    await user.type(findBox(bar), "deploy");
-
-    zeke.pushMessages(messagesView(design.id));
-    await user.click(screen.getByRole("button", { name: /^design/ }));
-    await screen.findByRole("heading", { level: 1, name: "design" });
-    expect(screen.queryByRole("search")).toBeNull();
-    expect(document.querySelector("[data-find-match]")).toBeNull();
-
-    // Back in #general, find stays closed and the text box keeps the focus.
-    zeke.pushMessages(messagesView(general.id));
-    await user.click(screen.getByRole("button", { name: /^general/ }));
-    await screen.findByRole("heading", { level: 1, name: "general" });
-    composer().focus();
-    await waitFor(() => expect(markOf("m-1")).toBeUndefined());
-    expect(screen.queryByRole("search")).toBeNull();
+    await openSearch(user);
+    await user.type(searchBox(), "deploy");
+    // The box first, then the drawer.
+    await user.keyboard("{Escape}");
+    expect(searchBox().value).toBe("");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(drawer()).toBeNull());
     expect(document.activeElement).toBe(composer());
 
-    // It opens afresh, empty.
-    const reopened = await openFind(user);
-    expect(findBox(reopened).value).toBe("");
+    await openSearch(user);
+    act(() => {
+      zeke.pushChannels({
+        ...channels,
+        workspace:
+          channels.workspace === null
+            ? null
+            : { ...channels.workspace, selectedChannelId: design.id },
+      });
+      zeke.pushMessages(messagesView(design.id));
+    });
+    await waitFor(() => expect(drawer()).toBeNull());
   });
 });
