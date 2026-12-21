@@ -459,6 +459,7 @@ describe("@zeke/db exports", () => {
       "refuseSlackReadMarks",
       "regenerateWorkspaceInvite",
       "registerPushDevice",
+      "releaseClaimedSavedReminder",
       "releaseSlackBotsOfDisconnected",
       "releaseSlackChannelsRead",
       "releaseSlackDmDiscovery",
