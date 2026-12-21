@@ -196,7 +196,7 @@ export interface LaterSection {
   readonly key: "reminders" | "saved" | "all";
   /** "Due & upcoming", "Saved", or `null` for a list of one section. */
   readonly title: string | null;
-  readonly items: ReadonlyArray<SavedItem>;
+  readonly data: ReadonlyArray<SavedItem>;
 }
 
 /**
@@ -209,15 +209,15 @@ export const laterSectionsOf = (
   status: SavedItemStatus,
 ): ReadonlyArray<LaterSection> => {
   if (status !== "in_progress") {
-    return items.length === 0 ? [] : [{ key: "all", title: null, items }];
+    return items.length === 0 ? [] : [{ key: "all", title: null, data: items }];
   }
   const reminders = items.filter((item) => item.remindAt !== null);
   const saved = items.filter((item) => item.remindAt === null);
   return [
     ...(reminders.length === 0
       ? []
-      : [{ key: "reminders" as const, title: "Due & upcoming", items: reminders }]),
-    ...(saved.length === 0 ? [] : [{ key: "saved" as const, title: "Saved", items: saved }]),
+      : [{ key: "reminders" as const, title: "Due & upcoming", data: reminders }]),
+    ...(saved.length === 0 ? [] : [{ key: "saved" as const, title: "Saved", data: saved }]),
   ];
 };
 

@@ -584,11 +584,52 @@ export const createThreadController = (
     }
   };
 
+  /**
+   * Re-reads the parent and every held reply's page for the reader's saved
+   * marks so changes from another device reach scrolled-back replies too.
+   */
+  const loadSaved = async () => {
+    const started = generation;
+    const bound = binding;
+    if (bound === null || snapshot.status !== "ready") {
+      return;
+    }
+    const oldest = snapshot.replies[0]?.sequence;
+    let before: number | undefined = undefined;
+    while (true) {
+      const result = await api.listReplies(
+        bound.token,
+        bound.workspaceId,
+        channelId,
+        parentMessageId,
+        before === undefined ? {} : { before },
+      );
+      if (current(started) === null || !result.ok) {
+        return;
+      }
+      const page = result.value;
+      apply(started, before === undefined ? [page.parent, ...page.replies] : page.replies);
+      const firstSequence = page.replies[0]?.sequence;
+      if (
+        oldest === undefined ||
+        !page.hasMore ||
+        firstSequence === undefined ||
+        (before !== undefined && firstSequence >= before) ||
+        firstSequence <= oldest
+      ) {
+        return;
+      }
+      before = firstSequence;
+    }
+  };
+
+  let readSaved = coalesced(loadSaved);
+
   const heard = (notice: LiveNotice) => {
-    // A save takes no `change`: another device's reaches the thread by reading it again.
+    // A save takes no `change`: another device's reaches the thread by reading held pages again.
     if (notice["_tag"] === "SavedItemsChanged") {
       if (binding !== null && snapshot.status === "ready") {
-        void refreshLatest();
+        void readSaved();
       }
       return;
     }
@@ -632,6 +673,7 @@ export const createThreadController = (
     pendingChanges = false;
     refreshLatest = coalesced(loadLatest);
     readChanges = coalesced(loadChanges);
+    readSaved = coalesced(loadSaved);
     if (snapshot.loadingOlder) {
       update({ loadingOlder: false });
     }

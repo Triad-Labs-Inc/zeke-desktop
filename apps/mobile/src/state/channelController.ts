@@ -521,21 +521,41 @@ export const createChannelController = (
   };
 
   /**
-   * The newest page read again into what is held, for the reader's saved
-   * marks: a save takes no `change`, so another device's reaches this list
-   * only by reading the messages again. Nothing held is dropped.
+   * Re-reads every held message's page for the reader's saved marks: a save
+   * takes no `change`, so another device's reaches scrolled-back rows only by
+   * paging through the held span. Nothing held is dropped.
    */
   const loadSaved = async () => {
     const started = generation;
     const bound = binding;
-    if (bound === null || snapshot.status !== "ready") {
+    if (bound === null || snapshot.status !== "ready" || snapshot.messages.length === 0) {
       return;
     }
-    const result = await api.listMessages(bound.token, bound.workspaceId, channelId, {
-      limit: chatPageSize,
-    });
-    if (current(started) !== null && result.ok) {
-      apply(started, result.value.messages);
+    const oldest = snapshot.messages[0]?.position;
+    if (oldest === undefined) {
+      return;
+    }
+    let beforePosition: number | undefined = undefined;
+    while (true) {
+      const result = await api.listMessages(bound.token, bound.workspaceId, channelId, {
+        ...(beforePosition === undefined ? {} : { beforePosition }),
+        limit: chatPageSize,
+      });
+      if (current(started) === null || !result.ok) {
+        return;
+      }
+      const page = result.value.messages;
+      apply(started, page);
+      const firstPosition = page[0]?.position;
+      if (
+        !result.value.hasMore ||
+        firstPosition === undefined ||
+        (beforePosition !== undefined && firstPosition >= beforePosition) ||
+        firstPosition <= oldest
+      ) {
+        return;
+      }
+      beforePosition = firstPosition;
     }
   };
 

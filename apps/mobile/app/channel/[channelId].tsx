@@ -339,6 +339,7 @@ function ChannelChat({
         }),
       );
     } else {
+      setPickedTab("messages");
       setJumpNonce((n) => n + 1);
       actions.seekToMessage(item.id);
     }

@@ -551,10 +551,7 @@ describe("reminders and Later", () => {
       ),
     ].filter((item): item is SavedItem => item !== undefined);
     expect(
-      laterSectionsOf(items, "in_progress").map(({ title, items: inSection }) => [
-        title,
-        inSection.length,
-      ]),
+      laterSectionsOf(items, "in_progress").map(({ title, data }) => [title, data.length]),
     ).toEqual([
       ["Due & upcoming", 2],
       ["Saved", 1],

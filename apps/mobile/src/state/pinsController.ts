@@ -123,7 +123,12 @@ export const createPinsController = (services: ChatServices, channelId: string) 
   };
 
   const heard = (notice: LiveNotice) => {
-    if (binding !== null && notice["_tag"] === "PinsChanged" && notice.channelId === channelId) {
+    if (binding === null) {
+      return;
+    }
+    if (notice["_tag"] === "PinsChanged" && notice.channelId === channelId) {
+      void refresh();
+    } else if (notice["_tag"] === "SavedItemsChanged" && snapshot.status === "ready") {
       void refresh();
     }
   };
