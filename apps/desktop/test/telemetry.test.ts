@@ -74,7 +74,7 @@ const parsed = (text: string | undefined): Record<string, unknown> => {
  * be held, to test `flush`).
  */
 const makeWorld = (setup: TelemetrySetup, contents?: string) => {
-  const file = { contents, failRead: false, writes: 0, reads: 0 };
+  const file = { contents, failRead: false, failWrite: false, writes: 0, reads: 0 };
   const views: Array<TelemetryView> = [];
   const sent: Array<Sent> = [];
   const hold: { gate: Deferred.Deferred<void> | undefined } = { gate: undefined };
@@ -90,9 +90,13 @@ const makeWorld = (setup: TelemetrySetup, contents?: string) => {
               : Effect.succeed(file.contents);
           }),
           write: (text) =>
-            Effect.sync(() => {
+            Effect.suspend(() => {
+              if (file.failWrite) {
+                return Effect.fail(new SelectionFileFailed({ operation: "write" }));
+              }
               file.contents = text;
               file.writes += 1;
+              return Effect.void;
             }),
         }),
       ),
@@ -364,6 +368,41 @@ describe("Telemetry in a release build", () => {
         [true, false],
       );
     }),
+  );
+
+  it.effect(
+    "keeps diagnostics off when saving fails, shows a notice, and allows retrying the save",
+    () =>
+      Effect.gen(function* () {
+        const world = makeWorld(
+          releaseSetup,
+          JSON.stringify({ version: 1, enabled: true, installId }),
+        );
+        world.file.failWrite = true;
+        yield* Effect.gen(function* () {
+          const telemetry = yield* Telemetry;
+          yield* telemetry.setEnabled(false);
+          yield* telemetry.capture("app_opened", { cold_start: true });
+          yield* settle;
+          const failedView = yield* telemetry.view;
+          assert.strictEqual(failedView.enabled, false);
+          assert.isNotNull(failedView.notice);
+          assert.include(failedView.notice ?? "", "could not save");
+
+          // Retrying the same choice once storage works again saves it and clears the notice.
+          world.file.failWrite = false;
+          yield* telemetry.setEnabled(false);
+          const savedView = yield* telemetry.view;
+          assert.strictEqual(savedView.enabled, false);
+          assert.isNull(savedView.notice);
+        }).pipe(Effect.provide(world.layer));
+        assert.deepStrictEqual(world.sent, []);
+        assert.deepStrictEqual(parsed(world.file.contents), {
+          version: 1,
+          enabled: false,
+          installId,
+        });
+      }),
   );
 
   it.effect("names each frame's uploaded source map, when the release injected them", () =>

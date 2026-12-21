@@ -500,36 +500,42 @@ export default class Server extends Cloudflare.Worker<Server>()(
       yield* Cloudflare.Workers.cron(sweepSchedule, () =>
         Effect.suspend(() => {
           const budget = makeSweepBudget(hourlyCallBudget);
-          return runSweepsApart([
-            sweepFiles(store, messageFiles, undefined, budget),
-            customEmoji.sweep,
-            // Doc images: after the files sweep, from what the run has left.
-            docMedia.sweep(budget),
-            slack.sweep.pipe(
-              Effect.flatMap((changes) =>
-                Effect.forEach(changes, tellSlackChange, { discard: true }).pipe(
-                  Effect.provideService(Rooms, rooms),
-                  Effect.provideService(RoutingNotes, routingNotes),
+          return runSweepsApart(
+            [
+              sweepFiles(store, messageFiles, undefined, budget),
+              customEmoji.sweep,
+              // Doc images: after the files sweep, from what the run has left.
+              docMedia.sweep(budget),
+              slack.sweep.pipe(
+                Effect.flatMap((changes) =>
+                  Effect.forEach(changes, tellSlackChange, { discard: true }).pipe(
+                    Effect.provideService(Rooms, rooms),
+                    Effect.provideService(RoutingNotes, routingNotes),
+                  ),
                 ),
               ),
-            ),
-            slack.sweepInbox,
-            slack.sweepHistory,
-            linkPreviews.sweep,
-            // "Keep messages" (`messageRetentionSweep.ts`): after the files
-            // sweep, so the bytes it leaves wait for the next run's.
-            retentionSweep(store, messageFiles, budget).pipe(Effect.provideService(Rooms, rooms)),
-            // Space publishes left unfinished for a day: their rooms are
-            // wiped, from what the run has left, before the Spaces sweep.
-            abandonedPublishesSweep(spaces, budget).pipe(Effect.provideService(DocRooms, docRooms)),
-            // Spaces left with members but no editor, as when an editor's
-            // guest access ended, get one; their rooms hear of it from what
-            // the run has left, last, so they never crowd out the above.
-            spacesSweep(spaces, budget).pipe(
-              Effect.provideService(Rooms, rooms),
-              Effect.provideService(DocRooms, docRooms),
-            ),
-          ]);
+              slack.sweepInbox,
+              slack.sweepHistory,
+              linkPreviews.sweep,
+              // "Keep messages" (`messageRetentionSweep.ts`): after the files
+              // sweep, so the bytes it leaves wait for the next run's.
+              retentionSweep(store, messageFiles, budget).pipe(Effect.provideService(Rooms, rooms)),
+              // Space publishes left unfinished for a day: their rooms are
+              // wiped, from what the run has left, before the Spaces sweep.
+              abandonedPublishesSweep(spaces, budget).pipe(
+                Effect.provideService(DocRooms, docRooms),
+              ),
+              // Spaces left with members but no editor, as when an editor's
+              // guest access ended, get one; their rooms hear of it from what
+              // the run has left, last, so they never crowd out the above.
+              spacesSweep(spaces, budget).pipe(
+                Effect.provideService(Rooms, rooms),
+                Effect.provideService(DocRooms, docRooms),
+              ),
+            ],
+            (cause) =>
+              analytics.captureException({ error: cause, properties: { job: "hourly-sweeps" } }),
+          );
         }).pipe(reportDefects(analytics, "hourly-sweeps")),
       );
     }

@@ -189,6 +189,8 @@ export interface SessionSnapshot {
    * kept on the phone for every account. On unless the person turned it off.
    */
   readonly telemetryEnabled: boolean;
+  /** Shown when a diagnostics choice took effect for this run but could not be saved. */
+  readonly telemetrySaveProblem: string | null;
   /** A push's tap, checked to be the active account's, for the screens to open. */
   readonly pendingPush: PendingPush | null;
 }
@@ -214,8 +216,14 @@ export const initialSnapshot: SessionSnapshot = {
   serverProblem: null,
   appearance: "system",
   telemetryEnabled: true,
+  telemetrySaveProblem: null,
   pendingPush: null,
 };
+
+const telemetrySaveProblemFor = (enabled: boolean) =>
+  enabled
+    ? "Diagnostics are on for this run, but Zeke could not save that choice. Try again."
+    : "Diagnostics are off for this run, but Zeke could not save that choice. Try again.";
 
 /** The router's view of a snapshot (`j1Router.ts`). */
 export const j1StateOf = (snapshot: SessionSnapshot): J1State => ({
@@ -247,6 +255,8 @@ export const createSessionController = (services: SessionServices) => {
   let workspaceListVersion = 0;
   /** Identifies the latest sign-in attempt so a dropped attempt never clears a newer one's UI. */
   let signInAttempt = 0;
+  /** Identifies the latest diagnostics save so an older failure never overwrites a newer save. */
+  let telemetrySaveAttempt = 0;
   let stopped = false;
   let stopLinks: (() => void) | undefined;
   /** A push's tap waiting until the account's workspaces are known. */
@@ -1135,11 +1145,23 @@ export const createSessionController = (services: SessionServices) => {
     },
 
     /** Keeps "Send anonymous usage and crash diagnostics" on this phone, for every account. */
-    setTelemetryEnabled: async (enabled: boolean) => {
-      update({ telemetryEnabled: enabled });
-      await cache
-        ?.setDeviceMeta(deviceMetaKeys.telemetryEnabled, enabled ? "1" : "0")
-        .catch(() => undefined);
+    setTelemetryEnabled: async (enabled: boolean): Promise<boolean> => {
+      telemetrySaveAttempt += 1;
+      const attempt = telemetrySaveAttempt;
+      update({ telemetryEnabled: enabled, telemetrySaveProblem: null });
+      if (cache === null) {
+        update({ telemetrySaveProblem: telemetrySaveProblemFor(enabled) });
+        return false;
+      }
+      try {
+        await cache.setDeviceMeta(deviceMetaKeys.telemetryEnabled, enabled ? "1" : "0");
+        return true;
+      } catch {
+        if (attempt === telemetrySaveAttempt) {
+          update({ telemetrySaveProblem: telemetrySaveProblemFor(enabled) });
+        }
+        return false;
+      }
     },
 
     /** Opens the server's sign-in page in the browser and finishes with the code it hands back. */

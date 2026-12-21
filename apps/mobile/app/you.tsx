@@ -341,16 +341,28 @@ function ThisPhoneSection() {
         ))}
       </Card>
       {mobileAnalytics.available ? (
-        <Card>
-          <SwitchRow
-            label="Send anonymous usage and crash diagnostics"
-            detail="Helps improve Zeke. Never includes messages, documents, or your email."
-            value={session.telemetryEnabled}
-            onChange={(enabled) => {
-              void actions.setTelemetryEnabled(enabled);
-            }}
-          />
-        </Card>
+        <>
+          <Card>
+            <SwitchRow
+              label="Send anonymous usage and crash diagnostics"
+              detail="Helps improve Zeke. Never includes messages, documents, or your email."
+              value={session.telemetryEnabled}
+              onChange={(enabled) => {
+                void actions.setTelemetryEnabled(enabled);
+              }}
+            />
+          </Card>
+          {session.telemetrySaveProblem === null ? null : (
+            <Banner
+              tone="problem"
+              message={session.telemetrySaveProblem}
+              actionLabel="Try again"
+              onAction={() => {
+                void actions.setTelemetryEnabled(session.telemetryEnabled);
+              }}
+            />
+          )}
+        </>
       ) : null}
       {outcome === null ? null : (
         <Banner

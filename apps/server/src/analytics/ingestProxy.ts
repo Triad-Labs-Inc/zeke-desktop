@@ -40,11 +40,10 @@ const forwardedRequestHeaders = [
   "content-type",
   "content-encoding",
   "accept",
-  "accept-encoding",
   "user-agent",
 ] as const;
 
-/** Answer headers passed back; `set-cookie` and the rest stay upstream. */
+/** Answer headers passed back; `set-cookie`, `content-encoding` and the rest stay upstream. */
 const forwardedResponseHeaders = ["content-type", "cache-control"] as const;
 
 const allowedMethods = "GET, POST, OPTIONS";
@@ -52,6 +51,9 @@ const remoteConfigMethods = "GET, OPTIONS";
 
 /** Session replay batches are the largest bodies PostHog takes. */
 export const maxIngestBodyBytes = 10 * 1024 * 1024;
+
+/** PostHog's own answers (remote config, flags, ack JSON) are small; cap them too. */
+export const maxIngestResponseBytes = 2 * 1024 * 1024;
 
 const defaultUpstreamTimeout = Duration.seconds(10);
 
@@ -155,8 +157,11 @@ type BodyRead =
   | { readonly kind: "ok"; readonly bytes: Uint8Array<ArrayBuffer> | undefined }
   | { readonly kind: "too-large" };
 
-/** Reads the request's body, stopping as soon as it passes {@link maxIngestBodyBytes}. */
-const readCappedBody = (body: ReadableStream<Uint8Array> | null): Promise<BodyRead> => {
+/** Reads a stream's body, stopping as soon as it passes `limit` bytes. */
+const readCappedBody = (
+  body: ReadableStream<Uint8Array> | null,
+  limit: number = maxIngestBodyBytes,
+): Promise<BodyRead> => {
   if (body === null) {
     return Promise.resolve({ kind: "ok", bytes: undefined });
   }
@@ -170,7 +175,7 @@ const readCappedBody = (body: ReadableStream<Uint8Array> | null): Promise<BodyRe
         break;
       }
       total += value.byteLength;
-      if (total > maxIngestBodyBytes) {
+      if (total > limit) {
         await reader.cancel().catch(() => {});
         return { kind: "too-large" };
       }
@@ -254,7 +259,10 @@ export const handleIngestRequest = Effect.gen(function* () {
     bytes = read.value.bytes;
   }
 
-  const headers: Record<string, string> = {};
+  // Ask PostHog for uncompressed responses so we never pass raw gzip/Brotli
+  // bytes back without `content-encoding` (Cloudflare Workers can stream
+  // compressed bytes unchanged if `response.body` is forwarded directly).
+  const headers: Record<string, string> = { "accept-encoding": "identity" };
   for (const name of forwardedRequestHeaders) {
     const value = request.headers[name];
     if (value !== undefined) {
@@ -304,7 +312,24 @@ export const handleIngestRequest = Effect.gen(function* () {
   if (answerHeaders["cache-control"] === undefined) {
     answerHeaders["cache-control"] = "no-store";
   }
-  return HttpServerResponse.raw(response.body, {
+  // Read the upstream body here so Fetch decodes any compression even if
+  // PostHog ignored `accept-encoding: identity`, matching the omitted
+  // `content-encoding` header on our answer.
+  const responseRead = yield* Effect.tryPromise(() =>
+    readCappedBody(response.body, maxIngestResponseBytes),
+  ).pipe(Effect.option);
+  if (Option.isNone(responseRead) || responseRead.value.kind === "too-large") {
+    yield* Effect.logWarning("The PostHog ingest proxy received an unreadable or oversized reply.");
+    return plainStatus(502, "Bad gateway");
+  }
+  const responseBytes = responseRead.value.bytes;
+  if (responseBytes === undefined) {
+    return HttpServerResponse.empty({
+      status: response.status,
+      headers: answerHeaders,
+    });
+  }
+  return HttpServerResponse.uint8Array(responseBytes, {
     status: response.status,
     headers: answerHeaders,
   });

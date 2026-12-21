@@ -422,6 +422,59 @@ describe("session controller", () => {
     expect(calls.join(" ")).not.toContain(ada.email);
   });
 
+  it("keeps diagnostics off when saving fails, reports the problem, and lets the person retry", async () => {
+    const server = fakeServer();
+    const calls: Array<string> = [];
+    const analytics = createMobileAnalytics({
+      config: { projectToken: "phc_testtoken", host: `${serverOrigin}/ingest` },
+      superProperties: { platform: "mobile-ios", environment: "production" },
+      createClient: () => ({
+        register: () => undefined,
+        capture: (event) => void calls.push(`capture ${event}`),
+        identify: (id) => void calls.push(`identify ${id}`),
+        group: (_type, key) => void calls.push(`group ${key}`),
+        unregister: (property) => void calls.push(`unregister ${property}`),
+        reset: () => void calls.push("reset"),
+        optIn: () => void calls.push("optIn"),
+        optOut: () => void calls.push("optOut"),
+        captureException: () => undefined,
+      }),
+    });
+    let failWrite = true;
+    const database = new DatabaseSync(":memory:");
+    let openedCache: Awaited<ReturnType<typeof openCacheDb>> | undefined;
+    const run = await setup({
+      server,
+      database,
+      openCache: async () => {
+        const cache = await openCacheDb(nodeSqliteDriver(database));
+        openedCache = cache;
+        return {
+          ...cache,
+          setDeviceMeta: (key: string, value: string) =>
+            failWrite && key === deviceMetaKeys.telemetryEnabled
+              ? Promise.reject(new Error("disk full"))
+              : cache.setDeviceMeta(key, value),
+        };
+      },
+    });
+    const stop = followSessionForAnalytics(run.controller, analytics);
+
+    const first = await run.controller.setTelemetryEnabled(false);
+    expect(first).toBe(false);
+    expect(run.controller.getSnapshot().telemetryEnabled).toBe(false);
+    expect(run.controller.getSnapshot().telemetrySaveProblem).toContain("could not save");
+    expect(calls).toContain("optOut");
+
+    failWrite = false;
+    const retry = await run.controller.setTelemetryEnabled(false);
+    expect(retry).toBe(true);
+    expect(run.controller.getSnapshot().telemetryEnabled).toBe(false);
+    expect(run.controller.getSnapshot().telemetrySaveProblem).toBeNull();
+    expect(await openedCache?.getDeviceMeta(deviceMetaKeys.telemetryEnabled)).toBe("0");
+    stop();
+  });
+
   it("binds the workspace the person is in, and lets go of it on sign out", async () => {
     const server = fakeServer();
     server.workspacesOf.set(ada.id, [acmeWorkspace]);

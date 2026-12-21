@@ -157,6 +157,7 @@ describe("handleIngestRequest", () => {
       assert.strictEqual(request?.method, "POST");
       assert.strictEqual(request?.redirect, "manual");
       assert.deepStrictEqual(request?.headers, {
+        "accept-encoding": "identity",
         "content-type": "text/plain",
         "content-encoding": "gzip",
         accept: "*/*",
@@ -306,6 +307,31 @@ describe("handleIngestRequest", () => {
     }),
   );
 
+  it.effect("asks PostHog for identity encoding and strips content-encoding on replies", () =>
+    Effect.gen(function* () {
+      const { forwarded, send } = makeProxy({
+        respond: () =>
+          Promise.resolve(
+            new Response('{"sessionRecording":true}', {
+              status: 200,
+              headers: {
+                "content-type": "application/json",
+                "content-encoding": "gzip",
+              },
+            }),
+          ),
+      });
+      const response = yield* send("/ingest/array/phc_testtoken/config", {
+        method: "GET",
+        headers: { "accept-encoding": "gzip, deflate, br" },
+      });
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(forwarded[0]?.headers["accept-encoding"], "identity");
+      assert.isNull(response.headers.get("content-encoding"));
+      assert.strictEqual(yield* Effect.promise(() => response.text()), '{"sessionRecording":true}');
+    }),
+  );
+
   it.effect("passes PostHog's own status through", () =>
     Effect.gen(function* () {
       const { send } = makeProxy({
@@ -337,7 +363,10 @@ describe("handleIngestRequest", () => {
       assert.strictEqual(request?.method, "GET");
       assert.strictEqual(request?.redirect, "manual");
       assert.isUndefined(request?.body);
-      assert.deepStrictEqual(request?.headers, { accept: "application/json" });
+      assert.deepStrictEqual(request?.headers, {
+        accept: "application/json",
+        "accept-encoding": "identity",
+      });
       assert.isNull(response.headers.get("set-cookie"));
       assert.strictEqual(response.headers.get("access-control-allow-origin"), "*");
       assert.strictEqual(response.headers.get("content-type"), "application/json");

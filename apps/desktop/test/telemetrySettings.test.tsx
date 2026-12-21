@@ -63,4 +63,21 @@ describe("Settings' diagnostics switch", () => {
     act(() => zeke.pushTelemetry({ ...telemetryOn, enabled: false }));
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
   });
+
+  it("shows a save-failure notice and lets the person retry the same choice", async () => {
+    const notice =
+      "Diagnostics are off for this run, but Zeke could not save that choice. Try again.";
+    const zeke = stubZeke({
+      view: signedIn,
+      telemetry: { ...telemetryOn, enabled: false, notice },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const page = await openGeneral(zeke);
+    expect((await within(page).findByRole("alert")).textContent).toBe(notice);
+    await user.click(within(page).getByRole("button", { name: "Try again" }));
+    expect(zeke.telemetryCalls.filter((call) => call.name !== "getTelemetry")).toEqual([
+      { name: "setTelemetryEnabled", on: false },
+    ]);
+  });
 });

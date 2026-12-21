@@ -9,6 +9,7 @@ import { Notice } from "./notice.tsx";
 import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { sectionHeadingClass } from "./sidebar.tsx";
 import { Badge } from "./ui/badge.tsx";
+import { Button } from "./ui/button.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { Switch } from "./ui/switch.tsx";
 
@@ -281,6 +282,18 @@ function PrivacySettings() {
         </SettingsRow>
       </SettingsGroup>
       <Notice text={telemetry.notice} />
+      {view.notice !== null ? (
+        <div className="flex">
+          <Button
+            variant="outline"
+            onClick={() => {
+              void telemetry.act(() => window.zeke.setTelemetryEnabled(view.enabled));
+            }}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : null}
     </>
   );
 }

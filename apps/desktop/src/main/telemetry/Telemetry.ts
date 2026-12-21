@@ -97,6 +97,12 @@ const fileText = (enabled: boolean, installId: string) =>
 /** Diagnostics are on until the person turns them off. */
 const enabledByDefault = true;
 
+/** Shown in Settings › General when the choice took effect for this run but could not be written. */
+export const telemetrySaveFailedNotice = (on: boolean) =>
+  on
+    ? "Diagnostics are on for this run, but Zeke could not save that choice. Try again."
+    : "Diagnostics are off for this run, but Zeke could not save that choice. Try again.";
+
 interface Remembered {
   readonly enabled: boolean;
   readonly installId: string;
@@ -155,6 +161,7 @@ const makeTelemetry = (setup: TelemetrySetup) =>
       ? yield* readRemembered(file)
       : { enabled: false, installId: "" };
     const enabled = yield* Ref.make(remembered.enabled);
+    const saveFailed = yield* Ref.make(false);
     // One change at a time, so the file always ends with the last one.
     const changeLock = yield* Semaphore.make(1);
     // Sends in flight, which a quit waits for (`flush`).
@@ -162,13 +169,15 @@ const makeTelemetry = (setup: TelemetrySetup) =>
     const url = available ? `${setup.ingestUrl}${capturePath}` : "";
 
     const view: Effect.Effect<TelemetryView> = Effect.gen(function* () {
+      const current = available && (yield* Ref.get(enabled));
+      const failed = available && (yield* Ref.get(saveFailed));
       return {
         _tag: "TelemetryView" as const,
         available,
-        enabled: available && (yield* Ref.get(enabled)),
+        enabled: current,
         ingestUrl: available ? (setup.ingestUrl ?? null) : null,
         appVersion: setup.appVersion,
-        notice: null,
+        notice: failed ? telemetrySaveFailedNotice(current) : null,
       };
     });
 
@@ -246,18 +255,23 @@ const makeTelemetry = (setup: TelemetrySetup) =>
           yield* Effect.logWarning("This build has no diagnostics to turn on or off.");
           return;
         }
-        // The same choice again (a second click, a second window) changes and says nothing.
-        if ((yield* Ref.get(enabled)) === on) {
+        const previous = yield* Ref.get(enabled);
+        const retrying = yield* Ref.get(saveFailed);
+        // The same choice again (a second click, a second window) changes and says
+        // nothing, unless the previous write failed and the person is retrying it.
+        if (previous === on && !retrying) {
           return;
         }
         yield* Ref.set(enabled, on);
-        yield* file
-          .write(fileText(on, remembered.installId))
-          .pipe(
-            Effect.catch(() => Effect.logWarning("Remembering the diagnostics setting failed.")),
-          );
+        const saved = yield* file.write(fileText(on, remembered.installId)).pipe(
+          Effect.as(true),
+          Effect.catch(() =>
+            Effect.logWarning("Remembering the diagnostics setting failed.").pipe(Effect.as(false)),
+          ),
+        );
+        yield* Ref.set(saveFailed, !saved);
         yield* tellWindow;
-        if (on) {
+        if (on && !previous) {
           yield* capture("telemetry_preference_changed", { enabled: true });
         }
       }).pipe(Semaphore.withPermit(changeLock));
