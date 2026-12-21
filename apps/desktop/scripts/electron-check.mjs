@@ -950,6 +950,81 @@ const checkStudioCleanSqliteWal = async (folder) => {
   }
 };
 
+/**
+ * Renders the Studio slides guide example deck inside an isolated offscreen
+ * Electron `BrowserWindow` (`studioSlidesPreview.ts`) and verifies real PNG
+ * frames with non-uniform pixels and distinct captures across slides.
+ */
+const checkStudioSlidesPreview = async () => {
+  const { app, nativeImage } = await import("electron");
+  await app.whenReady();
+  const { getStudioDocumentGuide, validateStudioSlidesDeck } =
+    await import("../../../packages/shared/src/index.ts");
+  const { renderSlidesPreviewAsync } = await import("../src/main/studio/studioSlidesPreview.ts");
+  const guide = getStudioDocumentGuide("slides");
+  const createExample = guide.examples.create;
+  const initialBody =
+    typeof createExample === "object" && createExample !== null && "initialBody" in createExample
+      ? createExample.initialBody
+      : undefined;
+  const rawDeck =
+    typeof initialBody === "object" && initialBody !== null && "deck" in initialBody
+      ? initialBody.deck
+      : undefined;
+  const validated = validateStudioSlidesDeck(rawDeck);
+  check(validated.ok, "slides guide example deck validates for Electron preview check");
+  if (!validated.ok) return;
+
+  const preview = await renderSlidesPreviewAsync({
+    fileId: "electron-check-slides",
+    versionId: "ver-1",
+    versionNumber: 1,
+    title: "Electron Preview Check",
+    deck: validated.value,
+    charts: [],
+    resolvedAssets: {},
+    slideNumbers: [1, 2],
+  });
+  check(
+    preview.visualAvailable,
+    `offscreen BrowserWindow renders slide preview PNGs${preview.visualAvailable ? "" : ` (${JSON.stringify(preview.slides.map((s) => s.renderError))})`}`,
+  );
+  check(preview.slides.length === 2, "slide preview returns both requested slides");
+
+  /** @type {Array<string>} */
+  const hashes = [];
+  for (const slide of preview.slides) {
+    check(
+      typeof slide.pngBase64 === "string" && slide.pngBase64.length > 0,
+      `slide ${slide.slideNumber} preview produced non-empty PNG bytes`,
+    );
+    if (typeof slide.pngBase64 !== "string") continue;
+    const pngBuf = Buffer.from(slide.pngBase64, "base64");
+    hashes.push(createHash("sha256").update(pngBuf).digest("hex"));
+    const img = nativeImage.createFromBuffer(pngBuf);
+    const size = img.getSize();
+    check(
+      size.width === preview.width && size.height === preview.height,
+      `slide ${slide.slideNumber} preview PNG matches ${preview.width}x${preview.height} (got ${size.width}x${size.height})`,
+    );
+    const bmp = img.toBitmap();
+    let nonBgPixels = 0;
+    for (let i = 0; i < bmp.length; i += 4) {
+      if (bmp[i] !== bmp[0] || bmp[i + 1] !== bmp[1] || bmp[i + 2] !== bmp[2]) {
+        nonBgPixels += 1;
+      }
+    }
+    check(
+      nonBgPixels > 1_000,
+      `slide ${slide.slideNumber} preview PNG contains rendered content (${nonBgPixels} non-background pixels)`,
+    );
+  }
+  check(
+    hashes.length === 2 && hashes[0] !== hashes[1],
+    "sequential offscreen slide captures produce distinct PNGs (no stale frame bleed)",
+  );
+};
+
 /** Inside Electron: runs every check, and exits with their outcome. */
 const runChecks = async () => {
   if (process.versions.electron === undefined) {
@@ -963,12 +1038,17 @@ const runChecks = async () => {
     await checkSqlite(folder);
     await checkWebSocketHeaders();
     if (process.type === "browser") {
+      const { app } = await import("electron");
+      // Keep the headless Electron check process alive across checks that
+      // open and destroy temporary offscreen/hidden BrowserWindows.
+      app.on("window-all-closed", () => {});
       await checkNetWebSocket();
       await checkStudioCleanSqliteWal(folder);
       await checkRunnerUtilityProcess();
       await checkSheetsUtilityProcess();
       await checkIndexUtilityProcess(folder);
       await checkCopyImageAt();
+      await checkStudioSlidesPreview();
     }
   } finally {
     rmSync(folder, { recursive: true, force: true });

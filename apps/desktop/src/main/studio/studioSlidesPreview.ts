@@ -258,6 +258,9 @@ export const createElectronSlidesPreviewRenderer = (options?: {
         enableLargerThanScreen: true,
         paintWhenInitiallyHidden: true,
         webPreferences: {
+          // Software offscreen compositor is required so hidden windows have a
+          // valid Viz FrameSink and produce real PNG frames without showing UI.
+          offscreen: true,
           sandbox: true,
           contextIsolation: true,
           nodeIntegration: false,
@@ -335,15 +338,39 @@ export const createElectronSlidesPreviewRenderer = (options?: {
               continue;
             }
             await activeWin.loadURL(url);
-            const captured = await activeWin.webContents.capturePage(
-              {
-                x: 0,
-                y: 0,
-                width: request.width,
-                height: request.height,
-              },
-              { stayHidden: true },
-            );
+            const painted = await new Promise<Electron.NativeImage | null>((resolve) => {
+              let settled = false;
+              const finish = (image: Electron.NativeImage | null) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                activeWin.webContents.removeListener("paint", onPaint);
+                resolve(image);
+              };
+              const onPaint = (
+                _event: Electron.Event,
+                _dirty: Electron.Rectangle,
+                image: Electron.NativeImage,
+              ) => {
+                if (!image.isEmpty()) {
+                  finish(image);
+                }
+              };
+              const timer = setTimeout(() => finish(null), 500);
+              activeWin.webContents.on("paint", onPaint);
+              activeWin.webContents.invalidate();
+            });
+            const captured =
+              painted ??
+              (await activeWin.webContents.capturePage(
+                {
+                  x: 0,
+                  y: 0,
+                  width: request.width,
+                  height: request.height,
+                },
+                { stayHidden: true },
+              ));
             if (captured.isEmpty()) {
               results.push({
                 slideNumber: slide.slideNumber,
@@ -353,7 +380,7 @@ export const createElectronSlidesPreviewRenderer = (options?: {
             }
             const size = captured.getSize();
             const normalized =
-              size.width > request.width || size.height > request.height
+              size.width !== request.width || size.height !== request.height
                 ? captured.resize({
                     width: request.width,
                     height: request.height,
