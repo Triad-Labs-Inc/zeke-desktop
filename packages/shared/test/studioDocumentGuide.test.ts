@@ -124,4 +124,103 @@ describe("studioDocumentGuide", () => {
     assert.include(createSchema.description, studioDocumentToolNames.guide);
     assert.include(patchSchema.description, studioDocumentToolNames.guide);
   });
+
+  it("documents exact numeric bounds matching slide element validators", () => {
+    const guide = getStudioDocumentGuide("slides");
+    const serialized = JSON.stringify(guide.contract);
+    assert.include(serialized, "[0, 40]");
+    assert.include(serialized, "[0, 200]");
+    assert.include(serialized, "[0, 120]");
+    assert.include(serialized, "[8, 160]");
+    assert.include(serialized, "[8, 64]");
+    assert.include(serialized, "[0.8, 3]");
+
+    // Verify boundary values documented in the guide are accepted and values just past them are rejected.
+    const atLimit = validateStudioSlidesDeck({
+      schemaVersion: 2,
+      width: 1280,
+      height: 720,
+      slides: [
+        {
+          id: "s1",
+          elements: [
+            {
+              id: "t1",
+              kind: "text",
+              x: 40,
+              y: 40,
+              width: 500,
+              height: 300,
+              fontSize: 160,
+              borderRadius: 200,
+              padding: 120,
+              lineHeight: 3,
+              paragraphs: [{ runs: [{ text: "Hi" }] }],
+            },
+            {
+              id: "sh1",
+              kind: "shape",
+              shape: "roundRect",
+              x: 600,
+              y: 40,
+              width: 200,
+              height: 200,
+              stroke: "#111111",
+              strokeWidth: 40,
+              borderRadius: 200,
+            },
+            {
+              id: "tb1",
+              kind: "table",
+              x: 40,
+              y: 400,
+              width: 400,
+              height: 200,
+              fontSize: 64,
+              rows: [["A"]],
+            },
+          ],
+        },
+      ],
+    });
+    assert.isTrue(atLimit.ok, atLimit.ok ? undefined : JSON.stringify(atLimit.issues));
+
+    const overLimit = validateStudioSlidesDeck({
+      schemaVersion: 2,
+      width: 1280,
+      height: 720,
+      slides: [
+        {
+          id: "s1",
+          elements: [
+            {
+              id: "t1",
+              kind: "text",
+              x: 40,
+              y: 40,
+              width: 500,
+              height: 300,
+              padding: 121,
+              borderRadius: 201,
+              paragraphs: [{ runs: [{ text: "Hi" }] }],
+            },
+            {
+              id: "sh1",
+              kind: "shape",
+              shape: "roundRect",
+              x: 600,
+              y: 40,
+              width: 200,
+              height: 200,
+              strokeWidth: 41,
+            },
+          ],
+        },
+      ],
+    });
+    assert.isFalse(overLimit.ok);
+    if (!overLimit.ok) {
+      assert.isAtLeast(overLimit.issues.length, 3);
+    }
+  });
 });

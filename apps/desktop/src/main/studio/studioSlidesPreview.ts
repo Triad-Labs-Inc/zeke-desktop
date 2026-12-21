@@ -171,7 +171,7 @@ const buildSingleSlidePreviewHtml = (args: {
     `<style>`,
     `* { box-sizing: border-box; }`,
     `html, body { margin: 0; padding: 0; width: ${args.width}px; height: ${args.height}px; overflow: hidden; background: #ffffff; }`,
-    `svg { display: block; width: 100%; height: 100%; }`,
+    `body > svg { display: block; width: 100%; height: 100%; }`,
     `</style>`,
     `</head>`,
     `<body>`,

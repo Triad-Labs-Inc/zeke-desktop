@@ -166,11 +166,8 @@ const buildSheetsPreviewResult = (args: {
   const orderedSheets = [...args.workbook.sheets].toSorted((a, b) => a.index - b.index);
   const selected =
     args.sheetId !== undefined
-      ? orderedSheets.find(
-          (sheet) =>
-            sheet.sheetId === args.sheetId ||
-            sheet.name.toLowerCase() === args.sheetId!.toLowerCase(),
-        )
+      ? (orderedSheets.find((sheet) => sheet.sheetId === args.sheetId) ??
+        orderedSheets.find((sheet) => sheet.name.toLowerCase() === args.sheetId!.toLowerCase()))
       : orderedSheets[0];
   if (selected === undefined) {
     return failDocOp(

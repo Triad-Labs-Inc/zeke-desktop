@@ -90,8 +90,12 @@ describe("Studio document guide, multi-issue validation, diagnostics, preview & 
     () =>
       Effect.gen(function* () {
         const renderedRequests: Array<ReadonlyArray<number>> = [];
+        const renderedHtmlBySlide = new Map<number, string>();
         const mockPreviewRenderer: StudioSlidesPreviewRenderer = async (request) => {
           renderedRequests.push(request.slides.map((s) => s.slideNumber));
+          for (const slide of request.slides) {
+            renderedHtmlBySlide.set(slide.slideNumber, slide.html);
+          }
           return {
             visualAvailable: true,
             slides: request.slides.map((s) => ({
@@ -196,6 +200,21 @@ describe("Studio document guide, multi-issue validation, diagnostics, preview & 
                               height: 80,
                               fontSize: 32,
                               paragraphs: [{ runs: [{ text: "All metrics on track" }] }],
+                            },
+                            {
+                              id: "s2-chart",
+                              kind: "chart",
+                              x: 80,
+                              y: 200,
+                              width: 560,
+                              height: 360,
+                              chart: {
+                                id: "preview-arr-chart",
+                                kind: "column",
+                                title: "ARR",
+                                categories: ["Q1", "Q2"],
+                                series: [{ id: "arr", name: "ARR", values: [4, 6] }],
+                              },
                             },
                           ],
                         },
@@ -364,6 +383,12 @@ describe("Studio document guide, multi-issue validation, diagnostics, preview & 
 
         // Preview rendered both slides + PNG bytes + overflow diagnostics.
         assert.deepStrictEqual(renderedRequests, [[1, 2]]);
+        // Slide preview CSS scopes full-size stretch to `body > svg` so nested chart SVGs keep their box dimensions.
+        const slide2Html = renderedHtmlBySlide.get(2) ?? "";
+        assert.include(slide2Html, "body > svg { display: block; width: 100%; height: 100%; }");
+        assert.notInclude(slide2Html, "\nsvg {");
+        assert.include(slide2Html, 'width="560"');
+        assert.include(slide2Html, 'height="360"');
         assert.isTrue(responses.previewAll?.ok === true);
         if (
           responses.previewAll?.ok &&
@@ -469,6 +494,18 @@ describe("Studio document guide, multi-issue validation, diagnostics, preview & 
                           O36: { input: "42000", numberFormat: "$#,##0" },
                         },
                       },
+                      {
+                        sheetId: "sheet-by-name-collision",
+                        name: "target-id",
+                        index: 2,
+                        cells: { A1: { input: "WrongSheetNamedTargetId" } },
+                      },
+                      {
+                        sheetId: "target-id",
+                        name: "Exact ID Winner",
+                        index: 3,
+                        cells: { A1: { input: "RightSheetMatchedById" } },
+                      },
                     ],
                     charts: [],
                   },
@@ -517,6 +554,11 @@ describe("Studio document guide, multi-issue validation, diagnostics, preview & 
                   operation: "preview",
                   fileId,
                   sheetId: "Q3 Summary (USD)",
+                });
+                responses.previewExactIdOverName = await exec({
+                  operation: "preview",
+                  fileId,
+                  sheetId: "target-id",
                 });
               }
             }),
@@ -641,6 +683,27 @@ describe("Studio document guide, multi-issue validation, diagnostics, preview & 
           assert.include(
             responses.previewNamedSparseSheet.data.selectedSheet.markdownTable,
             "| N |",
+          );
+        }
+
+        // Exact sheetId must take precedence over an earlier sheet whose tab name matches.
+        assert.isTrue(responses.previewExactIdOverName?.ok === true);
+        if (
+          responses.previewExactIdOverName?.ok &&
+          responses.previewExactIdOverName.operation === "preview" &&
+          responses.previewExactIdOverName.data.kind === "sheets"
+        ) {
+          assert.strictEqual(
+            responses.previewExactIdOverName.data.selectedSheet.sheetId,
+            "target-id",
+          );
+          assert.strictEqual(
+            responses.previewExactIdOverName.data.selectedSheet.name,
+            "Exact ID Winner",
+          );
+          assert.include(
+            responses.previewExactIdOverName.data.selectedSheet.markdownTable,
+            "RightSheetMatchedById",
           );
         }
       }),

@@ -126,7 +126,7 @@ const slidesGuide: StudioDocumentGuideResult = {
         paragraphs:
           'Array of { bullet?: true, runs: [{ text, bold?: true, italic?: true, underline?: true, color?: "#RRGGBB" }] }. Run text MUST NOT contain newline characters; use separate paragraphs instead.',
         optional: {
-          fontSize: "Number in px (e.g. 42 title, 28 heading, 18-20 body, 14 caption).",
+          fontSize: "Number in [8, 160] px (e.g. 42 title, 28 heading, 18-20 body, 14 caption).",
           fontWeight: studioSlideFontWeights,
           align: studioSlideTextAligns,
           verticalAlign: studioSlideVerticalAligns,
@@ -134,9 +134,9 @@ const slidesGuide: StudioDocumentGuideResult = {
           color: "#RRGGBB",
           backgroundColor: "#RRGGBB",
           borderColor: "#RRGGBB",
-          borderRadius: "Number >= 0",
-          padding: "Number >= 0",
-          lineHeight: "Number (e.g. 1.25 - 1.45)",
+          borderRadius: "Number in [0, 200]",
+          padding: "Number in [0, 120]",
+          lineHeight: "Number in [0.8, 3] (e.g. 1.25 - 1.45)",
         },
       },
       shape: {
@@ -145,9 +145,10 @@ const slidesGuide: StudioDocumentGuideResult = {
         optional: {
           fill: "#RRGGBB (omit for no fill)",
           stroke: "#RRGGBB (omit for no stroke)",
-          strokeWidth: "Number >= 0",
-          borderRadius: "Number >= 0",
-          label: '{ text: string, color?: "#RRGGBB", fontSize?: number, fontWeight?, align? }',
+          strokeWidth: "Number in [0, 40]",
+          borderRadius: "Number in [0, 200]",
+          label:
+            '{ text: string, color?: "#RRGGBB", fontSize?: number in [8, 160], fontWeight?, align? }',
           arrowStart: "true (lines only)",
           arrowEnd: "true (lines only)",
         },
@@ -158,7 +159,7 @@ const slidesGuide: StudioDocumentGuideResult = {
         optional: {
           headerRow: "boolean (default true)",
           columnWidths: "Array of positive relative weights matching column count",
-          fontSize: "Number in px (default 14)",
+          fontSize: "Number in [8, 64] px (default 14)",
           borders: studioSlideTableBorders,
           columnAligns: `Array of ${studioSlideTextAligns.join(" | ")} matching column count`,
           headerFill: "#RRGGBB",
@@ -202,9 +203,9 @@ const slidesGuide: StudioDocumentGuideResult = {
         optional: {
           fit: studioSlideImageFits,
           crop: "{ left, top, right, bottom } fractions in [0, 0.95] with left+right <= 0.95 and top+bottom <= 0.95",
-          borderRadius: "Number >= 0",
+          borderRadius: "Number in [0, 200]",
           stroke: "#RRGGBB",
-          strokeWidth: "Number >= 0",
+          strokeWidth: "Number in [0, 40]",
           alt: "string",
         },
       },
