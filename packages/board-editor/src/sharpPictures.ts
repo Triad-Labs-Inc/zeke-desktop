@@ -9,6 +9,9 @@ const largestSide = 2_560;
 interface Drawn {
   readonly canvas: HTMLCanvasElement;
   drawing: number;
+  /** The widest it was asked for in `drawing`, and in the drawing before. */
+  widest: number;
+  widestBefore: number;
 }
 
 const pixelsOf = ({ canvas }: Drawn) => canvas.width * canvas.height;
@@ -23,7 +26,8 @@ export const drawnWidth = (pixels: number): number => {
  * Pictures made of lines (a deck's slide), drawn once at the size they show
  * and then only copied: drawing fifty slides anew for each frame of a pan
  * would be slow. One is drawn per frame; until its turn a picture shows as
- * it was drawn before.
+ * it was drawn before. Several cards may show one slide at different sizes:
+ * it is drawn once, for the largest of them.
  */
 export class SharpPictures {
   readonly #drawn = new Map<BoardCardPicture, Drawn>();
@@ -56,17 +60,25 @@ export class SharpPictures {
     { left, top, right, bottom }: Bounds,
     scale: number,
   ): void {
-    const wanted = drawnWidth((right - left) * scale);
+    let wanted = drawnWidth((right - left) * scale);
     let known = this.#drawn.get(picture);
+    if (known !== undefined) {
+      if (known.drawing !== this.#drawing) {
+        known.widestBefore = known.drawing === this.#drawing - 1 ? known.widest : 0;
+        known.widest = 0;
+        known.drawing = this.#drawing;
+      }
+      known.widest = Math.max(known.widest, wanted);
+      wanted = Math.max(known.widest, known.widestBefore);
+    }
     if (known?.canvas.width !== wanted) {
       if (this.#hasDrawn) this.#drawLater();
       else {
         this.#hasDrawn = true;
-        known = this.#drawAt(picture, wanted) ?? known;
+        known = this.#drawAt(picture, wanted, known) ?? known;
       }
     }
     if (known === undefined) return;
-    known.drawing = this.#drawing;
     // Used last: a Map keeps its order, so the first is the one longest unused.
     this.#drawn.delete(picture);
     this.#drawn.set(picture, known);
@@ -79,14 +91,21 @@ export class SharpPictures {
     this.#onSharper();
   }
 
-  #drawAt(picture: BoardCardPicture, width: number): Drawn | undefined {
+  #drawAt(
+    picture: BoardCardPicture,
+    width: number,
+    { widest, widestBefore }: Pick<Drawn, "widest" | "widestBefore"> = {
+      widest: width,
+      widestBefore: 0,
+    },
+  ): Drawn | undefined {
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = Math.max(1, Math.round((width * picture.height) / picture.width));
     const context = canvas.getContext("2d");
     if (context === null) return undefined;
     context.drawImage(picture.image, 0, 0, canvas.width, canvas.height);
-    const drawn = { canvas, drawing: this.#drawing };
+    const drawn = { canvas, drawing: this.#drawing, widest, widestBefore };
     this.#drawn.set(picture, drawn);
     this.#trim();
     return drawn;
