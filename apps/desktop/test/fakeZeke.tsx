@@ -40,6 +40,7 @@ import type {
 import { screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
+import type { EditCommand } from "../src/editMenuIpc.ts";
 import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
 import type { TitleBar } from "../src/titleBar.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
@@ -903,6 +904,8 @@ export function stubZeke(
 
   const fullScreenListeners = new Set<(fullScreen: boolean) => void>();
   const openSettingsListeners = new Set<(section: unknown) => void>();
+  const editCommandListeners = new Set<(command: EditCommand) => void>();
+  const takenEditCommands: Array<ReadonlyArray<EditCommand>> = [];
 
   const respond = (name: AccountsCall, argument?: string) => {
     calls.push(argument === undefined ? { name } : { name, argument });
@@ -1630,6 +1633,13 @@ export function stubZeke(
       openSettingsListeners.add(listener);
       return () => openSettingsListeners.delete(listener);
     },
+    takeEditCommands: (commands) => {
+      takenEditCommands.push(commands);
+    },
+    onEditCommand: (listener) => {
+      editCommandListeners.add(listener);
+      return () => editCommandListeners.delete(listener);
+    },
   };
   vi.stubGlobal("zeke", zeke);
 
@@ -1779,6 +1789,12 @@ export function stubZeke(
     /** As the main process does for the menu's Settings…; any value, as IPC could carry. */
     pushOpenSettings(section: unknown) {
       for (const listener of openSettingsListeners) listener(section);
+    },
+    /** The Edit menu's commands the window answers itself, each time it said so. */
+    takenEditCommands,
+    /** As the main process does when a taken command is chosen in the Edit menu. */
+    pushEditCommand(command: EditCommand) {
+      for (const listener of editCommandListeners) listener(command);
     },
     studioCalls: studio.studioCalls,
     presenter,

@@ -7,6 +7,7 @@ import {
   type IpcMainEvent,
   type IpcMainInvokeEvent,
   Menu,
+  nativeTheme,
 } from "electron";
 import { Cause, Effect, Layer } from "effect";
 import path from "node:path";
@@ -74,6 +75,8 @@ import {
 } from "./attachments/electronServices.ts";
 import { type AppLinks, claimAppLinks } from "./appLinks.ts";
 import { installedAppMenu } from "./appMenu.ts";
+import type { EditCommand } from "../editMenuIpc.ts";
+import { followTakenEditCommands } from "./editMenu.ts";
 import { Cache } from "./cache/Cache.ts";
 import { cacheFolderName } from "./cache/cacheFiles.ts";
 import { nodeChannelSelectionFile } from "./channels/ChannelSelectionFile.ts";
@@ -834,15 +837,26 @@ const runApp = (
     });
 
     if (build === "installed" && process.platform === "darwin") {
-      Menu.setApplicationMenu(
-        Menu.buildFromTemplate(
-          installedAppMenu(
-            updates.checkNow === undefined ? undefined : checkForUpdatesFromMenu(updates.checkNow),
-            appearance.menu,
-            openSettingsFromMenu,
+      const setMenu = (taken: ReadonlyArray<EditCommand>) =>
+        Menu.setApplicationMenu(
+          Menu.buildFromTemplate(
+            installedAppMenu(
+              updates.checkNow === undefined
+                ? undefined
+                : checkForUpdatesFromMenu(updates.checkNow),
+              // As chosen by now, for a menu set again later.
+              { ...appearance.menu, chosen: nativeTheme.themeSource },
+              openSettingsFromMenu,
+              {
+                taken,
+                send: (command) =>
+                  Effect.runSync(sendToAppWindows(appPageUrl(), IpcChannel.editCommand, command)),
+              },
+            ),
           ),
-        ),
-      );
+        );
+      setMenu([]);
+      followTakenEditCommands((event) => isAppSender(ipcSenderOf(event), appPageUrl()), setMenu);
     }
 
     yield* createWindow(macOptions.isKeepRunningOn, hasActiveStudioRuns, windowLayout);

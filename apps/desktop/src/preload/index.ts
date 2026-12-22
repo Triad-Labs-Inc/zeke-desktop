@@ -27,6 +27,7 @@ import type {
 } from "@zeke/shared";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
 import type { DocCommentsChangedEvent, DocSessionEvent } from "../docsIpc.ts";
+import type { EditCommand } from "../editMenuIpc.ts";
 import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
 import type { PinsChange } from "../pinsIpc.ts";
 import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
@@ -1025,6 +1026,14 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.openSettings, handler);
     return () => {
       ipcRenderer.off(IpcChannel.openSettings, handler);
+    };
+  },
+  takeEditCommands: (commands) => ipcRenderer.send(IpcChannel.takeEditCommands, commands),
+  onEditCommand: (listener) => {
+    const handler = (_event: IpcRendererEvent, command: EditCommand) => listener(command);
+    ipcRenderer.on(IpcChannel.editCommand, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.editCommand, handler);
     };
   },
   ...createStudioPreloadApi(ipcRenderer, (file) => webUtils.getPathForFile(file)),

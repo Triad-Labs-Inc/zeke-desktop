@@ -19,6 +19,11 @@
   after the doc leaves the list. A docs route asked without the desktop's kinds answers as for an
   older build, which never sees a workbook
   ([docKindsRoutes.ts](../../apps/desktop/src/main/serverApi/docKindsRoutes.ts)).
+- **Edit menu:** macOS sends Undo, Redo, Delete and Select All to the page natively, and Chromium
+  acts on them only in a text field and tells the page nothing. A canvas therefore says which it
+  answers while it has the focus ([editMenuIpc.ts](../../apps/desktop/src/editMenuIpc.ts)), and the
+  menu is built again with only those sent to the window. Never replace the native items for good:
+  text fields and the system's own panels would lose them.
 - **Preload (`apps/desktop/src/preload`):** Thin typed bridge exposing `window.zeke` (`src/ipc.ts`).
   Every IPC handler checks `appPage.ts` so only the app's own page and frame can call main.
 - **Renderer (`apps/desktop/src/renderer`):** Plain React with zero credentials, zero Node APIs,
