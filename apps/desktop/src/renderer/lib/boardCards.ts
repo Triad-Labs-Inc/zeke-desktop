@@ -174,6 +174,7 @@ export class BoardCards {
   #listed: ReadonlyMap<string, ListedDoc> | null = null;
   /** How often anything at all may have changed, as after being offline. */
   #catchUps = 0;
+  #heldLosses = 0;
   #names = noNames;
   #namesVersion = 0;
   #isVisible = true;
@@ -238,6 +239,26 @@ export class BoardCards {
     entry.words.set(target, { at, card });
     return card;
   };
+
+  /**
+   * How often a card held for an export lost what it showed. An export that
+   * finds more after drawing may have drawn what is no longer the person's.
+   */
+  get heldLosses(): number {
+    return this.#heldLosses;
+  }
+
+  /** Whether a card shows all it should: a slide or a sheet's cells too, as of its last edit. */
+  isWhole(target: WhiteboardCardTarget): boolean {
+    const { status } = this.get(target);
+    if (status !== "ready") return status === "locked";
+    const entry = this.#entries.get(keyOf(sourceOf(target)));
+    const part = partOf(target);
+    return (
+      entry !== undefined &&
+      this.#missingParts(entry, new Map([[partKeyOf(part), part]])).length === 0
+    );
+  }
 
   /** The answer a card's message came with, for opening it in its thread. */
   parentMessageOf(target: WhiteboardCardTarget): string | null {
@@ -406,6 +427,7 @@ export class BoardCards {
    * shown. One still wanted starts over, as if it was never answered.
    */
   #drop(entry: Entry) {
+    if (this.#held.has(entry.key)) this.#heldLosses += 1;
     this.#entries.delete(entry.key);
     if (this.#isWanted(entry)) this.#entryOf(entry.source);
   }
@@ -536,6 +558,7 @@ export class BoardCards {
     if (before !== null && after !== null && Date.parse(after) > (Date.parse(before) || 0)) {
       entry.changedAt = now;
     }
+    if (before !== null && after === null && this.#held.has(entry.key)) this.#heldLosses += 1;
     const isAnswered = answer.status === "current";
     entry.failures = isAnswered ? 0 : entry.failures + 1;
     entry.dueAt = isHeardSince

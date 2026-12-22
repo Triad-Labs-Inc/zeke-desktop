@@ -19,7 +19,8 @@ const partWith = (more: Partial<BoardPart> = {}): BoardPart => ({
   ...more,
 });
 
-const setUp = (failing: ReadonlySet<string> = new Set()) => {
+const setUp = (failing: ReadonlySet<string> = new Set(), lossesWhileDrawing = 0) => {
+  let losses = 0;
   const did: Array<string> = [];
   const saved: Array<BoardPictureSave> = [];
   const stop = new AbortController();
@@ -44,14 +45,15 @@ const setUp = (failing: ReadonlySet<string> = new Set()) => {
           did.push("draw");
           expect(await readPicture("known")).toMatch(/^data:/);
           expect(await readPicture("gone")).toBeNull();
-          return new Blob(["png"]);
+          if (losses < lossesWhileDrawing) losses += 1;
+          return new Blob([`png ${losses}`]);
         },
       },
       cards: {
-        get: (target) =>
-          "docId" in target && failing.has(target.docId)
-            ? { status: "failed" }
-            : { status: "locked" },
+        get heldLosses() {
+          return losses;
+        },
+        isWhole: (target) => !("docId" in target && failing.has(target.docId)),
         loadAll: (targets) => {
           did.push(`load ${targets.length}`);
           return Promise.resolve();
@@ -80,7 +82,7 @@ describe("exporting a whiteboard", () => {
       format: "png",
       page: { width: 10, height: 5 },
     });
-    expect(new TextDecoder().decode(saved[0]!.png)).toBe("png");
+    expect(new TextDecoder().decode(saved[0]!.png)).toBe("png 0");
   });
 
   it("stops to say how many cards did not load, unless that is all right", async () => {
@@ -89,6 +91,27 @@ describe("exporting a whiteboard", () => {
     expect(await run(part)).toEqual({ status: "missing", count: 1 });
     expect(did).toEqual(["load 2", "release"]);
     expect(await run(part, { allowsMissing: true })).toMatchObject({ status: "saved" });
+  });
+
+  it("asks and draws anew when a card was lost while the board was drawn", async () => {
+    const { run, did, saved } = setUp(new Set(), 1);
+    expect(await run(partWith({ cards: [card(1)] }))).toMatchObject({ status: "saved" });
+    expect(did.filter((step) => /load|draw|save/.test(step))).toEqual([
+      "load 1",
+      "draw",
+      "load 1",
+      "draw",
+      "save",
+    ]);
+    // The second drawing, not the one that held what was lost.
+    expect(saved).toHaveLength(1);
+  });
+
+  it("saves nothing when cards go on being lost", async () => {
+    const { run, did } = setUp(new Set(), 100);
+    expect(await run(partWith({ cards: [card(1)] }))).toMatchObject({ status: "error" });
+    expect(did).not.toContain("save");
+    expect(did.at(-1)).toBe("release");
   });
 
   it("saves nothing once it was cancelled", async () => {

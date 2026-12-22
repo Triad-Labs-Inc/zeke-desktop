@@ -634,11 +634,33 @@ describe("an export", () => {
       await pass(1);
       await loaded;
       expect([lost, unlisted].map(titleOf)).toEqual(["Dev Malhotra", "Plan"]);
+      const lossesBefore = board.heldLosses;
       board.messagesChanged({ channelIds: null });
+      expect(board.heldLosses).toBe(lossesBefore + 1);
       board.docsChanged(listOf(3));
+      expect(board.heldLosses).toBe(lossesBefore + 2);
       expect([lost, unlisted].map(titleOf)).toEqual(["loading", "loading"]);
     },
   );
+
+  it("knows a sheet whose cells did not load from a whole one, though its title shows", async () => {
+    const { board, cards, state, titleOf } = setUp();
+    cards.set(cardKey(sheet(1)), docCard("sheets", cardUuid(1), "Numbers"));
+    const options = { signal: new AbortController().signal, onProgress: () => undefined };
+    const loadParts = state.parts;
+    state.parts = () => ({ status: "failed" });
+    const failed = board.loadAll([sheet(1), doc(2)], options);
+    await pass(1);
+    await failed;
+    expect(titleOf(sheet(1))).toBe("Numbers");
+    expect([sheet(1), doc(2)].map((target) => board.isWhole(target))).toEqual([false, true]);
+    board.releaseAll();
+    state.parts = loadParts;
+    const loaded = board.loadAll([sheet(1)], options);
+    await pass(1);
+    await loaded;
+    expect(board.isWhole(sheet(1))).toBe(true);
+  });
 
   it("stops when it is given up", async () => {
     const { board, asked } = setUp();

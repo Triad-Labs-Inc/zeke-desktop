@@ -18,8 +18,11 @@ export type BoardExportFormat = "png" | "pdf";
 
 export type BoardExportOutcome =
   | BoardPictureSaved
-  /** Some cards could not be loaded: the picture would say so on them. */
+  /** Some cards could not be loaded, or only in part: the picture would say so on them. */
   | { readonly status: "missing"; readonly count: number };
+
+/** How often a board is drawn again because access to one of its cards ended meanwhile. */
+const mostDrawings = 3;
 
 const boardUnitsPerInch = 96;
 const longestPageInches = 100;
@@ -50,7 +53,7 @@ export const exportBoard = async ({
     Pick<DeckZekeApi, "readDeckPictures">;
   readonly place: Omit<DeckPicturesRequest, "imageIds">;
   readonly board: Pick<BoardEditorHandle, "drawPicture">;
-  readonly cards: Pick<BoardCards, "get" | "loadAll" | "releaseAll">;
+  readonly cards: Pick<BoardCards, "heldLosses" | "isWhole" | "loadAll" | "releaseAll">;
   readonly part: BoardPart;
   readonly title: string;
   readonly format: BoardExportFormat;
@@ -59,8 +62,8 @@ export const exportBoard = async ({
   readonly signal: AbortSignal;
   readonly onProgress: (step: "cards" | "drawing" | "saving", share: number) => void;
 }): Promise<BoardExportOutcome> => {
-  let png: Uint8Array;
-  try {
+  /** The board drawn, or `null` when a card lost what it showed before the drawing was done. */
+  const draw = async (): Promise<Blob | BoardExportOutcome | null> => {
     if (part.cards.length > 0) {
       onProgress("cards", 0);
       await cards.loadAll(part.cards, {
@@ -68,11 +71,10 @@ export const exportBoard = async ({
         onProgress: (share) => onProgress("cards", share),
       });
       // One let go of since it was asked for is loading again: missing here, too.
-      const count = part.cards.filter((target) =>
-        ["failed", "loading"].includes(cards.get(target).status),
-      ).length;
+      const count = part.cards.filter((target) => !cards.isWhole(target)).length;
       if (count > 0 && !allowsMissing) return { status: "missing", count };
     }
+    const lossesBefore = cards.heldLosses;
     onProgress("drawing", 0);
     const blob = await board.drawPicture(part, {
       signal,
@@ -81,11 +83,21 @@ export const exportBoard = async ({
       readPicture: async (imageId) =>
         (await zeke.readDeckPictures({ ...place, imageIds: [imageId] }))[imageId]?.dataUrl ?? null,
     });
-    if (blob.size > boardPictureMaxBytes) return { status: "error", message: boardNotExported };
-    png = new Uint8Array(await blob.arrayBuffer());
+    return cards.heldLosses === lossesBefore ? blob : null;
+  };
+  let png: Uint8Array | null = null;
+  try {
+    for (let drawings = 0; png === null && drawings < mostDrawings; drawings += 1) {
+      const drawn = await draw();
+      if (drawn === null) continue;
+      if (!(drawn instanceof Blob)) return drawn;
+      if (drawn.size > boardPictureMaxBytes) return { status: "error", message: boardNotExported };
+      png = new Uint8Array(await drawn.arrayBuffer());
+    }
   } finally {
     cards.releaseAll();
   }
+  if (png === null) return { status: "error", message: boardNotExported };
   signal.throwIfAborted();
   onProgress("saving", 1);
   return zeke.saveBoardPicture({ title, format, png, page: pageOf(part) });
