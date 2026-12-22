@@ -100,7 +100,8 @@ import { Workspaces } from "./Workspaces.ts";
  * - The doc routes (`docRoutes.ts`): everything under `<id>/docs` and
  *   `<id>/doc-folders`.
  * - The whiteboard card routes (`whiteboardCardRoutes.ts`): `POST
- *   <id>/whiteboard-cards` and `GET <id>/whiteboard-cards/sheets/<docId>`.
+ *   <id>/whiteboard-cards` and `GET
+ *   <id>/whiteboard-cards/<slides|sheets>/<docId>`.
  * - The public doc links in Settings (`publicDocLinkSettingsRoutes.ts`):
  *   `GET` and `PATCH <id>/public-doc-links`, `DELETE
  *   <id>/public-doc-links/<docId>`.

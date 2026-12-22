@@ -145,7 +145,7 @@ describe("cursors in a doc", () => {
     room.core.receive(jonah, cursor("AQID"), start + 1);
     room.core.receive(alex, cursor("AQIE"), start + 1);
     expect(remoteCursors(priya)).toHaveLength(2);
-    // The woken room has forgotten every cursor: it can send no clearing one.
+    // The woken room has forgotten every cursor: a close is told by the list alone.
     const woken = wake(room);
     const relayed = remoteCursors(priya).length;
 
