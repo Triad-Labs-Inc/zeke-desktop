@@ -110,8 +110,15 @@ export const docShrinkGuardMinBlocks = 10;
  */
 export const docShrinkGuardMinKeepRatio = 0.2;
 
-/** Whether replacing `previousCount` blocks with `nextCount` is refused by the shrink guard. */
-export const isDocShrinkBlocked = (previousCount: number, nextCount: number) =>
+/**
+ * Whether replacing `previousCount` blocks with `nextCount` is refused by
+ * the shrink guard. Never for a whiteboard: one press deletes everything
+ * selected, so a big drop there is a normal edit, and its reader refuses a
+ * board it cannot read itself (`extractWhiteboardBlocks` in
+ * `@zeke/doc-format`).
+ */
+export const isDocShrinkBlocked = (kind: DocKind, previousCount: number, nextCount: number) =>
+  kind !== "whiteboard" &&
   previousCount >= docShrinkGuardMinBlocks &&
   nextCount < Math.ceil(previousCount * docShrinkGuardMinKeepRatio);
 
@@ -364,7 +371,7 @@ export const projectDocBlocksIn = (
       .where(scope)
       .pipe(Effect.mapError(toDatabaseError));
 
-    if (isDocShrinkBlocked(previous.length, next.length)) {
+    if (isDocShrinkBlocked(input.kind, previous.length, next.length)) {
       if (last?.kind !== "shrink_blocked") {
         yield* tx
           .insert(docChanges)
