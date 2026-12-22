@@ -9,6 +9,8 @@
     "./deck": "./src/deck.ts",
     "./deckMedia": "./src/deckMediaYjs.ts",
     "./deckEditing": "./src/deckEditing.ts",
+    "./whiteboard": "./src/whiteboard.ts",
+    "./whiteboardEditing": "./src/whiteboardEditing.ts",
     "./workbook": "./src/workbook.ts",
     "./workbookEditing": "./src/workbookEditing.ts"
   },
