@@ -69,6 +69,17 @@
   but the window never shows them; agents bring earlier states back with `document_history_*`,
   through the same serialized, non-clobbering restore a version uses, which saves `Before restore`
   first. Reading or exporting an older revision number answers not found once a newer save exists.
+- **A private whiteboard's file is JSON, not Yjs state:** unlike a prose doc's, so a person can read
+  it and a small edit is a small difference
+  ([whiteboardFile.ts](../../packages/doc-format/src/whiteboardFile.ts)). It holds a Space board's
+  entries by the same names, and what a newer app wrote stays as it is. A card's `frozen` field is
+  the only place for content copied from a Space; publishing must go through `withoutFrozenCards`
+  ([studioBoards.ts](../../packages/shared/src/studioBoards.ts)). A version saved elsewhere is merged
+  into the open board item by item, so a whiteboard never shows the conflict banner a doc does
+  ([studioBoardSession.ts](../../apps/desktop/src/renderer/lib/studioBoardSession.ts)).
+- **Closing waits for the open editors:** a Studio editor's last edits are only in its window, so
+  main has every window save before it closes, and before a quit checkpoints the store
+  ([studioEditorSaves.ts](../../apps/desktop/src/main/studio/studioEditorSaves.ts)).
 - **Undo turn never touches the person's repository:** a Git-backed turn's starting and closing
   trees go into a private bare store at `<scopeDir>/snapshots/<chatId>/`, with `GIT_DIR`,
   `GIT_WORK_TREE`, and `GIT_INDEX_FILE` all Studio's own and global and system Git config not read,

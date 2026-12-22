@@ -22,8 +22,26 @@ import type { StudioDocumentKindHandler } from "./studioDocumentValidation.ts";
 // The registry (`studioDocumentValidation.ts`) builds this handler, so it
 // imports only types from there.
 
-const checkBoard = ({ body, assets }: StudioDocumentEnvelope): StudioBoardCheck =>
-  checkStudioBoardBody(body, new Set(assets.map((asset) => asset.assetId)));
+/**
+ * Boards that passed, by their body. One save reads the same board several
+ * times over, and checking ten thousand items takes tens of milliseconds
+ * of the main process.
+ */
+const passed = new WeakMap<object, Extract<StudioBoardCheck, { ok: true }>>();
+
+const checkBoard = ({ body, assets }: StudioDocumentEnvelope): StudioBoardCheck => {
+  const declared = new Set(assets.map((asset) => asset.assetId));
+  const known = body === undefined ? undefined : passed.get(body);
+  if (known !== undefined && [...studioBoardAssetIds(known.body)].every((id) => declared.has(id))) {
+    return known;
+  }
+  const checked = checkStudioBoardBody(body, declared);
+  if (checked.ok) {
+    passed.set(checked.body, checked);
+    if (body !== undefined) passed.set(body, checked);
+  }
+  return checked;
+};
 
 /** The envelope as a whiteboard is stored; unchanged when its body does not read, which is then refused. */
 const normalizeBoardEnvelope = (document: StudioDocumentEnvelope): StudioDocumentEnvelope => {
