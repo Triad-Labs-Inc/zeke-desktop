@@ -100,6 +100,7 @@ export default function StudioBoardEditor({
   const board = useRef<BoardEditorHandle>(null);
   const titleField = useRef<HTMLInputElement>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [savedAs, setSavedAs] = useState<string | null>(null);
   const [status, setStatus] = useState<BoardStatus | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [isDuplicating, setIsDuplicating] = useState(false);
@@ -333,6 +334,14 @@ export default function StudioBoardEditor({
           onDismiss={() => setProblem(null)}
         />
       )}
+      {savedAs === null ? null : (
+        <div className="flex items-center gap-3 px-4 py-2 text-[13px]/5 text-muted-foreground">
+          <p role="status">Saved as {savedAs}.</p>
+          <Button variant="ghost" size="md" onClick={() => setSavedAs(null)}>
+            Dismiss
+          </Button>
+        </div>
+      )}
       {fullWords[level] === null ? null : (
         <p role="status" className="px-4 py-2 text-[13px]/5 text-muted-foreground">
           {fullWords[level]}
@@ -363,7 +372,7 @@ export default function StudioBoardEditor({
         }}
         board={board}
         title={shownTitle}
-        onSaved={() => undefined}
+        onSaved={setSavedAs}
       />
     </div>
   );
