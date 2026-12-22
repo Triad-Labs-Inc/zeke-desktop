@@ -2,6 +2,7 @@ import type { RunnerModelInfo, StudioActivityItem, StudioReasoningEffort } from 
 import { studioReasoningEfforts } from "@zeke/shared/studioState";
 import { randomBytes } from "node:crypto";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
+import { resolveConfigDir } from "../providerEnv.ts";
 import {
   clampActivityDetail,
   clampStudioId,
@@ -59,8 +60,8 @@ export const buildOpenCode2Env = (options: {
     OPENCODE_PASSWORD: options.password,
     OPENCODE_CONFIG_CONTENT: options.configContent,
   };
-  const dir = options.configDir ?? options.baseEnv?.[options.configDirEnvKey];
-  if (dir !== undefined) {
+  const dir = resolveConfigDir(options.configDir, options.baseEnv?.[options.configDirEnvKey]);
+  if (dir !== null) {
     extra[options.configDirEnvKey] = dir;
   }
   return extra;

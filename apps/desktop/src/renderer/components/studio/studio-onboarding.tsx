@@ -1,5 +1,6 @@
 import type { RunnerProviderCapability, StudioProvider } from "@zeke/shared";
 import {
+  isStudioByokProvider,
   studioDeveloperCliProviders,
   studioPrimaryConsumerProviders,
   studioProviders,
@@ -30,14 +31,20 @@ import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
 type OnboardingStep = "auto" | "choose" | "consent" | "setup";
 
 /** What one AI still needs, in plain words, for the consent step. */
-const needsText = (capability: RunnerProviderCapability | undefined): string => {
+const needsText = (
+  provider: StudioProvider,
+  capability: RunnerProviderCapability | undefined,
+): string => {
+  const byok = isStudioByokProvider(provider);
   switch (capability?.status) {
     case "ready":
-      return "Ready — already signed in on this Mac";
+      return byok ? "Ready — already set up on this Mac" : "Ready — already signed in on this Mac";
     case "signed_out":
-      return "Sign in, in your browser";
+      return byok ? "Add an API key or a local model" : "Sign in, in your browser";
     case "not_installed":
-      return "Install its app, then sign in";
+      return byok
+        ? "Install its app, then add an API key or a local model"
+        : "Install its app, then sign in";
     case "unsupported_version":
       return "Update its app";
     case "disconnected":
@@ -47,12 +54,48 @@ const needsText = (capability: RunnerProviderCapability | undefined): string => 
   }
 };
 
+/** What the chosen AIs run on: an account, keys the person brings, or both. */
+const ownAccessText = (selected: ReadonlyArray<StudioProvider>): string => {
+  if (!selected.some(isStudioByokProvider)) {
+    return "your own account";
+  }
+  return selected.every(isStudioByokProvider)
+    ? "your own API keys or local models"
+    : "your own account, API keys, or local models";
+};
+
 function OnlyYouBadge() {
   return (
     <span className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px]/4 font-medium text-muted-foreground">
       <LockIcon aria-hidden="true" className="size-3" />
       Only you
     </span>
+  );
+}
+
+function LearnMoreButtons({
+  providers,
+  onOpen,
+}: {
+  readonly providers: ReadonlyArray<StudioProvider>;
+  readonly onOpen: (provider: StudioProvider) => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {providers.map((provider) => (
+        <Button
+          key={provider}
+          type="button"
+          variant="outline"
+          size="md"
+          onClick={() => onOpen(provider)}
+          className="h-7 gap-1.5 px-2.5 text-[12px]/4"
+        >
+          <ExternalLinkIcon aria-hidden="true" className="size-3" />
+          Learn about {studioProviderConsumerLabels[provider]}
+        </Button>
+      ))}
+    </div>
   );
 }
 
@@ -76,7 +119,7 @@ function StartButton({
  * scope that never finished it:
  * - Fast path: a tool already signed in on this Mac is offered with one click.
  *   Finding it is not consent; only the click completes setup.
- * - Otherwise: pick the AI you already pay for, read a three-point disclosure
+ * - Otherwise: pick the AI you already use, read a three-point disclosure
  *   of what happens on this Mac, then follow each AI's live status. The first
  *   one that is ready can start Studio; the rest can finish later in
  *   Settings › Studio.
@@ -152,8 +195,8 @@ export function StudioOnboarding({
                 We found {joinStudioConsumerLabels(ready)} ready on this Mac
               </h3>
               <p className="text-[13px]/5 text-muted-foreground">
-                You're already signed in, so there is nothing to install. Studio uses your own
-                account and never stores your password.
+                It's already set up, so there is nothing to install. Studio uses your own account or
+                API keys and never stores them.
               </p>
             </div>
           </div>
@@ -271,7 +314,7 @@ export function StudioOnboarding({
                 </div>
                 <p>
                   Studio drives each AI through its own command-line tool on this Mac. If you
-                  already use one in Terminal, sign in there and Studio finds it.
+                  already use one in Terminal, set it up there and Studio finds it.
                 </p>
                 <ul className="flex flex-col gap-0.5">
                   {studioProviders.map((provider) => (
@@ -298,31 +341,41 @@ export function StudioOnboarding({
           <Collapsible>
             <CollapsibleTrigger variant="disclosure">
               <ChevronRightIcon aria-hidden="true" />
-              Don't have a subscription yet?
+              Don't have an account yet?
             </CollapsibleTrigger>
             <CollapsiblePanel>
               <div className="flex flex-col gap-2 rounded-lg border border-border p-3 text-[12px]/5 text-muted-foreground">
                 <p>
-                  Studio uses a plan you already have with one of these companies. Pick one on its
-                  own site, then come back here.
+                  Studio uses your own account with one of these companies. Pick one on its own
+                  site, then come back here.
                 </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {studioProviders.map((provider) => (
-                    <Button
-                      key={provider}
-                      type="button"
-                      variant="outline"
-                      size="md"
-                      onClick={() => {
-                        void actions.triggerProviderAction(provider, "open_install_url");
-                      }}
-                      className="h-7 gap-1.5 px-2.5 text-[12px]/4"
-                    >
-                      <ExternalLinkIcon aria-hidden="true" className="size-3" />
-                      Learn about {studioProviderConsumerLabels[provider]}
-                    </Button>
-                  ))}
-                </div>
+                <LearnMoreButtons
+                  providers={studioPrimaryConsumerProviders}
+                  onOpen={(provider) => {
+                    void actions.triggerProviderAction(provider, "open_install_url");
+                  }}
+                />
+              </div>
+            </CollapsiblePanel>
+          </Collapsible>
+
+          <Collapsible>
+            <CollapsibleTrigger variant="disclosure">
+              <ChevronRightIcon aria-hidden="true" />
+              Bring your own API keys or local models
+            </CollapsibleTrigger>
+            <CollapsiblePanel>
+              <div className="flex flex-col gap-2 rounded-lg border border-border p-3 text-[12px]/5 text-muted-foreground">
+                <p>
+                  OpenCode and Pi are open source. Add your own API keys, or point them at models
+                  running on this Mac.
+                </p>
+                <LearnMoreButtons
+                  providers={studioDeveloperCliProviders}
+                  onOpen={(provider) => {
+                    void actions.triggerProviderAction(provider, "open_install_url");
+                  }}
+                />
               </div>
             </CollapsiblePanel>
           </Collapsible>
@@ -356,8 +409,8 @@ export function StudioOnboarding({
             <li className="flex gap-2.5">
               <span className="font-medium text-muted-foreground">1</span>
               <span className="text-foreground">
-                Everything happens on this Mac. Studio uses each AI's own app here, with your own
-                account. Zeke never stores your passwords or tokens.
+                Everything happens on this Mac. Studio uses each AI's own app here, with{" "}
+                {ownAccessText(selected)}. Zeke never stores your passwords or tokens.
               </span>
             </li>
             <li className="flex gap-2.5">
@@ -370,7 +423,7 @@ export function StudioOnboarding({
                       <span className="font-medium text-foreground">
                         {studioProviderConsumerLabels[provider]}
                       </span>{" "}
-                      — {needsText(capabilityOf(provider))}
+                      — {needsText(provider, capabilityOf(provider))}
                     </li>
                   ))}
                 </ul>

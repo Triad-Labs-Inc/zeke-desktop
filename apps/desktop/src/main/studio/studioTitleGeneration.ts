@@ -1,6 +1,6 @@
 import type { RunnerProviderCapability, StudioRun, StudioScope } from "@zeke/shared";
 import {
-  resolveStudioTitleModel,
+  resolveStudioChatTitleModel,
   sanitizeGeneratedTitle,
   studioTitlePrompt,
 } from "@zeke/shared/studioTitles";
@@ -11,7 +11,8 @@ import { buildSingleChatSummary, scopeKeyOf, type StudioProjection } from "./stu
 
 /**
  * Phase 2 of chat titles: once a chat's first turn completes, ask a light
- * model for a short title through the runner's `GenerateTitle` probe.
+ * model of the provider that ran it for a short title, through the runner's
+ * `GenerateTitle` probe. A provider that cannot title keeps the Phase 1 title.
  *
  * Never a run: it skips `StudioRunScheduler` and `startRun`, uses no tools,
  * keeps no provider session, and writes no `provider_sessions` row. Best
@@ -76,7 +77,11 @@ export const makeStudioTitleGenerator = (deps: StudioTitleGeneratorDeps) => {
         return;
       }
       const settings = yield* store.getSettings(scope);
-      const choice = resolveStudioTitleModel(settings.titleModel, deps.cachedCapabilities(scope));
+      const choice = resolveStudioChatTitleModel(
+        settings.titleModel,
+        run.target.provider,
+        deps.cachedCapabilities(scope),
+      );
       if (choice === null) {
         return;
       }

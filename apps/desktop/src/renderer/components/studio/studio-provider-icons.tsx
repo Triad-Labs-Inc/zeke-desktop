@@ -1,4 +1,5 @@
 import type { StudioProvider, StudioProviderHealthStatus } from "@zeke/shared";
+import { isStudioByokProvider } from "@zeke/shared/studioState";
 import { cn } from "../../lib/utils.ts";
 
 /**
@@ -159,8 +160,10 @@ const statusScreenReaderLabel: Readonly<Record<StudioProviderHealthStatus, strin
 };
 
 export function StudioProviderStatusDot({
+  provider,
   status,
 }: {
+  readonly provider: StudioProvider;
   readonly status: StudioProviderHealthStatus | undefined;
 }) {
   if (status === undefined) {
@@ -175,7 +178,11 @@ export function StudioProviderStatusDot({
           status === "ready" ? "bg-online" : "bg-muted-foreground/50",
         )}
       />
-      <span className="sr-only">{statusScreenReaderLabel[status]}</span>
+      <span className="sr-only">
+        {status === "signed_out" && isStudioByokProvider(provider)
+          ? " (not configured)"
+          : statusScreenReaderLabel[status]}
+      </span>
     </>
   );
 }

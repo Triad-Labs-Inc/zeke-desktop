@@ -26,7 +26,7 @@ import {
   parseSupportedEfforts,
   type ProbeTracker,
   type ProviderModelDiscoveryInput,
-  runJsonRpcModelProbe,
+  runJsonRpcProbe,
   sanitizeModelText,
 } from "./modelDiscovery.ts";
 
@@ -332,12 +332,13 @@ export const probeAntigravityModels = async (
   input: ProviderModelDiscoveryInput,
   tracker?: ProbeTracker,
 ): Promise<ReadonlyArray<RunnerModelInfo> | null> =>
-  runJsonRpcModelProbe({
+  runJsonRpcProbe({
     binaryPath: input.binaryPath,
     args: ["acp"],
     env: input.env,
     timeoutMillis: input.timeoutMillis,
     ...(tracker !== undefined ? { tracker } : {}),
+    ...(input.signal !== undefined ? { signal: input.signal } : {}),
     run: async (transport, remainingMillis) => {
       const initResult = await transport.request(
         "initialize",

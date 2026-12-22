@@ -52,11 +52,11 @@ export const studioProviderLabels: Readonly<Record<StudioProvider, string>> = {
   pi: "Pi",
 };
 
-/** The product people subscribe to, for onboarding and AI Accounts copy. */
+/** The product people know each AI by, for onboarding and AI Accounts copy. */
 export const studioProviderConsumerLabels: Readonly<Record<StudioProvider, string>> = {
   "claude-code": "Claude",
   codex: "ChatGPT",
-  antigravity: "Google Gemini",
+  antigravity: "Antigravity",
   opencode: "OpenCode",
   pi: "Pi",
 };
@@ -81,7 +81,7 @@ export const upstreamProviderOfModel = (provider: StudioProvider, model: string)
   return model.slice(0, slashIdx);
 };
 
-/** "Claude", "Claude & ChatGPT", "Claude, ChatGPT & Google Gemini". */
+/** "Claude", "Claude & ChatGPT", "Claude, ChatGPT & Antigravity". */
 export const joinStudioConsumerLabels = (providers: ReadonlyArray<StudioProvider>): string => {
   const names = providers.map((provider) => studioProviderConsumerLabels[provider]);
   if (names.length <= 1) {

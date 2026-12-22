@@ -6,12 +6,15 @@ import { afterEach, assert, describe, it } from "vitest";
 import { isRecord } from "../src/runner/adapters/adapterUtils.ts";
 import { makeCodexAdapter } from "../src/runner/adapters/codexAdapter.ts";
 import { makeCredentialLock } from "../src/runner/adapters/credentialLock.ts";
+import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import { isProcessGroupAlive } from "../src/runner/ProcessHost.ts";
 import {
-  codexExecOk as ok,
+  chatgptAccount,
+  codexSignedOutAccount,
   makeCodexRunInput as makeBaseInput,
   makeMockCodexRpcServer as makeMockRpcServer,
   makeReadyCodexDeps,
+  setUpFakeCodexCli,
   writeExecutableNodeScript as writeExecutableScript,
 } from "./studioCodexTestHelpers.ts";
 import {
@@ -134,10 +137,7 @@ describe("Codex Session Resume Fallback, Auth Expiry & RunnerRuntime Conformance
     let signedIn = true;
     const adapter = makeCodexAdapter({
       discoveryDeps: makeReadyCodexDeps({
-        authResult: () =>
-          signedIn
-            ? ok("Logged in using ChatGPT")
-            : { exitCode: 1, stdout: "Not logged in", stderr: "", timedOut: false },
+        account: () => (signedIn ? chatgptAccount(null) : codexSignedOutAccount),
       }),
       spawnServer: async () =>
         makeMockRpcServer((msg, send) => {
@@ -194,6 +194,145 @@ describe("Codex Session Resume Fallback, Auth Expiry & RunnerRuntime Conformance
     assert.strictEqual(terminal2?.status, "failed");
     assert.strictEqual(terminal2?.errorCode, "provider_signed_out");
     adapter.dispose?.();
+  });
+
+  it("spawns one codex app-server for a first turn and none for a warm one, then rechecks after the TTL", async () => {
+    const dir = makeTempDir("zeke-codex-warm-");
+    const fake = setUpFakeCodexCli(dir, chatgptAccount("a@example.com"));
+    const run = async (adapter: HarnessAdapter, nativeSessionRef: string | null = null) => {
+      const bound: Array<string> = [];
+      const ended: Array<{ readonly status: string; readonly errorCode?: string | null }> = [];
+      const handle = await adapter.startRun(
+        makeBaseInput({
+          workDir: dir,
+          nativeSessionRef,
+          onBound: (info) => bound.push(info.nativeSessionRef),
+          onTerminal: (info) => ended.push(info),
+        }),
+      );
+      await handle.done;
+      return { thread: bound[0] ?? null, ...ended[0] };
+    };
+
+    const warm = makeCodexAdapter({ discoveryDeps: fake.deps });
+    const expiring = makeCodexAdapter({ discoveryDeps: fake.deps, readyTtlMillis: 0 });
+    try {
+      const first = await run(warm);
+      assert.strictEqual(first.status, "completed");
+      assert.lengthOf(fake.serverPids(), 1);
+      const startsAfterFirst = fake.calls().filter(({ call }) => call.startsWith("start ")).length;
+      assert.strictEqual((await run(warm, first.thread)).status, "completed");
+      assert.strictEqual(
+        fake.calls().filter(({ call }) => call.startsWith("start ")).length,
+        startsAfterFirst,
+        "a warm turn starts no process at all",
+      );
+      assert.lengthOf(
+        fake.calls().filter(({ call }) => call === "account/read"),
+        1,
+      );
+
+      // Past the TTL only a fresh process can see that another account signed in.
+      const owned = await run(expiring);
+      assert.lengthOf(fake.serverPids(), 2);
+      fake.setAccount(chatgptAccount("b@example.com"));
+      const switched = await run(expiring, owned.thread);
+      assert.strictEqual(switched.errorCode, "codex_session_retired");
+      assert.lengthOf(fake.serverPids(), 3);
+      assert.strictEqual((await run(expiring)).status, "completed");
+      fake.setAccount(codexSignedOutAccount);
+      assert.strictEqual((await run(expiring)).errorCode, "provider_signed_out");
+    } finally {
+      warm.dispose?.(50);
+      expiring.dispose?.(50);
+    }
+    await waitFor(() => fake.serverPids().every((pid) => !isProcessGroupAlive(pid)));
+  });
+
+  it("refuses a first turn, and keeps no daemon, when Codex is signed out or not the account just checked", async () => {
+    const dir = makeTempDir("zeke-codex-cold-");
+    const fake = setUpFakeCodexCli(dir, codexSignedOutAccount);
+    const adapter = makeCodexAdapter({ discoveryDeps: fake.deps });
+    const run = async () => {
+      let ended: { readonly status: string; readonly errorCode?: string | null } | undefined;
+      const handle = await adapter.startRun(
+        makeBaseInput({
+          workDir: dir,
+          onTerminal: (info) => {
+            ended = info;
+          },
+        }),
+      );
+      await handle.done;
+      return ended;
+    };
+    try {
+      assert.strictEqual((await run())?.errorCode, "provider_signed_out");
+      await waitFor(() => fake.serverPids().every((pid) => !isProcessGroupAlive(pid)));
+
+      // Checked as A and cached; the login changes before the first turn's daemon starts.
+      fake.setAccount(chatgptAccount("a@example.com"));
+      assert.strictEqual((await adapter.probeCapability()).status, "ready");
+      fake.setAccount(chatgptAccount("b@example.com"));
+      assert.strictEqual((await run())?.errorCode, "codex_session_retired");
+      fake.setAccount(codexSignedOutAccount);
+      assert.strictEqual((await run())?.errorCode, "provider_signed_out");
+      assert.isFalse(fake.calls().some(({ call }) => call.startsWith("thread/")));
+
+      fake.setAccount(chatgptAccount("b@example.com"));
+      assert.strictEqual((await run())?.status, "completed");
+    } finally {
+      adapter.dispose?.(50);
+    }
+    await waitFor(() => fake.serverPids().every((pid) => !isProcessGroupAlive(pid)));
+  });
+
+  it("cancels at once while Codex is still answering account/read, cold or warm", async () => {
+    const dir = makeTempDir("zeke-codex-cancel-");
+    const fake = setUpFakeCodexCli(dir, chatgptAccount("a@example.com"));
+    const reads = () => fake.calls().filter(({ call }) => call === "account/read").length;
+    const cancelDuringAccountRead = async (adapter: HarnessAdapter) => {
+      const abort = new AbortController();
+      const before = reads();
+      let status: string | undefined;
+      const starting = adapter.startRun(
+        makeBaseInput({
+          workDir: dir,
+          abortSignal: abort.signal,
+          onTerminal: (info) => {
+            status = info.status;
+          },
+        }),
+      );
+      await waitFor(() => reads() > before);
+      const cancelledAt = Date.now();
+      abort.abort("user_cancelled");
+      await (
+        await starting
+      ).done;
+      assert.strictEqual(status, "cancelled");
+      assert.isBelow(Date.now() - cancelledAt, 2_000, "must not wait out the 10s account probe");
+    };
+
+    const warm = makeCodexAdapter({ discoveryDeps: fake.deps, readyTtlMillis: 0 });
+    const cold = makeCodexAdapter({ discoveryDeps: fake.deps });
+    try {
+      await (
+        await warm.startRun(makeBaseInput({ workDir: dir }))
+      ).done;
+      const [pooled] = fake.serverPids();
+      fake.setAccount("hang");
+      await cancelDuringAccountRead(warm);
+      // Only the throwaway probe dies: the daemon other chats share stays up.
+      const probe = fake.serverPids()[1]!;
+      await waitFor(() => !isProcessGroupAlive(probe));
+      assert.isTrue(isProcessGroupAlive(pooled!));
+      await cancelDuringAccountRead(cold);
+    } finally {
+      warm.dispose?.(50);
+      cold.dispose?.(50);
+    }
+    await waitFor(() => fake.serverPids().every((pid) => !isProcessGroupAlive(pid)));
   });
 
   it("runs a real OS pooled codex app-server through startRunnerRuntime with schema-valid frames, cancel, and 0 surviving PGIDs", async () => {

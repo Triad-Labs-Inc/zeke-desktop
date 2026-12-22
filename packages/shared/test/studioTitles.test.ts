@@ -10,18 +10,20 @@ import {
 import {
   deriveStudioChatTitle,
   lightestStudioTitleModel,
+  resolveStudioChatTitleModel,
   resolveStudioTitleModel,
   sameStudioTitleModelSetting,
   sanitizeGeneratedTitle,
   studioTitleModelChoices,
   studioTitlePrompt,
 } from "../src/studioTitles.ts";
+import type { StudioProvider } from "../src/studioState.ts";
 
-const ready = (
-  provider: "claude-code" | "codex" | "antigravity",
-  models: ReadonlyArray<string>,
-  status = "ready",
-) => ({ provider, status, models });
+const ready = (provider: StudioProvider, models: ReadonlyArray<string>, status = "ready") => ({
+  provider,
+  status,
+  models,
+});
 
 describe("Phase 1 titles", () => {
   it("drops conversational filler and end punctuation", () => {
@@ -76,6 +78,28 @@ describe("Phase 2 titles", () => {
       "claude-haiku-4-5",
     );
     expect(lightestStudioTitleModel([])).toBeNull();
+  });
+
+  it("titles a chat only with the provider that ran it, whatever the setting names", () => {
+    const caps = [
+      ready("claude-code", ["claude-sonnet-4-6", "claude-haiku-4-5"]),
+      ready("codex", ["gpt-5-mini"]),
+      ready("antigravity", ["gemini-3-flash"]),
+      ready("opencode", ["anthropic/claude-haiku-4-5"]),
+      ready("pi", ["anthropic/claude-haiku-4-5"]),
+    ];
+    const claudeModel = { provider: "claude-code", model: "claude-sonnet-4-6" } as const;
+    for (const provider of ["codex", "antigravity", "opencode", "pi"] as const) {
+      expect(resolveStudioChatTitleModel("auto", provider, caps)).toBeNull();
+      expect(resolveStudioChatTitleModel(claudeModel, provider, caps)).toBeNull();
+    }
+    expect(resolveStudioChatTitleModel("auto", "claude-code", caps)?.model).toBe(
+      "claude-haiku-4-5",
+    );
+    expect(resolveStudioChatTitleModel(claudeModel, "claude-code", caps)?.model).toBe(
+      "claude-sonnet-4-6",
+    );
+    expect(resolveStudioChatTitleModel("off", "claude-code", caps)).toBeNull();
   });
 
   it("compares settings by value", () => {

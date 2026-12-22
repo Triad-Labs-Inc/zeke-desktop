@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import type { StudioProvider } from "@zeke/shared";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { existsSync } from "node:fs";
@@ -1077,6 +1078,53 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
         }).pipe(Effect.provide(harness.layer));
       }),
   );
+
+  for (const provider of ["codex", "antigravity", "opencode", "pi"] as const) {
+    it.effect(`never asks Claude, or anyone, to title a ${provider} chat`, () =>
+      Effect.gen(function* () {
+        const titledBy: Array<string> = [];
+        const adapterOf = (name: StudioProvider) =>
+          makeFakeAdapter({
+            provider: name,
+            models: [`${name}-model`],
+            generateTitle: async () => {
+              titledBy.push(name);
+              return "Should not appear";
+            },
+          });
+        const harness = makeStudioHarness({
+          adapters: () => [adapterOf("claude-code"), adapterOf(provider)],
+        });
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          yield* studio.getCapabilities(true);
+          // Even a Claude title model chosen by hand stays with Claude chats.
+          yield* studio.updateSettings({
+            titleModel: { provider: "claude-code", model: "claude-code-model" },
+          });
+          const created = yield* studio.createChat();
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+          const chatId = created.data.chatId;
+          const started = yield* studio.startRun({
+            chatId,
+            clientRequestId: `req-title-${provider}`,
+            prompt: "Please list the open hiring roles.",
+            target: makeBaseTarget({ fakeScenario: "normal" }, provider, `${provider}-model`),
+          });
+          assert.isTrue(started.ok);
+          yield* completedFirstTurn(chatId);
+          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 100)));
+          assert.deepStrictEqual(titledBy, []);
+          const page = yield* studio.getChatPage(chatId);
+          assert.isTrue(page.ok);
+          if (!page.ok) return;
+          assert.strictEqual(page.data.chat.title, "List the open hiring roles");
+          assert.strictEqual(page.data.chat.titleSource, "auto");
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    );
+  }
 
   it.effect("keeps a rename that lands before the generated title", () =>
     Effect.gen(function* () {

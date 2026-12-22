@@ -39,7 +39,7 @@ const sameChoice = (
 
 /**
  * Settings › Studio: AI Accounts (each AI's connection and account actions),
- * which model titles new threads after their first reply
+ * which model titles new Claude threads after their first reply
  * (its real name in the button, or Off), and the permission tier new
  * threads start in, the same sticky default the composer's pill sets.
  * Both are this workspace's and stay on this computer.
@@ -87,7 +87,7 @@ export function StudioSettings() {
           titleId={titlesTitleId}
           descriptionId={titlesDescriptionId}
           title="Thread titles"
-          description="New threads are titled automatically after the first reply. Manual renames are always kept."
+          description="Claude threads are titled automatically after the first reply. Other threads keep their first message as the title. Manual renames are always kept."
         >
           <DropdownMenu>
             <DropdownMenuTrigger
@@ -131,7 +131,7 @@ export function StudioSettings() {
               ))}
               {choices.length === 0 ? (
                 <p className="px-2 py-1.5 text-[12px]/4 text-muted-foreground">
-                  Connect an AI in AI Accounts to title threads with a model.
+                  Connect Claude in AI Accounts to title its threads with a model.
                 </p>
               ) : null}
               <DropdownMenuSeparator />

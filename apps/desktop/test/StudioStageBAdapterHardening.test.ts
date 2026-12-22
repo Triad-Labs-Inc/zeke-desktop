@@ -14,7 +14,7 @@ import {
 } from "../src/main/studio/studioProviderActions.ts";
 import { isRecord } from "../src/runner/adapters/adapterUtils.ts";
 import { makeAntigravityAdapter } from "../src/runner/adapters/antigravityAdapter.ts";
-import { parseCodexAuthStatus } from "../src/runner/adapters/cliDiscovery.ts";
+import { parseCodexAccount } from "../src/runner/adapters/codexAccount.ts";
 import {
   type ClaudeQueryRunner,
   makeClaudeCodeAdapter,
@@ -38,7 +38,7 @@ import {
   makeReadyAntigravityDeps,
 } from "./studioAntigravityTestHelpers.ts";
 import {
-  codexExecOk,
+  chatgptAccount,
   createDeferred,
   makeCodexRunInput,
   makeMockCodexRpcServer,
@@ -379,13 +379,10 @@ describe("Stage B Adapter & Credential Security Hardening", () => {
     const codexAdapter = makeCodexAdapter({
       discoveryDeps: {
         ...makeReadyCodexDeps(),
-        execProbe: async (_bin, args) => {
-          if (args[0] === "--version") {
-            return codexExecOk("codex-cli 0.177.4");
-          }
+        probeAuth: async () => {
           codexEntered.resolve();
           await codexRelease.promise;
-          return codexExecOk("Logged in using ChatGPT");
+          return parseCodexAccount(chatgptAccount(null));
         },
       },
       spawnServer: async () => {
@@ -810,25 +807,19 @@ describe("Stage B Adapter & Credential Security Hardening", () => {
     );
     preAckAdapter.dispose?.();
 
-    // 2. P1-7: generic auth text yields `accountFingerprint: null`, while email/ID yields hash;
+    // 2. P1-7: an account with no identity yields `accountFingerprint: null`, an email a hash;
     //    direct in-adapter account switch retires old daemon and refuses to resume old thread.
-    assert.isNull(parseCodexAuthStatus(codexExecOk("Logged in using ChatGPT")).accountFingerprint);
-    assert.isNotNull(
-      parseCodexAuthStatus(codexExecOk("Logged in as alice@example.com")).accountFingerprint,
-    );
+    assert.isNull(parseCodexAccount(chatgptAccount(null)).accountFingerprint);
+    assert.isString(parseCodexAccount(chatgptAccount("alice@example.com")).accountFingerprint);
 
     const switchDir = makeTempDir("zeke-codex-acct-switch-");
-    let currentAccountStatus = "Logged in as alice@example.com";
+    let currentEmail = "alice@example.com";
     let spawnCount = 0;
     let terminateCount = 0;
     let resumedAttempted = false;
     const switchAdapter = makeCodexAdapter({
       discoveryDeps: {
-        ...makeReadyCodexDeps(),
-        execProbe: async (_bin, args) =>
-          args[0] === "--version"
-            ? codexExecOk("codex-cli 0.177.4")
-            : codexExecOk(currentAccountStatus),
+        ...makeReadyCodexDeps({ account: () => chatgptAccount(currentEmail) }),
       },
       spawnServer: async () => {
         spawnCount += 1;
@@ -870,7 +861,7 @@ describe("Stage B Adapter & Credential Security Hardening", () => {
 
     // Switch CLI account directly between runs (probe discovers Account B, no Main recheck):
     // resuming Account A's old thread MUST fail closed and retire Account A's daemon!
-    currentAccountStatus = "Logged in as bob@example.com";
+    currentEmail = "bob@example.com";
     await switchAdapter.probeCapability();
     let run2Terminal: { readonly status: string; readonly errorCode?: string | null } | undefined;
     const run2 = await switchAdapter.startRun(

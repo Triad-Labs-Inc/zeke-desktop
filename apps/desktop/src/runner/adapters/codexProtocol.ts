@@ -821,6 +821,7 @@ export const defaultSpawnCodexServer = (options: {
   readonly processHost: AdapterRunInput["processHost"];
 }): Promise<SpawnedStdioTransport> =>
   spawnTrackedStdioChild({
+    provider: "codex",
     configDirEnvKey: "CODEX_HOME",
     runId: options.runId,
     binaryPath: options.binaryPath,
@@ -836,9 +837,8 @@ export const codexServerKeyOf = (
   binaryPath: string,
   codexHome: string | null,
   credentialGeneration: number,
-  accountFingerprint: string | null = null,
 ): string =>
-  `${canonicalizeFsPath(binaryPath)}::${canonicalizeConfigDir(codexHome)}::${credentialGeneration}::${accountFingerprint ?? ""}`;
+  `${canonicalizeFsPath(binaryPath)}::${canonicalizeConfigDir(codexHome)}::${credentialGeneration}`;
 
 export const buildCodexThreadParams = (
   input: AdapterRunInput,

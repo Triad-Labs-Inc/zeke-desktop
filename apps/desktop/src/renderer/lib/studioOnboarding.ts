@@ -1,5 +1,5 @@
 import type { RunnerProviderCapability, StudioProvider } from "@zeke/shared";
-import { studioProviders } from "@zeke/shared/studioState";
+import { isStudioByokProvider, studioProviders } from "@zeke/shared/studioState";
 import { useEffect, useRef } from "react";
 import type { StudioStoreState } from "./studioStoreTypes.ts";
 
@@ -38,7 +38,7 @@ export const studioProviderStatusText = (
     case "ready":
       return "Connected";
     case "signed_out":
-      return "Signed out";
+      return isStudioByokProvider(capability.provider) ? "Not configured" : "Signed out";
     case "not_installed":
       return "Not installed";
     case "disconnected":

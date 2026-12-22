@@ -2,6 +2,7 @@ import type { RunnerProviderCapability } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import type { AdapterRunHandle, AdapterRunInput, HarnessAdapter } from "../HarnessAdapter.ts";
+import { resolveConfigDir } from "../providerEnv.ts";
 import {
   clampStudioId,
   clampStudioTitle,
@@ -11,7 +12,19 @@ import {
   type SpawnedStdioTransport,
   studioClientVersion,
 } from "./adapterUtils.ts";
-import { type CliDiscoveryDeps, createCapabilityProber, makeCodexCliSpec } from "./cliDiscovery.ts";
+import {
+  type CliDiscoveryDeps,
+  createCapabilityProber,
+  makeCodexCliSpec,
+  type ProviderAuthProber,
+  type ProviderCliAuthStatus,
+} from "./cliDiscovery.ts";
+import {
+  codexAccountProbeTimeoutMillis,
+  codexDidNotAnswer,
+  probeCodexAccount,
+  readCodexAccount,
+} from "./codexAccount.ts";
 import {
   buildCodexMcpServerConfig,
   codexDescriptor,
@@ -45,7 +58,7 @@ import {
   isJsonRpcTransportFailure,
   type JsonRpcTransport,
 } from "./jsonRpcTransport.ts";
-import { createProbeTracker, probeCodexModelCatalog } from "./modelDiscovery.ts";
+import { type CodexModelCatalog, createProbeTracker } from "./modelDiscovery.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
 
 /**
@@ -58,6 +71,12 @@ import { withParagraphBreaks } from "./paragraphBreaks.ts";
  *   across chats/workspaces/accounts and single-turn cancellation never kills
  *   sibling chats, while `retireSessions` (generation-gated), `dispose(graceMillis)`,
  *   shutdown, and runner crashes cleanly reap its detached PGID.
+ * - Every pooled daemon answers `account/read` once, right after `initialize`, and
+ *   joins the pool only if someone is signed in. After that it answers from memory:
+ *   it still names an account the user has since signed out of (seen on 0.179), so
+ *   only a fresh process can tell. Turns therefore reuse a `"ready"` answer for its
+ *   short cache TTL and then ask a throwaway process. Inside the TTL a turn still
+ *   runs as the account that owns its thread, never as another one.
  * - Maps Zeke's 3 permission tiers fail-closed onto Codex v2 `approvalPolicy`
  *   and `sandboxPolicy`; keeps OS-level `workspace-write` (never
  *   `danger-full-access`) whenever `protectedRoots` are active, even in
@@ -73,6 +92,8 @@ export interface CodexAdapterOptions {
   readonly credentialLock?: CredentialLockService;
   readonly configDir?: string | null;
   readonly rpcTimeoutMillis?: number;
+  /** How long a `"ready"` answer spares follow-up turns the account probe. */
+  readonly readyTtlMillis?: number;
   readonly cancelConfirmTimeoutMillis?: number;
   readonly spawnServer?: (options: {
     readonly runId: string;
@@ -83,6 +104,25 @@ export interface CodexAdapterOptions {
   }) => Promise<SpawnedStdioTransport>;
 }
 
+/** A daemon that started but has nobody signed in, so it never joins the pool. */
+class CodexSignedOutError extends Error {
+  readonly status: ProviderCliAuthStatus;
+
+  constructor(status: ProviderCliAuthStatus) {
+    super(status.detail);
+    this.name = "CodexSignedOutError";
+    this.status = status;
+  }
+}
+
+/** The daemon runs as someone other than the account this turn was checked against. */
+class CodexAccountChangedError extends Error {
+  constructor() {
+    super("Codex account changed before the turn could start.");
+    this.name = "CodexAccountChangedError";
+  }
+}
+
 interface PooledCodexServer {
   readonly key: string;
   readonly canonicalCodexHome: string;
@@ -90,6 +130,8 @@ interface PooledCodexServer {
   readonly transport: JsonRpcTransport;
   readonly terminate: (graceMillis?: number) => Promise<void>;
   readonly router: CodexTurnRouter;
+  /** Who this daemon runs as, for as long as it lives. */
+  account: ProviderCliAuthStatus;
   poolEntry: PoolEntry | undefined;
   retirePromise: Promise<void> | undefined;
 }
@@ -98,6 +140,8 @@ interface PoolEntry {
   readonly canonicalCodexHome: string;
   readonly credentialGeneration: number;
   readonly promise: Promise<PooledCodexServer>;
+  /** Whether `promise` has resolved: its account answer is no longer fresh. */
+  started: boolean;
 }
 
 export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdapter => {
@@ -116,24 +160,26 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
   let disposeEpoch = 0;
   let catalogEpoch = 0;
 
-  const discoverCodexModels = async (probeInput: Parameters<typeof probeCodexModelCatalog>[0]) => {
+  // An injected account check speaks for the pooled daemon too.
+  const injectedProbeAuth = options.discoveryDeps?.probeAuth;
+
+  const beginCatalogRead = () => {
     const startCatalogEpoch = catalogEpoch;
-    const catalog = await probeCodexModelCatalog(probeInput, probeTracker);
-    if (catalog === null) {
-      return null;
-    }
-    if (startCatalogEpoch === catalogEpoch) {
+    return (catalog: CodexModelCatalog) => {
+      if (startCatalogEpoch !== catalogEpoch) {
+        return;
+      }
       rawWireEffortsByModel.clear();
       for (const [modelId, efforts] of catalog.rawWireEffortsByModel) {
         rawWireEffortsByModel.set(modelId, efforts);
       }
-    }
-    return catalog.models;
+    };
   };
 
   const prober = createCapabilityProber({
-    spec: makeCodexCliSpec(probeTracker, discoverCodexModels),
+    spec: makeCodexCliSpec(probeTracker, beginCatalogRead),
     configDir: options.configDir ?? null,
+    ...(options.readyTtlMillis !== undefined ? { readyTtlMillis: options.readyTtlMillis } : {}),
     ...(options.discoveryDeps !== undefined ? { deps: options.discoveryDeps } : {}),
   });
 
@@ -175,12 +221,13 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
     binaryPath: string,
     codexHome: string | null,
     credentialGeneration: number,
-    accountFingerprint: string | null,
-  ): Promise<PooledCodexServer> => {
-    const key = codexServerKeyOf(binaryPath, codexHome, credentialGeneration, accountFingerprint);
+    /** The account to take as given; `null` asks the daemon itself. */
+    knownAccount: ProviderCliAuthStatus | null,
+  ): PoolEntry => {
+    const key = codexServerKeyOf(binaryPath, codexHome, credentialGeneration);
     const existing = pool.get(key);
     if (existing !== undefined) {
-      return existing.promise;
+      return existing;
     }
 
     const startDisposeEpoch = disposeEpoch;
@@ -222,6 +269,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         transport,
         terminate: proc.terminate,
         router,
+        account: knownAccount ?? codexDidNotAnswer,
         poolEntry: entryRef,
         retirePromise: undefined,
       };
@@ -243,6 +291,17 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         throw error;
       }
 
+      if (knownAccount === null) {
+        server.account = await readCodexAccount(
+          transport,
+          Math.min(rpcTimeoutMillis, codexAccountProbeTimeoutMillis),
+        ).catch(() => codexDidNotAnswer);
+        if (!server.account.signedIn) {
+          await retireServer(key, server, entryRef, "account_signed_out");
+          throw new CodexSignedOutError(server.account);
+        }
+      }
+
       if (startDisposeEpoch !== disposeEpoch) {
         await retireServer(key, server, entryRef, "adapter_disposed");
         throw new Error("codex_adapter_disposed");
@@ -251,12 +310,18 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       return server;
     })();
 
-    const entry: PoolEntry = { canonicalCodexHome, credentialGeneration, promise };
+    const entry: PoolEntry = {
+      canonicalCodexHome,
+      credentialGeneration,
+      promise,
+      started: false,
+    };
     entryRef = entry;
     pool.set(key, entry);
     void promise.then(
       (resolvedServer) => {
         resolvedServer.poolEntry = entry;
+        entry.started = true;
       },
       () => {
         if (pool.get(key) === entry) {
@@ -264,7 +329,107 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         }
       },
     );
-    return promise;
+    return entry;
+  };
+
+  /**
+   * The account check for one run. With no daemon yet, the one this turn needs
+   * anyway starts here and answers for itself, so a first turn spawns once.
+   */
+  const probeAccountForRun =
+    (
+      input: AdapterRunInput,
+      codexHome: string | null,
+      startGeneration: number,
+      startDisposeEpoch: number,
+    ): ProviderAuthProber =>
+    async (probe) => {
+      const key = codexServerKeyOf(probe.binaryPath, codexHome, startGeneration);
+      if (startDisposeEpoch !== disposeEpoch || input.abortSignal.aborted) {
+        return codexDidNotAnswer;
+      }
+      const plan =
+        pool.get(key)?.started === true
+          ? ({ kind: "throwaway" } as const)
+          : await credentialLock.withReadLock(
+              { provider: "codex", configDir: codexHome },
+              async (gen) => {
+                if (
+                  gen !== startGeneration ||
+                  startDisposeEpoch !== disposeEpoch ||
+                  input.abortSignal.aborted
+                ) {
+                  return { kind: "abort" } as const;
+                }
+                if (pool.get(key)?.started === true) {
+                  return { kind: "throwaway" } as const;
+                }
+                return {
+                  kind: "pooled" as const,
+                  entry: getOrCreateServer(input, probe.binaryPath, codexHome, gen, null),
+                };
+              },
+            );
+      if (plan.kind === "abort") {
+        return codexDidNotAnswer;
+      }
+      if (plan.kind === "throwaway") {
+        if (startDisposeEpoch !== disposeEpoch || input.abortSignal.aborted) {
+          return codexDidNotAnswer;
+        }
+        const { catalog: _catalog, ...status } = await probeCodexAccount(probe, probeTracker);
+        return status;
+      }
+      try {
+        // A cancelled turn stops waiting; the daemon finishes starting for the next one.
+        const started = await raceWithAbort(plan.entry.promise, input.abortSignal);
+        return started.aborted ? codexDidNotAnswer : started.value.account;
+      } catch (error) {
+        return error instanceof CodexSignedOutError ? error.status : codexDidNotAnswer;
+      }
+    };
+
+  /** The daemon for `account`, replacing one left behind by an earlier account. */
+  const serverForAccount = async (
+    input: AdapterRunInput,
+    binaryPath: string,
+    codexHome: string | null,
+    credentialGeneration: number,
+    startDisposeEpoch: number,
+    account: ProviderCliAuthStatus,
+  ): Promise<PooledCodexServer> => {
+    const start = () =>
+      getOrCreateServer(
+        input,
+        binaryPath,
+        codexHome,
+        credentialGeneration,
+        injectedProbeAuth !== undefined ? account : null,
+      );
+    const runsAsAccount = (server: PooledCodexServer): boolean =>
+      (server.account.accountFingerprint ?? null) === (account.accountFingerprint ?? null);
+
+    const entry = start();
+    const reused = entry.started;
+    const server = await entry.promise;
+    if (runsAsAccount(server)) {
+      return server;
+    }
+    await retireServer(server.key, server, entry, "account_fingerprint_changed");
+    // The caller's read lock may be gone by now, so a retirement or dispose can have overtaken this turn.
+    const stillCurrent =
+      startDisposeEpoch === disposeEpoch &&
+      !input.abortSignal.aborted &&
+      credentialLock.generationOf({ provider: "codex", configDir: codexHome }) ===
+        credentialGeneration;
+    if (reused && stillCurrent) {
+      const fresh = await start().promise;
+      if (runsAsAccount(fresh)) {
+        return fresh;
+      }
+      await retireServer(fresh.key, fresh, fresh.poolEntry, "account_fingerprint_changed");
+    }
+    throw new CodexAccountChangedError();
   };
 
   const bindCodexSessionIfValid = (params: {
@@ -435,11 +600,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       }
 
       const baseEnv = options.discoveryDeps?.baseEnv ?? process.env;
-      const initialConfigDir =
-        options.configDir ??
-        (typeof baseEnv.CODEX_HOME === "string" && baseEnv.CODEX_HOME.trim().length > 0
-          ? baseEnv.CODEX_HOME.trim()
-          : null);
+      const initialConfigDir = resolveConfigDir(options.configDir, baseEnv.CODEX_HOME);
       const initialCanonicalConfigDir = canonicalizeConfigDir(initialConfigDir);
       const startGeneration = credentialLock.generationOf({
         provider: "codex",
@@ -447,7 +608,19 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       });
       const startDisposeEpoch = disposeEpoch;
 
-      const capability = await prober.probeForRun({ bypassCache: true });
+      const capability = await prober.probeForRun({
+        signal: input.abortSignal,
+        ...(injectedProbeAuth === undefined
+          ? {
+              probeAuth: probeAccountForRun(
+                input,
+                initialConfigDir,
+                startGeneration,
+                startDisposeEpoch,
+              ),
+            }
+          : {}),
+      });
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
@@ -462,7 +635,13 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 
-      if (capability.status !== "ready" || capability.binaryPath === null) {
+      const retiredWhileProbing =
+        credentialLock.generationOf({ provider: "codex", configDir: initialConfigDir }) !==
+        startGeneration;
+      if (
+        !retiredWhileProbing &&
+        (capability.status !== "ready" || capability.binaryPath === null)
+      ) {
         input.emitter.emitTerminal({
           status: "failed",
           errorCode: `provider_${capability.status}`,
@@ -474,11 +653,9 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       }
 
       if (
-        canonicalizeConfigDir(capability.configDir) !== initialCanonicalConfigDir ||
-        credentialLock.generationOf({
-          provider: "codex",
-          configDir: capability.configDir,
-        }) !== startGeneration
+        retiredWhileProbing ||
+        capability.binaryPath === null ||
+        canonicalizeConfigDir(capability.configDir) !== initialCanonicalConfigDir
       ) {
         input.emitter.emitTerminal({
           status: "failed",
@@ -612,21 +789,39 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
               if (isCancelled()) {
                 return { kind: "cancelled" as const };
               }
+              if (startDisposeEpoch !== disposeEpoch) {
+                return { kind: "disposed" as const };
+              }
               if (gen !== runCredentialGeneration) {
                 return { kind: "retired" as const };
               }
               input.emitter.emitStarted();
-              const serverPromise = getOrCreateServer(
+              const serverPromise = serverForAccount(
                 input,
                 binaryPath,
                 codexHome,
                 gen,
-                observedFingerprint,
+                startDisposeEpoch,
+                {
+                  signedIn: true,
+                  detail: capability.detail ?? "",
+                  accountFingerprint: observedFingerprint,
+                },
               );
+              // A turn cancelled right here never awaits it.
+              void serverPromise.catch(() => undefined);
               return { kind: "ready" as const, gen, serverPromise };
             },
           );
 
+          if (setup.kind === "disposed") {
+            emitTerminalOnce({
+              status: "failed",
+              errorCode: "codex_adapter_disposed",
+              errorMessage: "Codex runner stopped.",
+            });
+            return;
+          }
           if (setup.kind === "retired") {
             emitTerminalOnce({
               status: "failed",
@@ -934,14 +1129,22 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             emitTerminalOnce({ status: "cancelled" });
           } else {
             const errMessage = error instanceof Error ? error.message : "Codex execution failed.";
-            const authExpired = isCodexAuthError(undefined, errMessage);
+            const accountChanged =
+              error instanceof CodexAccountChangedError ||
+              (error instanceof CodexSignedOutError &&
+                credentialLock.generationOf({ provider: "codex", configDir: codexHome }) !==
+                  runCredentialGeneration);
+            const authExpired =
+              error instanceof CodexSignedOutError || isCodexAuthError(undefined, errMessage);
             emitTerminalOnce({
               status: "failed",
-              errorCode: authExpired
-                ? "provider_signed_out"
-                : transportFailed
-                  ? "codex_server_exited"
-                  : "codex_adapter_error",
+              errorCode: accountChanged
+                ? "codex_session_retired"
+                : authExpired
+                  ? "provider_signed_out"
+                  : transportFailed
+                    ? "codex_server_exited"
+                    : "codex_adapter_error",
               errorMessage: errMessage,
             });
           }

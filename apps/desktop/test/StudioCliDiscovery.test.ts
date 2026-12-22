@@ -1,16 +1,18 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { RunnerProviderCapability } from "@zeke/shared";
 import { Effect } from "effect";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import {
   type CliExecResult,
-  extractCodexAuthFileFingerprint,
+  defaultExecProbe,
   findCliBinary,
   makeClaudeCliSpec,
+  makeCodexCliSpec,
+  parseClaudeAuthStatus,
   parseCliVersion,
   probeProviderCapability,
 } from "../src/runner/adapters/cliDiscovery.ts";
@@ -18,32 +20,39 @@ import {
   type ClaudeQueryRunner,
   makeClaudeCodeAdapter,
 } from "../src/runner/adapters/claudeCodeAdapter.ts";
+import { parseCodexAccount, probeCodexAccount } from "../src/runner/adapters/codexAccount.ts";
 import { makeCodexAdapter } from "../src/runner/adapters/codexAdapter.ts";
 import {
   canonicalizeConfigDir,
   makeCredentialLock,
 } from "../src/runner/adapters/credentialLock.ts";
+import { createProbeTracker } from "../src/runner/adapters/modelDiscovery.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import {
   type AdapterRunInput,
   type HarnessAdapter,
   makeHarnessRegistry,
 } from "../src/runner/HarnessAdapter.ts";
-import { makeProcessHost } from "../src/runner/ProcessHost.ts";
+import { isProcessGroupAlive, makeProcessHost } from "../src/runner/ProcessHost.ts";
 import {
   buildSanitizedChildEnv,
   extractDelimitedPath,
   mergePathEntries,
 } from "../src/runner/pathResolver.ts";
 import {
-  codexExecOk,
+  chatgptAccount,
+  codexAccountDeps,
+  codexSignedOutAccount,
   makeCodexRunInput,
   makeMockCodexRpcServer,
+  setUpFakeCodexCli,
+  writeExecutableNodeScript,
 } from "./studioCodexTestHelpers.ts";
 import {
   cleanupTempDirs,
   makeBaseTarget,
   makeTempDir,
+  waitFor,
   waitForEffect,
 } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
@@ -60,43 +69,6 @@ const ok = (stdout: string): CliExecResult => ({
 afterEach(() => {
   cleanupTempDirs();
 });
-
-const makeTestJwt = (payload: Record<string, unknown>): string => {
-  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
-  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  return `${header}.${body}.sig`;
-};
-
-const makeCodexTestAuthJson = (opts: {
-  readonly accountId: string;
-  readonly sub: string;
-  readonly email: string;
-  readonly accessToken: string;
-  readonly refreshToken: string;
-  readonly lastRefresh: string;
-  readonly iat: number;
-}) =>
-  JSON.stringify({
-    auth_mode: "chatgpt",
-    last_refresh: opts.lastRefresh,
-    tokens: {
-      account_id: opts.accountId,
-      access_token: opts.accessToken,
-      refresh_token: opts.refreshToken,
-      id_token: makeTestJwt({
-        iss: "https://auth.openai.com",
-        sub: opts.sub,
-        email: opts.email,
-        iat: opts.iat,
-        exp: opts.iat + 3600,
-        jti: `jti-${opts.iat}`,
-        "https://api.openai.com/auth": {
-          chatgpt_account_id: opts.accountId,
-          chatgpt_user_id: opts.sub,
-        },
-      }),
-    },
-  });
 
 describe("Studio CLI 4-state discovery, CredentialLock & pathResolver", () => {
   it("reports not_installed with exact vendor install commands without auto-installing", async () => {
@@ -165,6 +137,89 @@ describe("Studio CLI 4-state discovery, CredentialLock & pathResolver", () => {
     });
     assert.strictEqual(ready.status, "ready");
     assert.notInclude(ready.detail ?? "", "private@example.com");
+  });
+
+  it("treats an API key, Bedrock, Vertex, and Foundry as ready, with Claude's own env", async () => {
+    const probeClaude = (
+      status: CliExecResult,
+      env: Readonly<Record<string, string>>,
+      onEnv?: (env: NodeJS.ProcessEnv) => void,
+    ) =>
+      probeProviderCapability(claudeSpec, {
+        deps: {
+          baseEnv: { HOME: "/Users/test", ...env },
+          resolvedPath: () => "/usr/local/bin",
+          findBinary: () => "/usr/local/bin/claude",
+          execProbe: async (_bin, args, options) => {
+            onEnv?.(options.env);
+            return args[0] === "--version" ? ok("2.1.346 (Claude Code)") : status;
+          },
+        },
+      });
+
+    const apiKey = await probeClaude(
+      ok(JSON.stringify({ loggedIn: true, authMethod: "api_key", apiProvider: "firstParty" })),
+      { ANTHROPIC_API_KEY: "test-key", OPENAI_API_KEY: "test-other" },
+      (env) => {
+        assert.strictEqual(env.ANTHROPIC_API_KEY, "test-key");
+        assert.isUndefined(env.OPENAI_API_KEY);
+        assert.strictEqual(env.CLAUDE_CODE_ENTRYPOINT, "zeke-desktop");
+      },
+    );
+    assert.strictEqual(apiKey.status, "ready");
+    assert.strictEqual(apiKey.detail, "Claude Code is using an API key.");
+    assert.notInclude(JSON.stringify(apiKey), "test-key");
+
+    for (const apiProvider of ["bedrock", "vertex", "foundry"]) {
+      const cloud = await probeClaude(
+        ok(JSON.stringify({ loggedIn: true, authMethod: "third_party", apiProvider })),
+        { [`CLAUDE_CODE_USE_${apiProvider.toUpperCase()}`]: "1" },
+      );
+      assert.strictEqual(cloud.status, "ready", apiProvider);
+      assert.isString(cloud.accountFingerprint);
+    }
+
+    // A Claude Code that cannot answer in JSON: the env itself says whether it is set up.
+    const noAnswer: CliExecResult = { ...ok("unknown command"), exitCode: 1 };
+    assert.strictEqual(
+      (await probeClaude(noAnswer, { ANTHROPIC_API_KEY: "test-key" })).status,
+      "ready",
+    );
+    assert.strictEqual(
+      (await probeClaude(noAnswer, { CLAUDE_CODE_USE_BEDROCK: "1" })).status,
+      "ready",
+    );
+    assert.strictEqual(
+      (await probeClaude(noAnswer, { CLAUDE_CODE_USE_BEDROCK: "0" })).status,
+      "signed_out",
+    );
+    assert.strictEqual((await probeClaude(noAnswer, {})).status, "signed_out");
+    // A clear "not signed in" always wins over the env.
+    assert.strictEqual(
+      (
+        await probeClaude(
+          { ...ok(JSON.stringify({ loggedIn: false })), exitCode: 1 },
+          { ANTHROPIC_API_KEY: "test-key" },
+        )
+      ).status,
+      "signed_out",
+    );
+  });
+
+  it("is signed out when `claude auth status` hung or crashed, whatever the env holds", () => {
+    const credentials = [{ ANTHROPIC_API_KEY: "test-key" }, { CLAUDE_CODE_USE_BEDROCK: "1" }];
+    const noAnswer: ReadonlyArray<CliExecResult> = [
+      { ...ok(""), exitCode: null, timedOut: true },
+      { ...ok(""), exitCode: null },
+      // Said yes, then hung: the answer cannot be trusted either.
+      { ...ok(JSON.stringify({ loggedIn: true })), exitCode: null, timedOut: true },
+    ];
+    for (const env of credentials) {
+      for (const result of noAnswer) {
+        assert.isFalse(parseClaudeAuthStatus(result, env).signedIn);
+      }
+      assert.isTrue(parseClaudeAuthStatus({ ...ok("unknown option"), exitCode: 1 }, env).signedIn);
+    }
   });
 
   it("stamps driverKind, the default providerInstanceId, and effort option descriptors on every probed capability while keeping Claude's default Keychain profile", async () => {
@@ -298,6 +353,300 @@ describe("Studio CLI 4-state discovery, CredentialLock & pathResolver", () => {
     assert.isUndefined(env.ELECTRON_RUN_AS_NODE);
     assert.isUndefined(env.SECRET);
     assert.include(env.PATH ?? "", path.join("/Users/custom-home", ".local", "bin"));
+
+    const proxied = buildSanitizedChildEnv({
+      baseEnv: { HOME: "/Users/custom-home", ALL_PROXY: "socks5://a", all_proxy: "socks5://b" },
+      extraEnv: { Electron_Run_As_Node: "1", electron_run_as_node: "1" },
+    });
+    assert.strictEqual(proxied.ALL_PROXY, "socks5://a");
+    assert.strictEqual(proxied.all_proxy, "socks5://b");
+    assert.isFalse(
+      Object.keys(proxied).some((key) => key.toUpperCase() === "ELECTRON_RUN_AS_NODE"),
+    );
+  });
+});
+
+/** Writes its pid and its worker's, both deaf to SIGTERM; the worker holds the probe's pipes open. */
+const writeWrapper = (dir: string, afterStart: string) => {
+  const pidFile = path.join(dir, "group.pid");
+  const binary = writeExecutableNodeScript(
+    dir,
+    "wrapper",
+    `
+    process.on("SIGTERM", () => {});
+    const worker = require("node:child_process").spawn(
+      process.execPath,
+      ["-e", "process.on('SIGTERM', () => {}); console.log('up'); setInterval(() => {}, 1000)"],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    worker.stdout.once("data", () => {
+      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      ${afterStart}
+    });
+    `,
+  );
+  return { binary, pidFile, pgid: () => Number(readFileSync(pidFile, "utf8")) };
+};
+
+const startWrapper = (afterStart: string) => {
+  const wrapper = writeWrapper(makeTempDir("zeke-exec-group-"), afterStart);
+  const tracker = createProbeTracker();
+  const abort = new AbortController();
+  const result = defaultExecProbe(wrapper.binary, [], {
+    env: process.env,
+    timeoutMillis: 60_000,
+    tracker,
+    signal: abort.signal,
+  });
+  return { ...wrapper, tracker, abort, result };
+};
+
+describe("defaultExecProbe", () => {
+  it("collects output and exit codes, closes stdin, and caps what it keeps", async () => {
+    const dir = makeTempDir("zeke-exec-probe-");
+    const run = (name: string, source: string) =>
+      defaultExecProbe(writeExecutableNodeScript(dir, name, source), [], {
+        env: process.env,
+        timeoutMillis: 10_000,
+      });
+    const [answered, waitsForStdin, loud, missing] = await Promise.all([
+      run("answers", `console.log("out"); console.error("err"); process.exitCode = 3;`),
+      run("stdin", `process.stdin.resume().on("end", () => console.log("ended"));`),
+      run("loud", `process.stdout.write("x".repeat(1024 * 1024)); setInterval(() => {}, 1000);`),
+      defaultExecProbe(path.join(dir, "missing"), [], { env: process.env, timeoutMillis: 10_000 }),
+    ]);
+    assert.deepStrictEqual(answered, {
+      exitCode: 3,
+      stdout: "out\n",
+      stderr: "err\n",
+      timedOut: false,
+    });
+    assert.strictEqual(waitsForStdin.stdout, "ended\n");
+    assert.strictEqual(loud.exitCode, 1);
+    assert.strictEqual(loud.stdout.length, 256 * 1024);
+    assert.strictEqual(missing.exitCode, 1);
+  });
+
+  it("reaps the whole process group when cancelled, disposed, or left with a worker", async () => {
+    const cancelled = startWrapper("");
+    const disposed = startWrapper("");
+    // Exits by itself while its worker keeps stderr open: must not wait on the pipe.
+    const orphaning = startWrapper("process.exit(0);");
+    await waitFor(() =>
+      [cancelled, disposed].every(
+        ({ pidFile }) => existsSync(pidFile) && readFileSync(pidFile, "utf8").length > 0,
+      ),
+    );
+
+    cancelled.abort.abort("user_cancelled");
+    disposed.tracker.terminateAll();
+    assert.deepInclude(await cancelled.result, { exitCode: null, timedOut: false });
+    assert.isNull((await disposed.result).exitCode);
+    assert.strictEqual((await orphaning.result).exitCode, 0);
+    await waitFor(() =>
+      [cancelled, disposed, orphaning].every(({ pgid }) => !isProcessGroupAlive(pgid())),
+    );
+  });
+
+  it("reports a timeout without waiting for the CLI to agree to stop", async () => {
+    const dir = makeTempDir("zeke-exec-timeout-");
+    const hanging = writeExecutableNodeScript(dir, "hang", `setInterval(() => {}, 1000);`);
+    const result = await defaultExecProbe(hanging, [], { env: process.env, timeoutMillis: 50 });
+    assert.deepInclude(result, { exitCode: null, timedOut: true });
+  });
+});
+
+/** A stand-in `codex` whose `account/read` answers with the JSON in `accountFile`. */
+const writeFakeCodex = (dir: string, accountFile: string, methodsFile: string): string =>
+  writeExecutableNodeScript(
+    dir,
+    "codex",
+    `
+    const { appendFileSync, readFileSync } = require("node:fs");
+    if (process.argv[2] === "--version") {
+      console.log("codex-cli 0.177.4");
+      process.exit(0);
+    }
+    if (process.argv.slice(2).join(" ") !== "app-server --stdio") {
+      appendFileSync(${JSON.stringify(methodsFile)}, "argv:" + process.argv.slice(2).join(" ") + "\\n");
+      process.exit(2);
+    }
+    let buf = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => {
+      buf += chunk;
+      const lines = buf.split("\\n");
+      buf = lines.pop();
+      for (const line of lines) {
+        const msg = JSON.parse(line);
+        appendFileSync(${JSON.stringify(methodsFile)}, msg.method + "\\n");
+        const reply = (body) =>
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, ...body }) + "\\n");
+        if (msg.method === "initialize") reply({ result: {} });
+        if (msg.method === "account/read") reply(JSON.parse(readFileSync(${JSON.stringify(accountFile)}, "utf8")));
+      }
+    });
+    `,
+  );
+
+const setUpFakeCodex = () => {
+  const dir = makeTempDir("zeke-codex-account-");
+  const codexHome = path.join(dir, "codex-home");
+  mkdirSync(codexHome);
+  const accountFile = path.join(dir, "account.json");
+  const methodsFile = path.join(dir, "methods.log");
+  const binary = writeFakeCodex(dir, accountFile, methodsFile);
+  const tracker = createProbeTracker();
+  return {
+    dir,
+    codexHome,
+    methodsFile,
+    tracker,
+    probe: (reply: unknown) => {
+      writeFileSync(accountFile, JSON.stringify(reply), "utf8");
+      return probeProviderCapability(makeCodexCliSpec(tracker), {
+        configDir: codexHome,
+        includeModels: false,
+        deps: { findBinary: () => binary, resolvedPath: () => process.env.PATH ?? "" },
+      });
+    },
+  };
+};
+
+const fingerprint = (result: unknown) => parseCodexAccount(result).accountFingerprint;
+
+const chatgptWith = (fields: Readonly<Record<string, unknown>>, userId: string | null = null) => ({
+  account: { type: "chatgpt", email: null, planType: "plus", ...fields },
+  userId,
+  requiresOpenaiAuth: true,
+});
+
+describe("Codex sign-in status from account/read", () => {
+  it("reports ChatGPT, API key, custom provider, and signed-out accounts", async () => {
+    const { methodsFile, probe } = setUpFakeCodex();
+
+    const chatgpt = await probe({ result: chatgptAccount("Alice@example.com") });
+    assert.strictEqual(chatgpt.status, "ready");
+    assert.isString(chatgpt.accountFingerprint);
+    assert.notInclude(JSON.stringify(chatgpt).toLowerCase(), "alice");
+
+    const sameAccount = await probe({ result: chatgptAccount("alice@example.com") });
+    assert.strictEqual(sameAccount.accountFingerprint, chatgpt.accountFingerprint);
+    const otherAccount = await probe({ result: chatgptAccount("bob@example.com") });
+    assert.notStrictEqual(otherAccount.accountFingerprint, chatgpt.accountFingerprint);
+
+    const apiKey = await probe({
+      result: { account: { type: "apiKey" }, requiresOpenaiAuth: true },
+    });
+    assert.strictEqual(apiKey.status, "ready");
+    assert.strictEqual(apiKey.detail, "Codex is using an API key.");
+    assert.isString(apiKey.accountFingerprint);
+
+    const custom = await probe({ result: { account: null, requiresOpenaiAuth: false } });
+    assert.strictEqual(custom.status, "ready");
+
+    const signedOut = await probe({ result: codexSignedOutAccount });
+    assert.strictEqual(signedOut.status, "signed_out");
+    assert.strictEqual(signedOut.detail, "Sign in with `codex login`.");
+
+    // Only the official handshake ran: no `codex login status`, no other method.
+    assert.deepStrictEqual(
+      Array.from(new Set(readFileSync(methodsFile, "utf8").trim().split("\n"))),
+      ["initialize", "initialized", "account/read"],
+    );
+  });
+
+  it("tells accounts apart by every identity Codex may give, and plan by plan", () => {
+    const byUser = fingerprint(chatgptWith({ userId: "user-1", accountId: "acct-1" }, "top-1"));
+    assert.isString(byUser);
+    assert.strictEqual(fingerprint(chatgptWith({ userId: "user-1", accountId: "acct-2" })), byUser);
+    assert.notStrictEqual(fingerprint(chatgptWith({ userId: "user-2" })), byUser);
+
+    const byAccount = fingerprint(chatgptWith({ accountId: "acct-1" }, "top-1"));
+    assert.isString(byAccount);
+    assert.strictEqual(fingerprint(chatgptWith({ accountId: "acct-1" }, "top-2")), byAccount);
+    assert.notStrictEqual(byAccount, byUser);
+    assert.isString(fingerprint(chatgptWith({}, "top-1")));
+    assert.isNull(fingerprint(chatgptWith({})));
+
+    // An email outranks the ids, and one email can hold a personal and a team plan.
+    const personal = fingerprint(chatgptWith({ email: "a@example.com", userId: "user-1" }));
+    assert.strictEqual(
+      fingerprint(chatgptWith({ email: "a@example.com", userId: "user-2" })),
+      personal,
+    );
+    assert.notStrictEqual(
+      fingerprint(chatgptWith({ email: "a@example.com", planType: "team" })),
+      personal,
+    );
+
+    for (const malformed of [null, undefined, "ok", 7, [], {}, { account: [] }, { account: {} }]) {
+      assert.isFalse(parseCodexAccount(malformed).signedIn, JSON.stringify(malformed));
+    }
+  });
+
+  it("reads the account and the models from one Codex process", async () => {
+    const fake = setUpFakeCodexCli(makeTempDir("zeke-codex-one-"), chatgptAccount("a@example.com"));
+    const probe = () =>
+      probeProviderCapability(makeCodexCliSpec(createProbeTracker()), { deps: fake.deps });
+    const ready = await probe();
+    assert.strictEqual(ready.status, "ready");
+    assert.deepStrictEqual(ready.models, ["gpt-live"]);
+    assert.deepStrictEqual(ready.modelInfos?.[0]?.supportedEfforts, ["low", "max"]);
+    const [server] = fake.serverPids();
+    assert.lengthOf(fake.serverPids(), 1);
+    assert.deepStrictEqual(
+      fake.calls().flatMap(({ pid, call }) => (pid === server ? [call] : [])),
+      ["start app-server --stdio", "initialize", "initialized", "account/read", "model/list"],
+    );
+
+    // Signed out: nothing more to ask.
+    fake.setAccount(codexSignedOutAccount);
+    assert.strictEqual((await probe()).status, "signed_out");
+    assert.lengthOf(
+      fake.calls().filter(({ call }) => call === "model/list"),
+      1,
+    );
+  });
+
+  it("ignores whatever Codex's own auth.json says", async () => {
+    const { codexHome, probe } = setUpFakeCodex();
+    const authFile = path.join(codexHome, "auth.json");
+    writeFileSync(authFile, JSON.stringify({ OPENAI_API_KEY: "test-key" }), "utf8");
+    assert.strictEqual((await probe({ result: codexSignedOutAccount })).status, "signed_out");
+
+    const before = await probe({ result: chatgptAccount("alice@example.com") });
+    writeFileSync(authFile, JSON.stringify({ tokens: { account_id: "someone-else" } }), "utf8");
+    const after = await probe({ result: chatgptAccount("alice@example.com") });
+    assert.strictEqual(after.accountFingerprint, before.accountFingerprint);
+  });
+
+  it("is signed out, with no process left, when Codex errors or never answers", async () => {
+    const { dir, probe, tracker } = setUpFakeCodex();
+    const failed = await probe({ error: { code: -32601, message: "Method not found" } });
+    assert.strictEqual(failed.status, "signed_out");
+    assert.include(failed.detail ?? "", "Codex did not answer");
+
+    const pidFile = path.join(dir, "hang.pid");
+    const hanging = writeExecutableNodeScript(
+      dir,
+      "codex-hang",
+      `process.on("SIGTERM", () => {});
+      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      setInterval(() => {}, 1000);`,
+    );
+    const abort = new AbortController();
+    const pending = probeCodexAccount(
+      { binaryPath: hanging, env: process.env, timeoutMillis: 60_000, signal: abort.signal },
+      tracker,
+    );
+    await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").length > 0);
+    // Cancelling answers at once; the process that ignores SIGTERM then gets SIGKILL.
+    abort.abort("user_cancelled");
+    assert.isFalse((await pending).signedIn);
+    const pgid = Number(readFileSync(pidFile, "utf8"));
+    assert.isTrue(Number.isInteger(pgid) && pgid > 1);
+    await waitFor(() => !isProcessGroupAlive(pgid));
   });
 });
 
@@ -603,60 +952,6 @@ describe("Studio session continuity, credential mismatch retirement, and interru
       }),
   );
 
-  it("Codex auth.json fingerprint stays stable across OAuth token refresh and changes on account switch", () => {
-    const beforeRefresh = extractCodexAuthFileFingerprint(
-      makeCodexTestAuthJson({
-        accountId: "acct-1",
-        sub: "user-1",
-        email: "alice@example.com",
-        accessToken: "access-token-v1",
-        refreshToken: "refresh-token-v1",
-        lastRefresh: "2026-12-16T08:00:00Z",
-        iat: 1_700_000_000,
-      }),
-    );
-    const afterRefresh = extractCodexAuthFileFingerprint(
-      makeCodexTestAuthJson({
-        accountId: "acct-1",
-        sub: "user-1",
-        email: "alice@example.com",
-        accessToken: "access-token-v2-rotated",
-        refreshToken: "refresh-token-v2-rotated",
-        lastRefresh: "2026-12-16T09:00:00Z",
-        iat: 1_700_003_600,
-      }),
-    );
-    const switchedAccount = extractCodexAuthFileFingerprint(
-      makeCodexTestAuthJson({
-        accountId: "acct-2",
-        sub: "user-2",
-        email: "bob@example.com",
-        accessToken: "access-token-v3",
-        refreshToken: "refresh-token-v3",
-        lastRefresh: "2026-12-16T09:05:00Z",
-        iat: 1_700_003_900,
-      }),
-    );
-
-    assert.isNotNull(beforeRefresh);
-    assert.strictEqual(
-      beforeRefresh,
-      afterRefresh,
-      "routine OAuth token refresh must NOT change Codex accountFingerprint",
-    );
-    assert.notStrictEqual(
-      beforeRefresh,
-      switchedAccount,
-      "switching to another Codex account MUST change accountFingerprint",
-    );
-    assert.isNull(
-      extractCodexAuthFileFingerprint(
-        JSON.stringify({ tokens: { access_token: "only-volatile" } }),
-      ),
-      "volatile tokens without stable identity must yield null",
-    );
-  });
-
   it("verifies live identity on fresh sessions within the 15s ready-cache window so new sessions never persist a stale fingerprint", async () => {
     const workDir = makeTempDir("zeke-claude-fresh-fp-");
     let activeEmail = "alpha@example.com";
@@ -805,10 +1100,7 @@ describe("Studio session continuity, credential mismatch retirement, and interru
       discoveryDeps: {
         resolvedPath: () => "/usr/local/bin",
         findBinary: () => "/usr/local/bin/codex",
-        execProbe: async (_bin, args) =>
-          args[0] === "--version"
-            ? codexExecOk("codex-cli 0.177.4")
-            : codexExecOk("Logged in. Account: acct_beta"),
+        ...codexAccountDeps(() => chatgptAccount("beta@example.com")),
       },
       spawnServer: async () =>
         makeMockCodexRpcServer((msg, send) => {

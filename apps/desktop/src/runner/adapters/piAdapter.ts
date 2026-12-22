@@ -12,6 +12,7 @@ import type {
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
+import { resolveConfigDir } from "../providerEnv.ts";
 import {
   buildProviderChildEnv,
   clampStudioTitle,
@@ -160,6 +161,7 @@ const defaultSpawnPi = (options: {
   readonly processHost: AdapterRunInput["processHost"];
 }): Promise<SpawnedStdioTransport> =>
   spawnTrackedStdioChild({
+    provider: "pi",
     configDirEnvKey: piConfigDirEnvKey,
     runId: options.runId,
     binaryPath: options.binaryPath,
@@ -324,16 +326,15 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
             installCommand: "npm install -g @mariozechner/pi-coding-agent",
             authCommand: "pi",
             configDirEnvKey: piConfigDirEnvKey,
-            authArgs: [],
             fallbackModels: piFallbackModels,
             extraCandidates: piExtraBinaryCandidates,
-            parseAuthStatus: () => ({ signedIn: false, detail: "Configure Pi." }),
+            probeAuth: async () => ({ signedIn: false, detail: "Configure Pi." }),
           },
           resolvedPath,
         )
       : findCliBinary(binarySpec, resolvedPath, explicitHome ?? homedir());
 
-    const requestedConfigDir = options.configDir ?? null;
+    const requestedConfigDir = resolveConfigDir(options.configDir, undefined);
     if (binaryPath === null) {
       return buildPiCapability({
         status: "not_installed",
@@ -345,6 +346,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
     }
 
     const probeEnv = buildProviderChildEnv({
+      provider: "pi",
       configDirEnvKey: piConfigDirEnvKey,
       configDir: requestedConfigDir,
       baseEnv,
@@ -354,6 +356,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
     const versionResult = await execProbe(binaryPath, ["--version"], {
       env: probeEnv,
       timeoutMillis: deps.probeTimeoutMillis ?? 5_000,
+      tracker: probeTracker,
     });
     const version =
       versionResult.timedOut || versionResult.exitCode !== 0
@@ -380,7 +383,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
       timeoutMillis: deps.modelProbeTimeoutMillis ?? piDiscoveryTimeoutMillis,
       tracker: probeTracker,
     });
-    const resolvedConfigDir = requestedConfigDir ?? baseEnv[piConfigDirEnvKey] ?? null;
+    const resolvedConfigDir = resolveConfigDir(requestedConfigDir, baseEnv[piConfigDirEnvKey]);
 
     if (inventory === null || !inventory.authenticated) {
       return buildPiCapability({
@@ -455,7 +458,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
 
       const startDisposeEpoch = disposeEpoch;
       const baseEnv = options.discoveryDeps?.baseEnv ?? process.env;
-      const initialConfigDir = options.configDir ?? baseEnv[piConfigDirEnvKey] ?? null;
+      const initialConfigDir = resolveConfigDir(options.configDir, baseEnv[piConfigDirEnvKey]);
       const initialCanonicalConfigDir = canonicalizeConfigDir(initialConfigDir);
       const startGeneration = credentialLock.generationOf({
         provider: "pi",
