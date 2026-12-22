@@ -409,21 +409,23 @@ export default function StudioBoardEditor({
           {fullWords[level]}
         </p>
       )}
-      <StudioBoardRunsBar runs={runs} />
-      <Canvas title={shownTitle}>
-        {({ PrivateWhiteboardCanvas }) => (
-          <PrivateWhiteboardCanvas
-            ydoc={session.ydoc}
-            fileId={fileId}
-            canEdit={canWrite}
-            pictures={pictures}
-            cards={cards}
-            people={runs.people}
-            board={board}
-            onStatus={setStatus}
-          />
-        )}
-      </Canvas>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <StudioBoardRunsBar runs={runs} />
+        <Canvas title={shownTitle}>
+          {({ PrivateWhiteboardCanvas }) => (
+            <PrivateWhiteboardCanvas
+              ydoc={session.ydoc}
+              fileId={fileId}
+              canEdit={canWrite}
+              pictures={pictures}
+              cards={cards}
+              people={runs.people}
+              board={board}
+              onStatus={setStatus}
+            />
+          )}
+        </Canvas>
+      </div>
       <WhiteboardExportDialog
         isOpen={isExporting && isOpen}
         onClose={() => setIsExporting(false)}

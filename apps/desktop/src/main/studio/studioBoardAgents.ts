@@ -1,5 +1,6 @@
 import {
   applyStudioBoardOps,
+  outermostBoardItems,
   type StudioBoardRunChanges,
   studioBoardItemMark,
   studioBoardText,
@@ -48,11 +49,19 @@ const maxViews = 64;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** What `next` changed of `base`, for the outline on the open board. */
-export const changedBoardItems = ({ items }: StudioBoardRunChanges): ReadonlyArray<string> =>
-  items
-    .flatMap(({ id, kind }) => (kind === "deleted" ? [] : [id]))
-    .slice(0, studioBoardRunShownItems);
+/** The items of `document` the open board outlines for `changes`. */
+export const outlinedBoardItems = (
+  document: StudioDocumentEnvelope,
+  { items }: StudioBoardRunChanges,
+): ReadonlyArray<string> => {
+  const board = extractStudioBoardBodyFromEnvelope(document);
+  return board === null
+    ? []
+    : outermostBoardItems(
+        board,
+        items.flatMap(({ id, kind }) => (kind === "deleted" ? [] : [id])),
+      ).slice(0, studioBoardRunShownItems);
+};
 
 /** The operations in `body`; a refusal for anything else an agent sent in their place. */
 const boardOpsIn = (

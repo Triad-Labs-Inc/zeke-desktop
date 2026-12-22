@@ -65,7 +65,7 @@ import type {
   StudioStoreError,
   StudioStoreService,
 } from "./store/StudioStore.ts";
-import { carriesBoardFile, changedBoardItems, makeStudioBoardAgents } from "./studioBoardAgents.ts";
+import { carriesBoardFile, makeStudioBoardAgents, outlinedBoardItems } from "./studioBoardAgents.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import { stripControlAndBidiChars } from "./studioDirectoryPaths.ts";
 import { resolveScopedDocumentFileId } from "./studioDocumentRef.ts";
@@ -714,6 +714,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
   const commitBoardRun = <Committed extends { readonly ok: boolean }>(
     ctx: StudioDocumentExecutionContext,
     fileId: string,
+    next: StudioDocumentEnvelope,
     changes: StudioBoardRunChanges,
     commit: Effect.Effect<Committed>,
   ): Effect.Effect<Committed | StudioDocumentOpFailureWire> =>
@@ -722,13 +723,14 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       if (runId === undefined || runId === null) {
         return yield* commit;
       }
+      const shownIds = outlinedBoardItems(next, changes);
       const record = (all: StudioBoardRunChanges) =>
         store
           .recordBoardRun(scope, {
             runId,
             fileId,
             changes: all.items.length === 0 && all.title === null ? null : all,
-            shownIds: changedBoardItems(changes),
+            shownIds,
           })
           .pipe(
             Effect.as(true),
@@ -903,7 +905,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             );
             // The file's row is there only now; without a record the new board is just the person's.
             const { file, version } = committed.data;
-            yield* commitBoardRun(ctx, fileId, changes, Effect.succeed({ ok: true }));
+            yield* commitBoardRun(ctx, fileId, document, changes, Effect.succeed({ ok: true }));
             return {
               ok: true as const,
               data: {
@@ -1116,7 +1118,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           });
           const committed = yield* boardChanges === null
             ? commit
-            : commitBoardRun(ctx, targetFileId, boardChanges, commit);
+            : commitBoardRun(ctx, targetFileId, nextDocument, boardChanges, commit);
           if (!committed.ok) {
             return committed;
           }
@@ -1664,6 +1666,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         const committed = yield* commitBoardRun(
           ctx,
           fileId,
+          document,
           changes,
           commitDocumentUnlocked({
             scope,

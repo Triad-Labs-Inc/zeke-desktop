@@ -1,17 +1,21 @@
 import type { StudioBoardRuns } from "../../lib/useStudioBoardRuns.ts";
 import { Button } from "../ui/button.tsx";
 
-/** Above the canvas: what each agent that finished did to the board, to keep or take back. */
+/**
+ * What each agent that finished did to the board, to keep or take back. It
+ * lies over the canvas: one that pushed it down would move the board under
+ * whatever the person is drawing just then.
+ */
 export function StudioBoardRunsBar({ runs }: { readonly runs: StudioBoardRuns }) {
   const { ended, settling, notice, dismissNotice, settle } = runs;
   if (ended.length === 0 && notice === null) return null;
   return (
     <div
       data-testid="studio-board-runs"
-      className="flex shrink-0 flex-col border-b border-border bg-sidebar py-1 text-[13px]/5 text-foreground"
+      className="absolute inset-x-3 top-3 z-10 mx-auto flex max-w-[640px] flex-col rounded-xl border border-border bg-popover py-1 text-[13px]/5 text-foreground shadow-xs"
     >
       {ended.map(({ runId, sentence }) => (
-        <div key={runId} className="flex min-h-9 items-center gap-1.5 px-4">
+        <div key={runId} className="flex min-h-9 items-center gap-1.5 pr-2 pl-3.5">
           <p role="status" className="min-w-0 flex-1 wrap-anywhere">
             {sentence}
           </p>
@@ -36,7 +40,7 @@ export function StudioBoardRunsBar({ runs }: { readonly runs: StudioBoardRuns })
         </div>
       ))}
       {notice === null ? null : (
-        <div className="flex min-h-9 items-center gap-1.5 px-4">
+        <div className="flex min-h-9 items-center gap-1.5 pr-2 pl-3.5">
           <p role="status" className="min-w-0 flex-1 text-muted-foreground">
             {notice}
           </p>

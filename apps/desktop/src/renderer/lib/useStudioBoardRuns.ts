@@ -31,7 +31,7 @@ export interface StudioBoardRuns {
   readonly settle: (runId: string, action: "keep" | "discard") => void;
 }
 
-/** Zeke's clay, as the outline of the one agent at work is drawn. */
+/** Zeke's clay, for the agent at work; others beside it get colours of their own. */
 const agentColor = "#C2603F";
 /** The most that wait to be settled at once on screen; the rest follow. */
 const mostShown = 3;
@@ -89,7 +89,15 @@ export const useStudioBoardRuns = ({
     };
   }, [api, fileId, scope, isOn, trigger]);
 
-  const people = useMemo(() => runs.filter(({ isActive }) => isActive).map(personOf), [runs]);
+  // The longest at work first, so it keeps its colour when another joins.
+  const people = useMemo(
+    () =>
+      runs
+        .filter(({ isActive }) => isActive)
+        .toReversed()
+        .map(personOf),
+    [runs],
+  );
   const ended = useMemo(
     () =>
       runs

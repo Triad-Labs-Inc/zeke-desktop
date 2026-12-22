@@ -699,8 +699,8 @@ describe("the agents on an open whiteboard", () => {
     );
     await waitFor(() => expect(result.current.people).toHaveLength(2));
     expect(result.current.people.map(({ name, cursor }) => [name, cursor.itemIds])).toEqual([
-      ["Claude Code · editing", ["a"]],
       ["Codex · editing", ["b"]],
+      ["Claude Code · editing", ["a"]],
     ]);
     expect(result.current.people[0]!.color).not.toBe(result.current.people[1]!.color);
   });

@@ -595,7 +595,8 @@ describe("keeping or taking back what a run changed", () => {
         const runs = desk.store.listBoardRuns(scopeA, desk.fileId);
         const [active] = yield* runs;
         assert.isTrue(active!.isActive);
-        assert.sameMembers([...active!.shownIds], ["a", "b", "c", ids["g"]!]);
+        // The frame stands for the stickies that went into it.
+        assert.deepStrictEqual(active!.shownIds, ["c", ids["g"]!]);
         assert.isFalse((yield* settle(desk, agent.runId, "discard")).ok);
         yield* agent.finish();
         const [ended] = yield* runs;

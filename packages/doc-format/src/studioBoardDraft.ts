@@ -129,6 +129,32 @@ export class StudioBoardDraft {
   }
 }
 
+/**
+ * Of the items `ids` names, those that show best what changed, in reading
+ * order: a frame stands for what lies in it.
+ */
+export const outermostBoardItems = (
+  body: StudioBoardBody,
+  ids: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  const items = readBoardItems(body);
+  const frames = framesAround(items);
+  const named = new Set(ids);
+  const isInside = (id: string) => {
+    let frame = frames.get(id);
+    for (let depth = 0; frame !== undefined && depth < 100; depth += 1) {
+      if (named.has(frame)) return true;
+      frame = frames.get(frame);
+    }
+    return false;
+  };
+  const shown = [...named].flatMap((id) => {
+    const item = items.get(id);
+    return item === undefined || isInside(id) ? [] : [{ id, box: placeOf(items, item) }];
+  });
+  return inRows(shown).map(({ id }) => id);
+};
+
 /** Every readable item of a checked board. */
 export const readBoardItems = (body: StudioBoardBody): BoardItems => {
   const draft = new StudioBoardDraft(body);
