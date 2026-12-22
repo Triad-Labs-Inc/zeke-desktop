@@ -35,10 +35,12 @@ import {
   decryptToken,
   encryptToken,
   importTokenKey,
+  SlackTokenUnreadable,
   type TokenKey,
   type TokenOwner,
   type UserTokenOwner,
 } from "./slackTokens.ts";
+import { tokenKeyringOf } from "./slackSetUp.ts";
 import type { RunDatabase, SlackSetUp } from "./slackTypes.ts";
 
 /**
@@ -70,9 +72,51 @@ export interface SlackTokenVaultDeps {
 export const makeSlackTokenVault = (deps: SlackTokenVaultDeps) => {
   const { run, setUp, publicOrigin, slackApi, inBackground, tellChanged, tellBotChanged } = deps;
 
-  let tokenKey: Promise<TokenKey> | undefined;
-  // Imported once, on first use: Web Crypto keys are made asynchronously.
-  const keyOf = (bytes: Uint8Array) => Effect.promise(() => (tokenKey ??= importTokenKey(bytes)));
+  const keyring = setUp === undefined ? undefined : tokenKeyringOf(setUp);
+  const tokenKeys = new Map<number, Promise<TokenKey>>();
+
+  // Imported once per key version, on first use: Web Crypto keys are made asynchronously.
+  const keyForVersion = (version: number): Effect.Effect<Option.Option<TokenKey>> => {
+    const bytes = keyring?.keys.get(version);
+    if (bytes === undefined) {
+      return Effect.succeed(Option.none());
+    }
+    let pending = tokenKeys.get(version);
+    if (pending === undefined) {
+      pending = importTokenKey(bytes);
+      tokenKeys.set(version, pending);
+    }
+    const resolved = pending;
+    return Effect.promise(() => resolved).pipe(Effect.map(Option.some));
+  };
+
+  const encrypt = (token: string, owner: TokenOwner): Effect.Effect<EncryptedSlackToken> =>
+    Effect.gen(function* () {
+      if (keyring === undefined) {
+        return yield* Effect.die(new Error("Slack token keyring is not configured."));
+      }
+      const key = yield* keyForVersion(keyring.activeVersion);
+      if (Option.isNone(key)) {
+        return yield* Effect.die(
+          new Error(
+            `Active Slack token key version ${keyring.activeVersion} is missing from the keyring.`,
+          ),
+        );
+      }
+      return yield* encryptToken(key.value, token, owner, keyring.activeVersion);
+    });
+
+  const decrypt = (
+    stored: EncryptedSlackToken,
+    owner: TokenOwner,
+  ): Effect.Effect<string, SlackTokenUnreadable> =>
+    Effect.gen(function* () {
+      const key = yield* keyForVersion(stored.keyVersion);
+      if (Option.isNone(key)) {
+        return yield* new SlackTokenUnreadable();
+      }
+      return yield* decryptToken(key.value, stored, owner, stored.keyVersion);
+    });
 
   /**
    * Revokes one claimed token at Slack, apart from every other, and
@@ -83,13 +127,13 @@ export const makeSlackTokenVault = (deps: SlackTokenVaultDeps) => {
    * back before the claim gives up on it (`slackRevokeGiveUpDays`) lets
    * it be revoked. Never fails.
    */
-  const revokeOne = (key: TokenKey, row: ClaimedSlackRevoke): Effect.Effect<void> =>
+  const revokeOne = (row: ClaimedSlackRevoke): Effect.Effect<void> =>
     Effect.gen(function* () {
       const owner: TokenOwner =
         row.kind === "bot"
           ? { kind: "bot", workspaceId: row.workspaceId, slackTeamId: row.slackTeamId }
           : { workspaceId: row.workspaceId, userId: row.userId };
-      const token = yield* decryptToken(key, row.token, owner).pipe(Effect.option);
+      const token = yield* decrypt(row.token, owner).pipe(Effect.option);
       if (Option.isNone(token)) {
         yield* Effect.logWarning(
           "A queued Slack token could not be read with this key; it is kept for a later try.",
@@ -163,8 +207,7 @@ export const makeSlackTokenVault = (deps: SlackTokenVaultDeps) => {
       if (claimed.length === 0) {
         return;
       }
-      const key = yield* keyOf(setUp.tokenKeyBytes);
-      yield* Effect.forEach(claimed, (row) => revokeOne(key, row), {
+      yield* Effect.forEach(claimed, (row) => revokeOne(row), {
         concurrency: "unbounded",
         discard: true,
       });
@@ -196,11 +239,7 @@ export const makeSlackTokenVault = (deps: SlackTokenVaultDeps) => {
       if (setUp === undefined) {
         return;
       }
-      const encrypted = yield* encryptToken(
-        yield* keyOf(setUp.tokenKeyBytes),
-        Redacted.value(token),
-        owner,
-      );
+      const encrypted = yield* encrypt(Redacted.value(token), owner);
       const id = yield* run(
         queueSlackTokenRevoke(
           owner.kind === "bot"
@@ -307,18 +346,16 @@ export const makeSlackTokenVault = (deps: SlackTokenVaultDeps) => {
    * `SlackTokenRevoked`. Only for a server with the Slack app set up.
    */
   const withStoredToken = <A, E = SlackCallFailure>(
-    setUpKey: Uint8Array,
     owner: TokenOwner,
     stored: EncryptedSlackToken,
     call: (token: Redacted.Redacted) => Effect.Effect<A, E>,
   ): Effect.Effect<A, E | SlackTokenRevoked> =>
     Effect.gen(function* () {
-      const key = yield* keyOf(setUpKey);
       const dead = (reason: "slack" | "unreadable") =>
         owner.kind === "bot"
           ? botTokenDead(owner.workspaceId, stored.iv, reason)
           : accountTokenDead(owner, stored.iv, reason);
-      const token = yield* decryptToken(key, stored, owner).pipe(Effect.option);
+      const token = yield* decrypt(stored, owner).pipe(Effect.option);
       if (Option.isNone(token)) {
         yield* dead("unreadable");
         return yield* new SlackTokenRevoked();
@@ -344,7 +381,7 @@ export const makeSlackTokenVault = (deps: SlackTokenVaultDeps) => {
       if (stored === undefined) {
         return Option.none();
       }
-      return Option.some(yield* withStoredToken(setUp.tokenKeyBytes, member, stored.token, call));
+      return Option.some(yield* withStoredToken(member, stored.token, call));
     });
 
   const withBotToken = <A, E = SlackCallFailure>(
@@ -364,7 +401,6 @@ export const makeSlackTokenVault = (deps: SlackTokenVaultDeps) => {
       }
       return Option.some(
         yield* withStoredToken(
-          setUp.tokenKeyBytes,
           { kind: "bot", workspaceId, slackTeamId: stored.slackTeamId },
           stored.token,
           call,
@@ -380,12 +416,7 @@ export const makeSlackTokenVault = (deps: SlackTokenVaultDeps) => {
   ): Effect.Effect<A, E | SlackTokenRevoked> =>
     setUp === undefined
       ? Effect.fail(new SlackTokenRevoked())
-      : withStoredToken(
-          setUp.tokenKeyBytes,
-          { workspaceId, userId: entry.userId },
-          entry.token,
-          call,
-        );
+      : withStoredToken({ workspaceId, userId: entry.userId }, entry.token, call);
 
   /**
    * Runs `call` with a job's author's own stored token
@@ -410,7 +441,6 @@ export const makeSlackTokenVault = (deps: SlackTokenVaultDeps) => {
       }
       return Option.some(
         yield* withStoredToken(
-          setUp.tokenKeyBytes,
           stored.kind === "bot"
             ? { kind: "bot", workspaceId: job.workspaceId, slackTeamId: stored.slackTeamId }
             : { workspaceId: job.workspaceId, userId: job.userId },
@@ -454,7 +484,8 @@ export const makeSlackTokenVault = (deps: SlackTokenVaultDeps) => {
     });
 
   return {
-    keyOf,
+    encrypt,
+    decrypt,
     revokeQueued,
     revokeQueuedSoon,
     queueGrant,

@@ -1156,3 +1156,19 @@ export {
   listChannelSlackPeople,
 } from "./slack/slackChannelPeople.ts";
 export type { SlackSharedInviteDetails } from "./slack/slackSharedInviteRows.ts";
+export {
+  listSlackAccountsToReencrypt,
+  listSlackOAuthAttemptsToReencrypt,
+  listSlackTokensToRevokeToReencrypt,
+  listSlackWorkspacesToReencrypt,
+  reencryptSlackAccountToken,
+  reencryptSlackOAuthAttemptBotToken,
+  reencryptSlackOAuthAttemptToken,
+  reencryptSlackTokenToRevoke,
+  reencryptSlackWorkspaceBotToken,
+  type SlackAccountTokenCursor,
+  type SlackAccountTokenRow,
+  type SlackOAuthAttemptTokenRow,
+  type SlackTokenToRevokeRow,
+  type SlackWorkspaceBotTokenRow,
+} from "./slack/slackTokenReencryption.ts";

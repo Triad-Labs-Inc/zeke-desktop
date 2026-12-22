@@ -8,7 +8,8 @@
     "typecheck": "effect-tsgo tsc -p tsconfig.json",
     "test": "vitest run",
     "live:check": "node checks/liveCheck.ts",
-    "embed-fonts": "node scripts/embed-page-fonts.ts"
+    "embed-fonts": "node scripts/embed-page-fonts.ts",
+    "reencrypt-slack-tokens": "node scripts/reencryptSlackTokens.ts"
   },
   "dependencies": {
     "@alchemy.run/better-auth": "2.0.0-beta.88",

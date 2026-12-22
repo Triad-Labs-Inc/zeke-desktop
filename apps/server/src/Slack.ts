@@ -313,7 +313,6 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
         setUp === undefined
           ? Effect.fail(new SlackTokenRevoked())
           : tokens.withStoredToken(
-              setUp.tokenKeyBytes,
               { workspaceId: key.workspaceId, userId: key.userId },
               token,
               call,
@@ -373,8 +372,7 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
       withMemberToken:
         setUp === undefined
           ? undefined
-          : (member, token, call) =>
-              tokens.withStoredToken(setUp.tokenKeyBytes, member, token, call),
+          : (member, token, call) => tokens.withStoredToken(member, token, call),
       enqueue: options.work.enqueueEmojiImport,
       tellChanged: (workspaceId) =>
         tellCustomEmojiChanged(workspaceId).pipe(Effect.provideService(Rooms, rooms)),
@@ -409,7 +407,7 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
       withToken: (owner, token, call) =>
         setUp === undefined
           ? Effect.fail(new SlackUnavailable())
-          : tokens.withStoredToken(setUp.tokenKeyBytes, owner, token, call),
+          : tokens.withStoredToken(owner, token, call),
       readBoundary: readDmBoundary,
       enqueueHistory: options.work.enqueueHistory,
       rooms,
@@ -467,7 +465,8 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
       setUp,
       publicOrigin: options.publicOrigin,
       slackApi,
-      keyOf: tokens.keyOf,
+      encryptToken: tokens.encrypt,
+      decryptToken: tokens.decrypt,
       queueGrant: tokens.queueGrant,
     });
 

@@ -42,11 +42,25 @@ import {
   decryptToken,
   encryptToken,
   importTokenKey,
+  importTokenKeyring,
   readTokenKeyBytes,
+  readTokenKeyringBytes,
   SlackTokenKeyInvalid,
   SlackTokenUnreadable,
   tokenAdditionalData,
 } from "../src/slack/slackTokens.ts";
+import {
+  reencryptSlackTokens,
+  type SlackTokenReencryptionStore,
+} from "../src/slack/slackTokenReencryption.ts";
+import { makeSlackTokenVault } from "../src/slack/slackTokenVault.ts";
+import type {
+  EncryptedSlackToken,
+  SlackAccountTokenRow,
+  SlackOAuthAttemptTokenRow,
+  SlackTokenToRevokeRow,
+  SlackWorkspaceBotTokenRow,
+} from "@zeke/db";
 import { fakeSlackApp, makeFakeSlack } from "./fakeSlack.ts";
 
 /** The parts of the Slack bridge that need no database. */
@@ -133,6 +147,102 @@ describe("token encryption", () => {
         }
       }),
   );
+
+  it.effect(
+    "encrypts with the active keyring version, decrypts older versions, and rejects unknown versions",
+    () =>
+      Effect.gen(function* () {
+        const key1Bytes = new Uint8Array(32).fill(7);
+        const key2Bytes = new Uint8Array(32).fill(9);
+        const key1 = yield* Effect.promise(() => importTokenKey(key1Bytes));
+        const v1Stored = yield* encryptToken(key1, "legacy-user-token", owner);
+        assert.strictEqual(v1Stored.keyVersion, 1);
+
+        const keyring = yield* Effect.promise(() =>
+          importTokenKeyring({
+            activeVersion: 2,
+            keys: new Map([
+              [1, key1Bytes],
+              [2, key2Bytes],
+            ]),
+          }),
+        );
+
+        assert.strictEqual(yield* decryptToken(keyring, v1Stored, owner), "legacy-user-token");
+
+        const v2Stored = yield* encryptToken(keyring, "fresh-user-token", owner);
+        assert.strictEqual(v2Stored.keyVersion, 2);
+        assert.strictEqual(yield* decryptToken(keyring, v2Stored, owner), "fresh-user-token");
+
+        const unknownVersion = yield* Effect.flip(
+          decryptToken(keyring, { ...v2Stored, keyVersion: 3 }, owner),
+        );
+        assert.instanceOf(unknownVersion, SlackTokenUnreadable);
+      }),
+  );
+
+  it.effect(
+    "parses SLACK_TOKEN_ENCRYPTION_KEYS (JSON and version=key) and rejects invalid configs without quoting secrets",
+    () =>
+      Effect.gen(function* () {
+        const key1Hex = "11".repeat(32);
+        const key2Hex = "22".repeat(32);
+
+        const fromJson = yield* readTokenKeyringBytes({
+          legacyKey: Option.none(),
+          keys: Option.some(JSON.stringify({ "1": key1Hex, "2": key2Hex })),
+          activeVersion: Option.some("2"),
+        });
+        assert.strictEqual(fromJson.activeVersion, 2);
+        assert.strictEqual(fromJson.keys.size, 2);
+
+        const fromPairs = yield* readTokenKeyringBytes({
+          legacyKey: Option.none(),
+          keys: Option.some(`1=${fakeSlackApp.tokenKey}, 2=${key2Hex}`),
+          activeVersion: Option.some("2"),
+        });
+        assert.strictEqual(fromPairs.activeVersion, 2);
+        assert.strictEqual(fromPairs.keys.size, 2);
+
+        const fallback = yield* readTokenKeyringBytes({
+          legacyKey: Option.some(fakeSlackApp.tokenKey),
+          keys: Option.none(),
+          activeVersion: Option.none(),
+        });
+        assert.strictEqual(fallback.activeVersion, 1);
+        assert.strictEqual(fallback.keys.size, 1);
+
+        const missingActive = yield* Effect.flip(
+          readTokenKeyringBytes({
+            legacyKey: Option.none(),
+            keys: Option.some(JSON.stringify({ "1": key1Hex, "2": key2Hex })),
+            activeVersion: Option.none(),
+          }),
+        );
+        assert.instanceOf(missingActive, SlackTokenKeyInvalid);
+        assert.include(missingActive.message, "SLACK_TOKEN_ENCRYPTION_KEY_VERSION");
+
+        const unknownActive = yield* Effect.flip(
+          readTokenKeyringBytes({
+            legacyKey: Option.none(),
+            keys: Option.some(JSON.stringify({ "1": key1Hex })),
+            activeVersion: Option.some("2"),
+          }),
+        );
+        assert.instanceOf(unknownActive, SlackTokenKeyInvalid);
+
+        const badSecret = "totally-not-a-32-byte-secret-value";
+        const invalidKey = yield* Effect.flip(
+          readTokenKeyringBytes({
+            legacyKey: Option.none(),
+            keys: Option.some(JSON.stringify({ "1": badSecret })),
+            activeVersion: Option.some("1"),
+          }),
+        );
+        assert.instanceOf(invalidKey, SlackTokenKeyInvalid);
+        assert.notInclude(invalidKey.message, badSecret);
+      }),
+  );
 });
 
 const some = (value: string) => Option.some(Redacted.make(value));
@@ -155,6 +265,72 @@ describe("the Slack secrets at start-up", () => {
         some(fakeSlackApp.tokenKey),
       ]);
       assert.strictEqual(setUp?.tokenKeyBytes.length, 32);
+      assert.strictEqual(setUp?.tokenKeyVersion, 1);
+      assert.strictEqual(setUp?.tokenKeys?.size, 1);
+    }),
+  );
+
+  it.effect("loads a versioned keyring from SLACK_TOKEN_ENCRYPTION_KEYS", () =>
+    Effect.gen(function* () {
+      const key1Hex = "aa".repeat(32);
+      const key2Hex = "bb".repeat(32);
+      const setUp = yield* slackSetUpOf(
+        [
+          some(fakeSlackApp.clientId),
+          some(fakeSlackApp.clientSecret),
+          some(fakeSlackApp.signingSecret),
+          Option.none(),
+        ],
+        true,
+        false,
+        {
+          tokenKeys: some(JSON.stringify({ "1": key1Hex, "2": key2Hex })),
+          tokenKeyVersion: Option.some("2"),
+        },
+      );
+      assert.strictEqual(setUp?.tokenKeyVersion, 2);
+      assert.strictEqual(setUp?.tokenKeys?.size, 2);
+      assert.strictEqual(setUp?.tokenKeyBytes[0], 0xbb);
+    }),
+  );
+
+  it.effect("vault caches keys per version and decrypts v1 and v2 tokens side by side", () =>
+    Effect.gen(function* () {
+      const key1Bytes = new Uint8Array(32).fill(0x11);
+      const key2Bytes = new Uint8Array(32).fill(0x22);
+      const v1Key = yield* Effect.promise(() => importTokenKey(key1Bytes));
+      const v1Stored = yield* encryptToken(v1Key, "legacy-vault-token", owner);
+
+      const vault = makeSlackTokenVault({
+        run: () => Effect.die(new Error("unexpected db call")),
+        setUp: {
+          clientId: Redacted.make(fakeSlackApp.clientId),
+          clientSecret: Redacted.make(fakeSlackApp.clientSecret),
+          signingSecret: Redacted.make(fakeSlackApp.signingSecret),
+          tokenKeyBytes: key2Bytes,
+          tokenKeyVersion: 2,
+          tokenKeys: new Map([
+            [1, key1Bytes],
+            [2, key2Bytes],
+          ]),
+          askReadMarks: true,
+          botOn: false,
+        },
+        publicOrigin: "http://localhost:1337",
+        slackApi: makeSlackApi(answering(() => Response.json({ ok: true }))),
+        inBackground: () => Effect.void,
+        tellChanged: () => Effect.void,
+        tellBotChanged: () => Effect.void,
+      });
+
+      assert.strictEqual(yield* vault.decrypt(v1Stored, owner), "legacy-vault-token");
+      const v2Stored = yield* vault.encrypt("new-vault-token", owner);
+      assert.strictEqual(v2Stored.keyVersion, 2);
+      assert.strictEqual(yield* vault.decrypt(v2Stored, owner), "new-vault-token");
+      assert.instanceOf(
+        yield* Effect.flip(vault.decrypt({ ...v2Stored, keyVersion: 9 }, owner)),
+        SlackTokenUnreadable,
+      );
     }),
   );
 
@@ -182,6 +358,299 @@ describe("the Slack secrets at start-up", () => {
         }
       }
     }),
+  );
+});
+
+const bytesEqual = (left: Uint8Array, right: Uint8Array): boolean =>
+  left.length === right.length && left.every((value, index) => value === right[index]);
+
+const sameStoredToken = (left: EncryptedSlackToken, right: EncryptedSlackToken): boolean =>
+  left.keyVersion === right.keyVersion &&
+  bytesEqual(left.iv, right.iv) &&
+  bytesEqual(left.ciphertext, right.ciphertext);
+
+describe("Slack token re-encryption", () => {
+  it.effect(
+    "re-encrypts all four tables in batches, supports dry-run, skips concurrent writes, and is idempotent",
+    () =>
+      Effect.gen(function* () {
+        const key1Bytes = new Uint8Array(32).fill(0x31);
+        const key2Bytes = new Uint8Array(32).fill(0x32);
+        const key1 = yield* Effect.promise(() => importTokenKey(key1Bytes));
+        const key2 = yield* Effect.promise(() => importTokenKey(key2Bytes));
+
+        const ws1 = "00000000-0000-4000-8000-000000000001";
+        const ws2 = "00000000-0000-4000-8000-000000000002";
+
+        const accounts: Array<SlackAccountTokenRow> = [
+          {
+            workspaceId: ws1,
+            userId: "user-1",
+            token: yield* encryptToken(key1, "acc-1", { workspaceId: ws1, userId: "user-1" }),
+          },
+          {
+            workspaceId: ws1,
+            userId: "user-2",
+            token: yield* encryptToken(key1, "acc-2", { workspaceId: ws1, userId: "user-2" }),
+          },
+        ];
+        const workspaces: Array<SlackWorkspaceBotTokenRow> = [
+          {
+            workspaceId: ws1,
+            slackTeamId: "T0TEAM1",
+            token: yield* encryptToken(key1, "bot-1", {
+              kind: "bot",
+              workspaceId: ws1,
+              slackTeamId: "T0TEAM1",
+            }),
+          },
+        ];
+        const attempts: Array<SlackOAuthAttemptTokenRow> = [
+          {
+            id: "00000000-0000-4000-8000-000000000101",
+            workspaceId: ws2,
+            userId: "user-3",
+            slackTeamId: "T0TEAM2",
+            token: yield* encryptToken(key1, "attempt-user", {
+              workspaceId: ws2,
+              userId: "user-3",
+            }),
+            botToken: yield* encryptToken(key1, "attempt-bot", {
+              kind: "bot",
+              workspaceId: ws2,
+              slackTeamId: "T0TEAM2",
+            }),
+          },
+        ];
+        const revokes: Array<SlackTokenToRevokeRow> = [
+          {
+            id: "00000000-0000-4000-8000-000000000201",
+            kind: "user",
+            workspaceId: ws1,
+            userId: "user-4",
+            slackTeamId: "T0TEAM1",
+            token: yield* encryptToken(key1, "revoke-user", {
+              workspaceId: ws1,
+              userId: "user-4",
+            }),
+          },
+          {
+            id: "00000000-0000-4000-8000-000000000202",
+            kind: "bot",
+            workspaceId: ws1,
+            userId: "",
+            slackTeamId: "T0TEAM1",
+            token: yield* encryptToken(key1, "revoke-bot", {
+              kind: "bot",
+              workspaceId: ws1,
+              slackTeamId: "T0TEAM1",
+            }),
+          },
+        ];
+
+        const concurrentToken = yield* encryptToken(
+          key2,
+          "concurrent-acc-2",
+          { workspaceId: ws1, userId: "user-2" },
+          2,
+        );
+        let simulatedRace = false;
+
+        const store: SlackTokenReencryptionStore<never> = {
+          listAccounts: ({ activeVersion, batchSize, after }) =>
+            Effect.succeed(
+              accounts
+                .filter((row) => row.token.keyVersion !== activeVersion)
+                .filter(
+                  (row) =>
+                    after === undefined ||
+                    row.workspaceId > after.workspaceId ||
+                    (row.workspaceId === after.workspaceId && row.userId > after.userId),
+                )
+                .slice(0, batchSize),
+            ),
+          updateAccount: ({ workspaceId, userId, previous, next }) =>
+            Effect.sync(() => {
+              const idx = accounts.findIndex(
+                (row) => row.workspaceId === workspaceId && row.userId === userId,
+              );
+              const current = idx >= 0 ? accounts[idx] : undefined;
+              if (current === undefined) {
+                return false;
+              }
+              if (userId === "user-2" && !simulatedRace) {
+                simulatedRace = true;
+                accounts[idx] = { ...current, token: concurrentToken };
+                return false;
+              }
+              if (!sameStoredToken(current.token, previous)) {
+                return false;
+              }
+              accounts[idx] = { ...current, token: next };
+              return true;
+            }),
+          listWorkspaces: ({ activeVersion, batchSize, afterWorkspaceId }) =>
+            Effect.succeed(
+              workspaces
+                .filter((row) => row.token.keyVersion !== activeVersion)
+                .filter(
+                  (row) => afterWorkspaceId === undefined || row.workspaceId > afterWorkspaceId,
+                )
+                .slice(0, batchSize),
+            ),
+          updateWorkspaceBot: ({ workspaceId, previous, next }) =>
+            Effect.sync(() => {
+              const idx = workspaces.findIndex((row) => row.workspaceId === workspaceId);
+              const current = idx >= 0 ? workspaces[idx] : undefined;
+              if (current === undefined || !sameStoredToken(current.token, previous)) {
+                return false;
+              }
+              workspaces[idx] = { ...current, token: next };
+              return true;
+            }),
+          listOAuthAttempts: ({ activeVersion, batchSize, afterId }) =>
+            Effect.succeed(
+              attempts
+                .filter(
+                  (row) =>
+                    (row.token !== undefined && row.token.keyVersion !== activeVersion) ||
+                    (row.botToken !== undefined && row.botToken.keyVersion !== activeVersion),
+                )
+                .filter((row) => afterId === undefined || row.id > afterId)
+                .slice(0, batchSize),
+            ),
+          updateOAuthAttemptToken: ({ id, previous, next }) =>
+            Effect.sync(() => {
+              const idx = attempts.findIndex((row) => row.id === id);
+              const current = idx >= 0 ? attempts[idx] : undefined;
+              if (
+                current === undefined ||
+                current.token === undefined ||
+                !sameStoredToken(current.token, previous)
+              ) {
+                return false;
+              }
+              attempts[idx] = { ...current, token: next };
+              return true;
+            }),
+          updateOAuthAttemptBotToken: ({ id, previous, next }) =>
+            Effect.sync(() => {
+              const idx = attempts.findIndex((row) => row.id === id);
+              const current = idx >= 0 ? attempts[idx] : undefined;
+              if (
+                current === undefined ||
+                current.botToken === undefined ||
+                !sameStoredToken(current.botToken, previous)
+              ) {
+                return false;
+              }
+              attempts[idx] = { ...current, botToken: next };
+              return true;
+            }),
+          listTokensToRevoke: ({ activeVersion, batchSize, afterId }) =>
+            Effect.succeed(
+              revokes
+                .filter((row) => row.token.keyVersion !== activeVersion)
+                .filter((row) => afterId === undefined || row.id > afterId)
+                .slice(0, batchSize),
+            ),
+          updateTokenToRevoke: ({ id, previous, next }) =>
+            Effect.sync(() => {
+              const idx = revokes.findIndex((row) => row.id === id);
+              const current = idx >= 0 ? revokes[idx] : undefined;
+              if (current === undefined || !sameStoredToken(current.token, previous)) {
+                return false;
+              }
+              revokes[idx] = { ...current, token: next };
+              return true;
+            }),
+        };
+
+        const keyringBytes = {
+          activeVersion: 2,
+          keys: new Map([
+            [1, key1Bytes],
+            [2, key2Bytes],
+          ]),
+        };
+
+        // Dry run scans all 7 tokens across 4 tables without mutating any rows.
+        const dry = yield* reencryptSlackTokens(store, keyringBytes, {
+          dryRun: true,
+          batchSize: 1,
+        });
+        assert.strictEqual(dry.activeVersion, 2);
+        assert.strictEqual(dry.dryRun, true);
+        assert.strictEqual(dry.totals.scanned, 7);
+        assert.strictEqual(dry.totals.updated, 0);
+        assert.strictEqual(dry.totals.skipped, 0);
+        assert.strictEqual(accounts[0]?.token.keyVersion, 1);
+
+        // Real run updates 6 tokens and skips user-2 due to concurrent write.
+        const firstRun = yield* reencryptSlackTokens(store, keyringBytes, { batchSize: 1 });
+        assert.strictEqual(firstRun.totals.scanned, 7);
+        assert.strictEqual(firstRun.totals.updated, 6);
+        assert.strictEqual(firstRun.totals.skipped, 1);
+        assert.strictEqual(firstRun.tables.slack_accounts.updated, 1);
+        assert.strictEqual(firstRun.tables.slack_accounts.skipped, 1);
+        assert.strictEqual(firstRun.tables.slack_workspaces.updated, 1);
+        assert.strictEqual(firstRun.tables.slack_oauth_attempts.updated, 2);
+        assert.strictEqual(firstRun.tables.slack_tokens_to_revoke.updated, 2);
+
+        // Second run is idempotent (zero rows remain on older key versions).
+        const secondRun = yield* reencryptSlackTokens(store, keyringBytes, { batchSize: 1 });
+        assert.strictEqual(secondRun.totals.scanned, 0);
+        assert.strictEqual(secondRun.totals.updated, 0);
+        assert.strictEqual(secondRun.totals.skipped, 0);
+
+        // Retiring v1 leaves every re-encrypted token readable under v2 alone.
+        const v2Only = yield* Effect.promise(() =>
+          importTokenKeyring({ activeVersion: 2, keys: new Map([[2, key2Bytes]]) }),
+        );
+        assert.strictEqual(
+          yield* decryptToken(v2Only, accounts[0]!.token, { workspaceId: ws1, userId: "user-1" }),
+          "acc-1",
+        );
+        assert.strictEqual(
+          yield* decryptToken(v2Only, accounts[1]!.token, { workspaceId: ws1, userId: "user-2" }),
+          "concurrent-acc-2",
+        );
+        assert.strictEqual(
+          yield* decryptToken(v2Only, workspaces[0]!.token, {
+            kind: "bot",
+            workspaceId: ws1,
+            slackTeamId: "T0TEAM1",
+          }),
+          "bot-1",
+        );
+        assert.strictEqual(
+          yield* decryptToken(v2Only, attempts[0]!.token!, {
+            workspaceId: ws2,
+            userId: "user-3",
+          }),
+          "attempt-user",
+        );
+        assert.strictEqual(
+          yield* decryptToken(v2Only, attempts[0]!.botToken!, {
+            kind: "bot",
+            workspaceId: ws2,
+            slackTeamId: "T0TEAM2",
+          }),
+          "attempt-bot",
+        );
+        assert.strictEqual(
+          yield* decryptToken(v2Only, revokes[0]!.token, { workspaceId: ws1, userId: "user-4" }),
+          "revoke-user",
+        );
+        assert.strictEqual(
+          yield* decryptToken(v2Only, revokes[1]!.token, {
+            kind: "bot",
+            workspaceId: ws1,
+            slackTeamId: "T0TEAM1",
+          }),
+          "revoke-bot",
+        );
+      }),
   );
 });
 

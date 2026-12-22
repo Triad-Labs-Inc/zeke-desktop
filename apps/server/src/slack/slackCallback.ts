@@ -17,7 +17,8 @@ import {
   SlackUnavailable,
 } from "./slackApi.ts";
 import { slackRedirectUri } from "./slackOAuth.ts";
-import { decryptToken, encryptToken, type TokenKey, type TokenOwner } from "./slackTokens.ts";
+import type { EncryptedSlackToken } from "@zeke/db";
+import type { SlackTokenUnreadable, TokenOwner } from "./slackTokens.ts";
 import { logSlackFailure } from "./slackTokenVault.ts";
 import type { RunDatabase, SlackCallbackOutcome, SlackSetUp } from "./slackTypes.ts";
 
@@ -64,7 +65,11 @@ export interface SlackCallbackDeps {
   readonly setUp: SlackSetUp | undefined;
   readonly publicOrigin: string;
   readonly slackApi: SlackApi;
-  readonly keyOf: (bytes: Uint8Array) => Effect.Effect<TokenKey>;
+  readonly encryptToken: (token: string, owner: TokenOwner) => Effect.Effect<EncryptedSlackToken>;
+  readonly decryptToken: (
+    stored: EncryptedSlackToken,
+    owner: TokenOwner,
+  ) => Effect.Effect<string, SlackTokenUnreadable>;
   readonly queueGrant: (
     owner: TokenOwner,
     grant: { readonly teamId: string | null; readonly slackUserId: string },
@@ -73,7 +78,7 @@ export interface SlackCallbackDeps {
 }
 
 export const makeSlackCallback = (deps: SlackCallbackDeps) => {
-  const { run, setUp, publicOrigin, slackApi, keyOf, queueGrant } = deps;
+  const { run, setUp, publicOrigin, slackApi, encryptToken, decryptToken, queueGrant } = deps;
   const redirectUri = slackRedirectUri(publicOrigin);
 
   return (input: {
@@ -110,7 +115,6 @@ export const makeSlackCallback = (deps: SlackCallbackDeps) => {
       const owner = { workspaceId: attempt.workspaceId, userId: attempt.userId };
       const grantTeamId = grant.teamId;
       const botGrant = grant.bot;
-      const key = yield* keyOf(setUp.tokenKeyBytes);
       /** `auth.test` with the bot's token, asked at most once: whose bot it is. */
       let botIdentity:
         | Option.Option<{
@@ -171,7 +175,7 @@ export const makeSlackCallback = (deps: SlackCallbackDeps) => {
             const held =
               grantTeamId === null ? undefined : yield* run(findReadySlackBotOfTeam(grantTeamId));
             if (held !== undefined && grantTeamId !== null) {
-              const heldToken = yield* decryptToken(key, held.token, {
+              const heldToken = yield* decryptToken(held.token, {
                 kind: "bot",
                 workspaceId: held.workspaceId,
                 slackTeamId: grantTeamId,
@@ -243,7 +247,7 @@ export const makeSlackCallback = (deps: SlackCallbackDeps) => {
             return { kind: "refused" } as const;
           }
           bot = {
-            token: yield* encryptToken(key, Redacted.value(botGrant.token), {
+            token: yield* encryptToken(Redacted.value(botGrant.token), {
               kind: "bot",
               workspaceId: attempt.workspaceId,
               slackTeamId: grantTeamId,
@@ -255,7 +259,7 @@ export const makeSlackCallback = (deps: SlackCallbackDeps) => {
           };
         }
       }
-      const token = yield* encryptToken(key, Redacted.value(grant.token), owner);
+      const token = yield* encryptToken(Redacted.value(grant.token), owner);
       const finishCode = yield* generateOneTimeValue;
       const held = yield* run(
         holdSlackConnectResult(attempt.attemptId, {

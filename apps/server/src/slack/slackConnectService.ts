@@ -48,7 +48,6 @@ import {
 } from "./slackOAuth.ts";
 import { notConnected, notSetUp } from "./slackRefusals.ts";
 import { isSlackSigned } from "./slackSignature.ts";
-import { decryptToken } from "./slackTokens.ts";
 import type { SlackTokenVault } from "./slackTokenVault.ts";
 import type { RunDatabase, SlackChange, SlackSetUp } from "./slackTypes.ts";
 import type { SlackWork } from "./slackWork.ts";
@@ -206,7 +205,7 @@ export interface SlackConnectServiceDeps {
   readonly inBackground: Rooms["Service"]["inBackground"];
   readonly tokens: Pick<
     SlackTokenVault,
-    "keyOf" | "revokeQueuedSoon" | "accountTokenDead" | "botTokenDead"
+    "decrypt" | "revokeQueuedSoon" | "accountTokenDead" | "botTokenDead"
   >;
   readonly readPeopleSoon: (workspaceId: string) => Effect.Effect<PeopleReadOutcome>;
   readonly readChannelsSoon: (workspaceId: string) => Effect.Effect<ReadonlyArray<SlackChange>>;
@@ -256,8 +255,7 @@ export const makeSlackConnectService = (deps: SlackConnectServiceDeps) => {
       if (setUp !== undefined) {
         const stored = yield* run(findSlackAccountToken(member));
         if (stored !== undefined) {
-          const key = yield* tokens.keyOf(setUp.tokenKeyBytes);
-          const readable = yield* decryptToken(key, stored.token, member).pipe(
+          const readable = yield* tokens.decrypt(stored.token, member).pipe(
             Effect.as(true),
             Effect.orElseSucceed(() => false),
           );
@@ -270,15 +268,16 @@ export const makeSlackConnectService = (deps: SlackConnectServiceDeps) => {
         if (setUp.botOn) {
           const bot = yield* run(findSlackBotToken(member.workspaceId));
           if (bot !== undefined) {
-            const key = yield* tokens.keyOf(setUp.tokenKeyBytes);
-            const readable = yield* decryptToken(key, bot.token, {
-              kind: "bot",
-              workspaceId: member.workspaceId,
-              slackTeamId: bot.slackTeamId,
-            }).pipe(
-              Effect.as(true),
-              Effect.orElseSucceed(() => false),
-            );
+            const readable = yield* tokens
+              .decrypt(bot.token, {
+                kind: "bot",
+                workspaceId: member.workspaceId,
+                slackTeamId: bot.slackTeamId,
+              })
+              .pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              );
             if (!readable) {
               yield* tokens.botTokenDead(member.workspaceId, bot.token.iv, "unreadable");
             }

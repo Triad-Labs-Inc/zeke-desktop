@@ -33,14 +33,19 @@ export const backgroundReadBudget = Duration.seconds(8);
 
 /**
  * What a server with the Slack app set up holds: the app's three secrets,
- * the token key's 32 bytes, and whether it asks for the optional scopes of
- * read marks (`slackSetUp.ts` reads them).
+ * the active token key's 32 bytes (and optional full versioned keyring),
+ * and whether it asks for the optional scopes of read marks
+ * (`slackSetUp.ts` reads them).
  */
 export interface SlackSetUp {
   readonly clientId: Redacted.Redacted;
   readonly clientSecret: Redacted.Redacted;
   readonly signingSecret: Redacted.Redacted;
   readonly tokenKeyBytes: Uint8Array;
+  /** Active key version for new encryptions (defaults to `1` when omitted). */
+  readonly tokenKeyVersion?: number;
+  /** All configured token keys by version (defaults to `{ [tokenKeyVersion]: tokenKeyBytes }`). */
+  readonly tokenKeys?: ReadonlyMap<number, Uint8Array>;
   readonly askReadMarks: boolean;
   /** `SLACK_BOT=on`: the bot's scopes are asked for and Zeke Sync can be approved. */
   readonly botOn: boolean;
