@@ -48,6 +48,8 @@ export interface BoardEditorHandle {
   readonly setLook: (look: WhiteboardLook) => void;
   readonly undo: () => void;
   readonly redo: () => void;
+  readonly selectAll: () => void;
+  readonly deleteSelected: () => void;
   readonly focus: () => void;
 }
 
@@ -214,6 +216,8 @@ function Board({
       setLook: (look) => board()?.setLook(look),
       undo: () => board()?.undo(),
       redo: () => board()?.redo(),
+      selectAll: () => board()?.selectAll(),
+      deleteSelected: () => board()?.deleteSelected(),
       focus: () => holder.get()?.focus(),
     };
   }, [holder]);

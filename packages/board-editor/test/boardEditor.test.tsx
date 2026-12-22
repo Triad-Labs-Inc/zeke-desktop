@@ -168,6 +168,42 @@ describe("the host's side", () => {
     expect(onCursor).toHaveBeenLastCalledWith(null);
   });
 
+  it("can select, delete, undo and redo as the app's menu does", () => {
+    const { ref, items } = open(three);
+    act(() => ref.current!.selectAll());
+    act(() => ref.current!.deleteSelected());
+    expect(items()).toEqual([]);
+    act(() => ref.current!.undo());
+    expect(items()).toHaveLength(3);
+    act(() => ref.current!.redo());
+    expect(items()).toEqual([]);
+  });
+
+  it("leaves the app's Back and Forward keys alone, and orders items with the bare ones", () => {
+    const { canvas, ref, items } = open(three);
+    act(() => canvas.focus());
+    act(() => ref.current!.selectAll());
+    for (const key of ["[", "]", "t", "k", ","]) {
+      expect(fireEvent.keyDown(canvas, { key, metaKey: true })).toBe(true);
+    }
+    act(() => list().focus());
+    fireEvent.keyDown(list(), { key: "Home" });
+    expect(fireEvent.keyDown(list(), { key: "]" })).toBe(false);
+    expect(items().map(({ id }) => id)).toEqual(["b", "c", "a"]);
+    expect(fireEvent.keyDown(list(), { key: "[" })).toBe(false);
+    expect(items().map(({ id }) => id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("writes a step of the arrow keys still waiting when the window closes", () => {
+    const { canvas, ref, items } = open([sticky("a", 0, 0)]);
+    act(() => canvas.focus());
+    act(() => ref.current!.selectAll());
+    fireEvent.keyDown(canvas, { key: "ArrowRight" });
+    expect(items()).toMatchObject([{ box: [0, 0, 100, 100] }]);
+    fireEvent(window, new Event("pagehide"));
+    expect(items()).toMatchObject([{ box: [4, 0, 100, 100] }]);
+  });
+
   it("closes the text and hides the tools when the person may no longer edit", async () => {
     const { canvas, user, rerender, items } = open(three);
     act(() => canvas.focus());

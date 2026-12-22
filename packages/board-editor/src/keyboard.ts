@@ -45,12 +45,6 @@ const commandWithModifier = (controller: BoardController, press: KeyPress): bool
     case "0":
       controller.zoomTo(1);
       return true;
-    case "]":
-      controller.reorderSelected("front");
-      return true;
-    case "[":
-      controller.reorderSelected("back");
-      return true;
     default:
       return false;
   }
@@ -96,6 +90,13 @@ export const keyCommand = (controller: BoardController, press: KeyPress): boolea
     case "1":
     case "!":
       controller.showEverything();
+      return true;
+    // Without Command, which the app's Back and Forward take.
+    case "]":
+      controller.reorderSelected("front");
+      return true;
+    case "[":
+      controller.reorderSelected("back");
       return true;
     default: {
       const tool = toolForKey(press.key);

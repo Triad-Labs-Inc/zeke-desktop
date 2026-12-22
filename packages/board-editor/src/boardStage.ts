@@ -65,7 +65,7 @@ const pictureTypes = /^image\/(png|jpeg|gif|webp)$/;
 const isOwnKey = (target: EventTarget | null, key: string): boolean => {
   if (!(target instanceof HTMLElement)) return false;
   if (target.matches("input, textarea, select, [contenteditable]")) return true;
-  if (target.closest("[data-board-keys='own']") !== null && !/^[a-z]$/i.test(key)) {
+  if (target.closest("[data-board-keys='own']") !== null && !/^[a-z[\]]$/i.test(key)) {
     return key !== "Delete" && key !== "Backspace" && key !== "Escape";
   }
   return target.matches("button, [role='menuitem']") && (key === " " || key === "Enter");
@@ -398,6 +398,8 @@ export class BoardStage {
     root.addEventListener("keydown", this.#onKeyDown, { signal });
     root.addEventListener("keyup", this.#onKeyUp, { signal });
     window.addEventListener("blur", this.#releaseKeys, { signal });
+    // A closing window does not unmount the board: what waits is written now.
+    window.addEventListener("pagehide", this.#releaseKeys, { signal });
     surface.addEventListener("blur", this.#releaseKeys, { signal });
     root.addEventListener("copy", (event) => this.#onCopy(event, false), { signal });
     root.addEventListener("cut", (event) => this.#onCopy(event, true), { signal });
