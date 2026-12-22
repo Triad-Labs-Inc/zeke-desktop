@@ -212,6 +212,20 @@ export const GenerateTitleCommand = Schema.TaggedStruct("GenerateTitle", {
   prompt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8_000)),
 });
 
+export const ProviderSetupStep = Schema.Literals(["install", "sign_in"]);
+export type ProviderSetupStep = typeof ProviderSetupStep.Type;
+
+/** One click-started setup step for a provider Studio can install and sign in to. */
+export const RunProviderSetupCommand = Schema.TaggedStruct("RunProviderSetup", {
+  probeId: StudioNonEmptyId,
+  provider: StudioProvider,
+  step: ProviderSetupStep,
+});
+
+export const CancelProviderSetupCommand = Schema.TaggedStruct("CancelProviderSetup", {
+  provider: StudioProvider,
+});
+
 export const RetireSessionsCommand = Schema.TaggedStruct("RetireSessions", {
   provider: StudioProvider,
   configDir: Schema.NullOr(Schema.String),
@@ -240,6 +254,8 @@ export const MainToRunnerMessage = Schema.Union([
   ProbeLivenessCommand,
   ProbeCapabilitiesCommand,
   GenerateTitleCommand,
+  RunProviderSetupCommand,
+  CancelProviderSetupCommand,
   RetireSessionsCommand,
   ShutdownCommand,
 ]);
@@ -354,6 +370,19 @@ export const TitleGeneratedEvent = Schema.TaggedStruct("TitleGenerated", {
   title: Schema.NullOr(Schema.String.check(Schema.isMaxLength(200))),
 });
 
+/** How a `RunProviderSetup` step ended; `message` is the plain reason when it failed. */
+export const ProviderSetupFinishedEvent = Schema.TaggedStruct("ProviderSetupFinished", {
+  probeId: StudioNonEmptyId,
+  outcome: Schema.Literals(["done", "cancelled", "failed"]),
+  message: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
+});
+
+/** What a setup step tells the window. */
+export type ProviderSetupResult = Pick<
+  typeof ProviderSetupFinishedEvent.Type,
+  "outcome" | "message"
+>;
+
 export const ShutdownCompleteEvent = Schema.TaggedStruct("ShutdownComplete", {});
 
 export const RunnerErrorEvent = Schema.TaggedStruct("RunnerError", {
@@ -390,6 +419,7 @@ export const RunnerToMainMessage = Schema.Union([
   LivenessReportEvent,
   CapabilitiesReportEvent,
   TitleGeneratedEvent,
+  ProviderSetupFinishedEvent,
   ShutdownCompleteEvent,
   RunnerErrorEvent,
 ]);

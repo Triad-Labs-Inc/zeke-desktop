@@ -154,6 +154,11 @@ export type StudioPreviewLoadState =
       readonly message: string;
     };
 
+export interface StudioProviderSetupState {
+  readonly phase: "installing" | "signing_in" | null;
+  readonly error: string | null;
+}
+
 export interface StudioStoreState {
   readonly scope: StudioScope | null;
   readonly scopeGeneration: number;
@@ -242,6 +247,8 @@ export interface StudioStoreState {
   readonly loadingHandoffPreview: boolean;
   readonly pendingHandoff: StudioPendingHandoff | null;
   readonly actionError: string | null;
+  /** One-click setup in progress, or why it last failed. Shared by every card for the provider. */
+  readonly providerSetup: Readonly<Partial<Record<StudioProvider, StudioProviderSetupState>>>;
 }
 
 export type StudioDownloadsExportAnswer =
@@ -276,8 +283,10 @@ export interface StudioStoreActions {
   readonly triggerProviderAction: (
     provider: StudioProvider,
     action: StudioProviderActionKind,
-    authUrl?: string | null,
   ) => Promise<StudioProviderActionResult | null>;
+  /** Installs what is missing, then signs in. Safe to call again after a failure. */
+  readonly setUpProvider: (provider: StudioProvider) => Promise<void>;
+  readonly cancelProviderSetup: (provider: StudioProvider) => void;
   readonly sendPrompt: (prompt: string, targetOverride?: RunTarget) => Promise<boolean>;
   readonly requestHandoffOrSend: (rawPrompt: string) => Promise<boolean>;
   readonly confirmHandoff: () => Promise<boolean>;
@@ -554,6 +563,7 @@ export const initialScopedFields = (): Omit<
   loadingHandoffPreview: false,
   pendingHandoff: null,
   actionError: null,
+  providerSetup: {},
 });
 
 /**

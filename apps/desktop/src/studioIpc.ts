@@ -1,4 +1,5 @@
 import type {
+  ProviderSetupResult,
   RunnerProviderCapability,
   RunTarget,
   StudioActivityItem,
@@ -211,13 +212,15 @@ export type StudioRecoverMode = "retry" | "continue";
 
 export const studioProviderActionKinds = [
   "open_install_url",
-  "open_auth_url",
   "copy_install",
   "copy_login",
   "copy_logout",
   "connect",
   "disconnect",
   "recheck",
+  "install",
+  "sign_in",
+  "cancel_setup",
 ] as const;
 
 export type StudioProviderActionKind = (typeof studioProviderActionKinds)[number];
@@ -651,13 +654,14 @@ export interface StudioRecoverRunRequest extends StudioExpectedScopeGuard {
 export interface StudioProviderActionRequest extends StudioExpectedScopeGuard {
   readonly provider: StudioProvider;
   readonly action: StudioProviderActionKind;
-  readonly authUrl?: string | null;
 }
 
 export interface StudioProviderActionResult {
   readonly copiedText?: string;
   readonly openedUrl?: string;
   readonly capabilities?: ReadonlyArray<RunnerProviderCapability>;
+  /** How an `install` or `sign_in` step ended. */
+  readonly setup?: ProviderSetupResult;
 }
 
 export interface StudioPickAttachmentsRequest extends StudioExpectedScopeGuard {

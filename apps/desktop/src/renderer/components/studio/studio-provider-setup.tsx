@@ -10,9 +10,10 @@ import {
   RefreshCwIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { extractValidatedGoogleAuthUrl } from "../../../studio/googleAuthUrl.ts";
+import { hasGuidedSetup } from "../../../studio/providerSetup.ts";
 import type { StudioProviderActionKind, StudioProviderActionResult } from "../../../studioIpc.ts";
 import { studioProviderConsumerLabels, studioProviderLabels } from "../../lib/studioModels.ts";
+import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
@@ -21,7 +22,6 @@ import { StudioProviderIcon } from "./studio-provider-icons.tsx";
 export type StudioProviderActionHandler = (
   provider: StudioProvider,
   action: StudioProviderActionKind,
-  authUrl?: string | null,
 ) => Promise<StudioProviderActionResult | null>;
 
 /**
@@ -49,14 +49,6 @@ export const studioRecoveryKind = (
   return probing ? "probing" : "unavailable";
 };
 
-/** The Google sign-in link a signed-out Antigravity reported, only when it passes validation. */
-export const verifiedGoogleSignInUrl = (
-  capability: RunnerProviderCapability | undefined,
-): string | null =>
-  capability?.provider === "antigravity" && capability.status === "signed_out"
-    ? extractValidatedGoogleAuthUrl(capability.detail)
-    : null;
-
 /**
  * Runs one provider action with a busy flag and a short "copied" note, and
  * ignores answers that arrive after unmount.
@@ -81,13 +73,13 @@ export const useStudioProviderActionRunner = (
   }, []);
 
   const run = useCallback(
-    async (action: StudioProviderActionKind, authUrl?: string | null) => {
+    async (action: StudioProviderActionKind) => {
       const tracksBusy = action === "connect" || action === "disconnect" || action === "recheck";
       if (tracksBusy) {
         setBusy(true);
       }
       try {
-        const result = await onAction(provider, action, authUrl);
+        const result = await onAction(provider, action);
         if (mountedRef.current && result?.copiedText !== undefined) {
           setCopiedAction(action);
           if (copiedTimerRef.current !== null) {
@@ -110,6 +102,71 @@ export const useStudioProviderActionRunner = (
   );
 
   return { busy, copiedAction, run };
+};
+
+/**
+ * One-click setup for a provider Studio can install and sign in with, or `null`
+ * when there is nothing to set up or Studio can only hand over a command.
+ */
+export const useStudioGuidedSetup = (
+  provider: StudioProvider,
+  status: StudioRecoveryKind | undefined,
+) => {
+  const state = useStudioStore((s) => s.providerSetup[provider]);
+  const actions = useStudioStore((s) => s.actions);
+  const phase = state?.phase ?? null;
+  const applies =
+    status === "not_installed" || status === "unsupported_version" || status === "signed_out";
+  if (!hasGuidedSetup(provider) || (!applies && phase === null)) {
+    return null;
+  }
+  const name = studioProviderConsumerLabels[provider];
+  return {
+    phase,
+    error: state?.error ?? null,
+    startLabel:
+      status === "signed_out"
+        ? "Sign in with Google"
+        : status === "unsupported_version"
+          ? `Update ${name}`
+          : `Set up ${name}`,
+    progressLabel:
+      phase === "installing"
+        ? `${status === "unsupported_version" ? "Updating" : "Installing"} the Antigravity CLI. This can take a minute.`
+        : phase === "signing_in"
+          ? "Finish signing in with Google in your browser."
+          : null,
+    start: () => {
+      void actions.setUpProvider(provider);
+    },
+    cancel: () => actions.cancelProviderSetup(provider),
+  };
+};
+
+const guidedRecoveryCopy = (
+  kind: "not_installed" | "unsupported_version" | "signed_out",
+  capability: RunnerProviderCapability | undefined,
+): { readonly heading: string; readonly body: string } => {
+  switch (kind) {
+    case "not_installed":
+      return {
+        heading: "Set up Antigravity",
+        body: "Studio runs Google's installer for the Antigravity CLI, which also adds it to your shell profile, then opens Google sign-in in your browser. Antigravity keeps your sign-in; Zeke never sees it.",
+      };
+    case "unsupported_version": {
+      const found = capability?.version ?? null;
+      return {
+        heading: `Update the Antigravity CLI to ${capability?.minimumVersion ?? "the latest version"} or newer`,
+        body: `${found !== null ? `Found version ${found}. ` : ""}Studio runs the CLI's own update for you.`,
+      };
+    }
+    case "signed_out":
+      break;
+  }
+  return {
+    heading: "Sign in to Antigravity",
+    body: "Google sign-in opens in your browser. Antigravity keeps your sign-in; Zeke never stores your password or tokens.",
+  };
 };
 
 const recoveryCopy = (
@@ -169,10 +226,9 @@ const recoveryCopy = (
  * Plain-English recovery card for one AI that is not ready in Studio.
  *
  * Security & UX invariants:
- * - Studio never downloads or installs anything silently and never stores
- *   provider credentials, tokens, or emails: every step is a click.
- * - Only opens static allowlisted vendor pages or a strictly validated
- *   `https://accounts.google.com` Antigravity sign-in link (Main checks it again).
+ * - Studio never downloads or installs anything without a click and never
+ *   stores provider credentials, tokens, or emails.
+ * - Only opens static allowlisted vendor pages.
  * - Terminal commands sit behind a disclosure, off the main path.
  */
 export function StudioProviderSetupCard({
@@ -190,16 +246,23 @@ export function StudioProviderSetupCard({
 }) {
   const { busy, copiedAction, run } = useStudioProviderActionRunner(provider, onAction);
   const kind = studioRecoveryKind(capability, probing);
+  const guided = useStudioGuidedSetup(provider, kind);
   if (kind === "ready") {
     return null;
   }
 
   const name = studioProviderConsumerLabels[provider];
-  const { heading, body } = recoveryCopy(kind, provider, capability);
+  const { heading, body } =
+    guided !== null &&
+    (kind === "not_installed" || kind === "unsupported_version" || kind === "signed_out")
+      ? guidedRecoveryCopy(kind, capability)
+      : recoveryCopy(kind, provider, capability);
   const needsInstall = kind === "not_installed" || kind === "unsupported_version";
-  const googleUrl = verifiedGoogleSignInUrl(capability);
+  // Google's installer stops when `agy` exists, so an outdated one gets no install command.
   const terminalCommand = needsInstall
-    ? (capability?.installCommand ?? null)
+    ? guided !== null && kind === "unsupported_version"
+      ? null
+      : (capability?.installCommand ?? null)
     : kind === "signed_out"
       ? (capability?.authCommand ?? null)
       : null;
@@ -250,7 +313,25 @@ export function StudioProviderSetupCard({
             </Button>
           ) : null}
 
-          {needsInstall ? (
+          {guided !== null && guided.phase === null ? (
+            <Button type="button" size="md" onClick={guided.start}>
+              {guided.startLabel}
+            </Button>
+          ) : null}
+
+          {guided !== null && guided.phase !== null ? (
+            <>
+              <span role="status" className="inline-flex items-center gap-1.5 text-foreground">
+                <Loader2Icon aria-hidden="true" className="size-3.5 animate-spin" />
+                {guided.progressLabel}
+              </span>
+              <Button type="button" variant="outline" size="md" onClick={guided.cancel}>
+                Cancel
+              </Button>
+            </>
+          ) : null}
+
+          {needsInstall && guided === null ? (
             <Button
               type="button"
               size="md"
@@ -264,24 +345,9 @@ export function StudioProviderSetupCard({
             </Button>
           ) : null}
 
-          {googleUrl !== null ? (
+          {kind === "signed_out" && guided === null ? (
             <Button
               type="button"
-              size="md"
-              onClick={() => {
-                void run("open_auth_url", googleUrl);
-              }}
-              className="gap-1.5"
-            >
-              <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-              Open Google sign-in
-            </Button>
-          ) : null}
-
-          {kind === "signed_out" ? (
-            <Button
-              type="button"
-              variant={googleUrl !== null ? "outline" : "default"}
               size="md"
               onClick={() => {
                 void run("copy_login");
@@ -301,7 +367,7 @@ export function StudioProviderSetupCard({
             </Button>
           ) : null}
 
-          {kind !== "disconnected" ? (
+          {kind !== "disconnected" && (guided === null || guided.phase === null) ? (
             <Button
               type="button"
               variant="outline"
@@ -322,7 +388,13 @@ export function StudioProviderSetupCard({
         </div>
       )}
 
-      {needsInstall && terminalCommand !== null ? (
+      {guided !== null && guided.error !== null ? (
+        <p role="alert" className="text-destructive">
+          {guided.error}
+        </p>
+      ) : null}
+
+      {(needsInstall || guided !== null) && terminalCommand !== null ? (
         <Collapsible>
           <CollapsibleTrigger variant="disclosure">
             <ChevronRightIcon aria-hidden="true" />
@@ -345,14 +417,18 @@ export function StudioProviderSetupCard({
                 ) : (
                   <CopyIcon aria-hidden="true" className="size-3" />
                 )}
-                {copiedAction === copyAction ? "Copied" : "Copy install command"}
+                {copiedAction === copyAction
+                  ? "Copied"
+                  : needsInstall
+                    ? "Copy install command"
+                    : "Copy sign-in command"}
               </Button>
             </div>
           </CollapsiblePanel>
         </Collapsible>
       ) : null}
 
-      {kind === "signed_out" && terminalCommand !== null ? (
+      {kind === "signed_out" && guided === null && terminalCommand !== null ? (
         <p className="text-[12px]/4 text-muted-foreground">
           {isStudioByokProvider(provider)
             ? "Paste it in Terminal and add a key or model there. Studio notices when you come back."

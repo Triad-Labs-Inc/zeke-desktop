@@ -1,4 +1,6 @@
 import type {
+  ProviderSetupResult,
+  ProviderSetupStep,
   RunnerModelInfo,
   RunnerModelOptionDescriptor,
   RunnerProviderCapability,
@@ -262,6 +264,11 @@ export interface HarnessAdapter extends ExecutionBackend {
    * on any failure; never throws for a provider error.
    */
   readonly generateTitle?: (input: AdapterTitleInput) => Promise<string | null>;
+  /** Installs or signs in to the CLI after a click. Optional: others copy a command instead. */
+  readonly runSetupStep?: (
+    step: ProviderSetupStep,
+    abortSignal: AbortSignal,
+  ) => Promise<ProviderSetupResult>;
 }
 
 export interface AdapterTitleInput {

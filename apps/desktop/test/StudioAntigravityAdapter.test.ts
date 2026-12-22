@@ -96,7 +96,7 @@ describe("Antigravity ACP Contract, Discovery & Live Model Selection", () => {
     });
     assert.strictEqual(notInstalled.status, "not_installed");
     assert.strictEqual(notInstalled.authCommand, "agy login");
-    assert.include(notInstalled.installCommand ?? "", "antigravity.google/download");
+    assert.include(notInstalled.installCommand ?? "", "antigravity.google/cli/install.sh");
 
     const oldVersion = await probeProviderCapability(spec, {
       deps: {
