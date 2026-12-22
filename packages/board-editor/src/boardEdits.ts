@@ -25,6 +25,7 @@ import {
 } from "@zeke/shared/whiteboard";
 import * as Y from "yjs";
 import type { BoardModel } from "./boardModel.ts";
+import { bytesToRestore } from "./undoBytes.ts";
 import { textChange } from "./textChange.ts";
 import { boxHoldingText, clampFontSize, headingSize, type MeasureText } from "./textLayout.ts";
 
@@ -111,16 +112,25 @@ export class BoardEdits {
     return this.#undo.canRedo();
   }
 
+  /** Takes back the last step; `false` when there is none, or the board has no room for what it brings back. */
   undo(): boolean {
-    if (!this.#rules.canEdit()) return false;
+    if (!this.#allowsRestoring(this.#undo.undoStack)) return false;
     this.#typing = null;
     return this.#restoreWhole(() => this.#undo.undo() !== null);
   }
 
+  /** {@link undo}, for the step last taken back. */
   redo(): boolean {
-    if (!this.#rules.canEdit()) return false;
+    if (!this.#allowsRestoring(this.#undo.redoStack)) return false;
     this.#typing = null;
     return this.#restoreWhole(() => this.#undo.redo() !== null);
+  }
+
+  /** Whether the board has room for the last step of `stack` run backwards; what only removes always fits. */
+  #allowsRestoring(stack: ReadonlyArray<Y.UndoManager["undoStack"][number]>): boolean {
+    if (!this.#rules.canEdit()) return false;
+    const bytes = bytesToRestore(this.#ydoc, stack);
+    return bytes <= 0 || this.#allowsChanging(bytes);
   }
 
   /**

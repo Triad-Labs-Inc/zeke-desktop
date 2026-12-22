@@ -1,4 +1,8 @@
-import { type NewWhiteboardItem } from "@zeke/doc-format/whiteboardEditing";
+import {
+  addWhiteboardItems,
+  deleteWhiteboardItems,
+  type NewWhiteboardItem,
+} from "@zeke/doc-format/whiteboardEditing";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import type * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +12,7 @@ import { boardCapacityBytes, storedBytesOf } from "../src/fullness.ts";
 import {
   arrow,
   boardWith,
+  copyOf,
   filledBoard,
   measure,
   openBoard,
@@ -238,5 +243,145 @@ describe("a change to what is there", () => {
     board.controller.edits.delete(["fill0", "fill1", "fill2"]);
     board.controller.addSticky([0, 0]);
     expect(board.items().at(-1)).not.toMatchObject({ color: "clay" });
+  });
+});
+
+/** Someone else adds `items` to the board. */
+const theyAdd = (board: TestBoard, items: ReadonlyArray<NewWhiteboardItem>) => {
+  const { other, sync } = copyOf(board.ydoc);
+  addWhiteboardItems(other, items);
+  sync();
+  return { other, sync };
+};
+
+const longOnes = (name: string, count: number) =>
+  Array.from({ length: count }, (_, i) => sticky(`${name}${i}`, 0, 0, { text: long }));
+
+describe("undo and redo on a full board", () => {
+  it("bring back nothing the board has no room for, and keep the step for later", () => {
+    const board = openBoard(filledBoard(boardCapacityBytes, longOnes("mine", 4)));
+    const { controller } = board;
+    controller.edits.delete(["mine0", "mine1", "mine2", "mine3"]);
+    const { other, sync } = theyAdd(board, longOnes("theirs", 4));
+    const full = board.items();
+    controller.undo();
+    expect(noticeOf(board)).toBe(boardRefusals.tooLarge);
+    expect(board.items()).toEqual(full);
+    expect(controller.snapshot().canUndo).toBe(true);
+    deleteWhiteboardItems(other, ["theirs0", "theirs1", "theirs2", "theirs3"]);
+    sync();
+    controller.dismissNotice();
+    controller.undo();
+    expect(noticeOf(board)).toBeNull();
+    expect(board.item("mine3")).toMatchObject({ text: long });
+
+    controller.edits.delete(["mine0"]);
+    controller.undo();
+    controller.edits.add(longOnes("more", 1));
+    controller.edits.delete(["more0"]);
+    controller.undo();
+    expect(storedBytesOf(board.ydoc)).toBeLessThan(docMaxEncodedBytes);
+  });
+
+  it("refuse a redo the board has no room for, and keep it for later", () => {
+    const board = openBoard(filledBoard(boardCapacityBytes - 45_000));
+    const { controller } = board;
+    controller.edits.add(longOnes("mine", 4));
+    controller.undo();
+    const { other, sync } = theyAdd(board, longOnes("theirs", 4));
+    controller.redo();
+    expect(noticeOf(board)).toBe(boardRefusals.tooLarge);
+    expect(board.item("mine0")).toBeUndefined();
+    expect(controller.snapshot().canRedo).toBe(true);
+    deleteWhiteboardItems(other, ["theirs0", "theirs1", "theirs2", "theirs3"]);
+    sync();
+    controller.redo();
+    expect(board.item("mine3")).toMatchObject({ text: long });
+  });
+
+  it("never outgrow the document by repeating", () => {
+    const all = Array.from({ length: 1_000 }, (_, i) => `s${i}`);
+    const board = openBoard(
+      filledBoard(
+        boardCapacityBytes - 10_000,
+        all.map((id, i) => sticky(id, i, 0)),
+      ),
+    );
+    const { controller } = board;
+    controller.edits.move(all, 13.3, 7.7, []);
+    for (let time = 0; time < 10; time += 1) {
+      controller.undo();
+      controller.redo();
+    }
+    expect(noticeOf(board)).toBe(boardRefusals.tooLarge);
+    expect(storedBytesOf(board.ydoc)).toBeLessThan(docMaxEncodedBytes);
+  });
+
+  it("always take back an addition, though others filled the board past its limit", () => {
+    const board = openBoard(filledBoard(boardCapacityBytes - 45_000));
+    const { controller } = board;
+    controller.addSticky([0, 0]);
+    controller.stopEditing();
+    controller.edits.add(longOnes("mine", 2));
+    theyAdd(board, longOnes("theirs", 6));
+    expect(storedBytesOf(board.ydoc)).toBeGreaterThan(docMaxEncodedBytes);
+    controller.undo();
+    expect(board.item("mine0")).toBeUndefined();
+    controller.undo();
+    expect(noticeOf(board)).toBeNull();
+    expect(controller.snapshot().canUndo).toBe(false);
+  });
+
+  it("weigh the step that is run, past those that change nothing by now", () => {
+    const board = openBoard(filledBoard(boardCapacityBytes, longOnes("mine", 4)));
+    const { controller } = board;
+    controller.edits.delete(["mine0", "mine1", "mine2", "mine3"]);
+    controller.edits.add([sticky("brief", 0, 0)]);
+    const { other, sync } = theyAdd(board, longOnes("theirs", 4));
+    deleteWhiteboardItems(other, ["brief"]);
+    sync();
+    const full = board.items();
+    controller.undo();
+    expect(noticeOf(board)).toBe(boardRefusals.tooLarge);
+    expect(board.items()).toEqual(full);
+  });
+
+  it("ask for what they bring back and not much more, after others of their kind too", () => {
+    const ydoc = boardWith(stickies());
+    const { edits, of } = noted(ydoc);
+    const steps: ReadonlyArray<() => void> = [
+      () => edits.move(most, 13.25, 7.75, most),
+      () => edits.style(most, { color: "blue" }),
+      () => edits.delete(most.slice(0, 500)),
+      () => void edits.add(longOnes("new", 3)),
+      () => edits.setBox(ids[999]!, [0, 0, 300, 300]),
+      () => edits.type(ids[999]!, (text) => text.insert(3, long.slice(0, 5_000))),
+      () => edits.type(ids[999]!, (text) => text.delete(0, 4_000)),
+    ];
+    for (const step of steps) {
+      step();
+      edits.endTyping();
+    }
+    for (let round = 0; round < 3; round += 1) {
+      for (const run of [() => edits.undo(), () => edits.redo()]) {
+        for (let time = 0; time < steps.length; time += 1) {
+          const { asked, took } = of(run);
+          expect(asked).toBeGreaterThanOrEqual(took);
+          expect(asked - Math.max(0, took)).toBeLessThan(60_000);
+        }
+      }
+    }
+  });
+
+  it("weigh a text put back in place of a long one as the little it adds", () => {
+    const board = openBoard(filledBoard(boardCapacityBytes, longOnes("mine", 1)));
+    const { edits } = board.controller;
+    edits.type("mine0", (text) => {
+      text.delete(0, 10_000);
+      text.insert(0, "y".repeat(10_000));
+    });
+    board.controller.undo();
+    expect(noticeOf(board)).toBeNull();
+    expect(board.item("mine0")).toMatchObject({ text: long });
   });
 });
