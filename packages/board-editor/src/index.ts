@@ -17,6 +17,7 @@ export type {
   BoardCardPicture,
   BoardCardResult,
   BoardCardResults,
+  BoardCardSource,
 } from "./cards.ts";
 export {
   type BoardCommentPin,

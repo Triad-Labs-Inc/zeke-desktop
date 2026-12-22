@@ -16,7 +16,7 @@ import { type BoardController, boardNotices, type BoardSnapshot } from "./boardC
 import { BoardStage } from "./boardStage.ts";
 import type { BoardPart, BoardPictureOptions } from "./boardPicture.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
-import type { BoardCardHost } from "./cards.ts";
+import { type BoardCardHost, cardHostOf, type BoardCardSource } from "./cards.ts";
 import { CommentPins, NewCommentPin, placeComments } from "./CommentPins.tsx";
 import { type BoardComments, commentLabel } from "./comments.ts";
 import type { BoardFullness } from "./fullness.ts";
@@ -79,8 +79,8 @@ export interface BoardEditorProps {
   readonly onCursor: (cursor: DocBoardCursor | null) => void;
   /** Without it no picture can be added, and those there show as placeholders. */
   readonly pictures?: BoardPictureHost;
-  /** What cards show this person. Without it none can be added, and those there wait. */
-  readonly cards?: BoardCardHost;
+  /** What cards show this person: only a host's can be added and opened. Without it those there wait. */
+  readonly cards?: BoardCardSource | BoardCardHost;
   /** Only for who may comment: without it nothing of the comments is read or shown. */
   readonly comments?: BoardComments;
   readonly onStatus?: (status: BoardStatus) => void;
@@ -300,6 +300,7 @@ function Board({
   const leavePins = useCallback(() => holder.get()?.focus(), [holder]);
   const pickPicture = () => picker.current?.click();
   const takesPictures = pictures !== undefined;
+  const cardHelp = cardHostOf(cards) === null ? "" : " Enter opens a card.";
 
   return (
     <div
@@ -337,8 +338,8 @@ function Board({
       </div>
       <p id={helpId} className="zeke-board-hidden">
         {snapshot?.canEdit === true
-          ? "Press a tool's key, then Enter, to add an item. Press Tab for the list of items. Arrow keys move what is selected. Enter opens a card."
-          : "Press Tab for the list of items. Arrow keys move around the board. Enter opens a card."}
+          ? `Press a tool's key, then Enter, to add an item. Press Tab for the list of items. Arrow keys move what is selected.${cardHelp}`
+          : `Press Tab for the list of items. Arrow keys move around the board.${cardHelp}`}
       </p>
       {controller !== null && snapshot !== null && (
         <>
@@ -381,7 +382,7 @@ function Board({
               theme={theme}
               onUsed={focusBoard}
               onAddPicture={takesPictures ? pickPicture : undefined}
-              cards={cards}
+              cards={cardHostOf(cards) ?? undefined}
               isCommenting={isWriting && snapshot.tool === "select"}
             />
           )}

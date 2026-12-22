@@ -48,6 +48,8 @@ export interface BoardCardContent {
  */
 export type BoardCard =
   | { readonly status: "loading" }
+  /** There is nothing to show and no more to come, such as on a private copy that froze nothing. */
+  | { readonly status: "blank" }
   | { readonly status: "failed" }
   | { readonly status: "locked" }
   | { readonly status: "ready"; readonly content: BoardCardContent };
@@ -84,12 +86,17 @@ export interface BoardCardChoices {
   readonly range?: string;
 }
 
-export interface BoardCardHost {
-  /** What is known of a card now; asks for nothing. */
-  readonly get: (target: WhiteboardCardTarget) => BoardCard;
+/** What a board's cards show, for a board they are only drawn on. */
+export interface BoardCardSource {
+  /** What is known of a card now; asks for nothing. `itemId` is the card's own id. */
+  readonly get: (target: WhiteboardCardTarget, itemId: string) => BoardCard;
   /** The cards on the screen or close to it, nearest the middle first. Told at each drawing. */
   readonly show: (targets: ReadonlyArray<WhiteboardCardTarget>) => void;
   readonly subscribe: (listener: () => void) => () => void;
+}
+
+/** A source whose cards can also be opened, added and pointed elsewhere. */
+export interface BoardCardHost extends BoardCardSource {
   /** Goes to the document or message itself. */
   readonly open: (target: WhiteboardCardTarget) => void;
   /** What a link names; `null` when it is not a card's. */
@@ -108,18 +115,24 @@ export const cardWords = {
   failed: "Couldn’t load this",
 } as const;
 
+/** `cards` when it can do more than show them. */
+export const cardHostOf = (
+  cards: BoardCardSource | BoardCardHost | null | undefined,
+): BoardCardHost | null => (cards != null && "search" in cards ? cards : null);
+
 const loadingCard: BoardCard = { status: "loading" };
 
-/** What `host` knows of a card; without a host every card waits. */
+/** What `source` knows of a card; without one every card waits. */
 export const cardOf = (
-  host: Pick<BoardCardHost, "get"> | null,
-  { target }: WhiteboardCard,
-): BoardCard => host?.get(target) ?? loadingCard;
+  source: Pick<BoardCardSource, "get"> | null,
+  { id, target }: WhiteboardCard,
+): BoardCard => source?.get(target, id) ?? loadingCard;
 
 /** What a screen reader says for a card. */
 export const cardLabel = (card: BoardCard): string => {
   if (card.status === "ready") return card.content.label;
   if (card.status === "locked") return "You can't open this";
+  if (card.status === "blank") return "Card, nothing to show";
   return card.status === "failed" ? "Card, couldn't load" : "Card, loading";
 };
 

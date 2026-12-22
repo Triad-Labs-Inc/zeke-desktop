@@ -243,14 +243,14 @@ describe("a card's content", () => {
     });
     const painter = new ScenePainter(canvas.context, recordingCanvas().context, items);
     const contentNow = () => {
-      const card = cards.host.get({ kind: "doc", docId: "" });
+      const card = cards.host.get({ kind: "doc", docId: "" }, "a");
       return card.status === "ready" ? card.content : null;
     };
     painter.drawScene(controller, 1);
     painter.drawScene(controller, 1);
     expect(drawn).toHaveBeenCalledTimes(1);
     // The same slide with another line under it is not drawn again.
-    const card = cards.host.get({ kind: "doc", docId: "" });
+    const card = cards.host.get({ kind: "doc", docId: "" }, "a");
     const body = card.status === "ready" ? card.content.body : undefined;
     cards.set(ready({ footer: null, ...(body === undefined ? {} : { body }) }));
     items.keepCurrentCards(contentNow);
