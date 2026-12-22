@@ -97,10 +97,6 @@ export default function StudioBoardEditor({
   const { fileId } = payload;
   // The workspace the board was opened in: everything of it is read and saved there or nowhere.
   const [boardScope] = useState(() => scope ?? undefined);
-  const latest = useRef(actions);
-  useEffect(() => {
-    latest.current = actions;
-  });
   const board = useRef<BoardEditorHandle>(null);
   const titleField = useRef<HTMLInputElement>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -154,7 +150,7 @@ export default function StudioBoardEditor({
         const asset = session.assetOf(assetId);
         return asset === undefined || boardScope === undefined
           ? Promise.reject(new Error("The picture is gone."))
-          : latest.current.readBoardPicture(asset.libraryFileId, boardScope);
+          : actions.readBoardPicture(asset.libraryFileId, boardScope);
       },
       upload: async (file) => {
         if (file.size > docImageMaxBytes) {
@@ -164,7 +160,7 @@ export default function StudioBoardEditor({
         const answer = await file
           .arrayBuffer()
           .then((bytes) =>
-            latest.current.importDocImage({ name: file.name, bytes: new Uint8Array(bytes) }),
+            actions.importDocImage({ name: file.name, bytes: new Uint8Array(bytes) }),
           )
           .catch(() => ({ ok: false, message: notAdded }) as const);
         if (!answer.ok) {
@@ -178,7 +174,7 @@ export default function StudioBoardEditor({
         return { assetId, width, height };
       },
     }),
-    [session, boardScope],
+    [session, boardScope, actions],
   );
   const cards = useMemo(
     () => new StudioBoardCards(session.ydoc, pictures.resolve),
@@ -216,7 +212,7 @@ export default function StudioBoardEditor({
 
   const duplicate = () => {
     setIsDuplicating(true);
-    void latest.current
+    void actions
       .duplicateBoard(shownTitle, session.contents())
       .then(setProblem)
       .finally(() => setIsDuplicating(false));

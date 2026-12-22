@@ -19,7 +19,7 @@ const joined = () => {
   type Listener = (event: { readonly sender: { readonly id: number } }, id: unknown) => void;
   const inMain = new Set<Listener>();
   const saveIn = makeStudioEditorSaves({
-    on: ((_channel: string, listener: Listener) => inMain.add(listener)) as never,
+    on: (_channel, listener) => inMain.add(listener),
   });
   const answer = (windowId: number, id: unknown) => {
     for (const listener of inMain) listener({ sender: { id: windowId } }, id);
@@ -27,8 +27,8 @@ const joined = () => {
   const openWindow = (windowId: number) => {
     const inWindow = new Set<Listener>();
     const api = createStudioSavesPreloadApi({
-      on: ((_channel: string, listener: Listener) => inWindow.add(listener)) as never,
-      send: (_channel: string, id: unknown) => answer(windowId, id),
+      on: (_channel, listener) => inWindow.add(listener),
+      send: (_channel, id) => answer(windowId, id),
     });
     const target: StudioSaveTarget = {
       id: windowId,

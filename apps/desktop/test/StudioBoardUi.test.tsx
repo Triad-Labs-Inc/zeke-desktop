@@ -346,20 +346,20 @@ describe("a private whiteboard's header", () => {
   });
 });
 
-describe("closing right after an edit", () => {
-  const typeOne = (canvas: HTMLElement) =>
-    fireEvent.paste(canvas, {
-      clipboardData: { files: [], getData: (type: string) => (type === "text/plain" ? "New" : "") },
-    });
-
-  it.each([false, true])("saves it when the pane closes (strict: %s)", async (strict) => {
-    const { user, library, canvas } = await openBoard({}, { strict });
-    typeOne(canvas);
-    await user.click(screen.getByRole("button", { name: "Close" }));
-    expect(screen.queryByTestId("studio-board-editor")).toBeNull();
-    await waitFor(() => expect(library.items()).toMatchObject([{ text: "New" }]));
+const typeOne = (canvas: HTMLElement) =>
+  fireEvent.paste(canvas, {
+    clipboardData: { files: [], getData: (type: string) => (type === "text/plain" ? "New" : "") },
   });
 
+it.each([false, true])("saves it when the pane closes (strict: %s)", async (strict) => {
+  const { user, library, canvas } = await openBoard({}, { strict });
+  typeOne(canvas);
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByTestId("studio-board-editor")).toBeNull();
+  await waitFor(() => expect(library.items()).toMatchObject([{ text: "New" }]));
+});
+
+describe("closing right after an edit", () => {
   it("saves it when main says the window closes or the app quits", async () => {
     const { library, canvas, zeke } = await openBoard({});
     typeOne(canvas);
@@ -405,9 +405,9 @@ describe("a version saved elsewhere", () => {
   });
 });
 
-describe("pictures and cards", () => {
-  const png = () => new File([new Uint8Array([1, 2, 3])], "photo.png", { type: "image/png" });
+const png = () => new File([new Uint8Array([1, 2, 3])], "photo.png", { type: "image/png" });
 
+describe("pictures and cards", () => {
   it("keeps an added picture in the private library", async () => {
     const { library, zeke, canvas } = await openBoard({});
     fireEvent.paste(canvas, { clipboardData: { files: [png()], getData: () => "" } });

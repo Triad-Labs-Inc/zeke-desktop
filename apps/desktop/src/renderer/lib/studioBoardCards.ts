@@ -45,7 +45,7 @@ const contentOf = (
     title,
     place,
     body,
-    footer: { text: `Copied ${copied}`, isNew: false },
+    footer: { text: `Copied ${copied}`, isNew: false, isPast: true },
     label:
       target.kind === "message"
         ? `Message from ${title}, ${place}${words}, copied ${copied}`

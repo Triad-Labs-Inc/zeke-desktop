@@ -182,7 +182,7 @@ export const studioDisplayTitle = (input: StudioDisplayTitleInput): string => {
 };
 
 /** Studio document file names inside free text, with any folders before them. */
-const nativeNameInText = /[^\s"'`()<>[\]{},;]*\.(?:slides|sheets|doc)\.json\b/gi;
+const nativeNameInText = /[^\s"'`()<>[\]{},;]*\.(?:slides|sheets|doc|board)\.json\b/gi;
 
 /**
  * A step's title as Studio shows it: every Studio document's file name in it

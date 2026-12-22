@@ -6,7 +6,10 @@ import {
 } from "@zeke/doc-format/whiteboardFile";
 import { addWhiteboardItems, moveWhiteboardItems } from "@zeke/doc-format/whiteboardEditing";
 import { studioDocumentToolSchemas } from "@zeke/shared";
-import type { StudioBoardBody } from "@zeke/shared/studioBoards";
+import {
+  extractStudioBoardBodyFromEnvelope,
+  type StudioBoardBody,
+} from "@zeke/shared/studioBoards";
 import type { StudioDocumentAssetRef } from "@zeke/shared/studioDocumentContracts";
 import { Effect } from "effect";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -88,6 +91,9 @@ const addPicture = (tag: string) =>
     return added.data.libraryFileId;
   });
 
+const idOf = (item: unknown): unknown =>
+  typeof item === "object" && item !== null ? Reflect.get(item, "id") : undefined;
+
 /** Where the board's file is. */
 const pathOf = (file: { readonly fileId: string; readonly relativePath: string }) =>
   Effect.gen(function* () {
@@ -131,7 +137,10 @@ describe("A private whiteboard in Studio", () => {
         const text = readFileSync(yield* pathOf(created.file), "utf8");
         const items = text.split("\n").filter((line) => line.includes('"type":"sticky"'));
         assert.deepStrictEqual(
-          items.map((line) => line.trim().replace(/,$/, "")).map((line) => JSON.parse(line).id),
+          items
+            .map((line) => line.trim().replace(/,$/, ""))
+            .map((line): unknown => JSON.parse(line))
+            .map((item) => idOf(item)),
           ["a", "b"],
         );
         const preview = yield* studio.readLibraryFilePreview({
@@ -141,7 +150,10 @@ describe("A private whiteboard in Studio", () => {
         assert.isTrue(preview.ok && preview.data.kind === "whiteboard");
         if (!preview.ok || preview.data.kind !== "whiteboard") return;
         assert.strictEqual(preview.data.title, "Week one");
-        assert.deepStrictEqual(preview.data.body, saved.data.document.body as never);
+        assert.deepStrictEqual(
+          preview.data.body,
+          extractStudioBoardBodyFromEnvelope(saved.data.document),
+        );
       }),
     ),
   );
@@ -160,7 +172,9 @@ describe("A private whiteboard in Studio", () => {
         const read = (expectedScope: typeof scopeA | typeof scopeB, libraryFileId: string) =>
           studio.readLibraryDocImage({ expectedScope, libraryFileId });
         const bytes = yield* read(scopeA, red);
-        assert.deepStrictEqual(bytes, { ok: true, data: Buffer.from(png("red")) } as never);
+        assert.isTrue(
+          bytes.ok && bytes.data !== null && Buffer.from(png("red")).equals(bytes.data),
+        );
         // Neither a board nor anything that is no picture reads as one.
         assert.deepStrictEqual(yield* read(scopeA, created.file.fileId), { ok: true, data: null });
         assert.deepStrictEqual(yield* read(scopeA, "../../secret"), { ok: true, data: null });
@@ -248,10 +262,12 @@ describe("A private whiteboard in Studio", () => {
         assert.isTrue((yield* save(1, boardOf(sticky("a", "Second")))).ok);
         const late = yield* save(1, boardOf(sticky("a", "Late")));
         assert.isTrue(!late.ok && late.error === "version_conflict");
+        const hostile: Record<string, unknown> = { ...emptyStudioBoardBody };
+        Object.defineProperty(hostile, "__proto__", { value: { polluted: 1 }, enumerable: true });
         for (const body of [
           { ...emptyStudioBoardBody, items: [{ ...sticky("a", "x"), box: [1e9, 0, 1, 1] }] },
           { ...emptyStudioBoardBody, items: [{ id: "constructor", type: "sticky" }] },
-          JSON.parse('{"version":1,"look":"clean","items":[],"__proto__":{"polluted":1}}'),
+          hostile,
         ]) {
           const refused = yield* save(2, body);
           assert.isFalse(refused.ok);
@@ -393,7 +409,7 @@ describe("Agents and private whiteboards", () => {
             ops: [{ op: "set_title", title: "Taken over" }],
           },
         ]) {
-          const refused = yield* docOps.execute(agent, request as never);
+          const refused = yield* docOps.execute(agent, request);
           assert.isTrue(!refused.ok && refused.error === "unsupported_format");
           if (!refused.ok) assert.include(refused.message, "cannot create or edit whiteboards yet");
         }

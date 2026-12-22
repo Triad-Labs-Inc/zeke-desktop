@@ -39,10 +39,16 @@ export const boardSaveMaxDelayMs = 5_000;
 /** How often one save meets a version newer than the one it just merged. */
 const maxAttempts = 5;
 
+/** What a session reads of a save's answer. */
+export interface StudioBoardSaved {
+  readonly document: Pick<StudioDocumentPatchResult["document"], "title" | "assets">;
+  readonly version: Pick<StudioDocumentPatchResult["version"], "versionNumber">;
+}
+
 export interface StudioBoardFileAccess {
   readonly patch: (
     request: StudioDocumentPatchRequest,
-  ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  ) => Promise<StudioDocumentIpcAnswer<StudioBoardSaved>>;
   /** The newest saved version; `null` when it cannot be read. */
   readonly readLatest: () => Promise<StudioBoardFile | null>;
 }

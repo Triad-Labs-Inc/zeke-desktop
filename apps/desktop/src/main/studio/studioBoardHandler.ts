@@ -36,7 +36,7 @@ const normalizeBoardEnvelope = (document: StudioDocumentEnvelope): StudioDocumen
     body: checked.body,
     assets: document.assets
       .filter((asset) => shown.has(asset.assetId))
-      .sort((a, b) => (a.assetId < b.assetId ? -1 : 1)),
+      .toSorted((a, b) => (a.assetId < b.assetId ? -1 : 1)),
   };
 };
 

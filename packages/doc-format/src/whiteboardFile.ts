@@ -116,17 +116,20 @@ const decodeValue = (key: string, value: unknown): unknown => {
       return base64ToBytes(String(held));
     case "$map":
       return new Y.Map(
-        Object.entries(held as Json).map(([name, each]) => [name, decodeValue("", each)]),
+        Object.entries(isPlainRecord(held) ? held : {}).map(([name, each]) => [
+          name,
+          decodeValue("", each),
+        ]),
       );
     case "$array": {
       const array = new Y.Array<unknown>();
       array.insert(
         0,
-        (held as ReadonlyArray<unknown>).map((each) => decodeValue("", each)),
+        (Array.isArray(held) ? held : []).map((each: unknown) => decodeValue("", each)),
       );
       return array;
     }
-    case "$value":
+    default:
       return held;
   }
 };
@@ -397,7 +400,7 @@ const isTaggedWell = (tag: Tag, held: unknown): boolean => {
       return isPlainRecord(held);
     case "$array":
       return Array.isArray(held);
-    case "$value":
+    default:
       return true;
   }
 };
@@ -494,6 +497,8 @@ export type StudioBoardCheck =
   | { readonly ok: true; readonly body: StudioBoardBody }
   | { readonly ok: false; readonly problem: StudioBoardProblem };
 
+const refuse = (problem: StudioBoardProblem) => ({ ok: false, problem }) as const;
+
 /**
  * Whether `body`, from a file anyone may have written, is a board: every
  * limit of `whiteboard.ts` holds, every id and key is safe, and each
@@ -504,7 +509,6 @@ export const checkStudioBoardBody = (
   body: unknown,
   declaredAssetIds: ReadonlySet<string>,
 ): StudioBoardCheck => {
-  const refuse = (problem: StudioBoardProblem) => ({ ok: false, problem }) as const;
   if (!isPlainRecord(body)) return refuse(invalid("A whiteboard's body must be an object."));
   const { version, look, items } = body;
   if (typeof version !== "number" || !Number.isInteger(version) || version < 1 || version > 1e8) {
@@ -561,12 +565,13 @@ export const studioBoardTexts = (body: StudioBoardBody): ReadonlyArray<string> =
 const lines = (entries: ReadonlyArray<string>, indent: string) =>
   entries.map((entry) => `${indent}${entry}`).join(",\n");
 
+const property = (key: string, value: string) => `${JSON.stringify(key)}: ${value}`;
+
 /**
  * The file of a whiteboard: sorted keys, and each item on a line of its
  * own, so a small edit is a small difference between two files.
  */
 export const stringifyStudioBoardFile = (document: StudioDocumentEnvelope): string => {
-  const property = (key: string, value: string) => `${JSON.stringify(key)}: ${value}`;
   const sorted = (record: Json) =>
     Object.keys(record)
       .filter((key) => record[key] !== undefined)

@@ -1,6 +1,9 @@
 import type { StudioLibraryFile, StudioLibraryFileFilter, StudioScope } from "@zeke/shared";
 import { docImageContentTypeOf, docImageKindOf } from "@zeke/shared/docImageRules";
-import { extractStudioBoardBodyFromEnvelope } from "@zeke/shared/studioBoards";
+import {
+  extractStudioBoardBodyFromEnvelope,
+  studioBoardExtension,
+} from "@zeke/shared/studioBoards";
 import {
   type StudioDocumentKind,
   type StudioDocumentPatchRequest,
@@ -1011,10 +1014,15 @@ export const createStudioPreviewAndSearchActions = (
           return failed;
         }
         const suffix = " (copy)";
+        const name = `${title.slice(0, studioMaxDocumentTitleLength - suffix.length)}${suffix}`;
         const answer = await api
           .createStudioDocument({
             kind: "whiteboard",
-            title: `${title.slice(0, studioMaxDocumentTitleLength - suffix.length)}${suffix}`,
+            title: name,
+            // The library shows the file's name: as it is written, where a file can have it.
+            ...(/^[\w ()'-]{1,80}$/.test(name)
+              ? { relativePath: `${name}${studioBoardExtension}` }
+              : {}),
             initialBody: body,
             initialAssets: assets,
             expectedScope: scope,

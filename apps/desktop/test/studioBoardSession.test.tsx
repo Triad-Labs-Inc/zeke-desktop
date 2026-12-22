@@ -1,4 +1,8 @@
-import { studioBoardFromYDoc, studioBoardToYDoc } from "@zeke/doc-format/whiteboardFile";
+import {
+  checkStudioBoardBody,
+  studioBoardFromYDoc,
+  studioBoardToYDoc,
+} from "@zeke/doc-format/whiteboardFile";
 import {
   addWhiteboardItems,
   deleteWhiteboardItems,
@@ -16,10 +20,11 @@ import type * as Y from "yjs";
 import {
   boardSaveDelayMs,
   boardSaveMaxDelayMs,
+  type StudioBoardSaved,
   StudioBoardSession,
 } from "../src/renderer/lib/studioBoardSession.ts";
 import type { StudioBoardFile } from "../src/renderer/lib/studioStoreTypes.ts";
-import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../src/studioIpc.ts";
+import type { StudioDocumentIpcAnswer } from "../src/studioIpc.ts";
 
 /**
  * An open private whiteboard and its file: every edit is saved a moment
@@ -42,7 +47,13 @@ const sticky = (id: string, text: string, x = 0): NewWhiteboardItem => ({
   text,
 });
 
-type Refusal = Extract<StudioDocumentIpcAnswer<StudioDocumentPatchResult>, { ok: false }>;
+type Refusal = Extract<StudioDocumentIpcAnswer<StudioBoardSaved>, { ok: false }>;
+
+const boardIn = (body: unknown): StudioBoardBody => {
+  const checked = checkStudioBoardBody(body, new Set(["p1"]));
+  if (!checked.ok) throw new Error(checked.problem.message);
+  return checked.body;
+};
 
 /** The board's file as main keeps it, with the same check of the version a save builds on. */
 const fakeFile = (...items: ReadonlyArray<NewWhiteboardItem>) => {
@@ -62,14 +73,14 @@ const fakeFile = (...items: ReadonlyArray<NewWhiteboardItem>) => {
     for (const op of request.ops) {
       if (op.op === "set_title") title = op.title;
       // As it crosses to main: nothing of the window's own objects.
-      if (op.op === "replace_body") body = structuredClone(op.body) as StudioBoardBody;
+      if (op.op === "replace_body") body = boardIn(structuredClone(op.body));
       if (op.op === "upsert_asset") assets = [...assets, op.asset];
     }
     latest = { versionNumber: latest.versionNumber + 1, title, body, assets };
   };
   const patch = async (
     request: StudioDocumentPatchRequest,
-  ): Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>> => {
+  ): Promise<StudioDocumentIpcAnswer<StudioBoardSaved>> => {
     patches.push(request);
     await arrive;
     if (refusal !== null) return refusal;
@@ -77,11 +88,11 @@ const fakeFile = (...items: ReadonlyArray<NewWhiteboardItem>) => {
       return { ok: false, error: "version_conflict", message: "It moved." };
     }
     save(request);
-    const { title, body, assets, versionNumber } = latest;
+    const { title, assets, versionNumber } = latest;
     return {
       ok: true,
-      data: { document: { title, body, assets }, version: { versionNumber } },
-    } as never;
+      data: { document: { title, assets }, version: { versionNumber } },
+    };
   };
   return {
     patches,
