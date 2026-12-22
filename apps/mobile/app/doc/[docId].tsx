@@ -111,7 +111,13 @@ export default function DocScreen() {
   }
   return (
     <KindUnknown
-      problem={asked.status === "failed" ? asked.problem : null}
+      problem={
+        kind === "whiteboard"
+          ? "This version of Zeke can't open this document."
+          : asked.status === "failed"
+            ? asked.problem
+            : null
+      }
       onRetry={() => setAttempt((count) => count + 1)}
     />
   );

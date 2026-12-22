@@ -150,6 +150,8 @@ describe("Opening a document by its kind", () => {
     // Gone from the server's list: the prose page says so and offers any rescue.
     expect(docEditorOf(undefined, "current")).toBe("doc");
     expect(docEditorOf("slides", "current")).toBe("slides");
+    // Known to the server, with no editor here yet.
+    expect(docEditorOf("whiteboard", "current")).toBe("none");
   });
 
   it("waits while only this computer's list is shown: a new workbook may be missing from it", () => {

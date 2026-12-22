@@ -165,6 +165,7 @@ export const docKindFormats: Readonly<Record<DocKind, DocKindFormat>> = {
   doc: proseFormat,
   slides: deckFormat,
   sheets: workbookFormat,
+  whiteboard: formatlessKind,
 };
 
 /** The steps for `kind` ({@link docKindFormats}). */

@@ -275,4 +275,5 @@ const kindSpoken: Readonly<Record<DocKind, string>> = {
   doc: "doc",
   slides: "slides",
   sheets: "sheet",
+  whiteboard: "whiteboard",
 };

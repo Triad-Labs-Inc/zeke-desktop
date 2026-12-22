@@ -19,21 +19,22 @@ export const docAccessRoles = ["view", "comment", "edit"] as const;
 export type DocAccessRole = (typeof docAccessRoles)[number];
 
 /**
- * The kinds of collaborative document (`docs.kind`): prose docs, slide decks,
- * and spreadsheets, matching the Studio names. The `docs` CHECK constraint
- * spells out the same list; change both together.
+ * The kinds of collaborative document (`docs.kind`): prose docs, slide decks
+ * and spreadsheets, matching the Studio names, and whiteboards. The `docs`
+ * CHECK constraint spells out the same list; change both together.
  */
-export const docKinds = ["doc", "slides", "sheets"] as const;
+export const docKinds = ["doc", "slides", "sheets", "whiteboard"] as const;
 
 export type DocKind = (typeof docKinds)[number];
 
-/** What people call a document of `kind` in sentences: "doc", "deck" or "sheet". */
-export type DocKindNoun = "doc" | "deck" | "sheet";
+/** What people call a document of `kind` in sentences: "doc", "deck", "sheet" or "whiteboard". */
+export type DocKindNoun = "doc" | "deck" | "sheet" | "whiteboard";
 
 const docKindNouns: Readonly<Record<DocKind, DocKindNoun>> = {
   doc: "doc",
   slides: "deck",
   sheets: "sheet",
+  whiteboard: "whiteboard",
 };
 
 export const docKindNounOf = (kind: DocKind): DocKindNoun => docKindNouns[kind];
@@ -93,7 +94,7 @@ export const canCommentWithDocRole = (role: DocAccessRole) => rankOf(role) >= ra
 /**
  * Whether a document may have its own access list (shared with a person or
  * a channel): only prose docs (`kind === "doc"`) outside a Space
- * (`spaceId === null`). A deck or sheet outside a Space stays private to its
+ * (`spaceId === null`). A deck, sheet or whiteboard outside a Space stays private to its
  * owner; inside a Space, the Space's members have it instead. The same
  * documents may have a public link.
  */
@@ -154,8 +155,9 @@ export const docTableFormatVersion = 3;
 
 /**
  * The newest stored format of each kind this code reads and writes. A
- * deck's first layout (`deckYjsLayout.ts` in `@zeke/doc-format`) and a
- * workbook's (`workbookYjsLayout.ts`) are {@link docStartFormatVersion};
+ * deck's first layout (`deckYjsLayout.ts` in `@zeke/doc-format`), a
+ * workbook's (`workbookYjsLayout.ts`) and a whiteboard's
+ * (`whiteboardYjsLayout.ts`) are {@link docStartFormatVersion};
  * a client that meets a higher one than it knows for the kind opens it
  * read-only.
  */
@@ -163,6 +165,7 @@ export const docKindFormatVersions: Readonly<Record<DocKind, number>> = {
   doc: docFormatVersion,
   slides: docStartFormatVersion,
   sheets: docStartFormatVersion,
+  whiteboard: docStartFormatVersion,
 };
 
 /** The newest stored format of `kind` this code knows ({@link docKindFormatVersions}). */
@@ -170,9 +173,9 @@ export const newestDocFormatVersionOf = (kind: DocKind): number => docKindFormat
 
 /**
  * The stored format a doc of `kind` needs once it holds an image: a prose
- * doc rises to {@link docMediaFormatVersion}. A deck's and a workbook's
- * first layouts ({@link docStartFormatVersion}) stay as they are: a deck's
- * holds pictures already, and only apps that open that kind are sent one.
+ * doc rises to {@link docMediaFormatVersion}. Every other kind's first
+ * layout ({@link docStartFormatVersion}) stays as it is: a deck's and a
+ * whiteboard's hold pictures already, and only apps that open that kind are sent one.
  */
 export const docImageFormatVersionOf = (kind: DocKind): number =>
   kind === "doc" ? docMediaFormatVersion : docStartFormatVersion;

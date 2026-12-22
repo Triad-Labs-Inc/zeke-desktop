@@ -21,6 +21,7 @@ const kindLabels: Readonly<Record<DocKind, string>> = {
   doc: "Doc",
   slides: "Slides",
   sheets: "Sheet",
+  whiteboard: "Whiteboard",
 };
 
 /** One document kind, as a row's Kind column and ⌘T say it. */
@@ -31,13 +32,14 @@ const kindCountWords: Record<DocKind, readonly [string, string]> = {
   doc: ["doc", "docs"],
   slides: ["deck", "decks"],
   sheets: ["sheet", "sheets"],
+  whiteboard: ["whiteboard", "whiteboards"],
 };
 
-const kindOrder: ReadonlyArray<DocKind> = ["doc", "slides", "sheets"];
+const kindOrder: ReadonlyArray<DocKind> = ["doc", "slides", "sheets", "whiteboard"];
 
 /** How many of each kind `docs` holds. */
 export function kindCounts(docs: ReadonlyArray<Pick<DocEncoded, "kind">>): Record<DocKind, number> {
-  const counts: Record<DocKind, number> = { doc: 0, slides: 0, sheets: 0 };
+  const counts: Record<DocKind, number> = { doc: 0, slides: 0, sheets: 0, whiteboard: 0 };
   for (const doc of docs) {
     counts[docKindOf(doc)] += 1;
   }

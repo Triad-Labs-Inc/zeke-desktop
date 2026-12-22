@@ -511,13 +511,14 @@ export const docKindFilters: ReadonlyArray<{
   { filter: "sheets", label: "Sheets" },
 ];
 
-const kindOrder: ReadonlyArray<DocKind> = ["doc", "slides", "sheets"];
+const kindOrder: ReadonlyArray<DocKind> = ["doc", "slides", "sheets", "whiteboard"];
 
 /** What a count of each kind is called, one and many: "doc", "decks". */
 const kindCountWords: Readonly<Record<DocKind, readonly [string, string]>> = {
   doc: ["doc", "docs"],
   slides: ["deck", "decks"],
   sheets: ["sheet", "sheets"],
+  whiteboard: ["whiteboard", "whiteboards"],
 };
 
 /** A kind as a row's spoken label and a New menu say it. */
@@ -525,6 +526,7 @@ export const docKindLabels: Readonly<Record<DocKind, string>> = {
   doc: "Doc",
   slides: "Slides",
   sheets: "Sheet",
+  whiteboard: "Whiteboard",
 };
 
 const keptBy = (doc: Pick<Doc, "kind">, filter: DocKindFilter) =>
@@ -532,7 +534,7 @@ const keptBy = (doc: Pick<Doc, "kind">, filter: DocKindFilter) =>
 
 /** How many of each kind `docs` holds. */
 export function kindCounts(docs: ReadonlyArray<Pick<Doc, "kind">>): Record<DocKind, number> {
-  const counts: Record<DocKind, number> = { doc: 0, slides: 0, sheets: 0 };
+  const counts: Record<DocKind, number> = { doc: 0, slides: 0, sheets: 0, whiteboard: 0 };
   for (const doc of docs) {
     counts[doc.kind] += 1;
   }
