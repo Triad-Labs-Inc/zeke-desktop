@@ -164,6 +164,7 @@ export class RemotePeople {
         here.drag.endedAt = now;
         this.#dropLanded(here);
       }
+      this.#forgetEarly(itemIds);
       return;
     }
     if (here.drag !== null && here.drag.endedAt !== null) {
@@ -181,6 +182,12 @@ export class RemotePeople {
     }
     here.drag.dx = drag.dx;
     here.drag.dy = drag.dy;
+  }
+
+  /** Whoever holds `itemIds` is at rest, so the drag behind a move just saved is over: the next is new. */
+  #forgetEarly(itemIds: ReadonlyArray<string>) {
+    if (this.#early.size === 0) return;
+    for (const id of withFrameContents(this.#model, itemIds)) this.#early.delete(id);
   }
 
   #pickUp(

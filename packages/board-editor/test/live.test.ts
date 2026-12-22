@@ -210,6 +210,16 @@ describe("someone else's drag", () => {
     expect(new Set(places.map(([x]) => x))).toEqual(new Set([200]));
   });
 
+  it("shows when it follows a quick one that was saved without being shown", () => {
+    const { say, pass, theirs, sync, shownAt } = watch();
+    moveWhiteboardItems(theirs, ["a"], 100, 0);
+    sync();
+    say({ itemIds: ["a"] });
+    say(dragBy(90));
+    pass(500);
+    expect(shownAt("a")).toEqual([290, 100]);
+  });
+
   it("goes back when it was given up", () => {
     const { say, pass, shownAt } = watch();
     say(dragBy(100));
