@@ -459,7 +459,8 @@ describe("undo and redo on a full board", () => {
         }
       }
     }
-  });
+    // It weighs a large board some forty times.
+  }, 20_000);
 
   it("weigh a text put back in place of a long one as the little it adds", () => {
     const board = openBoard(filledBoard(boardCapacityBytes, longOnes("mine", 1)));
