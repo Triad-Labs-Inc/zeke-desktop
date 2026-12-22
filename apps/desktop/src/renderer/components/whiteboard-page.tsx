@@ -63,8 +63,9 @@ export function WhiteboardPage(props: {
   return <OpenWhiteboardPage key={attempt} {...props} onReopen={reopen} />;
 }
 
-/** What the page shows of the board's own state; not its zoom, which changes with every wheel turn. */
+/** What the page shows of the state `ydoc`'s board last told; not its zoom, which changes with every wheel turn. */
 interface ShownStatus {
+  readonly ydoc: Y.Doc | null;
   readonly look: WhiteboardLook;
   readonly canEdit: boolean;
   readonly isNewerFormat: boolean;
@@ -87,16 +88,21 @@ function OpenWhiteboardPage({
   const frame = useDocumentFrame(entry, docs, docId, { kind: "whiteboard" });
   const { store } = frame;
   const board = useRef<BoardEditorHandle>(null);
-  const [status, setStatus] = useState<ShownStatus | null>(null);
-  const onStatus = useCallback(({ look, canEdit, isNewerFormat, fullness }: BoardStatus) => {
-    const next = { look, canEdit, isNewerFormat, level: fullness.level };
-    setStatus((shown) => (shallowEqual(shown, next) ? shown : next));
-  }, []);
+  const ydoc = useDocSessionValue(store, (snapshot) => snapshot.ydoc);
+  const [told, setTold] = useState<ShownStatus | null>(null);
+  const onStatus = useCallback(
+    ({ look, canEdit, isNewerFormat, fullness }: BoardStatus) => {
+      const next = { ydoc, look, canEdit, isNewerFormat, level: fullness.level };
+      setTold((shown) => (shallowEqual(shown, next) ? shown : next));
+    },
+    [ydoc],
+  );
+  // A replaced copy's board says nothing of the new one.
+  const status = told?.ydoc === ydoc ? told : null;
   const [pictureProblem, setPictureProblem] = useState<string | null>(null);
   const place = { accountId: entry.accountId, workspaceId: entry.workspace.id, docId };
   const pictures = useBoardPictures(place, setPictureProblem);
   useDroppedCommentFocus(docs, docId);
-  const ydoc = useDocSessionValue(store, (snapshot) => snapshot.ydoc);
   const isShared = frame.doc !== undefined && !isOutsideSpaces(frame.doc);
   const isOpen = status !== null && frame.gone === null;
   return (
@@ -298,6 +304,11 @@ function WhiteboardBanners({
     store,
     (snapshot) => snapshot.state?.unsupportedFormat === true,
   );
+  const sessionTakesEdits = useDocSessionValue(
+    store,
+    (snapshot) => snapshot.state?.canEdit === true,
+  );
+  const canEdit = sessionTakesEdits && status?.canEdit !== false;
   const level = status?.level ?? "roomy";
   const bar: DocumentBarState =
     own?.kind === "rescue" || own?.kind === "size-reached"
@@ -315,7 +326,7 @@ function WhiteboardBanners({
         store={store}
         kind="whiteboard"
         bar={bar}
-        words={barWords[status?.canEdit === true ? "can-edit" : "locked"]}
+        words={barWords[canEdit ? "can-edit" : "locked"]}
         onSaveCopy={() => docs.saveUnsentCopy(docId, frame.title)}
         onDiscard={() => docs.discardUnsent(docId)}
       />
