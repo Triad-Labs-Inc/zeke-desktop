@@ -59,6 +59,8 @@ const maxItemsNamed = 2_000;
 /** What `tidy` may push apart at once; each is compared with those before it. */
 const maxTidied = 500;
 const maxProblems = 20;
+/** The changed items one refused operation describes. */
+const maxLines = 8;
 /** Kept free for the person: past it their window takes no more either (`fullness.ts`). */
 const boardCapacityBytes = docMaxEncodedBytes - 30_000;
 
@@ -304,6 +306,7 @@ class BoardPatch {
   requireUnchanged(refs: Iterable<string>): void {
     const lines: Array<string> = [];
     const ids: Array<string> = [];
+    let others = 0;
     for (const ref of refs) {
       const id = this.names.get(ref) ?? ref;
       if (this.#made.has(id) || this.#fresh.has(id)) continue;
@@ -311,11 +314,19 @@ class BoardPatch {
       const seen = this.#seen.get(id);
       if (stored === undefined) {
         if (seen === undefined) continue;
+        if (lines.length >= maxLines) {
+          others += 1;
+          continue;
+        }
         lines.push(`${id} was deleted since you read it; leave it out.`);
         continue;
       }
       if (seen === studioBoardItemMark(stored)) {
         this.#fresh.add(id);
+        continue;
+      }
+      if (lines.length >= maxLines) {
+        others += 1;
         continue;
       }
       ids.push(id);
@@ -331,8 +342,8 @@ class BoardPatch {
     if (lines.length === 0) return;
     throw new OpProblem(
       "version_conflict",
-      `${lines.slice(0, maxProblems).join(" ")}${ids.length === 0 ? "" : " Nothing was changed: if the operation still makes sense, send it again."}`,
-      ids.slice(0, maxProblems),
+      `${lines.join(" ")}${others === 0 ? "" : ` ${others} more are not as you read them either: read the board again.`}${ids.length === 0 ? "" : " Nothing was changed: if the operation still makes sense, send it again."}`,
+      ids,
     );
   }
 

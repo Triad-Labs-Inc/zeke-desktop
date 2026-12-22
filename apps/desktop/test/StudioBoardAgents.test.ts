@@ -12,7 +12,15 @@ import {
   studioBoardFromYDoc,
   studioBoardToYDoc,
 } from "@zeke/doc-format/whiteboardFile";
-import { type StudioDocumentOpResponse, studioDocumentToolSchemas } from "@zeke/shared";
+import {
+  type StudioDocumentOpResponse,
+  studioDocumentToolSchemas,
+  studioPermissionModes,
+  studioProviders,
+} from "@zeke/shared";
+import { Studio } from "../src/main/studio/Studio.ts";
+import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
+import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import { studioBoardRunWords } from "@zeke/shared/studioBoardRuns";
 import {
   extractStudioBoardBodyFromEnvelope,
@@ -40,7 +48,7 @@ import {
   getStudioDocumentToolSchemas,
 } from "../src/runner/adapters/documentOpsTools.ts";
 import { makeTestDocumentOps } from "./studioCheckpointTestHelpers.ts";
-import { cleanupTempDirs, makeBaseTarget } from "./studioRunnerTestHelpers.ts";
+import { cleanupTempDirs, makeBaseTarget, waitForEffect } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
 /**
@@ -720,6 +728,23 @@ describe("keeping or taking back what a run changed", () => {
       ),
   );
 
+  it.effect("never writes to a board a newer app saved, for an agent or a Discard", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        yield* agent.patch([{ op: "add_sticky", text: "x" }]);
+        yield* desk.save((ydoc) => ydoc.getMap("whiteboard").set("formatVersion.2", true));
+        assert.strictEqual((yield* desk.board()).version, 2);
+        const refused = refusalOf(yield* agent.patch([{ op: "add_sticky", text: "y" }]));
+        assert.strictEqual(refused.error, "unsupported_format");
+        yield* agent.finish();
+        const settled = yield* settle(desk, agent.runId, "discard");
+        assert.isTrue(!settled.ok && settled.error === "unsupported_format");
+        assert.isTrue((yield* settle(desk, agent.runId, "keep")).ok);
+      }),
+    ),
+  );
+
   it.effect("counts an earlier version an agent brought back as its change", () =>
     atDesk(start, (desk) =>
       Effect.gen(function* () {
@@ -824,6 +849,63 @@ describe("seeing it", () => {
 });
 
 describe("every harness", () => {
+  it.live("works on a whiteboard alike, in every permission mode", () =>
+    Effect.gen(function* () {
+      for (const provider of studioProviders) {
+        const answers: Array<StudioDocumentOpResponse> = [];
+        const adapter: HarnessAdapter = {
+          ...makeFakeAdapter({ provider }),
+          startRun: async (input) => {
+            input.emitter.emitStarted();
+            const ask = (request: Record<string, unknown>) => input.documentOps!.execute(request);
+            const fileId = /Sort board ([\w-]+)/.exec(input.prompt)?.[1] ?? "";
+            const work = async () => {
+              answers.push(await ask({ operation: "read", fileId }));
+              const body = { boardOps: [{ op: "add_sticky", text: "From an agent" }] };
+              const ops = [{ op: "replace_body", body }];
+              answers.push(
+                await ask({ operation: "patch", fileId, expectedBaseVersionNumber: 1, ops }),
+              );
+              input.emitter.emitTerminal({ status: "completed" });
+            };
+            return { cancel: async () => {}, done: work() };
+          },
+        };
+        const harness = makeStudioHarness({ adapters: () => [adapter] });
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          for (const permissionMode of studioPermissionModes) {
+            const made = yield* studio.createDocument({ kind: "whiteboard", title: "Plan" });
+            const chat = yield* studio.createChat({ title: "Chat" });
+            assert.isTrue(made.ok && chat.ok);
+            if (!made.ok || !chat.ok) return;
+            const { fileId } = made.data.file;
+            const target = makeBaseTarget(undefined, provider);
+            const started = yield* studio.startRun({
+              chatId: chat.data.chatId,
+              clientRequestId: randomUUID(),
+              prompt: `Sort board ${fileId}`,
+              target: { ...target, options: { ...target.options, permissionMode } },
+            });
+            assert.isTrue(started.ok, `${provider} ${permissionMode}`);
+            yield* waitForEffect(() =>
+              studio
+                .listBoardRuns({ fileId })
+                .pipe(Effect.map((runs) => runs.ok && runs.data[0]?.isActive === false)),
+            );
+            const runs = yield* studio.listBoardRuns({ fileId });
+            assert.isTrue(runs.ok && runs.data[0]?.provider === provider);
+          }
+        }).pipe(Effect.provide(harness.layer));
+        assert.deepStrictEqual(
+          answers.map((answer) => answer.ok),
+          studioPermissionModes.flatMap(() => [true, true]),
+          provider,
+        );
+      }
+    }),
+  );
+
   it("is offered the same document tools, whiteboards among them", () => {
     const names = studioDocumentToolSchemas.map(({ name }) => name);
     assert.deepStrictEqual(getStudioDocumentToolSchemas(), studioDocumentToolSchemas);

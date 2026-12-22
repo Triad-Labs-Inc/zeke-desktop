@@ -60,15 +60,16 @@ const workbook = (b2: string): StudioSheetsWorkbook => ({
 });
 
 describe("Studio silent checkpoints: schema v6", () => {
-  it("checks a v5 database against v5's layout, without the v6 tables", () => {
+  it("checks an earlier database against its own layout, without later tables", () => {
     assert.notProperty(studioExpectedSchemaAt(5), "library_file_checkpoints");
     assert.notProperty(studioExpectedSchemaAt(5), "coding_turn_snapshots");
     assert.property(studioExpectedSchemaAt(6), "library_file_checkpoints");
     assert.property(studioExpectedSchemaAt(6), "coding_turn_snapshots");
-    assert.strictEqual(studioSchemaVersion, 6);
+    assert.notProperty(studioExpectedSchemaAt(6), "board_run_changes");
+    assert.property(studioExpectedSchemaAt(7), "board_run_changes");
   });
 
-  it.effect("upgrades a v5 database to v6, keeping its files and adding empty history", () =>
+  it.effect("upgrades a v5 database, keeping its files and adding empty history", () =>
     Effect.gen(function* () {
       const root = makeTempRoot();
       const dbPath = studioDbPath(root, scopeA);
@@ -99,7 +100,10 @@ describe("Studio silent checkpoints: schema v6", () => {
       );
       const inspect = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 6);
+        assert.strictEqual(
+          inspect.prepare("PRAGMA user_version").get()?.user_version,
+          studioSchemaVersion,
+        );
         const tables = inspect
           .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
           .all()

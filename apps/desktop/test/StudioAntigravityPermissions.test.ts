@@ -773,7 +773,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       active.sendPerm(501, {
         kind: "other",
         title: "mcp(studio_documents/studio_document_read)",
-        rawInput: { fileId: "doc-1" },
+        rawInput: { fileId: "doc-1", page: 2, itemIds: ["a"] },
       });
       active.sendPerm(502, {
         kind: "tool",
@@ -783,7 +783,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       active.sendPerm(503, {
         kind: "other",
         title: "mcp__studio_documents__studio_document_create",
-        rawInput: { kind: "slides", title: "Deck" },
+        rawInput: { kind: "whiteboard", title: "Board", initialBody: { boardOps: [] } },
       });
       active.sendPerm(504, {
         kind: "read",

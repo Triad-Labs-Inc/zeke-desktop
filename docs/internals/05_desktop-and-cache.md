@@ -79,6 +79,18 @@
   into the open board item by item, so a whiteboard never shows the conflict banner a doc does
   ([studioBoardSession.ts](../../apps/desktop/src/renderer/lib/studioBoardSession.ts)). One in a
   newer app's format makes the open board read-only: this app never writes over it.
+- **Agents change a private whiteboard by operations, not by revision:** `{ boardOps }`
+  ([studioBoardOps.ts](../../packages/doc-format/src/studioBoardOps.ts)) applies to the board as it
+  is now, and is refused only when an item it changes is not as that chat last saw it, so the person
+  and several agents never turn each other's saves away. Agents never get or send the file itself,
+  so a card's target and `frozen` content stay out of their reach
+  ([studioBoardAgents.ts](../../apps/desktop/src/main/studio/studioBoardAgents.ts)). A Space's board
+  has no agent path.
+- **Keep or Discard goes by field, not by checkpoint:** `board_run_changes` holds what each run
+  wrote, field by field and before the save it belongs to, so Discard takes back that run alone and
+  leaves whatever anyone changed since
+  ([studioBoardRunChanges.ts](../../packages/doc-format/src/studioBoardRunChanges.ts)). Beginning
+  another run in the same chat keeps the last one's changes.
 - **Closing waits for the open editors:** a Studio editor's last edits are only in its window, so
   main has every window save before it closes, and before a quit checkpoints the store
   ([studioEditorSaves.ts](../../apps/desktop/src/main/studio/studioEditorSaves.ts)). An editor that

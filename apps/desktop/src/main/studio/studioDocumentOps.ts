@@ -48,7 +48,11 @@ import {
   takeBackStudioBoardRunChanges,
 } from "@zeke/doc-format/studioBoardAgents";
 import { emptyStudioBoardBody, sameStudioBoard } from "@zeke/doc-format/whiteboardFile";
-import { extractStudioBoardBodyFromEnvelope, isStudioBoardPath } from "@zeke/shared/studioBoards";
+import {
+  extractStudioBoardBodyFromEnvelope,
+  isStudioBoardPath,
+  studioBoardVersion,
+} from "@zeke/shared/studioBoards";
 import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { Effect, Option, Schema } from "effect";
 import { randomUUID } from "node:crypto";
@@ -65,7 +69,11 @@ import type {
   StudioStoreError,
   StudioStoreService,
 } from "./store/StudioStore.ts";
-import { carriesBoardFile, makeStudioBoardAgents, outlinedBoardItems } from "./studioBoardAgents.ts";
+import {
+  carriesBoardFile,
+  makeStudioBoardAgents,
+  outlinedBoardItems,
+} from "./studioBoardAgents.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import { stripControlAndBidiChars } from "./studioDirectoryPaths.ts";
 import { resolveScopedDocumentFileId } from "./studioDocumentRef.ts";
@@ -821,6 +829,13 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       ) {
         return failDocOp("invalid_payload", "The path names another kind of Studio document.");
       }
+      // Found again by this suffix alone, to open as a whiteboard and to note what an agent changes.
+      if (req.kind === "whiteboard" && !isStudioBoardPath(relPath)) {
+        return failDocOp(
+          "invalid_payload",
+          `A whiteboard's path ends in ${defaultExtensionForDocumentKind("whiteboard")}.`,
+        );
+      }
 
       const initialDoc = req.initialDocument;
       if (initialDoc !== undefined && initialDoc.kind !== req.kind) {
@@ -1024,19 +1039,23 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           const numberMismatch =
             req.expectedBaseVersionNumber !== undefined &&
             req.expectedBaseVersionNumber !== latest.versionNumber;
-          const isBoardByAgent =
-            ctx.caller === "agent" && isStudioBoardPath(existingFile.relativePath);
-          if ((idMismatch || numberMismatch) && !isBoardByAgent) {
-            return failDocOp(
-              "version_conflict",
-              `Document has moved to version v${latest.versionNumber}; reload before patching.`,
-              { versionId: latest.versionId, versionNumber: latest.versionNumber },
-            );
+          const isCurrent = !idMismatch && !numberMismatch;
+          const moved = failDocOp(
+            "version_conflict",
+            `Document has moved to version v${latest.versionNumber}; reload before patching.`,
+            { versionId: latest.versionId, versionNumber: latest.versionNumber },
+          );
+          if (!isCurrent && ctx.caller !== "agent") {
+            return moved;
           }
 
           const currentRead = yield* readDocumentUnlocked(ctx, targetFileId, latest.versionNumber);
           if (!currentRead.ok) {
             return currentRead;
+          }
+          // An agent's operations on a whiteboard go by its items, not by its revision.
+          if (!isCurrent && !isAgentBoard(ctx, currentRead.data.document.kind)) {
+            return moved;
           }
           if (
             ctx.caller === "agent" &&
@@ -1048,7 +1067,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           const base = currentRead.data.document;
           const editedBoard = isAgentBoard(ctx, base.kind)
             ? boardAgents.edit(ctx, targetFileId, base, req.ops, {
-                isCurrent: !idMismatch && !numberMismatch,
+                isCurrent,
                 versionId: latest.versionId,
                 versionNumber: latest.versionNumber,
               })
@@ -1749,6 +1768,12 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         }
         const { document: base, file, version: latest } = loaded.data;
         const before = boardStateOf(base);
+        if (before.body.version > studioBoardVersion) {
+          return failDocOp(
+            "unsupported_format",
+            "A newer version of Zeke saved this whiteboard since, so it can only be shown here.",
+          );
+        }
         const { state, kept } = takeBackStudioBoardRunChanges(before, changes);
         if (sameStudioBoard(state.body, before.body) && state.title === before.title) {
           yield* forget;

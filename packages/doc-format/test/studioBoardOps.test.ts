@@ -463,6 +463,17 @@ describe("a board that changed since it was read", () => {
     expect(shownIds).toEqual(["a", "new"]);
   });
 
+  it("describes a few of many, and counts the rest", () => {
+    const many = boardOf(...Array.from({ length: 30 }, (_, at) => sticky(`i${at}`, at * 200, 0)));
+    const { problems, shownIds } = refusal(
+      many,
+      [{ op: "delete", items: many.items.map(({ id }) => id) }],
+      new Map(),
+    );
+    expect(shownIds).toHaveLength(8);
+    expect(problems[0]!.message).toMatch(/22 more are not as you read them/);
+  });
+
   it("does not mind an item that was only restacked, or one a frame carries along", () => {
     const board = boardOf(frame("f", [0, 0, 400, 400]), sticky("s", 20, 20, "typed since"));
     const older = seenIn(boardOf(frame("f", [0, 0, 400, 400]), sticky("s", 20, 20, "before")));
