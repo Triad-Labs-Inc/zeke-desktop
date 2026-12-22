@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { ChannelId } from "./Channels.ts";
 import { DocId } from "./Docs.ts";
 import { MessageAuthor, MessageId, SlackAuthor } from "./Messages.ts";
 import { whiteboardCardPartMaxLength } from "./whiteboard.ts";
@@ -15,14 +16,22 @@ import { workspacePath } from "./Workspaces.ts";
 export const whiteboardCardsPath = (workspaceId: string) =>
   `${workspacePath(workspaceId)}/whiteboard-cards`;
 
+/** The kinds whose cards are drawn from the document itself ({@link WhiteboardCardState}). */
+export const whiteboardCardStateKinds = ["slides", "sheets"] as const;
+
+export type WhiteboardCardStateKind = (typeof whiteboardCardStateKinds)[number];
+
 /**
- * `GET` {@link WhiteboardSheetCardData}, what a workbook card is drawn
- * from: one workbook to an answer, since each can be a few megabytes. A
- * workbook the person may not open, or that is gone, is the one 404
- * `DocNotFound`.
+ * `GET` {@link WhiteboardCardState}, what a deck's or workbook's card is
+ * drawn from: one document to an answer, since each can be a few megabytes.
+ * One the person may not open, of another kind, or that is gone, is the one
+ * 404 `DocNotFound`.
  */
-export const whiteboardSheetCardDataPath = (workspaceId: string, docId: string) =>
-  `${whiteboardCardsPath(workspaceId)}/sheets/${encodeURIComponent(docId)}`;
+export const whiteboardCardStatePath = (
+  workspaceId: string,
+  kind: WhiteboardCardStateKind,
+  docId: string,
+) => `${whiteboardCardsPath(workspaceId)}/${kind}/${encodeURIComponent(docId)}`;
 
 /** The most cards one request asks for; a client asks again for the rest. */
 export const whiteboardCardsMaxTargets = 50;
@@ -36,15 +45,12 @@ const TargetId = Schema.String.check(Schema.isMaxLength(whiteboardCardPartMaxLen
 
 /**
  * Where a card points: the fields of a `WhiteboardCardTarget` the server
- * reads. The rest (a workbook card's range or chart) is the client's to draw.
+ * reads. The rest (a deck card's slide, a workbook card's range or chart) is
+ * the client's to draw.
  */
 export const WhiteboardCardRequestTarget = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("doc"), docId: TargetId }),
-  Schema.Struct({
-    kind: Schema.Literal("slides"),
-    docId: TargetId,
-    slideId: Schema.optionalKey(TargetId),
-  }),
+  Schema.Struct({ kind: Schema.Literal("slides"), docId: TargetId }),
   Schema.Struct({
     kind: Schema.Literal("sheets"),
     docId: TargetId,
@@ -71,18 +77,20 @@ export const WhiteboardDocCard = Schema.TaggedStruct("WhiteboardDocCard", {
   title: Schema.String,
   editedAt: Schema.DateTimeUtcFromString,
   /**
-   * The start of its text (of the slide or sheet asked for, when named), as
-   * search has it: a few seconds behind an edit, and empty with no text. A
+   * The start of its text (of the sheet asked for, when named), as search
+   * has it: a few seconds behind an edit, and empty with no text. A
    * workbook's holds typed text and numbers only, never a formula's value.
+   * Always `null` for a deck, whose searched text holds its speaker notes:
+   * its card is drawn from {@link WhiteboardCardState}.
    */
-  preview: Schema.String,
+  preview: Schema.NullOr(Schema.String),
 });
 
 export type WhiteboardDocCard = typeof WhiteboardDocCard.Type;
 
 /** A message the person may read. */
 export const WhiteboardMessageCard = Schema.TaggedStruct("WhiteboardMessageCard", {
-  channelId: Schema.String,
+  channelId: ChannelId,
   channelKind: Schema.Literals(["channel", "conversation"]),
   /** `null` for a conversation: the client names it by its people. */
   channelName: Schema.NullOr(Schema.String),
@@ -125,15 +133,18 @@ export const WhiteboardCardList = Schema.TaggedStruct("WhiteboardCardList", {
 export type WhiteboardCardList = typeof WhiteboardCardList.Type;
 
 /**
- * A workbook as its room holds it now, without its comment anchors: the
- * client works out the values and draws the range or chart, since the
- * server never calculates a formula.
+ * A deck or workbook as its room holds it now, without its comment anchors:
+ * the client draws the slide, or works out the values and draws the range
+ * or chart, since the server never calculates a formula. A deck's state
+ * holds its speaker notes, as opening the deck does: a card must not draw
+ * them.
  */
-export const WhiteboardSheetCardData = Schema.TaggedStruct("WhiteboardSheetCardData", {
+export const WhiteboardCardState = Schema.TaggedStruct("WhiteboardCardState", {
+  kind: Schema.Literals(whiteboardCardStateKinds),
   docId: DocId,
   formatVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-  /** A whole `Y.encodeStateAsUpdate` in base64; `null` for a workbook nobody has opened yet. */
+  /** A whole `Y.encodeStateAsUpdate` in base64; `null` for a document nobody has opened yet. */
   snapshot: Schema.NullOr(Schema.String),
 });
 
-export type WhiteboardSheetCardData = typeof WhiteboardSheetCardData.Type;
+export type WhiteboardCardState = typeof WhiteboardCardState.Type;

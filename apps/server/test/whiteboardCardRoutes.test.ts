@@ -1,5 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  applyDeckCommentAnchorToYDoc,
+  deckToYjsUpdate,
+  readDeckCommentAnchors,
+  readDeckFromYDoc,
+} from "@zeke/doc-format/deck";
+import {
   applyWorkbookCommentAnchorToYDoc,
   readWorkbookCommentAnchors,
   readWorkbookFromYDoc,
@@ -12,15 +18,18 @@ import {
   docPath,
   InvalidWorkspaceRequest,
   MessageSent,
+  NotSignedIn,
   WhiteboardCardList,
   whiteboardCardsMaxTargets,
   whiteboardCardsPath,
-  WhiteboardSheetCardData,
-  whiteboardSheetCardDataPath,
+  WhiteboardCardState,
+  type WhiteboardCardStateKind,
+  whiteboardCardStatePath,
   workspaceChannelsPath,
   WorkspaceNotFound,
 } from "@zeke/shared";
 import type { DocKind } from "@zeke/shared/docRules";
+import { defaultStudioSlideTheme } from "@zeke/shared/studioSlides";
 import { Effect, Predicate, Result } from "effect";
 import { Base64 } from "effect/encoding";
 import * as Y from "yjs";
@@ -98,7 +107,12 @@ describe("POST whiteboard-cards", () => {
           assert.deepInclude(first, { excerpt: "Hello", channelName: "open", channelId: openId });
           const last = answer.cards.at(-1);
           assert.isTrue(Predicate.isTagged(last, "WhiteboardDocCard"));
-          assert.deepInclude(last, { kind: "slides", title: "Roadmap", docId: deck.id });
+          assert.deepInclude(last, {
+            kind: "slides",
+            title: "Roadmap",
+            docId: deck.id,
+            preview: null,
+          });
 
           // Byte for byte: no title, time or id of what is behind any of them.
           assert.strictEqual(
@@ -169,75 +183,140 @@ describe("POST whiteboard-cards", () => {
   );
 });
 
-describe("GET whiteboard-cards/sheets", () => {
-  it.live(
-    "answers the workbook its room holds, without comment anchors, to who may open it",
-    () =>
-      withSpace((team, people, spaceId) =>
-        Effect.gen(function* () {
-          const book = yield* createSpaceDoc(team, people.editor, spaceId, { kind: "sheets" });
-          const path = whiteboardSheetCardDataPath(team.workspaceId, book.id);
-          const unopened = yield* expectJson(
-            yield* get(team, people.viewer, path),
-            200,
-            WhiteboardSheetCardData,
-          );
-          assert.isNull(unopened.snapshot);
+/** Bytes of a deck whose slide has notes, with a comment on it. */
+const deckState = () => {
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(
+    ydoc,
+    deckToYjsUpdate({
+      schemaVersion: 2,
+      width: 1280,
+      height: 720,
+      theme: defaultStudioSlideTheme,
+      slides: [{ id: "s1", notes: "Slow down", elements: [] }],
+    }),
+  );
+  assert.isNotNull(applyDeckCommentAnchorToYDoc(ydoc, { slideId: "s1" }, "comment-1"));
+  return ydoc;
+};
 
-          const ydoc = new Y.Doc();
-          Y.applyUpdate(
-            ydoc,
-            workbookToYjsUpdate({
-              schemaVersion: 1,
-              sheets: [
-                { sheetId: "s1", name: "Budget", index: 0, cells: { A1: { input: "=1+1" } } },
-              ],
-              charts: [],
-            }),
-          );
-          applyWorkbookCommentAnchorToYDoc(ydoc, { sheetId: "s1", start: "A1" }, "comment-1");
-          const room = (kind: DocKind, workspaceId: string) => ({
-            workspaceId,
-            docId: book.id,
-            formatVersion: 1,
-            update: Y.encodeStateAsUpdate(ydoc),
-            updatedAt: Date.now(),
-            lastEditedBy: null,
-            kind,
-          });
-          team.recordedDocRooms.snapshots.set(book.id, room("sheets", team.workspaceId));
-          const answer = yield* expectJson(
-            yield* get(team, people.viewer, path),
-            200,
-            WhiteboardSheetCardData,
-          );
-          const bytes = Base64.decode(answer.snapshot ?? "");
-          const copy = new Y.Doc();
-          Y.applyUpdate(copy, Result.getOrThrow(bytes));
-          assert.deepStrictEqual(readWorkbookFromYDoc(copy), readWorkbookFromYDoc(ydoc));
-          assert.strictEqual(readWorkbookCommentAnchors(copy).size, 0);
+/** A workbook with a formula, with a comment on it. */
+const workbookState = () => {
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(
+    ydoc,
+    workbookToYjsUpdate({
+      schemaVersion: 1,
+      sheets: [{ sheetId: "s1", name: "Budget", index: 0, cells: { A1: { input: "=1+1" } } }],
+      charts: [],
+    }),
+  );
+  assert.isNotNull(
+    applyWorkbookCommentAnchorToYDoc(ydoc, { sheetId: "s1", start: "A1" }, "comment-1"),
+  );
+  return ydoc;
+};
 
-          const refusal = yield* bodyText(yield* get(team, people.outsider, path));
-          const deck = yield* createSpaceDoc(team, people.editor, spaceId, { kind: "slides" });
-          for (const [session, docId] of [
-            [people.viewer, deck.id],
-            [people.viewer, crypto.randomUUID()],
-            [people.viewer, "not an id"],
-          ] as const) {
-            const refused = yield* get(
-              team,
-              session,
-              whiteboardSheetCardDataPath(team.workspaceId, docId),
+describe("GET whiteboard-cards/<kind>/<docId>", () => {
+  const states: ReadonlyArray<{
+    readonly kind: WhiteboardCardStateKind;
+    readonly other: WhiteboardCardStateKind;
+    readonly make: () => Y.Doc;
+    readonly read: (ydoc: Y.Doc) => unknown;
+    readonly anchorCount: (ydoc: Y.Doc) => number;
+  }> = [
+    {
+      kind: "slides",
+      other: "sheets",
+      make: deckState,
+      read: readDeckFromYDoc,
+      anchorCount: (ydoc) => readDeckCommentAnchors(ydoc).size,
+    },
+    {
+      kind: "sheets",
+      other: "slides",
+      make: workbookState,
+      read: readWorkbookFromYDoc,
+      anchorCount: (ydoc) => readWorkbookCommentAnchors(ydoc).size,
+    },
+  ];
+  for (const { kind, other, make, read, anchorCount } of states) {
+    it.live(
+      `answers the ${kind} its room holds, without comment anchors, to who may open it`,
+      () =>
+        withSpace((team, people, spaceId) =>
+          Effect.gen(function* () {
+            const doc = yield* createSpaceDoc(team, people.editor, spaceId, { kind });
+            const path = whiteboardCardStatePath(team.workspaceId, kind, doc.id);
+            const unopened = yield* expectJson(
+              yield* get(team, people.viewer, path),
+              200,
+              WhiteboardCardState,
             );
-            assert.strictEqual(refused.status, 404);
-            assert.strictEqual(yield* bodyText(refused), refusal);
-          }
-          // A room that holds something else than Postgres says is never served.
-          for (const wrong of [room("doc", team.workspaceId), room("sheets", spaceId)]) {
-            team.recordedDocRooms.snapshots.set(book.id, wrong);
-            yield* expectJson(yield* get(team, people.viewer, path), 404, DocNotFound);
-          }
+            assert.deepInclude(unopened, { kind, docId: doc.id, snapshot: null });
+
+            const ydoc = make();
+            assert.strictEqual(anchorCount(ydoc), 1);
+            const room = (roomKind: DocKind, workspaceId: string) => ({
+              workspaceId,
+              docId: doc.id,
+              formatVersion: 1,
+              update: Y.encodeStateAsUpdate(ydoc),
+              updatedAt: Date.now(),
+              lastEditedBy: null,
+              kind: roomKind,
+            });
+            team.recordedDocRooms.snapshots.set(doc.id, room(kind, team.workspaceId));
+            const answer = yield* expectJson(
+              yield* get(team, people.viewer, path),
+              200,
+              WhiteboardCardState,
+            );
+            assert.strictEqual(answer.kind, kind);
+            const copy = new Y.Doc();
+            Y.applyUpdate(copy, Result.getOrThrow(Base64.decode(answer.snapshot ?? "")));
+            assert.deepStrictEqual(read(copy), read(ydoc));
+            assert.strictEqual(anchorCount(copy), 0);
+
+            const refusal = yield* bodyText(yield* get(team, people.outsider, path));
+            const ofOther = yield* createSpaceDoc(team, people.editor, spaceId, { kind: other });
+            const prose = yield* createSpaceDoc(team, people.editor, spaceId, { kind: "doc" });
+            for (const docId of [ofOther.id, prose.id, crypto.randomUUID(), "not an id"]) {
+              const refused = yield* get(
+                team,
+                people.viewer,
+                whiteboardCardStatePath(team.workspaceId, kind, docId),
+              );
+              assert.strictEqual(refused.status, 404);
+              assert.strictEqual(yield* bodyText(refused), refusal);
+            }
+            // A room that holds something else than Postgres says is never served.
+            for (const wrong of [room(other, team.workspaceId), room(kind, spaceId)]) {
+              team.recordedDocRooms.snapshots.set(doc.id, wrong);
+              yield* expectJson(yield* get(team, people.viewer, path), 404, DocNotFound);
+            }
+          }),
+        ),
+      timeout,
+    );
+  }
+
+  it.live(
+    "checks the sign-in, then the workspace, then the doc, and serves no other kind",
+    () =>
+      withSpace((team, people) =>
+        Effect.gen(function* () {
+          const path = whiteboardCardStatePath(team.workspaceId, "slides", "not an id");
+          yield* expectJson(yield* team.fetch(path), 401, NotSignedIn);
           yield* expectJson(yield* get(team, team.eve, path), 404, WorkspaceNotFound);
+          yield* expectJson(yield* get(team, people.viewer, path), 404, DocNotFound);
+          const doc = yield* createDoc(team, people.viewer);
+          const answer = yield* get(
+            team,
+            people.viewer,
+            `${whiteboardCardsPath(team.workspaceId)}/doc/${doc.id}`,
+          );
+          assert.strictEqual(answer.status, 404);
         }),
       ),
     timeout,

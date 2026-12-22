@@ -137,10 +137,12 @@ export {
   whiteboardCardsMaxTargets,
   whiteboardCardsPath,
   WhiteboardCardsRequest,
+  WhiteboardCardState,
+  type WhiteboardCardStateKind,
+  whiteboardCardStateKinds,
+  whiteboardCardStatePath,
   WhiteboardDocCard,
   WhiteboardMessageCard,
-  WhiteboardSheetCardData,
-  whiteboardSheetCardDataPath,
 } from "./WhiteboardCards.ts";
 export {
   CreateDocCommentReplyRequest,

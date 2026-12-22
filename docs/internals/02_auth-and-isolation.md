@@ -109,7 +109,8 @@ trusted.
 - A whiteboard's card may point at anything, whatever the board's other readers may open. Its content
   is read for the person looking (`readWhiteboardCards`), through the same checks as the doc or
   channel itself, and every reason to show nothing is one identical locked answer: a reason would
-  tell a board's reader that a private doc or message exists.
+  tell a board's reader that a private doc or message exists. A deck's card is its title only: the
+  deck's searchable text includes its speaker notes, which a card must never show.
 - A client names the kinds it can open (`?kinds=`, `parseDocKinds`; both desktop's
   `apps/desktop/src/main/serverApi/docKindsRoutes.ts` and mobile's
   `apps/mobile/src/lib/docKindsRoutes.ts` now request `doc`, `slides`, and `sheets`). Without it —

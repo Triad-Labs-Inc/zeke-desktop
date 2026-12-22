@@ -1,17 +1,19 @@
-import type { WhiteboardCardDetails, WhiteboardCardQuery } from "@zeke/db";
+import type { WhiteboardCardDetails } from "@zeke/db";
 import {
   InvalidWorkspaceRequest,
   type WhiteboardCard,
   WhiteboardCardList,
   type WhiteboardCardLocked,
-  type WhiteboardCardRequestTarget,
   whiteboardCardsMaxTargets,
   WhiteboardCardsRequest,
-  WhiteboardSheetCardData,
+  WhiteboardCardState,
+  type WhiteboardCardStateKind,
+  whiteboardCardStateKinds,
 } from "@zeke/shared";
 import { ByteSize, DateTime, Effect } from "effect";
 import { Base64 } from "effect/encoding";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { Auth } from "./Auth.ts";
 import { DocRooms } from "./DocRooms.ts";
 import { docKindFormatOf, readWholeState } from "./docs/docKindFormats.ts";
 import { docNotFound, Docs } from "./Docs.ts";
@@ -25,8 +27,8 @@ import { wirePersonOf } from "./threadRoutes.ts";
  * `@zeke/shared`):
  *
  * - `POST` with a list of targets: a card for each, in order.
- * - `GET sheets/<docId>`: one workbook as its room holds it, for the client
- *   to calculate and draw.
+ * - `GET slides/<docId>` and `GET sheets/<docId>`: one deck or workbook as
+ *   its room holds it, for the client to calculate and draw.
  *
  * Neither names a board: whoever may edit one chooses where its cards
  * point, so a board's id would prove nothing about them. Each target is
@@ -35,7 +37,7 @@ import { wirePersonOf } from "./threadRoutes.ts";
  */
 
 const encodeCards = HttpServerResponse.schemaJson(WhiteboardCardList);
-const encodeSheetData = HttpServerResponse.schemaJson(WhiteboardSheetCardData);
+const encodeState = HttpServerResponse.schemaJson(WhiteboardCardState);
 
 const invalidCardsRequest = new InvalidWorkspaceRequest({
   message: `Send JSON like { "targets": [{ "kind": "doc", "docId": "<uuid>" }] } with 1 to ${whiteboardCardsMaxTargets} targets.`,
@@ -48,20 +50,6 @@ const lockedCard: WhiteboardCardLocked = { _tag: "WhiteboardCardLocked" };
 
 /** A picture address longer than this (an inlined picture) would make 50 cards megabytes. */
 const maxPictureAddressLength = 2_048;
-
-const cardQueryOf = (target: WhiteboardCardRequestTarget): WhiteboardCardQuery => {
-  switch (target.kind) {
-    case "message":
-      return target;
-    case "doc":
-      return { kind: "doc", docId: target.docId };
-    case "slides":
-      return { kind: "slides", docId: target.docId, blockId: target.slideId };
-    case "sheets":
-      return { kind: "sheets", docId: target.docId, blockId: target.sheetId };
-  }
-  return target satisfies never;
-};
 
 const wireCardOf = (card: WhiteboardCardDetails | null): WhiteboardCard => {
   if (card === null) {
@@ -99,23 +87,27 @@ const readCards = (rawWorkspaceId: string) =>
     const { targets } = yield* decodeJsonBody(WhiteboardCardsRequest, invalidCardsRequest, {
       maxBodySize: maxCardsBodySize,
     });
-    const cards = yield* (yield* Docs).whiteboardCards(member, targets.map(cardQueryOf));
+    const cards = yield* (yield* Docs).whiteboardCards(member, targets);
     return yield* encodeCards(
       { _tag: "WhiteboardCardList", cards: cards.map(wireCardOf) },
       privateResponse,
     );
   });
 
-/** `GET /api/workspaces/<id>/whiteboard-cards/sheets/<docId>`. */
-const readSheetData = (rawWorkspaceId: string, rawDocId: string) =>
+/**
+ * `GET /api/workspaces/<id>/whiteboard-cards/<kind>/<docId>`: sign-in, then
+ * membership and access to a doc of `kind` in one query.
+ */
+const readCardState = (kind: WhiteboardCardStateKind, rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
-    const member = yield* signedInMember(rawWorkspaceId);
-    const access = yield* (yield* Docs).accessOf(member, rawDocId, ["sheets"]);
+    const user = yield* (yield* Auth).currentUser;
+    const { access } = yield* (yield* Docs).accessForUser(user, rawWorkspaceId, rawDocId, [kind]);
     const room = yield* (yield* DocRooms).readSnapshot(access.docId);
     const answer = (formatVersion: number, snapshot: Uint8Array | null) =>
-      encodeSheetData(
+      encodeState(
         {
-          _tag: "WhiteboardSheetCardData",
+          _tag: "WhiteboardCardState",
+          kind,
           docId: access.docId,
           formatVersion,
           snapshot: snapshot === null ? null : Base64.encode(snapshot),
@@ -130,13 +122,13 @@ const readSheetData = (rawWorkspaceId: string, rawDocId: string) =>
       room.docId !== access.docId ||
       room.kind !== access.docKind
     ) {
-      yield* Effect.logWarning("A workbook card found another doc in its room.");
+      yield* Effect.logWarning("A whiteboard card found another doc in its room.");
       return yield* docNotFound;
     }
     // Without its comment anchors: a viewer may not know its comments.
     const whole = readWholeState(docKindFormatOf(room.kind), room.update);
     if (whole === null) {
-      yield* Effect.logWarning("A workbook card could not read its room's copy.");
+      yield* Effect.logWarning("A whiteboard card could not read its room's copy.");
       return yield* docNotFound;
     }
     return yield* answer(room.formatVersion, whole.stripped);
@@ -155,7 +147,8 @@ export const routeWhiteboardCards = (
   if (collection === undefined) {
     return method === "POST" ? answerFailures(readCards(workspaceId)) : undefined;
   }
-  return collection === "sheets" && docId !== undefined && more.length === 0 && method === "GET"
-    ? answerFailures(readSheetData(workspaceId, decodeSegment(docId)))
+  const kind = whiteboardCardStateKinds.find((each) => each === collection);
+  return kind !== undefined && docId !== undefined && more.length === 0 && method === "GET"
+    ? answerFailures(readCardState(kind, workspaceId, decodeSegment(docId)))
     : undefined;
 };

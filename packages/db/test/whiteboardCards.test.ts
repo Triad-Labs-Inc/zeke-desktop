@@ -1,7 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
+import { type SQL, sql } from "drizzle-orm";
 import { Effect, Option } from "effect";
+import { channelAccessQuery } from "../src/channels.ts";
+import { Database, drizzleOf, toDatabaseError } from "../src/Database.ts";
 import {
   addChannelMember,
+  addConversationPeople,
   createChannel,
   createDoc,
   createDocInSpace,
@@ -17,7 +21,9 @@ import {
   findSpaceAccess,
   findWorkspaceMember,
   listChannelsOf,
+  listMessagesBefore,
   NotAWorkspaceMember,
+  postDocCard,
   projectDocBlocks,
   readWhiteboardCards,
   sendMessage,
@@ -31,9 +37,24 @@ import {
   addWorkspaceMemberForTests,
   ageMessagesForTests,
   endGuestAccessForTests,
+  insertMessagesForTests,
 } from "../src/testing.ts";
-import { whiteboardCardExcerptMaxLength } from "../src/whiteboardCards.ts";
-import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  docCardsStatement,
+  messageCardsStatement,
+  whiteboardCardExcerptMaxLength,
+} from "../src/whiteboardCards.ts";
+import {
+  analyzePlanDatabase,
+  atLocalDatabase,
+  atPlanDatabase,
+  decodeExplained,
+  insertUser,
+  planNodes,
+  planTestTimeout,
+  rowsVisited,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * What a whiteboard's cards show each person, against the real local
@@ -320,7 +341,50 @@ describe("a whiteboard's cards", () => {
   );
 
   it.live(
-    "preview the start of a doc's text, or of the slide asked for",
+    "hide a history line and a doc card posted among the messages",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const { owner, inside, outside } = team.people;
+          const member = yield* team.memberOf(owner);
+          const talk = yield* findChannelAccess(member, team.channelIds.talk);
+          yield* team.send(owner, talk.channelId, "Hello");
+          const larger = (yield* addConversationPeople(talk, [outside], "none")).conversation;
+          const access = yield* findChannelAccess(member, larger.id);
+          yield* postDocCard(access, {
+            docId: team.docIds.mine,
+            title: "Mine",
+            role: "view",
+          });
+          yield* team.send(owner, larger.id, "Written");
+          const { messages } = yield* listMessagesBefore(access, {
+            before: undefined,
+            limit: 50,
+          });
+          assert.deepStrictEqual(
+            messages.map((message) => message.event?.kind ?? "text"),
+            ["people-added", "doc-shared", "text"],
+          );
+          const cards = yield* readWhiteboardCards(
+            yield* team.memberOf(inside),
+            messages.map((message) => ({
+              kind: "message",
+              channelId: larger.id,
+              messageId: message.id,
+            })),
+          );
+          assert.deepStrictEqual(
+            cards.map((card) => (card?.kind === "message" ? card.excerpt : null)),
+            [null, null, "Written"],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "preview the start of a doc's text or of the sheet asked for, and nothing of a deck's",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -328,7 +392,7 @@ describe("a whiteboard's cards", () => {
           const member = yield* team.memberOf(team.people.owner);
           const project = (
             docId: string,
-            kind: "doc" | "slides",
+            kind: "doc" | "slides" | "sheets",
             texts: ReadonlyArray<readonly [string, string]>,
           ) =>
             projectDocBlocks({
@@ -344,26 +408,178 @@ describe("a whiteboard's cards", () => {
             ["b", ""],
             ["c", "x".repeat(2_000)],
           ]);
-          yield* project(team.docIds.inSpace, "slides", [
-            ["s1", "Intro"],
-            ["s2", "Pricing"],
+          yield* project(team.docIds.inSpace, "slides", [["s1", "Intro\nNever say this aloud"]]);
+          const { id: bookId } = yield* createDoc(member, { title: "Budget", kind: "sheets" });
+          yield* project(bookId, "sheets", [
+            ["s1", "Income"],
+            ["s2", "Costs"],
           ]);
-          const slides = { kind: "slides", docId: team.docIds.inSpace } as const;
+          const sheets = { kind: "sheets", docId: bookId } as const;
           const answers = yield* readWhiteboardCards(member, [
             { kind: "doc", docId: team.docIds.mine },
-            slides,
-            { ...slides, blockId: "s2" },
-            { ...slides, blockId: "gone" },
-            // Not an id Postgres could be asked for: the whole deck.
-            { ...slides, blockId: "\u0000" },
+            sheets,
+            { ...sheets, sheetId: "s2" },
+            { ...sheets, sheetId: "gone" },
+            // Not an id Postgres could be asked for: the whole workbook.
+            { ...sheets, sheetId: "\u0000" },
             { kind: "doc", docId: team.docIds.withPerson },
           ]);
           assert.deepStrictEqual(
             answers.map((card) => (card === null || card.kind === "message" ? null : card.preview)),
-            [`Plan\n${"x".repeat(795)}`, "Intro\nPricing", "Pricing", "", "Intro\nPricing", ""],
+            [`Plan\n${"x".repeat(795)}`, "Income\nCosts", "Costs", "", "Income\nCosts", ""],
           );
+          // A deck's readable copy holds its speaker notes.
+          const [deck] = yield* readWhiteboardCards(member, [
+            { kind: "slides", docId: team.docIds.inSpace },
+          ]);
+          assert.deepInclude(deck, { kind: "slides", title: "Roadmap", preview: null });
         }),
       ),
     timeout,
+  );
+});
+
+/** Asserts `table` is read, through indexes only, and no scan of it visits more than `most` rows. */
+const assertReads = (
+  explained: ReturnType<typeof decodeExplained>,
+  table: string,
+  most: number,
+) => {
+  const scans = planNodes(explained[0]["QUERY PLAN"][0].Plan).filter(
+    (node) => node["Relation Name"] === table,
+  );
+  assert.isNotEmpty(scans);
+  for (const scan of scans) {
+    assert.notStrictEqual(scan["Node Type"], "Seq Scan", JSON.stringify(scan));
+    assert.isAtMost(rowsVisited(scan), most, JSON.stringify(scan));
+  }
+};
+
+const explain = (statement: SQL) =>
+  Effect.gen(function* () {
+    const result = yield* drizzleOf(yield* Database)
+      .execute(sql`explain (analyze, format json) ${statement}`)
+      .pipe(Effect.mapError(toDatabaseError));
+    return decodeExplained(result.rows);
+  });
+
+/** The most cards one request asks for (`whiteboardCardsMaxTargets`). */
+const cardCount = 50;
+
+describe("the card queries", () => {
+  it.live(
+    "read each doc's and sheet's own blocks through indexes",
+    () =>
+      atPlanDatabase(
+        Effect.gen(function* () {
+          const owner = yield* insertUser("Owner");
+          const { id: workspaceId } = yield* createWorkspace({ name: "Cards", userId: owner });
+          const member = yield* findWorkspaceMember({ workspaceId, userId: owner });
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle.execute(
+            sql`insert into docs (workspace_id, owner_id, title, kind)
+              select ${workspaceId}::uuid, ${owner}, 'Doc ' || n,
+                case when n % 2 = 0 then 'sheets' else 'doc' end
+              from generate_series(1, 12000) as n`,
+          );
+          // As many blocks each as a workbook may have sheets.
+          yield* drizzle.execute(
+            sql`insert into doc_blocks (workspace_id, doc_id, block_id, kind, position, text)
+              select workspace_id, id, 'b' || n, 'paragraph', n, 'Words ' || n
+              from (select * from docs order by id limit 2000) as doc
+                cross join generate_series(0, 63) as n`,
+          );
+          yield* analyzePlanDatabase;
+          const cardsOfKind = (kind: "doc" | "sheets", blockId: string | null) =>
+            Effect.gen(function* () {
+              const rows = yield* drizzle.execute<{ readonly id: string }>(
+                sql`select id from docs where kind = ${kind} order by id limit ${cardCount}`,
+                "objects",
+              );
+              const accesses = yield* findDocAccesses(
+                member,
+                rows.map((row) => row.id),
+              );
+              assert.strictEqual(accesses.size, cardCount);
+              return [...accesses.values()].map((access, index) => ({ index, access, blockId }));
+            });
+
+          const sheets = yield* explain(docCardsStatement(yield* cardsOfKind("sheets", "b40")));
+          assertReads(sheets, "docs", cardCount);
+          assertReads(sheets, "doc_blocks", cardCount);
+          assert.include(JSON.stringify(sheets), `"Index Name":"doc_blocks_doc_id_block_id_idx"`);
+
+          const whole = yield* explain(docCardsStatement(yield* cardsOfKind("doc", null)));
+          assertReads(whole, "docs", cardCount);
+          // The 24 blocks a preview reads at most.
+          assertReads(whole, "doc_blocks", cardCount * 24);
+        }),
+      ),
+    planTestTimeout,
+  );
+
+  it.live(
+    "read each message by its id, and each channel and membership asked for",
+    () =>
+      atPlanDatabase(
+        Effect.gen(function* () {
+          const owner = yield* insertUser("Owner");
+          const { id: workspaceId } = yield* createWorkspace({ name: "Cards", userId: owner });
+          const member = yield* findWorkspaceMember({ workspaceId, userId: owner });
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle.execute(
+            sql`insert into channels (workspace_id, name, visibility, created_by)
+              select ${workspaceId}::uuid, 'channel-' || n,
+                case when n % 2 = 0 then 'public' else 'private' end, ${owner}
+              from generate_series(1, 12000) as n`,
+          );
+          // Enough memberships that reading them all costs more than one probe a channel.
+          for (const name of ["Ada", "Bram", "Cleo", "Dev", "Eva", "Finn"]) {
+            const userId = yield* insertUser(name);
+            yield* addWorkspaceMemberForTests({ workspaceId, userId, role: "member" });
+          }
+          yield* drizzle.execute(
+            sql`insert into channel_members (workspace_id, channel_id, user_id)
+              select channels.workspace_id, channels.id, person.user_id
+              from channels join workspace_members as person using (workspace_id)
+              where channels.name <> 'general' and right(channels.name, 1) <> '9'`,
+          );
+          const generalId = (yield* listChannelsOf(member)).find((each) => each.isGeneral)!.id;
+          yield* insertMessagesForTests({
+            workspaceId,
+            channelId: generalId,
+            authorUserId: owner,
+            count: 40_000,
+          });
+          yield* analyzePlanDatabase;
+          const idsOf = (statement: SQL) =>
+            Effect.map(drizzle.execute<{ readonly id: string }>(statement, "objects"), (rows) =>
+              rows.map((row) => row.id),
+            );
+
+          const channelIds = yield* idsOf(
+            sql`select id from channels where name <> 'general' order by id limit ${cardCount}`,
+          );
+          const channels = yield* explain(
+            channelAccessQuery(drizzle, workspaceId, owner, channelIds).getSQL(),
+          );
+          assertReads(channels, "channels", cardCount);
+          assertReads(channels, "channel_members", cardCount);
+
+          const access = yield* findChannelAccess(member, generalId);
+          const messageIds = yield* idsOf(
+            sql`select id from messages where kind = 'text' order by id limit ${cardCount}`,
+          );
+          const messages = yield* explain(
+            messageCardsStatement(
+              workspaceId,
+              messageIds.map((messageId, index) => ({ index, access, messageId })),
+            ),
+          );
+          assertReads(messages, "messages", cardCount);
+          assertReads(messages, "channels", cardCount);
+        }),
+      ),
+    planTestTimeout,
   );
 });

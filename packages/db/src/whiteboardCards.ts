@@ -4,6 +4,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import { type DatabaseError, Database, drizzleOf, toDatabaseError } from "./Database.ts";
 import { type ChannelAccess, findChannelAccesses } from "./channels.ts";
+import { docKindCondition } from "./docReads.ts";
 import { type DocAccess, findDocAccesses } from "./docs.ts";
 import {
   type MessageAuthorDetails,
@@ -35,11 +36,12 @@ import { type NotAWorkspaceMember, uuidShape, type WorkspaceMember } from "./wor
 
 /** Where a card points; ids as the request gave them. */
 export type WhiteboardCardQuery =
+  | { readonly kind: "doc" | "slides"; readonly docId: string }
   | {
-      readonly kind: Exclude<DocKind, "whiteboard">;
+      readonly kind: "sheets";
       readonly docId: string;
-      /** The part of the doc to preview (a slide, a sheet): the id of its block. */
-      readonly blockId?: string | undefined;
+      /** The sheet to preview: the id of its block. */
+      readonly sheetId?: string | undefined;
     }
   | { readonly kind: "message"; readonly channelId: string; readonly messageId: string };
 
@@ -48,8 +50,8 @@ export interface WhiteboardDocCardDetails {
   readonly docId: string;
   readonly title: string;
   readonly editedAt: Date;
-  /** The start of its text, from its readable copy; empty with none. */
-  readonly preview: string;
+  /** The start of its text, from its readable copy; empty with none, `null` for a deck. */
+  readonly preview: string | null;
 }
 
 export interface WhiteboardMessageCardDetails {
@@ -77,7 +79,7 @@ export const whiteboardCardPreviewMaxLength = 800;
 /** The most characters of a message's text a card carries. */
 export const whiteboardCardExcerptMaxLength = 1_000;
 
-/** A block id Postgres can be asked for; any other names no part, so the whole doc is previewed. */
+/** A block id Postgres can be asked for; any other names no sheet, so the whole workbook is previewed. */
 const blockIdShape = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 /** The most blocks read for a preview: empty ones are skipped, and short ones are common. */
@@ -101,8 +103,28 @@ interface DocCardRow {
 }
 
 /**
+ * Kinds whose text a card may show. Not a deck's: its readable copy ends
+ * each slide with the speaker notes, which are not for whoever sees the
+ * board.
+ */
+const previewedKinds: ReadonlyArray<DocKind> = ["doc", "sheets"];
+
+/** The blocks a doc card shows of those `condition` keeps, for {@link docCardsStatement}. */
+const shownBlocks = (condition: SQL) => sql`
+      select left(${docBlocks.text}, ${previewLength}) as text, ${docBlocks.position} as position
+      from ${docBlocks}
+      where ${docKindCondition(previewedKinds)}
+        and ${docBlocks.workspaceId} = requested.workspace_id
+        and ${docBlocks.docId} = requested.doc_id
+        and ${condition}
+        and ${docBlocks.text} <> ''`;
+
+/**
  * The docs' cards in one statement. Each doc's title and text come from its
- * own rows, by the ids in the access. Exported for its plan test only.
+ * own rows, by the ids in the access. The blocks of a whole doc and of one
+ * sheet are read apart, since one condition for both (`block_id is null or
+ * ...`) would read every block to find the sheet's. Exported for its plan
+ * test only.
  */
 export const docCardsStatement = (
   cards: ReadonlyArray<Placed<{ readonly access: DocAccess; readonly blockId: string | null }>>,
@@ -119,14 +141,11 @@ export const docCardsStatement = (
   left join lateral (
     select string_agg(shown.text, E'\n' order by shown.position) as text
     from (
-      select left(${docBlocks.text}, ${previewLength}) as text, ${docBlocks.position} as position
-      from ${docBlocks}
-      where ${docBlocks.workspaceId} = requested.workspace_id
-        and ${docBlocks.docId} = requested.doc_id
-        and (requested.block_id is null or ${docBlocks.blockId} = requested.block_id)
-        and ${docBlocks.text} <> ''
-      order by ${docBlocks.position}
-      limit ${sql.raw(String(previewMaxBlocks))}
+      (${shownBlocks(sql`requested.block_id is null`)}
+        order by ${docBlocks.position}
+        limit ${sql.raw(String(previewMaxBlocks))})
+      union all
+      ${shownBlocks(sql`${docBlocks.blockId} = requested.block_id`)}
     ) as shown
   ) as preview on true`;
 
@@ -226,7 +245,9 @@ export const readWhiteboardCards = (
           kind: card.kind,
           access,
           blockId:
-            card.blockId !== undefined && blockIdShape.test(card.blockId) ? card.blockId : null,
+            card.kind === "sheets" && card.sheetId !== undefined && blockIdShape.test(card.sheetId)
+              ? card.sheetId
+              : null,
         });
       }
     });
@@ -246,7 +267,7 @@ export const readWhiteboardCards = (
           docId: card.access.docId,
           title: row.title,
           editedAt: new Date(row.edited_at),
-          preview: row.preview ?? "",
+          preview: previewedKinds.includes(card.kind) ? (row.preview ?? "") : null,
         };
       }
     }
