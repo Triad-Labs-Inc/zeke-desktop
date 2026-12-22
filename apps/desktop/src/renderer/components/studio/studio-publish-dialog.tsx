@@ -309,6 +309,11 @@ function ChooseForm({
           <IncludedList heading="Included" items={kind.included} included />
           <IncludedList heading="Never included" items={kind.neverIncluded} included={false} />
         </div>
+        {(kind.notes ?? []).map((note) => (
+          <p key={note} className="text-[13px]/5 text-foreground/80">
+            {note}
+          </p>
+        ))}
         {notice === null ? null : (
           <p role="status" className="text-[12.5px]/5 text-muted-foreground">
             {notice}

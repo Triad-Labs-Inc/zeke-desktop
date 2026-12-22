@@ -25,13 +25,14 @@ import {
 import * as Y from "yjs";
 import { compareWhiteboardOrder, isWhiteboardOrderKey } from "./whiteboardOrder.ts";
 import { isPackedWhiteboardPoints } from "./whiteboardPen.ts";
-import { writeWhiteboardText } from "./whiteboardYjs.ts";
+import { whiteboardToYjsUpdate, writeWhiteboardText } from "./whiteboardYjs.ts";
 import {
   whiteboardFormatVersionKey,
   whiteboardItemKeys,
   whiteboardLookKey,
   whiteboardRootNames,
 } from "./whiteboardYjsLayout.ts";
+import { readWhiteboardFromYDoc, type Whiteboard } from "./whiteboardYjsRead.ts";
 import { isYArray, isYMap, isYText, sameValue } from "./yjsEntries.ts";
 
 /**
@@ -208,6 +209,29 @@ export const studioBoardToYDoc = (body: StudioBoardBody): Y.Doc => {
     for (const item of body.items) items.set(item.id, decodeItem(item));
   });
   return ydoc;
+};
+
+/** `board` as a file's body, with only what an item has. */
+export const studioBoardFromWhiteboard = (
+  board: Pick<Whiteboard, "look" | "items">,
+): StudioBoardBody => {
+  const ydoc = new Y.Doc();
+  try {
+    Y.applyUpdate(ydoc, whiteboardToYjsUpdate(board));
+    return studioBoardFromYDoc(ydoc);
+  } finally {
+    ydoc.destroy();
+  }
+};
+
+/** What reads of a checked `body`, as a Space's board does. */
+export const whiteboardFromStudioBoard = (body: StudioBoardBody): Whiteboard => {
+  const ydoc = studioBoardToYDoc(body);
+  try {
+    return readWhiteboardFromYDoc(ydoc);
+  } finally {
+    ydoc.destroy();
+  }
 };
 
 /** A reader of `ydoc`'s body that reads an item again only once it changed. */

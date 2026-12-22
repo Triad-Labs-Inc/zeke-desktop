@@ -54,7 +54,7 @@ export interface BoardCardContent {
  */
 export type BoardCard =
   | { readonly status: "loading" }
-  /** There is nothing to show and no more to come, such as on a private copy that froze nothing. */
+  /** There is nothing to show and no more to come, such as what a private copy froze in a newer app. */
   | { readonly status: "blank" }
   | { readonly status: "failed" }
   | { readonly status: "locked" }

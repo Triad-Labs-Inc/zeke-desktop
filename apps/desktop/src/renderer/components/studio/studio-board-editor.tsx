@@ -1,4 +1,5 @@
 import type { BoardEditorHandle, BoardPictureHost, BoardStatus } from "@zeke/board-editor";
+import { whiteboardFromStudioBoard } from "@zeke/doc-format/whiteboardFile";
 import type { StudioScope } from "@zeke/shared";
 import { docImageMaxBytes } from "@zeke/shared/docImageRules";
 import { studioMaxDocumentTitleLength } from "@zeke/shared/studioDocumentContracts";
@@ -14,11 +15,13 @@ import {
 } from "react";
 import type { StudioLibraryFileBoardPreviewPayload } from "../../../studioIpc.ts";
 import { useBoardCanvas } from "../../lib/boardCanvas.ts";
+import { boardPublishKind, type BoardToPublish } from "../../lib/boardContents.ts";
 import type { BoardExportSource } from "../../lib/boardExport.ts";
 import { StudioBoardCards } from "../../lib/studioBoardCards.ts";
 import { StudioBoardSession } from "../../lib/studioBoardSession.ts";
 import { studioDocTitleOf } from "../../lib/studioDocEditing.ts";
 import type { StudioBoardFile, StudioStoreActions } from "../../lib/studioStoreTypes.ts";
+import { useNarrowEditor } from "../../lib/useNarrowWindow.ts";
 import { saveBeforeWorkspaceSwitch } from "../../lib/studioWorkspaceSwitch.ts";
 import { KindTile } from "../doc-kind-mark.tsx";
 import { Button } from "../ui/button.tsx";
@@ -31,13 +34,20 @@ import {
 } from "../ui/dropdown-menu.tsx";
 import { WhiteboardExportDialog } from "../whiteboard-export-dialog.tsx";
 import { BoardLookSwitch } from "../whiteboard-page-actions.tsx";
+import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
 import { StudioErrorBanner } from "./studio-document-banners.tsx";
+import {
+  StudioPublishButton,
+  StudioPublishedLine,
+  useStudioPublish,
+} from "./studio-publish-bar.tsx";
 
 /**
  * A private whiteboard in Studio's preview pane: the canvas a Space's board
  * uses, over the file's own `Y.Doc` (`studioBoardSession.ts`). It is the
- * person's alone and never leaves this computer, so what a Space's board
- * has for others is absent rather than off: no comments, faces or cursors.
+ * person's alone, and only a published copy ever leaves this computer, so
+ * what a Space's board has for others is absent rather than off: no
+ * comments, faces or cursors.
  * Its pictures are library files and its cards show what the file keeps, so
  * nothing here asks a server.
  */
@@ -102,6 +112,7 @@ export default function StudioBoardEditor({
   const [problem, setProblem] = useState<string | null>(null);
   const [savedAs, setSavedAs] = useState<string | null>(null);
   const [status, setStatus] = useState<BoardStatus | null>(null);
+  const isNarrow = useNarrowEditor();
   const [isExporting, setIsExporting] = useState(false);
   const [isDuplicating, setIsDuplicating] = useState(false);
 
@@ -206,6 +217,19 @@ export default function StudioBoardEditor({
     [pictures, cards],
   );
 
+  const publish = useStudioPublish({ fileId, documentKind: "whiteboard", scope });
+  // Publishing reads the latest saved version, so only it offers to.
+  const canPublish = publish !== null && payload.isLatest;
+  const [toPublish, setToPublish] = useState<BoardToPublish | null>(null);
+  /** Saves first; what the dialog says of the board is then true of what is sent. */
+  const beforePublish = async () => {
+    if (!(await session.save())) return false;
+    const { items, unreadable } = whiteboardFromStudioBoard(session.contents().body);
+    const count = (type: string) => items.filter((item) => item.type === type).length;
+    setToPublish({ cards: count("card"), pictures: count("picture"), unreadable });
+    return true;
+  };
+
   const shownTitle = studioDocTitleOf(title) || "Untitled whiteboard";
   const isOpen = status !== null;
   const canEdit = payload.isLatest && status?.canEdit !== false;
@@ -259,7 +283,17 @@ export default function StudioBoardEditor({
             </h2>
             <span className="flex min-w-0 items-center gap-[5px] text-[12px]/4 text-muted-foreground">
               <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
-              <span className="truncate">Studio · Only you</span>
+              <span
+                className={canPublish && publish.latest !== undefined ? "shrink-0" : "truncate"}
+              >
+                Studio · Only you
+              </span>
+              {canPublish && publish.latest !== undefined ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <StudioPublishedLine publish={publish} />
+                </>
+              ) : null}
               {saveStatus === "unsaved" ? (
                 <span role="status" className="shrink-0 font-medium text-mention">
                   Not saved
@@ -269,6 +303,18 @@ export default function StudioBoardEditor({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {canPublish ? (
+            <StudioPublishButton
+              publish={
+                toPublish === null
+                  ? publish
+                  : { ...publish, kind: boardPublishKind(publish.kind, toPublish) }
+              }
+              title={shownTitle}
+              onBeforePublish={beforePublish}
+              compact={isNarrow}
+            />
+          ) : null}
           {isOpen ? (
             <BoardLookSwitch
               look={status.look}
@@ -320,6 +366,7 @@ export default function StudioBoardEditor({
           )}
         </div>
       </header>
+      <StudioCopiedFromNote fileId={fileId} scope={scope} />
       {error === null ? null : (
         <StudioErrorBanner
           documentNoun="whiteboard"

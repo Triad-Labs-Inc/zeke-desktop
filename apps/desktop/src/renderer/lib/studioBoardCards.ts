@@ -17,11 +17,13 @@ import { spokenLine } from "./boardCardWords.ts";
 
 /**
  * What the cards of a private whiteboard show: what the board's file keeps
- * from the day it was copied, and nothing for a card that kept none. No
- * server is ever asked, so a card never says whether its original changed,
- * is gone or is locked.
+ * from the day it was copied. A card that kept nothing is one the person
+ * could not open then, and looks as it did in the Space. No server is ever
+ * asked, so no card says whether its original changed or is gone.
  */
 
+const locked: BoardCard = { status: "locked" };
+/** For what a newer app froze. */
 const blank: BoardCard = { status: "blank" };
 
 /** "22 Dec", with the year of another year. */
@@ -89,7 +91,7 @@ export class StudioBoardCards implements BoardCardSource {
   readonly get = (target: WhiteboardCardTarget, itemId: string): BoardCard => {
     const item = this.#items.get(itemId);
     const stored: unknown = item instanceof Y.Map ? item.get(studioBoardFrozenKey) : undefined;
-    if (stored === undefined) return blank;
+    if (stored === undefined) return locked;
     const known = this.#shown.get(itemId);
     const isKnown = known?.stored === stored;
     const frozen = isKnown ? known.frozen : readStudioFrozenCard(stored);

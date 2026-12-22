@@ -25,6 +25,8 @@ import { copiedOn } from "../src/renderer/lib/studioBoardCards.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { resetPendingDocSavesForTests } from "../src/renderer/lib/studioWorkspaceSwitch.ts";
 import type { StudioZekeApi } from "../src/studioIpc.ts";
+import type { StudioPublishZekeApi } from "../src/studioPublishIpc.ts";
+import { adaSpaces, fakeSpaceSummary } from "./fakeSpaces.ts";
 import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
 /**
@@ -230,9 +232,25 @@ const fakeLibrary = () => {
   return { handlers, stored, add, items, count: () => held.size };
 };
 
-const launch = (options: { readonly strict?: boolean } = {}) => {
+const spaces = adaSpaces([
+  fakeSpaceSummary("q1", "Q1 planning", { role: "edit", memberCount: 6 }),
+  fakeSpaceSummary("materials", "Board materials", { role: "view", memberCount: 3 }),
+]);
+
+const launch = (
+  options: {
+    readonly strict?: boolean;
+    readonly publish?: StudioPublishZekeApi["publishStudioDocument"];
+  } = {},
+) => {
   const library = fakeLibrary();
-  const zeke = stubZeke({ studioHandlers: library.handlers });
+  const zeke = stubZeke({
+    studioHandlers: library.handlers,
+    ...(options.publish === undefined
+      ? {}
+      : { studioPublishHandlers: { publishStudioDocument: options.publish } }),
+    spaces,
+  });
   act(() => {
     studioStore.setState({
       scope,
@@ -295,7 +313,8 @@ describe("a private whiteboard's header", () => {
     await openBoard({ body: boardOf(sticky("a", "Setup")) });
     const editor = screen.getByTestId("studio-board-editor");
     expect(within(editor).getByText("Studio · Only you")).toBeTruthy();
-    for (const name of [/Publish/, /Share/, /Comment/, /History/]) {
+    expect(within(editor).getByRole("button", { name: "Publish to a Space" })).toBeTruthy();
+    for (const name of [/Share/, /Comment/, /History/]) {
       expect(within(editor).queryByRole("button", { name })).toBeNull();
     }
     expect(within(editor).getByRole("button", { name: "Close" })).toBeTruthy();
@@ -442,7 +461,7 @@ describe("pictures and cards", () => {
     });
     expect(labelsOfItems()).toEqual([
       `Sheet, Week-one retention, copied ${copiedOn(frozen.copiedAt)}`,
-      "Card, nothing to show",
+      "You can't open this",
     ]);
     expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Add" }));
@@ -450,5 +469,81 @@ describe("pictures and cards", () => {
     expect(screen.getByRole("button", { name: /Picture/ })).toBeTruthy();
     expect(network).toEqual([]);
     expect(zeke.boardCardCalls).toEqual([]);
+  });
+});
+
+const listOf = (name: string) =>
+  within(screen.getByRole("list", { name }))
+    .getAllByRole("listitem")
+    .map((item) => item.textContent?.replace(/^[✓–]/, ""));
+
+describe("publishing a private whiteboard", () => {
+  const target = { kind: "doc", docId: "aaaaaaaa-1111-4111-8111-111111111111" } as const;
+
+  it("saves first, then says what goes, what never does, and what a card is there", async () => {
+    const published: Array<unknown> = [];
+    const { user, library } = await openBoard(
+      {
+        title: "Why new users leave",
+        body: boardOf(sticky("a", "Setup"), {
+          id: "b",
+          type: "card",
+          box: [0, 300, 300, 140],
+          target,
+        }),
+      },
+      {
+        publish: async (request) => {
+          published.push(request);
+          return {
+            status: "published",
+            copy: {
+              requestId: request.requestId,
+              spaceId: "q1",
+              spaceName: "Q1 planning",
+              docId: "doc-1",
+              title: request.title,
+              publishedAt: now,
+            },
+          };
+        },
+      },
+    );
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Sorted" } });
+    await user.click(screen.getByRole("button", { name: "Publish to a Space" }));
+    const dialog = await screen.findByRole("dialog", { name: "Publish a copy of “Sorted”" });
+    expect(library.stored("board-1").document.title).toBe("Sorted");
+    expect(listOf("Included")).toEqual([
+      "Everything drawn and written on it",
+      "The card on it, as a link",
+    ]);
+    expect(listOf("Never included")).toEqual([
+      "What your copy keeps of the cards",
+      "This chat and your prompts",
+      "Other files in your library",
+      "The whiteboard's version history",
+    ]);
+    expect(
+      within(dialog).getByText("A card shows each person only what they can open."),
+    ).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Publish to Q1 planning" }));
+    await screen.findByRole("dialog", { name: "Published to Q1 planning" });
+    expect(published).toMatchObject([
+      { fileId: "board-1", spaceId: "q1", title: "Sorted", expectedScope: scope },
+    ]);
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.getByText(/Published to Q1 planning/)).toBeTruthy();
+  });
+
+  it("says when something of a newer app is left out, and nothing of cards there are none of", async () => {
+    const body = boardOf(sticky("a", "Setup"));
+    const { user } = await openBoard({
+      body: { ...body, items: [...body.items, { id: "z", type: "hologram" }] },
+    });
+    await user.click(screen.getByRole("button", { name: "Publish to a Space" }));
+    await screen.findByRole("dialog");
+    expect(screen.getByText("1 item from a newer version of Zeke is left out.")).toBeTruthy();
+    expect(listOf("Included")).toEqual(["Everything drawn and written on it"]);
+    expect(listOf("Never included")).not.toContain("What your copy keeps of the cards");
   });
 });
