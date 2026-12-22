@@ -977,12 +977,15 @@ export class BoardController {
     this.settleNudge();
     this.cancelGesture();
     this.edits.undo();
+    // Steps that change nothing by now are used up without the board changing.
+    this.#changed();
   }
 
   redo(): void {
     this.settleNudge();
     this.cancelGesture();
     this.edits.redo();
+    this.#changed();
   }
 
   // What the document does.

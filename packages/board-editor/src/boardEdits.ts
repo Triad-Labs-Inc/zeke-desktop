@@ -67,6 +67,8 @@ export class BoardEdits {
   readonly #model: BoardModel;
   readonly #rules: BoardEditRules;
   readonly #undo: Y.UndoManager;
+  /** What was added last, with its undo step. */
+  #added: { readonly ids: ReadonlyArray<string>; readonly step: unknown } | null = null;
   #typing: { readonly id: string; readonly at: number } | null = null;
   /** Items this window deleted, as they were, for undo to put back whole. */
   readonly #deleted = new Map<string, WhiteboardItem>();
@@ -179,6 +181,7 @@ export class BoardEdits {
       ids = addWhiteboardItems(this.#ydoc, items, undoable);
       if (options.fitText === true) for (const id of ids ?? []) this.#fitText(id);
     });
+    this.#added = { ids: ids ?? [], step: this.#undo.undoStack.at(-1) };
     return ids;
   }
 
@@ -232,12 +235,18 @@ export class BoardEdits {
 
   /**
    * Takes back an item its maker left empty. Not a step of its own: undo
-   * then goes on to what came before the item.
+   * then goes on to what came before the item. When adding it was the last
+   * step, that goes too, or undo would be offered with nothing to take back.
    */
   discard(id: string): void {
     if (!this.#rules.canEdit()) return;
     this.#typing = null;
     deleteWhiteboardItems(this.#ydoc, [id], lasting);
+    const { undoStack } = this.#undo;
+    const added = this.#added;
+    if (added?.ids.length === 1 && added.ids[0] === id && undoStack.at(-1) === added.step) {
+      undoStack.pop();
+    }
   }
 
   setLook(look: WhiteboardLook): void {

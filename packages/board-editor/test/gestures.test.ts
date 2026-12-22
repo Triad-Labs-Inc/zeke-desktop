@@ -431,6 +431,50 @@ describe("typing", () => {
     expect(board.box("a")).toEqual([100, 100, 100, 100]);
   });
 
+  it("leaves nothing to undo of a text that was never written in", () => {
+    const board = openBoard(boardWith([]));
+    board.controller.addText([600, 600]);
+    board.controller.stopEditing();
+    expect(board.items()).toEqual([]);
+    expect(board.controller.snapshot().canUndo).toBe(false);
+  });
+
+  it("keeps the step of something else added while an empty text was open", () => {
+    const board = openBoard(boardWith([]));
+    board.controller.addText([600, 600]);
+    board.controller.addPicture({ assetId: "p", width: 9, height: 9 }, [0, 0]);
+    board.controller.stopEditing();
+    expect(board.items()).toMatchObject([{ type: "picture" }]);
+    board.controller.undo();
+    expect(board.items()).toEqual([]);
+  });
+
+  it("says so when undo finds nothing left to take back", () => {
+    const board = openBoard(boardWith([]));
+    board.controller.addText([600, 600]);
+    const { id } = board.items()[0]!;
+    type(board, id, "Hm");
+    type(board, id, "");
+    board.controller.stopEditing();
+    expect(board.controller.snapshot().canUndo).toBe(true);
+    const heard = vi.fn<() => void>();
+    board.controller.subscribe(heard);
+    board.controller.undo();
+    expect(heard).toHaveBeenCalled();
+    expect(board.controller.snapshot().canUndo).toBe(false);
+  });
+
+  it("says so when redo finds nothing left to bring back", () => {
+    const board = openBoard(two());
+    board.controller.select(["a"]);
+    board.controller.colorSelected("blue");
+    board.controller.undo();
+    board.ydoc.getMap("items").delete("a");
+    expect(board.controller.snapshot().canRedo).toBe(true);
+    board.controller.redo();
+    expect(board.controller.snapshot().canRedo).toBe(false);
+  });
+
   it("goes on in a sticky beside it with Tab, past one that is there", () => {
     const board = openBoard(boardWith([sticky("a", 0, 0), sticky("b", 116, 0)]));
     board.controller.editText("a");
