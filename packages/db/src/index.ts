@@ -1156,3 +1156,13 @@ export {
   listChannelSlackPeople,
 } from "./slack/slackChannelPeople.ts";
 export type { SlackSharedInviteDetails } from "./slack/slackSharedInviteRows.ts";
+export {
+  type AuditContext,
+  auditServiceName,
+  recordSecurityAuditEvent,
+  sanitizeAuditMetadata,
+  type SecurityAuditAction,
+  type SecurityAuditEventInput,
+  type SecurityAuditEventRow,
+} from "./auditLog.ts";
+export type { SecurityAuditOutcome } from "./schema.ts";

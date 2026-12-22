@@ -5405,3 +5405,55 @@ export const docLinkPreviews = pgTable(
     index("doc_link_previews_page_id_idx").on(table.pageId, table.workspaceId),
   ],
 );
+
+export const securityAuditOutcomes = ["success", "denied", "failure"] as const;
+export type SecurityAuditOutcome = (typeof securityAuditOutcomes)[number];
+
+/**
+ * Append-only security audit log (`auditLog.ts`). Protected by database
+ * triggers (`security_audit_events_immutability`) that reject all `UPDATE`,
+ * `DELETE`, and `TRUNCATE` statements.
+ *
+ * Intentionally carries no foreign keys to `workspaces` or `users` so
+ * workspace deletions and account removals preserve an unbroken audit trail.
+ * Retention policy: preserve records for at least 365 days (SOC 2 CC7.1/CC7.2).
+ */
+export const securityAuditEvents = pgTable(
+  "security_audit_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).defaultNow().notNull(),
+    service: text("service").notNull(),
+    actorId: text("actor_id"),
+    workspaceId: uuid("workspace_id"),
+    targetResourceId: text("target_resource_id"),
+    action: text("action").notNull(),
+    outcome: text("outcome").$type<SecurityAuditOutcome>().notNull(),
+    correlationId: text("correlation_id"),
+    metadata: jsonb("metadata")
+      .$type<Readonly<Record<string, unknown>>>()
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+  },
+  (table) => [
+    index("security_audit_events_occurred_at_idx").on(table.occurredAt),
+    index("security_audit_events_action_occurred_at_idx").on(table.action, table.occurredAt),
+    index("security_audit_events_actor_occurred_at_idx")
+      .on(table.actorId, table.occurredAt)
+      .where(sql`${table.actorId} is not null`),
+    index("security_audit_events_workspace_occurred_at_idx")
+      .on(table.workspaceId, table.occurredAt)
+      .where(sql`${table.workspaceId} is not null`),
+    index("security_audit_events_target_occurred_at_idx")
+      .on(table.targetResourceId, table.occurredAt)
+      .where(sql`${table.targetResourceId} is not null`),
+    check(
+      "security_audit_events_outcome_check",
+      sql`${table.outcome} in ${valueList(securityAuditOutcomes)}`,
+    ),
+    check(
+      "security_audit_events_metadata_object_check",
+      sql`jsonb_typeof(${table.metadata}) = 'object'`,
+    ),
+  ],
+);

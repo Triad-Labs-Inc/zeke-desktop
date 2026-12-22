@@ -18,6 +18,7 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
+import { type AuditContext, insertSecurityAuditEventTx } from "./auditLog.ts";
 import { spaceMembers, users, type WorkspaceRole, workspaceMembers } from "./schema.ts";
 import { takeSlackTokensOf } from "./slack/slackConnections.ts";
 import {
@@ -240,6 +241,7 @@ export const changeMemberRole = (
   member: WorkspaceMember,
   targetUserId: string,
   role: WorkspaceRole,
+  audit?: AuditContext,
 ): Effect.Effect<
   WorkspaceMemberDetails,
   NotAWorkspaceMember | WorkspaceRoleNotAllowed | WorkspaceMemberNotFound | DatabaseError,
@@ -272,6 +274,20 @@ export const changeMemberRole = (
           if (!target.isActive) {
             yield* endSlackMatchesOf(tx, member.workspaceId, target.userId);
           }
+          yield* insertSecurityAuditEventTx(tx, {
+            actorId: actor.userId,
+            workspaceId: member.workspaceId,
+            targetResourceId: target.userId,
+            action: "member.role_changed",
+            outcome: "success",
+            correlationId: audit?.correlationId,
+            metadata: {
+              actorRole: actor.role,
+              previousRole: target.role,
+              newRole: role,
+              privilegeEscalation: role === "admin" || role === "owner",
+            },
+          });
         }
         return yield* readMemberDetails(tx, member.workspaceId, target.userId);
       }),
@@ -345,6 +361,7 @@ export const setGuestAccessEnd = (
 export const removeWorkspaceMember = (
   member: WorkspaceMember,
   targetUserId: string,
+  audit?: AuditContext,
 ): Effect.Effect<
   WorkspaceDeparture,
   NotAWorkspaceMember | WorkspaceRoleNotAllowed | WorkspaceMemberNotFound | DatabaseError,
@@ -358,7 +375,20 @@ export const removeWorkspaceMember = (
         if (!canRemoveMember({ actor, target })) {
           return yield* new WorkspaceRoleNotAllowed();
         }
-        return yield* departLocked(tx, member.workspaceId, target.userId);
+        const departure = yield* departLocked(tx, member.workspaceId, target.userId);
+        yield* insertSecurityAuditEventTx(tx, {
+          actorId: actor.userId,
+          workspaceId: member.workspaceId,
+          targetResourceId: target.userId,
+          action: "member.removed",
+          outcome: "success",
+          correlationId: audit?.correlationId,
+          metadata: {
+            actorRole: actor.role,
+            targetRole: target.role,
+          },
+        });
+        return departure;
       }),
     );
   }).pipe(Effect.withSpan("removeWorkspaceMember"));
@@ -371,6 +401,7 @@ export const removeWorkspaceMember = (
  */
 export const leaveWorkspace = (
   member: WorkspaceMember,
+  audit?: AuditContext,
 ): Effect.Effect<
   WorkspaceDeparture,
   NotAWorkspaceMember | WorkspaceRoleNotAllowed | DatabaseError,
@@ -384,7 +415,19 @@ export const leaveWorkspace = (
         if (!canLeaveWorkspace(actor.role)) {
           return yield* new WorkspaceRoleNotAllowed();
         }
-        return yield* departLocked(tx, member.workspaceId, actor.userId);
+        const departure = yield* departLocked(tx, member.workspaceId, actor.userId);
+        yield* insertSecurityAuditEventTx(tx, {
+          actorId: actor.userId,
+          workspaceId: member.workspaceId,
+          targetResourceId: actor.userId,
+          action: "member.left",
+          outcome: "success",
+          correlationId: audit?.correlationId,
+          metadata: {
+            actorRole: actor.role,
+          },
+        });
+        return departure;
       }),
     );
   }).pipe(Effect.withSpan("leaveWorkspace"));

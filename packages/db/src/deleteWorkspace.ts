@@ -9,6 +9,7 @@ import {
   inTransaction,
   toDatabaseError,
 } from "./Database.ts";
+import { type AuditContext, insertSecurityAuditEventTx } from "./auditLog.ts";
 import {
   channels,
   customEmoji,
@@ -84,6 +85,7 @@ export interface DeletedWorkspace {
  */
 export const deleteWorkspace = (
   member: WorkspaceMember,
+  audit?: AuditContext,
 ): Effect.Effect<
   DeletedWorkspace,
   WorkspaceRoleNotAllowed | NotAWorkspaceMember | DatabaseError,
@@ -276,6 +278,20 @@ export const deleteWorkspace = (
           .delete(workspaces)
           .where(eq(workspaces.id, member.workspaceId))
           .pipe(Effect.mapError(toDatabaseError));
+
+        yield* insertSecurityAuditEventTx(tx, {
+          actorId: actor.userId,
+          workspaceId: member.workspaceId,
+          targetResourceId: member.workspaceId,
+          action: "workspace.deleted",
+          outcome: "success",
+          correlationId: audit?.correlationId,
+          metadata: {
+            actorRole: actor.role,
+            memberCount: lockedMembers.length,
+            deletedDocCount: deletedDocs.length,
+          },
+        });
 
         return {
           memberUserIds: lockedMembers.map((row) => row.userId),

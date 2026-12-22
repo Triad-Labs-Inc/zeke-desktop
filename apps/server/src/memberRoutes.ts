@@ -8,6 +8,7 @@ import {
 } from "@zeke/shared";
 import { canManageMembers } from "@zeke/shared/workspacePermissions";
 import { DateTime, Effect } from "effect";
+import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
 import {
@@ -17,6 +18,7 @@ import {
   toWorkspace,
 } from "./jsonRoutes.ts";
 import { Members } from "./Members.ts";
+import { correlationIdFromHeaders } from "./securityLog.ts";
 import { Slack } from "./Slack.ts";
 import {
   docIdsBeforeChange,
@@ -99,6 +101,8 @@ export const listMembers = (rawWorkspaceId: string) =>
 /** `PATCH /api/workspaces/<id>/members/<userId>`. */
 export const changeMember = (rawWorkspaceId: string, targetUserId: string) =>
   Effect.gen(function* () {
+    const request = yield* HttpServerRequest;
+    const correlationId = correlationIdFromHeaders(request.headers);
     const user = yield* (yield* Auth).currentUser;
     const member = yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
     const body = yield* decodeJsonBody(ChangeMemberRequest, invalidChangeRequest);
@@ -106,7 +110,7 @@ export const changeMember = (rawWorkspaceId: string, targetUserId: string) =>
     const docIds = yield* docIdsBeforeManaging(member, targetUserId);
     const changed =
       body.role !== undefined
-        ? yield* members.changeRole(member, targetUserId, body.role)
+        ? yield* members.changeRole(member, targetUserId, body.role, { correlationId })
         : yield* members.setAccessEnd(
             member,
             targetUserId,
@@ -121,12 +125,14 @@ export const changeMember = (rawWorkspaceId: string, targetUserId: string) =>
 /** `DELETE /api/workspaces/<id>/members/<userId>`. */
 export const removeMember = (rawWorkspaceId: string, targetUserId: string) =>
   Effect.gen(function* () {
+    const request = yield* HttpServerRequest;
+    const correlationId = correlationIdFromHeaders(request.headers);
     const user = yield* (yield* Auth).currentUser;
     const member = yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
     yield* requireJsonContentType;
     const members = yield* Members;
     const docIds = yield* docIdsBeforeManaging(member, targetUserId);
-    const departure = yield* members.remove(member, targetUserId);
+    const departure = yield* members.remove(member, targetUserId, { correlationId });
     yield* (yield* Slack).revokeQueuedSoon(departure.slackTokens);
     yield* tellAccessEnded(member, targetUserId);
     yield* tellDocRolesOfUser(member, targetUserId, docIds);
@@ -138,12 +144,14 @@ export const removeMember = (rawWorkspaceId: string, targetUserId: string) =>
 /** `POST /api/workspaces/<id>/leave`. */
 export const leave = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
+    const request = yield* HttpServerRequest;
+    const correlationId = correlationIdFromHeaders(request.headers);
     const user = yield* (yield* Auth).currentUser;
     const workspaces = yield* Workspaces;
     const member = yield* workspaces.memberOf(user, rawWorkspaceId);
     yield* requireJsonContentType;
     const docIds = yield* docIdsBeforeChange(member, member.userId);
-    const departure = yield* (yield* Members).leave(member);
+    const departure = yield* (yield* Members).leave(member, { correlationId });
     yield* (yield* Slack).revokeQueuedSoon(departure.slackTokens);
     yield* tellAccessEnded(member, member.userId);
     yield* tellDocRolesOfUser(member, member.userId, docIds);

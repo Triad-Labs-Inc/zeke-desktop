@@ -1,0 +1,486 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "e4d6dc2a-9ace-41f5-acf1-6720ac5eee7f",
+  "prevIds": [
+    "6a664826-9cf7-4efe-8bf9-fbc5da88b5d6"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "security_audit_events"
+      ],
+      "writes": [
+        "s|tbl|public.security_audit_events",
+        "n|tbl|public.security_audit_events",
+        "e|tbl|public.security_audit_events",
+        "n|rel|public.security_audit_events",
+        "n|type|public.security_audit_events",
+        "n|rel|public.security_audit_events_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "security_audit_events",
+        "security_audit_events_occurred_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.security_audit_events_occurred_at_idx",
+        "n|idx|public.security_audit_events_occurred_at_idx",
+        "e|idx|public.security_audit_events_occurred_at_idx",
+        "n|rel|public.security_audit_events_occurred_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.security_audit_events",
+        "n|sch|public",
+        "n|col|public.security_audit_events.occurred_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "security_audit_events",
+        "security_audit_events_action_occurred_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.security_audit_events_action_occurred_at_idx",
+        "n|idx|public.security_audit_events_action_occurred_at_idx",
+        "e|idx|public.security_audit_events_action_occurred_at_idx",
+        "n|rel|public.security_audit_events_action_occurred_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.security_audit_events",
+        "n|sch|public",
+        "n|col|public.security_audit_events.action",
+        "n|col|public.security_audit_events.occurred_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "security_audit_events",
+        "security_audit_events_actor_occurred_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.security_audit_events_actor_occurred_at_idx",
+        "n|idx|public.security_audit_events_actor_occurred_at_idx",
+        "e|idx|public.security_audit_events_actor_occurred_at_idx",
+        "n|rel|public.security_audit_events_actor_occurred_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.security_audit_events",
+        "n|sch|public",
+        "n|col|public.security_audit_events.actor_id",
+        "n|col|public.security_audit_events.occurred_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "security_audit_events",
+        "security_audit_events_workspace_occurred_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.security_audit_events_workspace_occurred_at_idx",
+        "n|idx|public.security_audit_events_workspace_occurred_at_idx",
+        "e|idx|public.security_audit_events_workspace_occurred_at_idx",
+        "n|rel|public.security_audit_events_workspace_occurred_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.security_audit_events",
+        "n|sch|public",
+        "n|col|public.security_audit_events.workspace_id",
+        "n|col|public.security_audit_events.occurred_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "security_audit_events",
+        "security_audit_events_target_occurred_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.security_audit_events_target_occurred_at_idx",
+        "n|idx|public.security_audit_events_target_occurred_at_idx",
+        "e|idx|public.security_audit_events_target_occurred_at_idx",
+        "n|rel|public.security_audit_events_target_occurred_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.security_audit_events",
+        "n|sch|public",
+        "n|col|public.security_audit_events.target_resource_id",
+        "n|col|public.security_audit_events.occurred_at"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "security_audit_events",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "occurred_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "service",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "target_resource_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "action",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "outcome",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "correlation_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "metadata",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "security_audit_events_occurred_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "occurred_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "security_audit_events_action_occurred_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "action",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "occurred_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "security_audit_events_actor_occurred_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "actor_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "occurred_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"actor_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "security_audit_events_workspace_occurred_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "occurred_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"workspace_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "security_audit_events_target_occurred_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "target_resource_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "occurred_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"target_resource_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "security_audit_events_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "security_audit_events_outcome_check",
+        "value": "\"outcome\" in ('success', 'denied', 'failure')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_events",
+        "name": "security_audit_events_metadata_object_check",
+        "value": "jsonb_typeof(\"metadata\") = 'object'",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

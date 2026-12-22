@@ -1,4 +1,5 @@
 import {
+  type AuditContext,
   clearWorkspaceIcon,
   createWorkspace,
   Database,
@@ -35,6 +36,7 @@ import { canChangeWorkspaceIcon } from "@zeke/shared/workspacePermissions";
 import { Context, Duration, Effect, Option } from "effect";
 import type { SignedInUser } from "./Auth.ts";
 import { type FileStore, workspaceIconKindOfKey } from "./FileStore.ts";
+import { emitSecurityLog } from "./securityLog.ts";
 import {
   iconStoreUnavailable,
   putWorkspaceIcon,
@@ -172,6 +174,7 @@ export class Workspaces extends Context.Service<
      */
     readonly delete: (
       member: WorkspaceMember,
+      audit?: AuditContext,
     ) => Effect.Effect<
       DeletedWorkspace,
       WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
@@ -305,9 +308,23 @@ export class Workspaces extends Context.Service<
       rename: (member, name) =>
         run(renameWorkspace(member, name)).pipe(Effect.catchTags(writeFailures)),
 
-      delete: (member) =>
-        run(deleteWorkspace(member)).pipe(
+      delete: (member, audit) =>
+        run(deleteWorkspace(member, audit)).pipe(
           Effect.catchTags(writeFailures),
+          Effect.tap((deleted) =>
+            emitSecurityLog({
+              actorId: member.userId,
+              workspaceId: member.workspaceId,
+              targetResourceId: member.workspaceId,
+              action: "workspace.deleted",
+              outcome: "success",
+              correlationId: audit?.correlationId,
+              metadata: {
+                memberCount: deleted.memberUserIds.length,
+                deletedDocCount: deleted.docIds.length,
+              },
+            }),
+          ),
           Effect.tap((deleted) => removeWorkspaceIconBytes(store, deleted.iconKey)),
         ),
 

@@ -33,6 +33,7 @@ import { routeWorkspaceRetention } from "./messageRetentionRoutes.ts";
 import { routePublicDocLinkSettings } from "./publicDocLinkSettingsRoutes.ts";
 import { routeWorkspaceSlack } from "./slack/slackRoutes.ts";
 import { Slack } from "./Slack.ts";
+import { correlationIdFromHeaders } from "./securityLog.ts";
 import { tellNotesChanged, tellWorkspaceDeleted } from "./tellRooms.ts";
 import { tellDocsDeleted } from "./tellDocRooms.ts";
 import { routeWorkspaceInbox } from "./inboxRoutes.ts";
@@ -162,11 +163,13 @@ const renameWorkspace = (rawWorkspaceId: string) =>
 /** `DELETE /api/workspaces/<id>`. */
 const deleteWorkspace = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const correlationId = correlationIdFromHeaders(request.headers);
     const user = yield* (yield* Auth).currentUser;
     const workspaces = yield* Workspaces;
     const member = yield* workspaces.memberOf(user, rawWorkspaceId);
     yield* requireJsonContentType;
-    const deleted = yield* workspaces.delete(member);
+    const deleted = yield* workspaces.delete(member, { correlationId });
     yield* (yield* Slack).revokeQueuedSoon(deleted.revokedSlackTokens);
     yield* tellWorkspaceDeleted(member.workspaceId, deleted.memberUserIds);
     yield* tellDocsDeleted(deleted.docIds);

@@ -1,6 +1,6 @@
 import { BetterAuth, type Database as AuthDatabase } from "@alchemy.run/better-auth";
 import { electron } from "@better-auth/electron";
-import { Database, findSessionByToken } from "@zeke/db";
+import { Database, findSessionByToken, recordSecurityAuditEvent } from "@zeke/db";
 import { appTrustedOrigins } from "@zeke/shared";
 import { RuntimeContext } from "alchemy";
 import { bearer } from "better-auth/plugins";
@@ -8,6 +8,7 @@ import { Effect, type Layer, Redacted } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth, authBasePath, notSignedIn, signInUnavailable } from "./Auth.ts";
+import { correlationIdFromHeaders, emitSecurityLog } from "./securityLog.ts";
 
 /**
  * The one module that wraps Better Auth (AGENTS.md design decision 5). It
@@ -337,6 +338,40 @@ export const authFromBetterAuth = (
     return cachedKey;
   };
 
+  const recordAuthFailure = (
+    request: HttpServerRequest,
+    reason: "missing_or_invalid_credential" | "session_not_found",
+  ) =>
+    Effect.gen(function* () {
+      const correlationId = correlationIdFromHeaders(request.headers);
+      let pathname = "/";
+      try {
+        pathname = new URL(request.originalUrl).pathname;
+      } catch {
+        pathname = request.url;
+      }
+      const event = {
+        actorId: null,
+        targetResourceId: pathname,
+        action: "auth.failed" as const,
+        outcome: "failure" as const,
+        correlationId,
+        metadata: {
+          reason,
+          method: request.method,
+          path: pathname,
+        },
+      };
+      const row = yield* recordSecurityAuditEvent(event).pipe(
+        Effect.provideService(Database, directSession.database),
+        Effect.catchCause(() => Effect.succeed(undefined)),
+      );
+      yield* emitSecurityLog({
+        ...event,
+        ...(row === undefined ? {} : { eventId: row.id, occurredAt: row.occurredAt.toISOString() }),
+      });
+    });
+
   const currentSession = Effect.gen(function* () {
     const request = yield* HttpServerRequest;
     const credential = yield* Effect.promise(() =>
@@ -347,12 +382,14 @@ export const authFromBetterAuth = (
       }),
     );
     if (credential === null) {
+      yield* recordAuthFailure(request, "missing_or_invalid_credential");
       return yield* notSignedIn;
     }
     const found = yield* findSessionByToken(credential.token, {
       refresh: credential.refresh,
     }).pipe(Effect.provideService(Database, directSession.database));
     if (found === null) {
+      yield* recordAuthFailure(request, "session_not_found");
       return yield* notSignedIn;
     }
     return found;

@@ -1,4 +1,5 @@
 import {
+  type AuditContext,
   changeMemberRole,
   type Database,
   leaveWorkspace,
@@ -18,6 +19,7 @@ import {
   type WorkspacesUnavailable,
 } from "@zeke/shared";
 import { Context, Effect } from "effect";
+import { emitSecurityLog } from "./securityLog.ts";
 import {
   databaseFailures,
   invalidGuestAccessEnd,
@@ -61,6 +63,7 @@ export class Members extends Context.Service<
       member: WorkspaceMember,
       targetUserId: string,
       role: GrantableRole,
+      audit?: AuditContext,
     ) => Effect.Effect<WorkspaceMemberDetails, ChangeFailure>;
 
     /**
@@ -83,11 +86,13 @@ export class Members extends Context.Service<
     readonly remove: (
       member: WorkspaceMember,
       targetUserId: string,
+      audit?: AuditContext,
     ) => Effect.Effect<WorkspaceDeparture, ChangeFailure>;
 
     /** The member leaves the workspace. The owner cannot. Answers as {@link remove} does. */
     readonly leave: (
       member: WorkspaceMember,
+      audit?: AuditContext,
     ) => Effect.Effect<
       WorkspaceDeparture,
       WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
@@ -120,12 +125,26 @@ export class Members extends Context.Service<
           }),
         ),
 
-      changeRole: (member, targetUserId, role) =>
-        run(changeMemberRole(member, targetUserId, role)).pipe(
+      changeRole: (member, targetUserId, role, audit) =>
+        run(changeMemberRole(member, targetUserId, role, audit)).pipe(
           Effect.catchTags({
             ...writeFailures,
             WorkspaceMemberNotFound: () => Effect.fail(memberNotFound),
           }),
+          Effect.tap(() =>
+            emitSecurityLog({
+              actorId: member.userId,
+              workspaceId: member.workspaceId,
+              targetResourceId: targetUserId,
+              action: "member.role_changed",
+              outcome: "success",
+              correlationId: audit?.correlationId,
+              metadata: {
+                newRole: role,
+                privilegeEscalation: role === "admin",
+              },
+            }),
+          ),
         ),
 
       setAccessEnd: (member, targetUserId, endsAt) =>
@@ -137,15 +156,38 @@ export class Members extends Context.Service<
           }),
         ),
 
-      remove: (member, targetUserId) =>
-        run(removeWorkspaceMember(member, targetUserId)).pipe(
+      remove: (member, targetUserId, audit) =>
+        run(removeWorkspaceMember(member, targetUserId, audit)).pipe(
           Effect.catchTags({
             ...writeFailures,
             WorkspaceMemberNotFound: () => Effect.fail(memberNotFound),
           }),
+          Effect.tap(() =>
+            emitSecurityLog({
+              actorId: member.userId,
+              workspaceId: member.workspaceId,
+              targetResourceId: targetUserId,
+              action: "member.removed",
+              outcome: "success",
+              correlationId: audit?.correlationId,
+            }),
+          ),
         ),
 
-      leave: (member) => run(leaveWorkspace(member)).pipe(Effect.catchTags(writeFailures)),
+      leave: (member, audit) =>
+        run(leaveWorkspace(member, audit)).pipe(
+          Effect.catchTags(writeFailures),
+          Effect.tap(() =>
+            emitSecurityLog({
+              actorId: member.userId,
+              workspaceId: member.workspaceId,
+              targetResourceId: member.userId,
+              action: "member.left",
+              outcome: "success",
+              correlationId: audit?.correlationId,
+            }),
+          ),
+        ),
     });
   };
 }

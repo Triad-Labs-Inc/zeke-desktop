@@ -325,7 +325,23 @@ export default class Server extends Cloudflare.Worker<Server>()(
       // only it runs next to its database (`productionWorkerPlacement`).
       // Placement moves the fetch handler; a room (Durable Object) that
       // exists stays where it is, and a new one starts near the Worker.
-      ...(databaseKind === "production" ? { placement: productionWorkerPlacement } : {}),
+      // Production also enables Cloudflare Logpush and Workers Logs at 100%
+      // sampling so structured JSON security audit events (`securityLog.ts`)
+      // ship to the configured SIEM alerting sink.
+      ...(databaseKind === "production"
+        ? {
+            placement: productionWorkerPlacement,
+            logpush: true,
+            observability: {
+              enabled: true,
+              logs: {
+                enabled: true,
+                invocationLogs: true,
+                headSamplingRate: 1,
+              },
+            },
+          }
+        : {}),
     };
   }),
   Effect.gen(function* () {
