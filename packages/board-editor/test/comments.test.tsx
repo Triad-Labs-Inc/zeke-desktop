@@ -14,7 +14,12 @@ import { createRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
 import { BoardEditor, type BoardEditorHandle, type BoardEditorProps } from "../src/BoardEditor.tsx";
-import type { BoardCommentPin, BoardCommentPlaces, BoardNewComment } from "../src/comments.ts";
+import type {
+  BoardCommentPin,
+  BoardCommentPlaces,
+  BoardComments,
+  BoardNewComment,
+} from "../src/comments.ts";
 import {
   arrow,
   boardWith,
@@ -37,14 +42,14 @@ const anchor = (ydoc: Y.Doc, id: string, place: WhiteboardCommentPlace) => {
 const told = (places: BoardCommentPlaces | null) =>
   Object.fromEntries([...(places ?? [])].map(([id, { label, order }]) => [id, [order, label]]));
 
-describe("where comments stand", () => {
-  const commented = (items: ReadonlyArray<NewWhiteboardItem>) => {
-    const started: Array<BoardNewComment> = [];
-    const board = openBoard(boardWith(items), { onComment: (comment) => started.push(comment) });
-    board.controller.setCanComment(true);
-    return { ...board, started, places: () => told(board.controller.snapshot().commentPlaces) };
-  };
+const commented = (items: ReadonlyArray<NewWhiteboardItem>) => {
+  const started: Array<BoardNewComment> = [];
+  const board = openBoard(boardWith(items), { onComment: (comment) => started.push(comment) });
+  board.controller.setCanComment(true);
+  return { ...board, started, places: () => told(board.controller.snapshot().commentPlaces) };
+};
 
+describe("where comments stand", () => {
   it("is read in the order of the board, all on one item together", () => {
     const { ydoc, places } = commented([
       sticky("right", 400, 10, { text: "Second" }),
@@ -141,17 +146,17 @@ describe("where comments stand", () => {
   });
 });
 
-describe("the comment tool", () => {
-  const opened = (canEdit = true) => {
-    const started: Array<BoardNewComment> = [];
-    const board = openBoard(boardWith([sticky("a", 100, 100, { text: "Hi" })]), {
-      canEdit,
-      onComment: (comment) => started.push(comment),
-    });
-    board.controller.setCanComment(true);
-    return { ...board, started };
-  };
+const opened = (canEdit = true) => {
+  const started: Array<BoardNewComment> = [];
+  const board = openBoard(boardWith([sticky("a", 100, 100, { text: "Hi" })]), {
+    canEdit,
+    onComment: (comment) => started.push(comment),
+  });
+  board.controller.setCanComment(true);
+  return { ...board, started };
+};
 
+describe("the comment tool", () => {
   it("comments on what is clicked or on the spot, once each time it is chosen", () => {
     const { controller, started, writes, sent } = opened();
     controller.setTool("comment");
@@ -200,69 +205,72 @@ const noPeople: ReadonlyArray<never> = [];
 const pinsOf = (...ids: ReadonlyArray<string>): ReadonlyArray<BoardCommentPin> =>
   ids.map((id, index) => ({ id, number: index + 1, replies: index }));
 
-const open = (
-  ydoc: Y.Doc,
-  pins: ReadonlyArray<BoardCommentPin>,
-  props: Partial<BoardEditorProps> = {},
-) => {
+interface HostProps {
+  readonly board: Omit<BoardEditorProps, "canEdit" | "theme" | "people" | "onCursor" | "comments"> &
+    Partial<BoardEditorProps>;
+  readonly pins: ReadonlyArray<BoardCommentPin>;
+  readonly mayComment?: boolean;
+  readonly onOpen: (id: string) => void;
+  readonly onPlaces: (places: BoardCommentPlaces) => void;
+}
+
+/** Holds what the app does of the comments: the open thread and the one being written. */
+function Host({ board, pins, mayComment = true, onOpen, onPlaces }: HostProps) {
+  const [place, setPlace] = useState<WhiteboardCommentPlace | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const box = (label: string) => (
+    <form aria-label="New comment">
+      <p>{label}</p>
+      <textarea aria-label="Words" autoFocus />
+      <button type="button" onClick={() => setPlace(null)}>
+        Drop
+      </button>
+    </form>
+  );
+  const comments: BoardComments = {
+    pins,
+    openId,
+    onOpen: (id) => {
+      onOpen(id);
+      setOpenId(id);
+    },
+    onPlaces,
+    onStart: (comment) => setPlace(comment.place),
+    draft: place === null ? null : { place, box },
+  };
+  return (
+    <BoardEditor
+      canEdit
+      theme="light"
+      people={noPeople}
+      onCursor={() => undefined}
+      {...board}
+      {...(mayComment ? { comments } : {})}
+    />
+  );
+}
+
+const open = (ydoc: Y.Doc, pins: ReadonlyArray<BoardCommentPin>) => {
   const ref = createRef<BoardEditorHandle>();
   const onOpen = vi.fn<(id: string) => void>();
   const onPlaces = vi.fn<(places: BoardCommentPlaces) => void>();
-  const Host = ({
-    more,
-    shownPins,
-  }: {
-    more: Partial<BoardEditorProps>;
-    shownPins: typeof pins;
-  }) => {
-    const [place, setPlace] = useState<WhiteboardCommentPlace | null>(null);
-    const [openId, setOpenId] = useState<string | null>(null);
-    return (
-      <BoardEditor
-        ref={ref}
-        ydoc={ydoc}
-        canEdit
-        theme="light"
-        people={noPeople}
-        onCursor={() => undefined}
-        comments={{
-          pins: shownPins,
-          openId,
-          onOpen: (id) => {
-            onOpen(id);
-            setOpenId(id);
-          },
-          onPlaces,
-          onStart: (comment) => setPlace(comment.place),
-          draft:
-            place === null
-              ? null
-              : {
-                  place,
-                  box: (label) => (
-                    <form aria-label="New comment">
-                      <p>{label}</p>
-                      <textarea aria-label="Words" autoFocus />
-                      <button type="button" onClick={() => setPlace(null)}>
-                        Drop
-                      </button>
-                    </form>
-                  ),
-                },
-        }}
-        {...props}
-        {...more}
-      />
-    );
-  };
-  const view = render(<Host more={{}} shownPins={pins} />);
+  const host = (more: Partial<BoardEditorProps> = {}, mayComment = true) => (
+    <Host
+      board={{ ref, ydoc, ...more }}
+      pins={pins}
+      mayComment={mayComment}
+      onOpen={onOpen}
+      onPlaces={onPlaces}
+    />
+  );
+  const view = render(host());
   act(() => ref.current?.showEverything());
   return {
     ref,
     onOpen,
     onPlaces,
-    rerender: (more: Partial<BoardEditorProps>, shownPins = pins) =>
-      view.rerender(<Host more={more} shownPins={shownPins} />),
+    rerender: (more: Partial<BoardEditorProps>, mayComment = true) =>
+      view.rerender(host(more, mayComment)),
     user: userEvent.setup(),
     canvas: screen.getByRole("application", { name: "Whiteboard" }),
   };
@@ -276,18 +284,18 @@ const frames = async () => {
   }
 };
 
-describe("pins", () => {
-  const board = () => {
-    const ydoc = boardWith([
-      sticky("a", 0, 0, { text: "First" }),
-      sticky("b", 300, 0, { text: "Second" }),
-    ]);
-    anchor(ydoc, "c1", { itemId: "a" });
-    anchor(ydoc, "c2", { itemId: "b" });
-    anchor(ydoc, "c3", { itemId: "b" });
-    return ydoc;
-  };
+const board = () => {
+  const ydoc = boardWith([
+    sticky("a", 0, 0, { text: "First" }),
+    sticky("b", 300, 0, { text: "Second" }),
+  ]);
+  anchor(ydoc, "c1", { itemId: "a" });
+  anchor(ydoc, "c2", { itemId: "b" });
+  anchor(ydoc, "c3", { itemId: "b" });
+  return ydoc;
+};
 
+describe("pins", () => {
   it("say what they are, and show which thread is open", async () => {
     const { user, onOpen } = open(board(), pinsOf("c1", "c2", "c3"));
     const names = within(screen.getByRole("group", { name: "Comments on this board" }))
@@ -366,11 +374,13 @@ describe("pins", () => {
     const { rerender, onPlaces } = open(board(), pinsOf("c1", "c2", "c3"));
     expect(told(onPlaces.mock.lastCall![0])["c1"]).toEqual([0, "On “First”"]);
     expect(pinNamed("Comment")).toBeTruthy();
-    rerender({ comments: undefined as never });
+    rerender({}, false);
     expect(screen.queryByRole("group", { name: "Comments on this board" })).toBeNull();
     expect(screen.queryByRole("button", { name: /omment/ })).toBeNull();
   });
 });
+
+const bar = () => screen.getByRole("toolbar", { name: "Selection" });
 
 describe("writing a comment", () => {
   it("opens a box that says what it is on, and gives the focus back", async () => {
@@ -398,7 +408,9 @@ describe("writing a comment", () => {
     act(() => screen.getByRole("listbox").focus());
     act(() => ref.current?.startComment());
     await user.keyboard("Keep this");
-    act(() => void deleteWhiteboardItems(ydoc, ["a"]));
+    act(() => {
+      deleteWhiteboardItems(ydoc, ["a"]);
+    });
     expect(screen.getByRole("form").textContent).toContain("On an item that was deleted");
     expect(screen.getByLabelText<HTMLTextAreaElement>("Words").value).toBe("Keep this");
   });
@@ -406,7 +418,6 @@ describe("writing a comment", () => {
   it("is offered over a selection, to a commenter with nothing that edits", async () => {
     const { user, rerender } = open(boardWith([sticky("a", 0, 0, { text: "First" })]), []);
     act(() => screen.getByRole("listbox").focus());
-    const bar = () => screen.getByRole("toolbar", { name: "Selection" });
     expect(within(bar()).getByRole("button", { name: "Delete" })).toBeTruthy();
     rerender({ canEdit: false });
     expect(

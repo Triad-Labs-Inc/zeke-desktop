@@ -219,8 +219,8 @@ function Board({
         if (bar.current !== null) placeSelectionBar(bar.current, drawn);
         const held = heldComments.current;
         if (held === undefined) return;
-        const elements = { pins: pinLayer.current, newPin: newPin.current, box: newBox.current };
-        placeComments(drawn, elements, held.draft?.place ?? null);
+        const lying = { pins: pinLayer.current, newPin: newPin.current, box: newBox.current };
+        placeComments(drawn, lying, held.draft?.place ?? null);
       },
     });
     holder.set(made);
@@ -256,25 +256,23 @@ function Board({
   useEffect(() => {
     if (places !== null) onPlaces?.(places);
   }, [places, onPlaces]);
-  const pins = comments?.pins;
   const draft = comments?.draft ?? null;
-  const draftPlace = draft?.place ?? null;
-  // New pins and a new box are put in place before they first show.
   useLayoutEffect(() => {
-    if (controller === null || pins === undefined) return;
-    const elements = { pins: pinLayer.current, newPin: newPin.current, box: newBox.current };
-    placeComments(controller, elements, draftPlace);
-  }, [controller, pins, places, comments?.openId, draftPlace]);
+    if (controller === null || comments === undefined) return;
+    const lying = { pins: pinLayer.current, newPin: newPin.current, box: newBox.current };
+    placeComments(controller, lying, comments.draft?.place ?? null);
+  }, [controller, comments]);
   const isWriting = draft !== null;
   useLayoutEffect(() => {
     if (!isWriting) return undefined;
+    const canvas = surface.current;
     return () => {
       const box = document.activeElement?.closest(".zeke-board-comment");
       const isLost = document.activeElement === document.body || box != null;
       if (!isLost) return;
       const before = focusBefore.current;
       if (before?.isConnected === true) before.focus({ preventScroll: true });
-      else surface.current?.focus({ preventScroll: true });
+      else canvas?.focus({ preventScroll: true });
     };
   }, [isWriting]);
 

@@ -388,7 +388,7 @@ export class BoardController {
   setCanComment(canComment: boolean): void {
     if (this.canComment === canComment) return;
     this.#comments?.destroy();
-    this.#comments = canComment ? new CommentPlaces(this.model, () => this.#changed()) : null;
+    this.#comments = canComment ? new CommentPlaces(this.model, this.#onCommentPlaces) : null;
     if (!this.canUse(this.#tool)) this.setTool("select");
     this.#changed();
   }
@@ -1111,6 +1111,11 @@ export class BoardController {
   }
 
   // What the document does.
+
+  readonly #onCommentPlaces = () => {
+    this.#changed();
+    this.#onRedraw(false);
+  };
 
   readonly #onBoardChange = (change: BoardChange) => {
     if (change.local) this.#hasMovedView = true;

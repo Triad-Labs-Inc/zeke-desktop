@@ -169,6 +169,8 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 16px;
+  /* Off the board until it is put in its place. */
+  transform: translate(-96px, -96px);
   pointer-events: auto;
 }
 

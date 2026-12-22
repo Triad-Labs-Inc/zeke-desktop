@@ -57,12 +57,11 @@ const longestQuote = 40;
 
 /** The start of `text` on one line, cut at a word's end where one is near. */
 const startOf = (text: string): string => {
-  const letters = [
-    ...text
-      .slice(0, 4 * longestQuote)
-      .replaceAll(/\s+/g, " ")
-      .trim(),
-  ];
+  const line = text
+    .slice(0, 4 * longestQuote)
+    .replaceAll(/\s+/g, " ")
+    .trim();
+  const letters = Array.from(line);
   if (letters.length <= longestQuote) return letters.join("");
   const cut = letters.slice(0, longestQuote - 1).join("");
   const lastSpace = cut.lastIndexOf(" ");
