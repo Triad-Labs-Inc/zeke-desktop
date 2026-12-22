@@ -38,7 +38,7 @@ const addIndexedFile = (studio: StudioStoreService, relativePath: string) =>
 /** The ids a "roadmap" search finds under one category filter, sorted. */
 const searchIdsFor = (
   studio: StudioStoreService,
-  filter: "presentation" | "spreadsheet" | "markdown" | "code" | "other",
+  filter: "presentation" | "spreadsheet" | "markdown" | "code" | "other" | "whiteboard",
 ) =>
   studio
     .searchLibraryFiles(scopeA, "roadmap", { filter })
@@ -545,18 +545,20 @@ describe("StudioStore library & search", () => {
     ),
   );
   it.effect(
-    "files Studio's own documents under slides, sheets and docs in search filters, never code, while plain JSON stays code",
+    "files Studio's own documents under slides, sheets, docs and whiteboards in search filters, never code, while plain JSON stays code",
     () =>
       withStudioStore(makeTempRoot(), (studio) =>
         Effect.gen(function* () {
           const deck = yield* addIndexedFile(studio, "q3-board-deck.slides.json");
           const sheet = yield* addIndexedFile(studio, "variance-model.sheets.json");
           const doc = yield* addIndexedFile(studio, "launch-brief.doc.json");
+          const board = yield* addIndexedFile(studio, "week-one.board.json");
           const config = yield* addIndexedFile(studio, "config.json");
 
           assert.deepStrictEqual(yield* searchIdsFor(studio, "presentation"), [deck.fileId]);
           assert.deepStrictEqual(yield* searchIdsFor(studio, "spreadsheet"), [sheet.fileId]);
           assert.deepStrictEqual(yield* searchIdsFor(studio, "markdown"), [doc.fileId]);
+          assert.deepStrictEqual(yield* searchIdsFor(studio, "whiteboard"), [board.fileId]);
           assert.deepStrictEqual(yield* searchIdsFor(studio, "code"), [config.fileId]);
           assert.deepStrictEqual(yield* searchIdsFor(studio, "other"), []);
         }),
