@@ -19,8 +19,15 @@ export interface ScreenSize {
 export const minZoom = 0.03;
 export const maxZoom = 6;
 
-/** The room "show everything" leaves around the items, for the tool bar and the selection bar. */
-const fitMargin = { across: 100, down: 190, lift: 12 } as const;
+/** The room "show everything" leaves around the items, both sides together, and how far up it moves them. */
+export interface FitMargin {
+  readonly across: number;
+  readonly down: number;
+  readonly lift: number;
+}
+
+/** For the tool bar and the selection bar. */
+const windowFitMargin: FitMargin = { across: 100, down: 190, lift: 12 };
 const maxFitZoom = 1.1;
 
 const animationMs = 320;
@@ -73,7 +80,11 @@ export const viewCentredOn = ([x, y]: WhiteboardPoint, size: ScreenSize, zoom: n
   held({ x: x - size.width / 2 / zoom, y: y - size.height / 2 / zoom, zoom });
 
 /** The view that shows all of `bounds`; the middle of an empty board for `null`. */
-export const viewShowing = (bounds: Bounds | null, size: ScreenSize): BoardView => {
+export const viewShowing = (
+  bounds: Bounds | null,
+  size: ScreenSize,
+  fitMargin: FitMargin = windowFitMargin,
+): BoardView => {
   if (bounds === null) return viewCentredOn([0, 0], size, 1);
   const width = Math.max(1, bounds.right - bounds.left);
   const height = Math.max(1, bounds.bottom - bounds.top);
@@ -90,6 +101,27 @@ export const viewShowing = (bounds: Bounds | null, size: ScreenSize): BoardView 
     (bounds.top + bounds.bottom) / 2 + fitMargin.lift / zoom,
   ];
   return viewCentredOn(middle, size, zoom);
+};
+
+/** How large what is typed in is shown on a phone: a new sticky takes over half its width. */
+const writingZoom = 1.45;
+const smallestWritingZoom = 0.5;
+const writingMargin = 24;
+
+/** The view a phone shows while the text of the item at `bounds` is typed: all of it, large enough to read. */
+export const viewForWriting = (bounds: Bounds, size: ScreenSize): BoardView => {
+  const width = Math.max(1, bounds.right - bounds.left);
+  const height = Math.max(1, bounds.bottom - bounds.top);
+  const zoom = clamp(
+    Math.min((size.width - 2 * writingMargin) / width, (size.height - 2 * writingMargin) / height),
+    smallestWritingZoom,
+    writingZoom,
+  );
+  return viewCentredOn(
+    [(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2],
+    size,
+    zoom,
+  );
 };
 
 /** `view` moved just enough that `bounds` shows, with `margin` screen pixels around it. */

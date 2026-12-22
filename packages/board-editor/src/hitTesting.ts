@@ -14,6 +14,8 @@ import { frameTitleGap, frameTitleHeight } from "./textLayout.ts";
 
 /** How near a line the pointer has to be, in screen pixels. */
 const reach = 7;
+/** The same for a finger. */
+export const fingerReach = 14;
 
 /** Where a frame's title stands. */
 export const frameTitleBounds = ({ left, top, right }: Bounds, zoom: number): Bounds => ({
@@ -61,8 +63,9 @@ const isHit = (
   { item, bounds }: BoardEntry,
   point: WhiteboardPoint,
   zoom: number,
+  lineReach: number,
 ): boolean => {
-  const within = reach / zoom;
+  const within = lineReach / zoom;
   switch (item.type) {
     case "arrow":
       return isNearArrow(model.curveOf(item), point, within + 2);
@@ -84,14 +87,15 @@ export const itemAt = (
   point: WhiteboardPoint,
   zoom: number,
   accepts: (item: WhiteboardItem) => boolean = () => true,
+  lineReach = reach,
 ): BoardEntry | null => {
   const widest = 60;
   const area = grown({ left: point[0], top: point[1], right: point[0], bottom: point[1] }, 0);
-  const near = model.within(grown(area, reach / zoom + widest));
+  const near = model.within(grown(area, lineReach / zoom + widest));
   let best: BoardEntry | null = null;
   for (let index = near.length - 1; index >= 0; index -= 1) {
     const entry = near[index]!;
-    if (accepts(entry.item) && isHit(model, entry, point, zoom)) {
+    if (accepts(entry.item) && isHit(model, entry, point, zoom, lineReach)) {
       best = entry;
       break;
     }
@@ -101,7 +105,7 @@ export const itemAt = (
     if (
       (best === null || frame.rank > best.rank) &&
       accepts(frame.item) &&
-      isHit(model, frame, point, zoom)
+      isHit(model, frame, point, zoom, lineReach)
     ) {
       best = frame;
     }

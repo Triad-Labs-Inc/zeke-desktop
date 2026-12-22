@@ -14,9 +14,12 @@ const around = 5;
 export function ItemList({
   controller,
   snapshot,
+  takesTaps,
 }: {
   readonly controller: BoardController;
   readonly snapshot: BoardSnapshot;
+  /** For a phone's screen reader, whose double tap clicks where a keyboard would press a key. */
+  readonly takesTaps: boolean;
 }) {
   const listId = useId();
   const [isFocused, setIsFocused] = useState(false);
@@ -65,6 +68,9 @@ export function ItemList({
         }
       }}
       onBlur={() => setIsFocused(false)}
+      onClick={(event) => {
+        if (takesTaps) event.currentTarget.focus({ preventScroll: true });
+      }}
       onKeyDown={(event) => {
         if (event.metaKey || event.ctrlKey || event.altKey) return;
         const steps: Readonly<Record<string, number>> = {
@@ -105,6 +111,14 @@ export function ItemList({
             aria-selected={selected.has(id)}
             aria-setsize={order.length}
             aria-posinset={start + index + 1}
+            onClick={
+              takesTaps
+                ? () => {
+                    if (selected.size === 1 && selected.has(id)) controller.activate(id);
+                    else goTo(start + index);
+                  }
+                : undefined
+            }
           >
             {describeItem(controller.model, item, controller.cardOf)}
           </div>

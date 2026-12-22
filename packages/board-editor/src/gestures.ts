@@ -36,6 +36,8 @@ export interface PointerInput {
   readonly y: number;
   readonly shift: boolean;
   readonly alt: boolean;
+  /** A finger, which covers what it points at: more around it counts as hit. */
+  readonly isFinger?: boolean;
   /** How hard a pen presses, 0 to 1; `null` for a mouse, which cannot tell. */
   readonly pressure: number | null;
   /** The places passed since the last event, oldest first, this one included. */

@@ -22,6 +22,8 @@ import { CommentPins, NewCommentPin, placeComments } from "./CommentPins.tsx";
 import { type BoardComments, commentLabel } from "./comments.ts";
 import type { BoardFullness } from "./fullness.ts";
 import type { Bounds } from "./geometry.ts";
+import { type BoardPhone, PhoneTools, phoneRoomOf } from "./PhoneTools.tsx";
+import type { BoardView } from "./view.ts";
 import { CloseIcon } from "./icons.tsx";
 import { ItemList } from "./ItemList.tsx";
 import { isOwnKey } from "./keyboard.ts";
@@ -58,6 +60,10 @@ export interface BoardEditorHandle {
   readonly selectAll: () => void;
   readonly deleteSelected: () => void;
   readonly focus: () => void;
+  /** Closes the text field, keeping what is typed. */
+  readonly finishTyping: () => void;
+  /** Ends a press or a touch whose release will not be heard: a stroke is kept, a drag given up. */
+  readonly interrupt: () => void;
   /** Starts a comment on what is selected, or in the middle of what shows. */
   readonly startComment: () => void;
   /** Brings a comment's pin into view; `false` when it stands nowhere. */
@@ -90,6 +96,12 @@ export interface BoardEditorProps {
   /** Only where agents may work on the board: without it nothing here asks one. */
   readonly ask?: BoardAsk;
   readonly onStatus?: (status: BoardStatus) => void;
+  /** On a phone: its tools lie at the bottom, sized for fingers, and typing brings the item into view. */
+  readonly phone?: BoardPhone;
+  /** Where the board opens, read once; it shows everything otherwise. */
+  readonly openAt?: BoardView | undefined;
+  /** Where the person left the view, a moment after it came to rest. */
+  readonly onView?: (view: BoardView) => void;
   readonly ref?: Ref<BoardEditorHandle>;
 }
 
@@ -114,6 +126,9 @@ export function BoardEditor(props: BoardEditorProps) {
   // Another document is another board: its undo, view and selection start anew.
   return <Board key={keyOf(props.ydoc)} {...props} />;
 }
+
+/** How long the view stands still before the host hears of it. */
+const viewRestMs = 250;
 
 const noSubscription = () => () => undefined;
 
@@ -170,6 +185,9 @@ function Board({
   comments,
   ask,
   onStatus,
+  phone,
+  openAt,
+  onView,
   ref,
 }: BoardEditorProps) {
   const root = useRef<HTMLDivElement>(null);
@@ -191,7 +209,10 @@ function Board({
   const heldComments = useRef(comments);
   /** What had the focus when the person started a comment. */
   const focusBefore = useRef<HTMLElement | null>(null);
+  const firstView = useRef(openAt);
+  const tellView = useRef(onView);
   useLayoutEffect(() => {
+    tellView.current = onView;
     heldComments.current = comments;
     sendCursor.current = onCursor;
     allowed.current = canEdit;
@@ -204,6 +225,16 @@ function Board({
       scene: scene.current!,
       over: over.current!,
       field: field.current!,
+    };
+    let told: BoardView | undefined = firstView.current;
+    let resting: ReturnType<typeof setTimeout> | undefined;
+    const tellRest = () => {
+      if (tellView.current === undefined) return;
+      const { x, y, zoom } = made.controller.restingView;
+      if (told?.x === x && told.y === y && told.zoom === zoom) return;
+      told = { x, y, zoom };
+      clearTimeout(resting);
+      resting = setTimeout(() => tellView.current?.({ x, y, zoom }), viewRestMs);
     };
     const made = new BoardStage({
       elements,
@@ -223,6 +254,7 @@ function Board({
         // The first drawing is made while the stage is, before anything lies over the board.
         const drawn = holder.get()?.controller;
         if (drawn === undefined) return;
+        tellRest();
         if (bar.current !== null) placeSelectionBar(bar.current, drawn);
         const held = heldComments.current;
         if (held === undefined) return;
@@ -230,8 +262,10 @@ function Board({
         placeComments(drawn, lying, held.draft?.place ?? null);
       },
     });
+    if (firstView.current !== undefined) made.controller.setView(firstView.current);
     holder.set(made);
     return () => {
+      clearTimeout(resting);
       holder.set(null);
       made.destroy();
     };
@@ -240,6 +274,11 @@ function Board({
   useLayoutEffect(() => stage?.controller.setCanEdit(canEdit), [stage, canEdit]);
   useLayoutEffect(() => stage?.controller.setTheme(theme), [stage, theme]);
   useLayoutEffect(() => stage?.controller.setPeople(people), [stage, people]);
+  const isPhone = phone !== undefined;
+  const bottomInset = phone?.insets.bottom ?? 0;
+  useLayoutEffect(() => {
+    stage?.controller.setPhone(isPhone ? phoneRoomOf(bottomInset) : null);
+  }, [stage, isPhone, bottomInset]);
   const canComment = comments !== undefined;
   useLayoutEffect(() => stage?.controller.setCanComment(canComment), [stage, canComment]);
   useLayoutEffect(() => stage?.setPictures(pictures ?? null), [stage, pictures]);
@@ -309,6 +348,8 @@ function Board({
       selectAll: () => board()?.selectAll(),
       deleteSelected: () => board()?.deleteSelected(),
       focus: () => holder.get()?.focus(),
+      finishTyping: () => holder.get()?.finishTyping(),
+      interrupt: () => holder.get()?.interrupt(),
       startComment: () => board()?.startComment(),
       showComment: (id) => holder.get()?.showComment(id) ?? false,
       selectedPlace: () => {
@@ -340,6 +381,7 @@ function Board({
       ref={root}
       className="zeke-board"
       data-theme={theme}
+      data-phone={isPhone ? "" : undefined}
       onKeyDown={(event) => {
         if (event.metaKey || event.ctrlKey || event.altKey) return;
         const key = event.key.toUpperCase();
@@ -365,19 +407,22 @@ function Board({
           ref={field}
           className="zeke-board-field"
           aria-label="Text"
-          spellCheck={false}
+          // A phone's keyboard corrects what is typed only where the page checks its spelling.
+          spellCheck={isPhone}
           autoComplete="off"
           hidden
         />
       </div>
       <p id={helpId} className="zeke-board-hidden">
-        {snapshot?.canEdit === true
-          ? `Press a tool's key, then Enter, to add an item. Press Tab for the list of items. Arrow keys move what is selected.${cardHelp}`
-          : `Press Tab for the list of items. Arrow keys move around the board.${cardHelp}`}
+        {isPhone
+          ? "Go to the list of items to hear what is on the board."
+          : snapshot?.canEdit === true
+            ? `Press a tool's key, then Enter, to add an item. Press Tab for the list of items. Arrow keys move what is selected.${cardHelp}`
+            : `Press Tab for the list of items. Arrow keys move around the board.${cardHelp}`}
       </p>
       {controller !== null && snapshot !== null && (
         <>
-          <ItemList controller={controller} snapshot={snapshot} />
+          <ItemList controller={controller} snapshot={snapshot} takesTaps={isPhone} />
           {comments !== undefined && places !== null && (
             <CommentPins
               ref={pinLayer}
@@ -389,7 +434,17 @@ function Board({
               onLeave={leavePins}
             />
           )}
-          {snapshot.canEdit &&
+          {phone !== undefined && (
+            <PhoneTools
+              controller={controller}
+              snapshot={snapshot}
+              theme={theme}
+              phone={phone}
+              onDone={() => stage?.finishTyping()}
+            />
+          )}
+          {!isPhone &&
+            snapshot.canEdit &&
             snapshot.selection !== null &&
             !snapshot.isGesturing &&
             ask?.isOpen !== true && (
@@ -405,7 +460,7 @@ function Board({
                 }}
               />
             )}
-          {!snapshot.canEdit && !snapshot.isGesturing && (
+          {!isPhone && !snapshot.canEdit && !snapshot.isGesturing && (
             <ReadOnlySelectionBar
               ref={bar}
               controller={controller}
@@ -413,7 +468,7 @@ function Board({
               commentKeys={comments?.keys}
             />
           )}
-          {(snapshot.canEdit || snapshot.canComment) && (
+          {!isPhone && (snapshot.canEdit || snapshot.canComment) && (
             <Toolbar
               controller={controller}
               snapshot={snapshot}
@@ -425,7 +480,9 @@ function Board({
               isCommenting={isWriting && snapshot.tool === "select"}
             />
           )}
-          <ZoomControls controller={controller} zoom={snapshot.zoom} onUsed={focusBoard} />
+          {!isPhone && (
+            <ZoomControls controller={controller} zoom={snapshot.zoom} onUsed={focusBoard} />
+          )}
           <Notice controller={controller} snapshot={snapshot} />
           {draft !== null && snapshot.canComment && (
             <>
