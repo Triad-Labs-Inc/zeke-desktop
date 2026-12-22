@@ -388,7 +388,26 @@ describe("closing right after an edit", () => {
     });
     expect(library.items()).toMatchObject([{ text: "New" }]);
     cleanup();
-    expect(zeke.askToSaveStudioEdits()).toBeNull();
+    await waitFor(() => expect(zeke.askToSaveStudioEdits()).toBeNull());
+  });
+
+  it("waits for the save of a board that has closed, until it is through", async () => {
+    const { library, canvas, zeke, user } = await openBoard({});
+    const patch = window.zeke.patchStudioDocument.bind(window.zeke);
+    const arrive = Promise.withResolvers<void>();
+    vi.spyOn(window.zeke, "patchStudioDocument").mockImplementation(async (request) => {
+      await arrive.promise;
+      return patch(request);
+    });
+    typeOne(canvas);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByTestId("studio-board-editor")).toBeNull();
+    const asked = zeke.askToSaveStudioEdits();
+    expect(asked).not.toBeNull();
+    arrive.resolve();
+    await asked;
+    expect(library.items()).toMatchObject([{ text: "New" }]);
+    await waitFor(() => expect(zeke.askToSaveStudioEdits()).toBeNull());
   });
 
   it("saves it before another file takes its place", async () => {
@@ -424,6 +443,32 @@ describe("a version saved elsewhere", () => {
   });
 });
 
+describe("a file a newer app saved", () => {
+  it("can neither be named, edited nor published", async () => {
+    await openBoard({ title: "Theirs", body: { ...boardOf(sticky("a", "Setup")), version: 2 } });
+    const editor = screen.getByTestId("studio-board-editor");
+    expect(within(editor).getByText("Theirs")).toBeTruthy();
+    expect(within(editor).queryByLabelText("Name")).toBeNull();
+    expect(within(editor).queryByRole("button", { name: "Publish to a Space" })).toBeNull();
+    expect(within(editor).getByText(/Update Zeke to edit it/)).toBeTruthy();
+  });
+
+  it("ends an open board's editing, and says so in Studio when it closes with an edit unsaved", async () => {
+    const { library, canvas, user } = await openBoard({});
+    const { document: before } = library.stored("board-1");
+    library.add("board-1", { ...before, body: { ...emptyBody, version: 2 } });
+    typeOne(canvas);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() =>
+      expect(studioStore.getState().actionError).toContain("Your last changes to “Plan”"),
+    );
+    expect(library.stored("board-1").document.body).toMatchObject({ version: 2, items: [] });
+    await act(() => studioStore.getState().actions.openFilePreview("board-1", null));
+    await screen.findByRole("application", { name: "Whiteboard" });
+    expect(screen.queryByLabelText("Name")).toBeNull();
+  });
+});
+
 const png = () => new File([new Uint8Array([1, 2, 3])], "photo.png", { type: "image/png" });
 
 describe("pictures and cards", () => {
@@ -436,6 +481,20 @@ describe("pictures and cards", () => {
     expect(library.items()).toMatchObject([{ assetId: assets[0]!.assetId }]);
     expect(zeke.studioCalls.map(({ name }) => name)).toContain("importStudioDocImage");
     expect(network).toEqual([]);
+  });
+
+  it("adds a picture to the board's own workspace, even when the app has moved on", async () => {
+    const { zeke, canvas } = await openBoard({});
+    const read = Promise.withResolvers<ArrayBuffer>();
+    const picture = Object.assign(png(), { arrayBuffer: () => read.promise });
+    fireEvent.paste(canvas, { clipboardData: { files: [picture], getData: () => "" } });
+    act(() => {
+      studioStore.getState().actions.setScope({ accountId: "ada-id", workspaceId: "w-other" });
+    });
+    read.resolve(new ArrayBuffer(3));
+    const imports = () => zeke.studioCalls.filter(({ name }) => name === "importStudioDocImage");
+    await waitFor(() => expect(imports()).toHaveLength(1));
+    expect(imports()[0]!.args[0]).toMatchObject({ expectedScope: scope });
   });
 
   it("shows what a card kept with the day it was copied, and nothing of one that kept none", async () => {

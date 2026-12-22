@@ -534,6 +534,38 @@ describe("Studio slides session", () => {
     }),
   );
 
+  it.effect("waits for a save tried again after one failed, and answers how that one went", () =>
+    Effect.gen(function* () {
+      const saves: Array<(answer: StudioSlidesSaveAnswer) => void> = [];
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        assets: [],
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: () =>
+          new Promise((resolve) => {
+            saves.push(resolve);
+          }),
+        requestLatest: () => undefined,
+        importImage: refuseSlidesImages,
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "First" }]);
+      yield* Effect.promise(settle);
+      saves[0]!({ ok: false, conflict: false, message: "The disk is full." });
+      yield* Effect.promise(settle);
+      let answered: boolean | null = null;
+      void session.whenSaved().then((saved) => (answered = saved));
+      yield* Effect.promise(settle);
+      assert.strictEqual(saves.length, 2);
+      assert.isNull(answered);
+      saves[1]!(savedAnswer(2, []));
+      yield* Effect.promise(settle);
+      assert.isTrue(answered);
+    }),
+  );
+
   it.effect("judges a version that arrived mid-save before saving the next edit", () =>
     Effect.gen(function* () {
       const deck = makeRichDeck();

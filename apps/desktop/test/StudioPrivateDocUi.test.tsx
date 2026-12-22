@@ -532,6 +532,61 @@ describe("A private doc in Studio", () => {
     );
   }, 20_000);
 
+  it("is waited for once it has closed, before the app quits or moves to another workspace", async () => {
+    const { library, zeke, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const patch = window.zeke.patchStudioDocument.bind(window.zeke);
+    const arrive = Promise.withResolvers<void>();
+    vi.spyOn(window.zeke, "patchStudioDocument").mockImplementation(async (request) => {
+      await arrive.promise;
+      return patch(request);
+    });
+    await user.click(body);
+    await user.keyboard(" at the very end");
+    act(() => studioStore.getState().actions.closeFilePreview());
+    expect(screen.queryByTestId("studio-doc-editor")).toBeNull();
+    const asked = zeke.askToSaveStudioEdits();
+    expect(asked).not.toBeNull();
+    const switched = afterStudioSaves(async () => library.latestText("doc-1"));
+    arrive.resolve();
+    await asked;
+    expect(await switched).toContain("at the very end");
+    await waitFor(() => expect(zeke.askToSaveStudioEdits()).toBeNull());
+  }, 20_000);
+
+  it("says so when an edit held for its workspace can no longer be saved", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    await user.click(body);
+    await user.keyboard(" never saved");
+    act(() => {
+      studioStore.getState().actions.setScope({ accountId: "ada-id", workspaceId: "w-other" });
+    });
+    await waitFor(() => expect(pendingDocSaveCountForTests()).toBe(1));
+    await library.handlers.patchStudioDocument!({
+      fileId: "doc-1",
+      expectedBaseVersionNumber: library.latestOf("doc-1").version.versionNumber,
+      ops: [{ op: "set_title", title: "Theirs" }],
+      expectedScope: scope,
+    });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    act(() => studioStore.getState().actions.setScope(scope));
+    await waitFor(() => expect(studioStore.getState().actionError).toContain("could not be saved"));
+    expect(pendingDocSaveCountForTests()).toBe(0);
+  }, 20_000);
+
+  it("adds an image to the doc's own workspace, even when the app has moved on", async () => {
+    const { library, zeke, user } = launch();
+    await writeNewDoc(user, library);
+    act(() => {
+      // The app moved on, and the pane has not closed the doc yet.
+      studioStore.setState({ scope: { accountId: "ada-id", workspaceId: "w-other" } });
+    });
+    await dropImage(pngOf(8, 8));
+    const imported = zeke.studioCalls.filter((call) => call.name === "importStudioDocImage");
+    expect(imported.map((call) => call.args[0])).toMatchObject([{ expectedScope: scope }]);
+  }, 20_000);
+
   it("saves the last edit in its own workspace before the app moves to another", async () => {
     const { library, user } = launch();
     const body = await writeNewDoc(user, library);

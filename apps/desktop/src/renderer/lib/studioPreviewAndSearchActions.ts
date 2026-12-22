@@ -147,6 +147,7 @@ export const createStudioPreviewAndSearchActions = (
     | "dismissPreviewDisclosure"
     | "importSlidesImage"
     | "importDocImage"
+    | "reportUnsaved"
     | "readBoardPicture"
     | "readLatestBoard"
     | "duplicateBoard"
@@ -961,17 +962,16 @@ export const createStudioPreviewAndSearchActions = (
         }
       },
 
-      importSlidesImage: async (request) => {
+      importSlidesImage: async (request, docScope) => {
         const api = getApi();
-        const state = get();
-        if (api === undefined || state.scope === null) {
+        if (api === undefined || docScope === undefined) {
           return {
             ok: false,
             error: "not_signed_in",
             message: "Studio is not ready to add pictures right now.",
           };
         }
-        return api.importStudioSlidesImage({ ...request, expectedScope: state.scope });
+        return api.importStudioSlidesImage({ ...request, expectedScope: docScope });
       },
 
       readBoardPicture: async (libraryFileId, docScope) => {
@@ -985,6 +985,14 @@ export const createStudioPreviewAndSearchActions = (
           throw new Error("The picture could not be read.");
         }
         return dataUrlOf(docImageContentTypeOf(kind), bytes);
+      },
+
+      reportUnsaved: (title, docScope) => {
+        if (sameStudioScope(get().scope, docScope)) {
+          set({
+            actionError: `Your last changes to “${title}” were not saved, because a newer version of Zeke saved it. Update Zeke to edit it.`,
+          });
+        }
       },
 
       readLatestBoard: async (fileId, docScope) => {
@@ -1045,17 +1053,16 @@ export const createStudioPreviewAndSearchActions = (
         return null;
       },
 
-      importDocImage: async (request) => {
+      importDocImage: async (request, docScope) => {
         const api = getApi();
-        const state = get();
-        if (api === undefined || state.scope === null) {
+        if (api === undefined || docScope === undefined) {
           return {
             ok: false,
             error: "not_signed_in",
             message: "Studio is not ready to add images right now.",
           };
         }
-        return api.importStudioDocImage({ ...request, expectedScope: state.scope });
+        return api.importStudioDocImage({ ...request, expectedScope: docScope });
       },
 
       createPrivateDoc: async (kind = "doc") => {

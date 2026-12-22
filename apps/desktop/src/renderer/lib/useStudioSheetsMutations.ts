@@ -15,6 +15,7 @@ import type {
   SheetsStoragePort,
   StudioSheetsSaving,
 } from "./sheetsSession.ts";
+import { saveBeforeWorkspaceSwitch, waitForClosingSave } from "./studioWorkspaceSwitch.ts";
 import { pushUndoEntry, type SheetUndoEntry } from "./studioSheetsGridModel.ts";
 import { useSheetCommands } from "./useSheetCommands.ts";
 
@@ -271,6 +272,14 @@ export function useStudioSheetsMutations({
     }
     return conflictRef.current === null && !lastCommitFailedRef.current;
   }, []);
+
+  useEffect(() => {
+    const stop = saveBeforeWorkspaceSwitch(flushPendingSaves);
+    return () => {
+      stop();
+      waitForClosingSave(flushPendingSaves());
+    };
+  }, [flushPendingSaves]);
 
   const commitBuiltOps = useCallback(
     async (

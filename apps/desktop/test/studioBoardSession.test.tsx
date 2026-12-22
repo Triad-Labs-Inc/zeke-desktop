@@ -67,6 +67,7 @@ const fakeFile = (...items: ReadonlyArray<NewWhiteboardItem>) => {
     assets: [],
   };
   const patches: Array<StudioDocumentPatchRequest> = [];
+  const leftUnsaved: Array<string> = [];
   let refusal: Refusal | null = null;
   let arrive: Promise<void> = Promise.resolve();
   const save = (request: StudioDocumentPatchRequest) => {
@@ -97,7 +98,12 @@ const fakeFile = (...items: ReadonlyArray<NewWhiteboardItem>) => {
   };
   return {
     patches,
-    access: { patch, readLatest: () => Promise.resolve(latest) },
+    leftUnsaved,
+    access: {
+      patch,
+      readLatest: () => Promise.resolve(latest),
+      onLeftUnsaved: (title: string) => void leftUnsaved.push(title),
+    },
     latest: () => latest,
     items: () => readWhiteboardFromYDoc(studioBoardToYDoc(latest.body)).items,
     /** Another window or an agent saves the file. */
@@ -112,6 +118,15 @@ const fakeFile = (...items: ReadonlyArray<NewWhiteboardItem>) => {
         ...more,
         versionNumber: latest.versionNumber + 1,
         body: studioBoardFromYDoc(ydoc),
+      };
+      return latest;
+    },
+    /** The file as a newer app writes it, or as an earlier state in this app's format puts it back. */
+    saveInFormat: (version: number) => {
+      latest = {
+        ...latest,
+        versionNumber: latest.versionNumber + 1,
+        body: { ...latest.body, version },
       };
       return latest;
     },
@@ -182,7 +197,7 @@ describe("saving a private whiteboard", () => {
     await pause();
     moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
     session.setTitle("Week one");
-    close();
+    void close();
     arrive();
     await pause(0);
     expect(file.items()).toMatchObject([box(20)]);
@@ -193,7 +208,7 @@ describe("saving a private whiteboard", () => {
   it("goes on when it is closed and shown again at once", async () => {
     const file = fakeFile(sticky("a", "Setup"));
     const { session, close } = openOn(file);
-    close();
+    void close();
     session.open();
     await pause(0);
     moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
@@ -238,7 +253,7 @@ describe("saving a private whiteboard", () => {
     const { session, close } = openOn(file, true);
     moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
     session.setTitle("Mine");
-    close();
+    void close();
     await pause(10_000);
     expect(file.patches).toHaveLength(0);
   });
@@ -310,7 +325,7 @@ describe("a version saved elsewhere", () => {
     const { session, close } = openOn(file);
     moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
     file.changeElsewhere((ydoc) => moveWhiteboardItems(ydoc, ["b"], 0, 70));
-    close();
+    void close();
     await pause(0);
     expect(file.items()).toMatchObject([box(10), { box: [200, 70, 160, 160] }]);
     expect(file.patches.map((patch) => patch.expectedBaseVersionNumber)).toEqual([1, 2]);
@@ -368,6 +383,71 @@ describe("a version saved elsewhere", () => {
     await pause();
     await session.takeSaved({ ...first, versionNumber: file.latest().versionNumber + 1 });
     expect(items()).toMatchObject([{ id: "a", ...box(0) }]);
+  });
+});
+
+describe("a file a newer app saved", () => {
+  const notSaved = {
+    status: "unsaved",
+    canEdit: false,
+    error:
+      "This whiteboard was saved by a newer version of Zeke, so your last changes are not saved. Duplicate it to keep them, or update Zeke.",
+  };
+
+  it("is only shown: neither its name nor its board is saved", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    file.saveInFormat(2);
+    const { session, close } = openOn(file);
+    expect(session.state()).toMatchObject({ canEdit: false, status: "idle", error: null });
+    session.setTitle("Mine");
+    expect(session.state().title).toBe("Plan");
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    await pause(10_000);
+    expect(await session.save()).toBe(false);
+    void close();
+    await pause(0);
+    expect(file.patches).toHaveLength(0);
+  });
+
+  it("is never written over by a save that meets it, and the person is told", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const { session, item, close } = openOn(file);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    session.setTitle("Mine");
+    const newer = file.saveInFormat(2);
+    await pause();
+    expect(session.state()).toMatchObject({ ...notSaved, title: "Mine" });
+    expect(item("a")).toMatchObject(box(10));
+    expect(await session.save()).toBe(false);
+    await pause(10_000);
+    void close();
+    await pause(0);
+    expect(file.patches.map((patch) => patch.expectedBaseVersionNumber)).toEqual([1]);
+    expect(file.latest()).toBe(newer);
+    expect(file.leftUnsaved).toEqual(["Mine"]);
+  });
+
+  it("ends the editing of an open board, and drops nothing of it quietly", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const { session } = openOn(file);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    await session.takeSaved(file.saveInFormat(2));
+    expect(session.state()).toMatchObject(notSaved);
+    await pause(10_000);
+    expect(file.patches).toHaveLength(0);
+  });
+
+  it("can be edited again, and gets what was not saved, once an earlier state is put back", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const { session } = openOn(file);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    await session.takeSaved(file.saveInFormat(2));
+    await session.takeSaved(file.saveInFormat(1));
+    await pause();
+    expect(session.state()).toMatchObject({ canEdit: true, status: "saved", error: null });
+    expect(file.items()).toMatchObject([box(10)]);
+    expect(file.latest().body.version).toBe(1);
+    expect(file.leftUnsaved).toEqual([]);
   });
 });
 

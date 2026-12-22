@@ -8,21 +8,41 @@ import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../s
  * save sent after the move is refused and the edit would be lost.
  */
 const savers = new Set<() => Promise<unknown>>();
+/** The last saves of editors that have closed, until each has answered. */
+const closingSaves = new Set<Promise<unknown>>();
 
-const saveEveryStudioEditor = () => Promise.allSettled([...savers].map((save) => save()));
+const saveEveryStudioEditor = () =>
+  Promise.allSettled([...closingSaves, ...[...savers].map((save) => save())]);
 let stopSavingOnClose: (() => void) | null = null;
+
+/** Main asks for the same before the window closes or the app quits, while there is anything to wait for. */
+const followWhatIsLeft = () => {
+  if (savers.size + closingSaves.size > 0) {
+    stopSavingOnClose ??= window.zeke.onSaveStudioEdits(saveEveryStudioEditor);
+  } else {
+    stopSavingOnClose?.();
+    stopSavingOnClose = null;
+  }
+};
 
 /** Runs `save` before every workspace switch and before the window closes, until the answer is called. */
 export const saveBeforeWorkspaceSwitch = (save: () => Promise<unknown>): (() => void) => {
   savers.add(save);
-  // Main asks for the same before the window closes or the app quits.
-  stopSavingOnClose ??= window.zeke.onSaveStudioEdits(saveEveryStudioEditor);
+  followWhatIsLeft();
   return () => {
     savers.delete(save);
-    if (savers.size > 0) return;
-    stopSavingOnClose?.();
-    stopSavingOnClose = null;
+    followWhatIsLeft();
   };
+};
+
+/** Has a workspace switch and a closing window wait for `saved`, the last save of an editor that closes. */
+export const waitForClosingSave = (saved: Promise<unknown>): void => {
+  closingSaves.add(saved);
+  followWhatIsLeft();
+  const done = () => {
+    if (closingSaves.delete(saved)) followWhatIsLeft();
+  };
+  void saved.then(done, done);
 };
 
 /**
@@ -99,10 +119,11 @@ export const stashPendingDocSave = (scope: StudioScope, request: StudioDocumentP
 export const isTransientPendingDocSaveError = (error: string) =>
   error === "scope_mismatch" || error === "not_signed_in";
 
-/** Sends every save held for `scope`, now the active workspace. */
+/** Sends every save held for `scope`, now the active workspace; `onLost` hears of one that can never be saved. */
 export const flushPendingDocSavesForScope = (
   scope: StudioScope,
   patchDocument: PatchDocument,
+  onLost: (fileId: string) => void = () => undefined,
 ): Promise<void> => {
   signedOutAccounts.delete(scope.accountId);
   const scopeKey = scopeKeyOf(scope);
@@ -123,6 +144,7 @@ export const flushPendingDocSavesForScope = (
         }
         if (!answer.ok && !isTransientPendingDocSaveError(answer.error)) {
           console.error("A held Studio doc edit could not be saved", answer.message);
+          onLost(pending.request.fileId);
         }
       } catch (error: unknown) {
         console.error("A held Studio doc edit could not be saved", error);
@@ -170,9 +192,11 @@ export const clearPendingDocSavesForWorkspace = (accountId: string, workspaceId:
 /** Test-only: how many saves are held. */
 export const pendingDocSaveCountForTests = () => pendingDocSaves.size;
 
-/** Test-only: forgets every held save and signed-out account. */
+/** Test-only: forgets every held save, closing editor's save and signed-out account. */
 export const resetPendingDocSavesForTests = () => {
   pendingDocSaves.clear();
   replaying.clear();
   signedOutAccounts.clear();
+  closingSaves.clear();
+  followWhatIsLeft();
 };

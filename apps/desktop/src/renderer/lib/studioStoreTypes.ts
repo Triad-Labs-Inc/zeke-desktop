@@ -327,11 +327,11 @@ export interface StudioStoreActions {
     versionNumber?: number,
   ) => Promise<StudioLibraryFile | null>;
   readonly dismissPreviewDisclosure: () => void;
-  /** Copies a picture for a slide into the library; the deck declares it when it next saves. */
+  /** Copies a picture for a slide into `docScope`'s library, or refuses; the deck declares it when it next saves. */
   readonly importSlidesImage: (
     request: Pick<StudioImportSlidesImageRequest, "name" | "bytes">,
+    docScope: StudioScope | undefined,
   ) => Promise<StudioAnswer<StudioSlidesImageImport>>;
-  /** Copies an image for a private doc into the library; the doc declares it when it next saves. */
   /** One of a private whiteboard's pictures as a `data:` address; rejects when it is gone. */
   readonly readBoardPicture: (libraryFileId: string, docScope: StudioScope) => Promise<string>;
   /** The newest saved version of a private whiteboard; `null` when it cannot be read. */
@@ -344,8 +344,15 @@ export interface StudioStoreActions {
     title: string,
     contents: Pick<StudioBoardFile, "body" | "assets">,
   ) => Promise<string | null>;
+  /** Says that the last changes to the closed whiteboard `title` were not written over a newer app's file. */
+  readonly reportUnsaved: (title: string, docScope: StudioScope) => void;
+  /**
+   * Copies an image for a private doc or whiteboard into `docScope`'s library,
+   * or refuses; the document declares it when it next saves.
+   */
   readonly importDocImage: (
     request: Pick<StudioImportDocImageRequest, "name" | "bytes">,
+    docScope: StudioScope | undefined,
   ) => Promise<StudioAnswer<StudioDocImageImport>>;
   /**
    * Starts a new private doc (or, with `kind`, a deck or a sheet) in the

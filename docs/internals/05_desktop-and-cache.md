@@ -77,10 +77,13 @@
   ([studioBoards.ts](../../packages/shared/src/studioBoards.ts); see
   [02_auth-and-isolation.md](02_auth-and-isolation.md)). A version saved elsewhere is merged
   into the open board item by item, so a whiteboard never shows the conflict banner a doc does
-  ([studioBoardSession.ts](../../apps/desktop/src/renderer/lib/studioBoardSession.ts)).
+  ([studioBoardSession.ts](../../apps/desktop/src/renderer/lib/studioBoardSession.ts)). One in a
+  newer app's format makes the open board read-only: this app never writes over it.
 - **Closing waits for the open editors:** a Studio editor's last edits are only in its window, so
   main has every window save before it closes, and before a quit checkpoints the store
-  ([studioEditorSaves.ts](../../apps/desktop/src/main/studio/studioEditorSaves.ts)).
+  ([studioEditorSaves.ts](../../apps/desktop/src/main/studio/studioEditorSaves.ts)). An editor that
+  goes away hands its last save to `waitForClosingSave`, or nothing waits for it
+  ([studioWorkspaceSwitch.ts](../../apps/desktop/src/renderer/lib/studioWorkspaceSwitch.ts)).
 - **Undo turn never touches the person's repository:** a Git-backed turn's starting and closing
   trees go into a private bare store at `<scopeDir>/snapshots/<chatId>/`, with `GIT_DIR`,
   `GIT_WORK_TREE`, and `GIT_INDEX_FILE` all Studio's own and global and system Git config not read,

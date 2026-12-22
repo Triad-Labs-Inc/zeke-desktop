@@ -383,6 +383,29 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
     expect(screen.queryByTestId("sheets-conflict-banner")).toBeNull();
   }, 15_000);
 
+  it("has its saves waited for before the app quits, one queued behind another too, once it has closed", async () => {
+    const { zeke, gateNextPatch, getWorkbook } = await setupRealSheetsPreview();
+    render(<StudioPreviewPane />);
+    expect(zeke.askToSaveStudioEdits()).not.toBeNull();
+    const release = gateNextPatch();
+    const grid = screen.getByRole("grid", { name: "Spreadsheet Budget" });
+    for (const value of ["7", "8"]) {
+      fireEvent.keyDown(grid, { key: value });
+      fireEvent.keyDown(screen.getByTestId("sheet-cell-editor"), { key: "Enter" });
+    }
+    act(() => studioStore.getState().actions.closeFilePreview());
+    expect(screen.queryByTestId("studio-sheets-viewer")).toBeNull();
+    const asked = zeke.askToSaveStudioEdits();
+    expect(asked).not.toBeNull();
+    release();
+    await asked;
+    expect(getWorkbook().sheets[0]!.cells).toMatchObject({
+      A1: { input: "7" },
+      A2: { input: "8" },
+    });
+    await waitFor(() => expect(zeke.askToSaveStudioEdits()).toBeNull());
+  }, 15_000);
+
   it("handles real IME composition without prematurely committing on Enter while composing", async () => {
     const { zeke } = await setupRealSheetsPreview();
     render(<StudioPreviewPane />);

@@ -347,6 +347,11 @@ export const mergeStudioBoard = (
     const meta = ydoc.getMap<unknown>(whiteboardRootNames.meta);
     if (theirs.version > Math.max(base.version, studioBoardVersion)) {
       meta.set(whiteboardFormatVersionKey(theirs.version), true);
+    } else if (theirs.version < base.version) {
+      // An earlier state was put back, in a format from before.
+      for (const key of meta.keys()) {
+        if (Number(formatMarkerPattern.exec(key)?.[1] ?? 0) > theirs.version) meta.delete(key);
+      }
     }
     mergeEntries(meta, () => "", boardEntriesOf(base), boardEntriesOf(theirs));
     for (const item of base.items) {

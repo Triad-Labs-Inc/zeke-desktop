@@ -4,6 +4,7 @@ import {
   studioBoardAssetIds,
   type StudioBoardBody,
   studioBoardFrozenKey,
+  studioBoardVersion,
 } from "@zeke/shared/studioBoards";
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import {
@@ -29,7 +30,9 @@ import {
  * version. A version saved elsewhere (another window, an agent, a restore)
  * is merged into the open board item by item (`mergeStudioBoard`), so there
  * is never a conflict to settle: a save that finds a newer version takes
- * it in and tries again.
+ * it in and tries again. A version in the format of a newer app is shown and
+ * never written over: until the file is in a format this app writes again,
+ * the board is read-only.
  */
 
 /** How long after the last edit it saves. */
@@ -51,12 +54,16 @@ export interface StudioBoardFileAccess {
   ) => Promise<StudioDocumentIpcAnswer<StudioBoardSaved>>;
   /** The newest saved version; `null` when it cannot be read. */
   readonly readLatest: () => Promise<StudioBoardFile | null>;
+  /** The board closed with edits it may not write over a newer app's file. */
+  readonly onLeftUnsaved: (title: string) => void;
 }
 
 export interface StudioBoardSessionState {
   readonly title: string;
   readonly status: "idle" | "saving" | "saved" | "unsaved";
   readonly error: string | null;
+  /** False for an older version, and while the file is in a newer app's format. */
+  readonly canEdit: boolean;
 }
 
 /** The origin of what was changed elsewhere: nothing of it is this person's to undo or to save. */
@@ -64,13 +71,15 @@ export const outsideChange = Symbol("outside change");
 const keptContent = Symbol("kept content");
 
 const notRead = "This whiteboard changed elsewhere and could not be read again. Try again.";
+const savedByNewer =
+  "This whiteboard was saved by a newer version of Zeke, so your last changes are not saved. Duplicate it to keep them, or update Zeke.";
 
 export class StudioBoardSession {
   readonly ydoc: Y.Doc;
   readonly #fileId: string;
   readonly #scope: StudioScope | undefined;
   readonly #access: StudioBoardFileAccess;
-  readonly #readOnly: boolean;
+  readonly #isOlder: boolean;
   readonly #reader: StudioBoardReader;
   readonly #items: Y.Map<unknown>;
   readonly #assets = new Map<string, StudioDocumentAssetRef>();
@@ -90,15 +99,21 @@ export class StudioBoardSession {
     readonly file: StudioBoardFile;
     /** The workspace the board was opened in: its saves go there or nowhere. */
     readonly scope: StudioScope | undefined;
+    /** An older version than the file's latest: only shown. */
     readonly readOnly: boolean;
     readonly access: StudioBoardFileAccess;
   }) {
     this.#fileId = options.fileId;
     this.#scope = options.scope;
     this.#access = options.access;
-    this.#readOnly = options.readOnly;
+    this.#isOlder = options.readOnly;
     this.#base = options.file;
-    this.#state = { title: options.file.title, status: "idle", error: null };
+    this.#state = {
+      title: options.file.title,
+      status: "idle",
+      error: null,
+      canEdit: this.#canWrite(),
+    };
     this.ydoc = studioBoardToYDoc(options.file.body);
     this.#items = this.ydoc.getMap<unknown>(whiteboardRootNames.items);
     this.#reader = new StudioBoardReader(this.ydoc);
@@ -132,7 +147,7 @@ export class StudioBoardSession {
   }
 
   setTitle(title: string): void {
-    if (this.#readOnly || title === this.#state.title) return;
+    if (!this.#canWrite() || title === this.#state.title) return;
     this.#tell({ title });
     this.#schedule();
   }
@@ -141,16 +156,20 @@ export class StudioBoardSession {
     this.#tell({ error: null });
   }
 
-  /** Marks the board as shown. The answer saves what is left, then lets the board go unless it is shown again. */
-  open(): () => void {
+  /**
+   * Marks the board as shown. The answer saves what is left, then lets the
+   * board go unless it is shown again; it resolves once that is done.
+   */
+  open(): () => Promise<void> {
     this.#isOpen = true;
-    return () => {
+    return async () => {
       this.#isOpen = false;
-      void this.save().then(() => {
-        if (this.#isOpen) return;
-        this.#reader.destroy();
-        this.ydoc.destroy();
-      });
+      await this.save();
+      if (this.#isOpen) return;
+      if (this.#isNewerFormat() && this.#hasUnsaved())
+        this.#access.onLeftUnsaved(this.#state.title);
+      this.#reader.destroy();
+      this.ydoc.destroy();
     };
   }
 
@@ -167,8 +186,10 @@ export class StudioBoardSession {
       this.#merge(file);
       // What this window has besides is saved over it. A held save that went
       // through meanwhile leaves nothing, and the board is saved after all.
-      if (this.#hasUnsaved()) this.#schedule();
-      else if (this.#state.status !== "idle") this.#settled();
+      if (this.#hasUnsaved()) {
+        if (this.#canWrite()) this.#schedule();
+        else this.#refuseNewer();
+      } else if (this.#state.status !== "idle") this.#settled();
       return Promise.resolve();
     });
   }
@@ -181,6 +202,21 @@ export class StudioBoardSession {
 
   #isNewer({ versionNumber }: StudioBoardFile) {
     return versionNumber !== null && versionNumber > (this.#base.versionNumber ?? 0);
+  }
+
+  /** Whether the file is in a format only a newer app writes. */
+  #isNewerFormat() {
+    return this.#base.body.version > studioBoardVersion;
+  }
+
+  #canWrite() {
+    return !this.#isOlder && !this.#isNewerFormat();
+  }
+
+  /** What is not saved here stays on the board, and is never written over a newer app's file. */
+  #refuseNewer(): false {
+    this.#stopTimer();
+    return this.#failed(savedByNewer);
   }
 
   #know({ body, assets }: StudioBoardFile) {
@@ -197,6 +233,7 @@ export class StudioBoardSession {
     // A name being typed stays; one left alone follows the file.
     if (this.#state.title === this.#base.title) this.#tell({ title: file.title });
     this.#base = file;
+    this.#tell({ canEdit: this.#canWrite() });
   }
 
   #shownAssets(body: StudioBoardBody): ReadonlyArray<StudioDocumentAssetRef> {
@@ -222,11 +259,11 @@ export class StudioBoardSession {
   }
 
   #hasUnsaved() {
-    return !this.#readOnly && this.#changesOf(this.#reader.body()).length > 0;
+    return !this.#isOlder && this.#changesOf(this.#reader.body()).length > 0;
   }
 
   async #save(): Promise<boolean> {
-    if (this.#readOnly) return true;
+    if (this.#isOlder) return true;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const body = this.#reader.body();
       const ops = this.#changesOf(body);
@@ -234,6 +271,7 @@ export class StudioBoardSession {
         if (this.#state.status !== "idle") this.#settled();
         return true;
       }
+      if (this.#isNewerFormat()) return this.#refuseNewer();
       this.#tell({ status: "saving" });
       const request = {
         fileId: this.#fileId,
@@ -282,7 +320,7 @@ export class StudioBoardSession {
   }
 
   #schedule() {
-    if (this.#readOnly) return;
+    if (!this.#canWrite()) return;
     if (this.#timer !== null) clearTimeout(this.#timer);
     this.#unsavedSince ??= Date.now();
     const left = this.#unsavedSince + boardSaveMaxDelayMs - Date.now();
@@ -314,8 +352,15 @@ export class StudioBoardSession {
 
   #tell(change: Partial<StudioBoardSessionState>) {
     const next = { ...this.#state, ...change };
-    const { title, status, error } = this.#state;
-    if (next.title === title && next.status === status && next.error === error) return;
+    const { title, status, error, canEdit } = this.#state;
+    if (
+      next.title === title &&
+      next.status === status &&
+      next.error === error &&
+      next.canEdit === canEdit
+    ) {
+      return;
+    }
     this.#state = next;
     for (const listener of this.#listeners) listener();
   }

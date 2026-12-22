@@ -346,6 +346,15 @@ describe("a change made to the file elsewhere", () => {
     expect(itemOf(ydoc, "sticky")).toMatchObject({ text: "Still typing. Ship it" });
   });
 
+  it("takes on a newer app's format, and lets go of it once an earlier state is put back", () => {
+    const { ydoc, base } = open();
+    const newer = { ...base, version: 3 };
+    mergeStudioBoard(ydoc, base, newer, outside);
+    expect(studioBoardFromYDoc(ydoc).version).toBe(3);
+    mergeStudioBoard(ydoc, newer, base, outside);
+    expect(sameStudioBoard(studioBoardFromYDoc(ydoc), base)).toBe(true);
+  });
+
   it("is not this person's to undo, and leaves what is", () => {
     const { ydoc, base } = open();
     const undo = new Y.UndoManager(whiteboardUndoScope(ydoc), { trackedOrigins: new Set(["me"]) });

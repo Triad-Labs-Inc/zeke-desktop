@@ -22,7 +22,7 @@ import { StudioBoardSession } from "../../lib/studioBoardSession.ts";
 import { studioDocTitleOf } from "../../lib/studioDocEditing.ts";
 import type { StudioBoardFile, StudioStoreActions } from "../../lib/studioStoreTypes.ts";
 import { useNarrowEditor } from "../../lib/useNarrowWindow.ts";
-import { saveBeforeWorkspaceSwitch } from "../../lib/studioWorkspaceSwitch.ts";
+import { saveBeforeWorkspaceSwitch, waitForClosingSave } from "../../lib/studioWorkspaceSwitch.ts";
 import { KindTile } from "../doc-kind-mark.tsx";
 import { Button } from "../ui/button.tsx";
 import {
@@ -58,6 +58,7 @@ type StudioBoardActions = Pick<
   | "importDocImage"
   | "readBoardPicture"
   | "readLatestBoard"
+  | "reportUnsaved"
   | "duplicateBoard"
   | "takeTitleFocus"
 >;
@@ -129,6 +130,9 @@ export default function StudioBoardEditor({
             boardScope === undefined
               ? Promise.resolve(null)
               : actions.readLatestBoard(fileId, boardScope),
+          onLeftUnsaved: (unsavedTitle) => {
+            if (boardScope !== undefined) actions.reportUnsaved(unsavedTitle, boardScope);
+          },
         },
       }),
   );
@@ -136,8 +140,12 @@ export default function StudioBoardEditor({
     title,
     status: saveStatus,
     error,
+    canEdit: canWrite,
   } = useSyncExternalStore(session.subscribe, session.state);
-  useEffect(() => session.open(), [session]);
+  useEffect(() => {
+    const close = session.open();
+    return () => waitForClosingSave(close());
+  }, [session]);
   useEffect(() => saveBeforeWorkspaceSwitch(session.save), [session]);
   useEffect(() => {
     const save = () => void session.save();
@@ -172,7 +180,7 @@ export default function StudioBoardEditor({
         const answer = await file
           .arrayBuffer()
           .then((bytes) =>
-            actions.importDocImage({ name: file.name, bytes: new Uint8Array(bytes) }),
+            actions.importDocImage({ name: file.name, bytes: new Uint8Array(bytes) }, boardScope),
           )
           .catch(() => ({ ok: false, message: notAdded }) as const);
         if (!answer.ok) {
@@ -218,12 +226,11 @@ export default function StudioBoardEditor({
   );
 
   const publish = useStudioPublish({ fileId, documentKind: "whiteboard", scope });
-  // Publishing reads the latest saved version, so only it offers to.
-  const canPublish = publish !== null && payload.isLatest;
+  const isPublished = payload.isLatest && publish !== null && publish.latest !== undefined;
   const [toPublish, setToPublish] = useState<BoardToPublish | null>(null);
   /** Saves first; what the dialog says of the board is then true of what is sent. */
   const beforePublish = async () => {
-    if (!(await session.save())) return false;
+    if (!(await session.save()) || !session.state().canEdit) return false;
     const { items, unreadable } = whiteboardFromStudioBoard(session.contents().body);
     const count = (type: string) => items.filter((item) => item.type === type).length;
     setToPublish({ cards: count("card"), pictures: count("picture"), unreadable });
@@ -232,7 +239,7 @@ export default function StudioBoardEditor({
 
   const shownTitle = studioDocTitleOf(title) || "Untitled whiteboard";
   const isOpen = status !== null;
-  const canEdit = payload.isLatest && status?.canEdit !== false;
+  const canEdit = canWrite && status?.canEdit !== false;
   const level = status?.fullness.level ?? "roomy";
 
   const duplicate = () => {
@@ -264,7 +271,7 @@ export default function StudioBoardEditor({
           <KindTile kind="whiteboard" size="header" />
           <div className="flex min-w-0 flex-1 flex-col">
             <h2 className="flex min-w-0 text-[15px]/5 font-semibold text-foreground">
-              {payload.isLatest ? (
+              {canWrite ? (
                 <input
                   ref={titleField}
                   aria-label="Name"
@@ -283,12 +290,8 @@ export default function StudioBoardEditor({
             </h2>
             <span className="flex min-w-0 items-center gap-[5px] text-[12px]/4 text-muted-foreground">
               <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
-              <span
-                className={canPublish && publish.latest !== undefined ? "shrink-0" : "truncate"}
-              >
-                Studio · Only you
-              </span>
-              {canPublish && publish.latest !== undefined ? (
+              <span className={isPublished ? "shrink-0" : "truncate"}>Studio · Only you</span>
+              {isPublished ? (
                 <>
                   <span aria-hidden="true">·</span>
                   <StudioPublishedLine publish={publish} />
@@ -303,7 +306,8 @@ export default function StudioBoardEditor({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {canPublish ? (
+          {/* Publishing reads the latest saved version, and only in a format this app writes. */}
+          {publish !== null && canWrite ? (
             <StudioPublishButton
               publish={
                 toPublish === null
@@ -399,7 +403,7 @@ export default function StudioBoardEditor({
           <PrivateWhiteboardCanvas
             ydoc={session.ydoc}
             fileId={fileId}
-            canEdit={payload.isLatest}
+            canEdit={canWrite}
             pictures={pictures}
             cards={cards}
             board={board}
