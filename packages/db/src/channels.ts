@@ -10,6 +10,7 @@ import {
   canSeeChannel,
 } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
   type ChannelListOptions,
@@ -230,52 +231,61 @@ const nameInUseOr = (error: DatabaseError) =>
 /**
  * The channel check's one query: `userId`'s active member row in
  * `workspaceId`, with each channel `channelIds` (uuids) names there (one
- * row with all nulls for none) and whether they are in it.
+ * row with all nulls for none) and whether they are in it. Exported for its
+ * plan test only.
  */
+export const channelAccessQuery = (
+  db: EffectPgDatabase,
+  workspaceId: string,
+  userId: string,
+  channelIds: ReadonlyArray<string>,
+) =>
+  db
+    .select({
+      workspaceId: workspaceMembers.workspaceId,
+      userId: workspaceMembers.userId,
+      role: workspaceMembers.role,
+      channelId: channels.id,
+      kind: channels.kind,
+      visibility: channels.visibility,
+      isGeneral: channels.isGeneral,
+      createdBy: channels.createdBy,
+      archivedAt: channels.archivedAt,
+      channelMemberUserId: channelMembers.userId,
+    })
+    .from(workspaceMembers)
+    .leftJoin(
+      channels,
+      and(
+        eq(channels.workspaceId, workspaceMembers.workspaceId),
+        sql`${channels.id} = any(${uuidArray(channelIds)})`,
+      ),
+    )
+    .leftJoin(
+      channelMembers,
+      and(
+        eq(channelMembers.channelId, channels.id),
+        eq(channelMembers.workspaceId, workspaceMembers.workspaceId),
+        eq(channelMembers.userId, workspaceMembers.userId),
+      ),
+    )
+    .where(
+      and(
+        eq(workspaceMembers.workspaceId, workspaceId),
+        eq(workspaceMembers.userId, userId),
+        activeMember,
+      ),
+    );
+
+/** {@link channelAccessQuery}, run. */
 const channelAccessRows = (
   workspaceId: string,
   userId: string,
   channelIds: ReadonlyArray<string>,
 ) =>
-  Effect.gen(function* () {
-    return yield* drizzleOf(yield* Database)
-      .select({
-        workspaceId: workspaceMembers.workspaceId,
-        userId: workspaceMembers.userId,
-        role: workspaceMembers.role,
-        channelId: channels.id,
-        kind: channels.kind,
-        visibility: channels.visibility,
-        isGeneral: channels.isGeneral,
-        createdBy: channels.createdBy,
-        archivedAt: channels.archivedAt,
-        channelMemberUserId: channelMembers.userId,
-      })
-      .from(workspaceMembers)
-      .leftJoin(
-        channels,
-        and(
-          eq(channels.workspaceId, workspaceMembers.workspaceId),
-          sql`${channels.id} = any(${uuidArray(channelIds)})`,
-        ),
-      )
-      .leftJoin(
-        channelMembers,
-        and(
-          eq(channelMembers.channelId, channels.id),
-          eq(channelMembers.workspaceId, workspaceMembers.workspaceId),
-          eq(channelMembers.userId, workspaceMembers.userId),
-        ),
-      )
-      .where(
-        and(
-          eq(workspaceMembers.workspaceId, workspaceId),
-          eq(workspaceMembers.userId, userId),
-          activeMember,
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-  });
+  Effect.flatMap(Database, (database) =>
+    channelAccessQuery(drizzleOf(database), workspaceId, userId, channelIds),
+  ).pipe(Effect.mapError(toDatabaseError));
 
 type ChannelAccessRow = Effect.Success<ReturnType<typeof channelAccessRows>>[number];
 
