@@ -56,7 +56,33 @@ export const declareProductionDomain = (workerName: Output.Output<string>) =>
     const customHostname = yield* Cloudflare.CustomHostname.CustomHostname("ProductionHostname", {
       zoneId: zone.zoneId,
       hostname: productionHostname,
-      ssl: { method: "http", type: "dv" },
+      ssl: {
+        method: "http",
+        type: "dv",
+        settings: {
+          minTlsVersion: "1.2",
+          tls_1_3: "on",
+          http2: "on",
+        },
+      },
+    });
+    yield* Cloudflare.Zone.Setting("ProductionAlwaysUseHttps", {
+      zoneId: zone.zoneId,
+      settingId: "always_use_https",
+      value: "on",
+    });
+    yield* Cloudflare.Zone.Setting("ProductionSecurityHeader", {
+      zoneId: zone.zoneId,
+      settingId: "security_header",
+      value: {
+        strict_transport_security: {
+          enabled: true,
+          max_age: 31536000,
+          include_subdomains: false,
+          preload: false,
+          nosniff: true,
+        },
+      },
     });
     yield* Cloudflare.Workers.WorkerRoute("ProductionRoute", {
       zoneId: zone.zoneId,

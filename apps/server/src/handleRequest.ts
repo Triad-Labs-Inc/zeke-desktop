@@ -29,6 +29,7 @@ import { pageStylePath, pageStyleResponse, pageThemeResponse } from "./pages.ts"
 import { pageThemePath } from "./pageTheme.ts";
 import { handlePublicDocRequest, isPublicDocPath } from "./publicDocPage.ts";
 import { isPushDevicesPath, routePushDevices } from "./push/pushRoutes.ts";
+import { applySecurityHeaders } from "./securityHeaders.ts";
 import { signInPageResponse } from "./signInPage/signInPage.ts";
 import { handleSlackRequest, isSlackPath } from "./slack/slackRoutes.ts";
 import { tellSessionEnded } from "./tellRooms.ts";
@@ -206,6 +207,7 @@ const routeRequest = Effect.gen(function* () {
 export const handleRequest = Effect.gen(function* () {
   const request = yield* HttpServerRequest;
   return yield* routeRequest.pipe(
+    Effect.map(applySecurityHeaders),
     Effect.tapCause((cause) =>
       Cause.hasDies(cause)
         ? Effect.gen(function* () {

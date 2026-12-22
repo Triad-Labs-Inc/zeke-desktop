@@ -19,6 +19,7 @@ import { Downloads } from "../src/Downloads.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { iconStyle, iconStyleHash } from "../src/pageIcon.ts";
 import { pageFontPath } from "../src/pageFonts/pageFonts.ts";
+import { defaultSecurityHeaders } from "../src/securityHeaders.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
 import { CustomEmoji } from "../src/CustomEmoji.ts";
@@ -253,6 +254,30 @@ describe("handleRequest", () => {
     }),
   );
 
+  it.effect("sets global security headers on /health, /api/*, and 404 responses", () =>
+    Effect.gen(function* () {
+      const responses = [
+        yield* fetchFrom(fakeAvailableAuth, "/health"),
+        yield* fetchFrom(Auth.unavailable, "/api/me"),
+        yield* fetchFrom(fakeAvailableAuth, "/api/auth/anything"),
+        yield* fetchFrom(fakeAvailableAuth, "/nope"),
+      ];
+      for (const response of responses) {
+        assert.strictEqual(
+          response.headers.get("strict-transport-security"),
+          defaultSecurityHeaders["strict-transport-security"],
+        );
+        assert.strictEqual(response.headers.get("x-content-type-options"), "nosniff");
+        assert.strictEqual(response.headers.get("x-frame-options"), "DENY");
+        assert.strictEqual(response.headers.get("referrer-policy"), "no-referrer");
+        assert.strictEqual(
+          response.headers.get("content-security-policy"),
+          defaultSecurityHeaders["content-security-policy"],
+        );
+      }
+    }),
+  );
+
   it.effect("hands every method under /api/auth/ to Auth", () =>
     Effect.gen(function* () {
       for (const method of ["GET", "POST"]) {
@@ -321,6 +346,11 @@ const expectSecurityHeaders = (response: Response) => {
   assert.notInclude(csp, "unsafe-inline");
   assert.notInclude(csp, "data:");
   assert.notInclude(csp, "http");
+  assert.strictEqual(
+    response.headers.get("strict-transport-security"),
+    defaultSecurityHeaders["strict-transport-security"],
+  );
+  assert.strictEqual(response.headers.get("x-frame-options"), "DENY");
   assert.strictEqual(response.headers.get("x-content-type-options"), "nosniff");
   assert.strictEqual(response.headers.get("referrer-policy"), "no-referrer");
   assert.strictEqual(response.headers.get("cache-control"), "no-store");
