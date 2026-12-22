@@ -13,6 +13,8 @@ import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { useNotificationTarget } from "../lib/useNotificationTarget.ts";
+import type { BoardCardSources } from "../lib/useBoardCards.ts";
+import { useBoardCardSources } from "../lib/useBoardCardSources.ts";
 import { useReportShownPage } from "../lib/useUnread.ts";
 import { useConversationDocsTab } from "../lib/useConversationDocsTab.ts";
 import type { DocShareSources } from "../lib/docShare.ts";
@@ -176,6 +178,13 @@ export function MainArea({
     void actions.openFilePreview(fileId);
     openDocActionsRef.current.go("studio");
   }, []);
+  const cardSources = useBoardCardSources(
+    showsWorkspace ? selected : undefined,
+    channels,
+    members,
+    messages,
+    pages,
+  );
   if (signedIn && selected !== undefined) {
     const accountId = selected.accountId;
     const workspaceId = selected.workspace.id;
@@ -302,7 +311,7 @@ export function MainArea({
         });
       }
       case "docs": {
-        const people = membersOf(members, selected)?.members ?? [];
+        const people = membersOf(members, selected)?.members ?? noMembers;
         const page =
           docs.openDocId !== null ? (
             <OpenStudioFileContext value={studioEnabled ? openStudioFile : null}>
@@ -318,6 +327,7 @@ export function MainArea({
                   people,
                   channels: channelsOf(channels, selected)?.channels ?? [],
                 }}
+                cardSources={cardSources}
               />
             </OpenStudioFileContext>
           ) : docs.spacesPage?.kind === "space" ? (
@@ -444,6 +454,8 @@ function QuietPage({ title, line, notices }: { title: string; line: string; noti
   );
 }
 
+const noMembers: ReadonlyArray<never> = [];
+
 /** The open doc, in the editor of its kind (`docEditors.ts`). */
 function DocEditorFor({
   editor,
@@ -452,6 +464,7 @@ function DocEditorFor({
   docId,
   notices,
   shareSources,
+  cardSources,
 }: {
   editor: DocEditor;
   entry: AccountWorkspace;
@@ -459,6 +472,7 @@ function DocEditorFor({
   docId: string;
   notices: ReactNode;
   shareSources: DocShareSources;
+  cardSources: BoardCardSources;
 }) {
   switch (editor) {
     case "doc":
@@ -492,7 +506,15 @@ function DocEditorFor({
         />
       );
     case "whiteboard":
-      return <WhiteboardPage entry={entry} docs={docs} docId={docId} notices={notices} />;
+      return (
+        <WhiteboardPage
+          entry={entry}
+          docs={docs}
+          docId={docId}
+          notices={notices}
+          cardSources={cardSources}
+        />
+      );
     case "waiting":
       return (
         <main aria-label="Opening" className="flex min-w-0 flex-1 flex-col bg-background">

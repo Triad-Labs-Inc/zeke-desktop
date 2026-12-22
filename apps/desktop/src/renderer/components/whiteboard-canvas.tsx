@@ -1,6 +1,7 @@
 import "@zeke/board-editor/styles.css";
 import {
   BoardEditor,
+  type BoardCardHost,
   type BoardEditorHandle,
   type BoardPictureHost,
   type BoardStatus,
@@ -27,6 +28,7 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
   docId,
   canEdit,
   pictures,
+  cards,
   board,
   onStatus,
 }: {
@@ -35,6 +37,7 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
   docId: string;
   canEdit: boolean;
   pictures: BoardPictureHost;
+  cards: BoardCardHost;
   board: RefObject<BoardEditorHandle | null>;
   onStatus: (status: BoardStatus) => void;
 }) {
@@ -66,8 +69,46 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
         people={people}
         onCursor={onCursor}
         pictures={pictures}
+        cards={cards}
         onStatus={onStatus}
       />
     </div>
   );
 });
+
+const nobody: ReadonlyArray<never> = [];
+const noCursor = () => undefined;
+
+/**
+ * An older version of a board, read-only and in its own look, over the
+ * version's own `Y.Doc`. Its cards show what they show this person now: a
+ * version holds only where they point.
+ */
+export function WhiteboardVersionCanvas({
+  ydoc,
+  docId,
+  pictures,
+  cards,
+}: {
+  ydoc: Y.Doc;
+  /** The open board: the version's pictures are its. */
+  docId: string;
+  pictures: BoardPictureHost;
+  cards: BoardCardHost;
+}) {
+  const isDark = useDarkAppearance();
+  return (
+    <div className="min-h-0 flex-1">
+      <BoardEditor
+        ydoc={ydoc}
+        boardId={docId}
+        canEdit={false}
+        theme={isDark ? "dark" : "light"}
+        people={nobody}
+        onCursor={noCursor}
+        pictures={pictures}
+        cards={cards}
+      />
+    </div>
+  );
+}

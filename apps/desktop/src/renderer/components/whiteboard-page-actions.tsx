@@ -1,16 +1,19 @@
 import type { WhiteboardLook } from "@zeke/shared/whiteboard";
-import { EllipsisIcon } from "lucide-react";
+import { EllipsisIcon, HistoryIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docCapabilitiesOf, isEnded } from "../lib/docCapabilities.ts";
 import { docMenuOf, spaceIdOf } from "../lib/docsSidebar.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.ts";
+import { useNarrowEditor } from "../lib/useNarrowWindow.ts";
+import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
 import { RoleChip } from "./doc-page-bar.tsx";
 import { DocLifecycleItems, hasDocActions, RowMenu } from "./docs-sidebar-rows.tsx";
 import { Button } from "./ui/button.tsx";
+import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 
 const outlineClass = "h-[30px] shrink-0 rounded-md px-3 text-sm/5 font-medium";
@@ -20,7 +23,9 @@ const outlineClass = "h-[30px] shrink-0 rounded-md px-3 text-sm/5 font-medium";
  * may only read it is told so; its editors get Share, which opens the
  * Space's Members, and `look`, the Clean / Sketchy switch. Outside a Space
  * a board is its owner's alone, as a deck is: "Move to a Space" in Share's
- * place. The ⋯ moves, makes private or deletes it, as the person may.
+ * place. History is for who may edit, as a deck's. The ⋯ duplicates and
+ * exports it for anyone who can read it, and moves, makes private or
+ * deletes it, as the person may.
  */
 export function WhiteboardHeaderActions({
   entry,
@@ -28,6 +33,10 @@ export function WhiteboardHeaderActions({
   docs,
   store,
   look,
+  isHistoryOpen,
+  onHistory,
+  onDuplicate,
+  onExport,
 }: {
   entry: AccountWorkspace;
   /** The board as the list has it; `undefined` until the list does. */
@@ -35,7 +44,14 @@ export function WhiteboardHeaderActions({
   docs: DocsController;
   store: DocSessionStore;
   look: ReactNode;
+  isHistoryOpen: boolean;
+  /** Opens or closes the History; `null` for who may not edit. */
+  onHistory: (() => void) | null;
+  /** `null` until the board shows, and while a copy is being made. */
+  onDuplicate: (() => void) | null;
+  onExport: (() => void) | null;
 }) {
+  const isNarrow = useNarrowEditor();
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
   const isReadOnly = useDocSessionValue(
     store,
@@ -46,8 +62,23 @@ export function WhiteboardHeaderActions({
   const workspaceRole = entry.workspace.role;
   // Only its unsent edits are left, which the bar under the header offers.
   if (hasEnded) return null;
+  const hasLifecycle = doc !== undefined && hasDocActions(doc, workspaceRole, docs, false);
   return (
     <>
+      {onHistory === null || isNarrow ? null : (
+        <button
+          type="button"
+          aria-pressed={isHistoryOpen}
+          onClick={onHistory}
+          className={cn(
+            "flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2 text-[13px]/5 font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+            isHistoryOpen && "bg-muted text-foreground",
+          )}
+        >
+          <HistoryIcon aria-hidden="true" className="size-4 shrink-0" strokeWidth={2} />
+          History
+        </button>
+      )}
       {isReadOnly ? (
         // Someone who may comment only reads a board too: it shows no comments.
         <RoleChip chip="view" />
@@ -75,7 +106,7 @@ export function WhiteboardHeaderActions({
           {look}
         </>
       )}
-      {doc === undefined || !hasDocActions(doc, workspaceRole, docs, false) ? null : (
+      {doc === undefined ? null : (
         <RowMenu
           label="Whiteboard options"
           align="end"
@@ -84,14 +115,40 @@ export function WhiteboardHeaderActions({
           contentClassName="w-[240px]"
         >
           {(then) => (
-            <DocLifecycleItems
-              doc={doc}
-              workspaceRole={workspaceRole}
-              docs={docs}
-              then={then}
-              ask={setDialog}
-              deleteLabel="Delete whiteboard"
-            />
+            <>
+              {onHistory !== null && isNarrow ? (
+                <DropdownMenuItem onSelect={() => then(onHistory)}>History</DropdownMenuItem>
+              ) : null}
+              <DropdownMenuItem
+                disabled={onDuplicate === null}
+                onSelect={() => {
+                  if (onDuplicate !== null) then(onDuplicate);
+                }}
+              >
+                Duplicate
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={onExport === null}
+                onSelect={() => {
+                  if (onExport !== null) then(onExport);
+                }}
+              >
+                Export…
+              </DropdownMenuItem>
+              {hasLifecycle ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DocLifecycleItems
+                    doc={doc}
+                    workspaceRole={workspaceRole}
+                    docs={docs}
+                    then={then}
+                    ask={setDialog}
+                    deleteLabel="Delete whiteboard"
+                  />
+                </>
+              ) : null}
+            </>
           )}
         </RowMenu>
       )}

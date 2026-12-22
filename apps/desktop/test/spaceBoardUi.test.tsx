@@ -299,12 +299,17 @@ describe("A whiteboard's header", () => {
         "Why they leave",
       ]),
     );
-    for (const name of [/History/, /Comment/, /private copy/i, /Export/, /Duplicate/]) {
+    for (const name of [/Comment/, /private copy/i]) {
       expect(within(header).queryByRole("button", { name })).toBeNull();
     }
     await user.click(within(header).getByRole("button", { name: "Whiteboard options" }));
     const items = await screen.findAllByRole("menuitem");
-    expect(items.map((item) => item.textContent)).toEqual(["Make private", "Delete whiteboard"]);
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Duplicate",
+      "Export…",
+      "Make private",
+      "Delete whiteboard",
+    ]);
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await user.click(within(header).getByRole("button", { name: "Share" }));
