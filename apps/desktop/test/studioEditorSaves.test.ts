@@ -1,6 +1,9 @@
+import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeShutdownCoordinator } from "../src/main/studio/ShutdownCoordinator.ts";
+import { isAppPage } from "../src/main/appPage.ts";
 import {
+  makeCloseAfterSaving,
   makeStudioEditorSaves,
   type StudioSaveTarget,
   studioSaveWithinMillis,
@@ -14,30 +17,36 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const appPage = "http://localhost:5173/";
+
 /** Main and the preload of each window, joined as Electron joins them. */
 const joined = () => {
   type Listener = (event: { readonly sender: { readonly id: number } }, id: unknown) => void;
   const inMain = new Set<Listener>();
-  const saveIn = makeStudioEditorSaves({
-    on: (_channel, listener) => inMain.add(listener),
-  });
+  const saveIn = makeStudioEditorSaves(
+    { on: (_channel, listener) => inMain.add(listener) },
+    (url) => isAppPage(url, appPage),
+  );
   const answer = (windowId: number, id: unknown) => {
     for (const listener of inMain) listener({ sender: { id: windowId } }, id);
   };
-  const openWindow = (windowId: number) => {
+  const openWindow = (windowId: number, url = appPage) => {
     const inWindow = new Set<Listener>();
     const api = createStudioSavesPreloadApi({
       on: (_channel, listener) => inWindow.add(listener),
       send: (_channel, id) => answer(windowId, id),
     });
-    const target: StudioSaveTarget = {
+    const events = new EventEmitter();
+    const target: StudioSaveTarget = Object.assign(events, {
       id: windowId,
+      mainFrame: { url },
       isDestroyed: () => false,
+      isCrashed: () => false,
       send: (_channel: string, id: unknown) => {
         for (const listener of inWindow) listener({ sender: { id: 0 } }, id);
       },
-    };
-    return { api, target };
+    });
+    return { api, target, events };
   };
   return { saveIn, openWindow, answer };
 };
@@ -81,7 +90,42 @@ describe("a window asked to save before it closes", () => {
     expect(await isDone(saved)).toBe(false);
     await vi.advanceTimersByTimeAsync(studioSaveWithinMillis);
     expect(await isDone(saved)).toBe(true);
-    expect(await isDone(saveIn([{ ...target, isDestroyed: () => true }]))).toBe(true);
+    expect(await isDone(saveIn([Object.assign(target, { isDestroyed: () => true })]))).toBe(true);
+  });
+
+  it.each(["destroyed", "render-process-gone"])("is let go once it is %s", async (event) => {
+    const { saveIn, openWindow } = joined();
+    const { api, target, events } = openWindow(1);
+    api.onSaveStudioEdits(() => new Promise(() => undefined));
+    const saved = saveIn([target]);
+    expect(await isDone(saved)).toBe(false);
+    events.emit(event);
+    expect(await isDone(saved)).toBe(true);
+    expect(events.eventNames()).toEqual([]);
+  });
+
+  it("is not asked while it presents, has not loaded or has crashed", async () => {
+    const { saveIn, openWindow } = joined();
+    const silent = [
+      openWindow(1, "http://localhost:5173/present.html"),
+      openWindow(2, ""),
+      openWindow(3),
+    ];
+    for (const { api } of silent) api.onSaveStudioEdits(() => new Promise(() => undefined));
+    Object.assign(silent[2]!.target, { isCrashed: () => true });
+    expect(await isDone(saveIn(silent.map(({ target }) => target)))).toBe(true);
+  });
+
+  it("saves once however often its close button is pressed, then closes", async () => {
+    const save = Promise.withResolvers<void>();
+    const saves = vi.fn<() => Promise<void>>(() => save.promise);
+    const closes: Array<boolean> = [];
+    const mayCloseNow = makeCloseAfterSaving(saves, () => closes.push(mayCloseNow()));
+    expect([mayCloseNow(), mayCloseNow()]).toEqual([false, false]);
+    save.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves).toHaveBeenCalledTimes(1);
+    expect(closes).toEqual([true]);
   });
 });
 

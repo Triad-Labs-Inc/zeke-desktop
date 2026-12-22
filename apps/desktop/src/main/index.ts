@@ -86,7 +86,7 @@ import { type ChannelsIpcHandlers, makeChannelsIpcHandlers } from "./channels/ch
 import { electronChannelsListener } from "./channels/electronServices.ts";
 import { ComposerChoices } from "./composer/ComposerChoices.ts";
 import { startComposerChoices } from "./composer/electronServices.ts";
-import { isAppSender } from "./appPage.ts";
+import { isAppPage, isAppSender } from "./appPage.ts";
 import {
   followAppWindowFocus,
   hideAfterLeavingFullScreen,
@@ -107,7 +107,7 @@ import {
   startTelemetry,
 } from "./telemetry/electronServices.ts";
 import { followAnalyticsConsent } from "./telemetry/consentSync.ts";
-import { makeStudioEditorSaves } from "./studio/studioEditorSaves.ts";
+import { makeCloseAfterSaving, makeStudioEditorSaves } from "./studio/studioEditorSaves.ts";
 import { makeStudioRunAnalytics } from "./telemetry/studioRunEvents.ts";
 import { quitFlushTimeout, Telemetry } from "./telemetry/Telemetry.ts";
 import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowClosing.ts";
@@ -298,7 +298,7 @@ let quitting = false;
 let installingUpdate = false;
 
 /** A window that closes saves its Studio editors first; a quit or an install did before it closes them. */
-const saveStudioEditorsIn = makeStudioEditorSaves(ipcMain);
+const saveStudioEditorsIn = makeStudioEditorSaves(ipcMain, (url) => isAppPage(url, appPageUrl()));
 
 /**
  * Builds the app's window. `isKeepRunningOn` is "Keep Zeke running when the
@@ -359,7 +359,12 @@ const createWindow = (
     // same page, with its live view and whatever the person typed, shows
     // again from the Dock. A quit or an update's install always closes it
     // (see `windowClosing.ts`); the page keeps running while hidden.
-    let studioEditorsSaved = false;
+    const mayCloseNow = makeCloseAfterSaving(
+      () => saveStudioEditorsIn([mainWindow.webContents]),
+      () => {
+        if (!mainWindow.isDestroyed()) mainWindow.close();
+      },
+    );
     mainWindow.on("close", (event) => {
       const action = closeActionFor({
         onMac,
@@ -371,12 +376,8 @@ const createWindow = (
       if (action === "hide") {
         event.preventDefault();
         hideWindow(mainWindow);
-      } else if (!quitting && !installingUpdate && !studioEditorsSaved) {
+      } else if (!quitting && !installingUpdate && !mayCloseNow()) {
         event.preventDefault();
-        void saveStudioEditorsIn([mainWindow.webContents]).then(() => {
-          studioEditorsSaved = true;
-          if (!mainWindow.isDestroyed()) mainWindow.close();
-        });
       }
     });
 
