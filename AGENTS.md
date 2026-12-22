@@ -1,12 +1,12 @@
 # Zeke Desktop
 
-Zeke Desktop is an open-source (AGPL-3.0) desktop and mobile workspace where humans and agents share channels, direct messages, threads, files, collaborative Docs/Slides/Sheets in Spaces, a local Agentic Studio, and an optional two-way Slack bridge (**Zeke Sync**). Electron (`apps/desktop`) and Expo React Native (`apps/mobile`) clients talk to a Cloudflare Worker + Durable Objects + Queues + Postgres + R2 backend declared as one Alchemy Stack.
+Zeke Desktop is an open-source (MIT) desktop and mobile workspace where humans and agents share channels, direct messages, threads, files, collaborative Docs/Slides/Sheets in Spaces, a local Agentic Studio, and an optional two-way Slack bridge (**Zeke Sync**). Electron (`apps/desktop`) and Expo React Native (`apps/mobile`) clients talk to a Cloudflare Worker + Durable Objects + Queues + Postgres + R2 backend declared as one Alchemy Stack.
 
 ## What makes Zeke Desktop special?
 
 ### 1. Open at the core, self-hostable in one Stack
 
-All cloud infrastructure is declared in [alchemy.run.ts](alchemy.run.ts) so anyone can deploy the same stack we run (`work.zeke.so`) to their own Cloudflare + PlanetScale accounts. Source code is licensed under AGPL-3.0 ([LICENSE](LICENSE)); names, logos, and domains are reserved ([TRADEMARK.md](TRADEMARK.md)).
+All cloud infrastructure is declared in [alchemy.run.ts](alchemy.run.ts) so anyone can deploy the same stack we run (`work.zeke.so`) to their own Cloudflare + PlanetScale accounts. Source code is licensed under the MIT License ([LICENSE](LICENSE)); names, logos, and domains are reserved ([TRADEMARK.md](TRADEMARK.md)).
 
 ### 2. Workspace isolation and privacy first
 
