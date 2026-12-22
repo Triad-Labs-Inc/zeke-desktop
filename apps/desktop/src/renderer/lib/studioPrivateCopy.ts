@@ -1,7 +1,7 @@
 import type { DocKind } from "@zeke/shared/docRules";
-import { createContext, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DocSessionState } from "../../docsIpc.ts";
-import type { StudioPrivateCopyZekeApi } from "../../studioPrivateCopyIpc.ts";
+import type { PrivateCopyCards, StudioPrivateCopyZekeApi } from "../../studioPrivateCopyIpc.ts";
 import { studioPrivateCopyKindOf, studioPrivateCopyNotices } from "../../studioPrivateCopyKinds.ts";
 import { studioNameWithoutExtension } from "../../studioPublishKinds.ts";
 import { isEnded } from "./docCapabilities.ts";
@@ -39,6 +39,10 @@ export const canTakePrivateCopyOf = (
 export type PrivateCopyStatus =
   | { readonly step: "idle" }
   | { readonly step: "confirming" }
+  /** What a whiteboard's cards show is loading; nothing is saved yet. */
+  | { readonly step: "loading"; readonly share: number }
+  /** Some of it could not be: the person chooses whether to go on without it. */
+  | { readonly step: "incomplete"; readonly failed: number }
   | { readonly step: "saving" }
   | {
       readonly step: "saved";
@@ -70,57 +74,73 @@ export interface PrivateCopyController {
    * when left out, as Try again does); ignored while one saves.
    */
   readonly take: (copyTitle?: string) => void;
+  /** From `incomplete`: saves the copy without what could not be loaded. */
+  readonly takeWithout: () => void;
+  /** Also stops a copy that is still loading: nothing of it is kept. */
   readonly dismiss: () => void;
+}
+
+/** What a whiteboard's cards show, loaded for the copy; `failed` counts those that could not be. */
+export type LoadCopyCards = (
+  signal: AbortSignal,
+  onProgress: (share: number) => void,
+) => Promise<{ readonly content: PrivateCopyCards; readonly failed: number }>;
+
+interface Taking {
+  readonly source: PrivateCopySource;
+  readonly copyTitle: string | undefined;
+  readonly state: Uint8Array;
+  readonly cards: PrivateCopyCards | undefined;
 }
 
 /**
  * A page's private copy: what it says, and Take (again, after a failure).
  * `state` is read when the person asks, so the copy is what they see then.
+ * `cardsOf`, for a whiteboard, answers at the same moment how to load what
+ * its cards show; `null` when it has none.
  */
 export function usePrivateCopy(
   source: PrivateCopySource,
   state: () => Uint8Array | null,
   api: Pick<StudioPrivateCopyZekeApi, "takeStudioPrivateCopy"> = window.zeke,
+  cardsOf: () => LoadCopyCards | null = noCards,
 ): PrivateCopyController {
   const [status, setStatus] = useState<PrivateCopyStatus>({ step: "idle" });
   const saving = useRef(false);
+  const loading = useRef<AbortController | null>(null);
+  const incomplete = useRef<Taking | null>(null);
   const lastCopyTitle = useRef<string | undefined>(undefined);
   const noun = studioPrivateCopyKindOf(source.docKind)?.noun ?? "document";
   // `take` stays the same function, so what it is handed to does not render again.
-  const latest = useRef({ source, state, api, noun });
+  const latest = useRef({ source, state, api, noun, cardsOf });
   useLayoutEffect(() => {
-    latest.current = { source, state, api, noun };
+    latest.current = { source, state, api, noun, cardsOf };
   });
-  const take = useCallback((copyTitle?: string) => {
-    if (saving.current) {
-      return;
-    }
-    if (copyTitle !== undefined) {
-      lastCopyTitle.current = copyTitle;
-    }
-    const chosen = lastCopyTitle.current?.trim();
-    const now = latest.current;
-    const bytes = now.state();
-    if (bytes === null) {
-      setStatus({
-        step: "failed",
-        message: studioPrivateCopyNotices.notCopyable(now.noun),
-        canTryAgain: false,
-      });
-      return;
-    }
+  const stopLoading = useCallback(() => {
+    loading.current?.abort();
+    loading.current = null;
+    incomplete.current = null;
+  }, []);
+  // The page may close, or the workspace switch, while it loads.
+  useEffect(() => stopLoading, [stopLoading]);
+  const save = useCallback((taking: Taking) => {
     saving.current = true;
     setStatus({ step: "saving" });
-    now.api
+    const { copyTitle, cards } = taking;
+    latest.current.api
       .takeStudioPrivateCopy({
-        expectedScope: { accountId: now.source.accountId, workspaceId: now.source.workspaceId },
-        docId: now.source.docId,
-        docKind: now.source.docKind,
-        title: now.source.title,
-        ...(chosen === undefined || chosen === "" ? {} : { copyTitle: chosen }),
-        spaceId: now.source.spaceId,
-        spaceName: now.source.spaceName ?? "",
-        state: bytes,
+        expectedScope: {
+          accountId: taking.source.accountId,
+          workspaceId: taking.source.workspaceId,
+        },
+        docId: taking.source.docId,
+        docKind: taking.source.docKind,
+        title: taking.source.title,
+        ...(copyTitle === undefined || copyTitle === "" ? {} : { copyTitle }),
+        spaceId: taking.source.spaceId,
+        spaceName: taking.source.spaceName ?? "",
+        state: taking.state,
+        ...(cards === undefined ? {} : { cards }),
       })
       .then(
         (answer) =>
@@ -148,11 +168,82 @@ export function usePrivateCopy(
         saving.current = false;
       });
   }, []);
+  const take = useCallback(
+    (copyTitle?: string) => {
+      if (saving.current || loading.current !== null) {
+        return;
+      }
+      if (copyTitle !== undefined) {
+        lastCopyTitle.current = copyTitle;
+      }
+      const now = latest.current;
+      const bytes = now.state();
+      if (bytes === null) {
+        setStatus({
+          step: "failed",
+          message: studioPrivateCopyNotices.notCopyable(now.noun),
+          canTryAgain: false,
+        });
+        return;
+      }
+      const taking = {
+        source: now.source,
+        copyTitle: lastCopyTitle.current?.trim(),
+        state: bytes,
+        cards: undefined,
+      };
+      const load = now.cardsOf();
+      if (load === null) {
+        save(taking);
+        return;
+      }
+      const controller = new AbortController();
+      const { signal } = controller;
+      loading.current = controller;
+      incomplete.current = null;
+      setStatus({ step: "loading", share: 0 });
+      load(signal, (share) => {
+        if (!signal.aborted) setStatus({ step: "loading", share });
+      }).then(
+        ({ content, failed }) => {
+          if (signal.aborted) return;
+          loading.current = null;
+          const loaded = { ...taking, cards: content };
+          if (failed === 0) {
+            save(loaded);
+            return;
+          }
+          incomplete.current = loaded;
+          setStatus({ step: "incomplete", failed });
+        },
+        () => {
+          if (signal.aborted) return;
+          loading.current = null;
+          setStatus({
+            step: "failed",
+            message: studioPrivateCopyNotices.failed,
+            canTryAgain: true,
+          });
+        },
+      );
+    },
+    [save],
+  );
+  const takeWithout = useCallback(() => {
+    const taking = incomplete.current;
+    incomplete.current = null;
+    if (taking !== null) save(taking);
+  }, [save]);
   const ask = useCallback(() => {
-    if (!saving.current) {
+    if (!saving.current && loading.current === null) {
       setStatus({ step: "confirming" });
     }
   }, []);
-  const dismiss = useCallback(() => setStatus({ step: "idle" }), []);
-  return { status, noun, ask, take, dismiss };
+  const dismiss = useCallback(() => {
+    stopLoading();
+    setStatus({ step: "idle" });
+  }, [stopLoading]);
+  return { status, noun, ask, take, takeWithout, dismiss };
 }
+
+const noCards = () => null;

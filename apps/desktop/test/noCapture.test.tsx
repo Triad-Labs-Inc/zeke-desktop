@@ -109,6 +109,7 @@ describe("Session replay", () => {
           noun: "sheet",
           ask: nothing,
           take: nothing,
+          takeWithout: nothing,
           dismiss: nothing,
         }}
         docKind="sheets"

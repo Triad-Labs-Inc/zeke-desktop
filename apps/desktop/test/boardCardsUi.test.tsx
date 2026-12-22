@@ -25,6 +25,7 @@ import { StrictMode } from "react";
 import * as Y from "yjs";
 import type { DocEncoded, DocSessionState } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
+import type { StudioPrivateCopyRequest } from "../src/studioPrivateCopyIpc.ts";
 import { type CardEncoded, cardKey, cardUuid, docCard, messageCard } from "./boardCardFixtures.ts";
 import {
   channelsView,
@@ -200,6 +201,13 @@ const launch = ({
     items: () => readWhiteboardFromYDoc(held()).items,
     fromRoom: (update: Uint8Array) =>
       act(() => zeke.pushDocSessionEvent({ kind: "update", sessionId: state!.sessionId, update })),
+    loseAccess: () =>
+      act(() =>
+        zeke.pushDocSessionEvent({
+          kind: "state",
+          state: { ...state!, status: "access-ended", canEdit: false },
+        }),
+      ),
     calls: (name: string) =>
       zeke.boardCardCalls.filter((call) => call.name === name).map(({ argument }) => argument),
   };
@@ -650,4 +658,130 @@ describe("exporting a whiteboard", () => {
     const button = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Export" });
     expect(button.disabled).toBe(true);
   });
+});
+
+const confirm = async (user: UserEvent, main: HTMLElement) => {
+  await fromMenu(user, main, "Take a private copy to Studio");
+  const dialog = await screen.findByRole("dialog", { name: "Take a private copy" });
+  expect(within(dialog).getByLabelText("Name in Studio")).toHaveProperty(
+    "value",
+    "Why new users leave (my copy)",
+  );
+  return dialog;
+};
+
+describe("Take a private copy to Studio", () => {
+  const items = [
+    sticky("note", "Setup takes 40 minutes"),
+    card("mine", { kind: "doc", docId: notesId }),
+    card("theirs", { kind: "doc", docId: lockedId }, 400),
+  ];
+  const copying = (options: Parameters<typeof launch>[0] = {}) => {
+    const taken: Array<StudioPrivateCopyRequest> = [];
+    const launched = launch({
+      items,
+      studioPrivateCopyHandlers: {
+        takeStudioPrivateCopy: async (request) => {
+          taken.push(request);
+          return { status: "saved", fileId: "file-1", displayName: "Mine.board.json" };
+        },
+      },
+      ...options,
+    });
+    return { ...launched, taken };
+  };
+
+  it("says what comes along, then keeps only what the person can open now", async () => {
+    const { taken, calls, held } = copying();
+    const { user, main } = await openBoard();
+    const dialog = await confirm(user, main);
+    expect(within(dialog).getByText("Both cards, as they look to you today")).toBeTruthy();
+    expect(
+      within(dialog).getByText("Comments and version history stay in Q1 planning"),
+    ).toBeTruthy();
+    expect(within(dialog).getByText(/That text stays in your copy, even if/)).toBeTruthy();
+    expect(within(dialog).queryByText(/agents/)).toBeNull();
+    const before = calls("loadBoardCards").length;
+    await user.click(within(dialog).getByRole("button", { name: "Take a copy" }));
+    await screen.findByText("Copy saved to Studio");
+    // Asked again, whatever the page already showed.
+    expect(calls("loadBoardCards").length).toBe(before + 1);
+    expect(taken).toHaveLength(1);
+    expect(taken[0]).toMatchObject({
+      docKind: "whiteboard",
+      spaceName: "Q1 planning",
+      copyTitle: "Why new users leave (my copy)",
+      cards: { cards: [{ itemId: "mine", title: "Exit interviews" }], pictures: [] },
+    });
+    // The Space's board has none of it.
+    const stored = new TextDecoder("latin1").decode(Y.encodeStateAsUpdate(held()));
+    expect(stored).not.toContain("Exit interviews");
+  });
+
+  it("offers it in the header to someone who can only view, as the other kinds do", async () => {
+    copying({ role: "view", openState: (base) => ({ ...base, synced: true, canEdit: false }) });
+    const { user, main } = await openBoard();
+    await user.click(await within(main).findByRole("button", { name: "Take a private copy" }));
+    expect(await screen.findByRole("dialog", { name: "Take a private copy" })).toBeTruthy();
+  });
+
+  it("says how many could not be loaded, and tries again or goes on without them", async () => {
+    let isDown = true;
+    const { taken } = copying({
+      loadBoardCards: async (sources) =>
+        sources.map((source) =>
+          isDown && "docId" in source && source.docId === notesId
+            ? { status: "failed" }
+            : {
+                status: "current",
+                card: cards.get(cardKey(source)) ?? { _tag: "WhiteboardCardLocked" },
+              },
+        ),
+    });
+    const { user, main } = await openBoard();
+    const dialog = await confirm(user, main);
+    await user.click(within(dialog).getByRole("button", { name: "Take a copy" }));
+    await screen.findByRole("dialog", { name: "Couldn't load 1 card" });
+    expect(taken).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Copy without it" }));
+    await screen.findByText("Copy saved to Studio");
+    expect(taken[0]?.cards?.cards).toMatchObject([{ itemId: "mine", title: "Couldn’t load this" }]);
+
+    isDown = false;
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    isDown = true;
+    await user.click(
+      within(await confirm(user, main)).getByRole("button", { name: "Take a copy" }),
+    );
+    await screen.findByRole("dialog", { name: "Couldn't load 1 card" });
+    isDown = false;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(taken).toHaveLength(2));
+    expect(taken[1]?.cards?.cards).toMatchObject([{ itemId: "mine", title: "Exit interviews" }]);
+  });
+
+  it.each(["cancelled", "no longer allowed to open the board"])(
+    "saves nothing once %s while the cards load",
+    async (why) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      let isHeld = false;
+      const { taken, loseAccess } = copying({
+        loadBoardCards: async (sources) => {
+          if (isHeld) await promise;
+          return sources.map(() => ({ status: "current", card: { _tag: "WhiteboardCardLocked" } }));
+        },
+      });
+      const { user, main } = await openBoard();
+      const dialog = await confirm(user, main);
+      isHeld = true;
+      await user.click(within(dialog).getByRole("button", { name: "Take a copy" }));
+      await screen.findByRole("dialog", { name: "Copying what the cards show…" });
+      if (why === "cancelled") await user.click(screen.getByRole("button", { name: "Cancel" }));
+      else loseAccess();
+      await act(async () => resolve());
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByTestId("private-copy-toast")).toBeNull();
+      expect(taken).toEqual([]);
+    },
+  );
 });

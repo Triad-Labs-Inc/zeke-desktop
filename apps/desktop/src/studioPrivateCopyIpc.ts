@@ -1,5 +1,6 @@
 import type { StudioScope } from "@zeke/shared";
 import type { DocKind } from "@zeke/shared/docRules";
+import type { StudioFrozenCard } from "@zeke/shared/studioBoards";
 
 /**
  * Effect-free IPC contracts for taking a private copy of a Space document
@@ -51,6 +52,28 @@ export const studioPrivateCopyTextMaxLength = 1_000;
 /** The most origins `listStudioCopiedFrom` answers, newest first. */
 export const studioCopiedFromListLimit = 2_000;
 
+/** What a whiteboard's card shows this person now, for their copy to keep. */
+export interface PrivateCopyCard extends Omit<StudioFrozenCard, "copiedAt"> {
+  /** The card's own id on the board. A `picture` body's `assetId` is one of the request's `pictures`. */
+  readonly itemId: string;
+}
+
+/** A slide drawn small: PNG, JPEG or WebP. */
+export interface PrivateCopyPicture {
+  readonly id: string;
+  readonly bytes: Uint8Array;
+}
+
+/**
+ * What the cards of a whiteboard show, for a private copy of it. It goes
+ * from the window to Studio's file and nowhere else: never into the Space's
+ * board, to the server, or into a log. A card left out had nothing to show.
+ */
+export interface PrivateCopyCards {
+  readonly cards: ReadonlyArray<PrivateCopyCard>;
+  readonly pictures: ReadonlyArray<PrivateCopyPicture>;
+}
+
 export interface StudioPrivateCopyRequest {
   /** The Studio scope the copy goes to: the workspace the document is in. */
   readonly expectedScope: StudioScope;
@@ -64,6 +87,8 @@ export interface StudioPrivateCopyRequest {
   readonly spaceName: string;
   /** The whole Yjs state of the window's copy (`Y.encodeStateAsUpdate`). */
   readonly state: Uint8Array;
+  /** For a whiteboard with cards. */
+  readonly cards?: PrivateCopyCards;
 }
 
 /**

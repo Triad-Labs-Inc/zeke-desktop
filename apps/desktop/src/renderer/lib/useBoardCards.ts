@@ -1,8 +1,8 @@
 import type { BoardCardHost } from "@zeke/board-editor";
 import type { WhiteboardCardTarget } from "@zeke/shared/whiteboard";
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import type { SearchResultTarget } from "../../searchIpc.ts";
-import { BoardCards } from "./boardCards.ts";
+import { BoardCards, type DrawSlide } from "./boardCards.ts";
 import { type RecentMessage, searchBoardCards } from "./boardCardSearch.ts";
 import type { BoardCardNames } from "./boardCardWords.ts";
 import { isConversation, placeName } from "./conversations.ts";
@@ -42,6 +42,14 @@ const namesOf = (
   };
 };
 
+export interface OpenBoardCards {
+  readonly cards: BoardCards;
+  readonly host: BoardCardHost;
+  /** For words of a card this window has no answer for yet. */
+  readonly names: BoardCardNames;
+  readonly drawSlide: DrawSlide;
+}
+
 interface Latest {
   readonly docs: DocsController;
   readonly sources: BoardCardSources;
@@ -63,18 +71,22 @@ export function useBoardCards({
   workspaceId: string;
   docs: DocsController;
   sources: BoardCardSources;
-}): { readonly cards: BoardCards; readonly host: BoardCardHost } | null {
+}): OpenBoardCards | null {
+  // Loaded with the first slide: it brings the slides' drawing and font.
+  const drawSlide = useCallback<DrawSlide>(
+    async (docId, part) => {
+      const { drawBoardSlide } = await import("./boardSlides.ts");
+      return drawBoardSlide(window.zeke, { accountId, workspaceId, docId }, part);
+    },
+    [accountId, workspaceId],
+  );
   const [cards, setCards] = useState<BoardCards | null>(null);
   useLayoutEffect(() => {
     const made = new BoardCards({
       zeke: window.zeke,
       accountId,
       workspaceId,
-      // Loaded with the first slide: it brings the slides' drawing and font.
-      drawSlide: async (docId, part) => {
-        const { drawBoardSlide } = await import("./boardSlides.ts");
-        return drawBoardSlide(window.zeke, { accountId, workspaceId, docId }, part);
-      },
+      drawSlide,
     });
     // oxlint-disable-next-line react/set-state-in-effect -- it holds timers and content: made here, closed by this effect's cleanup
     setCards(made);
@@ -82,7 +94,7 @@ export function useBoardCards({
       made.close();
       setCards(null);
     };
-  }, [accountId, workspaceId]);
+  }, [accountId, workspaceId, drawSlide]);
 
   const { channels, people } = sources;
   const names = useMemo(
@@ -170,5 +182,8 @@ export function useBoardCards({
       },
     };
   }, [cards, latest, accountId, workspaceId]);
-  return useMemo(() => (cards === null || host === null ? null : { cards, host }), [cards, host]);
+  return useMemo(
+    () => (cards === null || host === null ? null : { cards, host, names, drawSlide }),
+    [cards, host, names, drawSlide],
+  );
 }

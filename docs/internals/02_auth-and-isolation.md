@@ -118,6 +118,20 @@ trusted.
   asked again. A doc that was never on the list (shared a moment ago) is asked for instead. A
   notice that channels changed names none, and the channel list lacks public channels someone reads
   without joining, so main then forgets every message card, and the window those off the screen.
+- A private copy of a whiteboard in Studio freezes what its cards show, so it outlives the original
+  and the person's access to it; the confirmation says so. Only that person's own answers at that
+  moment are kept: the window asks the server for every card again, the cards last, so access lost
+  while a deck was being read leaves nothing of it. A card they may not open freezes nothing and
+  stays the one locked card. One that could not be asked about is counted for them and says so on
+  the copy, never locked ([boardFreeze.ts](../../apps/desktop/src/renderer/lib/boardFreeze.ts)).
+- Nothing frozen may reach a Space, whose readers may not open what the copier could. Main takes it
+  out where a whiteboard's seed is built (`boardSourceOf` in
+  [studioPublishSeeds.ts](../../apps/desktop/src/main/studio/studioPublishSeeds.ts)), which every try
+  goes through, and leaves out what it cannot read. The server does not rely on that: a whiteboard
+  published into a Space is written afresh with only the fields a board has, and one with anything
+  that does not read is refused (`onlyKnown` in
+  [docKindFormats.ts](../../apps/server/src/docs/docKindFormats.ts)). A new field on a board's items
+  must be known to that reader, or publishing drops it.
 - A client names the kinds it can open (`?kinds=`, `parseDocKinds`): desktop every kind
   (`apps/desktop/src/desktopDocKinds.ts`), mobile all but whiteboards
   (`apps/mobile/src/lib/docKindsRoutes.ts`). A server that does not know a kind refuses the whole
