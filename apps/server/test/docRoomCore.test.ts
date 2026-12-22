@@ -866,4 +866,18 @@ describe("limits", () => {
     expect(ada.closedWith?.code).toBe(docSyncCloseCodes.policyViolation);
     expect(kinds(ada).filter((kind) => kind === "SyncStep2")).toHaveLength(maxFramesPerWindow - 1);
   });
+
+  it("closes only sockets matching sessionId when sessionEnded is called", () => {
+    const room = makeRoom();
+    const sessionA = room.connect("edit", { userId: "user-a", sessionId: "session-a" });
+    const sessionB = room.connect("edit", { userId: "user-a", sessionId: "session-b" });
+
+    room.core.sessionEnded("session-a");
+
+    expect(sessionA.closedWith).toEqual({
+      code: docSyncCloseCodes.accessEnded,
+      reason: "session ended",
+    });
+    expect(sessionB.closedWith).toBeUndefined();
+  });
 });

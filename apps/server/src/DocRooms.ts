@@ -60,6 +60,7 @@ export interface DocRoomTransport {
     docId: string,
     changes: DocRoomAccessChange,
   ) => Effect.Effect<void, unknown>;
+  readonly sessionEnded: (docId: string, sessionId: string) => Effect.Effect<void, unknown>;
   readonly docDeleted: (docId: string) => Effect.Effect<void, unknown>;
   readonly formatVersionChanged: (change: DocFormatChange) => Effect.Effect<boolean, unknown>;
   readonly addCommentMark: (input: DocCommentMarkRequest) => Effect.Effect<boolean, unknown>;
@@ -153,6 +154,13 @@ export class DocRooms extends Context.Service<
     readonly accessChanged: (docId: string, changes: DocRoomAccessChange) => Effect.Effect<void>;
 
     /**
+     * Tells the room a session signed out, expired, or was revoked so its
+     * sockets close immediately; never fails (two seconds, then logged and
+     * dropped).
+     */
+    readonly sessionEnded: (docId: string, sessionId: string) => Effect.Effect<void>;
+
+    /**
      * Tells the room its doc's stored format rose (a first image or link
      * preview), so connections of an older format turn read-only at once;
      * never fails (two seconds, then logged and dropped: each app's next
@@ -216,6 +224,7 @@ export class DocRooms extends Context.Service<
     connect: () => Effect.fail(liveUnavailable),
     check: () => Effect.fail(liveUnavailable),
     accessChanged: () => Effect.void,
+    sessionEnded: () => Effect.void,
     formatVersionChanged: () => Effect.void,
     docDeleted: () => Effect.void,
     addCommentMark: () => Effect.succeed(false),
@@ -263,6 +272,13 @@ export class DocRooms extends Context.Service<
               tellTimeout,
               "Telling a doc's room about access",
             ),
+
+      sessionEnded: (docId, sessionId) =>
+        bounded(
+          transport.sessionEnded(docId, sessionId),
+          tellTimeout,
+          "Telling a doc's room a session ended",
+        ),
 
       formatVersionChanged: (change) =>
         bounded(

@@ -26,6 +26,7 @@ import {
 import { docMaxPresenceNameLength } from "@zeke/shared/docSyncProtocol";
 import { DateTime, Effect } from "effect";
 import { captureMemberEvent } from "./analytics/Analytics.ts";
+import { Auth } from "./Auth.ts";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Channels } from "./Channels.ts";
@@ -355,7 +356,7 @@ const openDocLive = (rawWorkspaceId: string, rawDocId: string) =>
     if (notUpgrade !== undefined) {
       return notUpgrade;
     }
-    return yield* (yield* DocRooms).connect({
+    const response = yield* (yield* DocRooms).connect({
       workspaceId: access.workspaceId,
       docId: access.docId,
       userId: access.userId,
@@ -368,6 +369,11 @@ const openDocLive = (rawWorkspaceId: string, rawDocId: string) =>
       spaceId: access.spaceId,
       kind: access.docKind,
     });
+    const auth = yield* Auth;
+    if (auth.recordDocConnection !== undefined) {
+      yield* auth.recordDocConnection(session.sessionId, access.docId);
+    }
+    return response;
   });
 
 /** `POST /api/workspaces/<id>/docs/<docId>/live/check`. */

@@ -297,6 +297,7 @@ export const users = pgTable("users", {
   name: text("name").notNull(),
   email: text("email").notNull().unique(),
   emailVerified: boolean("email_verified").default(false).notNull(),
+  twoFactorEnabled: boolean("two_factor_enabled").default(false),
   image: text("image"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true })
@@ -384,10 +385,33 @@ export const verifications = pgTable(
 );
 
 /**
+ * Better Auth `twoFactor` plugin records: encrypted TOTP secret and hashed
+ * backup codes per user. Never logged or exported outside `@zeke/db`.
+ */
+export const twoFactors = pgTable(
+  "two_factors",
+  {
+    id: text("id").primaryKey(),
+    secret: text("secret").notNull(),
+    backupCodes: text("backup_codes").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    verified: boolean("verified").default(true),
+    failedVerificationCount: integer("failed_verification_count").default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+  },
+  (table) => [
+    index("twoFactors_secret_idx").on(table.secret),
+    index("twoFactors_userId_idx").on(table.userId),
+  ],
+);
+
+/**
  * Better Auth's tables under the keys its adapter looks them up by: the
  * model name plus `s`, because the adapter runs with `usePlural: true`.
  */
-export const authTables = { users, sessions, accounts, verifications };
+export const authTables = { users, sessions, accounts, verifications, twoFactors };
 
 /**
  * The relations Better Auth's adapter joins on, for example a session with
@@ -398,12 +422,16 @@ export const authRelations = defineRelationsPart(authTables, (r) => ({
   users: {
     sessions: r.many.sessions({ from: r.users.id, to: r.sessions.userId }),
     accounts: r.many.accounts({ from: r.users.id, to: r.accounts.userId }),
+    twoFactors: r.many.twoFactors({ from: r.users.id, to: r.twoFactors.userId }),
   },
   sessions: {
     user: r.one.users({ from: r.sessions.userId, to: r.users.id }),
   },
   accounts: {
     user: r.one.users({ from: r.accounts.userId, to: r.users.id }),
+  },
+  twoFactors: {
+    user: r.one.users({ from: r.twoFactors.userId, to: r.users.id }),
   },
 }));
 
@@ -464,6 +492,11 @@ export const workspaces = pgTable(
     // An owner or admin removed the picture: connecting Slack never brings
     // one back by itself. A picture an owner or admin adds clears it.
     iconDismissed: boolean("icon_dismissed").notNull().default(false),
+    // Per-workspace enterprise authentication enforcement policies.
+    requireMfa: boolean("require_mfa").notNull().default(false),
+    requireSso: boolean("require_sso").notNull().default(false),
+    ssoProviderId: text("sso_provider_id"),
+    ssoAllowedDomains: jsonb("sso_allowed_domains").$type<ReadonlyArray<string>>(),
   },
   (table) => [
     // The workspaces that delete old messages, for the retention sweep.
@@ -5403,5 +5436,29 @@ export const docLinkPreviews = pgTable(
     // foreign key to `link_preview_pages`.
     // (The primary key serves a doc's list and the foreign key to `docs`.)
     index("doc_link_previews_page_id_idx").on(table.pageId, table.workspaceId),
+  ],
+);
+
+/**
+ * Active `DocRoom` WebSocket connections tracked by `session_id` so sign-out,
+ * session revocation, or expiry notifies every affected `DocRoom` immediately
+ * across Worker isolates. Cascading foreign keys clean up rows when a session
+ * or doc is deleted.
+ */
+export const sessionDocConnections = pgTable(
+  "session_doc_connections",
+  {
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    docId: uuid("doc_id")
+      .notNull()
+      .references(() => docs.id, { onDelete: "cascade" }),
+    connectedAt: timestamp("connected_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.sessionId, table.docId] }),
+    index("session_doc_connections_session_id_idx").on(table.sessionId),
+    index("session_doc_connections_doc_id_idx").on(table.docId),
   ],
 );

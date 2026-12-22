@@ -18,7 +18,7 @@ import {
   appleAppSiteAssociationPath,
   appleAppSiteAssociationResponse,
 } from "./appleAppSiteAssociation.ts";
-import { Auth, isAuthPath } from "./Auth.ts";
+import { Auth, authBasePath, isAuthPath } from "./Auth.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { handleDownloadsRequest, isDownloadsPath } from "./downloads/downloadRoutes.ts";
 import { invitePageResponse } from "./invitePage/invitePage.ts";
@@ -31,6 +31,7 @@ import { handlePublicDocRequest, isPublicDocPath } from "./publicDocPage.ts";
 import { isPushDevicesPath, routePushDevices } from "./push/pushRoutes.ts";
 import { signInPageResponse } from "./signInPage/signInPage.ts";
 import { handleSlackRequest, isSlackPath } from "./slack/slackRoutes.ts";
+import { tellDocRoomsSessionEnded, tellDocRoomsSessionsEnded } from "./tellDocRooms.ts";
 import { tellSessionEnded } from "./tellRooms.ts";
 import { handleWorkspacesRequest, isWorkspacesPath } from "./workspaceRoutes.ts";
 
@@ -74,18 +75,72 @@ const currentUser = Effect.gen(function* () {
   }),
 );
 
+const revokeSessionPath = `${authBasePath}/revoke-session`;
+const revokeSessionsPath = `${authBasePath}/revoke-sessions`;
+const revokeOtherSessionsPath = `${authBasePath}/revoke-other-sessions`;
+
 /**
  * `POST /api/auth/sign-out`, served by Better Auth. When it signs a
- * session out, the rooms of the person's workspaces close the live
- * connections opened with that session (`tellSessionEnded`). The session is
- * read first: once Better Auth has ended it, there is none to read.
+ * session out, the rooms of the person's workspaces and any doc rooms the
+ * session has open close the live connections opened with that session.
+ * The session is read first: once Better Auth has ended it, there is none to read.
  */
 const signOut = Effect.gen(function* () {
   const auth = yield* Auth;
   const session = yield* auth.currentSession.pipe(Effect.option);
+  const trackedConnections =
+    Option.isSome(session) && auth.takeDocIdsForSessions !== undefined
+      ? yield* auth.takeDocIdsForSessions([session.value.sessionId], { peek: true })
+      : [];
   const response = yield* auth.handleAuthRequest;
   if (Option.isSome(session) && response.status === 200) {
     yield* tellSessionEnded(session.value.user, session.value.sessionId);
+    yield* tellDocRoomsSessionEnded(session.value.sessionId, trackedConnections);
+  }
+  return response;
+});
+
+/**
+ * `POST /api/auth/revoke-session`, `/api/auth/revoke-sessions`, and
+ * `/api/auth/revoke-other-sessions`: snapshots the user's active session ids
+ * and tracked doc connections before delegating to Better Auth, then diffs
+ * against the remaining active sessions after a 200 response so every
+ * actually-revoked session immediately disconnects from workspace rooms and
+ * doc rooms without touching the request body stream.
+ */
+const revokeSessions = Effect.gen(function* () {
+  const auth = yield* Auth;
+  const session = yield* auth.currentSession.pipe(Effect.option);
+
+  const beforeSessionIds =
+    Option.isSome(session) && auth.listActiveSessionIdsForUser !== undefined
+      ? yield* auth.listActiveSessionIdsForUser(session.value.user.id)
+      : [];
+  const beforeConnections =
+    beforeSessionIds.length > 0 && auth.takeDocIdsForSessions !== undefined
+      ? yield* auth.takeDocIdsForSessions(beforeSessionIds, { peek: true })
+      : [];
+
+  const response = yield* auth.handleAuthRequest;
+
+  if (
+    Option.isSome(session) &&
+    response.status === 200 &&
+    beforeSessionIds.length > 0 &&
+    auth.listActiveSessionIdsForUser !== undefined
+  ) {
+    const afterSessionIds = new Set(yield* auth.listActiveSessionIdsForUser(session.value.user.id));
+    const revokedSessionIds = beforeSessionIds.filter((id) => !afterSessionIds.has(id));
+    if (revokedSessionIds.length > 0) {
+      const revokedSet = new Set(revokedSessionIds);
+      for (const sessionId of revokedSessionIds) {
+        yield* tellSessionEnded(session.value.user, sessionId);
+      }
+      yield* tellDocRoomsSessionsEnded(
+        revokedSessionIds,
+        beforeConnections.filter((conn) => revokedSet.has(conn.sessionId)),
+      );
+    }
   }
   return response;
 });
@@ -123,6 +178,15 @@ const routeRequest = Effect.gen(function* () {
 
   if (request.method === "POST" && pathname === signOutPath) {
     return yield* signOut;
+  }
+
+  if (
+    request.method === "POST" &&
+    (pathname === revokeSessionPath ||
+      pathname === revokeSessionsPath ||
+      pathname === revokeOtherSessionsPath)
+  ) {
+    return yield* revokeSessions;
   }
 
   if (isAuthPath(pathname)) {

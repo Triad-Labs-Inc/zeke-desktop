@@ -154,7 +154,23 @@ export {
   readPushRecipientForDocPublicLink,
 } from "./docPushes.ts";
 export { makeAuthDatabase } from "./authDatabase.ts";
-export { findSessionByToken, type VerifiedSession } from "./sessions.ts";
+export {
+  findExpiredSessionIdByToken,
+  findSessionByToken,
+  findSessionIdByTokenForUser,
+  findWorkspaceAuthPolicyForUser,
+  listActiveSessionIdsForUser,
+  recordSessionDocConnection,
+  type SessionBounds,
+  sessionExpiresInSeconds,
+  sessionIdleTimeoutSeconds,
+  sessionMaxLifetimeSeconds,
+  sessionUpdateAgeSeconds,
+  setWorkspaceAuthPolicy,
+  takeDocIdsForSessions,
+  type VerifiedSession,
+  type WorkspaceAuthPolicy,
+} from "./sessions.ts";
 export {
   createDocFolder,
   type DocFolder,

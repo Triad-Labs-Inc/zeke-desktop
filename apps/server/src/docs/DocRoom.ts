@@ -364,6 +364,9 @@ export const makeDocRoom = ({
        */
       seedSnapshot: (input: DocSeedRequest) => withSockets((now) => core.seedSnapshot(input, now)),
 
+      /** A session signed out, expired, or was revoked: closes its connections immediately. */
+      sessionEnded: (sessionId: string) => withSockets(() => core.sessionEnded(sessionId)),
+
       /**
        * The doc was deleted: closes everyone, then deletes the alarm and
        * every byte the room stored, so nothing of the doc outlives it.

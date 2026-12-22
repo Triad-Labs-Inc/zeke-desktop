@@ -1,4 +1,10 @@
-import { makeAuthDatabase, makeDatabase } from "@zeke/db";
+import {
+  Database,
+  findWorkspaceAuthPolicyForUser,
+  makeAuthDatabase,
+  makeDatabase,
+  takeDocIdsForSessions,
+} from "@zeke/db";
 import {
   makeScopedAuthDatabaseForTests,
   makeScopedDatabaseForTests,
@@ -24,7 +30,7 @@ import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { DocMedia } from "../src/DocMedia.ts";
-import { DocRooms } from "../src/DocRooms.ts";
+import { DocRooms, docRoomsAtOnce } from "../src/DocRooms.ts";
 import { Docs } from "../src/Docs.ts";
 import { Spaces } from "../src/Spaces.ts";
 import { Downloads } from "../src/Downloads.ts";
@@ -249,12 +255,20 @@ const getSharedTestPools = () =>
       const scope = Scope.makeUnsafe();
       const ready = Effect.runPromise(
         Effect.gen(function* () {
+          const database = yield* makeScopedDatabaseForTests(testDatabaseUrl);
           const betterAuth = yield* makeBetterAuth(
             yield* makeScopedAuthDatabaseForTests(testDatabaseUrl),
             testSecrets,
             localServerOrigin,
+            {
+              resolveWorkspacePolicy: ({ userId, email }) =>
+                Effect.runPromise(
+                  findWorkspaceAuthPolicyForUser(userId, email).pipe(
+                    Effect.provideService(Database, database),
+                  ),
+                ),
+            },
           );
-          const database = yield* makeScopedDatabaseForTests(testDatabaseUrl);
           return { betterAuth, database };
         }).pipe(Scope.provide(scope)),
       ).catch((error) => {
@@ -290,13 +304,28 @@ export const makeSignInServer = Effect.gen(function* () {
   // Share one pair of pools per test file (closed in `setup.ts` `afterAll`)
   // instead of opening and tearing down ~1,600 pools across route tests.
   const { betterAuth, database } = yield* getSharedTestPools();
+  const recordedRooms = makeRecordingRooms();
+  const recordedDocRooms = makeRecordingDocRooms();
   const auth = authFromBetterAuth(betterAuth, {
     database,
     secret: testSecrets.betterAuthSecret,
     publicOrigin: localServerOrigin,
+    onSessionExpired: (sessionId) =>
+      recordedDocRooms.docRooms.inBackground(
+        takeDocIdsForSessions([sessionId]).pipe(
+          Effect.provideService(Database, database),
+          Effect.flatMap((connections) =>
+            Effect.forEach(
+              connections,
+              ({ docId, sessionId: endedId }) =>
+                recordedDocRooms.docRooms.sessionEnded(docId, endedId),
+              { concurrency: docRoomsAtOnce, discard: true },
+            ),
+          ),
+          Effect.catchCause(() => Effect.void),
+        ),
+      ),
   });
-  const recordedRooms = makeRecordingRooms();
-  const recordedDocRooms = makeRecordingDocRooms();
   const fileStore = makeMemoryFileStore();
   const fakeEmail = makeFakeEmail();
   const pushWork = makeRecordingPushWork();

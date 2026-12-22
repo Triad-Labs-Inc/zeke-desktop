@@ -29,6 +29,8 @@ export const docRoomsFromNamespace = (
       check: (docId, input) => rooms.getByName(docId).check(input).pipe(inWorker),
       accessChanged: (docId, changes) =>
         rooms.getByName(docId).accessChanged(changes).pipe(inWorker),
+      sessionEnded: (docId, sessionId) =>
+        rooms.getByName(docId).sessionEnded(sessionId).pipe(inWorker),
       formatVersionChanged: (change) =>
         rooms.getByName(change.docId).formatVersionChanged(change).pipe(inWorker),
       addCommentMark: (input) => rooms.getByName(input.docId).addCommentMark(input).pipe(inWorker),

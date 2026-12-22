@@ -267,6 +267,11 @@ const makeRealDocRooms = () => {
         const entry = yield* roomOf(docId);
         yield* entry.room.docDeleted().pipe(Effect.provide(RuntimeContext.phantom));
       }),
+    sessionEnded: (docId, sessionId) =>
+      Effect.gen(function* () {
+        const entry = yield* roomOf(docId);
+        yield* entry.room.sessionEnded(sessionId).pipe(Effect.provide(RuntimeContext.phantom));
+      }),
     formatVersionChanged: (change) =>
       Effect.gen(function* () {
         const entry = yield* roomOf(change.docId);

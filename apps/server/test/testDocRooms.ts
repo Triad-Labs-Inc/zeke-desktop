@@ -26,6 +26,7 @@ export interface RecordedDocRooms {
     readonly docId: string;
     readonly changes: DocRoomAccessChange;
   }>;
+  readonly endedSessions: Array<{ readonly docId: string; readonly sessionId: string }>;
   readonly deleted: Array<string>;
   readonly formatChanges: Array<DocFormatChange>;
   readonly commentMarks: Array<DocCommentMarkRequest>;
@@ -49,6 +50,7 @@ export const makeRecordingDocRooms = (
   const connects: RecordedDocRooms["connects"] = [];
   const checks: RecordedDocRooms["checks"] = [];
   const accessChanges: RecordedDocRooms["accessChanges"] = [];
+  const endedSessions: RecordedDocRooms["endedSessions"] = [];
   const deleted: Array<string> = [];
   const formatChanges: Array<DocFormatChange> = [];
   const commentMarks: Array<DocCommentMarkRequest> = [];
@@ -66,6 +68,8 @@ export const makeRecordingDocRooms = (
       check: (docId, input) => Effect.sync(() => void checks.push({ docId, input })),
       accessChanged: (docId, changes) =>
         Effect.sync(() => void accessChanges.push({ docId, changes })),
+      sessionEnded: (docId, sessionId) =>
+        Effect.sync(() => void endedSessions.push({ docId, sessionId })),
       docDeleted: (docId) => Effect.sync(() => void deleted.push(docId)),
       formatVersionChanged: (change) => Effect.sync(() => formatChanges.push(change) > 0),
       addCommentMark: (input) => Effect.sync(() => commentMarks.push(input) > 0),
@@ -105,6 +109,7 @@ export const makeRecordingDocRooms = (
     connects,
     checks,
     accessChanges,
+    endedSessions,
     deleted,
     formatChanges,
     commentMarks,

@@ -89,6 +89,24 @@ export class Auth extends Context.Service<
       NotSignedIn | SignInUnavailable,
       HttpServerRequest | Scope.Scope
     >;
+
+    /** Records that `sessionId` currently has a live WebSocket open on `docId`. */
+    readonly recordDocConnection?: (sessionId: string, docId: string) => Effect.Effect<void>;
+
+    /** Pops (or peeks) tracked `(sessionId, docId)` rows for `sessionIds` so their DocRooms can disconnect. */
+    readonly takeDocIdsForSessions?: (
+      sessionIds: ReadonlyArray<string>,
+      options?: { readonly peek?: boolean },
+    ) => Effect.Effect<ReadonlyArray<{ readonly sessionId: string; readonly docId: string }>>;
+
+    /** Resolves a session's id by its token for `userId` (for single-session revocation). */
+    readonly findSessionIdByTokenForUser?: (
+      userId: string,
+      token: string,
+    ) => Effect.Effect<string | null>;
+
+    /** Lists all currently active session ids for `userId` (for revoke-all / revoke-other). */
+    readonly listActiveSessionIdsForUser?: (userId: string) => Effect.Effect<ReadonlyArray<string>>;
   }
 >()("@zeke/server/Auth") {
   /**

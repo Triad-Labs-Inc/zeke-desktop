@@ -1,5 +1,11 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { makeAuthDatabase, makeDatabase } from "@zeke/db";
+import {
+  Database,
+  findWorkspaceAuthPolicyForUser,
+  makeAuthDatabase,
+  makeDatabase,
+  takeDocIdsForSessions,
+} from "@zeke/db";
 import { RuntimeContext } from "alchemy";
 import { Config, Context, Effect } from "effect";
 import { Analytics, reportDefects } from "./analytics/Analytics.ts";
@@ -16,7 +22,7 @@ import { Conversations } from "./Conversations.ts";
 import { CustomEmoji } from "./CustomEmoji.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { DocMedia } from "./DocMedia.ts";
-import { DocRooms } from "./DocRooms.ts";
+import { DocRooms, docRoomsAtOnce } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
 import { docRoomsFromNamespace } from "./docs/cloudflareDocRooms.ts";
 import DocRoom from "./docs/DocRoom.ts";
@@ -30,6 +36,7 @@ import { makeDocProjection } from "./docs/docProjectionService.ts";
 import { Downloads } from "./Downloads.ts";
 import { connectReleaseDownloads } from "./downloads/releasesBucket.ts";
 import { Email } from "./email/Email.ts";
+import { readEnterpriseSsoConfig } from "./enterpriseSso.ts";
 import { readEmailSetUp } from "./email/emailSetUp.ts";
 import { makePostHogEmail } from "./email/postHogEmail.ts";
 import { sweepFiles, sweepSchedule } from "./files/fileRemoval.ts";
@@ -183,10 +190,27 @@ const makeDatabaseServices = (
       // Called as a plain function, never as a method of another object.
       fetch: (input, init) => fetch(input, init),
     };
+    const enterpriseBaseConfig = yield* readEnterpriseSsoConfig;
+    const enterpriseConfig = {
+      ...enterpriseBaseConfig,
+      resolveWorkspacePolicy: ({
+        userId,
+        email: userEmail,
+      }: {
+        readonly userId: string | null;
+        readonly email: string | null;
+      }) =>
+        Effect.runPromise(
+          findWorkspaceAuthPolicyForUser(userId, userEmail).pipe(
+            Effect.provideService(Database, database),
+          ),
+        ),
+    };
     const betterAuth = yield* makeBetterAuth(
       makeAuthDatabase(connectionString),
       secrets,
       publicOrigin,
+      enterpriseConfig,
     );
     const linkPreviews = LinkPreviews.fromDatabase(database, {
       // Called as a plain function, never as a method of another object.
@@ -208,6 +232,21 @@ const makeDatabaseServices = (
         database,
         secret: secrets.betterAuthSecret,
         publicOrigin,
+        enterpriseConfig,
+        onSessionExpired: (sessionId) =>
+          docRooms.inBackground(
+            takeDocIdsForSessions([sessionId]).pipe(
+              Effect.provideService(Database, database),
+              Effect.flatMap((connections) =>
+                Effect.forEach(
+                  connections,
+                  ({ docId, sessionId: endedId }) => docRooms.sessionEnded(docId, endedId),
+                  { concurrency: docRoomsAtOnce, discard: true },
+                ),
+              ),
+              Effect.catchCause(() => Effect.void),
+            ),
+          ),
       }),
       workspaces: Workspaces.fromDatabase(database, fileStore),
       members: Members.fromDatabase(database),

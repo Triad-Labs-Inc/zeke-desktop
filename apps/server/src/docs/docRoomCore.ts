@@ -758,6 +758,16 @@ export const makeDocRoomCore = (input: {
     seedSnapshot: (seed: DocSeedRequest, now: number): boolean =>
       !deleted && seedEmptyRoom(storage, seed, now),
 
+    /** A session signed out, expired, or was revoked: closes its connections immediately. */
+    sessionEnded: (sessionId: string) => {
+      for (const open of openSockets()) {
+        if (open.attachment.sessionId === sessionId) {
+          close(open, docSyncCloseCodes.accessEnded, "session ended");
+        }
+      }
+      presence.settle();
+    },
+
     /** The doc was deleted: closes every connection and forgets the doc. */
     docDeleted: () => {
       deleted = true;

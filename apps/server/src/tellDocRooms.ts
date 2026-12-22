@@ -1,6 +1,7 @@
 import type { ChannelAccess, DocAccess, WorkspaceMember } from "@zeke/db";
 import { docMediaFormatVersion } from "@zeke/shared/docRules";
 import { Effect } from "effect";
+import { Auth } from "./Auth.ts";
 import { DocRooms, docRoomsAtOnce } from "./DocRooms.ts";
 import { Docs, docRoomsToldPerPerson } from "./Docs.ts";
 import { tellDocsChanged, tellSpaceMembershipChanged } from "./tellRooms.ts";
@@ -13,9 +14,12 @@ import { tellDocsChanged, tellSpaceMembershipChanged } from "./tellRooms.ts";
  * the check deadline catches. Each role is read again from Postgres after
  * the write; the room never decides access itself.
  *
- * A sign-out tells no doc room: finding the docs a session has open would
- * mean asking every room. The app closes its own docs when it signs out,
- * and any other connection of the session closes at its check deadline.
+ * Sign-out, session revocation, and session expiry also tell every doc room
+ * that session has open (`tellDocRoomsSessionEnded` /
+ * `tellDocRoomsSessionsEnded`), using the `(session_id, doc_id)` connections
+ * recorded when each live doc WebSocket opened. Notifications run in
+ * `DocRooms.inBackground` with per-room timeouts so they never block or fail
+ * the request.
  */
 
 /**
@@ -88,6 +92,49 @@ export const tellDocsDeleted = (docIds: ReadonlyArray<string>) =>
       }),
     );
   });
+
+/**
+ * After one or more sessions signed out, expired, or were revoked: pops the
+ * doc rooms each session had open and tells each room to close those sockets
+ * immediately, non-blocking in `DocRooms.inBackground` with per-room timeouts.
+ */
+export const tellDocRoomsSessionsEnded = (
+  sessionIds: ReadonlyArray<string>,
+  prefetchedConnections?: ReadonlyArray<{ readonly sessionId: string; readonly docId: string }>,
+) =>
+  Effect.gen(function* () {
+    if (sessionIds.length === 0) {
+      return;
+    }
+    const auth = yield* Auth;
+    const docRooms = yield* DocRooms;
+    const takeDocIds = auth.takeDocIdsForSessions;
+    if (prefetchedConnections === undefined && takeDocIds === undefined) {
+      return;
+    }
+    yield* docRooms.inBackground(
+      Effect.gen(function* () {
+        const connections =
+          prefetchedConnections !== undefined
+            ? prefetchedConnections
+            : yield* takeDocIds!(sessionIds);
+        if (connections.length === 0) {
+          return;
+        }
+        yield* Effect.forEach(
+          connections,
+          ({ docId, sessionId }) => docRooms.sessionEnded(docId, sessionId),
+          { concurrency: docRoomsAtOnce, discard: true },
+        );
+      }),
+    );
+  });
+
+/** Convenience wrapper for a single ended session. */
+export const tellDocRoomsSessionEnded = (
+  sessionId: string,
+  prefetchedConnections?: ReadonlyArray<{ readonly sessionId: string; readonly docId: string }>,
+) => tellDocRoomsSessionsEnded([sessionId], prefetchedConnections);
 
 /**
  * The docs `userId` has in `member`'s workspace, read before a write that

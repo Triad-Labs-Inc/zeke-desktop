@@ -1,13 +1,31 @@
 import { BetterAuth, type Database as AuthDatabase } from "@alchemy.run/better-auth";
 import { electron } from "@better-auth/electron";
-import { Database, findSessionByToken } from "@zeke/db";
+import {
+  Database,
+  findExpiredSessionIdByToken,
+  findSessionByToken,
+  findSessionIdByTokenForUser,
+  listActiveSessionIdsForUser,
+  recordSessionDocConnection,
+  type SessionBounds,
+  sessionIdleTimeoutSeconds,
+  sessionUpdateAgeSeconds,
+  takeDocIdsForSessions,
+} from "@zeke/db";
 import { appTrustedOrigins } from "@zeke/shared";
 import { RuntimeContext } from "alchemy";
-import { bearer } from "better-auth/plugins";
+import { bearer, genericOAuth, twoFactor } from "better-auth/plugins";
 import { Effect, type Layer, Redacted } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth, authBasePath, notSignedIn, signInUnavailable } from "./Auth.ts";
+import {
+  buildServedAuthPaths,
+  type EnterpriseSsoConfig,
+  enterpriseSamlSso,
+  toGenericOAuthConfigs,
+  workspaceAuthPolicyPlugin,
+} from "./enterpriseSso.ts";
 
 /**
  * The one module that wraps Better Auth (AGENTS.md design decision 5). It
@@ -28,29 +46,12 @@ export interface SignInSecrets {
 }
 
 /**
- * The Better Auth routes this server serves; every other path under
- * `/api/auth` is a 404. Better Auth registers routes for features we do not
- * use, such as email and password sign-up, and turns some of them off only
- * by answering with an error. An allow-list keeps them unreachable, today
- * and after a Better Auth upgrade adds more.
+ * The default Better Auth routes this server serves when no enterprise SSO
+ * providers are configured; every other path under `/api/auth` is a 404.
+ * Configured OIDC and SAML providers add their exact callback/sign-in routes
+ * via {@link buildServedAuthPaths}.
  */
-const servedAuthPaths = new Set(
-  [
-    // The signed-in session, for a browser cookie or a bearer token.
-    "/get-session",
-    // Starts Google sign-in. The sign-in page calls it.
-    "/sign-in/social",
-    // Google sends the browser back here.
-    "/callback/google",
-    // Better Auth sends the browser here when a sign-in fails before it can
-    // return to the sign-in page, for example on an expired state.
-    "/error",
-    "/sign-out",
-    // The desktop app exchanges the sign-in page's one-time code for its own
-    // session here.
-    "/electron/token",
-  ].map((path) => `${authBasePath}${path}`),
-);
+export const servedAuthPaths = buildServedAuthPaths();
 
 /**
  * Sign-in with Google stores nothing of Google's: the server never calls
@@ -101,8 +102,11 @@ export const makeBetterAuth = (
   database: Layer.Layer<AuthDatabase>,
   secrets: SignInSecrets,
   publicOrigin: string,
-) =>
-  BetterAuth({
+  enterpriseConfig?: EnterpriseSsoConfig,
+) => {
+  const oidcConfigs = toGenericOAuthConfigs(enterpriseConfig?.oidcProviders ?? []);
+  const samlProviders = enterpriseConfig?.samlProviders ?? [];
+  return BetterAuth({
     basePath: authBasePath,
     baseURL: publicOrigin,
     // Our own secret, from Infisical. Passing one also stops Alchemy from
@@ -111,6 +115,10 @@ export const makeBetterAuth = (
     // The tables are ours: `packages/db/src/schema.ts` and its drizzle-kit
     // migrations.
     migrate: false,
+    session: {
+      expiresIn: enterpriseConfig?.sessionBounds?.idleTimeoutSeconds ?? sessionIdleTimeoutSeconds,
+      updateAge: enterpriseConfig?.sessionBounds?.updateAgeSeconds ?? sessionUpdateAgeSeconds,
+    },
     socialProviders: {
       google: {
         clientId: Redacted.value(secrets.googleClientId),
@@ -125,9 +133,29 @@ export const makeBetterAuth = (
     },
     // `bearer()` accepts a session token as `Authorization: Bearer`, which
     // is how the desktop app sends each account's session. `electron()`
-    // hands a browser sign-in to the desktop app (see `signInPage/`); it
-    // keeps its one-time codes in the `verifications` table.
-    plugins: [bearer(), electron()],
+    // hands a browser sign-in to the desktop app (see `signInPage/`).
+    // `twoFactor()` adds TOTP & backup codes. `genericOAuth()` and
+    // `enterpriseSamlSso()` add enterprise OIDC & SAML 2.0 SSO when configured.
+    plugins: [
+      bearer(),
+      electron(),
+      twoFactor({
+        issuer: "Zeke",
+        allowPasswordless: true,
+      }),
+      workspaceAuthPolicyPlugin({
+        resolveWorkspacePolicy: enterpriseConfig?.resolveWorkspacePolicy,
+      }),
+      ...(oidcConfigs.length > 0 ? [genericOAuth({ config: oidcConfigs })] : []),
+      ...(samlProviders.length > 0
+        ? [
+            enterpriseSamlSso(samlProviders, {
+              publicOrigin,
+              resolveWorkspacePolicy: enterpriseConfig?.resolveWorkspacePolicy,
+            }),
+          ]
+        : []),
+    ],
     // The desktop and mobile apps' Better Auth clients send `<scheme>:/` as
     // their Origin.
     trustedOrigins: appTrustedOrigins,
@@ -148,6 +176,7 @@ export const makeBetterAuth = (
       ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
     },
   }).pipe(Effect.provide(database));
+};
 
 export type BetterAuthServer = Effect.Success<ReturnType<typeof makeBetterAuth>>;
 
@@ -303,6 +332,9 @@ export interface DirectSessionStore {
   readonly database: Database["Service"];
   readonly secret: Redacted.Redacted;
   readonly publicOrigin: string;
+  readonly enterpriseConfig?: EnterpriseSsoConfig;
+  readonly sessionBounds?: SessionBounds;
+  readonly onSessionExpired?: (sessionId: string) => Effect.Effect<void>;
 }
 
 /**
@@ -317,6 +349,9 @@ export const authFromBetterAuth = (
   betterAuth: BetterAuthServer,
   directSession: DirectSessionStore,
 ) => {
+  const allowedAuthPaths = buildServedAuthPaths(directSession.enterpriseConfig);
+  const sessionBounds =
+    directSession.sessionBounds ?? directSession.enterpriseConfig?.sessionBounds;
   const securePrefix = directSession.publicOrigin.startsWith("https://") ? "__Secure-" : "";
   const sessionCookieName = `${securePrefix}better-auth.session_token`;
   const dontRememberCookieName = `${securePrefix}better-auth.dont_remember`;
@@ -351,8 +386,21 @@ export const authFromBetterAuth = (
     }
     const found = yield* findSessionByToken(credential.token, {
       refresh: credential.refresh,
+      ...sessionBounds,
     }).pipe(Effect.provideService(Database, directSession.database));
     if (found === null) {
+      if (directSession.onSessionExpired !== undefined) {
+        const expiredSessionId = yield* findExpiredSessionIdByToken(
+          credential.token,
+          sessionBounds,
+        ).pipe(
+          Effect.provideService(Database, directSession.database),
+          Effect.catchCause(() => Effect.succeed(null)),
+        );
+        if (expiredSessionId !== null) {
+          yield* directSession.onSessionExpired(expiredSessionId);
+        }
+      }
       return yield* notSignedIn;
     }
     return found;
@@ -367,7 +415,7 @@ export const authFromBetterAuth = (
     handleAuthRequest: Effect.gen(function* () {
       const request = yield* HttpServerRequest;
       const { pathname } = new URL(request.originalUrl);
-      if (!servedAuthPaths.has(pathname)) {
+      if (!allowedAuthPaths.has(pathname)) {
         return HttpServerResponse.text("Not found", { status: 404 });
       }
       return yield* betterAuth.fetch;
@@ -381,5 +429,35 @@ export const authFromBetterAuth = (
     currentUser: currentSession.pipe(Effect.map((session) => session.user)),
 
     currentSession,
+
+    recordDocConnection: (sessionId, docId) =>
+      recordSessionDocConnection(sessionId, docId).pipe(
+        Effect.provideService(Database, directSession.database),
+        Effect.catchCause(() =>
+          Effect.logWarning("Recording a session's doc room connection failed."),
+        ),
+      ),
+
+    takeDocIdsForSessions: (sessionIds, options) =>
+      takeDocIdsForSessions(sessionIds, options).pipe(
+        Effect.provideService(Database, directSession.database),
+        Effect.catchCause(() =>
+          Effect.logWarning("Reading a session's doc room connections failed.").pipe(
+            Effect.as<ReadonlyArray<{ readonly sessionId: string; readonly docId: string }>>([]),
+          ),
+        ),
+      ),
+
+    findSessionIdByTokenForUser: (userId, token) =>
+      findSessionIdByTokenForUser(userId, token).pipe(
+        Effect.provideService(Database, directSession.database),
+        Effect.catchCause(() => Effect.succeed(null)),
+      ),
+
+    listActiveSessionIdsForUser: (userId) =>
+      listActiveSessionIdsForUser(userId).pipe(
+        Effect.provideService(Database, directSession.database),
+        Effect.catchCause(() => Effect.succeed<ReadonlyArray<string>>([])),
+      ),
   });
 };
