@@ -357,6 +357,10 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       CREATE INDEX board_run_changes_file_idx ON board_run_changes (file_id, updated_at DESC);
     `);
   },
+  // 8: The private whiteboard a message asked an agent about, and which of its items.
+  (database) => {
+    database.exec("ALTER TABLE messages ADD COLUMN board_json TEXT;");
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -390,6 +394,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "finalized",
     "created_at",
     "updated_at",
+    "board_json",
   ],
   message_chunks: ["message_id", "seq", "delta", "created_at"],
   provider_sessions: [
@@ -574,6 +579,7 @@ const studioColumnAddedIn: Readonly<Record<string, Readonly<Record<string, numbe
     worktree_branch: 4,
   },
   library_files: { project_id: 3 },
+  messages: { board_json: 8 },
   provider_sessions: { work_dir: 5 },
 };
 

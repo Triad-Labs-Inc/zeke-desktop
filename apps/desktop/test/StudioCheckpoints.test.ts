@@ -67,6 +67,8 @@ describe("Studio silent checkpoints: schema v6", () => {
     assert.property(studioExpectedSchemaAt(6), "coding_turn_snapshots");
     assert.notProperty(studioExpectedSchemaAt(6), "board_run_changes");
     assert.property(studioExpectedSchemaAt(7), "board_run_changes");
+    assert.notInclude(studioExpectedSchemaAt(7)["messages"] ?? [], "board_json");
+    assert.include(studioExpectedSchemaAt(8)["messages"] ?? [], "board_json");
   });
 
   it.effect("upgrades a v5 database, keeping its files and adding empty history", () =>

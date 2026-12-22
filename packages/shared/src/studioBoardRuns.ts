@@ -48,7 +48,8 @@ const maxKindsNamed = 2;
 const words = (kind: ItemKind, count: number) =>
   `${count.toLocaleString("en")} ${itemWords[kind][count === 1 ? 0 : 1]}`;
 
-const counted = (counts: StudioBoardItemCounts): string => {
+/** "10 stickies", or "2 groups and 3 stickies"; empty for none. */
+export const studioBoardItemWords = (counts: StudioBoardItemCounts): string => {
   const kinds = itemOrder.filter((kind) => (counts[kind] ?? 0) > 0);
   if (kinds.length <= maxKindsNamed) {
     return listed(kinds.map((kind) => words(kind, counts[kind] ?? 0)));
@@ -62,7 +63,7 @@ const counted = (counts: StudioBoardItemCounts): string => {
 /** "added 3 groups and moved 10 stickies"; empty when nothing of it is left. */
 export const studioBoardRunWords = (summary: StudioBoardRunSummary): string => {
   const parts = (["added", "moved", "changed", "deleted"] as const).flatMap((verb) => {
-    const what = counted(summary[verb]);
+    const what = studioBoardItemWords(summary[verb]);
     return what === "" ? [] : [`${verb} ${what}`];
   });
   return listed(summary.renamed ? [...parts, "renamed the board"] : parts);

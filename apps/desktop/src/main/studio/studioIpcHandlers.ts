@@ -49,11 +49,14 @@ import {
   studioPrMergeMethods,
   studioPrTitleMaxLength,
 } from "@zeke/shared/studioPrLoop";
+import { studioBoardJobIds } from "@zeke/shared/studioBoardJobs";
+import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
 import { Effect, Option, Schema } from "effect";
 import {
   type StudioAnswer,
   type StudioBoardRun,
   type StudioSettleBoardRunResult,
+  type StudioStopBoardRunsResult,
   type StudioChannel,
   type StudioChatPage,
   type StudioChatWorktreeInfo,
@@ -306,6 +309,13 @@ const decodeStartRun = Schema.decodeUnknownOption(
     target: RunTarget,
     attachments: Schema.optionalKey(
       Schema.Array(SafeStudioAttachmentRef).check(Schema.isMaxLength(32)),
+    ),
+    board: Schema.optionalKey(
+      Schema.Struct({
+        fileId: SafeStudioFileId,
+        itemIds: Schema.Array(StudioNonEmptyId).check(Schema.isMaxLength(whiteboardMaxItems)),
+        job: Schema.NullOr(Schema.Literals(studioBoardJobIds)),
+      }),
     ),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
@@ -721,6 +731,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.listStudioBoardRuns]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioBoardRun>>>;
+  readonly [StudioIpcChannel.stopStudioBoardRuns]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioStopBoardRunsResult>>;
   readonly [StudioIpcChannel.settleStudioBoardRun]: (
     input: unknown,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioSettleBoardRunResult>>;
@@ -1053,6 +1066,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
         ? studio.listBoardRuns(parsed.value)
         : invalidRequest("whiteboard runs request");
     },
+
+    [StudioIpcChannel.stopStudioBoardRuns]: onValid(
+      decodeListBoardRuns,
+      "whiteboard runs request",
+      (req) => studio.stopBoardRuns(req),
+    ),
 
     [StudioIpcChannel.settleStudioBoardRun]: (input) => {
       const parsed = decodeSettleBoardRun(input);

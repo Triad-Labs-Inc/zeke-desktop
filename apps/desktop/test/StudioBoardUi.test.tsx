@@ -629,8 +629,14 @@ describe("publishing a private whiteboard", () => {
 
 const agentRun = (change: Partial<StudioBoardRun> = {}): StudioBoardRun => ({
   runId: "run-1",
+  chatId: "chat-1",
   provider: "claude-code",
+  status: change.isActive === true ? "running" : "completed",
   isActive: false,
+  asked: null,
+  problem: null,
+  wasRefused: false,
+  made: [],
   summary: {
     added: { frame: 3 },
     moved: { sticky: 10 },
@@ -676,7 +682,13 @@ describe("the agents on an open whiteboard", () => {
 
   it("offers nothing to settle while an agent works, and shows it on the board", async () => {
     await openWith(agentRun({ isActive: true }));
-    expect(screen.queryByTestId("studio-board-runs")).toBeNull();
+    const bar = await screen.findByTestId("studio-board-runs");
+    expect(within(bar).getByRole("status").textContent).toBe("Claude Code is working for you");
+    expect(
+      within(bar)
+        .getAllByRole("button")
+        .map(({ textContent }) => textContent),
+    ).toEqual(["Stop"]);
     const listStudioBoardRuns = vi.fn<StudioZekeApi["listStudioBoardRuns"]>(async () => ({
       ok: true,
       data: [
@@ -694,6 +706,7 @@ describe("the agents on an open whiteboard", () => {
         api: {
           listStudioBoardRuns,
           settleStudioBoardRun: vi.fn<StudioZekeApi["settleStudioBoardRun"]>(),
+          stopStudioBoardRuns: vi.fn<StudioZekeApi["stopStudioBoardRuns"]>(),
         },
       }),
     );

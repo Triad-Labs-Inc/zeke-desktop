@@ -2,6 +2,7 @@ import {
   isTerminalRunStatus,
   sameStudioScope,
   type StudioApproval,
+  type StudioBoardAsk,
   type StudioProvider,
   type StudioRun,
   type StudioRunOrigin,
@@ -16,6 +17,7 @@ import type {
   StudioRecoverRunRequest,
   StudioStartRunRequest,
 } from "../../studioIpc.ts";
+import type { StudioBoardAsks } from "./studioBoardAsks.ts";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
 import {
   type CommitOutcome,
@@ -108,6 +110,8 @@ export interface StudioDispatchDeps {
     workDir: string,
     isCancelled: () => boolean,
   ) => Effect.Effect<void>;
+  /** What a message about a private whiteboard is saved with, and what its agent is told. */
+  readonly boardAsks?: StudioBoardAsks;
   /** Called if startup exits before the run is actually dispatched. */
   readonly onStartupAborted?: (runId: string) => void;
 }
@@ -512,6 +516,23 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         }
       }
 
+      const { board } = entry;
+      const asked =
+        board === undefined || deps.boardAsks === undefined
+          ? { ok: true as const, prompt: entry.prompt }
+          : yield* deps.boardAsks.promptFor(entry, board, entry.prompt);
+      if (!asked.ok) {
+        if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
+            runId: entry.runId,
+            status: "failed",
+            errorCode: "whiteboard_missing",
+            errorMessage: asked.message,
+          });
+        }
+        return;
+      }
+
       const sessionPolicy = deps.getProviderSessionPolicy?.(entry.target.provider) ?? {
         minCredentialGeneration: 0,
       };
@@ -529,7 +550,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         scope: entry.scope,
         chatId: entry.chatId,
         runId: entry.runId,
-        prompt: entry.prompt,
+        prompt: asked.prompt,
         target: entry.target,
         ...(entry.requestedPermissionMode !== undefined
           ? { requestedPermissionMode: entry.requestedPermissionMode }
@@ -785,6 +806,20 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return { ok: false as const, error: "invalid_state" as const, message: execution.message };
       }
 
+      let board: StudioBoardAsk | undefined;
+      if (request.board !== undefined) {
+        const admitted = yield* (
+          deps.boardAsks?.admit(scope, request.board) ??
+          Effect.succeed({
+            ok: false as const,
+            error: "invalid_state" as const,
+            message: "Whiteboards are not available right now.",
+          })
+        );
+        if (!admitted.ok) return admitted;
+        board = admitted.data;
+      }
+
       let validatedAttachments = request.attachments;
       if (request.attachments !== undefined && request.attachments.length > 0) {
         const staged = yield* validateAndStageRunAttachments({
@@ -843,13 +878,14 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           clientRequestId: request.clientRequestId,
           prompt: request.prompt,
           ...(validatedAttachments !== undefined ? { attachments: validatedAttachments } : {}),
+          ...(board !== undefined ? { board } : {}),
           target: effectiveTarget,
           requestTarget: request.target,
           origin: extra?.origin ?? "studio",
           ...(extra?.recoveryOfRunId !== undefined
             ? { recoveryOfRunId: extra.recoveryOfRunId }
             : {}),
-          clearDraft: extra?.clearDraft ?? true,
+          clearDraft: extra?.clearDraft ?? board === undefined,
         }),
         (err) => onStoreError(scope, err),
       );
@@ -893,6 +929,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         chatId: request.chatId,
         runId: run.runId,
         prompt: request.prompt,
+        ...(board !== undefined ? { board } : {}),
         target: effectiveTarget,
         requestedPermissionMode,
         attachments: validatedAttachments ?? [],
@@ -1096,6 +1133,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           ...(request.mode === "retry" && originalUserMsg !== undefined
             ? { attachments: originalUserMsg.attachments }
             : {}),
+          ...(originalUserMsg?.board !== undefined ? { board: originalUserMsg.board } : {}),
         },
         {
           origin: "studio",

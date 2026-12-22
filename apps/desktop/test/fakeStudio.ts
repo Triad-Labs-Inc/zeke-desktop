@@ -501,6 +501,13 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         Promise.resolve({ ok: true, data: { kept: 0 } })
       );
     },
+    stopStudioBoardRuns: (request) => {
+      record("stopStudioBoardRuns", request);
+      return (
+        options.studioHandlers?.stopStudioBoardRuns?.(request) ??
+        Promise.resolve({ ok: true, data: { left: 0 } })
+      );
+    },
     patchStudioDocument: (request) => {
       record("patchStudioDocument", request);
       if (options.studioHandlers?.patchStudioDocument !== undefined) {

@@ -1383,6 +1383,7 @@ export {
   StudioLibraryFileOrigin,
   StudioLibraryFileVersion,
   StudioLibrarySearchMatch,
+  StudioBoardAsk,
   StudioMessage,
   StudioMessageChunk,
   StudioMessageId,

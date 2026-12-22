@@ -1,3 +1,4 @@
+export type { BoardAsk, BoardSelected } from "./ask.ts";
 export {
   BoardEditor,
   type BoardEditorHandle,

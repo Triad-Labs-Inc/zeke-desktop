@@ -125,6 +125,8 @@ export const createStudioPreloadApi = (
     ipcRenderer.invoke(StudioIpcChannel.listStudioBoardRuns, request),
   settleStudioBoardRun: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.settleStudioBoardRun, request),
+  stopStudioBoardRuns: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.stopStudioBoardRuns, request),
   patchStudioDocument: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.patchStudioDocument, request),
   exportStudioDocument: (request) =>

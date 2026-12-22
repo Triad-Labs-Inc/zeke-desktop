@@ -60,6 +60,7 @@ import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { makeStudioDocumentOps, type StudioDocumentHandlerRegistry } from "./studioDocumentOps.ts";
 import { writeExportedBytesToPath } from "./studioContainedFile.ts";
 import { makeStudioExportDownloads } from "./studioExportDownloads.ts";
+import { makeStudioBoardAsks } from "./studioBoardAsks.ts";
 import { makeStudioBoardHandler } from "./studioBoardHandler.ts";
 import type { StudioBoardPreviewRenderer } from "./studioBoardPreview.ts";
 import { makeStudioSlidesHandler } from "./studioSlidesHandler.ts";
@@ -1144,6 +1145,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     ...publicApi,
     publicApi,
     docOps,
+    boardAsks: makeStudioBoardAsks(docOps),
     executeDocumentOpForRun: (args: {
       readonly scope: StudioScope;
       readonly chatId: string;

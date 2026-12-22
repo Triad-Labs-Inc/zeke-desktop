@@ -308,6 +308,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       runOp,
       readChunksText: chat.helpers.readChunksText,
     });
+    const boardRuns = makeBoardRunOps({ db: database, dbPath, runOp });
     const run = makeRunOps({
       db: database,
       dbPath,
@@ -315,6 +316,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       getChat: chat.helpers.getChat,
       getMessage: chat.helpers.getMessage,
       nextMessageSeq: chat.helpers.nextMessageSeq,
+      joinBoardInTx: boardRuns.helpers.joinBoardInTx,
       finalizeAssistantMessageInTx: chat.helpers.finalizeAssistantMessageInTx,
     });
     const runStream = makeRunStreamOps({
@@ -342,7 +344,6 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       runSummaryOf: run.helpers.runSummaryOf,
     });
     const publish = makePublishOps({ db: database, dbPath, runOp });
-    const boardRuns = makeBoardRunOps({ db: database, dbPath, runOp });
     const copiedFrom = makeCopiedFromOps({ db: database, dbPath, runOp });
     const checkpoints = makeCheckpointOps({ db: database, dbPath, runOp });
     const project = makeProjectOps({ db: database, dbPath, runOp });
@@ -371,7 +372,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...approval,
       ...library,
       ...publish,
-      ...boardRuns,
+      ...boardRuns.ops,
       ...copiedFrom,
       ...checkpoints,
       ...project,

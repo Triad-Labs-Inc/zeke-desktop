@@ -1,5 +1,6 @@
 import "@zeke/board-editor/styles.css";
 import {
+  type BoardAsk,
   BoardEditor,
   type BoardCardHost,
   type BoardCardSource,
@@ -93,6 +94,7 @@ export function PrivateWhiteboardCanvas({
   pictures,
   cards,
   people,
+  ask,
   board,
   onStatus,
 }: {
@@ -103,6 +105,8 @@ export function PrivateWhiteboardCanvas({
   cards: BoardCardSource;
   /** The agents at work on it. */
   people: ReadonlyArray<BoardPerson>;
+  /** Asks one for work; absent where nothing can be asked. */
+  ask: BoardAsk | undefined;
   board: RefObject<BoardEditorHandle | null>;
   onStatus: (status: BoardStatus) => void;
 }) {
@@ -121,6 +125,7 @@ export function PrivateWhiteboardCanvas({
         onCursor={noCursor}
         pictures={pictures}
         cards={cards}
+        {...(ask === undefined ? {} : { ask })}
         onStatus={onStatus}
       />
     </div>

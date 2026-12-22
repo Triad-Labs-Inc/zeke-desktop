@@ -40,6 +40,9 @@ import type {
   StudioSnapshot,
   StudioStartRunRequest,
   StudioUpdateDraftRequest,
+  StudioBoardRun,
+  StudioListBoardRunsRequest,
+  StudioStopBoardRunsResult,
 } from "../../studioIpc.ts";
 import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
 import { Clipboard } from "../members/Members.ts";
@@ -210,6 +213,9 @@ export interface StudioService
   readonly cancelRun: (
     request: StudioCancelRunRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly cancelled: boolean }>>;
+  readonly stopBoardRuns: (
+    request: StudioListBoardRunsRequest,
+  ) => Effect.Effect<StudioAnswer<StudioStopBoardRunsResult>>;
   readonly decideApproval: (
     request: StudioDecideApprovalRequest,
   ) => Effect.Effect<StudioAnswer<StudioApproval>>;
@@ -377,6 +383,11 @@ const makeStudio = Effect.gen(function* () {
     getProviderSessionPolicy: (provider) => capabilities.getPolicy(provider),
     ensureRunnerCredentialsSynced: (provider) => capabilities.ensureRunnerSynced(provider),
     isProviderDisconnected: (provider, scope) => capabilities.isDisconnected(provider, scope),
+    // `fileOps` is made below, before anything can be asked.
+    boardAsks: {
+      admit: (scope, request) => fileOps.boardAsks.admit(scope, request),
+      promptFor: (run, ask, words) => fileOps.boardAsks.promptFor(run, ask, words),
+    },
   });
 
   const clearStaleSignOutFences = (initialAccountsView: {
@@ -856,6 +867,25 @@ const makeStudio = Effect.gen(function* () {
       notice,
     });
 
+  const cancelRun: StudioService["cancelRun"] = (request) =>
+    Effect.gen(function* () {
+      const initiated = yield* withActiveScope(request.expectedScope, (scope) =>
+        dispatcher
+          .initiateCancelRun(scope, request)
+          .pipe(Effect.map((step) => ({ ok: true as const, data: { scope, step } }))),
+      );
+      if (!initiated.ok) {
+        return initiated;
+      }
+      const { scope, step } = initiated.data;
+      if (step.kind === "done") {
+        return step.answer;
+      }
+      // Wait for startup (e.g. worktree creation / setup) to finish OUTSIDE `scopeSyncMutex`
+      // so other Studio actions never stall behind Stop.
+      return yield* dispatcher.finishCancelledStartingRun(scope, step.chatId, step.runId);
+    });
+
   const service: StudioService = {
     getSnapshot: scopeSyncMutex.withPermits(1)(
       Effect.gen(function* () {
@@ -1256,23 +1286,30 @@ const makeStudio = Effect.gen(function* () {
         }),
       ),
 
-    cancelRun: (request) =>
+    cancelRun,
+
+    stopBoardRuns: ({ fileId, expectedScope }) =>
       Effect.gen(function* () {
-        const initiated = yield* withActiveScope(request.expectedScope, (scope) =>
-          dispatcher
-            .initiateCancelRun(scope, request)
-            .pipe(Effect.map((step) => ({ ok: true as const, data: { scope, step } }))),
+        const listed = yield* fileOps.publicApi.listBoardRuns({
+          fileId,
+          ...(expectedScope === undefined ? {} : { expectedScope }),
+        });
+        if (!listed.ok) return listed;
+        const stop = ({ runId }: StudioBoardRun) =>
+          cancelRun({ runId, ...(expectedScope === undefined ? {} : { expectedScope }) });
+        const working = listed.data.filter(({ isActive }) => isActive);
+        // Those that wait first: stopping one at work would let the next begin.
+        const waiting = yield* Effect.forEach(
+          working.filter(({ status }) => status === "queued"),
+          stop,
         );
-        if (!initiated.ok) {
-          return initiated;
-        }
-        const { scope, step } = initiated.data;
-        if (step.kind === "done") {
-          return step.answer;
-        }
-        // Wait for startup (e.g. worktree creation / setup) to finish OUTSIDE `scopeSyncMutex`
-        // so other Studio actions never stall behind Stop.
-        return yield* dispatcher.finishCancelledStartingRun(scope, step.chatId, step.runId);
+        const others = yield* Effect.forEach(
+          working.filter(({ status }) => status !== "queued"),
+          stop,
+          { concurrency: "unbounded" },
+        );
+        const left = [...waiting, ...others].filter(({ ok }) => !ok).length;
+        return { ok: true as const, data: { left } };
       }),
 
     decideApproval: (request) =>

@@ -22,6 +22,7 @@ import { StudioBoardSession } from "../../lib/studioBoardSession.ts";
 import { studioDocTitleOf } from "../../lib/studioDocEditing.ts";
 import type { StudioBoardFile, StudioStoreActions } from "../../lib/studioStoreTypes.ts";
 import { useStudioBoardRuns } from "../../lib/useStudioBoardRuns.ts";
+import { useStudioBoardAsking } from "../../lib/useStudioBoardAsking.ts";
 import { useNarrowEditor } from "../../lib/useNarrowWindow.ts";
 import { saveBeforeWorkspaceSwitch, waitForClosingSave } from "../../lib/studioWorkspaceSwitch.ts";
 import { KindTile } from "../doc-kind-mark.tsx";
@@ -35,6 +36,7 @@ import {
 } from "../ui/dropdown-menu.tsx";
 import { WhiteboardExportDialog } from "../whiteboard-export-dialog.tsx";
 import { BoardLookSwitch } from "../whiteboard-page-actions.tsx";
+import { StudioBoardAskBox } from "./studio-board-ask.tsx";
 import { StudioBoardRunsBar } from "./studio-board-runs-bar.tsx";
 import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
 import { StudioErrorBanner } from "./studio-document-banners.tsx";
@@ -64,6 +66,10 @@ type StudioBoardActions = Pick<
   | "reportUnsaved"
   | "duplicateBoard"
   | "takeTitleFocus"
+  | "askAboutBoard"
+  | "openSourceChat"
+  | "openFilePreview"
+  | "openLibraryFile"
 >;
 
 export interface StudioBoardMenuItem {
@@ -236,6 +242,8 @@ export default function StudioBoardEditor({
     save: session.save,
   });
 
+  const asking = useStudioBoardAsking({ fileId, scope: boardScope, board, runs, session, actions });
+
   const publish = useStudioPublish({ fileId, documentKind: "whiteboard", scope });
   const isPublished = payload.isLatest && publish !== null && publish.latest !== undefined;
   const [toPublish, setToPublish] = useState<BoardToPublish | null>(null);
@@ -251,6 +259,7 @@ export default function StudioBoardEditor({
   const shownTitle = studioDocTitleOf(title) || "Untitled whiteboard";
   const isOpen = status !== null;
   const canEdit = canWrite && status?.canEdit !== false;
+  const canAsk = payload.isLatest && canEdit && boardScope !== undefined;
   const level = status?.fullness.level ?? "roomy";
 
   const duplicate = () => {
@@ -409,8 +418,19 @@ export default function StudioBoardEditor({
           {fullWords[level]}
         </p>
       )}
-      <div className="relative flex min-h-0 flex-1 flex-col">
-        <StudioBoardRunsBar runs={runs} />
+      <div
+        ref={asking.area}
+        className="relative flex min-h-0 flex-1 flex-col"
+        onPointerDownCapture={asking.onUsed}
+        onKeyDownCapture={asking.onUsed}
+        onKeyDown={asking.onKeyDown}
+      >
+        <StudioBoardRunsBar
+          runs={runs}
+          chatBeside={asking.chatBeside}
+          onShowChat={(chatId) => void actions.openSourceChat(chatId)}
+          onOpenFile={asking.openMade}
+        />
         <Canvas title={shownTitle}>
           {({ PrivateWhiteboardCanvas }) => (
             <PrivateWhiteboardCanvas
@@ -420,11 +440,21 @@ export default function StudioBoardEditor({
               pictures={pictures}
               cards={cards}
               people={runs.people}
+              ask={canAsk ? asking.ask : undefined}
               board={board}
               onStatus={setStatus}
             />
           )}
         </Canvas>
+        {canAsk && asking.isOpen ? (
+          <StudioBoardAskBox
+            selected={asking.selected}
+            isEmpty={status?.itemCount === 0}
+            style={asking.place}
+            onAsk={asking.send}
+            onClose={asking.close}
+          />
+        ) : null}
       </div>
       <WhiteboardExportDialog
         isOpen={isExporting && isOpen}

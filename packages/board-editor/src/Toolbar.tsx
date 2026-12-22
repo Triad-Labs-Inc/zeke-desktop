@@ -1,11 +1,12 @@
 import { whiteboardShapes } from "@zeke/shared/whiteboard";
 import { useState } from "react";
 import { AddCard } from "./AddCard.tsx";
+import { askKey, type BoardAsk } from "./ask.ts";
 import type { BoardController, BoardSnapshot } from "./boardController.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
 import type { BoardCardHost } from "./cards.ts";
 import { ColorButton } from "./ColorButton.tsx";
-import { PenWidthIcon, PlusIcon, ShapeIcon, ToolIcon } from "./icons.tsx";
+import { AgentIcon, PenWidthIcon, PlusIcon, ShapeIcon, ToolIcon } from "./icons.tsx";
 import {
   type BoardTool,
   boardTools,
@@ -24,6 +25,7 @@ export function Toolbar({
   onUsed,
   onAddPicture,
   cards,
+  ask,
   isCommenting,
 }: {
   readonly controller: BoardController;
@@ -34,6 +36,7 @@ export function Toolbar({
   /** Opens the picture picker; absent when the host takes no pictures. */
   readonly onAddPicture?: (() => void) | undefined;
   readonly cards?: BoardCardHost | undefined;
+  readonly ask?: BoardAsk | undefined;
   /** A comment is being written: its tool has done its part, and is shown as the one in use. */
   readonly isCommenting: boolean;
 }) {
@@ -140,6 +143,24 @@ export function Toolbar({
           </span>
         )}
         {canComment && toolButton("comment")}
+        {canEdit && ask !== undefined && (
+          <>
+            <span className="zeke-board-divider" />
+            <button
+              type="button"
+              className="zeke-board-labelled zeke-board-ask"
+              aria-label="Ask an agent"
+              aria-keyshortcuts={askKey}
+              aria-haspopup="dialog"
+              aria-expanded={ask.isOpen}
+              title={`Ask an agent (${askKey})`}
+              onClick={ask.onToggle}
+            >
+              <AgentIcon />
+              <span>Ask an agent</span>
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

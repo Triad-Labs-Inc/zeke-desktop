@@ -176,7 +176,13 @@ const openDesk = (body: StudioBoardBody) =>
               });
             }),
           finish: (status: "completed" | "failed" | "cancelled" = "completed") =>
-            store.finishRun(scopeA, { runId: run.runId, status }).pipe(Effect.orDie, Effect.asVoid),
+            store.finishRun(scopeA, { runId: run.runId, status }).pipe(
+              Effect.orDie,
+              // Whatever the person does next comes after it, by the clock too.
+              Effect.map(({ run: { finishedAt } }) => {
+                while (new Date().toISOString() === finishedAt);
+              }),
+            ),
         };
       }).pipe(Effect.orDie);
     const desk: Desk = {
