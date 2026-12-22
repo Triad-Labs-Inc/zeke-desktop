@@ -12,6 +12,7 @@ import {
 } from "../src/renderer/components/sheet-comments-panel.tsx";
 import type { AnchoredCommentsMode } from "../src/renderer/lib/anchoredComments.ts";
 import { sheetCommentsView } from "../src/renderer/lib/sheetComments.ts";
+import { commentDraftsOf, keepCommentDraftsOf } from "../src/renderer/lib/commentDrafts.ts";
 import type { DocCommentsController } from "../src/renderer/lib/useDocComments.ts";
 
 /**
@@ -21,7 +22,10 @@ import type { DocCommentsController } from "../src/renderer/lib/useDocComments.t
  * for a new comment on a cell or range.
  */
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  keepCommentDraftsOf([]);
+});
 
 const commentOf = (
   id: string,
@@ -94,6 +98,7 @@ const controllerOf = (): DocCommentsController => ({
   createComment: vi.fn<DocCommentsController["createComment"]>(async () => null),
   replyToComment: vi.fn<DocCommentsController["replyToComment"]>(async () => null),
   setResolved: vi.fn<DocCommentsController["setResolved"]>(async () => null),
+  drafts: commentDraftsOf({ accountId: "u-ada", workspaceId: "w", docId: "d" }),
 });
 
 const you = { userId: "u-ada", name: "Ada" };

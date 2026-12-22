@@ -960,6 +960,7 @@ function useDeckEditorComments({
     onSlideShown,
     you,
     people,
+    newCommentDraft: controller.drafts.newComment,
     anchorOf,
     create,
   };

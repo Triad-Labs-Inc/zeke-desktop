@@ -5,7 +5,6 @@ import type {
   AnchoredThread,
   AnchoredThreadGroup,
 } from "../lib/anchoredComments.ts";
-import type { CommentDraft } from "../lib/commentDrafts.ts";
 import type { SharePerson } from "../lib/docShare.ts";
 import type { DocCommentsController } from "../lib/useDocComments.ts";
 import { cn } from "../lib/utils.ts";
@@ -58,7 +57,6 @@ export function AnchoredCommentsPanel<TAnchor>({
   activeCommentId,
   onSelectComment,
   focusRequest = 0,
-  replyDraftOf,
 }: {
   view: AnchoredCommentsView<TAnchor>;
   mode: AnchoredCommentsMode;
@@ -73,8 +71,6 @@ export function AnchoredCommentsPanel<TAnchor>({
   onSelectComment: (commentId: string) => void;
   /** New each time the selected thread should take the focus (picked on the canvas). */
   focusRequest?: number | undefined;
-  /** Where each thread's reply is written, for replies that outlive the open thread. */
-  replyDraftOf?: (commentId: string) => CommentDraft;
 }) {
   const [showResolved, setShowResolved] = useState(false);
   const namesById = useMemo(
@@ -141,7 +137,6 @@ export function AnchoredCommentsPanel<TAnchor>({
         people={people}
         namesById={namesById}
         onSelect={() => onSelectComment(thread.comment.id)}
-        replyDraft={replyDraftOf?.(thread.comment.id)}
       />
     );
   };

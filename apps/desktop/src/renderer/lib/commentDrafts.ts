@@ -1,6 +1,5 @@
-import type { CommentText } from "../components/doc-comment-field.tsx";
 import type { BoardNewComment } from "@zeke/board-editor";
-import { type LatestValue, latestValue } from "./latestValue.ts";
+import type { CommentText } from "../components/doc-comment-field.tsx";
 
 /** What a comment or reply field holds, and how its last send went. */
 export interface CommentDraftState {
@@ -10,10 +9,13 @@ export interface CommentDraftState {
   readonly error: string | null;
 }
 
-/** The text of one comment or reply being written, which may outlive the field it is written in. */
-export interface CommentDraft {
-  readonly get: () => CommentDraftState;
+interface Watched<A> {
+  readonly get: () => A;
   readonly subscribe: (listener: () => void) => () => void;
+}
+
+/** The text of one comment or reply being written, which outlives the field it is written in. */
+export interface CommentDraft extends Watched<CommentDraftState> {
   readonly change: (next: Partial<CommentDraftState>) => void;
 }
 
@@ -21,20 +23,60 @@ export const emptyCommentText: CommentText = { text: "", picks: [] };
 
 const emptyDraft: CommentDraftState = { value: emptyCommentText, sending: false, error: null };
 
-export const makeCommentDraft = (): CommentDraft => {
-  let state = emptyDraft;
-  const listeners = new Set<() => void>();
-  return {
-    get: () => state,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    change: (next) => {
-      state = { ...state, ...next };
-      for (const listener of listeners) listener();
-    },
+const placeOf = (accountId: string, key: string) => `${accountId} ${key}`;
+
+/** Values by account and key. One equal to nothing written takes no room. */
+const makeKept = <A>(empty: A, isEmpty: (value: A) => boolean) => {
+  const accounts = new Map<string, Map<string, A>>();
+  const listeners = new Map<string, Set<() => void>>();
+  const tell = (accountId: string, key: string) => {
+    for (const listener of listeners.get(placeOf(accountId, key)) ?? []) listener();
   };
+  return {
+    at: (accountId: string, key: string) => ({
+      get: () => accounts.get(accountId)?.get(key) ?? empty,
+      set: (value: A) => {
+        const values = accounts.get(accountId) ?? new Map<string, A>();
+        if (isEmpty(value)) values.delete(key);
+        else values.set(key, value);
+        if (values.size === 0) accounts.delete(accountId);
+        else accounts.set(accountId, values);
+        tell(accountId, key);
+      },
+      subscribe: (listener: () => void) => {
+        const place = placeOf(accountId, key);
+        const hearing = listeners.get(place) ?? new Set();
+        listeners.set(place, hearing.add(listener));
+        return () => {
+          hearing.delete(listener);
+          if (hearing.size === 0 && listeners.get(place) === hearing) listeners.delete(place);
+        };
+      },
+    }),
+    forgetAllBut: (accountIds: ReadonlySet<string>) => {
+      for (const [accountId, values] of accounts) {
+        if (accountIds.has(accountId)) continue;
+        accounts.delete(accountId);
+        for (const key of values.keys()) tell(accountId, key);
+      }
+    },
+    count: () => [...accounts.values()].reduce((sum, values) => sum + values.size, 0),
+  };
+};
+
+// In memory while the app runs, as comments are: they never reach the disk.
+const texts = makeKept(
+  emptyDraft,
+  ({ value, sending, error }) => value.text === "" && !sending && error === null,
+);
+const boardPlaces = makeKept<BoardNewComment | null>(null, (place) => place === null);
+
+/** Notes how a send went, unless the account signed out meanwhile and took the draft with it. */
+export const settleCommentDraft = (
+  draft: CommentDraft,
+  outcome: Partial<Omit<CommentDraftState, "sending">>,
+): void => {
+  if (draft.get().sending) draft.change({ ...outcome, sending: false });
 };
 
 /**
@@ -50,48 +92,49 @@ export const sendCommentDraft = async (
   draft.change({ sending: true, error: null });
   const error = await send(value);
   const isSent = error === null;
-  draft.change({
-    sending: false,
+  settleCommentDraft(draft, {
     error,
     ...(isSent && draft.get().value === value ? { value: emptyCommentText } : {}),
   });
   return isSent;
 };
 
-/** What someone wrote on one board and did not send yet. */
-export interface BoardCommentDrafts {
+/** What someone wrote on one document and did not send yet. */
+export interface DocumentCommentDrafts {
   readonly newComment: CommentDraft;
-  /** What the new comment is on, while its box is open. */
-  readonly place: LatestValue<BoardNewComment | null>;
   readonly replyTo: (commentId: string) => CommentDraft;
+  /** What a whiteboard's new comment is on, while its box is open. */
+  readonly boardPlace: Watched<BoardNewComment | null> & {
+    readonly set: (place: BoardNewComment | null) => void;
+  };
 }
 
-const makeBoardDrafts = (): BoardCommentDrafts => {
-  const replies = new Map<string, CommentDraft>();
+export const commentDraftsOf = ({
+  accountId,
+  workspaceId,
+  docId,
+}: {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly docId: string;
+}): DocumentCommentDrafts => {
+  const draftAt = (what: string): CommentDraft => {
+    const { get, set, subscribe } = texts.at(accountId, `${workspaceId} ${docId} ${what}`);
+    return { get, subscribe, change: (next) => set({ ...get(), ...next }) };
+  };
   return {
-    newComment: makeCommentDraft(),
-    place: latestValue<BoardNewComment | null>(null),
-    replyTo: (commentId) => {
-      const known = replies.get(commentId) ?? makeCommentDraft();
-      replies.set(commentId, known);
-      return known;
-    },
+    newComment: draftAt("new"),
+    replyTo: (commentId) => draftAt(`reply ${commentId}`),
+    boardPlace: boardPlaces.at(accountId, `${workspaceId} ${docId}`),
   };
 };
 
-const boards = new Map<string, BoardCommentDrafts>();
-
-/** Kept in memory while the app runs, as comments are: they never reach the disk. */
-export const boardCommentDrafts = {
-  of: (place: {
-    readonly accountId: string;
-    readonly workspaceId: string;
-    readonly docId: string;
-  }): BoardCommentDrafts => {
-    const key = `${place.accountId} ${place.workspaceId} ${place.docId}`;
-    const known = boards.get(key) ?? makeBoardDrafts();
-    boards.set(key, known);
-    return known;
-  },
-  reset: () => boards.clear(),
+/** Forgets what was written with any account but `accountIds`, those still signed in here. */
+export const keepCommentDraftsOf = (accountIds: Iterable<string>): void => {
+  const kept = new Set(accountIds);
+  texts.forgetAllBut(kept);
+  boardPlaces.forgetAllBut(kept);
 };
+
+/** How many texts are kept, for tests. */
+export const keptCommentDraftCount = texts.count;

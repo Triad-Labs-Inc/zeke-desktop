@@ -13,7 +13,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import * as Y from "yjs";
 import type { DocCommentEncoded, DocSessionState } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
-import { boardCommentDrafts } from "../src/renderer/lib/commentDrafts.ts";
+import { keepCommentDraftsOf, keptCommentDraftCount } from "../src/renderer/lib/commentDrafts.ts";
 import {
   channelsView,
   docsNav,
@@ -81,7 +81,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  boardCommentDrafts.reset();
+  keepCommentDraftsOf([]);
   window.localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -648,6 +648,61 @@ describe("A new comment", () => {
     expect(words().value).toBe("");
     expect(calls("createDocComment")).toEqual([]);
     expect(zeke.docUpdates).toEqual([]);
+  });
+
+  it("closes its box once sent, though the person left the board and came back meanwhile", async () => {
+    launch();
+    const { user } = await openBoard();
+    await waitFor(() => expect(pins()).toHaveLength(3));
+    const { zeke: api } = window;
+    const create = api.createDocComment.bind(api);
+    let answer = Promise.withResolvers<void>();
+    let isRefused = true;
+    window.zeke.createDocComment = async (...args) => {
+      await answer.promise;
+      return isRefused ? { status: "error", message: "You're offline." } : create(...args);
+    };
+    const sendAndLeave = async () => {
+      await user.click(within(newBox()).getByRole("button", { name: "Comment" }));
+      await goTo(user, "Launch ideas");
+      await goTo(user, boardName);
+      expect(words().value).toBe("Group these");
+      await act(async () => {
+        answer.resolve();
+        await Promise.resolve();
+      });
+    };
+    await commentHere(user);
+    await user.type(words(), "Group these");
+    await sendAndLeave();
+    await waitFor(() => expect(newBox().textContent).toContain("You're offline."));
+    expect(words().value).toBe("Group these");
+
+    answer = Promise.withResolvers<void>();
+    isRefused = false;
+    await sendAndLeave();
+    await waitFor(() => expect(screen.queryByRole("region", { name: "New comment" })).toBeNull());
+    await goTo(user, "Launch ideas");
+    await goTo(user, boardName);
+    expect(screen.queryByRole("region", { name: "New comment" })).toBeNull();
+    expect(keptCommentDraftCount()).toBe(0);
+  });
+
+  it("is forgotten with the replies once the account signs out", async () => {
+    const { zeke } = launch();
+    const { user } = await openBoard();
+    await waitFor(() => expect(pins()).toHaveLength(3));
+    await user.click(pin(/^Comment 1/));
+    // Showing threads keeps nothing.
+    expect(keptCommentDraftCount()).toBe(0);
+    await user.type(reply(), "Half a reply");
+    await commentHere(user);
+    await user.type(words(), "Half a comment");
+    expect(keptCommentDraftCount()).toBe(2);
+    act(() => zeke.push({ ...oneAccount, accounts: [{ ...adaAccount, status: "checking" }] }));
+    expect(keptCommentDraftCount()).toBe(2);
+    act(() => zeke.push({ ...oneAccount, accounts: [{ ...adaAccount, status: "signed-out" }] }));
+    expect(keptCommentDraftCount()).toBe(0);
   });
 
   it("leaves the words of a reply where they were, thread by thread", async () => {

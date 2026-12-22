@@ -11,6 +11,7 @@ import {
 } from "@zeke/shared/studioSlides";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { commentKeys, isCommentKey } from "../../lib/commentKeys.ts";
+import type { CommentDraft } from "../../lib/commentDrafts.ts";
 import type { SharePerson } from "../../lib/docShare.ts";
 import {
   type SlideCommentSelection,
@@ -209,6 +210,7 @@ export function SlideCommentDraftBox({
   slideNumber,
   you,
   people,
+  kept,
   onSend,
   onCancel,
 }: {
@@ -218,6 +220,8 @@ export function SlideCommentDraftBox({
   slideNumber: number;
   you: CommentAuthor;
   people: ReadonlyArray<SharePerson>;
+  /** Where the text is written, which outlives the box. */
+  kept: CommentDraft;
   onSend: (body: string, mentionedUserIds: ReadonlyArray<string>) => Promise<string | null>;
   onCancel: () => void;
 }) {
@@ -231,6 +235,13 @@ export function SlideCommentDraftBox({
 
   // Once made, the host closes the box: there is nothing to do here after a send.
   return (
-    <NewCommentBox label={label} you={you} people={people} onSend={onSend} onCancel={onCancel} />
+    <NewCommentBox
+      label={label}
+      you={you}
+      people={people}
+      kept={kept}
+      onSend={onSend}
+      onCancel={onCancel}
+    />
   );
 }

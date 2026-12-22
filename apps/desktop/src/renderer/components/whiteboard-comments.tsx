@@ -13,6 +13,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import type * as Y from "yjs";
 import {
@@ -21,7 +22,6 @@ import {
   boardCommentPins,
   boardCommentsView,
 } from "../lib/boardComments.ts";
-import { boardCommentDrafts } from "../lib/commentDrafts.ts";
 import { commentKeys } from "../lib/commentKeys.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
 import type { SharePerson } from "../lib/docShare.ts";
@@ -175,33 +175,43 @@ export function useWhiteboardComments({
     else board.current?.focus();
   };
 
-  const drafts = useMemo(
-    () => boardCommentDrafts.of({ accountId, workspaceId, docId }),
-    [accountId, workspaceId, docId],
+  // The box is open while there is a place for it: a send that succeeds clears that place, though
+  // the box it went from may be gone, and this be another, opened as the person came back.
+  const { createComment, drafts } = controller;
+  const { boardPlace, newComment } = drafts;
+  const kept = useSyncExternalStore(boardPlace.subscribe, boardPlace.get);
+  const [before] = useState(() =>
+    newComment.get().value.text.trim() === "" ? null : boardPlace.get(),
   );
-  const [draft, setDraft] = useState<Draft | null>(() => {
-    const kept = drafts.place.get();
-    if (kept === null || drafts.newComment.get().value.text.trim() === "") return null;
-    return { ...kept, key: 0, isFromBefore: true };
-  });
+  const [started, setStarted] = useState<{
+    readonly comment: BoardNewComment | null;
+    readonly key: number;
+  }>({ comment: null, key: 0 });
+  const draft = useMemo((): Draft | null => {
+    if (kept === null || (kept !== started.comment && kept !== before)) return null;
+    return { ...kept, key: started.key, isFromBefore: kept !== started.comment };
+  }, [kept, started, before]);
   // Read when a send is answered: the person may have closed the box, or begun another, meanwhile.
   const openDraftKey = useRef<number | null>(null);
   useEffect(() => {
     openDraftKey.current = draft?.key ?? null;
   }, [draft]);
-  const closeDraft = useCallback(() => {
-    drafts.place.set(null);
-    setDraft(null);
-  }, [drafts]);
+  // A box left with nothing written in it is not opened again.
+  useEffect(
+    () => () => {
+      if (newComment.get().value.text.trim() === "") boardPlace.set(null);
+    },
+    [newComment, boardPlace],
+  );
+  const closeDraft = useCallback(() => boardPlace.set(null), [boardPlace]);
   const onStart = useCallback(
     (comment: BoardNewComment) => {
-      drafts.place.set(comment);
-      setDraft((last) => ({ ...comment, key: (last?.key ?? 0) + 1, isFromBefore: false }));
+      boardPlace.set(comment);
+      setStarted(({ key }) => ({ comment, key: key + 1 }));
     },
-    [drafts],
+    [boardPlace],
   );
 
-  const { createComment } = controller;
   const you = useMemo(
     () => ({ userId: accountId, name: people.find((person) => person.isYou)?.name ?? "You" }),
     [accountId, people],
@@ -231,19 +241,21 @@ export function useWhiteboardComments({
                   label={label}
                   you={you}
                   people={people}
-                  kept={drafts.newComment}
+                  kept={newComment}
                   autoFocus={!draft.isFromBefore}
-                  onSend={(body, mentionedUserIds) =>
-                    createComment(boardCommentInput(draft, body, mentionedUserIds), (made) => {
-                      if (openDraftKey.current === draft.key) focusThread(made.id);
-                    })
-                  }
-                  onSent={closeDraft}
-                  onEscape={closeDraft}
-                  onCancel={() => {
-                    drafts.newComment.change({ value: { text: "", picks: [] }, error: null });
-                    closeDraft();
+                  onSend={async (body, mentionedUserIds) => {
+                    const place = boardPlace.get();
+                    const error = await createComment(
+                      boardCommentInput(draft, body, mentionedUserIds),
+                      (made) => {
+                        if (openDraftKey.current === draft.key) focusThread(made.id);
+                      },
+                    );
+                    if (error === null && boardPlace.get() === place) boardPlace.set(null);
+                    return error;
                   }}
+                  onEscape={closeDraft}
+                  onCancel={closeDraft}
                 />
               ),
             },
@@ -259,7 +271,8 @@ export function useWhiteboardComments({
     draft,
     you,
     people,
-    drafts,
+    boardPlace,
+    newComment,
     createComment,
     focusThread,
     closeDraft,
@@ -299,7 +312,6 @@ export function useWhiteboardComments({
             activeCommentId={activeCommentId}
             onSelectComment={selectThread}
             focusRequest={side.focusRequest}
-            replyDraftOf={drafts.replyTo}
           />
         </aside>
       ),

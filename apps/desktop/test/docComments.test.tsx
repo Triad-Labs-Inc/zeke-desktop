@@ -6,9 +6,11 @@ import { commentMarkAttrKey, docYjsFragmentName } from "@zeke/doc-format";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DocEncoded, DocSessionState } from "../src/docsIpc.ts";
+import { keepCommentDraftsOf } from "../src/renderer/lib/commentDrafts.ts";
 import { App } from "../src/renderer/App.tsx";
 import {
   channelsView,
+  docsNav,
   engineDocs,
   engineId,
   installEditorShims,
@@ -24,6 +26,7 @@ installEditorShims();
 
 afterEach(() => {
   cleanup();
+  keepCommentDraftsOf([]);
   window.localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -113,7 +116,7 @@ function setUp(role: DocEncoded["role"]) {
     workspaces: workspacesAs(),
     channels: channelsView(),
     members: membersView,
-    docs: engineDocs([board(role)]),
+    docs: engineDocs([board(role), fakeDoc("d-other", "Elsewhere")]),
     comments: [graceComment, resolvedComment, otherDocComment],
   });
   return { zeke, user: userEvent.setup() };
@@ -123,6 +126,7 @@ function setUp(role: DocEncoded["role"]) {
 async function openBoard(
   zeke: ReturnType<typeof stubZeke>,
   user: ReturnType<typeof userEvent.setup>,
+  sessionId = "s-1",
 ) {
   const nav = await openDocsPlace(user);
   await user.click(within(nav).getByRole("button", { name: "Board update" }));
@@ -132,7 +136,7 @@ async function openBoard(
     if (element === null) throw new Error("The doc's body did not render.");
     return element;
   });
-  act(() => zeke.pushDocSessionEvent({ kind: "update", sessionId: "s-1", update: boardText() }));
+  act(() => zeke.pushDocSessionEvent({ kind: "update", sessionId, update: boardText() }));
   await waitFor(() => expect(body.textContent).toBe("Beta activation is 62%."));
   return { page, body };
 }
@@ -339,6 +343,8 @@ describe("Comments for a commenter", () => {
   });
 });
 
+const openThread = () => document.querySelector<HTMLElement>(`[data-comment-card="${openId}"]`)!;
+
 describe("Comments for an editor", () => {
   it("comments from the formatting bar, replies and resolves", async () => {
     const { zeke, user } = setUp("edit");
@@ -390,6 +396,32 @@ describe("Comments for an editor", () => {
     expect(within(panel).queryByRole("region", { name: "New comment" })).toBeNull();
     expect(body.querySelector(".zeke-doc-comment--draft")).toBeNull();
     expect(callsOf(zeke, "createDocComment")).toEqual([]);
+  });
+
+  it("keeps a reply and a new comment not sent yet while another doc is open", async () => {
+    const { zeke, user } = setUp("edit");
+    render(<App />);
+    const { page, body } = await openBoard(zeke, user);
+    await user.click(await within(page).findByRole("button", { name: /^Comments/ }));
+    await waitFor(() => expect(openThread()).toBeTruthy());
+    await user.click(openThread());
+    await user.type(screen.getByRole("combobox", { name: "Reply" }), "Half a reply");
+    const comment = async (from: HTMLElement) => {
+      await selectText(from, 1, 5);
+      const toolbar = await screen.findByRole("toolbar", { name: "Formatting" });
+      await user.click(within(toolbar).getByRole("button", { name: "Comment" }));
+      return screen.findByRole<HTMLTextAreaElement>("combobox", { name: "Comment" });
+    };
+    await user.type(await comment(body), "Half a comment");
+    await user.click(within(docsNav()).getByRole("button", { name: "Elsewhere" }));
+    await screen.findByRole("main", { name: "Elsewhere" });
+
+    const again = await openBoard(zeke, user, "s-3");
+    await user.click(await within(again.page).findByRole("button", { name: /^Comments/ }));
+    await waitFor(() => expect(openThread()).toBeTruthy());
+    await user.click(openThread());
+    expect(screen.getByRole("combobox", { name: "Reply" })).toHaveProperty("value", "Half a reply");
+    expect((await comment(again.body)).value).toBe("Half a comment");
   });
 
   it("keeps a newer draft when an earlier, dropped one's send comes back", async () => {

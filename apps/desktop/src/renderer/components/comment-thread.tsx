@@ -1,10 +1,11 @@
-import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { DocCommentEncoded, DocCommentReplyEncoded } from "../../docsIpc.ts";
 import {
   type CommentDraft,
   type CommentDraftState,
-  makeCommentDraft,
+  emptyCommentText,
   sendCommentDraft,
+  settleCommentDraft,
 } from "../lib/commentDrafts.ts";
 import { bodySegments, isOpenComment, mentionedIdsIn } from "../lib/docComments.ts";
 import type { SharePerson } from "../lib/docShare.ts";
@@ -30,7 +31,10 @@ import { Button } from "./ui/button.tsx";
 export type CommentThreadLook = "doc" | "anchored";
 
 /** What a thread needs to reply to and resolve its comment. */
-export type CommentThreadActions = Pick<DocCommentsController, "replyToComment" | "setResolved">;
+export type CommentThreadActions = Pick<
+  DocCommentsController,
+  "replyToComment" | "setResolved" | "drafts"
+>;
 
 /** Someone writing a comment. */
 export interface CommentAuthor {
@@ -110,13 +114,16 @@ export function CommentMessage({
 
 export const repliesWord = (count: number) => (count === 1 ? "1 reply" : `${count} replies`);
 
-/** The text in `kept`, or in a draft that goes with the field when there is none. */
-function useCommentDraft(
-  kept: CommentDraft | undefined,
-): readonly [CommentDraft, CommentDraftState] {
-  const [own] = useState(makeCommentDraft);
-  const draft = kept ?? own;
-  return [draft, useSyncExternalStore(draft.subscribe, draft.get)];
+/** What `draft` holds. A failure with no text left to send again goes with the field. */
+function useCommentDraft(draft: CommentDraft): CommentDraftState {
+  useEffect(
+    () => () => {
+      const { value, error } = draft.get();
+      if (error !== null && value.text === "") draft.change({ error: null });
+    },
+    [draft],
+  );
+  return useSyncExternalStore(draft.subscribe, draft.get);
 }
 
 /**
@@ -129,16 +136,15 @@ export function CommentReplyBar({
   actions,
   people,
   look,
-  kept,
 }: {
   comment: DocCommentEncoded;
   actions: CommentThreadActions;
   people: ReadonlyArray<SharePerson>;
   look: CommentThreadLook;
-  /** Where the reply is written, when it outlives this box. */
-  kept?: CommentDraft | undefined;
 }) {
-  const [draft, { value, sending: busy, error }] = useCommentDraft(kept);
+  const { drafts } = actions;
+  const draft = useMemo(() => drafts.replyTo(comment.id), [drafts, comment.id]);
+  const { value, sending: busy, error } = useCommentDraft(draft);
   const setValue = (next: CommentText) => draft.change({ value: next });
   const resolved = !isOpenComment(comment);
   const reply = () =>
@@ -153,7 +159,7 @@ export function CommentReplyBar({
     draft.change({ sending: true });
     void actions
       .setResolved(comment.id, !resolved)
-      .then((failure) => draft.change({ sending: false, error: failure }));
+      .then((failure) => settleCommentDraft(draft, { error: failure }));
   };
 
   if (look === "anchored") {
@@ -229,7 +235,6 @@ export function CommentThreadCard({
   people,
   namesById,
   onSelect,
-  replyDraft,
 }: {
   comment: DocCommentEncoded;
   active: boolean;
@@ -240,8 +245,6 @@ export function CommentThreadCard({
   people: ReadonlyArray<SharePerson>;
   namesById: ReadonlyMap<string, string>;
   onSelect: () => void;
-  /** Where its reply is written, when it outlives the open card. */
-  replyDraft?: CommentDraft | undefined;
 }) {
   const resolved = !isOpenComment(comment);
   const anchored = look === "anchored";
@@ -294,13 +297,7 @@ export function CommentThreadCard({
               Resolved by {comment.resolvedByName}
             </p>
           ) : null}
-          <CommentReplyBar
-            comment={comment}
-            actions={actions}
-            people={people}
-            look={look}
-            kept={replyDraft}
-          />
+          <CommentReplyBar comment={comment} actions={actions} people={people} look={look} />
         </>
       ) : null}
     </article>
@@ -312,15 +309,15 @@ export function CommentThreadCard({
  * written in (a doc's, a slide's, a cell's): `send` sends the text once,
  * never while a send is out or the text is empty, and keeps it with the
  * calm sentence `onSend` answers when the comment could not be made.
- * `onSent` runs once it was, unless the box closed meanwhile.
+ * `onSent` runs once it was, unless the box closed meanwhile. The text is
+ * written in `draft`, which outlives the box until `drop`.
  */
 export function useCommentSend(
+  draft: CommentDraft,
   onSend: (text: CommentText) => Promise<string | null>,
   onSent?: () => void,
-  /** Where the text is written, when it outlives the box. */
-  kept?: CommentDraft,
 ) {
-  const [draft, { value, sending, error }] = useCommentDraft(kept);
+  const { value, sending, error } = useCommentDraft(draft);
   // Closed while its send was out: the answer belongs to no box any more.
   const mounted = useRef(true);
   useEffect(() => {
@@ -341,6 +338,8 @@ export function useCommentSend(
     sending,
     error,
     send,
+    /** The person gives the text up. */
+    drop: () => draft.change({ value: emptyCommentText, error: null }),
   };
 }
 
@@ -354,17 +353,24 @@ export function useCommentSend(
 export function CommentComposerCore({
   you,
   people,
+  kept,
   onSend,
   onDone,
 }: {
   you: CommentAuthor;
   people: ReadonlyArray<SharePerson>;
+  /** Where the text is written, which outlives the box. */
+  kept: CommentDraft;
   onSend: (text: CommentText) => Promise<string | null>;
   onDone: (sent: boolean) => void;
 }) {
-  const { value, setValue, empty, sending, error, send } = useCommentSend(onSend, () =>
+  const { value, setValue, empty, sending, error, send, drop } = useCommentSend(kept, onSend, () =>
     onDone(true),
   );
+  const cancel = () => {
+    drop();
+    onDone(false);
+  };
 
   return (
     <>
@@ -378,7 +384,7 @@ export function CommentComposerCore({
           placeholder="Add a comment"
           submitOn="mod-enter"
           onSubmit={send}
-          onEscape={() => onDone(false)}
+          onEscape={cancel}
           autoFocus
         />
       </div>
@@ -389,7 +395,7 @@ export function CommentComposerCore({
           <Button
             variant="outline"
             className="h-7 rounded-[7px] border-border px-2.5 text-[13px]/[18px]"
-            onClick={() => onDone(false)}
+            onClick={cancel}
           >
             Cancel
           </Button>
@@ -411,34 +417,36 @@ export function CommentComposerCore({
  * whiteboard, beside what it is on: the writer's avatar and `label`, the
  * text with `@`, then Cancel and Comment. `onSend` answers `null` once the
  * comment is made, or one calm sentence, shown under the text, which stays.
- * Cmd/Ctrl+Enter sends.
+ * Cmd/Ctrl+Enter sends. Cancel gives the text up, and so does Escape
+ * without an `onEscape` of its own.
  */
 export function NewCommentBox({
   label,
   you,
   people,
-  onSend,
-  onSent,
-  onCancel,
-  onEscape = onCancel,
   kept,
+  onSend,
+  onCancel,
+  onEscape,
   autoFocus = true,
 }: {
   label: string;
   you: CommentAuthor;
   people: ReadonlyArray<SharePerson>;
+  /** Where the text is written, which outlives the box. */
+  kept: CommentDraft;
   onSend: (body: string, mentionedUserIds: ReadonlyArray<string>) => Promise<string | null>;
-  onSent?: () => void;
   onCancel: () => void;
   onEscape?: () => void;
-  kept?: CommentDraft;
   autoFocus?: boolean;
 }) {
-  const { value, setValue, empty, sending, error, send } = useCommentSend(
-    (text) => onSend(text.text, mentionedIdsIn(text.text, text.picks)),
-    onSent,
-    kept,
+  const { value, setValue, empty, sending, error, send, drop } = useCommentSend(kept, (text) =>
+    onSend(text.text, mentionedIdsIn(text.text, text.picks)),
   );
+  const cancel = () => {
+    drop();
+    onCancel();
+  };
   return (
     <section
       aria-label="New comment"
@@ -457,7 +465,7 @@ export function NewCommentBox({
           placeholder="Add a comment"
           submitOn="mod-enter"
           onSubmit={send}
-          onEscape={onEscape}
+          onEscape={onEscape ?? cancel}
           autoFocus={autoFocus}
           className="text-[13px]/[19px]"
         />
@@ -468,7 +476,7 @@ export function NewCommentBox({
           type="button"
           variant="outline"
           className="h-auto rounded-lg px-[10px] py-1 text-[12px] font-medium"
-          onClick={onCancel}
+          onClick={cancel}
         >
           Cancel
         </Button>
