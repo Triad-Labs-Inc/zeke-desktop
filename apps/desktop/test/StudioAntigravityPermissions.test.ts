@@ -1044,7 +1044,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
     const library = path.join(studio, "library");
     const codebase = path.join(studio, "code", "r1");
     const workDir = path.join(studio, "threads", "t1");
-    for (const dir of [library, codebase, path.join(workDir, "src")]) {
+    for (const dir of [library, codebase, path.join(workDir, "src", "deep")]) {
       mkdirSync(dir, { recursive: true });
     }
     const outcomeOf = async (toolCall: Record<string, unknown>) => {
@@ -1105,6 +1105,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       "cd src && npm start & cat ../../library/x",
       "pushd src && ls && popd && rm -rf ../../library",
       "cd src && cd missing; cat ../../../library/x",
+      "false && cd src/deep; rm -rf ../../library",
       "rm -rf //",
       "cd missing 2>/dev/null || cat ../../library/x",
       'cd "$(git rev-parse --show-toplevel)" && rm -rf ../../library',

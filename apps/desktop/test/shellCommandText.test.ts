@@ -30,6 +30,8 @@ describe("Shell command text", () => {
       ["(cd a && ls)", [""]],
       ["pushd a && popd", [""]],
       ["mkdir new; cd new", ["new"]],
+      ["mkdir -p new && cd new", ["new"]],
+      ["false && cd a || exit 1", ["a"]],
       ["cd missing || exit 1", ["missing"]],
       // Only text, or run by another shell.
       ["echo 'x; cd a'", [""]],
@@ -38,6 +40,11 @@ describe("Shell command text", () => {
       ["cat > f <<'E-F'\ncd a\nE-F", [""]],
       // It may not have moved, so both.
       ["cd missing", ["", "missing"]],
+      ["false && cd a", ["", "a"]],
+      ["false &&\ncd a", ["", "a"]],
+      ["(false) && cd a", ["", "a"]],
+      ["cd missing && (ls; ls)", ["", "missing"]],
+      ["cd a; false && cd b; cd -", ["", "a"]],
       ["cd a | cat", ["", "a"]],
       ["cd a && ls &", ["", "a"]],
       ["if x; then cd a; fi", ["", "a"]],

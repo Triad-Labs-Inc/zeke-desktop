@@ -222,6 +222,15 @@ const heredocKind = (pipeline: ReadonlyArray<Statement>): ShellCommandPart["kind
 const either = (left: ReadonlyArray<string>, right: ReadonlyArray<string>): ReadonlyArray<string> =>
   Array.from(new Set([...left, ...right]));
 
+/** Commands whose failure we rule out; a `cd` is judged by its folder instead. */
+const alwaysSucceeds = (program: ReadonlyArray<ShellWord>): boolean => {
+  const name = path.basename(program[0]?.value ?? "");
+  return (
+    /^(?:|:|true|echo|export|cd|pushd|popd)$/.test(name) ||
+    (name === "mkdir" && program.some(({ value }) => /^-\w*p/.test(value)))
+  );
+};
+
 const leavesScript = (statement: Statement | undefined): boolean =>
   statement !== undefined && /^(?:exit|return)$/.test(programName(statement.words));
 
@@ -257,8 +266,14 @@ export const splitShellCommand = (
     let visited = startDirs;
     const pushed: Array<ReadonlyArray<string>> = [];
     let isCertain = true;
+    // Whether something earlier in the list could fail, so that a later `cd` never runs.
+    let mayStop = false;
     let sawBlock = false;
-    const outer: Array<ReadonlyArray<string>> = [];
+    const outer: Array<{
+      readonly dirs: ReadonlyArray<string>;
+      readonly visited: ReadonlyArray<string>;
+      readonly isCertain: boolean;
+    }> = [];
 
     for (const [position, { text, words, end, bodies }] of statements.entries()) {
       const program = programWords(words);
@@ -286,6 +301,7 @@ export const splitShellCommand = (
         parts.push({ text, words, baseDirs: dirs, kind: "command" });
       }
 
+      mayStop ||= !alwaysSucceeds(program);
       if (name === "mkdir") {
         for (const { value } of program.slice(1)) {
           for (const dir of dirs) {
@@ -298,6 +314,7 @@ export const splitShellCommand = (
         const folder =
           target === undefined || /^(?:\d*[<>]|\d$)/.test(target.value) ? null : target.value;
         const before = dirs;
+        isCertain &&= !mayStop;
         if (name === "popd") {
           dirs = pushed.pop() ?? before;
         } else if (folder === "-") {
@@ -320,19 +337,28 @@ export const splitShellCommand = (
         if (sawBlock) {
           dirs = either(before, dirs);
         }
-        previousDirs = before;
+        previousDirs = isCertain ? before : either(previousDirs, before);
         visited = either(visited, dirs);
       }
 
+      const continuesLine =
+        end === "\n" &&
+        words.length === 0 &&
+        /^(?:&&|\|\||\||\|&)$/.test(statements[position - 1]?.end ?? "");
       if (end === "(") {
-        outer.push(dirs);
+        outer.push({ dirs, visited, isCertain });
         visited = dirs;
+        isCertain = true;
+        mayStop = false;
       } else if (end === ")") {
-        dirs = outer.pop() ?? dirs;
-        visited = dirs;
+        ({ dirs, visited, isCertain } = outer.pop() ?? { dirs, visited, isCertain: false });
+        mayStop = true;
+      } else if (continuesLine) {
+        // `a &&` with `b` on the next line is still one list.
       } else if (end === "||" && leavesScript(statements[position + 1])) {
         // `cd folder || exit`: whatever follows only runs in the new folder.
         isCertain = true;
+        mayStop = false;
         visited = dirs;
       } else if (end === "||" || end.startsWith("|") || end === "&" || end === "`") {
         dirs = either(visited, dirs);
@@ -343,6 +369,7 @@ export const splitShellCommand = (
         }
         visited = dirs;
         isCertain = true;
+        mayStop = false;
       }
 
       for (const { body, owner } of bodies) {
