@@ -12,6 +12,7 @@ export {
   type NewWhiteboardItem,
   reorderWhiteboardItems,
   setWhiteboardArrowEnd,
+  setWhiteboardCardTarget,
   setWhiteboardItemBoxes,
   setWhiteboardLook,
   styleWhiteboardItems,
