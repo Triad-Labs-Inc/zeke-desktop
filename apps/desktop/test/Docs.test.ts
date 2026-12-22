@@ -992,6 +992,48 @@ describe("Docs IPC handlers", () => {
     }),
   );
 
+  it.effect("pass on the window's place on a board, and nothing that is not one", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.notes.kind = "whiteboard";
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeDocsIpcHandlers;
+          const opened = yield* handlers[IpcChannel.openDoc]({
+            accountId: ada.id,
+            workspaceId: setup.engine,
+            docId: setup.notes.id,
+          });
+          if (opened.status !== "opened") throw new Error(opened.message);
+          const cursors = () =>
+            (setup.docRoom.openSockets(setup.notes.id)[0]?.received ?? []).flatMap((frame) =>
+              typeof frame !== "string" && frame.kind === "Cursor" ? [frame.board] : [],
+            );
+          yield* waitUntil(
+            "the room's hello",
+            () => (setup.docRoom.openSockets(setup.notes.id)[0]?.received.length ?? 0) > 0,
+          );
+          const board = {
+            pointer: { x: 1, y: 2 },
+            itemIds: ["a"],
+            drag: null,
+            stroke: { points: [0, 0, 4, 4], color: "ink", width: 5 },
+          };
+          const place = (value: unknown) =>
+            handlers[IpcChannel.sendDocCursor]({
+              sessionId: opened.sessionId,
+              place: { kind: "board", board: value },
+            });
+          yield* place({ ...board, pointer: { x: Number.POSITIVE_INFINITY, y: 0 } });
+          yield* place({ ...board, stroke: { ...board.stroke, points: [1] } });
+          yield* place(board);
+          yield* waitUntil("the place sent", () => cursors().length > 0);
+          assert.deepStrictEqual(cursors(), [board]);
+        }),
+      );
+    }),
+  );
+
   it("take the window's edits by send, never sendSync, behind the same sender check", () => {
     const preload = source("src/preload/index.ts");
     assert.notInclude(preload, "sendSync");

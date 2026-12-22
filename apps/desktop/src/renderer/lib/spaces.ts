@@ -86,6 +86,7 @@ export const spaceTabs: ReadonlyArray<{ readonly tab: SpaceTab; readonly label: 
   { tab: "doc", label: "Docs" },
   { tab: "slides", label: "Slides" },
   { tab: "sheets", label: "Sheets" },
+  { tab: "whiteboard", label: "Whiteboards" },
 ];
 
 /** How many documents each tab holds. */
