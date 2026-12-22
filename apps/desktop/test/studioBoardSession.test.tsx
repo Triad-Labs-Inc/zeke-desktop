@@ -1,0 +1,390 @@
+import { studioBoardFromYDoc, studioBoardToYDoc } from "@zeke/doc-format/whiteboardFile";
+import {
+  addWhiteboardItems,
+  deleteWhiteboardItems,
+  moveWhiteboardItems,
+  type NewWhiteboardItem,
+  readWhiteboardFromYDoc,
+  setWhiteboardLook,
+  styleWhiteboardItems,
+  whiteboardItemText,
+} from "@zeke/doc-format/whiteboardEditing";
+import type { StudioDocumentAssetRef, StudioDocumentPatchRequest } from "@zeke/shared";
+import type { StudioBoardBody, StudioFrozenCard } from "@zeke/shared/studioBoards";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as Y from "yjs";
+import {
+  boardSaveDelayMs,
+  boardSaveMaxDelayMs,
+  StudioBoardSession,
+} from "../src/renderer/lib/studioBoardSession.ts";
+import type { StudioBoardFile } from "../src/renderer/lib/studioStoreTypes.ts";
+import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../src/studioIpc.ts";
+
+/**
+ * An open private whiteboard and its file: every edit is saved a moment
+ * later or at once on closing, and a version saved elsewhere joins the open
+ * board instead of replacing it or losing to it.
+ */
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const sticky = (id: string, text: string, x = 0): NewWhiteboardItem => ({
+  id,
+  type: "sticky",
+  box: [x, 0, 160, 160],
+  color: "yellow",
+  text,
+});
+
+type Refusal = Extract<StudioDocumentIpcAnswer<StudioDocumentPatchResult>, { ok: false }>;
+
+/** The board's file as main keeps it, with the same check of the version a save builds on. */
+const fakeFile = (...items: ReadonlyArray<NewWhiteboardItem>) => {
+  const empty = studioBoardToYDoc({ version: 1, look: "clean", items: [] });
+  addWhiteboardItems(empty, items);
+  let latest: StudioBoardFile & { readonly versionNumber: number } = {
+    versionNumber: 1,
+    title: "Plan",
+    body: studioBoardFromYDoc(empty),
+    assets: [],
+  };
+  const patches: Array<StudioDocumentPatchRequest> = [];
+  let refusal: Refusal | null = null;
+  let arrive: Promise<void> = Promise.resolve();
+  const save = (request: StudioDocumentPatchRequest) => {
+    let { title, body, assets } = latest;
+    for (const op of request.ops) {
+      if (op.op === "set_title") title = op.title;
+      // As it crosses to main: nothing of the window's own objects.
+      if (op.op === "replace_body") body = structuredClone(op.body) as StudioBoardBody;
+      if (op.op === "upsert_asset") assets = [...assets, op.asset];
+    }
+    latest = { versionNumber: latest.versionNumber + 1, title, body, assets };
+  };
+  const patch = async (
+    request: StudioDocumentPatchRequest,
+  ): Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>> => {
+    patches.push(request);
+    await arrive;
+    if (refusal !== null) return refusal;
+    if (request.expectedBaseVersionNumber !== latest.versionNumber) {
+      return { ok: false, error: "version_conflict", message: "It moved." };
+    }
+    save(request);
+    const { title, body, assets, versionNumber } = latest;
+    return {
+      ok: true,
+      data: { document: { title, body, assets }, version: { versionNumber } },
+    } as never;
+  };
+  return {
+    patches,
+    access: { patch, readLatest: () => Promise.resolve(latest) },
+    latest: () => latest,
+    items: () => readWhiteboardFromYDoc(studioBoardToYDoc(latest.body)).items,
+    /** Another window or an agent saves the file. */
+    changeElsewhere: (
+      edit: (ydoc: Y.Doc) => void,
+      more: { title?: string; assets?: ReadonlyArray<StudioDocumentAssetRef> } = {},
+    ) => {
+      const ydoc = studioBoardToYDoc(latest.body);
+      edit(ydoc);
+      latest = {
+        ...latest,
+        ...more,
+        versionNumber: latest.versionNumber + 1,
+        body: studioBoardFromYDoc(ydoc),
+      };
+      return latest;
+    },
+    refuse: (next: Refusal | null) => {
+      refusal = next;
+    },
+    hold: () => {
+      const held = Promise.withResolvers<void>();
+      arrive = held.promise;
+      return held.resolve;
+    },
+  };
+};
+
+const openOn = (file: ReturnType<typeof fakeFile>, readOnly = false) => {
+  const session = new StudioBoardSession({
+    fileId: "board",
+    file: file.latest(),
+    scope: { accountId: "ada", workspaceId: "w" },
+    readOnly,
+    access: file.access,
+  });
+  const close = session.open();
+  return {
+    session,
+    close,
+    items: () => readWhiteboardFromYDoc(session.ydoc).items,
+    item: (id: string) => readWhiteboardFromYDoc(session.ydoc).items.find((each) => each.id === id),
+  };
+};
+
+const pause = (ms = boardSaveDelayMs) => vi.advanceTimersByTimeAsync(ms);
+const box = (x: number, y = 0) => ({ box: [x, y, 160, 160] });
+
+describe("saving a private whiteboard", () => {
+  it("saves once, a moment after the last of several edits, and nothing when opened", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const { session } = openOn(file);
+    await pause(10_000);
+    expect(file.patches).toHaveLength(0);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    await pause(boardSaveDelayMs - 1);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    expect(session.state().status).toBe("saving");
+    await pause(boardSaveDelayMs - 1);
+    expect(file.patches).toHaveLength(0);
+    await pause(1);
+    expect(file.patches).toHaveLength(1);
+    expect(file.items()).toMatchObject([box(20)]);
+    expect(session.state()).toMatchObject({ status: "saved", error: null });
+  });
+
+  it("does not wait for someone who never pauses", async () => {
+    const file = fakeFile(sticky("a", ""));
+    const { session } = openOn(file);
+    for (let spent = 0; spent < boardSaveMaxDelayMs + 200; spent += 200) {
+      whiteboardItemText(session.ydoc, "a")!.insert(0, "x");
+      await pause(200);
+    }
+    expect(file.patches.length).toBeGreaterThan(0);
+  });
+
+  it("saves what is left when it closes at once after an edit, one save on its way too", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const { session, close } = openOn(file);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    const arrive = file.hold();
+    await pause();
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    session.setTitle("Week one");
+    close();
+    arrive();
+    await pause(0);
+    expect(file.items()).toMatchObject([box(20)]);
+    expect(file.latest().title).toBe("Week one");
+    expect(session.ydoc.isDestroyed).toBe(true);
+  });
+
+  it("goes on when it is closed and shown again at once", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const { session, close } = openOn(file);
+    close();
+    session.open();
+    await pause(0);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    await pause();
+    expect(file.items()).toMatchObject([box(10)]);
+  });
+
+  it("writes no version for an edit that was taken back", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const { session } = openOn(file);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    moveWhiteboardItems(session.ydoc, ["a"], -10, 0);
+    await pause();
+    expect(file.patches).toHaveLength(0);
+    expect(session.state().status).toBe("saved");
+  });
+
+  it("says what went wrong, and saves everything once it can", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const { session } = openOn(file);
+    file.refuse({ ok: false, error: "storage_error", message: "The disk is full." });
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    await pause();
+    expect(session.state()).toMatchObject({ status: "unsaved", error: "The disk is full." });
+    file.refuse(null);
+    session.setTitle("Plan B");
+    await pause();
+    expect(file.items()).toMatchObject([box(10)]);
+    expect(session.state()).toMatchObject({ status: "saved", error: null });
+  });
+
+  it("keeps the old name while the new one is empty", async () => {
+    const file = fakeFile();
+    const { session } = openOn(file);
+    session.setTitle("   ");
+    await pause();
+    expect(file.latest().title).toBe("Plan");
+  });
+
+  it("never saves an older version", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const { session, close } = openOn(file, true);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    session.setTitle("Mine");
+    close();
+    await pause(10_000);
+    expect(file.patches).toHaveLength(0);
+  });
+
+  it("declares a picture with the save that shows it, and again when an undo brings it back", async () => {
+    const file = fakeFile();
+    const { session } = openOn(file);
+    const asset = { assetId: "p1", libraryFileId: "lib1", mimeType: "image/png" };
+    session.addAsset(asset);
+    addWhiteboardItems(session.ydoc, [
+      { id: "p", type: "picture", box: [0, 0, 10, 10], assetId: "p1" },
+    ]);
+    await pause();
+    expect(file.latest().assets).toEqual([asset]);
+    // Main lets go of a picture nothing shows; here it comes back.
+    await session.takeSaved(
+      file.changeElsewhere((ydoc) => deleteWhiteboardItems(ydoc, ["p"]), { assets: [] }),
+    );
+    addWhiteboardItems(session.ydoc, [
+      { id: "q", type: "picture", box: [0, 0, 10, 10], assetId: "p1" },
+    ]);
+    await pause();
+    expect(file.latest().assets).toEqual([asset]);
+  });
+});
+
+describe("a version saved elsewhere", () => {
+  it("joins the open board, and is not saved again", async () => {
+    const file = fakeFile(sticky("a", "Setup"), sticky("b", "Pricing", 200));
+    const { session, items } = openOn(file);
+    await session.takeSaved(
+      file.changeElsewhere(
+        (ydoc) => {
+          styleWhiteboardItems(ydoc, ["a"], { color: "pink" });
+          deleteWhiteboardItems(ydoc, ["b"]);
+          setWhiteboardLook(ydoc, "sketchy");
+        },
+        { title: "Sorted" },
+      ),
+    );
+    expect(items()).toMatchObject([{ id: "a", color: "pink" }]);
+    expect(session.state().title).toBe("Sorted");
+    await pause(10_000);
+    expect(file.patches).toHaveLength(0);
+  });
+
+  it("keeps what is not saved here yet, and both end up in the file", async () => {
+    const file = fakeFile(sticky("a", "Setup"), sticky("b", "Pricing", 200));
+    const { session, item } = openOn(file);
+    whiteboardItemText(session.ydoc, "a")!.insert(5, " is slow");
+    session.setTitle("My name");
+    await session.takeSaved(
+      file.changeElsewhere((ydoc) => moveWhiteboardItems(ydoc, ["a", "b"], 0, 300), {
+        title: "Their name",
+      }),
+    );
+    expect(item("a")).toMatchObject({ text: "Setup is slow", box: [0, 300, 160, 160] });
+    await pause();
+    expect(file.items()).toMatchObject([
+      { id: "a", text: "Setup is slow", box: [0, 300, 160, 160] },
+      { id: "b", box: [200, 300, 160, 160] },
+    ]);
+    expect(file.latest().title).toBe("My name");
+    expect(file.patches.map((patch) => patch.expectedBaseVersionNumber)).toEqual([2]);
+  });
+
+  it("is taken in by a save that comes too late, even one made while closing", async () => {
+    const file = fakeFile(sticky("a", "Setup"), sticky("b", "Pricing", 200));
+    const { session, close } = openOn(file);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    file.changeElsewhere((ydoc) => moveWhiteboardItems(ydoc, ["b"], 0, 70));
+    close();
+    await pause(0);
+    expect(file.items()).toMatchObject([box(10), { box: [200, 70, 160, 160] }]);
+    expect(file.patches.map((patch) => patch.expectedBaseVersionNumber)).toEqual([1, 2]);
+  });
+
+  it("joins edits made while a save was on its way", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const { session } = openOn(file);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    const arrive = file.hold();
+    await pause();
+    addWhiteboardItems(session.ydoc, [sticky("mine", "Mine", 400)]);
+    arrive();
+    await pause(0);
+    const theirs = file.changeElsewhere((ydoc) =>
+      addWhiteboardItems(ydoc, [sticky("theirs", "Theirs", 800)]),
+    );
+    await session.takeSaved(theirs);
+    await pause();
+    expect(file.items().map((item) => item.id)).toEqual(
+      expect.arrayContaining(["a", "mine", "theirs"]),
+    );
+    expect(file.items()).toHaveLength(3);
+  });
+
+  it("makes two windows on one board end the same", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const [one, two] = [openOn(file), openOn(file)];
+    whiteboardItemText(one.session.ydoc, "a")!.insert(0, "One. ");
+    whiteboardItemText(two.session.ydoc, "a")!.insert(5, " two.");
+    await pause();
+    await pause();
+    await one.session.takeSaved(file.latest());
+    await two.session.takeSaved(file.latest());
+    expect(one.items()).toEqual(two.items());
+    expect(file.items()).toMatchObject([{ text: "One. Setup two." }]);
+  });
+
+  it("is an older one: nothing changes", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const first = file.latest();
+    const { session, item } = openOn(file);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    await pause();
+    await session.takeSaved(first);
+    expect(item("a")).toMatchObject(box(10));
+  });
+
+  it("restores an earlier state over what was saved", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const first = file.latest();
+    const { session, items } = openOn(file);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    addWhiteboardItems(session.ydoc, [sticky("b", "Later")]);
+    await pause();
+    await session.takeSaved({ ...first, versionNumber: file.latest().versionNumber + 1 });
+    expect(items()).toMatchObject([{ id: "a", ...box(0) }]);
+  });
+});
+
+describe("a duplicated card", () => {
+  it("shows what the first one kept, in the file too", async () => {
+    const target = { kind: "doc", docId: "aaaaaaaa-1111-4111-8111-111111111111" } as const;
+    const frozen: StudioFrozenCard = {
+      copiedAt: "2026-12-22T09:30:00Z",
+      title: "Exit interviews",
+      place: "Doc",
+      body: { kind: "text", text: "Alone" },
+    };
+    const file = fakeFile({ id: "c", type: "card", box: [0, 0, 300, 146], target });
+    file.changeElsewhere((ydoc) =>
+      ydoc.getMap<Y.Map<unknown>>("items").get("c")!.set("frozen", frozen),
+    );
+    const { session } = openOn(file);
+    addWhiteboardItems(session.ydoc, [
+      { id: "copy", type: "card", box: [400, 0, 300, 146], target },
+      {
+        id: "other",
+        type: "card",
+        box: [800, 0, 300, 146],
+        target: { ...target, docId: "bbbbbbbb-1111-4111-8111-111111111111" },
+      },
+    ]);
+    await pause();
+    const kept = new Map(file.latest().body.items.map((item) => [item.id, item["frozen"]]));
+    expect(kept.get("copy")).toEqual(frozen);
+    expect(kept.get("other")).toBeUndefined();
+  });
+});

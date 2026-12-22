@@ -1,6 +1,6 @@
 import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
-import { memo, useCallback, useMemo } from "react";
+import { lazy, memo, Suspense, useCallback, useMemo } from "react";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { FilePreviewShell } from "../file-preview/file-preview-shell.tsx";
 import type {
@@ -17,8 +17,15 @@ import { StudioSheetsViewer } from "./studio-sheets-viewer.tsx";
 import { StudioSlidesDocument } from "./studio-slides-document.tsx";
 import type { SlidesEditorMenuGroup, SlidesEditorMenuItem } from "./studio-slides-editor.tsx";
 
-/** Decks and sheets open wider beside a chat than docs and other files (board 08, spec 06). */
-const wideKinds: ReadonlySet<string> = new Set(["presentation", "spreadsheet", "csv"]);
+const StudioBoardEditor = lazy(() => import("./studio-board-editor.tsx"));
+
+/** Decks, sheets and whiteboards open wider beside a chat than docs and other files (board 08, spec 06). */
+const wideKinds: ReadonlySet<string> = new Set([
+  "presentation",
+  "spreadsheet",
+  "csv",
+  "whiteboard",
+]);
 const defaultRatioFor = (pathOrName: string): number =>
   wideKinds.has(studioFileKindForPath(pathOrName)) ? 0.6 : 0.5;
 
@@ -185,7 +192,8 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
     return actions.refreshLivePreview(previewFileId);
   }, [actions, previewFileId]);
 
-  const slidesMenuGroups = useMemo<ReadonlyArray<SlidesEditorMenuGroup>>(() => {
+  const noun = readyPayload?.kind === "whiteboard" ? "whiteboard" : "deck";
+  const fileMenuItems = useMemo<ReadonlyArray<SlidesEditorMenuItem>>(() => {
     if (source === null || previewActions === null) {
       return [];
     }
@@ -198,7 +206,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
     addItem("Open in app", previewActions.onOpenExternal);
     addItem("Show in Finder", previewActions.onReveal);
     addItem("Save a copy", previewActions.onSaveCopy);
-    addItem("New chat with this deck", previewActions.onStartNewChat);
+    addItem(`New chat with this ${noun}`, previewActions.onStartNewChat);
     const sourceChat = source.sourceChat;
     if (sourceChat?.status === "active" && previewActions.onOpenSourceChat !== undefined) {
       const openSourceChat = previewActions.onOpenSourceChat;
@@ -207,8 +215,12 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
         onSelect: () => openSourceChat(sourceChat.chatId),
       });
     }
-    return [{ items: fileItems }];
-  }, [busyAction, previewActions, source]);
+    return fileItems;
+  }, [busyAction, noun, previewActions, source]);
+  const slidesMenuGroups = useMemo<ReadonlyArray<SlidesEditorMenuGroup>>(
+    () => [{ items: fileMenuItems }],
+    [fileMenuItems],
+  );
 
   if (source === null || previewActions === null) {
     return null;
@@ -283,6 +295,18 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
         onTakeTitleFocus={actions.takeTitleFocus}
         onReloadLatest={handleReloadLatest}
       />
+    ) : readyPayload?.kind === "whiteboard" ? (
+      <Suspense fallback={null}>
+        <StudioBoardEditor
+          key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
+          payload={readyPayload}
+          scope={scope}
+          actions={actions}
+          fileItems={fileMenuItems}
+          headerControls={expandToggle}
+          onClose={previewActions.onClose}
+        />
+      </Suspense>
     ) : undefined;
 
   const notice =
@@ -307,7 +331,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
       actions={previewActions}
       busy={busyAction}
       customViewer={customViewer}
-      customViewerHasHeader={readyPayload?.kind === "slides"}
+      customViewerHasHeader={readyPayload?.kind === "slides" || readyPayload?.kind === "whiteboard"}
       notice={notice}
       disclosure={disclosure}
       defaultWidthRatio={defaultRatioFor(source.subtitlePath ?? source.displayName)}

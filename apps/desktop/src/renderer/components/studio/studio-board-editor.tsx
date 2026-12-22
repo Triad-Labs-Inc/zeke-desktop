@@ -1,0 +1,394 @@
+import type { BoardEditorHandle, BoardPictureHost, BoardStatus } from "@zeke/board-editor";
+import type { StudioScope } from "@zeke/shared";
+import { docImageMaxBytes } from "@zeke/shared/docImageRules";
+import { studioMaxDocumentTitleLength } from "@zeke/shared/studioDocumentContracts";
+import { EllipsisIcon, LockIcon, XIcon } from "lucide-react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import type { StudioLibraryFileBoardPreviewPayload } from "../../../studioIpc.ts";
+import { useBoardCanvas } from "../../lib/boardCanvas.ts";
+import type { BoardExportSource } from "../../lib/boardExport.ts";
+import { StudioBoardCards } from "../../lib/studioBoardCards.ts";
+import { StudioBoardSession } from "../../lib/studioBoardSession.ts";
+import { studioDocTitleOf } from "../../lib/studioDocEditing.ts";
+import type { StudioBoardFile, StudioStoreActions } from "../../lib/studioStoreTypes.ts";
+import { saveBeforeWorkspaceSwitch } from "../../lib/studioWorkspaceSwitch.ts";
+import { KindTile } from "../doc-kind-mark.tsx";
+import { Button } from "../ui/button.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "../ui/dropdown-menu.tsx";
+import { WhiteboardExportDialog } from "../whiteboard-export-dialog.tsx";
+import { BoardLookSwitch } from "../whiteboard-page-actions.tsx";
+import { StudioErrorBanner } from "./studio-document-banners.tsx";
+
+/**
+ * A private whiteboard in Studio's preview pane: the canvas a Space's board
+ * uses, over the file's own `Y.Doc` (`studioBoardSession.ts`). It is the
+ * person's alone and never leaves this computer, so what a Space's board
+ * has for others is absent rather than off: no comments, faces or cursors.
+ * Its pictures are library files and its cards show what the file keeps, so
+ * nothing here asks a server.
+ */
+
+type StudioBoardActions = Pick<
+  StudioStoreActions,
+  | "patchDocument"
+  | "importDocImage"
+  | "readBoardPicture"
+  | "readLatestBoard"
+  | "duplicateBoard"
+  | "takeTitleFocus"
+>;
+
+export interface StudioBoardMenuItem {
+  readonly label: string;
+  readonly disabled?: boolean;
+  readonly onSelect: () => void;
+}
+
+const fileOf = ({
+  versionNumber,
+  title,
+  body,
+  assets,
+}: StudioLibraryFileBoardPreviewPayload): StudioBoardFile => ({
+  versionNumber,
+  title,
+  body,
+  assets,
+});
+
+const notAdded = "Zeke could not add that picture. Try again in a moment.";
+
+const fullWords = {
+  roomy: null,
+  "nearly-full": "This whiteboard is nearly full. Deleting what you no longer need will make room.",
+  full: "This whiteboard is full. Delete something to make room, or carry on in a new whiteboard.",
+} as const;
+
+export default function StudioBoardEditor({
+  payload,
+  scope,
+  actions,
+  fileItems,
+  headerControls,
+  onClose,
+}: {
+  readonly payload: StudioLibraryFileBoardPreviewPayload;
+  readonly scope: StudioScope | null;
+  readonly actions: StudioBoardActions;
+  /** What the pane can do with the file itself, at the end of the ⋯. */
+  readonly fileItems: ReadonlyArray<StudioBoardMenuItem>;
+  readonly headerControls?: ReactNode;
+  readonly onClose: (() => void) | undefined;
+}) {
+  const { fileId } = payload;
+  // The workspace the board was opened in: everything of it is read and saved there or nowhere.
+  const [boardScope] = useState(() => scope ?? undefined);
+  const latest = useRef(actions);
+  useEffect(() => {
+    latest.current = actions;
+  });
+  const board = useRef<BoardEditorHandle>(null);
+  const titleField = useRef<HTMLInputElement>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [status, setStatus] = useState<BoardStatus | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isDuplicating, setIsDuplicating] = useState(false);
+
+  const [session] = useState(
+    () =>
+      new StudioBoardSession({
+        fileId,
+        file: fileOf(payload),
+        scope: boardScope,
+        readOnly: !payload.isLatest,
+        access: {
+          patch: (request) => actions.patchDocument(request, boardScope),
+          readLatest: () =>
+            boardScope === undefined
+              ? Promise.resolve(null)
+              : actions.readLatestBoard(fileId, boardScope),
+        },
+      }),
+  );
+  const {
+    title,
+    status: saveStatus,
+    error,
+  } = useSyncExternalStore(session.subscribe, session.state);
+  useEffect(() => session.open(), [session]);
+  useEffect(() => saveBeforeWorkspaceSwitch(session.save), [session]);
+  useEffect(() => {
+    const save = () => void session.save();
+    window.addEventListener("blur", save);
+    return () => window.removeEventListener("blur", save);
+  }, [session]);
+  // This window's own saves come back here too, no newer than what the session has.
+  useEffect(() => {
+    if (payload.isLatest) void session.takeSaved(fileOf(payload));
+  }, [payload, session]);
+
+  const { takeTitleFocus } = actions;
+  useEffect(() => {
+    if (!takeTitleFocus(fileId)) return;
+    titleField.current?.focus();
+    titleField.current?.select();
+  }, [fileId, takeTitleFocus]);
+
+  const pictures = useMemo<BoardPictureHost>(
+    () => ({
+      resolve: (assetId) => {
+        const asset = session.assetOf(assetId);
+        return asset === undefined || boardScope === undefined
+          ? Promise.reject(new Error("The picture is gone."))
+          : latest.current.readBoardPicture(asset.libraryFileId, boardScope);
+      },
+      upload: async (file) => {
+        if (file.size > docImageMaxBytes) {
+          setProblem("This picture is over 25 MB.");
+          return null;
+        }
+        const answer = await file
+          .arrayBuffer()
+          .then((bytes) =>
+            latest.current.importDocImage({ name: file.name, bytes: new Uint8Array(bytes) }),
+          )
+          .catch(() => ({ ok: false, message: notAdded }) as const);
+        if (!answer.ok) {
+          setProblem(answer.message);
+          return null;
+        }
+        setProblem(null);
+        const { libraryFileId, mimeType, width, height } = answer.data;
+        const assetId = crypto.randomUUID();
+        session.addAsset({ assetId, libraryFileId, mimeType });
+        return { assetId, width, height };
+      },
+    }),
+    [session, boardScope],
+  );
+  const cards = useMemo(
+    () => new StudioBoardCards(session.ydoc, pictures.resolve),
+    [session, pictures],
+  );
+  const exportSource = useMemo<BoardExportSource>(
+    () => ({
+      zeke: {
+        saveBoardPicture: (request) => window.zeke.saveBoardPicture(request),
+        readDeckPictures: async ({ imageIds }) => {
+          const read = await Promise.all(
+            imageIds.map(async (id) => {
+              const dataUrl = await pictures.resolve(id).catch(() => null);
+              return dataUrl === null ? [] : [[id, { dataUrl, mimeType: "" }] as const];
+            }),
+          );
+          return Object.fromEntries(read.flat());
+        },
+      },
+      cards: {
+        // A copy's cards are kept in its own file: none is lost or loads later.
+        heldLosses: 0,
+        isWhole: () => true,
+        loadAll: () => cards.loadAll(),
+        releaseAll: () => undefined,
+      },
+    }),
+    [pictures, cards],
+  );
+
+  const shownTitle = studioDocTitleOf(title) || "Untitled whiteboard";
+  const isOpen = status !== null;
+  const canEdit = payload.isLatest && status?.canEdit !== false;
+  const level = status?.fullness.level ?? "roomy";
+
+  const duplicate = () => {
+    setIsDuplicating(true);
+    void latest.current
+      .duplicateBoard(shownTitle, session.contents())
+      .then(setProblem)
+      .finally(() => setIsDuplicating(false));
+  };
+  const onTitleKey = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+    event.preventDefault();
+    board.current?.focus();
+  };
+
+  return (
+    <div
+      data-testid="studio-board-editor"
+      className="flex min-h-0 flex-1 flex-col"
+      onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+          event.preventDefault();
+          void session.save();
+        }
+      }}
+    >
+      <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <KindTile kind="whiteboard" size="header" />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <h2 className="flex min-w-0 text-[15px]/5 font-semibold text-foreground">
+              {payload.isLatest ? (
+                <input
+                  ref={titleField}
+                  aria-label="Name"
+                  value={title}
+                  placeholder="Untitled whiteboard"
+                  maxLength={studioMaxDocumentTitleLength}
+                  spellCheck={false}
+                  onChange={(event) => session.setTitle(event.target.value)}
+                  onBlur={() => void session.save()}
+                  onKeyDown={onTitleKey}
+                  className="-mx-1 field-sizing-content max-w-full min-w-0 truncate rounded-sm bg-transparent px-1 outline-none placeholder:text-muted-foreground hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-ring"
+                />
+              ) : (
+                <span className="truncate">{shownTitle}</span>
+              )}
+            </h2>
+            <span className="flex min-w-0 items-center gap-[5px] text-[12px]/4 text-muted-foreground">
+              <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
+              <span className="truncate">Studio · Only you</span>
+              {saveStatus === "unsaved" ? (
+                <span role="status" className="shrink-0 font-medium text-mention">
+                  Not saved
+                </span>
+              ) : null}
+            </span>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {isOpen ? (
+            <BoardLookSwitch
+              look={status.look}
+              canChange={canEdit}
+              onChange={(look) => board.current?.setLook(look)}
+            />
+          ) : null}
+          {headerControls}
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="md"
+                  aria-label="Whiteboard options"
+                  className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+                />
+              }
+            >
+              <EllipsisIcon aria-hidden="true" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-52">
+              <DropdownMenuItem disabled={!isOpen || isDuplicating} onSelect={duplicate}>
+                Duplicate
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={!isOpen} onSelect={() => setIsExporting(true)}>
+                Export…
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              {fileItems.map(({ label, disabled = false, onSelect }) => (
+                <DropdownMenuItem key={label} disabled={disabled} onSelect={onSelect}>
+                  {label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          {onClose === undefined ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-label="Close"
+              onClick={onClose}
+              className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+            >
+              <XIcon aria-hidden="true" />
+            </Button>
+          )}
+        </div>
+      </header>
+      {error === null ? null : (
+        <StudioErrorBanner
+          documentNoun="whiteboard"
+          message={error}
+          onDismiss={() => session.dismissError()}
+        />
+      )}
+      {problem === null ? null : (
+        <StudioErrorBanner
+          documentNoun="whiteboard"
+          message={problem}
+          onDismiss={() => setProblem(null)}
+        />
+      )}
+      {fullWords[level] === null ? null : (
+        <p role="status" className="px-4 py-2 text-[13px]/5 text-muted-foreground">
+          {fullWords[level]}
+        </p>
+      )}
+      <Canvas title={shownTitle}>
+        {({ PrivateWhiteboardCanvas }) => (
+          <PrivateWhiteboardCanvas
+            ydoc={session.ydoc}
+            fileId={fileId}
+            canEdit={payload.isLatest}
+            pictures={pictures}
+            cards={cards}
+            board={board}
+            onStatus={setStatus}
+          />
+        )}
+      </Canvas>
+      <WhiteboardExportDialog
+        isOpen={isExporting && isOpen}
+        onClose={() => setIsExporting(false)}
+        zeke={exportSource.zeke}
+        cards={exportSource.cards}
+        place={{
+          accountId: boardScope?.accountId ?? "",
+          workspaceId: boardScope?.workspaceId ?? "",
+          docId: fileId,
+        }}
+        board={board}
+        title={shownTitle}
+        onSaved={() => undefined}
+      />
+    </div>
+  );
+}
+
+type CanvasModule = Exclude<ReturnType<typeof useBoardCanvas>, "failed" | null>;
+
+function Canvas({
+  title,
+  children,
+}: {
+  readonly title: string;
+  readonly children: (canvas: CanvasModule) => ReactNode;
+}) {
+  const canvas = useBoardCanvas();
+  if (canvas !== null && canvas !== "failed") return children(canvas);
+  return (
+    <div role="status" className="flex min-h-0 flex-1 items-center justify-center">
+      <p className="text-[13px]/[18px] text-muted-foreground">
+        {canvas === "failed" ? "Something went wrong while opening it." : `Opening ${title}…`}
+      </p>
+    </div>
+  );
+}

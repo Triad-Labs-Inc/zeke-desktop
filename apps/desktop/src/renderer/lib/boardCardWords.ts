@@ -28,7 +28,8 @@ export const boardCardKinds = { doc: "Doc", sheets: "Sheet", slides: "Slides" } 
 
 const longestSpoken = 160;
 
-const spoken = (text: string) => {
+/** The start of `text` as one line, for a screen reader. */
+export const spokenLine = (text: string) => {
   const line = text.replaceAll(/\s+/g, " ").trim();
   return line.length > longestSpoken ? `${line.slice(0, longestSpoken).trimEnd()}…` : line;
 };
@@ -84,7 +85,7 @@ export const boardCardOf = (
         place,
         body: kind === "doc" ? ownText : partBody,
         footer: footerOf(answer, editedAt, moment),
-        label: `${place}, ${spoken(title)}`,
+        label: `${place}, ${spokenLine(title)}`,
       },
     };
   }
@@ -108,7 +109,7 @@ export const boardCardOf = (
             ? { kind: "note", text: "No text" }
             : { kind: "text", text },
         footer: footerOf(answer, null, moment),
-        label: `Message from ${title}, ${place}, ${spoken(text)}`,
+        label: `Message from ${title}, ${place}, ${spokenLine(text)}`,
       },
     };
   }

@@ -37,6 +37,13 @@ export const pageOf = ({ width, height, scale }: BoardPart) => {
   return { width: side(across), height: side(down) };
 };
 
+/** Where an export gets the board's pictures and cards, and what saves it. */
+export interface BoardExportSource {
+  readonly zeke: Pick<WhiteboardZekeApi, "saveBoardPicture"> &
+    Pick<DeckZekeApi, "readDeckPictures">;
+  readonly cards: Pick<BoardCards, "heldLosses" | "isWhole" | "loadAll" | "releaseAll">;
+}
+
 export const exportBoard = async ({
   zeke,
   place,
@@ -48,12 +55,9 @@ export const exportBoard = async ({
   allowsMissing,
   signal,
   onProgress,
-}: {
-  readonly zeke: Pick<WhiteboardZekeApi, "saveBoardPicture"> &
-    Pick<DeckZekeApi, "readDeckPictures">;
+}: BoardExportSource & {
   readonly place: Omit<DeckPicturesRequest, "imageIds">;
   readonly board: Pick<BoardEditorHandle, "drawPicture">;
-  readonly cards: Pick<BoardCards, "heldLosses" | "isWhole" | "loadAll" | "releaseAll">;
   readonly part: BoardPart;
   readonly title: string;
   readonly format: BoardExportFormat;
