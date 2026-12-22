@@ -1,4 +1,5 @@
 import type { RunnerProviderCapability, StudioProvider } from "@zeke/shared";
+import { isStudioByokProvider } from "@zeke/shared/studioState";
 import {
   CheckIcon,
   ChevronRightIcon,
@@ -133,6 +134,12 @@ const recoveryCopy = (
       };
     }
     case "signed_out":
+      if (isStudioByokProvider(provider)) {
+        return {
+          heading: `Add a model to ${name}`,
+          body: `${name} uses your own API keys or local models. Set one up in ${name} on this Mac; Studio never stores your keys.`,
+        };
+      }
       return {
         heading: `Sign in to ${name}`,
         body: `Studio uses your own ${name} sign-in on this Mac and never stores your password or tokens.`,
@@ -140,7 +147,7 @@ const recoveryCopy = (
     case "disconnected":
       return {
         heading: `${name} is disconnected from Studio`,
-        body: `${name} is still on this Mac, but Studio is not using it. Disconnecting only pauses it in Studio — your sign-in on this Mac stays untouched.`,
+        body: `${name} is still on this Mac, but Studio is not using it. Disconnecting only pauses it in Studio — your ${isStudioByokProvider(provider) ? "setup" : "sign-in"} on this Mac stays untouched.`,
       };
     case "unavailable":
       return {
@@ -286,7 +293,11 @@ export function StudioProviderSetupCard({
               ) : (
                 <CopyIcon aria-hidden="true" className="size-3.5" />
               )}
-              {copiedAction === "copy_login" ? "Copied" : "Copy sign-in command"}
+              {copiedAction === "copy_login"
+                ? "Copied"
+                : isStudioByokProvider(provider)
+                  ? "Copy setup command"
+                  : "Copy sign-in command"}
             </Button>
           ) : null}
 
@@ -343,8 +354,9 @@ export function StudioProviderSetupCard({
 
       {kind === "signed_out" && terminalCommand !== null ? (
         <p className="text-[12px]/4 text-muted-foreground">
-          Paste it in Terminal and finish signing in in your browser. Studio notices when you come
-          back.
+          {isStudioByokProvider(provider)
+            ? "Paste it in Terminal and add a key or model there. Studio notices when you come back."
+            : "Paste it in Terminal and finish signing in in your browser. Studio notices when you come back."}
         </p>
       ) : null}
     </section>

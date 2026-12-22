@@ -413,7 +413,7 @@ describe("Settings › Studio", () => {
     expect(screen.getByText("Thread titles")).toBeTruthy();
     expect(
       screen.getByText(
-        "New threads are titled automatically after the first reply. Manual renames are always kept.",
+        "Claude threads are titled automatically after the first reply. Other threads keep their first message as the title. Manual renames are always kept.",
       ),
     ).toBeTruthy();
     const trigger = await screen.findByRole("button", { name: "Thread titles" });

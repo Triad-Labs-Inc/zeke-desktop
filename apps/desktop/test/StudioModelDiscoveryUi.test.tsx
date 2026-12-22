@@ -582,12 +582,12 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
     expect(codexSetup.textContent).toContain("Update ChatGPT to 0.100.0 or newer");
     expect(codexSetup.textContent).toContain("Found version 0.50.0");
 
-    // 3. Switch to Google Gemini (Antigravity): signed_out card surfaces the verified Google OAuth link.
+    // 3. Switch to Antigravity: signed_out card surfaces the verified Google OAuth link.
     act(() => {
       studioStore.getState().actions.setModelSelection("antigravity", "gemini-3.1-pro");
     });
-    const agySetup = await screen.findByRole("region", { name: "Google Gemini setup" });
-    expect(agySetup.textContent).toContain("Sign in to Google Gemini");
+    const agySetup = await screen.findByRole("region", { name: "Antigravity setup" });
+    expect(agySetup.textContent).toContain("Sign in to Antigravity");
     await user.click(within(agySetup).getByRole("button", { name: "Open Google sign-in" }));
     expect(actionsLog.at(-1)).toMatchObject({
       provider: "antigravity",
@@ -609,7 +609,7 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
       });
     });
     expect(
-      within(screen.getByRole("region", { name: "Google Gemini setup" })).queryByRole("button", {
+      within(screen.getByRole("region", { name: "Antigravity setup" })).queryByRole("button", {
         name: "Open Google sign-in",
       }),
     ).toBeNull();

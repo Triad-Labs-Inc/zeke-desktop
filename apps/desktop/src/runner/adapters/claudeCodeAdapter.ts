@@ -21,6 +21,7 @@ import type {
   HarnessAdapter,
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
+import { resolveConfigDir } from "../providerEnv.ts";
 import { isRecord, resolveEffectivePrompt } from "./adapterUtils.ts";
 import {
   getStudioDocumentToolSchemas,
@@ -45,7 +46,7 @@ import {
   makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
-import { createProbeTracker } from "./modelDiscovery.ts";
+import { type ActiveProbeHandle, createProbeTracker } from "./modelDiscovery.ts";
 
 /**
  * Claude Code adapter backed by `@anthropic-ai/claude-agent-sdk`.
@@ -57,7 +58,8 @@ import { createProbeTracker } from "./modelDiscovery.ts";
  *   project/user `.claude/settings*.json` hooks, MCP configs, or `permissions.allow`
  *   rules can never bypass Studio's `canUseTool` or `protectedRoots` enforcement.
  * - Routes spawning through `ProcessHost.spawnTracked` via `spawnClaudeCodeProcess`
- *   with strict env allowlisting (only SDK plumbing keys + optional `CLAUDE_CONFIG_DIR`),
+ *   with strict env allowlisting (SDK plumbing keys, Claude's own auth variables from
+ *   `providerEnv.ts`, and optional `CLAUDE_CONFIG_DIR`),
  *   continuous `stderr` draining, and `EPIPE`-safe pipe handlers.
  * - Enforces symlink-safe `evaluateStudioFileWritePolicy` (`canEnforceNewFileOnly: false`)
  *   and rewrites allowed write targets in `updatedInput` to their verified canonical path.
@@ -166,6 +168,12 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
       const sdkAbort = new AbortController();
       let stream: ReturnType<ClaudeQueryRunner> | undefined;
       let streamClosed = false;
+      const titleProcesses: Array<ActiveProbeHandle> = [];
+      const terminateTitleProcesses = () => {
+        for (const handle of titleProcesses) {
+          probeTracker.terminateProbeHandle(handle);
+        }
+      };
       const closeStream = () => {
         if (stream === undefined || streamClosed) {
           return;
@@ -178,13 +186,14 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         }
       };
       const onAbort = () => {
+        terminateTitleProcesses();
         sdkAbort.abort("title_aborted");
         closeStream();
       };
       abortSignal.addEventListener("abort", onAbort, { once: true });
       activeTitleAborts.add(onAbort);
       try {
-        const capability = await prober.probeForRun();
+        const capability = await prober.probeForRun({ signal: sdkAbort.signal });
         if (sdkAbort.signal.aborted || capability.status !== "ready") {
           return null;
         }
@@ -219,6 +228,14 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                   behavior: "deny",
                   message: "Titles are written without tools.",
                 }),
+                spawnClaudeCodeProcess: ({ command, args, env }) => {
+                  const handle = probeTracker.spawnTrackedProbeChild(command, args, env);
+                  if (handle === null) {
+                    throw new Error("claude_title_spawn_failed");
+                  }
+                  titleProcesses.push(handle);
+                  return handle.child;
+                },
               },
             }),
         );
@@ -261,6 +278,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
       } finally {
         abortSignal.removeEventListener("abort", onAbort);
         activeTitleAborts.delete(onAbort);
+        terminateTitleProcesses();
         closeStream();
       }
     },
@@ -272,19 +290,17 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
       }
 
       const baseEnv = options.discoveryDeps?.baseEnv ?? process.env;
-      const initialConfigDir =
-        configuredDir ??
-        (typeof baseEnv.CLAUDE_CONFIG_DIR === "string" &&
-        baseEnv.CLAUDE_CONFIG_DIR.trim().length > 0
-          ? baseEnv.CLAUDE_CONFIG_DIR.trim()
-          : null);
+      const initialConfigDir = resolveConfigDir(configuredDir, baseEnv.CLAUDE_CONFIG_DIR);
       const initialCanonicalConfigDir = canonicalizeConfigDir(initialConfigDir);
       const startGeneration = credentialLock.generationOf({
         provider: "claude-code",
         configDir: initialConfigDir,
       });
 
-      const capability = await prober.probeForRun({ bypassCache: true });
+      const capability = await prober.probeForRun({
+        bypassCache: true,
+        signal: input.abortSignal,
+      });
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };

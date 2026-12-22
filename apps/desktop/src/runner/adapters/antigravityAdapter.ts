@@ -7,6 +7,7 @@ import type {
   HarnessAdapter,
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
+import { resolveConfigDir } from "../providerEnv.ts";
 import {
   isRecord,
   raceWithAbort,
@@ -124,6 +125,7 @@ const defaultSpawnAcp = (options: {
   readonly processHost: AdapterRunInput["processHost"];
 }): Promise<SpawnedStdioTransport> =>
   spawnTrackedStdioChild({
+    provider: "antigravity",
     configDirEnvKey: "ANTIGRAVITY_HOME",
     runId: options.runId,
     binaryPath: options.binaryPath,
@@ -372,14 +374,17 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
 
       const startDisposeEpoch = disposeEpoch;
       const baseEnv = options.discoveryDeps?.baseEnv ?? process.env;
-      const initialConfigDir = options.configDir ?? baseEnv.ANTIGRAVITY_HOME ?? null;
+      const initialConfigDir = resolveConfigDir(options.configDir, baseEnv.ANTIGRAVITY_HOME);
       const initialCanonicalConfigDir = canonicalizeConfigDir(initialConfigDir);
       const startGeneration = credentialLock.generationOf({
         provider: "antigravity",
         configDir: initialConfigDir,
       });
       const probeEpoch = prober.currentEpoch();
-      const capability = await prober.probeForRun({ bypassCache: true });
+      const capability = await prober.probeForRun({
+        bypassCache: true,
+        signal: input.abortSignal,
+      });
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };

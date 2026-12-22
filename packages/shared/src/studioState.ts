@@ -7,11 +7,17 @@
 export const studioProviders = ["claude-code", "codex", "antigravity", "opencode", "pi"] as const;
 export type StudioProvider = (typeof studioProviders)[number];
 
-/** Consumer-subscription harnesses shown as primary onboarding cards. */
+/** Harnesses for one vendor's account, shown as primary onboarding cards. */
 export const studioPrimaryConsumerProviders = ["claude-code", "codex", "antigravity"] as const;
 
-/** Developer-CLI harnesses tucked under onboarding's developer disclosure. */
+/**
+ * Open-source harnesses that bring no account of their own: people add their own
+ * API keys or local models. Tucked under onboarding's developer disclosure.
+ */
 export const studioDeveloperCliProviders = ["opencode", "pi"] as const;
+
+export const isStudioByokProvider = (provider: StudioProvider): boolean =>
+  studioDeveloperCliProviders.some((entry) => entry === provider);
 
 /**
  * The harness instance a provider resolves to when its capability names no

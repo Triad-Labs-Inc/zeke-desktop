@@ -116,7 +116,10 @@
 - **Self-describing harnesses & sticky permissions (`HarnessAdapter.ts`, `studioState.ts`):**
   Five local harnesses plug into the same `HarnessAdapter` registry (`claude-code`, `codex`,
   `antigravity`, `opencode` 1.x & 2.x, and `pi`), sharing `credentialLock.ts`. Users sign in to
-  those CLIs directly; Zeke never stores provider credentials. Four permission tiers
+  those CLIs directly; Zeke never stores provider credentials or opens a CLI's own login files,
+  and asks each CLI for its status through its vendor's interface. A harness inherits only its own
+  vendor's auth variables ([providerEnv.ts](../../apps/desktop/src/runner/providerEnv.ts)), and a
+  chat's words go only to the provider it runs on, titles included. Four permission tiers
   (`supervised`, `allow_edits`, `auto`, `full_access`) clamp to what each harness can honestly
   enforce (`auto` requires an OS sandbox and is Codex-only) and never widen across cross-provider
   handoffs or resume fallbacks (`capPermissionMode`).

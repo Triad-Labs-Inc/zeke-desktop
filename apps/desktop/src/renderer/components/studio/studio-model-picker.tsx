@@ -447,6 +447,7 @@ export function StudioModelPicker({
                       {studioProviderLabels[value]}
                     </span>
                     <StudioProviderStatusDot
+                      provider={value}
                       status={capabilities.find((c) => c.provider === value)?.status}
                     />
                   </TabsTrigger>

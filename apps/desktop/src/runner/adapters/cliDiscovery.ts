@@ -1,29 +1,22 @@
 import type { RunnerModelInfo, RunnerProviderCapability, StudioProvider } from "@zeke/shared";
-import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import {
-  accessSync,
-  closeSync,
-  constants as fsConstants,
-  fstatSync,
-  openSync,
-  readFileSync,
-  statSync,
-} from "node:fs";
+import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import semver from "semver";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
-import { buildProviderChildEnv, isRecord } from "./adapterUtils.ts";
+import { nonEmptyEnvValue, resolveConfigDir } from "../providerEnv.ts";
+import { buildProviderChildEnv, hashAccountFingerprint, isRecord } from "./adapterUtils.ts";
 import {
   antigravityModelProbeTimeoutMillis,
   parseAntigravityAuthStatus,
   probeAntigravityModels,
 } from "./antigravityProtocol.ts";
+import { codexAccountProbeTimeoutMillis, probeCodexAccount } from "./codexAccount.ts";
 import {
+  type CodexModelCatalog,
+  createProbeTracker,
   defaultModelProbeTimeoutMillis,
   probeClaudeModels,
-  probeCodexModels,
   type ProbeTracker,
   type ProviderModelDiscoverer,
 } from "./modelDiscovery.ts";
@@ -36,9 +29,11 @@ import {
  * - Never auto-installs or downloads any CLI silently; returns exact vendor
  *   install and login commands for explicit user consent.
  * - Never reads, stores, or logs provider tokens, cookies, or personal emails
- *   returned by auth status commands.
+ *   returned by auth status commands, and never opens a CLI's own login files:
+ *   each CLI is asked through its own status command or API.
  * - Runs all probes asynchronously with `shell: false`, bounded timeouts, and
- *   sanitized env (zero `ELECTRON_RUN_AS_NODE`).
+ *   sanitized env (zero `ELECTRON_RUN_AS_NODE`), each in a tracked process group
+ *   that is reaped on timeout, cancel, and `dispose()`.
  * - Each adapter supplies its own `ProviderCliSpec` so shared discovery code
  *   never switches on provider names.
  */
@@ -56,6 +51,36 @@ export interface ProviderCliAuthStatus {
   readonly accountFingerprint?: string | null;
 }
 
+type ExecProbe = (
+  binary: string,
+  args: ReadonlyArray<string>,
+  options: {
+    readonly env: NodeJS.ProcessEnv;
+    readonly timeoutMillis: number;
+    readonly signal?: AbortSignal;
+    /** Owns the child, so an adapter's `dispose()` reaps it. */
+    readonly tracker?: ProbeTracker;
+  },
+) => Promise<CliExecResult>;
+
+export interface ProviderAuthProbeResult extends ProviderCliAuthStatus {
+  /**
+   * Models read in the same session, for a CLI that can answer both at once.
+   * `null`: asked, but it named none. Absent: `discoverModels` asks separately.
+   */
+  readonly modelInfos?: ReadonlyArray<RunnerModelInfo> | null;
+}
+
+export type ProviderAuthProber = (input: {
+  readonly binaryPath: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly timeoutMillis: number;
+  readonly execProbe: ExecProbe;
+  readonly signal?: AbortSignal;
+  /** Set when the caller also wants models; how long reading them may take. */
+  readonly modelTimeoutMillis?: number;
+}) => Promise<ProviderAuthProbeResult>;
+
 export interface ProviderCliSpec {
   readonly provider: StudioProvider;
   readonly binaryName: string;
@@ -63,23 +88,18 @@ export interface ProviderCliSpec {
   readonly installCommand: string;
   readonly authCommand: string;
   readonly configDirEnvKey: string;
-  readonly authArgs: ReadonlyArray<string>;
   readonly fallbackModels: ReadonlyArray<string>;
   readonly extraCandidates: (home: string) => ReadonlyArray<string>;
-  readonly parseAuthStatus: (result: CliExecResult) => ProviderCliAuthStatus;
+  readonly probeAuth: ProviderAuthProber;
+  readonly probeTracker?: ProbeTracker;
+  readonly authProbeTimeoutMillis?: number;
   readonly discoverModels?: ProviderModelDiscoverer;
   readonly defaultModelProbeTimeoutMillis?: number;
 }
 
 export interface CliDiscoveryDeps {
-  readonly execProbe?: (
-    binary: string,
-    args: ReadonlyArray<string>,
-    options: {
-      readonly env: NodeJS.ProcessEnv;
-      readonly timeoutMillis: number;
-    },
-  ) => Promise<CliExecResult>;
+  readonly execProbe?: ExecProbe;
+  readonly probeAuth?: ProviderAuthProber;
   readonly findBinary?: (spec: ProviderCliSpec, searchPath: string) => string | null;
   readonly resolvedPath?: () => string;
   readonly baseEnv?: NodeJS.ProcessEnv;
@@ -90,9 +110,6 @@ export interface CliDiscoveryDeps {
 
 const defaultProbeTimeoutMillis = 5_000;
 const defaultReadyCacheTtlMillis = 15_000;
-
-const hashAccountFingerprint = (provider: StudioProvider, material: string): string =>
-  `${provider}:${createHash("sha256").update(`${provider}\0${material}`).digest("hex").slice(0, 16)}`;
 
 const identityEmailPattern = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const identityFieldPattern =
@@ -324,112 +341,6 @@ const extractIdentitySignature = (text: string): string | null => {
   return Array.from(parts).toSorted().join("\0");
 };
 
-const readSafeSmallFileText = (filePath: string): string | null => {
-  const flags =
-    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
-  let fd: number | undefined;
-  try {
-    fd = openSync(filePath, flags);
-    const stats = fstatSync(fd);
-    if (!stats.isFile() || stats.size === 0 || stats.size > 64 * 1024) {
-      return null;
-    }
-    return readFileSync(fd, "utf8");
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // Ignore close errors on read-only fd.
-      }
-    }
-  }
-};
-
-const decodeJwtPayload = (token: unknown): Record<string, unknown> | null => {
-  if (typeof token !== "string") {
-    return null;
-  }
-  const segments = token.split(".");
-  if (segments.length < 2 || segments[1] === undefined || segments[1].length === 0) {
-    return null;
-  }
-  try {
-    const decoded: unknown = JSON.parse(Buffer.from(segments[1], "base64url").toString("utf8"));
-    return isRecord(decoded) ? decoded : null;
-  } catch {
-    return null;
-  }
-};
-
-/**
- * Extracts a stable one-way account fingerprint from Codex `auth.json` using ONLY
- * non-volatile identity fields (`auth_mode`, `tokens.account_id`, JWT `iss`/`sub`/
- * `email`/`https://api.openai.com/auth.{chatgpt_account_id,chatgpt_user_id,user_id}`,
- * or static `OPENAI_API_KEY` when in API-key mode). Deliberately ignores rotating
- * `access_token`, `refresh_token`, `last_refresh`, and JWT `iat`/`exp`/`jti` so
- * normal OAuth token refreshes never look like an account switch.
- */
-export const extractCodexAuthFileFingerprint = (rawJson: string): string | null => {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch {
-    return null;
-  }
-  if (!isRecord(parsed)) {
-    return null;
-  }
-  const parts: Array<string> = [];
-  const pushStr = (label: string, val: unknown) => {
-    if (typeof val === "string" && val.trim().length > 0) {
-      parts.push(`${label}=${val.trim()}`);
-    }
-  };
-  const authMode =
-    typeof parsed.auth_mode === "string" && parsed.auth_mode.trim().length > 0
-      ? parsed.auth_mode.trim()
-      : null;
-
-  if (isRecord(parsed.tokens)) {
-    pushStr("account_id", parsed.tokens.account_id);
-    const idClaims = decodeJwtPayload(parsed.tokens.id_token);
-    if (idClaims !== null) {
-      pushStr("iss", idClaims.iss);
-      pushStr("sub", idClaims.sub);
-      pushStr("email", typeof idClaims.email === "string" ? idClaims.email.toLowerCase() : null);
-      const openaiAuth = idClaims["https://api.openai.com/auth"];
-      if (isRecord(openaiAuth)) {
-        pushStr("chatgpt_account_id", openaiAuth.chatgpt_account_id);
-        pushStr("chatgpt_user_id", openaiAuth.chatgpt_user_id);
-        pushStr("user_id", openaiAuth.user_id);
-      }
-    }
-  }
-
-  if (
-    parts.length === 0 &&
-    typeof parsed.OPENAI_API_KEY === "string" &&
-    parsed.OPENAI_API_KEY.trim().length > 0
-  ) {
-    const keyDigest = createHash("sha256")
-      .update(parsed.OPENAI_API_KEY.trim())
-      .digest("hex")
-      .slice(0, 16);
-    parts.push(`api_key=${keyDigest}`);
-  }
-
-  if (parts.length === 0) {
-    return null;
-  }
-  if (authMode !== null) {
-    parts.unshift(`auth_mode=${authMode}`);
-  }
-  return hashAccountFingerprint("codex", parts.join("\0"));
-};
-
 const claudeIdentityFields = [
   "email",
   "accountId",
@@ -443,33 +354,78 @@ const claudeIdentityFields = [
   "subscriptionType",
 ] as const;
 
-export const parseClaudeAuthStatus = (result: CliExecResult): ProviderCliAuthStatus => {
-  if (result.timedOut || result.exitCode !== 0) {
-    return { signedIn: false, detail: "Sign in with `claude auth login`." };
-  }
+const claudeSignedOut: ProviderCliAuthStatus = {
+  signedIn: false,
+  detail: "Sign in with `claude auth login`.",
+};
+
+const claudeEnvCredentialKeys = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+] as const;
+
+const isEnabledEnvValue = (value: string | undefined): boolean =>
+  value !== undefined && !["", "0", "false", "no", "off"].includes(value.trim().toLowerCase());
+
+const parseJsonRecord = (text: string): Record<string, unknown> | null => {
   try {
-    const parsed: unknown = JSON.parse(result.stdout);
-    if (isRecord(parsed) && parsed.loggedIn === true) {
-      const identityParts: Array<string> = [];
-      for (const field of claudeIdentityFields) {
-        const val = parsed[field];
-        if (typeof val === "string" && val.trim().length > 0) {
-          identityParts.push(`${field}=${val.trim()}`);
-        }
-      }
-      return {
-        signedIn: true,
-        detail: "Signed in to Claude Code.",
-        accountFingerprint:
-          identityParts.length > 0
-            ? hashAccountFingerprint("claude-code", identityParts.join("\0"))
-            : null,
-      };
-    }
+    const parsed: unknown = JSON.parse(text);
+    return isRecord(parsed) ? parsed : null;
   } catch {
-    // Non-JSON output is treated as signed out.
+    return null;
   }
-  return { signedIn: false, detail: "Sign in with `claude auth login`." };
+};
+
+/**
+ * Reads `claude auth status --json`, which covers Claude.ai sign-ins, API keys,
+ * and Bedrock, Vertex, or Foundry alike. A version that exits without answering
+ * in JSON is too old to know the flag, so `env` itself says whether it carries a
+ * key or cloud backend. One that hung or crashed said nothing: not signed in.
+ */
+export const parseClaudeAuthStatus = (
+  result: CliExecResult,
+  env: Readonly<Record<string, string | undefined>> = {},
+): ProviderCliAuthStatus => {
+  if (result.timedOut || result.exitCode === null) {
+    return claudeSignedOut;
+  }
+  const status = parseJsonRecord(result.stdout);
+  if (status === null) {
+    const configured = claudeEnvCredentialKeys.filter((key) => isEnabledEnvValue(env[key]));
+    return configured.length > 0
+      ? {
+          signedIn: true,
+          detail: "Claude Code is using the credentials in your environment.",
+          accountFingerprint: hashAccountFingerprint("claude-code", configured.join("\0")),
+        }
+      : claudeSignedOut;
+  }
+  if (result.exitCode !== 0 || status.loggedIn !== true) {
+    return claudeSignedOut;
+  }
+  const identityParts: Array<string> = [];
+  for (const field of claudeIdentityFields) {
+    const val = status[field];
+    if (typeof val === "string" && val.trim().length > 0) {
+      identityParts.push(`${field}=${val.trim()}`);
+    }
+  }
+  return {
+    signedIn: true,
+    detail:
+      status.authMethod === "third_party"
+        ? "Claude Code is using your cloud provider."
+        : status.authMethod === "api_key"
+          ? "Claude Code is using an API key."
+          : "Signed in to Claude Code.",
+    accountFingerprint:
+      identityParts.length > 0
+        ? hashAccountFingerprint("claude-code", identityParts.join("\0"))
+        : null,
+  };
 };
 
 export const makeClaudeCliSpec = (probeTracker?: ProbeTracker): ProviderCliSpec => ({
@@ -481,43 +437,25 @@ export const makeClaudeCliSpec = (probeTracker?: ProbeTracker): ProviderCliSpec 
   // Keep `configDir: null` for default profile: setting `CLAUDE_CONFIG_DIR`
   // to `~/.claude` changes Claude Code's macOS Keychain service-name hash.
   configDirEnvKey: "CLAUDE_CONFIG_DIR",
-  authArgs: ["auth", "status", "--json"],
   fallbackModels: ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"],
   extraCandidates: (home) => [path.join(home, ".local", "bin", "claude")],
-  parseAuthStatus: parseClaudeAuthStatus,
+  probeAuth: async ({ binaryPath, env, timeoutMillis, execProbe }) =>
+    parseClaudeAuthStatus(
+      await execProbe(binaryPath, ["auth", "status", "--json"], { env, timeoutMillis }),
+      env,
+    ),
+  ...(probeTracker !== undefined ? { probeTracker } : {}),
   discoverModels: (input) => probeClaudeModels(input, probeTracker),
   defaultModelProbeTimeoutMillis,
 });
 
-export const parseCodexAuthStatus = (result: CliExecResult): ProviderCliAuthStatus => {
-  if (result.timedOut || result.exitCode !== 0) {
-    return { signedIn: false, detail: "Sign in with `codex login`." };
-  }
-  const combined = `${result.stdout}\n${result.stderr}`.toLowerCase();
-  if (
-    combined.includes("not logged in") ||
-    combined.includes("logged out") ||
-    combined.includes("unauthenticated") ||
-    combined.includes("no active")
-  ) {
-    return { signedIn: false, detail: "Sign in with `codex login`." };
-  }
-  if (combined.includes("logged in") || combined.includes("authenticated")) {
-    const rawCombined = `${result.stdout}\n${result.stderr}`;
-    const identitySignature = extractIdentitySignature(rawCombined);
-    return {
-      signedIn: true,
-      detail: "Signed in to Codex.",
-      accountFingerprint:
-        identitySignature !== null ? hashAccountFingerprint("codex", identitySignature) : null,
-    };
-  }
-  return { signedIn: false, detail: "Sign in with `codex login`." };
-};
-
+/**
+ * `beginCatalogRead` runs as a models read starts; what it returns receives the
+ * catalog, so its owner can drop one that a sign-out overtook.
+ */
 export const makeCodexCliSpec = (
   probeTracker?: ProbeTracker,
-  discoverModels?: ProviderModelDiscoverer,
+  beginCatalogRead?: () => (catalog: CodexModelCatalog) => void,
 ): ProviderCliSpec => ({
   provider: "codex",
   binaryName: "codex",
@@ -525,11 +463,19 @@ export const makeCodexCliSpec = (
   installCommand: "npm install -g @openai/codex",
   authCommand: "codex login",
   configDirEnvKey: "CODEX_HOME",
-  authArgs: ["login", "status"],
   fallbackModels: ["gpt-5.4", "gpt-5.3-codex"],
   extraCandidates: () => ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"],
-  parseAuthStatus: parseCodexAuthStatus,
-  discoverModels: discoverModels ?? ((input) => probeCodexModels(input, probeTracker)),
+  probeAuth: async (input) => {
+    const wantsModels = input.modelTimeoutMillis !== undefined;
+    const onCatalog = wantsModels ? beginCatalogRead?.() : undefined;
+    const { catalog, ...status } = await probeCodexAccount(input, probeTracker);
+    if (catalog !== null) {
+      onCatalog?.(catalog);
+    }
+    return wantsModels ? { ...status, modelInfos: catalog?.models ?? null } : status;
+  },
+  ...(probeTracker !== undefined ? { probeTracker } : {}),
+  authProbeTimeoutMillis: codexAccountProbeTimeoutMillis,
   defaultModelProbeTimeoutMillis,
 });
 
@@ -543,14 +489,26 @@ export const makeAntigravityCliSpec = (
   installCommand: "Download Antigravity (>= 1.5.1) from https://antigravity.google/download",
   authCommand: "agy login",
   configDirEnvKey: "ANTIGRAVITY_HOME",
-  authArgs: ["login", "--status"],
   fallbackModels: ["gemini-3.1-pro", "gemini-3-flash"],
   extraCandidates: (home) => [
     "/Applications/Antigravity.app/Contents/Resources/app/bin/agy",
     path.join(home, ".antigravity", "bin", "agy"),
     path.join(home, ".local", "bin", "agy"),
   ],
-  parseAuthStatus: parseAntigravityAuthStatus,
+  probeAuth: async ({ binaryPath, env, timeoutMillis, execProbe }) => {
+    const result = await execProbe(binaryPath, ["login", "--status"], { env, timeoutMillis });
+    const auth = parseAntigravityAuthStatus(result);
+    if (!auth.signedIn) {
+      return auth;
+    }
+    const identity = extractIdentitySignature(`${result.stdout}\n${result.stderr}`);
+    return {
+      ...auth,
+      accountFingerprint:
+        identity !== null ? hashAccountFingerprint("antigravity", identity) : null,
+    };
+  },
+  ...(probeTracker !== undefined ? { probeTracker } : {}),
   discoverModels: discoverModels ?? ((input) => probeAntigravityModels(input, probeTracker)),
   defaultModelProbeTimeoutMillis: antigravityModelProbeTimeoutMillis,
 });
@@ -592,37 +550,75 @@ export const findCliBinary = (
   return null;
 };
 
-export const defaultExecProbe = (
-  binary: string,
-  args: ReadonlyArray<string>,
-  options: { readonly env: NodeJS.ProcessEnv; readonly timeoutMillis: number },
-): Promise<CliExecResult> =>
-  new Promise<CliExecResult>((resolve) => {
-    execFile(
-      binary,
-      [...args],
-      {
-        env: options.env,
-        timeout: options.timeoutMillis,
-        maxBuffer: 256 * 1024,
-        windowsHide: true,
-      },
-      (error, stdout, stderr) => {
-        if (error === null) {
-          resolve({ exitCode: 0, stdout, stderr, timedOut: false });
-          return;
-        }
-        const killedByTimeout = Boolean(error.killed) && error.signal === "SIGTERM";
-        const numericCode = typeof error.code === "number" ? error.code : 1;
-        resolve({
-          exitCode: killedByTimeout ? null : numericCode,
-          stdout: stdout ?? "",
-          stderr: stderr ?? "",
-          timedOut: killedByTimeout,
-        });
-      },
-    );
+const maxExecProbeOutputBytes = 256 * 1024;
+/** How long an exited CLI's pipes may stay open, held by a worker it left behind. */
+const execProbeDrainMillis = 250;
+
+/**
+ * Runs one short CLI command as a tracked probe. Every way out (exit, timeout,
+ * abort, too much output, or the tracker's own `terminateAll`) ends the whole
+ * process group and answers without waiting on pipes a worker still holds.
+ */
+export const defaultExecProbe: ExecProbe = (binary, args, options) => {
+  const { signal } = options;
+  if (signal?.aborted === true) {
+    return Promise.resolve({ exitCode: null, stdout: "", stderr: "", timedOut: false });
+  }
+  const tracker = options.tracker ?? createProbeTracker();
+  const handle = tracker.spawnTrackedProbeChild(binary, args, options.env);
+  if (handle === null) {
+    return Promise.resolve({ exitCode: 1, stdout: "", stderr: "", timedOut: false });
+  }
+  const { child } = handle;
+  return new Promise<CliExecResult>((resolve) => {
+    const stdout: Array<Buffer> = [];
+    const stderr: Array<Buffer> = [];
+    let outputBytes = 0;
+    let settled = false;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (exitCode: number | null, timedOut = false) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timeoutTimer);
+      clearTimeout(drainTimer);
+      signal?.removeEventListener("abort", onAbort);
+      tracker.terminateProbeHandle(handle);
+      resolve({
+        exitCode,
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr: Buffer.concat(stderr).toString("utf8"),
+        timedOut,
+      });
+    };
+    const onAbort = () => finish(null);
+    const timeoutTimer = setTimeout(() => finish(null, true), options.timeoutMillis);
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const collect = (chunks: Array<Buffer>) => (chunk: Buffer) => {
+      if (settled) {
+        return;
+      }
+      const room = maxExecProbeOutputBytes - outputBytes;
+      chunks.push(chunk.subarray(0, room));
+      outputBytes += chunk.byteLength;
+      if (outputBytes > maxExecProbeOutputBytes) {
+        finish(1);
+      }
+    };
+    child.stdout.on("data", collect(stdout));
+    child.stderr.on("data", collect(stderr));
+    child.once("error", () => finish(1));
+    child.once("exit", (code) => {
+      drainTimer = setTimeout(() => finish(code), execProbeDrainMillis);
+    });
+    child.once("close", (code) => finish(code));
+    // Nothing is ever typed at a probe: end stdin so a CLI that reads it cannot wait.
+    child.stdin.end();
   });
+};
 
 /** Extracts the first semantic version (`x.y.z`) from CLI `--version` output. */
 export const parseCliVersion = (output: string): string | null => {
@@ -676,6 +672,7 @@ export const probeProviderCapability = async (
     readonly configDir?: string | null;
     readonly deps?: CliDiscoveryDeps;
     readonly includeModels?: boolean;
+    readonly signal?: AbortSignal;
   },
 ): Promise<RunnerProviderCapability> => {
   const deps = options?.deps ?? {};
@@ -691,13 +688,20 @@ export const probeProviderCapability = async (
       });
   const findBinary =
     deps.findBinary ?? ((candidateSpec, sp) => findCliBinary(candidateSpec, sp, explicitHome));
-  const execProbe = deps.execProbe ?? defaultExecProbe;
+  const signalOption = options?.signal !== undefined ? { signal: options.signal } : {};
+  const rawExecProbe = deps.execProbe ?? defaultExecProbe;
+  const execProbe: ExecProbe = (binary, args, execOptions) =>
+    rawExecProbe(binary, args, {
+      ...(spec.probeTracker !== undefined ? { tracker: spec.probeTracker } : {}),
+      ...signalOption,
+      ...execOptions,
+    });
   const timeoutMillis = deps.probeTimeoutMillis ?? defaultProbeTimeoutMillis;
   const modelTimeoutMillis =
     deps.modelProbeTimeoutMillis ??
     spec.defaultModelProbeTimeoutMillis ??
     defaultModelProbeTimeoutMillis;
-  const requestedConfigDir = options?.configDir ?? null;
+  const requestedConfigDir = nonEmptyEnvValue(options?.configDir) ?? null;
   const includeModels = options?.includeModels !== false;
   // Avoid spawning real OS CLIs inside unit tests that mock `execProbe` without `discoverModels`.
   const modelDiscoverer =
@@ -715,6 +719,7 @@ export const probeProviderCapability = async (
   }
 
   const probeEnv = buildProviderChildEnv({
+    provider: spec.provider,
     configDirEnvKey: spec.configDirEnvKey,
     configDir: requestedConfigDir,
     baseEnv,
@@ -742,53 +747,43 @@ export const probeProviderCapability = async (
     });
   }
 
-  const authResult = await execProbe(binaryPath, spec.authArgs, {
+  const readsModelsWithAuth =
+    includeModels && deps.discoverModels === undefined && deps.execProbe === undefined;
+  const auth = await (deps.probeAuth ?? spec.probeAuth)({
+    binaryPath,
     env: probeEnv,
-    timeoutMillis,
+    timeoutMillis: deps.probeTimeoutMillis ?? spec.authProbeTimeoutMillis ?? timeoutMillis,
+    execProbe,
+    ...signalOption,
+    ...(readsModelsWithAuth ? { modelTimeoutMillis } : {}),
   });
-  const auth = spec.parseAuthStatus(authResult);
-  let modelInfos: ReadonlyArray<RunnerModelInfo> | null = null;
-  if (auth.signedIn && includeModels && modelDiscoverer !== undefined) {
+  let modelInfos: ReadonlyArray<RunnerModelInfo> | null = auth.modelInfos ?? null;
+  if (
+    auth.signedIn &&
+    includeModels &&
+    auth.modelInfos === undefined &&
+    modelDiscoverer !== undefined
+  ) {
     try {
       modelInfos = await modelDiscoverer({
         binaryPath,
         env: probeEnv,
         timeoutMillis: modelTimeoutMillis,
+        ...signalOption,
       });
     } catch {
       modelInfos = null;
     }
   }
-  const resolvedConfigDir = requestedConfigDir ?? baseEnv[spec.configDirEnvKey] ?? null;
-  let accountFingerprint: string | null | undefined = auth.accountFingerprint;
-  if (auth.signedIn && spec.provider === "codex" && deps.execProbe === undefined) {
-    // Augment Codex status fingerprint with stable account identity extracted from
-    // `auth.json` (ignoring rotating OAuth tokens/timestamps) so account switches
-    // retire sessions without false-positive retirement on routine token refreshes.
-    const codexDir = resolvedConfigDir ?? path.join(explicitHome ?? homedir(), ".codex");
-    const rawAuthJson = readSafeSmallFileText(path.join(codexDir, "auth.json"));
-    const authFileFingerprint =
-      rawAuthJson !== null ? extractCodexAuthFileFingerprint(rawAuthJson) : null;
-    if (authFileFingerprint !== null) {
-      accountFingerprint =
-        accountFingerprint !== null && accountFingerprint !== undefined
-          ? hashAccountFingerprint("codex", `${accountFingerprint}\0${authFileFingerprint}`)
-          : authFileFingerprint;
-    }
-  } else if (auth.signedIn && spec.provider === "antigravity" && accountFingerprint === undefined) {
-    const identitySignature = extractIdentitySignature(
-      `${authResult.stdout}\n${authResult.stderr}`,
-    );
-    accountFingerprint =
-      identitySignature !== null ? hashAccountFingerprint("antigravity", identitySignature) : null;
-  }
-
+  const resolvedConfigDir = resolveConfigDir(requestedConfigDir, baseEnv[spec.configDirEnvKey]);
   return buildCapability(spec, {
     status: auth.signedIn ? "ready" : "signed_out",
     binaryPath,
     version,
     configDir: resolvedConfigDir,
-    ...(auth.signedIn && accountFingerprint !== undefined ? { accountFingerprint } : {}),
+    ...(auth.signedIn && auth.accountFingerprint !== undefined
+      ? { accountFingerprint: auth.accountFingerprint }
+      : {}),
     detail: auth.detail,
     modelInfos,
   });
@@ -813,25 +808,17 @@ const withModelInfos = (
   modelInfos,
 });
 
-const readCodexAuthFileFingerprint = (
-  resolvedConfigDir: string | null,
-  baseEnv: NodeJS.ProcessEnv,
-): string | null => {
-  const explicitHome =
-    typeof baseEnv.HOME === "string" && baseEnv.HOME.trim().length > 0 ? baseEnv.HOME.trim() : null;
-  const codexDir = resolvedConfigDir ?? path.join(explicitHome ?? homedir(), ".codex");
-  const rawAuthJson = readSafeSmallFileText(path.join(codexDir, "auth.json"));
-  return rawAuthJson !== null ? extractCodexAuthFileFingerprint(rawAuthJson) : null;
-};
-
 /**
- * Short-lived `"ready"` capability cache so follow-up turns do not pay
- * sequential OS subprocess spawns on every prompt, while explicit
- * `probeCapability()` calls and `retireSessions` / errors always invalidate it.
+ * Short-lived `"ready"` capability cache, so a harness that can vouch for the
+ * account behind a follow-up turn some other way (Codex's pooled server) skips
+ * the probe. Harnesses that cannot pass `bypassCache` and ask on every run.
  *
- * Cached `modelInfos` are keyed by `(binaryPath, version, configDir)` so CLI
- * upgrades or profile switches never carry over stale models from an earlier
- * binary/version.
+ * `probeFresh()` replaces the entry; `invalidate()` and any answer other than
+ * `"ready"` drop it. An aborted probe learned nothing, so it leaves it alone.
+ *
+ * Cached `modelInfos` are keyed by `(binaryPath, version, configDir,
+ * accountFingerprint)`, so an upgrade, a profile switch, or another account
+ * never carries over earlier models.
  */
 export const createCapabilityProber = (options: {
   readonly spec: ProviderCliSpec;
@@ -845,7 +832,6 @@ export const createCapabilityProber = (options: {
     | {
         readonly capability: RunnerProviderCapability;
         readonly expiresAt: number;
-        readonly codexAuthFileFp: string | null;
       }
     | undefined;
   let lastModels:
@@ -864,17 +850,12 @@ export const createCapabilityProber = (options: {
       lastModels = undefined;
       return capability;
     }
-    const currentCodexAuthFileFp =
-      options.spec.provider === "codex" && options.deps?.execProbe === undefined
-        ? readCodexAuthFileFingerprint(capability.configDir, options.deps?.baseEnv ?? process.env)
-        : null;
     const identity = cliIdentityKeyOf(capability);
     if (capability.modelInfos !== undefined && capability.modelInfos.length > 0) {
       lastModels = { identity, modelInfos: capability.modelInfos };
       cachedReady = {
         capability,
         expiresAt: Date.now() + readyTtlMillis,
-        codexAuthFileFp: currentCodexAuthFileFp,
       };
       return capability;
     }
@@ -889,7 +870,6 @@ export const createCapabilityProber = (options: {
     cachedReady = {
       capability: merged,
       expiresAt: Date.now() + readyTtlMillis,
-      codexAuthFileFp: currentCodexAuthFileFp,
     };
     return merged;
   };
@@ -907,31 +887,30 @@ export const createCapabilityProber = (options: {
     },
     probeForRun: async (probeOptions?: {
       readonly bypassCache?: boolean;
+      readonly signal?: AbortSignal;
+      /** Replaces the spec's own sign-in check for this one run. */
+      readonly probeAuth?: ProviderAuthProber;
     }): Promise<RunnerProviderCapability> => {
       if (
         probeOptions?.bypassCache !== true &&
         cachedReady !== undefined &&
         Date.now() < cachedReady.expiresAt
       ) {
-        const cachedCap = cachedReady.capability;
-        const liveCodexAuthFp =
-          options.spec.provider === "codex" && options.deps?.execProbe === undefined
-            ? readCodexAuthFileFingerprint(
-                cachedCap.configDir,
-                options.deps?.baseEnv ?? process.env,
-              )
-            : null;
-        if (liveCodexAuthFp === cachedReady.codexAuthFileFp) {
-          return cachedCap;
-        }
+        return cachedReady.capability;
       }
       const startEpoch = invalidationEpoch;
       const capability = await probeProviderCapability(options.spec, {
         configDir: options.configDir ?? null,
         includeModels: false,
-        ...(options.deps !== undefined ? { deps: options.deps } : {}),
+        ...(probeOptions?.signal !== undefined ? { signal: probeOptions.signal } : {}),
+        deps: {
+          ...options.deps,
+          ...(probeOptions?.probeAuth !== undefined ? { probeAuth: probeOptions.probeAuth } : {}),
+        },
       });
-      return commitProbeResult(startEpoch, capability);
+      return probeOptions?.signal?.aborted === true
+        ? capability
+        : commitProbeResult(startEpoch, capability);
     },
     recordDiscoveredModels: (
       models: ReadonlyArray<RunnerModelInfo>,

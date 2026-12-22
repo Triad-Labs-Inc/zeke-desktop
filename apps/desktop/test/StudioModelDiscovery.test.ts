@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { type RunnerModelInfo, type RunnerProviderCapability } from "@zeke/shared";
-import { Effect, Fiber } from "effect";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { Effect, Fiber, Schema } from "effect";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import { Studio } from "../src/main/studio/Studio.ts";
@@ -11,6 +11,7 @@ import {
   makeClaudeCliSpec,
   probeProviderCapability,
 } from "../src/runner/adapters/cliDiscovery.ts";
+import { buildClaudeChildEnv } from "../src/runner/adapters/claudePermissionMediator.ts";
 import {
   createProbeTracker,
   parseClaudeInitModels,
@@ -20,7 +21,7 @@ import { modelsForProvider, providerInstanceIdFor } from "../src/renderer/lib/st
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import { type HarnessAdapter, withEffortOptionDescriptor } from "../src/runner/HarnessAdapter.ts";
 import { isProcessGroupAlive } from "../src/runner/ProcessHost.ts";
-import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
+import { cleanupTempDirs, makeTempDir, waitFor } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
 
 const probeTracker = createProbeTracker();
@@ -32,6 +33,61 @@ const writeExecutableScript = (dir: string, name: string, source: string): strin
   chmodSync(filePath, 0o755);
   return filePath;
 };
+
+const decodeSeen = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      args: Schema.Array(Schema.String),
+      entrypoint: Schema.String,
+      messageTypes: Schema.Array(Schema.String),
+    }),
+  ),
+);
+
+/** A stand-in `claude` that answers the Agent SDK's `initialize` and records what reached it. */
+const fakeClaudeSource = (options: {
+  readonly models: ReadonlyArray<Readonly<Record<string, unknown>>>;
+  readonly seenFile?: string;
+}): string => `
+  const seen = {
+    args: process.argv.slice(2),
+    entrypoint: process.env.CLAUDE_CODE_ENTRYPOINT,
+    messageTypes: [],
+  };
+  let buf = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    buf += chunk;
+    const lines = buf.split("\\n");
+    buf = lines.pop();
+    for (const line of lines) {
+      const msg = JSON.parse(line);
+      seen.messageTypes.push(msg.type);
+      ${
+        options.seenFile !== undefined
+          ? `require("node:fs").writeFileSync(${JSON.stringify(options.seenFile)}, JSON.stringify(seen));`
+          : ""
+      }
+      if (msg.type === "control_request" && msg.request.subtype === "initialize") {
+        process.stdout.write(JSON.stringify({
+          type: "control_response",
+          response: {
+            subtype: "success",
+            request_id: msg.request_id,
+            response: {
+              commands: [],
+              agents: [],
+              output_style: "default",
+              available_output_styles: [],
+              models: ${JSON.stringify(options.models)},
+              account: {},
+            },
+          },
+        }) + "\\n");
+      }
+    }
+  });
+`;
 
 const ok = (stdout: string): CliExecResult => ({
   exitCode: 0,
@@ -84,126 +140,131 @@ describe("Studio Model Discovery", () => {
     assert.strictEqual(models[1]?.supportsEffort, false);
   });
 
-  it("probes a fake Claude CLI over stdio with isolation flags and cleans up on timeout", async () => {
+  it("reads Claude models through the Agent SDK's initialize, without ever sending a prompt", async () => {
     const dir = makeTempDir("zeke-model-probe-");
-    const argsFile = path.join(dir, "argv.json");
+    const seenFile = path.join(dir, "seen.json");
     const claudeScript = writeExecutableScript(
       dir,
       "claude",
-      `
-      const { writeFileSync } = require("node:fs");
-      writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)), "utf8");
-      let buf = "";
-      process.stdin.setEncoding("utf8");
-      process.stdin.on("data", (chunk) => {
-        buf += chunk;
-        if (buf.includes("\\n")) {
-          const msg = JSON.parse(buf.split("\\n")[0]);
-          const reply = {
-            type: "control_response",
-            response: {
-              request_id: msg.request_id,
-              response: {
-                models: [
-                  {
-                    value: "claude-sonnet-4-6",
-                    displayName: "Sonnet 4.6",
-                    description: "Fast & capable",
-                    supportsEffort: true,
-                    supportedEffortLevels: ["low", "medium", "high"],
-                  },
-                ],
-              },
-            },
-          };
-          process.stdout.write("non-json startup banner\\n");
-          process.stdout.write(JSON.stringify(reply) + "\\n");
-        }
-      });
-      `,
+      fakeClaudeSource({
+        models: [
+          {
+            value: "claude-sonnet-4-6",
+            displayName: "Sonnet 4.6 ✨",
+            description: "Fast & capable",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high"],
+          },
+        ],
+        seenFile,
+      }),
     );
 
     const discovered = await probeClaudeModels(
       {
         binaryPath: claudeScript,
-        env: process.env,
+        env: buildClaudeChildEnv(null),
         timeoutMillis: 4_000,
       },
       probeTracker,
     );
-    assert.isNotNull(discovered);
-    assert.strictEqual(discovered?.length, 1);
-    assert.strictEqual(discovered?.[0]?.id, "claude-sonnet-4-6");
-    assert.strictEqual(discovered?.[0]?.description, "Fast & capable");
-    const rawArgs: unknown = JSON.parse(readFileSync(argsFile, "utf8"));
-    const passedArgs = Array.isArray(rawArgs) ? rawArgs : [];
-    assert.include(passedArgs, "--setting-sources");
-    assert.strictEqual(passedArgs[passedArgs.indexOf("--setting-sources") + 1], "");
-    assert.include(passedArgs, "--strict-mcp-config");
-
-    const hangingScript = writeExecutableScript(dir, "claude-hang", `setInterval(() => {}, 1000);`);
-    const timedOut = await probeClaudeModels(
+    assert.deepStrictEqual(discovered, [
       {
-        binaryPath: hangingScript,
-        env: process.env,
-        timeoutMillis: 150,
+        id: "claude-sonnet-4-6",
+        label: "Sonnet 4.6 ✨",
+        description: "Fast & capable",
+        supportsEffort: true,
+        supportedEfforts: ["low", "medium", "high"],
       },
+    ]);
+    const seen = decodeSeen(readFileSync(seenFile, "utf8"));
+    assert.isTrue(
+      seen.args.includes("--setting-sources=") ||
+        seen.args[seen.args.indexOf("--setting-sources") + 1] === "",
+      "the user's settings files must stay out of the probe",
+    );
+    assert.include(seen.args, "--strict-mcp-config");
+    assert.strictEqual(seen.entrypoint, "zeke-desktop");
+    assert.notInclude(seen.messageTypes, "user");
+  });
+
+  it("answers null and leaves no process behind when Claude hangs, exits early, or cannot start", async () => {
+    const dir = makeTempDir("zeke-model-fail-");
+    const pidFile = path.join(dir, "hang.pid");
+    const hanging = writeExecutableScript(
+      dir,
+      "claude-hang",
+      `process.on("SIGTERM", () => {});
+      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      setInterval(() => {}, 1000);`,
+    );
+    const env = buildClaudeChildEnv(null);
+    const abort = new AbortController();
+    const pending = probeClaudeModels(
+      { binaryPath: hanging, env, timeoutMillis: 60_000, signal: abort.signal },
       probeTracker,
     );
-    assert.isNull(timedOut);
+    await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").length > 0);
+    abort.abort("user_cancelled");
+    assert.isNull(await pending);
+    const pgid = Number(readFileSync(pidFile, "utf8"));
+    assert.isTrue(Number.isInteger(pgid) && pgid > 1);
+    // Ignoring SIGTERM does not help it: the tracker follows with SIGKILL.
+    await waitFor(() => !isProcessGroupAlive(pgid));
+
+    const exiting = writeExecutableScript(dir, "claude-exit", `process.exit(3);`);
+    assert.isNull(
+      await probeClaudeModels({ binaryPath: exiting, env, timeoutMillis: 4_000 }, probeTracker),
+    );
+    assert.isNull(
+      await probeClaudeModels(
+        { binaryPath: path.join(dir, "missing"), env, timeoutMillis: 4_000 },
+        probeTracker,
+      ),
+    );
   });
 
-  it("handles split multi-byte UTF-8 chunks, fast-exit without trailing newline, and stdout byte caps", async () => {
-    const dir = makeTempDir("zeke-model-utf8-");
-    const utf8Script = writeExecutableScript(
-      dir,
-      "claude-utf8",
-      `
-      const payload = Buffer.from(JSON.stringify({
-        type: "control_response",
-        response: {
-          request_id: "zeke-models-1",
-          response: {
-            models: [{ value: "claude-utf8", displayName: "Claude ✨ 日本語", description: "Emoji 🚀" }]
-          }
-        }
-      }), "utf8");
-      const splitAt = Math.floor(payload.length / 2);
-      process.stdout.write(payload.subarray(0, splitAt), () => {
-        process.stdout.write(payload.subarray(splitAt), () => process.exit(0));
-      });
-      `,
-    );
-
-    const discovered = await probeClaudeModels({
-      binaryPath: utf8Script,
-      env: process.env,
-      timeoutMillis: 4_000,
-    });
-    assert.isNotNull(discovered);
-    assert.strictEqual(discovered?.[0]?.id, "claude-utf8");
-    assert.strictEqual(discovered?.[0]?.label, "Claude ✨ 日本語");
-    assert.strictEqual(discovered?.[0]?.description, "Emoji 🚀");
-
-    const floodScript = writeExecutableScript(
-      dir,
-      "claude-flood",
-      `
-      const chunk = "a".repeat(256 * 1024);
-      for (let i = 0; i < 12; i += 1) {
-        process.stdout.write(chunk);
-      }
-      `,
-    );
-    const capped = await probeClaudeModels({
-      binaryPath: floodScript,
-      env: process.env,
-      timeoutMillis: 4_000,
-    });
-    assert.isNull(capped);
+  it("closes the SDK query on every path and stops its prompt from waiting forever", async () => {
+    for (const outcome of ["resolves", "rejects", "hangs"] as const) {
+      let closed = 0;
+      let promptDone: Promise<IteratorResult<unknown>> | undefined;
+      const models = await probeClaudeModels(
+        { binaryPath: "/usr/local/bin/claude", env: {}, timeoutMillis: 50 },
+        probeTracker,
+        ({ prompt }) => {
+          promptDone = prompt[Symbol.asyncIterator]().next();
+          return {
+            initializationResult: () =>
+              outcome === "hangs"
+                ? new Promise(() => {})
+                : outcome === "rejects"
+                  ? Promise.reject(new Error("initialize failed"))
+                  : Promise.resolve({
+                      commands: [],
+                      agents: [],
+                      output_style: "default",
+                      available_output_styles: [],
+                      models: [
+                        { value: "claude-haiku-4-5", displayName: "Haiku 4.5", description: "" },
+                      ],
+                      account: {},
+                    }),
+            close: () => {
+              closed += 1;
+            },
+          };
+        },
+      );
+      assert.deepStrictEqual(
+        models?.map((model) => model.id) ?? null,
+        outcome === "resolves" ? ["claude-haiku-4-5"] : null,
+      );
+      assert.strictEqual(closed, 1, outcome);
+      assert.isTrue((await promptDone)?.done, outcome);
+    }
   });
 
-  it("keeps detached process groups tracked and kills surviving descendant workers after wrapper exit", async () => {
+  it("kills workers a Claude wrapper leaves behind", async () => {
     const dir = makeTempDir("zeke-model-pgid-");
     const readyFile = path.join(dir, "worker.pid");
     const wrapperScript = writeExecutableScript(
@@ -211,41 +272,30 @@ describe("Studio Model Discovery", () => {
       "claude-wrapper",
       `
       const { spawn } = require("node:child_process");
-      const { writeFileSync } = require("node:fs");
       const worker = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
         stdio: "ignore",
       });
-      writeFileSync(${JSON.stringify(readyFile)}, process.pid + ":" + worker.pid, "utf8");
-      process.stdout.write(JSON.stringify({
-        type: "control_response",
-        response: {
-          request_id: "zeke-models-1",
-          response: { models: [{ value: "claude-pgid", displayName: "PGID Test" }] }
-        }
-      }) + "\\n", () => process.exit(0));
+      require("node:fs").writeFileSync(${JSON.stringify(readyFile)}, process.pid + ":" + worker.pid);
+      ${fakeClaudeSource({
+        models: [{ value: "claude-pgid", displayName: "PGID Test", description: "" }],
+      })}
       `,
     );
 
     const discovered = await probeClaudeModels(
       {
         binaryPath: wrapperScript,
-        env: process.env,
+        env: buildClaudeChildEnv(null),
         timeoutMillis: 4_000,
       },
       probeTracker,
     );
     assert.strictEqual(discovered?.[0]?.id, "claude-pgid");
 
-    const [pgidRaw] = readFileSync(readyFile, "utf8").trim().split(":");
-    const pgid = Number(pgidRaw);
+    const pgid = Number(readFileSync(readyFile, "utf8").split(":")[0]);
     assert.isTrue(Number.isInteger(pgid) && pgid > 1);
-
     probeTracker.terminateAll();
-    const deadline = Date.now() + 2_000;
-    while (Date.now() < deadline && isProcessGroupAlive(pgid)) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    assert.isFalse(isProcessGroupAlive(pgid));
+    await waitFor(() => !isProcessGroupAlive(pgid));
   });
 
   it("describes effort as a bounded option while keeping legacy effort fields, and carries instance identity to model choices", () => {

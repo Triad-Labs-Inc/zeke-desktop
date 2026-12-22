@@ -350,7 +350,7 @@ describe("Claude Code SDK Adapter", () => {
     assert.isUndefined(sanitized.ELECTRON_RUN_AS_NODE);
     assert.isUndefined(sanitized.OPENAI_API_KEY);
     assert.strictEqual(sanitized.CLAUDE_CONFIG_DIR, "/tmp/claude-profile");
-    assert.strictEqual(sanitized.CLAUDE_CODE_ENTRYPOINT, "sdk-ts");
+    assert.strictEqual(sanitized.CLAUDE_CODE_ENTRYPOINT, "zeke-desktop");
 
     let terminal:
       | {

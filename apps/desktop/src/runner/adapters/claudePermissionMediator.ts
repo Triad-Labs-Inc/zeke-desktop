@@ -27,11 +27,9 @@ import {
 } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import { killProcessGroup } from "../ProcessHost.ts";
-import {
-  buildProviderChildEnv,
-  clampStudioTitle,
-  requestMediatedApproval,
-} from "./adapterUtils.ts";
+import { buildSanitizedChildEnv } from "../pathResolver.ts";
+import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
+import { clampStudioTitle, requestMediatedApproval } from "./adapterUtils.ts";
 import { isStudioDocumentMcpToolName, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
   claudeFileCreateOrWriteTools,
@@ -58,7 +56,6 @@ import {
 
 const allowedSdkInternalEnvKeys: ReadonlyArray<string> = [
   "CLAUDE_AGENT_SDK_VERSION",
-  "CLAUDE_CODE_ENTRYPOINT",
   "CLAUDE_CODE_SDK_READS_SESSION_STATE",
 ];
 
@@ -289,7 +286,12 @@ const extractAllowedSdkExtraEnv = (
   configDir: string | null,
   sdkEnv?: Readonly<Record<string, string | undefined>>,
 ): Record<string, string | undefined> => {
-  const extraEnv: Record<string, string | undefined> = {};
+  // The SDK's env starts from the one `buildClaudeChildEnv` gave it, so it already
+  // holds the user's own Claude auth variables when there is one.
+  const extraEnv: Record<string, string | undefined> = pickProviderEnv(
+    "claude-code",
+    sdkEnv ?? process.env,
+  );
   if (sdkEnv !== undefined) {
     for (const key of allowedSdkInternalEnvKeys) {
       if (sdkEnv[key] !== undefined) {
@@ -297,8 +299,8 @@ const extractAllowedSdkExtraEnv = (
       }
     }
   }
-  const effectiveConfigDir = configDir ?? process.env.CLAUDE_CONFIG_DIR;
-  if (effectiveConfigDir !== undefined) {
+  const effectiveConfigDir = resolveConfigDir(configDir, process.env.CLAUDE_CONFIG_DIR);
+  if (effectiveConfigDir !== null) {
     extraEnv.CLAUDE_CONFIG_DIR = effectiveConfigDir;
   }
   return extraEnv;
@@ -308,11 +310,7 @@ export const buildClaudeChildEnv = (
   configDir: string | null,
   sdkEnv?: Readonly<Record<string, string | undefined>>,
 ): Record<string, string> =>
-  buildProviderChildEnv({
-    configDirEnvKey: "CLAUDE_CONFIG_DIR",
-    configDir,
-    extraEnv: extractAllowedSdkExtraEnv(configDir, sdkEnv),
-  });
+  buildSanitizedChildEnv({ extraEnv: extractAllowedSdkExtraEnv(configDir, sdkEnv) });
 
 /**
  * Builds OS-level sandbox settings for Claude Code command execution (`Bash` / `Shell`)
@@ -496,7 +494,8 @@ export const createTrackedSdkProcessProxy = (
     return facade;
   }
 
-  // Pass only allowlisted SDK plumbing + `CLAUDE_CONFIG_DIR` as `extraEnv`;
+  // Pass only allowlisted SDK plumbing, Claude's own auth variables, and
+  // `CLAUDE_CONFIG_DIR` as `extraEnv`;
   // `ProcessHost.spawnTracked` runs `buildSanitizedChildEnv` once.
   const spawnExtraEnv = extractAllowedSdkExtraEnv(configDir, spawnOptions.env);
 

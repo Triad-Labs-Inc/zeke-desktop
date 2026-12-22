@@ -5,7 +5,7 @@
  * Titles come in two phases. Phase 1 trims the first message into a title
  * the moment it is sent (`deriveStudioChatTitle`). Phase 2 asks a light
  * model for a short title after the first reply (`studioTitlePrompt`,
- * `sanitizeGeneratedTitle`), with the model chosen by `resolveStudioTitleModel`.
+ * `sanitizeGeneratedTitle`), with the model chosen by `resolveStudioChatTitleModel`.
  */
 import type { StudioProvider } from "./studioState.ts";
 
@@ -240,7 +240,7 @@ export const lightestStudioTitleModel = (
 };
 
 /**
- * The model Phase 2 uses for `setting`, or `null` when titles stay as the
+ * The model `setting` names across every ready harness, or `null` when titles stay as the
  * first message made them: `off`, or no ready title-capable harness. A
  * chosen model whose harness is not ready falls back to `auto`'s pick.
  */
@@ -273,6 +273,21 @@ export const resolveStudioTitleModel = (
   }
   return lightestStudioTitleModel(choices);
 };
+
+/**
+ * The model that titles one chat, only ever from the provider that ran it:
+ * a chat's words never go to a provider its owner did not pick for it. `null`
+ * keeps the title the first message made.
+ */
+export const resolveStudioChatTitleModel = (
+  setting: StudioTitleModelSetting,
+  chatProvider: StudioProvider,
+  capabilities: ReadonlyArray<StudioTitleCapability>,
+): StudioTitleModelChoice | null =>
+  resolveStudioTitleModel(
+    setting,
+    capabilities.filter((entry) => entry.provider === chatProvider),
+  );
 
 /** Whether two title settings say the same thing. */
 export const sameStudioTitleModelSetting = (

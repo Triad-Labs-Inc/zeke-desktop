@@ -172,9 +172,9 @@ describe("Studio first-run setup", () => {
     expect(choices.map((choice) => choice.textContent)).toEqual([
       expect.stringContaining("Claude"),
       expect.stringContaining("ChatGPT"),
-      expect.stringContaining("Google Gemini"),
+      expect.stringContaining("Antigravity"),
     ]);
-    expect(setup.textContent).not.toMatch(/Claude Code|Codex|Antigravity|CLI/);
+    expect(setup.textContent).not.toMatch(/Claude Code|Codex|Google Gemini|CLI/);
 
     // Disclosures stay collapsed until asked for.
     expect(within(setup).queryByText(/command-line tool/)).toBeNull();
@@ -186,7 +186,19 @@ describe("Studio first-run setup", () => {
     expect(within(setup).getByText(/command-line tool/)).toBeTruthy();
     expect(within(setup).getByRole("checkbox", { name: /OpenCode/ })).toBeTruthy();
     expect(within(setup).getByRole("checkbox", { name: /Pi/ })).toBeTruthy();
-    await user.click(within(setup).getByRole("button", { name: "Don't have a subscription yet?" }));
+    await user.click(within(setup).getByRole("button", { name: "Don't have an account yet?" }));
+    // Only the AIs people hold an account with; OpenCode and Pi bring their own keys instead.
+    expect(within(setup).queryByRole("button", { name: "Learn about OpenCode" })).toBeNull();
+    expect(within(setup).queryByRole("button", { name: "Learn about Pi" })).toBeNull();
+    await user.click(
+      within(setup).getByRole("button", { name: "Bring your own API keys or local models" }),
+    );
+    expect(setup.textContent).toContain("OpenCode and Pi are open source");
+    await user.click(within(setup).getByRole("button", { name: "Learn about OpenCode" }));
+    expect(providerActions(zeke).at(-1)).toMatchObject({
+      provider: "opencode",
+      action: "open_install_url",
+    });
     await user.click(within(setup).getByRole("button", { name: "Learn about ChatGPT" }));
     expect(providerActions(zeke).at(-1)).toMatchObject({
       provider: "codex",
@@ -214,7 +226,10 @@ describe("Studio first-run setup", () => {
     expect(within(setup).getByRole("region", { name: "ChatGPT setup" })).toBeTruthy();
     expect(within(setup).queryByRole("button", { name: /Start using Studio/ })).toBeNull();
     // Nothing was installed or rechecked without a click.
-    expect(providerActions(zeke).map((a) => a.action)).toEqual(["open_install_url"]);
+    expect(providerActions(zeke).map((a) => a.action)).toEqual([
+      "open_install_url",
+      "open_install_url",
+    ]);
 
     // The person signs in to ChatGPT in Terminal and returns to the window: focus re-reads.
     caps = freshMacCaps.map((cap) => (cap.provider === "codex" ? readyCap("codex") : cap));
@@ -237,6 +252,24 @@ describe("Studio first-run setup", () => {
     expect(studioStore.getState().onboardingCompleted).toBe(true);
     expect(studioStore.getState().selectedProvider).toBe("codex");
     expect(await screen.findByRole("region", { name: "Studio home" })).toBeTruthy();
+  });
+
+  it("says what each choice runs on: an account, keys, or both", async () => {
+    const { user } = await mount(snapshotWith({ capabilities: freshMacCaps }));
+    const setup = await screen.findByRole("region", { name: "Set up Studio" });
+    await user.click(
+      within(setup).getByRole("button", {
+        name: "Using OpenCode, Pi, or another developer tool?",
+      }),
+    );
+    await user.click(within(setup).getByRole("checkbox", { name: /OpenCode/ }));
+    await user.click(within(setup).getByRole("button", { name: "Set up OpenCode" }));
+    expect(setup.textContent).toContain("with your own API keys or local models.");
+
+    await user.click(within(setup).getByRole("button", { name: "Back" }));
+    await user.click(within(setup).getByRole("checkbox", { name: /Claude/ }));
+    await user.click(within(setup).getByRole("button", { name: "Set up Claude & OpenCode" }));
+    expect(setup.textContent).toContain("with your own account, API keys, or local models.");
   });
 
   it("throttles window-focus rechecks and never calls the session-retiring recheck action", async () => {
@@ -375,7 +408,7 @@ describe("Studio recovery cards", () => {
         detail: "Open https://accounts.google.com/o/oauth2/v2/auth?client_id=agy to continue",
       }),
     );
-    card = screen.getByRole("region", { name: "Google Gemini setup" });
+    card = screen.getByRole("region", { name: "Antigravity setup" });
     expect(card.textContent).toContain("never stores your password or tokens");
     await user.click(within(card).getByRole("button", { name: "Open Google sign-in" }));
     expect(onAction).toHaveBeenLastCalledWith(
@@ -395,10 +428,19 @@ describe("Studio recovery cards", () => {
     ]) {
       renderCard("antigravity", capWith("antigravity", { status: "signed_out", detail }));
       expect(
-        within(screen.getByRole("region", { name: "Google Gemini setup" })).queryByRole("button", {
+        within(screen.getByRole("region", { name: "Antigravity setup" })).queryByRole("button", {
           name: "Open Google sign-in",
         }),
       ).toBeNull();
+      cleanup();
+    }
+
+    // OpenCode and Pi have no account to sign in to: they ask for a key or a local model.
+    for (const provider of ["opencode", "pi"] as const) {
+      renderCard(provider, capWith(provider, { status: "signed_out" }));
+      card = screen.getByRole("region", { name: /setup$/ });
+      expect(card.textContent).toContain("your own API keys or local models");
+      expect(card.textContent).not.toMatch(/sign in|sign-in|browser/i);
       cleanup();
     }
 
@@ -478,7 +520,7 @@ describe("Settings › Studio › AI Accounts", () => {
     expect(rows.map((row) => row.textContent)).toEqual([
       expect.stringMatching(/Claude.*Claude Code.*Connected/),
       expect.stringMatching(/ChatGPT.*Codex.*Connected/),
-      expect.stringMatching(/Google Gemini.*Antigravity.*Signed out/),
+      expect.stringMatching(/Antigravity.*Antigravity.*Signed out/),
       expect.stringMatching(/OpenCode/),
       expect.stringMatching(/Pi/),
     ]);
@@ -486,7 +528,7 @@ describe("Settings › Studio › AI Accounts", () => {
     // The spoofed sign-in link is never offered.
     expect(within(accounts).queryByRole("button", { name: /Open Google sign-in/ })).toBeNull();
     expect(
-      within(accounts).getByRole("button", { name: "Copy sign-in command for Google Gemini" }),
+      within(accounts).getByRole("button", { name: "Copy sign-in command for Antigravity" }),
     ).toBeTruthy();
 
     await user.click(within(accounts).getByRole("button", { name: "Sign out CLI for ChatGPT" }));
@@ -520,6 +562,43 @@ describe("Settings › Studio › AI Accounts", () => {
     });
     await waitFor(() => expect(capabilityProbes(zeke).length).toBe(beforeFocus + 1));
     expect(providerActions(zeke).some((a) => a.action === "recheck")).toBe(false);
+  });
+
+  it("words OpenCode and Pi around keys and setup, never a sign-in", async () => {
+    const { zeke, user, accounts } = await mountSettings([
+      capWith("opencode", { status: "signed_out" }),
+      readyCap("pi"),
+    ]);
+    const row = (name: string) =>
+      within(accounts)
+        .getAllByRole("listitem")
+        .find((item) => item.textContent?.startsWith(name))!;
+
+    expect(row("OpenCode").textContent).toContain("Not configured");
+    await user.click(
+      within(row("OpenCode")).getByRole("button", { name: "Copy setup command for OpenCode" }),
+    );
+    expect(providerActions(zeke).at(-1)).toMatchObject({
+      provider: "opencode",
+      action: "copy_login",
+    });
+    // `pi` has no sign-out command to copy.
+    expect(
+      within(row("Pi"))
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Disconnect"]);
+    expect(row("OpenCode").textContent).not.toMatch(/sign/i);
+    cleanup();
+
+    const ready = await mountSettings([readyCap("opencode")]);
+    await ready.user.click(
+      within(ready.accounts).getByRole("button", { name: "Copy remove-key command for OpenCode" }),
+    );
+    expect(providerActions(ready.zeke).at(-1)).toMatchObject({
+      provider: "opencode",
+      action: "copy_logout",
+    });
   });
 
   it("keeps the model picker focused: no account actions, and Add AI tool opens AI Accounts", async () => {

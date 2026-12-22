@@ -1,5 +1,5 @@
 import type { RunnerProviderCapability, StudioProvider } from "@zeke/shared";
-import { studioProviders } from "@zeke/shared/studioState";
+import { isStudioByokProvider, studioProviders } from "@zeke/shared/studioState";
 import {
   CheckIcon,
   CopyIcon,
@@ -34,6 +34,8 @@ const rowActionClass = "h-7 gap-1.5 px-2.5 text-[12px]/4";
  *
  * Disconnect pauses the AI in Studio only; Sign out CLI copies the tool's own
  * sign-out command, so signing out stays a step the person takes themselves.
+ * OpenCode and Pi hold keys, not a sign-in: OpenCode's command removes a saved
+ * key, and Pi has no such command, so its row offers none.
  */
 function StudioAiAccountRow({
   provider,
@@ -47,6 +49,7 @@ function StudioAiAccountRow({
   const { busy, copiedAction, run } = useStudioProviderActionRunner(provider, onAction);
   const name = studioProviderConsumerLabels[provider];
   const harness = studioProviderLabels[provider];
+  const byok = isStudioByokProvider(provider);
   const status = capability?.status;
   const needsInstall = status === "not_installed" || status === "unsupported_version";
   const googleUrl = verifiedGoogleSignInUrl(capability);
@@ -112,7 +115,11 @@ function StudioAiAccountRow({
               size="md"
               disabled={busy}
               aria-label={`Disconnect ${name}`}
-              title="Stop using it in Studio. You stay signed in on this Mac."
+              title={
+                byok
+                  ? "Stop using it in Studio. Its setup on this Mac stays as it is."
+                  : "Stop using it in Studio. You stay signed in on this Mac."
+              }
               onClick={() => {
                 void run("disconnect");
               }}
@@ -121,24 +128,38 @@ function StudioAiAccountRow({
               <UnplugIcon aria-hidden="true" className="size-3" />
               Disconnect
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              aria-label={`Sign out CLI for ${name}`}
-              title={`Copies ${harness}'s sign-out command for you to run`}
-              onClick={() => {
-                void run("copy_logout");
-              }}
-              className={rowActionClass}
-            >
-              {copiedAction === "copy_logout" ? (
-                <CheckIcon aria-hidden="true" className="size-3" />
-              ) : (
-                <LogOutIcon aria-hidden="true" className="size-3" />
-              )}
-              {copiedAction === "copy_logout" ? "Sign-out command copied" : "Sign out CLI"}
-            </Button>
+            {provider !== "pi" ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="md"
+                aria-label={
+                  byok ? `Copy remove-key command for ${name}` : `Sign out CLI for ${name}`
+                }
+                title={
+                  byok
+                    ? `Copies ${harness}'s command for removing a saved key, for you to run`
+                    : `Copies ${harness}'s sign-out command for you to run`
+                }
+                onClick={() => {
+                  void run("copy_logout");
+                }}
+                className={rowActionClass}
+              >
+                {copiedAction === "copy_logout" ? (
+                  <CheckIcon aria-hidden="true" className="size-3" />
+                ) : (
+                  <LogOutIcon aria-hidden="true" className="size-3" />
+                )}
+                {byok
+                  ? copiedAction === "copy_logout"
+                    ? "Copied"
+                    : "Copy remove-key"
+                  : copiedAction === "copy_logout"
+                    ? "Sign-out command copied"
+                    : "Sign out CLI"}
+              </Button>
+            ) : null}
           </>
         ) : null}
 
@@ -214,7 +235,7 @@ function StudioAiAccountRow({
               type="button"
               variant="ghost"
               size="md"
-              aria-label={`Copy sign-in command for ${name}`}
+              aria-label={`Copy ${byok ? "setup" : "sign-in"} command for ${name}`}
               onClick={() => {
                 void run("copy_login");
               }}
@@ -225,7 +246,7 @@ function StudioAiAccountRow({
               ) : (
                 <CopyIcon aria-hidden="true" className="size-3" />
               )}
-              {copiedAction === "copy_login" ? "Copied" : "Copy sign-in"}
+              {copiedAction === "copy_login" ? "Copied" : byok ? "Copy setup" : "Copy sign-in"}
             </Button>
           </>
         ) : null}

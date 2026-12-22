@@ -11,6 +11,7 @@ import type {
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
+import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
 import {
   buildProviderChildEnv,
   isRecord,
@@ -335,7 +336,7 @@ const defaultSpawnOpenCodeServer = async (options: {
   readonly processHost: AdapterRunInput["processHost"];
   readonly signal: AbortSignal;
 }): Promise<SpawnedOpenCodeServer> => {
-  const extraEnv: Record<string, string | undefined> =
+  const serverEnv: Record<string, string | undefined> =
     options.generation === "v2"
       ? buildOpenCode2Env({
           baseEnv: process.env,
@@ -349,8 +350,8 @@ const defaultSpawnOpenCodeServer = async (options: {
             OPENCODE_SERVER_PASSWORD: options.password,
             OPENCODE_CONFIG_CONTENT: options.configContent,
           };
-          const dir = options.configDir ?? process.env[opencodeConfigDirEnvKey];
-          if (dir !== undefined) {
+          const dir = resolveConfigDir(options.configDir, process.env[opencodeConfigDirEnvKey]);
+          if (dir !== null) {
             env[opencodeConfigDirEnvKey] = dir;
           }
           return env;
@@ -379,7 +380,7 @@ const defaultSpawnOpenCodeServer = async (options: {
       command: options.binaryPath,
       args: ["serve", "--hostname", "127.0.0.1", "--port", "0"],
       cwd: options.cwd,
-      env: extraEnv,
+      env: { ...pickProviderEnv("opencode"), ...serverEnv },
       stdio: ["ignore", "pipe", "pipe"],
       onSpawned: (child) => {
         child.stdout?.on("error", () => undefined);
@@ -498,19 +499,18 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             installCommand: "curl -fsSL https://opencode.ai/install | bash",
             authCommand: "opencode auth login",
             configDirEnvKey: opencodeConfigDirEnvKey,
-            authArgs: [],
             fallbackModels: opencodeFallbackModels,
             extraCandidates: opencodeExtraBinaryCandidates,
-            parseAuthStatus: () => ({
+            probeAuth: async () => ({
               signedIn: false,
-              detail: "Sign in with `opencode auth login`.",
+              detail: "Configure a provider with `opencode auth login`.",
             }),
           },
           resolvedPath,
         )
       : findCliBinary(binarySpec, resolvedPath, explicitHome ?? homedir());
 
-    const requestedConfigDir = options.configDir ?? null;
+    const requestedConfigDir = resolveConfigDir(options.configDir, undefined);
     if (binaryPath === null) {
       return {
         capability: buildOpenCodeCapability({
@@ -526,6 +526,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
     }
 
     const probeEnv = buildProviderChildEnv({
+      provider: "opencode",
       configDirEnvKey: opencodeConfigDirEnvKey,
       configDir: requestedConfigDir,
       baseEnv,
@@ -535,6 +536,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
     const versionResult = await execProbe(binaryPath, ["--version"], {
       env: probeEnv,
       timeoutMillis: deps.probeTimeoutMillis ?? 5_000,
+      tracker: probeTracker,
     });
     const classified =
       versionResult.timedOut || versionResult.exitCode !== 0
@@ -565,7 +567,10 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       timeoutMillis: deps.modelProbeTimeoutMillis ?? opencodeDiscoveryTimeoutMillis,
       tracker: probeTracker,
     });
-    const resolvedConfigDir = requestedConfigDir ?? baseEnv[opencodeConfigDirEnvKey] ?? null;
+    const resolvedConfigDir = resolveConfigDir(
+      requestedConfigDir,
+      baseEnv[opencodeConfigDirEnvKey],
+    );
 
     if (inventory === null || !inventory.authenticated) {
       return {
@@ -574,7 +579,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           binaryPath,
           version: classified.version,
           configDir: resolvedConfigDir,
-          detail: "Sign in to a provider in OpenCode with `opencode auth login`.",
+          detail: "Configure a provider in OpenCode with `opencode auth login`.",
         }),
         generation: classified.generation,
         variantsByModel: new Map(),
@@ -651,7 +656,10 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
       const startDisposeEpoch = disposeEpoch;
       const baseEnv = options.discoveryDeps?.baseEnv ?? process.env;
-      const initialConfigDir = options.configDir ?? baseEnv[opencodeConfigDirEnvKey] ?? null;
+      const initialConfigDir = resolveConfigDir(
+        options.configDir,
+        baseEnv[opencodeConfigDirEnvKey],
+      );
       const initialCanonicalConfigDir = canonicalizeConfigDir(initialConfigDir);
       const startGeneration = credentialLock.generationOf({
         provider: "opencode",
@@ -679,7 +687,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           errorCode: `provider_${capability.status}`,
           errorMessage:
             capability.detail ??
-            "OpenCode CLI is not ready. Check that `opencode` is installed and signed in.",
+            "OpenCode CLI is not ready. Check that `opencode` is installed and configured.",
         });
         return { cancel: async () => {}, done: Promise.resolve() };
       }

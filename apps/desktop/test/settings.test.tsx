@@ -111,7 +111,7 @@ describe("Opening and closing Settings", () => {
     ).toEqual(["claude-code", "codex", "antigravity", "opencode", "pi"]);
     expect(accounts.textContent).toContain("Claude");
     expect(accounts.textContent).toContain("ChatGPT");
-    expect(accounts.textContent).toContain("Google Gemini");
+    expect(accounts.textContent).toContain("Antigravity");
     expect(accounts.textContent).toContain("OpenCode");
     expect(accounts.textContent).toContain("Pi");
     expect(within(page).getByRole("button", { name: "Refresh" })).toBeTruthy();

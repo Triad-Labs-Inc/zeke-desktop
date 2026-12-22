@@ -1,12 +1,13 @@
-import type { StudioApprovalKind, StudioPlanStep } from "@zeke/shared";
+import type { StudioApprovalKind, StudioPlanStep, StudioProvider } from "@zeke/shared";
 import { Effect } from "effect";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import desktopPackageJson from "../../../package.json" with { type: "json" };
 import { canonicalizePathWithMissingTail } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import { buildSanitizedChildEnv } from "../pathResolver.ts";
+import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
 
 /**
  * Shared pure utilities and stdio-child launcher used across Studio's
@@ -17,6 +18,10 @@ export const studioClientVersion: string = desktopPackageJson.version;
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** One-way account identity, so an account switch is noticed without keeping who it was. */
+export const hashAccountFingerprint = (provider: StudioProvider, material: string): string =>
+  `${provider}:${createHash("sha256").update(`${provider}\0${material}`).digest("hex").slice(0, 16)}`;
 
 /** Canonicalizes a filesystem path, resolving symlinked ancestors even for missing tails. */
 export const canonicalizeFsPath = (rawPath: string): string => {
@@ -242,10 +247,11 @@ export const normalizePlanStepStatus = (raw: unknown): StudioPlanStep["status"] 
 };
 
 /**
- * Builds an allowlisted child environment for a specific Studio provider.
- * Never leaks `ELECTRON_RUN_AS_NODE` or cross-provider env variables.
+ * Builds an allowlisted child environment for a specific Studio provider: the
+ * common shell variables plus only that provider's own auth variables.
  */
 export const buildProviderChildEnv = (options: {
+  readonly provider: StudioProvider;
   readonly configDirEnvKey: string;
   readonly configDir: string | null;
   readonly baseEnv?: NodeJS.ProcessEnv;
@@ -253,9 +259,12 @@ export const buildProviderChildEnv = (options: {
   readonly extraEnv?: Readonly<Record<string, string | undefined>>;
 }): Record<string, string> => {
   const baseEnv = options.baseEnv ?? process.env;
-  const envAdditions: Record<string, string | undefined> = { ...options.extraEnv };
-  const dir = options.configDir ?? baseEnv[options.configDirEnvKey];
-  if (dir !== undefined) {
+  const envAdditions: Record<string, string | undefined> = {
+    ...pickProviderEnv(options.provider, baseEnv),
+    ...options.extraEnv,
+  };
+  const dir = resolveConfigDir(options.configDir, baseEnv[options.configDirEnvKey]);
+  if (dir !== null) {
     envAdditions[options.configDirEnvKey] = dir;
   }
 
@@ -279,6 +288,7 @@ export interface SpawnedStdioTransport {
  * listeners, and binds `terminate` to `processHost.terminateChild(pgid)`.
  */
 export const spawnTrackedStdioChild = async (options: {
+  readonly provider: StudioProvider;
   readonly configDirEnvKey: string;
   readonly runId: string;
   readonly binaryPath: string;
@@ -290,9 +300,12 @@ export const spawnTrackedStdioChild = async (options: {
   readonly sharedDaemon?: boolean;
   readonly killGraceMillis?: number;
 }): Promise<SpawnedStdioTransport> => {
-  const extraEnv: Record<string, string | undefined> = { ...options.extraEnv };
-  const dir = options.configDir ?? process.env[options.configDirEnvKey];
-  if (dir !== undefined) {
+  const extraEnv: Record<string, string | undefined> = {
+    ...pickProviderEnv(options.provider),
+    ...options.extraEnv,
+  };
+  const dir = resolveConfigDir(options.configDir, process.env[options.configDirEnvKey]);
+  if (dir !== null) {
     extraEnv[options.configDirEnvKey] = dir;
   }
 

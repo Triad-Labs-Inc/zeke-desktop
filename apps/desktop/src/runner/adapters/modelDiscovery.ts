@@ -1,28 +1,32 @@
+import {
+  type Options as ClaudeSdkOptions,
+  type Query,
+  query as defaultClaudeQuery,
+  type SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import type { RunnerModelInfo, StudioReasoningEffort } from "@zeke/shared";
 import { isStudioReasoningEffort, studioReasoningEfforts } from "@zeke/shared/studioState";
 import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import type { Readable, Writable } from "node:stream";
-import { StringDecoder } from "node:string_decoder";
 import { isProcessGroupAlive, isSafeTargetPgid, killProcessGroup } from "../ProcessHost.ts";
-import { isRecord, studioClientVersion } from "./adapterUtils.ts";
+import { isRecord, raceWithAbort } from "./adapterUtils.ts";
 import { createJsonRpcTransport, type JsonRpcTransport } from "./jsonRpcTransport.ts";
 
 /**
  * Live model catalog discovery for Studio's local CLI harnesses.
  *
  * Security & lifecycle invariants:
- * - Spawns binaries directly with `shell: false`, `--setting-sources ""`,
- *   `--strict-mcp-config`, and the caller's sanitized provider env
- *   (`ELECTRON_RUN_AS_NODE` stripped, zero cross-provider keys).
- * - Uses `StringDecoder` + O(n) strict byte caps for Claude Code's NDJSON
- *   control protocol.
+ * - Asks each CLI through its vendor's own interface: the Claude Agent SDK, and
+ *   JSON-RPC for the others. Never an internal or undocumented command.
+ * - Spawns binaries directly with `shell: false` and the caller's sanitized
+ *   provider env (`ELECTRON_RUN_AS_NODE` stripped, zero cross-provider keys).
  * - Tracks detached probe processes inside an adapter-owned `ProbeTracker`
  *   (zero module-global state) so `HarnessAdapter.dispose()` and process exit
  *   never leave orphan CLIs and never signal already-reaped PIDs.
  */
 
-export const defaultModelProbeTimeoutMillis = 4_000;
+export const defaultModelProbeTimeoutMillis = 10_000;
 export const maxProbeStdoutBytes = 2 * 1024 * 1024;
 export const maxProbeLineBytes = 1024 * 1024;
 const maxDiscoveredModels = 64;
@@ -32,6 +36,7 @@ export interface ProviderModelDiscoveryInput {
   readonly binaryPath: string;
   readonly env: NodeJS.ProcessEnv;
   readonly timeoutMillis: number;
+  readonly signal?: AbortSignal;
 }
 
 export type ProviderModelDiscoverer = (
@@ -337,7 +342,7 @@ export const finalizeModels = (
   return deduped;
 };
 
-/** Parses `control_response` (`subtype: "initialize"`) models from Claude Code CLI. */
+/** Parses the `models` of the Claude Agent SDK's `initializationResult()`. */
 export const parseClaudeInitModels = (raw: unknown): ReadonlyArray<RunnerModelInfo> => {
   const list = Array.isArray(raw)
     ? raw
@@ -460,156 +465,109 @@ export const parseCodexModelCatalog = (rawResult: unknown): CodexModelCatalog =>
   };
 };
 
-export const probeClaudeModels = (
-  input: ProviderModelDiscoveryInput,
-  tracker: ProbeTracker = createProbeTracker(),
-): Promise<ReadonlyArray<RunnerModelInfo> | null> =>
-  new Promise<ReadonlyArray<RunnerModelInfo> | null>((resolve) => {
-    const handle = tracker.spawnTrackedProbeChild(
-      input.binaryPath,
-      [
-        "--print",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--setting-sources",
-        "",
-        "--strict-mcp-config",
-      ],
-      input.env,
-    );
-    if (handle === null) {
-      resolve(null);
-      return;
-    }
+export type ClaudeProbeQuery = (params: {
+  readonly prompt: AsyncIterable<SDKUserMessage>;
+  readonly options: ClaudeSdkOptions;
+}) => Pick<Query, "initializationResult" | "close">;
 
-    const { child } = handle;
-    const decoder = new StringDecoder("utf8");
-    let settled = false;
-    let totalBytes = 0;
-    let lineBuffer = "";
-    let lineBytes = 0;
-
-    const finish = (models: ReadonlyArray<RunnerModelInfo> | null) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      tracker.terminateProbeHandle(handle);
-      resolve(models !== null && models.length > 0 ? models : null);
-    };
-
-    const handleLine = (rawLine: string) => {
-      if (settled) {
-        return;
-      }
-      if (Buffer.byteLength(rawLine, "utf8") > maxProbeLineBytes) {
-        finish(null);
-        return;
-      }
-      const line = rawLine.trim();
-      if (line.length === 0) {
-        return;
-      }
-      try {
-        const parsed: unknown = JSON.parse(line);
-        if (
-          isRecord(parsed) &&
-          parsed.type === "control_response" &&
-          isRecord(parsed.response) &&
-          parsed.response.request_id === "zeke-models-1"
-        ) {
-          finish(parseClaudeInitModels(parsed.response.response));
-        }
-      } catch {
-        // Ignore non-JSON CLI startup noise.
-      }
-    };
-
-    const timer = setTimeout(() => {
-      finish(null);
-    }, input.timeoutMillis);
-    timer.unref();
-
-    child.on("error", () => finish(null));
-    child.stdout.on("error", () => finish(null));
-
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (settled) {
-        return;
-      }
-      totalBytes += chunk.byteLength;
-      if (totalBytes > maxProbeStdoutBytes) {
-        finish(null);
-        return;
-      }
-      const decoded = decoder.write(chunk);
-      if (!decoded.includes("\n")) {
-        lineBuffer += decoded;
-        lineBytes += chunk.byteLength;
-        if (lineBytes > maxProbeLineBytes) {
-          finish(null);
-        }
-        return;
-      }
-      lineBuffer += decoded;
-      let newlineIndex = lineBuffer.indexOf("\n");
-      while (newlineIndex !== -1) {
-        if (settled) {
+/** Holds the SDK's input stream open without sending a message, so no turn ever runs. */
+const promptThatNeverYields = (signal: AbortSignal): AsyncIterable<SDKUserMessage> => ({
+  [Symbol.asyncIterator]: () => ({
+    next: async () => {
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) {
+          resolve();
           return;
         }
-        const rawLine = lineBuffer.slice(0, newlineIndex);
-        lineBuffer = lineBuffer.slice(newlineIndex + 1);
-        handleLine(rawLine);
-        newlineIndex = lineBuffer.indexOf("\n");
-      }
-      if (!settled) {
-        lineBytes = Buffer.byteLength(lineBuffer, "utf8");
-        if (lineBytes > maxProbeLineBytes) {
-          finish(null);
-        }
-      }
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { done: true, value: undefined };
+    },
+  }),
+});
+
+/**
+ * Reads Claude Code's model list from the Agent SDK's `initializationResult()`.
+ * The prompt never yields, so this costs no tokens and leaves no session. The
+ * CLI runs as a tracked probe child: `finally`, `terminateAll()`, and process
+ * exit each reap its whole process group.
+ */
+export const probeClaudeModels = async (
+  input: ProviderModelDiscoveryInput,
+  tracker: ProbeTracker = createProbeTracker(),
+  startQuery: ClaudeProbeQuery = defaultClaudeQuery,
+): Promise<ReadonlyArray<RunnerModelInfo> | null> => {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort("probe_timeout"), input.timeoutMillis);
+  timer.unref();
+  const onOuterAbort = () => abort.abort("probe_aborted");
+  if (input.signal?.aborted === true) {
+    onOuterAbort();
+  }
+  input.signal?.addEventListener("abort", onOuterAbort, { once: true });
+  const handles: Array<ActiveProbeHandle> = [];
+  let session: ReturnType<ClaudeProbeQuery> | undefined;
+  try {
+    session = startQuery({
+      prompt: promptThatNeverYields(abort.signal),
+      options: {
+        abortController: abort,
+        cwd: tmpdir(),
+        // Tells Anthropic honestly which app is asking, whoever built `input.env`.
+        env: { ...input.env, CLAUDE_CODE_ENTRYPOINT: "zeke-desktop" },
+        pathToClaudeCodeExecutable: input.binaryPath,
+        permissionMode: "default",
+        settingSources: [],
+        strictMcpConfig: true,
+        mcpServers: {},
+        tools: [],
+        persistSession: false,
+        spawnClaudeCodeProcess: ({ command, args, env }) => {
+          const handle = tracker.spawnTrackedProbeChild(command, args, env);
+          if (handle === null) {
+            throw new Error("claude_probe_spawn_failed");
+          }
+          handles.push(handle);
+          return handle.child;
+        },
+      },
     });
-
-    child.stdout.once("end", () => {
-      if (settled) {
-        return;
-      }
-      lineBuffer += decoder.end();
-      if (lineBuffer.length > 0) {
-        handleLine(lineBuffer);
-        lineBuffer = "";
-        lineBytes = 0;
-      }
-    });
-
-    // Wait for `close` (never `exit`) so fast-exiting CLIs finish draining stdout first.
-    child.once("close", () => finish(null));
-
-    try {
-      child.stdin.write(
-        `${JSON.stringify({
-          type: "control_request",
-          request_id: "zeke-models-1",
-          request: { subtype: "initialize" },
-        })}\n`,
-      );
-    } catch {
-      finish(null);
+    const initialized = await raceWithAbort(session.initializationResult(), abort.signal);
+    if (initialized.aborted) {
+      return null;
     }
-  });
+    const models = parseClaudeInitModels(initialized.value.models);
+    return models.length > 0 ? models : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    input.signal?.removeEventListener("abort", onOuterAbort);
+    // Signal the whole process group first: the SDK's own abort reaches only the CLI itself.
+    for (const handle of handles) {
+      tracker.terminateProbeHandle(handle);
+    }
+    abort.abort("probe_complete");
+    try {
+      session?.close();
+    } catch {
+      // The SDK already tore the process down.
+    }
+  }
+};
 
-export const runJsonRpcModelProbe = async <T>(options: {
+export const runJsonRpcProbe = async <T>(options: {
   readonly binaryPath: string;
   readonly args: ReadonlyArray<string>;
   readonly env: NodeJS.ProcessEnv;
   readonly timeoutMillis: number;
   readonly tracker?: ProbeTracker;
+  readonly signal?: AbortSignal;
   readonly run: (transport: JsonRpcTransport, remainingMillis: () => number) => Promise<T | null>;
 }): Promise<T | null> => {
+  if (options.signal?.aborted === true) {
+    return null;
+  }
   const tracker = options.tracker ?? createProbeTracker();
   const handle = tracker.spawnTrackedProbeChild(options.binaryPath, options.args, options.env);
   if (handle === null) {
@@ -643,12 +601,19 @@ export const runJsonRpcModelProbe = async <T>(options: {
   }, options.timeoutMillis);
   hardTimer.unref();
 
+  const onAbort = () => {
+    transport.close("probe_aborted");
+    tracker.terminateProbeHandle(handle);
+  };
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+
   try {
     return await options.run(transport, remainingMillis);
   } catch {
     return null;
   } finally {
     clearTimeout(hardTimer);
+    options.signal?.removeEventListener("abort", onAbort);
     transport.close("probe_complete");
     tracker.terminateProbeHandle(handle);
   }
@@ -656,68 +621,40 @@ export const runJsonRpcModelProbe = async <T>(options: {
 
 const maxCodexModelListPages = 3;
 
-export const probeCodexModelCatalog = async (
-  input: ProviderModelDiscoveryInput,
-  tracker?: ProbeTracker,
-): Promise<CodexModelCatalog | null> =>
-  runJsonRpcModelProbe({
-    binaryPath: input.binaryPath,
-    args: ["app-server", "--stdio"],
-    env: input.env,
-    timeoutMillis: input.timeoutMillis,
-    ...(tracker !== undefined ? { tracker } : {}),
-    run: async (transport, remainingMillis) => {
-      await transport.request(
-        "initialize",
-        {
-          clientInfo: { name: "zeke-desktop", version: studioClientVersion },
-          capabilities: null,
-        },
-        remainingMillis(),
-      );
-      transport.notify("initialized", {});
+/** Reads every `model/list` page on an initialized `codex app-server` session. */
+export const readCodexModelCatalog = async (
+  transport: JsonRpcTransport,
+  remainingMillis: () => number,
+): Promise<CodexModelCatalog | null> => {
+  const allModels: Array<RunnerModelInfo> = [];
+  const rawWireEffortsByModel = new Map<string, ReadonlyArray<string>>();
+  let cursor: string | undefined;
 
-      const allModels: Array<RunnerModelInfo> = [];
-      const rawWireEffortsByModel = new Map<string, ReadonlyArray<string>>();
-      let cursor: string | undefined;
-
-      for (let page = 0; page < maxCodexModelListPages; page += 1) {
-        const listResp = await transport.request(
-          "model/list",
-          cursor !== undefined ? { cursor } : {},
-          remainingMillis(),
-        );
-        const catalog = parseCodexModelCatalog(listResp);
-        allModels.push(...catalog.models);
-        for (const [modelId, efforts] of catalog.rawWireEffortsByModel) {
-          if (!rawWireEffortsByModel.has(modelId)) {
-            rawWireEffortsByModel.set(modelId, efforts);
-          }
-        }
-        const nextCursor =
-          isRecord(listResp) &&
-          typeof listResp.nextCursor === "string" &&
-          listResp.nextCursor.length > 0
-            ? listResp.nextCursor
-            : undefined;
-        if (nextCursor === undefined || remainingMillis() <= 250) {
-          break;
-        }
-        cursor = nextCursor;
+  for (let page = 0; page < maxCodexModelListPages; page += 1) {
+    const listResp = await transport.request(
+      "model/list",
+      cursor !== undefined ? { cursor } : {},
+      remainingMillis(),
+    );
+    const catalog = parseCodexModelCatalog(listResp);
+    allModels.push(...catalog.models);
+    for (const [modelId, efforts] of catalog.rawWireEffortsByModel) {
+      if (!rawWireEffortsByModel.has(modelId)) {
+        rawWireEffortsByModel.set(modelId, efforts);
       }
+    }
+    const nextCursor =
+      isRecord(listResp) &&
+      typeof listResp.nextCursor === "string" &&
+      listResp.nextCursor.length > 0
+        ? listResp.nextCursor
+        : undefined;
+    if (nextCursor === undefined || remainingMillis() <= 250) {
+      break;
+    }
+    cursor = nextCursor;
+  }
 
-      const finalized = finalizeModels(allModels);
-      if (finalized.length === 0) {
-        return null;
-      }
-      return { models: finalized, rawWireEffortsByModel };
-    },
-  });
-
-export const probeCodexModels = async (
-  input: ProviderModelDiscoveryInput,
-  tracker?: ProbeTracker,
-): Promise<ReadonlyArray<RunnerModelInfo> | null> => {
-  const catalog = await probeCodexModelCatalog(input, tracker);
-  return catalog?.models ?? null;
+  const finalized = finalizeModels(allModels);
+  return finalized.length > 0 ? { models: finalized, rawWireEffortsByModel } : null;
 };

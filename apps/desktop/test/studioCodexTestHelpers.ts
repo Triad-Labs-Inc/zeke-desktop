@@ -1,9 +1,10 @@
 import type { RunTarget, StudioActivityItem, StudioPlan } from "@zeke/shared";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { isRecord } from "../src/runner/adapters/adapterUtils.ts";
 import type { CliExecResult } from "../src/runner/adapters/cliDiscovery.ts";
+import { parseCodexAccount } from "../src/runner/adapters/codexAccount.ts";
 import type {
   AdapterApprovalOutcome,
   AdapterApprovalRequest,
@@ -23,6 +24,21 @@ export const codexExecOk = (stdout: string): CliExecResult => ({
   timedOut: false,
 });
 
+/** An `account/read` result for a ChatGPT sign-in; `null` is one Codex gave no identity for. */
+export const chatgptAccount = (email: string | null) => ({
+  account: { type: "chatgpt", email, planType: "plus" },
+  userId: null,
+  requiresOpenaiAuth: true,
+});
+
+export const codexSignedOutAccount = { account: null, userId: null, requiresOpenaiAuth: true };
+
+/** Discovery deps whose Codex answers `account/read` with `account()`; no process is spawned. */
+export const codexAccountDeps = (account: () => unknown, version = "0.177.4") => ({
+  execProbe: async (): Promise<CliExecResult> => codexExecOk(`codex-cli ${version}`),
+  probeAuth: async () => parseCodexAccount(await account()),
+});
+
 export const createDeferred = <T = void>() => {
   let resolve!: (value: T) => void;
   let reject!: (err: Error) => void;
@@ -40,6 +56,80 @@ export const writeExecutableNodeScript = (dir: string, name: string, source: str
   return filePath;
 };
 
+/**
+ * A real `codex` stand-in that runs turns. `account` is a JSON file each new process
+ * reads once, as Codex itself does; `calls` logs every process start and request.
+ */
+export const setUpFakeCodexCli = (dir: string, initialAccount: unknown) => {
+  const accountFile = path.join(dir, "account.json");
+  const callsFile = path.join(dir, "calls.log");
+  const setAccount = (account: unknown) => writeFileSync(accountFile, JSON.stringify(account));
+  setAccount(initialAccount);
+  writeFileSync(callsFile, "");
+  const binary = writeExecutableNodeScript(
+    dir,
+    "codex",
+    `
+    const { appendFileSync, readFileSync } = require("node:fs");
+    const log = (line) => appendFileSync(${JSON.stringify(callsFile)}, process.pid + " " + line + "\\n");
+    const args = process.argv.slice(2).join(" ");
+    log("start " + args);
+    if (args === "--version") {
+      console.log("codex-cli 0.177.4");
+      process.exit(0);
+    }
+    const account = JSON.parse(readFileSync(${JSON.stringify(accountFile)}, "utf8"));
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    let turns = 0;
+    let buf = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => {
+      buf += chunk;
+      const lines = buf.split("\\n");
+      buf = lines.pop();
+      for (const line of lines) {
+        const { id, method, params } = JSON.parse(line);
+        log(method);
+        if (method === "account/read") {
+          if (account !== "hang") send({ id, result: account });
+        } else if (method === "model/list") {
+          send({ id, result: { data: [{ id: "gpt-live", displayName: "GPT Live", supportedReasoningEfforts: ["low", "xhigh"] }] } });
+        } else if (method === "thread/start") {
+          send({ id, result: { thread: { id: "thread-" + process.pid } } });
+        } else if (method === "thread/resume") {
+          send({ id, result: { thread: { id: params.threadId } } });
+        } else if (method === "turn/start") {
+          const turnId = "turn-" + ++turns;
+          send({ id, result: { turn: { id: turnId } } });
+          send({ method: "turn/completed", params: { threadId: params.threadId, turn: { id: turnId, status: "completed" } } });
+        } else if (id !== undefined) {
+          send({ id, result: {} });
+        }
+      }
+    });
+    `,
+  );
+  const calls = (): ReadonlyArray<{ readonly pid: number; readonly call: string }> =>
+    readFileSync(callsFile, "utf8")
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => {
+        const space = line.indexOf(" ");
+        return { pid: Number(line.slice(0, space)), call: line.slice(space + 1) };
+      });
+  return {
+    binary,
+    setAccount,
+    calls,
+    /** The process ids of every `codex app-server` started so far. */
+    serverPids: (): ReadonlyArray<number> =>
+      calls()
+        .filter(({ call }) => call === "start app-server --stdio")
+        .map(({ pid }) => pid),
+    deps: { findBinary: () => binary, resolvedPath: () => process.env.PATH ?? "" },
+  };
+};
+
 export const makeReadyCodexDeps = (overrides?: {
   readonly binaryPath?: string;
   readonly version?: string;
@@ -49,20 +139,12 @@ export const makeReadyCodexDeps = (overrides?: {
     readonly supportsEffort?: boolean;
     readonly supportedEfforts?: ReadonlyArray<"low" | "medium" | "high" | "max">;
   }>;
-  readonly authResult?: () => Promise<CliExecResult> | CliExecResult;
+  readonly account?: () => unknown;
 }) => ({
   resolvedPath: () =>
     overrides?.binaryPath !== undefined ? path.dirname(overrides.binaryPath) : "/opt/homebrew/bin",
   findBinary: () => overrides?.binaryPath ?? "/opt/homebrew/bin/codex",
-  execProbe: async (_bin: string, args: ReadonlyArray<string>): Promise<CliExecResult> => {
-    if (args[0] === "--version") {
-      return codexExecOk(`codex-cli ${overrides?.version ?? "0.177.4"}`);
-    }
-    if (overrides?.authResult !== undefined) {
-      return await overrides.authResult();
-    }
-    return codexExecOk("Logged in using ChatGPT");
-  },
+  ...codexAccountDeps(overrides?.account ?? (() => chatgptAccount(null)), overrides?.version),
   discoverModels: async () =>
     (
       overrides?.models ?? [

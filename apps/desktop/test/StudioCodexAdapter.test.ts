@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, assert, describe, it } from "vitest";
 import { isRecord } from "../src/runner/adapters/adapterUtils.ts";
 import { makeCodexCliSpec, probeProviderCapability } from "../src/runner/adapters/cliDiscovery.ts";
+import { parseCodexAccount, probeCodexAccount } from "../src/runner/adapters/codexAccount.ts";
 import { codexDescriptor, makeCodexAdapter } from "../src/runner/adapters/codexAdapter.ts";
 import {
   mapCodexPermissionPolicy,
@@ -13,14 +14,16 @@ import {
 import {
   createProbeTracker,
   parseCodexModelCatalog,
-  probeCodexModels,
 } from "../src/runner/adapters/modelDiscovery.ts";
 import type {
   AdapterApprovalOutcome,
   AdapterApprovalRequest,
 } from "../src/runner/HarnessAdapter.ts";
 import {
+  chatgptAccount,
+  codexAccountDeps,
   codexExecOk as ok,
+  codexSignedOutAccount,
   createDeferred as deferred,
   makeCodexRunInput as makeBaseInput,
   makeMockCodexRpcServer as makeMockRpcServer,
@@ -64,11 +67,13 @@ describe("Codex Adapter Contract, Discovery & Effort Mapping", () => {
       deps: {
         resolvedPath: () => "/opt/homebrew/bin",
         findBinary: () => "/opt/homebrew/bin/codex",
-        execProbe: async (_bin, args, opts) => {
+        execProbe: async (_bin, _args, opts) => {
           capturedCodexHome = opts.env.CODEX_HOME;
-          return args[0] === "--version"
-            ? ok("codex-cli 0.177.4")
-            : { exitCode: 1, stdout: "Not logged in", stderr: "", timedOut: false };
+          return ok("codex-cli 0.177.4");
+        },
+        probeAuth: async ({ env }) => {
+          assert.strictEqual(env.CODEX_HOME, "/tmp/custom-codex-home");
+          return parseCodexAccount(codexSignedOutAccount);
         },
       },
     });
@@ -79,10 +84,7 @@ describe("Codex Adapter Contract, Discovery & Effort Mapping", () => {
       deps: {
         resolvedPath: () => "/opt/homebrew/bin",
         findBinary: () => "/opt/homebrew/bin/codex",
-        execProbe: async (_bin, args) =>
-          args[0] === "--version"
-            ? ok("codex-cli 0.177.4")
-            : ok("Logged in using ChatGPT (private-user@example.com)"),
+        ...codexAccountDeps(() => chatgptAccount("private-user@example.com")),
       },
     });
     assert.strictEqual(ready.status, "ready");
@@ -165,6 +167,8 @@ describe("Codex Adapter Contract, Discovery & Effort Mapping", () => {
           const msg = JSON.parse(line);
           if (msg.method === "initialize") {
             process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+          } else if (msg.method === "account/read") {
+            process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { account: { type: "apiKey" } } }) + "\\n");
           } else if (msg.method === "model/list") {
             if (!msg.params || !msg.params.cursor) {
               process.stdout.write(JSON.stringify({
@@ -205,10 +209,16 @@ describe("Codex Adapter Contract, Discovery & Effort Mapping", () => {
       `,
     );
 
-    const discovered = await probeCodexModels(
-      { binaryPath: mockCodex, env: process.env, timeoutMillis: 4_000 },
+    const { catalog } = await probeCodexAccount(
+      {
+        binaryPath: mockCodex,
+        env: process.env,
+        timeoutMillis: 10_000,
+        modelTimeoutMillis: 10_000,
+      },
       probeTracker,
     );
+    const discovered = catalog?.models;
     assert.deepStrictEqual(
       discovered?.map((m) => m.id),
       ["gpt-live-1", "gpt-live-2"],
@@ -216,11 +226,12 @@ describe("Codex Adapter Contract, Discovery & Effort Mapping", () => {
     assert.deepStrictEqual(discovered?.[0]?.supportedEfforts, ["low", "max"]);
 
     const hanging = writeExecutableScript(dir, "codex-hang", `setInterval(() => {}, 1000);`);
-    const timedOut = await probeCodexModels(
-      { binaryPath: hanging, env: process.env, timeoutMillis: 150 },
+    const timedOut = await probeCodexAccount(
+      { binaryPath: hanging, env: process.env, timeoutMillis: 100, modelTimeoutMillis: 50 },
       probeTracker,
     );
-    assert.isNull(timedOut);
+    assert.isFalse(timedOut.signedIn);
+    assert.isNull(timedOut.catalog);
   });
 
   it("reverse-maps xhigh/max cleanly and visibly clamps or omits unsupported reasoning effort", async () => {

@@ -13,7 +13,8 @@ export { buildSanitizedChildEnv };
  * - Strictly refuses `pgid <= 1`, `pgid === process.pid`, and `pgid === process.ppid`
  *   so `process.kill(-1, ...)` can NEVER signal the user's session, runner, or parent.
  * - Sanitizes child env via an allowlist and never inherits `ELECTRON_RUN_AS_NODE`
- *   or cross-provider credentials unless opted in per spawn via `options.env`.
+ *   or any provider credential an adapter did not opt in to via `options.env`
+ *   (`pickProviderEnv` in `providerEnv.ts`).
  * - Attaches `exit` and persistent `error` listeners immediately upon `spawn()`
  *   so fast-exiting children never leak PGIDs or crash on unhandled errors.
  * - Emits `ChildRegistered(pgid)` to Main and awaits `ChildRegisteredAck`

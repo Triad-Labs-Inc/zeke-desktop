@@ -14,7 +14,7 @@ import path from "node:path";
  *   loop with `execFileSync`), deduplicates concurrent probes per `(shell, home)`,
  *   and retries failed/timed-out probes after a short backoff.
  * - Never leaks `ELECTRON_RUN_AS_NODE` or cross-provider API keys into child
- *   processes (each adapter opts in to its own env vars via `extraEnv`).
+ *   processes (each adapter opts in to its own env vars through `providerEnv.ts`).
  */
 
 const loginShellProbeTimeoutMs = 2_000;
@@ -54,6 +54,8 @@ const allowlistedEnvKeys = [
   "http_proxy",
   "https_proxy",
   "no_proxy",
+  "ALL_PROXY",
+  "all_proxy",
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
   "NODE_EXTRA_CA_CERTS",
@@ -270,7 +272,7 @@ export const resolveFinderSafePath = (options?: {
 /**
  * Builds an allowlisted child-process environment.
  * Guarantees `ELECTRON_RUN_AS_NODE` is NEVER inherited by spawned CLI tools.
- * Provider-specific credentials/config paths are opted in per adapter via `extraEnv`.
+ * Provider credentials are opted in per harness (`pickProviderEnv`) via `extraEnv`.
  */
 export const buildSanitizedChildEnv = (options?: {
   readonly baseEnv?: Readonly<Record<string, string | undefined>>;
@@ -296,7 +298,8 @@ export const buildSanitizedChildEnv = (options?: {
     });
   if (options?.extraEnv !== undefined) {
     for (const [key, value] of Object.entries(options.extraEnv)) {
-      if (key === "ELECTRON_RUN_AS_NODE") {
+      // Windows env names ignore case, so any spelling would reach the child.
+      if (key.toUpperCase() === "ELECTRON_RUN_AS_NODE") {
         continue;
       }
       if (value === undefined) {
@@ -306,6 +309,5 @@ export const buildSanitizedChildEnv = (options?: {
       }
     }
   }
-  delete env.ELECTRON_RUN_AS_NODE;
   return env;
 };

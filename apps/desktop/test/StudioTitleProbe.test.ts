@@ -1,5 +1,7 @@
 import type { PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { defaultRunnerLimits } from "@zeke/shared";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, assert, describe, it, vi } from "vitest";
 import {
   type ClaudeQueryRunner,
@@ -7,10 +9,13 @@ import {
 } from "../src/runner/adapters/claudeCodeAdapter.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterTitleInput } from "../src/runner/HarnessAdapter.ts";
+import { isProcessGroupAlive } from "../src/runner/ProcessHost.ts";
+import { writeExecutableNodeScript } from "./studioCodexTestHelpers.ts";
 import {
   cleanupTempDirs,
   makeDirectRuntimeHarness,
   makeReadyClaudeDiscoveryDeps,
+  makeTempDir,
   waitFor,
 } from "./studioRunnerTestHelpers.ts";
 
@@ -36,6 +41,46 @@ const hangingTitleStream = (params: QueryParams, onClose: () => void) => ({
     yield { type: "result", subtype: "success", result: "Too late" };
   },
 });
+
+/** Stops a real, SIGTERM-deaf title turn and answers its title once its whole group is gone. */
+const stopRealTitle = async (stop: "abort" | "dispose"): Promise<string | null> => {
+  const dir = makeTempDir("zeke-title-group-");
+  const pidFile = path.join(dir, "group.pid");
+  const binary = writeExecutableNodeScript(
+    dir,
+    "claude",
+    `
+    process.on("SIGTERM", () => {});
+    const worker = require("node:child_process").spawn(
+      process.execPath,
+      ["-e", "process.on('SIGTERM', () => {}); console.log('up'); setInterval(() => {}, 1000)"],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    worker.stdout.once("data", () =>
+      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)));
+    setInterval(() => {}, 1000);
+    `,
+  );
+  const adapter = makeClaudeCodeAdapter({
+    discoveryDeps: { ...makeReadyClaudeDiscoveryDeps(), findBinary: () => binary },
+  });
+  const caller = new AbortController();
+  const pending = adapter.generateTitle!({
+    model: "claude-haiku-4-5",
+    prompt: "Title this conversation.",
+    abortSignal: caller.signal,
+  });
+  await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").length > 0);
+  const pgid = Number(readFileSync(pidFile, "utf8"));
+  if (stop === "abort") {
+    caller.abort("title_timeout");
+  } else {
+    adapter.dispose?.();
+  }
+  const title = await pending;
+  await waitFor(() => !isProcessGroupAlive(pgid));
+  return title;
+};
 
 describe("Claude Code generateTitle", () => {
   it("runs the title turn with no tools, settings, MCP servers, or saved session", async () => {
@@ -68,6 +113,7 @@ describe("Claude Code generateTitle", () => {
       assert.strictEqual(options.model, "claude-haiku-4-5");
       assert.isUndefined(options.env?.OPENAI_API_KEY);
       assert.isUndefined(options.env?.ELECTRON_RUN_AS_NODE);
+      assert.strictEqual(options.env?.CLAUDE_CODE_ENTRYPOINT, "zeke-desktop");
       assert.isUndefined(options.resume);
 
       const decision: PermissionResult | null = await options.canUseTool!(
@@ -110,6 +156,13 @@ describe("Claude Code generateTitle", () => {
     assert.strictEqual(closed, 1);
     assert.isNull(await pending);
     assert.strictEqual(closed, 1);
+  });
+
+  it("leaves no process behind when a real title turn is aborted or disposed", async () => {
+    assert.deepStrictEqual(await Promise.all([stopRealTitle("abort"), stopRealTitle("dispose")]), [
+      null,
+      null,
+    ]);
   });
 
   it("dispose() stops an in-flight title turn", async () => {

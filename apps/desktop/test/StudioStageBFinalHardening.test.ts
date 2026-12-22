@@ -6,7 +6,6 @@ import { Studio } from "../src/main/studio/Studio.ts";
 import { isRecord } from "../src/runner/adapters/adapterUtils.ts";
 import {
   makeAntigravityCliSpec,
-  makeCodexCliSpec,
   probeProviderCapability,
 } from "../src/runner/adapters/cliDiscovery.ts";
 import {
@@ -17,6 +16,8 @@ import { makeCodexAdapter } from "../src/runner/adapters/codexAdapter.ts";
 import type { AdapterRunInput } from "../src/runner/HarnessAdapter.ts";
 import { makeProcessHost } from "../src/runner/ProcessHost.ts";
 import {
+  chatgptAccount,
+  codexAccountDeps,
   codexExecOk,
   createDeferred,
   makeCodexRunInput,
@@ -231,7 +232,7 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
     }
   });
 
-  it("persists account-switch retirement across subsequent stale resume retries and bypasses the 15s ready cache on resume", async () => {
+  it("persists account-switch retirement across subsequent stale resume retries once the ready cache has expired", async () => {
     const workDir = makeTempDir("zeke-codex-persist-retire-");
     let activeAccount = "acct_alpha";
     let spawnCount = 0;
@@ -239,13 +240,11 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
     const resumedRefsByServer = new Map<number, Array<string>>();
 
     const adapter = makeCodexAdapter({
+      readyTtlMillis: 0,
       discoveryDeps: {
         resolvedPath: () => "/usr/local/bin",
         findBinary: () => "/usr/local/bin/codex",
-        execProbe: async (_bin, args) =>
-          args[0] === "--version"
-            ? codexExecOk("codex-cli 0.177.4")
-            : codexExecOk(`Logged in. Account: ${activeAccount}`),
+        ...codexAccountDeps(() => chatgptAccount(`${activeAccount}@example.com`)),
       },
       spawnServer: async () => {
         spawnCount += 1;
@@ -310,7 +309,7 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
       assert.strictEqual(boundA[0]?.nativeSessionRef, "thread-srv-1");
       assert.strictEqual(boundA[0]?.credentialGeneration, 0);
 
-      // 2. Switch CLI account to B WITHOUT calling `retireSessions` (and within 15s ready cache TTL).
+      // 2. Switch CLI account to B WITHOUT calling `retireSessions`; the ready cache holds nothing (`readyTtlMillis: 0`).
       activeAccount = "acct_beta";
 
       // First resume attempt must detect the switch via live identity probe and fail closed.
@@ -415,25 +414,9 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
       "Logged in. Org: org_shared",
       "Logged in. Org: org_shared User: unknown",
     ];
-    const codexSpec = makeCodexCliSpec();
     const agySpec = makeAntigravityCliSpec();
 
     for (const output of genericOutputs) {
-      const codexCap = await probeProviderCapability(codexSpec, {
-        deps: {
-          resolvedPath: () => "/usr/local/bin",
-          findBinary: () => "/usr/local/bin/codex",
-          execProbe: async (_bin, args) =>
-            args[0] === "--version" ? codexExecOk("codex-cli 0.177.4") : codexExecOk(output),
-        },
-      });
-      assert.strictEqual(codexCap.status, "ready");
-      assert.strictEqual(
-        codexCap.accountFingerprint,
-        null,
-        `Expected null fingerprint for generic Codex status "${output}"`,
-      );
-
       const agyCap = await probeProviderCapability(agySpec, {
         deps: {
           resolvedPath: () => "/usr/local/bin",
@@ -450,23 +433,23 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
       );
     }
 
-    const realAlpha = await probeProviderCapability(codexSpec, {
+    const realAlpha = await probeProviderCapability(agySpec, {
       deps: {
         resolvedPath: () => "/usr/local/bin",
-        findBinary: () => "/usr/local/bin/codex",
+        findBinary: () => "/usr/local/bin/agy",
         execProbe: async (_bin, args) =>
           args[0] === "--version"
-            ? codexExecOk("codex-cli 0.177.4")
+            ? codexExecOk("agy 1.5.1")
             : codexExecOk("Logged in. Account: acct_alpha"),
       },
     });
-    const realBeta = await probeProviderCapability(codexSpec, {
+    const realBeta = await probeProviderCapability(agySpec, {
       deps: {
         resolvedPath: () => "/usr/local/bin",
-        findBinary: () => "/usr/local/bin/codex",
+        findBinary: () => "/usr/local/bin/agy",
         execProbe: async (_bin, args) =>
           args[0] === "--version"
-            ? codexExecOk("codex-cli 0.177.4")
+            ? codexExecOk("agy 1.5.1")
             : codexExecOk("Logged in as beta@example.com"),
       },
     });
@@ -475,23 +458,23 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
     assert.notStrictEqual(realAlpha.accountFingerprint, realBeta.accountFingerprint);
 
     // Multiple whitespace-separated identity fields on one line must ALL contribute.
-    const sharedOrgAlpha = await probeProviderCapability(codexSpec, {
+    const sharedOrgAlpha = await probeProviderCapability(agySpec, {
       deps: {
         resolvedPath: () => "/usr/local/bin",
-        findBinary: () => "/usr/local/bin/codex",
+        findBinary: () => "/usr/local/bin/agy",
         execProbe: async (_bin, args) =>
           args[0] === "--version"
-            ? codexExecOk("codex-cli 0.177.4")
+            ? codexExecOk("agy 1.5.1")
             : codexExecOk("Logged in. Org: org_shared Account: acct_alpha"),
       },
     });
-    const sharedOrgBeta = await probeProviderCapability(codexSpec, {
+    const sharedOrgBeta = await probeProviderCapability(agySpec, {
       deps: {
         resolvedPath: () => "/usr/local/bin",
-        findBinary: () => "/usr/local/bin/codex",
+        findBinary: () => "/usr/local/bin/agy",
         execProbe: async (_bin, args) =>
           args[0] === "--version"
-            ? codexExecOk("codex-cli 0.177.4")
+            ? codexExecOk("agy 1.5.1")
             : codexExecOk("Logged in. Org: org_shared Account: acct_beta"),
       },
     });
@@ -500,23 +483,23 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
     assert.notStrictEqual(sharedOrgAlpha.accountFingerprint, sharedOrgBeta.accountFingerprint);
 
     // Distinct real identifiers starting with words like `guest-` must NOT collide.
-    const guest123 = await probeProviderCapability(codexSpec, {
+    const guest123 = await probeProviderCapability(agySpec, {
       deps: {
         resolvedPath: () => "/usr/local/bin",
-        findBinary: () => "/usr/local/bin/codex",
+        findBinary: () => "/usr/local/bin/agy",
         execProbe: async (_bin, args) =>
           args[0] === "--version"
-            ? codexExecOk("codex-cli 0.177.4")
+            ? codexExecOk("agy 1.5.1")
             : codexExecOk("Logged in. Org: org_shared User: guest-123"),
       },
     });
-    const guest456 = await probeProviderCapability(codexSpec, {
+    const guest456 = await probeProviderCapability(agySpec, {
       deps: {
         resolvedPath: () => "/usr/local/bin",
-        findBinary: () => "/usr/local/bin/codex",
+        findBinary: () => "/usr/local/bin/agy",
         execProbe: async (_bin, args) =>
           args[0] === "--version"
-            ? codexExecOk("codex-cli 0.177.4")
+            ? codexExecOk("agy 1.5.1")
             : codexExecOk("Logged in. Org: org_shared User: guest-456"),
       },
     });
@@ -727,13 +710,11 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
           let turnSeq = 0;
           const inner = makeCodexAdapter({
             configDir: customCodexHome,
+            readyTtlMillis: 0,
             discoveryDeps: {
               resolvedPath: () => "/usr/local/bin",
               findBinary: () => "/usr/local/bin/codex",
-              execProbe: async (_bin, args) =>
-                args[0] === "--version"
-                  ? codexExecOk("codex-cli 0.177.4")
-                  : codexExecOk(`Logged in. Account: ${activeAccount}`),
+              ...codexAccountDeps(() => chatgptAccount(`${activeAccount}@example.com`)),
             },
             spawnServer: async () =>
               makeMockCodexRpcServer((msg, send) => {
