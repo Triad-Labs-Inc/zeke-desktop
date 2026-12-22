@@ -46,6 +46,8 @@ export interface BoardEditRules {
   readonly canEdit: () => boolean;
   /** Whether the document has room for about `bytes` more. */
   readonly hasRoom: (bytes: number) => boolean;
+  /** Whether the document may grow by about `bytes` with a change to what is there. */
+  readonly hasRoomToChange: (bytes: number) => boolean;
   readonly refuse: (message: string) => void;
   readonly measure: MeasureText;
   readonly now?: () => number;
@@ -163,7 +165,7 @@ export class BoardEdits {
       this.#rules.refuse(boardRefusals.tooManyItems);
       return false;
     }
-    if (!this.#rules.hasRoom(roughSize(items))) {
+    if (!this.#rules.hasRoom(bytesOf(items))) {
       this.#rules.refuse(boardRefusals.tooLarge);
       return false;
     }
@@ -201,11 +203,23 @@ export class BoardEdits {
     return ids?.[0] ?? null;
   }
 
+  /** Whether changing so many items still fits; says why when not. */
+  #allowsChanging(changed: number, reordered: number): boolean {
+    // All of them at once keep the order they have.
+    const moved = reordered < this.#model.storedCount ? reordered : 0;
+    const bytes = changed * changedItemBytes + moved * reorderedItemBytes;
+    if (this.#rules.hasRoomToChange(bytes)) return true;
+    this.#rules.refuse(boardRefusals.tooLarge);
+    return false;
+  }
+
   /** Ends a drag: moves `ids`, and brings `raised` in front. */
   move(ids: Iterable<string>, dx: number, dy: number, raised: Iterable<string>): void {
+    const [moved, inFront] = [[...ids], [...raised]];
+    if (!this.#allowsChanging(moved.length, inFront.length)) return;
     this.#step(() => {
-      moveWhiteboardItems(this.#ydoc, ids, dx, dy, undoable);
-      reorderWhiteboardItems(this.#ydoc, raised, "front", undoable);
+      moveWhiteboardItems(this.#ydoc, moved, dx, dy, undoable);
+      reorderWhiteboardItems(this.#ydoc, inFront, "front", undoable);
     });
   }
 
@@ -225,6 +239,7 @@ export class BoardEdits {
 
   style(ids: Iterable<string>, patch: WhiteboardStylePatch): void {
     const all = [...ids];
+    if (!this.#allowsChanging(all.length, 0)) return;
     this.#step(() => {
       styleWhiteboardItems(this.#ydoc, all, patch, undoable);
       if (patch.fontSize !== undefined) for (const id of all) this.#fitText(id);
@@ -232,7 +247,9 @@ export class BoardEdits {
   }
 
   reorder(ids: Iterable<string>, to: "front" | "back"): void {
-    this.#step(() => reorderWhiteboardItems(this.#ydoc, ids, to, undoable));
+    const all = [...ids];
+    if (!this.#allowsChanging(0, all.length)) return;
+    this.#step(() => reorderWhiteboardItems(this.#ydoc, all, to, undoable));
   }
 
   delete(ids: Iterable<string>): void {
@@ -310,18 +327,25 @@ export class BoardEdits {
 /** The most bytes one UTF-16 unit takes in UTF-8. */
 const maxBytesPerUnit = 3;
 
-const utf8 = new TextEncoder();
+/**
+ * The most a moved or restyled item adds to the document, and one brought to
+ * another place in the order. Little for one, but thousands at once outgrow
+ * the part kept free.
+ */
+const changedItemBytes = 40;
+const reorderedItemBytes = 20;
 
-/** About how many bytes `items` take in the document, where a text is cut to its longest. */
-const roughSize = (items: ReadonlyArray<NewWhiteboardItem>): number =>
-  items.reduce(
-    (sum, item) =>
-      sum +
-      120 +
-      ("text" in item ? utf8.encode(item.text.slice(0, whiteboardMaxTextLength)).byteLength : 0) +
-      (item.type === "pen" ? item.points.byteLength : 0),
-    0,
-  );
+/** An item's order key among many others can be this much longer than alone. */
+const orderKeyBytes = 16;
+
+/** How many bytes `items` take in the document: they are written into an empty one to see. */
+const bytesOf = (items: ReadonlyArray<NewWhiteboardItem>): number => {
+  const alone = new Y.Doc();
+  addWhiteboardItems(alone, items);
+  const bytes = Y.encodeStateAsUpdate(alone).byteLength + items.length * orderKeyBytes;
+  alone.destroy();
+  return bytes;
+};
 
 /** The box `item` needs for its text; `null` for one whose box is not up to its text. */
 export const boxFittingText = (

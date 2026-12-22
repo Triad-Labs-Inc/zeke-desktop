@@ -18,6 +18,7 @@ const typingIn = (text: string, options: { readonly isFull?: boolean } = {}) => 
       ? new BoardEdits(new BoardModel(ydoc), {
           canEdit: () => true,
           hasRoom: () => false,
+          hasRoomToChange: () => false,
           refuse,
           measure,
         })

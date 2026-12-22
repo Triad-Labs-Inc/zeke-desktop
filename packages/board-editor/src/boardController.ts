@@ -189,6 +189,7 @@ export class BoardController {
     this.edits = new BoardEdits(this.model, {
       canEdit: () => this.canEdit,
       hasRoom: (bytes) => this.#fullness.hasRoom(bytes),
+      hasRoomToChange: (bytes) => this.#fullness.hasRoomToChange(bytes),
       refuse: (message) => this.notify(message),
       measure: options.measure,
       ...(options.now === undefined ? {} : { now: options.now }),

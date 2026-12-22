@@ -18,6 +18,9 @@ const levelOf = (share: number): BoardFullness["level"] =>
  */
 export const boardCapacityBytes = docMaxEncodedBytes - 30_000;
 
+/** The bytes changes to what is there may use as well: all but what a delete needs. */
+const changeCapacityBytes = docMaxEncodedBytes - 5_000;
+
 /** How soon after an edit the board is weighed again, at the earliest. */
 const weighAgainMs = 5_000;
 
@@ -55,7 +58,16 @@ export class FullnessGauge {
 
   /** Whether the document has room for `more` bytes; weighs the board when it may not. */
   hasRoom(more: number): boolean {
-    const fits = () => this.#bytes + this.#edited + more <= boardCapacityBytes;
+    return this.#fits(more, boardCapacityBytes);
+  }
+
+  /** {@link hasRoom} for a change to items already there, which may use the part kept free. */
+  hasRoomToChange(more: number): boolean {
+    return this.#fits(more, changeCapacityBytes);
+  }
+
+  #fits(more: number, capacity: number): boolean {
+    const fits = () => this.#bytes + this.#edited + more <= capacity;
     if (!fits() && this.#edited > 0) this.#weigh();
     return fits();
   }

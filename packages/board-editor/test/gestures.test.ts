@@ -1,11 +1,12 @@
 import type { NewWhiteboardItem } from "@zeke/doc-format/whiteboardEditing";
+import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import {
   whiteboardMaxCoordinate,
   whiteboardMaxItems,
   whiteboardMaxSize,
   whiteboardMaxTextLength,
 } from "@zeke/shared/whiteboard";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { boardRefusals, typingPauseMs } from "../src/boardEdits.ts";
 import { writeWhiteboardText } from "@zeke/doc-format/whiteboardEditing";
@@ -573,6 +574,38 @@ describe("limits", () => {
     expect(edits.allowsTextLength(10_000, 2)).toBe(false);
     expect(board.controller.snapshot().notice).toBe(boardRefusals.tooLarge);
     expect(edits.allowsTextLength(3, 2)).toBe(true);
+  });
+
+  it("weighs many small items as they are written, not by their text", () => {
+    const board = openBoard(
+      boardWith(
+        Array.from({ length: 5_000 }, (_, i) =>
+          arrow(`arrow-${i}`, [i + 0.3, 0.3], [i + 100.3, 100.3]),
+        ),
+      ),
+    );
+    const size = () => Y.encodeStateAsUpdate(board.ydoc).byteLength;
+    const each = size() / 5_000;
+    // As many as would just not fit, by what those here take.
+    const tooMany = Math.ceil((docMaxEncodedBytes - size()) / each) + 50;
+    expect(tooMany).toBeLessThan(5_000);
+    board.controller.duplicate(Array.from({ length: tooMany }, (_, i) => `arrow-${i}`));
+    expect(board.writes()).toBe(0);
+    expect(board.controller.snapshot().notice).toBe(boardRefusals.tooLarge);
+  });
+
+  it("moves thousands on a full board only while the document can take it, and always deletes", () => {
+    const text = "x".repeat(90);
+    const ids = Array.from({ length: 5_000 }, (_, i) => `s${i}`);
+    const board = openBoard(boardWith(ids.map((id, i) => sticky(id, i, 0, { text }))));
+    const { edits } = board.controller;
+    const size = () => Y.encodeStateAsUpdate(board.ydoc).byteLength;
+    for (let i = 0; i < 10; i += 1) edits.move(ids, 13.3, 7.7, ids);
+    expect(size()).toBeLessThan(docMaxEncodedBytes);
+    expect(board.controller.snapshot().notice).toBe(boardRefusals.tooLarge);
+    edits.delete(ids.slice(0, 2_500));
+    expect(board.items()).toHaveLength(2_500);
+    expect(size()).toBeLessThan(docMaxEncodedBytes);
   });
 
   it("counts a pasted text's bytes, not its letters", () => {
