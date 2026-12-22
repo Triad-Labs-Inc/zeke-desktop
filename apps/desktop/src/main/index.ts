@@ -8,7 +8,7 @@ import {
   type IpcMainInvokeEvent,
   Menu,
 } from "electron";
-import { Effect, Layer } from "effect";
+import { Cause, Effect, Layer } from "effect";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -27,6 +27,7 @@ import {
   liveChannels,
   threadsChannels,
   macOptionsChannels,
+  telemetryChannels,
   membersChannels,
   messageFilesChannels,
   messagesChannels,
@@ -94,6 +95,15 @@ import {
 } from "./appWindows.ts";
 import { imageCopyPoint } from "./imageCopy.ts";
 import { startMacOptions } from "./macOptions/electronServices.ts";
+import { builtTelemetrySettings, telemetryIngestUrlFor } from "../telemetryBuild.ts";
+import {
+  analyticsPlatformOf,
+  electronTelemetryFacts,
+  reportElectronCrashes,
+  startTelemetry,
+} from "./telemetry/electronServices.ts";
+import { makeStudioRunAnalytics } from "./telemetry/studioRunEvents.ts";
+import { quitFlushTimeout, type Telemetry } from "./telemetry/Telemetry.ts";
 import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowClosing.ts";
 import { startSlidesPresenter } from "./slidesPresenter/electronServices.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
@@ -612,7 +622,12 @@ const answerWindowSends = (
 };
 
 /** Everything that runs once the app is ready. */
-const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLinks) =>
+const runApp = (
+  build: DesktopBuild,
+  serverChoice: ServerChoice,
+  appLinks: AppLinks,
+  telemetry: Telemetry["Service"],
+) =>
   Effect.gen(function* () {
     // The window comes first: building the accounts decrypts the saved
     // tokens, which on macOS can wait for a Keychain prompt. Until they are
@@ -714,6 +729,8 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     // accounts and the theme are files only an earlier run writes, read
     // before anything here can write them.
     const userData = app.getPath("userData");
+    reportElectronCrashes(telemetry, () => quitting);
+    yield* telemetry.capture("app_opened", { cold_start: true });
     const studioBootstrap = yield* startStudioBootstrap({
       storageRoot: path.join(userData, serverChoice.storageFolder),
       runnerScriptPath: path.join(import.meta.dirname, "runner.js"),
@@ -723,8 +740,19 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       onResetInstallingUpdate: () => {
         installingUpdate = false;
       },
+      flushTelemetry: () => Effect.runPromise(telemetry.flush(quitFlushTimeout)),
     });
     const hasActiveStudioRuns = studioBootstrap.hasActiveRuns;
+    // Which harness ran Studio's runs, for how long and how they ended:
+    // never a prompt, an answer, a path or an error's text.
+    const studioRunAnalytics = makeStudioRunAnalytics();
+    const stopStudioRunAnalytics = studioBootstrap.supervisor.subscribe((event) => {
+      const analytics = studioRunAnalytics(event);
+      if (analytics !== null) {
+        Effect.runFork(telemetry.capture(analytics.event, analytics.properties));
+      }
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(stopStudioRunAnalytics));
 
     const updates = yield* startUpdates(
       build,
@@ -973,7 +1001,39 @@ const main = Effect.gen(function* () {
   yield* Effect.promise(() => app.whenReady());
 
   // The scope keeps what `runApp` starts, the updates among it, until the app quits.
-  return yield* Effect.scoped(runApp(build, serverChoice, appLinks));
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      // First, so a failure while the rest starts is reported. At the root
+      // of the user-data folder like the theme: it belongs to the computer.
+      // A build without a PostHog token reads, writes and sends nothing.
+      const telemetrySettings = builtTelemetrySettings();
+      const telemetry = yield* startTelemetry(
+        appPageUrl(),
+        path.join(app.getPath("userData"), "telemetry.json"),
+        {
+          token: telemetrySettings.token,
+          ingestUrl: telemetryIngestUrlFor(telemetrySettings, {
+            installed: build === "installed",
+            serverAddress: serverChoice.address,
+          }),
+          platform: analyticsPlatformOf(process.platform),
+          environment: build === "installed" ? "production" : "development",
+          ...electronTelemetryFacts(),
+        },
+      );
+      answerWindowCalls(telemetryChannels, Promise.resolve(telemetry.handlers));
+      return yield* runApp(build, serverChoice, appLinks, telemetry.telemetry).pipe(
+        // Reported while the scope, and the sends it holds, are still open.
+        Effect.tapCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : telemetry.telemetry
+                .captureException(cause, { source: "main-startup" })
+                .pipe(Effect.andThen(telemetry.telemetry.flush(quitFlushTimeout))),
+        ),
+      );
+    }),
+  );
 });
 
 Effect.runFork(

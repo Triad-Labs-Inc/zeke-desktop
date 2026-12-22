@@ -83,12 +83,41 @@ export const shareIntentPluginFor = (variant: string | undefined) => {
   ] satisfies [string, Record<string, unknown>];
 };
 
+/**
+ * Whether a build uploads its Hermes source maps to PostHog error tracking:
+ * only an EAS build given the app's project token and PostHog's CLI
+ * credentials (`docs/operations/posthog-analytics.md`). `metro.config.js`
+ * and `eas-build-post-install` (which installs `hog`) ask the same.
+ */
+export const uploadsPostHogSourceMaps = (
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean =>
+  ["EXPO_PUBLIC_POSTHOG_TOKEN", "HOG_PERSONAL_API_KEY", "HOG_PROJECT_ID"].every(
+    (name) => (env[name] ?? "").trim() !== "",
+  );
+
+/**
+ * `posthog-react-native/expo` adds a build step to Xcode and Gradle that
+ * uploads the source maps with `hog`, and fails the build when `hog` is
+ * missing; so a build without the credentials (a fork, a local build, a
+ * `expo export`) leaves it out. It leaves Android's `MainActivity` alone:
+ * the app captures no push opens.
+ */
+export const postHogSourceMapsPluginFor = (
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): [string, Record<string, unknown>] | undefined =>
+  uploadsPostHogSourceMaps(env)
+    ? ["posthog-react-native/expo", { patchMainActivityNewIntent: false }]
+    : undefined;
+
 /** The Expo config of one variant; `APP_VARIANT` picks the one built. */
 export const expoConfigFor = (
   variant: string | undefined,
   googleServicesFile: string | undefined = process.env["GOOGLE_SERVICES_JSON"],
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): ExpoConfig => {
   const isDevelopment = variant === "development";
+  const postHogSourceMaps = postHogSourceMapsPluginFor(env);
   const resolvedGoogleServicesFile = googleServicesFile?.trim() || undefined;
   return {
     name: isDevelopment ? "Zeke Dev" : "Zeke",
@@ -168,6 +197,7 @@ export const expoConfigFor = (
       ],
       shareIntentPluginFor(variant),
       "./plugins/withShareExtensionDisplayName.cjs",
+      ...(postHogSourceMaps === undefined ? [] : [postHogSourceMaps]),
     ],
     experiments: {
       typedRoutes: false,

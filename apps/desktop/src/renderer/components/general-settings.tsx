@@ -3,18 +3,21 @@ import { useId } from "react";
 import { setComposerSpellcheck, useComposerSpellcheck } from "../lib/composerSpellcheck.ts";
 import { type AppearanceController, themeLabels } from "../lib/useAppearance.ts";
 import { useMacOptions } from "../lib/useMacOptions.ts";
+import { useTelemetry } from "../lib/useTelemetry.ts";
 import { cn } from "../lib/utils.ts";
 import { Notice } from "./notice.tsx";
 import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { sectionHeadingClass } from "./sidebar.tsx";
 import { Badge } from "./ui/badge.tsx";
+import { Button } from "./ui/button.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { Switch } from "./ui/switch.tsx";
 
 /**
  * Settings' General section: the theme, as three pictures of the window,
  * then the Desktop group (opening at login and keeping Zeke running on
- * macOS, and spellcheck in the message box everywhere).
+ * macOS, and spellcheck in the message box everywhere), then Privacy's
+ * diagnostics switch in a build that has telemetry.
  */
 export function GeneralSettings({ appearance }: { appearance: AppearanceController }) {
   return (
@@ -22,6 +25,7 @@ export function GeneralSettings({ appearance }: { appearance: AppearanceControll
       <AppearanceTiles appearance={appearance} />
       <Notice text={appearance.notice} />
       <DesktopSettings />
+      <PrivacySettings />
     </div>
   );
 }
@@ -239,6 +243,57 @@ function DesktopSettings() {
         </SettingsRow>
       </SettingsGroup>
       <Notice text={macOptions.notice} />
+    </>
+  );
+}
+
+/**
+ * The Privacy group: whether Zeke may send anonymous usage and crash
+ * diagnostics from this computer. Only in a build with telemetry: a build
+ * without it (a fork, a self-hosted or local build) sends nothing, so it
+ * shows no switch. The main process remembers the choice and tells the
+ * window's own analytics, which stop or start at once.
+ */
+function PrivacySettings() {
+  const telemetry = useTelemetry();
+  const titleId = useId();
+  const descriptionId = useId();
+  const view = telemetry.view;
+  if (view === undefined || !view.available) {
+    return null;
+  }
+  return (
+    <>
+      <SettingsGroup label="Privacy">
+        <SettingsRow
+          titleId={titleId}
+          descriptionId={descriptionId}
+          title="Send anonymous usage and crash diagnostics"
+          description="Helps improve Zeke. Never includes messages, documents, code, or your email."
+        >
+          <Switch
+            aria-labelledby={titleId}
+            aria-describedby={descriptionId}
+            checked={view.enabled}
+            onCheckedChange={(on) => {
+              void telemetry.act(() => window.zeke.setTelemetryEnabled(on));
+            }}
+          />
+        </SettingsRow>
+      </SettingsGroup>
+      <Notice text={telemetry.notice} />
+      {view.notice !== null ? (
+        <div className="flex">
+          <Button
+            variant="outline"
+            onClick={() => {
+              void telemetry.act(() => window.zeke.setTelemetryEnabled(view.enabled));
+            }}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : null}
     </>
   );
 }

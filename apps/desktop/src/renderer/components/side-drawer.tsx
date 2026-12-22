@@ -78,8 +78,9 @@ export function SideDrawer({
       aria-labelledby={titleId}
       {...{ [`data-${dataAttribute}`]: "" }}
       onKeyDown={onKeyDown}
-      // The thread panel's width and edge (`thread-panel.tsx`).
-      className="flex w-[400px] min-w-0 shrink flex-col border-l border-border bg-sidebar outline-none"
+      // The thread panel's width and edge (`thread-panel.tsx`). `ph-no-capture`:
+      // search results, pins and details never reach session replay (`lib/analytics.ts`).
+      className="ph-no-capture flex w-[400px] min-w-0 shrink flex-col border-l border-border bg-sidebar outline-none"
     >
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-background pr-2 pl-4">
         <h2

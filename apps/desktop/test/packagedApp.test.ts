@@ -32,7 +32,11 @@ describe("The repository's package.json", () => {
 
   // Nothing is ever uploaded by electron-builder; the release job uploads.
   it("never lets electron-builder publish", () => {
-    for (const script of [packageJson.scripts.dist, packageJson.scripts["dist:dir"]]) {
+    for (const script of [
+      packageJson.scripts.dist,
+      packageJson.scripts["dist:dir"],
+      packageJson.scripts["dist:package"],
+    ]) {
       expect(script).toContain("--publish never");
     }
   });

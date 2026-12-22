@@ -22,6 +22,7 @@ internal doc update; follow [AGENTS.md](../AGENTS.md#documentation) before addin
 - [Two-computer testing](./operations/two-computer-test.md)
 - [Live delivery check](./operations/live-check.md)
 - [Email invites (PostHog)](./operations/email-invites.md)
+- [Product analytics and error tracking (PostHog)](./operations/posthog-analytics.md)
 - [Message files and storage](./operations/message-files.md)
 - [Link previews](./operations/link-previews.md)
 - [Slack app setup](./operations/slack-app.md)

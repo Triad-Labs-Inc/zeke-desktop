@@ -599,6 +599,7 @@ export {
 } from "./DesktopAccounts.ts";
 export { AppearanceView, type AppearanceViewEncoded, ThemeChoice } from "./DesktopAppearance.ts";
 export { MacOptionsView, type MacOptionsViewEncoded } from "./DesktopMacOptions.ts";
+export { TelemetryView, type TelemetryViewEncoded } from "./DesktopTelemetry.ts";
 export {
   FollowedThreadsStatus,
   FollowedThreadsView,

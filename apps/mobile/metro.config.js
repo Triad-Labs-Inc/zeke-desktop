@@ -9,7 +9,18 @@ const { getDefaultConfig } = require("expo/metro-config");
 const projectRoot = __dirname;
 const workspaceRoot = path.resolve(projectRoot, "../..");
 
-const config = getDefaultConfig(projectRoot);
+// With PostHog's upload credentials (an EAS release build, as `uploadsPostHogSourceMaps`
+// in app.config.ts decides), the bundle gets the debug ids its uploaded
+// source maps are matched by. Without them it is Expo's config as it is.
+const uploadsPostHogSourceMaps = [
+  "EXPO_PUBLIC_POSTHOG_TOKEN",
+  "HOG_PERSONAL_API_KEY",
+  "HOG_PROJECT_ID",
+].every((name) => (process.env[name] ?? "").trim() !== "");
+
+const config = uploadsPostHogSourceMaps
+  ? require("posthog-react-native/metro").getPostHogExpoConfig(projectRoot)
+  : getDefaultConfig(projectRoot);
 
 config.watchFolders = [
   path.resolve(workspaceRoot, "node_modules"),

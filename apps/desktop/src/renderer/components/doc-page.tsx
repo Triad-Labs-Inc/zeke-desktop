@@ -231,7 +231,11 @@ function OpenDocPage({
 
   const canDropImages = canEditBody && preview === null;
   return (
-    <main aria-label={docTitleOf(title)} className="relative flex min-w-0 flex-1 bg-background">
+    <main
+      aria-label={docTitleOf(title)}
+      // `ph-no-capture`: a document never reaches session replay (`lib/analytics.ts`).
+      className="ph-no-capture relative flex min-w-0 flex-1 bg-background"
+    >
       <PrivateCopyNotice
         copy={privateCopy.copy}
         docKind="doc"

@@ -125,7 +125,8 @@ export function QuickSwitcherModal({
           return element?.isConnected === true ? element : undefined;
         }}
         showCloseButton={false}
-        className="flex max-h-[min(560px,calc(100vh-4rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[580px]"
+        // `ph-no-capture`: never in session replay (`lib/analytics.ts`).
+        className="ph-no-capture flex max-h-[min(560px,calc(100vh-4rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[580px]"
       >
         <DialogTitle className="sr-only">Search {workspaceName}</DialogTitle>
         <DialogDescription className="sr-only">

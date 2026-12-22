@@ -294,8 +294,9 @@ export function ThreadPanel({
       // still (macOS split view can ignore the minimum): the main list
       // keeps its own minimum of 360 (`channel-page.tsx`).
       // In the Threads view, the main column's width.
+      // `ph-no-capture`: never in session replay (`lib/analytics.ts`).
       className={cn(
-        "flex min-w-0 flex-col bg-background outline-none",
+        "ph-no-capture flex min-w-0 flex-col bg-background outline-none",
         pane === undefined ? "w-[400px] shrink border-l border-border" : "flex-1",
       )}
     >

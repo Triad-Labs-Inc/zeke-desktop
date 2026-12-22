@@ -929,7 +929,8 @@ export function StudioPage({
   );
 
   return (
-    <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+    // `ph-no-capture`: chats, diffs, tool output and files never reach session replay (`lib/analytics.ts`).
+    <main className="ph-no-capture flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <PageHeader
         title={title}
         heading={<StudioPageHeading fallbackTitle={title} />}

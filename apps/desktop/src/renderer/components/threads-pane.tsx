@@ -62,7 +62,7 @@ export function ThreadsPane({ parts, pane }: { parts: PickedPaneParts; pane: Thr
         )
       : null;
   return (
-    <main aria-label="Thread" className="flex min-w-0 flex-1 flex-col bg-background">
+    <main aria-label="Thread" className="ph-no-capture flex min-w-0 flex-1 flex-col bg-background">
       {thread === null ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-6">
           {notices}

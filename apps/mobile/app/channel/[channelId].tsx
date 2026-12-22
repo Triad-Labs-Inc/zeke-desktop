@@ -39,6 +39,8 @@ import {
 } from "../../src/state/AppSessionProvider.tsx";
 import { useShareState } from "../../src/state/ShareIntentProvider.tsx";
 import { useChannelChat } from "../../src/state/useChat.ts";
+import { conversationKindOf } from "../../src/lib/analytics.ts";
+import { mobileAnalytics } from "../../src/platform/analytics.ts";
 import type { ActionResult } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { iconStroke } from "../../src/theme/tokens.ts";
@@ -694,7 +696,19 @@ function ChannelChat({
                 onChangeDraft={(text) => {
                   void actions.saveDraft(text);
                 }}
-                onSend={(text) => sendWith((files) => actions.send(text, files))}
+                onSend={(text) =>
+                  sendWith(async (files) => {
+                    const result = await actions.send(text, files);
+                    if (result.ok) {
+                      mobileAnalytics.track("message_sent", {
+                        conversation_kind: conversationKindOf(row?.kind),
+                        file_count: files.length,
+                        in_thread: false,
+                      });
+                    }
+                    return result;
+                  })
+                }
                 onSaveEdit={async (messageId, text) => {
                   const result = await actions.editMessage(messageId, text);
                   if (result.ok) {

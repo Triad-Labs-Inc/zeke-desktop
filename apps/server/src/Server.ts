@@ -2,6 +2,10 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import { makeAuthDatabase, makeDatabase } from "@zeke/db";
 import { RuntimeContext } from "alchemy";
 import { Config, Context, Effect } from "effect";
+import { Analytics, reportDefects } from "./analytics/Analytics.ts";
+import { readAnalyticsSetUp } from "./analytics/analyticsSetUp.ts";
+import { IngestProxy, type IngestProxyService } from "./analytics/ingestProxy.ts";
+import { makePostHogAnalytics } from "./analytics/postHogAnalytics.ts";
 import { AndroidAssetLinks, readAndroidAssetLinks } from "./androidAssetLinks.ts";
 import { AppleAppSiteAssociation, readAppleAppSiteAssociation } from "./appleAppSiteAssociation.ts";
 import { Auth } from "./Auth.ts";
@@ -132,7 +136,9 @@ const defaultCache = (): PictureCache | undefined => {
  * signing fingerprints of the mobile app's deep links
  * (`appleAppSiteAssociation.ts`, `androidAssetLinks.ts`), and push devices
  * with the push queue's consumer, which sends to APNs / FCM only when their
- * optional credentials are set (`push/apnsSetUp.ts`, `push/fcmSetUp.ts`).
+ * optional credentials are set (`push/apnsSetUp.ts`, `push/fcmSetUp.ts`),
+ * and PostHog product analytics, error tracking and the `/ingest` proxy,
+ * on only when its optional project token is set (`analytics/analyticsSetUp.ts`).
  *
  * The public origin (see `publicOrigin.ts`) is read here only, so a stage
  * without a database never binds it.
@@ -151,6 +157,7 @@ const makeDatabaseServices = (
     const publicOrigin = yield* readPublicOrigin(kind);
     const slackSetUp = yield* readSlackSetUp;
     const emailSetUp = yield* readEmailSetUp;
+    const analyticsSetUp = yield* readAnalyticsSetUp;
     const appleAppSiteAssociation = yield* readAppleAppSiteAssociation;
     const androidAssetLinks = yield* readAndroidAssetLinks;
     const apnsSetUp = yield* readApnsSetUp;
@@ -159,6 +166,20 @@ const makeDatabaseServices = (
       emailSetUp === undefined
         ? Email.disabled
         : makePostHogEmail(emailSetUp, (input, init) => fetch(input, init));
+    const analytics =
+      analyticsSetUp === undefined
+        ? Analytics.disabled
+        : makePostHogAnalytics(analyticsSetUp, {
+            // After the response, so PostHog never holds a request up.
+            inBackground: rooms.inBackground,
+            // Called as a plain function, never as a method of another object.
+            fetch: (input, init) => fetch(input, init),
+          });
+    const ingestProxy: IngestProxyService = {
+      setUp: analyticsSetUp,
+      // Called as a plain function, never as a method of another object.
+      fetch: (input, init) => fetch(input, init),
+    };
     const betterAuth = yield* makeBetterAuth(
       makeAuthDatabase(connectionString),
       secrets,
@@ -172,6 +193,8 @@ const makeDatabaseServices = (
       publicOrigin,
     });
     return {
+      analytics,
+      ingestProxy,
       appleAppSiteAssociation,
       androidAssetLinks,
       databaseHealth: DatabaseHealth.fromDatabase(database),
@@ -241,6 +264,8 @@ const makeDatabaseServices = (
 
 /** The services of a stage without a database: each one says it is unavailable. */
 const servicesWithoutDatabase = {
+  analytics: Analytics.disabled,
+  ingestProxy: IngestProxy.none,
   appleAppSiteAssociation: AppleAppSiteAssociation.none,
   androidAssetLinks: AndroidAssetLinks.none,
   databaseHealth: DatabaseHealth.none,
@@ -367,6 +392,8 @@ export default class Server extends Cloudflare.Worker<Server>()(
         ? FileStore.unavailable
         : yield* connectMessageFiles(serverDatabase.kind);
     const {
+      analytics,
+      ingestProxy,
       appleAppSiteAssociation,
       androidAssetLinks,
       databaseHealth,
@@ -406,37 +433,51 @@ export default class Server extends Cloudflare.Worker<Server>()(
             pushWork,
             docRooms,
           );
+    // Each queue job reports a defect to error tracking, as the push and doc queues do.
+    const reported =
+      (job: string) =>
+      <Args extends ReadonlyArray<unknown>, A, E, R>(
+        step: (...args: Args) => Effect.Effect<A, E, R>,
+      ) =>
+      (...args: Args) =>
+        step(...args).pipe(reportDefects(analytics, job));
     if (slackLive !== undefined) {
+      const live = reported("slack-live-queue");
       yield* consumeSlackLiveQueue(
         slackLive.queue,
-        slack.takeEvents,
-        slack.rewriteAuthors,
-        slack.takeOutbound,
-        slack.takeReadMarks,
+        live(slack.takeEvents),
+        live(slack.rewriteAuthors),
+        live(slack.takeOutbound),
+        live(slack.takeReadMarks),
       );
     }
     if (slackHistory !== undefined) {
+      const history = reported("slack-history-queue");
       yield* consumeSlackHistoryQueue(slackHistory.queue, {
-        history: slack.takeHistoryStep,
+        history: history(slack.takeHistoryStep),
         sendHistory: slackHistory.sendHistory,
-        files: slack.takeFileStep,
+        files: history(slack.takeFileStep),
         enqueueSlackFiles: slackHistory.enqueueSlackFiles,
-        uploads: slack.takeUploadStep,
-        emojiImport: slack.takeEmojiImportStep,
+        uploads: history(slack.takeUploadStep),
+        emojiImport: history(slack.takeEmojiImportStep),
         enqueueEmojiImport: slackHistory.enqueueEmojiImport,
-        dmRemoval: slack.takeDmRemovalStep,
+        dmRemoval: history(slack.takeDmRemovalStep),
         enqueueDmRemoval: slackHistory.enqueueDmRemoval,
-        dmPromotion: slack.takeDmPromotionStep,
+        dmPromotion: history(slack.takeDmPromotionStep),
         sendDmPromotion: slackHistory.sendDmPromotion,
       });
     }
 
     if (pushQueue !== undefined) {
-      yield* consumePushQueue(pushQueue.queue, deliverPush);
+      yield* consumePushQueue(pushQueue.queue, (job) =>
+        deliverPush(job).pipe(reportDefects(analytics, "push-queue")),
+      );
     }
 
     if (docProjectionQueue !== undefined) {
-      yield* consumeDocProjectionQueue(docProjectionQueue, projectDoc);
+      yield* consumeDocProjectionQueue(docProjectionQueue, (job) =>
+        projectDoc(job).pipe(reportDefects(analytics, "doc-projection-queue")),
+      );
     }
 
     // The message files' hourly sweep (`files/fileRemoval.ts`), for exactly
@@ -459,37 +500,43 @@ export default class Server extends Cloudflare.Worker<Server>()(
       yield* Cloudflare.Workers.cron(sweepSchedule, () =>
         Effect.suspend(() => {
           const budget = makeSweepBudget(hourlyCallBudget);
-          return runSweepsApart([
-            sweepFiles(store, messageFiles, undefined, budget),
-            customEmoji.sweep,
-            // Doc images: after the files sweep, from what the run has left.
-            docMedia.sweep(budget),
-            slack.sweep.pipe(
-              Effect.flatMap((changes) =>
-                Effect.forEach(changes, tellSlackChange, { discard: true }).pipe(
-                  Effect.provideService(Rooms, rooms),
-                  Effect.provideService(RoutingNotes, routingNotes),
+          return runSweepsApart(
+            [
+              sweepFiles(store, messageFiles, undefined, budget),
+              customEmoji.sweep,
+              // Doc images: after the files sweep, from what the run has left.
+              docMedia.sweep(budget),
+              slack.sweep.pipe(
+                Effect.flatMap((changes) =>
+                  Effect.forEach(changes, tellSlackChange, { discard: true }).pipe(
+                    Effect.provideService(Rooms, rooms),
+                    Effect.provideService(RoutingNotes, routingNotes),
+                  ),
                 ),
               ),
-            ),
-            slack.sweepInbox,
-            slack.sweepHistory,
-            linkPreviews.sweep,
-            // "Keep messages" (`messageRetentionSweep.ts`): after the files
-            // sweep, so the bytes it leaves wait for the next run's.
-            retentionSweep(store, messageFiles, budget).pipe(Effect.provideService(Rooms, rooms)),
-            // Space publishes left unfinished for a day: their rooms are
-            // wiped, from what the run has left, before the Spaces sweep.
-            abandonedPublishesSweep(spaces, budget).pipe(Effect.provideService(DocRooms, docRooms)),
-            // Spaces left with members but no editor, as when an editor's
-            // guest access ended, get one; their rooms hear of it from what
-            // the run has left, last, so they never crowd out the above.
-            spacesSweep(spaces, budget).pipe(
-              Effect.provideService(Rooms, rooms),
-              Effect.provideService(DocRooms, docRooms),
-            ),
-          ]);
-        }),
+              slack.sweepInbox,
+              slack.sweepHistory,
+              linkPreviews.sweep,
+              // "Keep messages" (`messageRetentionSweep.ts`): after the files
+              // sweep, so the bytes it leaves wait for the next run's.
+              retentionSweep(store, messageFiles, budget).pipe(Effect.provideService(Rooms, rooms)),
+              // Space publishes left unfinished for a day: their rooms are
+              // wiped, from what the run has left, before the Spaces sweep.
+              abandonedPublishesSweep(spaces, budget).pipe(
+                Effect.provideService(DocRooms, docRooms),
+              ),
+              // Spaces left with members but no editor, as when an editor's
+              // guest access ended, get one; their rooms hear of it from what
+              // the run has left, last, so they never crowd out the above.
+              spacesSweep(spaces, budget).pipe(
+                Effect.provideService(Rooms, rooms),
+                Effect.provideService(DocRooms, docRooms),
+              ),
+            ],
+            (cause) =>
+              analytics.captureException({ error: cause, properties: { job: "hourly-sweeps" } }),
+          );
+        }).pipe(reportDefects(analytics, "hourly-sweeps")),
       );
     }
 
@@ -502,6 +549,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
           Effect.provideService(Rooms, rooms),
           Effect.provideService(Push, push),
           Effect.asVoid,
+          reportDefects(analytics, "saved-reminder-sweep"),
         ),
       );
     }
@@ -518,6 +566,8 @@ export default class Server extends Cloudflare.Worker<Server>()(
     return {
       fetch: handleRequest
         .pipe(
+          Effect.provideService(Analytics, analytics),
+          Effect.provideService(IngestProxy, ingestProxy),
           Effect.provideService(Docs, docs),
           Effect.provideService(Spaces, spaces),
           Effect.provideService(DocMedia, docMedia),

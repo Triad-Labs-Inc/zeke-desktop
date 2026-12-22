@@ -201,18 +201,66 @@ jobs:
           (umask 077 && printf '%s\n' "${APPLE_API_KEY_P8}" > "${key_file}")
           echo "APPLE_API_KEY_FILE=${key_file}" >> "${GITHUB_ENV}"
 
+      # Compiles the app into apps/desktop/out. With POSTHOG_PROJECT_TOKEN, a
+      # PostHog project token (phc_…, public by design), it has diagnostics
+      # and writes source maps; without it (a fork), it has no telemetry at
+      # all (apps/desktop/src/telemetryBuild.ts).
+      - name: Build the apps
+        env:
+          ZEKE_POSTHOG_TOKEN: ${{ secrets.POSTHOG_PROJECT_TOKEN }}
+        run: pnpm --filter @zeke/desktop build
+
+      # Gives PostHog error tracking the source maps, before signing: inject
+      # writes a chunk id into each file. Only with the CLI's secrets and a
+      # build that wrote maps. The CLI is a pinned release whose checksum is
+      # checked here, not an npm package: that package downloads the binary
+      # in an install script, unchecked.
+      - name: Upload source maps to PostHog
+        env:
+          POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_TOKEN }}
+          POSTHOG_CLI_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+          POSTHOG_CLI_HOST: ${{ vars.POSTHOG_CLI_HOST || 'https://us.posthog.com' }}
+          POSTHOG_CLI_VERSION: 0.20.3
+          # sha256 of posthog-cli-aarch64-apple-darwin.tar.gz at that version.
+          POSTHOG_CLI_SHA256: 8dc88dd67e79bb790777dbe020ae560dd64e021a41799ad5baca8dd4c65e84d5
+        run: |
+          if [ -z "${POSTHOG_CLI_API_KEY}" ] || [ -z "${POSTHOG_CLI_PROJECT_ID}" ]; then
+            echo "No PostHog CLI secrets; the source maps are not uploaded."
+            exit 0
+          fi
+          if [ -z "$(find apps/desktop/out -name '*.map' -type f -print -quit)" ]; then
+            echo "The build wrote no source maps (no POSTHOG_PROJECT_TOKEN); nothing to upload."
+            exit 0
+          fi
+          cli_dir="${RUNNER_TEMP}/posthog-cli"
+          archive="${RUNNER_TEMP}/posthog-cli.tar.gz"
+          mkdir -p "${cli_dir}"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "${archive}" \
+            "https://releases.posthog.com/posthog-cli/v${POSTHOG_CLI_VERSION}/posthog-cli-aarch64-apple-darwin.tar.gz"
+          echo "${POSTHOG_CLI_SHA256}  ${archive}" | shasum -a 256 -c -
+          tar -xzf "${archive}" -C "${cli_dir}" --strip-components 1
+          "${cli_dir}/posthog-cli" sourcemap inject --directory apps/desktop/out \
+            --release-name zeke-desktop --release-version "${RELEASE_VERSION}"
+          "${cli_dir}/posthog-cli" sourcemap upload --directory apps/desktop/out \
+            --release-name zeke-desktop --release-version "${RELEASE_VERSION}" --delete-after
+
+      # No source map ever ships, uploaded or not (electron-builder.ts and
+      # scripts/packaged-app-rules.ts keep them out of the app as well).
+      - name: Remove the source maps
+        run: find apps/desktop/out -name '*.map' -type f -delete
+
       # Signs with the Developer ID certificate (electron-builder reads the
       # base64 of the .p12 from CSC_LINK), then notarises and staples both
       # apps. electron-builder.ts refuses to build a signed app it cannot
       # notarise.
-      - name: Build, sign and notarise the apps
+      - name: Sign and notarise the apps
         env:
           CSC_LINK: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
         # electron-builder takes the key file's path as APPLE_API_KEY.
-        run: APPLE_API_KEY="${APPLE_API_KEY_FILE}" pnpm --filter @zeke/desktop dist
+        run: APPLE_API_KEY="${APPLE_API_KEY_FILE}" pnpm --filter @zeke/desktop dist:package
 
       - name: Check every signature, and notarise the DMGs
         env:

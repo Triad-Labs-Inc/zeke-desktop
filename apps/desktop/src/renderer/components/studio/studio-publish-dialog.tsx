@@ -64,7 +64,8 @@ export function StudioPublishDialog(props: StudioPublishDialogProps) {
 }
 
 /** The dialog's frame (board E29): 520 wide, radius 12, a soft shadow. */
-const contentClass = "gap-0 rounded-xl p-0 shadow-dialog sm:max-w-[520px]";
+// `ph-no-capture`: titles and links never reach session replay (`lib/analytics.ts`).
+const contentClass = "ph-no-capture gap-0 rounded-xl p-0 shadow-dialog sm:max-w-[520px]";
 const titleClass = "font-display text-lg/6 font-bold tracking-[-0.01em]";
 
 const peopleOf = (count: number) => `${count} ${count === 1 ? "person" : "people"}`;

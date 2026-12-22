@@ -29,6 +29,7 @@ import { draftPlaceOf } from "../lib/useAttachments.ts";
 import { type ComposerFiles, useComposerFiles } from "../lib/useComposerFiles.ts";
 import { isSyncedWithSlack } from "../lib/slackSync.ts";
 import { AddFilesButton, AttachmentTray, FileLines, SendButton } from "./composer-files.tsx";
+import { reportMessageSent } from "../lib/useAnalyticsReports.ts";
 import { useTextEdits } from "../lib/useTextEdits.ts";
 import { useComposerSpellcheck } from "../lib/composerSpellcheck.ts";
 import { EmojiButton } from "./composer-emoji.tsx";
@@ -593,9 +594,15 @@ function ComposerBox({
     if (hasFiles) {
       // Some still uploading, the main process queues the message once
       // they are ready; the box shows the text read-only meanwhile.
+      const fileCount = files.attachments.length;
       return files
         .send(sentText, { text: sent, picked }, reply?.alsoInChannel ?? false)
-        .then((taken) => setState((current) => answered(current, taken)));
+        .then((taken) => {
+          setState((current) => answered(current, taken));
+          if (taken) {
+            reportMessageSent(channel, { inThread: reply !== undefined, fileCount });
+          }
+        });
     }
     // The main process says what became of the message. When it did not
     // answer at all, the text stays, since nothing says it was queued.
@@ -616,6 +623,7 @@ function ComposerBox({
         const queued = outcome === "queued";
         setState((current) => answered(current, queued));
         if (queued) {
+          reportMessageSent(channel, { inThread: reply !== undefined, fileCount: 0 });
           onQueued?.();
         } else {
           // Not queued: the text is this box's draft again, before

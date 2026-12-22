@@ -25,6 +25,7 @@ import {
 } from "@zeke/shared";
 import { docMaxPresenceNameLength } from "@zeke/shared/docSyncProtocol";
 import { DateTime, Effect } from "effect";
+import { captureMemberEvent } from "./analytics/Analytics.ts";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Channels } from "./Channels.ts";
@@ -182,6 +183,11 @@ const createDoc = (rawWorkspaceId: string) =>
       Effect.map(docs.create(member, { ...fields, ...start }), (created) => ({ doc: created })),
     );
     yield* tellDocsChanged(member.workspaceId, [member.userId]);
+    yield* captureMemberEvent(member, "doc_created", {
+      doc_kind: doc.kind,
+      in_space: false,
+      seeded: seed !== undefined,
+    });
     return yield* encodeDoc(toDoc(doc), privateResponse);
   });
 

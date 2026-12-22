@@ -1,4 +1,5 @@
 import { memo, useCallback, useMemo } from "react";
+import { PostHogMaskView } from "posthog-react-native";
 import { StyleSheet } from "react-native";
 import { WebView, type WebViewMessageEvent, type WebViewNavigation } from "react-native-webview";
 import editorHtml from "virtual:doc-editor-html";
@@ -8,7 +9,8 @@ import editorHtml from "virtual:doc-editor-html";
  * and a version's preview (Paper M18) both show it. The page loads
  * nothing from the network and never navigates; a tapped link comes
  * through the bridge as `openLink`. It holds only the doc's bytes, never
- * a token.
+ * a token. Session replay never records it (`PostHogMaskView`): the whole
+ * page is a blank box in a replay, whatever the SDK's own masking covers.
  */
 
 // `react-native-webview` declares `WebView<P = undefined>`, whose props
@@ -61,31 +63,33 @@ export const DocPageWebView = memo(function DocPageWebView({
   const webViewStyle = useMemo(() => [styles.fill, { backgroundColor }], [backgroundColor]);
   const containerStyle = useMemo(() => ({ backgroundColor }), [backgroundColor]);
   return (
-    <PageWebView
-      ref={viewRef}
-      source={pageSource}
-      originWhitelist={everyOrigin}
-      onShouldStartLoadWithRequest={isPageLoad}
-      onMessage={handleMessage}
-      onContentProcessDidTerminate={onEnded}
-      onRenderProcessGone={onEnded}
-      style={webViewStyle}
-      containerStyle={containerStyle}
-      // The page keeps nothing on the phone: no cookies, storage or cache.
-      incognito
-      cacheEnabled={false}
-      javaScriptCanOpenWindowsAutomatically={false}
-      setSupportMultipleWindows={false}
-      allowsLinkPreview={false}
-      allowsBackForwardNavigationGestures={false}
-      dataDetectorTypes="none"
-      keyboardDisplayRequiresUserAction={false}
-      hideKeyboardAccessoryView
-      automaticallyAdjustContentInsets={false}
-      contentInsetAdjustmentBehavior="never"
-      decelerationRate="normal"
-      webviewDebuggingEnabled={__DEV__}
-    />
+    <PostHogMaskView style={styles.fill}>
+      <PageWebView
+        ref={viewRef}
+        source={pageSource}
+        originWhitelist={everyOrigin}
+        onShouldStartLoadWithRequest={isPageLoad}
+        onMessage={handleMessage}
+        onContentProcessDidTerminate={onEnded}
+        onRenderProcessGone={onEnded}
+        style={webViewStyle}
+        containerStyle={containerStyle}
+        // The page keeps nothing on the phone: no cookies, storage or cache.
+        incognito
+        cacheEnabled={false}
+        javaScriptCanOpenWindowsAutomatically={false}
+        setSupportMultipleWindows={false}
+        allowsLinkPreview={false}
+        allowsBackForwardNavigationGestures={false}
+        dataDetectorTypes="none"
+        keyboardDisplayRequiresUserAction={false}
+        hideKeyboardAccessoryView
+        automaticallyAdjustContentInsets={false}
+        contentInsetAdjustmentBehavior="never"
+        decelerationRate="normal"
+        webviewDebuggingEnabled={__DEV__}
+      />
+    </PostHogMaskView>
   );
 });
 

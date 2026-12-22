@@ -18,6 +18,7 @@ import {
   SlackInvitesSent,
 } from "@zeke/shared";
 import { ByteSize, DateTime, Effect } from "effect";
+import { Analytics, captureMemberEvent } from "./analytics/Analytics.ts";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
@@ -155,6 +156,11 @@ export const createInvite = (rawWorkspaceId: string) =>
       slackPersonId: body.slackPersonId ?? null,
     });
     yield* tellSlackPersonInvite(member.workspaceId, invite.slackPersonId);
+    yield* captureMemberEvent(member, "invite_created", {
+      role: body.role,
+      guest_access_ends: body.guestAccessEndsAt != null,
+      for_slack_person: body.slackPersonId != null,
+    });
     return yield* encodeCreatedInvite(
       { _tag: "CreatedInvite", ...toInviteFields(invite), link },
       privateResponse,
@@ -337,6 +343,12 @@ const acceptInvite = Effect.gen(function* () {
     yield* tellSlackPersonInvite(accepted.workspace.id, accepted.slackPersonId);
     yield* (yield* Slack).matchJoinedMember(accepted.workspace.id, user.id);
   }
+  yield* (yield* Analytics).capture({
+    distinctId: user.id,
+    workspaceId: accepted.workspace.id,
+    event: "invite_accepted",
+    properties: { already_member: accepted.alreadyMember },
+  });
   return yield* encodeAcceptedInvite(
     {
       _tag: "AcceptedInvite",

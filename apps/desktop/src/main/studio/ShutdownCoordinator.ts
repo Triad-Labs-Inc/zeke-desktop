@@ -30,6 +30,8 @@ export interface ShutdownCoordinatorOptions {
   readonly saveDocSync: () => Promise<void>;
   /** Gracefully stops `RunnerSupervisor` and kills tracked child PGIDs. */
   readonly shutdownRunner: () => Promise<void>;
+  /** Sends the diagnostics still in flight, within their own short bound (`Telemetry.flush`). */
+  readonly flushTelemetry?: () => Promise<void>;
   /** Flushes Studio SQLite WAL files cleanly (`StudioStore.checkpointAll`). */
   readonly checkpointStudio: () => Promise<void>;
   /** Re-triggers `app.quit()` on a macrotask after barrier completion. */
@@ -70,6 +72,14 @@ export const makeShutdownCoordinator = (
           .then(options.shutdownRunner)
           .catch(() => undefined),
       ];
+      const flushTelemetry = options.flushTelemetry;
+      if (flushTelemetry !== undefined) {
+        steps.push(
+          Promise.resolve()
+            .then(flushTelemetry)
+            .catch(() => undefined),
+        );
+      }
       let needsSave = false;
       try {
         needsSave = options.needsDocSave();

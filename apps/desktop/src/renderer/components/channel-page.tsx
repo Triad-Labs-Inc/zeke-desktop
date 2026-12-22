@@ -753,7 +753,8 @@ export function ChannelPage({
   }
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col bg-background">
+    // `ph-no-capture`: messages and the message box never reach session replay (`lib/analytics.ts`).
+    <main className="ph-no-capture flex min-w-0 flex-1 flex-col bg-background">
       <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border px-6">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <h1

@@ -3,5 +3,7 @@
 declare const process: {
   readonly env: {
     readonly EXPO_PUBLIC_ZEKE_SERVER_URL?: string;
+    readonly EXPO_PUBLIC_POSTHOG_TOKEN?: string;
+    readonly EXPO_PUBLIC_POSTHOG_INGEST_URL?: string;
   };
 };

@@ -10,6 +10,7 @@ import {
   workspacesPath,
 } from "@zeke/shared";
 import { Effect } from "effect";
+import { Analytics } from "./analytics/Analytics.ts";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
@@ -139,6 +140,11 @@ const createWorkspace = Effect.gen(function* () {
   const user = yield* (yield* Auth).currentUser;
   const body = yield* decodeJsonBody(CreateWorkspaceRequest, invalidNameRequest);
   const workspace = yield* (yield* Workspaces).create(user, body.name);
+  yield* (yield* Analytics).capture({
+    distinctId: user.id,
+    workspaceId: workspace.id,
+    event: "workspace_created",
+  });
   return yield* encodeWorkspace(toWorkspace(workspace), privateResponse);
 });
 

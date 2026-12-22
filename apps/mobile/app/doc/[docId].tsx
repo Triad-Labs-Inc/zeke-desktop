@@ -1,9 +1,10 @@
-import type { DocKind } from "@zeke/shared/docRules";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { isCommentId } from "../../src/lib/docEditorBridge.ts";
+import { type DocKindState, docRouteOf } from "../../src/lib/docScreenModel.ts";
+import { mobileAnalytics } from "../../src/platform/analytics.ts";
 import { type DocCommentFocus, DocEditorView } from "../../src/screens/DocEditorView.tsx";
 import { SheetsEditorView } from "../../src/screens/SheetsEditorView.tsx";
 import { SlidesEditorView } from "../../src/screens/SlidesEditorView.tsx";
@@ -15,12 +16,6 @@ import { AppText } from "../../src/ui/AppText.tsx";
 import { ChevronLeft } from "../../src/ui/icons.ts";
 import { RoundIconButton } from "../../src/ui/RoundIconButton.tsx";
 import { SmallButton } from "../../src/ui/SmallButton.tsx";
-
-/** What the screen knows of the doc's kind: known, still asked, or not readable now. */
-type KindState =
-  | { readonly status: "known"; readonly kind: DocKind }
-  | { readonly status: "asking" }
-  | { readonly status: "failed"; readonly problem: string };
 
 /**
  * A doc, deck or workbook of the workspace the person is in. The root
@@ -51,18 +46,22 @@ export default function DocScreen() {
   const { docsList } = useDocsList();
   const docs = useDocServices();
   const listedKind = docsList.docs.find(({ id }) => id === docId)?.kind;
-  /** The server's or the phone's answer, for the try it answered (Try again asks once more). */
-  const [answer, setAnswer] = useState<{ readonly attempt: number; readonly state: KindState }>({
-    attempt: -1,
-    state: { status: "asking" },
-  });
+  /**
+   * The server's or the phone's answer, for the doc and the try it answered
+   * (Try again asks once more; another doc in this route asks afresh).
+   */
+  const [answer, setAnswer] = useState<{
+    readonly docId: string;
+    readonly attempt: number;
+    readonly state: DocKindState;
+  }>({ docId: "", attempt: -1, state: { status: "asking" } });
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     const asking = attempt;
-    const settle = (state: KindState) => {
-      if (!cancelled) setAnswer({ attempt: asking, state });
+    const settle = (state: DocKindState) => {
+      if (!cancelled) setAnswer({ docId, attempt: asking, state });
     };
     if (listedKind === undefined) {
       void (async () => {
@@ -77,7 +76,7 @@ export default function DocScreen() {
           settle({ status: "known", kind: details.value.kind });
         } else if (details.accessLost === true) {
           // Gone for the person: the doc screen says so, whatever it was.
-          settle({ status: "known", kind: "doc" });
+          settle({ status: "gone" });
         } else {
           settle({ status: "failed", problem: details.problem });
         }
@@ -88,8 +87,19 @@ export default function DocScreen() {
     };
   }, [docs, docId, listedKind, attempt]);
 
-  const asked: KindState = answer.attempt === attempt ? answer.state : { status: "asking" };
-  const kind = listedKind ?? (asked.status === "known" ? asked.kind : undefined);
+  const asked: DocKindState =
+    answer.docId === docId && answer.attempt === attempt ? answer.state : { status: "asking" };
+  const { editor: kind, opened } = docRouteOf(listedKind, asked);
+  // Once per doc: one doc after another of the same kind is two opens.
+  const openedDoc = useMemo(
+    () => (opened === undefined ? undefined : { docId, kind: opened }),
+    [docId, opened],
+  );
+  useEffect(() => {
+    if (openedDoc !== undefined) {
+      mobileAnalytics.track("doc_opened", { doc_kind: openedDoc.kind });
+    }
+  }, [openedDoc]);
   if (kind === "slides") {
     return <SlidesEditorView key={docId} docId={docId} commentFocus={commentFocus} />;
   }

@@ -17,6 +17,8 @@ import {
   noFilePlatform,
 } from "../src/state/sessionController.ts";
 import { createWorkspaceSettingsController } from "../src/state/workspaceSettingsController.ts";
+import { type AnalyticsClient, createMobileAnalytics } from "../src/lib/analytics.ts";
+import { followSessionForAnalytics } from "../src/state/analyticsSession.ts";
 import {
   acmeWorkspace,
   ada,
@@ -241,6 +243,7 @@ const setup = async (
     readonly config?: AppConfig;
     readonly files?: FilePlatform;
     readonly live?: LiveServices;
+    readonly openCache?: () => ReturnType<typeof openCacheDb>;
   } = {},
 ) => {
   const server = options.server ?? fakeServer();
@@ -263,7 +266,7 @@ const setup = async (
       sleep: noWait,
     }),
     authStore: createAuthStore(storage),
-    openCache: () => openCacheDb(nodeSqliteDriver(database)),
+    openCache: options.openCache ?? (() => openCacheDb(nodeSqliteDriver(database))),
     crypto: nodeCrypto,
     openAuthSession: (url) => {
       browserUrls.push(url);
@@ -303,6 +306,173 @@ describe("session controller", () => {
     expect(first.controller.getSnapshot().appearance).toBe("dark");
     const again = await setup({ database });
     expect(again.controller.getSnapshot().appearance).toBe("dark");
+  });
+
+  it("keeps diagnostics off on the phone across launches, Clear local cache and sign-out", async () => {
+    const database = new DatabaseSync(":memory:");
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    const first = await setup({ database, server });
+    expect(first.controller.getSnapshot().telemetryEnabled).toBe(true);
+    await first.controller.signInWithGoogle();
+    await first.controller.setTelemetryEnabled(false);
+    expect(first.controller.getSnapshot().telemetryEnabled).toBe(false);
+
+    expect(await first.controller.clearLocalCache()).toEqual({ ok: true, value: undefined });
+    await first.controller.signOut();
+
+    const again = await setup({ database, server });
+    expect(again.controller.getSnapshot().telemetryEnabled).toBe(false);
+    await again.controller.setTelemetryEnabled(true);
+    const third = await setup({ database, server });
+    expect(third.controller.getSnapshot().telemetryEnabled).toBe(true);
+  });
+
+  it("keeps diagnostics off for the launch when the phone cannot read the choice", async () => {
+    const unopened = await setup({ openCache: () => Promise.reject(new Error("disk full")) });
+    expect(unopened.controller.getSnapshot().telemetryEnabled).toBe(false);
+
+    const database = new DatabaseSync(":memory:");
+    const unreadable = await setup({
+      database,
+      openCache: async () => {
+        const cache = await openCacheDb(nodeSqliteDriver(database));
+        return {
+          ...cache,
+          getDeviceMeta: (key: string) =>
+            key === deviceMetaKeys.telemetryEnabled
+              ? Promise.reject(new Error("database is locked"))
+              : cache.getDeviceMeta(key),
+        };
+      },
+    });
+    expect(unreadable.controller.getSnapshot().telemetryEnabled).toBe(false);
+
+    // A cache that opens and reads, with no choice in it yet: on.
+    const fresh = await setup({ database: new DatabaseSync(":memory:") });
+    expect(fresh.controller.getSnapshot().telemetryEnabled).toBe(true);
+  });
+
+  it("tells analytics who is signed in by id, after the phone read the person's choice", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
+    server.workspacesOf.set(bram.id, [designWorkspace]);
+    const run = await setup({ server });
+    const calls: Array<string> = [];
+    const client: AnalyticsClient = {
+      register: () => calls.push("register"),
+      capture: (event) => calls.push(`capture ${event}`),
+      identify: (distinctId) => calls.push(`identify ${distinctId}`),
+      group: (_type, key) => calls.push(`group ${key}`),
+      unregister: (property) => calls.push(`unregister ${property}`),
+      reset: () => calls.push("reset"),
+      optIn: () => calls.push("optIn"),
+      optOut: () => calls.push("optOut"),
+      captureException: () => calls.push("captureException"),
+    };
+    const analytics = createMobileAnalytics({
+      config: { projectToken: "phc_test", host: `${serverOrigin}/ingest` },
+      createClient: () => client,
+      superProperties: { platform: "mobile-ios" },
+    });
+    const stop = followSessionForAnalytics(run.controller, analytics);
+
+    await run.controller.signInWithGoogle();
+    await run.controller.enterWorkspace(acmeWorkspace.id);
+    run.controller.leaveWorkspace();
+    await run.controller.enterWorkspace(designWorkspace.id);
+    server.signInAs(bram);
+    await run.controller.signInWithGoogle();
+    await run.controller.switchAccount(ada.id);
+    await run.controller.setTelemetryEnabled(false);
+    await run.controller.signOut();
+    await run.controller.setTelemetryEnabled(true);
+    stop();
+
+    expect(calls).toEqual([
+      "register",
+      "optIn",
+      `identify ${ada.id}`,
+      "capture user_signed_in",
+      `group ${acmeWorkspace.id}`,
+      // Through the workspace picker: in no workspace for a moment.
+      "unregister $groups",
+      `group ${designWorkspace.id}`,
+      "capture workspace_switched",
+      "reset",
+      // `reset` forgets the super properties: they go back at once.
+      "register",
+      `identify ${bram.id}`,
+      "capture user_signed_in",
+      `group ${designWorkspace.id}`,
+      "reset",
+      "register",
+      `identify ${ada.id}`,
+      `group ${designWorkspace.id}`,
+      "capture account_switched",
+      "optOut",
+      // Off while Ada signed out: nothing was sent, and Ada is cleared before opting back in as Bram.
+      "reset",
+      "register",
+      "optIn",
+      `identify ${bram.id}`,
+      `group ${designWorkspace.id}`,
+      "capture telemetry_preference_changed",
+    ]);
+    expect(calls.join(" ")).not.toContain(ada.email);
+  });
+
+  it("keeps diagnostics off when saving fails, reports the problem, and lets the person retry", async () => {
+    const server = fakeServer();
+    const calls: Array<string> = [];
+    const analytics = createMobileAnalytics({
+      config: { projectToken: "phc_testtoken", host: `${serverOrigin}/ingest` },
+      superProperties: { platform: "mobile-ios", environment: "production" },
+      createClient: () => ({
+        register: () => undefined,
+        capture: (event) => void calls.push(`capture ${event}`),
+        identify: (id) => void calls.push(`identify ${id}`),
+        group: (_type, key) => void calls.push(`group ${key}`),
+        unregister: (property) => void calls.push(`unregister ${property}`),
+        reset: () => void calls.push("reset"),
+        optIn: () => void calls.push("optIn"),
+        optOut: () => void calls.push("optOut"),
+        captureException: () => undefined,
+      }),
+    });
+    let failWrite = true;
+    const database = new DatabaseSync(":memory:");
+    let openedCache: Awaited<ReturnType<typeof openCacheDb>> | undefined;
+    const run = await setup({
+      server,
+      database,
+      openCache: async () => {
+        const cache = await openCacheDb(nodeSqliteDriver(database));
+        openedCache = cache;
+        return {
+          ...cache,
+          setDeviceMeta: (key: string, value: string) =>
+            failWrite && key === deviceMetaKeys.telemetryEnabled
+              ? Promise.reject(new Error("disk full"))
+              : cache.setDeviceMeta(key, value),
+        };
+      },
+    });
+    const stop = followSessionForAnalytics(run.controller, analytics);
+
+    const first = await run.controller.setTelemetryEnabled(false);
+    expect(first).toBe(false);
+    expect(run.controller.getSnapshot().telemetryEnabled).toBe(false);
+    expect(run.controller.getSnapshot().telemetrySaveProblem).toContain("could not save");
+    expect(calls).toContain("optOut");
+
+    failWrite = false;
+    const retry = await run.controller.setTelemetryEnabled(false);
+    expect(retry).toBe(true);
+    expect(run.controller.getSnapshot().telemetryEnabled).toBe(false);
+    expect(run.controller.getSnapshot().telemetrySaveProblem).toBeNull();
+    expect(await openedCache?.getDeviceMeta(deviceMetaKeys.telemetryEnabled)).toBe("0");
+    stop();
   });
 
   it("binds the workspace the person is in, and lets go of it on sign out", async () => {

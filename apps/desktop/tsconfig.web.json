@@ -10,6 +10,7 @@
     "src/renderer",
     "src/ipc.ts",
     "src/titleBar.ts",
+    "src/telemetryBuild.ts",
     "src/sidebarWidth.ts",
     "test/**/*.tsx"
   ]

@@ -22,6 +22,7 @@ import type {
   JoinViewEncoded,
   LiveViewEncoded,
   MacOptionsViewEncoded,
+  TelemetryViewEncoded,
   MembersViewEncoded,
   MessageSendAnswerEncoded,
   MessagesViewEncoded,
@@ -271,6 +272,10 @@ export const IpcChannel = {
   setKeepRunning: "mac-options:set-keep-running",
   /** Main to window: an option on this Mac changed. */
   macOptionsChanged: "mac-options:changed",
+  getTelemetry: "telemetry:get",
+  setTelemetryEnabled: "telemetry:set-enabled",
+  /** Main to window: the diagnostics switch changed. */
+  telemetryChanged: "telemetry:changed",
   getComposerChoices: "composer-choices:get",
   setFormattingShown: "composer-choices:set-formatting-shown",
   rememberEmoji: "composer-choices:remember-emoji",
@@ -558,6 +563,11 @@ export const macOptionsChannels = [
 ] as const;
 
 export type MacOptionsChannel = (typeof macOptionsChannels)[number];
+
+/** The channels the window invokes for Settings › General's diagnostics switch, like `macOptionsChannels`. */
+export const telemetryChannels = [IpcChannel.getTelemetry, IpcChannel.setTelemetryEnabled] as const;
+
+export type TelemetryChannel = (typeof telemetryChannels)[number];
 
 /** The channels the window invokes for custom emoji; each answers with the whole `CustomEmojiView`. */
 export const customEmojiChannels = [
@@ -1706,6 +1716,16 @@ export interface ZekeApi
   setKeepRunning(on: boolean): Promise<MacOptionsViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onMacOptionsChanged(listener: (view: MacOptionsViewEncoded) => void): () => void;
+
+  /**
+   * Settings › General's diagnostics switch, and where the window sends
+   * its own analytics. `available` is `false` in a build without telemetry.
+   */
+  getTelemetry(): Promise<TelemetryViewEncoded>;
+  /** Lets Zeke send anonymous usage and crash diagnostics from this computer, or not. */
+  setTelemetryEnabled(on: boolean): Promise<TelemetryViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onTelemetryChanged(listener: (view: TelemetryViewEncoded) => void): () => void;
 
   /**
    * The selected workspace's custom emoji (Settings › Emoji, and `:name:`

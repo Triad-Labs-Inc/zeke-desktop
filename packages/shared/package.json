@@ -6,6 +6,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./analyticsEvents": "./src/analyticsEvents.ts",
+    "./analyticsSanitize": "./src/analyticsSanitize.ts",
     "./avatarTints": "./src/avatarTints.ts",
     "./channelNames": "./src/channelNames.ts",
     "./conversationPreviews": "./src/conversationPreviews.ts",

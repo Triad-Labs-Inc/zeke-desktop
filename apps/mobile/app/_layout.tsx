@@ -1,12 +1,15 @@
 import { Stack, usePathname, useRootNavigationState, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { Component, type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { analyticsScreenOf } from "../src/lib/analytics.ts";
 import { sameDocCommentOf } from "../src/lib/pushNotifications.ts";
 import { shareNavigationAction } from "../src/lib/shareModel.ts";
+import { mobileAnalytics } from "../src/platform/analytics.ts";
 import { createAppServices } from "../src/platform/services.ts";
+import { followSessionForAnalytics } from "../src/state/analyticsSession.ts";
 import { AppSessionProvider, useAppSession } from "../src/state/AppSessionProvider.tsx";
 import { ShareIntentProvider, useShareState } from "../src/state/ShareIntentProvider.tsx";
 import {
@@ -20,6 +23,7 @@ import { ThemeProvider, useTheme } from "../src/theme/ThemeProvider.tsx";
 import { ActionMenuHost } from "../src/ui/ActionMenuHost.tsx";
 import { AppText } from "../src/ui/AppText.tsx";
 import { Button } from "../src/ui/Button.tsx";
+import { ReportingErrorBoundary } from "../src/ui/ReportingErrorBoundary.ts";
 import { ScreenContainer } from "../src/ui/ScreenContainer.tsx";
 
 /**
@@ -119,6 +123,26 @@ function ShareRouter() {
   return null;
 }
 
+/**
+ * Product analytics (`platform/analytics.ts`): follows the session and the
+ * person's choice, says the app opened, and names each screen by its kind
+ * alone (`/channel`, `/doc`), never an id. Sends nothing unless this build
+ * has a PostHog token and the person left diagnostics on.
+ */
+function AnalyticsBridge() {
+  const { actions } = useAppSession();
+  const screen = analyticsScreenOf(useSegments());
+
+  useEffect(() => followSessionForAnalytics(actions, mobileAnalytics), [actions]);
+  useEffect(() => {
+    mobileAnalytics.track("app_opened", { cold_start: true });
+  }, []);
+  useEffect(() => {
+    mobileAnalytics.track("screen_viewed", { screen });
+  }, [screen]);
+  return null;
+}
+
 function ThemedStatusBar() {
   const { scheme } = useTheme();
   return <StatusBar style={scheme === "dark" ? "light" : "dark"} />;
@@ -169,30 +193,33 @@ function ThemedStack() {
 
 /**
  * Catches unexpected React render errors so TestFlight / release builds show a
- * readable recovery screen instead of unmounting the root stack and aborting.
+ * readable recovery screen instead of unmounting the root stack and aborting,
+ * and reports each one, scrubbed, to crash diagnostics.
  */
-class AppErrorBoundary extends Component<
-  { readonly children: ReactNode },
-  { readonly error: Error | null }
-> {
-  override state: { readonly error: Error | null } = { error: null };
-
-  static getDerivedStateFromError(error: unknown) {
-    return { error: error instanceof Error ? error : new Error("Unexpected error") };
-  }
-
-  override render() {
-    if (this.state.error !== null) {
-      // Never render raw exception messages in release builds: URL, decode, or
-      // SQLite errors can carry deep-link tokens, message text, or PII.
-      const message = __DEV__
-        ? `${this.state.error.name}: ${this.state.error.message}`
-        : "Zeke hit an unexpected problem. Try again, or reopen the app if it keeps happening.";
-      return <ErrorFallback message={message} onRetry={() => this.setState({ error: null })} />;
-    }
-    return this.props.children;
-  }
+function AppErrorBoundary({ children }: { readonly children: ReactNode }) {
+  return (
+    <ReportingErrorBoundary onError={reportRenderError} fallback={renderErrorFallback}>
+      {children}
+    </ReportingErrorBoundary>
+  );
 }
+
+const reportRenderError = (error: Error) => {
+  mobileAnalytics.captureException(error, { boundary: "app" });
+};
+
+const renderErrorFallback = (error: Error, retry: () => void) => (
+  <ErrorFallback
+    // Never render raw exception messages in release builds: URL, decode, or
+    // SQLite errors can carry deep-link tokens, message text, or PII.
+    message={
+      __DEV__
+        ? `${error.name}: ${error.message}`
+        : "Zeke hit an unexpected problem. Try again, or reopen the app if it keeps happening."
+    }
+    onRetry={retry}
+  />
+);
 
 function ErrorFallback({
   message,
@@ -228,6 +255,7 @@ function ThemedApp() {
   return (
     <ThemeProvider preference={session.appearance}>
       <ThemedStatusBar />
+      <AnalyticsBridge />
       <AppErrorBoundary>
         <ThemedStack />
       </AppErrorBoundary>

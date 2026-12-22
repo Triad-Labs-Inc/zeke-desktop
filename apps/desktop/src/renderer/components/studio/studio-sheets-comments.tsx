@@ -241,7 +241,8 @@ function SheetCommentPreviewCard({
     <div
       role="tooltip"
       data-testid="sheet-comment-preview"
-      className="pointer-events-none fixed z-50 flex flex-col gap-1 rounded-[10px] border border-border bg-background p-3 text-foreground shadow-md"
+      // `ph-no-capture`: a portal outside Studio's page, so it says so itself (`lib/analytics.ts`).
+      className="ph-no-capture pointer-events-none fixed z-50 flex flex-col gap-1 rounded-[10px] border border-border bg-background p-3 text-foreground shadow-md"
       style={{ left, top, width: previewWidthPx }}
     >
       <p className="flex min-w-0 items-center gap-1.5">
