@@ -13,6 +13,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -35,6 +36,7 @@ import {
   type SheetColumnFilter,
   type SheetSelectionRange,
 } from "../../lib/studioSheetsGridModel.ts";
+import { saveBeforeWorkspaceSwitch, waitForClosingSave } from "../../lib/studioWorkspaceSwitch.ts";
 import { useSheetColumnResize } from "../../lib/useSheetColumnResize.ts";
 import { useStudioSheetsMutations } from "../../lib/useStudioSheetsMutations.ts";
 import { StudioSheetsFilterBar, StudioSheetsFormulaBar } from "./studio-sheets-bars.tsx";
@@ -129,6 +131,8 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   const formulaInputRef = useRef<HTMLInputElement | null>(null);
   const editingRef = useRef<ActiveCellEdit | null>(null);
   const isComposingRef = useRef(false);
+  /** What was typed before the input method's composition in progress. */
+  const draftBeforeComposingRef = useRef("");
   const cancelOnBlurRef = useRef(false);
   const draggingSelectionRef = useRef(false);
 
@@ -432,6 +436,35 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
     },
     [activeSheet, mutations, readOnly, scrollCellIntoView, setEditingSync, stepVerticalRow],
   );
+
+  /**
+   * Commits what is being typed and answers once every edit is saved. Of a
+   * composition in progress only what was typed before it counts; with
+   * nothing before it the cell stays as it was.
+   */
+  const saveTyped = (): Promise<boolean> => {
+    if (isComposingRef.current) {
+      isComposingRef.current = false;
+      const draft = draftBeforeComposingRef.current;
+      setEditingSync((prev) => (prev === null || draft === "" ? null : { ...prev, draft }));
+    }
+    if (editingRef.current !== null) commitActiveEdit(editingRef.current, undefined, false);
+    return mutations.flushPendingSaves();
+  };
+  const latestSaveTyped = useRef(saveTyped);
+  useLayoutEffect(() => {
+    latestSaveTyped.current = saveTyped;
+  });
+  // A Space's workbook is not saved from here: main sends its edits.
+  const isSavedHere = onPatchDocument !== undefined && !readOnly;
+  useEffect(() => {
+    if (!isSavedHere) return undefined;
+    const stop = saveBeforeWorkspaceSwitch(() => latestSaveTyped.current());
+    return () => {
+      stop();
+      waitForClosingSave(latestSaveTyped.current());
+    };
+  }, [isSavedHere]);
 
   const commitBeforeMove = useCallback(() => {
     if (editingRef.current !== null) commitActiveEdit(editingRef.current);
@@ -782,8 +815,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
 
   const exportWithFlush = (format: "xlsx" | "csv"): void => {
     if (onExportSheet === undefined) return;
-    if (editingRef.current !== null) commitActiveEdit(editingRef.current, undefined, false);
-    void mutations.flushPendingSaves().then((ok) => {
+    void saveTyped().then((ok) => {
       if (ok) void onExportSheet(format, activeSheet.sheetId);
     });
   };
@@ -855,6 +887,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         }}
         onCompositionStart={() => {
           isComposingRef.current = true;
+          draftBeforeComposingRef.current = editingRef.current?.draft ?? "";
         }}
         onCompositionEnd={(val) => {
           isComposingRef.current = false;
@@ -984,6 +1017,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         }
         onCellEditorCompositionStart={() => {
           isComposingRef.current = true;
+          draftBeforeComposingRef.current = editingRef.current?.draft ?? "";
         }}
         onCellEditorCompositionEnd={(nextDraft) => {
           isComposingRef.current = false;
