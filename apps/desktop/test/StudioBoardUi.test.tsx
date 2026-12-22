@@ -15,7 +15,16 @@ import {
   type StudioBoardBody,
   type StudioFrozenCard,
 } from "@zeke/shared/studioBoards";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +33,8 @@ import { StudioPreviewPane } from "../src/renderer/components/studio/studio-prev
 import { copiedOn } from "../src/renderer/lib/studioBoardCards.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { resetPendingDocSavesForTests } from "../src/renderer/lib/studioWorkspaceSwitch.ts";
-import type { StudioZekeApi } from "../src/studioIpc.ts";
+import { useStudioBoardRuns } from "../src/renderer/lib/useStudioBoardRuns.ts";
+import type { StudioBoardRun, StudioZekeApi } from "../src/studioIpc.ts";
 import type { StudioPublishZekeApi } from "../src/studioPublishIpc.ts";
 import { adaSpaces, fakeSpaceSummary } from "./fakeSpaces.ts";
 import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
@@ -241,11 +251,21 @@ const launch = (
   options: {
     readonly strict?: boolean;
     readonly publish?: StudioPublishZekeApi["publishStudioDocument"];
+    /** The agent runs that changed the board, as main lists them. */
+    readonly runs?: ReadonlyArray<StudioBoardRun>;
   } = {},
 ) => {
   const library = fakeLibrary();
+  let runs = options.runs ?? [];
+  const runHandlers: Partial<StudioZekeApi> = {
+    listStudioBoardRuns: async () => ({ ok: true, data: runs }),
+    settleStudioBoardRun: async ({ runId, action }) => {
+      runs = runs.filter((run) => run.runId !== runId);
+      return { ok: true, data: { kept: action === "discard" ? 2 : 0 } };
+    },
+  };
   const zeke = stubZeke({
-    studioHandlers: library.handlers,
+    studioHandlers: { ...library.handlers, ...runHandlers },
     ...(options.publish === undefined
       ? {}
       : { studioPublishHandlers: { publishStudioDocument: options.publish } }),
@@ -604,5 +624,84 @@ describe("publishing a private whiteboard", () => {
     expect(screen.getByText("1 item from a newer version of Zeke is left out.")).toBeTruthy();
     expect(listOf("Included")).toEqual(["Everything drawn and written on it"]);
     expect(listOf("Never included")).not.toContain("What your copy keeps of the cards");
+  });
+});
+
+const agentRun = (change: Partial<StudioBoardRun> = {}): StudioBoardRun => ({
+  runId: "run-1",
+  provider: "claude-code",
+  isActive: false,
+  summary: {
+    added: { frame: 3 },
+    moved: { sticky: 10 },
+    changed: {},
+    deleted: {},
+    renamed: false,
+  },
+  shownIds: ["a"],
+  ...change,
+});
+
+const openWith = async (...runs: ReadonlyArray<StudioBoardRun>) => {
+  const opened = await openBoard({ body: boardOf(sticky("a", "Sorted")) }, { runs });
+  const settled = () =>
+    opened.zeke.studioCalls
+      .filter(({ name }) => name === "settleStudioBoardRun")
+      .map(({ args }) => args[0]);
+  return { ...opened, settled };
+};
+
+describe("the agents on an open whiteboard", () => {
+  it("says what an agent did, and just clears that on Keep", async () => {
+    const { user, settled } = await openWith(agentRun());
+    await screen.findByText("Claude Code added 3 groups and moved 10 stickies.");
+    await user.click(screen.getByRole("button", { name: "Keep" }));
+    await waitFor(() => expect(screen.queryByTestId("studio-board-runs")).toBeNull());
+    expect(settled()).toEqual([
+      { fileId: "board-1", runId: "run-1", action: "keep", expectedScope: scope },
+    ]);
+  });
+
+  it("saves the person's last edits before it takes an agent's back, and says what stayed", async () => {
+    const { library, user, settled } = await openWith(agentRun());
+    const name = screen.getByRole("textbox", { name: "Name" });
+    await user.type(name, " today");
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    await screen.findByText("2 changes stayed, because those items changed again since.");
+    expect(settled()).toHaveLength(1);
+    expect(library.stored("board-1").version.versionNumber).toBeGreaterThan(1);
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("studio-board-runs")).toBeNull();
+  });
+
+  it("offers nothing to settle while an agent works, and shows it on the board", async () => {
+    await openWith(agentRun({ isActive: true }));
+    expect(screen.queryByTestId("studio-board-runs")).toBeNull();
+    const listStudioBoardRuns = vi.fn<StudioZekeApi["listStudioBoardRuns"]>(async () => ({
+      ok: true,
+      data: [
+        agentRun({ isActive: true }),
+        agentRun({ runId: "run-2", provider: "codex", isActive: true, shownIds: ["b"] }),
+      ],
+    }));
+    const { result } = renderHook(() =>
+      useStudioBoardRuns({
+        fileId: "board-1",
+        versionId: "v1",
+        scope,
+        isOn: true,
+        save: () => Promise.resolve(true),
+        api: {
+          listStudioBoardRuns,
+          settleStudioBoardRun: vi.fn<StudioZekeApi["settleStudioBoardRun"]>(),
+        },
+      }),
+    );
+    await waitFor(() => expect(result.current.people).toHaveLength(2));
+    expect(result.current.people.map(({ name, cursor }) => [name, cursor.itemIds])).toEqual([
+      ["Claude Code · editing", ["a"]],
+      ["Codex · editing", ["b"]],
+    ]);
+    expect(result.current.people[0]!.color).not.toBe(result.current.people[1]!.color);
   });
 });

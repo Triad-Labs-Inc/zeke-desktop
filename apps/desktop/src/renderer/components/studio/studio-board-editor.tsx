@@ -21,6 +21,7 @@ import { StudioBoardCards } from "../../lib/studioBoardCards.ts";
 import { StudioBoardSession } from "../../lib/studioBoardSession.ts";
 import { studioDocTitleOf } from "../../lib/studioDocEditing.ts";
 import type { StudioBoardFile, StudioStoreActions } from "../../lib/studioStoreTypes.ts";
+import { useStudioBoardRuns } from "../../lib/useStudioBoardRuns.ts";
 import { useNarrowEditor } from "../../lib/useNarrowWindow.ts";
 import { saveBeforeWorkspaceSwitch, waitForClosingSave } from "../../lib/studioWorkspaceSwitch.ts";
 import { KindTile } from "../doc-kind-mark.tsx";
@@ -34,6 +35,7 @@ import {
 } from "../ui/dropdown-menu.tsx";
 import { WhiteboardExportDialog } from "../whiteboard-export-dialog.tsx";
 import { BoardLookSwitch } from "../whiteboard-page-actions.tsx";
+import { StudioBoardRunsBar } from "./studio-board-runs-bar.tsx";
 import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
 import { StudioErrorBanner } from "./studio-document-banners.tsx";
 import {
@@ -47,7 +49,8 @@ import {
  * uses, over the file's own `Y.Doc` (`studioBoardSession.ts`). It is the
  * person's alone, and only a published copy ever leaves this computer, so
  * what a Space's board has for others is absent rather than off: no
- * comments, faces or cursors.
+ * comments, faces or cursors. Only their agents are on it too, shown by an
+ * outline around what they change.
  * Its pictures are library files and its cards show what the file keeps, so
  * nothing here asks a server.
  */
@@ -225,6 +228,14 @@ export default function StudioBoardEditor({
     [pictures, cards],
   );
 
+  const runs = useStudioBoardRuns({
+    fileId,
+    versionId: payload.versionId,
+    scope: boardScope,
+    isOn: payload.isLatest,
+    save: session.save,
+  });
+
   const publish = useStudioPublish({ fileId, documentKind: "whiteboard", scope });
   const isPublished = payload.isLatest && publish !== null && publish.latest !== undefined;
   const [toPublish, setToPublish] = useState<BoardToPublish | null>(null);
@@ -398,6 +409,7 @@ export default function StudioBoardEditor({
           {fullWords[level]}
         </p>
       )}
+      <StudioBoardRunsBar runs={runs} />
       <Canvas title={shownTitle}>
         {({ PrivateWhiteboardCanvas }) => (
           <PrivateWhiteboardCanvas
@@ -406,6 +418,7 @@ export default function StudioBoardEditor({
             canEdit={canWrite}
             pictures={pictures}
             cards={cards}
+            people={runs.people}
             board={board}
             onStatus={setStatus}
           />

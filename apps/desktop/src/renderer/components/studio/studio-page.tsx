@@ -10,6 +10,7 @@ import type {
   StudioRun,
   StudioRunStatus,
 } from "@zeke/shared";
+import { isStudioBoardPath } from "@zeke/shared/studioBoards";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { ArrowDownIcon, Loader2Icon } from "lucide-react";
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -106,6 +107,9 @@ const unusualStatusMeta = (
   }
 };
 
+const hasBoard = (files: ReadonlyArray<StudioLibraryFile> | undefined): boolean =>
+  files?.some(({ relativePath }) => isStudioBoardPath(relativePath)) === true;
+
 /**
  * One turn of the agent's work in the order it happened: prose and bursts of
  * steps interleaved (`splitStudioTurn`), the burst at the bottom of a running
@@ -119,8 +123,11 @@ function StudioTurn({
   approvals,
   onDecideApproval,
   resolveLocalLink,
+  isOnBoard,
 }: {
   readonly run: StudioRun | undefined;
+  /** Whether the turn has changed a whiteboard. */
+  readonly isOnBoard: boolean;
   readonly content: string;
   readonly streaming: boolean;
   readonly activities: ReadonlyArray<StudioActivityItem>;
@@ -195,6 +202,7 @@ function StudioTurn({
               run={run}
               items={segment.burst.items}
               sinceMs={startMs ?? studioRunStartMs(run)}
+              isOnBoard={isOnBoard}
             />
           );
         }
@@ -211,6 +219,7 @@ function StudioTurn({
       {showsEmptyLiveCard ? (
         <StudioActiveBurstCard
           run={run}
+          isOnBoard={isOnBoard}
           items={emptyActivities}
           sinceMs={
             lastSegment === undefined
@@ -418,6 +427,7 @@ function StudioMessageTimeline({
                 <div className="flex min-w-0 flex-col gap-2.5">
                   <StudioTurn
                     run={run}
+                    isOnBoard={hasBoard(filesByRun?.[run.runId])}
                     content=""
                     streaming={false}
                     activities={runActivities}
@@ -444,6 +454,7 @@ function StudioMessageTimeline({
           >
             <StudioTurn
               run={run}
+              isOnBoard={run !== undefined && hasBoard(filesByRun?.[run.runId])}
               content={message.content}
               streaming={!message.finalized}
               activities={runActivities}
@@ -660,7 +671,11 @@ function StudioChatViewportInner({
           >
             <StudioClayScanner size="sm" />
             <span className="min-w-0 truncate text-foreground/90">
-              {studioLiveHeadline(liveRun.status, liveRunActivities)}
+              {studioLiveHeadline(
+                liveRun.status,
+                liveRunActivities,
+                hasBoard(page?.filesByRun?.[liveRun.runId]) ? liveRun.plan : undefined,
+              )}
             </span>
             <span aria-hidden="true" className="shrink-0 text-muted-foreground">
               ·
