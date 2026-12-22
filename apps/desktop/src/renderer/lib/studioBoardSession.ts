@@ -305,6 +305,7 @@ export class StudioBoardSession {
       }
       return this.#failed(answer.message);
     }
+    if (this.#isNewerFormat() && this.#hasUnsaved()) return this.#refuseNewer();
     this.#schedule();
     return false;
   }

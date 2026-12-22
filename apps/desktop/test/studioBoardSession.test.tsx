@@ -427,6 +427,21 @@ describe("a file a newer app saved", () => {
     expect(file.leftUnsaved).toEqual(["Mine"]);
   });
 
+  it("is met by the last try of a save, which stops there and says so", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const { session } = openOn(file);
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    const { patch } = file.access;
+    file.access.patch = (request) => {
+      // Someone else is first every time; the fifth is a newer app.
+      file.saveInFormat(file.patches.length === 4 ? 2 : 1);
+      return patch(request);
+    };
+    await pause();
+    expect(file.patches).toHaveLength(5);
+    expect(session.state()).toMatchObject(notSaved);
+  });
+
   it("ends the editing of an open board, and drops nothing of it quietly", async () => {
     const file = fakeFile(sticky("a", "Setup"));
     const { session } = openOn(file);
