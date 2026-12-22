@@ -213,7 +213,11 @@ export function StudioBoardAskBox({
                 <span className="truncate">{studioProviderLabels[chosen.provider]}</span>
                 <ChevronDownIcon aria-hidden="true" className="text-muted-foreground" />
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="min-w-60">
+              <DropdownMenuContent
+                align="start"
+                className="min-w-60"
+                finalFocus={() => field.current}
+              >
                 <DropdownMenuRadioGroup
                   value={chosen.provider}
                   onValueChange={(value) => {
@@ -222,7 +226,7 @@ export function StudioBoardAskBox({
                   }}
                 >
                   {choices.map(({ provider, modelLabel }) => (
-                    <DropdownMenuRadioItem key={provider} value={provider}>
+                    <DropdownMenuRadioItem key={provider} value={provider} closeOnSelect>
                       {studioProviderLabels[provider]}
                       <span className="ml-1.5 text-muted-foreground">{modelLabel}</span>
                     </DropdownMenuRadioItem>
@@ -246,13 +250,21 @@ export function StudioBoardAskBox({
                   {waits ? "Next in this chat" : "Now, in a new chat"}
                   <ChevronDownIcon aria-hidden="true" />
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="min-w-60">
+                <DropdownMenuContent
+                  align="start"
+                  className="min-w-60"
+                  finalFocus={() => field.current}
+                >
                   <DropdownMenuRadioGroup
                     value={waits ? "wait" : "now"}
                     onValueChange={(value) => setWaits(value === "wait")}
                   >
-                    <DropdownMenuRadioItem value="now">Now, in a new chat</DropdownMenuRadioItem>
-                    <DropdownMenuRadioItem value="wait">Next in this chat</DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="now" closeOnSelect>
+                      Now, in a new chat
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="wait" closeOnSelect>
+                      Next in this chat
+                    </DropdownMenuRadioItem>
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>

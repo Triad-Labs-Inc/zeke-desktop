@@ -6,9 +6,12 @@ import {
   readWhiteboardFromYDoc,
 } from "@zeke/doc-format/whiteboardEditing";
 import type {
+  RunnerProviderCapability,
+  StudioBoardAsk,
   StudioDocumentEnvelope,
   StudioLibraryFile,
   StudioLibraryFileVersion,
+  StudioRun,
 } from "@zeke/shared";
 import {
   extractStudioBoardBodyFromEnvelope,
@@ -29,12 +32,13 @@ import { userEvent } from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { StudioFilesView } from "../src/renderer/components/studio/studio-files-view.tsx";
+import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import { StudioPreviewPane } from "../src/renderer/components/studio/studio-preview-pane.tsx";
 import { copiedOn } from "../src/renderer/lib/studioBoardCards.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { resetPendingDocSavesForTests } from "../src/renderer/lib/studioWorkspaceSwitch.ts";
 import { useStudioBoardRuns } from "../src/renderer/lib/useStudioBoardRuns.ts";
-import type { StudioBoardRun, StudioZekeApi } from "../src/studioIpc.ts";
+import type { StudioBoardRun, StudioStartRunRequest, StudioZekeApi } from "../src/studioIpc.ts";
 import type { StudioPublishZekeApi } from "../src/studioPublishIpc.ts";
 import { adaSpaces, fakeSpaceSummary } from "./fakeSpaces.ts";
 import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
@@ -253,6 +257,7 @@ const launch = (
     readonly publish?: StudioPublishZekeApi["publishStudioDocument"];
     /** The agent runs that changed the board, as main lists them. */
     readonly runs?: ReadonlyArray<StudioBoardRun>;
+    readonly studio?: Partial<StudioZekeApi>;
   } = {},
 ) => {
   const library = fakeLibrary();
@@ -265,7 +270,7 @@ const launch = (
     },
   };
   const zeke = stubZeke({
-    studioHandlers: { ...library.handlers, ...runHandlers },
+    studioHandlers: { ...library.handlers, ...runHandlers, ...options.studio },
     ...(options.publish === undefined
       ? {}
       : { studioPublishHandlers: { publishStudioDocument: options.publish } }),
@@ -716,5 +721,421 @@ describe("the agents on an open whiteboard", () => {
       ["Claude Code · editing", ["a"]],
     ]);
     expect(result.current.people[0]!.color).not.toBe(result.current.people[1]!.color);
+  });
+});
+
+const agentCapability = (
+  provider: "claude-code" | "codex",
+  status: "ready" | "signed_out" = "ready",
+): RunnerProviderCapability => ({
+  provider,
+  status,
+  binaryPath: null,
+  version: "1",
+  minimumVersion: null,
+  configDir: null,
+  authCommand: null,
+  installCommand: null,
+  models: [`${provider}-model`],
+  detail: null,
+});
+const chatSummary = (chatId: string) => ({
+  chat: {
+    chatId,
+    title: "Chat",
+    titleSource: "auto" as const,
+    projectId: null,
+    codebaseId: null,
+    executionMode: "project_only" as const,
+    worktreePath: null,
+    worktreeBranch: null,
+    status: "active" as const,
+    workDir: null,
+    draftText: "",
+    lastTarget: {
+      provider: "claude-code" as const,
+      providerInstanceId: "claude-code:default",
+      model: "claude-code-model",
+      options: { permissionMode: "supervised" as const },
+    },
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+  },
+  activeRunStatus: null,
+  pendingApprovalCount: 0,
+  hasInterruptedRun: false,
+});
+const workingRun = (chatId: string): StudioRun => ({
+  runId: "run-9",
+  chatId,
+  userMessageId: "m",
+  assistantMessageId: null,
+  clientRequestId: "r",
+  requestHash: "h",
+  target: chatSummary(chatId).chat.lastTarget,
+  origin: "studio",
+  parentRunId: null,
+  recoveryOfRunId: null,
+  providerSessionId: null,
+  status: "running",
+  plan: null,
+  errorCode: null,
+  errorMessage: null,
+  createdAt: now,
+  startedAt: now,
+  finishedAt: null,
+  suspendedAt: null,
+});
+
+/** Two stickies on an open board, and what was asked of main. */
+const readyToAsk = async (
+  options: Parameters<typeof launch>[0] = {},
+  state: Partial<ReturnType<typeof studioStore.getState>> = {},
+) => {
+  const body = boardOf(sticky("a", "Slow setup"), sticky("b", "No teammates"));
+  const opened = await openBoard({ title: "Plan", body }, options);
+  act(() =>
+    studioStore.setState({
+      capabilities: [agentCapability("claude-code"), agentCapability("codex")],
+      selectedProvider: "claude-code",
+      selectedModel: "claude-code-model",
+      ...state,
+    }),
+  );
+  const { zeke, user } = opened;
+  const calls = (name: string) =>
+    zeke.studioCalls.filter((call) => call.name === name).map(({ args }) => args[0]);
+  return {
+    ...opened,
+    calls,
+    asked: async () => {
+      await waitFor(() => expect(calls("startStudioRun")).toHaveLength(1));
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- what the window sent, as it is typed to
+      return calls("startStudioRun")[0] as StudioStartRunRequest;
+    },
+    box: async () => {
+      await user.click(screen.getByRole("button", { name: "Ask an agent" }));
+      return screen.getByRole("combobox");
+    },
+  };
+};
+const besideChat = {
+  activeView: "chats",
+  selectedChatId: "chat-1",
+  chats: [chatSummary("chat-1")],
+} as const;
+
+const fieldHasFocus = () =>
+  waitFor(() => expect(document.activeElement).toBe(screen.getByRole("combobox")));
+
+describe("asking an agent from the open whiteboard", () => {
+  it("saves the board, then asks about what is selected in a new chat beside it", async () => {
+    const { user, canvas, calls, asked, library } = await readyToAsk();
+    await user.type(screen.getByRole("textbox", { name: "Name" }), " B");
+    canvas.focus();
+    await user.keyboard("{Meta>}a{/Meta}q");
+    const field = screen.getByRole("combobox", {
+      name: "What should happen with these 2 stickies?",
+    });
+    expect(document.activeElement).toBe(field);
+    await user.type(field, "Which matters most?{Enter}");
+    const request = await asked();
+    expect(library.stored("board-1").document.title).toBe("Plan B");
+    expect(request).toMatchObject({
+      prompt: "Which matters most?",
+      board: { fileId: "board-1", itemIds: ["a", "b"], job: null },
+      target: { provider: "claude-code", options: { permissionMode: "supervised" } },
+      expectedScope: scope,
+    });
+    expect(calls("createStudioChat")).toHaveLength(1);
+    await waitFor(() => expect(studioStore.getState().selectedChatId).toBe(request.chatId));
+    expect(studioStore.getState().activeView).toBe("chats");
+    expect(studioStore.getState().previewTarget?.fileId).toBe("board-1");
+    expect(screen.queryByRole("dialog", { name: "Ask an agent" })).toBeNull();
+    expect(document.activeElement).toBe(canvas);
+  });
+
+  it("asks for a job by keyboard, about the whole board, in the chat beside it", async () => {
+    const { user, box, calls, asked } = await readyToAsk(
+      {},
+      {
+        ...besideChat,
+        draftsByChat: { "chat-1": "Half a thought" },
+      },
+    );
+    expect((await box()).getAttribute("aria-label")).toBe("What should happen with this board?");
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(screen.getByRole("option", { selected: true }).textContent).toContain("Challenge it");
+    await user.keyboard("{Enter}");
+    expect(await asked()).toMatchObject({
+      chatId: "chat-1",
+      prompt: "Challenge it",
+      board: { itemIds: [], job: "challenge" },
+    });
+    expect(calls("createStudioChat")).toEqual([]);
+    expect(studioStore.getState().draftsByChat["chat-1"]).toBe("Half a thought");
+  });
+
+  it("offers slides, a sheet or a page behind Turn it into…, and Escape goes back", async () => {
+    const { user, box, asked } = await readyToAsk();
+    await box();
+    await user.click(screen.getByRole("option", { name: /Turn it into/ }));
+    expect(screen.getAllByRole("option").map(({ textContent }) => textContent)).toEqual([
+      "SlidesA new private deck",
+      "A sheetA new private spreadsheet",
+      "A written pageA new Markdown file",
+    ]);
+    await user.keyboard("{Escape}");
+    expect(screen.getAllByRole("option")).toHaveLength(6);
+    await user.keyboard("{Enter}{ArrowDown}{Enter}");
+    expect(await asked()).toMatchObject({
+      prompt: "Turn it into a sheet",
+      board: { job: "sheet" },
+    });
+  });
+
+  it("starts a second one at once in a new chat, or lets it wait in this one", async () => {
+    const state = { ...besideChat, activeRuns: [workingRun("chat-1")] };
+    const first = await readyToAsk({}, state);
+    await first.user.type(await first.box(), "And this?{Enter}");
+    expect((await first.asked()).chatId).not.toBe("chat-1");
+    cleanup();
+    const second = await readyToAsk({}, state);
+    await second.box();
+    await second.user.click(screen.getByRole("button", { name: "When: now, in a new chat" }));
+    await second.user.click(
+      await screen.findByRole("menuitemradio", { name: "Next in this chat" }),
+    );
+    await fieldHasFocus();
+    await second.user.keyboard("And this?{Enter}");
+    expect((await second.asked()).chatId).toBe("chat-1");
+  });
+
+  it("gives another agent a chat of its own", async () => {
+    const { user, box, asked } = await readyToAsk({}, besideChat);
+    await box();
+    await user.click(screen.getByRole("button", { name: "Agent: Claude Code" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: /Codex/ }));
+    await fieldHasFocus();
+    await user.keyboard("Look at this{Enter}");
+    const { chatId, target } = await asked();
+    expect(chatId).not.toBe("chat-1");
+    expect(target).toMatchObject({ provider: "codex", model: "codex-model" });
+  });
+
+  it("says how to set an agent up when none is", async () => {
+    const { user } = await readyToAsk(
+      {},
+      { capabilities: [agentCapability("claude-code", "signed_out")] },
+    );
+    await user.click(screen.getByRole("button", { name: "Ask an agent" }));
+    const box = screen.getByRole("dialog", { name: "Ask an agent" });
+    expect(within(box).queryByRole("combobox")).toBeNull();
+    expect(within(box).getByText(/^Sign in to Claude/)).toBeTruthy();
+    await user.click(within(box).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Ask an agent" })).toBeNull();
+  });
+
+  it("keeps the words and leaves no empty chat when it is refused", async () => {
+    const message = "Connect this tool in Studio before sending a message.";
+    const startStudioRun = async () => ({ ok: false, error: "invalid_state", message }) as const;
+    const { user, box, calls } = await readyToAsk({ studio: { startStudioRun } });
+    const field = await box();
+    await user.type(field, "Why?{Enter}");
+    expect((await screen.findByRole("alert")).textContent).toBe(message);
+    expect(field).toHaveProperty("value", "Why?");
+    expect(calls("deleteStudioChat")).toHaveLength(1);
+    expect(studioStore.getState().selectedChatId).toBeNull();
+  });
+
+  it("asks nothing once the app is in another workspace", async () => {
+    const { user, box, calls } = await readyToAsk();
+    await user.type(await box(), "Why?");
+    act(() => studioStore.setState({ scope: { ...scope, workspaceId: "w-other" } }));
+    await user.keyboard("{Enter}");
+    expect((await screen.findByRole("alert")).textContent).toContain("nothing was asked");
+    expect([...calls("createStudioChat"), ...calls("startStudioRun")]).toEqual([]);
+  });
+
+  it("is not on an earlier version", async () => {
+    await readyToAsk();
+    act(() => {
+      const { previewState } = studioStore.getState();
+      if (previewState.status !== "ready" || previewState.payload.kind !== "whiteboard") return;
+      const payload = { ...previewState.payload, isLatest: false };
+      const target = { fileId: "board-1", versionNumber: 1 };
+      studioStore.setState({
+        previewTarget: target,
+        previewState: { status: "ready", payload: { ...payload, versionNumber: 1 } },
+      });
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Ask an agent" })).toBeNull());
+  });
+});
+
+/** The board after a deck was asked for, and what shows once it is made. */
+const askForDeck = async (whileWaiting: string) => {
+  let runs: ReadonlyArray<StudioBoardRun> = [];
+  const run = { ...workingRun("chat-1"), runId: "run-asked" };
+  const { user, box, asked, canvas, library } = await readyToAsk(
+    {
+      studio: {
+        listStudioBoardRuns: async () => ({ ok: true, data: runs }),
+        startStudioRun: async () => ({ ok: true, data: { run, replayed: false } }),
+      },
+    },
+    besideChat,
+  );
+  library.add("deck-1", { title: "Deck" });
+  await box();
+  await user.keyboard("{ArrowUp}{Enter}{Enter}");
+  await asked();
+  await waitFor(() => expect(document.activeElement).toBe(canvas));
+  if (whileWaiting !== "") await user.keyboard(whileWaiting);
+  runs = [
+    agentRun({
+      runId: run.runId,
+      chatId: "chat-1",
+      asked: { words: "Turn it into slides", job: "slides" },
+      summary: { added: {}, moved: {}, changed: {}, deleted: {}, renamed: false },
+      made: [{ fileId: "deck-1", name: "Deck.slides.json" }],
+    }),
+  ];
+  act(() => studioStore.setState({ activeRuns: [workingRun("elsewhere")] }));
+  return user;
+};
+const shownFile = () => studioStore.getState().previewTarget?.fileId;
+
+describe("several agents on the open whiteboard", () => {
+  it("counts who works and who waits, and Stop all asks for this board alone", async () => {
+    const { user, zeke } = await openWith(
+      agentRun({ runId: "4", isActive: true, status: "queued" }),
+      agentRun({ runId: "3", isActive: true, provider: "codex", status: "waiting_approval" }),
+      agentRun({ runId: "2", isActive: true }),
+      agentRun({ runId: "1", isActive: true }),
+    );
+    const said = within(await screen.findByTestId("studio-board-runs")).getAllByRole("status");
+    expect(said.map(({ textContent }) => textContent)).toEqual([
+      "3 agents are working for you · 1 waiting",
+      "Codex needs your permission in its chat to go on.",
+    ]);
+    expect(screen.getByRole("button", { name: "Show Codex’s chat" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Stop all" }));
+    const stops = zeke.studioCalls.filter(({ name }) => name === "stopStudioBoardRuns");
+    expect(stops.map(({ args }) => args[0])).toEqual([{ fileId: "board-1", expectedScope: scope }]);
+  });
+
+  it("tells those that ended apart, and keeps them one by one or all at once", async () => {
+    const nothing = { added: {}, moved: {}, changed: {}, deleted: {}, renamed: false };
+    const asked = { words: "Sort by theme", job: "sort" } as const;
+    const problem = "You've reached your usage limit";
+    const { user, settled } = await openWith(
+      agentRun({ runId: "5", summary: nothing, asked: { words: "Is it  right?", job: null } }),
+      agentRun({ runId: "4", status: "failed", problem, asked }),
+      agentRun({ runId: "3", status: "cancelled", summary: nothing, asked }),
+      agentRun({ runId: "2", wasRefused: true, provider: "codex" }),
+      agentRun({ runId: "1" }),
+    );
+    const did = "added 3 groups and moved 10 stickies";
+    const rows = within(await screen.findByTestId("studio-board-runs")).getAllByRole("group");
+    expect(
+      rows.map((row) => [
+        row.getAttribute("aria-label"),
+        within(row).getByRole("status").textContent,
+      ]),
+    ).toEqual([
+      [
+        "Claude Code 4, Is it right?",
+        "Claude Code 4 finished and changed nothing on the board. Its answer is in the chat.",
+      ],
+      [
+        "Claude Code 3, Sort by theme",
+        `Claude Code 3 could not finish. ${problem}. Before that it ${did}.`,
+      ],
+      ["Claude Code 2, Sort by theme", "Claude Code 2 was stopped. Nothing on the board changed."],
+      ["Codex", `Codex ${did}. You did not allow something it asked for.`],
+      ["Claude Code", `Claude Code ${did}.`],
+    ]);
+    await user.click(within(rows[2]!).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.getAllByRole("group", { name: /^C/ })).toHaveLength(4));
+    // The others keep their names.
+    expect(screen.getByRole("group", { name: "Claude Code 3, Sort by theme" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Keep all" }));
+    await waitFor(() => expect(screen.queryByTestId("studio-board-runs")).toBeNull());
+    expect(settled()).toMatchObject(
+      ["3", "5", "4", "2", "1"].map((runId) => ({ runId, action: "keep" })),
+    );
+  });
+
+  it("opens what it made when the person waited for it", async () => {
+    await askForDeck("");
+    await waitFor(() => expect(shownFile()).toBe("deck-1"));
+  });
+
+  it("only offers what it made when the person went on with the board", async () => {
+    const user = await askForDeck("v");
+    const row = await screen.findByRole("group", { name: "Claude Code, Turn it into slides" });
+    expect(within(row).getByRole("status").textContent).toBe("Claude Code made “Deck”.");
+    expect(shownFile()).toBe("board-1");
+    await user.click(within(row).getByRole("button", { name: "Open" }));
+    await waitFor(() => expect(shownFile()).toBe("deck-1"));
+  });
+});
+
+const message = (messageId: string, content: string, board?: StudioBoardAsk) => ({
+  messageId,
+  chatId: "chat-1",
+  runId: null,
+  role: "user" as const,
+  content,
+  attachments: [],
+  finalized: true,
+  ...(board === undefined ? {} : { board }),
+  createdAt: now,
+  updatedAt: now,
+});
+
+describe("a question from a whiteboard in the chat", () => {
+  it("shows the person's words, and the board they asked about", async () => {
+    const { user } = await readyToAsk();
+    const ask = { fileId: "board-1", title: "Plan", itemIds: ["a", "b"], about: "2 stickies" };
+    act(() =>
+      studioStore.setState({
+        ...besideChat,
+        previewTarget: null,
+        chatPages: {
+          "chat-1": {
+            chat: chatSummary("chat-1").chat,
+            messages: [
+              message("1", "Sort by theme", { ...ask, job: "sort" }),
+              message("2", "But keep Mondays apart", {
+                ...ask,
+                itemIds: [],
+                about: "",
+                job: "sort",
+              }),
+              message("3", "Hello"),
+            ],
+            runs: [],
+            approvals: [],
+            activities: {},
+            handoffReceipts: {},
+            scope,
+            chatId: "chat-1",
+            chatRevision: 1,
+          },
+        },
+      }),
+    );
+    cleanup();
+    render(<StudioPage />);
+    const lines = screen.getAllByRole("button", { name: "Plan" }).map((link) => link.closest("p"));
+    expect(lines.map((line) => line?.textContent)).toEqual([
+      "On Plan · 2 stickies",
+      "On Plan · Sort by theme",
+    ]);
+    await user.click(screen.getAllByRole("button", { name: "Plan" })[0]!);
+    expect(studioStore.getState().previewTarget?.fileId).toBe("board-1");
   });
 });

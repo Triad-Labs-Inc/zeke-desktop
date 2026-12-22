@@ -614,7 +614,13 @@
 }
 
 /* Beside a chat the board may be narrow in a wide window. */
-@container zeke-board (max-width: 640px) {
+@container zeke-board (max-width: 780px) {
+  .zeke-board-tools:has(.zeke-board-ask) ~ .zeke-board-zoom {
+    bottom: 84px;
+  }
+}
+
+@container zeke-board (max-width: 600px) {
   .zeke-board .zeke-board-ask {
     padding: 0 8px;
   }
@@ -625,6 +631,16 @@
 
   .zeke-board-toolbar:has(.zeke-board-ask) {
     gap: 0;
+  }
+}
+
+@container zeke-board (max-width: 420px) {
+  .zeke-board .zeke-board-toolbar:has(.zeke-board-ask) .zeke-board-tool {
+    width: 32px;
+  }
+
+  .zeke-board-toolbar:has(.zeke-board-ask) .zeke-board-divider {
+    display: none;
   }
 }
 

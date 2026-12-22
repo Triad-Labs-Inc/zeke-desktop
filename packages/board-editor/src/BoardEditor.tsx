@@ -389,19 +389,22 @@ function Board({
               onLeave={leavePins}
             />
           )}
-          {snapshot.canEdit && snapshot.selection !== null && !snapshot.isGesturing && (
-            <SelectionBar
-              ref={bar}
-              controller={controller}
-              snapshot={snapshot}
-              theme={theme}
-              commentKeys={comments?.keys}
-              ask={ask}
-              onUsed={() => {
-                if (controller.editing === null) focusBoard();
-              }}
-            />
-          )}
+          {snapshot.canEdit &&
+            snapshot.selection !== null &&
+            !snapshot.isGesturing &&
+            ask?.isOpen !== true && (
+              <SelectionBar
+                ref={bar}
+                controller={controller}
+                snapshot={snapshot}
+                theme={theme}
+                commentKeys={comments?.keys}
+                ask={ask}
+                onUsed={() => {
+                  if (controller.editing === null) focusBoard();
+                }}
+              />
+            )}
           {!snapshot.canEdit && !snapshot.isGesturing && (
             <ReadOnlySelectionBar
               ref={bar}

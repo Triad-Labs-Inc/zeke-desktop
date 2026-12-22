@@ -89,8 +89,16 @@
 - **Keep or Discard goes by field, not by checkpoint:** `board_run_changes` holds what each run
   wrote, field by field and before the save it belongs to, so Discard takes back that run alone and
   leaves whatever anyone changed since
-  ([studioBoardRunChanges.ts](../../packages/doc-format/src/studioBoardRunChanges.ts)). Beginning
-  another run in the same chat keeps the last one's changes.
+  ([studioBoardRunChanges.ts](../../packages/doc-format/src/studioBoardRunChanges.ts)). Asking for
+  more in the same chat after a run ended keeps what it changed; a message that was already queued
+  says nothing about it, so both stay to settle.
+- **A question from the whiteboard is an ordinary run:** its message keeps the person's words and,
+  apart from them, which board and items they asked about; main writes the rest of the prompt when
+  the run begins, from the board as it is then
+  ([studioBoardAsks.ts](../../apps/desktop/src/main/studio/studioBoardAsks.ts)). The run counts as at
+  work on that board from the moment it is asked, by a `board_run_changes` row of no changes, and
+  Stop all stops the runs with such a row and no others. A chat still has one run at a time, so a
+  second agent at once gets a chat of its own.
 - **Closing waits for the open editors:** a Studio editor's last edits are only in its window, so
   main has every window save before it closes, and before a quit checkpoints the store
   ([studioEditorSaves.ts](../../apps/desktop/src/main/studio/studioEditorSaves.ts)). An editor that

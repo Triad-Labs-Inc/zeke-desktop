@@ -72,11 +72,11 @@ const selectionFor = (provider: StudioProvider, state: Chosen) => {
 const readyOf = (
   capabilities: ReadonlyArray<RunnerProviderCapability>,
   selected: StudioProvider,
-  isAsking: boolean,
+  isProbing: boolean,
 ): ReadonlyArray<StudioProvider> =>
   capabilities.length === 0
     ? // The first check has not answered: the message box can send by now, too.
-      isAsking
+      isProbing
       ? [selected]
       : []
     : capabilities.filter(({ status }) => status === "ready").map(({ provider }) => provider);
