@@ -382,6 +382,7 @@ function Board({
               onUsed={focusBoard}
               onAddPicture={takesPictures ? pickPicture : undefined}
               cards={cards}
+              isCommenting={isWriting && snapshot.tool === "select"}
             />
           )}
           <ZoomControls controller={controller} zoom={snapshot.zoom} onUsed={focusBoard} />

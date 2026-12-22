@@ -131,6 +131,17 @@ export const placeComments = (
   const { view, size, model } = controller;
   if (size.width === 0) return;
   const placement = controller.placement();
+  const placed: Array<readonly [HTMLElement, WhiteboardCommentPlace | null]> = [];
+  for (const pin of pins?.children ?? []) {
+    if (pin instanceof HTMLElement) {
+      placed.push([pin, controller.commentPlaceOf(pin.dataset["comment"] ?? "")]);
+    }
+  }
+  const counts = new Map<string, number>();
+  for (const place of [...placed.map(([, each]) => each), draft]) {
+    if (place !== null) counts.set(placeKey(place), (counts.get(placeKey(place)) ?? 0) + 1);
+  }
+  /** Pins of one item end at its corner, those of one spot begin there; both in their order. */
   const taken = new Map<string, number>();
   const cornerFor = (place: WhiteboardCommentPlace) => {
     const point = pinPointOf(model, placement, place);
@@ -138,14 +149,13 @@ export const placeComments = (
     const key = placeKey(place);
     const before = taken.get(key) ?? 0;
     taken.set(key, before + 1);
+    const after = (counts.get(key) ?? 1) - before - 1;
     const [x, y] = toScreen(view, point);
     return "itemId" in place
-      ? { x: x - pinSize / 2 - before * pinStep, y: y - pinSize / 2 }
+      ? { x: x - pinSize / 2 - after * pinStep, y: y - pinSize / 2 }
       : { x: x + before * pinStep, y: y - pinSize };
   };
-  for (const pin of pins?.children ?? []) {
-    if (!(pin instanceof HTMLElement)) continue;
-    const place = controller.commentPlaceOf(pin.dataset["comment"] ?? "");
+  for (const [pin, place] of placed) {
     const corner = place === null ? null : cornerFor(place);
     const isShown =
       corner !== null &&

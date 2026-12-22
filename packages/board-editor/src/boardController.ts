@@ -443,11 +443,13 @@ export class BoardController {
   setSize(size: ScreenSize): void {
     if (size.width === this.#size.width && size.height === this.#size.height) return;
     this.#size = size;
+    // The list of comments may open beside the board a moment after it did.
+    if (!this.#hasMovedView) this.#hasShownItems = false;
     this.#openView();
     this.#onRedraw(true);
   }
 
-  /** Shows everything once, when the board first has a size and items. */
+  /** Shows everything once the board has a size and items, and again in a new size until the person moves the view. */
   #openView() {
     if (this.#hasMovedView || this.#hasShownItems) return;
     if (this.#size.width === 0 || this.#size.height === 0) return;

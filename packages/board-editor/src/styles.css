@@ -171,6 +171,8 @@
   line-height: 16px;
   /* Off the board until it is put in its place. */
   transform: translate(-96px, -96px);
+  /* Drawn once and then only moved: drawing two hundred shadows a frame takes too long. */
+  will-change: transform;
   pointer-events: auto;
 }
 

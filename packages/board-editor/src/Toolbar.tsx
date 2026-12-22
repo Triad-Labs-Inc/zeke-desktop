@@ -24,6 +24,7 @@ export function Toolbar({
   onUsed,
   onAddPicture,
   cards,
+  isCommenting,
 }: {
   readonly controller: BoardController;
   readonly snapshot: BoardSnapshot;
@@ -33,9 +34,12 @@ export function Toolbar({
   /** Opens the picture picker; absent when the host takes no pictures. */
   readonly onAddPicture?: (() => void) | undefined;
   readonly cards?: BoardCardHost | undefined;
+  /** A comment is being written: its tool has done its part, and is shown as the one in use. */
+  readonly isCommenting: boolean;
 }) {
   const [isAdding, setIsAdding] = useState(false);
-  const { tool, canEdit, canComment } = snapshot;
+  const { canEdit, canComment } = snapshot;
+  const tool = isCommenting ? "comment" : snapshot.tool;
   const toolButton = (each: BoardTool) => (
     <button
       key={each}
