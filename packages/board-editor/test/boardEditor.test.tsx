@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BoardEditor, type BoardEditorHandle, type BoardStatus } from "../src/BoardEditor.tsx";
 import { boardClipboardType } from "../src/clipboard.ts";
 import type { BoardPictureHost } from "../src/pictures.ts";
-import { toolNames } from "../src/tools.ts";
+import { boardTools, toolNames } from "../src/tools.ts";
 import { boardWith, sticky } from "./helpers.ts";
 
 const open = (
@@ -60,7 +60,8 @@ describe("the tools", () => {
   it("each have a name and a key", async () => {
     const { canvas, user } = open([]);
     act(() => canvas.focus());
-    for (const name of Object.values(toolNames)) {
+    for (const tool of boardTools) {
+      const name = toolNames[tool];
       const button = screen.getByRole("button", { name });
       const key = button.getAttribute("aria-keyshortcuts")!;
       await user.keyboard(key.toLowerCase());

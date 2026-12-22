@@ -1,18 +1,28 @@
 import type { WhiteboardCard, WhiteboardItem } from "@zeke/shared/whiteboard";
-import type { BoardEntry, BoardModel } from "./boardModel.ts";
+import type { BoardModel } from "./boardModel.ts";
 import { type BoardCard, cardLabel } from "./cards.ts";
+import type { Bounds } from "./geometry.ts";
 import { shapeNames, toolNames } from "./tools.ts";
+
+/** Something with a place on the board. */
+export interface Readable {
+  readonly id: string;
+  readonly bounds: Bounds;
+  readonly rank: number;
+  /** Nothing for a spot on the board itself. */
+  readonly item?: Pick<WhiteboardItem, "type">;
+}
 
 /**
  * The board's items as they are read: row by row from the top, each row
  * from the left. Items whose tops are within half the height of a row's
  * first item are in that row.
  */
-export const inReadingOrder = (entries: ReadonlyArray<BoardEntry>): ReadonlyArray<string> => {
+export const inReadingOrder = (entries: ReadonlyArray<Readable>): ReadonlyArray<string> => {
   const byTop = entries.toSorted(
     (a, b) => a.bounds.top - b.bounds.top || a.bounds.left - b.bounds.left || a.rank - b.rank,
   );
-  const rows: Array<Array<BoardEntry>> = [];
+  const rows: Array<Array<Readable>> = [];
   let rowEnds = Number.NEGATIVE_INFINITY;
   for (const entry of byTop) {
     const row = rows.at(-1);
@@ -22,7 +32,7 @@ export const inReadingOrder = (entries: ReadonlyArray<BoardEntry>): ReadonlyArra
     }
     rows.push([entry]);
     // A tall frame would otherwise take the whole board for its row.
-    const height = entry.item.type === "frame" ? 0 : entry.bounds.bottom - entry.bounds.top;
+    const height = entry.item?.type === "frame" ? 0 : entry.bounds.bottom - entry.bounds.top;
     rowEnds = entry.bounds.top + Math.min(height, 400) / 2;
   }
   return rows.flatMap((row) =>

@@ -1,5 +1,5 @@
 import type { WhiteboardCard, WhiteboardCardTarget } from "@zeke/shared/whiteboard";
-import { type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BoardController } from "./boardController.ts";
 import type { BoardCardChoices } from "./cards.ts";
 import { CheckIcon, ChevronIcon, OpenIcon } from "./icons.tsx";
@@ -23,30 +23,6 @@ export function OpenCardButton({
       <OpenIcon />
       Open
     </button>
-  );
-}
-
-/** The bar over a card for someone who may only look at the board. */
-export function CardOpenBar({
-  ref,
-  controller,
-  card,
-}: {
-  readonly ref: Ref<HTMLDivElement>;
-  readonly controller: BoardController;
-  readonly card: WhiteboardCard;
-}) {
-  return (
-    <div
-      ref={ref}
-      className="zeke-board-selection-bar"
-      role="toolbar"
-      aria-label="Selection"
-      data-board-popup=""
-      onMouseDown={(event) => event.preventDefault()}
-    >
-      <OpenCardButton controller={controller} card={card} />
-    </div>
   );
 }
 

@@ -111,7 +111,7 @@ export const keyCommand = (controller: BoardController, press: KeyPress): boolea
       return true;
     default: {
       const tool = toolForKey(press.key);
-      if (tool === null || !controller.canEdit) return false;
+      if (tool === null || !controller.canUse(tool)) return false;
       controller.setTool(tool);
       return true;
     }

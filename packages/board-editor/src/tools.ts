@@ -1,9 +1,9 @@
 import type { WhiteboardColor, WhiteboardShape } from "@zeke/shared/whiteboard";
 
-/** What a press on the board does. */
+/** What a press on the board does. Commenting is apart: it needs no right to edit. */
 export const boardTools = ["select", "sticky", "pen", "shape", "arrow", "text", "frame"] as const;
 
-export type BoardTool = (typeof boardTools)[number];
+export type BoardTool = (typeof boardTools)[number] | "comment";
 
 export const toolNames: Readonly<Record<BoardTool, string>> = {
   select: "Select",
@@ -13,6 +13,7 @@ export const toolNames: Readonly<Record<BoardTool, string>> = {
   arrow: "Arrow",
   text: "Text",
   frame: "Frame",
+  comment: "Comment",
 };
 
 /** The key that picks each tool, and the picture picker. */
@@ -24,6 +25,7 @@ export const toolKeys: Readonly<Record<BoardTool | "picture", string>> = {
   arrow: "A",
   text: "T",
   frame: "F",
+  comment: "C",
   picture: "I",
 };
 
@@ -36,7 +38,7 @@ const otherKeys: ReadonlyMap<string, BoardTool> = new Map([
 export const toolForKey = (key: string): BoardTool | null => {
   const pressed = key.toLowerCase();
   return (
-    boardTools.find((tool) => toolKeys[tool].toLowerCase() === pressed) ??
+    [...boardTools, "comment" as const].find((tool) => toolKeys[tool].toLowerCase() === pressed) ??
     otherKeys.get(pressed) ??
     null
   );

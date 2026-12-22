@@ -9,6 +9,7 @@ import {
   type WhiteboardPoint,
   type WhiteboardShape,
 } from "@zeke/shared/whiteboard";
+import type { WhiteboardCommentPlace } from "@zeke/doc-format/whiteboardEditing";
 import type * as Y from "yjs";
 import { type BoardChange, BoardModel } from "./boardModel.ts";
 import { BoardEdits, boardRefusals } from "./boardEdits.ts";
@@ -22,6 +23,13 @@ import {
   renewedItems,
   shiftToMiddle,
 } from "./clipboard.ts";
+import {
+  type BoardCommentPlaces,
+  type BoardNewComment,
+  CommentPlaces,
+  newCommentAt,
+  pinPointOf,
+} from "./comments.ts";
 import { type BoardFullness, FullnessGauge } from "./fullness.ts";
 import { boundsOfBox, clampCoordinate, holdsPoint } from "./geometry.ts";
 import {
@@ -67,6 +75,9 @@ import {
 /** What the controls around the canvas show. A new object whenever any of it changes. */
 export interface BoardSnapshot {
   readonly canEdit: boolean;
+  readonly canComment: boolean;
+  /** Where the comments stand; `null` for who may not comment. */
+  readonly commentPlaces: BoardCommentPlaces | null;
   readonly tool: BoardTool;
   readonly shape: WhiteboardShape;
   readonly penColor: WhiteboardColor;
@@ -101,6 +112,8 @@ export interface BoardControllerOptions {
   readonly onRedraw?: (scene: boolean) => void;
   /** The text field opens on an item, or closes (`null`). */
   readonly onEditText?: (id: string | null) => void;
+  /** The person starts a comment. */
+  readonly onComment?: (comment: BoardNewComment) => void;
   readonly now?: () => number;
 }
 
@@ -120,6 +133,8 @@ const nudgeRestMs = 600;
 const nudgeStepLarge = 24;
 const duplicateShift = 24;
 const besideGap = 16;
+/** What shows with a pin brought into view, in screen pixels: some of its item, clear of the tools. */
+const aroundPin = { left: 160, above: 60, right: 60, below: 160 } as const;
 
 /** Where an item of a selection of one can be taken hold of. */
 export type Handle =
@@ -148,6 +163,7 @@ export class BoardController {
   readonly #measure: MeasureText;
   readonly #onRedraw: (scene: boolean) => void;
   readonly #onEditText: (id: string | null) => void;
+  readonly #onComment: (comment: BoardNewComment) => void;
   readonly #now: () => number;
   readonly #listeners = new Set<() => void>();
   readonly #gestureBoard: GestureBoard;
@@ -177,6 +193,7 @@ export class BoardController {
   /** Whether what was last said is what is selected: a card's name may go while it stands there. */
   #saysSelection = false;
   #cards: BoardCardHost | null = null;
+  #comments: CommentPlaces | null = null;
   #nudgeTimer: ReturnType<typeof setTimeout> | undefined;
   #snapshot: BoardSnapshot | null = null;
   #readingOrder: { readonly version: number; readonly ids: ReadonlyArray<string> } | null = null;
@@ -185,6 +202,7 @@ export class BoardController {
     this.#measure = options.measure;
     this.#onRedraw = options.onRedraw ?? (() => undefined);
     this.#onEditText = options.onEditText ?? (() => undefined);
+    this.#onComment = options.onComment ?? (() => undefined);
     this.#now = options.now ?? (() => performance.now());
     this.#allowed = options.canEdit;
     this.boardId = options.boardId ?? null;
@@ -225,6 +243,7 @@ export class BoardController {
     this.stopEditing();
     this.#cursor.leave();
     this.#fullness.destroy();
+    this.#comments?.destroy();
     this.edits.destroy();
     this.model.destroy();
     this.#listeners.clear();
@@ -242,6 +261,8 @@ export class BoardController {
   readonly snapshot = (): BoardSnapshot => {
     this.#snapshot ??= {
       canEdit: this.canEdit,
+      canComment: this.canComment,
+      commentPlaces: this.#comments?.current ?? null,
       tool: this.#tool,
       shape: this.#shape,
       penColor: this.#penColor,
@@ -272,6 +293,14 @@ export class BoardController {
 
   get canEdit(): boolean {
     return this.#allowed && !this.model.isNewerFormat;
+  }
+
+  get canComment(): boolean {
+    return this.#comments !== null;
+  }
+
+  canUse(tool: BoardTool): boolean {
+    return tool === "select" || (tool === "comment" ? this.canComment : this.canEdit);
   }
 
   get view(): BoardView {
@@ -352,7 +381,16 @@ export class BoardController {
     if (this.canEdit) return;
     if (this.#gesture?.writes === true) this.cancelGesture();
     this.stopEditing();
-    if (this.#tool !== "select") this.setTool("select");
+    if (!this.canUse(this.#tool)) this.setTool("select");
+  }
+
+  /** Reads nothing of the comments for who may not comment. */
+  setCanComment(canComment: boolean): void {
+    if (this.canComment === canComment) return;
+    this.#comments?.destroy();
+    this.#comments = canComment ? new CommentPlaces(this.model, () => this.#changed()) : null;
+    if (!this.canUse(this.#tool)) this.setTool("select");
+    this.#changed();
   }
 
   setTheme(theme: BoardThemeName): void {
@@ -463,6 +501,33 @@ export class BoardController {
     if (next.x !== this.#view.x || next.y !== this.#view.y) this.#glideTo(next);
   }
 
+  commentPlaceOf(id: string): WhiteboardCommentPlace | null {
+    return this.#comments?.placeOf(id) ?? null;
+  }
+
+  /** Moves the view just enough that a comment's pin shows; `false` when it stands nowhere. */
+  showComment(id: string): boolean {
+    const place = this.commentPlaceOf(id);
+    const point = place === null ? null : pinPointOf(this.model, this.placement(), place);
+    if (point === null || this.#size.width === 0) return false;
+    const [x, y] = point;
+    const { zoom } = this.#view;
+    const { left, above, right, below } = aroundPin;
+    const next = viewRevealing(
+      this.#view,
+      {
+        left: x - left / zoom,
+        top: y - above / zoom,
+        right: x + right / zoom,
+        bottom: y + below / zoom,
+      },
+      this.#size,
+      0,
+    );
+    if (next.x !== this.#view.x || next.y !== this.#view.y) this.#glideTo(next);
+    return true;
+  }
+
   #glideTo(view: BoardView) {
     this.#hasMovedView = true;
     if (this.#reducedMotion) {
@@ -502,7 +567,7 @@ export class BoardController {
   // The tools.
 
   setTool(tool: BoardTool): void {
-    if (tool !== "select" && !this.canEdit) return;
+    if (!this.canUse(tool)) return;
     if (tool !== "select") {
       this.stopEditing();
       this.select([]);
@@ -634,6 +699,9 @@ export class BoardController {
         return new BoxGesture(board, input, null);
       case "arrow":
         return new ArrowGesture(board, input);
+      case "comment":
+        this.#commentAt(at);
+        return null;
       default:
         return this.#selectGesture(input, at);
     }
@@ -760,6 +828,34 @@ export class BoardController {
     this.#cursor.place(() => this.#place());
   }
 
+  // Comments.
+
+  /** Starts one on the item under `at`, or at that spot. */
+  #commentAt(at: WhiteboardPoint) {
+    const hit = itemAt(this.model, at, this.#view.zoom);
+    this.setTool("select");
+    this.#startComment(
+      hit === null ? { x: clampCoordinate(at[0]), y: clampCoordinate(at[1]) } : { itemId: hit.id },
+    );
+  }
+
+  #startComment(place: WhiteboardCommentPlace) {
+    this.#onComment(newCommentAt(this.model, place));
+  }
+
+  /** Starts a comment on what is selected, its first item as it is read; else in the middle. */
+  startComment(): void {
+    if (!this.canComment) return;
+    this.settleNudge();
+    this.cancelGesture();
+    this.stopEditing();
+    const selected = this.#selected;
+    const [first] = selected;
+    const itemId = selected.size > 1 ? this.readingOrder().find((id) => selected.has(id)) : first;
+    if (itemId === undefined) this.#commentAt(this.#middleOfBoard());
+    else this.#startComment({ itemId });
+  }
+
   // Edits from the keyboard and the controls.
 
   addSticky(middle: WhiteboardPoint): void {
@@ -796,6 +892,9 @@ export class BoardController {
       case "shape":
       case "frame":
         addBoxItem(this.#gestureBoard, this.#tool === "shape" ? this.#shape : null, null, middle);
+        break;
+      case "comment":
+        this.#commentAt(middle);
         break;
       default:
         break;

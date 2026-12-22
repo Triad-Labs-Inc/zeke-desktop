@@ -46,6 +46,7 @@ export {
 export {
   applyWhiteboardCommentAnchorToYDoc,
   readWhiteboardCommentAnchors,
+  storedWhiteboardCommentPlaces,
   stripWhiteboardCommentAnchorsFromYjsUpdate,
   type WhiteboardCommentPlace,
 } from "./whiteboardCommentAnchors.ts";

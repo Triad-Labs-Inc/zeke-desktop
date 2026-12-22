@@ -18,6 +18,13 @@ export type {
   BoardCardResult,
   BoardCardResults,
 } from "./cards.ts";
+export {
+  type BoardCommentPin,
+  type BoardCommentPlaces,
+  type BoardComments,
+  type BoardNewComment,
+  type BoardPlacedComment,
+} from "./comments.ts";
 export type { BoardFullness } from "./fullness.ts";
 export type { BoardPictureHost, BoardUploadedPicture } from "./pictures.ts";
 export type { BoardPerson } from "./remotePeople.ts";

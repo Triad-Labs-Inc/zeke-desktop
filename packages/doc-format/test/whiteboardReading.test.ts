@@ -15,6 +15,7 @@ import {
   readWhiteboardFromYDoc,
   rewriteWhiteboardImageIdsInYjsUpdate,
   stripWhiteboardCommentAnchorsFromYjsUpdate,
+  storedWhiteboardCommentPlaces,
   whiteboardFormatVersionKey,
   whiteboardFromYjsUpdate,
   whiteboardRootNames,
@@ -292,6 +293,7 @@ describe("a whiteboard's comment anchors", () => {
     ]);
     deleteWhiteboardItems(ydoc, ["shape"]);
     expect([...readWhiteboardCommentAnchors(ydoc).keys()]).toEqual(["c2"]);
+    expect([...storedWhiteboardCommentPlaces(ydoc).keys()]).toEqual(["c1", "c2"]);
   });
 
   it("are out of undo's reach and out of a copy", () => {

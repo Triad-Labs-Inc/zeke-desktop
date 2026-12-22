@@ -7,6 +7,7 @@ import type { BoardCardHost } from "./cards.ts";
 import { ColorButton } from "./ColorButton.tsx";
 import { PenWidthIcon, PlusIcon, ShapeIcon, ToolIcon } from "./icons.tsx";
 import {
+  type BoardTool,
   boardTools,
   penColors,
   penWidthNames,
@@ -34,7 +35,24 @@ export function Toolbar({
   readonly cards?: BoardCardHost | undefined;
 }) {
   const [isAdding, setIsAdding] = useState(false);
-  const { tool } = snapshot;
+  const { tool, canEdit, canComment } = snapshot;
+  const toolButton = (each: BoardTool) => (
+    <button
+      key={each}
+      type="button"
+      className="zeke-board-tool"
+      aria-label={toolNames[each]}
+      aria-keyshortcuts={toolKeys[each]}
+      aria-pressed={tool === each}
+      title={`${toolNames[each]} (${toolKeys[each]})`}
+      onClick={(event) => {
+        controller.setTool(each);
+        if (event.detail > 0) onUsed();
+      }}
+    >
+      <ToolIcon tool={each} />
+    </button>
+  );
   return (
     <div className="zeke-board-tools">
       {tool === "pen" && (
@@ -90,24 +108,8 @@ export function Toolbar({
         </div>
       )}
       <div className="zeke-board-toolbar" role="toolbar" aria-label="Tools">
-        {boardTools.map((each) => (
-          <button
-            key={each}
-            type="button"
-            className="zeke-board-tool"
-            aria-label={toolNames[each]}
-            aria-keyshortcuts={toolKeys[each]}
-            aria-pressed={tool === each}
-            title={`${toolNames[each]} (${toolKeys[each]})`}
-            onClick={(event) => {
-              controller.setTool(each);
-              if (event.detail > 0) onUsed();
-            }}
-          >
-            <ToolIcon tool={each} />
-          </button>
-        ))}
-        {(onAddPicture !== undefined || cards !== undefined) && (
+        {(canEdit ? boardTools : (["select"] as const)).map(toolButton)}
+        {canEdit && (onAddPicture !== undefined || cards !== undefined) && (
           <span className="zeke-board-add">
             {isAdding && (
               <AddCard
@@ -133,6 +135,7 @@ export function Toolbar({
             </button>
           </span>
         )}
+        {canComment && toolButton("comment")}
       </div>
     </div>
   );

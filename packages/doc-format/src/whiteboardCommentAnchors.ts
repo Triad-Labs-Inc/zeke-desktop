@@ -25,18 +25,22 @@ export type WhiteboardCommentPlace =
 /** The longest comment id an anchor is kept under (a UUID is 36 characters). */
 const commentIdMaxLength = 64;
 
-/** The place `value` holds, with only its own fields, when it still stands in `ydoc`; else `null`. */
-const readPlace = (ydoc: Y.Doc, value: unknown): WhiteboardCommentPlace | null => {
+/** The place `value` holds, with only its own fields, whether or not its item is still there. */
+const storedPlace = (value: unknown): WhiteboardCommentPlace | null => {
   if (typeof value !== "object" || value === null) return null;
   const itemId: unknown = Reflect.get(value, "itemId");
-  if (itemId !== undefined) {
-    if (!isWhiteboardItemId(itemId)) return null;
-    const stored = ydoc.getMap<unknown>(whiteboardRootNames.items).get(itemId);
-    return readWhiteboardItem(itemId, stored) === null ? null : { itemId };
-  }
+  if (itemId !== undefined) return isWhiteboardItemId(itemId) ? { itemId } : null;
   const x: unknown = Reflect.get(value, "x");
   const y: unknown = Reflect.get(value, "y");
   return isWhiteboardCoordinate(x) && isWhiteboardCoordinate(y) ? { x, y } : null;
+};
+
+/** The place `value` holds when it still stands in `ydoc`; else `null`. */
+const readPlace = (ydoc: Y.Doc, value: unknown): WhiteboardCommentPlace | null => {
+  const place = storedPlace(value);
+  if (place === null || !("itemId" in place)) return place;
+  const stored = ydoc.getMap<unknown>(whiteboardRootNames.items).get(place.itemId);
+  return readWhiteboardItem(place.itemId, stored) === null ? null : place;
 };
 
 /**
@@ -62,6 +66,24 @@ export const applyWhiteboardCommentAnchorToYDoc = (
     return null;
   }
   return updateOfTransaction(ydoc, () => anchors.set(commentId, entry));
+};
+
+/**
+ * Every comment anchor the board holds, by comment id, those on items
+ * deleted since included: undoing the delete brings the item back under
+ * its id, and its comments with it. For a reader that knows the items.
+ */
+export const storedWhiteboardCommentPlaces = (
+  ydoc: Y.Doc,
+): ReadonlyMap<string, WhiteboardCommentPlace> => {
+  const places = new Map<string, WhiteboardCommentPlace>();
+  for (const [commentId, value] of ydoc
+    .getMap<unknown>(whiteboardRootNames.commentAnchors)
+    .entries()) {
+    const place = storedPlace(value);
+    if (place !== null) places.set(commentId, place);
+  }
+  return places;
 };
 
 /** Every comment anchor that still stands on the board as it is now, by comment id. */

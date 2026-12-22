@@ -17,6 +17,7 @@ import {
   encodeCopiedItems,
   plainTextOf,
 } from "./clipboard.ts";
+import type { BoardNewComment } from "./comments.ts";
 import { grown, intersects } from "./geometry.ts";
 import type { PointerInput } from "./gestures.ts";
 import { ItemPainter } from "./itemPainter.ts";
@@ -56,6 +57,7 @@ export interface BoardStageOptions {
   readonly boardId: string | undefined;
   readonly canEdit: boolean;
   readonly onCursor: (cursor: DocBoardCursor | null) => void;
+  readonly onComment: (comment: BoardNewComment) => void;
   /** Called after each redraw, so controls placed over the board can follow it. */
   readonly onDrawn: (view: BoardView) => void;
 }
@@ -156,6 +158,7 @@ export class BoardStage {
       canEdit: options.canEdit,
       measure: this.#measure,
       onCursor: options.onCursor,
+      onComment: options.onComment,
       onRedraw: (sceneToo) => this.#redraw(sceneToo),
       onEditText: (id) => this.#editText(id),
     });
@@ -276,6 +279,16 @@ export class BoardStage {
       controller.addPicture(picture, [x + placed * 32, y + placed * 32]);
       placed += 1;
     }
+  }
+
+  showComment(id: string): boolean {
+    // The list of comments may have opened beside the board just now, and taken some of its width.
+    const { surface } = this.#elements;
+    const { size } = this.controller;
+    if (surface.clientWidth !== size.width || surface.clientHeight !== size.height) {
+      this.#measureSurface();
+    }
+    return this.controller.showComment(id);
   }
 
   // Redrawing.
