@@ -3,6 +3,7 @@ import {
   whiteboardMaxCoordinate,
   whiteboardMaxItems,
   whiteboardMaxSize,
+  whiteboardMaxTextLength,
 } from "@zeke/shared/whiteboard";
 import type * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -514,6 +515,15 @@ describe("limits", () => {
     board.controller.duplicate(Array.from({ length: 10 }, (_, i) => `s${i}`));
     expect(board.writes()).toBe(0);
     expect(board.controller.snapshot().notice).toBe(boardRefusals.tooLarge);
+  });
+});
+
+describe("pasting a very long text", () => {
+  it("shortens it, and says so, however long it was", () => {
+    const board = openBoard(boardWith([]));
+    board.controller.pasteText("x".repeat(2_000_000));
+    expect(itemOf(board, board.items()[0]!.id, "text").text).toHaveLength(whiteboardMaxTextLength);
+    expect(board.controller.snapshot().notice).toBe(boardRefusals.textTooLong);
   });
 });
 

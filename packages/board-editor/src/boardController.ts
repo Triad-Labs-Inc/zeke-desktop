@@ -9,7 +9,7 @@ import {
 } from "@zeke/shared/whiteboard";
 import type * as Y from "yjs";
 import { type BoardChange, BoardModel } from "./boardModel.ts";
-import { BoardEdits } from "./boardEdits.ts";
+import { BoardEdits, boardRefusals } from "./boardEdits.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
 import {
   boundsOfItems,
@@ -948,7 +948,7 @@ export class BoardController {
       { fitText: true },
     )?.[0];
     if (id === undefined) return;
-    if (text.length > whiteboardMaxTextLength) this.edits.allowsTextLength(text.length);
+    if (text.length > whiteboardMaxTextLength) this.notify(boardRefusals.textTooLong);
     this.select([id]);
   }
 

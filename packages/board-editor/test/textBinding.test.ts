@@ -1,17 +1,27 @@
 import { whiteboardItemText } from "@zeke/doc-format/whiteboardEditing";
 import { whiteboardMaxTextLength } from "@zeke/shared/whiteboard";
 import type * as Y from "yjs";
-import { describe, expect, it } from "vitest";
-import { boardRefusals } from "../src/boardEdits.ts";
+import { describe, expect, it, vi } from "vitest";
+import { BoardEdits, boardRefusals } from "../src/boardEdits.ts";
+import { BoardModel } from "../src/boardModel.ts";
 import { TextBinding } from "../src/textBinding.ts";
-import { boardWith, copyOf, openBoard, sticky } from "./helpers.ts";
+import { boardWith, copyOf, measure, openBoard, sticky } from "./helpers.ts";
 
 /** A sticky being typed in, on this copy, with someone else's copy of the board beside it. */
-const typingIn = (text: string) => {
+const typingIn = (text: string, options: { readonly isFull?: boolean } = {}) => {
   const ydoc = boardWith([sticky("a", 0, 0, { text })]);
   const { other, sync } = copyOf(ydoc);
   const board = openBoard(ydoc);
-  const { edits } = board.controller;
+  const refuse = vi.fn<(message: string) => void>();
+  const edits =
+    options.isFull === true
+      ? new BoardEdits(new BoardModel(ydoc), {
+          canEdit: () => true,
+          hasRoom: () => false,
+          refuse,
+          measure,
+        })
+      : board.controller.edits;
   const field = document.createElement("textarea");
   const mine = whiteboardItemText(ydoc, "a")!;
   const binding = new TextBinding({
@@ -23,6 +33,7 @@ const typingIn = (text: string) => {
   });
   return {
     board,
+    refuse,
     binding,
     field,
     mine,
@@ -131,6 +142,55 @@ describe("typing in an item", () => {
     expect(mine.length).toBe(whiteboardMaxTextLength);
     expect(field.value).toBe(mine.toJSON());
     expect(board.controller.snapshot().notice).toBe(boardRefusals.textTooLong);
+  });
+
+  it("takes nothing more on a full board, however much is pasted", () => {
+    const { field, type, mine, refuse } = typingIn("Hello world", { isFull: true });
+    for (const pasted of ["big ", "x".repeat(whiteboardMaxTextLength + 1)]) {
+      type(pasted, 6, 8);
+      expect(mine.toJSON()).toBe("Hello world");
+      expect(field.value).toBe("Hello world");
+      expect(field.selectionStart).toBe(8);
+      expect(refuse).toHaveBeenLastCalledWith(boardRefusals.tooLarge);
+    }
+    type("", 0, 6);
+    expect(mine.toJSON()).toBe("world");
+  });
+
+  it("leaves the caret where it was when what was composed is refused", () => {
+    const { field, type, compose, they, mine } = typingIn("ab cd", { isFull: true });
+    compose("start");
+    type("日本", 3);
+    they((text) => text.insert(0, ">> "));
+    compose("end");
+    expect(mine.toJSON()).toBe(">> ab cd");
+    expect(field.value).toBe(">> ab cd");
+    expect(field.selectionStart).toBe(6);
+  });
+
+  it("shortens what was composed past the longest text, and says so", () => {
+    const { type, compose, they, mine, board } = typingIn("x".repeat(whiteboardMaxTextLength - 2));
+    compose("start");
+    type("日本", 0);
+    they((text) => text.insert(text.length, "!"));
+    compose("end");
+    expect(mine.length).toBe(whiteboardMaxTextLength);
+    expect(mine.toJSON().startsWith("日本x")).toBe(true);
+    expect(board.controller.snapshot().notice).toBe(boardRefusals.textTooLong);
+  });
+
+  it.each([
+    // The same first half, then the same second half.
+    ["\u{1F600}", "\u{1F601}"],
+    ["\u{1F600}", "\u{1FA00}"],
+  ])("never cuts a character in two when %s is composed into %s", (before, after) => {
+    const { type, compose, they, mine, theirs } = typingIn(`a${before}b`);
+    compose("start");
+    type(after, 1, 3);
+    they((text) => text.delete(1, 2));
+    compose("end");
+    expect(mine.toJSON()).toBe(`a${after}b`);
+    expect(theirs()).toBe(`a${after}b`);
   });
 
   it("follows undo, and lets the field go", () => {

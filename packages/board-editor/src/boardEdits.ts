@@ -264,12 +264,17 @@ export class BoardEdits {
     this.#typing = { id, at: now };
   }
 
-  /** Whether a text may grow to `length` units; says why when not. */
+  /**
+   * Whether a text may grow to `length` units; says why when not. One longer
+   * than a text can be is allowed, and told of: writing it cuts it.
+   */
   allowsTextLength(length: number): boolean {
+    if (!this.#rules.hasRoom(1)) {
+      this.#rules.refuse(boardRefusals.tooLarge);
+      return false;
+    }
     if (length > whiteboardMaxTextLength) this.#rules.refuse(boardRefusals.textTooLong);
-    else if (!this.#rules.hasRoom(1)) this.#rules.refuse(boardRefusals.tooLarge);
-    else return true;
-    return false;
+    return true;
   }
 
   /** Ends the current run of typing, so the next edit is a step of its own. */
@@ -285,13 +290,13 @@ export class BoardEdits {
   }
 }
 
-/** About how many bytes `items` take in the document. */
+/** About how many bytes `items` take in the document, where a text is cut to its longest. */
 const roughSize = (items: ReadonlyArray<NewWhiteboardItem>): number =>
   items.reduce(
     (sum, item) =>
       sum +
       120 +
-      ("text" in item ? item.text.length : 0) +
+      ("text" in item ? Math.min(item.text.length, whiteboardMaxTextLength) : 0) +
       (item.type === "pen" ? item.points.byteLength : 0),
     0,
   );
