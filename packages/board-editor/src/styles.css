@@ -15,6 +15,7 @@
   --board-hover: var(--accent, #f1f0ed);
   --board-chosen: #e9e9e7;
   --board-border: var(--border, #e9e9e7);
+  --board-canvas: #fdfdfc;
   --board-focus: #c2603f;
   --board-shadow: 0px 10px 28px -10px #37352f40;
 
@@ -22,7 +23,7 @@
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #fdfdfc;
+  background: var(--board-canvas);
   color: var(--board-text);
   font-family: var(--font-sans, "Geist Variable", "Geist", system-ui, sans-serif);
   font-size: 14px;
@@ -40,10 +41,9 @@
   --board-hover: #2a2927;
   --board-chosen: #34312f;
   --board-border: #34312f;
+  --board-canvas: #191816;
   --board-focus: #e08b6b;
   --board-shadow: 0px 10px 28px -10px #000000a6;
-
-  background: #191816;
 }
 
 .zeke-board button {
@@ -290,6 +290,8 @@
   display: flex;
   align-items: center;
   border-radius: 9px;
+  /* Items pass under it. */
+  background: color-mix(in srgb, var(--board-canvas) 85%, transparent);
   color: var(--board-muted-text);
 }
 
