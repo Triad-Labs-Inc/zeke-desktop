@@ -14,7 +14,12 @@ import {
   whiteboardItemText,
 } from "@zeke/doc-format/whiteboardEditing";
 import type { StudioDocumentAssetRef, StudioDocumentPatchRequest } from "@zeke/shared";
-import type { StudioBoardBody, StudioFrozenCard } from "@zeke/shared/studioBoards";
+import {
+  studioBoardAssetIds,
+  type StudioBoardBody,
+  type StudioFrozenCard,
+} from "@zeke/shared/studioBoards";
+import { studioMaxDocumentPatchOps } from "@zeke/shared/studioDocumentContracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
 import {
@@ -50,8 +55,11 @@ const sticky = (id: string, text: string, x = 0): NewWhiteboardItem => ({
 
 type Refusal = Extract<StudioDocumentIpcAnswer<StudioBoardSaved>, { ok: false }>;
 
-const boardIn = (body: unknown): StudioBoardBody => {
-  const checked = checkStudioBoardBody(body, new Set(["p1"]));
+const boardIn = (
+  body: unknown,
+  declared: ReadonlySet<string> = new Set(["p1"]),
+): StudioBoardBody => {
+  const checked = checkStudioBoardBody(body, declared);
   if (!checked.ok) throw new Error(checked.problem.message);
   return checked.body;
 };
@@ -72,12 +80,17 @@ const fakeFile = (...items: ReadonlyArray<NewWhiteboardItem>) => {
   let arrive: Promise<void> = Promise.resolve();
   const save = (request: StudioDocumentPatchRequest) => {
     let { title, body, assets } = latest;
+    if (request.ops.length > studioMaxDocumentPatchOps) throw new Error("Too many operations.");
     for (const op of request.ops) {
       if (op.op === "set_title") title = op.title;
       // As it crosses to main: nothing of the window's own objects.
-      if (op.op === "replace_body") body = boardIn(structuredClone(op.body));
+      if (op.op === "replace_body") {
+        body = boardIn(structuredClone(op.body), new Set(assets.map(({ assetId }) => assetId)));
+      }
       if (op.op === "upsert_asset") assets = [...assets, op.asset];
     }
+    const shown = studioBoardAssetIds(body);
+    assets = assets.filter(({ assetId }) => shown.has(assetId));
     latest = { versionNumber: latest.versionNumber + 1, title, body, assets };
   };
   const patch = async (
@@ -277,6 +290,32 @@ describe("saving a private whiteboard", () => {
     ]);
     await pause();
     expect(file.latest().assets).toEqual([asset]);
+  });
+
+  it("saves more pictures brought back at once than one save may declare", async () => {
+    const file = fakeFile();
+    const { session } = openOn(file);
+    const ids = Array.from({ length: 250 }, (_, index) => `p${index}`);
+    for (const id of ids) {
+      session.addAsset({ assetId: id, libraryFileId: `lib-${id}`, mimeType: "image/png" });
+    }
+    const pictures = (prefix: string) =>
+      ids.map((id): NewWhiteboardItem => ({
+        id: `${prefix}${id}`,
+        type: "picture",
+        box: [0, 0, 10, 10],
+        assetId: id,
+      }));
+    addWhiteboardItems(session.ydoc, [...pictures("a"), sticky("note", "Kept")]);
+    session.setTitle("Photos");
+    await pause();
+    expect(file.patches).toHaveLength(2);
+    expect(file.latest().assets).toHaveLength(250);
+    expect(file.items()).toHaveLength(251);
+    expect(file.latest().title).toBe("Photos");
+    expect(session.state()).toMatchObject({ status: "saved", error: null });
+    await pause(10_000);
+    expect(file.patches).toHaveLength(2);
   });
 });
 

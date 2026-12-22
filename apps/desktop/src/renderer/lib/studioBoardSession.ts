@@ -6,7 +6,10 @@ import {
   studioBoardFrozenKey,
   studioBoardVersion,
 } from "@zeke/shared/studioBoards";
-import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
+import {
+  studioMaxDocumentPatchOps,
+  type StudioDocumentPatchRequest,
+} from "@zeke/shared/studioDocumentContracts";
 import {
   mergeStudioBoard,
   sameStudioBoard,
@@ -41,6 +44,8 @@ export const boardSaveDelayMs = 800;
 export const boardSaveMaxDelayMs = 5_000;
 /** How often one save meets a version newer than the one it just merged. */
 const maxAttempts = 5;
+/** The most new pictures one save declares, beside a new title and the board. */
+const newAssetsPerSave = studioMaxDocumentPatchOps - 2;
 
 /** What a session reads of a save's answer. */
 export interface StudioBoardSaved {
@@ -258,6 +263,22 @@ export class StudioBoardSession {
     ];
   }
 
+  /**
+   * What of `body` one save can carry: all of it, or, with more new pictures
+   * than a save may declare, the board without what shows the rest. Those
+   * follow in the next save; declared ahead of their items, main would drop
+   * them as unused.
+   */
+  #savableNow(body: StudioBoardBody): StudioBoardBody {
+    const declared = new Set(this.#base.assets.map((asset) => asset.assetId));
+    const undeclared = this.#shownAssets(body).filter(({ assetId }) => !declared.has(assetId));
+    const later = new Set(undeclared.slice(newAssetsPerSave).map(({ assetId }) => assetId));
+    if (later.size === 0) return body;
+    const waits = (item: StudioBoardBody["items"][number]) =>
+      [...studioBoardAssetIds({ ...body, items: [item] })].some((id) => later.has(id));
+    return { ...body, items: body.items.filter((item) => !waits(item)) };
+  }
+
   #hasUnsaved() {
     return !this.#isOlder && this.#changesOf(this.#reader.body()).length > 0;
   }
@@ -265,7 +286,8 @@ export class StudioBoardSession {
   async #save(): Promise<boolean> {
     if (this.#isOlder) return true;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const body = this.#reader.body();
+      const whole = this.#reader.body();
+      const body = this.#savableNow(whole);
       const ops = this.#changesOf(body);
       if (ops.length === 0) {
         if (this.#state.status !== "idle") this.#settled();
@@ -289,6 +311,10 @@ export class StudioBoardSession {
           body,
           assets: document.assets,
         };
+        if (body !== whole) {
+          attempt -= 1;
+          continue;
+        }
         this.#settled();
         return true;
       }
