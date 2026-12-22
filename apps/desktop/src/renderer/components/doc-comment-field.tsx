@@ -17,13 +17,14 @@ import type { SharePerson } from "../lib/docShare.ts";
 import { cn } from "../lib/utils.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
 
+/** Room for the space between the text and the picker. */
+const mentionListGap = 12;
+
 /** What a comment or reply field holds: its text, and the people picked from `@`. */
 export interface CommentText {
   readonly text: string;
   readonly picks: ReadonlyArray<MentionPick>;
 }
-
-export const emptyCommentText: CommentText = { text: "", picks: [] };
 
 /**
  * A comment's text box that grows with its text, with the `@` picker of
@@ -31,7 +32,8 @@ export const emptyCommentText: CommentText = { text: "", picks: [] };
  * `@Name` in the text. With the picker open, the arrows move, Enter or Tab
  * picks and Escape closes it; otherwise Enter (`submitOn: "enter"`, the
  * reply bar) or Cmd/Ctrl+Enter (the new comment) sends, and Escape calls
- * `onEscape`.
+ * `onEscape`. Inside a `data-mention-bounds` element, which cuts off what
+ * reaches out of it, the picker opens upwards where it has no room below.
  */
 export function CommentField({
   value,
@@ -83,6 +85,18 @@ export function CommentField({
       own.current.setSelectionRange(at, at);
     }
   }, [value.text]);
+
+  const list = useRef<HTMLDivElement>(null);
+  const [opensUp, setOpensUp] = useState(false);
+  const rowCount = rows.length;
+  useLayoutEffect(() => {
+    const field = own.current;
+    const bounds = field?.closest("[data-mention-bounds]")?.getBoundingClientRect();
+    if (rowCount === 0 || field === null || bounds === undefined) return;
+    const { top, bottom } = field.getBoundingClientRect();
+    const height = (list.current?.offsetHeight ?? 0) + mentionListGap;
+    setOpensUp(bottom + height > bounds.bottom && top - height >= bounds.top);
+  }, [rowCount]);
 
   const pick = (person: MentionPick) => {
     if (mention === null) return;
@@ -161,10 +175,14 @@ export function CommentField({
       />
       {rows.length === 0 ? null : (
         <div
+          ref={list}
           id={listId}
           role="listbox"
           aria-label="People"
-          className="absolute top-full left-0 z-30 mt-1 w-64 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-md"
+          className={cn(
+            "absolute left-0 z-30 w-64 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-md",
+            opensUp ? "bottom-full mb-1" : "top-full mt-1",
+          )}
         >
           {rows.map((row, index) => (
             <div

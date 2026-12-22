@@ -2,6 +2,7 @@ import "@zeke/board-editor/styles.css";
 import {
   BoardEditor,
   type BoardCardHost,
+  type BoardComments,
   type BoardEditorHandle,
   type BoardPictureHost,
   type BoardStatus,
@@ -29,6 +30,7 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
   canEdit,
   pictures,
   cards,
+  comments,
   board,
   onStatus,
 }: {
@@ -38,6 +40,7 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
   canEdit: boolean;
   pictures: BoardPictureHost;
   cards: BoardCardHost;
+  comments: BoardComments | undefined;
   board: RefObject<BoardEditorHandle | null>;
   onStatus: (status: BoardStatus) => void;
 }) {
@@ -59,7 +62,7 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
     }
   }, [board]);
   return (
-    <div ref={area} className="min-h-0 flex-1">
+    <div ref={area} data-mention-bounds="" className="min-h-0 flex-1">
       <BoardEditor
         ref={board}
         ydoc={ydoc}
@@ -70,6 +73,7 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
         onCursor={onCursor}
         pictures={pictures}
         cards={cards}
+        {...(comments === undefined ? {} : { comments })}
         onStatus={onStatus}
       />
     </div>

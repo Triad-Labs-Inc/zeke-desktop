@@ -10,6 +10,7 @@ import { useNarrowEditor } from "../lib/useNarrowWindow.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
+import { CommentsButton, type CommentsButtonState } from "./comments-button.tsx";
 import { RoleChip } from "./doc-page-bar.tsx";
 import { DocLifecycleItems, hasDocActions, RowMenu } from "./docs-sidebar-rows.tsx";
 import { Button } from "./ui/button.tsx";
@@ -20,7 +21,7 @@ const outlineClass = "h-[30px] shrink-0 rounded-md px-3 text-sm/5 font-medium";
 
 /**
  * The right of a whiteboard's header, after its faces and save word: who
- * may only read it is told so; its editors get Share, which opens the
+ * may only read or comment is told so; its editors get Share, which opens the
  * Space's Members, and `look`, the Clean / Sketchy switch. Outside a Space
  * a board is its owner's alone, as a deck is: "Move to a Space" in Share's
  * place. History is for who may edit, as a deck's. The ⋯ duplicates and
@@ -35,6 +36,7 @@ export function WhiteboardHeaderActions({
   look,
   isHistoryOpen,
   onHistory,
+  comments,
   onDuplicate,
   onExport,
 }: {
@@ -47,15 +49,17 @@ export function WhiteboardHeaderActions({
   isHistoryOpen: boolean;
   /** Opens or closes the History; `null` for who may not edit. */
   onHistory: (() => void) | null;
+  /** `null` for who may not comment. */
+  comments: CommentsButtonState | null;
   /** `null` until the board shows, and while a copy is being made. */
   onDuplicate: (() => void) | null;
   onExport: (() => void) | null;
 }) {
   const isNarrow = useNarrowEditor();
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
-  const isReadOnly = useDocSessionValue(
+  const roleChip = useDocSessionValue(
     store,
-    (snapshot) => docCapabilitiesOf(snapshot.state, doc?.role).readOnly,
+    (snapshot) => docCapabilitiesOf(snapshot.state, doc?.role).roleChip,
   );
   const hasEnded = useDocSessionValue(store, (snapshot) => isEnded(snapshot.state));
   const spaceId = doc === undefined ? null : spaceIdOf(doc);
@@ -79,9 +83,9 @@ export function WhiteboardHeaderActions({
           History
         </button>
       )}
-      {isReadOnly ? (
-        // Someone who may comment only reads a board too: it shows no comments.
-        <RoleChip chip="view" />
+      {comments === null ? null : <CommentsButton {...comments} narrow={isNarrow} />}
+      {roleChip !== null ? (
+        <RoleChip chip={roleChip} commentWords="Can comment" />
       ) : (
         <>
           {spaceId !== null ? (

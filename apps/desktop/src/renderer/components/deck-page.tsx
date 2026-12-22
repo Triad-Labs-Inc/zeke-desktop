@@ -33,6 +33,7 @@ import { deckPageViewOf, type SpaceDeck } from "../lib/spaceDeck.ts";
 import { makeSpaceDeckOutput } from "../lib/spaceDeckOutput.ts";
 import {
   type AnchoredCommentsSide,
+  commentPlacesSettledOf,
   useAnchoredCommentsSide,
 } from "../lib/useAnchoredCommentsSide.ts";
 import { type DocCommentsController, useDocComments } from "../lib/useDocComments.ts";
@@ -813,7 +814,7 @@ function useDeckComments({
   });
   const anchors = useDeckCommentAnchors(ydoc, enabled);
   const placesSettled = useDocSessionValue(frame.store, (snapshot) =>
-    deckPlacesSettledOf(snapshot.state),
+    commentPlacesSettledOf(snapshot.state),
   );
   const focus = docs.commentFocus?.docId === docId ? docs.commentFocus : null;
   // This computer's copy may not have an Inbox comment's place yet: it waits for the room's.
@@ -837,14 +838,6 @@ function useDeckComments({
   );
   return { enabled, controller, anchors, side, anchorOf };
 }
-
-/**
- * Whether a comment the window's copy does not place stands nowhere: the
- * room's copy has arrived, or none will for now (offline, ended), so an
- * offline deck never leaves an Inbox comment waiting.
- */
-const deckPlacesSettledOf = (state: DocSessionSnapshot["state"]): boolean =>
-  state !== null && (state.synced || (state.status !== "connecting" && state.status !== "live"));
 
 /**
  * The editor's comments (`StudioSlidesComments`), or `undefined` for who

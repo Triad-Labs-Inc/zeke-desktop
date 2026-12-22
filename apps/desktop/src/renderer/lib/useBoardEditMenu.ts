@@ -27,6 +27,8 @@ export function useBoardEditMenu(
     const wanted = () => {
       const focused = document.activeElement;
       if (focused === null || area.current?.contains(focused) !== true) return none;
+      // A comment being written over the board is no part of it.
+      if (focused.closest(".zeke-board-comment") !== null) return none;
       return isEditableTarget(focused) ? inText : onCanvas;
     };
     const follow = () => take(document.hasFocus() ? wanted() : none);

@@ -513,6 +513,7 @@ function DocEditorFor({
           docId={docId}
           notices={notices}
           cardSources={cardSources}
+          shareSources={shareSources}
         />
       );
     case "waiting":

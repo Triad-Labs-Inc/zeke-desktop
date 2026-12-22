@@ -27,7 +27,8 @@ const footnote =
  * A board's History beside it, for who may edit it, as a deck's: a version
  * is previewed read-only in the board's place, and opens as a new private
  * board of the person's own. The live board is never touched. A role
- * dropping below edit, or the board going, closes it for good.
+ * dropping below edit, or the board going, closes it for good. At most
+ * one of it and the comments shows, as on a deck.
  */
 export function useWhiteboardHistory({
   entry,
@@ -36,6 +37,8 @@ export function useWhiteboardHistory({
   frame,
   pictures,
   cards,
+  commentsOpen,
+  closeComments,
 }: {
   entry: AccountWorkspace;
   docs: DocsController;
@@ -43,6 +46,8 @@ export function useWhiteboardHistory({
   frame: DocumentFrameState;
   pictures: BoardPictureHost;
   cards: BoardCardHost | null;
+  commentsOpen: boolean;
+  closeComments: () => void;
 }): WhiteboardHistory {
   const listedRole = frame.doc?.role;
   const canSeeHistory = useDocSessionValue(
@@ -52,6 +57,14 @@ export function useWhiteboardHistory({
   const [wanted, setWanted] = useState(false);
   if (wanted && !canSeeHistory) {
     setWanted(false);
+  }
+  // The comments opening (their button, a pin, the Inbox) closes the History, in that render.
+  const [commentsWereOpen, setCommentsWereOpen] = useState(commentsOpen);
+  if (commentsWereOpen !== commentsOpen) {
+    setCommentsWereOpen(commentsOpen);
+    if (commentsOpen && wanted) {
+      setWanted(false);
+    }
   }
   const isOpen = wanted && canSeeHistory && frame.gone === null;
   const versions = useDocVersions({
@@ -83,7 +96,12 @@ export function useWhiteboardHistory({
   const preview = isOpen ? versions.preview : null;
   return {
     isOpen,
-    toggle: canSeeHistory ? () => setWanted(!wanted) : null,
+    toggle: canSeeHistory
+      ? () => {
+          if (!wanted) closeComments();
+          setWanted(!wanted);
+        }
+      : null,
     panel: isOpen ? (
       <DocHistoryPanel
         versions={versions}

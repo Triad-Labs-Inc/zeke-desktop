@@ -1,5 +1,6 @@
 import type {
   BoardCardHost,
+  BoardComments,
   BoardEditorHandle,
   BoardFullness,
   BoardStatus,
@@ -18,6 +19,8 @@ import {
 import type * as Y from "yjs";
 import { boardNotDuplicated } from "../../whiteboardIpc.ts";
 import { useBoardCanvas } from "../lib/boardCanvas.ts";
+import { isCommentKey } from "../lib/commentKeys.ts";
+import type { DocShareSources } from "../lib/docShare.ts";
 import { boardConnectionsOf } from "../lib/boardPresence.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { documentPageViewOf } from "../lib/documentPageView.ts";
@@ -50,6 +53,7 @@ import {
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 import { WhiteboardExportDialog } from "./whiteboard-export-dialog.tsx";
+import { useWhiteboardComments } from "./whiteboard-comments.tsx";
 import { useWhiteboardHistory } from "./whiteboard-history.tsx";
 import { BoardLookSwitch, WhiteboardHeaderActions } from "./whiteboard-page-actions.tsx";
 
@@ -69,6 +73,8 @@ export function WhiteboardPage(props: {
   notices: ReactNode;
   /** What its cards need of the window. */
   cardSources: BoardCardSources;
+  /** The workspace's people, for `@` in comments. */
+  shareSources: DocShareSources;
 }) {
   const { attempt, reopen } = useDocumentAttempt();
   return <OpenWhiteboardPage key={attempt} {...props} onReopen={reopen} />;
@@ -89,6 +95,7 @@ function OpenWhiteboardPage({
   docId,
   notices,
   cardSources,
+  shareSources,
   onReopen,
 }: {
   entry: AccountWorkspace;
@@ -96,6 +103,7 @@ function OpenWhiteboardPage({
   docId: string;
   notices: ReactNode;
   cardSources: BoardCardSources;
+  shareSources: DocShareSources;
   onReopen: () => void;
 }) {
   const frame = useDocumentFrame(entry, docs, docId, { kind: "whiteboard" });
@@ -122,6 +130,15 @@ function OpenWhiteboardPage({
     docs,
     sources: cardSources,
   });
+  const comments = useWhiteboardComments({
+    entry,
+    docs,
+    docId,
+    frame,
+    ydoc,
+    board,
+    people: shareSources.people,
+  });
   const history = useWhiteboardHistory({
     entry,
     docs,
@@ -129,10 +146,11 @@ function OpenWhiteboardPage({
     frame,
     pictures,
     cards: cards?.host ?? null,
+    commentsOpen: comments.isOpen,
+    closeComments: comments.close,
   });
   const duplicate = useDuplicateBoard({ docs, docId, title: frame.title, ydoc, say: setSaid });
   const [isExporting, setIsExporting] = useState(false);
-  useDroppedCommentFocus(docs, docId);
   const isShared = frame.doc !== undefined && !isOutsideSpaces(frame.doc);
   const isOpen = status !== null && frame.gone === null;
   return (
@@ -154,6 +172,7 @@ function OpenWhiteboardPage({
               store={store}
               isHistoryOpen={history.isOpen}
               onHistory={history.toggle}
+              comments={isOpen ? comments.button : null}
               // A board of a newer format may hold what this app would leave out of a copy.
               onDuplicate={isOpen && !status.isNewerFormat ? duplicate : null}
               onExport={
@@ -204,7 +223,16 @@ function OpenWhiteboardPage({
         )}
       </div>
       <WhiteboardBanners frame={frame} docs={docs} docId={docId} status={status} />
-      <div className="flex min-h-0 flex-1">
+      <div
+        className="flex min-h-0 flex-1"
+        onKeyDown={(event) => {
+          // From the list of comments too, but not from a new comment being written.
+          if (!isCommentKey(event) || isInNewComment(event.target)) return;
+          if (comments.canvas === undefined || history.cover !== null) return;
+          event.preventDefault();
+          board.current?.startComment();
+        }}
+      >
         <div className="flex min-w-0 flex-1 flex-col">
           {history.cover}
           <div hidden={history.cover !== null} className="flex min-h-0 flex-1 flex-col">
@@ -219,6 +247,7 @@ function OpenWhiteboardPage({
                 docId={docId}
                 pictures={pictures}
                 cards={cards.host}
+                comments={comments.canvas}
                 board={board}
                 onStatus={onStatus}
                 onReopen={onReopen}
@@ -227,6 +256,7 @@ function OpenWhiteboardPage({
           </div>
         </div>
         {history.panel}
+        {isOpen ? comments.panel : null}
       </div>
       {cards === null ? null : (
         <WhiteboardExportDialog
@@ -249,6 +279,7 @@ function WhiteboardBody({
   docId,
   pictures,
   cards,
+  comments,
   board,
   onStatus,
   onReopen,
@@ -258,6 +289,7 @@ function WhiteboardBody({
   docId: string;
   pictures: ReturnType<typeof useBoardPictures>;
   cards: BoardCardHost;
+  comments: BoardComments | undefined;
   board: RefObject<BoardEditorHandle | null>;
   onStatus: (status: BoardStatus) => void;
   onReopen: () => void;
@@ -299,11 +331,15 @@ function WhiteboardBody({
       canEdit={state?.canEdit === true}
       pictures={pictures}
       cards={cards}
+      comments={comments}
       board={board}
       onStatus={onStatus}
     />
   );
 }
+
+const isInNewComment = (target: EventTarget): boolean =>
+  target instanceof Element && target.closest(".zeke-board-comment") !== null;
 
 /** A line under the header about what the person asked for from the ⋯. */
 interface Said {
@@ -469,15 +505,6 @@ function WhiteboardBanners({
       </div>
     </>
   );
-}
-
-/** An Inbox comment opens its board; no comment shows on one, so the request is only dropped. */
-function useDroppedCommentFocus(docs: DocsController, docId: string) {
-  const { commentFocus, clearCommentFocus } = docs;
-  const request = commentFocus?.docId === docId ? commentFocus.request : null;
-  useEffect(() => {
-    if (request !== null) clearCommentFocus(request);
-  }, [request, clearCommentFocus]);
 }
 
 /** Loading (C22a): the page at once, and one quiet line. */
