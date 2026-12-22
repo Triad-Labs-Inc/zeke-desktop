@@ -11,6 +11,13 @@ export interface BoardFullness {
 const levelOf = (share: number): BoardFullness["level"] =>
   share >= 1 ? "full" : share >= whiteboardSizeWarningShare ? "nearly-full" : "roomy";
 
+/**
+ * The bytes a board may fill by adding to it. The rest stays free: moving,
+ * restyling and even deleting grow a document a little, and one past
+ * `docMaxEncodedBytes` can no longer be edited by anyone.
+ */
+export const boardCapacityBytes = docMaxEncodedBytes - 30_000;
+
 /** How soon after an edit the board is weighed again, at the earliest. */
 const weighAgainMs = 5_000;
 
@@ -48,14 +55,14 @@ export class FullnessGauge {
 
   /** Whether the document has room for `more` bytes; weighs the board when it may not. */
   hasRoom(more: number): boolean {
-    const fits = () => this.#bytes + this.#edited + more <= docMaxEncodedBytes;
+    const fits = () => this.#bytes + this.#edited + more <= boardCapacityBytes;
     if (!fits() && this.#edited > 0) this.#weigh();
     return fits();
   }
 
   #measure(): BoardFullness {
     const share = Math.max(
-      (this.#bytes + this.#edited) / docMaxEncodedBytes,
+      (this.#bytes + this.#edited) / boardCapacityBytes,
       this.#countItems() / whiteboardMaxItems,
     );
     // In whole percent, so a listener is not called for every letter typed.

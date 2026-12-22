@@ -28,7 +28,7 @@ const typingIn = (text: string, options: { readonly isFull?: boolean } = {}) => 
     field,
     text: mine,
     edit: (write) => edits.type("a", write),
-    allowsLength: (length) => edits.allowsTextLength(length),
+    allowsLength: (length, current) => edits.allowsTextLength(length, current),
     onChange: () => undefined,
   });
   return {

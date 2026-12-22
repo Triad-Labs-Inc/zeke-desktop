@@ -281,7 +281,7 @@ export class BoardStage {
       field,
       text,
       edit: (write) => edits.type(id, write),
-      allowsLength: (length) => edits.allowsTextLength(length),
+      allowsLength: (length, current) => edits.allowsTextLength(length, current),
       onChange: () => this.#placeField(),
     });
     this.#placeField();

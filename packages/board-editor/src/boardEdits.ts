@@ -274,11 +274,13 @@ export class BoardEdits {
   }
 
   /**
-   * Whether a text may grow to `length` units; says why when not. One longer
-   * than a text can be is allowed, and told of: writing it cuts it.
+   * Whether a text of `current` units may grow to `length`; says why when
+   * not. One longer than a text can be is allowed, and told of: writing it
+   * cuts it.
    */
-  allowsTextLength(length: number): boolean {
-    if (!this.#rules.hasRoom(1)) {
+  allowsTextLength(length: number, current: number): boolean {
+    const grownBy = Math.max(1, Math.min(length, whiteboardMaxTextLength) - current);
+    if (!this.#rules.hasRoom(grownBy * maxBytesPerUnit)) {
       this.#rules.refuse(boardRefusals.tooLarge);
       return false;
     }
@@ -299,13 +301,18 @@ export class BoardEdits {
   }
 }
 
+/** The most bytes one UTF-16 unit takes in UTF-8. */
+const maxBytesPerUnit = 3;
+
+const utf8 = new TextEncoder();
+
 /** About how many bytes `items` take in the document, where a text is cut to its longest. */
 const roughSize = (items: ReadonlyArray<NewWhiteboardItem>): number =>
   items.reduce(
     (sum, item) =>
       sum +
       120 +
-      ("text" in item ? Math.min(item.text.length, whiteboardMaxTextLength) : 0) +
+      ("text" in item ? utf8.encode(item.text.slice(0, whiteboardMaxTextLength)).byteLength : 0) +
       (item.type === "pen" ? item.points.byteLength : 0),
     0,
   );

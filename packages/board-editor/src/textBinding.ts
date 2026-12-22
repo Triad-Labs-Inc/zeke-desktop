@@ -34,7 +34,7 @@ export interface TextBindingOptions {
   /** Runs a write to the text as this person's edit (`BoardEdits.type`). */
   readonly edit: (write: (text: Y.Text, origin: unknown) => void) => void;
   /** Whether the text may grow (`BoardEdits.allowsTextLength`). */
-  readonly allowsLength: (length: number) => boolean;
+  readonly allowsLength: (length: number, current: number) => boolean;
   /** The text field shows something else now. */
   readonly onChange: () => void;
 }
@@ -102,7 +102,7 @@ export class TextBinding {
   #write() {
     const { field, text, edit, allowsLength } = this.#options;
     const next = field.value;
-    if (next.length > this.#agreed.length && !allowsLength(next.length)) {
+    if (next.length > this.#agreed.length && !allowsLength(next.length, this.#agreed.length)) {
       // As far from the end as it is now: after what the refused text would have replaced.
       const caret = Math.max(0, this.#agreed.length - (next.length - field.selectionEnd));
       this.#show(this.#agreed, caret, caret);
@@ -151,7 +151,7 @@ export class TextBinding {
       }
       if (index < current.length && !replaced.has(index)) next += current[index]!;
     }
-    if (next.length <= current.length || allowsLength(next.length)) {
+    if (next.length <= current.length || allowsLength(next.length, current.length)) {
       this.#ownEdit(() => edit((target, origin) => writeWhiteboardText(target, next, origin)));
     } else {
       caret = insertAt;

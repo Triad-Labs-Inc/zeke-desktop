@@ -560,6 +560,30 @@ describe("limits", () => {
     expect(board.writes()).toBe(0);
     expect(board.controller.snapshot().notice).toBe(boardRefusals.tooLarge);
   });
+
+  it("refuses a long paste into a text of a nearly full board, and still takes a letter", () => {
+    const text = "x".repeat(10_000);
+    const board = openBoard(
+      boardWith([
+        ...Array.from({ length: 144 }, (_, i) => sticky(`s${i}`, 0, 0, { text })),
+        sticky("short", 0, 0, { text: "hi" }),
+      ]),
+    );
+    const { edits } = board.controller;
+    expect(edits.allowsTextLength(10_000, 2)).toBe(false);
+    expect(board.controller.snapshot().notice).toBe(boardRefusals.tooLarge);
+    expect(edits.allowsTextLength(3, 2)).toBe(true);
+  });
+
+  it("counts a pasted text's bytes, not its letters", () => {
+    const text = "x".repeat(10_000);
+    const board = openBoard(
+      boardWith(Array.from({ length: 144 }, (_, i) => sticky(`s${i}`, 0, 0, { text }))),
+    );
+    board.controller.pasteText("語".repeat(10_000));
+    expect(board.writes()).toBe(0);
+    expect(board.controller.snapshot().notice).toBe(boardRefusals.tooLarge);
+  });
 });
 
 describe("pasting a very long text", () => {
