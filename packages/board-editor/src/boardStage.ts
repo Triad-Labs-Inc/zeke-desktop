@@ -71,6 +71,15 @@ const isOwnKey = (target: EventTarget | null, key: string): boolean => {
   return target.matches("button, [role='menuitem']") && (key === " " || key === "Enter");
 };
 
+/** Not every browser and web view can tell the places a pointer passed between two events. */
+const coalescedOf = (event: {
+  readonly getCoalescedEvents?: () => ReadonlyArray<PointerEvent>;
+}): ReadonlyArray<PointerEvent> => event.getCoalescedEvents?.() ?? [];
+
+/** Whether `button`, the left or the middle one, is down. */
+const isButtonHeld = (event: PointerEvent, button: number): boolean =>
+  (event.buttons & (button === 1 ? 4 : 1)) !== 0;
+
 /**
  * A board in the page: hears the pointer, the wheel, keys and the
  * clipboard, holds the text field over the item being typed in, and
@@ -93,6 +102,8 @@ export class BoardStage {
   #pixelRatio = 1;
   #spaceHeld = false;
   #lastPointer: PointerInput | null = null;
+  /** The pointer whose press began the gesture in progress, and its button. */
+  #press: { readonly pointerId: number; readonly button: number } | null = null;
   #binding: TextBinding | null = null;
   #returnFocusTo: HTMLElement | null = null;
 
@@ -369,7 +380,23 @@ export class BoardStage {
     surface.addEventListener("pointerdown", this.#onPointerDown, { signal });
     surface.addEventListener("pointermove", this.#onPointerMove, { signal });
     surface.addEventListener("pointerup", this.#onPointerUp, { signal });
-    surface.addEventListener("pointercancel", () => controller.cancelGesture(), { signal });
+    surface.addEventListener(
+      "pointercancel",
+      (event) => {
+        if (event.pointerId !== this.#press?.pointerId) return;
+        this.#press = null;
+        controller.cancelGesture();
+      },
+      { signal },
+    );
+    surface.addEventListener(
+      "lostpointercapture",
+      (event) => {
+        // Follows every release too, which has let go of the press by then.
+        if (event.pointerId === this.#press?.pointerId) this.#interruptPress();
+      },
+      { signal },
+    );
     surface.addEventListener(
       "pointerleave",
       () => {
@@ -397,9 +424,24 @@ export class BoardStage {
     root.addEventListener("wheel", this.#onWheel, { signal, passive: false });
     root.addEventListener("keydown", this.#onKeyDown, { signal });
     root.addEventListener("keyup", this.#onKeyUp, { signal });
-    window.addEventListener("blur", this.#releaseKeys, { signal });
+    window.addEventListener(
+      "blur",
+      () => {
+        this.#releaseKeys();
+        // The window also hears a blur when a frame within it takes the focus.
+        if (!document.hasFocus()) this.#interruptPress();
+      },
+      { signal },
+    );
     // A closing window does not unmount the board: what waits is written now.
-    window.addEventListener("pagehide", this.#releaseKeys, { signal });
+    window.addEventListener(
+      "pagehide",
+      () => {
+        this.#releaseKeys();
+        this.#interruptPress();
+      },
+      { signal },
+    );
     surface.addEventListener("blur", this.#releaseKeys, { signal });
     root.addEventListener("copy", (event) => this.#onCopy(event, false), { signal });
     root.addEventListener("cut", (event) => this.#onCopy(event, true), { signal });
@@ -444,7 +486,7 @@ export class BoardStage {
     const isPen = event instanceof PointerEvent && event.pointerType === "pen";
     const pressureOf = (at: PointerEvent) => (isPen ? at.pressure : null);
     const isPointer = event instanceof PointerEvent;
-    const coalesced = isPointer && event.type === "pointermove" ? event.getCoalescedEvents() : [];
+    const coalesced = isPointer && event.type === "pointermove" ? coalescedOf(event) : [];
     return {
       x: event.clientX - left,
       y: event.clientY - top,
@@ -466,6 +508,7 @@ export class BoardStage {
   readonly #onPointerDown = (event: PointerEvent) => {
     const { surface, field } = this.#elements;
     if (event.target === field) return;
+    if (this.#isOtherPointer(event) && this.controller.gestureKind !== null) return;
     const pans = event.button === 1 || (event.button === 0 && this.#spaceHeld);
     if (event.button !== 0 && !pans) return;
     this.focus();
@@ -475,10 +518,24 @@ export class BoardStage {
     const input = this.#inputOf(event);
     this.#lastPointer = input;
     this.controller.pointerDown(input, pans);
+    this.#press =
+      this.controller.gestureKind === null
+        ? null
+        : { pointerId: event.pointerId, button: event.button };
     this.#showPointer();
   };
 
+  #isOtherPointer(event: PointerEvent): boolean {
+    return this.#press !== null && event.pointerId !== this.#press.pointerId;
+  }
+
   readonly #onPointerMove = (event: PointerEvent) => {
+    if (this.#isOtherPointer(event)) return;
+    // While another button is down too, letting go of the first one comes as a move.
+    if (this.#press !== null && !isButtonHeld(event, this.#press.button)) {
+      this.#release(event);
+      return;
+    }
     if (event.target === this.#elements.field && this.controller.gestureKind === null) {
       this.controller.pointerMove(this.#inputOf(event));
       return;
@@ -490,9 +547,30 @@ export class BoardStage {
   };
 
   readonly #onPointerUp = (event: PointerEvent) => {
-    this.controller.pointerUp(this.#inputOf(event));
-    this.#showPointer();
+    if (event.pointerId !== this.#press?.pointerId) return;
+    if (!isButtonHeld(event, this.#press.button)) this.#release(event);
   };
+
+  #release(event: PointerEvent) {
+    this.#press = null;
+    const input = this.#inputOf(event);
+    this.#lastPointer = input;
+    this.controller.pointerUp(input);
+    this.#showPointer();
+  }
+
+  /** Ends the gesture of a press whose release will not be heard. */
+  #interruptPress() {
+    if (this.#press === null) return;
+    this.#press = null;
+    if (this.controller.gestureKind === "pen" && this.#lastPointer !== null) {
+      // The last move's places are in the stroke already.
+      this.controller.pointerUp({ ...this.#lastPointer, passed: [] });
+    } else {
+      this.controller.cancelGesture();
+    }
+    this.#showPointer();
+  }
 
   #showPointer() {
     if (this.#lastPointer === null) return;
