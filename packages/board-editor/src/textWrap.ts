@@ -61,6 +61,13 @@ const piecesOf = (paragraph: string): ReadonlyArray<string> => {
   return pieces;
 };
 
+/** The parts of `text` a line never breaks within while they fit on one, without their spaces. */
+export const unbrokenParts = (text: string): ReadonlyArray<string> =>
+  text
+    .split(lineBreak)
+    .flatMap(piecesOf)
+    .map((piece) => piece.trimEnd());
+
 /** How many of `characters` fit in `width`; at least one. */
 const fittingCount = (
   characters: ReadonlyArray<string>,

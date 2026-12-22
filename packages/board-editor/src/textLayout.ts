@@ -9,7 +9,7 @@ import {
   type WhiteboardShape,
 } from "@zeke/shared/whiteboard";
 import { clamp } from "./geometry.ts";
-import { charactersOf, wrapText } from "./textWrap.ts";
+import { charactersOf, unbrokenParts, wrapText } from "./textWrap.ts";
 
 /** A font the canvas draws with. Sizes are board units. */
 export interface BoardFont {
@@ -59,6 +59,8 @@ const headingLineHeight = 40 / 32;
 /** Text in a box is as large as fits, and at least the smallest size. */
 const boxTextSizes: ReadonlyArray<number> = [20, 18, 16, 14, 12, 10];
 const smallestBoxTextSize = 8;
+/** Text shrinks no further than this to keep a word whole; a longer word breaks. */
+const smallestForWholeWords = 10;
 /** A line of standing text is at most this many times its size wide. */
 const headingLineWidth = 30;
 
@@ -101,7 +103,8 @@ const linesIn = (
 
 /**
  * The text of a sticky or a shape with the box `box`: the largest size at
- * which it fits in both looks, so switching the look never changes it.
+ * which it fits in both looks with no word broken, so switching the look
+ * never changes it.
  */
 export const boxTextLayout = (
   item: TextBox,
@@ -122,7 +125,13 @@ export const boxTextLayout = (
     lineHeight: size * boxLineHeight,
     font,
   });
+  const words = [...new Set(unbrokenParts(item.text))];
+  const holdsWords = (size: number) =>
+    [font, otherFont].every((each) =>
+      words.every((word) => measure(word, each, size) <= area.width / size),
+    );
   for (const size of boxTextSizes) {
+    if (size > smallestForWholeWords && !holdsWords(size)) continue;
     const lines = linesAt(size, font);
     if (fits(lines, size) && fits(linesAt(size, otherFont), size)) return layout(size, lines);
   }

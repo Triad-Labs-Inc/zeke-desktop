@@ -100,6 +100,36 @@ describe("laying out text", () => {
     expect(boxTextLayout({ ...item, box, text: "Hi" }, box, "clean", measure).size).toBe(20);
   });
 
+  it("shrinks text until no word breaks, alike in both looks", () => {
+    const item = { id: "a", order: "V", type: "sticky", color: "yellow" } as const;
+    const box = [0, 0, 140, 140] as const;
+    const layoutOf = (text: string, look: "clean" | "sketchy", measured = measure) =>
+      boxTextLayout({ ...item, box, text }, box, look, measured);
+    // At 20 "permissions" is 110 wide in the Clean look's font and 121 in the other, and 112 is free.
+    const text = "Too many permissions up front";
+    for (const look of ["clean", "sketchy"] as const) {
+      const { size, lines } = layoutOf(text, look);
+      expect(size).toBe(18);
+      expect(lines.join(" ")).toBe(text);
+      expect(lines.some((line) => line.split(" ").includes("permissions"))).toBe(true);
+    }
+    // A shape's room is what its outline leaves.
+    const shape = { ...item, type: "shape", shape: "ellipse", box, text } as const;
+    expect(boxTextLayout(shape, box, "clean", measure).lines.join(" ")).toBe(text);
+  });
+
+  it("breaks only a word too long for the smallest size, and keeps to that size", () => {
+    const item = { id: "a", order: "V", type: "sticky", color: "yellow" } as const;
+    const box = [0, 0, 140, 140] as const;
+    const layoutOf = (text: string) => boxTextLayout({ ...item, box, text }, box, "clean", measure);
+    expect(layoutOf("a".repeat(20))).toMatchObject({ size: 10, lines: ["a".repeat(20)] });
+    const long = layoutOf("a".repeat(30));
+    expect(long.size).toBe(10);
+    expect(long.lines.length).toBe(2);
+    // One word that breaks shrinks the text no further than one that just fits.
+    expect(layoutOf(`${"a".repeat(30)} and more`).size).toBe(10);
+  });
+
   it("gives standing text room for both fonts", () => {
     const { width, height } = headingSize("ten things", 20, measure);
     expect(width).toBeGreaterThanOrEqual(10 * 20 * 0.55);

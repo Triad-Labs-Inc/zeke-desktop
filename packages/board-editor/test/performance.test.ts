@@ -3,7 +3,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { BoardModel } from "../src/boardModel.ts";
 import { itemAt, itemsTouching } from "../src/hitTesting.ts";
 import { inReadingOrder } from "../src/readingOrder.ts";
-import { arrow, boardWith, pen, sticky } from "./helpers.ts";
+import { boxTextLayout } from "../src/textLayout.ts";
+import { arrow, boardWith, measure, pen, sticky } from "./helpers.ts";
 
 /** Five thousand items: mostly stickies, with arrows between them and strokes. */
 const many = (): ReadonlyArray<NewWhiteboardItem> =>
@@ -68,6 +69,18 @@ describe("a board of five thousand items", () => {
     expect(quickest(() => model.within(all))).toBeLessThan(16);
     expect(model.within(all)).toHaveLength(5_000);
     expect(quickest(() => itemsTouching(model, all))).toBeLessThan(50);
+  });
+
+  it("lays out every text at once within a moment", () => {
+    const items = model.ordered.flatMap(({ item }) =>
+      item.type === "sticky"
+        ? [{ ...item, text: `${item.text}: too many permissions up front, and nobody to ask` }]
+        : [],
+    );
+    const took = quickest(() => {
+      for (const item of items) boxTextLayout(item, item.box, "clean", measure);
+    });
+    expect(took).toBeLessThan(1_000);
   });
 
   it("puts everything in reading order without a noticeable wait", () => {
