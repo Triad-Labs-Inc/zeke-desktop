@@ -12,6 +12,7 @@ import {
   docMaxPresencePeople,
   encodeDocSyncFrame,
 } from "@zeke/shared/docSyncProtocol";
+import type { DocAccessRole } from "@zeke/shared/docRules";
 import type { DocSocket, OpenSocket } from "./docRoomCore.ts";
 import { admitFrame, type FrameWindow } from "./docRoomFrameWindow.ts";
 import type { DocRoomAttachment } from "./docRoomProtocol.ts";
@@ -255,13 +256,17 @@ export const makeDocRoomPresence = (input: {
     },
 
     /**
-     * `open`'s role changed: a cursor of a connection that may no longer
-     * edit goes at once (a commenter's comes back without a typed value);
-     * `settle` tells everyone after.
+     * `open`'s role changed from `previous`: the cursor of a connection that
+     * lost `edit` goes at once (a commenter's comes back without a typed
+     * value); `settle` tells everyone after. Told from the attachment, even
+     * with no cursor held: after a wake, peers may still show the typed
+     * value or drag of the cursor this room forgot, and a commenter's
+     * connection stays listed.
      */
-    roleChanged: (open: OpenSocket) => {
-      if (open.attachment.role !== "edit") {
-        drop(open.attachment.connectionId);
+    roleChanged: (open: OpenSocket, previous: DocAccessRole) => {
+      if (previous === "edit" && open.attachment.role !== "edit") {
+        cursors.delete(open.attachment.connectionId);
+        relay(cursorOf(open.attachment, null, null));
       }
     },
 

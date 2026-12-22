@@ -159,7 +159,9 @@ describe("cursors in a doc", () => {
     );
     expect(alex.closedWith).toBeUndefined();
     expect(lastCursorConnections(priya)).toEqual([idOf(priya)]);
-    expect(remoteCursors(priya)).toHaveLength(relayed);
+    expect(remoteCursors(priya).slice(relayed)).toMatchObject([
+      { connectionId: idOf(alex), anchor: null },
+    ]);
   });
 
   it("after hibernation, relays a blur so peers drop a cursor the room forgot", () => {
@@ -602,6 +604,35 @@ describe("people's places on a whiteboard", () => {
       start + 2,
     );
     expect(remoteCursors(priya).at(-1)).not.toHaveProperty("board");
+  });
+
+  it("after hibernation, takes a downgraded editor's drag off everyone's screen all the same", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const jonah = room.connect("edit", { userId: "jonah" });
+    const alex = room.connect("comment", { userId: "alex" });
+    room.core.receive(jonah, boardCursor(), start + 1);
+    const woken = wake(room);
+    const relayed = remoteCursors(priya).length;
+    const lower = (userId: string, role: "comment" | "view", at: number) =>
+      woken.accessChanged({ readAtMicros: start + at, roles: [{ userId, role }] }, start + at);
+    // He may still comment, so he stays listed: only this frame takes the drag away.
+    lower("jonah", "comment", 10);
+    expect(remoteCursors(priya).slice(relayed)).toEqual([
+      {
+        kind: "RemoteCursor",
+        connectionId: idOf(jonah),
+        userId: "jonah",
+        name: "Name jonah",
+        anchor: null,
+        head: null,
+      },
+    ]);
+    expect(lastCursorConnections(priya)).toContain(idOf(jonah));
+    // Someone who could not edit had nothing in progress to take away.
+    lower("alex", "view", 20);
+    expect(remoteCursors(priya)).toHaveLength(relayed + 1);
+    expect(lastCursorConnections(priya)).not.toContain(idOf(alex));
   });
 
   it("refuses a place that is not exactly one", () => {

@@ -307,7 +307,7 @@ export const makeDocRoomCore = (input: {
     open.socket.setAttachment(next);
     if (role !== open.attachment.role) {
       send(open.socket, hello(next));
-      presence.roleChanged({ socket: open.socket, attachment: next });
+      presence.roleChanged({ socket: open.socket, attachment: next }, open.attachment.role);
     }
   };
 
