@@ -1,10 +1,9 @@
 import type { TelemetryViewEncoded } from "@zeke/shared";
-import type { CaptureResult } from "posthog-js/dist/module.no-external";
+import type { CaptureResult, PostHogConfig } from "posthog-js/dist/module.no-external";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createPostHogAnalytics,
   maskAttribute,
-  noCaptureClass,
   type PostHogLike,
   postHogOptions,
   scrubPostHogEvent,
@@ -16,7 +15,9 @@ import {
   analyticsWhereabouts,
   setAnalyticsClient,
   type AnalyticsClient,
+  type AnalyticsIdentity,
 } from "../src/renderer/lib/analyticsClient.ts";
+import { noCaptureClass } from "../src/renderer/lib/noCapture.ts";
 import { loadAnalyticsWhenEnabled } from "../src/renderer/lib/loadAnalytics.ts";
 import {
   type AnalyticsSessionFacts,
@@ -29,10 +30,13 @@ import {
 const ingestUrl = "https://work.zeke.so/ingest";
 const token = "phc_testproject123";
 
+/** The main process's view: diagnostics on for `accountId`, and no session replay, as at first. */
 const view = (overrides: Partial<TelemetryViewEncoded>): TelemetryViewEncoded => ({
   _tag: "TelemetryView",
   available: true,
   enabled: true,
+  sessionReplayEnabled: false,
+  accountId: null,
   ingestUrl,
   appVersion: "1.2.3",
   notice: null,
@@ -72,6 +76,15 @@ const event = (
   more: Partial<CaptureResult> = {},
 ): CaptureResult => ({ uuid: "u", event: "screen_viewed", properties, ...more });
 
+/** The `before_send` PostHog was started with. */
+const beforeSendOf = (options: unknown) => {
+  const { before_send: beforeSend } = (options ?? {}) as Partial<PostHogConfig>;
+  if (typeof beforeSend !== "function") {
+    throw new Error("PostHog was started without a before_send.");
+  }
+  return beforeSend;
+};
+
 /** Nobody signed in, no screen yet. */
 const nowhere = { identity: null, screen: null } as const;
 
@@ -108,6 +121,8 @@ describe("PostHog's options in the window", () => {
   });
 
   it("mask every input, every text and risky attributes in replay, and record no network", () => {
+    // Only `startSessionRecording` turns it on, once the person asks for it.
+    expect(options.disable_session_recording).toBe(true);
     const replay = options.session_recording;
     expect(replay?.maskAllInputs).toBe(true);
     expect(replay?.maskTextSelector).toBe("*");
@@ -323,16 +338,11 @@ describe("The window's PostHog", () => {
     expect(posthog.calls).toEqual([]);
   });
 
-  it("starts with the token and the window's options, then opts in and records", () => {
+  it("starts with the token and the window's options, then opts in, and records nothing", () => {
     const posthog = fakePostHog();
     const analytics = createPostHogAnalytics(posthog.instance, { token });
     expect(analytics.follow(view({}), nowhere)).toBe(true);
-    expect(posthog.names()).toEqual([
-      "init",
-      "register",
-      "opt_in_capturing",
-      "startSessionRecording",
-    ]);
+    expect(posthog.names()).toEqual(["init", "register", "opt_in_capturing"]);
     const [initToken, options] = posthog.calls[0]?.args ?? [];
     expect(initToken).toBe(token);
     expect(options).toMatchObject({
@@ -359,9 +369,14 @@ describe("The window's PostHog", () => {
     ]);
     posthog.calls.length = 0;
 
-    analytics.client.identify({ userId: "user-ada", workspaceId: "w-1", workspaceRole: "owner" });
-    analytics.client.identify({ userId: "user-ada", workspaceId: "w-2", workspaceRole: "member" });
-    analytics.client.identify({ userId: "user-bob", workspaceId: "w-3" });
+    /** The main process learns who is on screen a moment after the window does. */
+    const signIn = (identity: AnalyticsIdentity) => {
+      analytics.client.identify(identity);
+      analytics.follow(view({ accountId: identity.userId }), { identity, screen: null });
+    };
+    signIn({ userId: "user-ada", workspaceId: "w-1", workspaceRole: "owner" });
+    signIn({ userId: "user-ada", workspaceId: "w-2", workspaceRole: "member" });
+    signIn({ userId: "user-bob", workspaceId: "w-3" });
     analytics.client.identify(null);
     expect(posthog.calls).toEqual([
       { name: "identify", args: ["user-ada"] },
@@ -382,25 +397,23 @@ describe("The window's PostHog", () => {
   it("stops at once when turned off, and picks up the person when turned back on", () => {
     const posthog = fakePostHog();
     const analytics = createPostHogAnalytics(posthog.instance, { token });
-    analytics.follow(view({}), nowhere);
     const signedIn = { identity: { userId: "user-ada", workspaceId: null }, screen: null };
-    analytics.client.identify(signedIn.identity);
+    const adaView = view({ accountId: "user-ada" });
+    analytics.follow({ ...adaView, sessionReplayEnabled: true }, signedIn);
     posthog.calls.length = 0;
 
-    expect(analytics.follow(view({ enabled: false }), signedIn)).toBe(false);
+    expect(analytics.follow({ ...adaView, enabled: false }, signedIn)).toBe(false);
     analytics.client.capture("app_opened", { cold_start: true });
     analytics.client.screen("/channel");
     analytics.client.captureException(new Error("boom"));
     expect(posthog.names()).toEqual(["stopSessionRecording", "opt_out_capturing"]);
     posthog.calls.length = 0;
 
-    expect(analytics.follow(view({ enabled: true }), signedIn)).toBe(true);
+    expect(analytics.follow(adaView, signedIn)).toBe(true);
     // Still the same person in PostHog's memory: no reset, no second identify;
-    // and the screen they reached while it was off.
+    // no replay, which went with diagnostics; and the screen they reached while it was off.
     expect(posthog.calls).toEqual([
       { name: "opt_in_capturing", args: [{ captureEventName: false }] },
-      { name: "unregister", args: ["workspace_role"] },
-      { name: "startSessionRecording", args: [] },
       { name: "capture", args: ["screen_viewed", { screen: "/channel" }] },
     ]);
   });
@@ -408,8 +421,7 @@ describe("The window's PostHog", () => {
   it("leaves the workspace group when out of every workspace", () => {
     const posthog = fakePostHog();
     const analytics = createPostHogAnalytics(posthog.instance, { token });
-    analytics.follow(view({}), nowhere);
-    analytics.client.identify(ada);
+    analytics.follow(view({ accountId: ada.userId }), { identity: ada, screen: null });
     posthog.calls.length = 0;
     analytics.client.identify({ userId: "user-ada", workspaceId: null });
     expect(posthog.names()).toEqual(["resetGroups", "unregister"]);
@@ -418,15 +430,17 @@ describe("The window's PostHog", () => {
   it("never speaks for the last person when turned back on after a switch made while off", () => {
     const posthog = fakePostHog();
     const analytics = createPostHogAnalytics(posthog.instance, { token });
-    analytics.follow(view({}), { identity: ada, screen: "/channel" });
-    analytics.client.identify(ada);
-    analytics.follow(view({ enabled: false }), { identity: ada, screen: "/channel" });
+    analytics.follow(view({ accountId: ada.userId }), { identity: ada, screen: "/channel" });
+    analytics.follow(view({ enabled: false, accountId: ada.userId }), {
+      identity: ada,
+      screen: "/channel",
+    });
     posthog.calls.length = 0;
 
     // Ada signs out and Bob signs in while diagnostics are off.
-    expect(analytics.follow(view({ enabled: true }), { identity: bob, screen: "/docs" })).toBe(
-      true,
-    );
+    expect(
+      analytics.follow(view({ accountId: bob.userId }), { identity: bob, screen: "/docs" }),
+    ).toBe(true);
     const names = posthog.names();
     // Ada is forgotten before anything is opted in or sent.
     expect(names.indexOf("reset")).toBe(0);
@@ -448,17 +462,100 @@ describe("The window's PostHog", () => {
   it("forgets whoever signed out while off, and identifies nobody", () => {
     const posthog = fakePostHog();
     const analytics = createPostHogAnalytics(posthog.instance, { token });
-    analytics.follow(view({}), { identity: ada, screen: null });
-    analytics.client.identify(ada);
-    analytics.follow(view({ enabled: false }), { identity: ada, screen: null });
+    const adaView = view({ accountId: ada.userId });
+    analytics.follow(adaView, { identity: ada, screen: null });
+    analytics.follow({ ...adaView, enabled: false }, { identity: ada, screen: null });
     posthog.calls.length = 0;
     analytics.follow(view({ enabled: true }), nowhere);
-    expect(posthog.names()).toEqual([
+    expect(posthog.names()).toEqual(["reset", "register", "opt_in_capturing"]);
+  });
+
+  it("records replay only while the person asks for it and diagnostics are on", () => {
+    const posthog = fakePostHog();
+    const analytics = createPostHogAnalytics(posthog.instance, { token });
+    const adaView = view({ accountId: ada.userId });
+    const adaHere = { identity: ada, screen: null };
+    analytics.follow(adaView, adaHere);
+    expect(posthog.names()).not.toContain("startSessionRecording");
+    posthog.calls.length = 0;
+
+    analytics.follow({ ...adaView, sessionReplayEnabled: true }, adaHere);
+    analytics.follow({ ...adaView, sessionReplayEnabled: true }, adaHere);
+    expect(posthog.names()).toEqual(["startSessionRecording"]);
+    analytics.follow(adaView, adaHere);
+    expect(posthog.names()).toEqual(["startSessionRecording", "stopSessionRecording"]);
+  });
+
+  it("sends and records nothing for an account whose choice is not known yet", () => {
+    const posthog = fakePostHog();
+    const analytics = createPostHogAnalytics(posthog.instance, { token });
+    const replay = { sessionReplayEnabled: true };
+    analytics.follow(view({ accountId: ada.userId, ...replay }), { identity: ada, screen: null });
+    const beforeSend = beforeSendOf(posthog.calls[0]?.args[1]);
+    expect(beforeSend(event({ screen: "/docs" }))).not.toBeNull();
+    posthog.calls.length = 0;
+
+    // Bob is on screen; the main process still speaks for Ada.
+    analytics.client.identify(bob);
+    analytics.client.capture("user_signed_in", { method: "google" });
+    analytics.client.captureException(new Error("boom"));
+    expect(posthog.names()).toEqual(["stopSessionRecording"]);
+    // What PostHog catches by itself is dropped too.
+    expect(beforeSend(event({ screen: "/docs" }))).toBeNull();
+
+    analytics.follow(view({ accountId: bob.userId, ...replay }), { identity: bob, screen: null });
+    expect(posthog.names().slice(1)).toEqual([
       "reset",
       "register",
-      "opt_in_capturing",
+      "identify",
+      "group",
+      "register",
+      "capture",
       "startSessionRecording",
     ]);
+    expect(JSON.stringify(posthog.calls)).not.toContain(ada.userId);
+  });
+
+  it("drops what waited for an account that turns out to have opted out", () => {
+    const posthog = fakePostHog();
+    const analytics = createPostHogAnalytics(posthog.instance, { token });
+    analytics.follow(view({ accountId: ada.userId }), { identity: ada, screen: null });
+    posthog.calls.length = 0;
+    analytics.client.identify(bob);
+    analytics.client.capture("user_signed_in", { method: "google" });
+    const bobHere = { identity: bob, screen: null };
+    expect(analytics.follow(view({ enabled: false, accountId: bob.userId }), bobHere)).toBe(false);
+    expect(posthog.names()).toEqual(["opt_out_capturing"]);
+    analytics.follow(view({ accountId: bob.userId }), bobHere);
+    expect(posthog.names()).not.toContain("capture");
+  });
+
+  it("never sends one account's waiting events as the next one's", () => {
+    const { instance, names } = fakePostHog();
+    const analytics = createPostHogAnalytics(instance, { token });
+    analytics.follow(view({ accountId: ada.userId }), { identity: ada, screen: null });
+    analytics.client.identify(bob);
+    analytics.client.capture("app_opened", { cold_start: false });
+    // The view that arrives finds Ada back on screen, before `identify` said so.
+    analytics.follow(view({ accountId: ada.userId }), { identity: ada, screen: null });
+    expect(names()).not.toContain("capture");
+  });
+
+  it("stops replay before reset on sign-out and waits for the account on cold launch", () => {
+    const posthog = fakePostHog();
+    const analytics = createPostHogAnalytics(posthog.instance, { token });
+    // Cold launch: main reports Ada's replay choice before workspaces load (`identity: null`).
+    analytics.follow(view({ accountId: ada.userId, sessionReplayEnabled: true }), nowhere);
+    expect(posthog.names()).not.toContain("startSessionRecording");
+
+    // Once Ada's session loads, replay starts.
+    analytics.client.identify(ada);
+    expect(posthog.names()).toContain("startSessionRecording");
+
+    // Sign-out arrives in the window before main's updated telemetry view.
+    posthog.calls.length = 0;
+    analytics.client.identify(null);
+    expect(posthog.names()).toEqual(["stopSessionRecording", "reset", "register"]);
   });
 
   it("captures screens as route templates and events scrubbed", () => {
@@ -507,16 +604,18 @@ describe("The window's analytics calls", () => {
   it("turned back on after an account switch, never identify the last account", () => {
     const posthog = fakePostHog();
     const analytics = createPostHogAnalytics(posthog.instance, { token });
-    const follow = (enabled: boolean) =>
+    const follow = (enabled: boolean, accountId: string) =>
       setAnalyticsClient(
-        analytics.follow(view({ enabled }), analyticsWhereabouts()) ? analytics.client : null,
+        analytics.follow(view({ enabled, accountId }), analyticsWhereabouts())
+          ? analytics.client
+          : null,
       );
     analyticsIdentify(ada);
-    follow(true);
-    follow(false);
+    follow(true, ada.userId);
+    follow(false, ada.userId);
     posthog.calls.length = 0;
     analyticsIdentify(bob);
-    follow(true);
+    follow(true, bob.userId);
     expect(JSON.stringify(posthog.calls)).not.toContain("user-ada");
     expect(posthog.calls.filter((call) => call.name === "identify")).toEqual([
       { name: "identify", args: ["user-bob"] },

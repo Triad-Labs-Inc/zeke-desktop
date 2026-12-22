@@ -20,9 +20,11 @@ import { serverOriginProblem } from "@zeke/shared/serverOrigins";
  * Vitest runs it; `platform/analytics.ts` hands it `posthog-react-native`.
  *
  * Nothing is sent unless the build carries a PostHog project token
- * (`EXPO_PUBLIC_POSTHOG_TOKEN`) and the person leaves "Send anonymous usage
- * and crash diagnostics" on. Identity is pseudonymous: the account's opaque
- * id and the workspace's, never an email or a name. Properties are the
+ * (`EXPO_PUBLIC_POSTHOG_TOKEN`) and both the phone and the account leave
+ * "Send usage and crash diagnostics" on (`state/diagnosticsController.ts`).
+ * Session replay is apart: off until the person asks for it. Identity is
+ * pseudonymous: the account's opaque id and the workspace's, never an email
+ * or a name. Properties are the
  * metadata `@zeke/shared/analyticsEvents` describes, and every event passes
  * `scrubEventProperties` on its way out.
  */
@@ -282,6 +284,9 @@ export interface AnalyticsClient {
   readonly reset: () => void;
   readonly optIn: () => void;
   readonly optOut: () => void;
+  /** Session replay records only between these two; a new client does not record. */
+  readonly startReplay: () => void;
+  readonly stopReplay: () => void;
   readonly captureException: (error: Error, properties: Readonly<Record<string, unknown>>) => void;
 }
 
@@ -306,7 +311,14 @@ export const noAnalyticsSession: AnalyticsSession = {
   signingOut: false,
 };
 
-/** Events captured before the person's choice is read, sent once it says yes. */
+/** What the person allows, and the account it is known for (`DiagnosticsSnapshot`). */
+export interface AnalyticsChoices {
+  readonly accountId: string | null;
+  readonly enabled: boolean;
+  readonly sessionReplay: boolean;
+}
+
+/** Events captured before the person's choice is known, sent once it says yes. */
 const maxPendingEvents = 25;
 
 interface Pending {
@@ -317,19 +329,24 @@ interface Pending {
 export type MobileAnalytics = ReturnType<typeof createMobileAnalytics>;
 
 /**
- * The phone's analytics. Until `start` reads the person's choice, events
- * wait (at most a few) and nothing is sent; off, nothing is sent and the
- * PostHog client is never even made. Without a {@link TelemetryConfig}
- * every method does nothing.
+ * The phone's analytics. While the choice of whoever is signed in is not
+ * known (at launch, or for an account the server has not answered for yet),
+ * events wait (at most a few), and nothing is sent or recorded. Off, nothing
+ * is sent, and the PostHog client is not even made if it never was on.
+ * Without a {@link TelemetryConfig} every method does nothing.
  */
 export const createMobileAnalytics = (options: {
   readonly config: TelemetryConfig | undefined;
-  readonly createClient: (config: TelemetryConfig) => AnalyticsClient;
+  /** `mayCapture`: whether what the library captures by itself, such as a crash, may go now. */
+  readonly createClient: (config: TelemetryConfig, mayCapture: () => boolean) => AnalyticsClient;
   readonly superProperties: AnalyticsSuperProperties;
 }) => {
   const { config } = options;
   let client: AnalyticsClient | undefined;
   let status: "waiting" | "on" | "off" = "waiting";
+  let optedIn = false;
+  let recording = false;
+  let choices: AnalyticsChoices | undefined;
   let pending: Array<Pending> = [];
   let session: AnalyticsSession = noAnalyticsSession;
   /** The last workspace the account was in, so a pass through the picker still counts as a switch. */
@@ -337,10 +354,6 @@ export const createMobileAnalytics = (options: {
   /** Who the client was told about, reconciled with `session` whenever analytics is on. */
   let toldAccountId: string | null = null;
   let toldWorkspaceId: string | null = null;
-
-  const send = (item: Pending) => {
-    client?.capture(item.event, item.properties);
-  };
 
   /** The platform, version and environment on every event; `reset` clears them, so again after it. */
   const registerSuperProperties = (to: AnalyticsClient) => {
@@ -357,39 +370,49 @@ export const createMobileAnalytics = (options: {
     if (config === undefined || status === "off") {
       return;
     }
-    if (status === "waiting") {
-      if (pending.length < maxPendingEvents) {
-        pending.push(item);
-      }
-      return;
+    if (status === "on") {
+      client?.capture(item.event, item.properties);
+    } else if (pending.length < maxPendingEvents) {
+      pending.push(item);
     }
-    send(item);
+  };
+
+  /** Forgets who the client was told about when it is no longer them, or no longer their workspace. */
+  const forgetLastIdentity = (from: AnalyticsClient) => {
+    if (toldAccountId !== null && toldAccountId !== session.accountId) {
+      // A new person: a fresh id, and no group of the last one.
+      from.reset();
+      registerSuperProperties(from);
+      toldAccountId = null;
+      toldWorkspaceId = null;
+    } else if (session.workspaceId === null && toldWorkspaceId !== null) {
+      // Out of every workspace: later events join none.
+      from.unregister("$groups");
+      toldWorkspaceId = null;
+    }
   };
 
   /** Tells the client who is signed in and their workspace, when either changed. */
-  const syncIdentity = () => {
-    if (client === undefined || status !== "on") {
-      return;
-    }
-    if (toldAccountId !== session.accountId) {
-      if (toldAccountId !== null) {
-        // A new person: a fresh anonymous id, and no group of the last one.
-        client.reset();
-        registerSuperProperties(client);
-        toldWorkspaceId = null;
-      }
-      if (session.accountId !== null) {
-        client.identify(session.accountId);
-      }
+  const tellIdentity = (to: AnalyticsClient) => {
+    if (session.accountId !== null && toldAccountId !== session.accountId) {
+      to.identify(session.accountId);
       toldAccountId = session.accountId;
     }
     if (session.workspaceId !== null && toldWorkspaceId !== session.workspaceId) {
-      client.group(analyticsWorkspaceGroupType, session.workspaceId);
+      to.group(analyticsWorkspaceGroupType, session.workspaceId);
       toldWorkspaceId = session.workspaceId;
-    } else if (session.workspaceId === null && toldWorkspaceId !== null) {
-      // Out of every workspace: later events join none.
-      client.unregister("$groups");
-      toldWorkspaceId = null;
+    }
+  };
+
+  const setRecording = (wanted: boolean) => {
+    if (client === undefined || recording === wanted) {
+      return;
+    }
+    recording = wanted;
+    if (wanted) {
+      client.startReplay();
+    } else {
+      client.stopReplay();
     }
   };
 
@@ -397,91 +420,76 @@ export const createMobileAnalytics = (options: {
     enqueue({ event, properties: sanitizeProperties(properties) });
   };
 
-  const turnOn = () => {
-    if (config === undefined) {
+  /** Brings the client in line with the choices and who is signed in. */
+  const settle = (telemetry: TelemetryConfig) => {
+    const known =
+      choices !== undefined &&
+      (session.accountId === null || session.accountId === choices.accountId);
+    status = !known ? "waiting" : choices?.enabled === true ? "on" : "off";
+    if (status === "waiting") {
+      setRecording(false);
+      return;
+    }
+    if (status === "off") {
+      pending = [];
+      // Before opting out: the library starts a replay stopped any later again on `optIn`.
+      setRecording(false);
+      if (optedIn) {
+        optedIn = false;
+        client?.optOut();
+      }
       return;
     }
     if (client === undefined) {
-      client = options.createClient(config);
+      client = options.createClient(telemetry, () => status === "on");
       registerSuperProperties(client);
-    } else if (toldAccountId !== null && toldAccountId !== session.accountId) {
-      // Clear a previous account's identity and workspace group before optIn resumes capture.
-      client.reset();
-      registerSuperProperties(client);
-      toldAccountId = null;
-      toldWorkspaceId = null;
-    } else if (session.workspaceId === null && toldWorkspaceId !== null) {
-      client.unregister("$groups");
-      toldWorkspaceId = null;
     }
-    // The client keeps an earlier opt-out of its own: this choice is the one that counts.
-    client.optIn();
-    status = "on";
-    syncIdentity();
+    // Before `optIn`, so nothing goes out as whoever was signed in before.
+    forgetLastIdentity(client);
+    if (!optedIn) {
+      optedIn = true;
+      client.optIn();
+    }
+    tellIdentity(client);
+    setRecording(choices?.sessionReplay === true);
+    const waited = pending;
+    pending = [];
+    waited.forEach(enqueue);
   };
 
   return {
     /** Whether this build can send analytics at all (a project token is set). */
     available: config !== undefined,
 
-    /** Applies the person's choice as read at launch, and sends what waited for it. */
-    start: (enabled: boolean) => {
-      if (config === undefined || status !== "waiting") {
-        return;
-      }
-      const waiting = pending;
-      pending = [];
-      if (!enabled) {
-        status = "off";
-        return;
-      }
-      turnOn();
-      for (const item of waiting) {
-        send(item);
-      }
-    },
-
-    /**
-     * The person turned the setting on or off. Off stops events and session
-     * replay at once and sends nothing more, not even this change; on
-     * resumes and says so.
-     */
-    setEnabled: (enabled: boolean) => {
-      if (config === undefined) {
-        return;
-      }
-      pending = [];
-      if (!enabled) {
-        status = "off";
-        client?.optOut();
-        return;
-      }
-      if (status === "on") {
-        return;
-      }
-      turnOn();
-      track("telemetry_preference_changed", { enabled: true });
-    },
-
     track,
 
     /**
-     * The session changed: tells PostHog who is signed in (their account's
+     * The session or the person's choices changed: starts or stops sending
+     * and recording at once, tells PostHog who is signed in (their account's
      * id) and which workspace they are in, and records sign-ins, sign-outs
-     * and switches of account or workspace.
+     * and switches of account or workspace. Turned off, it sends nothing
+     * more, not even that.
      */
-    sessionChanged: (next: AnalyticsSession) => {
+    sessionChanged: (next: AnalyticsSession, nextChoices: AnalyticsChoices) => {
+      if (config === undefined) {
+        return;
+      }
       const previous = session;
       const accountChanged = next.accountId !== previous.accountId;
       if (accountChanged && previous.accountId !== null && previous.signingOut) {
         // Recorded as the person who signed out, before the client forgets them.
         track("user_signed_out", {});
       }
+      if (accountChanged && status === "waiting" && previous.accountId !== null) {
+        // The last account's choice never came, and its events are not the next one's.
+        pending = [];
+      }
       session = next;
+      choices = nextChoices;
       if (accountChanged) {
         lastWorkspaceId = null;
       }
-      syncIdentity();
+      settle(config);
       if (accountChanged && next.accountId !== null) {
         if (previous.signingIn) {
           track("user_signed_in", { method: "google" });

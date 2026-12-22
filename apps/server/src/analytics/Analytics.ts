@@ -13,6 +13,10 @@ import { Cause, Context, Effect } from "effect";
  * already verified (`WorkspaceMember`, the signed-in user), never ids from a
  * payload. Properties are metadata (`analyticsEvents.ts`), never content.
  *
+ * An event about a person (`distinctId`) is sent only while they allow it:
+ * the implementation asks their account's choice (`AnalyticsPreferences`)
+ * for every one, so a caller never has to.
+ *
  * Neither method ever fails or waits on PostHog: sends run in the request's
  * background and a failure is only logged.
  */

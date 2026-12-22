@@ -11,6 +11,11 @@ import { makeSignature } from "better-auth/crypto";
 import { Context, Effect, Exit, Logger, Redacted, Scope } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { Analytics, type AnalyticsService } from "../src/analytics/Analytics.ts";
+import {
+  AnalyticsPreferences,
+  type AnalyticsPreferencesService,
+} from "../src/AnalyticsPreferences.ts";
 import { AndroidAssetLinks } from "../src/androidAssetLinks.ts";
 import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth, notSignedIn } from "../src/Auth.ts";
@@ -109,6 +114,8 @@ export interface TestServices {
   readonly fileStore?: FileStore["Service"];
   readonly customEmoji?: CustomEmoji["Service"];
   readonly notificationSettings?: NotificationSettings["Service"];
+  readonly analyticsPreferences?: AnalyticsPreferencesService;
+  readonly analytics?: AnalyticsService;
   readonly pushDevices?: PushDevices["Service"];
   readonly push?: Push["Service"];
   readonly inbox?: Inbox["Service"];
@@ -169,6 +176,11 @@ export const makeTestHandler = (
           NotificationSettings,
           services.notificationSettings ?? NotificationSettings.unavailable,
         ).pipe(
+          Context.add(
+            AnalyticsPreferences,
+            services.analyticsPreferences ?? AnalyticsPreferences.unavailable,
+          ),
+          Context.add(Analytics, services.analytics ?? Analytics.disabled),
           Context.add(PushDevices, services.pushDevices ?? PushDevices.unavailable),
           Context.add(Push, services.push ?? Push.none),
           Context.add(Pins, services.pins ?? Pins.unavailable),
@@ -303,6 +315,7 @@ export const makeSignInServer = Effect.gen(function* () {
     fileStore: fileStore.store,
     customEmoji: CustomEmoji.fromDatabase(database, fileStore.store),
     notificationSettings: NotificationSettings.fromDatabase(database),
+    analyticsPreferences: AnalyticsPreferences.fromDatabase(database),
     pushDevices: PushDevices.fromDatabase(database),
     push: Push.make(
       pushWork.work,

@@ -102,8 +102,9 @@ import {
   reportElectronCrashes,
   startTelemetry,
 } from "./telemetry/electronServices.ts";
+import { followAnalyticsConsent } from "./telemetry/consentSync.ts";
 import { makeStudioRunAnalytics } from "./telemetry/studioRunEvents.ts";
-import { quitFlushTimeout, type Telemetry } from "./telemetry/Telemetry.ts";
+import { quitFlushTimeout, Telemetry } from "./telemetry/Telemetry.ts";
 import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowClosing.ts";
 import { startSlidesPresenter } from "./slidesPresenter/electronServices.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
@@ -385,6 +386,7 @@ const servicesLayer = (
   build: DesktopBuild,
   { address: serverAddress, problem, storageFolder }: ServerChoice,
   studioBootstrap: StudioBootstrap,
+  telemetry: Telemetry["Service"],
 ) => {
   // Each server's sign-ins and selection are kept apart; see `serverAddress.ts`.
   const storage = path.join(app.getPath("userData"), storageFolder);
@@ -463,6 +465,9 @@ const servicesLayer = (
   const unread = Unread.layer.pipe(Layer.provide([server, electronUnreadListener(appPageUrl())]));
   const notificationSettings = NotificationSettings.layer.pipe(
     Layer.provide([server, electronNotificationSettingsListener(appPageUrl())]),
+  );
+  const analyticsConsent = Layer.effectDiscard(followAnalyticsConsent).pipe(
+    Layer.provide([server, Layer.succeed(Telemetry, telemetry)]),
   );
   const notifications = Notifications.layer.pipe(
     Layer.provide([server, electronNotifier(appPageUrl())]),
@@ -572,6 +577,7 @@ const servicesLayer = (
             ),
             join,
             notificationSettings,
+            analyticsConsent,
           ).pipe(Layer.provideMerge(workspaces.pipe(Layer.provideMerge(accounts)))),
         ),
       ),
@@ -960,7 +966,7 @@ const runApp = (
 
       // Keep the services, and the fibers they started, alive until the app quits.
       return yield* Effect.never;
-    }).pipe(Effect.provide(servicesLayer(build, serverChoice, studioBootstrap)));
+    }).pipe(Effect.provide(servicesLayer(build, serverChoice, studioBootstrap, telemetry)));
   });
 
 const main = Effect.gen(function* () {

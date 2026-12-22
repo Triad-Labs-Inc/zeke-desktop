@@ -874,6 +874,8 @@ const api: ZekeApi = {
   },
   getTelemetry: () => ipcRenderer.invoke(IpcChannel.getTelemetry),
   setTelemetryEnabled: (on) => ipcRenderer.invoke(IpcChannel.setTelemetryEnabled, { on }),
+  setSessionReplayEnabled: (on) => ipcRenderer.invoke(IpcChannel.setSessionReplayEnabled, { on }),
+  retryTelemetrySave: () => ipcRenderer.invoke(IpcChannel.retryTelemetrySave),
   onTelemetryChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: TelemetryViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.telemetryChanged, handler);

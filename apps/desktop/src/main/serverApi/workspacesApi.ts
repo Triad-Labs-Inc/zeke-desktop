@@ -1,4 +1,6 @@
 import {
+  AnalyticsPreference,
+  analyticsPreferencePath,
   AcceptedInvite,
   acceptInvitePath,
   AccountId,
@@ -139,6 +141,11 @@ const encodeChangeMember = Schema.encodeEffect(ChangeMemberRequest);
 const encodeCreateInvite = Schema.encodeEffect(CreateInviteRequest);
 const encodeSendEmailInvites = Schema.encodeEffect(SendEmailInvitesRequest);
 const encodeSendSlackInvites = Schema.encodeEffect(SendSlackInvitesRequest);
+const decodeAnalyticsPreference = (body: unknown) =>
+  Effect.map(
+    Schema.decodeUnknownEffect(AnalyticsPreference)(body),
+    (preference) => preference.enabled,
+  );
 const decodeNotificationSettings = Schema.decodeUnknownEffect(NotificationSettings);
 const encodeSaveNotificationSettings = Schema.encodeEffect(SaveNotificationSettingsRequest);
 const decodeLiveChecked = Schema.decodeUnknownEffect(LiveChecked);
@@ -325,6 +332,18 @@ export interface WorkspacesApi {
     token: string,
     settings: SaveNotificationSettingsRequest,
   ): Effect.Effect<NotificationSettings, AccountSettingsCallFailure>;
+
+  /**
+   * Whether the server may record product analytics about the token's
+   * person, from `GET /api/me/analytics-preference`.
+   */
+  analyticsPreference(token: string): Effect.Effect<boolean, AccountSettingsCallFailure>;
+
+  /** Saves it, at `PUT /api/me/analytics-preference`, and answers what was saved. */
+  saveAnalyticsPreference(
+    token: string,
+    enabled: boolean,
+  ): Effect.Effect<boolean, AccountSettingsCallFailure>;
 
   /**
    * Checks the live connection again, at `POST …/live/check`: the server
@@ -723,6 +742,20 @@ export const makeWorkspacesApi = ({
           decodeNotificationSettings,
         );
       }),
+
+    analyticsPreference: (token) =>
+      sendAccountRequest(
+        analyticsPreferencePath,
+        { method: "GET", headers: bearer(token) },
+        decodeAnalyticsPreference,
+      ),
+
+    saveAnalyticsPreference: (token, enabled) =>
+      sendAccountRequest(
+        analyticsPreferencePath,
+        jsonRequest("PUT", JSON.stringify({ enabled }), bearer(token)),
+        decodeAnalyticsPreference,
+      ),
 
     checkLive: (token, workspaceId) =>
       sendReadingRefusals(

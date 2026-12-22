@@ -122,6 +122,7 @@
 export { Database, DatabaseError, isDeterministicDatabaseError, makeDatabase } from "./Database.ts";
 export { localDatabase, localDatabaseUrl } from "./localDatabase.ts";
 export { checkDatabase } from "./checkDatabase.ts";
+export { findAnalyticsEnabled, saveAnalyticsEnabled } from "./analyticsPreferences.ts";
 export { setChannelFavorite } from "./channelFavorites.ts";
 export {
   findNotificationSettings,

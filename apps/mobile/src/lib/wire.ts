@@ -2623,6 +2623,12 @@ export const readNotificationSettings = (body: unknown): NotificationSettings | 
   };
 };
 
+/** `AnalyticsPreference`: whether the account allows product analytics. */
+export const readAnalyticsPreference = (body: unknown): boolean | undefined =>
+  isRecord(body) && body["_tag"] === "AnalyticsPreference" && isBoolean(body["enabled"])
+    ? body["enabled"]
+    : undefined;
+
 export const readChannelNotifySaved = (body: unknown): ChannelNotifySaved | undefined => {
   if (!isRecord(body) || body["_tag"] !== "ChannelNotifySaved") {
     return undefined;

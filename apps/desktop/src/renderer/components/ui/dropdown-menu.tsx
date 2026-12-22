@@ -16,6 +16,7 @@ import {
 } from "@ui-sdk/react/menu";
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import { type ComponentProps, type ReactNode, useId } from "react";
+import { noCaptureClass } from "../../lib/noCapture.ts";
 import { cn } from "../../lib/utils.ts";
 
 // shadcn's dropdown menu over ui-sdk's Menu. ui-sdk's parts set their own
@@ -68,6 +69,7 @@ function DropdownMenuContent({
       collisionPadding={collisionPadding}
       data-size={size}
       className={cn(
+        noCaptureClass,
         "group/menu window-no-drag z-50 max-h-(--available-height) max-w-(--available-width) min-w-36 overflow-x-hidden overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground outline-hidden",
         // Apart, never merged: `cn` cannot tell a custom shadow from a colour.
         size === "sm" ? "shadow-menu-sm" : "shadow-md",
@@ -365,6 +367,7 @@ function DropdownMenuSubContent({
       sideOffset={sideOffset}
       collisionPadding={collisionPadding}
       className={cn(
+        noCaptureClass,
         "window-no-drag z-50 max-h-(--available-height) max-w-(--available-width) min-w-36 overflow-x-hidden overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md outline-hidden",
         className,
       )}

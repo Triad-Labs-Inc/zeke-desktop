@@ -1,4 +1,4 @@
-import type { AnalyticsSession, MobileAnalytics } from "../lib/analytics.ts";
+import type { AnalyticsChoices, AnalyticsSession, MobileAnalytics } from "../lib/analytics.ts";
 import { currentWorkspaceId } from "./j1Router.ts";
 import { j1StateOf, type SessionSnapshot } from "./sessionController.ts";
 
@@ -13,32 +13,30 @@ export const analyticsSessionOf = (snapshot: SessionSnapshot): AnalyticsSession 
   signingOut: snapshot.signingOut,
 });
 
+const analyticsChoicesOf = (snapshot: SessionSnapshot): AnalyticsChoices => ({
+  accountId: snapshot.telemetryAccountId,
+  enabled: snapshot.telemetryEnabled,
+  sessionReplay: snapshot.sessionReplayEnabled,
+});
+
 /**
- * Keeps analytics in step with the session: the person's choice once the
- * phone has read it (the session leaves `checking` only after), then every
- * change of it, and who is signed in. Returns the unsubscribe.
+ * Keeps analytics in step with the session: who is signed in and what they
+ * allow, from when the phone has read it (the session leaves `checking`
+ * only after). Returns the unsubscribe.
  */
 export const followSessionForAnalytics = (
   session: {
     readonly getSnapshot: () => SessionSnapshot;
     readonly subscribe: (listener: () => void) => () => void;
   },
-  analytics: Pick<MobileAnalytics, "start" | "setEnabled" | "sessionChanged">,
+  analytics: Pick<MobileAnalytics, "sessionChanged">,
 ): (() => void) => {
-  let enabled: boolean | undefined;
   const changed = () => {
     const snapshot = session.getSnapshot();
     if (snapshot.phase === "checking") {
       return;
     }
-    if (enabled === undefined) {
-      enabled = snapshot.telemetryEnabled;
-      analytics.start(enabled);
-    } else if (snapshot.telemetryEnabled !== enabled) {
-      enabled = snapshot.telemetryEnabled;
-      analytics.setEnabled(enabled);
-    }
-    analytics.sessionChanged(analyticsSessionOf(snapshot));
+    analytics.sessionChanged(analyticsSessionOf(snapshot), analyticsChoicesOf(snapshot));
   };
   changed();
   return session.subscribe(changed);

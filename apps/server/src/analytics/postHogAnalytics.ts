@@ -102,6 +102,12 @@ export const makePostHogAnalytics = (
   options: {
     /** Runs work after the response, as the request's `waitUntil` does. */
     readonly inBackground: (work: Effect.Effect<void>) => Effect.Effect<void>;
+    /**
+     * Whether a person lets the server record them (`AnalyticsPreferences`).
+     * Required, and asked here for every event about a person, so no route
+     * can forget it. A failure counts as no.
+     */
+    readonly allowsPerson: (userId: string) => Effect.Effect<boolean, unknown>;
     readonly fetch?: AnalyticsFetch;
     readonly timeout?: Duration.Input;
   },
@@ -137,9 +143,21 @@ export const makePostHogAnalytics = (
       Effect.withSpan("PostHogAnalytics.send"),
     );
 
+  const allowed = (userId: string) =>
+    options
+      .allowsPerson(userId)
+      .pipe(
+        Effect.catchCause(() =>
+          Effect.logWarning("An analytics preference could not be read; nothing was sent.").pipe(
+            Effect.as(false),
+          ),
+        ),
+      );
+
+  /** Queues one event; with no `userId` it is about the server, not a person. */
   const send = (
     event: string,
-    distinctId: string,
+    userId: string | undefined,
     properties: Readonly<Record<string, unknown>>,
     workspaceId: string | undefined,
   ): Effect.Effect<void> =>
@@ -148,7 +166,7 @@ export const makePostHogAnalytics = (
       const payload = {
         api_key: Redacted.value(setUp.projectToken),
         event,
-        distinct_id: distinctId,
+        distinct_id: userId ?? serverDistinctId,
         timestamp: DateTime.formatIso(now),
         properties: {
           ...properties,
@@ -161,7 +179,11 @@ export const makePostHogAnalytics = (
             : { $groups: { [analyticsWorkspaceGroupType]: workspaceId } }),
         },
       };
-      yield* options.inBackground(post(payload));
+      yield* options.inBackground(
+        userId === undefined
+          ? post(payload)
+          : Effect.flatMap(allowed(userId), (yes) => (yes ? post(payload) : Effect.void)),
+      );
     }).pipe(
       // Analytics never fails nor breaks its caller.
       Effect.catchCause(() => Effect.logWarning("A PostHog analytics event could not be queued.")),
@@ -175,7 +197,7 @@ export const makePostHogAnalytics = (
       Effect.suspend(() =>
         send(
           "$exception",
-          distinctId ?? serverDistinctId,
+          distinctId,
           {
             ...sanitizeProperties(properties ?? {}),
             $exception_list: exceptionList(error),

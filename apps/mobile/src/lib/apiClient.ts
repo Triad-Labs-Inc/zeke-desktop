@@ -81,6 +81,7 @@ import {
   type MessageSent,
   type NewSession,
   type NotificationSettings,
+  readAnalyticsPreference,
   type OpenedConversation,
   type PinMessageResult,
   type PinnedMessagesList,
@@ -561,6 +562,8 @@ export const apiPaths = {
     `${channelPath(workspaceId, channelId)}/notification-setting`,
   /** `notificationSettingsPath` in `NotificationSettings.ts`. */
   notificationSettings: "/api/me/notification-settings",
+  /** `analyticsPreferencePath` in `AnalyticsPreference.ts`. */
+  analyticsPreference: "/api/me/analytics-preference",
   /** `pushDevicesPath` in `PushDevices.ts`. */
   pushDevices: "/api/push/devices",
   /** `appBadgePath` in `PushDevices.ts`. */
@@ -2421,6 +2424,27 @@ export const createApiClient = (options: ApiClientOptions) => {
         },
         workspaceRefusals,
         readServerNotificationSettings,
+      ),
+
+    /** Whether the account allows product analytics, on every device and on the server. */
+    getAnalyticsPreference: (token: string): Promise<ApiResult<boolean>> =>
+      call(
+        { method: "GET", path: apiPaths.analyticsPreference, token },
+        workspaceRefusals,
+        readAnalyticsPreference,
+      ),
+
+    /** Saves it; answers what was saved. */
+    saveAnalyticsPreference: (token: string, enabled: boolean): Promise<ApiResult<boolean>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.analyticsPreference,
+          token,
+          body: JSON.stringify({ enabled }),
+        },
+        workspaceRefusals,
+        readAnalyticsPreference,
       ),
 
     /**

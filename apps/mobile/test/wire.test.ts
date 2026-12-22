@@ -94,6 +94,9 @@ import {
   SetChannelNotifyRequest,
   channelNotifyPath,
   notificationSettingsPath,
+  AnalyticsPreference as SharedAnalyticsPreference,
+  SaveAnalyticsPreferenceRequest,
+  analyticsPreferencePath,
   PushDeviceRegistered as SharedPushDeviceRegistered,
   PushDeviceUnregistered as SharedPushDeviceUnregistered,
   RegisterPushDeviceRequest,
@@ -333,6 +336,7 @@ import {
   readInboxMarkedAllRead,
   readInboxPage,
   readNotificationSettings,
+  readAnalyticsPreference,
   readServerNotificationSettings,
   readTagOnly,
   type TagOnly,
@@ -1609,6 +1613,7 @@ describe("inbox, notification settings and push device wire contracts", () => {
       channelNotifyPath(workspaceId, channelId),
     );
     expect(apiPaths.notificationSettings).toBe(notificationSettingsPath);
+    expect(apiPaths.analyticsPreference).toBe(analyticsPreferencePath);
     expect(apiPaths.pushDevices).toBe(pushDevicesPath);
   });
 
@@ -1651,6 +1656,7 @@ describe("inbox, notification settings and push device wire contracts", () => {
     }
     await api.unregisterPushDevice("t", iosDevice);
     await api.unregisterPushDevice("t", androidDevice);
+    await api.saveAnalyticsPreference("t", false);
     const schemas = [
       MarkInboxItemReadRequest,
       MarkInboxItemReadRequest,
@@ -1664,6 +1670,7 @@ describe("inbox, notification settings and push device wire contracts", () => {
       RegisterPushDeviceRequest,
       UnregisterPushDeviceRequest,
       UnregisterPushDeviceRequest,
+      SaveAnalyticsPreferenceRequest,
     ] as const;
     expect(bodies).toHaveLength(schemas.length);
     for (const [index, schema] of schemas.entries()) {
@@ -1696,6 +1703,18 @@ describe("inbox, notification settings and push device wire contracts", () => {
     });
     expect(bodies[3]).toEqual({ kind: "doc_public_link", docId, includeDocs: true });
     expect(bodies[5]).toMatchObject({ futureField: 1, pausedUntil: null });
+  });
+
+  it("reads the account's analytics choice, and refuses anything else", () => {
+    const encode = Schema.encodeSync(SharedAnalyticsPreference);
+    for (const enabled of [true, false]) {
+      expect(readAnalyticsPreference(encode({ _tag: "AnalyticsPreference", enabled }))).toBe(
+        enabled,
+      );
+    }
+    for (const body of [null, {}, { enabled: true }, { _tag: "AnalyticsPreference", enabled: 1 }]) {
+      expect(readAnalyticsPreference(body)).toBeUndefined();
+    }
   });
 
   it("asks for doc comment and doc public link items, and counts them when marking read", async () => {

@@ -4,6 +4,7 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as ServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import type { PostHogAnalyticsSetUp } from "./analyticsSetUp.ts";
+import { checkIngestToken, isOwnBearer, mediaTypeOf } from "./ingestToken.ts";
 import type { AnalyticsFetch } from "./postHogAnalytics.ts";
 
 /**
@@ -14,10 +15,14 @@ import type { AnalyticsFetch } from "./postHogAnalytics.ts";
  *
  * It is matched before anything asks `Auth` and never reads a session. It
  * forwards only PostHog's ingestion and flag paths, only a short list of
- * harmless request headers (never `cookie` or `authorization`, so a
- * session cookie of this origin can never reach PostHog) and only the
- * content type and cache rules of the answer (never `set-cookie`). Without
+ * harmless request headers (never `cookie` or the caller's `authorization`,
+ * so a session of this origin can never reach PostHog) and only the content
+ * type and cache rules of the answer (never `set-cookie`). Without
  * `POSTHOG_PROJECT_TOKEN` (`analyticsSetUp.ts`) every path here is 404.
+ *
+ * It relays for our own project alone: every body must name our token and
+ * no other (`ingestToken.ts`), or the answer is 403. The token is public, so
+ * `allowsAddress` also limits how much one address may send.
  *
  * It also serves our own project's remote config (`GET /array/<token>/config`,
  * from PostHog's assets host). The apps never load PostHog's scripts
@@ -27,13 +32,20 @@ import type { AnalyticsFetch } from "./postHogAnalytics.ts";
  * PostHog project.
  */
 
-/** PostHog's ingestion and config paths, after `/ingest`. Nothing else is forwarded. */
+/** PostHog's ingestion paths whose body names the project, after `/ingest`. */
 const forwardedPaths: ReadonlySet<string> = new Set(
   ["/e", "/i/v0/e", "/s", "/batch", "/capture", "/decide", "/flags", "/engage"].flatMap((path) => [
     path,
     `${path}/`,
   ]),
 );
+
+/**
+ * PostHog's capture v1, which `posthog-react-native` sends its events to:
+ * the project is named by `Authorization: Bearer <project token>`, and
+ * nowhere in the body.
+ */
+const captureV1Path = "/i/v1/analytics/events";
 
 /** Request headers PostHog needs to read a body; every other header stays here. */
 const forwardedRequestHeaders = [
@@ -43,10 +55,18 @@ const forwardedRequestHeaders = [
   "user-agent",
 ] as const;
 
+/** What capture v1 needs besides: which SDK sent it, and which attempt of which request it is. */
+const captureV1Headers = [
+  "posthog-sdk-info",
+  "posthog-attempt",
+  "posthog-request-id",
+  "posthog-request-timestamp",
+] as const;
+
 /** Answer headers passed back; `set-cookie`, `content-encoding` and the rest stay upstream. */
 const forwardedResponseHeaders = ["content-type", "cache-control"] as const;
 
-const allowedMethods = "GET, POST, OPTIONS";
+const ingestMethods = "POST, OPTIONS";
 const remoteConfigMethods = "GET, OPTIONS";
 
 /** Session replay batches are the largest bodies PostHog takes. */
@@ -68,8 +88,13 @@ export interface IngestProxyService {
   /** `undefined` when analytics is off: every `/ingest` path answers 404. */
   readonly setUp: PostHogAnalyticsSetUp | undefined;
   readonly fetch: AnalyticsFetch;
-  /** How long PostHog may take to answer; 10 seconds unless a test says otherwise. */
+  /** How long PostHog may take to answer in full; 10 seconds unless a test says otherwise. */
   readonly timeout?: Duration.Input;
+  /**
+   * Whether a network address may send now (`Server.ts` gives it Cloudflare's
+   * rate limit). The address is only counted: never logged or forwarded.
+   */
+  readonly allowsAddress?: (address: string) => Effect.Effect<boolean>;
 }
 
 const none: IngestProxyService = {
@@ -99,7 +124,7 @@ export const forwardedPathOf = (pathname: string): string | undefined => {
     return undefined;
   }
   const rest = pathname.slice(postHogIngestPathPrefix.length);
-  return forwardedPaths.has(rest) ? rest : undefined;
+  return forwardedPaths.has(rest) || rest === captureV1Path ? rest : undefined;
 };
 
 const remoteConfigPattern = /^\/array\/([A-Za-z0-9_-]+)\/config$/;
@@ -115,18 +140,24 @@ export const remoteConfigTokenOf = (pathname: string): string | undefined => {
   return remoteConfigPattern.exec(pathname.slice(postHogIngestPathPrefix.length))?.[1];
 };
 
-type Target =
-  | { readonly kind: "ingest"; readonly url: string; readonly methods: string }
-  | { readonly kind: "remote-config"; readonly url: string; readonly methods: string };
+interface Target {
+  /** Where the project is named: in the body, in `Authorization`, or in the path (checked already). */
+  readonly kind: "ingest" | "capture-v1" | "remote-config";
+  readonly url: string;
+  readonly methods: string;
+}
 
 /** Where a proxy path goes, built only from our own PostHog origins, never the request's host. */
 const targetOf = (setUp: PostHogAnalyticsSetUp, url: URL): Target | undefined => {
   const path = forwardedPathOf(url.pathname);
+  if (path === captureV1Path) {
+    return { kind: "capture-v1", url: `${setUp.ingestHost}${path}`, methods: ingestMethods };
+  }
   if (path !== undefined) {
     return {
       kind: "ingest",
       url: `${setUp.ingestHost}${path}${url.search}`,
-      methods: allowedMethods,
+      methods: ingestMethods,
     };
   }
   const token = remoteConfigTokenOf(url.pathname);
@@ -157,20 +188,37 @@ type BodyRead =
   | { readonly kind: "ok"; readonly bytes: Uint8Array<ArrayBuffer> | undefined }
   | { readonly kind: "too-large" };
 
-/** Reads a stream's body, stopping as soon as it passes `limit` bytes. */
-const readCappedBody = (
+/**
+ * Reads a stream's body, stopping as soon as it passes `limit` bytes. Rejects
+ * once `signal` aborts: a body cut short is never taken for a whole one.
+ */
+export const readCappedBody = async (
   body: ReadableStream<Uint8Array> | null,
   limit: number = maxIngestBodyBytes,
+  signal?: AbortSignal,
 ): Promise<BodyRead> => {
   if (body === null) {
-    return Promise.resolve({ kind: "ok", bytes: undefined });
+    return { kind: "ok", bytes: undefined };
+  }
+  const throwIfAborted = () => {
+    if (signal?.aborted === true) {
+      throw signal.reason ?? new Error("Aborted");
+    }
+  };
+  if (signal?.aborted === true) {
+    await body.cancel().catch(() => {});
+    throwIfAborted();
   }
   const reader = body.getReader();
+  const onAbort = () => void reader.cancel().catch(() => {});
+  signal?.addEventListener("abort", onAbort, { once: true });
   const chunks: Array<Uint8Array> = [];
   let total = 0;
-  const pump = async (): Promise<BodyRead> => {
+  try {
     for (;;) {
       const { done, value } = await reader.read();
+      // Cancelling ends the pending read as if the body were done.
+      throwIfAborted();
       if (done) {
         break;
       }
@@ -181,15 +229,17 @@ const readCappedBody = (
       }
       chunks.push(value);
     }
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return { kind: "ok", bytes };
-  };
-  return pump();
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { kind: "ok", bytes };
 };
 
 /** `OPTIONS`: answers a browser's preflight for the methods and headers we forward. */
@@ -231,8 +281,21 @@ export const handleIngestRequest = Effect.gen(function* () {
   if (method === "OPTIONS") {
     return preflight(request.headers["access-control-request-headers"], target.methods);
   }
-  if (method !== "GET" && (method !== "POST" || target.kind !== "ingest")) {
+  if (method !== (target.kind === "remote-config" ? "GET" : "POST")) {
     return plainStatus(405, "Method not allowed", { allow: target.methods });
+  }
+  if (proxy.allowsAddress !== undefined) {
+    const address = request.headers["cf-connecting-ip"] ?? "unknown";
+    if (!(yield* proxy.allowsAddress(address))) {
+      return plainStatus(429, "Too many requests", { "retry-after": "60" });
+    }
+  }
+  const projectToken = Redacted.value(proxy.setUp.projectToken);
+  if (
+    target.kind === "capture-v1" &&
+    !isOwnBearer(request.headers["authorization"], projectToken)
+  ) {
+    return plainStatus(403, "Forbidden");
   }
 
   const declared = request.headers["content-length"];
@@ -258,6 +321,25 @@ export const handleIngestRequest = Effect.gen(function* () {
     }
     bytes = read.value.bytes;
   }
+  if (target.kind === "ingest") {
+    const body = bytes;
+    const check = yield* Effect.promise(() =>
+      checkIngestToken(
+        {
+          query: url.searchParams,
+          contentType: request.headers["content-type"],
+          contentEncoding: request.headers["content-encoding"],
+          body,
+        },
+        projectToken,
+      ),
+    );
+    if (check !== "ours") {
+      return check === "too-large"
+        ? plainStatus(413, "Payload too large")
+        : plainStatus(403, "Forbidden");
+    }
+  }
 
   // Ask PostHog for uncompressed responses so we never pass raw gzip/Brotli
   // bytes back without `content-encoding` (Cloudflare Workers can stream
@@ -269,17 +351,44 @@ export const handleIngestRequest = Effect.gen(function* () {
       headers[name] = value;
     }
   }
+  if (target.kind === "ingest" && headers["content-type"] !== undefined) {
+    // Exactly the type the check went by: parameters could make PostHog read another.
+    headers["content-type"] = mediaTypeOf(headers["content-type"]);
+  }
+  if (target.kind === "capture-v1") {
+    for (const name of captureV1Headers) {
+      const value = request.headers[name];
+      if (value !== undefined) {
+        headers[name] = value;
+      }
+    }
+    // Set anew from our own token, never copied from the request.
+    headers["authorization"] = `Bearer ${projectToken}`;
+  }
   const fetchFn = proxy.fetch;
 
+  // One deadline for the whole answer: PostHog may send its headers and then
+  // stall. Passing it interrupts this, which aborts `signal`, and with it
+  // both the request and the body still being read.
   const upstream = yield* Effect.tryPromise({
-    try: (signal) =>
-      fetchFn(target.url, {
+    try: async (signal) => {
+      const response = await fetchFn(target.url, {
         method,
         headers,
         ...(bytes === undefined ? {} : { body: bytes }),
         redirect: "manual",
         signal,
-      }),
+      });
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel().catch(() => {});
+        return undefined;
+      }
+      // Read here so Fetch decodes any compression even if PostHog ignored
+      // `accept-encoding: identity`, matching the omitted `content-encoding`
+      // header on our answer.
+      const read = await readCappedBody(response.body, maxIngestResponseBytes, signal);
+      return read.kind === "ok" ? { response, bytes: read.bytes } : undefined;
+    },
     catch: () => "unreachable" as const,
   }).pipe(
     Effect.timeoutOrElse({
@@ -296,11 +405,11 @@ export const handleIngestRequest = Effect.gen(function* () {
     yield* Effect.logWarning("The PostHog ingest proxy could not reach PostHog.");
     return plainStatus(502, "Bad gateway");
   }
-  const response = upstream.success;
-  if (response.status >= 300 && response.status < 400) {
-    yield* Effect.promise(() => response.body?.cancel().catch(() => {}) ?? Promise.resolve());
+  if (upstream.success === undefined) {
+    yield* Effect.logWarning("The PostHog ingest proxy received a redirect or an oversized reply.");
     return plainStatus(502, "Bad gateway");
   }
+  const { response, bytes: responseBytes } = upstream.success;
 
   const answerHeaders: Record<string, string> = { ...corsHeaders };
   for (const name of forwardedResponseHeaders) {
@@ -312,17 +421,6 @@ export const handleIngestRequest = Effect.gen(function* () {
   if (answerHeaders["cache-control"] === undefined) {
     answerHeaders["cache-control"] = "no-store";
   }
-  // Read the upstream body here so Fetch decodes any compression even if
-  // PostHog ignored `accept-encoding: identity`, matching the omitted
-  // `content-encoding` header on our answer.
-  const responseRead = yield* Effect.tryPromise(() =>
-    readCappedBody(response.body, maxIngestResponseBytes),
-  ).pipe(Effect.option);
-  if (Option.isNone(responseRead) || responseRead.value.kind === "too-large") {
-    yield* Effect.logWarning("The PostHog ingest proxy received an unreadable or oversized reply.");
-    return plainStatus(502, "Bad gateway");
-  }
-  const responseBytes = responseRead.value.bytes;
   if (responseBytes === undefined) {
     return HttpServerResponse.empty({
       status: response.status,

@@ -1138,6 +1138,19 @@ export const openCacheDb = async (driver: SqliteDriver) => {
       );
     },
 
+    /** Sets several of the phone's own settings together: all of them, or none. */
+    setDeviceMetaEntries: async (entries: Readonly<Record<string, string>>): Promise<void> => {
+      const rows = Object.entries(entries);
+      if (rows.length === 0) {
+        return;
+      }
+      await write(
+        `INSERT INTO device_meta (key, value) VALUES ${rows.map(() => "(?, ?)").join(", ")}
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+        rows.flat(),
+      );
+    },
+
     /** Drops every row of the account, for signing out: nothing of it stays on the phone. */
     clearAccountData: (accountId: string) =>
       transaction(async () => {
@@ -1448,16 +1461,29 @@ export const openCacheDb = async (driver: SqliteDriver) => {
 
 export type CacheDb = Awaited<ReturnType<typeof openCacheDb>>;
 
-/** `device_meta` keys: the phone's settings, never anything about an account. */
+/**
+ * `device_meta` keys: the phone's settings. Only `telemetryAccounts` and
+ * `sessionReplayAccountId` are about accounts, by opaque id.
+ */
 export const deviceMetaKeys = {
   /** The appearance chosen in Account & Workspace: `system`, `light` or `dark`. */
   appearance: "appearance",
   /**
-   * `0` once the person turned off "Send anonymous usage and crash
-   * diagnostics" (`1` when they turned it back on). A privacy choice of the
-   * phone: Clear local cache and signing out keep it.
+   * `0` once the person turned off "Send usage and crash diagnostics"
+   * (`1` when they turned it back on). A privacy choice of the phone: Clear
+   * local cache and signing out keep it.
    */
   telemetryEnabled: "telemetry_enabled",
+  /**
+   * What the phone knows of each account's own choice on the server, as
+   * JSON (`readAccountConsents` in `@zeke/shared/analyticsConsent`). Signing
+   * out forgets an account's, unless the server still has to hear it.
+   */
+  telemetryAccounts: "telemetry_accounts",
+  /** `1` while the person asks for masked session replay; off when missing. */
+  sessionReplayEnabled: "session_replay_enabled",
+  /** The account that asked for it, or `""` for nobody signed in: it holds for no other. */
+  sessionReplayAccountId: "session_replay_account_id",
   /** `1` once the person chose "Not now" on the Inbox's push prompt. */
   pushPromptDismissed: "push_prompt_dismissed",
   /**

@@ -5,6 +5,7 @@ import {
   PopoverTrigger as PopoverTriggerPrimitive,
 } from "@ui-sdk/react/popover";
 import type { ComponentProps } from "react";
+import { noCaptureClass } from "../../lib/noCapture.ts";
 import { cn } from "../../lib/utils.ts";
 
 // ui-sdk's parts set their own data-slot (popover-trigger, popover-content).
@@ -44,6 +45,7 @@ function PopoverContent<Payload = unknown>({
     <PopoverContentPrimitive<Payload>
       sideOffset={sideOffset}
       className={cn(
+        noCaptureClass,
         "window-no-drag z-50 w-72 rounded-md border bg-popover p-4 text-popover-foreground shadow-md outline-hidden",
         className,
       )}

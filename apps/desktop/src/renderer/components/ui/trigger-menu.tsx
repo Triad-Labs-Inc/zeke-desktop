@@ -11,6 +11,7 @@ import {
   type TriggerDefinition,
 } from "@ui-sdk/react/trigger-menu";
 import type { ComponentProps } from "react";
+import { noCaptureClass } from "../../lib/noCapture.ts";
 import { cn } from "../../lib/utils.ts";
 
 // Suggestions opened by a trigger such as "@" in a text box, over ui-sdk's
@@ -58,6 +59,7 @@ function TriggerMenuContent({ className, sideOffset = 6, ...props }: TriggerMenu
     <TriggerMenuContentPrimitive
       sideOffset={sideOffset}
       className={cn(
+        noCaptureClass,
         "window-no-drag z-50 max-h-[min(320px,var(--available-height))] w-80 overflow-y-auto rounded-[8px] border bg-popover p-1 text-popover-foreground shadow-md outline-hidden",
         className,
       )}

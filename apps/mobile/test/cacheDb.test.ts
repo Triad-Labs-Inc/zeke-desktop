@@ -308,6 +308,13 @@ describe("cacheDb", () => {
     await cache.setDeviceMeta(deviceMetaKeys.appearance, "light");
     await cache.clearAccountData("ada");
     expect(await cache.getDeviceMeta(deviceMetaKeys.appearance)).toBe("light");
+    await cache.setDeviceMetaEntries({
+      [deviceMetaKeys.appearance]: "system",
+      [deviceMetaKeys.sessionReplayEnabled]: "1",
+    });
+    expect(await cache.getDeviceMeta(deviceMetaKeys.appearance)).toBe("system");
+    expect(await cache.getDeviceMeta(deviceMetaKeys.sessionReplayEnabled)).toBe("1");
+    await expect(cache.setDeviceMetaEntries({})).resolves.toBeUndefined();
   });
 
   it("keeps meta values per account", async () => {

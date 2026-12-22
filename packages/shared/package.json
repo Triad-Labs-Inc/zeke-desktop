@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./analyticsConsent": "./src/analyticsConsent.ts",
     "./analyticsEvents": "./src/analyticsEvents.ts",
     "./analyticsSanitize": "./src/analyticsSanitize.ts",
     "./avatarTints": "./src/avatarTints.ts",

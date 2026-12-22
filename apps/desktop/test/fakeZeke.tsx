@@ -154,16 +154,19 @@ export const noTelemetry: TelemetryViewEncoded = {
   _tag: "TelemetryView",
   available: false,
   enabled: false,
+  sessionReplayEnabled: false,
+  accountId: null,
   ingestUrl: null,
   appVersion: "0.0.0",
   notice: null,
 };
 
-/** A release build with diagnostics on, the default. */
+/** A release build with diagnostics on for Ada, and session replay off, as at first. */
 export const telemetryOn: TelemetryViewEncoded = {
   ...noTelemetry,
   available: true,
   enabled: true,
+  accountId: adaAccount.id,
   ingestUrl: "https://work.zeke.so/ingest",
 };
 
@@ -878,7 +881,8 @@ export function stubZeke(
   let currentTelemetry = options.telemetry ?? noTelemetry;
   const telemetryListeners = new Set<(view: TelemetryViewEncoded) => void>();
   const telemetryCalls: Array<
-    { name: "getTelemetry" } | { name: "setTelemetryEnabled"; on: boolean }
+    | { name: "getTelemetry" | "retryTelemetrySave" }
+    | { name: "setTelemetryEnabled" | "setSessionReplayEnabled"; on: boolean }
   > = [];
 
   let currentAttachments = options.attachments ?? noAttachmentsView;
@@ -1458,7 +1462,21 @@ export function stubZeke(
     },
     setTelemetryEnabled: (on) => {
       telemetryCalls.push({ name: "setTelemetryEnabled", on });
-      currentTelemetry = { ...currentTelemetry, enabled: on };
+      currentTelemetry = {
+        ...currentTelemetry,
+        enabled: on,
+        sessionReplayEnabled: on && currentTelemetry.sessionReplayEnabled,
+      };
+      return Promise.resolve(currentTelemetry);
+    },
+    setSessionReplayEnabled: (on) => {
+      telemetryCalls.push({ name: "setSessionReplayEnabled", on });
+      currentTelemetry = { ...currentTelemetry, sessionReplayEnabled: on };
+      return Promise.resolve(currentTelemetry);
+    },
+    retryTelemetrySave: () => {
+      telemetryCalls.push({ name: "retryTelemetrySave" });
+      currentTelemetry = { ...currentTelemetry, notice: null };
       return Promise.resolve(currentTelemetry);
     },
     onTelemetryChanged: (listener) => {
