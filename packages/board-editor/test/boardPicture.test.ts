@@ -58,18 +58,30 @@ describe("what an export draws", () => {
   });
 });
 
+const assets = [
+  "50000000-0000-4000-8000-00000000000a",
+  "50000000-0000-4000-8000-00000000000b",
+] as const;
+
 const draw = (
   items: ReadonlyArray<NewWhiteboardItem>,
-  options: { readonly card?: BoardCard; readonly signal?: AbortSignal } = {},
+  options: {
+    readonly card?: BoardCard;
+    readonly cardOf?: () => BoardCard;
+    readonly signal?: AbortSignal;
+    readonly readPicture?: () => Promise<string | null>;
+  } = {},
 ) => {
   const model = modelOf(items);
   return drawBoardPicture(model, boardPartOf(model, null)!, {
-    cardOf: () => options.card ?? { status: "locked" },
+    cardOf: options.cardOf ?? (() => options.card ?? { status: "locked" }),
     measure,
-    readPicture: () => Promise.resolve(null),
+    readPicture: options.readPicture ?? (() => Promise.resolve(null)),
     signal: options.signal ?? new AbortController().signal,
   });
 };
+
+const readPicture = () => Promise.resolve("data:,");
 
 describe("drawing it", () => {
   let canvas: ReturnType<typeof recordingCanvas>;
@@ -99,11 +111,67 @@ describe("drawing it", () => {
     const picture = {
       type: "picture",
       box: [0, 400, 200, 200],
-      assetId: "50000000-0000-4000-8000-00000000000a",
+      assetId: assets[0],
     } as const;
     await draw([cardItem("card"), picture], { card: ready() });
     expect(canvas.texts()).toContain("Exit interviews");
     expect(canvas.texts()).toContain("Picture not available");
+  });
+
+  it("leaves out a card that was lost while the board was drawn", async () => {
+    let card = ready();
+    const picture = { type: "picture", box: [0, -900, 200, 200], assetId: assets[0] } as const;
+    await draw([picture, cardItem("card")], {
+      cardOf: () => card,
+      readPicture: () => {
+        card = { status: "loading" };
+        return Promise.resolve(null);
+      },
+    });
+    expect(canvas.texts()).not.toContain("Exit interviews");
+    expect(canvas.texts()).toContain("Couldn’t load this");
+  });
+
+  it("gives back the canvas and every shrunk picture, done, failed or given up", async () => {
+    const canvases: Array<HTMLCanvasElement> = [];
+    const create = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation((name: string) => {
+      const made = create(name);
+      if (made instanceof HTMLCanvasElement) canvases.push(made);
+      return made;
+    });
+    class LargeImage {
+      src = "";
+      readonly naturalWidth = 9_000;
+      readonly decode = () => Promise.resolve();
+    }
+    vi.stubGlobal("Image", LargeImage);
+    let made = 0;
+    const close = vi.fn<() => void>();
+    let stop: AbortController | null = null;
+    vi.stubGlobal("createImageBitmap", () => {
+      made += 1;
+      stop?.abort();
+      return Promise.resolve({ width: 10, height: 10, close });
+    });
+    const items = assets.map(
+      (assetId, index) => ({ type: "picture", box: [index * 300, 0, 200, 200], assetId }) as const,
+    );
+    const expectReleased = (pictures: number) => {
+      expect(made).toBe(pictures);
+      expect(close).toHaveBeenCalledTimes(pictures);
+      expect(canvases.length).toBeGreaterThan(0);
+      for (const each of canvases) expect([each.width, each.height]).toEqual([0, 0]);
+    };
+    await draw(items, { readPicture });
+    expectReleased(2);
+    stop = new AbortController();
+    await expect(draw(items, { readPicture, signal: stop.signal })).rejects.toThrow(/abort/i);
+    expectReleased(3);
+    stop = null;
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(null));
+    await expect(draw(items, { readPicture })).rejects.toThrow(/could not be made/);
+    expectReleased(5);
   });
 
   it("stops when it is given up, and draws the board as it was when it began", async () => {

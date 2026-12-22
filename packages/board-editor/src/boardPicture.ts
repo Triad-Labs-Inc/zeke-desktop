@@ -93,7 +93,7 @@ export const boardPartOf = (
 
 const untilNextTurn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-/** A picture no larger than it is drawn: a board may hold hundreds. */
+/** A picture no larger than it is drawn: a board may hold hundreds. The caller lets go of it. */
 const pictureAt = async (address: string, width: number): Promise<CanvasImageSource> => {
   const image = new Image();
   image.src = address;
@@ -106,33 +106,52 @@ const pictureAt = async (address: string, width: number): Promise<CanvasImageSou
       });
 };
 
+/** Gives a shrunk picture's memory back now: the page's own cleanup may come much later. */
+const letGoOf = (picture: PictureState) => {
+  if (picture.status === "ready" && "close" in picture.image) picture.image.close();
+};
+
 /**
  * Draws `part` in the light theme and the board's own look, as the screen
  * does, and answers it as a PNG. It is drawn a little at a time, so the
- * window goes on answering, and each card as this person sees it now.
+ * window goes on answering, and each card as this person sees it when its
+ * turn comes: one they lost meanwhile is no longer in it.
  */
 export const drawBoardPicture = async (
   model: BoardModel,
-  { entries, bounds, width, height, scale }: BoardPart,
+  part: BoardPart,
   options: BoardPictureOptions & {
     readonly cardOf: (card: WhiteboardCard) => BoardCard;
     readonly measure: MeasureText;
   },
 ): Promise<Blob> => {
-  const { signal, readPicture, onProgress, measure } = options;
   const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = part.width;
+  canvas.height = part.height;
+  try {
+    return await drawOn(canvas, model, part, options);
+  } finally {
+    // Its memory goes now, not when the page next cleans up.
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+};
+
+const drawOn = async (
+  canvas: HTMLCanvasElement,
+  model: BoardModel,
+  { entries, bounds, width, height, scale }: BoardPart,
+  options: Parameters<typeof drawBoardPicture>[2],
+): Promise<Blob> => {
+  const { signal, readPicture, onProgress, measure } = options;
   // Kept in memory rather than on the graphics card, which would draw it all at the end, at once.
   const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
   if (context === null) throw new Error("This page cannot draw a picture.");
   const theme = boardThemes.light;
   const paint: Paint = { theme, look: model.look, zoom: scale, pixelRatio: 1, isRough: false };
   const curves = new Map<string, ArrowCurve>();
-  const cards = new Map<WhiteboardCardTarget, BoardCard>();
   for (const { id, item } of entries) {
     if (item.type === "arrow") curves.set(id, model.curveOf(item));
-    if (item.type === "card") cards.set(item.target, options.cardOf(item));
   }
   let picture: PictureState = { status: "failed" };
   const painter = new ItemPainter(
@@ -140,7 +159,11 @@ export const drawBoardPicture = async (
     measure,
     { get: () => picture, startDrawing: () => undefined },
     {
-      cardOf: ({ target }) => cards.get(target) ?? { status: "failed" },
+      cardOf: (item) => {
+        const card = options.cardOf(item);
+        // Asked for before the drawing began: what still loads was dropped since.
+        return card.status === "loading" ? { status: "failed" } : card;
+      },
       onSharper: () => undefined,
     },
   );
@@ -150,43 +173,46 @@ export const drawBoardPicture = async (
   context.lineCap = "round";
   context.lineJoin = "round";
   let turnEnds = performance.now() + turnMs;
-  for (const [index, { id, item }] of entries.entries()) {
-    signal.throwIfAborted();
-    if (item.type === "picture") {
-      picture = await readPicture(item.assetId)
-        .then(async (address): Promise<PictureState> =>
-          address === null
-            ? { status: "failed" }
-            : { status: "ready", image: await pictureAt(address, item.box[2] * scale) },
-        )
-        .catch((): PictureState => ({ status: "failed" }));
+  try {
+    for (const [index, { id, item }] of entries.entries()) {
       signal.throwIfAborted();
+      if (item.type === "picture") {
+        letGoOf(picture);
+        picture = await readPicture(item.assetId)
+          .then(async (address): Promise<PictureState> =>
+            address === null
+              ? { status: "failed" }
+              : { status: "ready", image: await pictureAt(address, item.box[2] * scale) },
+          )
+          .catch((): PictureState => ({ status: "failed" }));
+        signal.throwIfAborted();
+      }
+      // Each its own drawing: a card's slide is then drawn at once, not when its turn comes.
+      painter.startDrawing();
+      painter.draw(
+        item,
+        {
+          box: item.type === "arrow" ? [0, 0, 0, 0] : item.box,
+          lifted: false,
+          straight: false,
+          hidesText: false,
+        },
+        paint,
+        curves.get(id) ?? null,
+      );
+      painter.forgetItem(id);
+      painter.forgetCards();
+      if (performance.now() > turnEnds) {
+        onProgress?.((index + 1) / entries.length);
+        await untilNextTurn();
+        turnEnds = performance.now() + turnMs;
+      }
     }
-    // Each its own drawing: a card's slide is then drawn at once, not when its turn comes.
-    painter.startDrawing();
-    painter.draw(
-      item,
-      {
-        box: item.type === "arrow" ? [0, 0, 0, 0] : item.box,
-        lifted: false,
-        straight: false,
-        hidesText: false,
-      },
-      paint,
-      curves.get(id) ?? null,
-    );
-    painter.forgetItem(id);
-    painter.forgetCards();
-    if (performance.now() > turnEnds) {
-      onProgress?.((index + 1) / entries.length);
-      await untilNextTurn();
-      turnEnds = performance.now() + turnMs;
-    }
+  } finally {
+    letGoOf(picture);
   }
   signal.throwIfAborted();
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-  // Its memory goes now, not when the page next cleans up.
-  canvas.width = 0;
   if (blob === null) throw new Error("The picture could not be made.");
   signal.throwIfAborted();
   return blob;
