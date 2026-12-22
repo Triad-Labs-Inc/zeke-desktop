@@ -23,7 +23,7 @@ global timeouts.
    those suites, and always restore every spy after its test. (`apps/desktop`'s `isolated` project
    isolates `.test.tsx` renderer files and the explicit `isolatedNodeTests` list in
    `apps/desktop/vitest.config.ts`; `packages/doc-format` keeps isolation so its jsdom file does
-   not leak DOM globals into Node tests; `packages/doc-editor` runs in jsdom.)
+   not leak DOM globals into Node tests; `packages/doc-editor` and `packages/board-editor` run in jsdom.)
 2. **One Postgres pool per route test:** Route tests use `makeSignInServer` with
    `makeScopedDatabaseForTests` / `makeScopedAuthDatabaseForTests` so one pool serves the test file
    instead of opening thousands of per-request Postgres connections.

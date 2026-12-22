@@ -34,12 +34,12 @@ Messages cache locally in `node:sqlite`, offline sends queue automatically, and 
 2. **Postgres is the single source of truth.** Workspace `Room`s keep only short-lived state (presence, typing, routing notes) and rebuild on wake. Two owner-approved exceptions: (a) a doc room (`DocRoom`) holds a collaborative doc's, deck's, or workbook's authoritative editing copy (Yjs updates) in its Durable Object SQLite storage and projects a readable copy to Postgres while access stays in Postgres; (b) **Agentic Studio** in `apps/desktop` keeps private chats, runs, projects, worktrees, checkpoints, and the private file library in an authoritative per-`(accountId, workspaceId)` local SQLite database strictly separate from the disposable server cache.
 3. **A channel can move to its own room later.** Message sequence numbers are per channel and issued by Postgres in the insert transaction.
 4. **Logins stay where they belong.** Desktop session tokens live in Electron's main process (`safeStorage`), never the renderer; mobile session tokens live in OS secure storage (`expo-secure-store`: iOS Keychain / Android Keystore). Users sign in to their local agent CLIs (Claude Code, Codex, Antigravity, OpenCode, Pi) and `gh` in those tools; Zeke never stores provider or GitHub credentials. Slack tokens are encrypted in Postgres.
-5. **Effect on server, main process, and runner; plain React in windows and mobile.** Product rules depend on Effect services with tagged errors; Cloudflare and Electron implementations are Layers. Wrap each Promise SDK in one module. `apps/desktop/src/studio` stays plain Node (no Effect, no Electron) so main and runner share it; `apps/mobile`, `@zeke/doc-format`, `@zeke/doc-editor`, and `@zeke/doc-sync` stay Effect-free (and ES2022 for Hermes where mobile bundles them).
+5. **Effect on server, main process, and runner; plain React in windows and mobile.** Product rules depend on Effect services with tagged errors; Cloudflare and Electron implementations are Layers. Wrap each Promise SDK in one module. `apps/desktop/src/studio` stays plain Node (no Effect, no Electron) so main and runner share it; `apps/mobile`, `@zeke/doc-format`, `@zeke/doc-editor`, `@zeke/board-editor`, and `@zeke/doc-sync` stay Effect-free (and ES2022 for Hermes where mobile bundles them).
 6. **One Schema per event.** Server and desktop import the same Effect `Schema` from `@zeke/shared` for every wire contract.
 7. **Official SDKs where one works on Workers.** Slack is the exception: call Slack's Web API with plain `fetch` in `apps/server/src/slack/slackApi.ts` with `@slack/types` and Web Crypto signature verification (`@slack/web-api` fails on Workers).
 8. **Infrastructure is the Alchemy Stack.** Declare every cloud resource in `alchemy.run.ts`; no `wrangler.toml` or hand-created resources.
 9. **Secrets live in Infisical.** `prod` stage reads Infisical `prod`; everything else reads `dev`. Never store real secrets in `.env` files.
-10. **Pin beta/RC and internals-coupled deps to exact versions.** Keep `alchemy`, `@alchemy.run/*`, `drizzle-orm`, `drizzle-kit`, `@ui-sdk/*`, `better-auth`, `@better-auth/*`, `pdfjs-dist`, `yjs`, `y-protocols`, `lib0`, `@tiptap/*`, `@ironcalc/wasm-xlsx`, `pptxgenjs`, `@anthropic-ai/claude-agent-sdk`, `react-native-webview`, and `expo-share-intent` pinned and upgrade deliberately.
+10. **Pin beta/RC and internals-coupled deps to exact versions.** Keep `alchemy`, `@alchemy.run/*`, `drizzle-orm`, `drizzle-kit`, `@ui-sdk/*`, `better-auth`, `@better-auth/*`, `pdfjs-dist`, `yjs`, `y-protocols`, `lib0`, `@tiptap/*`, `@ironcalc/wasm-xlsx`, `pptxgenjs`, `perfect-freehand`, `@fontsource-variable/shantell-sans`, `@anthropic-ai/claude-agent-sdk`, `react-native-webview`, and `expo-share-intent` pinned and upgrade deliberately.
 
 ## Do not add
 
@@ -50,7 +50,7 @@ Ask before breaking one of these:
 - Clerk or Better Auth organization/multi-session plugins.
 - `@zeke/db` in `apps/desktop` or `apps/mobile`, or any Postgres query outside `packages/db`.
 - `wrangler` configs, Redis, a second database, or a dedicated search service (search is Postgres full-text).
-- Radix, Base UI, React Aria, shadcn CLI primitives, or `@ui-sdk/*` / `frimousse` imports outside `apps/desktop/src/renderer/components/ui`, or any third-party UI component library in `packages/doc-editor`.
+- Radix, Base UI, React Aria, shadcn CLI primitives, or `@ui-sdk/*` / `frimousse` imports outside `apps/desktop/src/renderer/components/ui`, or any third-party UI component library in `packages/doc-editor` or `packages/board-editor`.
 - `lucide-react-native` barrel imports in `apps/mobile` (import icons from `src/ui/icons.ts` because Metro does not tree-shake).
 - `pdfjs-dist` imports outside `lib/pdf.ts` and `lib/pdfWorker.ts`.
 - Email as a sign-in method (sign-in is Google only; email delivers invite links only) or any store for local agent CLI (Claude Code, Codex, Antigravity, OpenCode, Pi) or GitHub (`gh`) credentials.
@@ -96,6 +96,7 @@ Most code changes do not need a documentation change. Agents can read the code.
 - `packages/shared`: Effect `Schema` wire contracts and pure Effect-free helpers (`lowercase` filenames) safe for the renderer and mobile bundles.
 - `packages/doc-format`: Effect-free, ES2022 shared Yjs + Tiptap document format for prose docs, decks (Slides), and workbooks (Sheets).
 - `packages/doc-editor`: Effect-free shared Tiptap prose editor UI (plain React, zero third-party UI libraries) mounted in both desktop and the mobile WebView.
+- `packages/board-editor`: Effect-free whiteboard canvas and tools (plain React and a 2D canvas, zero third-party UI libraries); its host brings syncing, presence, the header, and uploads.
 - `packages/doc-sync`: Effect-free, ES2022 Yjs binary sync state machine shared by desktop main and mobile.
 - `alchemy.run.ts`: The Alchemy Stack declaring every Cloudflare and PlanetScale resource.
 
