@@ -1,12 +1,14 @@
 import type {
   WhiteboardBox,
+  WhiteboardCard,
   WhiteboardItem,
   WhiteboardLook,
   WhiteboardShape,
 } from "@zeke/shared/whiteboard";
 import type { ArrowCurve } from "./arrowCurve.ts";
 import type { BoardTheme } from "./boardTheme.ts";
-import { drawCardContent } from "./cards.ts";
+import { CardPainter } from "./cardPainter.ts";
+import type { BoardCard, BoardCardContent } from "./cards.ts";
 import { pointsInBox, strokeOutline } from "./penStroke.ts";
 import type { PictureStore } from "./pictures.ts";
 import { cleanArrow, cleanOutline, sketchyArrow, sketchyOutline, stickyTilt } from "./sketch.ts";
@@ -62,31 +64,55 @@ interface Kept {
 export class ItemPainter {
   readonly #context: CanvasRenderingContext2D;
   readonly #measure: MeasureText;
-  readonly #pictures: PictureStore;
+  readonly #pictures: Pick<PictureStore, "get" | "startDrawing">;
   readonly #kept = new Map<string, Kept>();
   readonly #strokes = new WeakMap<Uint8Array, { readonly key: string; readonly path: Path2D }>();
   #shadow: { readonly key: string; readonly image: HTMLCanvasElement } | null = null;
   readonly #baselines = new Map<string, number>();
+  readonly #cards: CardPainter;
+  readonly #cardOf: (card: WhiteboardCard) => BoardCard;
 
-  constructor(context: CanvasRenderingContext2D, measure: MeasureText, pictures: PictureStore) {
+  constructor(
+    context: CanvasRenderingContext2D,
+    measure: MeasureText,
+    pictures: Pick<PictureStore, "get" | "startDrawing">,
+    cards: {
+      readonly cardOf: (card: WhiteboardCard) => BoardCard;
+      /** A card can be drawn sharper than it was, in a drawing to come. */
+      readonly onSharper: () => void;
+    } = { cardOf: () => ({ status: "loading" }), onSharper: () => undefined },
+  ) {
     this.#context = context;
     this.#measure = measure;
     this.#pictures = pictures;
+    this.#cards = new CardPainter(context, measure, cards.onSharper);
+    this.#cardOf = cards.cardOf;
   }
 
   forgetItem(id: string): void {
     this.#kept.delete(id);
   }
 
+  /** Lets go of what was drawn of cards that show something else by now. */
+  keepCurrentCards(contentOf: (id: string) => BoardCardContent | null): void {
+    this.#cards.keepCurrent(contentOf);
+  }
+
+  forgetCards(): void {
+    this.#cards.clear();
+  }
+
   /** Lays out every text again: the fonts arrived. */
   forgetText(): void {
     this.#baselines.clear();
+    this.#cards.clear();
     for (const kept of this.#kept.values()) delete kept.text;
   }
 
   /** A new drawing of the whole board begins. */
   startDrawing(): void {
     this.#pictures.startDrawing();
+    this.#cards.startDrawing();
   }
 
   /** All that shows is drawn. */
@@ -128,14 +154,16 @@ export class ItemPainter {
       case "picture":
         this.#drawPicture(item, state, paint);
         break;
-      case "card":
+      case "card": {
+        const card = this.#cardOf(item);
         this.#drawBox(item.id, "rect", state, paint, {
-          fill: paint.theme.cardFill,
+          fill: card.status === "locked" ? paint.theme.lockedFill : paint.theme.cardFill,
           outline: paint.theme.cardOutline,
-          radius: 10,
+          radius: 12,
         });
-        if (paint.zoom > 0.2) drawCardContent(context, state.box, paint.theme);
+        if (paint.zoom > 0.2) this.#cards.draw(item.id, state.box, card, paint);
         break;
+      }
     }
     context.restore();
   }

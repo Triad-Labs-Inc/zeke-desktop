@@ -1,6 +1,7 @@
 import type { Ref } from "react";
 import type { BoardController, BoardSnapshot } from "./boardController.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
+import { CardChoice, OpenCardButton } from "./CardControls.tsx";
 import { ColorButton } from "./ColorButton.tsx";
 import { DeleteIcon, LargerIcon, SmallerIcon, ToBackIcon, ToFrontIcon } from "./icons.tsx";
 import { fillColors, fontSizes, lineColors } from "./tools.ts";
@@ -39,9 +40,22 @@ export function SelectionBar({
       aria-label="Selection"
       data-board-popup=""
       // The text field stays open while its item's colour changes.
-      onPointerDown={(event) => event.preventDefault()}
-      onMouseDown={(event) => event.preventDefault()}
+      onPointerDown={keepFocus}
+      onMouseDown={keepFocus}
     >
+      {snapshot.card?.status === "ready" && (
+        <>
+          <OpenCardButton controller={controller} card={snapshot.card.item} />
+          {/* Another card's list starts closed. */}
+          <CardChoice
+            key={snapshot.card.item.id}
+            controller={controller}
+            card={snapshot.card.item}
+            onUsed={onUsed}
+          />
+          <span className="zeke-board-divider" />
+        </>
+      )}
       {colors !== null && (
         <>
           {(colors === "fills" ? fillColors : lineColors).map((color) => (
@@ -102,6 +116,16 @@ export function SelectionBar({
     </div>
   );
 }
+
+/** Pressing the bar must not take the focus from the board, but its own fields need it. */
+const keepFocus = (event: {
+  readonly target: EventTarget;
+  readonly preventDefault: () => void;
+}) => {
+  if (!(event.target instanceof Element && event.target.closest("input") !== null)) {
+    event.preventDefault();
+  }
+};
 
 const edgeRoom = 10;
 const overSelection = 14;

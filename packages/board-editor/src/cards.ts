@@ -1,29 +1,132 @@
-import type { WhiteboardCard } from "@zeke/shared/whiteboard";
-import type { BoardTheme } from "./boardTheme.ts";
+import type { StudioChartSpec } from "@zeke/shared/studioCharts";
+import type { WhiteboardCard, WhiteboardCardTarget } from "@zeke/shared/whiteboard";
 
 /**
- * All the canvas knows of a card: what is drawn inside its outline, and
- * what a screen reader calls it. The document holds only ids; what they
- * show is each person's own to see, so it never comes from the board.
+ * What the canvas knows of a card. The document holds only where a card
+ * points; what it shows is each person's own to see, so it comes from the
+ * host, is drawn, and goes nowhere else: not into the document, the
+ * clipboard, or what the others are sent.
  */
 
-export const drawCardContent = (
-  context: CanvasRenderingContext2D,
-  [, , width, height]: WhiteboardCard["box"],
-  theme: BoardTheme,
-): void => {
-  context.fillStyle = theme.placeholder;
-  const lines: ReadonlyArray<readonly [top: number, share: number]> = [
-    [20, 0.45],
-    [44, 0.85],
-    [62, 0.7],
-  ];
-  for (const [top, share] of lines) {
-    if (top + 10 > height - 12) break;
-    context.beginPath();
-    context.roundRect(16, top, Math.max(0, (width - 32) * share), 8, 4);
-    context.fill();
-  }
+export interface BoardCardCell {
+  readonly text: string;
+  readonly align: "left" | "center" | "right";
+  readonly bold: boolean;
+  readonly isNumber: boolean;
+}
+
+/** A picture drawn from lines, so it can be drawn at any size. */
+export interface BoardCardPicture {
+  readonly image: CanvasImageSource;
+  readonly width: number;
+  readonly height: number;
+}
+
+export type BoardCardBody =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "cells"; readonly rows: ReadonlyArray<ReadonlyArray<BoardCardCell>> }
+  | { readonly kind: "chart"; readonly chart: StudioChartSpec }
+  | { readonly kind: "picture"; readonly picture: BoardCardPicture }
+  /** A quiet line in place of what it would show. */
+  | { readonly kind: "note"; readonly text: string }
+  | { readonly kind: "loading" };
+
+export interface BoardCardContent {
+  /** A document's title, or a message's author. */
+  readonly title: string;
+  /** What it is ("Sheet"), or where a message was written ("# support"). */
+  readonly place: string;
+  readonly body: BoardCardBody;
+  readonly footer: { readonly text: string; readonly isNew: boolean } | null;
+  /** What a screen reader calls it. */
+  readonly label: string;
+}
+
+/**
+ * One card for this person now. `locked` says nothing of why, nor of what
+ * the card points at; until an answer came it is `loading`, never locked.
+ */
+export type BoardCard =
+  | { readonly status: "loading" }
+  | { readonly status: "failed" }
+  | { readonly status: "locked" }
+  | { readonly status: "ready"; readonly content: BoardCardContent };
+
+/** Something to put on the board, as the search lists it. */
+export interface BoardCardResult {
+  readonly key: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly target: WhiteboardCardTarget;
+}
+
+export interface BoardCardResults {
+  readonly results: ReadonlyArray<BoardCardResult>;
+  readonly isSearching: boolean;
+  /** Why some of what matches may be missing; `null` when nothing is. */
+  readonly problem: string | null;
+}
+
+/** A part of its document a card can show. */
+export interface BoardCardChoice {
+  readonly label: string;
+  readonly target: WhiteboardCardTarget;
+}
+
+export interface BoardCardChoices {
+  /** "Slide", or "Show". */
+  readonly name: string;
+  readonly choices: ReadonlyArray<BoardCardChoice>;
+  /** For a sheet, the target that shows `range` of what is chosen; `null` for no range. */
+  readonly withRange?: (range: string) => WhiteboardCardTarget | null;
+  readonly range?: string;
+}
+
+export interface BoardCardHost {
+  /** What is known of a card now; asks for nothing. */
+  readonly get: (target: WhiteboardCardTarget) => BoardCard;
+  /** The cards on the screen or close to it, nearest the middle first. Told at each drawing. */
+  readonly show: (targets: ReadonlyArray<WhiteboardCardTarget>) => void;
+  readonly subscribe: (listener: () => void) => () => void;
+  /** Goes to the document or message itself. */
+  readonly open: (target: WhiteboardCardTarget) => void;
+  /** What a link names; `null` when it is not a card's. */
+  readonly readLink: (link: string) => Promise<WhiteboardCardTarget | null>;
+  /**
+   * Finds what `query` names, recent things for an empty one: `onFound`
+   * hears what there is at once, then more. Returns what stops it.
+   */
+  readonly search: (query: string, onFound: (found: BoardCardResults) => void) => () => void;
+  /** What else of its document a card could show, once that is known. */
+  readonly choices: (target: WhiteboardCardTarget) => BoardCardChoices | null;
+}
+
+export const cardWords = {
+  locked: "You can’t open this",
+  failed: "Couldn’t load this",
+} as const;
+
+const loadingCard: BoardCard = { status: "loading" };
+
+/** What `host` knows of a card; without a host every card waits. */
+export const cardOf = (
+  host: Pick<BoardCardHost, "get"> | null,
+  { target }: WhiteboardCard,
+): BoardCard => host?.get(target) ?? loadingCard;
+
+/** What a screen reader says for a card. */
+export const cardLabel = (card: BoardCard): string => {
+  if (card.status === "ready") return card.content.label;
+  if (card.status === "locked") return "You can't open this";
+  return card.status === "failed" ? "Card, couldn't load" : "Card, loading";
 };
 
-export const cardLabel = (_card: WhiteboardCard): string => "Card";
+/** The size of a new card, in board units: room for what its kind shows. */
+export const newCardSizes: Readonly<
+  Record<WhiteboardCardTarget["kind"], readonly [width: number, height: number]>
+> = {
+  doc: [300, 146],
+  message: [312, 118],
+  sheets: [320, 216],
+  slides: [320, 250],
+};

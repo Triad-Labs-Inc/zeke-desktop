@@ -1,6 +1,6 @@
-import type { WhiteboardItem } from "@zeke/shared/whiteboard";
+import type { WhiteboardCard, WhiteboardItem } from "@zeke/shared/whiteboard";
 import type { BoardEntry, BoardModel } from "./boardModel.ts";
-import { cardLabel } from "./cards.ts";
+import { type BoardCard, cardLabel } from "./cards.ts";
 import { shapeNames, toolNames } from "./tools.ts";
 
 /**
@@ -43,7 +43,11 @@ const named = (name: string, text: string) => {
 };
 
 /** What a screen reader says for an item: its type and its text. */
-export const describeItem = (model: BoardModel, item: WhiteboardItem): string => {
+export const describeItem = (
+  model: BoardModel,
+  item: WhiteboardItem,
+  cardOf: (card: WhiteboardCard) => BoardCard,
+): string => {
   switch (item.type) {
     case "sticky":
     case "text":
@@ -54,7 +58,9 @@ export const describeItem = (model: BoardModel, item: WhiteboardItem): string =>
     case "arrow": {
       const end = (itemId: string | null) => {
         const target = itemId === null ? null : model.item(itemId);
-        return target === null || target.type === "arrow" ? null : describeItem(model, target);
+        return target === null || target.type === "arrow"
+          ? null
+          : describeItem(model, target, cardOf);
       };
       const [from, to] = [end(item.from.itemId), end(item.to.itemId)];
       return `Arrow${from === null ? "" : ` from ${from}`}${to === null ? "" : ` to ${to}`}`;
@@ -64,15 +70,19 @@ export const describeItem = (model: BoardModel, item: WhiteboardItem): string =>
     case "picture":
       return "Picture";
     default:
-      return cardLabel(item);
+      return cardLabel(cardOf(item));
   }
 };
 
 /** What is said when the selection changes. */
-export const describeSelection = (model: BoardModel, selected: ReadonlySet<string>): string => {
+export const describeSelection = (
+  model: BoardModel,
+  selected: ReadonlySet<string>,
+  cardOf: (card: WhiteboardCard) => BoardCard,
+): string => {
   if (selected.size === 0) return "Nothing selected";
   if (selected.size > 1) return `${selected.size.toLocaleString("en")} items selected`;
   const [id] = selected;
   const item = id === undefined ? null : model.item(id);
-  return item === null ? "Nothing selected" : `${describeItem(model, item)}, selected`;
+  return item === null ? "Nothing selected" : `${describeItem(model, item, cardOf)}, selected`;
 };

@@ -14,10 +14,14 @@ import {
 import type * as Y from "yjs";
 import { type BoardController, boardNotices, type BoardSnapshot } from "./boardController.ts";
 import { BoardStage } from "./boardStage.ts";
+import type { BoardPart, BoardPictureOptions } from "./boardPicture.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
+import { CardOpenBar } from "./CardControls.tsx";
+import type { BoardCardHost } from "./cards.ts";
 import type { BoardFullness } from "./fullness.ts";
 import { CloseIcon } from "./icons.tsx";
 import { ItemList } from "./ItemList.tsx";
+import { isOwnKey } from "./keyboard.ts";
 import type { BoardPictureHost } from "./pictures.ts";
 import type { BoardPerson } from "./remotePeople.ts";
 import { placeSelectionBar, SelectionBar } from "./SelectionBar.tsx";
@@ -51,6 +55,10 @@ export interface BoardEditorHandle {
   readonly selectAll: () => void;
   readonly deleteSelected: () => void;
   readonly focus: () => void;
+  /** What an export of the whole board or the selection would draw; `null` for nothing. */
+  readonly partToExport: (which: "whole" | "selection") => BoardPart | null;
+  /** Draws a part as a PNG, its cards as they are known now. */
+  readonly drawPicture: (part: BoardPart, options: BoardPictureOptions) => Promise<Blob>;
 }
 
 export interface BoardEditorProps {
@@ -66,6 +74,8 @@ export interface BoardEditorProps {
   readonly onCursor: (cursor: DocBoardCursor | null) => void;
   /** Without it no picture can be added, and those there show as placeholders. */
   readonly pictures?: BoardPictureHost;
+  /** What cards show this person. Without it none can be added, and those there wait. */
+  readonly cards?: BoardCardHost;
   readonly onStatus?: (status: BoardStatus) => void;
   readonly ref?: Ref<BoardEditorHandle>;
 }
@@ -143,6 +153,7 @@ function Board({
   people,
   onCursor,
   pictures,
+  cards,
   onStatus,
   ref,
 }: BoardEditorProps) {
@@ -193,6 +204,7 @@ function Board({
   useLayoutEffect(() => stage?.controller.setTheme(theme), [stage, theme]);
   useLayoutEffect(() => stage?.controller.setPeople(people), [stage, people]);
   useLayoutEffect(() => stage?.setPictures(pictures ?? null), [stage, pictures]);
+  useLayoutEffect(() => stage?.setCards(cards ?? null), [stage, cards]);
 
   const controller = stage?.controller ?? null;
   const readSnapshot = useCallback(() => controller?.snapshot() ?? null, [controller]);
@@ -219,6 +231,9 @@ function Board({
       selectAll: () => board()?.selectAll(),
       deleteSelected: () => board()?.deleteSelected(),
       focus: () => holder.get()?.focus(),
+      partToExport: (which) => holder.get()?.partToExport(which) ?? null,
+      drawPicture: (part, options) =>
+        holder.get()?.drawPicture(part, options) ?? Promise.reject(new Error("The board closed.")),
     };
   }, [holder]);
 
@@ -237,7 +252,7 @@ function Board({
           !event.metaKey &&
           !event.ctrlKey &&
           !event.altKey;
-        if (!isPictureKey || event.target === field.current) return;
+        if (!isPictureKey || isOwnKey(event.target, event.key)) return;
         if (takesPictures && snapshot?.canEdit === true) pickPicture();
       }}
     >
@@ -262,8 +277,8 @@ function Board({
       </div>
       <p id={helpId} className="zeke-board-hidden">
         {snapshot?.canEdit === true
-          ? "Press a tool's key, then Enter, to add an item. Press Tab for the list of items. Arrow keys move what is selected."
-          : "Press Tab for the list of items. Arrow keys move around the board."}
+          ? "Press a tool's key, then Enter, to add an item. Press Tab for the list of items. Arrow keys move what is selected. Enter opens a card."
+          : "Press Tab for the list of items. Arrow keys move around the board. Enter opens a card."}
       </p>
       {controller !== null && snapshot !== null && (
         <>
@@ -279,6 +294,9 @@ function Board({
               }}
             />
           )}
+          {!snapshot.canEdit && snapshot.card?.status === "ready" && (
+            <CardOpenBar ref={bar} controller={controller} card={snapshot.card.item} />
+          )}
           {snapshot.canEdit && (
             <Toolbar
               controller={controller}
@@ -286,6 +304,7 @@ function Board({
               theme={theme}
               onUsed={focusBoard}
               onAddPicture={takesPictures ? pickPicture : undefined}
+              cards={cards}
             />
           )}
           <ZoomControls controller={controller} zoom={snapshot.zoom} onUsed={focusBoard} />

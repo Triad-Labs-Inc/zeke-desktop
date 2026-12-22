@@ -62,6 +62,7 @@ export class BoardModel {
   readonly #entries = new Map<string, MutableEntry>();
   readonly #grid = new SpatialGrid<MutableEntry>();
   readonly #frames = new Set<MutableEntry>();
+  readonly #cards = new Set<MutableEntry>();
   /** For each item, the arrows whose ends name it, whether or not the board holds it. */
   readonly #arrowsAt = new Map<string, Set<string>>();
   readonly #listeners = new Set<(change: BoardChange) => void>();
@@ -136,6 +137,10 @@ export class BoardModel {
 
   get frames(): ReadonlySet<BoardEntry> {
     return this.#frames;
+  }
+
+  get cards(): ReadonlySet<BoardEntry> {
+    return this.#cards;
   }
 
   get(id: string): BoardEntry | undefined {
@@ -231,6 +236,7 @@ export class BoardModel {
       }
     }
     if (item.type === "frame") this.#frames.add(entry);
+    if (item.type === "card") this.#cards.add(entry);
     this.#measure(entry);
     return entry;
   }
@@ -245,6 +251,7 @@ export class BoardModel {
 
   #unlink(entry: MutableEntry) {
     this.#frames.delete(entry);
+    this.#cards.delete(entry);
     if (entry.item.type !== "arrow") return;
     for (const { itemId } of [entry.item.from, entry.item.to]) {
       const arrows = itemId === null ? undefined : this.#arrowsAt.get(itemId);

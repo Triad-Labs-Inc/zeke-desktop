@@ -1,0 +1,105 @@
+import type { BoardCardPicture } from "./cards.ts";
+import type { Bounds } from "./geometry.ts";
+
+/** The most pixels kept of drawn pictures, about 100 MB. */
+const maxPixels = 24_000_000;
+const smallestSide = 160;
+const largestSide = 2_560;
+
+interface Drawn {
+  readonly canvas: HTMLCanvasElement;
+  drawing: number;
+}
+
+const pixelsOf = ({ canvas }: Drawn) => canvas.width * canvas.height;
+
+/** How many pixels wide a picture shown `pixels` wide is drawn: in steps, so a zoom draws it few times. */
+export const drawnWidth = (pixels: number): number => {
+  const steps = Math.ceil(Math.log2(Math.max(1, pixels / smallestSide)) * 2);
+  return Math.min(largestSide, Math.round(smallestSide * 2 ** (steps / 2)));
+};
+
+/**
+ * Pictures made of lines (a deck's slide), drawn once at the size they show
+ * and then only copied: drawing fifty slides anew for each frame of a pan
+ * would be slow. One is drawn per frame; until its turn a picture shows as
+ * it was drawn before.
+ */
+export class SharpPictures {
+  readonly #drawn = new Map<BoardCardPicture, Drawn>();
+  readonly #onSharper: () => void;
+  #drawing = 0;
+  #hasDrawn = false;
+  #isWaiting = false;
+
+  constructor(onSharper: () => void) {
+    this.#onSharper = onSharper;
+  }
+
+  startDrawing(): void {
+    this.#drawing += 1;
+    this.#hasDrawn = false;
+    this.#isWaiting = false;
+  }
+
+  forget(picture: BoardCardPicture): void {
+    this.#drawn.delete(picture);
+  }
+
+  clear(): void {
+    this.#drawn.clear();
+  }
+
+  draw(
+    context: CanvasRenderingContext2D,
+    picture: BoardCardPicture,
+    { left, top, right, bottom }: Bounds,
+    scale: number,
+  ): void {
+    const wanted = drawnWidth((right - left) * scale);
+    let known = this.#drawn.get(picture);
+    if (known?.canvas.width !== wanted) {
+      if (this.#hasDrawn) this.#drawLater();
+      else {
+        this.#hasDrawn = true;
+        known = this.#drawAt(picture, wanted) ?? known;
+      }
+    }
+    if (known === undefined) return;
+    known.drawing = this.#drawing;
+    // Used last: a Map keeps its order, so the first is the one longest unused.
+    this.#drawn.delete(picture);
+    this.#drawn.set(picture, known);
+    context.drawImage(known.canvas, left, top, right - left, bottom - top);
+  }
+
+  #drawLater() {
+    if (this.#isWaiting) return;
+    this.#isWaiting = true;
+    this.#onSharper();
+  }
+
+  #drawAt(picture: BoardCardPicture, width: number): Drawn | undefined {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = Math.max(1, Math.round((width * picture.height) / picture.width));
+    const context = canvas.getContext("2d");
+    if (context === null) return undefined;
+    context.drawImage(picture.image, 0, 0, canvas.width, canvas.height);
+    const drawn = { canvas, drawing: this.#drawing };
+    this.#drawn.set(picture, drawn);
+    this.#trim();
+    return drawn;
+  }
+
+  #trim() {
+    let pixels = [...this.#drawn.values()].reduce((sum, drawn) => sum + pixelsOf(drawn), 0);
+    for (const [picture, drawn] of this.#drawn) {
+      if (pixels <= maxPixels) return;
+      // What shows stays, or it would be drawn again at once.
+      if (drawn.drawing >= this.#drawing - 1) continue;
+      this.#drawn.delete(picture);
+      pixels -= pixelsOf(drawn);
+    }
+  }
+}

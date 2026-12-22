@@ -87,7 +87,7 @@ export function ItemList({
         if (id === undefined) return;
         if (event.key === "Enter") {
           event.preventDefault();
-          controller.editText(id);
+          controller.activate(id);
         } else if (event.key === " ") {
           event.preventDefault();
           controller.select(selected.has(id) ? [] : [id]);
@@ -106,7 +106,7 @@ export function ItemList({
             aria-setsize={order.length}
             aria-posinset={start + index + 1}
           >
-            {describeItem(controller.model, item)}
+            {describeItem(controller.model, item, controller.cardOf)}
           </div>
         );
       })}

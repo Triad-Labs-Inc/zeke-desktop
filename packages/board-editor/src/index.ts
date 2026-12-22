@@ -4,7 +4,20 @@ export {
   type BoardEditorProps,
   type BoardStatus,
 } from "./BoardEditor.tsx";
+export type { BoardPart, BoardPictureOptions } from "./boardPicture.ts";
 export type { BoardThemeName } from "./boardTheme.ts";
+export type {
+  BoardCard,
+  BoardCardBody,
+  BoardCardCell,
+  BoardCardChoice,
+  BoardCardChoices,
+  BoardCardContent,
+  BoardCardHost,
+  BoardCardPicture,
+  BoardCardResult,
+  BoardCardResults,
+} from "./cards.ts";
 export type { BoardFullness } from "./fullness.ts";
 export type { BoardPictureHost, BoardUploadedPicture } from "./pictures.ts";
 export type { BoardPerson } from "./remotePeople.ts";

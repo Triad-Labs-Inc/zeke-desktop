@@ -1,18 +1,26 @@
 import type { DocBoardCursor } from "@zeke/shared/docSyncProtocol";
-import type { WhiteboardPoint } from "@zeke/shared/whiteboard";
+import type { WhiteboardCard, WhiteboardPoint } from "@zeke/shared/whiteboard";
 import type * as Y from "yjs";
 import { whiteboardItemText } from "@zeke/doc-format/whiteboardEditing";
 import { BoardController } from "./boardController.ts";
+import {
+  type BoardPart,
+  type BoardPictureOptions,
+  boardPartOf,
+  drawBoardPicture,
+} from "./boardPicture.ts";
 import { boardThemes } from "./boardTheme.ts";
+import type { BoardCardHost } from "./cards.ts";
 import {
   boardClipboardType,
   decodeCopiedItems,
   encodeCopiedItems,
   plainTextOf,
 } from "./clipboard.ts";
+import { grown, intersects } from "./geometry.ts";
 import type { PointerInput } from "./gestures.ts";
 import { ItemPainter } from "./itemPainter.ts";
-import { keyCommand } from "./keyboard.ts";
+import { isOwnKey, keyCommand } from "./keyboard.ts";
 import { type BoardPictureHost, PictureStore } from "./pictures.ts";
 import { ScenePainter } from "./scenePainter.ts";
 import { TextBinding } from "./textBinding.ts";
@@ -29,7 +37,7 @@ import {
   type MeasureText,
   textAreaOf,
 } from "./textLayout.ts";
-import { type BoardView, toScreen, wheelZoomFactor } from "./view.ts";
+import { type BoardView, toBoard, toScreen, visibleBounds, wheelZoomFactor } from "./view.ts";
 
 /** The elements a board lives in (`BoardEditor.tsx`). */
 export interface BoardElements {
@@ -64,15 +72,21 @@ const unplacedPicture = { type: "picture", box: [0, 0, 1, 1], assetId: "" } as c
 
 const pictureTypes = /^image\/(png|jpeg|gif|webp)$/;
 
-/** Whether a key pressed on `target` is that control's own. */
-const isOwnKey = (target: EventTarget | null, key: string): boolean => {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.matches("input, textarea, select, [contenteditable]")) return true;
-  if (target.closest("[data-board-keys='own']") !== null && !/^[a-z[\]]$/i.test(key)) {
-    return key !== "Delete" && key !== "Backspace" && key !== "Escape";
-  }
-  return target.matches("button, [role='menuitem']") && (key === " " || key === "Enter");
+/** How far off the screen a card is asked for already, in screen pixels. */
+const nearScreen = 300;
+/** A card smaller than this on the screen shows nothing to read, and is not asked for. */
+const smallestAskedFor = 60;
+
+const longestLink = 512;
+
+/** The one address `text` is; `null` for any other text. */
+const linkIn = (text: string): string | null => {
+  const link = text.trim();
+  return link.length <= longestLink && /^https?:\/\/\S+$/i.test(link) ? link : null;
 };
+
+const notACard =
+  "Only docs, decks, sheets and messages from this workspace can be put on a board as cards.";
 
 /** Not every browser and web view can tell the places a pointer passed between two events. */
 const coalescedOf = (event: {
@@ -99,6 +113,8 @@ export class BoardStage {
   readonly #resizing: ResizeObserver;
   readonly #motion: MediaQueryList;
   #pictureHost: BoardPictureHost | null = null;
+  readonly #measure: MeasureText;
+  #stopCards: (() => void) | null = null;
   #density: MediaQueryList | null = null;
   #frame: number | null = null;
   #sceneChanged = true;
@@ -125,7 +141,11 @@ export class BoardStage {
     this.#items =
       scene === null || measurer === null
         ? null
-        : new ItemPainter(scene, measurer.measure, this.#pictures);
+        : new ItemPainter(scene, measurer.measure, this.#pictures, {
+            cardOf: (card) => this.controller.cardOf(card),
+            onSharper: () => this.#redraw(true),
+          });
+    this.#measure = measurer?.measure ?? estimate;
     this.#painter =
       scene === null || over === null || this.#items === null
         ? null
@@ -134,7 +154,7 @@ export class BoardStage {
       ydoc: options.ydoc,
       boardId: options.boardId,
       canEdit: options.canEdit,
-      measure: measurer?.measure ?? estimate,
+      measure: this.#measure,
       onCursor: options.onCursor,
       onRedraw: (sceneToo) => this.#redraw(sceneToo),
       onEditText: (id) => this.#editText(id),
@@ -169,12 +189,58 @@ export class BoardStage {
     this.#density?.removeEventListener("change", this.#followDensity);
     if (this.#frame !== null) cancelAnimationFrame(this.#frame);
     this.#pictures.clear();
+    this.#stopCards?.();
+    this.#items?.forgetCards();
   }
 
   setPictures(host: BoardPictureHost | null): void {
     this.#pictureHost = host;
     this.#pictures.setHost(host);
     this.#redraw(true);
+  }
+
+  setCards(host: BoardCardHost | null): void {
+    this.#stopCards?.();
+    this.#stopCards =
+      host?.subscribe(() => {
+        this.#items?.keepCurrentCards((id) => this.#contentOf(id));
+        this.controller.cardsChanged();
+      }) ?? null;
+    this.controller.setCards(host);
+    this.#items?.keepCurrentCards((id) => this.#contentOf(id));
+  }
+
+  #contentOf(id: string) {
+    const item = this.controller.model.item(id);
+    const card = item?.type === "card" ? this.controller.cardOf(item) : null;
+    return card?.status === "ready" ? card.content : null;
+  }
+
+  /** Tells the host which cards are worth asking for: those on the screen, and those about to be. */
+  #showCards() {
+    const { cards, view, size, model } = this.controller;
+    if (cards === null) return;
+    const near = grown(visibleBounds(view, size), nearScreen / view.zoom);
+    const [x, y] = [(near.left + near.right) / 2, (near.top + near.bottom) / 2];
+    const shown: Array<{ readonly card: WhiteboardCard; readonly away: number }> = [];
+    for (const { item, bounds } of model.cards) {
+      const width = (bounds.right - bounds.left) * view.zoom;
+      if (item.type !== "card" || width < smallestAskedFor || !intersects(bounds, near)) continue;
+      const [dx, dy] = [(bounds.left + bounds.right) / 2 - x, (bounds.top + bounds.bottom) / 2 - y];
+      shown.push({ card: item, away: Math.hypot(dx, dy) });
+    }
+    cards.show(shown.toSorted((a, b) => a.away - b.away).map(({ card }) => card.target));
+  }
+
+  /** The whole board, or what is selected, to export; `null` when there is nothing. */
+  partToExport(which: "whole" | "selection"): BoardPart | null {
+    const { model, selected } = this.controller;
+    return boardPartOf(model, which === "whole" ? null : selected);
+  }
+
+  drawPicture(part: BoardPart, options: BoardPictureOptions): Promise<Blob> {
+    const { model, cardOf } = this.controller;
+    return drawBoardPicture(model, part, { ...options, cardOf, measure: this.#measure });
   }
 
   focus(): void {
@@ -226,7 +292,10 @@ export class BoardStage {
     const drawsScene = this.#sceneChanged || next.scene;
     this.#sceneChanged = false;
     if (controller.size.width > 0 && controller.size.height > 0) {
-      if (drawsScene) this.#painter?.drawScene(controller, this.#pixelRatio);
+      if (drawsScene) {
+        this.#painter?.drawScene(controller, this.#pixelRatio);
+        this.#showCards();
+      }
       this.#painter?.drawOver(controller, this.#pixelRatio);
       this.#placeField();
       this.#options.onDrawn(controller.view);
@@ -456,10 +525,18 @@ export class BoardStage {
     surface.addEventListener(
       "dragover",
       (event) => {
-        if (event.dataTransfer?.types.includes("Files") !== true) return;
+        const { dataTransfer: data } = event;
+        const hasFiles = data?.types.includes("Files") === true;
+        const hasLink = data?.types.includes("text/uri-list") === true && controller.cards !== null;
+        if (data === null || !(hasFiles || hasLink)) return;
         event.preventDefault();
-        event.dataTransfer.dropEffect =
-          controller.canEdit && this.#pictureHost !== null ? "copy" : "none";
+        const takes = controller.canEdit && (hasLink || this.#pictureHost !== null);
+        // A link may be offered as a link alone.
+        data.dropEffect = !takes
+          ? "none"
+          : /^(link|linkMove)$/.test(data.effectAllowed)
+            ? "link"
+            : "copy";
       },
       { signal },
     );
@@ -687,15 +764,54 @@ export class BoardStage {
     }
     const files = [...data.files].filter((file) => file.type.startsWith("image/"));
     if (files.length > 0 && this.#pictureHost !== null) void this.addPictures(files);
-    else this.controller.pasteText(data.getData("text/plain"));
+    else void this.#pasteText(data.getData("text/plain"));
   };
 
+  /** A link to a document or message becomes a card; any other text is text. */
+  async #pasteText(text: string): Promise<void> {
+    const { controller } = this;
+    const link = controller.cards === null ? null : linkIn(text);
+    if (link === null) {
+      controller.pasteText(text);
+      return;
+    }
+    const at = controller.placeForNew();
+    const target = await this.#readLink(link);
+    if (this.#stop.signal.aborted) return;
+    if (target === null) controller.pasteText(text, at);
+    else controller.addCard(target, at);
+  }
+
+  async #readLink(link: string) {
+    try {
+      return (await this.controller.cards?.readLink(link)) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   readonly #onDrop = (event: DragEvent) => {
-    const files = [...(event.dataTransfer?.files ?? [])];
-    if (files.length === 0) return;
-    event.preventDefault();
+    const { dataTransfer: data } = event;
+    const { controller } = this;
     const { x, y } = this.#inputOf(event);
-    const { view } = this.controller;
-    void this.addPictures(files, [x / view.zoom + view.x, y / view.zoom + view.y]);
+    const at: WhiteboardPoint = toBoard(controller.view, [x, y]);
+    const files = [...(data?.files ?? [])];
+    if (files.length > 0) {
+      event.preventDefault();
+      void this.addPictures(files, at);
+      return;
+    }
+    const [first] = (data?.getData("text/uri-list") ?? "")
+      .split(/\r?\n/)
+      .filter((line) => line !== "" && !line.startsWith("#"));
+    if (first === undefined || controller.cards === null) return;
+    event.preventDefault();
+    if (!controller.canEdit) return;
+    const link = linkIn(first);
+    void (link === null ? Promise.resolve(null) : this.#readLink(link)).then((target) => {
+      if (this.#stop.signal.aborted) return;
+      if (target === null) controller.notify(notACard);
+      else controller.addCard(target, at);
+    });
   };
 }

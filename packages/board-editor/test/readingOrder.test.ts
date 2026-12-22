@@ -36,7 +36,9 @@ describe("reading a board", () => {
         pen("line", [[0, 0]]),
       ]),
     );
-    const said = ["a", "b", "to", "line"].map((id) => describeItem(model, model.item(id)!));
+    const said = ["a", "b", "to", "line"].map((id) =>
+      describeItem(model, model.item(id)!, () => ({ status: "loading" })),
+    );
     expect(said).toEqual([
       "Sticky, Setup takes long",
       "Sticky, empty",

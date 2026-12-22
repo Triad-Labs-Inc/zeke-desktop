@@ -1,5 +1,7 @@
 import type { DocBoardCursor } from "@zeke/shared/docSyncProtocol";
 import {
+  type WhiteboardCard,
+  type WhiteboardCardTarget,
   type WhiteboardColor,
   type WhiteboardItem,
   type WhiteboardLook,
@@ -11,6 +13,7 @@ import type * as Y from "yjs";
 import { type BoardChange, BoardModel } from "./boardModel.ts";
 import { BoardEdits, boardRefusals } from "./boardEdits.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
+import { type BoardCard, type BoardCardHost, cardOf, newCardSizes } from "./cards.ts";
 import {
   boundsOfItems,
   type CopiedItems,
@@ -76,6 +79,8 @@ export interface BoardSnapshot {
   readonly selection: SelectionSummary | null;
   readonly selected: ReadonlySet<string>;
   readonly editing: string | null;
+  /** The card that is all of the selection, and what is known of it. */
+  readonly card: { readonly item: WhiteboardCard; readonly status: BoardCard["status"] } | null;
   readonly isGesturing: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
@@ -169,6 +174,9 @@ export class BoardController {
   #notice: string | null = null;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
   #announcement = "";
+  /** Whether what was last said is what is selected: a card's name may go while it stands there. */
+  #saysSelection = false;
+  #cards: BoardCardHost | null = null;
   #nudgeTimer: ReturnType<typeof setTimeout> | undefined;
   #snapshot: BoardSnapshot | null = null;
   #readingOrder: { readonly version: number; readonly ids: ReadonlyArray<string> } | null = null;
@@ -245,6 +253,7 @@ export class BoardController {
       selection: summaryOf(this.model, this.#selected),
       selected: this.#selected,
       editing: this.#editing?.id ?? null,
+      card: this.#selectedCard(),
       isGesturing: this.#gesture !== null && this.#gesture.kind !== "pan",
       canUndo: this.canEdit && this.edits.canUndo,
       canRedo: this.canEdit && this.edits.canRedo,
@@ -350,6 +359,30 @@ export class BoardController {
     if (this.#theme === theme) return;
     this.#theme = theme;
     this.#onRedraw(true);
+  }
+
+  setCards(host: BoardCardHost | null): void {
+    this.#cards = host;
+    this.cardsChanged();
+  }
+
+  get cards(): BoardCardHost | null {
+    return this.#cards;
+  }
+
+  readonly cardOf = (card: WhiteboardCard): BoardCard => cardOf(this.#cards, card);
+
+  /** Cards show something else now: whatever was said of them goes with it. */
+  cardsChanged(): void {
+    if (this.#saysSelection) this.#announceSelection();
+    this.#changed();
+    this.#onRedraw(true);
+  }
+
+  #selectedCard(): BoardSnapshot["card"] {
+    const [only] = this.#selected;
+    const item = this.#selected.size !== 1 || only === undefined ? null : this.model.item(only);
+    return item?.type === "card" ? { item, status: this.cardOf(item).status } : null;
   }
 
   setReducedMotion(reduced: boolean): void {
@@ -507,11 +540,13 @@ export class BoardController {
   }
 
   #announceSelection() {
-    this.#announcement = describeSelection(this.model, this.#selected);
+    this.#announcement = describeSelection(this.model, this.#selected, this.cardOf);
+    this.#saysSelection = true;
   }
 
   announce(message: string): void {
     this.#announcement = message;
+    this.#saysSelection = false;
     this.#changed();
   }
 
@@ -668,11 +703,22 @@ export class BoardController {
   }
 
   doubleClick(input: PointerInput): void {
-    if (this.#tool !== "select" || !this.canEdit) return;
+    if (this.#tool !== "select") return;
     const at = toBoard(this.#view, [input.x, input.y]);
     const hit = itemAt(this.model, at, this.#view.zoom);
-    if (hit === null) this.addSticky(at);
-    else this.editText(hit.id);
+    if (hit !== null) this.activate(hit.id);
+    else if (this.canEdit) this.addSticky(at);
+  }
+
+  /** What a double click or Enter does: goes to what a card shows, or opens an item's text. */
+  activate(id: string): void {
+    const item = this.model.item(id);
+    if (item?.type === "card") this.openCard(item);
+    else this.editText(id);
+  }
+
+  openCard(card: WhiteboardCard): void {
+    if (this.cardOf(card).status === "ready") this.#cards?.open(card.target);
   }
 
   #trackPointer({ x, y }: PointerInput) {
@@ -786,6 +832,32 @@ export class BoardController {
     if (ids !== null) this.select(ids);
   }
 
+  /** Puts a card on the board, in the middle of the window unless it was dropped or pasted at a place. */
+  addCard(target: WhiteboardCardTarget, at?: WhiteboardPoint): void {
+    const [width, height] = newCardSizes[target.kind];
+    let [x, y] = at ?? this.#middleOfBoard();
+    const isTaken = () =>
+      [...this.model.cards].some(
+        ({ bounds }) =>
+          Math.abs(bounds.left - (x - width / 2)) < 8 &&
+          Math.abs(bounds.top - (y - height / 2)) < 8,
+      );
+    for (let tries = 0; tries < 50 && isTaken(); tries += 1) {
+      x += duplicateShift;
+      y += duplicateShift;
+    }
+    const box = [x - width / 2, y - height / 2, width, height] as const;
+    const id = this.edits.add([{ type: "card", box, target }])?.[0];
+    if (id === undefined) return;
+    this.setTool("select");
+    this.select([id]);
+    this.reveal(id);
+  }
+
+  setCardTarget(id: string, target: WhiteboardCardTarget): void {
+    this.edits.setCardTarget(id, target);
+  }
+
   /** Where something new goes: at the pointer when it is over the board, else in the middle. */
   placeForNew(): WhiteboardPoint {
     const pointer = this.#pointer;
@@ -881,10 +953,10 @@ export class BoardController {
     if (added !== null) this.select(added);
   }
 
-  pasteText(pasted: string): void {
+  pasteText(pasted: string, at: WhiteboardPoint = this.placeForNew()): void {
     const text = pasted.replaceAll(/\r\n?/g, "\n").trim();
     if (text === "" || !this.canEdit) return;
-    const [x, y] = this.placeForNew();
+    const [x, y] = at;
     const side = newItemSizes.sticky;
     const id = this.edits.add(
       [

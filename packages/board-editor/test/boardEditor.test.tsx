@@ -96,7 +96,7 @@ describe("the tools", () => {
     const pictures = { resolve: () => Promise.reject(new Error("gone")), upload };
     const { items, user } = open([], { pictures });
     await user.click(screen.getByRole("button", { name: "Add" }));
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: /Picture/ }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /Picture/ }));
     const file = new File(["x"], "a.png", { type: "image/png" });
     await user.upload(screen.getByLabelText("Picture", { selector: "input" }), file);
     await waitFor(() => expect(items()).toHaveLength(1));

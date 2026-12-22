@@ -53,6 +53,9 @@ export const PenWidthIcon = ({ width }: { readonly width: number }) => (
   <Icon path="M4 15c4-8 6-8 8-3s4 4 8-3" strokeWidth={width * 0.8} />
 );
 
+export const OpenIcon = () => <Icon size={17} path="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6" />;
+export const ChevronIcon = () => <Icon size={14} path="M6 9l6 6 6-6" />;
+export const CheckIcon = () => <Icon size={15} path="M5 12.500l5 5L19 7.500" />;
 export const PlusIcon = () => <Icon path="M12 5v14M5 12h14" />;
 export const PictureIcon = () => (
   <Icon size={18} path="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.500 9h.01" />

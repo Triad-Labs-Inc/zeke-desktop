@@ -1,9 +1,11 @@
 import { whiteboardShapes } from "@zeke/shared/whiteboard";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { AddCard } from "./AddCard.tsx";
 import type { BoardController, BoardSnapshot } from "./boardController.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
+import type { BoardCardHost } from "./cards.ts";
 import { ColorButton } from "./ColorButton.tsx";
-import { PenWidthIcon, PictureIcon, PlusIcon, ShapeIcon, ToolIcon } from "./icons.tsx";
+import { PenWidthIcon, PlusIcon, ShapeIcon, ToolIcon } from "./icons.tsx";
 import {
   boardTools,
   penColors,
@@ -20,6 +22,7 @@ export function Toolbar({
   theme,
   onUsed,
   onAddPicture,
+  cards,
 }: {
   readonly controller: BoardController;
   readonly snapshot: BoardSnapshot;
@@ -28,6 +31,7 @@ export function Toolbar({
   readonly onUsed: () => void;
   /** Opens the picture picker; absent when the host takes no pictures. */
   readonly onAddPicture?: (() => void) | undefined;
+  readonly cards?: BoardCardHost | undefined;
 }) {
   const [isAdding, setIsAdding] = useState(false);
   const { tool } = snapshot;
@@ -103,14 +107,16 @@ export function Toolbar({
             <ToolIcon tool={each} />
           </button>
         ))}
-        {onAddPicture !== undefined && (
+        {(onAddPicture !== undefined || cards !== undefined) && (
           <span className="zeke-board-add">
             {isAdding && (
-              <AddMenu
+              <AddCard
+                cards={cards}
                 onClose={() => setIsAdding(false)}
-                onAddPicture={() => {
-                  setIsAdding(false);
-                  onAddPicture();
+                onAddPicture={onAddPicture}
+                onPick={(target) => {
+                  controller.addCard(target);
+                  onUsed();
                 }}
               />
             )}
@@ -118,7 +124,7 @@ export function Toolbar({
               type="button"
               className="zeke-board-tool"
               aria-label="Add"
-              aria-haspopup="menu"
+              aria-haspopup="dialog"
               aria-expanded={isAdding}
               title="Add"
               onClick={() => setIsAdding(!isAdding)}
@@ -128,59 +134,6 @@ export function Toolbar({
           </span>
         )}
       </div>
-    </div>
-  );
-}
-
-function AddMenu({
-  onClose,
-  onAddPicture,
-}: {
-  readonly onClose: () => void;
-  readonly onAddPicture: () => void;
-}) {
-  const menu = useRef<HTMLDivElement>(null);
-  const first = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    first.current?.focus();
-  }, []);
-  useEffect(() => {
-    const closeOutside = (event: PointerEvent) => {
-      const holder = menu.current?.parentElement;
-      if (event.target instanceof Node && holder?.contains(event.target) !== true) onClose();
-    };
-    document.addEventListener("pointerdown", closeOutside, true);
-    return () => document.removeEventListener("pointerdown", closeOutside, true);
-  }, [onClose]);
-  return (
-    <div
-      ref={menu}
-      className="zeke-board-menu"
-      role="menu"
-      aria-label="Add"
-      data-board-popup=""
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" && event.key !== "Tab") return;
-        event.stopPropagation();
-        if (event.key === "Escape") {
-          event.preventDefault();
-          menu.current?.parentElement?.querySelector<HTMLElement>("[aria-haspopup]")?.focus();
-        }
-        onClose();
-      }}
-    >
-      <button
-        ref={first}
-        type="button"
-        role="menuitem"
-        className="zeke-board-menu-item"
-        aria-keyshortcuts={toolKeys.picture}
-        onClick={onAddPicture}
-      >
-        <PictureIcon />
-        Picture
-        <kbd>{toolKeys.picture}</kbd>
-      </button>
     </div>
   );
 }

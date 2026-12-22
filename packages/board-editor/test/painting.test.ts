@@ -4,35 +4,8 @@ import { boardThemes } from "../src/boardTheme.ts";
 import { ItemPainter } from "../src/itemPainter.ts";
 import { PictureStore } from "../src/pictures.ts";
 import { ScenePainter } from "../src/scenePainter.ts";
+import { recordingCanvas } from "./recordingCanvas.ts";
 import { at, boardWith, measure, openBoard, pen, press, sticky } from "./helpers.ts";
-
-type Call = readonly [name: string, ...rest: ReadonlyArray<unknown>];
-
-/** A canvas that only remembers what it was told, with the fill colour of the moment. */
-const recordingCanvas = () => {
-  const calls: Array<Call> = [];
-  const state: Record<string, unknown> = {};
-  const context = new Proxy(state, {
-    get: (kept, name) => {
-      if (typeof name !== "string") return undefined;
-      if (name === "measureText") {
-        return () => ({ width: 10, fontBoundingBoxAscent: 90, fontBoundingBoxDescent: 30 });
-      }
-      if (name in kept) return kept[name];
-      return (...given: ReadonlyArray<unknown>) => {
-        calls.push([name, ...given, state["fillStyle"]]);
-        return name === "createPattern" ? { setTransform: () => undefined } : undefined;
-      };
-    },
-    set: (kept, name, value) => Reflect.set(kept, name, value),
-  });
-  return {
-    // eslint-disable-next-line typescript/no-unsafe-type-assertion -- stands in for the browser's
-    context: context as unknown as CanvasRenderingContext2D,
-    calls,
-    texts: () => calls.filter(([name]) => name === "fillText").map(([, text]) => text),
-  };
-};
 
 const paintable = (
   items: ReadonlyArray<NewWhiteboardItem>,

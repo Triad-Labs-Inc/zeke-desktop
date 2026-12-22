@@ -1,6 +1,17 @@
 import type { BoardController } from "./boardController.ts";
 import { toolForKey } from "./tools.ts";
 
+/** Whether a key pressed on `target` is that control's own. */
+export const isOwnKey = (target: EventTarget | null, key: string): boolean => {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.matches("input, textarea, select, [contenteditable]")) return true;
+  if (target.closest("[data-board-keys='all']") !== null) return true;
+  if (target.closest("[data-board-keys='own']") !== null && !/^[a-z[\]]$/i.test(key)) {
+    return key !== "Delete" && key !== "Backspace" && key !== "Escape";
+  }
+  return target.matches("button, [role='menuitem']") && (key === " " || key === "Enter");
+};
+
 /** What {@link keyCommand} needs of a key press. */
 export interface KeyPress {
   readonly key: string;
@@ -84,7 +95,7 @@ export const keyCommand = (controller: BoardController, press: KeyPress): boolea
       }
       const [only] = controller.selected;
       if (controller.selected.size !== 1 || only === undefined) return false;
-      controller.editText(only);
+      controller.activate(only);
       return true;
     }
     case "1":
