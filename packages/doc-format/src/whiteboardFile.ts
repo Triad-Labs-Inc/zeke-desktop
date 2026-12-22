@@ -193,10 +193,11 @@ export const studioBoardFromYDoc = (
 
 /**
  * The board of a file as the canvas edits it. `body` must have passed
- * {@link checkStudioBoardBody}.
+ * {@link checkStudioBoardBody}. `clientId` is Yjs's own random one when left out.
  */
-export const studioBoardToYDoc = (body: StudioBoardBody): Y.Doc => {
+export const studioBoardToYDoc = (body: StudioBoardBody, clientId?: number): Y.Doc => {
   const ydoc = new Y.Doc();
+  if (clientId !== undefined) ydoc.clientID = clientId;
   ydoc.transact(() => {
     const meta = ydoc.getMap<unknown>(whiteboardRootNames.meta);
     for (const [key, value] of Object.entries(boardEntriesOf(body))) {
