@@ -70,18 +70,15 @@ export class PictureStore {
   }
 
   get(assetId: string): PictureState {
-    this.#shownIn.set(assetId, this.#drawing);
     const kept = this.#kept.get(assetId);
     if (kept !== undefined && (kept.status !== "failed" || kept.retryAt > performance.now())) {
-      // Put last again: a Map keeps its order, so the first is the one longest unused.
-      this.#kept.delete(assetId);
-      this.#kept.set(assetId, kept);
+      this.#keep(assetId, kept);
       return kept;
     }
     const host = this.#host;
     if (host === null) return { status: "loading" };
     const pending: Kept = { status: "loading" };
-    this.#kept.set(assetId, pending);
+    this.#keep(assetId, pending);
     this.#trim();
     void host
       .resolve(assetId)
@@ -102,6 +99,13 @@ export class PictureStore {
   clear(): void {
     this.#kept.clear();
     this.#shownIn.clear();
+  }
+
+  /** Keeps a picture that is being drawn as the last: a Map keeps its order, so the first is the one longest unused. */
+  #keep(assetId: string, picture: Kept) {
+    this.#kept.delete(assetId);
+    this.#kept.set(assetId, picture);
+    this.#shownIn.set(assetId, this.#drawing);
   }
 
   #trim() {

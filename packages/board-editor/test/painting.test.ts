@@ -34,11 +34,13 @@ const recordingCanvas = () => {
   };
 };
 
-const paintable = (items: ReadonlyArray<NewWhiteboardItem>) => {
+const paintable = (
+  items: ReadonlyArray<NewWhiteboardItem>,
+  pictures = new PictureStore(() => undefined),
+) => {
   const { controller } = openBoard(boardWith(items));
   const scene = recordingCanvas();
   const over = recordingCanvas();
-  const pictures = new PictureStore(() => undefined);
   const painter = new ScenePainter(
     scene.context,
     over.context,
@@ -95,6 +97,23 @@ describe("drawing the board", () => {
       [299, 99, 6, 2],
     ]);
     expect(controller.model.item("dot")).toMatchObject({ box: [100, 100, 0, 0] });
+  });
+
+  it("draws a dot and a dash large enough to see by their outline, not as a patch", () => {
+    const { draw, scene } = paintable([
+      pen("dot", [[100, 100]], 9),
+      pen(
+        "dash",
+        [
+          [300, 100],
+          [304, 100],
+        ],
+        5,
+      ),
+    ]);
+    draw();
+    expect(scene.calls.filter(([name, x]) => name === "fillRect" && Number(x) > 50)).toEqual([]);
+    expect(scene.calls.filter(([name]) => name === "fill")).toHaveLength(2);
   });
 
   it("draws what shows and leaves out what does not", () => {
@@ -166,6 +185,33 @@ describe("redrawing", () => {
   });
 });
 
+const picture = (id: string, x: number): NewWhiteboardItem => ({
+  id,
+  type: "picture",
+  assetId: id,
+  box: [x, 100, 100, 100],
+});
+
+/** A board of pictures side by side, and what it asks of its host. */
+const album = (ids: ReadonlyArray<string>, load?: () => Promise<HTMLImageElement>) => {
+  const onLoad = vi.fn<() => void>();
+  const pictures = new PictureStore(onLoad, load ?? (() => Promise.resolve(new Image())));
+  const resolve = vi.fn<(assetId: string) => Promise<string>>((id) => Promise.resolve(id));
+  pictures.setHost({ resolve, upload: () => Promise.resolve(null) });
+  const { controller, draw } = paintable(
+    ids.map((id, index) => picture(id, index % 9)),
+    pictures,
+  );
+  return {
+    controller,
+    draw,
+    onLoad,
+    resolve,
+    add: (id: string, x = 0) => controller.edits.add([picture(id, x)]),
+  };
+};
+const many = Array.from({ length: 300 }, (_, index) => `p${index}`);
+
 describe("pictures", () => {
   it("are loaded once when drawn, and tried again after they failed", async () => {
     vi.useFakeTimers({ toFake: ["performance"] });
@@ -188,27 +234,52 @@ describe("pictures", () => {
     vi.useRealTimers();
   });
 
-  it("are all kept while they show, however many, and let go once they do not", async () => {
-    const onLoad = vi.fn<() => void>();
-    const store = new PictureStore(onLoad, () => Promise.resolve(new Image()));
-    const resolve = vi.fn<(assetId: string) => Promise<string>>((assetId) =>
-      Promise.resolve(assetId),
-    );
-    store.setHost({ resolve, upload: () => Promise.resolve(null) });
-    const ids = Array.from({ length: 300 }, (_, index) => `p${index}`);
-    const draw = (shown: ReadonlyArray<string>) => {
-      store.startDrawing();
-      return shown.map((id) => store.get(id).status);
-    };
-    draw(ids);
+  it("are all kept while they show, though there are many and one more comes in front", async () => {
+    const { draw, add, onLoad, resolve } = album(many);
+    draw();
     await vi.waitFor(() => expect(onLoad).toHaveBeenCalledTimes(300));
-    expect(new Set(draw(ids))).toEqual(new Set(["ready"]));
-    expect(resolve).toHaveBeenCalledTimes(300);
-    draw(["q0"]);
-    draw(["q1"]);
-    draw(["q2"]);
-    draw(["p0"]);
-    expect(resolve).toHaveBeenLastCalledWith("p0");
+    add("new");
+    draw();
+    await vi.waitFor(() => expect(onLoad).toHaveBeenCalledTimes(301));
+    draw();
+    draw();
+    expect(resolve).toHaveBeenCalledTimes(301);
+  });
+
+  it("are let go once they no longer show", async () => {
+    const { controller, draw, add, onLoad, resolve } = album(many);
+    draw();
+    await vi.waitFor(() => expect(onLoad).toHaveBeenCalledTimes(300));
+    controller.setView({ x: 5_000, y: 0, zoom: 1 });
+    for (const id of ["q0", "q1", "q2"]) {
+      add(id, 5_100);
+      draw();
+    }
+    controller.setView({ x: 0, y: 0, zoom: 1 });
+    draw();
+    expect(resolve.mock.calls.filter(([id]) => id === "p0")).toHaveLength(2);
+  });
+
+  it("are let go though the first of them failed and is asked for again", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    let loads = 0;
+    const { controller, draw, onLoad, resolve } = album(many, () => {
+      loads += 1;
+      return loads === 1 ? Promise.reject(new Error("offline")) : Promise.resolve(new Image());
+    });
+    draw();
+    await vi.waitFor(() => expect(onLoad).toHaveBeenCalledTimes(300));
+    controller.edits.delete(many.slice(1));
+    controller.setView({ x: 5_000, y: 0, zoom: 1 });
+    draw();
+    vi.advanceTimersByTime(20_000);
+    controller.setView({ x: 0, y: 0, zoom: 1 });
+    // The failed one is asked for again here, and that must not shield those no longer shown.
+    draw();
+    controller.undo();
+    draw();
+    expect(resolve.mock.calls.filter(([id]) => id === "p1")).toHaveLength(2);
+    vi.useRealTimers();
   });
 
   it("are not replaced by an answer from before they were cleared", async () => {
