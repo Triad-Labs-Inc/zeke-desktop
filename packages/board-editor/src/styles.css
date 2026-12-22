@@ -1,0 +1,372 @@
+/*
+ * The whiteboard's canvas and tools. What is drawn on the canvas takes its
+ * colours from boardTheme.ts; the tools read the app's tokens (theme.css),
+ * each fallback the light value of the design, so a page without them still
+ * matches. The tools stay clean whatever the board's look.
+ */
+
+/* The Sketchy look's handwriting; bundled, as every font is. */
+@import "@fontsource-variable/shantell-sans";
+
+.zeke-board {
+  --board-text: var(--foreground, #37352f);
+  --board-muted-text: var(--muted-foreground, #72716e);
+  --board-surface: var(--popover, #ffffff);
+  --board-hover: var(--accent, #f1f0ed);
+  --board-chosen: #e9e9e7;
+  --board-border: var(--border, #e9e9e7);
+  --board-focus: #c2603f;
+  --board-shadow: 0px 10px 28px -10px #37352f40;
+
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #fdfdfc;
+  color: var(--board-text);
+  font-family: var(--font-sans, "Geist Variable", "Geist", system-ui, sans-serif);
+  font-size: 14px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.zeke-board[data-theme="dark"] {
+  --board-text: #f2f1ef;
+  --board-muted-text: #a39f9a;
+  --board-surface: #22211f;
+  --board-hover: #2a2927;
+  --board-chosen: #34312f;
+  --board-border: #34312f;
+  --board-focus: #e08b6b;
+  --board-shadow: 0px 10px 28px -10px #000000a6;
+
+  background: #191816;
+}
+
+.zeke-board button {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.zeke-board button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.zeke-board button:focus-visible {
+  outline: 2px solid var(--board-focus);
+  outline-offset: 1px;
+}
+
+.zeke-board-surface {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  outline: none;
+  touch-action: none;
+}
+
+/* Over the canvases, which would cover an outline of the surface itself. */
+.zeke-board-surface[data-by-tab]:focus::after,
+.zeke-board-list:focus-visible {
+  content: "";
+  position: absolute;
+  inset: 0;
+  outline: 2px solid var(--board-focus);
+  outline-offset: -2px;
+  pointer-events: none;
+}
+
+.zeke-board-surface > canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.zeke-board-field {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  caret-color: var(--board-focus);
+  resize: none;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-rendering: geometricPrecision;
+  transform-origin: 0 0;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.zeke-board-field[hidden] {
+  display: none;
+}
+
+/* Kept for screen readers, and to hold the keyboard's focus. */
+.zeke-board-hidden,
+.zeke-board-list > * {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.zeke-board-list {
+  position: absolute;
+  inset: 0;
+  outline: none;
+  pointer-events: none;
+}
+
+.zeke-board-tools {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.zeke-board-toolbar,
+.zeke-board-popup,
+.zeke-board-menu,
+.zeke-board-selection-bar {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--board-border);
+  background: var(--board-surface);
+  box-shadow: var(--board-shadow);
+  pointer-events: auto;
+}
+
+.zeke-board-toolbar {
+  gap: 9px;
+  box-sizing: border-box;
+  height: 52px;
+  padding: 6px;
+  border-radius: 14px;
+}
+
+.zeke-board-popup {
+  gap: 4px;
+  padding: 6px;
+  border-radius: 14px;
+}
+
+.zeke-board .zeke-board-tool,
+.zeke-board .zeke-board-button,
+.zeke-board .zeke-board-action,
+.zeke-board .zeke-board-color {
+  display: grid;
+  flex: none;
+  place-items: center;
+  border-radius: 9px;
+}
+
+.zeke-board .zeke-board-tool {
+  width: 40px;
+  height: 38px;
+}
+
+.zeke-board .zeke-board-button {
+  width: 36px;
+  height: 36px;
+}
+
+.zeke-board .zeke-board-action,
+.zeke-board .zeke-board-color {
+  width: 32px;
+  height: 32px;
+}
+
+.zeke-board
+  :is(.zeke-board-tool, .zeke-board-button, .zeke-board-action, .zeke-board-color):hover:enabled {
+  background: var(--board-hover);
+}
+
+.zeke-board :is(.zeke-board-tool, .zeke-board-button)[aria-pressed="true"],
+.zeke-board .zeke-board-tool[aria-expanded="true"] {
+  background: var(--board-chosen);
+}
+
+.zeke-board-color > span {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--board-text) 20%, transparent);
+}
+
+.zeke-board-color[aria-pressed="true"] > span {
+  box-shadow:
+    0 0 0 2px var(--board-surface),
+    0 0 0 4px var(--board-text);
+}
+
+.zeke-board-divider {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: var(--board-border);
+}
+
+.zeke-board-add {
+  position: relative;
+}
+
+.zeke-board-menu {
+  position: absolute;
+  bottom: 56px;
+  left: 50%;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 168px;
+  padding: 6px;
+  border-radius: 12px;
+  transform: translateX(-50%);
+}
+
+.zeke-board .zeke-board-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-weight: 500;
+  text-align: left;
+}
+
+.zeke-board .zeke-board-menu-item:is(:hover, :focus-visible) {
+  background: var(--board-hover);
+}
+
+.zeke-board-menu-item kbd {
+  margin-left: auto;
+  color: var(--board-muted-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.zeke-board-selection-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 4px;
+  border-radius: 12px;
+}
+
+.zeke-board-size {
+  min-width: 28px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.zeke-board-zoom {
+  position: absolute;
+  right: 16px;
+  bottom: 30px;
+  display: flex;
+  align-items: center;
+  border-radius: 9px;
+  color: var(--board-muted-text);
+}
+
+.zeke-board .zeke-board-zoom button {
+  display: grid;
+  min-width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.zeke-board .zeke-board-zoom button:nth-child(2) {
+  min-width: 48px;
+}
+
+.zeke-board .zeke-board-zoom button:hover {
+  background: var(--board-hover);
+  color: var(--board-text);
+}
+
+/* Quiet until wanted: the design shows the percentage alone. */
+.zeke-board-zoom button:not(:nth-child(2)) {
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.zeke-board-zoom:is(:hover, :focus-within) button {
+  opacity: 1;
+}
+
+.zeke-board-notice-place {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  left: 16px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.zeke-board-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 480px;
+  margin: 0;
+  padding: 8px 14px;
+  border: 1px solid var(--board-border);
+  border-radius: 10px;
+  background: var(--board-surface);
+  box-shadow: var(--board-shadow);
+  pointer-events: auto;
+}
+
+.zeke-board .zeke-board-notice button {
+  display: grid;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--board-muted-text);
+}
+
+@media (max-width: 700px) {
+  .zeke-board-toolbar {
+    gap: 0;
+  }
+
+  .zeke-board-zoom {
+    bottom: 84px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zeke-board-zoom button:not(:nth-child(2)) {
+    transition: none;
+  }
+}

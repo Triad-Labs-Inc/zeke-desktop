@@ -1,0 +1,614 @@
+import type { DocBoardCursor } from "@zeke/shared/docSyncProtocol";
+import type { WhiteboardPoint } from "@zeke/shared/whiteboard";
+import type * as Y from "yjs";
+import { whiteboardItemText } from "@zeke/doc-format/whiteboardEditing";
+import { BoardController } from "./boardController.ts";
+import { boardThemes } from "./boardTheme.ts";
+import {
+  boardClipboardType,
+  decodeCopiedItems,
+  encodeCopiedItems,
+  plainTextOf,
+} from "./clipboard.ts";
+import type { PointerInput } from "./gestures.ts";
+import { ItemPainter } from "./itemPainter.ts";
+import { keyCommand } from "./keyboard.ts";
+import { type BoardPictureHost, PictureStore } from "./pictures.ts";
+import { ScenePainter } from "./scenePainter.ts";
+import { TextBinding } from "./textBinding.ts";
+import {
+  boardFonts,
+  boxTextPadding,
+  cssFont,
+  frameTitleFonts,
+  frameTitleFontSize,
+  frameTitleGap,
+  frameTitleHeight,
+  headingMaxWidth,
+  makeTextMeasurer,
+  type MeasureText,
+  textAreaOf,
+} from "./textLayout.ts";
+import { type BoardView, toScreen, wheelZoomFactor } from "./view.ts";
+
+/** The elements a board lives in (`BoardEditor.tsx`). */
+export interface BoardElements {
+  /** Holds everything, the controls too: keys and pasting are heard here. */
+  readonly root: HTMLElement;
+  /** What is pressed, scrolled and focused. */
+  readonly surface: HTMLElement;
+  readonly scene: HTMLCanvasElement;
+  readonly over: HTMLCanvasElement;
+  readonly field: HTMLTextAreaElement;
+}
+
+export interface BoardStageOptions {
+  readonly elements: BoardElements;
+  readonly ydoc: Y.Doc;
+  readonly boardId: string | undefined;
+  readonly canEdit: boolean;
+  readonly onCursor: (cursor: DocBoardCursor | null) => void;
+  /** Called after each redraw, so controls placed over the board can follow it. */
+  readonly onDrawn: (view: BoardView) => void;
+}
+
+/** On a screen denser than this, more pixels cost time and show nothing. */
+const maxPixelRatio = 3;
+const lineScroll = 16;
+
+/** Stands in where the page cannot draw, and so not measure. */
+const estimate: MeasureText = (text, font) => text.length * (0.55 + font.spacing);
+
+const pictureTypes = /^image\/(png|jpeg|gif|webp)$/;
+
+/** Whether a key pressed on `target` is that control's own. */
+const isOwnKey = (target: EventTarget | null, key: string): boolean => {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.matches("input, textarea, select, [contenteditable]")) return true;
+  if (target.closest("[data-board-keys='own']") !== null && !/^[a-z]$/i.test(key)) {
+    return key !== "Delete" && key !== "Backspace" && key !== "Escape";
+  }
+  return target.matches("button, [role='menuitem']") && (key === " " || key === "Enter");
+};
+
+/**
+ * A board in the page: hears the pointer, the wheel, keys and the
+ * clipboard, holds the text field over the item being typed in, and
+ * redraws the canvases when something changed.
+ */
+export class BoardStage {
+  readonly controller: BoardController;
+  readonly #elements: BoardElements;
+  readonly #options: BoardStageOptions;
+  readonly #pictures: PictureStore;
+  readonly #items: ItemPainter | null;
+  readonly #painter: ScenePainter | null;
+  readonly #stop = new AbortController();
+  readonly #resizing: ResizeObserver;
+  readonly #motion: MediaQueryList;
+  #pictureHost: BoardPictureHost | null = null;
+  #density: MediaQueryList | null = null;
+  #frame: number | null = null;
+  #sceneChanged = true;
+  #pixelRatio = 1;
+  #spaceHeld = false;
+  #lastPointer: PointerInput | null = null;
+  #binding: TextBinding | null = null;
+  #returnFocusTo: HTMLElement | null = null;
+
+  constructor(options: BoardStageOptions) {
+    this.#options = options;
+    const { elements } = options;
+    this.#elements = elements;
+    // Drawn whole each time, so it needs no transparency of its own.
+    const scene = elements.scene.getContext("2d", { alpha: false });
+    const over = elements.over.getContext("2d");
+    this.#pictures = new PictureStore(() => this.#redraw(true));
+    const measurer =
+      scene === null
+        ? null
+        : makeTextMeasurer(document.createElement("canvas").getContext("2d") ?? scene);
+    this.#items =
+      scene === null || measurer === null
+        ? null
+        : new ItemPainter(scene, measurer.measure, this.#pictures);
+    this.#painter =
+      scene === null || over === null || this.#items === null
+        ? null
+        : new ScenePainter(scene, over, this.#items);
+    this.controller = new BoardController({
+      ydoc: options.ydoc,
+      boardId: options.boardId,
+      canEdit: options.canEdit,
+      measure: measurer?.measure ?? estimate,
+      onCursor: options.onCursor,
+      onRedraw: (sceneToo) => this.#redraw(sceneToo),
+      onEditText: (id) => this.#editText(id),
+    });
+    this.controller.model.subscribe(({ items }) => {
+      for (const { id, after } of items) if (after === null) this.#items?.forgetItem(id);
+    });
+
+    this.#listen();
+    this.#resizing = new ResizeObserver(() => this.#measureSurface());
+    this.#resizing.observe(elements.surface);
+    this.#motion = matchMedia("(prefers-reduced-motion: reduce)");
+    this.#motion.addEventListener("change", this.#onMotion);
+    this.#onMotion();
+    this.#followDensity();
+    this.#measureSurface();
+    void Promise.all(
+      boardFonts.map((font) => document.fonts.load(cssFont(font, 16), "Aé").catch(() => [])),
+    ).then(() => {
+      if (this.#stop.signal.aborted) return;
+      measurer?.forget();
+      this.#items?.forgetText();
+      this.#redraw(true);
+    });
+  }
+
+  destroy(): void {
+    this.#stop.abort();
+    this.controller.destroy();
+    this.#resizing.disconnect();
+    this.#motion.removeEventListener("change", this.#onMotion);
+    this.#density?.removeEventListener("change", this.#followDensity);
+    if (this.#frame !== null) cancelAnimationFrame(this.#frame);
+    this.#pictures.clear();
+  }
+
+  setPictures(host: BoardPictureHost | null): void {
+    this.#pictureHost = host;
+    this.#pictures.setHost(host);
+    this.#redraw(true);
+  }
+
+  focus(): void {
+    this.#elements.surface.focus({ preventScroll: true });
+  }
+
+  /** Stores picture files with the host and puts each on the board, from `at` on. */
+  async addPictures(files: ReadonlyArray<File>, at?: WhiteboardPoint): Promise<void> {
+    const host = this.#pictureHost;
+    const { controller } = this;
+    if (host === null || !controller.canEdit) return;
+    const [x, y] = at ?? controller.placeForNew();
+    let placed = 0;
+    for (const file of files) {
+      if (!pictureTypes.test(file.type)) {
+        controller.notify("A board takes PNG, JPEG, GIF and WebP pictures.");
+        continue;
+      }
+      controller.announce("Adding a picture");
+      let picture;
+      try {
+        picture = await host.upload(file);
+      } catch {
+        controller.notify("The picture could not be added. Try again.");
+        continue;
+      }
+      if (this.#stop.signal.aborted) return;
+      if (picture === null) continue;
+      controller.addPicture(picture, [x + placed * 32, y + placed * 32]);
+      placed += 1;
+    }
+  }
+
+  // Redrawing.
+
+  #redraw(scene: boolean) {
+    this.#sceneChanged ||= scene;
+    this.#frame ??= requestAnimationFrame(this.#draw);
+  }
+
+  readonly #draw = (now: number) => {
+    this.#frame = null;
+    const { controller } = this;
+    const next = controller.advance(now);
+    const drawsScene = this.#sceneChanged || next.scene;
+    this.#sceneChanged = false;
+    if (controller.size.width > 0 && controller.size.height > 0) {
+      if (drawsScene) this.#painter?.drawScene(controller, this.#pixelRatio);
+      this.#painter?.drawOver(controller, this.#pixelRatio);
+      this.#placeField();
+      this.#options.onDrawn(controller.view);
+    }
+    if (next.again) this.#redraw(false);
+  };
+
+  #measureSurface() {
+    const { surface, scene, over } = this.#elements;
+    const width = surface.clientWidth;
+    const height = surface.clientHeight;
+    this.#pixelRatio = Math.min(maxPixelRatio, window.devicePixelRatio || 1);
+    for (const canvas of [scene, over]) {
+      canvas.width = Math.round(width * this.#pixelRatio);
+      canvas.height = Math.round(height * this.#pixelRatio);
+    }
+    this.controller.setSize({ width, height });
+    // Resizing a canvas clears it: drawn at once, it never shows empty.
+    this.#sceneChanged = true;
+    if (this.#frame !== null) cancelAnimationFrame(this.#frame);
+    this.#draw(performance.now());
+  }
+
+  readonly #followDensity = () => {
+    this.#density?.removeEventListener("change", this.#followDensity);
+    this.#density = matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    this.#density.addEventListener("change", this.#followDensity);
+    if (this.controller.size.width > 0) this.#measureSurface();
+  };
+
+  readonly #onMotion = () => {
+    this.controller.setReducedMotion(this.#motion.matches);
+  };
+
+  // The text field.
+
+  #editText(id: string | null) {
+    const { field, surface, root } = this.#elements;
+    this.#binding?.destroy();
+    this.#binding = null;
+    if (id === null) {
+      const hadFocus = document.activeElement === field;
+      field.hidden = true;
+      field.value = "";
+      if (hadFocus) (this.#returnFocusTo ?? surface).focus({ preventScroll: true });
+      this.#returnFocusTo = null;
+      return;
+    }
+    const text = whiteboardItemText(this.controller.model.ydoc, id);
+    if (text === undefined) return;
+    const focused = document.activeElement;
+    this.#returnFocusTo =
+      focused instanceof HTMLElement && root.contains(focused) && focused !== field
+        ? focused.closest<HTMLElement>("[data-board-keys='own']")
+        : null;
+    field.hidden = false;
+    const { edits } = this.controller;
+    this.#binding = new TextBinding({
+      field,
+      text,
+      edit: (write) => edits.type(id, write),
+      allowsLength: (length) => edits.allowsTextLength(length),
+      onChange: () => this.#placeField(),
+    });
+    this.#placeField();
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(field.value.length, field.value.length);
+  }
+
+  /** Lays the field over the item's text: the same place, size, font and line breaks. */
+  #placeField() {
+    const { controller } = this;
+    const { field } = this.#elements;
+    const item = controller.editing === null ? null : controller.model.item(controller.editing);
+    if (item === null || item.type === "arrow" || field.hidden) return;
+    const { view } = controller;
+    const { look } = controller.model;
+    const theme = boardThemes[controller.theme];
+    const box = controller.placement().boxes.get(item.id) ?? item.box;
+    const [x, y, width, height] = box;
+    const [left, top] = toScreen(view, [x, y]);
+    const { style } = field;
+    const place = (offsetX: number, offsetY: number) => {
+      style.transform = `translate(${left + offsetX * view.zoom}px, ${top + offsetY * view.zoom}px) scale(${view.zoom})`;
+    };
+    if (item.type === "frame") {
+      const size = frameTitleFontSize(view.zoom);
+      const line = frameTitleHeight(view.zoom);
+      place(0, -frameTitleGap - line);
+      style.font = `${frameTitleFonts[look].weight} ${size}px/${line}px ${frameTitleFonts[look].family}`;
+      Object.assign(style, {
+        width: `${Math.max(width, 160)}px`,
+        height: `${line}px`,
+        padding: "0",
+        textAlign: "left",
+        whiteSpace: "pre",
+        letterSpacing: "0",
+        color: theme.texts.ink,
+      });
+      return;
+    }
+    const layout = this.#items?.textLayoutOf(item, box, look) ?? null;
+    if (layout === null || !("text" in item)) return;
+    const { size, lineHeight, font, lines } = layout;
+    style.font = `${font.weight} ${size}px/${lineHeight}px ${font.family}`;
+    style.letterSpacing = `${font.spacing * size}px`;
+    if (item.type === "text") {
+      place(0, 0);
+      Object.assign(style, {
+        width: `${headingMaxWidth(size)}px`,
+        height: `${height + lineHeight}px`,
+        padding: "0",
+        textAlign: "left",
+        whiteSpace: "pre-wrap",
+        color: theme.texts[item.color],
+      });
+      return;
+    }
+    const isShape = item.type === "shape";
+    const area = textAreaOf(item, box);
+    const across = (width - area.width) / 2;
+    const down = isShape ? Math.max(0, (height - lines.length * lineHeight) / 2) : boxTextPadding;
+    place(across, 0);
+    Object.assign(style, {
+      width: `${area.width}px`,
+      height: `${height}px`,
+      padding: `${down}px 0 0`,
+      textAlign: isShape ? "center" : "left",
+      whiteSpace: "pre-wrap",
+      color: theme.textOnFills[item.color],
+    });
+  }
+
+  // Events.
+
+  #listen() {
+    const { root, surface, field } = this.#elements;
+    const { signal } = this.#stop;
+    const { controller } = this;
+    // Pressing the canvas must not move the focus after the press opened the text field.
+    surface.addEventListener(
+      "mousedown",
+      (event) => {
+        if (event.target !== field) event.preventDefault();
+      },
+      { signal },
+    );
+    // The focus ring is for whoever came by Tab. The browser's own rule would also show it
+    // to someone who typed in a sticky and goes on with the mouse.
+    let byTab = false;
+    document.addEventListener("keydown", (event) => (byTab = event.key === "Tab"), {
+      signal,
+      capture: true,
+    });
+    surface.addEventListener("focus", () => surface.toggleAttribute("data-by-tab", byTab), {
+      signal,
+    });
+    surface.addEventListener("pointerdown", this.#onPointerDown, { signal });
+    surface.addEventListener("pointermove", this.#onPointerMove, { signal });
+    surface.addEventListener("pointerup", this.#onPointerUp, { signal });
+    surface.addEventListener("pointercancel", () => controller.cancelGesture(), { signal });
+    surface.addEventListener(
+      "pointerleave",
+      () => {
+        if (controller.gestureKind === null || controller.gestureKind === "move") {
+          this.#lastPointer = null;
+        }
+        if (controller.gestureKind === null) controller.pointerLeave();
+      },
+      { signal },
+    );
+    surface.addEventListener(
+      "dblclick",
+      (event) => {
+        if (event.target !== field) controller.doubleClick(this.#inputOf(event));
+      },
+      { signal },
+    );
+    surface.addEventListener(
+      "contextmenu",
+      (event) => {
+        if (event.target !== field) event.preventDefault();
+      },
+      { signal },
+    );
+    root.addEventListener("wheel", this.#onWheel, { signal, passive: false });
+    root.addEventListener("keydown", this.#onKeyDown, { signal });
+    root.addEventListener("keyup", this.#onKeyUp, { signal });
+    window.addEventListener("blur", this.#releaseKeys, { signal });
+    surface.addEventListener("blur", this.#releaseKeys, { signal });
+    root.addEventListener("copy", (event) => this.#onCopy(event, false), { signal });
+    root.addEventListener("cut", (event) => this.#onCopy(event, true), { signal });
+    root.addEventListener("paste", this.#onPaste, { signal });
+    surface.addEventListener(
+      "dragover",
+      (event) => {
+        if (event.dataTransfer?.types.includes("Files") !== true) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect =
+          controller.canEdit && this.#pictureHost !== null ? "copy" : "none";
+      },
+      { signal },
+    );
+    surface.addEventListener("drop", this.#onDrop, { signal });
+    field.addEventListener("keydown", this.#onFieldKeyDown, { signal });
+    field.addEventListener(
+      "beforeinput",
+      (event) => {
+        // The field's own history knows nothing of the others' edits.
+        if (event.inputType === "historyUndo" || event.inputType === "historyRedo") {
+          event.preventDefault();
+          if (event.inputType === "historyUndo") controller.undo();
+          else controller.redo();
+        }
+      },
+      { signal },
+    );
+    field.addEventListener("scroll", () => field.scrollTo(0, 0), { signal });
+    field.addEventListener(
+      "blur",
+      () => {
+        // Leaving the window keeps the field open; leaving for something else in it closes it.
+        if (document.hasFocus() && this.#binding?.isComposing !== true) controller.stopEditing();
+      },
+      { signal },
+    );
+  }
+
+  #inputOf(event: MouseEvent): PointerInput {
+    const { left, top } = this.#elements.surface.getBoundingClientRect();
+    const isPen = event instanceof PointerEvent && event.pointerType === "pen";
+    const pressureOf = (at: PointerEvent) => (isPen ? at.pressure : null);
+    const isPointer = event instanceof PointerEvent;
+    const coalesced = isPointer && event.type === "pointermove" ? event.getCoalescedEvents() : [];
+    return {
+      x: event.clientX - left,
+      y: event.clientY - top,
+      shift: event.shiftKey,
+      alt: event.altKey,
+      pressure: isPointer ? pressureOf(event) : null,
+      ...(coalesced.length === 0
+        ? {}
+        : {
+            passed: coalesced.map((passed) => ({
+              x: passed.clientX - left,
+              y: passed.clientY - top,
+              pressure: pressureOf(passed),
+            })),
+          }),
+    };
+  }
+
+  readonly #onPointerDown = (event: PointerEvent) => {
+    const { surface, field } = this.#elements;
+    if (event.target === field) return;
+    const pans = event.button === 1 || (event.button === 0 && this.#spaceHeld);
+    if (event.button !== 0 && !pans) return;
+    this.focus();
+    surface.removeAttribute("data-by-tab");
+    // A pointer that is gone by now cannot be captured, and needs no capture.
+    if (event.isTrusted) surface.setPointerCapture(event.pointerId);
+    const input = this.#inputOf(event);
+    this.#lastPointer = input;
+    this.controller.pointerDown(input, pans);
+    this.#showPointer();
+  };
+
+  readonly #onPointerMove = (event: PointerEvent) => {
+    if (event.target === this.#elements.field && this.controller.gestureKind === null) {
+      this.controller.pointerMove(this.#inputOf(event));
+      return;
+    }
+    const input = this.#inputOf(event);
+    this.#lastPointer = input;
+    this.controller.pointerMove(input);
+    this.#showPointer();
+  };
+
+  readonly #onPointerUp = (event: PointerEvent) => {
+    this.controller.pointerUp(this.#inputOf(event));
+    this.#showPointer();
+  };
+
+  #showPointer() {
+    if (this.#lastPointer === null) return;
+    this.#elements.surface.style.cursor = this.controller.pointerLook(
+      this.#lastPointer,
+      this.#spaceHeld,
+    );
+  }
+
+  readonly #onWheel = (event: WheelEvent) => {
+    // A popup over the board scrolls itself.
+    if (event.target instanceof Element && event.target.closest("[data-board-popup]") !== null) {
+      return;
+    }
+    event.preventDefault();
+    const unit =
+      event.deltaMode === WheelEvent.DOM_DELTA_LINE
+        ? lineScroll
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+          ? this.controller.size.height
+          : 1;
+    if (event.ctrlKey || event.metaKey) {
+      const { x, y } = this.#inputOf(event);
+      this.controller.zoomBy(wheelZoomFactor(event.deltaY * unit), [x, y]);
+      return;
+    }
+    const sideways = event.shiftKey && event.deltaX === 0;
+    this.controller.panBy(
+      (sideways ? event.deltaY : event.deltaX) * unit,
+      sideways ? 0 : event.deltaY * unit,
+    );
+  };
+
+  readonly #onKeyDown = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing || isOwnKey(event.target, event.key)) return;
+    if (event.key === " " && !event.metaKey && !event.ctrlKey) {
+      event.preventDefault();
+      this.#spaceHeld = true;
+      this.#showPointer();
+      return;
+    }
+    if (keyCommand(this.controller, event)) event.preventDefault();
+    this.#showPointer();
+  };
+
+  readonly #onKeyUp = (event: KeyboardEvent) => {
+    if (event.key === " ") this.#releaseKeys();
+    if (event.key.startsWith("Arrow")) this.controller.settleNudge();
+  };
+
+  readonly #releaseKeys = () => {
+    this.#spaceHeld = false;
+    this.controller.settleNudge();
+    this.#showPointer();
+  };
+
+  readonly #onFieldKeyDown = (event: KeyboardEvent) => {
+    const { controller } = this;
+    const { editing } = controller;
+    if (event.isComposing || editing === null) return;
+    const item = controller.model.item(editing);
+    const isDone =
+      event.key === "Escape" ||
+      (event.key === "Enter" && (event.metaKey || event.ctrlKey || item?.type === "frame"));
+    if (isDone) {
+      event.preventDefault();
+      // Focus goes back to the board, not out of what the board lies in.
+      event.stopPropagation();
+      controller.stopEditing();
+      return;
+    }
+    if (event.key === "Tab" && !event.shiftKey && item?.type === "sticky") {
+      event.preventDefault();
+      controller.addStickyBeside(editing);
+      return;
+    }
+    const isCommand = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
+    if (isCommand && (key === "z" || key === "y")) {
+      event.preventDefault();
+      if (key === "y" || event.shiftKey) controller.redo();
+      else controller.undo();
+    }
+  };
+
+  #isInField(event: Event): boolean {
+    return event.target instanceof HTMLElement && event.target.matches("input, textarea");
+  }
+
+  #onCopy(event: ClipboardEvent, cuts: boolean) {
+    const copied = this.#isInField(event) ? null : this.controller.copied();
+    if (copied === null || event.clipboardData === null) return;
+    event.preventDefault();
+    event.clipboardData.setData(boardClipboardType, encodeCopiedItems(copied));
+    event.clipboardData.setData("text/plain", plainTextOf(copied.items));
+    if (cuts) this.controller.deleteSelected();
+  }
+
+  readonly #onPaste = (event: ClipboardEvent) => {
+    const { clipboardData: data } = event;
+    if (data === null || this.#isInField(event) || !this.controller.canEdit) return;
+    event.preventDefault();
+    const copied = decodeCopiedItems(data.getData(boardClipboardType));
+    if (copied !== null) {
+      this.controller.pasteItems(copied);
+      return;
+    }
+    const files = [...data.files].filter((file) => file.type.startsWith("image/"));
+    if (files.length > 0 && this.#pictureHost !== null) void this.addPictures(files);
+    else this.controller.pasteText(data.getData("text/plain"));
+  };
+
+  readonly #onDrop = (event: DragEvent) => {
+    const files = [...(event.dataTransfer?.files ?? [])];
+    if (files.length === 0) return;
+    event.preventDefault();
+    const { x, y } = this.#inputOf(event);
+    const { view } = this.controller;
+    void this.addPictures(files, [x / view.zoom + view.x, y / view.zoom + view.y]);
+  };
+}

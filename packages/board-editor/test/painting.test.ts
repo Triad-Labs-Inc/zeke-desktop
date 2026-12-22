@@ -1,0 +1,166 @@
+import type { NewWhiteboardItem } from "@zeke/doc-format/whiteboardEditing";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { boardThemes } from "../src/boardTheme.ts";
+import { ItemPainter } from "../src/itemPainter.ts";
+import { PictureStore } from "../src/pictures.ts";
+import { ScenePainter } from "../src/scenePainter.ts";
+import { at, boardWith, measure, openBoard, press, sticky } from "./helpers.ts";
+
+type Call = readonly [name: string, ...rest: ReadonlyArray<unknown>];
+
+/** A canvas that only remembers what it was told, with the fill colour of the moment. */
+const recordingCanvas = () => {
+  const calls: Array<Call> = [];
+  const state: Record<string, unknown> = {};
+  const context = new Proxy(state, {
+    get: (kept, name) => {
+      if (typeof name !== "string") return undefined;
+      if (name === "measureText") {
+        return () => ({ width: 10, fontBoundingBoxAscent: 90, fontBoundingBoxDescent: 30 });
+      }
+      if (name in kept) return kept[name];
+      return (...given: ReadonlyArray<unknown>) => {
+        calls.push([name, ...given, state["fillStyle"]]);
+        return name === "createPattern" ? { setTransform: () => undefined } : undefined;
+      };
+    },
+    set: (kept, name, value) => Reflect.set(kept, name, value),
+  });
+  return {
+    // eslint-disable-next-line typescript/no-unsafe-type-assertion -- stands in for the browser's
+    context: context as unknown as CanvasRenderingContext2D,
+    calls,
+    texts: () => calls.filter(([name]) => name === "fillText").map(([, text]) => text),
+  };
+};
+
+const paintable = (items: ReadonlyArray<NewWhiteboardItem>) => {
+  const { controller } = openBoard(boardWith(items));
+  const scene = recordingCanvas();
+  const over = recordingCanvas();
+  const pictures = new PictureStore(() => undefined);
+  const painter = new ScenePainter(
+    scene.context,
+    over.context,
+    new ItemPainter(scene.context, measure, pictures),
+  );
+  return {
+    controller,
+    scene,
+    over,
+    draw: () => {
+      scene.calls.length = 0;
+      over.calls.length = 0;
+      painter.drawScene(controller, 1);
+      painter.drawOver(controller, 1);
+    },
+  };
+};
+
+const priya = (x: number) => ({
+  id: "p",
+  name: "Priya",
+  color: "#2F7D4F",
+  cursor: { pointer: { x, y: 150 }, itemIds: ["a"], drag: null, stroke: null },
+});
+
+beforeEach(() => {
+  vi.stubGlobal("Path2D", vi.fn());
+  vi.stubGlobal("DOMMatrix", vi.fn());
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("drawing the board", () => {
+  it("draws what shows and leaves out what does not", () => {
+    const { draw, scene } = paintable([
+      sticky("in", 100, 100, { text: "Here" }),
+      sticky("out", 5_000, 100, { text: "There" }),
+    ]);
+    draw();
+    expect(scene.texts()).toEqual(["Here"]);
+  });
+
+  it("draws an item too small to read as a plain patch of its colour", () => {
+    const { controller, draw, scene } = paintable([sticky("a", 100, 100, { text: "Here" })]);
+    controller.setView({ x: 0, y: 0, zoom: 0.1 });
+    draw();
+    expect(scene.texts()).toEqual([]);
+    expect(scene.calls).toContainEqual([
+      "fillRect",
+      100,
+      100,
+      100,
+      100,
+      boardThemes.light.fills.yellow,
+    ]);
+  });
+
+  it("draws an item where it is dragged to, in front of the others", () => {
+    const { controller, draw, scene } = paintable([
+      sticky("a", 100, 100, { text: "Carried" }),
+      sticky("b", 300, 100, { text: "Lying" }),
+    ]);
+    press(controller, [150, 150], [350, 150]);
+    draw();
+    expect(scene.texts()).toEqual(["Lying", "Carried"]);
+    expect(scene.calls).toContainEqual(expect.arrayContaining(["translate", 300, 100]));
+  });
+
+  it("leaves the text being typed to the text field", () => {
+    const { controller, draw, scene } = paintable([sticky("a", 100, 100, { text: "Here" })]);
+    controller.editText("a");
+    draw();
+    expect(scene.texts()).toEqual([]);
+  });
+
+  it("names someone who holds an item once: under it, not at their pointer too", () => {
+    const { controller, draw, over } = paintable([sticky("a", 100, 100)]);
+    controller.setReducedMotion(true);
+    controller.setPeople([priya(150)]);
+    controller.advance(0);
+    draw();
+    expect(over.texts()).toEqual(["Priya"]);
+    controller.setPeople([priya(600)]);
+    controller.advance(16);
+    draw();
+    expect(over.texts()).toEqual(["Priya", "Priya"]);
+  });
+});
+
+describe("redrawing", () => {
+  it("asks for the items only when they change, not as a pointer passes", () => {
+    const onRedraw = vi.fn<(scene: boolean) => void>();
+    const { controller } = openBoard(boardWith([sticky("a", 100, 100)]), { onRedraw });
+    onRedraw.mockClear();
+    controller.pointerMove(at(500, 500));
+    controller.setPeople([]);
+    expect(onRedraw.mock.calls.flat()).not.toContain(true);
+    controller.panBy(1, 0);
+    expect(onRedraw).toHaveBeenLastCalledWith(true);
+  });
+});
+
+describe("pictures", () => {
+  it("are loaded once when drawn, and tried again after they failed", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const onLoad = vi.fn<() => void>();
+    const store = new PictureStore(onLoad, () => Promise.resolve(new Image()));
+    const resolve = vi
+      .fn<(assetId: string) => Promise<string>>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue("blob:1");
+    store.setHost({ resolve, upload: () => Promise.resolve(null) });
+    expect(store.get("p").status).toBe("loading");
+    store.get("p");
+    await vi.waitFor(() => expect(onLoad).toHaveBeenCalledTimes(1));
+    expect(store.get("p").status).toBe("failed");
+    expect(resolve).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(20_000);
+    store.get("p");
+    await vi.waitFor(() => expect(store.get("p").status).toBe("ready"));
+    expect(resolve).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+});
