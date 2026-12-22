@@ -1,15 +1,15 @@
 # Publishes a release of the Mac app, and (when `apps/mobile/` changed) builds
-# and auto-submits the iOS app to TestFlight and builds the Android APK via
-# EAS. Every installed copy of Zeke downloads and runs whatever this workflow
-# uploads, so read this before changing it.
+# and auto-submits the iOS app to TestFlight and builds the Android App Bundle
+# (AAB) via EAS. Every installed copy of Zeke downloads and runs whatever this
+# workflow uploads, so read this before changing it.
 #
 # What starts it:
 # - pushing a tag `v<version>`, where <version> is `version` in
 #   apps/desktop/package.json: releases the Mac app, and also builds and
-#   auto-submits the iOS app to TestFlight and builds the Android APK when
-#   `apps/mobile/` changed since the previous `v*` tag;
+#   auto-submits the iOS app to TestFlight and builds the Android App Bundle
+#   (AAB) when `apps/mobile/` changed since the previous `v*` tag;
 # - manual `workflow_dispatch` on `main`: builds iOS (TestFlight) and Android
-#   (APK) only (skips the Mac release).
+#   (AAB) only (skips the Mac release).
 # Nothing else; no branch push or pull request.
 #
 # What it does: the `check` job, with no secrets, refuses a tag that must
@@ -368,8 +368,8 @@ jobs:
       group: mobile-android-release
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    # EAS cloud Android APK build; if the runner times out, the remote EAS
-    # build continues on Expo's servers.
+    # EAS cloud Android App Bundle (AAB) build; if the runner times out, the
+    # remote EAS build continues on Expo's servers.
     timeout-minutes: 90
     environment: release
     # Keep `EXPO_TOKEN` scoped to the single `eas build` step so `pnpm install`
@@ -394,10 +394,12 @@ jobs:
           pnpm --filter @zeke/mobile typecheck
           pnpm --filter @zeke/mobile test
 
-      # `production` in apps/mobile/eas.json builds a distributable APK until
-      # Google Play Console is set up, at which point it switches to
-      # `app-bundle` and `--auto-submit`.
-      - name: Build Android APK via EAS
+      # `production` in apps/mobile/eas.json builds an Android App Bundle (AAB)
+      # for Google Play Internal testing (`submit.production.android` targets
+      # `track: "internal"`, `releaseStatus: "draft"`). Add `--auto-submit`
+      # here once a Google Play service account key is stored in Expo
+      # Credentials.
+      - name: Build Android App Bundle (AAB) via EAS
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
@@ -431,8 +433,8 @@ jobs:
               lines.push(`- Version: \`${build.appVersion}\`${code}`);
             }
             if (typeof build?.artifacts?.buildUrl === "string" && build.artifacts.buildUrl !== "") {
-              lines.push(`- APK download: ${build.artifacts.buildUrl}`);
-              console.log(`Android APK URL: ${build.artifacts.buildUrl}`);
+              lines.push(`- AAB download: ${build.artifacts.buildUrl}`);
+              console.log(`Android AAB URL: ${build.artifacts.buildUrl}`);
             }
             if (summaryPath) {
               fs.appendFileSync(summaryPath, lines.join("\n") + "\n");

@@ -107,7 +107,11 @@ describe("resolveAppConfig", () => {
     );
     expect(easConfig.build.development.android.buildType).toBe("apk");
     expect(easConfig.build.preview.android.buildType).toBe("apk");
-    expect(easConfig.build.production.android.buildType).toBe("apk");
+    expect(easConfig.build.production.android.buildType).toBe("app-bundle");
+    expect(easConfig.submit.production.android).toEqual({
+      track: "internal",
+      releaseStatus: "draft",
+    });
     expect(`pnpm@${easConfig.build.base.pnpm}`).toBe(rootPackageJson.packageManager);
     // Each variant's scheme reads back as the same build and bundle ID.
     expect(

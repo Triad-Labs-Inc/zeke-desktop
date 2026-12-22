@@ -19,4 +19,4 @@ Shared domain vocabulary used across the codebase, docs, and UI.
 - **Keep messages**: Workspace-level and per-channel message retention (`forever`, or `7d` to `2y`); older messages are deleted for everyone by the server's hourly sweep.
 - **custom emoji**: Workspace-owned `:name:` images stored in R2 (uploaded or imported once from Slack).
 - **stage**: One deployed copy of the Alchemy Stack (`prod` is the only stage with PlanetScale Postgres and `https://work.zeke.so`).
-- **release / feed / release notes**: Signed, notarized macOS builds uploaded to R2 by a `v<version>` tag, discovered via `latest-mac.yml` at `/download`, paired with `release-notes/<version>.md`. When `apps/mobile/` changed since the previous tag, the same workflow also triggers EAS iOS (TestFlight) and Android (APK) builds.
+- **release / feed / release notes**: Signed, notarized macOS builds uploaded to R2 by a `v<version>` tag, discovered via `latest-mac.yml` at `/download`, paired with `release-notes/<version>.md`. When `apps/mobile/` changed since the previous tag, the same workflow also triggers EAS iOS (TestFlight) and Android (Play Internal AAB) builds.
