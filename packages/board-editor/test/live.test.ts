@@ -9,7 +9,7 @@ import { whiteboardMaxCoordinate, type WhiteboardPenPoint } from "@zeke/shared/w
 import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { boardCursorOf, cursorIntervalMs, LocalCursor } from "../src/localCursor.ts";
-import { landingWaitMs } from "../src/remotePeople.ts";
+import { earlyEditMs, landingWaitMs } from "../src/remotePeople.ts";
 import { at, boardWith, copyOf, openBoard, pen, press, sticky, type TestBoard } from "./helpers.ts";
 
 beforeEach(() => {
@@ -201,10 +201,11 @@ describe("someone else's drag", () => {
     },
   );
 
-  it("is not shown on top of an edit that overtook it", () => {
+  it.each([0, 100, 230])("is not shown on top of an edit %i ms ahead of it", (ahead) => {
     const { say, pass, theirs, sync } = watch();
     moveWhiteboardItems(theirs, ["a"], 100, 0);
     sync();
+    pass(ahead);
     say(dragBy(96));
     const places = [...pass(100), ...(say({ itemIds: ["a"] }), pass(1_200))];
     expect(new Set(places.map(([x]) => x))).toEqual(new Set([200]));
@@ -215,9 +216,53 @@ describe("someone else's drag", () => {
     moveWhiteboardItems(theirs, ["a"], 100, 0);
     sync();
     say({ itemIds: ["a"] });
+    pass(earlyEditMs + 20);
     say(dragBy(90));
+    expect(pass(16)[0]![0]).toBeGreaterThan(200);
     pass(500);
     expect(shownAt("a")).toEqual([290, 100]);
+  });
+
+  it("shows for what lies in a frame too when it follows a quick one", () => {
+    const { say, pass, theirs, sync, shownAt } = watch();
+    addWhiteboardItems(theirs, [
+      { id: "frame", type: "frame", box: [50, 50, 200, 200], color: "white", text: "" },
+    ]);
+    moveWhiteboardItems(theirs, ["frame", "a"], 0, 40);
+    sync();
+    moveWhiteboardItems(theirs, ["frame", "a"], 0, 40);
+    sync();
+    pass(earlyEditMs + 20);
+    say({ itemIds: ["frame"], drag: { dx: 0, dy: 40 } });
+    expect(pass(16)[0]![1]).toBeGreaterThan(180);
+    pass(500);
+    expect(shownAt("a")).toEqual([100, 220]);
+    expect(shownAt("frame")).toEqual([50, 170]);
+  });
+
+  it("shows each of several like nudges, one after the other", () => {
+    const { say, pass, theirs, sync, shownAt } = watch();
+    for (let nudge = 0; nudge < 4; nudge += 1) {
+      const from = shownAt("a")[0]!;
+      say(dragBy(24));
+      expect(pass(32).at(-1)![0]).toBeGreaterThan(from);
+      moveWhiteboardItems(theirs, ["a"], 24, 0);
+      sync();
+      say({ itemIds: ["a"] });
+      pass(100);
+    }
+    pass(500);
+    expect(shownAt("a")).toEqual([196, 100]);
+  });
+
+  it("is told from the edit that overtook it, though someone else holds the item at rest", () => {
+    const { board, pass, theirs, sync } = watch();
+    moveWhiteboardItems(theirs, ["a"], 100, 0);
+    sync();
+    const other = { ...person({ ...resting, itemIds: ["a"] }), id: "sam" };
+    board.controller.setPeople([other]);
+    board.controller.setPeople([other, person({ ...resting, ...dragBy(100) })]);
+    expect(new Set(pass(300).map(([x]) => x))).toEqual(new Set([200]));
   });
 
   it("goes back when it was given up", () => {

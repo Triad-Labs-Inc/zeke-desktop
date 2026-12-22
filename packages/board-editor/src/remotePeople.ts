@@ -43,8 +43,13 @@ const easingMs = 55;
  * leads to. Without that edit it was given up, and goes back.
  */
 export const landingWaitMs = 900;
-/** How long an edit that arrived ahead of its drag is remembered. */
-const earlyEditMs = 1_500;
+/**
+ * How long an edit that arrived ahead of its drag is remembered. Both come in
+ * order on one connection, so the edit is ahead only by what a window takes to
+ * render new cursors. Longer, and a like drag begun next would be taken for
+ * the one already saved, and not show.
+ */
+export const earlyEditMs = 250;
 
 interface Drag {
   /** The items the cursor named when it was picked up; `items` has what lies in their frames too. */
@@ -164,7 +169,6 @@ export class RemotePeople {
         here.drag.endedAt = now;
         this.#dropLanded(here);
       }
-      this.#forgetEarly(itemIds);
       return;
     }
     if (here.drag !== null && here.drag.endedAt !== null) {
@@ -182,12 +186,6 @@ export class RemotePeople {
     }
     here.drag.dx = drag.dx;
     here.drag.dy = drag.dy;
-  }
-
-  /** Whoever holds `itemIds` is at rest, so the drag behind a move just saved is over: the next is new. */
-  #forgetEarly(itemIds: ReadonlyArray<string>) {
-    if (this.#early.size === 0) return;
-    for (const id of withFrameContents(this.#model, itemIds)) this.#early.delete(id);
   }
 
   #pickUp(
