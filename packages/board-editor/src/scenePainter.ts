@@ -26,6 +26,13 @@ const maxLiftedShadows = 40;
 /** A larger selection is outlined without room around each item, and paler. */
 const manySelected = 400;
 
+/**
+ * With more items than this on the screen a new zoom each frame is drawn
+ * roughly: everything on it is drawn anew at its new size, letters above
+ * all, which takes longer than a frame on a dense screen.
+ */
+const manyInMotion = 30;
+
 /** The dots, as one repeating tile. */
 class DotGrid {
   #tile: { readonly key: string; readonly pattern: CanvasPattern } | null = null;
@@ -81,6 +88,7 @@ export class ScenePainter {
   readonly #over: CanvasRenderingContext2D;
   readonly #items: ItemPainter;
   readonly #dots = new DotGrid();
+  #lastZoom: number | null = null;
 
   constructor(scene: CanvasRenderingContext2D, over: CanvasRenderingContext2D, items: ItemPainter) {
     this.#scene = scene;
@@ -88,27 +96,39 @@ export class ScenePainter {
     this.#items = items;
   }
 
-  drawScene(controller: BoardController, pixelRatio: number): void {
+  /** Whether it was drawn roughly, and is to be drawn again once the zoom rests. */
+  drawScene(controller: BoardController, sharpRatio: number): boolean {
     const { view, size, model } = controller;
     const theme = boardThemes[controller.theme];
     const context = this.#scene;
+    const placement = controller.placement();
+    const shown = grown(visibleBounds(view, size), 40);
+    // A frame's title stands over its bounds, so frames are looked for a little further down.
+    const below = { ...shown, bottom: shown.bottom + frameTitleHeight(view.zoom) + frameTitleGap };
+    const inPlace: Array<BoardEntry> = [];
+    const raised: Array<BoardEntry> = [];
+    for (const entry of model.within(below)) {
+      if (!isPlacedElsewhere(placement, entry.id)) inPlace.push(entry);
+    }
+    const isZooming = this.#lastZoom !== null && this.#lastZoom !== view.zoom;
+    this.#lastZoom = view.zoom;
+    const isRough = isZooming && inPlace.length > manyInMotion;
+    const pixelRatio = isRough ? Math.min(1, sharpRatio) : sharpRatio;
+    const width = Math.round(size.width * pixelRatio);
+    const height = Math.round(size.height * pixelRatio);
+    if (context.canvas.width !== width || context.canvas.height !== height) {
+      context.canvas.width = width;
+      context.canvas.height = height;
+    }
+
     this.#items.startDrawing();
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.fillStyle = theme.board;
     context.fillRect(0, 0, size.width * pixelRatio, size.height * pixelRatio);
     this.#dots.draw(context, theme, view, pixelRatio, size.width, size.height);
     this.#toBoardUnits(context, controller, pixelRatio);
+    const paint: Paint = { theme, look: model.look, zoom: view.zoom, pixelRatio, isRough };
 
-    const paint: Paint = { theme, look: model.look, zoom: view.zoom, pixelRatio };
-    const placement = controller.placement();
-    const shown = grown(visibleBounds(view, size), 40);
-    const inPlace: Array<BoardEntry> = [];
-    const raised: Array<BoardEntry> = [];
-    // A frame's title stands over its bounds, so frames are looked for a little further down.
-    const below = { ...shown, bottom: shown.bottom + frameTitleHeight(view.zoom) + frameTitleGap };
-    for (const entry of model.within(below)) {
-      if (!isPlacedElsewhere(placement, entry.id)) inPlace.push(entry);
-    }
     let isMixed = false;
     for (const id of [...placement.boxes.keys(), ...placement.arrows.keys()]) {
       const entry = model.get(id);
@@ -128,6 +148,7 @@ export class ScenePainter {
     for (const entry of raised) this.#drawEntry(controller, entry, placement, paint, lifts);
     this.#drawCopies(controller, paint);
     this.#items.finishDrawing();
+    return isRough;
   }
 
   #drawEntry(

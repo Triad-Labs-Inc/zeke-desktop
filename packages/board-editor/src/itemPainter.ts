@@ -27,12 +27,15 @@ import {
   type TextLayout,
   untitledFrame,
 } from "./textLayout.ts";
+import { drawRoughText, isRoughAt } from "./roughText.ts";
 
 /** What an item is drawn with, the same for every item of one redraw. */
 export interface Paint {
   readonly theme: BoardTheme;
   readonly look: WhiteboardLook;
   readonly zoom: number;
+  /** Many items while the zoom moves: small words are drawn as lines (`roughText.ts`). */
+  readonly isRough: boolean;
   readonly pixelRatio: number;
 }
 
@@ -318,12 +321,12 @@ export class ItemPainter {
     if (layout === null) return;
     const color = paint.theme.textOnFills[item.color];
     if (item.type === "sticky") {
-      this.#drawLines(layout, color, paint.zoom, boxTextPadding, boxTextPadding, height);
+      this.#drawLines(layout, color, paint, boxTextPadding, boxTextPadding, height);
       return;
     }
     const top = Math.max(0, (height - layout.lines.length * layout.lineHeight) / 2);
     context.textAlign = "center";
-    this.#drawLines(layout, color, paint.zoom, width / 2, top, height);
+    this.#drawLines(layout, color, paint, width / 2, top, height);
     context.textAlign = "left";
   }
 
@@ -366,13 +369,14 @@ export class ItemPainter {
   #drawLines(
     { lines, size, lineHeight, font }: TextLayout,
     color: string,
-    zoom: number,
+    paint: Paint,
     x: number,
     top: number,
     bottom: number,
   ) {
-    if (size * zoom < smallestText) return;
+    if (size * paint.zoom < smallestText) return;
     const context = this.#context;
+    const isRough = isRoughAt(paint, size);
     context.font = cssFont(font, size);
     context.letterSpacing = `${font.spacing * size}px`;
     context.fillStyle = color;
@@ -380,7 +384,8 @@ export class ItemPainter {
     lines.forEach((line, index) => {
       const at = index * lineHeight;
       if (line !== "" && top + at + lineHeight <= bottom + 1) {
-        context.fillText(line, x, baseline + at);
+        if (isRough) drawRoughText(context, line, size, x, baseline + at);
+        else context.fillText(line, x, baseline + at);
       }
     });
   }
@@ -406,14 +411,15 @@ export class ItemPainter {
   #drawHeading(
     item: Extract<WhiteboardItem, { type: "text" }>,
     { box, hidesText }: ItemState,
-    { theme, look, zoom }: Paint,
+    paint: Paint,
   ) {
     if (hidesText) return;
+    const { theme, look } = paint;
     const [, , width, height] = item.box;
     // While its size is dragged the whole text grows with it, breaks and all.
     this.#context.scale(box[2] / (width || 1), box[3] / (height || 1));
     const layout = this.textLayoutOf(item, item.box, look);
-    if (layout !== null) this.#drawLines(layout, theme.texts[item.color], zoom, 0, 0, Infinity);
+    if (layout !== null) this.#drawLines(layout, theme.texts[item.color], paint, 0, 0, Infinity);
   }
 
   #drawFrame(item: Extract<WhiteboardItem, { type: "frame" }>, state: ItemState, paint: Paint) {

@@ -65,6 +65,8 @@ export interface BoardStageOptions {
 /** On a screen denser than this, more pixels cost time and show nothing. */
 const maxPixelRatio = 3;
 const lineScroll = 16;
+/** The zoom rests when it did not move for this long. */
+const zoomRestMs = 120;
 
 /** Stands in where the page cannot draw, and so not measure. */
 const estimate: MeasureText = (text, font) => text.length * (0.55 + font.spacing);
@@ -119,6 +121,8 @@ export class BoardStage {
   #stopCards: (() => void) | null = null;
   #density: MediaQueryList | null = null;
   #frame: number | null = null;
+  /** Draws every word again after the zoom moved. */
+  #restTimer: ReturnType<typeof setTimeout> | undefined;
   #sceneChanged = true;
   #pixelRatio = 1;
   #spaceHeld = false;
@@ -191,6 +195,7 @@ export class BoardStage {
     this.#motion.removeEventListener("change", this.#onMotion);
     this.#density?.removeEventListener("change", this.#followDensity);
     if (this.#frame !== null) cancelAnimationFrame(this.#frame);
+    clearTimeout(this.#restTimer);
     this.#pictures.clear();
     this.#stopCards?.();
     this.#items?.forgetCards();
@@ -306,7 +311,9 @@ export class BoardStage {
     this.#sceneChanged = false;
     if (controller.size.width > 0 && controller.size.height > 0) {
       if (drawsScene) {
-        this.#painter?.drawScene(controller, this.#pixelRatio);
+        const isRough = this.#painter?.drawScene(controller, this.#pixelRatio) === true;
+        clearTimeout(this.#restTimer);
+        if (isRough) this.#restTimer = setTimeout(() => this.#redraw(true), zoomRestMs);
         this.#showCards();
       }
       this.#painter?.drawOver(controller, this.#pixelRatio);

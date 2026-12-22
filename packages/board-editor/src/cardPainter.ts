@@ -3,6 +3,7 @@ import { boardThemes, type BoardThemeName } from "./boardTheme.ts";
 import { cardFont, type CardLayout, cardLayout, placeholderBars } from "./cardLayout.ts";
 import { type BoardCard, type BoardCardContent, cardWords } from "./cards.ts";
 import type { Paint } from "./itemPainter.ts";
+import { drawRoughText, isRoughAt } from "./roughText.ts";
 import { SharpPictures } from "./sharpPictures.ts";
 import { cssFont, type MeasureText, oneLine } from "./textLayout.ts";
 
@@ -113,7 +114,8 @@ export class CardPainter {
       context.letterSpacing = "0px";
       context.fillStyle = color;
       context.textAlign = align;
-      context.fillText(text, x, y);
+      if (isRoughAt(paint, size)) drawRoughText(context, text, size, x, y);
+      else context.fillText(text, x, y);
     }
     context.textAlign = "left";
   }

@@ -60,7 +60,7 @@ const paintCard = (card: BoardCard, look: "clean" | "sketchy", themeName: "light
   painter.draw(
     controller.model.item("a")!,
     { box: [0, 0, 320, 220], lifted: false, straight: false, hidesText: false },
-    { theme: boardThemes[themeName], look, zoom: 1, pixelRatio: 1 },
+    { theme: boardThemes[themeName], look, zoom: 1, pixelRatio: 1, isRough: false },
     null,
   );
   return canvas;

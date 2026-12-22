@@ -127,7 +127,7 @@ export const drawBoardPicture = async (
   const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
   if (context === null) throw new Error("This page cannot draw a picture.");
   const theme = boardThemes.light;
-  const paint: Paint = { theme, look: model.look, zoom: scale, pixelRatio: 1 };
+  const paint: Paint = { theme, look: model.look, zoom: scale, pixelRatio: 1, isRough: false };
   const curves = new Map<string, ArrowCurve>();
   const cards = new Map<WhiteboardCardTarget, BoardCard>();
   for (const { id, item } of entries) {
