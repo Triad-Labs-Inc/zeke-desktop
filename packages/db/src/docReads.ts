@@ -675,17 +675,14 @@ export const docsInSpace =
 /**
  * The condition on a `docs` row's kind `column` (the outer row's by
  * default) that keeps `kinds` (the kinds a client can open,
- * `parseDocKinds`), or `undefined` when it keeps every kind and needs none.
+ * `parseDocKinds`). Never left out when `kinds` is every kind this code
+ * knows: the table may hold a kind a newer Worker wrote, which this one
+ * cannot encode.
  */
 export const docKindCondition = (
   kinds: ReadonlyArray<DocKind>,
   column: SQLWrapper = docs.kind,
-): SQL | undefined => {
-  if (docKinds.every((kind) => kinds.includes(kind))) {
-    return undefined;
-  }
-  return kinds.length === 0 ? sql`false` : inArray(column, [...kinds]);
-};
+): SQL => (kinds.length === 0 ? sql`false` : inArray(column, [...kinds]));
 
 /**
  * The docs `filter` covers, of `kinds`, most recently changed first, as
@@ -703,7 +700,7 @@ export const readSummaries = (
       db,
       workspaceId,
       userId,
-      and(filter(docs.id), docKindCondition(kinds)) ?? filter(docs.id),
+      sql`${filter(docs.id)} and ${docKindCondition(kinds)}`,
     );
     if (rows.length === 0) {
       return [];
@@ -731,7 +728,7 @@ export const readSummaries = (
 /** One doc as `userId` sees it in their list; `undefined` when they have no role on it. */
 export const readSummary = (db: Db, workspaceId: string, userId: string, docId: string) =>
   Effect.map(
-    // Opening one doc by id reads it whatever its kind; routes check the kind.
+    // Opening one doc by id reads it whichever known kind it is; routes check the kind.
     readSummaries(db, workspaceId, userId, oneDoc(docId), docKinds),
     (summaries): DocSummary | undefined => summaries[0],
   );

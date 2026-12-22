@@ -120,10 +120,7 @@ export const searchDocsStatement = (
   if (query.authorUserId !== undefined) {
     conditions.push(sql`${docs.ownerId} = ${query.authorUserId}`);
   }
-  const ofKinds = docKindCondition(kinds);
-  if (ofKinds !== undefined) {
-    conditions.push(ofKinds);
-  }
+  conditions.push(docKindCondition(kinds));
   const needsRankBeforeLimit = query.sort === "relevant" && tsquery !== undefined;
   const bestMatchLateral = (docWorkspaceId: SQL, docId: SQL) =>
     tsquery === undefined
