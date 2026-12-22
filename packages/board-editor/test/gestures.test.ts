@@ -577,19 +577,19 @@ describe("limits", () => {
   });
 
   it("weighs many small items as they are written, not by their text", () => {
-    const board = openBoard(
-      boardWith(
-        Array.from({ length: 5_000 }, (_, i) =>
-          arrow(`arrow-${i}`, [i + 0.3, 0.3], [i + 100.3, 100.3]),
-        ),
-      ),
-    );
-    const size = () => Y.encodeStateAsUpdate(board.ydoc).byteLength;
-    const each = size() / 5_000;
-    // As many as would just not fit, by what those here take.
-    const tooMany = Math.ceil((docMaxEncodedBytes - size()) / each) + 50;
-    expect(tooMany).toBeLessThan(5_000);
-    board.controller.duplicate(Array.from({ length: tooMany }, (_, i) => `arrow-${i}`));
+    const id = "0190a7c4-7d3e-7a51-9c1f-2b6f4c8d9e10";
+    const card = (i: number): NewWhiteboardItem => ({
+      id: `card-${i}`,
+      type: "card",
+      box: [i + 0.3, 0.3, 280.5, 120.5],
+      target: { kind: "sheets", docId: id, sheetId: id, range: "B2:D9" },
+    });
+    const board = openBoard(boardWith(Array.from({ length: 3_500 }, (_, i) => card(i))));
+    const size = Y.encodeStateAsUpdate(board.ydoc).byteLength;
+    // More than fit, by what those here take, though few enough items.
+    const tooMany = Math.ceil((docMaxEncodedBytes - size) / (size / 3_500)) + 50;
+    expect(tooMany).toBeLessThan(3_500);
+    board.controller.duplicate(Array.from({ length: tooMany }, (_, i) => `card-${i}`));
     expect(board.writes()).toBe(0);
     expect(board.controller.snapshot().notice).toBe(boardRefusals.tooLarge);
   });

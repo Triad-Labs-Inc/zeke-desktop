@@ -89,7 +89,7 @@ describe("drawing the board", () => {
     const inked = () =>
       scene.calls
         .filter(([name, x]) => name === "fillRect" && Number(x) > 50)
-        .map(([, ...at]) => at.slice(0, 4));
+        .map(([, ...rect]) => rect.slice(0, 4));
     expect(inked()).toEqual([
       [97, 97, 6, 6],
       [299, 99, 6, 2],
@@ -191,7 +191,9 @@ describe("pictures", () => {
   it("are all kept while they show, however many, and let go once they do not", async () => {
     const onLoad = vi.fn<() => void>();
     const store = new PictureStore(onLoad, () => Promise.resolve(new Image()));
-    const resolve = vi.fn((assetId: string) => Promise.resolve(assetId));
+    const resolve = vi.fn<(assetId: string) => Promise<string>>((assetId) =>
+      Promise.resolve(assetId),
+    );
     store.setHost({ resolve, upload: () => Promise.resolve(null) });
     const ids = Array.from({ length: 300 }, (_, index) => `p${index}`);
     const draw = (shown: ReadonlyArray<string>) => {

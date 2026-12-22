@@ -12,7 +12,7 @@ import type { DocBoardCursor, DocRemoteCursor } from "@zeke/shared/docSyncProtoc
 import type { WhiteboardItem } from "@zeke/shared/whiteboard";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { type UserEvent, userEvent } from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DocEncoded, DocSessionState } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
@@ -42,6 +42,11 @@ installDialogShims();
 /** What the page asks of the browser that jsdom lacks; `dark` is the window's appearance. */
 let dark = false;
 const darkListeners = new Set<() => void>();
+
+// Loaded before any test waits for it: on a busy computer that takes longer than a test waits.
+beforeAll(async () => {
+  await import("../src/renderer/components/whiteboard-canvas.tsx");
+});
 
 beforeEach(() => {
   dark = false;
