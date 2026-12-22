@@ -322,6 +322,16 @@ describe("a change made to the file elsewhere", () => {
     expect(itemOf(ydoc, "sticky")).toMatchObject({ box: [120, 20, 160, 160] });
   });
 
+  it("makes the same change to a text once when both made it", () => {
+    const { ydoc, base } = open();
+    const number = (board: Y.Doc) =>
+      writeWhiteboardText(whiteboardItemText(board, "sticky")!, "1. Ship it");
+    const theirs = changed(base, number);
+    number(ydoc);
+    mergeStudioBoard(ydoc, base, theirs, outside);
+    expect(itemOf(ydoc, "sticky")).toMatchObject({ text: "1. Ship it" });
+  });
+
   it("keeps both people's typing in one text", () => {
     const { ydoc, base } = open();
     const theirs = changed(base, (other) =>

@@ -276,6 +276,8 @@ export const sameStudioBoard = (a: StudioBoardBody, b: StudioBoardBody): boolean
 
 /** `base` as two people changed it at once, both changes kept; `null` when that is too long. */
 const mergedText = (base: string, ours: string, theirs: string): string | null => {
+  // The same change twice is one change: merged, what it put in would be there twice.
+  if (ours === theirs) return ours;
   const start = new Y.Doc();
   const [mine, other] = [new Y.Doc(), new Y.Doc()];
   try {
