@@ -53,7 +53,7 @@ export const seedTooLarge = new InvalidWorkspaceRequest({
 export interface ReadSeed {
   readonly update: Uint8Array;
   readonly formatVersion: number;
-  /** The images the seed names, each once: always none unless `allowImages`. */
+  /** The images the seed names, each once: always none unless `isPublish`. */
   readonly imageIds: ReadonlyArray<string>;
 }
 
@@ -66,20 +66,29 @@ const strippedTooLarge = (format: DocKindFormat, update: Uint8Array) => {
   }
 };
 
+const onlyKnownOf = (format: DocKindFormat, update: Uint8Array) => {
+  try {
+    return format.onlyKnown(update);
+  } catch {
+    return null;
+  }
+};
+
 /**
  * The seed of a new doc of `kind`, read and checked before the doc is
  * created: a non-empty Yjs state of at most `docMaxEncodedBytes`, before
  * and after its comment marks are taken off by the kind's step (as a
  * version's copy's are), in a stored format the server knows for the
  * kind, holding no images or link previews (those belong to another doc).
- * Anything else is a bad request. A Space publish passes `allowImages`:
- * its images were staged for it first, and are checked against its own
- * when it finishes (`spacePublish.ts`); link previews are never taken.
+ * Anything else is a bad request. A Space publish (`isPublish`) keeps only
+ * what the kind's format has (`onlyKnown`), and may name images: they were
+ * staged for it first, and are checked against its own when it finishes
+ * (`spacePublish.ts`); link previews are never taken.
  */
 export const readSeed = (
   kind: DocKind,
   seed: DocSeed,
-  options: { readonly allowImages?: boolean } = {},
+  options: { readonly isPublish?: boolean } = {},
 ) =>
   Effect.gen(function* () {
     const decoded = Base64.decode(seed.snapshot);
@@ -105,14 +114,12 @@ export const readSeed = (
     if (formatVersion < docStartFormatVersion || formatVersion > newestDocFormatVersionOf(kind)) {
       return yield* invalidSeed;
     }
-    const whole = readWholeState(format, update);
+    const kept = options.isPublish === true ? onlyKnownOf(format, update) : update;
+    const whole = kept === null ? null : readWholeState(format, kept);
     if (whole === null) {
       return yield* strippedTooLarge(format, update) ? seedTooLarge : invalidSeed;
     }
-    if (
-      (whole.imageIds.length > 0 && options.allowImages !== true) ||
-      whole.previewUrls.length > 0
-    ) {
+    if ((whole.imageIds.length > 0 && options.isPublish !== true) || whole.previewUrls.length > 0) {
       return yield* invalidSeed;
     }
     return {

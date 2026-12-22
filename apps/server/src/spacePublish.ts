@@ -169,7 +169,7 @@ export const publishToSpace = (
     if (normalizeDocTitle(body.title ?? "") === null) {
       return yield* invalidTitle;
     }
-    const read = yield* readSeed(body.kind, body.seed, { allowImages: true });
+    const read = yield* readSeed(body.kind, body.seed, { isPublish: true });
     const spaces = yield* Spaces;
     const docRooms = yield* DocRooms;
     yield* dropAbandoned(access);
