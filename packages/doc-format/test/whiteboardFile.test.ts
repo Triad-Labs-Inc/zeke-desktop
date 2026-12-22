@@ -303,6 +303,9 @@ it("makes an unchanged board the file, touching nothing that is the same", () =>
 
 const outside = Symbol("outside");
 
+const number = (board: Y.Doc) =>
+  writeWhiteboardText(whiteboardItemText(board, "sticky")!, "1. Ship it");
+
 describe("a change made to the file elsewhere", () => {
   it("keeps both people's changes to one item", () => {
     const { ydoc, base } = open();
@@ -324,8 +327,6 @@ describe("a change made to the file elsewhere", () => {
 
   it("makes the same change to a text once when both made it", () => {
     const { ydoc, base } = open();
-    const number = (board: Y.Doc) =>
-      writeWhiteboardText(whiteboardItemText(board, "sticky")!, "1. Ship it");
     const theirs = changed(base, number);
     number(ydoc);
     mergeStudioBoard(ydoc, base, theirs, outside);
