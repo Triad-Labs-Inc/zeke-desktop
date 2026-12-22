@@ -255,8 +255,13 @@ describe("Making and finding whiteboards", () => {
       q1,
       "whiteboard",
     ]);
-    await canvasOf(main);
+    const canvas = await canvasOf(main);
     expect(within(main).getByRole("toolbar", { name: "Tools" })).toBeTruthy();
+    // Agents work on private whiteboards only.
+    canvas.focus();
+    await user.keyboard("q");
+    expect(within(main).queryByRole("button", { name: /Ask an agent/ })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Ask an agent" })).toBeNull();
   });
 
   it("lists it with its mark in the Space's Whiteboards tab, the sidebar, Recents and ⌘T", async () => {
