@@ -1188,6 +1188,10 @@ describe("the doc queries", () => {
           assertSelectiveScans(found);
           assert.include(JSON.stringify(found), `"Index Name":"doc_access_doc_id_idx"`);
 
+          // Many docs at once (a whiteboard's cards), some of which Bram may not open.
+          const many = yield* explain(docAccessQuery(drizzle, team.workspaceId, bram, bramDocs));
+          assertSelectiveScans(many);
+
           const listed = yield* explain(
             docRowsQuery(
               drizzle,

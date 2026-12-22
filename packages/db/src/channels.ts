@@ -25,6 +25,7 @@ import {
   isUniqueViolation,
   type Transaction,
   toDatabaseError,
+  uuidArray,
 } from "./Database.ts";
 import { WorkspaceMemberNotFound } from "./members.ts";
 import {
@@ -227,6 +228,86 @@ const nameInUseOr = (error: DatabaseError) =>
   isUniqueViolation(error, channelNameIndex) ? new ChannelNameInUse() : error;
 
 /**
+ * The channel check's one query: `userId`'s active member row in
+ * `workspaceId`, with each channel `channelIds` (uuids) names there (one
+ * row with all nulls for none) and whether they are in it.
+ */
+const channelAccessRows = (
+  workspaceId: string,
+  userId: string,
+  channelIds: ReadonlyArray<string>,
+) =>
+  Effect.gen(function* () {
+    return yield* drizzleOf(yield* Database)
+      .select({
+        workspaceId: workspaceMembers.workspaceId,
+        userId: workspaceMembers.userId,
+        role: workspaceMembers.role,
+        channelId: channels.id,
+        kind: channels.kind,
+        visibility: channels.visibility,
+        isGeneral: channels.isGeneral,
+        createdBy: channels.createdBy,
+        archivedAt: channels.archivedAt,
+        channelMemberUserId: channelMembers.userId,
+      })
+      .from(workspaceMembers)
+      .leftJoin(
+        channels,
+        and(
+          eq(channels.workspaceId, workspaceMembers.workspaceId),
+          sql`${channels.id} = any(${uuidArray(channelIds)})`,
+        ),
+      )
+      .leftJoin(
+        channelMembers,
+        and(
+          eq(channelMembers.channelId, channels.id),
+          eq(channelMembers.workspaceId, workspaceMembers.workspaceId),
+          eq(channelMembers.userId, workspaceMembers.userId),
+        ),
+      )
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          eq(workspaceMembers.userId, userId),
+          activeMember,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+type ChannelAccessRow = Effect.Success<ReturnType<typeof channelAccessRows>>[number];
+
+/** The access one row of {@link channelAccessRows} gives, or `null` for a channel they may not see. */
+const channelAccessOf = (row: ChannelAccessRow): ChannelAccess | null => {
+  if (
+    row.channelId === null ||
+    row.kind === null ||
+    row.visibility === null ||
+    row.isGeneral === null
+  ) {
+    return null;
+  }
+  const isInChannel = row.channelMemberUserId !== null;
+  if (!canSeeChannel({ role: row.role, visibility: row.visibility, isInChannel })) {
+    return null;
+  }
+  return new ChannelAccess({
+    workspaceId: row.workspaceId,
+    channelId: row.channelId,
+    userId: row.userId,
+    role: row.role,
+    kind: row.kind,
+    visibility: row.visibility,
+    isGeneral: row.isGeneral,
+    isCreator: row.createdBy === row.userId,
+    isInChannel,
+    isArchived: row.archivedAt !== null,
+  });
+};
+
+/**
  * Combined workspace membership and channel access check in a single query.
  *
  * Keeps the exact error precedence of `findWorkspaceMember` followed by
@@ -249,84 +330,22 @@ export const findChannelAccessForUser = (input: {
     if (!uuidShape.test(input.workspaceId) || input.userId.includes("\u0000")) {
       return yield* new NotAWorkspaceMember();
     }
-    const validChannelId = uuidShape.test(input.channelId);
-    const drizzle = drizzleOf(yield* Database);
-    const [row] = yield* drizzle
-      .select({
-        workspaceId: workspaceMembers.workspaceId,
-        userId: workspaceMembers.userId,
-        role: workspaceMembers.role,
-        channelId: channels.id,
-        kind: channels.kind,
-        visibility: channels.visibility,
-        isGeneral: channels.isGeneral,
-        createdBy: channels.createdBy,
-        archivedAt: channels.archivedAt,
-        channelMemberUserId: channelMembers.userId,
-      })
-      .from(workspaceMembers)
-      .leftJoin(
-        channels,
-        validChannelId
-          ? and(
-              eq(channels.workspaceId, workspaceMembers.workspaceId),
-              eq(channels.id, input.channelId),
-            )
-          : sql`false`,
-      )
-      .leftJoin(
-        channelMembers,
-        validChannelId
-          ? and(
-              eq(channelMembers.channelId, channels.id),
-              eq(channelMembers.workspaceId, workspaceMembers.workspaceId),
-              eq(channelMembers.userId, workspaceMembers.userId),
-            )
-          : sql`false`,
-      )
-      .where(
-        and(
-          eq(workspaceMembers.workspaceId, input.workspaceId),
-          eq(workspaceMembers.userId, input.userId),
-          activeMember,
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
+    const channelIds = uuidShape.test(input.channelId) ? [input.channelId] : [];
+    const [row] = yield* channelAccessRows(input.workspaceId, input.userId, channelIds);
     if (row === undefined) {
       return yield* new NotAWorkspaceMember();
     }
-    const member = makeWorkspaceMember({
-      workspaceId: row.workspaceId,
-      userId: row.userId,
-      role: row.role,
-    });
-    if (
-      !validChannelId ||
-      row.channelId === null ||
-      row.kind === null ||
-      row.visibility === null ||
-      row.isGeneral === null
-    ) {
-      return yield* new NoChannelAccess();
-    }
-    const isInChannel = row.channelMemberUserId !== null;
-    if (!canSeeChannel({ role: row.role, visibility: row.visibility, isInChannel })) {
+    const access = channelAccessOf(row);
+    if (access === null) {
       return yield* new NoChannelAccess();
     }
     return {
-      member,
-      access: new ChannelAccess({
+      member: makeWorkspaceMember({
         workspaceId: row.workspaceId,
-        channelId: row.channelId,
         userId: row.userId,
         role: row.role,
-        kind: row.kind,
-        visibility: row.visibility,
-        isGeneral: row.isGeneral,
-        isCreator: row.createdBy === row.userId,
-        isInChannel,
-        isArchived: row.archivedAt !== null,
       }),
+      access,
     };
   }).pipe(Effect.withSpan("findChannelAccessForUser"));
 
@@ -357,6 +376,40 @@ export const findChannelAccess = (
     });
     return access;
   }).pipe(Effect.withSpan("findChannelAccess"));
+
+/**
+ * {@link findChannelAccess} for many channels in one query, by the same
+ * rules: those of `channelIds` the person may read, by id in lower case.
+ * One that does not exist, that they may not see, of another workspace, or
+ * whose id is not a uuid is not in the answer, and nothing tells those
+ * apart.
+ */
+export const findChannelAccesses = (
+  member: WorkspaceMember,
+  channelIds: ReadonlyArray<string>,
+): Effect.Effect<
+  ReadonlyMap<string, ChannelAccess>,
+  NotAWorkspaceMember | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const ids = [...new Set(channelIds.filter((id) => uuidShape.test(id)))];
+    const accesses = new Map<string, ChannelAccess>();
+    if (ids.length === 0) {
+      return accesses;
+    }
+    const rows = yield* channelAccessRows(member.workspaceId, member.userId, ids);
+    if (rows.length === 0) {
+      return yield* new NotAWorkspaceMember();
+    }
+    for (const row of rows) {
+      const access = channelAccessOf(row);
+      if (access !== null) {
+        accesses.set(access.channelId, access);
+      }
+    }
+    return accesses;
+  }).pipe(Effect.withSpan("findChannelAccesses"));
 
 /**
  * The checks every write to one channel starts with, inside its

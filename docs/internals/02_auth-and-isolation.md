@@ -104,8 +104,12 @@ trusted.
   can extend them.
 - Only a document's owner moves it into a Space, or between Spaces, and only into one where they
   edit. "Make private" takes it out of its Space.
-- Decks and workbooks (`kind` `slides`, `sheets`) outside a Space are Private to their owner: a Space
-  is the only way to share them (`canHaveDocAccessList`).
+- Decks, workbooks and whiteboards outside a Space are Private to their owner: a Space is the only
+  way to share them (`canHaveDocAccessList`).
+- A whiteboard's card may point at anything, whatever the board's other readers may open. Its content
+  is read for the person looking (`readWhiteboardCards`), through the same checks as the doc or
+  channel itself, and every reason to show nothing is one identical locked answer: a reason would
+  tell a board's reader that a private doc or message exists.
 - A client names the kinds it can open (`?kinds=`, `parseDocKinds`; both desktop's
   `apps/desktop/src/main/serverApi/docKindsRoutes.ts` and mobile's
   `apps/mobile/src/lib/docKindsRoutes.ts` now request `doc`, `slides`, and `sheets`). Without it —

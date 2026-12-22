@@ -50,6 +50,7 @@ import {
   readDocRolesOnDocs,
   readPublicDocBlocksByToken,
   readPublicDocByToken,
+  readWhiteboardCards,
   type RenamedDoc,
   renameDoc,
   renameDocFolder,
@@ -61,6 +62,8 @@ import {
   setWorkspacePublicDocLinks,
   shareDoc,
   unshareDoc,
+  type WhiteboardCardDetails,
+  type WhiteboardCardQuery,
   type WorkspaceMember,
   type WorkspacePublicDocLinkRevoked,
   type WorkspacePublicDocLinksRead,
@@ -254,6 +257,15 @@ export class Docs extends Context.Service<
       rawDocId: string,
       kinds: ReadonlyArray<DocKind>,
     ) => Effect.Effect<DocAccess, DocNotFound | Unavailable>;
+
+    /**
+     * What each of a whiteboard's cards shows the member, in the order
+     * asked; `null`, for every reason alike, when it shows them nothing.
+     */
+    readonly whiteboardCards: (
+      member: WorkspaceMember,
+      cards: ReadonlyArray<WhiteboardCardQuery>,
+    ) => Effect.Effect<ReadonlyArray<WhiteboardCardDetails | null>, Unavailable>;
 
     /** The member's docs of `kinds`, and their own folders. */
     readonly list: (
@@ -538,6 +550,7 @@ export class Docs extends Context.Service<
   static readonly unavailable = Docs.of({
     accessForUser: () => Effect.fail(workspacesUnavailable),
     accessOf: () => Effect.fail(workspacesUnavailable),
+    whiteboardCards: () => Effect.fail(workspacesUnavailable),
     list: () => Effect.fail(workspacesUnavailable),
     create: () => Effect.fail(workspacesUnavailable),
     get: () => Effect.fail(workspacesUnavailable),
@@ -594,6 +607,9 @@ export class Docs extends Context.Service<
         run(findDocAccess(member, rawDocId, { kinds })).pipe(
           Effect.catchTags({ ...memberFailures, ...noDocAccess }),
         ),
+
+      whiteboardCards: (member, cards) =>
+        run(readWhiteboardCards(member, cards)).pipe(Effect.catchTags(memberFailures)),
 
       list: (member, kinds) =>
         run(listDocs(member, { kinds })).pipe(Effect.catchTags(databaseFailures)),
