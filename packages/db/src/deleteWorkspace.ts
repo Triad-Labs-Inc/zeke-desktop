@@ -7,6 +7,7 @@ import {
   type DatabaseError,
   drizzleOf,
   inTransaction,
+  type Transaction,
   toDatabaseError,
 } from "./Database.ts";
 import {
@@ -122,167 +123,172 @@ export const deleteWorkspace = (
           return yield* new WorkspaceRoleNotAllowed();
         }
 
-        // Step 3: lock all channels in id order.
-        yield* tx
-          .select({ id: channels.id })
-          .from(channels)
-          .where(eq(channels.workspaceId, member.workspaceId))
-          .orderBy(asc(channels.id))
-          .for("update")
-          .pipe(Effect.mapError(toDatabaseError));
-
-        // Step 4: Slack lock -> attempts (id order) -> slack_workspaces -> slack_accounts -> revoke queue.
-        yield* lockSlackOf(tx, member.workspaceId);
-        const revokedSlackTokens = yield* queueWorkspaceSlackTokensInTx(tx, member.workspaceId);
-
-        // Step 5: emoji lock -> slack_emoji_import_items -> custom_emoji -> custom_emoji_names -> slack_emoji_imports.
-        yield* lockEmojiOf(tx, member.workspaceId);
-
-        yield* tx
-          .execute(
-            sql`with locked as materialized (
-                  select item.import_id, item.name
-                  from ${slackEmojiImportItems} as item
-                  join ${slackEmojiImports} as imp on imp.id = item.import_id
-                  where imp.workspace_id = ${member.workspaceId}::uuid
-                  order by item.import_id, item.name
-                  for update of item
-                )
-                delete from ${slackEmojiImportItems} as item
-                using locked
-                where item.import_id = locked.import_id and item.name = locked.name`,
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-
-        yield* tx
-          .execute(
-            sql`with locked as materialized (
-                  select id from ${customEmoji}
-                  where workspace_id = ${member.workspaceId}::uuid
-                  order by id
-                  for update
-                )
-                update ${customEmoji} as emoji
-                set status = 'removing',
-                    removing_at = coalesce(emoji.removing_at, now())
-                from locked
-                where emoji.id = locked.id`,
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-
-        yield* tx
-          .delete(customEmojiNames)
-          .where(eq(customEmojiNames.workspaceId, member.workspaceId))
-          .pipe(Effect.mapError(toDatabaseError));
-
-        yield* tx
-          .delete(slackEmojiImports)
-          .where(eq(slackEmojiImports.workspaceId, member.workspaceId))
-          .pipe(Effect.mapError(toDatabaseError));
-
-        // Step 6: lock workspaces row, lock deleted messages that still have
-        // file_count > 0 before locking message_files (matching
-        // markFilesOfDeletedRemoving's lock order), detach and mark every
-        // message_files row removing via a single-parameter CTE, then delete
-        // the workspace.
-        const [lockedWorkspace] = yield* tx
-          .select({ id: workspaces.id, iconKey: workspaces.iconKey })
-          .from(workspaces)
-          .where(eq(workspaces.id, member.workspaceId))
-          .for("update")
-          .pipe(Effect.mapError(toDatabaseError));
-        if (lockedWorkspace === undefined) {
-          return yield* new NotAWorkspaceMember();
-        }
-
-        yield* tx
-          .select({ id: messages.id })
-          .from(messages)
-          .where(
-            and(
-              eq(messages.workspaceId, member.workspaceId),
-              isNotNull(messages.deletedAt),
-              gt(messages.fileCount, 0),
-            ),
-          )
-          .orderBy(asc(messages.deletedAt), asc(messages.id))
-          .for("update")
-          .pipe(Effect.mapError(toDatabaseError));
-
-        // Lock the workspace's active doc images in id order before the
-        // `message_files` update touches `workspace_storage`, so this never
-        // deadlocks with image cleanup paths (`markDocImagesRemoving`,
-        // `markOrphanDocImagesRemoving`) that lock `doc_images` before firing
-        // the storage trigger (`workspaceStorage.ts`).
-        yield* tx
-          .execute(
-            sql`select id from ${docImages}
-                where workspace_id = ${member.workspaceId}::uuid and status <> 'removing'
-                order by id
-                for update`,
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-
-        yield* tx
-          .execute(
-            sql`with locked as materialized (
-                  select id from ${messageFiles}
-                  where workspace_id = ${member.workspaceId}::uuid
-                  order by id
-                  for update
-                )
-                update ${messageFiles} as file
-                set status = 'removing',
-                    removing_at = coalesce(file.removing_at, now()),
-                    message_id = null,
-                    position = null,
-                    attached_at = null
-                from locked
-                where file.id = locked.id`,
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-
-        // Doc images have no foreign key to the workspace (their bytes must
-        // be swept first): they turn removing in id order, as the files do,
-        // and the docs' cascade then clears their doc_id.
-        yield* tx
-          .execute(
-            sql`with locked as materialized (
-                  select id from ${docImages}
-                  where workspace_id = ${member.workspaceId}::uuid and status <> 'removing'
-                  order by id
-                  for update
-                )
-                update ${docImages} as image
-                set status = 'removing', removing_at = now()
-                from locked
-                where image.id = locked.id`,
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-
-        // Under the workspace row's lock, which every doc insert's foreign
-        // key check waits on, so no doc is created between this and the delete.
-        const deletedDocs = yield* tx
-          .select({ id: docs.id })
-          .from(docs)
-          .where(eq(docs.workspaceId, member.workspaceId))
-          .pipe(Effect.mapError(toDatabaseError));
-        // Every member row is locked above, so no publish starts meanwhile.
-        const unfinishedPublishes = yield* dropUnfinishedPublishesLocked(tx, {
-          workspaceId: member.workspaceId,
-        });
-
-        yield* tx
-          .delete(workspaces)
-          .where(eq(workspaces.id, member.workspaceId))
-          .pipe(Effect.mapError(toDatabaseError));
-
-        return {
-          memberUserIds: lockedMembers.map((row) => row.userId),
-          revokedSlackTokens,
-          iconKey: lockedWorkspace.iconKey,
-          docIds: [...deletedDocs.map((row) => row.id), ...unfinishedPublishes],
-        };
+        return yield* deleteWorkspaceLocked(tx, member.workspaceId, lockedMembers);
       }),
     );
   }).pipe(Effect.withSpan("deleteWorkspace"));
+
+/**
+ * Package-internal workspace deletion helper after `workspace_invites` and
+ * `workspace_members` of `workspaceId` have already been locked in canonical
+ * order. Shared by {@link deleteWorkspace} and solo-workspace cleanup during
+ * `deleteUserAccount`.
+ */
+export const deleteWorkspaceLocked = (
+  tx: Transaction,
+  workspaceId: string,
+  lockedMembers: ReadonlyArray<{ readonly userId: string }>,
+): Effect.Effect<DeletedWorkspace, NotAWorkspaceMember | DatabaseError> =>
+  Effect.gen(function* () {
+    // Step 3: lock all channels in id order.
+    yield* tx
+      .select({ id: channels.id })
+      .from(channels)
+      .where(eq(channels.workspaceId, workspaceId))
+      .orderBy(asc(channels.id))
+      .for("update")
+      .pipe(Effect.mapError(toDatabaseError));
+
+    // Step 4: Slack lock -> attempts (id order) -> slack_workspaces -> slack_accounts -> revoke queue.
+    yield* lockSlackOf(tx, workspaceId);
+    const revokedSlackTokens = yield* queueWorkspaceSlackTokensInTx(tx, workspaceId);
+
+    // Step 5: emoji lock -> slack_emoji_import_items -> custom_emoji -> custom_emoji_names -> slack_emoji_imports.
+    yield* lockEmojiOf(tx, workspaceId);
+
+    yield* tx
+      .execute(
+        sql`with locked as materialized (
+              select item.import_id, item.name
+              from ${slackEmojiImportItems} as item
+              join ${slackEmojiImports} as imp on imp.id = item.import_id
+              where imp.workspace_id = ${workspaceId}::uuid
+              order by item.import_id, item.name
+              for update of item
+            )
+            delete from ${slackEmojiImportItems} as item
+            using locked
+            where item.import_id = locked.import_id and item.name = locked.name`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+
+    yield* tx
+      .execute(
+        sql`with locked as materialized (
+              select id from ${customEmoji}
+              where workspace_id = ${workspaceId}::uuid
+              order by id
+              for update
+            )
+            update ${customEmoji} as emoji
+            set status = 'removing',
+                removing_at = coalesce(emoji.removing_at, now())
+            from locked
+            where emoji.id = locked.id`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+
+    yield* tx
+      .delete(customEmojiNames)
+      .where(eq(customEmojiNames.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+
+    yield* tx
+      .delete(slackEmojiImports)
+      .where(eq(slackEmojiImports.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+
+    // Step 6: lock workspaces row, lock deleted messages that still have
+    // file_count > 0 before locking message_files (matching
+    // markFilesOfDeletedRemoving's lock order), detach and mark every
+    // message_files row removing via a single-parameter CTE, then delete
+    // the workspace.
+    const [lockedWorkspace] = yield* tx
+      .select({ id: workspaces.id, iconKey: workspaces.iconKey })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId))
+      .for("update")
+      .pipe(Effect.mapError(toDatabaseError));
+    if (lockedWorkspace === undefined) {
+      return yield* new NotAWorkspaceMember();
+    }
+
+    yield* tx
+      .select({ id: messages.id })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.workspaceId, workspaceId),
+          isNotNull(messages.deletedAt),
+          gt(messages.fileCount, 0),
+        ),
+      )
+      .orderBy(asc(messages.deletedAt), asc(messages.id))
+      .for("update")
+      .pipe(Effect.mapError(toDatabaseError));
+
+    yield* tx
+      .execute(
+        sql`select id from ${docImages}
+            where workspace_id = ${workspaceId}::uuid and status <> 'removing'
+            order by id
+            for update`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+
+    yield* tx
+      .execute(
+        sql`with locked as materialized (
+              select id from ${messageFiles}
+              where workspace_id = ${workspaceId}::uuid
+              order by id
+              for update
+            )
+            update ${messageFiles} as file
+            set status = 'removing',
+                removing_at = coalesce(file.removing_at, now()),
+                message_id = null,
+                position = null,
+                attached_at = null
+            from locked
+            where file.id = locked.id`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+
+    yield* tx
+      .execute(
+        sql`with locked as materialized (
+              select id from ${docImages}
+              where workspace_id = ${workspaceId}::uuid and status <> 'removing'
+              order by id
+              for update
+            )
+            update ${docImages} as image
+            set status = 'removing', removing_at = now()
+            from locked
+            where image.id = locked.id`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+
+    const deletedDocs = yield* tx
+      .select({ id: docs.id })
+      .from(docs)
+      .where(eq(docs.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+
+    const unfinishedPublishes = yield* dropUnfinishedPublishesLocked(tx, {
+      workspaceId,
+    });
+
+    yield* tx
+      .delete(workspaces)
+      .where(eq(workspaces.id, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+
+    return {
+      memberUserIds: lockedMembers.map((row) => row.userId),
+      revokedSlackTokens,
+      iconKey: lockedWorkspace.iconKey,
+      docIds: [...deletedDocs.map((row) => row.id), ...unfinishedPublishes],
+    };
+  });

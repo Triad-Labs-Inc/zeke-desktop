@@ -4,6 +4,8 @@ import {
   InvalidWorkspaceRequest,
   Member,
   MemberList,
+  OwnershipTransferred,
+  TransferOwnershipRequest,
   WorkspaceList,
 } from "@zeke/shared";
 import { canManageMembers } from "@zeke/shared/workspacePermissions";
@@ -55,7 +57,12 @@ import { Workspaces } from "./Workspaces.ts";
 
 const encodeMember = HttpServerResponse.schemaJson(Member);
 const encodeMemberList = HttpServerResponse.schemaJson(MemberList);
+const encodeOwnershipTransferred = HttpServerResponse.schemaJson(OwnershipTransferred);
 const encodeWorkspaceList = HttpServerResponse.schemaJson(WorkspaceList);
+
+const invalidTransferOwnershipRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "userId": "<member user id>" }.',
+});
 
 const invalidChangeRequest = new InvalidWorkspaceRequest({
   message:
@@ -152,6 +159,24 @@ export const leave = (rawWorkspaceId: string) =>
     const remaining = yield* workspaces.list(user);
     return yield* encodeWorkspaceList(
       { _tag: "WorkspaceList", workspaces: remaining.map(toWorkspace) },
+      privateResponse,
+    );
+  });
+
+/** `POST /api/workspaces/<id>/transfer-ownership`. */
+export const transferOwnership = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const user = yield* (yield* Auth).currentUser;
+    const member = yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
+    const body = yield* decodeJsonBody(TransferOwnershipRequest, invalidTransferOwnershipRequest);
+    const transferred = yield* (yield* Members).transferOwnership(member, body.userId);
+    yield* tellNotesChanged(member, [member.userId, body.userId], { membersChanged: true });
+    return yield* encodeOwnershipTransferred(
+      {
+        _tag: "OwnershipTransferred",
+        previousOwner: toMember(transferred.previousOwner),
+        newOwner: toMember(transferred.newOwner),
+      },
       privateResponse,
     );
   });

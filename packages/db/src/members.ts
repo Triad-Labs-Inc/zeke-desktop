@@ -5,6 +5,7 @@ import {
   canRemoveMember,
   canSeeMembers,
   canSetGuestAccessEnd,
+  canTransferWorkspaceOwnership,
   isAlwaysInGeneral,
 } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
@@ -86,7 +87,7 @@ export interface WorkspaceDeparture {
  * (`lockSpacesOfDeparting`), and each Space is settled
  * (`settleSpacesAfterDeparture`).
  */
-const departLocked = (tx: Transaction, workspaceId: string, userId: string) =>
+export const departLocked = (tx: Transaction, workspaceId: string, userId: string) =>
   Effect.gen(function* () {
     const slackTokens = yield* takeSlackTokensOf(tx, workspaceId, userId);
     const spaceIds = yield* lockSpacesOfDeparting(tx, workspaceId, userId);
@@ -388,3 +389,63 @@ export const leaveWorkspace = (
       }),
     );
   }).pipe(Effect.withSpan("leaveWorkspace"));
+
+/** Both updated member rows returned by {@link transferWorkspaceOwnership}. */
+export interface TransferredOwnership {
+  readonly previousOwner: WorkspaceMemberDetails;
+  readonly newOwner: WorkspaceMemberDetails;
+}
+
+/**
+ * Transfers workspace ownership from the current owner (`member`) to another
+ * active non-guest member (`targetUserId`) in a single atomic transaction.
+ *
+ * The previous owner is demoted to `admin` BEFORE the target is promoted to
+ * `owner` so the partial unique index `workspace_members_one_owner_idx`
+ * (`WHERE role = 'owner'`) is never violated.
+ */
+export const transferWorkspaceOwnership = (
+  member: WorkspaceMember,
+  targetUserId: string,
+): Effect.Effect<
+  TransferredOwnership,
+  NotAWorkspaceMember | WorkspaceRoleNotAllowed | WorkspaceMemberNotFound | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const { actor, target } = yield* lockActorAndTarget(tx, member, targetUserId);
+        if (!canTransferWorkspaceOwnership({ actor, target })) {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
+        // Demote current owner first to satisfy workspace_members_one_owner_idx.
+        yield* tx
+          .update(workspaceMembers)
+          .set({ role: "admin", accessEndsAt: null })
+          .where(
+            and(
+              eq(workspaceMembers.workspaceId, member.workspaceId),
+              eq(workspaceMembers.userId, actor.userId),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+
+        yield* tx
+          .update(workspaceMembers)
+          .set({ role: "owner", accessEndsAt: null })
+          .where(
+            and(
+              eq(workspaceMembers.workspaceId, member.workspaceId),
+              eq(workspaceMembers.userId, target.userId),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+
+        const previousOwner = yield* readMemberDetails(tx, member.workspaceId, actor.userId);
+        const newOwner = yield* readMemberDetails(tx, member.workspaceId, target.userId);
+        return { previousOwner, newOwner };
+      }),
+    );
+  }).pipe(Effect.withSpan("transferWorkspaceOwnership"));

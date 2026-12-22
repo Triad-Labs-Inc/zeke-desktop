@@ -5,6 +5,8 @@ import {
   listWorkspaceMembers,
   removeWorkspaceMember,
   setGuestAccessEnd,
+  type TransferredOwnership,
+  transferWorkspaceOwnership,
   type WorkspaceDeparture,
   type WorkspaceMember,
   type WorkspaceMemberDetails,
@@ -92,6 +94,15 @@ export class Members extends Context.Service<
       WorkspaceDeparture,
       WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
     >;
+
+    /**
+     * Transfers workspace ownership from the current owner to another active
+     * non-guest member. The previous owner becomes an admin.
+     */
+    readonly transferOwnership: (
+      member: WorkspaceMember,
+      targetUserId: string,
+    ) => Effect.Effect<TransferredOwnership, ChangeFailure>;
   }
 >()("@zeke/server/Members") {
   /**
@@ -105,6 +116,7 @@ export class Members extends Context.Service<
     setAccessEnd: () => Effect.fail(workspacesUnavailable),
     remove: () => Effect.fail(workspacesUnavailable),
     leave: () => Effect.fail(workspacesUnavailable),
+    transferOwnership: () => Effect.fail(workspacesUnavailable),
   });
 
   /** For a server with a database. */
@@ -146,6 +158,14 @@ export class Members extends Context.Service<
         ),
 
       leave: (member) => run(leaveWorkspace(member)).pipe(Effect.catchTags(writeFailures)),
+
+      transferOwnership: (member, targetUserId) =>
+        run(transferWorkspaceOwnership(member, targetUserId)).pipe(
+          Effect.catchTags({
+            ...writeFailures,
+            WorkspaceMemberNotFound: () => Effect.fail(memberNotFound),
+          }),
+        ),
     });
   };
 }

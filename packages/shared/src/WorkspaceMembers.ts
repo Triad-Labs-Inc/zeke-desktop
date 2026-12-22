@@ -19,6 +19,10 @@ export const workspaceMemberPath = (workspaceId: string, userId: string) =>
 /** The server path where the signed-in person leaves a workspace: `POST`. */
 export const leaveWorkspacePath = (workspaceId: string) => `${workspacePath(workspaceId)}/leave`;
 
+/** The server path where the workspace owner transfers ownership to another member: `POST`. */
+export const transferOwnershipPath = (workspaceId: string) =>
+  `${workspacePath(workspaceId)}/transfer-ownership`;
+
 /**
  * A role an invite or a role change can give: `admin`, `member` or `guest`,
  * never `owner`. See `workspacePermissions.ts` for who may give which.
@@ -110,3 +114,28 @@ export class MemberNotFound extends Schema.TaggedError<
   MemberNotFound,
   { readonly brand: unique symbol }
 >()("MemberNotFound", { message: Schema.String }) {}
+
+/**
+ * The JSON body of `POST /api/workspaces/<id>/transfer-ownership`: the userId
+ * of the active non-guest member who will become the new workspace owner.
+ */
+export const TransferOwnershipRequest = Schema.Struct({
+  userId: Schema.String.check(
+    Schema.makeFilter((value) =>
+      value.trim().length > 0 ? undefined : "Send a non-empty userId.",
+    ),
+  ),
+});
+
+export type TransferOwnershipRequest = typeof TransferOwnershipRequest.Type;
+
+/**
+ * `POST /api/workspaces/<id>/transfer-ownership`: both updated members, with
+ * the previous owner now `admin` and the target now `owner`.
+ */
+export const OwnershipTransferred = Schema.TaggedStruct("OwnershipTransferred", {
+  previousOwner: Member,
+  newOwner: Member,
+});
+
+export type OwnershipTransferred = typeof OwnershipTransferred.Type;

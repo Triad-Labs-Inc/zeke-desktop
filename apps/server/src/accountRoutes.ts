@@ -1,6 +1,8 @@
 import {
+  AccountDeleted,
   AnalyticsPreference,
   analyticsPreferencePath,
+  deleteAccountPath,
   InvalidWorkspaceRequest,
   maxKeptUploads,
   NotificationSettings as NotificationSettingsAnswer,
@@ -12,15 +14,25 @@ import {
   unsentUploadsRemovePath,
 } from "@zeke/shared";
 import type { NotificationSettingsValues } from "@zeke/shared/notifySettings";
-import { Effect } from "effect";
+import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { Account } from "./Account.ts";
 import { AnalyticsPreferences } from "./AnalyticsPreferences.ts";
 import { Auth } from "./Auth.ts";
+import { FileStore } from "./FileStore.ts";
 import { removeUnsentInBackground } from "./files/fileRemoval.ts";
-import { answerFailures, decodeJsonBody, privateResponse } from "./jsonRoutes.ts";
+import {
+  answerFailures,
+  decodeJsonBody,
+  privateResponse,
+  requireJsonContentType,
+} from "./jsonRoutes.ts";
 import { MessageFiles } from "./MessageFiles.ts";
 import { NotificationSettings } from "./NotificationSettings.ts";
-import { tellNotificationSettingsChanged } from "./tellRooms.ts";
+import { Rooms } from "./Rooms.ts";
+import { Slack } from "./Slack.ts";
+import { tellDocsDeleted } from "./tellDocRooms.ts";
+import { tellNotificationSettingsChanged, tellWorkspaceDeleted } from "./tellRooms.ts";
 
 /**
  * The routes of the signed-in person's own account, beside `GET /api/me`:
@@ -140,10 +152,43 @@ const saveAnalyticsPreference = Effect.gen(function* () {
   return yield* answerAnalyticsPreference(enabled);
 });
 
+const encodeAccountDeleted = HttpServerResponse.schemaJson(AccountDeleted);
+
+/** `DELETE /api/me/account`. */
+const deleteAccount = Effect.gen(function* () {
+  const user = yield* (yield* Auth).currentUser;
+  yield* requireJsonContentType;
+  const deleted = yield* (yield* Account).deleteAccount(user.id);
+  yield* (yield* Slack).revokeQueuedSoon(deleted.slackTokens);
+  yield* tellDocsDeleted(deleted.deletedDocIds);
+  const rooms = yield* Rooms;
+  const fileStore = yield* FileStore;
+  if (deleted.deletedIconKeys.length > 0) {
+    yield* rooms.inBackground(
+      fileStore.remove(deleted.deletedIconKeys).pipe(Effect.catchCause(() => Effect.void)),
+    );
+  }
+  for (const workspaceId of deleted.deletedWorkspaceIds) {
+    yield* tellWorkspaceDeleted(workspaceId, [user.id]);
+  }
+  for (const { workspaceId } of deleted.departedWorkspaces) {
+    yield* rooms.inBackground(
+      rooms
+        .tell(workspaceId, { kind: "AccessEnded", userIds: [user.id] })
+        .pipe(Effect.catchCause(() => Effect.void)),
+    );
+  }
+  return yield* encodeAccountDeleted(
+    { _tag: "AccountDeleted", deletedAt: DateTime.fromDateUnsafe(deleted.deletedAt) },
+    privateResponse,
+  );
+});
+
 const accountPaths: ReadonlySet<string> = new Set([
   notificationSettingsPath,
   unsentUploadsRemovePath,
   analyticsPreferencePath,
+  deleteAccountPath,
 ]);
 
 /** Whether a request path is one of the account routes. */
@@ -154,6 +199,9 @@ export const isAccountPath = (pathname: string) => accountPaths.has(pathname);
  * answered, or `undefined`.
  */
 export const routeAccount = (method: string, pathname: string) => {
+  if (pathname === deleteAccountPath) {
+    return method === "DELETE" ? answerFailures(deleteAccount) : undefined;
+  }
   if (pathname === unsentUploadsRemovePath) {
     return method === "POST" ? answerFailures(removeUnsentUploads) : undefined;
   }

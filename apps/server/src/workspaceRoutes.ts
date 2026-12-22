@@ -28,7 +28,13 @@ import {
   toWorkspace,
 } from "./jsonRoutes.ts";
 import { routeLive } from "./liveRoutes.ts";
-import { changeMember, leave, listMembers, removeMember } from "./memberRoutes.ts";
+import {
+  changeMember,
+  leave,
+  listMembers,
+  removeMember,
+  transferOwnership,
+} from "./memberRoutes.ts";
 import { routeWorkspaceRetention } from "./messageRetentionRoutes.ts";
 import { routePublicDocLinkSettings } from "./publicDocLinkSettingsRoutes.ts";
 import { routeWorkspaceSlack } from "./slack/slackRoutes.ts";
@@ -294,6 +300,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "leave" && item === undefined) {
     return method === "POST" ? answerFailures(leave(workspaceId)) : undefined;
+  }
+  if (collection === "transfer-ownership" && item === undefined) {
+    return method === "POST" ? answerFailures(transferOwnership(workspaceId)) : undefined;
   }
   if (collection === "members") {
     if (item === undefined) {

@@ -8,6 +8,7 @@ describe("@zeke/db exports", () => {
   // this list and fails here: decide on purpose, then update it.
   it("exports exactly the intended operations and nothing else", () => {
     assert.deepStrictEqual(Object.keys(publicApi).toSorted(), [
+      "AccountOwnsSharedWorkspaceError",
       "ChannelArchived",
       "ChannelMemberNotFound",
       "ChannelNameInUse",
@@ -175,6 +176,7 @@ describe("@zeke/db exports", () => {
       "deleteSavedItem",
       "deleteSlackMessage",
       "deleteSpace",
+      "deleteUserAccount",
       "deleteWorkspace",
       "disconnectOwnSlackAccount",
       "disconnectSlackWorkspace",
@@ -583,6 +585,7 @@ describe("@zeke/db exports", () => {
       "sweepLinkPreviewPages",
       "sweepSlackConnectAttempts",
       "sweepSpacesWithoutEditor",
+      "transferWorkspaceOwnership",
       "undoSlackAutoSync",
       "unlinkSlackChannel",
       "unpinMessage",

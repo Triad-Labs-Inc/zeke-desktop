@@ -285,6 +285,8 @@ describe("a user id with a NUL character in a member path", () => {
               team.members.setAccessEnd(member, userId, endsAt).pipe(withLogs),
             remove: (member, userId) => team.members.remove(member, userId).pipe(withLogs),
             leave: (member) => team.members.leave(member).pipe(withLogs),
+            transferOwnership: (member, userId) =>
+              team.members.transferOwnership(member, userId).pipe(withLogs),
           });
           const fetch = makeTestFetch(team.auth, {
             workspaces: team.workspaces,

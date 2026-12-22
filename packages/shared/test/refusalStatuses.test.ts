@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { AccountOwnsSharedWorkspace } from "../src/CurrentUser.ts";
 import {
   ChannelArchived,
   ChannelNameTaken,
@@ -178,6 +179,7 @@ describe("refusalStatuses", () => {
       new SpaceActionNotAllowed({ message: "" }),
       new SpaceLastEditor({ message: "" }),
       new SpaceMemberNotAddable({ message: "" }),
+      new AccountOwnsSharedWorkspace({ message: "", workspaceIds: [] }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

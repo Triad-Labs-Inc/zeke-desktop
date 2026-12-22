@@ -1,5 +1,6 @@
 import type { WorkspaceOfMember } from "@zeke/db";
 import {
+  AccountOwnsSharedWorkspace,
   ChannelArchived,
   ChannelNameTaken,
   ChannelNotFound,
@@ -240,6 +241,7 @@ const routeFailure = <E>(
 const routeFailures = [
   routeFailure(NotSignedIn, 401),
   routeFailure(SignInUnavailable, 503),
+  routeFailure(AccountOwnsSharedWorkspace, refusalStatuses.AccountOwnsSharedWorkspace),
   routeFailure(WorkspaceNotFound, refusalStatuses.WorkspaceNotFound),
   routeFailure(WorkspaceActionNotAllowed, refusalStatuses.WorkspaceActionNotAllowed),
   routeFailure(WorkspaceIconRefused, refusalStatuses.WorkspaceIconRefused),

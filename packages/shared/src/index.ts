@@ -569,7 +569,15 @@ export {
   previewKinds,
   storeMinPieceSize,
 } from "./messageFileRules.ts";
-export { CurrentUser, currentUserPath, NotSignedIn, SignInUnavailable } from "./CurrentUser.ts";
+export {
+  AccountDeleted,
+  AccountOwnsSharedWorkspace,
+  CurrentUser,
+  currentUserPath,
+  deleteAccountPath,
+  NotSignedIn,
+  SignInUnavailable,
+} from "./CurrentUser.ts";
 export {
   AnalyticsPreference,
   analyticsPreferencePath,
@@ -901,6 +909,9 @@ export {
   Member,
   MemberList,
   MemberNotFound,
+  OwnershipTransferred,
+  TransferOwnershipRequest,
+  transferOwnershipPath,
   workspaceMemberPath,
   workspaceMembersPath,
 } from "./WorkspaceMembers.ts";
@@ -949,6 +960,7 @@ export {
   canSeeMembers,
   canShareDocWithPerson,
   canSetGuestAccessEnd,
+  canTransferWorkspaceOwnership,
   canUnarchiveChannel,
   conversationHistoryCopyLimit,
   conversationPeopleLimit,

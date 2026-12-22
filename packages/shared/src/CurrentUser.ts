@@ -38,3 +38,26 @@ export class SignInUnavailable extends Schema.TaggedError<
   SignInUnavailable,
   { readonly brand: unique symbol }
 >()("SignInUnavailable", { message: Schema.String }) {}
+
+/** The server path for self-service account deletion: `DELETE`. */
+export const deleteAccountPath = "/api/me/account";
+
+/** `DELETE /api/me/account`: confirms the account has been deleted and scrubbed. */
+export const AccountDeleted = Schema.TaggedStruct("AccountDeleted", {
+  deletedAt: Schema.DateTimeUtcFromString,
+});
+
+export type AccountDeleted = typeof AccountDeleted.Type;
+
+/**
+ * The signed-in person still owns at least one workspace with other members,
+ * so they must transfer ownership or delete those workspaces before deleting
+ * their account. The server answers 409.
+ */
+export class AccountOwnsSharedWorkspace extends Schema.TaggedError<
+  AccountOwnsSharedWorkspace,
+  { readonly brand: unique symbol }
+>()("AccountOwnsSharedWorkspace", {
+  message: Schema.String,
+  workspaceIds: Schema.Array(Schema.String),
+}) {}

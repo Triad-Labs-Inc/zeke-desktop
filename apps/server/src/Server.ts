@@ -3,6 +3,7 @@ import { makeAuthDatabase, makeDatabase } from "@zeke/db";
 import { RuntimeContext } from "alchemy";
 import { Config, Context, Effect } from "effect";
 import { Analytics, reportDefects } from "./analytics/Analytics.ts";
+import { Account } from "./Account.ts";
 import { readAnalyticsSetUp } from "./analytics/analyticsSetUp.ts";
 import { IngestProxy, type IngestProxyService } from "./analytics/ingestProxy.ts";
 import { makePostHogAnalytics } from "./analytics/postHogAnalytics.ts";
@@ -196,6 +197,7 @@ const makeDatabaseServices = (
       publicOrigin,
     });
     return {
+      account: Account.fromDatabase(database),
       analytics,
       analyticsPreferences,
       ingestProxy,
@@ -268,6 +270,7 @@ const makeDatabaseServices = (
 
 /** The services of a stage without a database: each one says it is unavailable. */
 const servicesWithoutDatabase = {
+  account: Account.unavailable,
   analytics: Analytics.disabled,
   analyticsPreferences: AnalyticsPreferences.unavailable,
   ingestProxy: IngestProxy.none,
@@ -407,6 +410,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
             simple: { limit: 2000, period: 60 },
           });
     const {
+      account,
       analytics,
       analyticsPreferences,
       ingestProxy,
@@ -619,6 +623,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
           // One provide for the account's services: a pipe takes at most 20 steps.
           Effect.provide(
             Context.make(NotificationSettings, notificationSettings).pipe(
+              Context.add(Account, account),
               Context.add(AnalyticsPreferences, analyticsPreferences),
               Context.add(PushDevices, pushDevices),
               Context.add(Push, push),

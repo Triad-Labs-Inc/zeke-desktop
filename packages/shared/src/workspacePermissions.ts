@@ -15,7 +15,9 @@ import type { WorkspaceRole } from "./Workspaces.ts";
  * The rules, in plain words:
  *
  * - Every workspace has exactly one owner. Nobody can change or remove the
- *   owner, ownership is never transferred, and no invite makes an owner.
+ *   owner through member role changes, and no invite makes an owner. The
+ *   current owner may transfer ownership to another active non-guest member
+ *   (the previous owner becomes an admin).
  * - The owner and admins run the workspace: they invite members and guests,
  *   see and revoke invite links, move people between member and guest,
  *   remove members and guests, set or clear a guest's end date, and delete
@@ -247,6 +249,23 @@ export const canSetGuestAccessEnd = (input: {
 
 /** Anyone but the owner can leave; a workspace always keeps its owner. */
 export const canLeaveWorkspace = (role: WorkspaceRole) => role !== "owner";
+
+/**
+ * `actor` transferring workspace ownership to `target`. Only the current owner
+ * may transfer ownership, and only to another active non-guest member (an
+ * admin or member). The previous owner becomes an admin in the same
+ * transaction so the workspace always has exactly one owner.
+ */
+export const canTransferWorkspaceOwnership = (input: {
+  readonly actor: PersonInWorkspace;
+  readonly target: PersonInWorkspace & { readonly isActive?: boolean };
+}) => {
+  const { actor, target } = input;
+  if (actor.role !== "owner") return false;
+  if (actor.userId === target.userId) return false;
+  if (target.isActive === false) return false;
+  return target.role === "admin" || target.role === "member";
+};
 
 /**
  * A person acting on a channel, as the channel checks need them: their

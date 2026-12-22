@@ -1001,6 +1001,8 @@ export {
   listWorkspaceMembers,
   removeWorkspaceMember,
   setGuestAccessEnd,
+  type TransferredOwnership,
+  transferWorkspaceOwnership,
   type WorkspaceDeparture,
   type WorkspaceMemberDetails,
   WorkspaceMemberNotFound,
@@ -1025,6 +1027,12 @@ export {
   WorkspaceRoleNotAllowed,
 } from "./workspaces.ts";
 export { type DeletedWorkspace, deleteWorkspace } from "./deleteWorkspace.ts";
+export {
+  AccountOwnsSharedWorkspaceError,
+  type AccountWorkspaceDeparture,
+  type DeletedAccount,
+  deleteUserAccount,
+} from "./deleteAccount.ts";
 export {
   clearWorkspaceIcon,
   findWorkspaceIcon,

@@ -41,6 +41,7 @@ import {
   canSeeMembers,
   canShareDocWithPerson,
   canSetGuestAccessEnd,
+  canTransferWorkspaceOwnership,
   canUnarchiveChannel,
   conversationPeopleLimit,
   GrantableRole,
@@ -1142,6 +1143,55 @@ describe("canShareDocWithPerson", () => {
         canShareDocWithPerson({ actorRole: "guest", targetRole, shareAChannel: true }),
         targetRole,
       );
+    }
+  });
+});
+
+describe("transferring workspace ownership", () => {
+  it("allows only the current owner to transfer to another active admin or member", () => {
+    assert.isTrue(
+      canTransferWorkspaceOwnership({
+        actor: actor("owner"),
+        target: { ...target("admin"), isActive: true },
+      }),
+    );
+    assert.isTrue(
+      canTransferWorkspaceOwnership({
+        actor: actor("owner"),
+        target: { ...target("member"), isActive: true },
+      }),
+    );
+    assert.isFalse(
+      canTransferWorkspaceOwnership({
+        actor: actor("owner"),
+        target: { ...target("guest"), isActive: true },
+      }),
+    );
+    assert.isFalse(
+      canTransferWorkspaceOwnership({
+        actor: actor("owner"),
+        target: { ...target("admin"), isActive: false },
+      }),
+    );
+    assert.isFalse(
+      canTransferWorkspaceOwnership({
+        actor: actor("owner"),
+        target: { userId: "actor", role: "owner", isActive: true },
+      }),
+    );
+  });
+
+  it("refuses non-owners from transferring ownership", () => {
+    for (const actorRole of ["admin", "member", "guest"] as const) {
+      for (const targetRole of roles) {
+        assert.isFalse(
+          canTransferWorkspaceOwnership({
+            actor: actor(actorRole),
+            target: { ...target(targetRole), isActive: true },
+          }),
+          `${actorRole} -> ${targetRole}`,
+        );
+      }
     }
   });
 });

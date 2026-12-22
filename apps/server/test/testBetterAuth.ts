@@ -12,6 +12,7 @@ import { Context, Effect, Exit, Logger, Redacted, Scope } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Analytics, type AnalyticsService } from "../src/analytics/Analytics.ts";
+import { Account, type AccountService } from "../src/Account.ts";
 import {
   AnalyticsPreferences,
   type AnalyticsPreferencesService,
@@ -114,6 +115,7 @@ export interface TestServices {
   readonly fileStore?: FileStore["Service"];
   readonly customEmoji?: CustomEmoji["Service"];
   readonly notificationSettings?: NotificationSettings["Service"];
+  readonly account?: AccountService;
   readonly analyticsPreferences?: AnalyticsPreferencesService;
   readonly analytics?: AnalyticsService;
   readonly pushDevices?: PushDevices["Service"];
@@ -176,6 +178,7 @@ export const makeTestHandler = (
           NotificationSettings,
           services.notificationSettings ?? NotificationSettings.unavailable,
         ).pipe(
+          Context.add(Account, services.account ?? Account.unavailable),
           Context.add(
             AnalyticsPreferences,
             services.analyticsPreferences ?? AnalyticsPreferences.unavailable,
@@ -315,6 +318,7 @@ export const makeSignInServer = Effect.gen(function* () {
     fileStore: fileStore.store,
     customEmoji: CustomEmoji.fromDatabase(database, fileStore.store),
     notificationSettings: NotificationSettings.fromDatabase(database),
+    account: Account.fromDatabase(database),
     analyticsPreferences: AnalyticsPreferences.fromDatabase(database),
     pushDevices: PushDevices.fromDatabase(database),
     push: Push.make(
