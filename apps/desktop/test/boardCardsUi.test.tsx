@@ -8,9 +8,20 @@ import {
   whiteboardToYjsUpdate,
 } from "@zeke/doc-format/whiteboardEditing";
 import type { WhiteboardCardTarget, WhiteboardItem } from "@zeke/shared/whiteboard";
+import { deckToYjsUpdate } from "@zeke/doc-format/deckEditing";
+import { workbookToYjsUpdate } from "@zeke/doc-format/workbookEditing";
+import { studioSheetsSchemaVersion, type StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
+import {
+  defaultStudioSlideTheme,
+  studioSlideHeight,
+  type StudioSlidesDeck,
+  studioSlidesSchemaVersion,
+  studioSlideWidth,
+} from "@zeke/shared/studioSlides";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { type UserEvent, userEvent } from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
 import * as Y from "yjs";
 import type { DocEncoded, DocSessionState } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
@@ -113,11 +124,32 @@ const cards = new Map<string, CardEncoded>([
   ],
 ]);
 
+const twoSlides: StudioSlidesDeck = {
+  schemaVersion: studioSlidesSchemaVersion,
+  width: studioSlideWidth,
+  height: studioSlideHeight,
+  theme: { ...defaultStudioSlideTheme },
+  slides: [
+    { id: "one", title: "First", elements: [] },
+    { id: "two", title: "Second", elements: [] },
+  ],
+};
+const twoSheets: StudioSheetsWorkbook = {
+  schemaVersion: studioSheetsSchemaVersion,
+  sheets: [
+    { sheetId: "s1", name: "First", index: 0, cells: { A1: { input: "1" } } },
+    { sheetId: "s2", name: "Second", index: 1, cells: { B2: { input: "2" } } },
+  ],
+  charts: [],
+};
+
 const launch = ({
   items = [],
   role = "edit",
+  isStrict = false,
   ...options
 }: {
+  readonly isStrict?: boolean;
   readonly items?: ReadonlyArray<WhiteboardItem>;
   readonly role?: DocEncoded["role"];
 } & Partial<Parameters<typeof stubZeke>[0]> = {}) => {
@@ -147,7 +179,15 @@ const launch = ({
     boardCards: cards,
     ...options,
   });
-  render(<App />);
+  render(
+    isStrict ? (
+      <StrictMode>
+        <App />
+      </StrictMode>
+    ) : (
+      <App />
+    ),
+  );
   const held = () => {
     const ydoc = new Y.Doc();
     Y.applyUpdate(ydoc, snapshot);
@@ -244,6 +284,73 @@ describe("a whiteboard's cards", () => {
     await user.click(screen.getByRole("button", { name: "Go back" }));
     const main = await screen.findByRole("main", { name: "Why new users leave" });
     expect(await within(main).findByRole("application", { name: "Whiteboard" })).toBeTruthy();
+  });
+
+  // The window runs under StrictMode in development, which renders a page twice before it shows.
+  it("open a deck at the card's slide and a sheet at its cells, once", async () => {
+    const deckId = cardUuid(4);
+    launch({
+      isStrict: true,
+      items: [
+        card("a", { kind: "slides", docId: deckId, slideId: "two" }),
+        card("b", { kind: "sheets", docId: sheetId, sheetId: "s2", range: "B2:C3" }, 400),
+      ],
+      docs: engineDocs([
+        fakeDoc(boardId, "Why new users leave", {
+          kind: "whiteboard",
+          spaceId: q1,
+          isShared: true,
+        }),
+        fakeDoc(deckId, "Q4 review", { kind: "slides", spaceId: q1, isShared: true }),
+        fakeDoc(sheetId, "Retention", { kind: "sheets", spaceId: q1, isShared: true }),
+      ]),
+      boardCards: new Map([
+        [`slides ${deckId}`, docCard("slides", deckId, "Q4 review")],
+        [`sheets ${sheetId}`, docCard("sheets", sheetId, "Retention")],
+      ]),
+      openDocSnapshot: (docId) =>
+        docId === deckId
+          ? deckToYjsUpdate(twoSlides)
+          : docId === sheetId
+            ? workbookToYjsUpdate(twoSheets)
+            : boardOf(
+                card("a", { kind: "slides", docId: deckId, slideId: "two" }),
+                card("b", { kind: "sheets", docId: sheetId, sheetId: "s2", range: "B2:C3" }, 400),
+              ),
+    });
+    const { user } = await openBoard();
+    act(() => itemList().focus());
+    await chosenItem("Slides, Q4 review");
+    await user.keyboard("{Enter}");
+    const deck = await screen.findByRole("main", { name: "Q4 review" });
+    const second = await within(deck).findByRole("button", { name: "Slide 2: Second" });
+    expect(second.getAttribute("aria-current")).toBe("true");
+
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await screen.findByRole("application", { name: "Whiteboard" });
+    act(() => itemList().focus());
+    await chosenItem("Slides, Q4 review");
+    await user.keyboard("{ArrowRight}");
+    await chosenItem("Sheet, Retention");
+    await user.keyboard("{Enter}");
+    const sheet = await screen.findByRole("main", { name: "Retention" });
+    await within(sheet).findByRole("grid", { name: "Spreadsheet Second" });
+    await waitFor(() =>
+      expect(
+        [...sheet.querySelectorAll<HTMLElement>('td[aria-selected="true"]')].map(
+          (cell) => cell.dataset["cellRef"],
+        ),
+      ).toEqual(["B2", "C2", "B3", "C3"]),
+    );
+
+    // Opened from the sidebar later, each starts at its beginning again.
+    const spaces = within(docsNav()).getByRole("list", { name: "Spaces" });
+    await user.click(within(spaces).getByRole("button", { name: /^Q1 planning/ }));
+    const home = await screen.findByRole("main", { name: "Q1 planning" });
+    await user.click(within(home).getByRole("button", { name: /Q4 review/ }));
+    const again = await screen.findByRole("main", { name: "Q4 review" });
+    const first = await within(again).findByRole("button", { name: "Slide 1: First" });
+    expect(first.getAttribute("aria-current")).toBe("true");
   });
 
   it("open a message where it was written, in its thread", async () => {
