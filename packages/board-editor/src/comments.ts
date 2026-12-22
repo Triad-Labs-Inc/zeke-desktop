@@ -3,15 +3,16 @@ import {
   type WhiteboardCommentPlace,
   whiteboardRootNames,
 } from "@zeke/doc-format/whiteboardEditing";
-import type { WhiteboardItem, WhiteboardPoint } from "@zeke/shared/whiteboard";
+import type { WhiteboardCard, WhiteboardItem, WhiteboardPoint } from "@zeke/shared/whiteboard";
 import type { ReactNode } from "react";
 import type { BoardModel } from "./boardModel.ts";
+import type { BoardCard } from "./cards.ts";
 import { type Placement, placedBounds } from "./placement.ts";
 import { inReadingOrder, type Readable } from "./readingOrder.ts";
 
 /** Where a comment stands now, in words and among the others. */
 export interface BoardPlacedComment {
-  /** "On “Price isn’t clear”", "On a sheet card", "On the board". */
+  /** "On “Price isn’t clear”", "On the board", or "On a sheet card" for who may open it. */
   readonly label: string;
   /** Its place in reading order, the same for all on one item; `null` once its item was deleted. */
   readonly order: number | null;
@@ -74,6 +75,9 @@ const startOf = (text: string): string => {
  */
 const quoteOf = (item: WhiteboardItem): string => ("text" in item ? startOf(item.text) : "");
 
+const anyCard = "On a card";
+
+/** Said only once a card shows itself: a kind alone tells that there is something to open. */
 const cardNames = {
   doc: "On a doc card",
   slides: "On a slides card",
@@ -94,11 +98,21 @@ const itemNames = {
 export const deletedItemLabel = "On an item that was deleted";
 export const spotLabel = "On the board";
 
-export const commentLabel = (model: BoardModel, place: WhiteboardCommentPlace): string => {
+type CardOf = (card: WhiteboardCard) => BoardCard;
+
+const cardItemLabel = (card: WhiteboardCard, cardOf: CardOf): string =>
+  cardOf(card).status === "ready" ? cardNames[card.target.kind] : anyCard;
+
+/** What a comment at `place` is on, in words for this person alone. */
+export const commentLabel = (
+  model: BoardModel,
+  place: WhiteboardCommentPlace,
+  cardOf: CardOf,
+): string => {
   if (!("itemId" in place)) return spotLabel;
   const item = model.item(place.itemId);
   if (item === null) return deletedItemLabel;
-  if (item.type === "card") return cardNames[item.target.kind];
+  if (item.type === "card") return cardItemLabel(item, cardOf);
   const quote = quoteOf(item);
   return quote === "" ? itemNames[item.type] : `On “${quote}”`;
 };
@@ -130,14 +144,16 @@ const noPlaces: BoardCommentPlaces = new Map();
 /** Where the board's comments stand, kept in step with its document. */
 export class CommentPlaces {
   readonly #model: BoardModel;
+  readonly #cardOf: CardOf;
   readonly #onChange: () => void;
   readonly #anchors;
   #stored: ReadonlyMap<string, WhiteboardCommentPlace>;
   #places = noPlaces;
   #readAt: number | null = null;
 
-  constructor(model: BoardModel, onChange: () => void) {
+  constructor(model: BoardModel, cardOf: CardOf, onChange: () => void) {
     this.#model = model;
+    this.#cardOf = cardOf;
     this.#onChange = onChange;
     this.#anchors = model.ydoc.getMap<unknown>(whiteboardRootNames.commentAnchors);
     this.#stored = storedWhiteboardCommentPlaces(model.ydoc);
@@ -153,6 +169,18 @@ export class CommentPlaces {
     this.#readAt = null;
     this.#onChange();
   };
+
+  /** Cards show something else now, which some labels tell. */
+  cardsChanged(): void {
+    if (this.#readAt === null) return;
+    const isStale = [...this.#stored].some(([id, place]) => {
+      const item = "itemId" in place ? this.#model.item(place.itemId) : null;
+      return (
+        item?.type === "card" && this.#places.get(id)?.label !== cardItemLabel(item, this.#cardOf)
+      );
+    });
+    if (isStale) this.#readAt = null;
+  }
 
   placeOf(id: string): WhiteboardCommentPlace | null {
     return this.#stored.get(id) ?? null;
@@ -186,7 +214,10 @@ export class CommentPlaces {
     return new Map(
       [...this.#stored].map(([id, place]) => [
         id,
-        { label: commentLabel(this.#model, place), order: orders.get(placeKey(place)) ?? null },
+        {
+          label: commentLabel(this.#model, place, this.#cardOf),
+          order: orders.get(placeKey(place)) ?? null,
+        },
       ]),
     );
   }

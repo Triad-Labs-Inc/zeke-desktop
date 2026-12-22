@@ -396,7 +396,7 @@ function Board({
                 data-board-keys="all"
                 data-board-popup=""
               >
-                {draft.box(commentLabel(controller.model, draft.place))}
+                {draft.box(commentLabel(controller.model, draft.place, controller.cardOf))}
               </div>
             </>
           )}

@@ -388,7 +388,9 @@ export class BoardController {
   setCanComment(canComment: boolean): void {
     if (this.canComment === canComment) return;
     this.#comments?.destroy();
-    this.#comments = canComment ? new CommentPlaces(this.model, this.#onCommentPlaces) : null;
+    this.#comments = canComment
+      ? new CommentPlaces(this.model, this.cardOf, this.#onCommentPlaces)
+      : null;
     if (!this.canUse(this.#tool)) this.setTool("select");
     this.#changed();
   }
@@ -413,6 +415,7 @@ export class BoardController {
   /** Cards show something else now: whatever was said of them goes with it. */
   cardsChanged(): void {
     if (this.#saysSelection) this.#announceSelection();
+    this.#comments?.cardsChanged();
     this.#changed();
     this.#onRedraw(true);
   }

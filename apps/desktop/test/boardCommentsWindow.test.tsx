@@ -23,6 +23,7 @@ import {
   openDocsPlace,
   workspacesAs,
 } from "./docsFixtures.tsx";
+import { type CardEncoded, docCard } from "./boardCardFixtures.ts";
 import { commentUuid, fakeComment, fakeDoc, fakeVersion } from "./fakeDocs.ts";
 import { adaSpaces, fakeSpaceDetails, fakeSpaceSummary } from "./fakeSpaces.ts";
 import { adaAccount, emptyMembers, installDialogShims, stubZeke } from "./fakeZeke.tsx";
@@ -217,7 +218,9 @@ const launch = ({
   cached = snapshot,
   isSynced = true,
   inbox,
+  boardCards,
 }: {
+  readonly boardCards?: ReadonlyMap<string, CardEncoded>;
   readonly role?: Role;
   readonly inSpace?: boolean;
   readonly cached?: Uint8Array;
@@ -262,6 +265,7 @@ const launch = ({
       ),
     ],
     ...(inbox === undefined ? {} : { inbox: inboxWith(inbox) }),
+    ...(boardCards === undefined ? {} : { boardCards }),
   });
   render(<App />);
   const now = () => {
@@ -371,18 +375,43 @@ describe("A board's comments", () => {
     expect(pins()).toEqual([
       "Comment 1, on “Setup takes 40 minutes”",
       "Comment 2, on “Price isn’t clear until the end”, 1 reply",
-      "Comment 3, on a sheet card",
+      "Comment 3, on a card",
     ]);
     await user.click(commentsButton()!);
     expect(panel().textContent).toContain("This board · 4 open");
     expect(heads()).toEqual([
       "1On “Setup takes 40 minutes”",
       "2On “Price isn’t clear until the end”",
-      "3On a sheet card",
+      "3On a card",
       "On an item that was deleted",
     ]);
     await user.click(within(panel()).getByRole("button", { name: "Resolved 1" }));
     expect(heads().at(-1)).toBe("On “Far away”");
+  });
+
+  it("name the kind of a card only while this person's own shows what is on it", async () => {
+    const boardCards = new Map([[`sheets ${secretDoc}`, docCard("sheets", secretDoc, "Salaries")]]);
+    const { zeke } = launch({ boardCards });
+    const { user } = await openBoard();
+    // Too small to read as the board opens, the card is not asked for yet.
+    await waitFor(() => expect(pins().at(-1)).toBe("Comment 3, on a card"));
+    act(() => canvas().focus());
+    await user.keyboard("{Meta>}0{/Meta}");
+    await user.click(commentsButton()!);
+    await user.click(cardOf(onCard));
+    await waitFor(() => expect(pins().at(-1)).toBe("Comment 3, on a sheet card"));
+    expect(heads()[2]).toBe("3On a sheet card");
+    boardCards.clear();
+    act(() =>
+      zeke.pushBoardCardsChanged({
+        accountId: adaAccount.id,
+        workspaceId: engineId,
+        channelIds: null,
+      }),
+    );
+    await waitFor(() => expect(pins().at(-1)).toBe("Comment 3, on a card"));
+    expect(heads()[2]).toBe("3On a card");
+    expect(document.body.innerHTML).not.toMatch(/sheet card|Salaries/);
   });
 
   it("open from a pin, and go back to it with Escape", async () => {
@@ -436,11 +465,11 @@ describe("A board's comments", () => {
     // The numbers close up; the thread just resolved keeps a pin while it is open.
     expect(pins()).toEqual([
       "Comment 1, on “Price isn’t clear until the end”, 1 reply",
-      "Comment 2, on a sheet card",
+      "Comment 2, on a card",
       "Resolved comment, on “Setup takes 40 minutes”, 1 reply",
     ]);
     await commentsNow(comments.filter((comment) => comment.id === onCard));
-    await waitFor(() => expect(pins()).toEqual(["Comment 1, on a sheet card"]));
+    await waitFor(() => expect(pins()).toEqual(["Comment 1, on a card"]));
   });
 
   it("lose their pin with their item, and have it again once the delete is undone", async () => {
@@ -452,7 +481,7 @@ describe("A board's comments", () => {
     await user.keyboard("{Home}{Delete}");
     expect(pins()).toEqual([
       "Comment 1, on “Price isn’t clear until the end”, 1 reply",
-      "Comment 2, on a sheet card",
+      "Comment 2, on a card",
     ]);
     expect(heads().filter((head) => head === "On an item that was deleted")).toHaveLength(2);
     await user.keyboard("{Control>}z{/Control}");
@@ -579,7 +608,7 @@ describe("A new comment", () => {
         name: "Comment",
       }),
     );
-    expect(newBox().textContent).toContain("On a sheet card");
+    expect(newBox().textContent).toContain("On a card");
     await user.type(words(), "Is this current?");
     await user.click(within(newBox()).getByRole("button", { name: "Comment" }));
     await waitFor(() =>

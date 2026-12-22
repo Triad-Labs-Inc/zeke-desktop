@@ -120,6 +120,25 @@ describe("where comments stand", () => {
     ]);
   });
 
+  it("names no kind of card until this person's own shows, and no longer once it is lost", () => {
+    const { ydoc, controller, places } = commented([cardItem("card"), sticky("a", 600, 0)]);
+    anchor(ydoc, "c1", { itemId: "card" });
+    expect(places()).toEqual({ c1: [0, "On a card"] });
+    const cards = fakeCards();
+    controller.setCards(cards.host);
+    cards.host.subscribe(() => controller.cardsChanged());
+    const waiting = controller.snapshot().commentPlaces;
+    for (const status of ["loading", "locked", "failed"] as const) {
+      cards.set({ status });
+      expect(places()).toEqual({ c1: [0, "On a card"] });
+    }
+    expect(controller.snapshot().commentPlaces).toBe(waiting);
+    cards.set(ready());
+    expect(places()).toEqual({ c1: [0, "On a doc card"] });
+    cards.set({ status: "locked" });
+    expect(places()).toEqual({ c1: [0, "On a card"] });
+  });
+
   it("is kept for a deleted item, and stands again once the delete is undone", () => {
     const { ydoc, controller, places } = commented([sticky("a", 0, 0, { text: "Gone" })]);
     anchor(ydoc, "c1", { itemId: "a" });
@@ -382,6 +401,11 @@ describe("pins", () => {
 
 const bar = () => screen.getByRole("toolbar", { name: "Selection" });
 
+const said = () => [
+  screen.getByRole("form", { name: "New comment" }).querySelector("p")?.textContent,
+  pinNamed(/^Comment 1/).getAttribute("aria-label"),
+];
+
 describe("writing a comment", () => {
   it("opens a box that says what it is on, and gives the focus back", async () => {
     const { user, canvas, ref } = open(boardWith([sticky("a", 0, 0, { text: "First" })]), []);
@@ -400,6 +424,21 @@ describe("writing a comment", () => {
     expect(screen.getByRole("form", { name: "New comment" }).textContent).toContain("On the board");
     await user.click(screen.getByRole("button", { name: "Drop" }));
     expect(document.activeElement).toBe(canvas);
+  });
+
+  it("says a card's kind in its box and on its pin only while the card shows", () => {
+    const ydoc = boardWith([cardItem("card")]);
+    anchor(ydoc, "c1", { itemId: "card" });
+    const cards = fakeCards({ status: "locked" });
+    const { ref, rerender } = open(ydoc, pinsOf("c1"));
+    rerender({ cards: cards.host });
+    act(() => screen.getByRole("listbox").focus());
+    act(() => ref.current?.startComment());
+    expect(said()).toEqual(["On a card", "Comment 1, on a card"]);
+    act(() => cards.set(ready()));
+    expect(said()).toEqual(["On a doc card", "Comment 1, on a doc card"]);
+    act(() => cards.set({ status: "locked" }));
+    expect(said()).toEqual(["On a card", "Comment 1, on a card"]);
   });
 
   it("goes on when its item is deleted under it", async () => {
