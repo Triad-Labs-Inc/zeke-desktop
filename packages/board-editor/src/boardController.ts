@@ -134,14 +134,7 @@ export type Handle =
 
 /** How the pointer looks over the board. */
 export type PointerLook =
-  | "default"
-  | "move"
-  | "grab"
-  | "grabbing"
-  | "crosshair"
-  | "text"
-  | "nwse-resize"
-  | "nesw-resize";
+  "default" | "move" | "grab" | "grabbing" | "crosshair" | "text" | "nwse-resize" | "nesw-resize";
 
 const hasText = (item: WhiteboardItem): boolean =>
   item.type === "sticky" || item.type === "text" || item.type === "shape" || item.type === "frame";
