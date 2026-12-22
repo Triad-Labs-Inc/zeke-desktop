@@ -165,8 +165,10 @@ export class StudioBoardSession {
     return this.#afterSaves(() => {
       if (!this.#isNewer(file)) return Promise.resolve();
       this.#merge(file);
-      // What this window has besides is saved over it.
+      // What this window has besides is saved over it. A held save that went
+      // through meanwhile leaves nothing, and the board is saved after all.
       if (this.#hasUnsaved()) this.#schedule();
+      else if (this.#state.status !== "idle") this.#settled();
       return Promise.resolve();
     });
   }

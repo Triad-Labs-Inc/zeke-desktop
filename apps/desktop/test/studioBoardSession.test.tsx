@@ -23,6 +23,7 @@ import {
   type StudioBoardSaved,
   StudioBoardSession,
 } from "../src/renderer/lib/studioBoardSession.ts";
+import { flushPendingDocSavesForScope } from "../src/renderer/lib/studioWorkspaceSwitch.ts";
 import type { StudioBoardFile } from "../src/renderer/lib/studioStoreTypes.ts";
 import type { StudioDocumentIpcAnswer } from "../src/studioIpc.ts";
 
@@ -367,6 +368,31 @@ describe("a version saved elsewhere", () => {
     await pause();
     await session.takeSaved({ ...first, versionNumber: file.latest().versionNumber + 1 });
     expect(items()).toMatchObject([{ id: "a", ...box(0) }]);
+  });
+});
+
+describe("a save the app moved to another workspace before", () => {
+  it("is held, sent once the board's workspace is open again, and then counts as saved", async () => {
+    const file = fakeFile(sticky("a", "Setup"));
+    const { session } = openOn(file);
+    file.refuse({ ok: false, error: "scope_mismatch", message: "It moved on." });
+    moveWhiteboardItems(session.ydoc, ["a"], 10, 0);
+    await pause();
+    expect(session.state()).toMatchObject({ status: "unsaved", error: null });
+    file.refuse(null);
+    const sent: Array<StudioDocumentPatchRequest> = [];
+    await flushPendingDocSavesForScope({ accountId: "other", workspaceId: "w" }, () =>
+      Promise.reject(new Error("Not this account's")),
+    );
+    await flushPendingDocSavesForScope({ accountId: "ada", workspaceId: "w" }, async (request) => {
+      sent.push(request);
+      await file.access.patch(request);
+      return { ok: false, error: "not_found", message: "Only what was sent matters here." };
+    });
+    expect(sent).toHaveLength(1);
+    expect(file.items()).toMatchObject([box(10)]);
+    await session.takeSaved(file.latest());
+    expect(session.state().status).toBe("saved");
   });
 });
 
