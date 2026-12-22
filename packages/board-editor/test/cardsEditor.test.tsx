@@ -143,8 +143,9 @@ describe("a pasted or dropped link", () => {
 
 const choosing = (cards: ReturnType<typeof fakeCards>): BoardCardHost => ({
   ...cards.host,
-  choices: () => ({
+  choices: (target) => ({
     name: "Show",
+    chosen: "chartId" in target ? 1 : 0,
     choices: [
       { label: "Retention", target: { ...sheet, sheetId: "s1" } },
       { label: "Chart: Week one", target: { ...sheet, chartId: "c1" } },

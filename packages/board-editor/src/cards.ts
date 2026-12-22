@@ -77,6 +77,8 @@ export interface BoardCardChoices {
   /** "Slide", or "Show". */
   readonly name: string;
   readonly choices: ReadonlyArray<BoardCardChoice>;
+  /** The place in `choices` of what it shows now. */
+  readonly chosen: number;
   /** For a sheet, the target that shows `range` of what is chosen; `null` for no range. */
   readonly withRange?: (range: string) => WhiteboardCardTarget | null;
   readonly range?: string;

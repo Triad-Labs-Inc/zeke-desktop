@@ -50,12 +50,6 @@ export function CardOpenBar({
   );
 }
 
-/** Whether both show the same part of the same document, whatever range of it. */
-const samePart = (a: WhiteboardCardTarget, b: WhiteboardCardTarget) =>
-  [...new Set([...Object.keys(a), ...Object.keys(b)])].every(
-    (key) => key === "range" || Reflect.get(a, key) === Reflect.get(b, key),
-  );
-
 /** Which slide of its deck, or which sheet, range or chart of its workbook, a card shows. */
 export function CardChoice({
   controller,
@@ -89,7 +83,6 @@ export function CardChoice({
       {isOpen && (
         <Choices
           known={known}
-          target={card.target}
           onClose={close}
           onChoose={(target, isByKey) => {
             controller.setCardTarget(card.id, target);
@@ -103,13 +96,11 @@ export function CardChoice({
 }
 
 function Choices({
-  known: { name, choices, withRange, range },
-  target,
+  known: { name, choices, chosen, withRange, range },
   onClose,
   onChoose,
 }: {
   readonly known: BoardCardChoices;
-  readonly target: WhiteboardCardTarget;
   readonly onClose: (isByKey: boolean) => void;
   readonly onChoose: (target: WhiteboardCardTarget, isByKey: boolean) => void;
 }) {
@@ -125,8 +116,8 @@ function Choices({
     own.toggleAttribute("data-up", isLow);
   }, []);
   useEffect(() => {
-    const chosen = popup.current?.querySelector<HTMLElement>("[aria-checked='true']");
-    (chosen ?? popup.current?.querySelector<HTMLElement>("button"))?.focus();
+    const shown = popup.current?.querySelector<HTMLElement>("[aria-checked='true']");
+    (shown ?? popup.current?.querySelector<HTMLElement>("button"))?.focus();
   }, []);
   useEffect(() => {
     const closeOutside = (event: PointerEvent) => {
@@ -160,8 +151,8 @@ function Choices({
       }}
     >
       <div role="radiogroup" aria-label={name} className="zeke-board-choice-list">
-        {choices.map((choice) => {
-          const isChosen = samePart(choice.target, target);
+        {choices.map((choice, index) => {
+          const isChosen = index === chosen;
           return (
             <button
               key={JSON.stringify(choice.target)}
