@@ -64,12 +64,16 @@ describe("the board's items", () => {
     const model = new BoardModel(ydoc);
     const { other, sync } = copyOf(ydoc);
     ydoc.getMap("items").delete("a");
+    expect(model.get("arrow")!.bounds.left).toBeLessThanOrEqual(0);
     moveWhiteboardItems(other, ["arrow"], 10, 10);
     sync();
     const { start } = model.curveOf(
-      itemOf({ items: () => readWhiteboardFromYDoc(ydoc).items }, "arrow", "arrow"),
+      itemOf({ items: () => model.ordered.map(({ item }) => item) }, "arrow", "arrow"),
     );
     expect(start).toEqual([0, 0]);
+    const { left, right } = model.get("arrow")!.bounds;
+    expect(left).toBeLessThanOrEqual(0);
+    expect(right).toBeGreaterThanOrEqual(310);
   });
 
   it("leaves alone what it cannot read", () => {

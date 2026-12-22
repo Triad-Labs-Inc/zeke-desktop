@@ -102,10 +102,10 @@ describe("drawing the board", () => {
       sticky("a", 100, 100, { text: "Carried" }),
       sticky("b", 300, 100, { text: "Lying" }),
     ]);
-    press(controller, [150, 150], [350, 150]);
+    press(controller, [150, 150], [350, 190]);
     draw();
     expect(scene.texts()).toEqual(["Lying", "Carried"]);
-    expect(scene.calls).toContainEqual(expect.arrayContaining(["translate", 300, 100]));
+    expect(scene.calls).toContainEqual(expect.arrayContaining(["translate", 300, 140]));
   });
 
   it("leaves the text being typed to the text field", () => {
