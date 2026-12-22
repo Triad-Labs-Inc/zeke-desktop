@@ -1,6 +1,10 @@
 import type { WhiteboardItem } from "@zeke/shared/whiteboard";
-import { whiteboardMaxItems, whiteboardMaxTextLength } from "@zeke/shared/whiteboard";
-import { describe, expect, it } from "vitest";
+import {
+  whiteboardMaxItems,
+  whiteboardMaxSize,
+  whiteboardMaxTextLength,
+} from "@zeke/shared/whiteboard";
+import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   addWhiteboardItems,
@@ -20,7 +24,7 @@ import {
   writeWhiteboardText,
 } from "../src/whiteboardEditing.ts";
 import { yMapAt } from "../src/yjsEntries.ts";
-import { boardOf, docOfBoard, everyItemBoard } from "./whiteboardFixtures.ts";
+import { boardOf, cardDocId, docOfBoard, everyItemBoard } from "./whiteboardFixtures.ts";
 
 /** Writing and reading a whiteboard's Yjs layout, alone and by two people at once. */
 
@@ -59,6 +63,15 @@ const twoPeople = (board = everyItemBoard) => {
   return { ada, ben, sync };
 };
 
+/** An arrow whose ends name `from` and `to`, whatever those are. */
+const loose = (id: string, from: string, to: string) => ({
+  id,
+  type: "arrow" as const,
+  color: "ink" as const,
+  from: { itemId: from, at: [10, 10] as const },
+  to: { itemId: to, at: [50, 50] as const },
+});
+
 describe("a whiteboard's Yjs layout", () => {
   it("reads back every item type as written", () => {
     expect(whiteboardFromYjsUpdate(whiteboardToYjsUpdate(everyItemBoard))).toEqual(everyItemBoard);
@@ -81,6 +94,19 @@ describe("a whiteboard's Yjs layout", () => {
     expect(itemOf(ydoc, ids![1]!, "sticky").text).toBe("Second");
   });
 
+  it("stores only where a card points, whatever else came with its target", () => {
+    const target = { kind: "doc" as const, docId: cardDocId, title: "Secret", excerpt: "Frozen" };
+    const ydoc = new Y.Doc();
+    addWhiteboardItems(ydoc, [{ id: "new", type: "card", box: [0, 0, 1, 1], target }]);
+    const copy = docOfBoard(boardOf([{ id: "copy", type: "card", box: [0, 0, 1, 1], target }]));
+    for (const [board, id] of [
+      [ydoc, "new"],
+      [copy, "copy"],
+    ] as const) {
+      expect(yMapAt(itemsMap(board), id)?.get("target")).toEqual({ kind: "doc", docId: cardDocId });
+    }
+  });
+
   it("adds none past the most items a board holds", () => {
     const ydoc = new Y.Doc();
     const sticky = { type: "sticky", box: [0, 0, 1, 1], color: "yellow", text: "" } as const;
@@ -92,6 +118,31 @@ describe("a whiteboard's Yjs layout", () => {
     ).toHaveLength(whiteboardMaxItems);
     expect(addWhiteboardItems(ydoc, [sticky])).toBeNull();
     expect(itemsMap(ydoc).size).toBe(whiteboardMaxItems);
+  });
+
+  it("adds nothing for no items, also on a board that is over full", () => {
+    const ydoc = new Y.Doc();
+    for (let index = 0; index <= whiteboardMaxItems; index += 1) itemsMap(ydoc).set(`i${index}`, 1);
+    const transactions = vi.fn<() => void>();
+    ydoc.on("beforeTransaction", transactions);
+    expect(addWhiteboardItems(ydoc, [])).toEqual([]);
+    expect(transactions).not.toHaveBeenCalled();
+  });
+
+  it("goes over the board once to add in front, and not at all for items with their own order", () => {
+    const ydoc = docOfBoard(everyItemBoard);
+    const items = itemsMap(ydoc);
+    const passes = (["entries", "values", "keys", "forEach"] as const).map((name) =>
+      vi.spyOn(items, name),
+    );
+    const passCount = () => passes.reduce((total, pass) => total + pass.mock.calls.length, 0);
+    const sticky = { type: "sticky", box: [0, 0, 1, 1], color: "yellow", text: "" } as const;
+    addWhiteboardItems(ydoc, [{ ...sticky, id: "back", order: "0" }]);
+    expect(passCount()).toBe(0);
+    addWhiteboardItems(ydoc, [{ ...sticky, id: "front" }, sticky]);
+    expect(passCount()).toBe(1);
+    expect(idsOf(ydoc)[0]).toBe("back");
+    expect(idsOf(ydoc).at(-2)).toBe("front");
   });
 
   it("writes a move as one entry per item, and nothing when nothing changes", () => {
@@ -116,6 +167,44 @@ describe("a whiteboard's Yjs layout", () => {
     const arrow = itemOf(ydoc, "arrow", "arrow");
     expect(arrow.from).toEqual({ itemId: "sticky", at: [180, 100] });
     expect(arrow.to).toEqual({ itemId: null, at: [510, 510] });
+  });
+
+  it("moves an arrow's ends the reader frees: at nothing, at an arrow, at an item that does not read", () => {
+    const ydoc = docOfBoard(
+      boardOf([
+        { id: "note", type: "sticky", box: [0, 0, 10, 10], color: "yellow", text: "" },
+        loose("a", "gone", "b"),
+        loose("b", "broken", "note"),
+      ]),
+    );
+    itemsMap(ydoc).set("broken", new Y.Map([["type", "hologram"]]));
+    moveWhiteboardItems(ydoc, ["a", "b"], 5, 5);
+    expect(itemOf(ydoc, "a", "arrow")).toMatchObject({
+      from: { itemId: null, at: [15, 15] },
+      to: { itemId: null, at: [55, 55] },
+    });
+    expect(itemOf(ydoc, "b", "arrow")).toMatchObject({
+      from: { itemId: null, at: [15, 15] },
+      to: { itemId: "note", at: [50, 50] },
+    });
+  });
+
+  it("gives items new boxes, within the board, and leaves arrows alone", () => {
+    const ydoc = docOfBoard(everyItemBoard);
+    const arrow = JSON.stringify(yMapAt(itemsMap(ydoc), "arrow"));
+    setWhiteboardItemBoxes(
+      ydoc,
+      new Map([
+        ["sticky", [1, 2, 30, 40]],
+        ["pen", [5.1, 5.1, 60, 1e9]],
+        ["arrow", [1, 2, 3, 4]],
+        ["gone", [1, 2, 3, 4]],
+      ]),
+    );
+    expect(itemOf(ydoc, "sticky", "sticky").box).toEqual([1, 2, 30, 40]);
+    expect(itemOf(ydoc, "pen", "pen").box).toEqual([5, 5, 60, whiteboardMaxSize]);
+    expect(JSON.stringify(yMapAt(itemsMap(ydoc), "arrow"))).toBe(arrow);
+    expect(itemsMap(ydoc).has("gone")).toBe(false);
   });
 
   it("restyles only the items that have the property", () => {

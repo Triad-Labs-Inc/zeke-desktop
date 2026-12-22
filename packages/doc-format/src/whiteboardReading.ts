@@ -12,26 +12,38 @@ import { inspectFormatMarkedYjsUpdate, type YjsUpdateFormat } from "./yjsUpdateF
 export const whiteboardSearchTextMaxLength = 100_000;
 
 /**
+ * Whether so little of `board` reads that the reading is what broke, not the
+ * board: none of its entries, or fewer than a fifth of ten or more. A few
+ * unknown items of a newer app are normal, and a cleared board has none.
+ */
+const hardlyReads = ({ items, unreadable }: Whiteboard): boolean => {
+  const entries = items.length + unreadable;
+  return unreadable > 0 && (items.length === 0 || (entries >= 10 && items.length < entries / 5));
+};
+
+/**
  * The readable copy of `board` for search: one block per item with text,
  * keyed by its item id, back to front so a new item only adds a row at the
  * end. A frame's title is a heading. A card adds nothing: search would
  * show its content to people who may not open what it shows. Text past
  * {@link whiteboardSearchTextMaxLength} characters is left out.
  *
- * `null` when the board holds items and none of them reads: an empty copy
- * would wipe what search holds, and the shrink guard does not cover boards
- * (`isDocShrinkBlocked` in `packages/db`).
+ * `null` when the board holds entries and hardly any read
+ * ({@link hardlyReads}): a near-empty copy would wipe what search holds, and
+ * the shrink guard does not cover boards (`isDocShrinkBlocked` in
+ * `packages/db`).
  */
 export const extractWhiteboardBlocks = (
   board: Whiteboard,
 ): ReadonlyArray<ExtractedDocBlock> | null => {
-  if (board.items.length === 0 && board.unreadable > 0) return null;
+  if (hardlyReads(board)) return null;
   const blocks: Array<ExtractedDocBlock> = [];
   let budget = whiteboardSearchTextMaxLength;
   for (const item of board.items) {
-    if (budget <= 0) break;
     if (!("text" in item) || item.text.trim() === "") continue;
     const text = keepWholeCharacters(item.text.trim(), budget);
+    // Nothing left, or one unit where the next character needs two.
+    if (text === "") break;
     budget -= text.length;
     blocks.push({
       blockId: item.id,

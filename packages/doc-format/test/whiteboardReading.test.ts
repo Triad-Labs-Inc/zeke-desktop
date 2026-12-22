@@ -40,7 +40,16 @@ const rawBoard = (entries: Record<string, unknown>): Y.Doc => {
 
 const raw = (entries: Record<string, unknown>) => new Y.Map(Object.entries(entries));
 const sticky = (patch: Record<string, unknown> = {}) =>
-  raw({ type: "sticky", order: "V0001abc", box: [0, 0, 10, 10], color: "yellow", ...patch });
+  raw({
+    type: "sticky",
+    order: "V0001abc",
+    box: [0, 0, 10, 10],
+    color: "yellow",
+    text: new Y.Text("Note"),
+    ...patch,
+  });
+
+const picture = (imageId: string) => sticky({ type: "picture", assetId: imageId });
 
 const end = (itemId: string) => ({ itemId, at: [1, 2] });
 
@@ -59,6 +68,11 @@ describe("a whiteboard with entries that do not read", () => {
     "a box off the board": () => sticky({ box: [1e300, 0, 1, 1] }),
     "a negative size": () => sticky({ box: [0, 0, -1, 1] }),
     "a shape nobody knows": () => sticky({ type: "shape", shape: "blob" }),
+    "a sticky with a plain string for text": () => sticky({ text: "a plain string" }),
+    "a sticky with no text": () => raw({ type: "sticky", order: "V", box: [0, 0, 1, 1] }),
+    "a text whose text is a map": () => sticky({ type: "text", text: new Y.Map() }),
+    "a shape with no text": () => sticky({ type: "shape", shape: "rect", text: null }),
+    "a frame with no title": () => sticky({ type: "frame", text: 7 }),
     "a stroke with no points": () => sticky({ type: "pen" }),
     "a stroke with half a point": () => sticky({ type: "pen", points: new Uint8Array(3) }),
     "a picture with a bad image id": () => sticky({ type: "picture", assetId: "../../secret" }),
@@ -84,20 +98,29 @@ describe("a whiteboard with entries that do not read", () => {
     expect(readWhiteboardFromYDoc(ydoc).items.map((item) => item.id)).toEqual([]);
   });
 
-  it("falls back for a look that does not read, and text of the wrong kind", () => {
+  it("falls back for a look that does not read", () => {
     const ydoc = rawBoard({
-      a: sticky({ color: "javascript:", text: "a plain string" }),
-      b: raw({ type: "text", order: "W", box: [0, 0, 1, 1], fontSize: 1e9 }),
+      a: sticky({ color: "javascript:" }),
+      b: sticky({ type: "text", order: "W", fontSize: 1e9 }),
     });
     ydoc.getMap<unknown>(whiteboardRootNames.meta).set("look", 7);
     const board = readWhiteboardFromYDoc(ydoc);
     expect(board).toMatchObject({
       look: "clean",
-      items: [
-        { color: "yellow", text: "" },
-        { fontSize: 24, text: "" },
-      ],
+      items: [{ color: "yellow" }, { fontSize: 24 }],
     });
+  });
+
+  it("takes the image ids a deck takes", () => {
+    const ydoc = rawBoard({
+      a: picture("image.v2:hero"),
+      b: picture("x".repeat(100)),
+      c: picture("https://example.com/a.png"),
+      d: picture("a/b"),
+    });
+    const board = readWhiteboardFromYDoc(ydoc);
+    expect(board.items.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(board.unreadable).toBe(2);
   });
 
   it("reads roots of another type as an empty board", () => {
@@ -131,6 +154,16 @@ describe("a whiteboard with entries that do not read", () => {
   });
 });
 
+/** The blocks of a board of `readable` stickies and `broken` ones whose text does not read. */
+const blocksWith = (readable: number, broken: number) => {
+  const ydoc = new Y.Doc();
+  for (let index = 0; index < readable; index += 1) itemsOf(ydoc).set(`good${index}`, sticky());
+  for (let index = 0; index < broken; index += 1) {
+    itemsOf(ydoc).set(`bad${index}`, sticky({ text: "a plain string" }));
+  }
+  return extractWhiteboardBlocks(readWhiteboardFromYDoc(ydoc))?.length ?? null;
+};
+
 describe("a whiteboard's readable copy", () => {
   it("is one block per item with text, back to front, and nothing of a card", () => {
     expect(extractWhiteboardBlocks(everyItemBoard)).toEqual([
@@ -146,7 +179,25 @@ describe("a whiteboard's readable copy", () => {
     const newer = rawBoard({ a: sticky({ type: "hologram" }) });
     expect(extractWhiteboardBlocks(readWhiteboardFromYDoc(newer))).toBeNull();
     itemsOf(newer).set("b", sticky());
-    expect(extractWhiteboardBlocks(readWhiteboardFromYDoc(newer))).toEqual([]);
+    expect(extractWhiteboardBlocks(readWhiteboardFromYDoc(newer))).toEqual([
+      { blockId: "b", kind: "paragraph", position: 0, text: "Note" },
+    ]);
+  });
+
+  it("is null when under a fifth of ten or more entries read", () => {
+    expect(blocksWith(1, 9)).toBeNull();
+    expect(blocksWith(19, 81)).toBeNull();
+    expect(blocksWith(2, 8)).toBe(2);
+    expect(blocksWith(20, 80)).toBe(20);
+    // Too few entries to tell a broken read from a few items of a newer app.
+    expect(blocksWith(1, 8)).toBe(1);
+    expect(blocksWith(100, 3)).toBe(100);
+  });
+
+  it("is empty for a board just cleared", () => {
+    const ydoc = docOfBoard(busyBoard(20));
+    deleteWhiteboardItems(ydoc, itemsOf(ydoc).keys());
+    expect(extractWhiteboardBlocks(readWhiteboardFromYDoc(ydoc))).toEqual([]);
   });
 
   it("keeps at most whiteboardSearchTextMaxLength characters", () => {
@@ -163,6 +214,21 @@ describe("a whiteboard's readable copy", () => {
     expect(blocks.reduce((total, block) => total + block.text.length, 0)).toBe(
       whiteboardSearchTextMaxLength,
     );
+  });
+
+  it("leaves out an item whose first character does not fit whole", () => {
+    const plain = { type: "sticky", box: [0, 0, 1, 1], color: "yellow" } as const;
+    const board = boardOf([
+      ...Array.from({ length: 10 }, (_, index) => ({
+        ...plain,
+        id: `i${index}`,
+        text: "a".repeat(index === 0 ? 9_999 : 10_000),
+      })),
+      { ...plain, id: "last", text: "😀" },
+    ]);
+    const blocks = extractWhiteboardBlocks(board)!;
+    expect(blocks).toHaveLength(10);
+    expect(blocks.every((block) => block.text !== "")).toBe(true);
   });
 });
 
@@ -243,26 +309,27 @@ describe("a whiteboard's comment anchors", () => {
   });
 });
 
-const bytesOf = (items: number) => {
-  const ydoc = new Y.Doc();
-  // The largest client id, so the size does not change from run to run.
-  ydoc.clientID = 0xffffffff;
-  addWhiteboardItems(ydoc, busyBoard(items).items);
-  return Y.encodeStateAsUpdate(ydoc).length;
-};
-
 describe("how much a whiteboard holds", () => {
   /**
-   * A realistic board (`busyBoard`), written fresh in one transaction, takes
+   * A realistic board (`busyBoard`), written fresh, takes
    * about 260 bytes an item. An edited board keeps a small record of each
    * overwritten entry, so it fits somewhat fewer.
    */
   it("is 4,609 items when a board starts to warn, and 5,757 at the size limit", () => {
+    const { items } = busyBoard(5_758);
+    const ydoc = new Y.Doc();
+    // The largest client id, so the size does not change from run to run.
+    ydoc.clientID = 0xffffffff;
+    /** The board's size once it holds the first `count` items. */
+    const bytesAt = (count: number) => {
+      addWhiteboardItems(ydoc, items.slice(itemsOf(ydoc).size, count));
+      return Y.encodeStateAsUpdate(ydoc).length;
+    };
     const warning = docMaxEncodedBytes * whiteboardSizeWarningShare;
-    expect(bytesOf(4_609)).toBeLessThanOrEqual(warning);
-    expect(bytesOf(4_610)).toBeGreaterThan(warning);
-    expect(bytesOf(5_757)).toBeLessThanOrEqual(docMaxEncodedBytes);
-    expect(bytesOf(5_758)).toBeGreaterThan(docMaxEncodedBytes);
+    expect(bytesAt(4_609)).toBeLessThanOrEqual(warning);
+    expect(bytesAt(4_610)).toBeGreaterThan(warning);
+    expect(bytesAt(5_757)).toBeLessThanOrEqual(docMaxEncodedBytes);
+    expect(bytesAt(5_758)).toBeGreaterThan(docMaxEncodedBytes);
   });
 
   it("grows by at most 25 bytes for each finished drag of an item", () => {

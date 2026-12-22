@@ -1,6 +1,7 @@
 import { keepWholeCharacters } from "@zeke/shared/studioSlidesPlainText";
 import { toWellFormedText } from "@zeke/shared/wellFormedText";
 import {
+  readWhiteboardCardTarget,
   type WhiteboardArrow,
   type WhiteboardArrowEnd,
   type WhiteboardBox,
@@ -27,7 +28,7 @@ import {
   whiteboardRootNames,
 } from "./whiteboardYjsLayout.ts";
 import { readWhiteboardItem, type Whiteboard } from "./whiteboardYjsRead.ts";
-import { type PlainValue, setEntry, yMapAt, yTextAt } from "./yjsEntries.ts";
+import { isYMap, type PlainValue, setEntry, yMapAt, yTextAt } from "./yjsEntries.ts";
 
 /**
  * Editing a whiteboard in its Yjs layout (`whiteboardYjsLayout.ts`). Each
@@ -95,7 +96,10 @@ const itemMapOf = (item: NewWhiteboardItem, order: string): Y.Map<unknown> => {
     return map;
   }
   if (item.type === "card") {
-    map.set(whiteboardItemKeys.target, { ...item.target });
+    // Only the fields a target has: content someone's copy froze beside them
+    // must never reach the people of another board.
+    const target = readWhiteboardCardTarget(item.target);
+    if (target !== null) map.set(whiteboardItemKeys.target, target);
     return map;
   }
   map.set(whiteboardItemKeys.color, item.color);
@@ -113,12 +117,21 @@ const itemMapOf = (item: NewWhiteboardItem, order: string): Y.Map<unknown> => {
 /** Every item's id and order key, back to front; those with no usable key left out. */
 const orderedItems = (ydoc: Y.Doc) => {
   const ordered: Array<{ readonly id: string; readonly order: string }> = [];
-  const items = itemsOf(ydoc);
-  for (const id of items.keys()) {
-    const order = yMapAt(items, id)?.get(whiteboardItemKeys.order);
+  for (const [id, map] of itemsOf(ydoc).entries()) {
+    const order = isYMap(map) ? map.get(whiteboardItemKeys.order) : undefined;
     if (isWhiteboardOrderKey(order)) ordered.push({ id, order });
   }
   return ordered.sort(compareWhiteboardOrder);
+};
+
+/** The order key of the item in front of all others; `null` when none has a usable one. */
+const topOrder = (ydoc: Y.Doc): string | null => {
+  let top: string | null = null;
+  for (const map of itemsOf(ydoc).values()) {
+    const order = isYMap(map) ? map.get(whiteboardItemKeys.order) : undefined;
+    if (isWhiteboardOrderKey(order) && (top === null || order > top)) top = order;
+  }
+  return top;
 };
 
 /**
@@ -131,13 +144,12 @@ export const addWhiteboardItems = (
   added: ReadonlyArray<NewWhiteboardItem>,
   origin?: unknown,
 ): ReadonlyArray<string> | null => {
+  if (added.length === 0) return [];
   const items = itemsOf(ydoc);
   if (items.size + added.length > whiteboardMaxItems) return null;
-  const orders = whiteboardOrderKeysBetween(
-    orderedItems(ydoc).at(-1)?.order ?? null,
-    null,
-    added.length,
-  );
+  const orders = added.every((item) => item.order !== undefined)
+    ? []
+    : whiteboardOrderKeysBetween(topOrder(ydoc), null, added.length);
   const ids = added.map((item) => item.id ?? newWhiteboardItemId());
   ydoc.transact(() => {
     added.forEach((item, index) => {
@@ -164,8 +176,8 @@ const shifted = ([x, y]: WhiteboardPoint, dx: number, dy: number): WhiteboardPoi
 
 /**
  * Moves the items by `dx`, `dy`, once, when a drag ends (a drag in progress
- * is presence). An arrow's free ends move; an end at an item stays there,
- * wherever that item goes.
+ * is presence). An arrow's free ends move, those the reader frees too; an
+ * end at an item stays there, wherever that item goes.
  */
 export const moveWhiteboardItems = (
   ydoc: Y.Doc,
@@ -174,12 +186,17 @@ export const moveWhiteboardItems = (
   dy: number,
   origin?: unknown,
 ): void => {
+  const items = itemsOf(ydoc);
+  const isAtItem = ({ itemId }: WhiteboardArrowEnd) => {
+    const target = itemId === null ? null : readWhiteboardItem(itemId, items.get(itemId));
+    return target !== null && target.type !== "arrow";
+  };
   ydoc.transact(() => {
     for (const { map, item } of heldItems(ydoc, ids)) {
       if (item.type === "arrow") {
         for (const key of ["from", "to"] as const) {
           const end = item[key];
-          if (end.itemId !== null && itemsOf(ydoc).has(end.itemId)) continue;
+          if (isAtItem(end)) continue;
           setEntry(map, key, endToStore({ itemId: null, at: shifted(end.at, dx, dy) }));
         }
         continue;

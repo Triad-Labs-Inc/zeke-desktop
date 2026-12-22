@@ -1,4 +1,4 @@
-import { isValidDocBlockId } from "@zeke/shared/docRules";
+import { isSafeAssetRefId } from "@zeke/shared/studioSlidesElementValidation";
 import { keepWholeCharacters } from "@zeke/shared/studioSlidesPlainText";
 import { toWellFormedText } from "@zeke/shared/wellFormedText";
 import {
@@ -67,10 +67,10 @@ const readEnd = (value: unknown): WhiteboardArrowEnd | null => {
   return { itemId: isWhiteboardItemId(itemId) ? itemId : null, at: [x, y] };
 };
 
-const readText = (map: Y.Map<unknown>): string => {
+const readText = (map: Y.Map<unknown>): string | null => {
   const text = yTextAt(map, whiteboardItemKeys.text);
   return text === undefined
-    ? ""
+    ? null
     : toWellFormedText(keepWholeCharacters(text.toJSON(), whiteboardMaxTextLength));
 };
 
@@ -85,10 +85,10 @@ const readNumber = (value: unknown, min: number, max: number, fallback: number):
 /**
  * The item `id` with the entries `value` holds, or `null` when it does not
  * read as one: not a Y.Map, no usable id, order, type or place, or without
- * what its type is nothing without (a stroke's points, a picture's image,
- * a card's target). A look that does not read (a colour, a font size)
- * falls back to its default instead. Never throws, never writes. An
- * arrow's ends are as stored: {@link readWhiteboardFromYDoc} frees those
+ * what its type is nothing without (its text, a stroke's points, a
+ * picture's image, a card's target). A look that does not read (a colour, a
+ * font size) falls back to its default instead. Never throws, never writes.
+ * An arrow's ends are as stored: {@link readWhiteboardFromYDoc} frees those
  * whose item is gone.
  */
 export const readWhiteboardItem = (id: string, value: unknown): WhiteboardItem | null => {
@@ -106,37 +106,38 @@ export const readWhiteboardItem = (id: string, value: unknown): WhiteboardItem |
   const box = readBox(value.get(whiteboardItemKeys.box));
   if (box === null) return null;
   switch (type) {
-    case "sticky":
-      return { id, order, type, box, color: readColor(value, "yellow"), text: readText(value) };
-    case "text":
-      return {
-        id,
-        order,
-        type,
-        box,
-        color: readColor(value, "ink"),
-        fontSize: readNumber(
-          value.get(whiteboardItemKeys.fontSize),
-          whiteboardMinFontSize,
-          whiteboardMaxFontSize,
-          whiteboardDefaultFontSize,
-        ),
-        text: readText(value),
-      };
-    case "shape": {
-      const stored = value.get(whiteboardItemKeys.shape);
-      const shape = whiteboardShapes.find((known) => known === stored);
-      return shape === undefined
+    case "sticky": {
+      const text = readText(value);
+      return text === null
+        ? null
+        : { id, order, type, box, color: readColor(value, "yellow"), text };
+    }
+    case "text": {
+      const text = readText(value);
+      return text === null
         ? null
         : {
             id,
             order,
             type,
             box,
-            shape,
-            color: readColor(value, "white"),
-            text: readText(value),
+            color: readColor(value, "ink"),
+            fontSize: readNumber(
+              value.get(whiteboardItemKeys.fontSize),
+              whiteboardMinFontSize,
+              whiteboardMaxFontSize,
+              whiteboardDefaultFontSize,
+            ),
+            text,
           };
+    }
+    case "shape": {
+      const stored = value.get(whiteboardItemKeys.shape);
+      const shape = whiteboardShapes.find((known) => known === stored);
+      const text = readText(value);
+      return shape === undefined || text === null
+        ? null
+        : { id, order, type, box, shape, color: readColor(value, "white"), text };
     }
     case "pen": {
       const points = value.get(whiteboardItemKeys.points);
@@ -159,12 +160,14 @@ export const readWhiteboardItem = (id: string, value: unknown): WhiteboardItem |
     }
     case "picture": {
       const assetId = value.get(whiteboardItemKeys.assetId);
-      return typeof assetId === "string" && isValidDocBlockId(assetId)
-        ? { id, order, type, box, assetId }
-        : null;
+      return isSafeAssetRefId(assetId) ? { id, order, type, box, assetId } : null;
     }
-    case "frame":
-      return { id, order, type, box, color: readColor(value, "white"), text: readText(value) };
+    case "frame": {
+      const text = readText(value);
+      return text === null
+        ? null
+        : { id, order, type, box, color: readColor(value, "white"), text };
+    }
     case "card": {
       const target = readWhiteboardCardTarget(value.get(whiteboardItemKeys.target));
       return target === null ? null : { id, order, type, box, target };

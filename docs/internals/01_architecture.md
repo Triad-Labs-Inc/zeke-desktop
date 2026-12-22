@@ -128,7 +128,7 @@ with ten blocks or more is refused (`shrink_blocked`) and leaves the copy as it 
 empty read must never wipe what search and agents see. Content the doc format cannot read is
 skipped, never repaired, so the room keeps it intact for a newer client. Whiteboards are exempt from
 that guard, because clearing a board is one ordinary press; their reader instead refuses a board that
-holds items when none of them reads.
+holds entries when none of them reads, or under a fifth of ten or more.
 
 A publish into a Space (`spacePublishes.ts`) is the one write whose room holds state before its
 `docs` row exists. Two traps follow. The room's own first projection job finds that doc `missing`
