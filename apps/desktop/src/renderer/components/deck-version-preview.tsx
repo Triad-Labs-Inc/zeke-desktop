@@ -3,23 +3,15 @@ import {
   collectReferencedSlideAssetIds,
   type StudioSlideResolvedAsset,
 } from "@zeke/shared/studioSlides";
-import {
-  useEffect,
-  useEffectEvent,
-  useLayoutEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
 import { docTitleOf } from "../lib/docsSidebar.ts";
-import { isEditableTarget } from "../lib/editableTarget.ts";
-import { escapeClosesPreview } from "../lib/previewEscape.ts";
 import type { SpaceDeck } from "../lib/spaceDeck.ts";
 import { spaceDeckReadOnly } from "../lib/spaceDeck.ts";
 import { makeSpaceSlidesSession, type SpaceSlidesSession } from "../lib/spaceSlidesSession.ts";
 import type { SlidesOutput, SlidesOutputSnapshot } from "../lib/slidesOutput.ts";
 import type { DocVersionPreview } from "../lib/useDocVersions.ts";
+import { useEscapeToGoBack } from "../lib/useEscapeToGoBack.ts";
 import { useSpaceDeck } from "../lib/useSpaceDeck.ts";
 import { VersionPreviewFrame } from "./doc-history-panel.tsx";
 import { StudioSlidesEditor } from "./studio/studio-slides-editor.tsx";
@@ -64,24 +56,6 @@ export function DeckVersionPreview({
       )}
     </VersionPreviewFrame>
   );
-}
-
-/**
- * Escape goes back to the current deck, as it closes a file preview,
- * unless a field has it or a menu, dialog (a presentation is one) or
- * popover is open to close first.
- */
-function useEscapeToGoBack(onBack: () => void) {
-  const goBack = useEffectEvent(onBack);
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!escapeClosesPreview(event) || isEditableTarget(event.target)) return;
-      event.preventDefault();
-      goBack();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
 }
 
 function DeckVersionSlides({

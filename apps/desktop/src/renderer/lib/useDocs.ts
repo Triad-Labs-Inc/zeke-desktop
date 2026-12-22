@@ -50,6 +50,10 @@ export interface DocsController {
   readonly openRequest: number;
   /** Opens a doc in Docs (closing the one open), or none. */
   readonly open: (docId: string | null) => void;
+  /** Opens a doc from a card on the whiteboard open now, which Back then returns to. */
+  readonly openFromBoard: (docId: string) => void;
+  /** Goes back to the whiteboard the open doc was opened from; `null` when it was not. */
+  readonly backToBoard: (() => void) | null;
   /** The workspace's Spaces and the homes opened (`useSpaces`). */
   readonly spaces: SpacesController;
   /**
@@ -116,6 +120,17 @@ export interface DocsController {
   /** Saves the edits the doc's room never stored as a new Private doc, and opens it. */
   readonly saveUnsentCopy: (docId: string, title: string) => Promise<boolean>;
   readonly discardUnsent: (docId: string) => Promise<boolean>;
+  /**
+   * A new private whiteboard holding `update`, the whole of board `docId`:
+   * its id, or why not, which the caller shows.
+   */
+  readonly duplicateWhiteboard: (board: {
+    readonly docId: string;
+    readonly title: string;
+    readonly update: Uint8Array;
+  }) => Promise<
+    { readonly ok: true; readonly docId: string } | { readonly ok: false; readonly error: string }
+  >;
   /** Reads the workspace's docs again (Try again). */
   readonly reload: () => void;
 }
@@ -186,6 +201,8 @@ interface DocsState {
   readonly createdKinds: Readonly<Record<string, DocKind>>;
   readonly createSpaceOpen: boolean;
   readonly spaceMembersOf: string | null;
+  /** The doc last opened from a whiteboard's card, and that board. */
+  readonly fromBoard: { readonly docId: string; readonly boardId: string } | null;
 }
 
 /**
@@ -211,6 +228,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     createdKinds: {},
     createSpaceOpen: false,
     spaceMembersOf: null,
+    fromBoard: null,
   });
   // Another workspace: its own notice, React's way to follow a value without an effect.
   if (state.key !== key) {
@@ -222,6 +240,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
       commentFocus: null,
       createSpaceOpen: false,
       spaceMembersOf: null,
+      fromBoard: null,
     }));
   }
   /** The notice of workspace `about`: dropped once another workspace is on screen. */
@@ -295,6 +314,22 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     return created.ok ? null : created.error;
   };
   const openDocId = key === null ? null : (state.open[key] ?? null);
+  const { fromBoard } = state;
+  const cameFrom =
+    state.key === key && fromBoard !== null && fromBoard.docId === openDocId
+      ? fromBoard.boardId
+      : null;
+  const openDoc = (docId: string | null, boardId: string | null) => {
+    if (key === null) {
+      return;
+    }
+    openIn(key, docId);
+    setState((previous) => ({
+      ...previous,
+      openRequest: previous.openRequest + 1,
+      fromBoard: docId === null || boardId === null ? null : { docId, boardId },
+    }));
+  };
   const spacesPage = key === null ? null : (state.spacesPages[key] ?? null);
 
   return {
@@ -304,12 +339,9 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     titleFocus: state.key === key ? state.titleFocus : null,
     commentFocus: state.key === key ? state.commentFocus : null,
     openRequest: state.openRequest,
-    open: (docId) => {
-      if (key !== null) {
-        openIn(key, docId);
-        setState((previous) => ({ ...previous, openRequest: previous.openRequest + 1 }));
-      }
-    },
+    open: (docId) => openDoc(docId, null),
+    openFromBoard: (docId) => openDoc(docId, openDocId),
+    backToBoard: cameFrom === null ? null : () => openDoc(cameFrom, null),
     spaces,
     spacesPage,
     spaceMembersOf: state.key === key ? state.spaceMembersOf : null,
@@ -430,6 +462,25 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
         openIn(saved.key, saved.value.doc.id);
       }
       return saved.ok;
+    },
+    duplicateWhiteboard: async (board) => {
+      const copied = await run(
+        (accountId, workspaceId) =>
+          window.zeke.duplicateWhiteboard({ accountId, workspaceId, ...board }),
+        { showsOwnError: true },
+      );
+      if (!copied.ok) {
+        return copied;
+      }
+      const { doc, notice } = copied.value;
+      if (notice !== null) {
+        savedCopyNotices.show(doc.id, notice);
+      }
+      setState((previous) => ({
+        ...previous,
+        createdKinds: { ...previous.createdKinds, [doc.id]: "whiteboard" },
+      }));
+      return { ok: true, docId: doc.id };
     },
     discardUnsent: async (docId) =>
       (await act((accountId, workspaceId) =>
