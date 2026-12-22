@@ -246,13 +246,20 @@ export const readDeckCommentAnchors = (
   return places;
 };
 
-/** How the stripper handles each root; it refuses any other rather than guess its type. */
-const deckRootKinds: ReadonlyMap<string, YjsRootKind> = new Map([
-  [deckRootNames.meta, "map"],
-  [deckRootNames.slideOrder, "array"],
-  [deckRootNames.slides, "map"],
-  [deckRootNames.commentAnchors, "strip"],
-]);
+type DeckRootName = (typeof deckRootNames)[keyof typeof deckRootNames];
+
+/**
+ * How the stripper handles each root; it refuses any other rather than guess
+ * its type. Exhaustive, so a new root fails to compile until it says which.
+ */
+const deckRootKinds: Readonly<Record<DeckRootName, YjsRootKind>> = {
+  [deckRootNames.meta]: "map",
+  [deckRootNames.slideOrder]: "array",
+  [deckRootNames.slides]: "map",
+  [deckRootNames.commentAnchors]: "strip",
+};
+
+const isDeckRootName = (name: string): name is DeckRootName => Object.hasOwn(deckRootKinds, name);
 
 /**
  * A deck's whole state with no comment anchor, for a copy (a kept
@@ -267,6 +274,6 @@ export const stripDeckCommentAnchorsFromYjsUpdate = (update: Uint8Array): Uint8A
   stripRootFromYjsUpdate(
     update,
     deckCommentAnchorsRootName,
-    (name) => deckRootKinds.get(name),
+    (name) => (isDeckRootName(name) ? deckRootKinds[name] : undefined),
     "deck",
   );

@@ -78,12 +78,20 @@ export const readWhiteboardCommentAnchors = (
   return places;
 };
 
-/** How the stripper handles each root; it refuses any other rather than guess its type. */
-const whiteboardRootKinds: ReadonlyMap<string, YjsRootKind> = new Map([
-  [whiteboardRootNames.meta, "map"],
-  [whiteboardRootNames.items, "map"],
-  [whiteboardRootNames.commentAnchors, "strip"],
-]);
+type WhiteboardRootName = (typeof whiteboardRootNames)[keyof typeof whiteboardRootNames];
+
+/**
+ * How the stripper handles each root; it refuses any other rather than guess
+ * its type. Exhaustive, so a new root fails to compile until it says which.
+ */
+const whiteboardRootKinds: Readonly<Record<WhiteboardRootName, YjsRootKind>> = {
+  [whiteboardRootNames.meta]: "map",
+  [whiteboardRootNames.items]: "map",
+  [whiteboardRootNames.commentAnchors]: "strip",
+};
+
+const isWhiteboardRootName = (name: string): name is WhiteboardRootName =>
+  Object.hasOwn(whiteboardRootKinds, name);
 
 /**
  * A whiteboard's whole state with no comment anchor, for a copy: the copy
@@ -94,6 +102,6 @@ export const stripWhiteboardCommentAnchorsFromYjsUpdate = (update: Uint8Array): 
   stripRootFromYjsUpdate(
     update,
     whiteboardRootNames.commentAnchors,
-    (name) => whiteboardRootKinds.get(name),
+    (name) => (isWhiteboardRootName(name) ? whiteboardRootKinds[name] : undefined),
     "whiteboard",
   );
