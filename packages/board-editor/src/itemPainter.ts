@@ -84,6 +84,11 @@ export class ItemPainter {
     for (const kept of this.#kept.values()) delete kept.text;
   }
 
+  /** A new drawing of the whole board begins. */
+  startDrawing(): void {
+    this.#pictures.startDrawing();
+  }
+
   draw(item: WhiteboardItem, state: ItemState, paint: Paint, curve: ArrowCurve | null): void {
     if (item.type === "arrow") {
       if (curve !== null) this.#drawArrow(item.id, curve, paint, paint.theme.strokes[item.color]);
@@ -91,7 +96,9 @@ export class ItemPainter {
     }
     const [x, y, width, height] = state.box;
     const context = this.#context;
-    const size = Math.max(width, height) * paint.zoom;
+    // A stroke is as wide as its pen even where its points span nothing: a dot.
+    const inked = item.type === "pen" ? item.width : 0;
+    const size = (Math.max(width, height) + inked) * paint.zoom;
     if (size < (item.type === "pen" ? tinyStroke : tinySize)) {
       this.#drawTiny(item, state.box, paint);
       return;
@@ -173,6 +180,11 @@ export class ItemPainter {
           : item.type === "sticky"
             ? theme.fills[item.color]
             : theme.tinyShape;
+    if (item.type === "pen") {
+      const { width: pen } = item;
+      context.fillRect(x - pen / 2, y - pen / 2, width + pen, height + pen);
+      return;
+    }
     context.fillRect(x, y, width, item.type === "text" ? height * 0.4 : height);
   }
 

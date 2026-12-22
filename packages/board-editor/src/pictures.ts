@@ -33,7 +33,7 @@ type Kept =
   | { readonly status: "loading" }
   | { readonly status: "failed"; readonly retryAt: number };
 
-/** The most decoded pictures kept; those shown longest ago go first. */
+/** The most pictures kept that no longer show; those shown longest ago go first. */
 const maxKept = 200;
 const retryMs = 15_000;
 
@@ -50,6 +50,9 @@ export class PictureStore {
   readonly #kept = new Map<string, Kept>();
   readonly #onLoad: () => void;
   readonly #load: (address: string) => Promise<HTMLImageElement>;
+  /** The drawing each picture was last asked for in. */
+  readonly #shownIn = new Map<string, number>();
+  #drawing = 0;
   #host: BoardPictureHost | null = null;
 
   constructor(onLoad: () => void, load = loadImage) {
@@ -61,7 +64,13 @@ export class PictureStore {
     this.#host = host;
   }
 
+  /** A new drawing of the board begins: what the last one showed is kept until it ends. */
+  startDrawing(): void {
+    this.#drawing += 1;
+  }
+
   get(assetId: string): PictureState {
+    this.#shownIn.set(assetId, this.#drawing);
     const kept = this.#kept.get(assetId);
     if (kept !== undefined && (kept.status !== "failed" || kept.retryAt > performance.now())) {
       // Put last again: a Map keeps its order, so the first is the one longest unused.
@@ -92,12 +101,15 @@ export class PictureStore {
 
   clear(): void {
     this.#kept.clear();
+    this.#shownIn.clear();
   }
 
   #trim() {
     for (const id of this.#kept.keys()) {
-      if (this.#kept.size <= maxKept) return;
+      // Those still showing stay, however many: letting one go would load it again at once.
+      if (this.#kept.size <= maxKept || this.#shownIn.get(id)! >= this.#drawing - 1) return;
       this.#kept.delete(id);
+      this.#shownIn.delete(id);
     }
   }
 }

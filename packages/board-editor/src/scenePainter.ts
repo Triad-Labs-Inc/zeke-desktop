@@ -92,6 +92,7 @@ export class ScenePainter {
     const { view, size, model } = controller;
     const theme = boardThemes[controller.theme];
     const context = this.#scene;
+    this.#items.startDrawing();
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.fillStyle = theme.board;
     context.fillRect(0, 0, size.width * pixelRatio, size.height * pixelRatio);

@@ -4,7 +4,7 @@ import { boardThemes } from "../src/boardTheme.ts";
 import { ItemPainter } from "../src/itemPainter.ts";
 import { PictureStore } from "../src/pictures.ts";
 import { ScenePainter } from "../src/scenePainter.ts";
-import { at, boardWith, measure, openBoard, press, sticky } from "./helpers.ts";
+import { at, boardWith, measure, openBoard, pen, press, sticky } from "./helpers.ts";
 
 type Call = readonly [name: string, ...rest: ReadonlyArray<unknown>];
 
@@ -73,6 +73,30 @@ afterEach(() => {
 });
 
 describe("drawing the board", () => {
+  it("draws a dot, and a short straight stroke, as wide as the pen", () => {
+    const { draw, scene, controller } = paintable([
+      pen("dot", [[100, 100]], 6),
+      pen(
+        "dash",
+        [
+          [300, 100],
+          [304, 100],
+        ],
+        2,
+      ),
+    ]);
+    draw();
+    const inked = () =>
+      scene.calls
+        .filter(([name, x]) => name === "fillRect" && Number(x) > 50)
+        .map(([, ...at]) => at.slice(0, 4));
+    expect(inked()).toEqual([
+      [97, 97, 6, 6],
+      [299, 99, 6, 2],
+    ]);
+    expect(controller.model.item("dot")).toMatchObject({ box: [100, 100, 0, 0] });
+  });
+
   it("draws what shows and leaves out what does not", () => {
     const { draw, scene } = paintable([
       sticky("in", 100, 100, { text: "Here" }),
@@ -162,6 +186,27 @@ describe("pictures", () => {
     await vi.waitFor(() => expect(store.get("p").status).toBe("ready"));
     expect(resolve).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
+  });
+
+  it("are all kept while they show, however many, and let go once they do not", async () => {
+    const onLoad = vi.fn<() => void>();
+    const store = new PictureStore(onLoad, () => Promise.resolve(new Image()));
+    const resolve = vi.fn((assetId: string) => Promise.resolve(assetId));
+    store.setHost({ resolve, upload: () => Promise.resolve(null) });
+    const ids = Array.from({ length: 300 }, (_, index) => `p${index}`);
+    const draw = (shown: ReadonlyArray<string>) => {
+      store.startDrawing();
+      return shown.map((id) => store.get(id).status);
+    };
+    draw(ids);
+    await vi.waitFor(() => expect(onLoad).toHaveBeenCalledTimes(300));
+    expect(new Set(draw(ids))).toEqual(new Set(["ready"]));
+    expect(resolve).toHaveBeenCalledTimes(300);
+    draw(["q0"]);
+    draw(["q1"]);
+    draw(["q2"]);
+    draw(["p0"]);
+    expect(resolve).toHaveBeenLastCalledWith("p0");
   });
 
   it("are not replaced by an answer from before they were cleared", async () => {
