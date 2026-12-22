@@ -487,6 +487,20 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         message: "Document read not mocked.",
       });
     },
+    listStudioBoardRuns: (request) => {
+      record("listStudioBoardRuns", request);
+      return (
+        options.studioHandlers?.listStudioBoardRuns?.(request) ??
+        Promise.resolve({ ok: true, data: [] })
+      );
+    },
+    settleStudioBoardRun: (request) => {
+      record("settleStudioBoardRun", request);
+      return (
+        options.studioHandlers?.settleStudioBoardRun?.(request) ??
+        Promise.resolve({ ok: true, data: { kept: 0 } })
+      );
+    },
     patchStudioDocument: (request) => {
       record("patchStudioDocument", request);
       if (options.studioHandlers?.patchStudioDocument !== undefined) {

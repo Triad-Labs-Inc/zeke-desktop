@@ -339,6 +339,24 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
         ON coding_turn_snapshots (chat_id, created_at DESC);
     `);
   },
+  // Migration 7 (user_version 6 -> 7): What each agent run changed on each
+  // whiteboard, until the person keeps it, takes it back or carries on in
+  // that chat (`studioBoardRunOps.ts`).
+  (database) => {
+    database.exec(`
+      CREATE TABLE board_run_changes (
+        run_id TEXT NOT NULL REFERENCES runs (run_id) ON DELETE CASCADE,
+        file_id TEXT NOT NULL REFERENCES library_files (file_id) ON DELETE CASCADE,
+        changes_json TEXT NOT NULL,
+        summary_json TEXT NOT NULL,
+        shown_ids_json TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (run_id, file_id)
+      ) STRICT;
+      CREATE INDEX board_run_changes_file_idx ON board_run_changes (file_id, updated_at DESC);
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -515,6 +533,15 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "restored_at",
     "created_at",
   ],
+  board_run_changes: [
+    "run_id",
+    "file_id",
+    "changes_json",
+    "summary_json",
+    "shown_ids_json",
+    "size_bytes",
+    "updated_at",
+  ],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -529,6 +556,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   project_codebases: 4,
   library_file_checkpoints: 6,
   coding_turn_snapshots: 6,
+  board_run_changes: 7,
 };
 
 /**

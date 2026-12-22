@@ -1,5 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { boardPreviewPageName } from "../studioBoardPreviewPage.ts";
 
 /**
  * Which page and which frame the main process trusts with its window calls.
@@ -16,10 +17,11 @@ export interface IpcSender {
 }
 
 /**
- * Presenter view's page, served beside the app's page by the dev server
- * too: never the app's page, so its windows get no app calls or news.
+ * Presenter view's page and the one that draws whiteboards for agents,
+ * served beside the app's page by the dev server too: never the app's
+ * page, so their windows get no app calls or news.
  */
-const presentPagePath = "/present.html";
+const otherPagePaths: ReadonlySet<string> = new Set(["/present.html", `/${boardPreviewPageName}`]);
 
 /**
  * Whether a frame at `frameUrl` shows the app's own page, `appPageUrl`: the
@@ -36,7 +38,7 @@ export const isAppPage = (
     const frame = new URL(frameUrl);
     const app = new URL(appPageUrl);
     if (app.protocol !== "file:") {
-      return frame.origin === app.origin && frame.pathname !== presentPagePath;
+      return frame.origin === app.origin && !otherPagePaths.has(frame.pathname);
     }
     if (frame.protocol !== "file:") {
       return false;

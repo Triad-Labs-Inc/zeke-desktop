@@ -54,6 +54,7 @@ import {
   type RecordLibraryCheckpointResult,
   type RecordTurnSnapshotInput,
 } from "./studioCheckpointOps.ts";
+import { makeBoardRunOps, type RecordBoardRunInput } from "./studioBoardRunOps.ts";
 import { makeCopiedFromOps, type RecordCopiedFromInput } from "./studioCopiedFromOps.ts";
 import { makePublishOps, type RecordPublishedCopyInput } from "./studioPublishOps.ts";
 import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
@@ -108,6 +109,7 @@ export type {
   ListLibraryFilesOptions,
   MoveChatToProjectResult,
   RecordLibraryFileVersionInput,
+  RecordBoardRunInput,
   RecordCopiedFromInput,
   RecordPublishedCopyInput,
   RetireProviderSessionsFilter,
@@ -340,6 +342,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       runSummaryOf: run.helpers.runSummaryOf,
     });
     const publish = makePublishOps({ db: database, dbPath, runOp });
+    const boardRuns = makeBoardRunOps({ db: database, dbPath, runOp });
     const copiedFrom = makeCopiedFromOps({ db: database, dbPath, runOp });
     const checkpoints = makeCheckpointOps({ db: database, dbPath, runOp });
     const project = makeProjectOps({ db: database, dbPath, runOp });
@@ -368,6 +371,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...approval,
       ...library,
       ...publish,
+      ...boardRuns,
       ...copiedFrom,
       ...checkpoints,
       ...project,

@@ -40,6 +40,15 @@ import {
   type StudioScope,
   studioDocumentKinds,
 } from "@zeke/shared";
+import {
+  emptyStudioBoardRunChanges,
+  mergeStudioBoardRunChanges,
+  type StudioBoardRunChanges,
+  studioBoardRunChangesBetween,
+  takeBackStudioBoardRunChanges,
+} from "@zeke/doc-format/studioBoardAgents";
+import { emptyStudioBoardBody, sameStudioBoard } from "@zeke/doc-format/whiteboardFile";
+import { extractStudioBoardBodyFromEnvelope, isStudioBoardPath } from "@zeke/shared/studioBoards";
 import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { Effect, Option, Schema } from "effect";
 import { randomUUID } from "node:crypto";
@@ -50,7 +59,13 @@ import {
   sha256FileNoFollowAsync,
   studioMaxFileBytes,
 } from "../../studio/fsHelpers.ts";
-import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import type { StudioSettleBoardRunResult } from "../../studioIpc.ts";
+import type {
+  StudioLibraryCheckpoint,
+  StudioStoreError,
+  StudioStoreService,
+} from "./store/StudioStore.ts";
+import { carriesBoardFile, changedBoardItems, makeStudioBoardAgents } from "./studioBoardAgents.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import { stripControlAndBidiChars } from "./studioDirectoryPaths.ts";
 import { resolveScopedDocumentFileId } from "./studioDocumentRef.ts";
@@ -81,6 +96,7 @@ import {
 import {
   backfillCheckpointsFromVersions,
   listCheckpointEntries,
+  readCheckpointBytes,
   studioDocumentKindOfPath,
 } from "./studioLibraryCheckpoints.ts";
 import { resolveContainedLibraryFile } from "./studioPreviewReader.ts";
@@ -149,9 +165,7 @@ export const studioDocumentDisplayNameFor = (
 const agentKindRefused = (kind: string) =>
   failDocOp(
     "unsupported_format",
-    kind === "whiteboard"
-      ? "Agents cannot create or edit whiteboards yet; only slides and sheets. A whiteboard can be read."
-      : `Agents cannot create or edit Studio ${kind} documents; only slides and sheets.`,
+    `Agents cannot create or edit Studio ${kind} documents; only slides, sheets and whiteboards.`,
   );
 
 export interface StudioDocumentOpsDeps {
@@ -202,6 +216,15 @@ export interface StudioDocumentOpsService {
       }
     | StudioDocumentOpFailureWire
   >;
+  /** Keeps or takes back what a finished run changed on a whiteboard: the person's to ask, never an agent's. */
+  readonly settleBoardRun: (
+    ctx: StudioDocumentExecutionContext,
+    request: {
+      readonly fileId: string;
+      readonly runId: string;
+      readonly action: "keep" | "discard";
+    },
+  ) => Effect.Effect<StudioDocumentOpResult<StudioSettleBoardRunResult>>;
   readonly exportDocument: (
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
@@ -238,7 +261,7 @@ const guideDocument: StudioDocumentOpsService["guideDocument"] = (rawRequest) =>
     return Effect.succeed(
       failDocOp(
         "invalid_payload",
-        'Document guide requires kind: "slides" or "sheets". Prose docs (.doc.json) and whiteboards (.board.json) are user-edited only.',
+        'Document guide requires kind: "slides", "sheets" or "whiteboard". Prose docs (.doc.json) are user-edited only.',
       ),
     );
   }
@@ -256,6 +279,12 @@ const documentAppName: Readonly<Record<StudioDocumentKind, string>> = {
   whiteboard: "Whiteboards",
 };
 
+const boardStateOf = (document: StudioDocumentEnvelope) => ({
+  title: document.title,
+  body: extractStudioBoardBodyFromEnvelope(document) ?? emptyStudioBoardBody,
+  assets: document.assets,
+});
+
 const parseJsonOrUndefined = (text: string): unknown => {
   try {
     return JSON.parse(text) as unknown;
@@ -269,10 +298,14 @@ const normalizedTitle = (title: string): string => title.trim().replace(/\s+/g, 
 const inactiveCtxError = () =>
   failDocOp("storage_error", "Studio session or scope is no longer active.");
 
+const isAgentBoard = (ctx: StudioDocumentExecutionContext, kind: StudioDocumentKind) =>
+  ctx.caller === "agent" && kind === "whiteboard";
+
 export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocumentOpsService => {
   const { store, directories, projection, isScopeActive, onStoreError, onVersionCommitted } = deps;
   const fileLock = deps.fileLock ?? makeLibraryFileLock();
   const registry = deps.registry ?? makeStudioDocumentHandlerRegistry();
+  const boardAgents = makeStudioBoardAgents();
 
   const isContextActive = (ctx: StudioDocumentExecutionContext): boolean => {
     if (ctx.isActive !== undefined && !ctx.isActive()) {
@@ -672,6 +705,58 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       );
     });
 
+  /**
+   * Commits an agent's change of a whiteboard with the record of what its
+   * run changed. The record goes first: after a crash in between it holds a
+   * change that is not on the board, which taking back passes over, and
+   * never the other way round.
+   */
+  const commitBoardRun = <Committed extends { readonly ok: boolean }>(
+    ctx: StudioDocumentExecutionContext,
+    fileId: string,
+    changes: StudioBoardRunChanges,
+    commit: Effect.Effect<Committed>,
+  ): Effect.Effect<Committed | StudioDocumentOpFailureWire> =>
+    Effect.gen(function* () {
+      const { scope, runId } = ctx;
+      if (runId === undefined || runId === null) {
+        return yield* commit;
+      }
+      const record = (all: StudioBoardRunChanges) =>
+        store
+          .recordBoardRun(scope, {
+            runId,
+            fileId,
+            changes: all.items.length === 0 && all.title === null ? null : all,
+            shownIds: changedBoardItems(changes),
+          })
+          .pipe(
+            Effect.as(true),
+            Effect.catch((error) => {
+              onStoreError?.(scope, error);
+              return Effect.succeed(false);
+            }),
+          );
+      const known = yield* store.getBoardRunChanges(scope, runId, fileId).pipe(
+        Effect.map((found) => found ?? emptyStudioBoardRunChanges),
+        Effect.catch((error) => {
+          onStoreError?.(scope, error);
+          return Effect.succeed(null);
+        }),
+      );
+      if (known === null || !(yield* record(mergeStudioBoardRunChanges(known, changes)))) {
+        return failDocOp(
+          "storage_error",
+          "Could not note what changes on the whiteboard, so nothing was changed. Try again.",
+        );
+      }
+      const committed = yield* commit;
+      if (!committed.ok) {
+        yield* record(known);
+      }
+      return committed;
+    });
+
   const createDocument: StudioDocumentOpsService["createDocument"] = (ctx, rawRequest) =>
     Effect.gen(function* () {
       const parsed = decodeCreateRequest(rawRequest);
@@ -681,6 +766,13 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       const req = parsed.value;
       if (ctx.caller === "agent" && !isStudioAgentDocumentKind(req.kind)) {
         return agentKindRefused(req.kind);
+      }
+      const isBoardByAgent = isAgentBoard(ctx, req.kind);
+      if (isBoardByAgent && carriesBoardFile(req)) {
+        return failDocOp(
+          "invalid_payload",
+          "Create a whiteboard with initialBody: { boardOps: [...] }, or leave it out for an empty one.",
+        );
       }
       const fileId = randomUUID();
 
@@ -752,6 +844,16 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             : {}),
       };
 
+      let boardIds: Readonly<Record<string, string>> = {};
+      if (isBoardByAgent) {
+        const made = boardAgents.create(document);
+        if (!made.ok) {
+          return made;
+        }
+        document = made.document;
+        boardIds = made.ids;
+      }
+
       const kindHandler = registry.get(document.kind);
       if (kindHandler?.prepareEnvelope !== undefined) {
         const prepared = yield* kindHandler.prepareEnvelope({
@@ -794,6 +896,23 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             chatId: ctx.chatId ?? null,
             checkpointSummary: ctx.caller === "agent" ? "Created by the agent" : "Created",
           });
+          if (committed.ok && isBoardByAgent) {
+            const changes = studioBoardRunChangesBetween(
+              boardStateOf({ ...document, body: emptyStudioBoardBody }),
+              boardStateOf(document),
+            );
+            // The file's row is there only now; without a record the new board is just the person's.
+            const { file, version } = committed.data;
+            yield* commitBoardRun(ctx, fileId, changes, Effect.succeed({ ok: true }));
+            return {
+              ok: true as const,
+              data: {
+                file,
+                version,
+                document: boardAgents.saved(ctx, fileId, document, changes, boardIds, null),
+              },
+            };
+          }
           const diagnostics = kindHandler?.computeDiagnostics?.(document);
           return committed.ok
             ? {
@@ -836,7 +955,22 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       return yield* fileLock(
         ctx.scope,
         resolvedRef.fileId,
-        readDocumentUnlocked(ctx, resolvedRef.fileId, req.versionNumber),
+        readDocumentUnlocked(ctx, resolvedRef.fileId, req.versionNumber).pipe(
+          Effect.map((loaded) => {
+            if (!loaded.ok || !isAgentBoard(ctx, loaded.data.document.kind)) {
+              return loaded;
+            }
+            const { file, version, document } = loaded.data;
+            const read = boardAgents.read(ctx, file.fileId, document, {
+              isLatest: file.latestVersionId === version.versionId,
+              ...(req.page !== undefined ? { page: req.page } : {}),
+              ...(req.itemIds !== undefined ? { itemIds: req.itemIds } : {}),
+            });
+            return read.ok
+              ? { ok: true as const, data: { ...loaded.data, document: read.document } }
+              : read;
+          }),
+        ),
       );
     });
 
@@ -888,7 +1022,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           const numberMismatch =
             req.expectedBaseVersionNumber !== undefined &&
             req.expectedBaseVersionNumber !== latest.versionNumber;
-          if (idMismatch || numberMismatch) {
+          const isBoardByAgent =
+            ctx.caller === "agent" && isStudioBoardPath(existingFile.relativePath);
+          if ((idMismatch || numberMismatch) && !isBoardByAgent) {
             return failDocOp(
               "version_conflict",
               `Document has moved to version v${latest.versionNumber}; reload before patching.`,
@@ -907,7 +1043,15 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             return agentKindRefused(currentRead.data.document.kind);
           }
 
-          const applied = applyDocumentPatchOps(currentRead.data.document, req.ops);
+          const base = currentRead.data.document;
+          const editedBoard = isAgentBoard(ctx, base.kind)
+            ? boardAgents.edit(ctx, targetFileId, base, req.ops, {
+                isCurrent: !idMismatch && !numberMismatch,
+                versionId: latest.versionId,
+                versionNumber: latest.versionNumber,
+              })
+            : null;
+          const applied = editedBoard ?? applyDocumentPatchOps(base, req.ops);
           if (!applied.ok) {
             return applied;
           }
@@ -950,7 +1094,10 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
               ? studioDocumentDisplayNameFor(nextDocument.title, nextDocument.kind)
               : undefined;
 
-          const committed = yield* commitDocumentUnlocked({
+          const boardChanges = isAgentBoard(ctx, nextDocument.kind)
+            ? studioBoardRunChangesBetween(boardStateOf(base), boardStateOf(nextDocument))
+            : null;
+          const commit = commitDocumentUnlocked({
             scope: ctx.scope,
             fileId: targetFileId,
             document: nextDocument,
@@ -967,8 +1114,29 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
                 ? "Changed by the agent"
                 : `Edited in ${documentAppName[nextDocument.kind]}`,
           });
+          const committed = yield* boardChanges === null
+            ? commit
+            : commitBoardRun(ctx, targetFileId, boardChanges, commit);
           if (!committed.ok) {
             return committed;
+          }
+          if (boardChanges !== null) {
+            return {
+              ok: true as const,
+              data: {
+                file: committed.data.file,
+                version: committed.data.version,
+                document: boardAgents.saved(
+                  ctx,
+                  targetFileId,
+                  nextDocument,
+                  boardChanges,
+                  editedBoard?.ok === true ? editedBoard.ids : {},
+                  base,
+                ),
+                previousVersionNumber: latest.versionNumber,
+              },
+            };
           }
           const diagnostics = kindHandler?.computeDiagnostics?.(nextDocument);
           return {
@@ -1074,6 +1242,12 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             return loaded;
           }
           const { file, version, document } = loaded.data;
+          if (isAgentBoard(ctx, document.kind)) {
+            return failDocOp(
+              "unsupported_format",
+              "Agents read a whiteboard with studio_document_read and see it with studio_document_preview. The person can export it from its menu.",
+            );
+          }
           // Read under the lock, and reported with the export.
           const isLatestVersion = file.latestVersionId === version.versionId;
           const reporting =
@@ -1441,6 +1615,185 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       };
     });
 
+  /**
+   * An earlier point of a whiteboard, brought back by an agent as one more
+   * change of its run, so the person can take it back and gets back what
+   * they had done since.
+   */
+  const restoreBoardForAgent = (
+    ctx: StudioDocumentExecutionContext,
+    { fileId }: StudioLibraryFile,
+    checkpoint: StudioLibraryCheckpoint,
+  ): Effect.Effect<StudioDocumentOpResult<StudioDocumentHistoryRestoreResult>> =>
+    fileLock(
+      ctx.scope,
+      fileId,
+      Effect.gen(function* () {
+        const { scope } = ctx;
+        const read = yield* readCheckpointBytes(store, scope, fileId, checkpoint.checkpointId);
+        const earlier = read.ok
+          ? decodeEnvelope(parseJsonOrUndefined(read.bytes.toString("utf8")))
+          : Option.none();
+        const loaded = yield* readDocumentUnlocked(ctx, fileId);
+        if (!loaded.ok) {
+          return loaded;
+        }
+        const { document: base, file, version: latest } = loaded.data;
+        if (Option.isNone(earlier) || earlier.value.kind !== base.kind) {
+          return failDocOp("storage_error", "That point in this file's history does not read.");
+        }
+        const checked = yield* validateAndAuthorize(
+          scope,
+          {
+            ...base,
+            title: earlier.value.title,
+            body: earlier.value.body ?? {},
+            assets: earlier.value.assets,
+          },
+          [...base.assets, ...earlier.value.assets],
+        );
+        if (!checked.ok) {
+          return checked;
+        }
+        const { document } = checked;
+        const changes = studioBoardRunChangesBetween(boardStateOf(base), boardStateOf(document));
+        const nextDisplayName =
+          document.title === base.title
+            ? undefined
+            : studioDocumentDisplayNameFor(document.title, document.kind);
+        const committed = yield* commitBoardRun(
+          ctx,
+          fileId,
+          changes,
+          commitDocumentUnlocked({
+            scope,
+            fileId,
+            document,
+            canonicalJson: checked.canonicalJson,
+            displayName: file.displayName,
+            ...(nextDisplayName !== undefined ? { nextDisplayName } : {}),
+            relativePath: file.relativePath,
+            sourceChatId: file.sourceChatId,
+            runId: ctx.runId ?? null,
+            chatId: ctx.chatId ?? null,
+            expectedLiveSha256: latest.sha256,
+            checkpointSummary: "Changed by the agent",
+          }),
+        );
+        return committed.ok
+          ? {
+              ok: true as const,
+              data: {
+                fileId,
+                title: studioDisplayTitle(committed.data.file),
+                restoredCheckpointId: checkpoint.checkpointId,
+                summary: checkpoint.summary,
+              },
+            }
+          : committed;
+      }),
+    );
+
+  const settleBoardRun: StudioDocumentOpsService["settleBoardRun"] = (ctx, request) =>
+    fileLock(
+      ctx.scope,
+      request.fileId,
+      Effect.gen(function* () {
+        const { scope } = ctx;
+        const { fileId, runId } = request;
+        const notStored = failDocOp("storage_error", "Could not read what the agent changed.");
+        const runs = yield* store.listBoardRuns(scope, fileId).pipe(
+          Effect.catch((error) => {
+            onStoreError?.(scope, error);
+            return Effect.succeed(null);
+          }),
+        );
+        if (runs === null) {
+          return notStored;
+        }
+        const run = runs.find((each) => each.runId === runId);
+        if (run?.isActive === true) {
+          return failDocOp("invalid_payload", "The agent is still working on this whiteboard.");
+        }
+        const forget = store.forgetBoardRun(scope, runId, fileId).pipe(
+          Effect.catch((error) => {
+            onStoreError?.(scope, error);
+            return Effect.void;
+          }),
+        );
+        if (run === undefined && request.action === "discard") {
+          return failDocOp(
+            "not_found",
+            "These changes were kept already: you carried on in that chat.",
+          );
+        }
+        if (request.action === "keep") {
+          yield* forget;
+          return { ok: true as const, data: { kept: 0 } };
+        }
+        const changes = yield* store.getBoardRunChanges(scope, runId, fileId).pipe(
+          Effect.catch((error) => {
+            onStoreError?.(scope, error);
+            return Effect.succeed(null);
+          }),
+        );
+        if (changes === null) {
+          return notStored;
+        }
+        const loaded = yield* readDocumentUnlocked(ctx, fileId);
+        if (!loaded.ok) {
+          return loaded;
+        }
+        const { document: base, file, version: latest } = loaded.data;
+        const before = boardStateOf(base);
+        const { state, kept } = takeBackStudioBoardRunChanges(before, changes);
+        if (sameStudioBoard(state.body, before.body) && state.title === before.title) {
+          yield* forget;
+          return { ok: true as const, data: { kept } };
+        }
+        const handler = registry.get(base.kind);
+        const next = { ...base, title: state.title, body: state.body, assets: state.assets };
+        const normalized = yield* (
+          handler?.prepareEnvelope?.({
+            scope,
+            document: next,
+            store,
+            directories,
+          }) ?? Effect.succeed({ ok: true as const, document: next })
+        );
+        if (!normalized.ok) {
+          return normalized;
+        }
+        // A picture that comes back may have left the library meanwhile, as one still on the board may.
+        const checked = yield* validateAndAuthorize(scope, normalized.document, state.assets);
+        if (!checked.ok) {
+          return checked;
+        }
+        const nextDisplayName =
+          state.title === before.title
+            ? undefined
+            : studioDocumentDisplayNameFor(state.title, base.kind);
+        const committed = yield* commitDocumentUnlocked({
+          scope,
+          fileId,
+          document: checked.document,
+          canonicalJson: checked.canonicalJson,
+          displayName: file.displayName,
+          ...(nextDisplayName !== undefined ? { nextDisplayName } : {}),
+          relativePath: file.relativePath,
+          sourceChatId: file.sourceChatId,
+          runId: null,
+          expectedLiveSha256: latest.sha256,
+          checkpointSummary: "Took back the agent's changes",
+        });
+        if (!committed.ok) {
+          return committed;
+        }
+        yield* forget;
+        return { ok: true as const, data: { kept } };
+      }),
+    );
+
   const restoreDocumentHistory: StudioDocumentOpsService["restoreDocumentHistory"] = (
     ctx,
     rawRequest,
@@ -1471,6 +1824,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       }
       if (checkpoint === undefined) {
         return failDocOp("not_found", "That point in this file's history was not found.");
+      }
+      if (ctx.caller === "agent" && isStudioBoardPath(resolved.file.relativePath)) {
+        return yield* restoreBoardForAgent(ctx, resolved.file, checkpoint);
       }
       let missingAssetCount = 0;
       const answer = yield* restoreLibraryCheckpoint(
@@ -1601,6 +1957,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     previewDocument,
     prepareExport,
     exportDocument,
+    settleBoardRun,
     listDocumentHistory,
     restoreDocumentHistory,
     execute,

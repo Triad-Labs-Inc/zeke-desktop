@@ -18,6 +18,10 @@ import {
 } from "@zeke/shared";
 import { Effect, type Scope } from "effect";
 import type {
+  StudioBoardRun,
+  StudioListBoardRunsRequest,
+  StudioSettleBoardRunRequest,
+  StudioSettleBoardRunResult,
   StudioAnswer,
   StudioCreateDocumentIpcRequest,
   StudioDocumentIpcAnswer,
@@ -56,6 +60,8 @@ import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { makeStudioDocumentOps, type StudioDocumentHandlerRegistry } from "./studioDocumentOps.ts";
 import { writeExportedBytesToPath } from "./studioContainedFile.ts";
 import { makeStudioExportDownloads } from "./studioExportDownloads.ts";
+import { makeStudioBoardHandler } from "./studioBoardHandler.ts";
+import type { StudioBoardPreviewRenderer } from "./studioBoardPreview.ts";
 import { makeStudioSlidesHandler } from "./studioSlidesHandler.ts";
 import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
 import type { StudioSlidesPreviewRenderer } from "./studioSlidesPreview.ts";
@@ -188,6 +194,12 @@ export interface StudioFileOperationsService {
   readonly patchDocument: (
     request: StudioPatchDocumentIpcRequest,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  readonly listBoardRuns: (
+    request: StudioListBoardRunsRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioBoardRun>>>;
+  readonly settleBoardRun: (
+    request: StudioSettleBoardRunRequest,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioSettleBoardRunResult>>;
   readonly exportDocument: (
     request: StudioExportDocumentIpcRequest,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
@@ -220,6 +232,7 @@ export interface StudioFileOperationsDeps {
   readonly sheetsWorkerFactory?: SheetsWorkerFactory;
   readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
   readonly slidesPreviewRenderer?: StudioSlidesPreviewRenderer;
+  readonly boardPreviewRenderer?: StudioBoardPreviewRenderer;
   readonly isScopeOpen: (scopeKey: string) => boolean;
   readonly runPromise: <A>(effect: Effect.Effect<A>) => Promise<A>;
   readonly runFork: (effect: Effect.Effect<void>) => void;
@@ -326,6 +339,11 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     }),
   );
   docOps.registry.register(makeStudioSheetsHandler({ engine: sheetsEngine }));
+  docOps.registry.register(
+    makeStudioBoardHandler(
+      deps.boardPreviewRenderer !== undefined ? { previewRenderer: deps.boardPreviewRenderer } : {},
+    ),
+  );
 
   const runScopedDocumentOp = <T>(
     expectedScope: StudioScope | undefined,
@@ -902,6 +920,26 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     patchDocument: (request: StudioPatchDocumentIpcRequest) =>
       runScopedDocumentOp(request.expectedScope, (scope) =>
         docOps.patchDocument({ scope }, request),
+      ),
+
+    listBoardRuns: (request: StudioListBoardRunsRequest) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        store.listBoardRuns(scope, request.fileId).pipe(
+          Effect.map((runs) => ({ ok: true as const, data: runs })),
+          Effect.catch((error) => {
+            recordScopeError(scope, error);
+            return Effect.succeed({
+              ok: false as const,
+              error: "storage_error" as const,
+              message: "Could not read what changed on this whiteboard.",
+            });
+          }),
+        ),
+      ),
+
+    settleBoardRun: (request: StudioSettleBoardRunRequest) =>
+      runScopedDocumentOp(request.expectedScope, (scope) =>
+        docOps.settleBoardRun({ scope }, request),
       ),
 
     exportDocument: (request: StudioExportDocumentIpcRequest) =>

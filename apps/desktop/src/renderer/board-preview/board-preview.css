@@ -1,0 +1,3 @@
+/* The fonts a board is drawn with, as the app has them; its handwriting comes with its own styles. */
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/manrope";

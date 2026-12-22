@@ -40,6 +40,7 @@ import type {
 } from "@zeke/shared";
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studioPrLoop";
+import type { StudioBoardRunSummary } from "@zeke/shared/studioBoardRuns";
 import type { StudioBoardBody } from "@zeke/shared/studioBoards";
 import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
@@ -83,6 +84,8 @@ export const StudioIpcChannel = {
   createStudioDocument: "studio:create-document",
   readStudioDocument: "studio:read-document",
   patchStudioDocument: "studio:patch-document",
+  listStudioBoardRuns: "studio:list-board-runs",
+  settleStudioBoardRun: "studio:settle-board-run",
   exportStudioDocument: "studio:export-document",
   saveStudioDocumentExport: "studio:save-document-export",
   importStudioSpreadsheetCopy: "studio:import-spreadsheet-copy",
@@ -157,6 +160,8 @@ export const studioChannels = [
   StudioIpcChannel.createStudioDocument,
   StudioIpcChannel.readStudioDocument,
   StudioIpcChannel.patchStudioDocument,
+  StudioIpcChannel.listStudioBoardRuns,
+  StudioIpcChannel.settleStudioBoardRun,
   StudioIpcChannel.exportStudioDocument,
   StudioIpcChannel.saveStudioDocumentExport,
   StudioIpcChannel.importStudioSpreadsheetCopy,
@@ -931,6 +936,32 @@ export interface StudioReadDocumentIpcRequest
 export interface StudioPatchDocumentIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentPatchRequest {}
 
+/** An agent run that changed a private whiteboard, until the person settles what it changed. */
+export interface StudioBoardRun {
+  readonly runId: string;
+  readonly provider: StudioProvider;
+  /** Whether it still works; what it changed is kept or taken back only after it ends. */
+  readonly isActive: boolean;
+  readonly summary: StudioBoardRunSummary;
+  /** The items its latest edit was about. */
+  readonly shownIds: ReadonlyArray<string>;
+}
+
+export interface StudioListBoardRunsRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+}
+
+export interface StudioSettleBoardRunRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  readonly runId: string;
+  readonly action: "keep" | "discard";
+}
+
+export interface StudioSettleBoardRunResult {
+  /** How many of its changes stayed because the item changed again since. */
+  readonly kept: number;
+}
+
 export interface StudioExportDocumentIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentExportRequest {}
 
@@ -1056,6 +1087,13 @@ export interface StudioZekeApi {
   readonly patchStudioDocument: (
     request: StudioPatchDocumentIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  /** The runs whose changes on this whiteboard nobody kept or took back yet, newest first. */
+  readonly listStudioBoardRuns: (
+    request: StudioListBoardRunsRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioBoardRun>>>;
+  readonly settleStudioBoardRun: (
+    request: StudioSettleBoardRunRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioSettleBoardRunResult>>;
   readonly exportStudioDocument: (
     request: StudioExportDocumentIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;

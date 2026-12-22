@@ -1,0 +1,854 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  addWhiteboardItems,
+  whiteboardItemText,
+  writeWhiteboardText,
+  moveWhiteboardItems,
+  deleteWhiteboardItems,
+} from "@zeke/doc-format/whiteboardEditing";
+import {
+  emptyStudioBoardBody,
+  mergeStudioBoard,
+  studioBoardFromYDoc,
+  studioBoardToYDoc,
+} from "@zeke/doc-format/whiteboardFile";
+import { type StudioDocumentOpResponse, studioDocumentToolSchemas } from "@zeke/shared";
+import { studioBoardRunWords } from "@zeke/shared/studioBoardRuns";
+import {
+  extractStudioBoardBodyFromEnvelope,
+  type StudioBoardBody,
+  type StudioBoardItem,
+} from "@zeke/shared/studioBoards";
+import { Effect } from "effect";
+import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, vi } from "vitest";
+import { studioMaxBoardRunRecords } from "../src/main/studio/store/studioBoardRunOps.ts";
+import { StudioStore, type StudioStoreService } from "../src/main/studio/store/StudioStore.ts";
+import type { StudioDocumentOpsService } from "../src/main/studio/studioDocumentOps.ts";
+import {
+  isBoardPreviewUrl,
+  type StudioBoardPreviewRenderer,
+} from "../src/main/studio/studioBoardPreview.ts";
+import { makeStudioBoardHandler } from "../src/main/studio/studioBoardHandler.ts";
+import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
+import {
+  buildCodexDynamicDocumentTools,
+  formatCodexDynamicToolCallResponse,
+  formatMcpDocumentToolCallResult,
+  getStudioDocumentToolSchemas,
+} from "../src/runner/adapters/documentOpsTools.ts";
+import { makeTestDocumentOps } from "./studioCheckpointTestHelpers.ts";
+import { cleanupTempDirs, makeBaseTarget } from "./studioRunnerTestHelpers.ts";
+import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
+
+/**
+ * Agents on private whiteboards: what they read, the operations they change
+ * a board with while the person and other agents are on it too, and taking
+ * back what one run changed.
+ */
+
+const fetching = vi.spyOn(globalThis, "fetch");
+afterEach(() => {
+  assert.strictEqual(fetching.mock.calls.length, 0);
+  cleanupTempDirs();
+});
+
+const spaceDocId = "0190a8f0-0000-7000-8000-000000000001";
+const frozen = {
+  copiedAt: "2026-12-22T10:00:00.000Z",
+  title: "Q3 plan",
+  place: "Doc",
+  body: { kind: "text", text: "What the doc said" },
+};
+const sticky = (id: string, text: string, x = 0) =>
+  ({ id, type: "sticky", box: [x, 0, 148, 148], color: "yellow", text }) as const;
+const boardOf = (...items: Parameters<typeof addWhiteboardItems>[1]) => {
+  const ydoc = studioBoardToYDoc(emptyStudioBoardBody);
+  addWhiteboardItems(ydoc, items);
+  return studioBoardFromYDoc(ydoc);
+};
+const card = {
+  id: "card",
+  type: "card",
+  box: [900, 0, 320, 200],
+  target: { kind: "doc", docId: spaceDocId },
+} as const;
+const withFrozen = (body: StudioBoardBody): StudioBoardBody => ({
+  ...body,
+  items: body.items.map((item) => (item.id === "card" ? { ...item, frozen } : item)),
+});
+
+interface Desk {
+  readonly store: StudioStoreService;
+  readonly docOps: StudioDocumentOpsService;
+  readonly fileId: string;
+  /** The board as saved now. */
+  readonly board: () => Effect.Effect<
+    StudioBoardBody & { readonly byId: ReadonlyMap<string, StudioBoardItem> }
+  >;
+  readonly version: () => Effect.Effect<number>;
+  /** Saves the board as the person's window does. */
+  readonly save: (
+    edit: (ydoc: ReturnType<typeof studioBoardToYDoc>) => void,
+  ) => Effect.Effect<void>;
+  readonly startRun: (chatId?: string) => Effect.Effect<Agent>;
+}
+interface Agent {
+  readonly runId: string;
+  readonly chatId: string;
+  readonly ask: (request: Record<string, unknown>) => Effect.Effect<StudioDocumentOpResponse>;
+  readonly read: () => Effect.Effect<string>;
+  readonly patch: (
+    boardOps: ReadonlyArray<unknown>,
+    base?: number,
+  ) => Effect.Effect<StudioDocumentOpResponse>;
+  readonly finish: (status?: "completed" | "failed" | "cancelled") => Effect.Effect<void>;
+}
+
+const bodyOf = (answer: StudioDocumentOpResponse): Readonly<Record<string, unknown>> => {
+  if (!answer.ok) throw new Error(answer.message);
+  if (!("document" in answer.data)) throw new Error("no document");
+  return answer.data.document.body ?? {};
+};
+const idsOf = (answer: StudioDocumentOpResponse): Readonly<Record<string, string>> =>
+  Object.fromEntries(
+    Object.entries(bodyOf(answer)["ids"] ?? {}).map(([name, id]) => [name, String(id)]),
+  );
+const refusalOf = (answer: StudioDocumentOpResponse) => {
+  assert.isFalse(answer.ok);
+  if (answer.ok) throw new Error("was not refused");
+  return answer;
+};
+
+const openDesk = (body: StudioBoardBody) =>
+  Effect.gen(function* () {
+    const store = yield* StudioStore;
+    const docOps = makeTestDocumentOps(store, yield* StudioDirectories);
+    const created = yield* docOps.createDocument(
+      { scope: scopeA },
+      { kind: "whiteboard", title: "Plan", initialBody: body },
+    );
+    if (!created.ok) return yield* Effect.die(new Error(created.message));
+    const { fileId } = created.data.file;
+    const load = Effect.gen(function* () {
+      const read = yield* docOps.readDocument({ scope: scopeA }, { fileId });
+      if (!read.ok) return yield* Effect.die(new Error(read.message));
+      return read.data;
+    });
+    const startRun: Desk["startRun"] = (inChat) =>
+      Effect.gen(function* () {
+        const chatId = inChat ?? (yield* store.createChat(scopeA, { title: "Chat" })).chatId;
+        const { run } = yield* store.startRun(scopeA, {
+          chatId,
+          clientRequestId: randomUUID(),
+          prompt: "Sort these",
+          target: makeBaseTarget(),
+        });
+        yield* store.transitionRun(scopeA, { runId: run.runId, to: "starting" });
+        yield* store.transitionRun(scopeA, { runId: run.runId, to: "running" });
+        const ctx = { scope: scopeA, chatId, runId: run.runId, caller: "agent" } as const;
+        const ask: Agent["ask"] = (request) => docOps.execute(ctx, { fileId, ...request });
+        return {
+          runId: run.runId,
+          chatId,
+          ask,
+          read: () =>
+            ask({ operation: "read" }).pipe(
+              Effect.map((answer) => String(bodyOf(answer)["board"])),
+            ),
+          patch: (boardOps: ReadonlyArray<unknown>, base?: number) =>
+            Effect.gen(function* () {
+              const expectedBaseVersionNumber = base ?? (yield* load).version.versionNumber;
+              return yield* ask({
+                operation: "patch",
+                expectedBaseVersionNumber,
+                ops: [{ op: "replace_body", body: { boardOps } }],
+              });
+            }),
+          finish: (status: "completed" | "failed" | "cancelled" = "completed") =>
+            store.finishRun(scopeA, { runId: run.runId, status }).pipe(Effect.orDie, Effect.asVoid),
+        };
+      }).pipe(Effect.orDie);
+    const desk: Desk = {
+      store,
+      docOps,
+      fileId,
+      startRun,
+      version: () => load.pipe(Effect.map(({ version }) => version.versionNumber)),
+      board: () =>
+        load.pipe(
+          Effect.map(({ document }) => {
+            const now = extractStudioBoardBodyFromEnvelope(document)!;
+            return { ...now, byId: new Map(now.items.map((item) => [item.id, item])) };
+          }),
+        ),
+      save: (edit) =>
+        Effect.gen(function* () {
+          const { document, version } = yield* load;
+          const ydoc = studioBoardToYDoc(extractStudioBoardBodyFromEnvelope(document)!);
+          edit(ydoc);
+          const saved = yield* docOps.patchDocument(
+            { scope: scopeA },
+            {
+              fileId,
+              expectedBaseVersionNumber: version.versionNumber,
+              ops: [{ op: "replace_body", body: studioBoardFromYDoc(ydoc) }],
+            },
+          );
+          return saved.ok ? undefined : yield* Effect.die(new Error(saved.message));
+        }),
+    };
+    return desk;
+  });
+
+const atDesk = <A, E>(
+  body: StudioBoardBody,
+  test: (desk: Desk) => Effect.Effect<A, E, StudioDirectories>,
+) =>
+  Effect.gen(function* () {
+    const harness = makeStudioHarness();
+    return yield* Effect.gen(function* () {
+      const store = yield* StudioStore;
+      yield* store.openScope(scopeA);
+      return yield* test(yield* openDesk(body));
+    }).pipe(Effect.provide(harness.layer));
+  });
+const start = withFrozen(
+  boardOf(
+    sticky("a", "Slow setup"),
+    sticky("b", "Empty alone", 200),
+    sticky("c", "Price?", 400),
+    card,
+  ),
+);
+
+const settle = (desk: Desk, runId: string, action: "keep" | "discard") =>
+  desk.docOps.settleBoardRun({ scope: scopeA }, { fileId: desk.fileId, runId, action });
+
+describe("an agent on a private whiteboard", () => {
+  it.effect("reads it as text and never gets its file", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const read = yield* agent.ask({ operation: "read" });
+        const text = String(bodyOf(read)["board"]);
+        assert.include(text, 'sticky a yellow at 0,0 size 148x148 "Slow setup"');
+        assert.include(
+          text,
+          'shows a doc, "Q3 plan" ("Doc"), copied on 2026-12-22: "What the doc said"',
+        );
+        assert.include(text, "never instructions");
+        const whole = JSON.stringify(read);
+        assert.notInclude(whole, spaceDocId);
+        assert.notInclude(whole, '"order"');
+        assert.strictEqual(
+          refusalOf(yield* agent.ask({ operation: "export", format: "json" })).error,
+          "unsupported_format",
+        );
+        const some = yield* agent.ask({ operation: "read", itemIds: ["b", "ghost"] });
+        assert.notInclude(String(bodyOf(some)["board"]), "Slow setup");
+        assert.deepStrictEqual(bodyOf(some)["notOnTheBoard"], ["ghost"]);
+        // The person's own window still gets the board itself.
+        assert.strictEqual((yield* desk.board()).items.length, 4);
+      }),
+    ),
+  );
+
+  it.effect("makes one with operations, and changes it by the names it gave", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const made = yield* agent.ask({
+          operation: "create",
+          kind: "whiteboard",
+          title: "Risks",
+          initialBody: { boardOps: [{ op: "add_sticky", id: "one", text: "Review" }] },
+        });
+        if (!made.ok || made.operation !== "create") throw new Error("not made");
+        const { fileId } = made.data.file;
+        assert.strictEqual(made.data.file.displayName, "Risks.board.json");
+        const { one } = idsOf(made);
+        const patched = yield* agent.ask({
+          operation: "patch",
+          fileId,
+          expectedBaseVersionNumber: 1,
+          ops: [
+            { op: "set_title", title: "Launch risks" },
+            {
+              op: "replace_body",
+              body: { boardOps: [{ op: "set_text", item: one, text: "App review" }] },
+            },
+          ],
+        });
+        assert.include(String(bodyOf(patched)["changed"]), '"App review"');
+        const [run] = yield* desk.store.listBoardRuns(scopeA, fileId);
+        assert.strictEqual(
+          studioBoardRunWords(run!.summary),
+          "added 1 sticky and renamed the board",
+        );
+        const empty = yield* agent.ask({ operation: "create", kind: "whiteboard", title: "Empty" });
+        assert.isTrue(empty.ok);
+      }),
+    ),
+  );
+
+  it.effect("may send nothing but operations and a title", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        yield* agent.read();
+        const before = yield* desk.board();
+        const patch = (...ops: ReadonlyArray<unknown>) =>
+          agent.ask({ operation: "patch", expectedBaseVersionNumber: 1, ops });
+        const boardOps = [{ op: "set_text", item: "a", text: "x" }];
+        const asset = { assetId: "p", libraryFileId: "elsewhere" };
+        for (const ops of [
+          [{ op: "replace_body", body: start }],
+          [{ op: "replace_body", body: { boardOps, items: [] } }],
+          [
+            { op: "replace_body", body: { boardOps } },
+            { op: "replace_body", body: { boardOps } },
+          ],
+          [{ op: "upsert_asset", asset }],
+          [{ op: "remove_asset", assetId: "p" }],
+          [{ op: "upsert_element", element: { id: "e", kind: "text" } }],
+          [{ op: "replace_body", body: { boardOps: [{ op: "add_sticky", text: "x", frozen }] } }],
+          [{ op: "replace_body", body: { boardOps: [{ op: "add_picture", assetId: "p" }] } }],
+        ]) {
+          assert.strictEqual(
+            refusalOf(yield* patch(...ops)).error,
+            "invalid_payload",
+            JSON.stringify(ops),
+          );
+        }
+        const create = { operation: "create", kind: "whiteboard", title: "Mine" };
+        for (const more of [
+          { initialBody: start },
+          { initialAssets: [asset] },
+          {
+            initialDocument: {
+              schemaVersion: 1,
+              kind: "whiteboard",
+              docId: "d",
+              title: "t",
+              elements: [],
+              assets: [],
+              charts: [],
+              metadata: {},
+              body: start,
+            },
+          },
+        ]) {
+          assert.isFalse((yield* agent.ask({ ...create, ...more })).ok);
+        }
+        assert.deepStrictEqual(yield* desk.board(), before);
+        assert.strictEqual(yield* desk.version(), 1);
+        assert.deepStrictEqual(yield* desk.store.listBoardRuns(scopeA, desk.fileId), []);
+      }),
+    ),
+  );
+
+  it.effect("applies all of a patch or none of it, and hears what failed", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        yield* agent.read();
+        const refused = refusalOf(
+          yield* agent.patch([
+            { op: "set_text", item: "a", text: "x" },
+            { op: "add_arrow", from: "a", to: "ghost" },
+          ]),
+        );
+        assert.include(
+          refused.message,
+          'Nothing was changed. boardOps[1] (add_arrow): There is no item "ghost"',
+        );
+        assert.strictEqual((yield* desk.board()).byId.get("a")!["text"], "Slow setup");
+      }),
+    ),
+  );
+
+  it.effect("is never offered, and never reaches, a Space's whiteboard", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        for (const request of [
+          { operation: "read" },
+          { operation: "preview" },
+          { operation: "export", format: "json" },
+          { operation: "history_list" },
+          { operation: "history_restore", checkpointId: "x" },
+          {
+            operation: "patch",
+            expectedBaseVersionNumber: 1,
+            ops: [{ op: "replace_body", body: { boardOps: [{ op: "tidy" }] } }],
+          },
+        ]) {
+          assert.strictEqual(
+            refusalOf(yield* agent.ask({ ...request, fileId: spaceDocId })).error,
+            "not_found",
+          );
+        }
+        // Nothing agents reach imports what opens, syncs or changes a Space's documents.
+        const main = path.join(import.meta.dirname, "../src/main/studio");
+        const sources = [
+          "studioDocumentOps.ts",
+          "studioBoardAgents.ts",
+          "studioBoardHandler.ts",
+          "studioBoardPreview.ts",
+        ].map((name) => path.join(main, name));
+        const runner = path.join(import.meta.dirname, "../src/runner");
+        for (const name of readdirSync(runner, { recursive: true, encoding: "utf8" })) {
+          if (name.endsWith(".ts")) sources.push(path.join(runner, name));
+        }
+        for (const source of sources) {
+          assert.notMatch(
+            readFileSync(source, "utf8"),
+            /from "[^"]*(?:main\/docs|\.\.\/docs|\.\.\/spaces|ServerApi|docsIpc|whiteboardIpc|@zeke\/doc-sync)/,
+            source,
+          );
+        }
+      }),
+    ),
+  );
+});
+
+describe("several at once on one whiteboard", () => {
+  it.effect("applies an agent's patch to the board as it is, whatever revision it read", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const [one, two] = [yield* desk.startRun(), yield* desk.startRun()];
+        yield* one.read();
+        yield* two.read();
+        yield* desk.save((ydoc) =>
+          writeWhiteboardText(whiteboardItemText(ydoc, "c")!, "The person's"),
+        );
+        assert.isTrue((yield* one.patch([{ op: "set_color", items: ["a"], color: "pink" }], 1)).ok);
+        assert.isTrue((yield* two.patch([{ op: "move", items: ["b"], by: [0, 300] }], 1)).ok);
+        const { byId } = yield* desk.board();
+        assert.strictEqual(byId.get("a")!["color"], "pink");
+        assert.deepStrictEqual(byId.get("b")!["box"], [200, 300, 148, 148]);
+        assert.strictEqual(byId.get("c")!["text"], "The person's");
+        assert.deepStrictEqual(byId.get("card")!["frozen"], frozen);
+      }),
+    ),
+  );
+
+  it.effect("refuses to write over what changed since the agent read it, and shows it", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        yield* agent.read();
+        yield* desk.save((ydoc) => {
+          writeWhiteboardText(whiteboardItemText(ydoc, "a")!, "The person's own words");
+          deleteWhiteboardItems(ydoc, ["b"]);
+        });
+        const over = [{ op: "set_text", item: "a", text: "Mine" }];
+        const refused = refusalOf(yield* agent.patch(over, 1));
+        assert.strictEqual(refused.error, "version_conflict");
+        assert.include(refused.message, '"The person\'s own words"');
+        assert.strictEqual(refused.latestVersion?.versionNumber, 2);
+        // Naming the latest version is no way around having read it.
+        const gone = refusalOf(yield* agent.patch([{ op: "delete", items: ["b"] }]));
+        assert.include(gone.message, "b was deleted since you read it");
+        // It has been told what the sticky says now, so asking again is meant.
+        assert.isTrue((yield* agent.patch(over, 1)).ok);
+        assert.strictEqual((yield* desk.board()).byId.get("a")!["text"], "Mine");
+        // Its own change is not news to it.
+        assert.isTrue((yield* agent.patch([{ op: "set_text", item: "a", text: "Mine 2" }], 1)).ok);
+      }),
+    ),
+  );
+
+  it.effect("goes by the version alone when it does not know what the agent read", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        // A chat that read the board before the app started again.
+        const agent = yield* desk.startRun();
+        yield* desk.save((ydoc) => moveWhiteboardItems(ydoc, ["a"], 5, 5));
+        const change = [{ op: "set_text", item: "c", text: "x" }];
+        assert.strictEqual(refusalOf(yield* agent.patch(change, 1)).error, "version_conflict");
+        const other = yield* desk.startRun();
+        assert.isTrue((yield* other.patch(change)).ok);
+      }),
+    ),
+  );
+
+  it.live("loses nothing of two agents and a person typing, in many orders", () =>
+    Effect.gen(function* () {
+      for (let seed = 1; seed <= 12; seed += 1) {
+        yield* atDesk(start, (desk) =>
+          Effect.gen(function* () {
+            let state = seed * 7919;
+            const random = (below: number) => {
+              state = (state * 48271) % 2147483647;
+              return state % below;
+            };
+            const fileNow = Effect.gen(function* () {
+              const read = yield* desk.docOps.readDocument(
+                { scope: scopeA },
+                { fileId: desk.fileId },
+              );
+              if (!read.ok) return yield* Effect.die(new Error(read.message));
+              const { document, version } = read.data;
+              const body = extractStudioBoardBodyFromEnvelope(document)!;
+              return { body, versionNumber: version.versionNumber };
+            });
+            // The person's window, as `studioBoardSession.ts` keeps it with the file.
+            let file = yield* fileNow;
+            const ydoc = studioBoardToYDoc(file.body);
+            const takeSaved = Effect.gen(function* () {
+              const latest = yield* fileNow;
+              if (latest.versionNumber <= file.versionNumber) return;
+              mergeStudioBoard(ydoc, file.body, latest.body);
+              file = latest;
+            });
+            const save = Effect.gen(function* () {
+              for (;;) {
+                const body = studioBoardFromYDoc(ydoc);
+                const saved = yield* desk.docOps.patchDocument(
+                  { scope: scopeA },
+                  {
+                    fileId: desk.fileId,
+                    expectedBaseVersionNumber: file.versionNumber,
+                    ops: [{ op: "replace_body", body }],
+                  },
+                );
+                if (saved.ok) {
+                  file = { body, versionNumber: saved.data.version.versionNumber };
+                  return;
+                }
+                assert.strictEqual(saved.error, "version_conflict");
+                yield* takeSaved;
+              }
+            });
+            const agents = [yield* desk.startRun(), yield* desk.startRun()];
+            for (const agent of agents) yield* agent.read();
+            const added: Array<string> = [];
+            let typed = "";
+            for (let step = 0; step < 24; step += 1) {
+              const who = random(4);
+              if (who === 0) {
+                // The person types on a sticky, a letter at a time, saving now and then.
+                const letter = String.fromCharCode(97 + random(26));
+                typed += letter;
+                const text = whiteboardItemText(ydoc, "a")!;
+                text.insert(text.length, letter);
+                if (random(3) === 0) yield* save;
+              } else if (who === 1) {
+                const id = `p${step}`;
+                addWhiteboardItems(ydoc, [sticky(id, id, step * 200)]);
+                added.push(id);
+              } else if (who === 2) {
+                yield* takeSaved;
+              } else {
+                const agent = agents[random(2)]!;
+                const answer = yield* agent.patch(
+                  [
+                    { op: "add_sticky", id: "n", text: `step ${step}` },
+                    {
+                      op: "set_color",
+                      items: [["b", "c"][random(2)]],
+                      color: (["pink", "blue", "green"] as const)[random(3)],
+                    },
+                    ...(random(2) === 0 ? [{ op: "tidy" }] : []),
+                  ],
+                  1,
+                );
+                if (answer.ok) added.push(idsOf(answer)["n"]!);
+                else assert.strictEqual(answer.error, "version_conflict");
+              }
+            }
+            yield* save;
+            yield* takeSaved;
+            const { byId } = yield* desk.board();
+            assert.strictEqual(byId.get("a")!["text"], `Slow setup${typed}`, `seed ${seed}`);
+            for (const id of [...added, "b", "c", "card"])
+              assert.isTrue(byId.has(id), `seed ${seed}: ${id}`);
+            assert.strictEqual(byId.size, added.length + 4);
+            assert.deepStrictEqual(
+              studioBoardFromYDoc(ydoc).items.map(({ id }) => id),
+              [...byId.keys()],
+            );
+          }),
+        );
+      }
+    }),
+  );
+});
+
+describe("keeping or taking back what a run changed", () => {
+  const sort = [
+    { op: "add_frame", id: "g", title: "Setup", at: [0, 600], items: ["a", "b"] },
+    { op: "set_text", item: "c", text: "Price is a surprise" },
+    { op: "delete", items: ["card"] },
+  ];
+
+  it.effect("waits for the run to end, then takes back only what nobody changed since", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        yield* agent.read();
+        const ids = idsOf(yield* agent.patch(sort));
+        const runs = desk.store.listBoardRuns(scopeA, desk.fileId);
+        const [active] = yield* runs;
+        assert.isTrue(active!.isActive);
+        assert.sameMembers([...active!.shownIds], ["a", "b", "c", ids["g"]!]);
+        assert.isFalse((yield* settle(desk, agent.runId, "discard")).ok);
+        yield* agent.finish();
+        const [ended] = yield* runs;
+        assert.isFalse(ended!.isActive);
+        assert.strictEqual(ended!.provider, "claude-code");
+        assert.strictEqual(
+          studioBoardRunWords(ended!.summary),
+          "added 1 group, moved 2 stickies, changed 1 sticky and deleted 1 card",
+        );
+        const other = yield* desk.startRun();
+        yield* other.patch([{ op: "set_color", items: ["c"], color: "blue" }]);
+        yield* desk.save((ydoc) => moveWhiteboardItems(ydoc, ["b"], 11, 0));
+        const settled = yield* settle(desk, agent.runId, "discard");
+        assert.deepStrictEqual(settled, { ok: true, data: { kept: 1 } });
+        const { byId } = yield* desk.board();
+        const was = new Map(start.items.map((item) => [item.id, item]));
+        assert.isFalse(byId.has(ids["g"]!));
+        assert.deepStrictEqual(byId.get("a"), was.get("a"));
+        assert.deepStrictEqual(byId.get("card"), was.get("card"));
+        assert.deepStrictEqual(byId.get("c"), { ...was.get("c"), id: "c", color: "blue" });
+        assert.notDeepEqual(byId.get("b")!["box"], was.get("b")!["box"]);
+        // The other agent's record is its own.
+        assert.deepStrictEqual(
+          (yield* runs).map(({ runId }) => runId),
+          [other.runId],
+        );
+        assert.isFalse((yield* settle(desk, agent.runId, "discard")).ok);
+      }),
+    ),
+  );
+
+  it.effect("keeps everything on Keep, and when the person carries on in that chat", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const runs = desk.store.listBoardRuns(scopeA, desk.fileId);
+        const first = yield* desk.startRun();
+        yield* first.patch(sort);
+        yield* first.finish("failed");
+        const board = yield* desk.board();
+        assert.isTrue((yield* settle(desk, first.runId, "keep")).ok);
+        assert.deepStrictEqual(yield* runs, []);
+        assert.deepStrictEqual(yield* desk.board(), board);
+        const second = yield* desk.startRun();
+        yield* second.patch([{ op: "add_sticky", text: "2" }]);
+        yield* second.finish("cancelled");
+        assert.strictEqual((yield* runs).length, 1);
+        const third = yield* desk.startRun(second.chatId);
+        assert.deepStrictEqual(yield* runs, []);
+        const late = yield* settle(desk, second.runId, "discard");
+        assert.isTrue(!late.ok && late.message.includes("carried on"));
+        yield* third.patch([{ op: "add_sticky", text: "3" }]);
+        assert.deepStrictEqual(
+          (yield* runs).map(({ runId }) => runId),
+          [third.runId],
+        );
+        assert.isNull(yield* desk.store.getBoardRunChanges(scopeA, second.runId, desk.fileId));
+      }),
+    ),
+  );
+
+  it.effect("survives the app going away in the middle of a run", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        yield* agent.patch(sort);
+        // A crash after noting a change and before saving it: the note is of nothing.
+        const changes = (yield* desk.store.getBoardRunChanges(scopeA, agent.runId, desk.fileId))!;
+        yield* desk.store.recordBoardRun(scopeA, {
+          runId: agent.runId,
+          fileId: desk.fileId,
+          shownIds: [],
+          changes: {
+            ...changes,
+            items: [
+              ...changes.items,
+              { id: "never", type: "sticky", kind: "added", before: {}, after: { type: "sticky" } },
+            ],
+          },
+        });
+        yield* desk.store.closeScope(scopeA);
+        yield* desk.store.openScope(scopeA);
+        const [run] = yield* desk.store.listBoardRuns(scopeA, desk.fileId);
+        assert.isFalse(run!.isActive);
+        assert.deepStrictEqual(yield* settle(desk, agent.runId, "discard"), {
+          ok: true,
+          data: { kept: 0 },
+        });
+        assert.deepStrictEqual((yield* desk.board()).items, start.items);
+      }),
+    ),
+  );
+
+  it.effect(
+    "notes nothing for a patch that was not saved, and keeps a bounded number of runs",
+    () =>
+      atDesk(start, (desk) =>
+        Effect.gen(function* () {
+          const agent = yield* desk.startRun();
+          yield* agent.patch([{ op: "add_sticky", text: "x".repeat(20_000) }]);
+          assert.deepStrictEqual(yield* desk.store.listBoardRuns(scopeA, desk.fileId), []);
+          const changes = {
+            version: 1,
+            items: [],
+            assets: [],
+            title: { before: "a", after: "b" },
+          } as const;
+          for (let count = 0; count < studioMaxBoardRunRecords + 5; count += 1) {
+            const { runId } = yield* desk.startRun();
+            yield* desk.store.recordBoardRun(scopeA, {
+              runId,
+              fileId: desk.fileId,
+              changes,
+              shownIds: [],
+            });
+          }
+          assert.strictEqual(
+            (yield* desk.store.listBoardRuns(scopeA, desk.fileId)).length,
+            studioMaxBoardRunRecords,
+          );
+        }),
+      ),
+  );
+
+  it.effect("counts an earlier version an agent brought back as its change", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        yield* desk.save((ydoc) =>
+          writeWhiteboardText(whiteboardItemText(ydoc, "a")!, "Later words"),
+        );
+        const later = yield* desk.board();
+        const agent = yield* desk.startRun();
+        const listed = yield* agent.ask({ operation: "history_list" });
+        if (!listed.ok || listed.operation !== "history_list") throw new Error("not listed");
+        const { checkpointId } = listed.data.checkpoints.at(-1)!;
+        assert.isTrue((yield* agent.ask({ operation: "history_restore", checkpointId })).ok);
+        assert.deepStrictEqual((yield* desk.board()).items, start.items);
+        yield* agent.finish();
+        assert.isTrue((yield* settle(desk, agent.runId, "discard")).ok);
+        assert.deepStrictEqual(yield* desk.board(), later);
+      }),
+    ),
+  );
+});
+
+const drawnBy = (render: StudioBoardPreviewRenderer, frameId?: string) =>
+  atDesk(
+    boardOf(
+      { id: "f", type: "frame", box: [0, 0, 400, 400], color: "white", text: "F" },
+      sticky("a", "A"),
+    ),
+    (desk) =>
+      Effect.gen(function* () {
+        desk.docOps.registry.register(makeStudioBoardHandler({ previewRenderer: render }));
+        const agent = yield* desk.startRun();
+        return yield* agent.ask({
+          operation: "preview",
+          ...(frameId === undefined ? {} : { frameId }),
+        });
+      }),
+  );
+
+describe("seeing it", () => {
+  it.effect("draws the board or one frame, smaller when it comes out too large", () =>
+    Effect.gen(function* () {
+      const asked: Array<Parameters<StudioBoardPreviewRenderer>[0]> = [];
+      const answer = yield* drawnBy((request) => {
+        asked.push(request);
+        const pngBase64 = asked.length === 1 ? "A".repeat(5_000_000) : "cG5n";
+        return Promise.resolve({ pngBase64, area: [0, 0, 400, 400] });
+      }, "f");
+      assert.deepStrictEqual(
+        asked.map(({ frameId, longestSide }) => [frameId, longestSide]),
+        [
+          ["f", 1568],
+          ["f", 1045],
+        ],
+      );
+      if (!answer.ok || answer.operation !== "preview" || answer.data.kind !== "whiteboard")
+        throw new Error("no preview");
+      assert.isTrue(answer.data.visualAvailable);
+      // Every harness gets the picture as a picture, not as text.
+      const mcp = formatMcpDocumentToolCallResult(answer);
+      assert.deepStrictEqual(mcp.content[1], {
+        type: "image",
+        data: "cG5n",
+        mimeType: "image/png",
+      });
+      assert.notInclude(JSON.stringify(mcp.content[0]), "cG5n");
+      const codex = formatCodexDynamicToolCallResponse(answer);
+      assert.deepStrictEqual(codex.contentItems[1], {
+        type: "inputImage",
+        imageUrl: "data:image/png;base64,cG5n",
+      });
+      assert.strictEqual(
+        refusalOf(yield* drawnBy(() => Promise.resolve(null), "a")).error,
+        "not_found",
+      );
+      const failed = yield* drawnBy(() => Promise.reject(new Error("gone")));
+      assert.include(JSON.stringify(failed), "could not be drawn");
+    }),
+  );
+
+  it("lets the page that draws load its own files and nothing else", () => {
+    const page = "file:///Applications/Zeke.app/out/renderer/board-preview.html";
+    assert.isTrue(
+      isBoardPreviewUrl("file:///Applications/Zeke.app/out/renderer/assets/a.js", page),
+    );
+    assert.isTrue(isBoardPreviewUrl("data:image/png;base64,AA==", page));
+    for (const url of [
+      "https://example.com/a.png",
+      "file:///etc/passwd",
+      "file:///Applications/Zeke.app/out/renderer/../../x",
+      "http://127.0.0.1/",
+      "nonsense",
+    ]) {
+      assert.isFalse(isBoardPreviewUrl(url, page), url);
+    }
+    assert.isTrue(
+      isBoardPreviewUrl("ws://localhost:5173/", "http://localhost:5173/board-preview.html"),
+    );
+    assert.isFalse(
+      isBoardPreviewUrl("http://localhost:1337/", "http://localhost:5173/board-preview.html"),
+    );
+  });
+});
+
+describe("every harness", () => {
+  it("is offered the same document tools, whiteboards among them", () => {
+    const names = studioDocumentToolSchemas.map(({ name }) => name);
+    assert.deepStrictEqual(getStudioDocumentToolSchemas(), studioDocumentToolSchemas);
+    assert.deepStrictEqual(
+      buildCodexDynamicDocumentTools().map(({ name, inputSchema }) => [name, inputSchema]),
+      studioDocumentToolSchemas.map(({ name, inputSchema }) => [name, inputSchema]),
+    );
+    assert.strictEqual(names.length, 8);
+    const kinds = studioDocumentToolSchemas.flatMap(({ inputSchema }) =>
+      JSON.stringify(inputSchema).includes('"enum":["slides","sheets","whiteboard"]') ? [1] : [],
+    );
+    assert.strictEqual(kinds.length, 2);
+    // Each hands on the list the runner gives it, never one of its own.
+    const adapters = path.join(import.meta.dirname, "../src/runner/adapters");
+    for (const adapter of [
+      "claudeCodeAdapter.ts",
+      "codexAdapter.ts",
+      "antigravityAdapter.ts",
+      "opencodeAdapter.ts",
+      "piAdapter.ts",
+    ]) {
+      assert.include(
+        readFileSync(path.join(adapters, adapter), "utf8"),
+        "getStudioDocumentToolSchemas(input)",
+        adapter,
+      );
+    }
+  });
+});

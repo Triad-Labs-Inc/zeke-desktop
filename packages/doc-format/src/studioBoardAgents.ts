@@ -14,4 +14,5 @@ export {
   summarizeStudioBoardRunChanges,
   takeBackStudioBoardRunChanges,
 } from "./studioBoardRunChanges.ts";
+export { readBoardItems } from "./studioBoardDraft.ts";
 export { studioBoardText } from "./studioBoardText.ts";

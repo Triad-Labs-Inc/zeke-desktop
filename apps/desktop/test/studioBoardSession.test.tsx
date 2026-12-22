@@ -1,4 +1,10 @@
 import {
+  applyStudioBoardOps,
+  studioBoardItemMark,
+  studioBoardRunChangesBetween,
+  takeBackStudioBoardRunChanges,
+} from "@zeke/doc-format/studioBoardAgents";
+import {
   checkStudioBoardBody,
   studioBoardFromYDoc,
   studioBoardToYDoc,
@@ -712,5 +718,65 @@ describe("a duplicated card", () => {
     const kept = new Map(file.latest().body.items.map((item) => [item.id, item["frozen"]]));
     expect(kept.get("copy")).toEqual(frozen);
     expect(kept.get("other")).toBeUndefined();
+  });
+});
+
+const seenIn = (body: StudioBoardBody) =>
+  new Map(body.items.map((item) => [item.id, studioBoardItemMark(item)]));
+
+/** An agent's operations on the saved file. */
+const agentChanges = (file: ReturnType<typeof fakeFile>, ops: ReadonlyArray<unknown>) => {
+  const { body, title } = file.latest();
+  const applied = applyStudioBoardOps(body, ops, seenIn(body));
+  if (!applied.ok) throw new Error(JSON.stringify(applied.problems));
+  const changes = studioBoardRunChangesBetween(
+    { title, body, assets: [] },
+    { title, body: applied.body, assets: [] },
+  );
+  const put = (next: StudioBoardBody) => {
+    const latest = file.changeElsewhere(() => undefined);
+    Object.assign(latest, { body: next });
+    return file.latest();
+  };
+  put(applied.body);
+  return {
+    ids: applied.ids,
+    discard: () => {
+      const now = file.latest();
+      const { state } = takeBackStudioBoardRunChanges(
+        { title, body: now.body, assets: [] },
+        changes,
+      );
+      return put(state.body);
+    },
+  };
+};
+
+describe("an agent on the open board", () => {
+  it("leaves what the person is typing, and Discard leaves the sticky they wrote on", async () => {
+    const file = fakeFile(sticky("a", "Mine"), sticky("b", "b", 300));
+    const { session } = openOn(file);
+    const typed = whiteboardItemText(session.ydoc, "a")!;
+    typed.insert(4, " and more");
+    const { ids, discard } = agentChanges(file, [
+      { op: "add_frame", id: "g", title: "Group", items: ["a", "b"] },
+      { op: "add_sticky", id: "n", text: "Agent" },
+    ]);
+    await session.takeSaved(file.latest());
+    const at = (id: string) =>
+      readWhiteboardFromYDoc(session.ydoc).items.find((item) => item.id === id);
+    expect(at("a")).toMatchObject({ text: "Mine and more" });
+    // The same text to type into: the caret and the undo steps in it stay.
+    expect(whiteboardItemText(session.ydoc, "a")).toBe(typed);
+    const added = whiteboardItemText(session.ydoc, ids["n"]!)!;
+    added.insert(5, "'s, now mine");
+    await session.takeSaved(discard());
+    expect(at(ids["g"]!)).toBeUndefined();
+    expect(at("a")).toMatchObject({ text: "Mine and more", box: [0, 0, 160, 160] });
+    expect(at(ids["n"]!)).toMatchObject({ text: "Agent's, now mine" });
+    await vi.advanceTimersByTimeAsync(boardSaveDelayMs);
+    expect(file.items().map(({ id }) => id)).toEqual(
+      readWhiteboardFromYDoc(session.ydoc).items.map(({ id }) => id),
+    );
   });
 });

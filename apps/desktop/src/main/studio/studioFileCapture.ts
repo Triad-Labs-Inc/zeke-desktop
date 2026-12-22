@@ -283,8 +283,8 @@ export const captureChatWorkFiles = (
       );
     }
 
-    // A prose doc or whiteboard is never an agent's to write
-    // (`studioAgentDocumentKinds`): one in `work/`, made there or a staged
+    // A prose doc is never an agent's to write, and a whiteboard only with
+    // the document tools (`studioBoardAgents.ts`): one in `work/`, made there or a staged
     // copy edited, is never captured, so it can neither add one nor a
     // version of one.
     const discovered = walkResult.files.filter(
