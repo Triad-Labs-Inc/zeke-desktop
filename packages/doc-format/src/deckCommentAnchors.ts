@@ -3,6 +3,7 @@ import { isSafeIdString } from "@zeke/shared/studioSlidesElementValidation";
 import * as Y from "yjs";
 import { deckElementKeys, deckRootNames, deckSlideKeys } from "./deckYjsLayout.ts";
 import { updateOfTransaction, yMapAt, yTextAt } from "./yjsEntries.ts";
+import { stripRootFromYjsUpdate, type YjsRootKind } from "./yjsRootStrip.ts";
 
 /**
  * Where a Space deck's comments stand. A comment's text, author, quote,
@@ -245,19 +246,13 @@ export const readDeckCommentAnchors = (
   return places;
 };
 
-/** A copy of `value` to put in another document: a Yjs type cloned, any other value as it is. */
-const copyOf = (value: unknown): unknown =>
-  value instanceof Y.AbstractType ? value.clone() : value;
-
-/** The roots a deck's state may hold; the strip refuses any other rather than guess its type. */
-const deckRoots: ReadonlySet<string> = new Set(Object.values(deckRootNames));
-
-/** Copies the map root `name` of `source` into `target`, when `source` holds it. */
-const copyMapRoot = (source: Y.Doc, target: Y.Doc, name: string) => {
-  if (!source.share.has(name)) return;
-  const to = target.getMap<unknown>(name);
-  for (const [key, value] of source.getMap<unknown>(name).entries()) to.set(key, copyOf(value));
-};
+/** How the stripper handles each root; it refuses any other rather than guess its type. */
+const deckRootKinds: ReadonlyMap<string, YjsRootKind> = new Map([
+  [deckRootNames.meta, "map"],
+  [deckRootNames.slideOrder, "array"],
+  [deckRootNames.slides, "map"],
+  [deckRootNames.commentAnchors, "strip"],
+]);
 
 /**
  * A deck's whole state with no comment anchor, for a copy (a kept
@@ -266,42 +261,12 @@ const copyMapRoot = (source: Y.Doc, target: Y.Doc, name: string) => {
  * slide, object, skipped entry, picture, note, formatting and format
  * marker is kept.
  *
- * Deleting a Y.Map entry still leaves its key (the comment's id) in the
- * encoded state, so a state that holds the `commentAnchors` map at all is
- * rebuilt in a fresh `Y.Doc` from the deck's own roots (`deck`,
- * `slideOrder`, `slides`); one that never held it is answered as it is.
- * Answers the whole state (`Y.encodeStateAsUpdate`); throws on bytes a
- * `Y.Doc` cannot apply, that are not a whole state, or that hold a root
- * the deck layout does not write.
+ * Answers the whole state; throws as {@link stripRootFromYjsUpdate} does.
  */
-export const stripDeckCommentAnchorsFromYjsUpdate = (update: Uint8Array): Uint8Array => {
-  const source = new Y.Doc();
-  try {
-    Y.applyUpdate(source, update);
-    // An anchor waiting on what it builds on is not in `share` yet, so an
-    // incomplete update is refused before the check for anchors.
-    if (source.store.pendingStructs !== null || source.store.pendingDs !== null) {
-      throw new Error("Not a whole deck state.");
-    }
-    if (!source.share.has(deckCommentAnchorsRootName)) return update;
-    for (const name of source.share.keys()) {
-      if (!deckRoots.has(name)) throw new Error("Not a deck state.");
-    }
-    const target = new Y.Doc();
-    try {
-      target.transact(() => {
-        copyMapRoot(source, target, deckRootNames.meta);
-        if (source.share.has(deckRootNames.slideOrder)) {
-          const order = source.getArray<unknown>(deckRootNames.slideOrder).toArray();
-          target.getArray<unknown>(deckRootNames.slideOrder).insert(0, order.map(copyOf));
-        }
-        copyMapRoot(source, target, deckRootNames.slides);
-      });
-      return Y.encodeStateAsUpdate(target);
-    } finally {
-      target.destroy();
-    }
-  } finally {
-    source.destroy();
-  }
-};
+export const stripDeckCommentAnchorsFromYjsUpdate = (update: Uint8Array): Uint8Array =>
+  stripRootFromYjsUpdate(
+    update,
+    deckCommentAnchorsRootName,
+    (name) => deckRootKinds.get(name),
+    "deck",
+  );
