@@ -43,6 +43,7 @@ import { type BoardUploadedPicture, newPictureBox } from "./pictures.ts";
 import { type Placement, placementOf, type Shift } from "./placement.ts";
 import { describeSelection, inReadingOrder } from "./readingOrder.ts";
 import { type BoardPerson, RemotePeople } from "./remotePeople.ts";
+import { type SelectionSummary, summaryOf } from "./selectionSummary.ts";
 import { headingSize, type MeasureText } from "./textLayout.ts";
 import { type BoardTool, fontSizes, newItemSizes } from "./tools.ts";
 import {
@@ -59,18 +60,6 @@ import {
   visibleBounds,
   zoomedTo,
 } from "./view.ts";
-
-/** What the selection has in common, for the bar over it. */
-export interface SelectionSummary {
-  readonly count: number;
-  /** The colours to offer: fills for stickies and shapes, lines for text, pens and arrows. */
-  readonly colors: "fills" | "lines" | null;
-  /** The colour they share; `null` for several. */
-  readonly color: WhiteboardColor | null;
-  /** The size of the selected text; `null` when none is selected, or several sizes. */
-  readonly fontSize: number | null;
-  readonly hasText: boolean;
-}
 
 /** What the controls around the canvas show. A new object whenever any of it changes. */
 export interface BoardSnapshot {
@@ -138,21 +127,6 @@ export type PointerLook =
 
 const hasText = (item: WhiteboardItem): boolean =>
   item.type === "sticky" || item.type === "text" || item.type === "shape" || item.type === "frame";
-
-const colorKind = (item: WhiteboardItem): SelectionSummary["colors"] => {
-  switch (item.type) {
-    case "sticky":
-    case "shape":
-    case "frame":
-      return "fills";
-    case "text":
-    case "pen":
-    case "arrow":
-      return "lines";
-    default:
-      return null;
-  }
-};
 
 /**
  * One window's work on one board: its view, tool, selection and gesture
@@ -267,7 +241,7 @@ export class BoardController {
       zoom: Math.round(this.#view.zoom * 100),
       itemCount: this.model.size,
       version: this.model.version,
-      selection: this.#summary(),
+      selection: summaryOf(this.model, this.#selected),
       selected: this.#selected,
       editing: this.#editing?.id ?? null,
       isGesturing: this.#gesture !== null && this.#gesture.kind !== "pan",
@@ -284,30 +258,6 @@ export class BoardController {
   #changed() {
     this.#snapshot = null;
     for (const listener of this.#listeners) listener();
-  }
-
-  #summary(): SelectionSummary | null {
-    if (this.#selected.size === 0) return null;
-    let colors: SelectionSummary["colors"] | undefined;
-    const shared = new Set<WhiteboardColor>();
-    const sizes = new Set<number>();
-    for (const id of this.#selected) {
-      const item = this.model.item(id);
-      if (item === null) continue;
-      const kind = colorKind(item);
-      colors = colors === undefined || colors === kind ? kind : null;
-      if ("color" in item) shared.add(item.color);
-      if (item.type === "text") sizes.add(item.fontSize);
-    }
-    const [color] = shared;
-    const [fontSize] = sizes;
-    return {
-      count: this.#selected.size,
-      colors: colors ?? null,
-      color: shared.size === 1 ? (color ?? null) : null,
-      fontSize: sizes.size === 1 ? (fontSize ?? null) : null,
-      hasText: sizes.size > 0,
-    };
   }
 
   get canEdit(): boolean {
@@ -962,7 +912,7 @@ export class BoardController {
 
   /** Makes the selected text one step larger or smaller. */
   stepFontSize(by: -1 | 1): void {
-    const size = this.#summary()?.fontSize;
+    const size = summaryOf(this.model, this.#selected)?.fontSize;
     if (size === undefined || size === null) return;
     const next =
       by > 0 ? fontSizes.find((each) => each > size) : fontSizes.findLast((each) => each < size);
