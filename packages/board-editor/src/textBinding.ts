@@ -1,5 +1,6 @@
 import { writeWhiteboardText } from "@zeke/doc-format/whiteboardEditing";
 import type * as Y from "yjs";
+import { sameEnds } from "./textChange.ts";
 
 type Delta = ReadonlyArray<{
   readonly insert?: unknown;
@@ -33,8 +34,8 @@ export interface TextBindingOptions {
   readonly text: Y.Text;
   /** Runs a write to the text as this person's edit (`BoardEdits.type`). */
   readonly edit: (write: (text: Y.Text, origin: unknown) => void) => void;
-  /** Whether the text may grow (`BoardEdits.allowsTextLength`). */
-  readonly allowsLength: (length: number, current: number) => boolean;
+  /** Whether the text may become `next` (`BoardEdits.allowsText`). */
+  readonly allows: (next: string, current: string) => boolean;
   /** The text field shows something else now. */
   readonly onChange: () => void;
 }
@@ -100,9 +101,9 @@ export class TextBinding {
   };
 
   #write() {
-    const { field, text, edit, allowsLength } = this.#options;
+    const { field, text, edit, allows } = this.#options;
     const next = field.value;
-    if (next.length > this.#agreed.length && !allowsLength(next.length, this.#agreed.length)) {
+    if (!allows(next, this.#agreed)) {
       // As far from the end as it is now: after what the refused text would have replaced.
       const caret = Math.max(0, this.#agreed.length - (next.length - field.selectionEnd));
       this.#show(this.#agreed, caret, caret);
@@ -131,7 +132,7 @@ export class TextBinding {
       this.#write();
       return;
     }
-    const { field, text, edit, allowsLength } = this.#options;
+    const { field, text, edit, allows } = this.#options;
     const before = this.#agreed;
     const after = field.value;
     const { start, end } = sameEnds(before, after);
@@ -151,7 +152,7 @@ export class TextBinding {
       }
       if (index < current.length && !replaced.has(index)) next += current[index]!;
     }
-    if (next.length <= current.length || allowsLength(next.length, current.length)) {
+    if (allows(next, current)) {
       this.#ownEdit(() => edit((target, origin) => writeWhiteboardText(target, next, origin)));
     } else {
       caret = insertAt;
@@ -187,34 +188,6 @@ export class TextBinding {
     field.setSelectionRange(start, end, direction);
   }
 }
-
-/** Whether a cut before the unit at `index` would part the two halves of a character. */
-const splits = (index: number, text: string) => {
-  const code = text.charCodeAt(index);
-  return code >= 0xdc00 && code <= 0xdfff;
-};
-
-/** How many units two texts share at their start and at their end, never half a character. */
-const sameEnds = (
-  before: string,
-  after: string,
-): { readonly start: number; readonly end: number } => {
-  const shorter = Math.min(before.length, after.length);
-  let start = 0;
-  while (start < shorter && before[start] === after[start]) start += 1;
-  let end = 0;
-  while (
-    end < shorter - start &&
-    before[before.length - 1 - end] === after[after.length - 1 - end]
-  ) {
-    end += 1;
-  }
-  if (start > 0 && (splits(start, before) || splits(start, after))) start -= 1;
-  if (end > 0 && (splits(before.length - end, before) || splits(after.length - end, after))) {
-    end -= 1;
-  }
-  return { start, end };
-};
 
 /** Whether a unit of the old text is still there. */
 const isKept = (place: number) => place !== -1;

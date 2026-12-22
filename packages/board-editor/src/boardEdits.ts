@@ -25,6 +25,7 @@ import {
 } from "@zeke/shared/whiteboard";
 import * as Y from "yjs";
 import type { BoardModel } from "./boardModel.ts";
+import { textChange } from "./textChange.ts";
 import { boxHoldingText, clampFontSize, headingSize, type MeasureText } from "./textLayout.ts";
 
 /** The origin of this window's edits that undo tracks. */
@@ -297,17 +298,20 @@ export class BoardEdits {
   }
 
   /**
-   * Whether a text of `current` units may grow to `length`; says why when
-   * not. One longer than a text can be is allowed, and told of: writing it
-   * cuts it.
+   * Whether a text may change from `current` to `next`; says why when not.
+   * One longer than a text can be is allowed, and told of: writing it cuts it.
    */
-  allowsTextLength(length: number, current: number): boolean {
-    const grownBy = Math.max(1, Math.min(length, whiteboardMaxTextLength) - current);
-    if (!this.#rules.hasRoom(grownBy * maxBytesPerUnit)) {
-      this.#rules.refuse(boardRefusals.tooLarge);
-      return false;
+  allowsText(next: string, current: string): boolean {
+    const { inserted, grownBy } = textChange(current, next.slice(0, whiteboardMaxTextLength));
+    if (inserted !== "") {
+      const fits =
+        grownBy > 0 ? this.#rules.hasRoom(grownBy) : this.#rules.hasRoomToChange(changedItemBytes);
+      if (!fits) {
+        this.#rules.refuse(boardRefusals.tooLarge);
+        return false;
+      }
     }
-    if (length > whiteboardMaxTextLength) this.#rules.refuse(boardRefusals.textTooLong);
+    if (next.length > whiteboardMaxTextLength) this.#rules.refuse(boardRefusals.textTooLong);
     return true;
   }
 
@@ -323,9 +327,6 @@ export class BoardEdits {
     if (box !== null) setWhiteboardItemBoxes(this.#ydoc, new Map([[id, box]]), undoable);
   }
 }
-
-/** The most bytes one UTF-16 unit takes in UTF-8. */
-const maxBytesPerUnit = 3;
 
 /**
  * The most a moved or restyled item adds to the document, and one brought to

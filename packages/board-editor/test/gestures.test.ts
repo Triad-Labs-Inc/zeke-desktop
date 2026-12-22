@@ -571,9 +571,9 @@ describe("limits", () => {
       ]),
     );
     const { edits } = board.controller;
-    expect(edits.allowsTextLength(10_000, 2)).toBe(false);
+    expect(edits.allowsText(text, "hi")).toBe(false);
     expect(board.controller.snapshot().notice).toBe(boardRefusals.tooLarge);
-    expect(edits.allowsTextLength(3, 2)).toBe(true);
+    expect(edits.allowsText("hi!", "hi")).toBe(true);
   });
 
   it("weighs many small items as they are written, not by their text", () => {

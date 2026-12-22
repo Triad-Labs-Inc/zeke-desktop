@@ -4,12 +4,16 @@ import type * as Y from "yjs";
 import { describe, expect, it, vi } from "vitest";
 import { BoardEdits, boardRefusals } from "../src/boardEdits.ts";
 import { BoardModel } from "../src/boardModel.ts";
+import { boardCapacityBytes } from "../src/fullness.ts";
 import { TextBinding } from "../src/textBinding.ts";
-import { boardWith, copyOf, measure, openBoard, sticky } from "./helpers.ts";
+import { boardWith, copyOf, filledBoard, measure, openBoard, sticky } from "./helpers.ts";
 
 /** A sticky being typed in, on this copy, with someone else's copy of the board beside it. */
-const typingIn = (text: string, options: { readonly isFull?: boolean } = {}) => {
-  const ydoc = boardWith([sticky("a", 0, 0, { text })]);
+const typingIn = (
+  text: string,
+  options: { readonly isFull?: boolean; readonly ydoc?: Y.Doc } = {},
+) => {
+  const ydoc = options.ydoc ?? boardWith([sticky("a", 0, 0, { text })]);
   const { other, sync } = copyOf(ydoc);
   const board = openBoard(ydoc);
   const refuse = vi.fn<(message: string) => void>();
@@ -29,7 +33,7 @@ const typingIn = (text: string, options: { readonly isFull?: boolean } = {}) => 
     field,
     text: mine,
     edit: (write) => edits.type("a", write),
-    allowsLength: (length, current) => edits.allowsTextLength(length, current),
+    allows: (next, current) => edits.allowsText(next, current),
     onChange: () => undefined,
   });
   return {
@@ -156,6 +160,19 @@ describe("typing in an item", () => {
     }
     type("", 0, 6);
     expect(mine.toJSON()).toBe("world");
+  });
+
+  it("weighs what replaces a text by its bytes, not its letters", () => {
+    const ydoc = filledBoard(boardCapacityBytes - 5_000, [
+      sticky("a", 0, 0, { text: "a".repeat(whiteboardMaxTextLength) }),
+    ]);
+    const { field, type, mine, board } = typingIn("", { ydoc });
+    type("語".repeat(whiteboardMaxTextLength), 0, whiteboardMaxTextLength);
+    expect(mine.toJSON()).toBe("a".repeat(whiteboardMaxTextLength));
+    expect(field.value).toBe(mine.toJSON());
+    expect(board.controller.snapshot().notice).toBe(boardRefusals.tooLarge);
+    type("b".repeat(whiteboardMaxTextLength), 0, whiteboardMaxTextLength);
+    expect(mine.toJSON()).toBe("b".repeat(whiteboardMaxTextLength));
   });
 
   it("leaves the caret where it was when what was composed is refused", () => {
