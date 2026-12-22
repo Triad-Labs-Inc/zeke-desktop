@@ -662,6 +662,24 @@ describe("an export", () => {
     expect(board.isWhole(sheet(1))).toBe(true);
   });
 
+  it("counts a card lost when its document, read for another card, says it is locked", async () => {
+    const { board, cards, state, titleOf } = setUp();
+    const [exported, onScreen] = [sheet(1), sheet(1, { sheetId: "s2" })];
+    cards.set(cardKey(sheet(1)), docCard("sheets", cardUuid(1), "Numbers"));
+    const loaded = board.loadAll([exported], {
+      signal: new AbortController().signal,
+      onProgress: () => undefined,
+    });
+    await pass(1);
+    await loaded;
+    const lossesBefore = board.heldLosses;
+    state.parts = () => ({ status: "locked" });
+    board.show([onScreen]);
+    await pass(restMs);
+    expect(titleOf(exported)).toBe("locked");
+    expect(board.heldLosses).toBe(lossesBefore + 1);
+  });
+
   it("stops when it is given up", async () => {
     const { board, asked } = setUp();
     const stop = new AbortController();

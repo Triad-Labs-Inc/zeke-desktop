@@ -635,6 +635,7 @@ export class BoardCards {
       // The person may have lost it meanwhile, or the page closed.
       if (this.#isClosed || editOf(entry.answer) === null) return;
       if (answer.status === "locked") {
+        if (this.#held.has(entry.key)) this.#heldLosses += 1;
         entry.answer = { status: "current", card: { _tag: "WhiteboardCardLocked" } };
         this.#forgetParts(entry);
       } else {
